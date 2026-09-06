@@ -24,6 +24,7 @@ import {
   formatRunTime,
   hasBuildingTasks,
   hasExecutingTasks,
+  hasNotifyChannel,
   humanizeRejectedReason,
   isBuilding,
   isWaitingUser,
@@ -409,6 +410,11 @@ export default function Automations() {
                           )}
                           <p className="auto-tofu-desc">{row.description || t('automations.noDescription')}</p>
                           <div className="auto-tofu-plan">{scheduleText(row, t)}</div>
+                          {!hasNotifyChannel(row) && (
+                            <div className="auto-notify-warning is-compact" role="status">
+                              {t('automations.notifyMissing')}
+                            </div>
+                          )}
                           {badge && <span className="auto-tpl-badge">{badge}</span>}
                           <div className="auto-tofu-ops" onClick={(e) => e.stopPropagation()}>
                             <button

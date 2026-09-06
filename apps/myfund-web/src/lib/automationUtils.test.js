@@ -53,6 +53,7 @@ import {
   canRebuildAutomation,
   hasBuildingTasks,
   hasExecutingTasks,
+  hasNotifyChannel,
   creatorInferredSymbols,
   hasRunWarning,
   runWarningText,
@@ -132,6 +133,15 @@ describe('creator inferred symbols', () => {
       },
     );
     assert.equal(creatorInferredSymbols({}), null);
+  });
+});
+
+describe('notification channel state', () => {
+  it('prefers the API flag and falls back to the stored channel', () => {
+    assert.equal(hasNotifyChannel({ notify_configured: true, notify_channel: null }), true);
+    assert.equal(hasNotifyChannel({ notify_configured: false, notify_channel: 'email' }), false);
+    assert.equal(hasNotifyChannel({ notify_channel: ' email ' }), true);
+    assert.equal(hasNotifyChannel({ notify_channel: '' }), false);
   });
 });
 

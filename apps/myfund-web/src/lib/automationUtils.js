@@ -78,6 +78,11 @@ export function hasExecutingTasks(rows) {
   return (Array.isArray(rows) ? rows : []).some((row) => row?.executing);
 }
 
+export function hasNotifyChannel(row) {
+  if (typeof row?.notify_configured === 'boolean') return row.notify_configured;
+  return Boolean(String(row?.notify_channel || '').trim());
+}
+
 export function creatorInferredSymbols(row) {
   const direct = row?.creator_inferred_symbols;
   const raw = direct && typeof direct === 'object'

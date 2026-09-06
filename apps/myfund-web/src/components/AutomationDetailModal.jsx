@@ -8,6 +8,7 @@ import {
   creatorInferredSymbols,
   displayPromptText,
   fromSchedule,
+  hasNotifyChannel,
   humanizeRejectedReason,
   isBuilding,
   isConflictError,
@@ -79,7 +80,10 @@ export default function AutomationDetailModal({
   const canRun = canRunAutomation(row);
   const lockTitle = building ? t('chat.taskBuilding') : !canRun ? t('chat.buildFailed') : undefined;
   const inferredSymbols = creatorInferredSymbols(row);
-  const creatorUnresolved = Array.isArray(row.creator_unresolved) ? row.creator_unresolved : [];
+  const creatorUnresolved = Array.isArray(row.creator_unresolved)
+    ? row.creator_unresolved.filter((item) => item?.field !== 'parameters.通知渠道')
+    : [];
+  const notifyConfigured = hasNotifyChannel(row);
 
   const patchForm = (partial) => setForm((prev) => ({ ...prev, ...partial }));
 
@@ -235,6 +239,13 @@ export default function AutomationDetailModal({
           </section>
         )}
 
+        {!editing && !notifyConfigured && (
+          <section className="auto-notify-warning" role="status">
+            <strong>{t('automations.notifyMissing')}</strong>
+            <span>{t('automations.notifyMissingDetailHint')}</span>
+          </section>
+        )}
+
         {editing ? (
           <div className="form-stack">
             <div className="field-block">
@@ -261,6 +272,9 @@ export default function AutomationDetailModal({
                 }));
               }}
             />
+            {!form.notifyChannel && (
+              <p className="auto-notify-warning">{t('automations.notifyMissingEditHint')}</p>
+            )}
             <div className="field-block">
               <label className="field-label" htmlFor="ad-prompt">{t('automations.prompt')}</label>
               <textarea

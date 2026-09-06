@@ -839,6 +839,9 @@ def _row_to_dict(row) -> dict:
     definition = definition if isinstance(definition, dict) else {}
     stored_symbols = _parse_json(row["symbols"] if "symbols" in keys else "[]", [])
     inferred_symbols = _creator_inferred_symbols(definition, stored_symbols)
+    notify_channel = (
+        (row["notify_channel"] if "notify_channel" in keys else None) or None
+    )
     return {
         "id": row["id"],
         "name": row["name"],
@@ -855,9 +858,8 @@ def _row_to_dict(row) -> dict:
         "approved_at": row["approved_at"] if "approved_at" in keys else None,
         "rejected_reason": row["rejected_reason"] if "rejected_reason" in keys else "",
         "prompt": (row["prompt"] if "prompt" in keys and row["prompt"] is not None else "") or "",
-        "notify_channel": (
-            (row["notify_channel"] if "notify_channel" in keys else None) or None
-        ),
+        "notify_channel": notify_channel,
+        "notify_configured": bool(notify_channel),
         "definition": definition,
         "creator_unresolved": _creator_unresolved(definition),
         "creator_inferred_symbols": inferred_symbols,
@@ -901,7 +903,72 @@ def _row_to_dict(row) -> dict:
 def _creator_unresolved(definition: dict[str, Any]) -> list[dict[str, Any]]:
     draft = definition.get("creator_task_draft")
     raw = draft.get("unresolved") if isinstance(draft, dict) else None
-    return [dict(item) for item in raw or [] if isinstance(item, dict)]
+    items = [dict(item) for item in raw or [] if isinstance(item, dict)]
+    notification = definition.get("notification_config")
+    notification_raw = (
+        notification.get("unresolved") if isinstance(notification, dict) else None
+    )
+    items.extend(
+        dict(item) for item in notification_raw or [] if isinstance(item, dict)
+    )
+    deduped: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        key = (str(item.get("field") or ""), str(item.get("reason") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(item)
+    return deduped
+
+
+def _definition_with_notify_channel(
+    definition: dict[str, Any], notify_channel: str | None
+) -> dict[str, Any]:
+    """Persist notification state and keep Creator's unresolved ledger current."""
+    updated = dict(definition)
+    channel = str(notify_channel or "").strip() or None
+    unresolved_item = {
+        "field": "parameters.通知渠道",
+        "reason": "用户未提供通知渠道",
+        "blocking": False,
+    }
+    updated["notification_config"] = {
+        "channel": channel,
+        "status": "configured" if channel else "unresolved",
+        "unresolved": [] if channel else [unresolved_item],
+    }
+
+    raw_draft = updated.get("creator_task_draft")
+    if not isinstance(raw_draft, dict):
+        return updated
+    draft = dict(raw_draft)
+    parameters = [
+        dict(item)
+        for item in draft.get("parameters") or []
+        if isinstance(item, dict) and item.get("name") != "通知渠道"
+    ]
+    parameters.append(
+        {
+            "name": "通知渠道",
+            "operator": None,
+            "value": channel,
+            "unit": None,
+            "source": "user" if channel else None,
+            "confidence": 1.0 if channel else 0.0,
+        }
+    )
+    unresolved = [
+        dict(item)
+        for item in draft.get("unresolved") or []
+        if isinstance(item, dict) and item.get("field") != "parameters.通知渠道"
+    ]
+    if not channel:
+        unresolved.append(unresolved_item)
+    draft["parameters"] = parameters
+    draft["unresolved"] = unresolved[:128]
+    updated["creator_task_draft"] = draft
+    return updated
 
 
 def _creator_inferred_symbols(
@@ -1133,6 +1200,9 @@ def insert_automation(
         }
     resolved_definition.update(semantics)
     resolved_definition["schema_version"] = 1
+    resolved_definition = _definition_with_notify_channel(
+        resolved_definition, notify_channel
+    )
     resolved_source = str(semantics.get("source") or "custom")
     resolved_template_id = semantics.get("template_id")
     resolved_plugin = semantics.get("plugin")
@@ -2028,6 +2098,9 @@ def patch_automation(
                 assert_transition(current_status, next_status)
             updates["status"] = next_status
 
+        current = _row_to_dict(row)
+        updated_definition = current["definition"]
+        definition_fields: set[str] = set()
         if "symbols" in updates:
             normalized_symbols = [
                 str(item).strip()
@@ -2035,10 +2108,21 @@ def patch_automation(
                 if str(item).strip()
             ]
             updates["symbols"] = normalized_symbols
-            current = _row_to_dict(row)
-            updates["definition"] = _definition_with_symbols(
-                current["definition"], normalized_symbols, task=current
+            updated_definition = _definition_with_symbols(
+                updated_definition, normalized_symbols, task=current
             )
+            definition_fields.update(
+                {"universe", "data_plan", "creator_inferred_symbols"}
+            )
+        if "notify_channel" in updates:
+            updated_definition = _definition_with_notify_channel(
+                updated_definition, updates["notify_channel"]
+            )
+            definition_fields.update(
+                {"notification_config", "creator_task_draft"}
+            )
+        if definition_fields:
+            updates["definition"] = updated_definition
 
         set_sql, values = [], []
         for key, val in updates.items():
@@ -2061,7 +2145,10 @@ def patch_automation(
         from .strategy_platform import sync_automation_strategy_from_task
 
         if sync_automation_strategy_from_task(
-            conn, row, changed_fields=set(updates)
+            conn,
+            row,
+            changed_fields=set(updates),
+            definition_fields=definition_fields,
         ) is not None:
             row = conn.execute(
                 "SELECT * FROM automation_task WHERE id = ?", (task_id,)

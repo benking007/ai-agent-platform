@@ -386,6 +386,29 @@
   line-height: 1.6;
 }
 
+.auto-notify-warning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -4px 0 8px;
+  color: var(--gold-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+section.auto-notify-warning {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--gold-fg) 28%, transparent);
+  border-radius: 10px;
+  background: var(--gold-bg);
+}
+
+.auto-notify-warning.is-compact {
+  margin: 8px 0 0;
+  font-weight: 600;
+}
+
 .auto-prompt-view,
 .auto-prompt-edit {
   display: flex;

@@ -1414,6 +1414,7 @@ class NotifyDecisionTests(unittest.TestCase):
         )
         self.assertEqual(created.status_code, 201, created.text)
         self.assertEqual(created.json()["notify_channel"], "email")
+        self.assertTrue(created.json()["notify_configured"])
         tid = activate_created(created.json())["id"]
         got = self.client.get(f"/api/automations/{tid}", headers=self.headers)
         self.assertEqual(got.json()["notify_channel"], "email")
@@ -1448,6 +1449,53 @@ class NotifyDecisionTests(unittest.TestCase):
         self.assertEqual(legal_unbound.status_code, 201, legal_unbound.text)
         self.assertEqual(legal_unbound.json()["notify_channel"], "qq")
         activate_created(legal_unbound.json())
+
+        missing = post_automation_ready(
+            self.client,
+            self.headers,
+            {
+                "name": "未配置通知",
+                "task_type": "W6_SCHEDULED_REPORT",
+                "schedule_type": "daily",
+                "schedule_value": "08:30",
+                "prompt": "## 目标\n测\n## 任务内容\nx\n## 自检方式\ny\n## 输出约束\nz",
+            },
+        )
+        self.assertEqual(missing.status_code, 201, missing.text)
+        missing_body = missing.json()
+        self.assertFalse(missing_body["notify_configured"])
+        self.assertIn(
+            "parameters.通知渠道",
+            {item["field"] for item in missing_body["creator_unresolved"]},
+        )
+        missing_id = activate_created(missing_body)["id"]
+        configured = self.client.patch(
+            f"/api/automations/{missing_id}",
+            headers=self.headers,
+            json={"notify_channel": "email"},
+        )
+        self.assertEqual(configured.status_code, 200, configured.text)
+        self.assertTrue(configured.json()["notify_configured"])
+        self.assertNotIn(
+            "parameters.通知渠道",
+            {item["field"] for item in configured.json()["creator_unresolved"]},
+        )
+        self.assertEqual(
+            configured.json()["definition"]["notification_config"]["status"],
+            "configured",
+        )
+
+        cleared = self.client.patch(
+            f"/api/automations/{missing_id}",
+            headers=self.headers,
+            json={"notify_channel": None},
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertFalse(cleared.json()["notify_configured"])
+        self.assertIn(
+            "parameters.通知渠道",
+            {item["field"] for item in cleared.json()["creator_unresolved"]},
+        )
 
         bad = post_automation_ready(
             self.client,
@@ -1511,7 +1559,7 @@ class NotifyDecisionTests(unittest.TestCase):
         )
         self.assertEqual(created.status_code, 201, created.text)
         out = run_automation_task(activate_created(created.json())["id"], "manual")
-        self.assertEqual(out["status"], "success")
+        self.assertEqual(out["status"], "success", out)
         self.assertEqual(mock_send.call_count, 1)
         args, kwargs = mock_send.call_args
         self.assertEqual(kwargs.get("task_notify_channel"), "email")

@@ -42,7 +42,7 @@ export default function NotifyChannelSelect({
           disabled={disabled}
           onChange={(e) => onChange?.(e.target.value)}
         >
-          <option value="">{t('common.default')}</option>
+          <option value="">{t('automations.notifyNotConfiguredOption')}</option>
           {options.map((opt) => (
             <option key={opt.value} value={opt.value}>{opt.label}</option>
           ))}

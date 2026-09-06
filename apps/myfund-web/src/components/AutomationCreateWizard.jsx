@@ -270,6 +270,9 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
                 disabled={saving}
                 onChange={(next) => setNotifyChannel(next || '')}
               />
+              {!notifyChannel && (
+                <p className="auto-notify-warning">{t('automations.notifyMissingCreateHint')}</p>
+              )}
               <ScheduleFields
                 planType={planType}
                 setPlanType={setPlanType}
