@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dictionaries } from './i18n.js';
 import {
+  FEEDBACK_COMMENT_MAX_LENGTH,
+  buildFeedbackPayload,
+  canSubmitFeedback,
+  findRunFeedback,
+  normalizeFeedbackEnvelope,
+} from './automationFeedback.js';
+import {
   ANALYSIS_KIND,
   ART_COLLAPSED_KEY,
   ART_KIND_TAB_KEY,
@@ -387,5 +394,56 @@ describe('artifact crumbs', () => {
     assert.match(src, /common\.collapseDirectory/);
     assert.doesNotMatch(src, /if \(!selected\?\.path\) return \[\{ label: t\('artifacts\.title'\)/);
     assert.match(css, /\.art-header \.page-title \{\s*margin: 0;/);
+  });
+});
+
+describe('automation report feedback', () => {
+  it('normalizes task preferences and resolves the current run feedback', () => {
+    const normalized = normalizeFeedbackEnvelope({
+      recent: [
+        { id: 2, run_id: 12, helpful: true, comment: '多关注白银' },
+        { id: 1, run_id: 11, helpful: false, comment: '更关注风险' },
+      ],
+      feedback_preferences: ['多关注白银', ' 多关注白银 ', '更关注风险'],
+      aggregate: { total: 2, helpful_count: 1 },
+    });
+    assert.deepEqual(normalized.preferences, ['多关注白银', '更关注风险']);
+    assert.equal(findRunFeedback(normalized.recent, '12').id, 2);
+    assert.equal(findRunFeedback(normalized.recent, 99), null);
+  });
+
+  it('builds a bounded rating + one-line follow-up payload', () => {
+    assert.deepEqual(buildFeedbackPayload(true, '  多关注白银  '), {
+      helpful: true,
+      comment: '多关注白银',
+    });
+    assert.equal(
+      buildFeedbackPayload(null, '银'.repeat(800)).comment.length,
+      FEEDBACK_COMMENT_MAX_LENGTH,
+    );
+    assert.equal(canSubmitFeedback(null, '  '), false);
+    assert.equal(canSubmitFeedback(false, ''), true);
+  });
+
+  it('renders the shared card below both report surfaces and exposes task preferences', () => {
+    const component = readFileSync(new URL('../components/AutomationFeedback.jsx', import.meta.url), 'utf8');
+    const artifacts = readFileSync(new URL('../pages/Artifacts.jsx', import.meta.url), 'utf8');
+    const runDetail = readFileSync(new URL('../components/AutomationRunDetailModal.jsx', import.meta.url), 'utf8');
+    const taskDetail = readFileSync(new URL('../components/AutomationDetailModal.jsx', import.meta.url), 'utf8');
+    const api = readFileSync(new URL('../api/client.js', import.meta.url), 'utf8');
+    const css = readFileSync(new URL('../styles/components.css', import.meta.url), 'utf8');
+
+    assert.match(component, /automationFeedback\.helpful/);
+    assert.match(component, /automationFeedback\.unhelpful/);
+    assert.match(component, /automationFeedback\.followUp/);
+    assert.match(component, /api\.submitFeedback/);
+    assert.match(artifacts, /<AutomationFeedback/);
+    assert.match(runDetail, /<AutomationFeedback/);
+    assert.match(taskDetail, /feedbackPreferences\.map/);
+    assert.match(api, /runs\/\$\{encodeURIComponent\(runId\)\}\/feedback/);
+    assert.match(css, /\.automation-feedback/);
+    assert.equal(dictionaries.zh['automationFeedback.helpful'], '有用');
+    assert.equal(dictionaries.zh['automationFeedback.unhelpful'], '无用');
+    assert.ok(dictionaries.en['automationFeedback.saved']);
   });
 });

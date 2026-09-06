@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import AppShell from '../components/AppShell.jsx';
+import AutomationFeedback from '../components/AutomationFeedback.jsx';
 import RunConfirmCard from '../components/RunConfirmCard.jsx';
 import RunProposalCard from '../components/RunProposalCard.jsx';
 import { RunFixSchedulerButton, RunWarningBadge, RunWarningText } from '../components/RunWarningMark.jsx';
@@ -872,6 +873,13 @@ export default function Artifacts() {
                       <div className="art-preview-empty art-preview-error">{error}</div>
                     ) : null}
                   </div>
+                  {confirmRun?.task_id != null && confirmRun?.id != null && (
+                    <AutomationFeedback
+                      api={automationsApi}
+                      taskId={confirmRun.task_id}
+                      runId={confirmRun.id}
+                    />
+                  )}
                 </div>
               </>
             )}

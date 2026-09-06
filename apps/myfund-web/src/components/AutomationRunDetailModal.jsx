@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useTranslation } from '../lib/i18n.js';
+import AutomationFeedback from './AutomationFeedback.jsx';
 
 function asText(value) {
   if (value == null) return '';
@@ -207,6 +208,12 @@ export default function AutomationRunDetailModal({
                 <div className="empty-state">{t('automations.runNoWorkspace')}</div>
               )}
             </section>
+
+            <AutomationFeedback
+              api={api}
+              taskId={detail?.run?.task_id}
+              runId={detail?.run?.run_id}
+            />
 
             <section className="auto-run-section">
               <div className="auto-run-section-head">

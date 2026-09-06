@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import config
 from .artifacts import write_artifact  # 兼容旧测试/外部 patch；统一管线不再调用
+from .automation_feedback import combine_feedback_context, load_task_feedback_context
 from .automation_prompt_context import (
     build_execution_context,
     enrich_execution_context,
@@ -1684,7 +1685,10 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             current_run_id=current_run_id,
             current_run_root=run_root,
         ),
-        user_feedback=extract_user_feedback(task, pkg),
+        user_feedback=combine_feedback_context(
+            extract_user_feedback(task, pkg),
+            load_task_feedback_context(task_id=task_id, user_id=uid),
+        ),
     )
     pkg_dir = str(pkg.get("_dir") or "")
     # timeout 统一执行侧 DEFAULT_TIMEOUT_SEC（300），不读构建物 pkg.timeout_sec

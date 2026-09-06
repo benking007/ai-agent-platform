@@ -6,6 +6,8 @@
 - GET    /api/automations/runs               执行记录分页
 - GET    /api/automations/runs/lookup        按 run_id / output_name 查本人 run
 - GET    /api/automations/runs/{run_id}/strategy 查看本人 run 的不可变策略快照
+- POST   /api/automations/runs/{run_id}/feedback 提交/更新本人报告反馈
+- GET    /api/automations/{id}/feedback         最近反馈、聚合与显式偏好
 - DELETE /api/automations/runs/{run_id}      删除记录（不动产物）
 - POST   /api/automations/runs/{run_id}/confirm 确认 waiting_user（可选 rerun）
 - POST   /api/automations/runs/{run_id}/proposal 采纳/忽略 waiting_proposal
@@ -477,6 +479,22 @@ class FixScriptBody(BaseModel):
     """可选指定某次 run；默认取该任务最近一次 run 的 warning。"""
 
     run_id: Optional[int] = None
+
+
+class AutomationFeedbackCreate(BaseModel):
+    """A rating, a one-sentence follow-up, or both."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    helpful: Optional[StrictBool] = None
+    comment: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def require_feedback(self):
+        self.comment = self.comment.strip()
+        if self.helpful is None and not self.comment:
+            raise ValueError("请选择有用/无用，或填写一句话追问")
+        return self
 
 
 SUPPLEMENT_QUESTION = "【补充】"
@@ -1476,6 +1494,59 @@ def lookup_run(
     return {"run": _run_row_to_api(row)}
 
 
+@router.post("/runs/{run_id}/feedback")
+def submit_run_feedback(
+    run_id: int,
+    body: AutomationFeedbackCreate,
+    user: dict = Depends(get_current_user),
+):
+    """Create/update feedback for one report run owned by the current user."""
+    from .automation_feedback import list_task_feedback, save_task_feedback
+
+    user_id = int(user["id"])
+    with get_conn() as conn:
+        run = conn.execute(
+            "SELECT r.task_id FROM automation_run r "
+            "JOIN automation_task t ON t.id = r.task_id "
+            "WHERE r.id = ? AND r.user_id = ? AND t.user_id = ?",
+            (run_id, user_id, user_id),
+        ).fetchone()
+        if run is None or run["task_id"] is None:
+            raise HTTPException(status_code=404, detail="执行记录不存在")
+        task_id = int(run["task_id"])
+        feedback, created = save_task_feedback(
+            conn,
+            task_id=task_id,
+            run_id=run_id,
+            user_id=user_id,
+            helpful=body.helpful,
+            comment=body.comment,
+        )
+        summary = list_task_feedback(
+            conn, task_id=task_id, user_id=user_id, limit=20
+        )
+    return {"feedback": feedback, "created": created, **summary}
+
+
+@router.get("/{task_id}/feedback")
+def get_task_feedback(
+    task_id: int,
+    limit: int = Query(default=20, ge=1, le=100),
+    user: dict = Depends(get_current_user),
+):
+    """Return current user's recent feedback and aggregate for one owned task."""
+    from .automation_feedback import list_task_feedback
+
+    with get_conn() as conn:
+        _get_task_or_404(conn, task_id, int(user["id"]))
+        return list_task_feedback(
+            conn,
+            task_id=task_id,
+            user_id=int(user["id"]),
+            limit=limit,
+        )
+
+
 @router.get("/runs/{run_id}/strategy")
 def get_run_strategy(run_id: int, user: dict = Depends(get_current_user)):
     """返回本次执行冻结的策略与执行计划，用于审计、比较和未来重放。"""
@@ -2055,7 +2126,16 @@ def get_automation(task_id: int, user: dict = Depends(get_current_user)):
     with get_conn() as conn:
         row = _get_task_or_404(conn, task_id, user["id"])
         _raise_if_building(row)
-    return _row_to_dict(row)
+        from .automation_feedback import list_task_feedback
+
+        feedback = list_task_feedback(
+            conn, task_id=task_id, user_id=int(user["id"]), limit=20
+        )
+    return {
+        **_row_to_dict(row),
+        "feedback_preferences": feedback["feedback_preferences"],
+        "feedback_aggregate": feedback["aggregate"],
+    }
 
 
 @router.get("/{task_id}/versions")

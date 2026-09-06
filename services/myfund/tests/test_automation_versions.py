@@ -1,4 +1,4 @@
-"""P2-A6 automation definition/task.json versioning regression tests."""
+"""P2 A6/B2/E2 automation versioning and feedback-loop regressions."""
 
 from __future__ import annotations
 
@@ -20,12 +20,20 @@ from fastapi import HTTPException  # noqa: E402
 
 from app.agent_prompts import AUTOMATION_PARENT_SYNTHESIS_PROMPT  # noqa: E402
 from app.automation import (  # noqa: E402
+    AutomationFeedbackCreate,
     AutomationPatch,
     AutomationRollback,
+    get_automation,
+    get_task_feedback,
     insert_automation,
     list_automation_versions,
     patch_automation,
     rollback_automation,
+    submit_run_feedback,
+)
+from app.automation_feedback import (  # noqa: E402
+    extract_feedback_preferences,
+    load_task_feedback_context,
 )
 from app.automation_prompt_context import (  # noqa: E402
     append_bounded_execution_context,
@@ -119,6 +127,29 @@ class AutomationVersionTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(int(row["definition_version"]), 1)
         return {**task, "definition_version": 1, "status": "active"}
+
+    def _feedback_task_and_run(self) -> tuple[dict, int]:
+        task = insert_automation(
+            self.user_id,
+            name="金银反馈任务",
+            description="跟踪金银报告",
+            task_type="W6_SCHEDULED_REPORT",
+            schedule_type="daily",
+            schedule_value="18:00",
+            status="active",
+            prompt="输出金银报告",
+            definition={"params": {"topic": "金银"}},
+        )
+        with get_conn() as conn:
+            run_id = int(
+                conn.execute(
+                    "INSERT INTO automation_run "
+                    "(task_id, user_id, task_name, status, trigger) "
+                    "VALUES (?, ?, ?, 'success', 'manual')",
+                    (task["id"], self.user_id, task["name"]),
+                ).lastrowid
+            )
+        return task, run_id
 
     def test_edit_rollback_appends_version_and_execution_uses_v1_contract(self):
         task = self._built_task()
@@ -312,11 +343,109 @@ class AutomationVersionTests(unittest.TestCase):
         with get_conn() as conn:
             self.assertIn("definition_version", table_columns(conn, "automation_task"))
             self.assertTrue(table_columns(conn, "automation_task_version"))
+            self.assertTrue(table_columns(conn, "automation_task_feedback"))
         from app.main import app
 
         paths = set(app.openapi()["paths"])
         self.assertIn("/api/automations/{task_id}/versions", paths)
         self.assertIn("/api/automations/{task_id}/rollback", paths)
+        self.assertIn("/api/automations/{task_id}/feedback", paths)
+        self.assertIn("/api/automations/runs/{run_id}/feedback", paths)
+
+    def test_feedback_create_update_aggregate_and_user_isolation(self):
+        task, run_id = self._feedback_task_and_run()
+        version_before = int(task["definition_version"])
+
+        created = submit_run_feedback(
+            run_id,
+            AutomationFeedbackCreate(
+                helpful=True,
+                comment="下次多关注白银；结论部分更关注风险",
+            ),
+            self.user,
+        )
+        self.assertTrue(created["created"])
+        self.assertEqual(created["aggregate"]["total"], 1)
+        self.assertEqual(created["aggregate"]["helpful_count"], 1)
+        self.assertEqual(
+            created["feedback_preferences"],
+            ["下次多关注白银", "结论部分更关注风险"],
+        )
+
+        updated = submit_run_feedback(
+            run_id,
+            AutomationFeedbackCreate(helpful=False, comment="以后重点分析回撤风险"),
+            self.user,
+        )
+        self.assertFalse(updated["created"])
+        self.assertEqual(updated["aggregate"]["total"], 1)
+        self.assertEqual(updated["aggregate"]["helpful_count"], 0)
+        self.assertEqual(updated["aggregate"]["unhelpful_count"], 1)
+        self.assertEqual(updated["feedback_preferences"], ["以后重点分析回撤风险"])
+
+        detail = get_automation(task["id"], self.user)
+        self.assertEqual(detail["feedback_preferences"], ["以后重点分析回撤风险"])
+        self.assertEqual(detail["definition_version"], version_before)
+
+        with get_conn() as conn:
+            other_id = int(
+                conn.execute(
+                    "INSERT INTO user (username, password_hash) VALUES (?, ?)",
+                    (f"feedback_other_{uuid.uuid4().hex}", "x"),
+                ).lastrowid
+            )
+        other = {"id": other_id, "username": "feedback-other"}
+        with self.assertRaises(HTTPException) as hidden_read:
+            get_task_feedback(task["id"], limit=20, user=other)
+        self.assertEqual(hidden_read.exception.status_code, 404)
+        with self.assertRaises(HTTPException) as hidden_write:
+            submit_run_feedback(
+                run_id,
+                AutomationFeedbackCreate(helpful=True),
+                other,
+            )
+        self.assertEqual(hidden_write.exception.status_code, 404)
+
+    def test_explicit_preferences_are_conservative_and_feed_b2_slot(self):
+        self.assertEqual(
+            extract_feedback_preferences("内容很丰富。多关注白银！更关注风险"),
+            ["多关注白银", "更关注风险"],
+        )
+        self.assertEqual(extract_feedback_preferences("内容很丰富，数据可信"), [])
+
+        task, run_id = self._feedback_task_and_run()
+        submit_run_feedback(
+            run_id,
+            AutomationFeedbackCreate(
+                helpful=True,
+                comment="下次多关注白银，并说明来源时间",
+            ),
+            self.user,
+        )
+        persisted = load_task_feedback_context(task_id=task["id"], user_id=self.user_id)
+        self.assertIn(f"run_id={run_id}", persisted)
+        self.assertIn("来源：用户报告反馈", persisted)
+        self.assertIn("下次多关注白银", persisted)
+
+        runtime = {
+            "run_date": "2026-09-07",
+            "timezone": "Asia/Shanghai",
+            "window_start": "2026-09-07T00:00:00+08:00",
+            "window_end": "2026-09-07T18:00:00+08:00",
+        }
+        base = "# 报告任务\n" + ("保持分析角度自由，仅约束输出结构。" * 500)
+        mocked_next_run_prompt = append_bounded_execution_context(
+            base,
+            build_execution_context(
+                run_context=runtime,
+                user_feedback=persisted,
+            ),
+            stage="finalize",
+            fixed_prefix=AUTOMATION_PARENT_SYNTHESIS_PROMPT,
+        )
+        self.assertIn("用户反馈（偏好约束，非事实）", mocked_next_run_prompt)
+        self.assertIn("下次多关注白银", mocked_next_run_prompt)
+        self.assertIn(f"run_id={run_id}", mocked_next_run_prompt)
 
 
 if __name__ == "__main__":

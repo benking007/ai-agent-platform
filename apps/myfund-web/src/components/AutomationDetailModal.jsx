@@ -19,6 +19,7 @@ import {
   toSchedule,
 } from '../lib/automationUtils.js';
 import { appendChannelHint, normalizeNotifyChannel, platformDisplayName } from '../lib/channelUtils.js';
+import { normalizeFeedbackEnvelope } from '../lib/automationFeedback.js';
 import { useTranslation } from '../lib/i18n.js';
 import NotifyChannelSelect from './NotifyChannelSelect.jsx';
 import ScheduleFields from './ScheduleFields.jsx';
@@ -54,6 +55,7 @@ export default function AutomationDetailModal({
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [versionsError, setVersionsError] = useState('');
   const [rollingBack, setRollingBack] = useState(null);
+  const [feedbackPreferences, setFeedbackPreferences] = useState([]);
 
   useEffect(() => {
     if (!open) return;
@@ -64,6 +66,7 @@ export default function AutomationDetailModal({
     setRunning(false);
     setConfirmingSymbols(false);
     setRollingBack(null);
+    setFeedbackPreferences([]);
     setCurrentVersion(Number(row?.definition_version || 0));
   }, [open, row]);
 
@@ -89,6 +92,21 @@ export default function AutomationDetailModal({
       active = false;
     };
   }, [open, row?.id, row?.definition_version]);
+
+  useEffect(() => {
+    if (!open || !row?.id) return undefined;
+    let active = true;
+    automationsApi.feedback(row.id, 20)
+      .then((data) => {
+        if (active) setFeedbackPreferences(normalizeFeedbackEnvelope(data).preferences);
+      })
+      .catch(() => {
+        if (active) setFeedbackPreferences([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, row?.id]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -375,6 +393,20 @@ export default function AutomationDetailModal({
               <div className="summary-value">{scheduleText(row, t)}</div>
             </div>
           </>
+        )}
+
+        {!editing && (
+          feedbackPreferences.length > 0 && (
+            <section className="auto-feedback-preference-summary">
+              <strong>{t('automationFeedback.preferencesTitle')}</strong>
+              <p>{t('automationFeedback.preferencesHint')}</p>
+              <div className="automation-feedback-preferences">
+                {feedbackPreferences.map((preference) => (
+                  <span key={preference}>{preference}</span>
+                ))}
+              </div>
+            </section>
+          )
         )}
 
         {!editing && (

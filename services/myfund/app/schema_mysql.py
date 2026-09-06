@@ -46,6 +46,7 @@ MYSQL_TABLES = [
     "user_memory",
     "automation_confirm",
     "strategy_evaluation",
+    "automation_task_feedback",
     "automation_run",
     "strategy_binding",
     "automation_task_version",
@@ -435,6 +436,25 @@ CREATE TABLE IF NOT EXISTS automation_run (
     KEY idx_automation_run_task (task_id),
     KEY idx_automation_run_user (user_id),
     KEY idx_automation_run_strategy (strategy_id, strategy_revision_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS automation_task_feedback (
+    id         BIGINT NOT NULL AUTO_INCREMENT,
+    task_id    BIGINT NOT NULL,
+    run_id     BIGINT NOT NULL,
+    user_id    BIGINT NOT NULL,
+    helpful    TINYINT(1) NULL CHECK (helpful IN (0, 1)),
+    comment    TEXT NOT NULL,
+    created_at {TS},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_automation_task_feedback_run_user (user_id, run_id),
+    KEY idx_automation_task_feedback_task (user_id, task_id, id),
+    CONSTRAINT fk_automation_task_feedback_task
+        FOREIGN KEY (task_id) REFERENCES automation_task(id) ON DELETE CASCADE,
+    CONSTRAINT fk_automation_task_feedback_run
+        FOREIGN KEY (run_id) REFERENCES automation_run(id) ON DELETE CASCADE,
+    CONSTRAINT fk_automation_task_feedback_user
+        FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS strategy_evaluation (

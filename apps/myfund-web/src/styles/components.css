@@ -4102,3 +4102,131 @@ body.sidebar-drawer-open {
 @media (prefers-reduced-motion: reduce) {
   .route-loading-spinner { animation: none; }
 }
+
+/* E2 report feedback: shared by artifact preview and automation run details. */
+.automation-feedback,
+.auto-feedback-preference-summary {
+  width: calc(100% - 40px);
+  max-width: 760px;
+  box-sizing: border-box;
+  margin: 16px auto 20px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--sidebar);
+}
+
+.auto-run-detail-body > .automation-feedback,
+.auto-detail-modal .auto-feedback-preference-summary {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+}
+
+.auto-detail-modal .auto-feedback-preference-summary {
+  margin-top: 20px;
+}
+
+.automation-feedback.is-submitted {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-main);
+}
+
+.automation-feedback.is-submitted > span,
+.automation-feedback-head p,
+.auto-feedback-preference-summary p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.automation-feedback-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.automation-feedback-rating {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.automation-feedback-rating button {
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-sub);
+  background: var(--card-bg);
+  cursor: pointer;
+}
+
+.automation-feedback-rating button.is-on {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.automation-feedback-comment {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.automation-feedback-comment input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 38px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--text-main);
+  background: var(--input-bg);
+}
+
+.automation-feedback-comment .btn-primary {
+  min-width: 76px;
+}
+
+.automation-feedback-error {
+  margin-top: 8px;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.automation-feedback-preferences {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.automation-feedback-preferences span {
+  padding: 4px 9px;
+  border-radius: 999px;
+  color: var(--primary);
+  background: var(--primary-soft);
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .automation-feedback-head,
+  .automation-feedback-comment {
+    flex-direction: column;
+  }
+
+  .automation-feedback-rating,
+  .automation-feedback-comment .btn-primary {
+    width: 100%;
+  }
+
+  .automation-feedback-rating button {
+    flex: 1;
+  }
+}

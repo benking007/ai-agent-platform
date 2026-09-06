@@ -1320,6 +1320,17 @@ const zh = {
   'automations.runFileLoadFailed': '文件读取失败',
   'automations.runNoPlan': '没有编排计划',
   'automations.runNoChildren': '没有子代理记录',
+  'automationFeedback.title': '这份报告有用吗？',
+  'automationFeedback.hint': '补充一句话追问或偏好，会在该任务下次执行时参考。',
+  'automationFeedback.helpful': '有用',
+  'automationFeedback.unhelpful': '无用',
+  'automationFeedback.followUp': '一句话追问',
+  'automationFeedback.placeholder': '一句话追问，例如：多关注白银、或更关注风险',
+  'automationFeedback.saved': '反馈已记录',
+  'automationFeedback.savedHint': '该反馈会作为偏好约束注入下次执行，不会改写任务定义。',
+  'automationFeedback.failed': '反馈提交失败',
+  'automationFeedback.preferencesTitle': '报告反馈偏好',
+  'automationFeedback.preferencesHint': '以下偏好来自历史报告反馈，将用于后续运行。',
 };
 
 const en = {
@@ -2031,6 +2042,17 @@ const en = {
   'automations.runFileLoadFailed': 'Could not read file',
   'automations.runNoPlan': 'No orchestration plan',
   'automations.runNoChildren': 'No child-agent records',
+  'automationFeedback.title': 'Was this report useful?',
+  'automationFeedback.hint': 'Add one follow-up or preference for the next run of this task.',
+  'automationFeedback.helpful': 'Useful',
+  'automationFeedback.unhelpful': 'Not useful',
+  'automationFeedback.followUp': 'One-line follow-up',
+  'automationFeedback.placeholder': 'For example: focus more on silver or emphasize risk',
+  'automationFeedback.saved': 'Feedback saved',
+  'automationFeedback.savedHint': 'It will guide the next run without changing the task definition.',
+  'automationFeedback.failed': 'Could not submit feedback',
+  'automationFeedback.preferencesTitle': 'Report feedback preferences',
+  'automationFeedback.preferencesHint': 'These preferences came from prior report feedback and guide future runs.',
 };
 
 export const dictionaries = { zh, en };

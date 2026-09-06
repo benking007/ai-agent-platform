@@ -836,6 +836,13 @@ export const automationsApi = {
       expected_current_version: expectedCurrentVersion,
     },
   ),
+  feedback: (id, limit = 20) => api.get(
+    `/automations/${encodeURIComponent(id)}/feedback?limit=${encodeURIComponent(limit)}`,
+  ),
+  submitFeedback: (runId, payload) => api.post(
+    `/automations/runs/${encodeURIComponent(runId)}/feedback`,
+    payload,
+  ),
   confirmInferredSymbols: (id) => api.post(`/automations/${id}/confirm-inferred-symbols`, {}),
   remove: (id) => api.del(`/automations/${id}`),
   approve: (id) => api.post(`/automations/${id}/approve`, {}),

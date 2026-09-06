@@ -372,6 +372,20 @@ CREATE INDEX IF NOT EXISTS idx_automation_run_user ON automation_run(user_id);
 CREATE INDEX IF NOT EXISTS idx_automation_run_strategy
     ON automation_run(strategy_id, strategy_revision_id);
 
+-- E2：报告反馈属于运行偏好，不进入任务定义/版本账本。
+CREATE TABLE IF NOT EXISTS automation_task_feedback (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id    INTEGER NOT NULL REFERENCES automation_task(id) ON DELETE CASCADE,
+    run_id     INTEGER NOT NULL REFERENCES automation_run(id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    helpful    INTEGER CHECK (helpful IN (0, 1)),
+    comment    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, run_id)
+);
+CREATE INDEX IF NOT EXISTS idx_automation_task_feedback_task
+    ON automation_task_feedback(user_id, task_id, id);
+
 CREATE TABLE IF NOT EXISTS strategy_evaluation (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id              INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
