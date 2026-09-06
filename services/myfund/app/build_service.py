@@ -88,15 +88,35 @@ def _write_active(
     task_id: int, prompt: str, *, definition: Optional[dict[str, Any]] = None
 ) -> None:
     with get_conn() as conn:
+        task = conn.execute(
+            "SELECT * FROM automation_task WHERE id = ? AND status = 'building'",
+            (int(task_id),),
+        ).fetchone()
+        if task is None:
+            return
+        from .automation_versions import (
+            ensure_initial_automation_task_version,
+            record_automation_task_version,
+        )
+
+        user_id = int(task["user_id"])
+        keys = task.keys() if hasattr(task, "keys") else []
+        current_version = (
+            int(task["definition_version"] or 0)
+            if "definition_version" in keys
+            else 0
+        )
+        if current_version > 0:
+            ensure_initial_automation_task_version(conn, task_id, user_id)
         extra = _clear_started_sql(conn)
         if definition is None:
-            conn.execute(
+            changed = conn.execute(
                 "UPDATE automation_task SET status = 'active', enabled = 1, prompt = ?, "
                 f"rejected_reason = ''{extra} WHERE id = ? AND status = 'building'",
                 (prompt, int(task_id)),
             )
         else:
-            conn.execute(
+            changed = conn.execute(
                 "UPDATE automation_task SET status = 'active', enabled = 1, prompt = ?, "
                 f"definition = ?, rejected_reason = ''{extra} "
                 "WHERE id = ? AND status = 'building'",
@@ -105,6 +125,39 @@ def _write_active(
                     json.dumps(definition, ensure_ascii=False),
                     int(task_id),
                 ),
+            )
+        if int(changed.rowcount or 0) != 1:
+            return
+        task = conn.execute(
+            "SELECT * FROM automation_task WHERE id = ?", (int(task_id),)
+        ).fetchone()
+        from .strategy_platform import sync_automation_strategy_from_task
+
+        definition_fields = set(definition or {})
+        if sync_automation_strategy_from_task(
+            conn,
+            task,
+            changed_fields={"status", "enabled", "prompt"},
+            definition_fields=definition_fields,
+        ) is not None:
+            task = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ?", (int(task_id),)
+            ).fetchone()
+        if current_version == 0:
+            ensure_initial_automation_task_version(
+                conn,
+                task_id,
+                user_id,
+                created_by="automation_build",
+                change_note="任务首次构建成功",
+            )
+        else:
+            record_automation_task_version(
+                conn,
+                task_id,
+                user_id,
+                created_by="automation_build",
+                change_note="任务构建成功",
             )
 
 

@@ -20,6 +20,8 @@
 - POST   /api/automations/{id}/approve       pending_approval → building（异步构建）
 - POST   /api/automations/{id}/reject        pending_approval → rejected
 - POST   /api/automations/{id}/rebuild       failed → building（重新构建）
+- GET    /api/automations/{id}/versions      定义/task.json 版本历史
+- POST   /api/automations/{id}/rollback      回滚并追加一个新版本
 
 校验：task_type 接受任意非空、最长 64 字符的分类标签；schedule_type 仍为枚举。
 enabled 只接受 true/false（StrictBool，字符串 "true"/数字 1 一律 422）；
@@ -428,6 +430,12 @@ class AutomationPatch(BaseModel):
         if not text:
             raise ValueError("task_type 不能为空")
         return text
+
+
+class AutomationRollback(BaseModel):
+    version: int = Field(ge=1)
+    expected_current_version: Optional[int] = Field(default=None, ge=1)
+    change_note: str = Field(default="", max_length=2048)
 
 
 class GenerateBody(BaseModel):
@@ -894,6 +902,11 @@ def _row_to_dict(row) -> dict:
             row["strategy_revision_id"] if "strategy_revision_id" in keys else None
         ),
         "portfolio_id": row["portfolio_id"] if "portfolio_id" in keys else None,
+        "definition_version": (
+            int(row["definition_version"] or 0)
+            if "definition_version" in keys
+            else 0
+        ),
         "strategy_schema_version": STRATEGY_SNAPSHOT_SCHEMA_VERSION,
         "strategy_definition_hash": strategy_definition_fingerprint(task),
         "created_at": row["created_at"],
@@ -1245,6 +1258,18 @@ def insert_automation(
             row = conn.execute(
                 "SELECT * FROM automation_task WHERE id = ?", (cur.lastrowid,)
             ).fetchone()
+        from .automation_versions import ensure_initial_automation_task_version
+
+        if resolved != "building":
+            ensure_initial_automation_task_version(
+                conn,
+                int(cur.lastrowid),
+                int(user_id),
+                created_by=f"user:{int(user_id)}",
+            )
+        row = conn.execute(
+            "SELECT * FROM automation_task WHERE id = ?", (cur.lastrowid,)
+        ).fetchone()
     return _row_to_dict(row)
 
 
@@ -1639,6 +1664,14 @@ def decide_run_proposal(
 
         if task is not None:
             _raise_if_building(task)
+            from .automation_versions import (
+                ensure_initial_automation_task_version,
+                record_automation_task_version,
+            )
+
+            ensure_initial_automation_task_version(
+                conn, int(task["id"]), int(user["id"])
+            )
             current_definition = hydrate_task_definition(task).get("definition") or {}
             next_definition = {**current_definition, **fields["definition"]}
             next_semantics = normalize_task_semantics(next_definition)
@@ -1662,6 +1695,37 @@ def decide_run_proposal(
                     int(task["id"]),
                     user["id"],
                 ),
+            )
+            refreshed = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ? AND user_id = ?",
+                (int(task["id"]), user["id"]),
+            ).fetchone()
+            from .strategy_platform import sync_automation_strategy_from_task
+
+            definition_fields = set(next_definition)
+            sync_automation_strategy_from_task(
+                conn,
+                refreshed,
+                changed_fields={
+                    "name",
+                    "description",
+                    "task_type",
+                    "schedule_type",
+                    "schedule_value",
+                    "symbols",
+                    "timezone",
+                    "source",
+                    "template_id",
+                    "plugin",
+                },
+                definition_fields=definition_fields,
+            )
+            record_automation_task_version(
+                conn,
+                int(task["id"]),
+                int(user["id"]),
+                created_by=f"user:{int(user['id'])}",
+                change_note="采纳运行提案",
             )
             conn.execute(
                 "UPDATE automation_run SET status = 'confirmed', "
@@ -1766,6 +1830,11 @@ def fix_task_script_api(  # pylint: disable=import-outside-toplevel,too-many-ret
     try:
         with get_conn() as conn:
             _get_task_or_404(conn, task_id, user["id"])
+            from .automation_versions import ensure_initial_automation_task_version
+
+            ensure_initial_automation_task_version(
+                conn, task_id, int(user["id"])
+            )
             run_id = body.run_id if body is not None else None
             if run_id is not None:
                 row = conn.execute(
@@ -1794,6 +1863,18 @@ def fix_task_script_api(  # pylint: disable=import-outside-toplevel,too-many-ret
                 status_code=500,
                 detail=str(result.get("error") or "修复失败"),
             )
+        with get_conn() as conn:
+            from .automation_versions import record_automation_task_version
+
+            version = record_automation_task_version(
+                conn,
+                task_id,
+                int(user["id"]),
+                created_by=f"user:{int(user['id'])}",
+                change_note="修复 task.json 参数/管线",
+            )
+        if version is not None:
+            result["definition_version"] = version["version"]
         return result
     except HTTPException:
         raise
@@ -1886,6 +1967,9 @@ def approve_automation(task_id: int, user: dict = Depends(get_current_user)):
         current = _task_status(row)
         if current != "pending_approval":
             raise HTTPException(status_code=409, detail="仅待批准任务可以批准")
+        from .automation_versions import ensure_initial_automation_task_version
+
+        ensure_initial_automation_task_version(conn, task_id, int(user["id"]))
         assert_transition(current, "building")
         conn.execute(
             "UPDATE automation_task SET status = 'building', enabled = 0, "
@@ -1912,6 +1996,9 @@ def rebuild_automation(task_id: int, user: dict = Depends(get_current_user)):
         current = _task_status(row)
         if current != "failed":
             raise HTTPException(status_code=409, detail="仅构建失败任务可以重新构建")
+        from .automation_versions import ensure_initial_automation_task_version
+
+        ensure_initial_automation_task_version(conn, task_id, int(user["id"]))
         assert_transition(current, "building")
         conn.execute(
             "UPDATE automation_task SET status = 'building', enabled = 0, "
@@ -1939,6 +2026,9 @@ def reject_automation(
         current = _task_status(row)
         if current != "pending_approval":
             raise HTTPException(status_code=409, detail="仅待批准任务可以拒绝")
+        from .automation_versions import ensure_initial_automation_task_version
+
+        ensure_initial_automation_task_version(conn, task_id, int(user["id"]))
         assert_transition(current, "rejected")
         conn.execute(
             "UPDATE automation_task SET status = 'rejected', enabled = 0, "
@@ -1968,6 +2058,159 @@ def get_automation(task_id: int, user: dict = Depends(get_current_user)):
     return _row_to_dict(row)
 
 
+@router.get("/{task_id}/versions")
+def list_automation_versions(
+    task_id: int, user: dict = Depends(get_current_user)
+):
+    """List immutable definition/task.json snapshots owned by the current user."""
+    from .automation_versions import (
+        ensure_initial_automation_task_version,
+        list_automation_task_versions,
+    )
+
+    with get_conn() as conn:
+        _get_task_or_404(conn, task_id, user["id"])
+        ensure_initial_automation_task_version(
+            conn,
+            task_id,
+            int(user["id"]),
+            created_by="system:a6-migration",
+            change_note="A6 基线快照",
+        )
+        return list_automation_task_versions(conn, task_id, int(user["id"]))
+
+
+@router.post("/{task_id}/rollback")
+def rollback_automation(
+    task_id: int,
+    body: AutomationRollback,
+    user: dict = Depends(get_current_user),
+):
+    """Restore one historical contract and append a new immutable snapshot."""
+    from .automation_versions import (
+        RESTORABLE_TASK_FIELDS,
+        capture_task_package_bytes,
+        encode_task_value,
+        ensure_initial_automation_task_version,
+        get_automation_task_version,
+        record_automation_task_version,
+        require_automation_version_schema,
+        restore_task_package,
+        restore_task_package_bytes,
+        snapshot_task_values,
+    )
+    from .strategy_platform import sync_automation_strategy_from_task
+
+    user_id = int(user["id"])
+    previous_package = None
+    package_changed = False
+    try:
+        with get_conn() as conn:
+            require_automation_version_schema(conn)
+            if not hasattr(conn, "executescript_native"):
+                # SQLite SELECT has no FOR UPDATE; a no-op write serializes
+                # concurrent rollback/edit version allocation for this task.
+                conn.execute(
+                    "UPDATE automation_task SET definition_version = definition_version "
+                    "WHERE id = ? AND user_id = ?",
+                    (task_id, user_id),
+                )
+            row = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ? AND user_id = ?"
+                + (" FOR UPDATE" if hasattr(conn, "executescript_native") else ""),
+                (task_id, user_id),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="自动化任务不存在")
+            _raise_if_building(row)
+            if _task_status(row) in TERMINAL_STATUSES:
+                raise HTTPException(status_code=409, detail="已结束任务不可回滚")
+            ensure_initial_automation_task_version(conn, task_id, user_id)
+            row = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ? AND user_id = ?",
+                (task_id, user_id),
+            ).fetchone()
+            current_version = int(row["definition_version"] or 0)
+            if (
+                body.expected_current_version is not None
+                and body.expected_current_version != current_version
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "message": "任务定义已被更新，请刷新版本列表后重试",
+                        "current_version": current_version,
+                    },
+                )
+            if body.version == current_version:
+                raise HTTPException(status_code=409, detail="目标已经是当前版本")
+            target = get_automation_task_version(
+                conn, task_id, user_id, body.version
+            )
+            content = target.get("content")
+            if not isinstance(content, dict):
+                raise HTTPException(status_code=409, detail="历史版本内容损坏")
+            try:
+                task_values = snapshot_task_values(content)
+                previous_package = capture_task_package_bytes(task_id)
+                package_changed = True
+                restore_task_package(task_id, content.get("task_json"))
+            except (OSError, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=409, detail=f"历史版本无法恢复：{exc}"
+                ) from exc
+
+            assignments = [f"{field} = ?" for field in RESTORABLE_TASK_FIELDS]
+            values = [
+                encode_task_value(field, task_values[field])
+                for field in RESTORABLE_TASK_FIELDS
+            ]
+            conn.execute(
+                f"UPDATE automation_task SET {', '.join(assignments)} "
+                "WHERE id = ? AND user_id = ?",
+                (*values, task_id, user_id),
+            )
+            refreshed = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ? AND user_id = ?",
+                (task_id, user_id),
+            ).fetchone()
+            definition = task_values["definition"]
+            synced = sync_automation_strategy_from_task(
+                conn,
+                refreshed,
+                changed_fields=set(RESTORABLE_TASK_FIELDS) - {"definition"},
+                definition_fields=set(definition),
+            )
+            version = record_automation_task_version(
+                conn,
+                task_id,
+                user_id,
+                created_by=f"user:{user_id}",
+                change_note=(
+                    body.change_note.strip() or f"回滚到 v{body.version}"
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ? AND user_id = ?",
+                (task_id, user_id),
+            ).fetchone()
+        package_changed = False
+    except Exception:
+        if package_changed:
+            restore_task_package_bytes(task_id, previous_package)
+        raise
+
+    return {
+        "task": _row_to_dict(row),
+        "version": version,
+        "rolled_back_from_version": current_version,
+        "rolled_back_to_version": body.version,
+        "strategy_revision_id": (
+            synced.get("strategy_revision_id") if synced is not None else None
+        ),
+    }
+
+
 @router.post("/{task_id}/confirm-inferred-symbols")
 def confirm_inferred_symbols(
     task_id: int, user: dict = Depends(get_current_user)
@@ -1978,6 +2221,14 @@ def confirm_inferred_symbols(
         _raise_if_building(row)
         if _task_status(row) in TERMINAL_STATUSES:
             raise HTTPException(status_code=409, detail="已结束任务不可修改")
+        from .automation_versions import (
+            capture_task_package_bytes,
+            ensure_initial_automation_task_version,
+            record_automation_task_version,
+            restore_task_package_bytes,
+        )
+
+        ensure_initial_automation_task_version(conn, task_id, int(user["id"]))
         current = _row_to_dict(row)
         inferred = current.get("creator_inferred_symbols")
         pending = inferred.get("pending_symbols") if isinstance(inferred, dict) else None
@@ -2006,24 +2257,27 @@ def confirm_inferred_symbols(
         from .strategy_platform import sync_automation_strategy_from_task
 
         if sync_automation_strategy_from_task(
-            conn, row, changed_fields={"symbols", "definition"}
+            conn,
+            row,
+            changed_fields={"symbols"},
+            definition_fields=set(definition),
         ) is not None:
             row = conn.execute(
                 "SELECT * FROM automation_task WHERE id = ?", (task_id,)
             ).fetchone()
-    try:
-        from .build_planner import sync_task_package_symbols
+        previous_package = capture_task_package_bytes(task_id)
+        package_changed = False
+        try:
+            from .build_planner import sync_task_package_symbols
 
-        sync_task_package_symbols(task_id, symbols)
-    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
-        logger.warning(
-            "sync confirmed symbols to task package failed task_id=%s: %s",
-            task_id,
-            exc,
-        )
-        with get_conn() as conn:
-            current_row = _get_task_or_404(conn, task_id, user["id"])
-            current = _row_to_dict(current_row)
+            package_changed = sync_task_package_symbols(task_id, symbols)
+        except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            logger.warning(
+                "sync confirmed symbols to task package failed task_id=%s: %s",
+                task_id,
+                exc,
+            )
+            current = _row_to_dict(row)
             failed_definition = dict(current["definition"])
             draft = failed_definition.get("creator_task_draft")
             if isinstance(draft, dict):
@@ -2055,6 +2309,21 @@ def confirm_inferred_symbols(
                 row = conn.execute(
                     "SELECT * FROM automation_task WHERE id = ?", (task_id,)
                 ).fetchone()
+        try:
+            record_automation_task_version(
+                conn,
+                task_id,
+                int(user["id"]),
+                created_by=f"user:{int(user['id'])}",
+                change_note="确认 Creator 推断标的",
+            )
+            row = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ?", (task_id,)
+            ).fetchone()
+        except Exception:
+            if package_changed:
+                restore_task_package_bytes(task_id, previous_package)
+            raise
     return _row_to_dict(row)
 
 
@@ -2088,6 +2357,16 @@ def patch_automation(
             raise HTTPException(status_code=409, detail="已结束任务不可修改")
         if current_status == "pending_approval" and "enabled" in updates:
             raise HTTPException(status_code=409, detail="待批准任务请先批准或拒绝")
+
+        from .automation_versions import (
+            RESTORABLE_TASK_FIELDS,
+            capture_task_package_bytes,
+            ensure_initial_automation_task_version,
+            record_automation_task_version,
+            restore_task_package_bytes,
+        )
+
+        ensure_initial_automation_task_version(conn, task_id, int(user["id"]))
 
         if "status" in updates and updates["status"] is not None:
             assert_transition(current_status, str(updates["status"]))
@@ -2147,23 +2426,44 @@ def patch_automation(
         if sync_automation_strategy_from_task(
             conn,
             row,
-            changed_fields=set(updates),
+            changed_fields=set(updates) - {"definition"},
             definition_fields=definition_fields,
         ) is not None:
             row = conn.execute(
                 "SELECT * FROM automation_task WHERE id = ?", (task_id,)
             ).fetchone()
-    if "symbols" in updates:
-        try:
-            from .build_planner import sync_task_package_symbols
+        if "symbols" in updates:
+            previous_package = capture_task_package_bytes(task_id)
+            package_changed = False
+            try:
+                from .build_planner import sync_task_package_symbols
 
-            sync_task_package_symbols(task_id, updates["symbols"])
-        except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
-            logger.warning(
-                "sync edited symbols to task package failed task_id=%s: %s",
-                task_id,
-                exc,
-            )
+                package_changed = sync_task_package_symbols(
+                    task_id, updates["symbols"]
+                )
+            except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                logger.warning(
+                    "sync edited symbols to task package failed task_id=%s: %s",
+                    task_id,
+                    exc,
+                )
+        versioned_fields = set(updates) & set(RESTORABLE_TASK_FIELDS)
+        try:
+            if versioned_fields:
+                record_automation_task_version(
+                    conn,
+                    task_id,
+                    int(user["id"]),
+                    created_by=f"user:{int(user['id'])}",
+                    change_note=f"编辑任务：{', '.join(sorted(versioned_fields))}",
+                )
+            row = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ?", (task_id,)
+            ).fetchone()
+        except Exception:
+            if "symbols" in updates and package_changed:
+                restore_task_package_bytes(task_id, previous_package)
+            raise
     return _row_to_dict(row)
 
 

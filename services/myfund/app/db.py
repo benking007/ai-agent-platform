@@ -296,11 +296,28 @@ CREATE TABLE IF NOT EXISTS automation_task (
     strategy_id   INTEGER,
     strategy_revision_id INTEGER,
     portfolio_id  INTEGER,
+    definition_version INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_automation_task_user ON automation_task(user_id);
 CREATE INDEX IF NOT EXISTS idx_automation_task_strategy
     ON automation_task(strategy_id, strategy_revision_id);
+
+CREATE TABLE IF NOT EXISTS automation_task_version (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id              INTEGER NOT NULL REFERENCES automation_task(id) ON DELETE CASCADE,
+    user_id              INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    version              INTEGER NOT NULL,
+    content_json         TEXT NOT NULL,
+    content_hash         TEXT NOT NULL,
+    strategy_revision_id INTEGER,
+    created_by           TEXT NOT NULL DEFAULT 'system',
+    change_note          TEXT NOT NULL DEFAULT '',
+    created_at           TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (task_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_automation_task_version_user
+    ON automation_task_version(user_id, task_id, version);
 
 CREATE TABLE IF NOT EXISTS strategy_binding (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1062,6 +1079,7 @@ def _migrate_mysql(conn) -> None:
             "strategy_id": "BIGINT NULL",
             "strategy_revision_id": "BIGINT NULL",
             "portfolio_id": "BIGINT NULL",
+            "definition_version": "BIGINT NOT NULL DEFAULT 0",
         },
         "automation_run": {
             "task_name": "TEXT",
@@ -1371,6 +1389,7 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             strategy_id   INTEGER,
             strategy_revision_id INTEGER,
             portfolio_id  INTEGER,
+            definition_version INTEGER NOT NULL DEFAULT 0,
             created_at    TEXT NOT NULL DEFAULT (datetime('now'))
         )
         """
@@ -1383,7 +1402,7 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             timezone, approved_at, rejected_reason, prompt, notify_channel,
             build_started_at, exec_lease_until, definition, source,
             template_id, plugin, strategy_id, strategy_revision_id,
-            portfolio_id, created_at
+            portfolio_id, definition_version, created_at
         )
         SELECT
             id, {src("user_id")}, {src("name")}, {src("description", "''")},
@@ -1400,6 +1419,7 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             {src("template_id")}, {src("plugin")},
             {src("strategy_id")}, {src("strategy_revision_id")},
             {src("portfolio_id")},
+            COALESCE({src("definition_version", "0")}, 0),
             COALESCE({src("created_at", "datetime('now')")}, datetime('now'))
         FROM automation_task
         """
@@ -1474,6 +1494,7 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
             strategy_id   INTEGER,
             strategy_revision_id INTEGER,
             portfolio_id  INTEGER,
+            definition_version INTEGER NOT NULL DEFAULT 0,
             created_at    TEXT NOT NULL DEFAULT (datetime('now'))
         )
         """
@@ -1486,7 +1507,7 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
             timezone, approved_at, rejected_reason, prompt, notify_channel,
             build_started_at, exec_lease_until, definition, source,
             template_id, plugin, strategy_id, strategy_revision_id,
-            portfolio_id, created_at
+            portfolio_id, definition_version, created_at
         )
         SELECT
             id, {src("user_id")}, {src("name")}, {src("description", "''")},
@@ -1503,6 +1524,7 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
             {src("template_id")}, {src("plugin")},
             {src("strategy_id")}, {src("strategy_revision_id")},
             {src("portfolio_id")},
+            COALESCE({src("definition_version", "0")}, 0),
             COALESCE({src("created_at", "datetime('now')")}, datetime('now'))
         FROM automation_task
         """
@@ -1586,6 +1608,7 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
         "strategy_id": "INTEGER",
         "strategy_revision_id": "INTEGER",
         "portfolio_id": "INTEGER",
+        "definition_version": "INTEGER NOT NULL DEFAULT 0",
     }
     cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()}
     for name, declaration in task_draft_columns.items():

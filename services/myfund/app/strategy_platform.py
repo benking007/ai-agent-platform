@@ -1253,6 +1253,15 @@ def publish_strategy(
             "WHERE strategy_id = ? AND user_id = ?",
             (strategy_id, user_id),
         ).fetchall()
+        from .automation_versions import (
+            ensure_initial_automation_task_version,
+            record_automation_task_version,
+        )
+
+        for binding in bindings:
+            task_id = binding["automation_task_id"]
+            if task_id is not None:
+                ensure_initial_automation_task_version(conn, task_id, user_id)
         conn.execute(
             "UPDATE strategy_binding SET strategy_revision_id = ?, updated_at = ? "
             "WHERE strategy_id = ? AND user_id = ?",
@@ -1268,6 +1277,13 @@ def publish_strategy(
                     "strategy_revision_id = ? "
                     "WHERE id = ? AND user_id = ?",
                     (strategy_id, body.revision_id, task_id, user_id),
+                )
+                record_automation_task_version(
+                    conn,
+                    task_id,
+                    user_id,
+                    created_by=f"user:{user_id}",
+                    change_note=f"发布策略 revision {body.revision_id}",
                 )
         row = conn.execute("SELECT * FROM strategy WHERE id = ?", (strategy_id,)).fetchone()
         return {"strategy": _strategy_dict(conn, row, include_revisions=True)}
@@ -1405,6 +1421,9 @@ def update_automation_evaluation_contract(
                     "current_revision_id": current_revision_id,
                 },
             )
+        from .automation_versions import ensure_initial_automation_task_version
+
+        ensure_initial_automation_task_version(conn, task_id, user_id)
         definition = _json_load(task["definition"], {})
         if not isinstance(definition, dict):
             definition = {}
@@ -1431,6 +1450,15 @@ def update_automation_evaluation_contract(
         )
         if updated is None:
             raise HTTPException(status_code=503, detail="策略领域 schema 尚未迁移")
+        from .automation_versions import record_automation_task_version
+
+        record_automation_task_version(
+            conn,
+            task_id,
+            user_id,
+            created_by=f"user:{user_id}",
+            change_note="更新评估契约",
+        )
         return {
             "task_id": task_id,
             "strategy_id": updated["strategy_id"],

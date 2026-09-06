@@ -826,8 +826,16 @@ export const automationsApi = {
     `/automations/runs/${encodeURIComponent(runId)}/file?path=${encodeURIComponent(path)}`,
   ),
   get: (id) => api.get(`/automations/${id}`),
+  versions: (id) => api.get(`/automations/${id}/versions`),
   create: (payload) => api.post('/automations', payload),
   update: (id, payload) => api.patch(`/automations/${id}`, payload),
+  rollback: (id, version, expectedCurrentVersion) => api.post(
+    `/automations/${id}/rollback`,
+    {
+      version,
+      expected_current_version: expectedCurrentVersion,
+    },
+  ),
   confirmInferredSymbols: (id) => api.post(`/automations/${id}/confirm-inferred-symbols`, {}),
   remove: (id) => api.del(`/automations/${id}`),
   approve: (id) => api.post(`/automations/${id}/approve`, {}),

@@ -48,6 +48,7 @@ MYSQL_TABLES = [
     "strategy_evaluation",
     "automation_run",
     "strategy_binding",
+    "automation_task_version",
     "automation_task",
     "strategy_revision",
     "strategy",
@@ -350,11 +351,30 @@ CREATE TABLE IF NOT EXISTS automation_task (
     strategy_id     BIGINT NULL,
     strategy_revision_id BIGINT NULL,
     portfolio_id    BIGINT NULL,
+    definition_version BIGINT NOT NULL DEFAULT 0,
     created_at      {TS},
     PRIMARY KEY (id),
     KEY idx_automation_task_user (user_id),
     KEY idx_automation_task_strategy (strategy_id, strategy_revision_id),
     CONSTRAINT fk_automation_task_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS automation_task_version (
+    id                   BIGINT NOT NULL AUTO_INCREMENT,
+    task_id              BIGINT NOT NULL,
+    user_id              BIGINT NOT NULL,
+    version              BIGINT NOT NULL,
+    content_json         LONGTEXT NOT NULL,
+    content_hash         CHAR(64) NOT NULL,
+    strategy_revision_id BIGINT NULL,
+    created_by           VARCHAR(64) NOT NULL DEFAULT 'system',
+    change_note          VARCHAR(2048) NOT NULL DEFAULT '',
+    created_at           {TS},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_automation_task_version (task_id, version),
+    KEY idx_automation_task_version_user (user_id, task_id, version),
+    CONSTRAINT fk_automation_task_version_task FOREIGN KEY (task_id) REFERENCES automation_task(id) ON DELETE CASCADE,
+    CONSTRAINT fk_automation_task_version_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS strategy_binding (

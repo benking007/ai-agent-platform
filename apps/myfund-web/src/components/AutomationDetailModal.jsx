@@ -49,6 +49,11 @@ export default function AutomationDetailModal({
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
   const [confirmingSymbols, setConfirmingSymbols] = useState(false);
+  const [versions, setVersions] = useState([]);
+  const [currentVersion, setCurrentVersion] = useState(0);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [versionsError, setVersionsError] = useState('');
+  const [rollingBack, setRollingBack] = useState(null);
 
   useEffect(() => {
     if (!open) return;
@@ -58,7 +63,32 @@ export default function AutomationDetailModal({
     setSaving(false);
     setRunning(false);
     setConfirmingSymbols(false);
+    setRollingBack(null);
+    setCurrentVersion(Number(row?.definition_version || 0));
   }, [open, row]);
+
+  useEffect(() => {
+    if (!open || !row?.id) return undefined;
+    let active = true;
+    setVersionsLoading(true);
+    setVersionsError('');
+    automationsApi.versions(row.id)
+      .then((data) => {
+        if (active) {
+          setVersions(Array.isArray(data?.versions) ? data.versions : []);
+          setCurrentVersion(Number(data?.current_version || 0));
+        }
+      })
+      .catch((err) => {
+        if (active) setVersionsError(err.message || t('automations.versionsLoadFailed'));
+      })
+      .finally(() => {
+        if (active) setVersionsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, row?.id, row?.definition_version]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -159,6 +189,32 @@ export default function AutomationDetailModal({
       setError(err.message || t('automations.inferredSymbolsConfirmFailed'));
     } finally {
       setConfirmingSymbols(false);
+    }
+  };
+
+  const rollbackVersion = async (version) => {
+    if (!window.confirm(t('automations.versionRollbackConfirm', { version }))) return;
+    setRollingBack(version);
+    setError('');
+    try {
+      const result = await automationsApi.rollback(
+        row.id,
+        version,
+        currentVersion || undefined,
+      );
+      setCurrentVersion(Number(result.task?.definition_version || 0));
+      onUpdated?.(result.task);
+      try {
+        const history = await automationsApi.versions(row.id);
+        setVersions(Array.isArray(history?.versions) ? history.versions : []);
+        setCurrentVersion(Number(history?.current_version || 0));
+      } catch (historyError) {
+        setVersionsError(historyError.message || t('automations.versionsLoadFailed'));
+      }
+    } catch (err) {
+      setError(err.message || t('automations.versionRollbackFailed'));
+    } finally {
+      setRollingBack(null);
     }
   };
 
@@ -319,6 +375,58 @@ export default function AutomationDetailModal({
               <div className="summary-value">{scheduleText(row, t)}</div>
             </div>
           </>
+        )}
+
+        {!editing && (
+          <section className="auto-version-history">
+            <div className="auto-version-head">
+              <strong>{t('automations.versionHistory')}</strong>
+              <span>
+                {t('automations.versionCurrent', {
+                  version: currentVersion,
+                })}
+              </span>
+            </div>
+            {versionsLoading && (
+              <p className="auto-version-empty">{t('automations.versionsLoading')}</p>
+            )}
+            {!versionsLoading && versionsError && (
+              <p className="auto-version-error">{versionsError}</p>
+            )}
+            {!versionsLoading && !versionsError && versions.length === 0 && (
+              <p className="auto-version-empty">{t('automations.noVersions')}</p>
+            )}
+            {!versionsLoading && !versionsError && versions.length > 0 && (
+              <div className="auto-version-list">
+                {versions.map((item) => (
+                  <div className="auto-version-row" key={item.id || item.version}>
+                    <div>
+                      <strong>v{item.version}</strong>
+                      {item.is_current && (
+                        <span className="auto-version-current">
+                          {t('automations.currentVersionBadge')}
+                        </span>
+                      )}
+                      <p>{item.change_note || t('automations.versionNoNote')}</p>
+                      <small>{item.created_at} · {item.created_by}</small>
+                    </div>
+                    {!item.is_current && (
+                      <button
+                        type="button"
+                        className="btn-secondary auto-version-rollback"
+                        disabled={!canMutate || rollingBack != null}
+                        onClick={() => rollbackVersion(item.version)}
+                      >
+                        {rollingBack === item.version
+                          ? t('automations.versionRollingBack')
+                          : t('automations.versionRollback')}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         )}
 
         <div className="auto-detail-actions">
