@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -75,6 +76,7 @@ from app.notify import (  # noqa: E402
     feishu_webhook_sign,
     parse_feishu_oauth_state,
     pick_notify_channel,
+    process_notification_outbox,
     render_qr_data_url,
     resolve_channel,
     send_notification,
@@ -128,6 +130,18 @@ class MigrateNotificationTests(unittest.TestCase):
         self.assertIn("notification_channel", names)
         self.assertIn("notification_binding", names)
         self.assertIn("notification_outbox", names)
+        outbox_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(notification_outbox)")
+        }
+        self.assertTrue(
+            {
+                "next_attempt_at",
+                "max_attempts",
+                "backoff_seconds",
+                "idempotency_key",
+            }
+            <= outbox_cols
+        )
         ch_cols = {
             r[1] for r in conn.execute("PRAGMA table_info(notification_channel)")
         }
@@ -1307,6 +1321,7 @@ class NotifyDecisionTests(unittest.TestCase):
                 "alert",
                 {"title": "T"},
                 task_notify_channel="dingtalk",
+                allow_cross_channel_fallback=True,
             )
         self.assertTrue(result["ok"])
         first_seen = [p for i, p in enumerate(order) if p not in order[:i]]
@@ -1343,7 +1358,11 @@ class NotifyDecisionTests(unittest.TestCase):
 
         with patch.object(ADAPTER_REGISTRY, "get", side_effect=_get):
             result = send_notification(
-                self._uid(), "alert", {"title": "T"}, task_notify_channel="wechat"
+                self._uid(),
+                "alert",
+                {"title": "T"},
+                task_notify_channel="wechat",
+                allow_cross_channel_fallback=True,
             )
         self.assertTrue(result["ok"])
         self.assertEqual(calls.count("wechat"), 1)
@@ -1358,7 +1377,9 @@ class NotifyDecisionTests(unittest.TestCase):
         mock = MagicMock()
         mock.send.return_value = SendResult(ok=False, error="down")
         with patch.object(ADAPTER_REGISTRY, "get", return_value=mock):
-            result = send_notification(self._uid(), "alert", {"title": "T"})
+            result = send_notification(
+                self._uid(), "alert", {"title": "T"}, max_attempts=1
+            )
         self.assertFalse(result["ok"])
         self.assertEqual(result.get("reason"), "all_failed")
         self.assertTrue(result["sent"])
@@ -1370,6 +1391,72 @@ class NotifyDecisionTests(unittest.TestCase):
         self.assertTrue(rows)
         self.assertTrue(all(r["status"] == "failed" for r in rows))
         self.assertIn("down", rows[-1]["last_error"] or "")
+
+    def test_primary_failure_does_not_cross_channel_without_opt_in(self):
+        self._add("dingtalk", DINGTALK_CONFIG)
+        self._create_email()
+        calls = []
+        mock = MagicMock()
+
+        def _send(channel, _binding, _message):
+            calls.append(channel.platform)
+            return SendResult(ok=False, error="down")
+
+        mock.send.side_effect = _send
+        with patch.object(ADAPTER_REGISTRY, "get", return_value=mock):
+            result = send_notification(
+                self._uid(),
+                "alert",
+                {"title": "T"},
+                task_notify_channel="dingtalk",
+            )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "retry_scheduled")
+        self.assertEqual(calls, ["dingtalk"])
+        self.assertEqual([item["platform"] for item in result["sent"]], ["dingtalk"])
+
+    def test_outbox_retries_same_delivery_and_honors_idempotency(self):
+        self._create_email(config={**EMAIL_CONFIG, "recipients": ["a@example.com"]})
+        mock = MagicMock()
+        mock.send.side_effect = [
+            SendResult(ok=False, error="temporary"),
+            SendResult(ok=True),
+        ]
+        with patch.object(ADAPTER_REGISTRY, "get", return_value=mock):
+            first = send_notification(
+                self._uid(),
+                "alert",
+                {"title": "T"},
+                max_attempts=2,
+                backoff_seconds=1,
+                idempotency_key="run-42",
+            )
+            duplicate = send_notification(
+                self._uid(),
+                "alert",
+                {"title": "T"},
+                max_attempts=2,
+                backoff_seconds=1,
+                idempotency_key="run-42",
+            )
+            retried = process_notification_outbox(
+                now=datetime.now(timezone.utc) + timedelta(seconds=2)
+            )
+        self.assertEqual(first["reason"], "retry_scheduled")
+        self.assertTrue(duplicate["sent"][0]["idempotent"])
+        self.assertEqual(mock.send.call_count, 2)
+        self.assertEqual(retried["sent"], 1)
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, attempt_count, next_attempt_at, max_attempts, "
+                "backoff_seconds, idempotency_key FROM notification_outbox"
+            ).fetchone()
+        self.assertEqual(row["status"], "sent")
+        self.assertEqual(row["attempt_count"], 2)
+        self.assertIsNone(row["next_attempt_at"])
+        self.assertEqual(row["max_attempts"], 2)
+        self.assertEqual(row["backoff_seconds"], 1)
+        self.assertTrue(row["idempotency_key"])
 
     def test_extract_notify_channel_aliases_and_invalid(self):
         self.assertEqual(extract_notify_channel("请推送到微信"), "wechat")

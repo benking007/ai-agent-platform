@@ -345,6 +345,28 @@ MYFUND_QQ_APP_ID = os.getenv("MYFUND_QQ_APP_ID", "").strip()
 MYFUND_QQ_CLIENT_SECRET = os.getenv("MYFUND_QQ_CLIENT_SECRET", "").strip()
 MYFUND_QQ_GROUP_OPENID = os.getenv("MYFUND_QQ_GROUP_OPENID", "").strip()
 
+# 通知路由与 outbox 重试。跨平台 fallback 默认关闭，避免把内容投递到用户
+# 未指定的平台；旧部署可显式打开兼容开关。
+NOTIFY_CHANNEL_PRIORITY_DEFAULT = ("wechat", "dingtalk", "feishu", "email", "qq")
+NOTIFY_CHANNEL_PRIORITY = tuple(
+    item.strip().lower()
+    for item in os.getenv(
+        "MYFUND_NOTIFY_CHANNEL_PRIORITY",
+        ",".join(NOTIFY_CHANNEL_PRIORITY_DEFAULT),
+    ).split(",")
+    if item.strip()
+)
+NOTIFY_CROSS_CHANNEL_FALLBACK = _env_bool(
+    "MYFUND_NOTIFY_CROSS_CHANNEL_FALLBACK", False
+)
+NOTIFY_MAX_ATTEMPTS = max(1, int(os.getenv("MYFUND_NOTIFY_MAX_ATTEMPTS", "3")))
+NOTIFY_RETRY_BACKOFF_SEC = max(
+    0.0, float(os.getenv("MYFUND_NOTIFY_RETRY_BACKOFF_SEC", "3"))
+)
+NOTIFY_RETRY_WORKER_INTERVAL_SEC = max(
+    0.1, float(os.getenv("MYFUND_NOTIFY_RETRY_WORKER_INTERVAL_SEC", "1"))
+)
+
 # 投资问询输入门禁（chat.py 层）。密码/密钥/验证码与 rm/删掉 从严；
 # 文件/脚本类另见 CHAT_GATE_FILE_RE。命中一律 400。
 CHAT_GATE_STRICT_RE = (

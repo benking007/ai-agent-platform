@@ -45,7 +45,7 @@ from .index_files import router as index_files_router
 from .maintenance import is_maintenance_mode
 from .maintenance import router as maintenance_router
 from .models import router as models_router
-from .notify import ADAPTER_REGISTRY
+from .notify import ADAPTER_REGISTRY, notification_retry_loop
 from .notify import router as notify_router
 from .package_view import router as package_view_router
 from .proxy import close_http_client
@@ -265,6 +265,13 @@ async def lifespan(_app: FastAPI):
         "chat_job_sweeper",
     )
     _set_component_status("chat_job_sweeper", "ready")
+    notification_retries = monitor_runtime_task(
+        asyncio.create_task(
+            notification_retry_loop(), name="myfund-notification-retries"
+        ),
+        "notification_retries",
+    )
+    _set_component_status("notification_retries", "ready")
     wechat = ADAPTER_REGISTRY.get("wechat")
     if wechat is not None and hasattr(wechat, "start"):
         try:
@@ -295,6 +302,11 @@ async def lifespan(_app: FastAPI):
         chat_sweeper.cancel()
         try:
             await chat_sweeper
+        except asyncio.CancelledError:
+            pass
+        notification_retries.cancel()
+        try:
+            await notification_retries
         except asyncio.CancelledError:
             pass
         if wechat is not None and hasattr(wechat, "stop"):

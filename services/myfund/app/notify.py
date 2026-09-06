@@ -17,9 +17,12 @@ import os
 import smtplib
 import sqlite3
 import subprocess
+import threading
 import time
 import urllib.parse
+import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from email.mime.text import MIMEText
 from io import BytesIO
 from pathlib import Path
@@ -38,8 +41,19 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/channels", tags=["channels"])
 
 Platform = Literal["wechat", "feishu", "dingtalk", "email", "qq"]
-PLATFORM_PRIORITY = ("wechat", "dingtalk", "feishu", "email", "qq")
-VALID_PLATFORMS = frozenset(PLATFORM_PRIORITY)
+VALID_PLATFORMS = frozenset({"wechat", "feishu", "dingtalk", "email", "qq"})
+PLATFORM_PRIORITY = tuple(
+    dict.fromkeys(
+        (
+            *(
+                item
+                for item in config.NOTIFY_CHANNEL_PRIORITY
+                if item in VALID_PLATFORMS
+            ),
+            *config.NOTIFY_CHANNEL_PRIORITY_DEFAULT,
+        )
+    )
+)
 NOTIFY_CHANNEL_KEYWORDS = ("推送渠道", "通知渠道", "推送到")
 NOTIFY_CHANNEL_ALIASES = {
     "微信": "wechat",
@@ -58,6 +72,7 @@ NOTIFY_CHANNEL_ALIASES = {
     "qq": "qq",
 }
 MAX_DELIVERIES = 20
+_OUTBOX_WORKER_LOCK = threading.Lock()
 PLACEHOLDER_HINT = "该平台适配器尚未实现，后续版本支持"
 ILINK_SESSION_EXPIRED = -14
 CONTEXT_TTL_SEC = 30 * 60
@@ -1508,36 +1523,94 @@ def _insert_outbox(
     binding_id: Optional[int],
     kind: str,
     payload: Dict[str, Any],
-) -> int:
+    *,
+    max_attempts: int,
+    backoff_seconds: float,
+    idempotency_key: str,
+) -> tuple[int, bool]:
+    existing = conn.execute(
+        "SELECT id FROM notification_outbox WHERE idempotency_key = ?",
+        (idempotency_key,),
+    ).fetchone()
+    if existing is not None:
+        return int(existing["id"]), False
     cur = conn.execute(
         "INSERT INTO notification_outbox "
-        "(user_id, channel_id, binding_id, kind, payload, status, attempt_count) "
-        "VALUES (?, ?, ?, ?, ?, 'pending', 0)",
+        "(user_id, channel_id, binding_id, kind, payload, status, attempt_count, "
+        "next_attempt_at, max_attempts, backoff_seconds, idempotency_key) "
+        "VALUES (?, ?, ?, ?, ?, 'pending', 0, NULL, ?, ?, ?)",
         (
             user_id,
             channel_id,
             binding_id,
             kind,
             json.dumps(payload, ensure_ascii=False),
+            max(1, min(10, int(max_attempts))),
+            max(0.0, min(3600.0, float(backoff_seconds))),
+            idempotency_key,
         ),
     )
-    return int(cur.lastrowid)
+    return int(cur.lastrowid), True
 
 
-def _mark_outbox(conn: sqlite3.Connection, outbox_id: int, result: SendResult) -> None:
-    status = _result_status(result)
-    if status == "sent":
+def _utc_text(value: datetime | None = None) -> str:
+    current = value or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return current.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _mark_outbox(
+    conn: sqlite3.Connection,
+    outbox_id: int,
+    result: SendResult,
+    *,
+    now: datetime | None = None,
+) -> str:
+    row = conn.execute(
+        "SELECT attempt_count, max_attempts, backoff_seconds "
+        "FROM notification_outbox WHERE id = ?",
+        (outbox_id,),
+    ).fetchone()
+    if row is None:
+        return "failed"
+    attempt = int(row["attempt_count"] or 0) + 1
+    max_attempts = max(1, int(row["max_attempts"] or 1))
+    result_status = _result_status(result)
+    if result_status == "sent":
         conn.execute(
-            "UPDATE notification_outbox SET status = 'sent', attempt_count = attempt_count + 1, "
-            "last_error = NULL, sent_at = datetime('now') WHERE id = ?",
-            (outbox_id,),
+            "UPDATE notification_outbox SET status = 'sent', attempt_count = ?, "
+            "next_attempt_at = NULL, last_error = NULL, sent_at = ? WHERE id = ?",
+            (attempt, _utc_text(now), outbox_id),
         )
-        return
+        return "sent"
+    error = (result.error or "发送失败")[:500]
+    if result_status == "expired":
+        conn.execute(
+            "UPDATE notification_outbox SET status = 'expired', attempt_count = ?, "
+            "next_attempt_at = NULL, last_error = ?, sent_at = NULL WHERE id = ?",
+            (attempt, error, outbox_id),
+        )
+        return "expired"
+    if attempt < max_attempts:
+        base = max(0.0, float(row["backoff_seconds"] or 0.0))
+        delay = base * (2 ** max(0, attempt - 1))
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        next_attempt = current.astimezone(timezone.utc) + timedelta(seconds=delay)
+        conn.execute(
+            "UPDATE notification_outbox SET status = 'pending', attempt_count = ?, "
+            "next_attempt_at = ?, last_error = ?, sent_at = NULL WHERE id = ?",
+            (attempt, _utc_text(next_attempt), error, outbox_id),
+        )
+        return "pending"
     conn.execute(
-        "UPDATE notification_outbox SET status = ?, attempt_count = attempt_count + 1, "
-        "last_error = ?, sent_at = NULL WHERE id = ?",
-        (status, (result.error or "发送失败")[:500], outbox_id),
+        "UPDATE notification_outbox SET status = 'failed', attempt_count = ?, "
+        "next_attempt_at = NULL, last_error = ?, sent_at = NULL WHERE id = ?",
+        (attempt, error, outbox_id),
     )
+    return "failed"
 
 
 def _deliver_one(
@@ -1546,15 +1619,22 @@ def _deliver_one(
     channel: Channel,
     binding: Optional[Binding],
     message: Message,
-) -> SendResult:
+) -> tuple[SendResult, str]:
     adapter = ADAPTER_REGISTRY.get(channel.platform)
     if adapter is None:
         result = SendResult(ok=False, error=PLACEHOLDER_HINT)
-        _mark_outbox(conn, outbox_id, result)
-        return result
+        return result, _mark_outbox(conn, outbox_id, result)
     result = adapter.send(channel, binding, message)
-    _mark_outbox(conn, outbox_id, result)
-    return result
+    return result, _mark_outbox(conn, outbox_id, result)
+
+
+def _delivery_idempotency_key(
+    base_key: str,
+    channel_id: int,
+    binding_id: int | None,
+) -> str:
+    raw = f"{base_key}:{int(channel_id)}:{binding_id or 0}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _record_delivery(
@@ -1566,23 +1646,49 @@ def _record_delivery(
     payload: Dict[str, Any],
     message: Message,
     sent: List[Dict[str, Any]],
+    *,
+    idempotency_base: str,
+    max_attempts: int,
+    backoff_seconds: float,
 ) -> SendResult:
-    oid = _insert_outbox(
+    binding_id = binding.id if binding else None
+    idempotency_key = _delivery_idempotency_key(
+        idempotency_base,
+        channel.id,
+        binding_id,
+    )
+    oid, created = _insert_outbox(
         conn,
         user_id,
         channel.id,
-        binding.id if binding else None,
+        binding_id,
         kind,
         payload,
+        max_attempts=max_attempts,
+        backoff_seconds=backoff_seconds,
+        idempotency_key=idempotency_key,
     )
-    result = _deliver_one(conn, oid, channel, binding, message)
+    if created:
+        result, status = _deliver_one(conn, oid, channel, binding, message)
+    else:
+        existing = conn.execute(
+            "SELECT status, last_error FROM notification_outbox WHERE id = ?",
+            (oid,),
+        ).fetchone()
+        status = str(existing["status"] or "failed") if existing else "failed"
+        result = SendResult(
+            ok=status == "sent",
+            error=(existing["last_error"] if existing and status != "sent" else None),
+            detail={"idempotent": True},
+        )
     item: Dict[str, Any] = {
         "outbox_id": oid,
         "channel_id": channel.id,
         "platform": channel.platform,
         "ok": result.ok,
-        "status": _result_status(result),
+        "status": status,
         "error": result.error,
+        "idempotent": bool((result.detail or {}).get("idempotent")),
     }
     if binding is not None:
         item["recipient"] = binding.platform_user_id
@@ -1598,6 +1704,10 @@ def _deliver_channel(
     payload: Dict[str, Any],
     message: Message,
     sent: List[Dict[str, Any]],
+    *,
+    idempotency_base: str,
+    max_attempts: int,
+    backoff_seconds: float,
 ) -> tuple:
     """投递一个通道全部 binding。返回 (any_ok, wechat_expired)。"""
     any_ok = False
@@ -1606,7 +1716,17 @@ def _deliver_channel(
         if len(sent) >= MAX_DELIVERIES:
             break
         result = _record_delivery(
-            conn, user_id, channel, binding, kind, payload, message, sent
+            conn,
+            user_id,
+            channel,
+            binding,
+            kind,
+            payload,
+            message,
+            sent,
+            idempotency_base=idempotency_base,
+            max_attempts=max_attempts,
+            backoff_seconds=backoff_seconds,
         )
         if result.ok:
             any_ok = True
@@ -1622,8 +1742,12 @@ def send_notification(
     channel_id: Optional[int] = None,
     ignore_enabled: bool = False,
     task_notify_channel: Optional[str] = None,
+    allow_cross_channel_fallback: Optional[bool] = None,
+    max_attempts: Optional[int] = None,
+    backoff_seconds: Optional[float] = None,
+    idempotency_key: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """组装 Message，resolve 主渠道投递；失败则按默认/优先级降级（单次 ≤20）。
+    """Resolve one channel and enqueue/deliver; cross-platform fallback is opt-in.
 
     channel_id 指定时（测试通道）只打该通道，不走决策链。
     """
@@ -1631,6 +1755,18 @@ def send_notification(
     sent: List[Dict[str, Any]] = []
     reason = ""
     targeted = channel_id is not None
+    fallback_enabled = (
+        config.NOTIFY_CROSS_CHANNEL_FALLBACK
+        if allow_cross_channel_fallback is None
+        else bool(allow_cross_channel_fallback)
+    )
+    attempts = max_attempts if max_attempts is not None else config.NOTIFY_MAX_ATTEMPTS
+    backoff = (
+        backoff_seconds
+        if backoff_seconds is not None
+        else config.NOTIFY_RETRY_BACKOFF_SEC
+    )
+    idempotency_base = str(idempotency_key or uuid.uuid4().hex)
     with get_conn() as conn:
         if targeted:
             row = conn.execute(
@@ -1641,7 +1777,18 @@ def send_notification(
             if not ignore_enabled:
                 channels = [c for c in channels if c.enabled]
             for channel in channels:
-                _deliver_channel(conn, user_id, channel, kind, payload, message, sent)
+                _deliver_channel(
+                    conn,
+                    user_id,
+                    channel,
+                    kind,
+                    payload,
+                    message,
+                    sent,
+                    idempotency_base=idempotency_base,
+                    max_attempts=attempts,
+                    backoff_seconds=backoff,
+                )
         else:
             rows = conn.execute(
                 "SELECT * FROM notification_channel WHERE user_id = ?",
@@ -1654,11 +1801,26 @@ def send_notification(
             if primary_id is None:
                 return {"ok": False, "sent": [], "reason": reason}
             skip_wechat = False
-            for channel in _ordered_fallback_channels(all_channels, primary_id):
+            if fallback_enabled:
+                candidates = _ordered_fallback_channels(all_channels, primary_id)
+            else:
+                candidates = [
+                    channel for channel in all_channels if channel.id == primary_id
+                ]
+            for channel in candidates:
                 if skip_wechat and channel.platform == "wechat":
                     continue
                 any_ok, wechat_expired = _deliver_channel(
-                    conn, user_id, channel, kind, payload, message, sent
+                    conn,
+                    user_id,
+                    channel,
+                    kind,
+                    payload,
+                    message,
+                    sent,
+                    idempotency_base=idempotency_base,
+                    max_attempts=attempts,
+                    backoff_seconds=backoff,
                 )
                 if wechat_expired:
                     skip_wechat = True
@@ -1673,7 +1835,11 @@ def send_notification(
                         (summary, sent[-1]["outbox_id"]),
                     )
                     sent[-1]["error"] = summary
-                reason = "all_failed"
+                reason = (
+                    "retry_scheduled"
+                    if any(item.get("status") == "pending" for item in sent)
+                    else "all_failed"
+                )
     if targeted:
         ok = bool(sent) and all(x["ok"] for x in sent)
     else:
@@ -1686,6 +1852,81 @@ def send_notification(
         if first_err:
             out["error"] = first_err
     return out
+
+
+def process_notification_outbox(
+    *,
+    limit: int = 50,
+    now: datetime | None = None,
+) -> Dict[str, int]:
+    """Retry due rows on their original channel/binding; never cross-deliver."""
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    summary = {"processed": 0, "sent": 0, "pending": 0, "failed": 0, "expired": 0}
+    if not _OUTBOX_WORKER_LOCK.acquire(blocking=False):
+        return summary
+    try:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM notification_outbox "
+                "WHERE status = 'pending' AND attempt_count < max_attempts "
+                "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
+                "ORDER BY COALESCE(next_attempt_at, created_at), id LIMIT ?",
+                (_utc_text(current), max(1, min(500, int(limit)))),
+            ).fetchall()
+            for row in rows:
+                channel_row = conn.execute(
+                    "SELECT * FROM notification_channel "
+                    "WHERE id = ? AND user_id = ? AND enabled = 1",
+                    (row["channel_id"], row["user_id"]),
+                ).fetchone()
+                binding_row = None
+                if channel_row is not None and row["binding_id"] is not None:
+                    binding_row = conn.execute(
+                        "SELECT * FROM notification_binding "
+                        "WHERE id = ? AND channel_id = ?",
+                        (row["binding_id"], row["channel_id"]),
+                    ).fetchone()
+                if channel_row is None or (
+                    row["binding_id"] is not None and binding_row is None
+                ):
+                    status = "failed"
+                    conn.execute(
+                        "UPDATE notification_outbox SET status = 'failed', "
+                        "next_attempt_at = NULL, last_error = ? WHERE id = ?",
+                        ("通知渠道或绑定已不存在", row["id"]),
+                    )
+                else:
+                    try:
+                        payload = json.loads(row["payload"] or "{}")
+                    except (TypeError, ValueError):
+                        payload = {}
+                    result, status = _deliver_one(
+                        conn,
+                        int(row["id"]),
+                        _row_channel(channel_row),
+                        _row_binding(binding_row) if binding_row is not None else None,
+                        _message_from_payload(payload),
+                    )
+                    del result
+                summary["processed"] += 1
+                summary[status] += 1
+        return summary
+    finally:
+        _OUTBOX_WORKER_LOCK.release()
+
+
+async def notification_retry_loop() -> None:
+    """Small in-process outbox worker; adapter work stays off the event loop."""
+    while True:
+        try:
+            await asyncio.to_thread(process_notification_outbox)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - one worker tick must not stop retries
+            logger.warning("notification retry tick failed", exc_info=True)
+        await asyncio.sleep(config.NOTIFY_RETRY_WORKER_INTERVAL_SEC)
 
 
 # ---------------------------------------------------------------------------
@@ -1815,7 +2056,12 @@ def test_channel(channel_id: int, user: dict = Depends(get_current_user)):
             "link": "",
         }
         result = send_notification(
-            user["id"], "test", payload, channel_id=channel.id, ignore_enabled=True
+            user["id"],
+            "test",
+            payload,
+            channel_id=channel.id,
+            ignore_enabled=True,
+            max_attempts=1,
         )
         raise HTTPException(
             status_code=501,
@@ -1827,7 +2073,12 @@ def test_channel(channel_id: int, user: dict = Depends(get_current_user)):
         "link": "",
     }
     return send_notification(
-        user["id"], "test", payload, channel_id=channel.id, ignore_enabled=True
+        user["id"],
+        "test",
+        payload,
+        channel_id=channel.id,
+        ignore_enabled=True,
+        max_attempts=1,
     )
 
 

@@ -470,6 +470,10 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
                       'pending', 'sent', 'failed', 'expired'
                   )),
     attempt_count INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    backoff_seconds REAL NOT NULL DEFAULT 3,
+    idempotency_key TEXT NOT NULL UNIQUE,
     last_error    TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
     sent_at       TEXT
@@ -949,7 +953,12 @@ def _mysql_add_column_if_missing(conn, table: str, column: str, decl: str) -> No
 
 
 def _mysql_add_index_if_missing(
-    conn, table: str, index_name: str, columns: tuple[str, ...]
+    conn,
+    table: str,
+    index_name: str,
+    columns: tuple[str, ...],
+    *,
+    unique: bool = False,
 ) -> None:
     available_columns = table_columns(conn, table)
     if not available_columns or not set(columns).issubset(available_columns):
@@ -963,9 +972,10 @@ def _mysql_add_index_if_missing(
     if int(count or 0) > 0:
         return
     safe_columns = ", ".join(f"`{name}`" for name in columns)
+    kind = "UNIQUE INDEX" if unique else "INDEX"
     try:
         conn.execute(
-            f"ALTER TABLE `{table}` ADD INDEX `{index_name}` ({safe_columns})"
+            f"ALTER TABLE `{table}` ADD {kind} `{index_name}` ({safe_columns})"
         )
     except OperationalError as exc:
         code = str(exc)
@@ -1115,6 +1125,12 @@ def _migrate_mysql(conn) -> None:
         "notification_channel": {
             "is_default": "TINYINT(1) NOT NULL DEFAULT 0",
         },
+        "notification_outbox": {
+            "next_attempt_at": "DATETIME NULL",
+            "max_attempts": "INT NOT NULL DEFAULT 3",
+            "backoff_seconds": "DOUBLE NOT NULL DEFAULT 3",
+            "idempotency_key": "VARCHAR(128) NULL",
+        },
         "fund_estimate_cache": {
             "bias": "DOUBLE NULL",
             "bias_n": "INT NULL",
@@ -1144,6 +1160,19 @@ def _migrate_mysql(conn) -> None:
         "idx_automation_run_strategy",
         ("strategy_id", "strategy_revision_id"),
     )
+    if "idempotency_key" in table_columns(conn, "notification_outbox"):
+        conn.execute(
+            "UPDATE notification_outbox "
+            "SET idempotency_key = CONCAT('legacy-', id) "
+            "WHERE idempotency_key IS NULL OR idempotency_key = ''"
+        )
+        _mysql_add_index_if_missing(
+            conn,
+            "notification_outbox",
+            "uq_notification_outbox_idempotency",
+            ("idempotency_key",),
+            unique=True,
+        )
     _mysql_drop_automation_task_type_checks(conn)
     ensure_automation_run_warning_column(conn)
     conn.execute(
@@ -1842,6 +1871,10 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
                       'pending', 'sent', 'failed', 'expired'
                   )),
     attempt_count INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    backoff_seconds REAL NOT NULL DEFAULT 3,
+    idempotency_key TEXT NOT NULL UNIQUE,
     last_error    TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
     sent_at       TEXT
@@ -1852,7 +1885,7 @@ CREATE INDEX IF NOT EXISTS idx_notification_outbox_status ON notification_outbox
 
 
 def _migrate_notification_tables(conn: sqlite3.Connection) -> None:
-    """幂等：建 notification_channel / binding / outbox；老表补 is_default。"""
+    """幂等：建 notification tables，并补齐默认渠道与 outbox 重试字段。"""
     conn.executescript(_NOTIFICATION_DDL)
     cols = {
         r[1] for r in conn.execute("PRAGMA table_info(notification_channel)").fetchall()
@@ -1862,6 +1895,28 @@ def _migrate_notification_tables(conn: sqlite3.Connection) -> None:
             "ALTER TABLE notification_channel "
             "ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0"
         )
+    outbox_cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(notification_outbox)").fetchall()
+    }
+    outbox_extras = {
+        "next_attempt_at": "TEXT",
+        "max_attempts": "INTEGER NOT NULL DEFAULT 3",
+        "backoff_seconds": "REAL NOT NULL DEFAULT 3",
+        "idempotency_key": "TEXT",
+    }
+    for name, declaration in outbox_extras.items():
+        if outbox_cols and name not in outbox_cols:
+            conn.execute(
+                f"ALTER TABLE notification_outbox ADD COLUMN {name} {declaration}"
+            )
+    conn.execute(
+        "UPDATE notification_outbox SET idempotency_key = 'legacy-' || id "
+        "WHERE idempotency_key IS NULL OR idempotency_key = ''"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_notification_outbox_idempotency "
+        "ON notification_outbox(idempotency_key)"
+    )
 
 
 _USER_MEMORY_DDL = """
