@@ -557,6 +557,82 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("schema_version、status、coverage", final_instruction)
         self.assertIn("derived/tool_outputs/", final_instruction)
 
+    async def test_max_iter_persists_material_facts_and_all_required_gaps(self):
+        calls = {"value": 0}
+        captured: list[dict] = []
+
+        async def tool_then_truncated(_backend, _messages, **kwargs):
+            calls["value"] += 1
+            captured.append(kwargs)
+            if calls["value"] == 1:
+                return _tool_response()
+            if calls["value"] <= 4:
+                return {
+                    "content": "继续整理已取得的证据",
+                    "usage": {"input_tokens": 3, "output_tokens": 2},
+                    "finish_reason": "length",
+                    "tool_calls": None,
+                }
+            # 最终化轮仍请求工具属于无效收尾；runtime 必须自行固化材料。
+            return _tool_response()
+
+        assignment = {
+            **_assignment(),
+            "required_dimensions": ["price", "news"],
+            "target_gap_ids": ["initial:price", "initial:news"],
+        }
+        context = {
+            "_run_workspace": str(self.child),
+            "_soft_deadline_monotonic": time.monotonic() + 5,
+            "_hard_deadline_monotonic": time.monotonic() + 10,
+            "_automation_assignment": assignment,
+            "_automation_config": {"child_max_rounds": 4},
+            "user_id": 7,
+            "task_id": 42,
+            "run_id": 99,
+        }
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=tool_then_truncated),
+            patch(
+                "app.agent_runtime._run_handler",
+                new=AsyncMock(return_value=('{"price": 12.3}', "🔎")),
+            ),
+            patch("app.points.get_balance", return_value=100),
+        ):
+            result = await run_agent(
+                "flash",
+                "执行当前 assignment",
+                role="automation_child",
+                max_iter=4,
+                max_tokens=4096,
+                tools_allowlist=["agim_now"],
+                context=context,
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.finish_reason, "max_iter_partial")
+        self.assertEqual(calls["value"], 5)
+        self.assertIsNone(captured[-1]["tools"])
+        payload = json.loads(result.answer)
+        self.assertGreater(len(payload["facts"]), 0)
+        self.assertEqual(
+            {gap["dimension"] for gap in payload["gaps"]},
+            {"price", "news"},
+        )
+        persisted = json.loads(
+            (self.child / "derived" / "result.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(persisted["status"], "partial")
+        self.assertGreater(len(persisted["facts"]), 0)
+        evidence_path = str(persisted["facts"][0]["evidence_path"])
+        self.assertTrue(evidence_path)
+        self.assertTrue((self.child / evidence_path).is_file())
+        self.assertEqual(
+            {gap["dimension"] for gap in persisted["gaps"]},
+            {"price", "news"},
+        )
+        self.assertEqual(persisted["errors"][0]["code"], "MAX_ITER_INCOMPLETE")
+
     async def test_child_evidence_budget_scales_with_child_max_rounds(self):
         calls = {"value": 0}
 

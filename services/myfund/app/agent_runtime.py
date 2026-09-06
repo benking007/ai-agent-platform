@@ -2487,13 +2487,18 @@ async def run_agent(
                 "calculations": [],
                 "gaps": [
                     {
-                        "id": targets[0],
-                        "dimension": required[0],
+                        "id": (
+                            targets[index]
+                            if index < len(targets)
+                            else f"{targets[0]}:{index + 1}"
+                        ),
+                        "dimension": dimension,
                         "description": str(reason or "子 Agent 轮次耗尽")[:500],
                         "severity": "blocking",
                         "retryable": True,
                         "attempted_request_hashes": [],
                     }
+                    for index, dimension in enumerate(required)
                 ],
                 "errors": [
                     {
@@ -2943,6 +2948,11 @@ async def run_agent(
                     messages.append(
                         {"role": "system", "content": TRUNCATED_OUTPUT_INSTRUCTION}
                     )
+                    continue
+                if role_key == "automation_child":
+                    # Keep the child inside its bounded loop. If it never
+                    # produces a valid §5.1 result, the MAX_ITER finalizer
+                    # below persists checkpoint facts and explicit gaps.
                     continue
                 if _tool_timeout_policy_enabled(context):
                     return await _finish_invest(
