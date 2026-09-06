@@ -329,13 +329,30 @@ class AutomationVersionTests(unittest.TestCase):
         self.assertEqual(json.loads(row["symbols"]), [])
         self.assertEqual(int(row["definition_version"]), 1)
 
-    def test_operational_pause_does_not_create_definition_version(self):
+    def test_operational_status_and_enabled_stay_in_sync_without_versions(self):
         task = self._built_task()
 
-        paused = patch_automation(task["id"], AutomationPatch(enabled=False), self.user)
+        paused = patch_automation(
+            task["id"], AutomationPatch(status="paused"), self.user
+        )
 
         self.assertEqual(paused["status"], "paused")
+        self.assertFalse(paused["enabled"])
         self.assertEqual(paused["definition_version"], 1)
+
+        active = patch_automation(
+            task["id"], AutomationPatch(status="active"), self.user
+        )
+
+        self.assertEqual(active["status"], "active")
+        self.assertTrue(active["enabled"])
+
+        paused_by_enabled = patch_automation(
+            task["id"], AutomationPatch(enabled=False), self.user
+        )
+
+        self.assertEqual(paused_by_enabled["status"], "paused")
+        self.assertFalse(paused_by_enabled["enabled"])
         history = list_automation_versions(task["id"], self.user)
         self.assertEqual([item["version"] for item in history["versions"]], [1])
 

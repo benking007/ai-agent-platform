@@ -2455,9 +2455,11 @@ def patch_automation(
         ensure_initial_automation_task_version(conn, task_id, int(user["id"]))
 
         if "status" in updates and updates["status"] is not None:
-            assert_transition(current_status, str(updates["status"]))
-
-        if "enabled" in updates and current_status in ("active", "paused"):
+            next_status = str(updates["status"])
+            assert_transition(current_status, next_status)
+            if next_status in ("active", "paused"):
+                updates["enabled"] = next_status == "active"
+        elif "enabled" in updates and current_status in ("active", "paused"):
             next_status = "active" if updates["enabled"] else "paused"
             if current_status != next_status:
                 assert_transition(current_status, next_status)
