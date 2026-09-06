@@ -1681,6 +1681,33 @@ def detect_asset_types(
     return tuple(dict.fromkeys(detected))
 
 
+_REQUEST_FOCUS_SPLIT_RE = re.compile(
+    r"[：:，,。；;、]|(?:以及|并且|同时|与|和|及)|"
+    r"(?:并)?(?:分析|评估|判断|核验)"
+)
+_REQUEST_FOCUS_LEADING_RE = re.compile(
+    r"^(?:请|帮我|给我|看看|一下|全面|完整|详细|深度|复盘|研究|"
+    r"是否|有没有|有无|以及|并|且|再)+"
+)
+_REQUEST_FOCUS_GRAMMAR_RE = re.compile(r"有没有|是否|有无|哪些|怎么样|如何|怎么|需要")
+
+
+def extract_request_focus_dimensions(request_text: str) -> tuple[str, ...]:
+    """Turn explicitly written question clauses into deterministic dimensions."""
+
+    text = " ".join(str(request_text or "").split())
+    if ":" in text or "：" in text:
+        text = re.split(r"[：:]", text, maxsplit=1)[1]
+    dimensions: list[str] = []
+    for part in _REQUEST_FOCUS_SPLIT_RE.split(text):
+        focus = _REQUEST_FOCUS_LEADING_RE.sub("", part.strip())
+        focus = _REQUEST_FOCUS_GRAMMAR_RE.sub("", focus)
+        focus = re.sub(r"\s+", "", focus).strip("的？?！!。；;，,")
+        if len(focus) >= 2:
+            dimensions.append(focus[:80])
+    return tuple(dict.fromkeys(dimensions))
+
+
 def asset_research_dimensions(
     request_text: str,
     *,
@@ -1709,6 +1736,13 @@ def asset_research_dimensions(
         if isinstance(module, Mapping)
         and str(module.get("label") or module.get("title") or "").strip()
     ]
+    registry = get_asset_registry()
+    if any(
+        registry.planning_registration(asset_type).get("request_dimensions")
+        == "clauses"
+        for asset_type in types
+    ):
+        dimensions.extend(extract_request_focus_dimensions(request_text))
     return tuple(dict.fromkeys(dimensions))[: max(1, int(limit))]
 
 

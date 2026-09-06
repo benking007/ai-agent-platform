@@ -22,6 +22,7 @@ from app.orchestration_core import (
     estimate_research_feasibility,
     evaluate_research_mode,
     extract_key_findings,
+    extract_request_focus_dimensions,
     extract_structured_rule_contract,
     narrow_tool_scope,
     normalize_string_list,
@@ -216,9 +217,8 @@ class ResearchShadowTests(unittest.TestCase):
     def test_adaptive_policy_scales_asset_research_without_a_user_switch(self) -> None:
         quick = decide_adaptive_research("查询 510300 最新净值")
         focused = decide_adaptive_research("分析股票 600519 的估值和主要风险")
-        comprehensive = decide_adaptive_research(
-            "全面分析我的投资组合，穿透持仓并评估相关性、回撤和调整优先级"
-        )
+        portfolio_prompt = "全面分析我的投资组合，穿透持仓并评估相关性、回撤和调整优先级"
+        comprehensive = decide_adaptive_research(portfolio_prompt)
         task_creation = decide_adaptive_research(
             "每天分析股票 600519 的估值和风险",
             context={"task_creation": True},
@@ -246,7 +246,10 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertEqual(comprehensive.depth.value, "comprehensive")
         self.assertEqual(comprehensive.initial_child_count, 2)
         self.assertEqual(comprehensive.max_waves, 3)
-        self.assertEqual(comprehensive.required_dimensions, ())
+        self.assertEqual(
+            comprehensive.required_dimensions,
+            extract_request_focus_dimensions(portfolio_prompt),
+        )
         self.assertEqual(comprehensive.guide_statuses[0]["status"], "generic_fallback")
         self.assertTrue(
             any(

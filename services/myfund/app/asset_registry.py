@@ -196,6 +196,11 @@ class AssetRegistry:
             if item["guide"].get("status") == "guide"
         }
 
+    def planning_registration(self, asset_type: str) -> dict[str, Any]:
+        item = self._types.get(str(asset_type or "").strip().lower())
+        planning = item.get("planning") if item is not None else None
+        return dict(planning) if isinstance(planning, dict) else {}
+
     def guide_prompt_catalog(self) -> list[dict[str, str]]:
         return [
             {

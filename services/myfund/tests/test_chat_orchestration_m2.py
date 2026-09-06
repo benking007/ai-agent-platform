@@ -1391,18 +1391,26 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["child_terminal_counts"]["partial"], 1)
         self.assertTrue(summary["gate"]["usable"])
 
-    async def test_watchlist_fund_risk_plan_uses_full_list_and_lookthrough_tools(self):
+    async def test_watchlist_fund_plan_uses_registry_and_request_dimensions(self):
         child_calls: list[tuple[str, list[str]]] = []
+        question = (
+            "帮我复盘一次自选基金持仓风险：集中度有没有变化、持仓两两之间的相关性"
+            "有没有升高、有没有出现新的隐性重复暴露、以及哪些持仓需要调整。"
+        )
+        decision = decide_adaptive_research(question)
+        dimensions = list(decision.required_dimensions)
 
         async def fake_chat(*_args, **_kwargs):
             return _chat_response(
                 _plan(
-                    _task(
-                        "四个标的行情",
-                        "只看 600519、00700、AAPL、510300 的行情",
-                        "行情变化",
-                        ["quote_a_realtime"],
-                    )
+                    {
+                        "public_label": "用户点名关注面",
+                        "objective": "先取完整自选基金清单，再核验用户明确提出的关注面",
+                        "required_dimensions": dimensions,
+                        "source_requirements": ["watchlist_funds", "ifund_nav"],
+                        "suggested_tools": ["watchlist_funds", "ifund_nav"],
+                        "guide_type": "fund",
+                    }
                 )
             )
 
@@ -1428,11 +1436,10 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 finish_reason="stop",
             )
 
-        question = (
-            "帮我复盘一次自选基金持仓风险：集中度有没有变化、持仓两两之间的相关性"
-            "有没有升高、有没有出现新的隐性重复暴露、以及哪些持仓需要调整。"
-        )
-        context = {"_hard_deadline_monotonic": time.monotonic() + 10}
+        context = {
+            "_hard_deadline_monotonic": time.monotonic() + 10,
+            "_research_decision": decision.as_dict(),
+        }
         with (
             patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
             patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
@@ -1444,14 +1451,18 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 context=context,
             )
 
-        self.assertEqual(len(child_calls), 2)
+        self.assertEqual(len(child_calls), 1)
         self.assertTrue(all("完整自选基金清单" in prompt for prompt, _ in child_calls))
         self.assertTrue(all("watchlist_funds" in tools for _, tools in child_calls))
-        self.assertIn("ifund_holdings", child_calls[0][1])
-        self.assertIn("ifund_nav", child_calls[1][1])
-        self.assertIn("持仓穿透", child_calls[0][0])
-        self.assertIn("相关性", child_calls[1][0])
-        self.assertNotIn("四个标的行情", "\n".join(prompt for prompt, _ in child_calls))
+        self.assertIn("ifund_nav", child_calls[0][1])
+        self.assertNotIn("ifund_holdings", child_calls[0][1])
+        for dimension in dimensions:
+            self.assertIn(dimension, child_calls[0][0])
+        packet_coverage = context["_orchestration_summary"]["planner"][
+            "packet_coverage"
+        ]
+        self.assertTrue(packet_coverage["complete"])
+        self.assertEqual(packet_coverage["assigned_dimensions"], dimensions)
 
 
 class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):

@@ -1259,59 +1259,6 @@ def _child_material_contract(
     return "\n".join(material_lines).strip(), claims, gaps[:8], True
 
 
-def _inferred_tools(text: str, available: Sequence[str]) -> list[str]:
-    blob = str(text or "").lower()
-    groups = (
-        (
-            ("自选基金", "我的基金", "基金清单", "watchlist"),
-            ("watchlist_funds", "watchlist_list"),
-        ),
-        (
-            ("持仓", "穿透", "集中度", "重复暴露", "隐性暴露", "重叠"),
-            (
-                "ifund_detail",
-                "ifund_holdings",
-                "ifund_industry_map",
-                "fund_portfolio",
-            ),
-        ),
-        (
-            ("相关性", "净值序列", "相关矩阵", "滚动相关", "回撤"),
-            ("ifund_nav", "fund_nav", "etf_daily", "ifund_linkage"),
-        ),
-        (("资金", "流入", "流出", "moneyflow"), ("moneyflow", "flow_trade")),
-        (
-            ("规模", "份额", "净值", "基金", "etf"),
-            (
-                "ifund_detail",
-                "ifund_nav",
-                "ifund_holdings",
-                "fund_basic",
-                "fund_nav",
-                "fund_portfolio",
-                "etf_daily",
-            ),
-        ),
-        (
-            ("行情", "价格", "涨跌", "走势", "收益", "回撤"),
-            ("quote_a_realtime", "kline_a_daily", "etf_daily"),
-        ),
-        (("公告", "事件"), ("announcements", "corporate_events")),
-        (("研报", "预期"), ("research", "web_quote")),
-        (("新闻", "资讯"), ("news", "web_search", "web_fetch")),
-        (
-            ("财务", "估值", "roe", "利润"),
-            ("fina_indicator", "fina_statement", "stock_daily_basic"),
-        ),
-    )
-    allowed = set(available)
-    selected: list[str] = []
-    for keywords, tools in groups:
-        if any(keyword in blob for keyword in keywords):
-            selected.extend(name for name in tools if name in allowed)
-    return list(dict.fromkeys(selected))
-
-
 def _orchestrated_automation_config(
     context: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
@@ -1394,79 +1341,7 @@ def _normalize_chat_plan(
     feasibility_estimate: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     payload = _extract_json_object(raw)
-    watchlist_review = is_watchlist_fund_portfolio_review(user_prompt)
-    if watchlist_review:
-        watchlist_dimensions = [
-            str(item.get("label") or item.get("title") or "").strip()
-            for item in guide_report_modules_for_request("fund", user_prompt)
-            if str(item.get("label") or item.get("title") or "").strip()
-        ]
-        if len(watchlist_dimensions) < 2:
-            watchlist_dimensions = [
-                str(item.get("label") or item.get("title") or "").strip()
-                for item in guide_report_modules("fund")
-                if str(item.get("label") or item.get("title") or "").strip()
-            ]
-        split_at = max(1, (len(watchlist_dimensions) + 1) // 2)
-        tasks: Any = [
-            {
-                "public_label": "自选基金清单与持仓穿透",
-                "objective": (
-                    "先用自选工具取得当前用户完整自选基金清单，以该清单而不是消息附带的关联标的"
-                    "作为基金分析范围；结合最新及历史季报持仓，比较集中度变化并识别基金之间、"
-                    "基金与直接标的之间的隐性重复暴露。"
-                ),
-                "named_dimensions": watchlist_dimensions[:split_at],
-                "source_requirements": [
-                    "watchlist_funds",
-                    "ifund_holdings",
-                    "fund_portfolio",
-                ],
-                "require_source_fallback": True,
-                "require_dual_source": True,
-                "delegation_reason": "parallelism",
-                "guide_type": "fund",
-                "suggested_tools": [
-                    "load_analysis_guide",
-                    "watchlist_funds",
-                    "watchlist_list",
-                    "ifund_detail",
-                    "ifund_holdings",
-                    "ifund_industry_map",
-                    "fund_portfolio",
-                ],
-            },
-            {
-                "public_label": "相关性变化与调整优先级",
-                "objective": (
-                    "先取得当前用户完整自选基金清单，再用基金净值历史、跟踪指数和底层持仓"
-                    "判断两两相关性是否升高，区分精确计算与定性推断，并按重复程度、波动风险和"
-                    "分散价值给出具体持仓的调整优先级与理由。"
-                ),
-                "named_dimensions": watchlist_dimensions[split_at:],
-                "source_requirements": [
-                    "watchlist_funds",
-                    "ifund_nav",
-                    "ifund_linkage",
-                ],
-                "require_source_fallback": True,
-                "require_dual_source": True,
-                "delegation_reason": "parallelism",
-                "guide_type": "fund",
-                "suggested_tools": [
-                    "load_analysis_guide",
-                    "watchlist_funds",
-                    "watchlist_list",
-                    "ifund_nav",
-                    "ifund_detail",
-                    "ifund_holdings",
-                    "ifund_linkage",
-                    "etf_daily",
-                ],
-            },
-        ]
-    else:
-        tasks = payload.get("tasks") if isinstance(payload, dict) else None
+    tasks = payload.get("tasks") if isinstance(payload, dict) else None
     if not isinstance(tasks, list):
         raise ValueError("planner 未返回 tasks")
     available = _chat_child_tools(tool_groups)
@@ -1505,9 +1380,6 @@ def _normalize_chat_plan(
                 "load_analysis_guide",
                 *(name for name in suggested if name != "load_analysis_guide"),
             ]
-        suggested = list(
-            dict.fromkeys((*suggested, *_inferred_tools(objective, available)))
-        )[:ORCHESTRATED_MAX_TOOLS_PER_CHILD]
         source_requirements = normalize_string_list(
             item.get("source_requirements"), limit=32
         ) or list(suggested)
@@ -1640,6 +1512,22 @@ def _normalize_chat_plan(
         normalized = [task for task in normalized if task.get("named_dimensions")]
         if not normalized:
             raise ValueError("planner 未生成包含有效点名维度的任务包")
+    assigned_dimensions = list(
+        dict.fromkeys(
+            dimension
+            for task in normalized
+            for dimension in task.get("named_dimensions") or []
+        )
+    )
+    missing_packet_dimensions = [
+        dimension for dimension in required_goal if dimension not in assigned_dimensions
+    ]
+    packet_coverage = {
+        "required_dimensions": required_goal,
+        "assigned_dimensions": assigned_dimensions,
+        "missing_dimensions": missing_packet_dimensions,
+        "complete": not missing_packet_dimensions,
+    }
     for task in normalized:
         task["scope_hash"] = assignment_scope_hash(task)
     raw_surfaces = (
@@ -1652,6 +1540,8 @@ def _normalize_chat_plan(
                 continue
             dimension = _public_text(item.get("dimension"))[:500]
             if not dimension:
+                continue
+            if required_goal and dimension not in set(required_goal):
                 continue
             evidence_surfaces.append(
                 {
@@ -1677,11 +1567,8 @@ def _normalize_chat_plan(
         "schema_version": 1,
         "evidence_surfaces": evidence_surfaces,
         "tasks": normalized,
-        "planning_notes": (
-            "已按当前用户完整自选基金范围规划持仓穿透与相关性研究"
-            if watchlist_review
-            else _public_text((payload or {}).get("planning_notes"))[:500]
-        ),
+        "packet_coverage": packet_coverage,
+        "planning_notes": _public_text((payload or {}).get("planning_notes"))[:500],
         "budget": {
             "input_tokens": ORCHESTRATED_INPUT_BUDGET,
             "output_tokens": ORCHESTRATED_OUTPUT_BUDGET,
@@ -1700,8 +1587,8 @@ def _planner_prompt(
     if is_watchlist_fund_portfolio_review(user_prompt):
         scope_instruction = (
             "范围识别：用户问的是当前账号的完整自选基金组合。每个任务都要先读取自选基金清单，"
-            "再做基金持仓穿透、净值相关性或调整分析；下方关联标的只用于检查底层交叠，"
-            "不得被当成自选基金清单。\n"
+            "再严格按下方 registry guide 当前适用模块与用户明确关注点组织任务包；"
+            "下方关联标的只用于范围交叉核对，不得被当成自选基金清单。\n"
         )
     decision = research_decision if isinstance(research_decision, Mapping) else {}
     goal_dimensions = normalize_string_list(
@@ -4109,6 +3996,7 @@ async def run_orchestrated_chat(
             "status": "success",
             "task_count": initial_task_count,
             "evidence_surfaces": list(plan.get("evidence_surfaces") or []),
+            "packet_coverage": dict(plan.get("packet_coverage") or {}),
             "task_packets": [
                 {
                     key: assignment.get(key)
