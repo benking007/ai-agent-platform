@@ -282,7 +282,7 @@ class AtomicCreateTests(unittest.TestCase):
         for schedule_type, schedule_value in (
             ("daily", "25:00"),
             ("interval", "0m"),
-            ("cron", "0 8 1 * *"),
+            ("cron", "0 8 32 * *"),
         ):
             res = self.client.post(
                 "/api/automations",

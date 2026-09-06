@@ -347,10 +347,10 @@ class TaskDraftSemantics(BaseModel):
     template_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
     plugin: Optional[str] = Field(default=None, min_length=1, max_length=128)
     plan_type: Optional[Literal["repeat", "once"]] = None
-    lifecycle_schema_version: Literal[1] = AUTOMATION_LIFECYCLE_SCHEMA_VERSION
-    completion_policy: Literal["any_terminal", "success_only", "publishable"] = (
-        "any_terminal"
-    )
+    lifecycle_schema_version: Optional[Literal[1]] = None
+    completion_policy: Optional[
+        Literal["any_terminal", "success_only", "publishable"]
+    ] = None
     params: Optional[dict[str, Any]] = None
     conditions: Optional[Union[dict[str, Any], list[Any]]] = None
     universe: Optional[TaskUniverse] = None
@@ -791,6 +791,8 @@ def _proposal_apply_fields(prop: dict) -> dict:
         raise HTTPException(status_code=422, detail=f"提案字段不合法: {exc}") from exc
     semantics.setdefault("source", "proposal")
     semantics.setdefault("plan_type", "repeat")
+    semantics.setdefault("lifecycle_schema_version", AUTOMATION_LIFECYCLE_SCHEMA_VERSION)
+    semantics.setdefault("completion_policy", "any_terminal")
     return {
         "name": name[:128],
         "task_type": task_type,

@@ -38,6 +38,7 @@ from app.automation import (
     AutomationCreate,
     _raise_if_not_runnable,
     can_transition,
+    resolve_create_definition,
     validate_schedule_fields,
 )
 from app.build_planner import plan_task_package
@@ -63,8 +64,11 @@ class TaskDraftContractTests(unittest.TestCase):
         )
         self.assertEqual(body.schedule_value, "09:05")
         self.assertEqual(body.universe.mode, "screening")
-        self.assertEqual(body.lifecycle_schema_version, 1)
-        self.assertEqual(body.completion_policy, "any_terminal")
+        self.assertIsNone(body.lifecycle_schema_version)
+        self.assertIsNone(body.completion_policy)
+        persisted = resolve_create_definition(body)
+        self.assertEqual(persisted["lifecycle_schema_version"], 1)
+        self.assertEqual(persisted["completion_policy"], "any_terminal")
         with self.assertRaises(ValidationError):
             AutomationCreate(
                 name="静默字段",

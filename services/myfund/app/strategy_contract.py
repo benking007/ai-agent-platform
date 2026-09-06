@@ -46,6 +46,12 @@ CANONICAL_STRATEGY_TOP_LEVEL_FIELDS = frozenset(
         *CANONICAL_STRATEGY_SECTION_FIELDS,
         "universe",
         "evaluation",
+        # Known automation compatibility sections remain opaque pass-through data.
+        "notification_config",
+        "template",
+        "creator_task_draft",
+        "completion_criteria",
+        "data_requirements",
     }
 )
 
