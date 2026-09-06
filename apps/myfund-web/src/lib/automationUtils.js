@@ -78,6 +78,27 @@ export function hasExecutingTasks(rows) {
   return (Array.isArray(rows) ? rows : []).some((row) => row?.executing);
 }
 
+export function creatorInferredSymbols(row) {
+  const direct = row?.creator_inferred_symbols;
+  const raw = direct && typeof direct === 'object'
+    ? direct
+    : row?.definition?.creator_inferred_symbols;
+  if (!raw || typeof raw !== 'object') return null;
+  const symbols = Array.isArray(raw.symbols)
+    ? raw.symbols.map((item) => String(item).trim()).filter(Boolean)
+    : [];
+  if (!symbols.length) return null;
+  const pending = Array.isArray(raw.pending_symbols)
+    ? raw.pending_symbols.map((item) => String(item).trim()).filter(Boolean)
+    : (raw.status === 'confirmed' ? [] : symbols);
+  return {
+    symbols,
+    pendingSymbols: pending,
+    confidence: Number(raw.confidence) || 0,
+    status: pending.length ? 'pending_confirmation' : 'confirmed',
+  };
+}
+
 const HEADING_TO_KEY = {
   目标: 'goal',
   任务内容: 'content',

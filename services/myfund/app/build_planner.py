@@ -239,6 +239,59 @@ def plan_task_package(
         return {"planned": False, "reason": str(exc), "package_path": None}
 
 
+def sync_task_package_symbols(task_id: int, symbols: list[str]) -> bool:
+    """Keep a built task package aligned after the user confirms its universe."""
+    path = config.tasks_root() / str(int(task_id)) / "task.json"
+    if not path.is_file():
+        return False
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("task.json 必须是 JSON 对象")
+    normalized = [str(item).strip() for item in symbols if str(item).strip()]
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+    params = dict(params)
+    params["symbols"] = normalized
+    payload["params"] = params
+
+    raw_plan = (
+        dict(payload.get("data_plan"))
+        if isinstance(payload.get("data_plan"), Mapping)
+        else {}
+    )
+    quotes = (
+        dict(raw_plan.get("quotes"))
+        if isinstance(raw_plan.get("quotes"), Mapping)
+        else {}
+    )
+    quotes["symbols"] = normalized
+    raw_plan["quotes"] = quotes
+    payload["data_plan"] = normalize_data_plan(
+        raw_plan,
+        task={**payload, "symbols": normalized},
+        params=params,
+    )
+    universe = (
+        dict(payload.get("universe"))
+        if isinstance(payload.get("universe"), Mapping)
+        else {}
+    )
+    universe.update({"mode": "snapshot", "symbols": normalized})
+    universe.setdefault("filters", {})
+    payload["universe"] = universe
+    task_draft = payload.get("task_draft")
+    if isinstance(task_draft, dict):
+        task_draft["universe"] = dict(universe)
+        task_draft["data_plan"] = payload["data_plan"]
+
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+    return True
+
+
 def _unplanned(reason: str) -> dict:
     return {"planned": False, "reason": reason, "package_path": None}
 

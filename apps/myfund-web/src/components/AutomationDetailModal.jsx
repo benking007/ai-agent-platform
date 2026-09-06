@@ -5,6 +5,7 @@ import { automationsApi } from '../api/client.js';
 import {
   canMutateAutomation,
   canRunAutomation,
+  creatorInferredSymbols,
   displayPromptText,
   fromSchedule,
   humanizeRejectedReason,
@@ -46,6 +47,7 @@ export default function AutomationDetailModal({
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
+  const [confirmingSymbols, setConfirmingSymbols] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -54,6 +56,7 @@ export default function AutomationDetailModal({
     setError('');
     setSaving(false);
     setRunning(false);
+    setConfirmingSymbols(false);
   }, [open, row]);
 
   useEffect(() => {
@@ -75,6 +78,8 @@ export default function AutomationDetailModal({
   const canMutate = canMutateAutomation(row);
   const canRun = canRunAutomation(row);
   const lockTitle = building ? t('chat.taskBuilding') : !canRun ? t('chat.buildFailed') : undefined;
+  const inferredSymbols = creatorInferredSymbols(row);
+  const creatorUnresolved = Array.isArray(row.creator_unresolved) ? row.creator_unresolved : [];
 
   const patchForm = (partial) => setForm((prev) => ({ ...prev, ...partial }));
 
@@ -140,6 +145,19 @@ export default function AutomationDetailModal({
     }
   };
 
+  const confirmSymbols = async () => {
+    setConfirmingSymbols(true);
+    setError('');
+    try {
+      const next = await automationsApi.confirmInferredSymbols(row.id);
+      onUpdated?.(next);
+    } catch (err) {
+      setError(err.message || t('automations.inferredSymbolsConfirmFailed'));
+    } finally {
+      setConfirmingSymbols(false);
+    }
+  };
+
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-card auto-detail-modal" onClick={(e) => e.stopPropagation()}>
@@ -175,6 +193,47 @@ export default function AutomationDetailModal({
         </div>
 
         {error && <div className="auth-error">{error}</div>}
+
+        {inferredSymbols && (
+          <section className="auto-creator-meta">
+            <div>
+              <strong>{t('automations.inferredSymbols')}</strong>
+              <div className="auto-symbol-list">
+                {inferredSymbols.symbols.map((symbol) => <code key={symbol}>{symbol}</code>)}
+              </div>
+              <p>
+                {inferredSymbols.status === 'confirmed'
+                  ? t('automations.inferredSymbolsConfirmed')
+                  : t('automations.inferredSymbolsPending')}
+              </p>
+            </div>
+            {inferredSymbols.pendingSymbols.length > 0 && (
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={!canMutate || confirmingSymbols}
+                onClick={confirmSymbols}
+              >
+                {confirmingSymbols
+                  ? t('automations.inferredSymbolsConfirming')
+                  : t('automations.inferredSymbolsConfirm')}
+              </button>
+            )}
+          </section>
+        )}
+
+        {creatorUnresolved.length > 0 && (
+          <section className="auto-creator-unresolved">
+            <strong>{t('automations.creatorUnresolved')}</strong>
+            <ul>
+              {creatorUnresolved.map((item, index) => (
+                <li key={`${item?.field || 'field'}-${index}`}>
+                  {item?.field ? `${item.field}：` : ''}{item?.reason || t('automations.creatorUnresolvedDefault')}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {editing ? (
           <div className="form-stack">

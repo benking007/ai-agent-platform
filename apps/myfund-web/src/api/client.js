@@ -828,6 +828,7 @@ export const automationsApi = {
   get: (id) => api.get(`/automations/${id}`),
   create: (payload) => api.post('/automations', payload),
   update: (id, payload) => api.patch(`/automations/${id}`, payload),
+  confirmInferredSymbols: (id) => api.post(`/automations/${id}/confirm-inferred-symbols`, {}),
   remove: (id) => api.del(`/automations/${id}`),
   approve: (id) => api.post(`/automations/${id}/approve`, {}),
   reject: (id, reason) => api.post(`/automations/${id}/reject`, reason ? { reason } : {}),

@@ -121,6 +121,19 @@ def _merge_creator_metadata(task: dict, draft: Any) -> tuple[dict, Optional[dict
     definition.setdefault("schema_version", 1)
     definition["creator_task_draft"] = metadata["creator_task_draft"]
     enriched["creator_task_draft"] = metadata["creator_task_draft"]
+    inferred_symbols = metadata.get("inferred_symbols")
+    if isinstance(inferred_symbols, dict) and inferred_symbols.get("symbols"):
+        explicit_symbols = {
+            str(item).strip()
+            for item in (enriched.get("symbols") or [])
+            if str(item).strip()
+        }
+        candidates = list(inferred_symbols["symbols"])
+        pending = [item for item in candidates if item not in explicit_symbols]
+        definition["creator_inferred_symbols"] = {
+            **inferred_symbols,
+            "status": "pending_confirmation" if pending else "confirmed",
+        }
     for key in (
         "required_dimensions",
         "optional_dimensions",

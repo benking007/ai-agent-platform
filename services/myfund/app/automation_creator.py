@@ -1321,6 +1321,24 @@ def task_draft_metadata(draft: Mapping[str, Any]) -> dict[str, Any]:
             plain_output["template"] = output["template"]
         if output["style"]:
             plain_output["style"] = output["style"]
+    universe = (
+        payload.get("universe")
+        if isinstance(payload.get("universe"), Mapping)
+        else {}
+    )
+    symbols_node = universe.get("symbols")
+    inferred_symbols: dict[str, Any] | None = None
+    if (
+        isinstance(symbols_node, Mapping)
+        and symbols_node.get("source") == "inferred"
+    ):
+        symbols = _text_values(symbols_node.get("value"), limit=200)
+        if symbols:
+            inferred_symbols = {
+                "symbols": symbols,
+                "source": "inferred",
+                "confidence": float(symbols_node.get("confidence") or 0.0),
+            }
     return {
         "creator_task_draft": payload,
         "required_dimensions": _dimension_values(dimensions.get("required")),
@@ -1328,6 +1346,7 @@ def task_draft_metadata(draft: Mapping[str, Any]) -> dict[str, Any]:
         "completion_criteria": _text_values(payload.get("completion_criteria")),
         "data_requirements": _text_values(payload.get("data_requirements")),
         "output_contract": plain_output,
+        "inferred_symbols": inferred_symbols,
     }
 
 

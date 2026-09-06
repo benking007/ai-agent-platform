@@ -223,6 +223,89 @@ class AsyncBuildApiTests(unittest.TestCase):
         self.assertEqual(seen["prompt"], prompt)
         self.assertEqual(seen["creator_task_draft"]["contract"], "TaskDraft")
 
+    def test_inferred_symbols_wait_for_confirmation_then_enable_quote_prefetch(self):
+        from app.automation_creator import fallback_task_draft
+        from app.build_planner import plan_task_package
+
+        created = self._create_building(
+            name="金银新闻推断标的",
+            description="收集第一手关于金银的新闻",
+            task_type="W6_SCHEDULED_REPORT",
+            symbols=[],
+            prompt="",
+        )
+        draft = fallback_task_draft(
+            {
+                "name": "金银新闻推断标的",
+                "description": "收集第一手关于金银的新闻",
+                "task_type": "W6_SCHEDULED_REPORT",
+                "schedule_type": "daily",
+                "schedule_value": "08:30",
+            }
+        )
+        draft["universe"]["symbols"] = {
+            "value": ["518880", "XAUSSA"],
+            "source": "inferred",
+            "confidence": 0.9,
+        }
+        draft["unresolved"] = [
+            item
+            for item in draft["unresolved"]
+            if item.get("field") != "universe.symbols"
+        ]
+
+        def fake_gen(_task, **_kwargs):
+            return {"prompt": "## 执行指引\n金银新闻", "task_draft": draft}
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(fake_gen, plan_task_package),
+        ), patch(
+            "app.build_planner._extract_params_and_data_plan",
+            return_value=({}, None),
+        ):
+            run_build(created["id"])
+
+        before = self.client.get(
+            f"/api/automations/{created['id']}", headers=self.headers
+        ).json()
+        self.assertEqual(before["symbols"], [])
+        self.assertEqual(
+            before["creator_inferred_symbols"]["status"], "pending_confirmation"
+        )
+        self.assertEqual(
+            before["creator_inferred_symbols"]["pending_symbols"],
+            ["518880", "XAUSSA"],
+        )
+        self.assertFalse(
+            any(
+                item.get("field") == "universe.symbols"
+                for item in before["creator_unresolved"]
+            )
+        )
+        package_path = Path(_tasks) / str(created["id"]) / "task.json"
+        package_before = json.loads(package_path.read_text(encoding="utf-8"))
+        self.assertEqual(package_before["data_plan"]["quotes"]["symbols"], [])
+
+        confirmed = self.client.post(
+            f"/api/automations/{created['id']}/confirm-inferred-symbols",
+            headers=self.headers,
+            json={},
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        body = confirmed.json()
+        self.assertEqual(body["symbols"], ["518880", "XAUSSA"])
+        self.assertEqual(body["creator_inferred_symbols"]["status"], "confirmed")
+        self.assertEqual(
+            body["data_plan"]["quotes"]["symbols"], ["518880", "XAUSSA"]
+        )
+        self.assertTrue(body["data_plan"]["news"])
+        package_after = json.loads(package_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            package_after["data_plan"]["quotes"]["symbols"],
+            ["518880", "XAUSSA"],
+        )
+
     def test_run_build_regenerates_once_after_plan_lint_failure(self):
         from app.automation_creator import fallback_task_draft
 

@@ -53,6 +53,7 @@ import {
   canRebuildAutomation,
   hasBuildingTasks,
   hasExecutingTasks,
+  creatorInferredSymbols,
   hasRunWarning,
   runWarningText,
   runTaskId,
@@ -110,6 +111,27 @@ describe('toSchedule / fromSchedule', () => {
   it('clamps time parts', () => {
     assert.deepEqual(splitTime('25:99'), { hh: '23', mm: '59' });
     assert.deepEqual(splitTime(''), { hh: '08', mm: '30' });
+  });
+});
+
+describe('creator inferred symbols', () => {
+  it('normalizes pending and confirmed metadata', () => {
+    assert.deepEqual(
+      creatorInferredSymbols({
+        creator_inferred_symbols: {
+          symbols: ['518880', ' XAU '],
+          pending_symbols: ['XAU'],
+          confidence: 0.9,
+        },
+      }),
+      {
+        symbols: ['518880', 'XAU'],
+        pendingSymbols: ['XAU'],
+        confidence: 0.9,
+        status: 'pending_confirmation',
+      },
+    );
+    assert.equal(creatorInferredSymbols({}), null);
   });
 });
 

@@ -837,6 +837,8 @@ def _row_to_dict(row) -> dict:
     task = hydrate_task_definition(row)
     definition = task.get("definition")
     definition = definition if isinstance(definition, dict) else {}
+    stored_symbols = _parse_json(row["symbols"] if "symbols" in keys else "[]", [])
+    inferred_symbols = _creator_inferred_symbols(definition, stored_symbols)
     return {
         "id": row["id"],
         "name": row["name"],
@@ -844,7 +846,7 @@ def _row_to_dict(row) -> dict:
         "task_type": row["task_type"],
         "schedule_type": row["schedule_type"],
         "schedule_value": row["schedule_value"],
-        "symbols": _parse_json(row["symbols"] if "symbols" in keys else "[]", []),
+        "symbols": stored_symbols,
         "enabled": bool(row["enabled"]),
         "status": row["status"] if "status" in keys else ("active" if row["enabled"] else "draft"),
         "proposal": _parse_json(row["proposal"] if "proposal" in keys else "{}", {}),
@@ -857,6 +859,8 @@ def _row_to_dict(row) -> dict:
             (row["notify_channel"] if "notify_channel" in keys else None) or None
         ),
         "definition": definition,
+        "creator_unresolved": _creator_unresolved(definition),
+        "creator_inferred_symbols": inferred_symbols,
         "source": (
             (row["source"] if "source" in keys else None)
             or definition.get("source")
@@ -892,6 +896,97 @@ def _row_to_dict(row) -> dict:
         "strategy_definition_hash": strategy_definition_fingerprint(task),
         "created_at": row["created_at"],
     }
+
+
+def _creator_unresolved(definition: dict[str, Any]) -> list[dict[str, Any]]:
+    draft = definition.get("creator_task_draft")
+    raw = draft.get("unresolved") if isinstance(draft, dict) else None
+    return [dict(item) for item in raw or [] if isinstance(item, dict)]
+
+
+def _creator_inferred_symbols(
+    definition: dict[str, Any], symbols: Any
+) -> dict[str, Any] | None:
+    metadata = definition.get("creator_inferred_symbols")
+    candidates: list[str] = []
+    confidence = 0.0
+    if isinstance(metadata, dict):
+        candidates = [
+            str(item).strip()
+            for item in metadata.get("symbols") or []
+            if str(item).strip()
+        ]
+        confidence = float(metadata.get("confidence") or 0.0)
+    if not candidates:
+        draft = definition.get("creator_task_draft")
+        universe = draft.get("universe") if isinstance(draft, dict) else None
+        node = universe.get("symbols") if isinstance(universe, dict) else None
+        if isinstance(node, dict) and node.get("source") == "inferred":
+            candidates = [
+                str(item).strip()
+                for item in node.get("value") or []
+                if str(item).strip()
+            ]
+            confidence = float(node.get("confidence") or 0.0)
+    if not candidates:
+        return None
+    confirmed = {
+        str(item).strip() for item in (symbols or []) if str(item).strip()
+    }
+    pending = [item for item in candidates if item not in confirmed]
+    return {
+        "symbols": candidates,
+        "pending_symbols": pending,
+        "source": "inferred",
+        "confidence": confidence,
+        "status": "pending_confirmation" if pending else "confirmed",
+    }
+
+
+def _definition_with_symbols(
+    definition: dict[str, Any], symbols: list[str], task: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    from .data_plan import infer_market, normalize_data_plan
+
+    updated = dict(definition)
+    universe = (
+        dict(updated.get("universe"))
+        if isinstance(updated.get("universe"), dict)
+        else {}
+    )
+    universe.update({"mode": "snapshot", "symbols": list(symbols)})
+    universe.setdefault("filters", {})
+    updated["universe"] = universe
+    raw_plan = (
+        dict(updated.get("data_plan"))
+        if isinstance(updated.get("data_plan"), dict)
+        else {}
+    )
+    quotes = (
+        dict(raw_plan.get("quotes"))
+        if isinstance(raw_plan.get("quotes"), dict)
+        else {}
+    )
+    quotes["symbols"] = list(symbols)
+    quotes["markets"] = {symbol: infer_market(symbol) for symbol in symbols}
+    raw_plan["quotes"] = quotes
+    params = updated.get("params") if isinstance(updated.get("params"), dict) else {}
+    task_values = dict(task or {})
+    task_values["symbols"] = list(symbols)
+    updated["data_plan"] = normalize_data_plan(
+        raw_plan,
+        task=task_values,
+        params=params,
+    )
+    state = _creator_inferred_symbols(updated, symbols)
+    if state is not None:
+        updated["creator_inferred_symbols"] = {
+            "symbols": state["symbols"],
+            "source": "inferred",
+            "confidence": state["confidence"],
+            "status": state["status"],
+        }
+    return updated
 
 
 def _get_task_or_404(conn, task_id: int, user_id: int):
@@ -1803,6 +1898,96 @@ def get_automation(task_id: int, user: dict = Depends(get_current_user)):
     return _row_to_dict(row)
 
 
+@router.post("/{task_id}/confirm-inferred-symbols")
+def confirm_inferred_symbols(
+    task_id: int, user: dict = Depends(get_current_user)
+):
+    """Confirm Creator-inferred symbols and activate quote prefetch for the task."""
+    with get_conn() as conn:
+        row = _get_task_or_404(conn, task_id, user["id"])
+        _raise_if_building(row)
+        if _task_status(row) in TERMINAL_STATUSES:
+            raise HTTPException(status_code=409, detail="已结束任务不可修改")
+        current = _row_to_dict(row)
+        inferred = current.get("creator_inferred_symbols")
+        pending = inferred.get("pending_symbols") if isinstance(inferred, dict) else None
+        if not pending:
+            raise HTTPException(status_code=409, detail="没有待确认的 Creator 推断标的")
+        symbols = list(current.get("symbols") or [])
+        for symbol in pending:
+            if symbol not in symbols:
+                symbols.append(symbol)
+        definition = _definition_with_symbols(
+            current["definition"], symbols, task=current
+        )
+        conn.execute(
+            "UPDATE automation_task SET symbols = ?, definition = ? "
+            "WHERE id = ? AND user_id = ?",
+            (
+                json.dumps(symbols, ensure_ascii=False),
+                json.dumps(definition, ensure_ascii=False),
+                task_id,
+                user["id"],
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM automation_task WHERE id = ?", (task_id,)
+        ).fetchone()
+        from .strategy_platform import sync_automation_strategy_from_task
+
+        if sync_automation_strategy_from_task(
+            conn, row, changed_fields={"symbols", "definition"}
+        ) is not None:
+            row = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ?", (task_id,)
+            ).fetchone()
+    try:
+        from .build_planner import sync_task_package_symbols
+
+        sync_task_package_symbols(task_id, symbols)
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        logger.warning(
+            "sync confirmed symbols to task package failed task_id=%s: %s",
+            task_id,
+            exc,
+        )
+        with get_conn() as conn:
+            current_row = _get_task_or_404(conn, task_id, user["id"])
+            current = _row_to_dict(current_row)
+            failed_definition = dict(current["definition"])
+            draft = failed_definition.get("creator_task_draft")
+            if isinstance(draft, dict):
+                unresolved = [
+                    dict(item)
+                    for item in draft.get("unresolved") or []
+                    if isinstance(item, dict)
+                    and item.get("field") != "universe.symbols.backfill"
+                ]
+                unresolved.append(
+                    {
+                        "field": "universe.symbols.backfill",
+                        "reason": f"推断标的已确认，但任务包回填失败：{exc}",
+                        "blocking": False,
+                    }
+                )
+                draft = dict(draft)
+                draft["unresolved"] = unresolved[:128]
+                failed_definition["creator_task_draft"] = draft
+                conn.execute(
+                    "UPDATE automation_task SET definition = ? "
+                    "WHERE id = ? AND user_id = ?",
+                    (
+                        json.dumps(failed_definition, ensure_ascii=False),
+                        task_id,
+                        user["id"],
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM automation_task WHERE id = ?", (task_id,)
+                ).fetchone()
+    return _row_to_dict(row)
+
+
 @router.patch("/{task_id}")
 def patch_automation(
     task_id: int, body: AutomationPatch, user: dict = Depends(get_current_user)
@@ -1843,10 +2028,22 @@ def patch_automation(
                 assert_transition(current_status, next_status)
             updates["status"] = next_status
 
+        if "symbols" in updates:
+            normalized_symbols = [
+                str(item).strip()
+                for item in updates.get("symbols") or []
+                if str(item).strip()
+            ]
+            updates["symbols"] = normalized_symbols
+            current = _row_to_dict(row)
+            updates["definition"] = _definition_with_symbols(
+                current["definition"], normalized_symbols, task=current
+            )
+
         set_sql, values = [], []
         for key, val in updates.items():
             set_sql.append(f"{key} = ?")
-            if key in ("symbols", "proposal", "clarification"):
+            if key in ("symbols", "proposal", "clarification", "definition"):
                 val = json.dumps(val, ensure_ascii=False)
             elif key == "enabled":
                 val = 1 if val else 0
@@ -1869,6 +2066,17 @@ def patch_automation(
             row = conn.execute(
                 "SELECT * FROM automation_task WHERE id = ?", (task_id,)
             ).fetchone()
+    if "symbols" in updates:
+        try:
+            from .build_planner import sync_task_package_symbols
+
+            sync_task_package_symbols(task_id, updates["symbols"])
+        except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            logger.warning(
+                "sync edited symbols to task package failed task_id=%s: %s",
+                task_id,
+                exc,
+            )
     return _row_to_dict(row)
 
 
