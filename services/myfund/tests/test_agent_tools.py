@@ -227,7 +227,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
 
     async def test_stalled_flash_news_declares_and_switches_to_global(self):
         today = date.today()
-        stale = (today - timedelta(days=5)).isoformat()
+        stale = (today - timedelta(days=1)).isoformat()
         current = today.isoformat()
 
         async def fake_get(path, _params):
@@ -249,6 +249,48 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["source_health"]["latest_index_date"], stale)
         self.assertEqual(payload["active_source"], "/api/v1/aspd/news/global")
         self.assertTrue(payload["fallback"]["ok"])
+
+    async def test_stalled_global_news_switches_to_web_search(self):
+        today = date.today()
+        stale = (today - timedelta(days=1)).isoformat()
+
+        with patch.object(
+            at,
+            "_fin_get",
+            new=AsyncMock(
+                return_value={"items": [{"publish_time": f"{stale} 23:59:59"}]}
+            ),
+        ), patch.object(
+            at,
+            "_news_web_fallback",
+            new=AsyncMock(
+                return_value={
+                    "source": "web_search",
+                    "ok": True,
+                    "query": "金银",
+                    "result": "Reuters 运行日金银新闻",
+                }
+            ),
+        ) as web_fallback:
+            text = await invoke_tool("news", {"source": "global", "q": "金银"})
+
+        payload = json.loads(text)
+        web_fallback.assert_awaited_once_with("金银")
+        self.assertTrue(payload["source_stalled"])
+        self.assertEqual(payload["source_health"]["latest_index_date"], stale)
+        self.assertEqual(payload["active_source"], "web_search")
+        self.assertTrue(payload["fallback"]["web_search"]["ok"])
+
+    def test_news_source_health_can_require_same_day_index(self):
+        today = date.today()
+        stale = (today - timedelta(days=1)).isoformat()
+
+        health = at.news_source_health(
+            {"items": [{"publish_time": stale}]}, today=today, stale_days=0
+        )
+
+        self.assertEqual(health["status"], "stalled")
+        self.assertEqual(health["stale_after_days"], 0)
 
     async def test_fresh_flash_news_does_not_use_fallback(self):
         current = date.today().isoformat()

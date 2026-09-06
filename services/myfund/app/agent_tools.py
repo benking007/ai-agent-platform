@@ -1167,7 +1167,7 @@ def news_source_health(
     """Return a small, deterministic health record for a news payload."""
     current = today or datetime.now(_TZ_SH).date()
     threshold = max(
-        1,
+        0,
         int(
             stale_days
             if stale_days is not None
@@ -1218,12 +1218,51 @@ async def _h_news(args: dict) -> str:
     if isinstance(limit_raw, str):
         return limit_raw
     q = _str(args, "q")
+    global_path = "/api/v1/aspd/news/global"
     if src == "global":
-        return await _fin_text(
-            "/api/v1/aspd/news/global",
-            {"limit": limit_raw},
+        global_data: Any = None
+        global_error = ""
+        try:
+            global_data = await _fin_get(global_path, {"limit": limit_raw})
+        except Exception as exc:  # noqa: BLE001 - web fallback owns failure semantics
+            global_error = _exc_text(exc)
+        global_health = news_source_health(global_data, stale_days=0)
+        if not global_error and global_health["status"] == "healthy":
+            return compact_json(
+                {
+                    "source": global_path,
+                    "active_source": global_path,
+                    "source_health": global_health,
+                    "fallback": {"attempted": False},
+                    "data": global_data,
+                },
+                max_rows=limit_raw,
+            )
+        web_fallback = await _news_web_fallback(q)
+        declaration = (
+            f"源停滞：全球财经新闻查询不可用（{global_error}）"
+            if global_error
+            else (
+                "源停滞：全球财经新闻最新索引日期 "
+                f"{global_health['latest_index_date']} 早于检查日 "
+                f"{global_health['checked_date']}"
+            )
+        )
+        return compact_json(
+            {
+                "source": global_path,
+                "active_source": (
+                    "web_search"
+                    if web_fallback["ok"]
+                    else (global_path if not global_error else None)
+                ),
+                "source_health": global_health,
+                "source_stalled": True,
+                "declaration": declaration,
+                "fallback": {"attempted": True, "web_search": web_fallback},
+                "data": global_data,
+            },
             max_rows=limit_raw,
-            extra={"source": "/api/v1/aspd/news/global"},
         )
     primary_path = (
         "/api/v1/sources/ths_flash/search"
@@ -1252,7 +1291,10 @@ async def _h_news(args: dict) -> str:
         except Exception as exc:  # noqa: BLE001 - fallback owns failure semantics
             health_payload = None
             health_error = _exc_text(exc)
-    health = news_source_health(health_payload)
+    # 7x24 news is a same-day contract: yesterday's newest index is already
+    # stalled for an "当日新闻" request, even if the configurable alert threshold
+    # intentionally waits longer before notifying operators.
+    health = news_source_health(health_payload, stale_days=0)
     if not primary_error and health["status"] == "healthy":
         payload = {
             "source": primary_path,
@@ -1283,18 +1325,17 @@ async def _h_news(args: dict) -> str:
         health_error,
     )
 
-    global_path = "/api/v1/aspd/news/global"
     global_data: Any = None
     global_error = ""
     try:
         global_data = await _fin_get(global_path, {"limit": limit_raw})
     except Exception as exc:  # noqa: BLE001 - web search remains available
         global_error = _exc_text(exc)
-    fallback_health = news_source_health(global_data)
+    fallback_health = news_source_health(global_data, stale_days=0)
     fallback: dict[str, Any] = {
         "attempted": True,
         "source": global_path,
-        "ok": not global_error,
+        "ok": not global_error and fallback_health["status"] == "healthy",
         "health": fallback_health,
     }
     active_source = global_path if not global_error else None
