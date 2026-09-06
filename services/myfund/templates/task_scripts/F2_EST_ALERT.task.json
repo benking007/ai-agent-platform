@@ -10,6 +10,7 @@
   "timeout_sec": 90,
   "retry": 1,
   "on_no_trigger": "silent",
+  "allowed_params": ["user_id", "symbols", "port_threshold", "fund_threshold", "cooldown_minutes", "skip_session_check", "ai_explain_on_fail"],
   "params": {
     "user_id": null,
     "port_threshold": 1.5,

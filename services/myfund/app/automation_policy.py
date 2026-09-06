@@ -461,7 +461,7 @@ TYPE_SPECTRUM: dict[str, dict[str, str]] = {
     "F3_LOOKTHROUGH": {"display_name": "基金穿仓分析"},
 }
 
-PARAM_KEYS = frozenset(
+LEGACY_FALLBACK_PARAM_KEYS = frozenset(
     {
         "symbol",
         "market",
@@ -565,10 +565,26 @@ def plan_is_ready(result: Any, task_type: str) -> bool:
     return isinstance(result, dict) and bool(result.get("planned"))
 
 
-_GENERIC_REQUIRED_QUESTION_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^关于.+当前证据支持的核心结论是什么[？?]?$"),
-    re.compile(r"^任务涉及的关键事实、?最新变化与证据边界分别是什么[？?]?$"),
+_GENERIC_QUESTION_FRAGMENTS = (
+    "关于",
+    "当前证据",
+    "支持的",
+    "核心结论",
+    "任务涉及的",
+    "关键事实",
+    "最新变化",
+    "证据边界",
+    "分别",
+    "需要核验",
+    "哪些证据",
+    "是什么",
+    "如何",
 )
+_VERIFICATION_SIGNAL_RE = re.compile(
+    r"比较|计算|统计|列出|逐项|数值|阈值|条件|日期|时间窗|来源|口径|单位|"
+    r"变动依据|差异|截至|发布|确认|识别|是否"
+)
+_SEMANTIC_TOKEN_RE = re.compile(r"[A-Za-z0-9]+|[\u4e00-\u9fff]{2,}")
 
 
 def _contract_value(raw: Any) -> Any:
@@ -609,6 +625,58 @@ def _blocking_unresolved(raw: Any) -> list[str]:
     return fields
 
 
+def _semantic_core(text: str) -> str:
+    core = " ".join(str(text or "").split())
+    for fragment in _GENERIC_QUESTION_FRAGMENTS:
+        core = core.replace(fragment, "")
+    return re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]+", "", core).lower()
+
+
+def _semantic_units(text: str) -> set[str]:
+    units: set[str] = set()
+    for token in _SEMANTIC_TOKEN_RE.findall(_semantic_core(text)):
+        lowered = token.lower()
+        if re.fullmatch(r"[a-z0-9]+", lowered):
+            units.add(lowered)
+            continue
+        units.update(
+            lowered[index : index + 2]
+            for index in range(max(1, len(lowered) - 1))
+        )
+    return units
+
+
+def _dimension_assessment(
+    objective: str,
+    question: str,
+    data_requirements: list[str],
+    *,
+    trusted_contract: bool = False,
+) -> dict[str, bool]:
+    """Assess structure rather than matching language-specific full sentences."""
+
+    objective_compact = re.sub(r"\s+", "", objective)
+    question_compact = re.sub(r"\s+", "", question)
+    objective_embedded = bool(
+        objective_compact and objective_compact in question_compact
+    )
+    residue = question_compact.replace(objective_compact, "", 1)
+    generic_residue = not _semantic_core(residue)
+    related = (
+        objective_embedded
+        or bool(_semantic_units(objective) & _semantic_units(question))
+        or (trusted_contract and bool(_semantic_core(question)))
+    )
+    evidence_text = " ".join([question, *data_requirements])
+    verifiable = bool(_VERIFICATION_SIGNAL_RE.search(evidence_text)) and related
+    return {
+        "objective_embedded": objective_embedded,
+        "generic_residue": generic_residue,
+        "related": related,
+        "verifiable": verifiable,
+    }
+
+
 def plan_lint(task: Mapping[str, Any] | None) -> dict[str, Any]:
     """Validate the Creator contract before a built task may become active."""
     payload = task if isinstance(task, Mapping) else {}
@@ -626,30 +694,42 @@ def plan_lint(task: Mapping[str, Any] | None) -> dict[str, Any]:
     reasons: list[str] = []
     objective = " ".join(str(_contract_value(draft.get("objective")) or "").split())
     dimensions = draft.get("dimensions")
-    required = _contract_texts(
-        dimensions.get("required") if isinstance(dimensions, Mapping) else None,
-        question=True,
+    raw_required = (
+        dimensions.get("required") if isinstance(dimensions, Mapping) else None
     )
+    required = _contract_texts(raw_required, question=True)
     if not required:
         reasons.append("required_dimensions: 必答问题不能为空")
-    else:
-        for item in required:
-            compact = re.sub(r"\s+", "", item)
-            if any(
-                pattern.fullmatch(compact)
-                for pattern in _GENERIC_REQUIRED_QUESTION_PATTERNS
-            ):
-                reasons.append("required_dimensions: 必答问题不能是万金油模板")
-                break
-        objective_compact = re.sub(r"\s+", "", objective)
-        if len(objective_compact) >= 4 and any(
-            objective_compact in re.sub(r"\s+", "", item) for item in required
-        ):
-            reasons.append("required_dimensions: 必答问题不得抄写或内含 objective 全文")
 
     data_requirements = _contract_texts(draft.get("data_requirements"))
-    if not data_requirements:
-        reasons.append("data_requirements: 数据要求不能为空")
+    required_sources = [
+        str(item.get("source") or "") if isinstance(item, Mapping) else ""
+        for item in raw_required or []
+    ]
+    assessments = [
+        _dimension_assessment(
+            objective,
+            item,
+            data_requirements,
+            trusted_contract=(
+                index < len(required_sources)
+                and required_sources[index] in {"template", "system_default"}
+            ),
+        )
+        for index, item in enumerate(required)
+    ]
+    if assessments:
+        if any(item["generic_residue"] for item in assessments):
+            reasons.append("required_dimensions: 必答问题不能是万金油模板")
+        if any(
+            item["objective_embedded"] and item["generic_residue"]
+            for item in assessments
+        ):
+            reasons.append(
+                "required_dimensions: 必答问题不得抄写或内含 objective 全文"
+            )
+        if any(not item["related"] or not item["verifiable"] for item in assessments):
+            reasons.append("required_dimensions: 必答问题须与目标相关且可验证")
 
     scope = draft.get("scope")
     scope_values: list[str] = []
@@ -662,14 +742,28 @@ def plan_lint(task: Mapping[str, Any] | None) -> dict[str, Any]:
                 )
             elif str(value or "").strip():
                 scope_values.append(str(value).strip())
-    if not objective or not scope_values:
+    has_structured_boundary = bool(assessments) and all(
+        item["related"] for item in assessments
+    )
+    if not objective or (not scope_values and not has_structured_boundary):
         reasons.append("scope: objective 必须有明确纳入或排除边界")
+
+    has_embedded_evidence_contract = bool(assessments) and all(
+        item["verifiable"] for item in assessments
+    )
+    if not data_requirements and not has_embedded_evidence_contract:
+        reasons.append("data_requirements: 缺少可验证的数据或证据要求")
 
     blocking = _blocking_unresolved(draft.get("unresolved"))
     if blocking:
         reasons.append("unresolved: 存在 blocking 字段（" + "、".join(blocking) + "）")
 
-    return {"ok": not reasons, "reasons": reasons, "skipped": False}
+    return {
+        "ok": not reasons,
+        "reasons": list(dict.fromkeys(reasons)),
+        "skipped": False,
+        "dimension_assessments": assessments,
+    }
 
 
 def ai_explain_on_fail(
@@ -724,11 +818,48 @@ def is_upstream_error(error: Optional[str]) -> bool:
     return any(marker.lower() in text.lower() for marker in _UPSTREAM_MARKERS)
 
 
-def sanitize_fix_params(raw: Any, current: Optional[Mapping[str, Any]] = None) -> dict:
-    """只保留已知参数键；禁止把任意字段写进任务包。"""
+def declared_param_keys(*sources: Mapping[str, Any] | None) -> frozenset[str]:
+    """Resolve the first explicit task/package parameter declaration."""
+
+    for source in sources:
+        if not isinstance(source, Mapping):
+            continue
+        candidates = [source]
+        definition = source.get("definition")
+        if isinstance(definition, Mapping):
+            candidates.append(definition)
+        for candidate in candidates:
+            raw = candidate.get("allowed_params")
+            schema = candidate.get("parameter_schema")
+            if raw is None and isinstance(schema, Mapping):
+                raw = schema.get("allowed_params")
+                if raw is None and isinstance(schema.get("properties"), Mapping):
+                    raw = list(schema["properties"])
+            if isinstance(raw, (list, tuple, set)):
+                declared = frozenset(
+                    str(item).strip() for item in raw if str(item).strip()
+                )
+                return declared
+    return LEGACY_FALLBACK_PARAM_KEYS
+
+
+def sanitize_fix_params(
+    raw: Any,
+    current: Optional[Mapping[str, Any]] = None,
+    *,
+    package: Optional[Mapping[str, Any]] = None,
+    task: Optional[Mapping[str, Any]] = None,
+    allowed_params: Any = None,
+) -> dict:
+    """Only retain parameters declared by the task package or definition schema."""
+
     incoming = _as_mapping(raw)
     base = dict(current or {})
+    explicit = (
+        {"allowed_params": allowed_params} if allowed_params is not None else None
+    )
+    allowed = declared_param_keys(explicit, package, task)
     for key, val in incoming.items():
-        if key in PARAM_KEYS:
+        if key in allowed:
             base[key] = val
     return base

@@ -33,7 +33,13 @@ CANONICAL_STRATEGY_SECTION_FIELDS: dict[str, frozenset[str] | None] = {
         }
     ),
     "analysis": frozenset(
-        {"required_dimensions", "optional_dimensions", "metrics", "data_plan"}
+        {
+            "required_dimensions",
+            "optional_dimensions",
+            "metrics",
+            "data_plan",
+            "parameter_schema",
+        }
     ),
     # parameters is an intentionally open user-parameter object.
     "parameters": None,
@@ -52,6 +58,7 @@ CANONICAL_STRATEGY_TOP_LEVEL_FIELDS = frozenset(
         "creator_task_draft",
         "completion_criteria",
         "data_requirements",
+        "parameter_schema",
     }
 )
 
@@ -71,6 +78,7 @@ _CONSUMED_TASK_DEFINITION_FIELDS = frozenset(
         "metrics",
         "data_plan",
         "params",
+        "parameter_schema",
         "output_contract",
         "evaluation",
         *CANONICAL_STRATEGY_SECTION_FIELDS,
@@ -290,6 +298,11 @@ def build_strategy_definition(task: Mapping[str, Any] | None) -> dict[str, Any]:
             "data_plan": _first(
                 definition.get("data_plan"),
                 task_map.get("data_plan"),
+                fallback={},
+            ),
+            "parameter_schema": _first(
+                definition.get("parameter_schema"),
+                task_map.get("parameter_schema"),
                 fallback={},
             ),
         },

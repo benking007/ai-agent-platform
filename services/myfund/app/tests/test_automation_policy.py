@@ -73,6 +73,27 @@ class SpectrumPolicyTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["reasons"], [])
 
+    def test_plan_lint_accepts_self_contained_verifiable_dimension(self):
+        result = plan_lint(
+            self._lint_task(
+                scope={"included": {"value": []}, "excluded": {"value": []}},
+                dimensions={
+                    "required": [
+                        {
+                            "question": (
+                                "比较茅台本期与上期盈利预测的数值、发布日期及来源差异？"
+                            )
+                        }
+                    ]
+                },
+                data_requirements=[],
+            )
+        )
+
+        self.assertTrue(result["ok"], result["reasons"])
+        self.assertTrue(result["dimension_assessments"][0]["related"])
+        self.assertTrue(result["dimension_assessments"][0]["verifiable"])
+
     def test_plan_lint_rejects_generic_and_objective_copy_questions(self):
         generic = plan_lint(
             self._lint_task(
@@ -403,6 +424,25 @@ class SpectrumPolicyTests(unittest.TestCase):
         self.assertEqual(out["symbol"], "600519")
         self.assertEqual(out["threshold"], 10)
         self.assertNotIn("rm", out)
+
+    def test_sanitize_params_prefers_package_declaration(self):
+        out = sanitize_fix_params(
+            {"custom_window": 12, "threshold": 10, "rm": "-rf"},
+            {"custom_window": 5},
+            package={
+                "parameter_schema": {"allowed_params": ["custom_window"]}
+            },
+        )
+
+        self.assertEqual(out, {"custom_window": 12})
+
+    def test_empty_package_declaration_allows_no_param_updates(self):
+        out = sanitize_fix_params(
+            {"threshold": 10},
+            package={"allowed_params": []},
+        )
+
+        self.assertEqual(out, {})
 
 
 class BreakerTests(unittest.TestCase):

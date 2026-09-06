@@ -387,6 +387,30 @@ class RenderPromptTests(unittest.TestCase):
         self.assertIn("### 本次运行上下文", text)
         self.assertIn("2026-09-05T18:00:00+08:00", text)
 
+    def test_bound_strategy_revision_replaces_asset_prompt_policy(self):
+        text = compose_final_prompt(
+            {
+                "name": "动态策略任务",
+                "description": "用户原目标",
+                "task_type": "CUSTOM",
+                "symbols": [],
+                "prompt": "## 执行指引\n\n只回答用户原目标",
+                "_strategy_revision_bound": True,
+                "strategy_revision_id": 42,
+                "_strategy_revision_definition": {
+                    "analysis": {
+                        "required_dimensions": ["版本声明的必答维度"],
+                        "optional_dimensions": ["版本声明的可选维度"],
+                    }
+                },
+            }
+        )
+
+        self.assertIn("状态**：strategy_revision", text)
+        self.assertIn("strategy revision 42", text)
+        self.assertIn("版本声明的必答维度", text)
+        self.assertNotIn("检查集中度、相关性和风格漂移", text)
+
 
 class DistillArtifactTests(unittest.TestCase):
     def test_report_gate_rejects_process_and_requires_harness_structure(self):

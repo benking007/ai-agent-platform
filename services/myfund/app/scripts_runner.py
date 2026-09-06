@@ -1431,7 +1431,7 @@ def _copy_template_scripts(scripts_dir: Path, names: list[str]) -> None:
 
 def fix_task_script(task_id: int, warning: str) -> dict:  # pylint: disable=import-outside-toplevel
     """根据预警用 LLM 只改 task.json 的 params / pipeline 引用，禁止写 .py。"""
-    from .automation_policy import sanitize_fix_params
+    from .automation_policy import declared_param_keys, sanitize_fix_params
     from .automation_runner import invoke_agent
     from .build_planner import TEMPLATE_DIR
 
@@ -1453,11 +1453,13 @@ def fix_task_script(task_id: int, warning: str) -> dict:  # pylint: disable=impo
             "error": "task.json 不存在",
         }
     current_params = pkg.get("params") if isinstance(pkg.get("params"), dict) else {}
+    allowed_params = sorted(declared_param_keys(pkg))
     allowed = _allowed_template_scripts()
     prompt = (
         "你是任务参数修复器。根据调度器预警调整 task.json，"
         "只输出一行 JSON，不要 Markdown 围栏，不要 Python 源码。\n"
-        '格式：{"params":{"symbol":"...","threshold":1.2},"pipeline":["fetch_quote.py"]}\n'
+        '格式：{"params":{...},"pipeline":[...]}\n'
+        f"params 只能使用任务包声明的键：{allowed_params}\n"
         f"pipeline 只能引用这些预置脚本：{sorted(allowed)}\n"
         "不要输出任何脚本正文。\n\n"
         f"【预警】\n{warning}\n\n"
@@ -1473,7 +1475,9 @@ def fix_task_script(task_id: int, warning: str) -> dict:  # pylint: disable=impo
             "backup": "",
             "error": "模型未产出可解析的 params JSON",
         }
-    new_params = sanitize_fix_params(parsed.get("params"), current_params)
+    new_params = sanitize_fix_params(
+        parsed.get("params"), current_params, package=pkg
+    )
     new_pipeline = None
     raw_pipe = parsed.get("pipeline")
     if isinstance(raw_pipe, list) and raw_pipe:

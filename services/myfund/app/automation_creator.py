@@ -16,8 +16,9 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
+from .analysis_guidance import render_analysis_guidance, resolve_analysis_guidance
 from .agent_prompts import CREATOR_SYSTEM_PROMPT
-from .orchestration_core import decide_adaptive_research, detect_asset_types
+from .orchestration_core import detect_asset_types
 from .validation_contracts import ARTIFACT_TYPES
 
 logger = logging.getLogger(__name__)
@@ -611,7 +612,6 @@ def _normalize_task_draft(
             seen.add(marker)
             deduped.append(item)
     draft["unresolved"] = deduped[:128]
-    _ensure_news_dimension_floor(draft)
     _ensure_news_freshness_contract(draft)
     return draft
 
@@ -737,10 +737,6 @@ def _direct_contract_source(req: Mapping[str, Any]) -> str:
 
 
 _NEWS_TOPIC_RE = re.compile(r"新闻|资讯|快讯|消息|舆情", re.IGNORECASE)
-_CONSENSUS_FORECAST_RE = re.compile(
-    r"机构一致预期|一致预期|EPS|每股收益|目标价|评级|盈利预测",
-    re.IGNORECASE,
-)
 NEWS_FRESHNESS_COMPLETION_CRITERION = (
     "当日无相关新闻时必须明确写‘当日无’，并列出搜索关键词、来源与时间窗；"
     "不得用运行日前一日及更早的旧闻充当当日事实或当日结论"
@@ -756,67 +752,41 @@ def _is_news_topic(objective: str) -> bool:
     return bool(_NEWS_TOPIC_RE.search(str(objective or "")))
 
 
-def _fallback_generic_dimensions(objective: str) -> list[str]:
-    if _is_news_topic(objective):
-        return [
-            "当前时间窗内有哪些直接相关的第一手新闻，各自来源、时间与核心事实是什么？",
-            "这些新闻有哪些共同主题、分歧与仍待核实的信息？",
-        ]
-    if _CONSENSUS_FORECAST_RE.search(str(objective or "")):
-        return ["机构一致预期覆盖哪些预测指标、预测期与统计口径，最近一次更新是什么？"]
-    return ["任务涉及的关键事实、最新变化与证据边界分别是什么？"]
+def _fallback_dimension_contract(
+    objective: str,
+    symbols: list[str],
+    req: Mapping[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Resolve fallback questions without carrying topic-specific prompt policy."""
 
-
-def _ensure_news_dimension_floor(draft: dict[str, Any]) -> None:
-    objective = str(_value(draft.get("objective")) or "").strip()
-    if not _is_news_topic(objective):
-        return
-    dimensions = draft.get("dimensions")
-    if not isinstance(dimensions, dict):
-        return
-    required = dimensions.get("required")
-    if not isinstance(required, list):
-        required = []
-        dimensions["required"] = required
-
+    guidance = resolve_analysis_guidance(objective, symbols, task=req)
+    source = "template" if guidance["status"] == "strategy_revision" else "system_default"
     questions = [
-        str(item.get("question") or "")
-        for item in required
-        if isinstance(item, Mapping)
+        {"question": _question(item), "source": source, "confidence": 1.0}
+        for item in guidance.get("required_dimensions") or []
     ]
-    news_question = (
-        "当前时间窗内有哪些直接相关的第一手新闻，各自来源、时间与核心事实是什么？"
+    if questions:
+        return questions, guidance
+
+    original = objective if _is_question_like(objective) else f"如何核验用户原目标：{objective}？"
+    objective_node = req.get("objective")
+    objective_source = (
+        str(objective_node.get("source") or "inferred")
+        if isinstance(objective_node, Mapping)
+        else ("user" if str(req.get("description") or "").strip() else "inferred")
     )
-    universe = draft.get("universe")
-    symbols = (
-        _value(universe.get("symbols"), []) if isinstance(universe, Mapping) else []
+    objective_confidence = (
+        float(objective_node.get("confidence") or 0.0)
+        if isinstance(objective_node, Mapping)
+        else (1.0 if objective_source == "user" else 0.0)
     )
-    asset_types = detect_asset_types(
-        objective, symbols if isinstance(symbols, list) else []
-    )
-    if any(item != "market" for item in asset_types):
-        secondary_question = "相关资产在同一时间窗内的行情变化是否与新闻相互印证？"
-        secondary_markers = ("行情", "价格", "金价", "银价", "收益率")
-    else:
-        secondary_question = "这些新闻有哪些共同主题、分歧与仍待核实的信息？"
-        secondary_markers = ("共同主题", "分歧", "待核实")
-    candidates: list[str] = []
-    if not any(_NEWS_TOPIC_RE.search(question) for question in questions):
-        candidates.append(news_question)
-    if not any(
-        any(marker in question for marker in secondary_markers)
-        for question in questions
-    ):
-        candidates.append(secondary_question)
-    for question in candidates:
-        required.append({"question": question, "source": "inferred", "confidence": 0.8})
-        questions.append(question)
-    if required:
-        draft["unresolved"] = [
-            item
-            for item in draft.get("unresolved") or []
-            if item.get("field") != "dimensions.required"
-        ]
+    return [
+        {
+            "question": original,
+            "source": objective_source,
+            "confidence": objective_confidence,
+        }
+    ], guidance
 
 
 def _ensure_news_freshness_contract(draft: dict[str, Any]) -> None:
@@ -851,12 +821,13 @@ def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
     draft = _empty_task_draft()
     name = str(req.get("name") or "").strip()
     description = str(req.get("description") or "").strip()
-    objective = description or name
+    user_prompt = str(req.get("prompt") or "").strip()
+    objective = user_prompt or description or name
     if objective:
         draft["objective"] = _sourced(
             objective,
-            "user" if description else "inferred",
-            1.0 if description else 0.75,
+            "user" if user_prompt or description else "inferred",
+            1.0 if user_prompt or description else 0.75,
         )
     task_type = str(req.get("task_type") or "").strip()
     draft["scope"]["included"] = (
@@ -920,27 +891,18 @@ def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
             for item in requested_required
         ]
     elif objective:
-        adaptive = decide_adaptive_research(objective, symbols)
-        inferred_dimensions = list(adaptive.required_dimensions)
-        draft["dimensions"]["required"] = (
-            [
-                {
-                    "question": _question(item),
-                    "source": "inferred",
-                    "confidence": 0.8,
-                }
-                for item in inferred_dimensions
-            ]
-            if confident_asset_type and adaptive.asset_research and inferred_dimensions
-            else [
-                {
-                    "question": item,
-                    "source": "inferred",
-                    "confidence": 0.7,
-                }
-                for item in _fallback_generic_dimensions(objective)
-            ]
+        resolved_dimensions, guidance = _fallback_dimension_contract(
+            objective, symbols, req
         )
+        draft["dimensions"]["required"] = resolved_dimensions
+        if guidance["status"] == "generic_fallback":
+            draft["unresolved"].append(
+                _unresolved_item(
+                    "dimensions.required",
+                    "generic_fallback: 当前无可用 guide/strategy revision，"
+                    "仅保留用户原目标，无法展开资产专用维度",
+                )
+            )
     draft["dimensions"]["optional"] = [
         {
             "question": _question(item),
@@ -973,8 +935,7 @@ def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
         else [
             _sourced(
                 (
-                    "主题相关第一手新闻需注明来源与发布时间；如涉及明确资产，"
-                    "同步核验对应行情及时间口径"
+                    "新闻事实需按任务时间窗分别记录内部源与公开 Web 来源、发布时间和检索口径"
                     if news_topic
                     else "支撑结论的事实需声明时间、口径、单位（如适用）与证据归属"
                 ),
@@ -1311,6 +1272,16 @@ def compile_task_prompt(
             "## 汇报指引",
             "",
             _reporting_markdown(payload, req),
+        ]
+    )
+    lines.extend(
+        [
+            "",
+            render_analysis_guidance(
+                objective,
+                symbols,
+                task=req,
+            ),
         ]
     )
     return "\n".join(lines).strip()

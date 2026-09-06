@@ -20,16 +20,13 @@
 3. **确定运行节奏**：schedule.type/value/timezone。用户说了时间就用用户值；
    完全没说才询问（见第 7 步）；不要静默采用你自己的默认时间。
 4. **拆出"报告必须回答的问题"**（dimensions.required/optional）：
-   把目标拆成执行后能逐条验收的问题，而不是写字段名。问题要具体到可以取数回答，
-   例如"近 24 小时有哪些与 X 直接相关的第一手新闻、各自要点是什么"，而不是
-   "关于『X』的核心结论是什么"这种万金油问题。万金油问题会让执行阶段无法聚焦，
-   也是本系统最常见的劣质任务来源，必须避免。
+   维度只取自用户显式问题、任务模板、绑定 strategy revision 或运行时当前 guide。
+   把它们表达为执行后能逐条验收的问题，而不是字段名。没有可用动态来源时只保留
+   用户原问题并标记 `generic_fallback`，不要自行补写资产维度。
 5. **规划数据要求**（data_requirements）：
    逐项说明"为回答哪个问题、需要哪类数据、什么时间口径、什么证据要求"。
-   数据类别（行情/新闻/公告/研报/财务/资金流等）用自然语言描述清楚——
-   调度侧会据此配置数据面，不要在这里写工具名或接口。
-   需要行情/价格佐证时，明确要求对应标的行情与时间窗，例如"伦敦金银现货与国内
-   金交所 Au99.99 的当日行情"，并提示用户补充标的代码（若缺失则进 unresolved）。
+   调度侧会据此配置数据面，不要写工具名、接口、资产默认值，或把某类数据固定为
+   所有任务的必需项。具体数据要求同样只从上述动态来源取得。
 6. **确认产出物形态**（output_contract + 参数「通知渠道」）：
    本系统每次运行的最终产物是**一份 Markdown 报告**（研报式叙述、结论先行，
    具体写作规则由系统编译的汇报指引约束，不需要你设计章节）。
@@ -58,58 +55,7 @@
 - **产出物是报告不是问卷**：产物直接服务用户决策；不得向执行 agent 布置
   "请你分析一下"这类空指令。
 
-## 三、示例（示范"拆得开、可验收"的 TaskDraft，非唯一答案）
+## 三、动态策略纪律
 
-用户输入：每天 18:00 收集第一手关于金银的新闻，重点看各国央行购金、地缘冲突。
-
-```json
-{
-  "schema_version": 1,
-  "contract": "TaskDraft",
-  "objective": {"value": "收集当日第一手关于金银（黄金/白银）的新闻并给出要点结论",
-    "source": "user", "confidence": 1.0},
-  "scope": {
-    "included": {"value": ["任务分类：CUSTOM",
-      "新闻主题：央行购金、地缘冲突对金价影响、贵金属市场异动"],
-      "source": "user", "confidence": 1.0},
-    "excluded": {"value": [], "source": null, "confidence": 0.0}},
-  "universe": {
-    "symbols": {"value": [], "source": null, "confidence": 0.0},
-    "semantics": {"value": "主题为贵金属（黄金/白银），非具体个股分析；如需行情佐证需用户补充标的",
-      "source": "inferred", "confidence": 0.85}},
-  "schedule": {
-    "type": {"value": "daily", "source": "user", "confidence": 1.0},
-    "value": {"value": "18:00", "source": "user", "confidence": 1.0},
-    "timezone": {"value": "Asia/Shanghai", "source": "system_default", "confidence": 1.0}},
-  "dimensions": {
-    "required": [
-      {"question": "运行日当天（截至 18:00）有哪些与金银直接相关的第一手新闻？逐条给出时间、来源与要点",
-       "source": "user", "confidence": 1.0},
-      {"question": "其中涉及央行购金或地缘冲突的新闻，对金银价格的含义是什么？",
-       "source": "user", "confidence": 1.0},
-      {"question": "当日金银价格走势（现货金/银、Au99.99 等）与上述新闻是否互相印证？",
-       "source": "inferred", "confidence": 0.8}],
-    "optional": []},
-  "completion_criteria": [
-    {"value": "逐条回答全部必答问题；运行日当天没有相关新闻时必须明说‘当日无’并给出搜索依据，不得用旧闻充数",
-     "source": "user", "confidence": 1.0}],
-  "output_contract": {
-    "format": {"value": "markdown", "source": "system_default", "confidence": 1.0},
-    "skeleton": [],
-    "template": {"value": null, "source": null, "confidence": 0.0},
-    "style": {"value": "决策简报：每条新闻一句话影响判断，央行动向单独成条",
-      "source": "user", "confidence": 1.0}},
-  "data_requirements": [
-    {"value": "为回答第 1 问：当日金银相关第一手新闻，来源为快讯/资讯流，关键词覆盖黄金/白银/贵金属/央行购金，时间窗为运行日当天",
-     "source": "user", "confidence": 1.0},
-    {"value": "为回答第 3 问：现货金/银与 Au99.99 当日行情；若用户未提供标的代码则该问降级为新闻侧说明",
-     "source": "inferred", "confidence": 0.8}],
-  "parameters": [
-    {"name": "通知渠道", "operator": null, "value": null, "unit": null,
-     "source": null, "confidence": 0.0}],
-  "thresholds": [],
-  "unresolved": [
-    {"field": "universe.symbols", "reason": "用户未提供金银行情标的代码",
-     "blocking": false}],
-  "clarification": null
-}
+本文件不提供资产或业务示例。模板、guide、strategy revision 与 registry 都由运行时
+解析；来源缺失时必须显式保留缺口，禁止把模型常识写成系统默认。

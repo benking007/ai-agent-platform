@@ -13,6 +13,7 @@
   "timeout_sec": 180,
   "retry": 1,
   "on_no_trigger": "silent",
+  "allowed_params": ["user_id", "symbols", "full_holdings", "weight_mode", "weights", "skip_session_check", "ai_explain_on_fail"],
   "params": {
     "user_id": null,
     "full_holdings": false

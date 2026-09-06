@@ -1950,6 +1950,7 @@ def compose_final_prompt(
     task: dict, *, run_context: Mapping[str, object] | None = None
 ) -> str:
     """Return a two-layer Markdown prompt, wrapping legacy stored text lazily."""
+    from .analysis_guidance import append_analysis_guidance
     from .automation import render_task_prompt
     from .automation_creator import bind_task_run_context, wrap_agent_prompt_markdown
 
@@ -1965,19 +1966,27 @@ def compose_final_prompt(
             ),
             task,
         )
-        return (
-            bind_task_run_context(compiled, run_context) if run_context else compiled
+    else:
+        compiled = wrap_agent_prompt_markdown(
+            render_task_prompt(
+                task.get("task_type") or "",
+                name=task.get("name") or "",
+                description=task.get("description") or "",
+                symbols=_symbols_of(task),
+            ),
+            task,
         )
-    compiled = wrap_agent_prompt_markdown(
-        render_task_prompt(
-            task.get("task_type") or "",
-            name=task.get("name") or "",
-            description=task.get("description") or "",
-            symbols=_symbols_of(task),
-        ),
-        task,
+    if run_context:
+        compiled = bind_task_run_context(compiled, run_context)
+    request_text = str(
+        task.get("description") or task.get("prompt") or task.get("name") or ""
     )
-    return bind_task_run_context(compiled, run_context) if run_context else compiled
+    return append_analysis_guidance(
+        compiled,
+        request_text,
+        _symbols_of(task),
+        task=task,
+    )
 
 
 def _symbols_of(task: dict) -> list[str]:

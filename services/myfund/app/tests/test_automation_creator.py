@@ -220,7 +220,7 @@ class AssembleAndExtractTests(unittest.TestCase):
 
         self.assertEqual(len(parsed["dimensions"]["required"]), 1)
 
-    def test_news_contract_gets_two_measurable_required_dimensions(self):
+    def test_news_contract_preserves_creator_dimensions_without_fixed_cross_check(self):
         draft = json.loads(TASK_DRAFT_JSON)
         draft["objective"] = _sv("收集第一手关于金银的新闻")
         draft["universe"]["symbols"] = _sv(None, None, 0.0)
@@ -236,8 +236,11 @@ class AssembleAndExtractTests(unittest.TestCase):
         parsed = canonicalize_task_draft(json.dumps(draft, ensure_ascii=False))
         questions = [item["question"] for item in parsed["dimensions"]["required"]]
 
-        self.assertGreaterEqual(len(questions), 2)
-        self.assertTrue(any("行情" in item for item in questions))
+        self.assertEqual(
+            questions,
+            ["运行日当天有哪些金银新闻？逐条给出时间、来源与要点"],
+        )
+        self.assertFalse(any("行情" in item for item in questions))
         criteria = "\n".join(item["value"] for item in parsed["completion_criteria"])
         requirements = "\n".join(item["value"] for item in parsed["data_requirements"])
         self.assertIn("当日无", criteria)
@@ -416,16 +419,31 @@ class GenerateTaskPromptTests(unittest.TestCase):
                 for label in guide_dimensions
             )
         )
-        self.assertTrue(any("新闻" in item for item in questions))
+        self.assertTrue(
+            all(item["source"] == "system_default" for item in parsed["dimensions"]["required"])
+        )
+        self.assertTrue(
+            all(item["confidence"] == 1.0 for item in parsed["dimensions"]["required"])
+        )
         self.assertIn("当日无", parsed["completion_criteria"][0]["value"])
 
     def test_unknown_news_fallback_uses_topic_semantics(self):
         parsed = fallback_task_draft(
-            {"name": "专题新闻", "description": "收集 X 主题的最新新闻"}
+            {"name": "专题新闻", "description": "收集未登记主题的最新新闻"}
         )
 
         self.assertIn("新闻主题", parsed["universe"]["semantics"]["value"])
-        self.assertGreaterEqual(len(parsed["dimensions"]["required"]), 2)
+        self.assertEqual(len(parsed["dimensions"]["required"]), 1)
+        self.assertIn(
+            "收集未登记主题的最新新闻",
+            parsed["dimensions"]["required"][0]["question"],
+        )
+        self.assertTrue(
+            any(
+                "generic_fallback" in item["reason"]
+                for item in parsed["unresolved"]
+            )
+        )
 
     def test_named_company_without_code_does_not_get_asset_dimensions(self):
         parsed = fallback_task_draft(

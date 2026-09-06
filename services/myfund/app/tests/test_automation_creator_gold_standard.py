@@ -193,7 +193,10 @@ class Run864Task76GoldStandardTests(unittest.TestCase):
         package_disk = json.loads(package_path.read_text(encoding="utf-8"))
         required = list(package_disk.get("required_dimensions") or [])
         self.assertEqual(task["status"], "active")
-        self.assertGreaterEqual(len(required), 2)
+        self.assertEqual(
+            required,
+            ["运行日当天有哪些金银新闻？逐条给出时间、来源与要点"],
+        )
         self.assertFalse(
             any("当前证据支持的核心结论是什么" in item for item in required)
         )
@@ -413,7 +416,7 @@ class Run864Task76GoldStandardTests(unittest.TestCase):
             {
                 "plan": 1,
                 "child": 2,
-                "verdict": 1,
+                "verdict": 2,
                 "synthesis": 1,
                 "web_search": 2,
             },
@@ -426,15 +429,15 @@ class Run864Task76GoldStandardTests(unittest.TestCase):
             self.assertIn(marker, result["answer"])
         self.assertNotIn("2026-08", result["answer"])
         reported_input = int(result["usage"]["input_tokens"])
-        self.assertEqual(reported_input, 115_000)
+        self.assertEqual(reported_input, 125_000)
         self.assertLessEqual(reported_input, int(RUN_864_REPORTED_INPUT_TOKENS * 0.60))
         second_gate = json.loads(
             (run_root / "derived/orchestration/round_02_gate.json").read_text(
                 encoding="utf-8"
             )
         )
-        self.assertFalse(second_gate["pass"])
-        self.assertEqual(second_gate["recommended_action"], "finalize_partial")
+        self.assertTrue(second_gate["pass"])
+        self.assertEqual(second_gate["recommended_action"], "accept")
         self.assertFalse(
             any(gap["retryable"] for gap in second_gate["unresolved_gaps"])
         )

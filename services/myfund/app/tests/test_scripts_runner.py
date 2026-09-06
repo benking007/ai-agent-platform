@@ -1397,6 +1397,7 @@ class FixScriptApiTests(unittest.TestCase):
                 {
                     "pipeline": ["fetch_quote.py"],
                     "needs_harness": True,
+                    "allowed_params": ["symbol", "custom_window"],
                 }
             ),
             encoding="utf-8",
@@ -1412,7 +1413,13 @@ class FixScriptApiTests(unittest.TestCase):
         mock_ask.return_value = {
             "ok": True,
             "answer": json.dumps(
-                {"params": {"symbol": "600519", "threshold": 1800}},
+                {
+                    "params": {
+                        "symbol": "600519",
+                        "custom_window": 12,
+                        "threshold": 1800,
+                    }
+                },
                 ensure_ascii=False,
             ),
             "error": "",
@@ -1435,7 +1442,8 @@ class FixScriptApiTests(unittest.TestCase):
             (Path(_tasks) / str(tid) / "task.json").read_text(encoding="utf-8")
         )
         self.assertEqual(updated["params"]["symbol"], "600519")
-        self.assertEqual(updated["params"]["threshold"], 1800)
+        self.assertEqual(updated["params"]["custom_window"], 12)
+        self.assertNotIn("threshold", updated["params"])
         mock_ask.assert_called()
         self.assertEqual(mock_ask.call_args.kwargs.get("role"), "creator")
 

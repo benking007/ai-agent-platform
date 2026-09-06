@@ -128,78 +128,19 @@ ALLOWED_TRANSITIONS = AUTOMATION_STATE_TRANSITIONS[
 ]
 RUNNABLE_STATUSES = frozenset({"active", "paused"})
 
-# 类型模板只保留任务独有信息；工具、自检与报告结构统一由
-# EXECUTOR_SYSTEM_PROMPT 提供。占位符：{name} {description} {symbols}。
-AGENT_PROMPTS: dict[str, str] = {
-    "W1_WATCH_TIME": (
-        "## 目标\n"
-        "跟踪「{name}」直至指定时点或事件。\n\n"
-        "## 标的\n{symbols}\n\n"
-        "## 参数\n目标事件、截止时间、检查频率与通知：{description}\n\n"
-        "## 完成判据\n确认事件是否发生，并给出影响该事件判断的关键变化。"
-    ),
-    "W2_WATCH_REASON": (
-        "## 目标\n按既定理由核对「{name}」的逻辑是否仍成立。\n\n"
-        "## 标的\n{symbols}\n\n"
-        "## 参数\n持有理由、核对频率与通知：{description}\n\n"
-        "## 完成判据\n逐项说明理由被加强、削弱或尚无变化及其证据。"
-    ),
-    "W3_CONDITION": (
-        "## 目标\n判断「{name}」的技术/量价条件是否触发并解释背景。\n\n"
-        "## 标的\n{symbols}\n\n"
-        "## 参数\n阈值、比较方向、频率与通知：{description}\n\n"
-        "## 完成判据\n明确触发状态、当前值、阈值与关键背景。"
-    ),
-    "W4_PORTFOLIO_REVIEW": (
-        "## 目标\n对「{name}」检查集中度、相关性和风格漂移。\n\n"
-        "## 标的\n{symbols}\n\n"
-        "## 参数\n组合范围、权重、频率与通知：{description}\n\n"
-        "## 完成判据\n量化主要暴露、重复持仓与相较上期的结构变化。"
-    ),
-    "W5_INDUSTRY_CHAIN": (
-        "## 目标\n跟踪「{name}」的产业链瓶颈、价格传导与关键事件。\n\n"
-        "## 标的\n{symbols}\n\n"
-        "## 参数\n产业环节、变化阈值、频率与通知：{description}\n\n"
-        "## 完成判据\n指出瓶颈或传导路径是否变化及受影响环节。"
-    ),
-    "W6_SCHEDULED_REPORT": (
-        "## 目标\n按计划生成「{name}」解读。\n\n"
-        "## 标的\n{symbols}\n\n"
-        "## 参数\n报告时段、关注主题、频率与通知：{description}\n\n"
-        "## 完成判据\n概括发生了什么、为何重要和下一观察点。"
-    ),
-    "F1_EPS": (
-        "## 目标\n跟踪「{name}」的一致预期 EPS 与预期差方向。\n\n"
-        "## 标的\n{symbols}\n\n"
-        "## 参数\n比较窗口、变化阈值、频率与通知：{description}\n\n"
-        "## 完成判据\n给出预期上调/下调方向、幅度、机构数与实际预期差。"
-    ),
-    "F1_FUND_PREVIEW": (
-        "## 目标\n生成「{name}」盘前基金穿透解读。\n\n"
-        "## 标的\n运行时用户自选基金（{symbols}）。\n\n"
-        "## 参数\n暴露口径、报告时点与通知：{description}\n\n"
-        "## 完成判据\n给出组合/行业/个股暴露、盘前驱动和今日观察点。"
-    ),
-    "F2_EST_ALERT": (
-        "## 目标\n对「{name}」的基金组合/单只估算阈值生成播报。\n\n"
-        "## 标的\n运行时用户自选基金（{symbols}）。\n\n"
-        "## 参数\n组合阈值、单只阈值、防抖与通知：{description}\n\n"
-        "## 完成判据\n仅列触发项、估算值和所超阈值，并保留估算免责声明。"
-    ),
-    "F3_LOOKTHROUGH": (
-        "## 目标\n对「{name}」做基金穿透体检。\n\n"
-        "## 标的\n运行时用户自选基金（{symbols}）。\n\n"
-        "## 参数\n持仓口径、体检频率与通知：{description}\n\n"
-        "## 完成判据\n量化集中度、共持重叠、行业暴露、风格漂移与主要风险。"
-    ),
-}
-
+# 类型模板只保留展示元数据；分析维度由绑定 strategy revision 或当前
+# asset registry/guide 在编译和运行时注入。占位符：{name} {description} {symbols}。
 DEFAULT_AGENT_PROMPT = (
     "## 目标\n执行自动化任务「{name}」：{description}\n\n"
     "## 标的\n{symbols}\n\n"
-    "## 参数\n按用户提供的频率、阈值和通知设置执行；未提供的参数在运行时按数据缺失处理。\n\n"
-    "## 完成判据\n给出任务结论和可核对的依据，无法取数时明确说明。"
+    "## 参数\n按用户显式输入、任务包声明和运行时动态策略来源执行；"
+    "未提供的信息按缺失处理。\n\n"
+    "## 完成判据\n回答用户原目标并给出可核对依据；无法取数时明确说明。"
 )
+
+AGENT_PROMPTS: dict[str, str] = {
+    task_type: DEFAULT_AGENT_PROMPT for task_type in sorted(TASK_TYPES)
+}
 
 TASK_TEMPLATES = [
     {
@@ -352,6 +293,7 @@ class TaskDraftSemantics(BaseModel):
         Literal["any_terminal", "success_only", "publishable"]
     ] = None
     params: Optional[dict[str, Any]] = None
+    parameter_schema: Optional[dict[str, Any]] = None
     conditions: Optional[Union[dict[str, Any], list[Any]]] = None
     universe: Optional[TaskUniverse] = None
     required_dimensions: Optional[List[str]] = Field(default=None, max_length=64)
@@ -588,6 +530,7 @@ TASK_DRAFT_SEMANTIC_FIELDS = (
     "lifecycle_schema_version",
     "completion_policy",
     "params",
+    "parameter_schema",
     "conditions",
     "universe",
     "required_dimensions",

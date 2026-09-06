@@ -202,6 +202,10 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertEqual(pkg["params"]["field"], "last")
         self.assertEqual(pkg["params"]["operator"], "below")
         self.assertEqual(pkg["params"]["threshold"], 38.6)
+        self.assertIn("threshold", pkg["allowed_params"])
+        self.assertEqual(
+            pkg["parameter_schema"]["allowed_params"], pkg["allowed_params"]
+        )
         self.assertEqual(pkg["data_plan"]["quotes"]["symbols"], ["000426.SZ"])
         self.assertEqual(pkg["data_plan"]["quotes"]["markets"]["000426.SZ"], "A")
         self.assertFalse(pkg["data_plan"]["financials"])
@@ -328,6 +332,7 @@ class PlanTaskPackageTests(unittest.TestCase):
                 tid=606,
                 task_type="MY_CUSTOM_RESEARCH",
                 params={"topic": "低空经济"},
+                parameter_schema={"allowed_params": ["topic", "window"]},
             )
         )
         self.assertTrue(out["planned"], out)
@@ -337,6 +342,7 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertEqual(pkg["task_type"], "MY_CUSTOM_RESEARCH")
         self.assertEqual(pkg["pipeline"], [])
         self.assertEqual(pkg["params"], {"topic": "低空经济"})
+        self.assertEqual(pkg["allowed_params"], ["topic", "window"])
         self.assertTrue(pkg["needs_harness"])
 
     def test_data_plan_infers_optional_categories_from_task_intent(self):

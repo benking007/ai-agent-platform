@@ -28,21 +28,82 @@ TEMPLATE_DIR = config.SERVICE_DIR / "templates" / "task_scripts"
 
 # 仅供创建时建议默认 pipeline；运行时不按 task_type 查此表。
 TYPE_SPECS: dict[str, dict[str, Any]] = {
+    "W2_WATCH_REASON": {
+        "pipeline": [],
+        "judge": None,
+        "allowed_params": [
+            "symbol",
+            "symbols",
+            "market",
+            "interval",
+            "ai_explain_on_fail",
+        ],
+    },
+    "W4_PORTFOLIO_REVIEW": {
+        "pipeline": [],
+        "judge": None,
+        "allowed_params": [
+            "symbols",
+            "weights",
+            "interval",
+            "ai_explain_on_fail",
+        ],
+    },
+    "F1_EPS": {
+        "pipeline": [],
+        "judge": None,
+        "allowed_params": [
+            "symbol",
+            "symbols",
+            "market",
+            "interval",
+            "ai_explain_on_fail",
+        ],
+    },
     "W3_CONDITION": {
         "pipeline": ["fetch_quote.py", "compute_threshold.py"],
         "judge": None,
+        "allowed_params": [
+            "symbol",
+            "market",
+            "field",
+            "operator",
+            "threshold",
+            "interval",
+            "ai_explain_on_fail",
+        ],
     },
     "W1_WATCH_TIME": {
         "pipeline": ["fetch_quote.py", "compute_event.py"],
         "judge": "judge.py",
+        "allowed_params": [
+            "symbol",
+            "market",
+            "interval",
+            "ai_explain_on_fail",
+        ],
     },
     "W5_INDUSTRY_CHAIN": {
         "pipeline": ["fetch_industry.py", "compute_threshold.py"],
         "judge": None,
+        "allowed_params": [
+            "symbol",
+            "symbols",
+            "threshold",
+            "interval",
+            "ai_explain_on_fail",
+        ],
     },
     "W6_SCHEDULED_REPORT": {
         "pipeline": ["fetch_multi.py", "render_report.py"],
         "judge": None,
+        "allowed_params": [
+            "symbol",
+            "symbols",
+            "market",
+            "interval",
+            "ai_explain_on_fail",
+        ],
     },
     "F1_FUND_PREVIEW": {
         "pipeline": [
@@ -54,10 +115,28 @@ TYPE_SPECS: dict[str, dict[str, Any]] = {
         ],
         "judge": None,
         "full_holdings": False,
+        "allowed_params": [
+            "user_id",
+            "symbols",
+            "full_holdings",
+            "weight_mode",
+            "weights",
+            "skip_session_check",
+            "ai_explain_on_fail",
+        ],
     },
     "F2_EST_ALERT": {
         "pipeline": ["fetch_estimates.py", "compute_alert.py"],
         "judge": None,
+        "allowed_params": [
+            "user_id",
+            "symbols",
+            "port_threshold",
+            "fund_threshold",
+            "cooldown_minutes",
+            "skip_session_check",
+            "ai_explain_on_fail",
+        ],
     },
     "F3_LOOKTHROUGH": {
         "pipeline": [
@@ -70,6 +149,15 @@ TYPE_SPECS: dict[str, dict[str, Any]] = {
         ],
         "judge": None,
         "full_holdings": True,
+        "allowed_params": [
+            "user_id",
+            "symbols",
+            "full_holdings",
+            "weight_mode",
+            "weights",
+            "skip_session_check",
+            "ai_explain_on_fail",
+        ],
     },
 }
 
@@ -333,6 +421,15 @@ def _unplanned(reason: str) -> dict:
     return {"planned": False, "reason": reason, "package_path": None}
 
 
+def _package_allowed_params(
+    task: Mapping[str, Any],
+    spec: Mapping[str, Any],
+) -> list[str]:
+    from .automation_policy import declared_param_keys
+
+    return sorted(declared_param_keys(task, spec))
+
+
 def _plan_task_package(
     task: Mapping[str, Any],
     build_started_at: Optional[str] = None,
@@ -384,6 +481,7 @@ def _plan_task_package(
         copied = _copy_scripts(spec["pipeline"], scripts_dir)
         from .automation_policy import TYPE_SPECTRUM
 
+        allowed_params = _package_allowed_params(task, spec)
         pkg = {
             "schema_version": 2,
             "name": str(task.get("name") or "").strip() or "未命名任务",
@@ -404,6 +502,8 @@ def _plan_task_package(
             "harness_role": "executor",
             "retry": 1,
             "params": params,
+            "allowed_params": allowed_params,
+            "parameter_schema": {"allowed_params": allowed_params},
             "notify": {
                 "enabled": True,
                 "channel": _notify_label(task),
@@ -435,6 +535,7 @@ def _plan_task_package(
                 "optional_dimensions",
                 "metrics",
                 "output_contract",
+                "parameter_schema",
             )
             if task.get(key) is not None
         }
