@@ -2304,21 +2304,16 @@ def _try_snapshot_injection(
 
 
 def _complete_one_off_task(task: Optional[dict], trigger: str, result: dict) -> None:
-    """单次计划在任一执行终态后关闭；等待用户交互时保持可确认。"""
-    if not task or task.get("plan_type") != "once":
-        return
-    if str(result.get("status") or "") not in {
-        "success",
-        "partial",
-        "silent",
-        "failed",
-    }:
+    """按任务定义的 completion policy 关闭单次计划。"""
+    from .scheduler import once_completion_reached
+
+    if not task or not once_completion_reached(task, result.get("status")):
         return
     try:
         with get_conn() as conn:
             conn.execute(
                 "UPDATE automation_task SET status = 'completed', enabled = 0 "
-                "WHERE id = ? AND IFNULL(status, 'active') = 'active'",
+                "WHERE id = ? AND IFNULL(status, 'active') IN ('active', 'paused')",
                 (int(task["id"]),),
             )
     except Exception:
@@ -2603,17 +2598,19 @@ def collect_due_tasks(now: Optional[datetime] = None) -> list[dict]:
     due: list[dict] = []
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT t.*, r.last_schedule_started_at, r.last_terminal_started_at "
+            "SELECT t.*, "
+            "  (SELECT started_at FROM automation_run sr "
+            "    WHERE sr.task_id = t.id AND sr.`trigger` = 'schedule' "
+            "    ORDER BY sr.id DESC LIMIT 1) AS last_schedule_started_at, "
+            "  (SELECT started_at FROM automation_run tr "
+            "    WHERE tr.task_id = t.id "
+            "      AND tr.status IN ('success', 'partial', 'silent', 'failed') "
+            "    ORDER BY tr.id DESC LIMIT 1) AS last_terminal_started_at, "
+            "  (SELECT status FROM automation_run tr "
+            "    WHERE tr.task_id = t.id "
+            "      AND tr.status IN ('success', 'partial', 'silent', 'failed') "
+            "    ORDER BY tr.id DESC LIMIT 1) AS last_terminal_status "
             "FROM automation_task t "
-            "LEFT JOIN ("
-            "  SELECT task_id, "
-            "    MAX(CASE WHEN `trigger` = 'schedule' THEN started_at END) "
-            "      AS last_schedule_started_at, "
-            "    MAX(CASE WHEN status IN ('success', 'partial', 'silent', 'failed') "
-            "      THEN started_at END) AS last_terminal_started_at "
-            "  FROM automation_run "
-            "  GROUP BY task_id"
-            ") r ON r.task_id = t.id "
             "WHERE t.enabled = 1 AND IFNULL(t.status, 'active') = 'active'"
         ).fetchall()
     for row in rows:
@@ -2625,7 +2622,13 @@ def collect_due_tasks(now: Optional[datetime] = None) -> list[dict]:
                 else "last_schedule_started_at"
             )
             last = row[last_key] if last_key in row.keys() else None
-            nxt = next_run_for(row, last, now=now)
+            last_status = (
+                row["last_terminal_status"]
+                if _plan_type(row) == "once"
+                and "last_terminal_status" in row.keys()
+                else None
+            )
+            nxt = next_run_for(row, last, now=now, last_run_status=last_status)
             if nxt is not None and now >= nxt:
                 due.append({"id": task_id, "user_id": int(row["user_id"] or 0)})
         except Exception:

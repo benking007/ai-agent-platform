@@ -153,6 +153,16 @@ def build_strategy_definition(task: Mapping[str, Any] | None) -> dict[str, Any]:
                 task_map.get("plan_type"),
                 fallback="repeat",
             ),
+            "lifecycle_schema_version": _first(
+                definition.get("lifecycle_schema_version"),
+                task_map.get("lifecycle_schema_version"),
+                fallback=1,
+            ),
+            "completion_policy": _first(
+                definition.get("completion_policy"),
+                task_map.get("completion_policy"),
+                fallback="any_terminal",
+            ),
             "schedule": {
                 "type": task_map.get("schedule_type"),
                 "value": task_map.get("schedule_value"),

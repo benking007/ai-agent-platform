@@ -481,8 +481,13 @@ def automation_task_for_run(conn, task: Mapping[str, Any] | Any) -> dict[str, An
             task_data["symbols"] = list(universe["symbols"])
         trigger = definition.get("trigger")
         if isinstance(trigger, Mapping):
-            if "plan_type" in trigger:
-                runtime_definition["plan_type"] = trigger["plan_type"]
+            for key in (
+                "plan_type",
+                "lifecycle_schema_version",
+                "completion_policy",
+            ):
+                if key in trigger:
+                    runtime_definition[key] = trigger[key]
             if "conditions" in trigger:
                 runtime_definition["conditions"] = trigger["conditions"]
             schedule = trigger.get("schedule")

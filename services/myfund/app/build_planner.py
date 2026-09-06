@@ -427,6 +427,8 @@ def _plan_task_package(
                 "template_id",
                 "plugin",
                 "plan_type",
+                "lifecycle_schema_version",
+                "completion_policy",
                 "conditions",
                 "universe",
                 "required_dimensions",

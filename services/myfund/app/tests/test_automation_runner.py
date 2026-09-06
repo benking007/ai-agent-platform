@@ -70,6 +70,7 @@ from app.automation_runner import (  # noqa: E402
     _distill_artifact,
     _finalize_run_safely,
     _is_valid_report,
+    _load_task,
     _notify_run_result,
     _replay_finalization_retries,
     _run_async_sync_with_timeout,
@@ -782,6 +783,89 @@ class AutomationApiTests(unittest.TestCase):
     def test_once_task_completes_after_partial_terminal_result(self):
         created = self._create(name="单次部分完成", plan_type="once")
         _complete_one_off_task(created, "schedule", {"status": "partial"})
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, enabled FROM automation_task WHERE id = ?",
+                (created["id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "completed")
+        self.assertFalse(bool(row["enabled"]))
+
+    def test_once_completion_policy_success_only_retries_non_success(self):
+        for status in ("failed", "partial", "silent"):
+            with self.subTest(status=status):
+                created = self._create(
+                    name=f"仅成功关闭-{status}",
+                    plan_type="once",
+                    completion_policy="success_only",
+                )
+                _complete_one_off_task(created, "schedule", {"status": status})
+                with get_conn() as conn:
+                    row = conn.execute(
+                        "SELECT status, enabled FROM automation_task WHERE id = ?",
+                        (created["id"],),
+                    ).fetchone()
+                self.assertEqual(row["status"], "active")
+                self.assertTrue(bool(row["enabled"]))
+
+        completed = self._create(
+            name="仅成功关闭-success",
+            plan_type="once",
+            completion_policy="success_only",
+        )
+        runtime_task = _load_task(completed["id"])
+        self.assertEqual(runtime_task["completion_policy"], "success_only")
+        _complete_one_off_task(runtime_task, "schedule", {"status": "success"})
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, enabled FROM automation_task WHERE id = ?",
+                (completed["id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "completed")
+        self.assertFalse(bool(row["enabled"]))
+
+    def test_once_completion_policy_publishable_retries_silent_and_failed(self):
+        for status in ("silent", "failed"):
+            with self.subTest(status=status):
+                created = self._create(
+                    name=f"可发布关闭-{status}",
+                    plan_type="once",
+                    completion_policy="publishable",
+                )
+                _complete_one_off_task(created, "schedule", {"status": status})
+                with get_conn() as conn:
+                    row = conn.execute(
+                        "SELECT status, enabled FROM automation_task WHERE id = ?",
+                        (created["id"],),
+                    ).fetchone()
+                self.assertEqual(row["status"], "active")
+                self.assertTrue(bool(row["enabled"]))
+
+        for status in ("success", "partial"):
+            with self.subTest(status=status):
+                completed = self._create(
+                    name=f"可发布关闭-{status}",
+                    plan_type="once",
+                    completion_policy="publishable",
+                )
+                _complete_one_off_task(completed, "schedule", {"status": status})
+                with get_conn() as conn:
+                    row = conn.execute(
+                        "SELECT status, enabled FROM automation_task WHERE id = ?",
+                        (completed["id"],),
+                    ).fetchone()
+                self.assertEqual(row["status"], "completed")
+                self.assertFalse(bool(row["enabled"]))
+
+    def test_paused_once_task_can_run_and_complete(self):
+        created = self._create(name="暂停后手动单次", plan_type="once")
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE automation_task SET status = 'paused', enabled = 0 WHERE id = ?",
+                (created["id"],),
+            )
+        paused = {**created, "status": "paused", "enabled": False}
+        _complete_one_off_task(paused, "manual", {"status": "success"})
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, enabled FROM automation_task WHERE id = ?",

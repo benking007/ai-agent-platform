@@ -107,18 +107,25 @@ _SKIP_ASYNC_BUILD = frozenset(
 )
 TERMINAL_STATUSES = {"rejected", "completed"}
 
-# 合法状态迁移。building 只允许从 draft / pending_approval / failed（rebuild）进入。
-# active → building 不做（禁止「重启构建」）。
-ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
-    "draft": frozenset({"building", "pending_approval", "rejected"}),
-    "pending_approval": frozenset({"building", "rejected"}),
-    "building": frozenset({"active", "failed"}),
-    "active": frozenset({"paused", "completed"}),
-    "paused": frozenset({"active", "completed"}),
-    "failed": frozenset({"building"}),
-    "rejected": frozenset(),
-    "completed": frozenset(),
+AUTOMATION_LIFECYCLE_SCHEMA_VERSION = 1
+
+# 状态机是版本化产品契约。building 只允许从 draft / pending_approval /
+# failed（rebuild）进入；active → building 禁止，避免绕过显式 rebuild。
+AUTOMATION_STATE_TRANSITIONS: dict[int, dict[str, frozenset[str]]] = {
+    1: {
+        "draft": frozenset({"building", "pending_approval", "rejected"}),
+        "pending_approval": frozenset({"building", "rejected"}),
+        "building": frozenset({"active", "failed"}),
+        "active": frozenset({"paused", "completed"}),
+        "paused": frozenset({"active", "completed"}),
+        "failed": frozenset({"building"}),
+        "rejected": frozenset(),
+        "completed": frozenset(),
+    }
 }
+ALLOWED_TRANSITIONS = AUTOMATION_STATE_TRANSITIONS[
+    AUTOMATION_LIFECYCLE_SCHEMA_VERSION
+]
 RUNNABLE_STATUSES = frozenset({"active", "paused"})
 
 # 类型模板只保留任务独有信息；工具、自检与报告结构统一由
@@ -340,6 +347,10 @@ class TaskDraftSemantics(BaseModel):
     template_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
     plugin: Optional[str] = Field(default=None, min_length=1, max_length=128)
     plan_type: Optional[Literal["repeat", "once"]] = None
+    lifecycle_schema_version: Literal[1] = AUTOMATION_LIFECYCLE_SCHEMA_VERSION
+    completion_policy: Literal["any_terminal", "success_only", "publishable"] = (
+        "any_terminal"
+    )
     params: Optional[dict[str, Any]] = None
     conditions: Optional[Union[dict[str, Any], list[Any]]] = None
     universe: Optional[TaskUniverse] = None
@@ -574,6 +585,8 @@ TASK_DRAFT_SEMANTIC_FIELDS = (
     "template_id",
     "plugin",
     "plan_type",
+    "lifecycle_schema_version",
+    "completion_policy",
     "params",
     "conditions",
     "universe",
@@ -699,6 +712,8 @@ def resolve_create_definition(body: AutomationCreate) -> dict:
     merged = normalize_task_semantics({**base, **explicit})
     merged.setdefault("source", "template" if template is not None else "custom")
     merged.setdefault("plan_type", "repeat")
+    merged.setdefault("lifecycle_schema_version", AUTOMATION_LIFECYCLE_SCHEMA_VERSION)
+    merged.setdefault("completion_policy", "any_terminal")
     if "universe" not in merged and body.symbols:
         merged["universe"] = {
             "mode": "snapshot",
@@ -909,6 +924,9 @@ def _row_to_dict(row) -> dict:
             or definition.get("plugin")
         ),
         "plan_type": definition.get("plan_type") or "repeat",
+        "lifecycle_schema_version": definition.get("lifecycle_schema_version")
+        or AUTOMATION_LIFECYCLE_SCHEMA_VERSION,
+        "completion_policy": definition.get("completion_policy") or "any_terminal",
         "params": definition.get("params") or {},
         "conditions": definition.get("conditions"),
         "universe": definition.get("universe"),
@@ -1174,6 +1192,8 @@ def insert_automation(
     template_id: Optional[str] = None,
     plugin: Optional[str] = None,
     plan_type: Optional[str] = None,
+    lifecycle_schema_version: Optional[int] = None,
+    completion_policy: Optional[str] = None,
     params: Optional[dict] = None,
     conditions: Optional[Union[dict, list]] = None,
     universe: Optional[dict] = None,
@@ -1207,6 +1227,8 @@ def insert_automation(
         "template_id": template_id,
         "plugin": plugin,
         "plan_type": plan_type,
+        "lifecycle_schema_version": lifecycle_schema_version,
+        "completion_policy": completion_policy,
         "params": params,
         "conditions": conditions,
         "universe": universe,
@@ -1229,6 +1251,8 @@ def insert_automation(
     semantics = normalize_task_semantics(semantic_values)
     semantics.setdefault("source", "template" if semantics.get("template_id") else "custom")
     semantics.setdefault("plan_type", "repeat")
+    semantics.setdefault("lifecycle_schema_version", AUTOMATION_LIFECYCLE_SCHEMA_VERSION)
+    semantics.setdefault("completion_policy", "any_terminal")
     if "universe" not in semantics and symbols:
         semantics["universe"] = {
             "mode": "snapshot",

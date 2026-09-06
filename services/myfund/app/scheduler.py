@@ -173,10 +173,10 @@ def parse_cron(value: str) -> Optional[tuple[int, int, Optional[set[int]]]]:
     return minute, hour, allowed
 
 
-def _plan_type(task_row: Any) -> str:
+def _definition_value(task_row: Any, key: str) -> Any:
     row = _as_mapping(task_row)
-    direct = str(row.get("plan_type") or "").strip().lower()
-    if direct:
+    direct = row.get(key)
+    if direct is not None and str(direct).strip():
         return direct
     raw = row.get("definition")
     if isinstance(raw, str) and raw.strip():
@@ -185,8 +185,39 @@ def _plan_type(task_row: Any) -> str:
         except (TypeError, ValueError):
             raw = {}
     if isinstance(raw, dict):
-        return str(raw.get("plan_type") or "").strip().lower()
-    return ""
+        return raw.get(key)
+    return None
+
+
+def _plan_type(task_row: Any) -> str:
+    return str(_definition_value(task_row, "plan_type") or "").strip().lower()
+
+
+ONCE_COMPLETION_STATUSES: dict[str, frozenset[str]] = {
+    "any_terminal": frozenset({"success", "partial", "silent", "failed"}),
+    "success_only": frozenset({"success"}),
+    "publishable": frozenset({"success", "partial"}),
+}
+
+
+def once_completion_policy(task_row: Any) -> str:
+    """Return the stored once policy; missing/unknown legacy values keep old behavior."""
+    value = str(
+        _definition_value(task_row, "completion_policy") or "any_terminal"
+    ).strip().lower()
+    return value if value in ONCE_COMPLETION_STATUSES else "any_terminal"
+
+
+def once_completion_reached(task_row: Any, terminal_status: Any) -> bool:
+    """Whether a terminal result permanently completes this one-off task."""
+    if _plan_type(task_row) != "once":
+        return False
+    status = str(terminal_status or "").strip().lower()
+    if not status:
+        # Old callers only supplied a terminal timestamp. Preserve that contract for
+        # the default policy, while non-default policies require a known status.
+        return once_completion_policy(task_row) == "any_terminal"
+    return status in ONCE_COMPLETION_STATUSES[once_completion_policy(task_row)]
 
 
 def _cron_dow_ok(dt: datetime, allowed: Optional[set[int]]) -> bool:
@@ -251,6 +282,8 @@ def next_run_for(
     task_row: Any,
     last_run_at: Union[str, datetime, None],
     now: Optional[datetime] = None,
+    *,
+    last_run_status: Optional[str] = None,
 ) -> Optional[datetime]:
     """计算下一次应触发的本地时刻。无法解析则返回 None（不触发）。
 
@@ -265,8 +298,8 @@ def next_run_for(
     kind = (row.get("schedule_type") or "").strip()
     value = (row.get("schedule_value") or "").strip()
 
-    # 单次计划沿用已有 daily/cron 存储格式，但有过任一终态 run 后永不再 due。
-    if _plan_type(row) == "once" and last is not None:
+    # 单次计划沿用已有存储格式；仅命中其 completion policy 后永不再 due。
+    if last is not None and once_completion_reached(row, last_run_status):
         return None
 
     if kind == "daily":

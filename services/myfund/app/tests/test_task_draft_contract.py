@@ -31,7 +31,15 @@ def tearDownModule():
     shutil.rmtree(_tasks, ignore_errors=True)
 
 
-from app.automation import AutomationCreate, validate_schedule_fields
+from app.automation import (
+    ALLOWED_TRANSITIONS,
+    AUTOMATION_LIFECYCLE_SCHEMA_VERSION,
+    AUTOMATION_STATE_TRANSITIONS,
+    AutomationCreate,
+    _raise_if_not_runnable,
+    can_transition,
+    validate_schedule_fields,
+)
 from app.build_planner import plan_task_package
 from app.scheduler import next_run_for
 
@@ -55,6 +63,8 @@ class TaskDraftContractTests(unittest.TestCase):
         )
         self.assertEqual(body.schedule_value, "09:05")
         self.assertEqual(body.universe.mode, "screening")
+        self.assertEqual(body.lifecycle_schema_version, 1)
+        self.assertEqual(body.completion_policy, "any_terminal")
         with self.assertRaises(ValidationError):
             AutomationCreate(
                 name="静默字段",
@@ -63,6 +73,37 @@ class TaskDraftContractTests(unittest.TestCase):
                 schedule_value="09:00",
                 silently_lost=True,
             )
+
+    def test_versioned_lifecycle_contract_declares_every_legal_edge(self):
+        expected = {
+            "draft": {"building", "pending_approval", "rejected"},
+            "pending_approval": {"building", "rejected"},
+            "building": {"active", "failed"},
+            "active": {"paused", "completed"},
+            "paused": {"active", "completed"},
+            "failed": {"building"},
+            "rejected": set(),
+            "completed": set(),
+        }
+        self.assertEqual(AUTOMATION_LIFECYCLE_SCHEMA_VERSION, 1)
+        self.assertIs(
+            ALLOWED_TRANSITIONS,
+            AUTOMATION_STATE_TRANSITIONS[AUTOMATION_LIFECYCLE_SCHEMA_VERSION],
+        )
+        self.assertEqual(
+            {state: set(targets) for state, targets in ALLOWED_TRANSITIONS.items()},
+            expected,
+        )
+        for source, targets in expected.items():
+            for destination in expected:
+                self.assertEqual(
+                    can_transition(source, destination),
+                    destination in targets,
+                    f"unexpected lifecycle edge {source} -> {destination}",
+                )
+
+    def test_paused_task_is_manually_runnable(self):
+        _raise_if_not_runnable({"status": "paused"})
 
     def test_creation_schedule_validation_matches_scheduler(self):
         for kind, value in (
@@ -123,6 +164,50 @@ class TaskDraftContractTests(unittest.TestCase):
         now = datetime(2026, 9, 3, 9, 0)  # noqa: DTZ001 -- scheduler stores local naive timestamps
         self.assertIsNotNone(next_run_for(task, None, now=now))
         self.assertIsNone(next_run_for(task, "2026-09-03 08:30:00", now=now))
+
+    def test_once_completion_policies_control_retry_schedule(self):
+        base = {
+            "schedule_type": "daily",
+            "schedule_value": "08:30",
+            "definition": {"plan_type": "once"},
+        }
+        last = "2026-09-03 08:30:00"
+        now = datetime(2026, 9, 3, 9, 0)
+        self.assertIsNone(
+            next_run_for(base, last, now=now, last_run_status="failed")
+        )
+        success_only = {
+            **base,
+            "definition": {
+                "plan_type": "once",
+                "completion_policy": "success_only",
+            },
+        }
+        self.assertEqual(
+            next_run_for(
+                success_only, last, now=now, last_run_status="partial"
+            ),
+            datetime(2026, 9, 4, 8, 30),
+        )
+        self.assertIsNone(
+            next_run_for(
+                success_only, last, now=now, last_run_status="success"
+            )
+        )
+        publishable = {
+            **base,
+            "definition": {
+                "plan_type": "once",
+                "completion_policy": "publishable",
+            },
+        }
+        self.assertEqual(
+            next_run_for(publishable, last, now=now, last_run_status="silent"),
+            datetime(2026, 9, 4, 8, 30),
+        )
+        self.assertIsNone(
+            next_run_for(publishable, last, now=now, last_run_status="partial")
+        )
 
 
 if __name__ == "__main__":
