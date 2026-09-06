@@ -1647,6 +1647,28 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(contract["coverage"]["missing_dimensions"], ["主要风险"])
         self.assertEqual(contract["coverage"]["score"], 0.5)
 
+    def test_legacy_success_without_coverage_object_does_not_claim_required(self):
+        contract = _child_result_contract(
+            {
+                "subtask_id": "chat-task-1",
+                "public_label": "估值",
+                "objective": "核验估值",
+                "required_dimensions": ["估值水平", "主要风险"],
+            },
+            AgentResult(
+                answer="已经完成估值核对。",
+                finish_reason="stop",
+                tool_calls=["stock_daily_basic"],
+            ),
+            status="success",
+            elapsed_ms=1,
+        )
+        self.assertEqual(contract["coverage"]["covered_dimensions"], [])
+        self.assertEqual(
+            contract["coverage"]["missing_dimensions"], ["估值水平", "主要风险"]
+        )
+        self.assertEqual(contract["coverage"]["score"], 0.0)
+
     async def test_data_failures_downgrade_child_card_and_gate(self):
         async def fake_chat(*_args, **_kwargs):
             return _chat_response(

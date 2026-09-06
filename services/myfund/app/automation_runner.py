@@ -619,8 +619,9 @@ def _run_agent_sync_with_timeout(
 _running: dict[int, float] = {}
 _running_lock = threading.Lock()
 _FINALIZATION_RETRY_LOCK = threading.Lock()
-# DB 租约时长，与 API executing 6h 窗口对齐。
-_LEASE_SECONDS = 6 * 3600
+# 租约存到期时间。默认 2h，可用 MYFUND_AUTOMATION_LEASE_SEC 覆盖。
+# executing 标志仍看 running 行，不跟租约窗口绑死。
+_LEASE_SECONDS = int(os.getenv("MYFUND_AUTOMATION_LEASE_SEC") or 2 * 3600)
 
 
 def _now_local() -> datetime:
@@ -994,27 +995,49 @@ def charge_llm_result(
         return None
 
 
-def _lease_cutoff_text() -> str:
-    return (datetime.now() - timedelta(seconds=_LEASE_SECONDS)).strftime(
-        "%Y-%m-%d %H:%M:%S"
-    )
+def _lease_seconds() -> int:
+    try:
+        return max(60, int(_LEASE_SECONDS))
+    except (TypeError, ValueError):
+        return 2 * 3600
+
+
+def _lease_expiry_text(now: Optional[datetime] = None) -> str:
+    return _now_text((now or _now_local()) + timedelta(seconds=_lease_seconds()))
 
 
 def _try_db_lease(task_id: int) -> bool:
-    """跨进程抢锁：exec_lease_until 为空或已过期才写入新租约。"""
+    """跨进程抢锁：exec_lease_until 为空或已过期才写入到期时间。"""
     now = _now_text()
-    cutoff = _lease_cutoff_text()
+    expiry = _lease_expiry_text()
     try:
         with get_conn() as conn:
             cur = conn.execute(
                 "UPDATE automation_task SET exec_lease_until = ? "
                 "WHERE id = ? "
                 "AND COALESCE(CAST(exec_lease_until AS CHAR), '') <= ?",
-                (now, int(task_id), cutoff),
+                (expiry, int(task_id), now),
             )
             return int(getattr(cur, "rowcount", 0) or 0) > 0
     except Exception as exc:  # noqa: BLE001 - DB 租约不可用时禁止无锁执行
         logger.warning("db lease acquire failed task_id=%s: %s", task_id, exc)
+        return False
+
+
+def renew_task_lease(task_id: int) -> bool:
+    """Extend a held lease; no-op when the row is not leased."""
+    expiry = _lease_expiry_text()
+    try:
+        with get_conn() as conn:
+            cur = conn.execute(
+                "UPDATE automation_task SET exec_lease_until = ? "
+                "WHERE id = ? AND exec_lease_until IS NOT NULL "
+                "AND COALESCE(CAST(exec_lease_until AS CHAR), '') != ''",
+                (expiry, int(task_id)),
+            )
+            return int(getattr(cur, "rowcount", 0) or 0) > 0
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("db lease renew skipped task_id=%s: %s", task_id, exc)
         return False
 
 
@@ -1054,14 +1077,14 @@ def is_task_running(task_id: int) -> bool:
         if task_id in _running:
             return True
     try:
-        cutoff = _lease_cutoff_text()
+        now = _now_text()
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT exec_lease_until FROM automation_task WHERE id = ?",
                 (int(task_id),),
             ).fetchone()
         lease = (row["exec_lease_until"] if row is not None else None) or ""
-        return bool(lease) and str(lease) > cutoff
+        return bool(lease) and str(lease) > now
     except Exception:  # noqa: BLE001
         return False
 
@@ -2117,6 +2140,7 @@ def _try_snapshot_injection(
                     "market": str(markets.get(str(sym)) or "a").lower(),
                     "requested_rows": requested_rows,
                     "moving_average_periods": ma_periods,
+                    "user_id": task.get("user_id"),
                 }
                 fetch_snapshot.run_fetch(**fetch_kwargs)
             except Exception as exc:  # noqa: BLE001

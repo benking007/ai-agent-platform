@@ -4,7 +4,7 @@
 (function () {
   var FD = window.FD;
   if (!FD) return;
-  var $ = FD.$, el = FD.el, api = FD.api;
+  var $ = FD.$, el = FD.el, api = FD.api, apiAdmin = FD.apiAdmin || FD.api;
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
   var renderTable = FD.renderTable, formatTime = FD.formatTime, mountOverlay = FD.mountOverlay;
 
@@ -376,7 +376,7 @@
     var orig = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '巡检中…'; }
     try {
-      await api('quality/run', { method: 'POST', timeoutMs: 60000 });
+      await apiAdmin('quality/run', { method: 'POST', timeoutMs: 60000 });
       await loadQuality();
       await loadJobs();
     } catch (err) {
@@ -471,7 +471,7 @@
 
   async function doAction(jobId, act) {
     try {
-      await api('jobs/' + jobId + '/' + act, { method: 'POST' });
+      await apiAdmin('jobs/' + jobId + '/' + act, { method: 'POST' });
       await loadJobs();
       if (currentJobId === jobId) openDetail(jobId);
     } catch (err) {
@@ -574,7 +574,7 @@
       var params = { start_date: start.value, end_date: end.value };
       if (ts.value.trim()) params.ts_code = ts.value.trim();
       try {
-        await api('jobs', {
+        await apiAdmin('jobs', {
           method: 'POST',
           body: JSON.stringify({ type: 'backfill', scope: 'daily_kline', params: params }),
         });

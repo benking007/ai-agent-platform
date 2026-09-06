@@ -35,7 +35,10 @@ from app.automation_policy import (  # noqa: E402
     format_failed_notify,
     format_script_fail_error,
     is_upstream_error,
+    is_news_dimension,
     news_empty_conclusion_lacks_web_evidence,
+    news_lacks_dual_source_evidence,
+    orchestration_contract_ready,
     plan_is_ready,
     plan_lint,
     report_writer_tools_for,
@@ -148,6 +151,67 @@ class SpectrumPolicyTests(unittest.TestCase):
             plan_is_ready({"planned": False, "reason": "missing_params"}, "W3_CONDITION")
         )
         self.assertFalse(plan_is_ready({"ok": True}, "W6_SCHEDULED_REPORT"))
+
+    def test_bare_message_is_not_a_news_dimension(self):
+        self.assertFalse(is_news_dimension("资金消息"))
+        self.assertFalse(is_news_dimension("没有消息"))
+        self.assertTrue(is_news_dimension("运行日当天有哪些金银新闻？"))
+        self.assertTrue(is_news_dimension("公告、消息与催化剂"))
+        self.assertTrue(is_news_dimension("news"))
+
+    def test_news_claims_require_dual_source_families(self):
+        dimensions = ["运行日当天有哪些金银新闻？"]
+        self.assertTrue(
+            news_lacks_dual_source_evidence(
+                dimensions,
+                "金价上涨，内部快讯已更新。",
+                ["news", "ths_flash"],
+                covered_dimensions=dimensions,
+            )
+        )
+        self.assertFalse(
+            news_lacks_dual_source_evidence(
+                dimensions,
+                "金价上涨，内部快讯与公开网页均已核验。",
+                ["news", "web_search", "https://example.test/news"],
+                covered_dimensions=dimensions,
+            )
+        )
+        self.assertFalse(
+            news_lacks_dual_source_evidence(
+                dimensions,
+                "内部快讯源停滞，当日无金银新闻",
+                ["news"],
+                covered_dimensions=dimensions,
+            )
+        )
+        self.assertFalse(
+            news_lacks_dual_source_evidence(
+                dimensions,
+                "金价上涨",
+                ["news"],
+                covered_dimensions=["估值"],
+            )
+        )
+
+    def test_empty_pipeline_contract_gate(self):
+        self.assertFalse(
+            orchestration_contract_ready({"prompt": ""}, {"pipeline": []})["ok"]
+        )
+        self.assertTrue(
+            orchestration_contract_ready(
+                {"prompt": "盯住贵州茅台护城河"}, {"pipeline": []}
+            )["ok"]
+        )
+        self.assertTrue(
+            orchestration_contract_ready(
+                {},
+                {
+                    "pipeline": [],
+                    "required_dimensions": ["最近五日方向如何？"],
+                },
+            )["ok"]
+        )
 
     def test_empty_news_conclusion_requires_web_evidence(self):
         dimensions = ["运行日当天有哪些金银新闻？"]

@@ -6,9 +6,11 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+
+from routes.cron_routes import require_admin_password
 
 from jobs.job_manager import (
     cancel_job,
@@ -26,6 +28,7 @@ from jobs.job_worker import wake_worker, worker_status
 from jobs.registry import list_registered
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
+_WRITE_AUTH = [Depends(require_admin_password)]
 
 
 class JobCreate(BaseModel):
@@ -54,7 +57,7 @@ def jobs_meta():
     return {"handlers": list_registered(), "worker": worker_status()}
 
 
-@router.post("")
+@router.post("", dependencies=_WRITE_AUTH)
 def jobs_create(body: JobCreate):
     try:
         job = create_job(
@@ -126,7 +129,7 @@ def jobs_logs(
     return {"job_id": job_id, "logs": list_logs(job_id, limit=limit, offset=offset)}
 
 
-@router.post("/{job_id:int}/pause")
+@router.post("/{job_id:int}/pause", dependencies=_WRITE_AUTH)
 def jobs_pause(job_id: int):
     try:
         return pause_job(job_id)
@@ -136,7 +139,7 @@ def jobs_pause(job_id: int):
         return _err(409, str(ex))
 
 
-@router.post("/{job_id:int}/resume")
+@router.post("/{job_id:int}/resume", dependencies=_WRITE_AUTH)
 def jobs_resume(job_id: int):
     try:
         job = resume_job(job_id)
@@ -148,7 +151,7 @@ def jobs_resume(job_id: int):
         return _err(409, str(ex))
 
 
-@router.post("/{job_id:int}/retry")
+@router.post("/{job_id:int}/retry", dependencies=_WRITE_AUTH)
 def jobs_retry(job_id: int):
     try:
         job = retry_job(job_id)
@@ -160,7 +163,7 @@ def jobs_retry(job_id: int):
         return _err(409, str(ex))
 
 
-@router.post("/{job_id:int}/cancel")
+@router.post("/{job_id:int}/cancel", dependencies=_WRITE_AUTH)
 def jobs_cancel(job_id: int):
     try:
         return cancel_job(job_id)

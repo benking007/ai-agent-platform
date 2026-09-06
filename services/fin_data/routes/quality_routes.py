@@ -6,8 +6,10 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
+
+from routes.cron_routes import require_admin_password
 
 from quality.quality_runner import build_report, run_daily_check
 from quality.quality_store import list_checks, list_results, seed_default_checks
@@ -39,7 +41,7 @@ def quality_report():
     return build_report()
 
 
-@router.post("/run")
+@router.post("/run", dependencies=[Depends(require_admin_password)])
 def quality_run(scope: Optional[str] = Query(None)):
     try:
         return run_daily_check(scope=scope)

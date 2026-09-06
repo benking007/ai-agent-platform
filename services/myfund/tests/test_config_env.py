@@ -43,6 +43,25 @@ class LoadEnvFileTests(unittest.TestCase):
 
         _load_env_file(Path("/tmp/myfund-env-file-does-not-exist.env"))
 
+    def test_disable_flag_skips_dotenv(self):
+        from app.config import _load_env_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / ".env"
+            env_path.write_text("MYFUND_TEST_DISABLE_KEY=should-not-load\n", encoding="utf-8")
+            os.environ.pop("MYFUND_TEST_DISABLE_KEY", None)
+            prev = os.environ.get("MYFUND_DISABLE_DOTENV")
+            os.environ["MYFUND_DISABLE_DOTENV"] = "1"
+            try:
+                _load_env_file(env_path)
+                self.assertIsNone(os.environ.get("MYFUND_TEST_DISABLE_KEY"))
+            finally:
+                os.environ.pop("MYFUND_TEST_DISABLE_KEY", None)
+                if prev is None:
+                    os.environ.pop("MYFUND_DISABLE_DOTENV", None)
+                else:
+                    os.environ["MYFUND_DISABLE_DOTENV"] = prev
+
 
 if __name__ == "__main__":
     unittest.main()

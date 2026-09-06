@@ -323,11 +323,7 @@ def run_build(task_id: int) -> None:
             task, creator_draft
         )
         enriched_task["prompt"] = prompt
-        lint_result = (
-            plan_lint(enriched_task)
-            if not template_prompt
-            else {"ok": True, "reasons": [], "skipped": True}
-        )
+        lint_result = plan_lint(enriched_task)
         if (
             not lint_result.get("ok")
             and isinstance(creator_draft, dict)

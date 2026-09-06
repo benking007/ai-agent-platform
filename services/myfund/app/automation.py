@@ -828,6 +828,11 @@ def _run_row_to_api(row) -> dict:
         proposal_status = row["proposal_status"]
     stored_outcome = row["outcome_status"] if "outcome_status" in keys else None
     outcome_status = stored_outcome or ("success" if status == "success" else None)
+    publishable = bool(
+        status in {"success", "partial"}
+        and str(outcome_status or "") != "emergency"
+        and ((row["output_name"] if "output_name" in keys else None) or (row["output_path"] if "output_path" in keys else None))
+    )
     return {
         "id": row["id"],
         "task_id": row["task_id"],
@@ -842,6 +847,7 @@ def _run_row_to_api(row) -> dict:
         "error": row["error"],
         "warning": row["warning"] if "warning" in keys else None,
         "outcome_status": outcome_status,
+        "publishable": publishable,
         "report_quality_score": (
             row["report_quality_score"] if "report_quality_score" in keys else None
         ),

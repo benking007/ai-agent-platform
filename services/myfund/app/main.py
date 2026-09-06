@@ -176,6 +176,10 @@ def cleanup_orphaned_automation_runs() -> int:
                 ("执行被服务重启中断",),
             )
             cleaned = max(0, int(getattr(cur, "rowcount", 0) or 0))
+            try:
+                conn.execute("UPDATE automation_task SET exec_lease_until = NULL")
+            except Exception:  # noqa: BLE001 - older schemas may lack the column
+                logger.debug("clear automation leases on startup skipped", exc_info=True)
         if cleaned:
             logger.warning(
                 "marked orphaned automation runs failed on startup count=%s",

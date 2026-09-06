@@ -41,7 +41,9 @@ def tearDownModule():
 
 
 from app.snapshot import (  # noqa: E402
+    SnapshotError,
     SnapshotPathError,
+    assert_snapshot_readable,
     build_kline_technical_summary,
     build_snapshot_injection,
     cleanup_snapshots,
@@ -72,11 +74,20 @@ class SnapshotIOTests(unittest.TestCase):
         self.assertEqual(data["task_id"], self.task_id)
         self.assertEqual(data["run_id"], self.run_id)
         self.assertEqual(data["kind"], self.kind)
+        self.assertNotIn("user_id", data)
         self.assertIn("written_at", data)
         self.assertEqual(data["payload"]["symbol"], "002155")
         self.assertEqual(data["payload"]["rows"][0]["close"], 19.2)
         raw = path.read_text(encoding="utf-8")
         self.assertIn("002155", raw)
+
+    def test_write_snapshot_persists_owner(self):
+        path = write_snapshot(
+            self.task_id, self.run_id, "owned", {"ok": True}, user_id=12
+        )
+        data = read_snapshot(path)
+        self.assertEqual(data["user_id"], 12)
+        assert_snapshot_readable(data, 12)
 
     def test_write_chinese_not_escaped(self):
         path = write_snapshot(self.task_id, self.run_id, "note", {"name": "湖南黄金"})
@@ -279,22 +290,48 @@ class ReadSnapshotFileToolTests(unittest.TestCase):
         from app.agent_tools import TOOL_REGISTRY, invoke_tool
 
         self.assertIn("read_snapshot_file", TOOL_REGISTRY)
-        path = write_snapshot("tool1", "r", "kline_daily", {"symbol": "002155", "rows": [1]})
-        text = asyncio.run(invoke_tool("read_snapshot_file", {"path": str(path)}))
+        path = write_snapshot(
+            "tool1", "r", "kline_daily", {"symbol": "002155", "rows": [1]}, user_id=7
+        )
+        text = asyncio.run(
+            invoke_tool(
+                "read_snapshot_file",
+                {"path": str(path)},
+                context={"user_id": 7},
+            )
+        )
         payload = json.loads(text)
         self.assertEqual(payload["payload"]["symbol"], "002155")
 
     def test_tool_reads_by_task_run_kind(self):
         from app.agent_tools import invoke_tool
 
-        write_snapshot("tool2", "r9", "kline_daily", {"n": 3})
+        write_snapshot("tool2", "r9", "kline_daily", {"n": 3}, user_id=7)
         text = asyncio.run(
             invoke_tool(
                 "read_snapshot_file",
                 {"task_id": "tool2", "run_id": "r9", "kind": "kline_daily"},
+                context={"user_id": 7},
             )
         )
         self.assertEqual(json.loads(text)["payload"]["n"], 3)
+
+    def test_tool_rejects_cross_tenant_and_missing_identity(self):
+        from app.agent_tools import invoke_tool
+
+        path = write_snapshot("tool-own", "r", "kline_daily", {"n": 1}, user_id=7)
+        denied = asyncio.run(
+            invoke_tool(
+                "read_snapshot_file",
+                {"path": str(path)},
+                context={"user_id": 8},
+            )
+        )
+        self.assertIn("无权", denied)
+        missing = asyncio.run(invoke_tool("read_snapshot_file", {"path": str(path)}))
+        self.assertIn("用户身份", missing)
+        with self.assertRaises(SnapshotError):
+            assert_snapshot_readable(read_snapshot(path), 8)
 
     def test_tool_rejects_traversal_as_text(self):
         from app.agent_tools import invoke_tool
@@ -309,10 +346,14 @@ class ReadSnapshotFileToolTests(unittest.TestCase):
         from app.agent_tools import invoke_tool
 
         path = write_snapshot(
-            "tool3", "r", "kline_daily", {"rows": ["x" * 50] * 40}
+            "tool3", "r", "kline_daily", {"rows": ["x" * 50] * 40}, user_id=7
         )
         text = asyncio.run(
-            invoke_tool("read_snapshot_file", {"path": str(path), "max_chars": 120})
+            invoke_tool(
+                "read_snapshot_file",
+                {"path": str(path), "max_chars": 120},
+                context={"user_id": 7},
+            )
         )
         self.assertIn("已截断", text)
 

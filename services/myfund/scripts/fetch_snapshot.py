@@ -243,6 +243,7 @@ def run_fetch(
     kind: str = "kline_daily",
     requested_rows: int = 0,
     moving_average_periods: tuple[int, ...] | list[int] = (),
+    user_id: int | str | None = None,
 ) -> Path:
     """拉数并写入 kline_daily 快照，返回路径。"""
     if not run_id:
@@ -260,7 +261,7 @@ def run_fetch(
         requested_rows=requested_rows,
         moving_average_periods=moving_average_periods,
     )
-    return write_snapshot(task_id, run_id, kind, payload)
+    return write_snapshot(task_id, run_id, kind, payload, user_id=user_id)
 
 
 def datetime_stamp() -> str:

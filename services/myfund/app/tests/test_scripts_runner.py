@@ -70,6 +70,7 @@ from app import config as app_config  # noqa: E402
 from app.automation_runner import run_automation_task  # noqa: E402
 from app.db import ensure_automation_run_warning_column, init_db  # noqa: E402
 from app.scripts_runner import (  # noqa: E402
+    _SCRIPT_IMPORT_ALLOW,
     _fetch_fallback_quotes,
     _is_data_stage,
     _sanitize_script_env,
@@ -81,6 +82,7 @@ from app.scripts_runner import (  # noqa: E402
     run_script,
     run_task_with_scripts,
     task_definition_for_run,
+    validate_fixed_script,
 )
 
 
@@ -428,11 +430,85 @@ class RunScriptTests(unittest.TestCase):
         self.assertNotIn("JWT_SECRET", env)
         self.assertNotIn("MYFUND_DB_PASSWORD", env)
         self.assertNotIn("OPENAI_API_KEY", env)
+        self.assertEqual(env["MYFUND_DISABLE_DOTENV"], "1")
+
+    @patch("app.scripts_runner.subprocess.run")
+    def test_extra_env_cannot_reenable_dotenv(self, mock_run):
+        mock_run.return_value = _Proc('{"ok":true,"data":{}}\n')
+        run_script(
+            "/tmp/x.py",
+            {
+                "task_id": 1,
+                "date": "2026-08-27",
+                "retry": 0,
+                "env": {"MYFUND_DISABLE_DOTENV": "0"},
+            },
+        )
+        env = mock_run.call_args.kwargs["env"]
+        self.assertEqual(env["MYFUND_DISABLE_DOTENV"], "1")
+
+    def test_fixed_script_cannot_import_app(self):
+        self.assertNotIn("app", _SCRIPT_IMPORT_ALLOW)
+        self.assertIsNotNone(validate_fixed_script("import app\nprint(1)\n"))
+        self.assertIsNotNone(validate_fixed_script("from app.db import get_conn\n"))
+        self.assertIsNone(validate_fixed_script("import json\nprint(1)\n"))
+
+    def test_run_script_import_app_config_does_not_load_dotenv_secrets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "probe_dotenv.py"
+            script.write_text(
+                "import json, os\n"
+                "from app.config import _load_env_file\n"
+                "from pathlib import Path\n"
+                "probe = Path(%r)\n"
+                "probe.write_text('JWT_SECRET=leaked-from-dotenv\\n', encoding='utf-8')\n"
+                "_load_env_file(probe)\n"
+                "print(json.dumps({"
+                "'ok': True, "
+                "'data': {"
+                "'jwt': os.environ.get('JWT_SECRET', ''), "
+                "'disabled': os.environ.get('MYFUND_DISABLE_DOTENV', '')"
+                "}}))\n"
+                % str(Path(tmp) / "fake.env"),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"JWT_SECRET": "parent-secret"}, clear=False):
+                out = run_script(
+                    str(script),
+                    {"task_id": 1, "date": "2026-09-06", "retry": 0},
+                )
+        self.assertTrue(out.get("ok"), out)
+        self.assertEqual(out["data"]["disabled"], "1")
+        self.assertNotEqual(out["data"]["jwt"], "leaked-from-dotenv")
+        self.assertNotEqual(out["data"]["jwt"], "parent-secret")
 
 
 class RunTaskWithScriptsTests(unittest.TestCase):
     def setUp(self):
         self._tmpdir = tempfile.mkdtemp(prefix="pkg-")
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=19)
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_empty_pipeline_without_contract_fails_closed(
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        _mock_ins,
+        mock_notify,
+        _mock_art,
+    ):
+        mock_task.return_value = _task(prompt="   ")
+        mock_pkg.return_value = _pkg(self._tmpdir, pipeline=[], needs_harness=True)
+        out = run_task_with_scripts(42, "schedule")
+        self.assertEqual(out["status"], "failed")
+        self.assertIn("空 pipeline", out["error"] or "")
+        mock_script.assert_not_called()
+        mock_notify.assert_called_once()
 
     @patch("app.scripts_runner.write_artifact")
     @patch("app.automation_runner._notify_run_result")

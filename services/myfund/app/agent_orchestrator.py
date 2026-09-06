@@ -2357,9 +2357,11 @@ def _child_result_contract(
             if dimension in fact_dimensions
         ]
     else:
-        # Rolling compatibility for old child payloads. New prompts always emit
-        # dimension-bound coverage and are held to the stricter branch above.
-        covered_candidates = required if status == "success" else []
+        # Legacy payloads without an explicit coverage object must still prove
+        # coverage from dimension-bound facts. success alone is not enough.
+        covered_candidates = [
+            dimension for dimension in required if dimension in fact_dimensions
+        ]
     coverage = assess_coverage(
         required,
         covered_candidates,

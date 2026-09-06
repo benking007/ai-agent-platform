@@ -48,6 +48,7 @@ from .automation_policy import (
     child_tools_for,
     is_news_dimension,
     news_empty_conclusion_lacks_web_evidence,
+    news_lacks_dual_source_evidence,
     report_writer_tools_for,
 )
 from .automation_prompt_context import (
@@ -2754,10 +2755,11 @@ def _deterministic_gate_impl(
                 *(str(item.get("description") or "") for item in gaps if isinstance(item, Mapping)),
             ]
         )
+        evidence_sources = _child_evidence_sources(child_root, valid_facts)
         if news_empty_conclusion_lacks_web_evidence(
             required,
             conclusion_text,
-            _child_evidence_sources(child_root, valid_facts),
+            evidence_sources,
         ):
             news_dimension = next(
                 (item for item in sorted(required) if is_news_dimension(item)),
@@ -2770,6 +2772,30 @@ def _deterministic_gate_impl(
                     "description": (
                         "结论声明无/当日无新闻，但没有任何 web_search/web 外部来源证据；"
                         "必须补查运行日外部新闻并标注来源口径"
+                    ),
+                    "severity": "blocking",
+                    "retryable": True,
+                    "required": True,
+                    "dimension": news_dimension,
+                }
+                result_blocking_gap = True
+        elif news_lacks_dual_source_evidence(
+            required,
+            conclusion_text,
+            evidence_sources,
+            covered_dimensions=covered,
+        ):
+            news_dimension = next(
+                (item for item in sorted(required) if is_news_dimension(item)),
+                "运行日当日新闻",
+            )
+            gid = _gap_id(current_round, "news:dual_source")
+            if gid not in already_completed_gaps:
+                unresolved[gid] = {
+                    "gap_id": gid,
+                    "description": (
+                        "新闻维度缺少双源落证：需要内部新闻源与 web_search/web 外部源"
+                        "至少各一条独立证据"
                     ),
                     "severity": "blocking",
                     "retryable": True,

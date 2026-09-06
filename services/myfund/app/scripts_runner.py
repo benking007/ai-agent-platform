@@ -682,6 +682,8 @@ def run_script(script_path, args) -> dict:
     app_dir = str(config.SERVICE_DIR / "app")
     # 固定服务 PYTHONPATH，禁止 task.json env 覆盖。
     env["PYTHONPATH"] = os.pathsep.join([service, app_dir])
+    # 子进程 import app.config 时禁止回读服务 .env，否则 JWT 等会打穿白名单。
+    env["MYFUND_DISABLE_DOTENV"] = "1"
 
     attempts = 1 + max(0, int(retry))
     last_error = "脚本失败"
@@ -1178,7 +1180,6 @@ _SCRIPT_IMPORT_ALLOW = frozenset(
         "copy",
         "statistics",
         "tasksdk",
-        "app",
     }
 )
 _SCRIPT_BANNED_NAMES = frozenset(
@@ -1704,6 +1705,25 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     pipeline = pkg.get("pipeline") or []
     if not isinstance(pipeline, list):
         pipeline = []
+    if not pipeline:
+        from .automation_policy import orchestration_contract_ready
+
+        contract = orchestration_contract_ready(task, pkg)
+        if not contract.get("ok"):
+            reasons = "；".join(
+                str(item) for item in contract.get("reasons") or []
+            )
+            return _finish(
+                "failed",
+                reasons or "空 pipeline 缺少编排契约",
+                notify=True,
+            )
+    try:
+        from .automation_runner import renew_task_lease
+
+        renew_task_lease(int(task_id))
+    except Exception:  # noqa: BLE001 - lease renew must not abort the run
+        logger.debug("task lease renew skipped task_id=%s", task_id, exc_info=True)
     run_warning: Optional[str] = None
 
     def _record_reduced_context_quality(

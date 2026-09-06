@@ -46,6 +46,7 @@ from .proxy import _proxy_get
 from .run_workspace import read_child_result as _read_child_workspace_result
 from .run_workspace import read_run_file as _read_run_workspace_file
 from .snapshot import (
+    assert_snapshot_readable,
     format_snapshot_for_agent,
     read_snapshot,
     resolve_snapshot_path,
@@ -796,6 +797,7 @@ async def _h_read_snapshot_file(args: dict) -> str:
             data = read_snapshot(resolve_snapshot_path(task_id, run_id, kind))
         else:
             return _err("缺少 path，或同时提供 task_id + run_id（可选 kind，默认 kline_daily）")
+        assert_snapshot_readable(data, args.get("_user_id"))
     except Exception as exc:  # noqa: BLE001 - 工具层返回文本
         return _err(f"读取快照失败: {exc}")
     return format_snapshot_for_agent(data, max_chars=max_chars)
@@ -2282,7 +2284,7 @@ async def _h_web_fetch(args: dict) -> str:
     current = url
     try:
         async with httpx.AsyncClient(
-            timeout=None,
+            timeout=httpx.Timeout(15.0, connect=5.0),
             follow_redirects=False,
             headers=headers,
         ) as client:

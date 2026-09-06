@@ -182,7 +182,7 @@ AUTOMATION_FRESHNESS_DAYS = {
 }
 
 _NEWS_DIMENSION_RE = re.compile(
-    r"新闻|资讯|快讯|消息|早报|晨报|\bnews\b|\bmorning\s+(?:brief|report)\b",
+    r"新闻|资讯|快讯|早报|晨报|公告|消息面|\bnews\b|\bmorning\s+(?:brief|report)\b",
     re.IGNORECASE,
 )
 _EMPTY_NEWS_CONCLUSION_RE = re.compile(
@@ -193,7 +193,11 @@ _EMPTY_NEWS_CONCLUSION_RE = re.compile(
     re.IGNORECASE,
 )
 _WEB_NEWS_EVIDENCE_RE = re.compile(
-    r"web_search|\bweb\b|https?://|外部新闻|公开网页", re.IGNORECASE
+    r"web_search|web_fetch|\bweb\b|https?://|外部新闻|公开网页", re.IGNORECASE
+)
+_INTERNAL_NEWS_EVIDENCE_RE = re.compile(
+    r"(?:^|[^A-Za-z])news(?:$|[^A-Za-z])|ths_flash|aspd|内部新闻|快讯源|内部源",
+    re.IGNORECASE,
 )
 
 
@@ -223,6 +227,106 @@ def news_empty_conclusion_lacks_web_evidence(
         else [evidence_sources]
     )
     return not any(_WEB_NEWS_EVIDENCE_RE.search(str(item or "")) for item in sources)
+
+
+def _news_source_families(evidence_sources: Any) -> set[str]:
+    sources = (
+        evidence_sources
+        if isinstance(evidence_sources, (list, tuple, set, frozenset))
+        else [evidence_sources]
+    )
+    families: set[str] = set()
+    for item in sources:
+        text = str(item or "")
+        if _WEB_NEWS_EVIDENCE_RE.search(text):
+            families.add("web")
+        if _INTERNAL_NEWS_EVIDENCE_RE.search(text):
+            families.add("internal")
+    return families
+
+
+def news_lacks_dual_source_evidence(
+    required_dimensions: Any,
+    conclusion: Any,
+    evidence_sources: Any,
+    covered_dimensions: Any = None,
+) -> bool:
+    """News claims (non-empty, covered) need internal + public-web families."""
+    dimensions = (
+        required_dimensions
+        if isinstance(required_dimensions, (list, tuple, set, frozenset))
+        else [required_dimensions]
+    )
+    news_required = [item for item in dimensions if is_news_dimension(item)]
+    if not news_required:
+        return False
+    if covered_dimensions is not None:
+        covered = (
+            covered_dimensions
+            if isinstance(covered_dimensions, (list, tuple, set, frozenset))
+            else [covered_dimensions]
+        )
+        if not any(is_news_dimension(item) for item in covered):
+            return False
+    if _EMPTY_NEWS_CONCLUSION_RE.search(str(conclusion or "")):
+        return False
+    return len(_news_source_families(evidence_sources)) < 2
+
+
+def orchestration_contract_ready(
+    task: Mapping[str, Any] | None = None,
+    pkg: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Empty-pipeline tasks may enter orchestration only with a measurable contract.
+
+    Disk packages remain optional. A non-empty prompt is accepted as the
+    equivalent gate for already-published prompt-track tasks.
+    """
+    sources: list[Mapping[str, Any]] = []
+    prompt_parts: list[str] = []
+    for raw in (pkg, task):
+        if not isinstance(raw, Mapping):
+            continue
+        sources.append(raw)
+        prompt_parts.append(str(raw.get("prompt") or ""))
+        definition = raw.get("definition")
+        if isinstance(definition, Mapping):
+            sources.append(definition)
+            prompt_parts.append(str(definition.get("prompt") or ""))
+            analysis = definition.get("analysis")
+            if isinstance(analysis, Mapping):
+                sources.append(analysis)
+        draft = raw.get("creator_task_draft")
+        if isinstance(draft, Mapping):
+            sources.append(draft)
+        params = _as_mapping(raw.get("params"))
+        if params:
+            sources.append(params)
+
+    has_dimensions = False
+    has_output = False
+    for src in sources:
+        required = src.get("required_dimensions")
+        if _contract_texts(required, question=True):
+            has_dimensions = True
+        dimensions = src.get("dimensions")
+        if isinstance(dimensions, Mapping) and _contract_texts(
+            dimensions.get("required"), question=True
+        ):
+            has_dimensions = True
+        output = src.get("output_contract")
+        if isinstance(output, Mapping) and output:
+            has_output = True
+        elif str(output or "").strip():
+            has_output = True
+    if has_dimensions or has_output:
+        return {"ok": True, "reasons": []}
+    if any(part.strip() for part in prompt_parts):
+        return {"ok": True, "reasons": [], "prompt_only": True}
+    return {
+        "ok": False,
+        "reasons": ["空 pipeline 缺少 required_dimensions/output_contract/prompt"],
+    }
 
 
 def child_tools_for(tool_groups: Mapping[str, Any] | None = None) -> list[str]:

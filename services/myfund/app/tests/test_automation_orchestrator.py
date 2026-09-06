@@ -278,6 +278,47 @@ class OrchestratorTests(unittest.TestCase):
         gate_with_web = deterministic_gate([result], round_no=1, run_root=self.root)
         self.assertTrue(gate_with_web["pass"])
 
+    def test_gate_retries_news_claim_without_dual_source(self):
+        result = self._result(
+            round_no=1,
+            child_no=1,
+            status="success",
+            required=["运行日当天有哪些金银新闻？"],
+        )
+        result["summary"] = "内部快讯称金价上涨。"
+        result["facts"] = [
+            {
+                "id": "fact_news",
+                "dimension": "运行日当天有哪些金银新闻？",
+                "statement": "内部快讯称金价上涨。",
+                "source_type": "news",
+                "evidence_path": "derived/tool_outputs/0001_news.json",
+                "confidence": 0.8,
+            }
+        ]
+        child_root = Path(result["_child_root"])
+        news_file = child_root / "derived" / "tool_outputs" / "0001_news.json"
+        news_file.parent.mkdir(parents=True, exist_ok=True)
+        news_file.write_text('{"source":"ths_flash","title":"金价"}', encoding="utf-8")
+        _register_child_file(child_root, news_file, source="tool_result")
+        result = _write_child_result(child_root, result)
+
+        gate = deterministic_gate([result], round_no=1, run_root=self.root)
+        self.assertFalse(gate["pass"])
+        dual = next(
+            item
+            for item in gate["unresolved_gaps"]
+            if "双源" in item["description"]
+        )
+        self.assertTrue(dual["retryable"])
+
+        web_evidence = child_root / "derived" / "tool_outputs" / "0002_web_search.json"
+        web_evidence.write_text('{"source":"https://example.test/news"}', encoding="utf-8")
+        _register_child_file(child_root, web_evidence, source="tool_result")
+        result = _write_child_result(child_root, result)
+        gate_with_dual = deterministic_gate([result], round_no=1, run_root=self.root)
+        self.assertTrue(gate_with_dual["pass"])
+
     def test_real_child_assembly_forces_news_web_tools_and_gate_retry(self):
         captured_allowlists: dict[str, list[str]] = {}
 

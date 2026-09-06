@@ -82,6 +82,8 @@ from app.automation_runner import (  # noqa: E402
     release_task,
     run_automation_task,
     try_acquire_task,
+    _now_text,
+    _try_db_lease,
 )
 from app.db import _migrate_automation_runtime, get_conn, init_db  # noqa: E402
 from app.main import app, cleanup_orphaned_automation_runs  # noqa: E402
@@ -402,6 +404,60 @@ class StartupCleanupTests(unittest.TestCase):
 
         self.assertEqual(cleaned, 0)
         self.assertIn("cleanup orphaned automation runs skipped", captured.output[0])
+
+    def test_startup_cleanup_clears_task_leases(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE automation_run ("
+            "id INTEGER PRIMARY KEY, status TEXT, error TEXT, finished_at TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE automation_task ("
+            "id INTEGER PRIMARY KEY, exec_lease_until TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO automation_run (id, status) VALUES (1, 'running')"
+        )
+        conn.execute(
+            "INSERT INTO automation_task (id, exec_lease_until) "
+            "VALUES (9, '2099-01-01 00:00:00')"
+        )
+        try:
+            with patch("app.main.get_conn", return_value=conn):
+                cleaned = cleanup_orphaned_automation_runs()
+            lease = conn.execute(
+                "SELECT exec_lease_until FROM automation_task WHERE id = 9"
+            ).fetchone()["exec_lease_until"]
+        finally:
+            conn.close()
+        self.assertEqual(cleaned, 1)
+        self.assertIsNone(lease)
+
+
+class LeaseSemanticsTests(unittest.TestCase):
+    def test_lease_stores_expiry_and_blocks_until_expired(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE automation_task ("
+            "id INTEGER PRIMARY KEY, exec_lease_until TEXT)"
+        )
+        conn.execute("INSERT INTO automation_task (id) VALUES (1)")
+        try:
+            with patch("app.automation_runner.get_conn", return_value=conn):
+                self.assertTrue(_try_db_lease(1))
+                lease = conn.execute(
+                    "SELECT exec_lease_until FROM automation_task WHERE id = 1"
+                ).fetchone()["exec_lease_until"]
+                self.assertGreater(str(lease), _now_text())
+                self.assertFalse(_try_db_lease(1))
+                conn.execute(
+                    "UPDATE automation_task SET exec_lease_until = '2000-01-01 00:00:00'"
+                )
+                self.assertTrue(_try_db_lease(1))
+        finally:
+            conn.close()
 
 
 class AutomationLifecycleSafetyTests(unittest.TestCase):
@@ -844,6 +900,7 @@ class AutomationApiTests(unittest.TestCase):
         row = data["runs"][0]
         self.assertEqual(row["status"], "partial")
         self.assertEqual(row["outcome_status"], "emergency")
+        self.assertFalse(row["publishable"])
         self.assertIsNone(row["error"])
         self.assertTrue(row["output_name"])
 
@@ -987,6 +1044,7 @@ class AutomationApiTests(unittest.TestCase):
                 "error",
                 "warning",
                 "outcome_status",
+                "publishable",
                 "report_quality_score",
                 "report_quality_band",
                 "created_at",

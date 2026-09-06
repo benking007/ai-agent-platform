@@ -9,12 +9,24 @@ logger = logging.getLogger("myfund.config")
 SERVICE_DIR = Path(__file__).resolve().parent.parent
 
 
+def _dotenv_disabled() -> bool:
+    """脚本沙箱子进程等场景禁止回读服务目录 .env，避免打穿 env 白名单。"""
+    return os.getenv("MYFUND_DISABLE_DOTENV", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 def _load_env_file(path: Path) -> None:
     """把 KEY=VALUE 写入 os.environ（仅填充尚未设置的键）。
 
     使用调用方传入的绝对路径，不依赖进程 cwd。缺失文件视为无操作。
     已存在的环境变量（含空字符串）不被覆盖，便于 systemd / 测试注入。
     """
+    if _dotenv_disabled():
+        return
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:

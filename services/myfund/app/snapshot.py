@@ -258,7 +258,57 @@ def _json_default(obj: Any) -> Any:
     raise TypeError(f"无法序列化 {type(obj).__name__}")
 
 
-def write_snapshot(task_id: Any, run_id: Any, kind: Any, payload: Any) -> Path:
+def _normalize_owner_id(user_id: Any) -> int | None:
+    if user_id in (None, ""):
+        return None
+    try:
+        value = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _lookup_task_owner_id(task_id: Any) -> int | None:
+    token = str(task_id or "").strip()
+    if not token.isdigit():
+        return None
+    try:
+        from .db import get_conn
+
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT user_id FROM automation_task WHERE id = ?",
+                (int(token),),
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - ownership lookup is fail-closed below
+        return None
+    if row is None:
+        return None
+    raw = row["user_id"] if hasattr(row, "keys") else row[0]
+    return _normalize_owner_id(raw)
+
+
+def assert_snapshot_readable(data: Any, user_id: Any) -> None:
+    """Reject cross-tenant snapshot reads. Missing identity is fail-closed."""
+    reader = _normalize_owner_id(user_id)
+    if reader is None:
+        raise SnapshotError("读取快照失败: 缺少用户身份")
+    if not isinstance(data, dict):
+        raise SnapshotError("快照根节点必须是 JSON 对象")
+    owner = _normalize_owner_id(data.get("user_id"))
+    if owner is None:
+        owner = _lookup_task_owner_id(data.get("task_id"))
+    if owner is None or owner != reader:
+        raise SnapshotError("无权读取该快照")
+
+
+def write_snapshot(
+    task_id: Any,
+    run_id: Any,
+    kind: Any,
+    payload: Any,
+    user_id: Any = None,
+) -> Path:
     """原子写入快照（tmp + rename），返回最终路径。"""
     dest = resolve_snapshot_path(task_id, run_id, kind)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -269,6 +319,9 @@ def write_snapshot(task_id: Any, run_id: Any, kind: Any, payload: Any) -> Path:
         "written_at": datetime.now(_TZ_SH).isoformat(timespec="seconds"),
         "payload": payload,
     }
+    owner = _normalize_owner_id(user_id)
+    if owner is not None:
+        envelope["user_id"] = owner
     text = json.dumps(envelope, ensure_ascii=False, default=_json_default)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{dest.stem}.",
