@@ -1,12 +1,10 @@
 import { useEffect, useState } from 'react';
 import { automationAdminApi, readCachedUser, userApi } from '../api/client.js';
 import AppShell from '../components/AppShell.jsx';
-import AutomationEngineConfigForm from '../components/AutomationEngineConfigForm.jsx';
 import AutomationStats from '../components/AutomationStats.jsx';
 import { useTranslation } from '../lib/i18n.js';
 import '../styles/admin.css';
 import '../styles/automations.css';
-import '../styles/notifications.css';
 
 function readStoredRole() {
   const user = readCachedUser();
@@ -18,7 +16,6 @@ export default function AutomationAdmin() {
   const [role, setRole] = useState(readStoredRole);
   const [roleLoading, setRoleLoading] = useState(true);
   const [roleError, setRoleError] = useState('');
-  const [toast, setToast] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -44,11 +41,6 @@ export default function AutomationAdmin() {
       cancelled = true;
     };
   }, [t]);
-
-  const showToast = (text) => {
-    setToast(text);
-    window.setTimeout(() => setToast(''), 2800);
-  };
 
   return (
     <AppShell>
@@ -76,14 +68,9 @@ export default function AutomationAdmin() {
               idPrefix="admin-automation-stats"
               titleKey="admin.automationOperationsSection"
             />
-            <AutomationEngineConfigForm
-              showToast={showToast}
-              titleKey="admin.automationEngineSection"
-            />
           </>
         )}
       </div>
-      {toast && <div className="auto-toast">{toast}</div>}
     </AppShell>
   );
 }

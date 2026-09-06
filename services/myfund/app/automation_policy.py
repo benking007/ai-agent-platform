@@ -103,6 +103,42 @@ AUTOMATION_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "watchlist_groups",
     ),
 }
+
+_AUTOMATION_TOOL_GROUP_DESCRIPTIONS: dict[str, str] = {
+    "run_workspace": "读取当前运行产物与快照文件（只读）。",
+    "skills_guides": "读取分析指南与技能说明（只读）。",
+    "general_data_web": (
+        "通过结构化数据索引与公开 Web 双源取数（只读；不注入写入或交互工具）。"
+    ),
+    "market_quotes": "读取 A/H/美股及指数行情、K 线与每日指标（只读）。",
+    "financials": "读取财务指标与三大财务报表（只读）。",
+    "capital_flows": "读取资金流向与交易资金特征（只读）。",
+    "research_news": (
+        "读取研报、公告、内部新闻与公司事件；新闻结论需与公开 Web 双源核验（只读）。"
+    ),
+    "funds_etf": "读取基金与 ETF 基础、净值、持仓及联动数据（只读）。",
+    "catalog_watchlist": "读取证券目录、综述与自选列表（只读）。",
+}
+
+
+def automation_tool_group_metadata(
+    enabled_groups: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Export ordered, read-only metadata for the child tool-group surface."""
+    enabled = enabled_groups or {}
+    return [
+        {
+            "name": name,
+            "enabled": enabled.get(name, True) is not False,
+            "members": list(members),
+            "description": _AUTOMATION_TOOL_GROUP_DESCRIPTIONS.get(
+                name, "子代理只读工具组；不注入写入或交互工具。"
+            ),
+        }
+        for name, members in AUTOMATION_TOOL_GROUPS.items()
+    ]
+
+
 AUTOMATION_PROMPT_FETCH_TOOLS = tuple(
     tool for tools in AUTOMATION_TOOL_GROUPS.values() for tool in tools
 )

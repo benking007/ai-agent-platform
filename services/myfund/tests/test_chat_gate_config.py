@@ -49,8 +49,10 @@ from fastapi.testclient import TestClient
 from app import config
 from app.automation_config import (
     get_automation_config_document,
+    invalidate_automation_config_cache,
     save_automation_config,
 )
+from app.automation_policy import AUTOMATION_TOOL_GROUPS
 from app.chat_gate_config import (
     ensure_chat_gate_config_tables,
     get_chat_gate_config_document,
@@ -100,6 +102,7 @@ class ChatGateConfigTests(unittest.TestCase):
             conn.execute("DELETE FROM chat_gate_config_audit")
             conn.execute("DELETE FROM chat_gate_config")
             conn.execute("DELETE FROM automation_config")
+        invalidate_automation_config_cache()
 
     def test_get_contract_defaults_and_admin_auth(self):
         denied = self.client.get(
@@ -131,6 +134,37 @@ class ChatGateConfigTests(unittest.TestCase):
         self.assertEqual(body["effect"]["db_updates"], "next_chat_job")
         self.assertEqual(body["effect"]["environment_updates"], "service_restart")
         self.assertTrue(body["effect"]["running_jobs_unchanged"])
+
+    def test_harness_aggregate_contract_and_admin_auth(self):
+        self.assertEqual(self.client.get("/api/admin/harness-config").status_code, 401)
+        denied = self.client.get("/api/admin/harness-config", headers=self.user_headers)
+        self.assertEqual(denied.status_code, 403)
+
+        automation_payload = get_automation_config_document(force=True).config.to_dict()
+        automation_payload["tool_groups"]["research_news"] = False
+        save_automation_config(automation_payload, updated_by=self.admin_id)
+
+        response = self.client.get(
+            "/api/admin/harness-config", headers=self.admin_headers
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(set(body), {"chat_gate", "automation_engine", "tool_groups"})
+        self.assertEqual(body["chat_gate"], get_chat_gate_config_document().to_dict())
+        automation_response = self.client.get(
+            "/api/admin/automation-config", headers=self.admin_headers
+        )
+        self.assertEqual(body["automation_engine"], automation_response.json())
+        self.assertEqual(
+            [(item["name"], item["members"]) for item in body["tool_groups"]],
+            [(name, list(members)) for name, members in AUTOMATION_TOOL_GROUPS.items()],
+        )
+        self.assertFalse(
+            next(
+                item for item in body["tool_groups"] if item["name"] == "research_news"
+            )["enabled"]
+        )
+        self.assertTrue(all(item["description"] for item in body["tool_groups"]))
 
     def test_sqlite_migration_is_idempotent(self):
         with get_conn() as conn:

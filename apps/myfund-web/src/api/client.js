@@ -525,6 +525,11 @@ export const chatGateAdminApi = {
   update: (payload) => api.put('/admin/chat-gate-config', payload),
 };
 
+// 主代理、子代理与工具注入清单的 admin 聚合读接口；写入仍走原有两套 API。
+export const harnessAdminApi = {
+  get: () => api.get('/admin/harness-config'),
+};
+
 // Agent harness 约束文件管理接口；所有操作由后端校验 admin 权限。
 export const agentsFilesApi = {
   list: () => api.get('/admin/agents-files'),

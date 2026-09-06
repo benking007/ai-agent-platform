@@ -40,6 +40,7 @@ from .db import get_conn, init_db
 from .fund_nav import router as fund_nav_router
 from .guides_files import router as guides_files_router
 from .hard_rules import router as hard_rules_router
+from .harness_admin import router as harness_admin_router
 from .index_files import router as index_files_router
 from .maintenance import is_maintenance_mode
 from .maintenance import router as maintenance_router
@@ -419,6 +420,7 @@ app.include_router(notify_router)      # 新 GET/POST/PATCH /api/channels + test
 app.include_router(proxy_router)  # 路由内已含 /api 前缀
 app.include_router(chat_router)   # 路由内已含 /api 前缀
 app.include_router(chat_gate_admin_router)
+app.include_router(harness_admin_router)
 app.include_router(artifacts_router)  # 路由内已含 /api/artifacts 前缀
 app.include_router(templates_router)
 app.include_router(models_router)

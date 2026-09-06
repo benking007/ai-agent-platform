@@ -68,7 +68,7 @@ class AutomationConfigBody(BaseModel):
     tool_groups: dict[str, StrictBool]
 
 
-def _config_response(document) -> dict[str, Any]:
+def automation_config_response(document) -> dict[str, Any]:
     result = document.to_dict()
     result["available_tool_groups"] = [
         {"key": name, "tools": list(tools)}
@@ -90,7 +90,7 @@ def _config_response(document) -> dict[str, Any]:
 
 @router.get("/automation-config")
 def get_admin_automation_config(_admin: dict = Depends(get_admin_user)):
-    return _config_response(get_automation_config_document())
+    return automation_config_response(get_automation_config_document())
 
 
 @router.put("/automation-config")
@@ -119,7 +119,7 @@ def put_admin_automation_config(
             status_code=503,
             detail="automation_config 表不可写，请管理员执行手工建表 SQL 并授权",
         ) from exc
-    return _config_response(document)
+    return automation_config_response(document)
 
 
 def _date_bounds(date: str | None = "today") -> tuple[str, str, str]:

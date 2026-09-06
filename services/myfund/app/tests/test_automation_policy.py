@@ -23,10 +23,12 @@ from app.automation_policy import (  # noqa: E402
     AUTOMATION_CHILD_DENIED_TOOLS,
     AUTOMATION_CHILD_INDEX_TOOLS,
     AUTOMATION_PROMPT_FETCH_TOOLS,
+    AUTOMATION_TOOL_GROUPS,
     DATA_UNAVAILABLE,
     IFUND_READONLY_AUTOMATION_TOOLS,
     ai_explain_on_fail,
     allows_llm_track,
+    automation_tool_group_metadata,
     budget_for_emit,
     child_tools_for,
     executor_data_hint,
@@ -208,6 +210,29 @@ class SpectrumPolicyTests(unittest.TestCase):
                 ["news"],
                 covered_dimensions=["估值"],
             )
+        )
+
+    def test_tool_group_metadata_matches_child_group_definitions(self):
+        enabled = {name: True for name in AUTOMATION_TOOL_GROUPS}
+        enabled["market_quotes"] = False
+
+        metadata = automation_tool_group_metadata(enabled)
+
+        self.assertEqual(
+            [(item["name"], tuple(item["members"])) for item in metadata],
+            list(AUTOMATION_TOOL_GROUPS.items()),
+        )
+        self.assertFalse(
+            next(item for item in metadata if item["name"] == "market_quotes")[
+                "enabled"
+            ]
+        )
+        self.assertTrue(all(item["description"] for item in metadata))
+        self.assertIn(
+            "双源",
+            next(item for item in metadata if item["name"] == "general_data_web")[
+                "description"
+            ],
         )
 
     def test_empty_pipeline_contract_gate(self):

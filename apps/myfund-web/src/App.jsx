@@ -19,6 +19,7 @@ const ModelsAdmin = lazy(() => import('./pages/ModelsAdmin.jsx'));
 const AutomationAdmin = lazy(() => import('./pages/AutomationAdmin.jsx'));
 const AutomationEngineAdmin = lazy(() => import('./pages/AutomationEngineAdmin.jsx'));
 const ChatGateAdmin = lazy(() => import('./pages/ChatGateAdmin.jsx'));
+const HarnessConfig = lazy(() => import('./pages/HarnessConfig.jsx'));
 const AgentsFilesAdmin = lazy(() => import('./pages/AgentsFilesAdmin.jsx'));
 const GuidesAdmin = lazy(() => import('./pages/GuidesAdmin.jsx'));
 const HardRulesAdmin = lazy(() => import('./pages/HardRulesAdmin.jsx'));
@@ -139,6 +140,14 @@ export default function App() {
         element={
           <RequireAuth>
             <AutomationAdmin />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/harness"
+        element={
+          <RequireAuth>
+            <HarnessConfig />
           </RequireAuth>
         }
       />
