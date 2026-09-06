@@ -12,6 +12,11 @@ function shanghaiDateInputValue(value = new Date()) {
   return new Date(value).toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' });
 }
 
+function qualityPercent(value, available) {
+  if (!available || !Number.isFinite(Number(value))) return '—';
+  return `${(Number(value) * 100).toFixed(1)}%`;
+}
+
 export default function AutomationStats({
   api,
   hintKey,
@@ -102,6 +107,10 @@ export default function AutomationStats({
   const visibleRuns = listRuns.slice((page - 1) * RUNS_PAGE_SIZE, page * RUNS_PAGE_SIZE);
   const selectId = `${idPrefix}-type`;
   const dateId = `${idPrefix}-date`;
+  const quality = stats?.creator_quality_7d;
+  const qualityEvents = Number(quality?.event_count || 0);
+  const qualityDrafts = Number(quality?.draft_count || 0);
+  const qualityOutputs = Number(quality?.llm_output_count || 0);
 
   return (
     <>
@@ -175,6 +184,69 @@ export default function AutomationStats({
             <span>{t('automations.statsDateRunning', { date: dateLabel })}</span>
             <strong>{stats?.today_running ?? '—'}</strong>
           </article>
+        </div>
+
+        <div className="auto-creator-quality" aria-busy={statsLoading}>
+          <div className="auto-creator-quality-head">
+            <div>
+              <h3>{t('automations.creatorQualityTitle')}</h3>
+              <p>{t('automations.creatorQualityHint')}</p>
+            </div>
+            <span>
+              {quality?.period
+                ? `${quality.period.start_date} — ${quality.period.end_date}`
+                : '—'}
+            </span>
+          </div>
+          <div className="auto-admin-stat-grid">
+            <article className="auto-admin-stat-card">
+              <span>{t('automations.creatorFormatFailureRate')}</span>
+              <strong>{qualityPercent(quality?.format_failure_rate, qualityOutputs > 0)}</strong>
+              <small>{t('automations.creatorMetricRatio', {
+                numerator: quality?.format_failure_count ?? 0,
+                denominator: qualityOutputs,
+              })}</small>
+            </article>
+            <article className="auto-admin-stat-card">
+              <span>{t('automations.creatorFallbackRate')}</span>
+              <strong>{qualityPercent(quality?.fallback_hit_rate, qualityEvents > 0)}</strong>
+              <small>{t('automations.creatorMetricRatio', {
+                numerator: quality?.fallback_count ?? 0,
+                denominator: qualityEvents,
+              })}</small>
+            </article>
+            <article className="auto-admin-stat-card">
+              <span>{t('automations.creatorGenericRate')}</span>
+              <strong>{qualityPercent(quality?.generic_dimension_rate, qualityDrafts > 0)}</strong>
+              <small>{t('automations.creatorMetricRatio', {
+                numerator: quality?.generic_dimension_count ?? 0,
+                denominator: qualityDrafts,
+              })}</small>
+            </article>
+            <article className="auto-admin-stat-card">
+              <span>{t('automations.creatorAvgRequired')}</span>
+              <strong>{qualityDrafts > 0 ? Number(quality?.avg_required_question_count || 0).toFixed(2) : '—'}</strong>
+              <small>{t('automations.creatorDraftCount', { count: qualityDrafts })}</small>
+            </article>
+          </div>
+          {qualityEvents > 0 && Array.isArray(quality?.daily) && (
+            <div className="auto-creator-quality-trend">
+              <strong>{t('automations.creatorTrendTitle')}</strong>
+              <div className="auto-creator-quality-days">
+                {quality.daily.map((day) => (
+                  <div key={day.date}>
+                    <span>{String(day.date || '').slice(5)}</span>
+                    <em>{t('automations.creatorTrendFormat', {
+                      value: qualityPercent(day.format_failure_rate, day.llm_output_count > 0),
+                    })}</em>
+                    <em>{t('automations.creatorTrendFallback', {
+                      value: qualityPercent(day.fallback_hit_rate, day.event_count > 0),
+                    })}</em>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {listKind && (

@@ -40,6 +40,7 @@ os.environ["MYFUND_ALLOW_DEV_SECRET"] = "1"
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.db import get_conn, init_db  # noqa: E402
+from app.creator_observability import record_creator_quality  # noqa: E402
 from app.main import app  # noqa: E402
 from app.run_workspace import create_run_workspace, write_run_report  # noqa: E402
 
@@ -80,6 +81,67 @@ class AutomationAdminApiTests(unittest.TestCase):
                 (admin.json()["id"],),
             )
         cls._seed_runs()
+        cls._seed_creator_quality()
+
+    @classmethod
+    def _seed_creator_quality(cls):
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+        record_creator_quality(
+            result={
+                "ok": True,
+                "model": "flash",
+                "_creator_quality": {
+                    "llm_response_count": 2,
+                    "format_failure_count": 2,
+                    "final_format_failed": True,
+                    "retry_attempted": True,
+                },
+            },
+            draft={
+                "dimensions": {
+                    "required": [
+                        {
+                            "question": "任务涉及的关键事实、最新变化与证据边界分别是什么？"
+                        }
+                    ]
+                }
+            },
+            fallback_hit=True,
+            source="build",
+            task_id=73,
+            user_id=cls.owner_id,
+            task_type="W6_SCHEDULED_REPORT",
+            request_ref="build:73:fixture:prompt",
+            outcome="fallback",
+            now=now,
+        )
+        record_creator_quality(
+            result={
+                "ok": True,
+                "model": "reasoning",
+                "_creator_quality": {
+                    "llm_response_count": 1,
+                    "format_failure_count": 0,
+                    "final_format_failed": False,
+                    "retry_attempted": False,
+                },
+            },
+            draft={
+                "dimensions": {
+                    "required": [
+                        {"question": "收入增速是否持续改善？"},
+                        {"question": "估值是否仍有安全边际？"},
+                    ]
+                }
+            },
+            fallback_hit=False,
+            source="build",
+            task_id=74,
+            user_id=cls.other_id,
+            task_type="W1_WATCH_TIME",
+            request_ref="build:74:fixture:prompt",
+            now=now,
+        )
 
     @classmethod
     def _task(cls, conn, name, task_type, user_id=None):
@@ -295,6 +357,12 @@ class AutomationAdminApiTests(unittest.TestCase):
         self.assertEqual(body["today_success"], 1)
         self.assertEqual(body["today_failed"], 2)
         self.assertEqual(body["today_running"], 1)
+        quality = body["creator_quality_7d"]
+        self.assertEqual(quality["event_count"], 2)
+        self.assertEqual(quality["format_failure_rate"], 0.6667)
+        self.assertEqual(quality["fallback_hit_rate"], 0.5)
+        self.assertEqual(quality["generic_dimension_rate"], 0.5)
+        self.assertEqual(quality["avg_required_question_count"], 1.5)
         grouped = {item["type"]: item for item in body["by_type"]}
         self.assertEqual(grouped["W6_SCHEDULED_REPORT"]["task_total"], 2)
         self.assertEqual(grouped["W1_WATCH_TIME"]["today_failed"], 1)
@@ -307,6 +375,7 @@ class AutomationAdminApiTests(unittest.TestCase):
         self.assertEqual(filtered["today_success"], 1)
         self.assertEqual(filtered["today_failed"], 1)
         self.assertEqual(filtered["today_running"], 0)
+        self.assertEqual(filtered["creator_quality_7d"]["event_count"], 1)
 
     def test_member_stats_only_count_current_users_tasks_and_runs(self):
         response = self.client.get(
@@ -319,6 +388,15 @@ class AutomationAdminApiTests(unittest.TestCase):
         self.assertEqual(body["today_success"], 1)
         self.assertEqual(body["today_failed"], 1)
         self.assertEqual(body["today_running"], 1)
+        quality = body["creator_quality_7d"]
+        self.assertEqual(quality["event_count"], 1)
+        self.assertEqual(quality["format_failure_rate"], 1.0)
+        self.assertEqual(quality["fallback_hit_rate"], 1.0)
+        self.assertEqual(quality["generic_dimension_rate"], 1.0)
+        self.assertEqual(quality["avg_required_question_count"], 1.0)
+        self.assertEqual(len(quality["daily"]), 7)
+        self.assertEqual(quality["latest_events"][0]["task_id"], 73)
+        self.assertIn("非空 LLM 输出数", quality["definitions"]["format_failure_rate"])
         self.assertNotIn("W1_WATCH_TIME", {item["type"] for item in body["by_type"]})
 
         filtered = self.client.get(

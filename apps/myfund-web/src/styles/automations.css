@@ -1004,6 +1004,62 @@ button.auto-admin-stat-card:hover {
 .auto-admin-stat-card.is-failed strong { color: var(--danger); }
 .auto-admin-stat-card.is-running strong { color: var(--primary); }
 
+.auto-creator-quality {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.auto-creator-quality-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.auto-creator-quality-head h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+
+.auto-creator-quality-head p,
+.auto-creator-quality-head > span {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.auto-creator-quality-trend {
+  margin-top: 14px;
+  color: var(--text-sub);
+  font-size: 12px;
+}
+
+.auto-creator-quality-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.auto-creator-quality-days > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--input-bg);
+}
+
+.auto-creator-quality-days span {
+  font-weight: 600;
+}
+
+.auto-creator-quality-days em {
+  color: var(--text-muted);
+  font-style: normal;
+}
+
 .auto-admin-failed-list {
   margin-top: 14px;
   padding-top: 14px;
@@ -1141,6 +1197,14 @@ button.auto-admin-stat-card:hover {
   }
 
   .auto-admin-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .auto-creator-quality-head {
+    flex-direction: column;
+  }
+
+  .auto-creator-quality-days {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 

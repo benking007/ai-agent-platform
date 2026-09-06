@@ -16,9 +16,12 @@ sys.path.insert(0, str(ROOT))
 
 _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 _db.close()
+_observability = tempfile.mkdtemp(prefix="myfund-creator-observability-")
 _prev_db = os.environ.get("DB_PATH")
 _prev_sched = os.environ.get("MYFUND_SCHEDULER_ENABLED")
+_prev_observability = os.environ.get("MYFUND_OBSERVABILITY_DIR")
 os.environ["DB_PATH"] = _db.name
+os.environ["MYFUND_OBSERVABILITY_DIR"] = _observability
 os.environ["MYFUND_AGIM_ENABLED"] = "0"
 os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
@@ -27,6 +30,7 @@ def setUpModule():
     os.environ["DB_PATH"] = _db.name
     os.environ["MYFUND_AGIM_ENABLED"] = "0"
     os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
+    os.environ["MYFUND_OBSERVABILITY_DIR"] = _observability
 
 
 def tearDownModule():
@@ -38,6 +42,10 @@ def tearDownModule():
         os.environ.pop("MYFUND_SCHEDULER_ENABLED", None)
     else:
         os.environ["MYFUND_SCHEDULER_ENABLED"] = _prev_sched
+    if _prev_observability is None:
+        os.environ.pop("MYFUND_OBSERVABILITY_DIR", None)
+    else:
+        os.environ["MYFUND_OBSERVABILITY_DIR"] = _prev_observability
 
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -50,6 +58,7 @@ from app.automation_creator import (  # noqa: E402
     fallback_task_draft_json,
     fallback_task_prompt,
     generate_task_prompt_bundle,
+    invoke_creator_with_retry,
 )
 from app.db import init_db  # noqa: E402
 from app.main import app  # noqa: E402
@@ -239,6 +248,26 @@ class AssembleAndExtractTests(unittest.TestCase):
 
 class GenerateTaskPromptTests(unittest.TestCase):
     @patch("app.automation_runner.invoke_agent")
+    def test_retry_exposes_structured_format_quality(self, mock_ask):
+        mock_ask.side_effect = [
+            {"ok": True, "answer": "{bad json", "error": ""},
+            {"ok": True, "answer": TASK_DRAFT_JSON, "error": ""},
+        ]
+
+        result = invoke_creator_with_retry("生成任务")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(
+            result["_creator_quality"],
+            {
+                "llm_response_count": 2,
+                "format_failure_count": 1,
+                "final_format_failed": False,
+                "retry_attempted": True,
+            },
+        )
+
+    @patch("app.automation_runner.invoke_agent")
     def test_success_task_draft_and_role(self, mock_ask):
         mock_ask.return_value = {"ok": True, "answer": TASK_DRAFT_JSON, "error": ""}
         bundle = generate_task_prompt_bundle(REQ)
@@ -284,13 +313,24 @@ class GenerateTaskPromptTests(unittest.TestCase):
     def test_malformed_json_twice_falls_back(self, mock_ask):
         mock_ask.return_value = {"ok": True, "answer": "{bad json", "error": ""}
 
-        bundle = generate_task_prompt_bundle(REQ)
+        bundle = generate_task_prompt_bundle({**REQ, "task_id": 73})
 
         self.assertEqual(bundle["task_draft"]["objective"]["value"], REQ["description"])
         self.assertTrue(
             any(item["field"] == "$" for item in bundle["task_draft"]["unresolved"])
         )
         self.assertEqual(mock_ask.call_count, 2)
+        records = [
+            json.loads(line)
+            for line in (Path(_observability) / "creator_quality.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        event = next(item for item in reversed(records) if item.get("task_id") == 73)
+        self.assertEqual(event["format_failure_count"], 2)
+        self.assertEqual(event["llm_response_count"], 2)
+        self.assertTrue(event["fallback_hit"])
+        self.assertGreaterEqual(event["required_question_count"], 1)
 
     @patch("app.automation_runner.invoke_agent")
     def test_timeout_falls_back_to_template(self, mock_ask):

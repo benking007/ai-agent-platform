@@ -164,6 +164,7 @@ def generate_prompt(
         wrap_agent_prompt_markdown,
     )
     from .automation_runner import charge_llm_result
+    from .creator_observability import record_creator_quality
 
     hint = (template_prompt or "").strip() or str(
         (task_row or {}).get("template_prompt") or ""
@@ -183,21 +184,44 @@ def generate_prompt(
 
     need = _assemble_need(task_row or {})
     uid = user_id if user_id is not None else (task_row or {}).get("user_id")
+    request_ref = (
+        f"build:{task_row.get('id') or 'unknown'}:"
+        f"{_build_started_ref(task_row, build_started_at)}:prompt"
+    )
     result = invoke_creator_with_retry(need, user_id=uid)
     if not result.get("ok"):
+        record_creator_quality(
+            result=result,
+            draft=None,
+            fallback_hit=False,
+            source="build",
+            task_id=task_row.get("id"),
+            user_id=uid,
+            task_type=task_row.get("task_type"),
+            request_ref=request_ref,
+            outcome="llm_call_failed",
+        )
         raise RuntimeError(result.get("error") or "creator 生成 prompt 失败")
     answer = result.get("answer")
     if not isinstance(answer, str) or not answer.strip():
+        record_creator_quality(
+            result=result,
+            draft=None,
+            fallback_hit=False,
+            source="build",
+            task_id=task_row.get("id"),
+            user_id=uid,
+            task_type=task_row.get("task_type"),
+            request_ref=request_ref,
+            outcome="empty_output",
+        )
         raise RuntimeError("creator 未产出有效 prompt")
     try:
         charge_llm_result(
             user_id if user_id is not None else task_row.get("user_id"),
             result,
             need,
-            ref_id=(
-                f"build:{task_row.get('id') or 'unknown'}:"
-                f"{_build_started_ref(task_row, build_started_at)}:prompt"
-            ),
+            ref_id=request_ref,
         )
     except Exception:
         logger.exception(
@@ -206,6 +230,7 @@ def generate_prompt(
             task_row.get("user_id"),
         )
     draft = canonicalize_task_draft(answer)
+    fallback_hit = False
     objective = draft.get("objective") if isinstance(draft, Mapping) else None
     if not isinstance(objective, Mapping) or objective.get("value") is None:
         contract_errors = [
@@ -214,10 +239,22 @@ def generate_prompt(
             if isinstance(item, Mapping) and item.get("field") == "$"
         ]
         draft = fallback_task_draft(task_row)
+        fallback_hit = True
         draft["unresolved"] = [
             *contract_errors,
             *list(draft.get("unresolved") or []),
         ][:128]
+    record_creator_quality(
+        result=result,
+        draft=draft,
+        fallback_hit=fallback_hit,
+        source="build",
+        task_id=task_row.get("id"),
+        user_id=uid,
+        task_type=task_row.get("task_type"),
+        request_ref=request_ref,
+        outcome="fallback" if fallback_hit else "completed",
+    )
     text = _with_notify(compile_task_prompt(draft, task_row), task_row)
     if return_metadata:
         return {"prompt": text, "task_draft": draft}

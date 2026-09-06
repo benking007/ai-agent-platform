@@ -16,14 +16,18 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 _tasks = tempfile.mkdtemp(prefix="myfund-planner-tasks-")
+_observability = tempfile.mkdtemp(prefix="myfund-planner-observability-")
 _prev_tasks = os.environ.get("MYFUND_TASKS_ROOT")
+_prev_observability = os.environ.get("MYFUND_OBSERVABILITY_DIR")
 os.environ["MYFUND_TASKS_ROOT"] = _tasks
+os.environ["MYFUND_OBSERVABILITY_DIR"] = _observability
 os.environ["MYFUND_AGIM_ENABLED"] = "0"
 os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
 
 def setUpModule():
     os.environ["MYFUND_TASKS_ROOT"] = _tasks
+    os.environ["MYFUND_OBSERVABILITY_DIR"] = _observability
     os.environ["MYFUND_AGIM_ENABLED"] = "0"
     os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
@@ -33,7 +37,12 @@ def tearDownModule():
         os.environ.pop("MYFUND_TASKS_ROOT", None)
     else:
         os.environ["MYFUND_TASKS_ROOT"] = _prev_tasks
+    if _prev_observability is None:
+        os.environ.pop("MYFUND_OBSERVABILITY_DIR", None)
+    else:
+        os.environ["MYFUND_OBSERVABILITY_DIR"] = _prev_observability
     shutil.rmtree(_tasks, ignore_errors=True)
+    shutil.rmtree(_observability, ignore_errors=True)
 
 
 from app.build_planner import generate_prompt, plan_task_package  # noqa: E402
@@ -76,6 +85,42 @@ def _llm_ok(answer):
 
 
 class GeneratePromptTests(unittest.TestCase):
+    @patch("app.automation_runner.invoke_agent")
+    def test_build_creator_quality_uses_billing_ref_and_task_id(self, mock_ask):
+        from app.automation_creator import fallback_task_draft
+
+        task = _task(tid=73)
+        valid = json.dumps(fallback_task_draft(task), ensure_ascii=False)
+        mock_ask.side_effect = [
+            _llm_ok("{bad json"),
+            _llm_ok(valid),
+        ]
+
+        generate_prompt(
+            task,
+            build_started_at="2026-09-06 08:30:00",
+            return_metadata=True,
+        )
+
+        records = [
+            json.loads(line)
+            for line in (Path(_observability) / "creator_quality.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        event = next(
+            item
+            for item in reversed(records)
+            if item.get("task_id") == 73 and item.get("source") == "build"
+        )
+        self.assertEqual(
+            event["request_ref"], "build:73:2026-09-06 08:30:00:prompt"
+        )
+        self.assertEqual(event["format_failure_count"], 1)
+        self.assertEqual(event["llm_response_count"], 2)
+        self.assertFalse(event["fallback_hit"])
+        self.assertGreaterEqual(event["required_question_count"], 1)
+
     @patch("app.automation_runner.invoke_agent")
     def test_non_json_creator_output_degrades_to_markdown_with_metadata(self, mock_ask):
         mock_ask.return_value = _llm_ok(FOUR)

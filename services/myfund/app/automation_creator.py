@@ -180,15 +180,42 @@ def invoke_creator_with_retry(need: str, *, user_id: int | None = None) -> dict:
     """Invoke TaskDraft creator once, retrying one malformed JSON response."""
     from .automation_runner import invoke_agent
 
+    response_count = 0
+    format_failure_count = 0
+
+    def inspect_answer(candidate: Any) -> str | None:
+        nonlocal response_count, format_failure_count
+        if not isinstance(candidate, str) or not candidate.strip():
+            return None
+        response_count += 1
+        _parsed, parse_error = _strict_json_object(candidate)
+        if parse_error is not None:
+            format_failure_count += 1
+        return parse_error
+
+    def annotated(
+        payload: Any, *, retry_attempted: bool, final_error: str | None = None
+    ) -> Any:
+        if not isinstance(payload, dict):
+            return payload
+        enriched = dict(payload)
+        enriched["_creator_quality"] = {
+            "llm_response_count": response_count,
+            "format_failure_count": format_failure_count,
+            "final_format_failed": final_error is not None,
+            "retry_attempted": retry_attempted,
+        }
+        return enriched
+
     result = invoke_agent(need, role="creator", user_id=user_id)
     if not result or not result.get("ok"):
-        return result
+        return annotated(result, retry_attempted=False)
     answer = result.get("answer")
+    error = inspect_answer(answer)
+    if error is None and isinstance(answer, str) and answer.strip():
+        return annotated(result, retry_attempted=False)
     if not isinstance(answer, str) or not answer.strip():
-        return result
-    _parsed, error = _strict_json_object(answer)
-    if error is None:
-        return result
+        return annotated(result, retry_attempted=False)
 
     retry_need = (
         f"{need}\n\n"
@@ -201,11 +228,16 @@ def invoke_creator_with_retry(need: str, *, user_id: int | None = None) -> dict:
         retried = invoke_agent(retry_need, role="creator", user_id=user_id)
     except Exception:
         logger.exception("task creator JSON repair retry failed")
-        return result
+        return annotated(result, retry_attempted=True, final_error=error)
     if not retried or not retried.get("ok"):
-        return result
+        return annotated(result, retry_attempted=True, final_error=error)
     retry_answer = retried.get("answer")
-    return retried if isinstance(retry_answer, str) and retry_answer.strip() else result
+    retry_error = inspect_answer(retry_answer)
+    if isinstance(retry_answer, str) and retry_answer.strip():
+        return annotated(
+            retried, retry_attempted=True, final_error=retry_error
+        )
+    return annotated(result, retry_attempted=True, final_error=error)
 
 
 def _normalize_source_fields(
@@ -1361,6 +1393,46 @@ def generate_task_prompt_bundle(
     """Return agent Markdown plus canonical machine metadata; never raise to API."""
     payload = req or {}
     draft: dict[str, Any]
+    result: dict[str, Any] | None = None
+    request_key = (
+        str(
+            payload.get("request_id")
+            or payload.get("task_id")
+            or payload.get("id")
+            or "request"
+        ).strip()
+        or "request"
+    )
+    request_ref = f"gen:{request_key}:{time.time_ns()}"
+    recorded = False
+
+    def finish(
+        current_draft: dict[str, Any],
+        *,
+        fallback_hit: bool,
+        outcome: str,
+    ) -> dict[str, Any]:
+        nonlocal recorded
+        from .creator_observability import record_creator_quality
+
+        if not recorded:
+            record_creator_quality(
+                result=result,
+                draft=current_draft,
+                fallback_hit=fallback_hit,
+                source="generate",
+                task_id=payload.get("task_id") or payload.get("id"),
+                user_id=user_id,
+                task_type=payload.get("task_type"),
+                request_ref=request_ref,
+                outcome=outcome,
+            )
+            recorded = True
+        return {
+            "prompt": compile_task_prompt(current_draft, payload),
+            "task_draft": current_draft,
+        }
+
     try:
         need = assemble_user_need(payload)
         from .automation_runner import charge_llm_result
@@ -1370,30 +1442,21 @@ def generate_task_prompt_bundle(
         except Exception as exc:  # noqa: BLE001 - creator must degrade, never fail API
             logger.warning("task creator 调用异常: %s", exc)
             draft = fallback_task_draft(payload)
-            return {"prompt": compile_task_prompt(draft, payload), "task_draft": draft}
+            return finish(draft, fallback_hit=True, outcome="llm_call_exception")
 
         if not result or not result.get("ok"):
             draft = fallback_task_draft(payload)
-            return {"prompt": compile_task_prompt(draft, payload), "task_draft": draft}
+            return finish(draft, fallback_hit=True, outcome="llm_call_failed")
         answer = result.get("answer")
         if not isinstance(answer, str) or not answer.strip():
             draft = fallback_task_draft(payload)
-            return {"prompt": compile_task_prompt(draft, payload), "task_draft": draft}
+            return finish(draft, fallback_hit=True, outcome="empty_output")
         try:
-            request_key = (
-                str(
-                    payload.get("request_id")
-                    or payload.get("task_id")
-                    or payload.get("id")
-                    or "request"
-                ).strip()
-                or "request"
-            )
             charge_llm_result(
                 user_id,
                 result,
                 need,
-                ref_id=f"gen:{request_key}:{time.time_ns()}",
+                ref_id=request_ref,
             )
         except Exception:
             logger.exception(
@@ -1406,13 +1469,14 @@ def generate_task_prompt_bundle(
                 _unresolved_item("$", contract_error, blocking=True),
                 *list(draft.get("unresolved") or []),
             ][:128]
+            return finish(draft, fallback_hit=True, outcome="fallback")
         else:
             draft = _normalize_task_draft(strict)
-        return {"prompt": compile_task_prompt(draft, payload), "task_draft": draft}
+        return finish(draft, fallback_hit=False, outcome="completed")
     except Exception as exc:  # noqa: BLE001 - final deterministic boundary
         logger.warning("task creator 降级: %s", exc)
         draft = fallback_task_draft(payload)
-        return {"prompt": compile_task_prompt(draft, payload), "task_draft": draft}
+        return finish(draft, fallback_hit=True, outcome="boundary_exception")
 
 
 def generate_task_prompt(req: Mapping[str, Any], user_id: int | None = None) -> str:

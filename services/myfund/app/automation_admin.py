@@ -235,6 +235,8 @@ def _automation_stats(
                 row["n"] or 0
             )
     by_type = [groups[key] for key in sorted(groups)]
+    from .creator_observability import creator_quality_summary
+
     return {
         "date": date_key,
         "type": selected,
@@ -243,6 +245,11 @@ def _automation_stats(
         "today_failed": sum(item["today_failed"] for item in by_type),
         "today_running": sum(item["today_running"] for item in by_type),
         "by_type": by_type,
+        "creator_quality_7d": creator_quality_summary(
+            days=7,
+            user_id=user_id,
+            task_type=selected,
+        ),
     }
 
 
