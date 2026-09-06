@@ -22,6 +22,7 @@ from app.orchestration_core import (
     estimate_research_feasibility,
     evaluate_research_mode,
     extract_key_findings,
+    extract_structured_rule_contract,
     narrow_tool_scope,
     normalize_string_list,
     report_body_contains_internal_reference,
@@ -458,41 +459,47 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertEqual(estimate["delegated"]["basis"], "history_percentile")
         self.assertEqual(estimate["delegated"]["estimated_tokens"], 52_000)
 
-    def test_single_target_rule_request_uses_deterministic_single_route(self) -> None:
+    def test_rule_contract_drives_dimensions_without_preset_indicators(self) -> None:
+        prompt = "分析恒生电子 600570，按 ALPHA(13)/BETA(47) 上穿+偏多确认给结论"
+        contract = extract_structured_rule_contract(prompt)
         decision = decide_adaptive_research(
-            "全面分析恒生电子 600570，按 MA20/MA60 金叉死叉+止损给结论",
+            prompt,
             ["600519", "00700", "AAPL", "510300"],
         )
 
-        self.assertEqual(decision.effective_mode.value, "single")
-        self.assertEqual(decision.depth.value, "quick")
+        self.assertEqual(
+            [(item["name"], item["period"]) for item in contract["indicators"]],
+            [("ALPHA", "13"), ("BETA", "47")],
+        )
+        self.assertEqual(
+            [item["raw"] for item in contract["operators"]], ["上穿"]
+        )
+        self.assertEqual(
+            [item["raw"] for item in contract["signals"]], ["偏多确认"]
+        )
+        self.assertEqual(decision.effective_mode.value, "orchestrated")
+        self.assertEqual(decision.depth.value, "focused")
         self.assertTrue(decision.asset_research)
         self.assertEqual(decision.asset_types[0], "stock")
-        self.assertEqual(decision.initial_child_count, 0)
-        self.assertIn(
-            "rule_trigger_single:deterministic_signal_calculation",
-            decision.reasons,
+        self.assertEqual(decision.initial_child_count, 1)
+        self.assertEqual(
+            list(decision.required_dimensions), contract["dimensions"]
         )
-        self.assertTrue(
-            any("金叉/死叉" in item for item in decision.required_dimensions)
-        )
+        self.assertIn("structured_rule_contract:4", decision.reasons)
 
-    def test_rule_single_does_not_change_ordinary_or_multi_target_research(
+    def test_rule_contract_does_not_change_ordinary_or_multi_target_research(
         self,
     ) -> None:
         ordinary = decide_adaptive_research("全面分析股票 600570 的基本面、估值和风险")
         comparison = decide_adaptive_research(
-            "全面对比股票 600570 与 600588 的 MA20/MA60 金叉和止损规则"
+            "全面对比股票 600570 与 600588 的 ALPHA(13)/BETA(47) 上穿规则"
         )
 
         self.assertEqual(ordinary.effective_mode.value, "orchestrated")
         self.assertEqual(ordinary.depth.value, "comprehensive")
         self.assertEqual(comparison.effective_mode.value, "orchestrated")
         self.assertEqual(comparison.depth.value, "comprehensive")
-        self.assertNotIn(
-            "rule_trigger_single:deterministic_signal_calculation",
-            comparison.reasons,
-        )
+        self.assertIn("structured_rule_contract:3", comparison.reasons)
 
 
 class ChildCardContractTests(unittest.TestCase):

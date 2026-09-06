@@ -76,6 +76,7 @@ from .orchestration_core import (
     decide_gap_handling,
     estimate_research_feasibility,
     extract_key_findings,
+    extract_structured_rule_contract,
     narrow_tool_scope,
     normalize_string_list,
     normalize_usage,
@@ -456,7 +457,7 @@ _CHILD_OPERATIONAL_TEXT_RE = re.compile(
 _CHILD_RESULT_SIGNAL_RE = re.compile(
     r"价格|收盘|开盘|涨跌|成交|净值|收益|回撤|波动|估值|市盈率|市净率|"
     r"盈利|营收|利润|现金流|资金流|持仓|份额|规模|风险|"
-    r"上升|下降|增加|减少|高于|低于|金叉|死叉|上穿|下穿|止损|"
+    r"上升|下降|增加|减少|高于|低于|"
     r"建议|结论|表明|显示|意味着|失效",
     re.IGNORECASE,
 )
@@ -2871,63 +2872,30 @@ _HARNESS_FAILURE_SUMMARY_RE = re.compile(
 _CONCLUSIVE_ANALYSIS_RE = re.compile(
     r"结论|判断|风险|建议|表明|显示|意味着|因此|优先|变化|上升|下降|增加|减少|"
     r"升高|降低|高于|低于|集中|相关|重叠|暴露|分散|回撤|"
-    r"金叉|死叉|上穿|下穿|止损|买入|卖出|持有|观望|"
     r"conclusion|risk|recommend|increase|decrease|higher|lower",
     re.IGNORECASE,
 )
-_REPORT_TARGET_CODE_RE = re.compile(
-    r"(?<!\d)\d{5,6}(?:\.(?:SH|SZ|HK))?(?!\d)|"
-    r"\$[A-Za-z]{1,5}\b|(?:NASDAQ|NYSE|AMEX):[A-Za-z]{1,5}\b",
-    re.IGNORECASE,
-)
-_RULE_CROSSOVER_REQUEST_RE = re.compile(
-    r"金叉|死叉|上穿|下穿|均线交叉|MA\s*\d+.{0,12}MA\s*\d+",
-    re.IGNORECASE,
-)
-_RULE_CROSSOVER_ANSWER_RE = re.compile(
-    r"金叉|死叉|上穿|下穿|"
-    r"(?:MA\s*20|20日均线).{0,20}(?:高于|低于|上方|下方|交叉|穿越)"
-    r".{0,16}(?:MA\s*60|60日均线)|"
-    r"(?:MA\s*60|60日均线).{0,20}(?:高于|低于|上方|下方|交叉|穿越)"
-    r".{0,16}(?:MA\s*20|20日均线)|"
-    r"未(?:形成|出现|触发).{0,12}(?:交叉|金叉|死叉)",
-    re.IGNORECASE,
-)
-_RULE_STOP_REQUEST_RE = re.compile(r"止损|止盈|触发价", re.IGNORECASE)
-_RULE_STOP_ANSWER_RE = re.compile(
-    r"(?:止损|止盈|触发价).{0,32}(?:\d|元|%|跌破|突破|下破|上破|设在|设置|点位|条件)|"
-    r"(?:\d|元|%|跌破|突破|下破|上破).{0,20}(?:止损|止盈|触发价)",
-    re.IGNORECASE,
-)
-_RULE_ACTION_REQUEST_RE = re.compile(
-    r"买卖判定|买卖点|买入|卖出|是否介入|能否介入|给(?:出)?结论|操作结论",
-    re.IGNORECASE,
-)
-_RULE_ACTION_ANSWER_RE = re.compile(
-    r"建议.{0,12}(?:买入|卖出|持有|观望|加仓|减仓|不操作|不介入)|"
-    r"(?:买入|卖出|持有|观望|加仓|减仓|暂不操作|暂不介入|不建议介入)",
-    re.IGNORECASE,
-)
-_RULE_UNANSWERED_RE = re.compile(
-    r"(?:无法|不能|未能|不足以).{0,24}"
-    r"(?:金叉|死叉|均线交叉|止损|止盈|触发价|买入|卖出|买卖|操作结论)|"
-    r"(?:金叉|死叉|均线交叉|止损|止盈|触发价|买入|卖出|买卖|操作结论)"
-    r".{0,24}(?:无法|不能|未能|不确定)",
-    re.IGNORECASE,
-)
+_RULE_UNCERTAINTY_RE = re.compile(r"无法|不能|未能|不足以|不确定|缺少|尚缺")
 
 
 def _request_target_aliases(user_prompt: str) -> list[str]:
     text = str(user_prompt or "")
     aliases: list[str] = []
-    for match in _REPORT_TARGET_CODE_RE.finditer(text):
-        code = match.group(0).upper()
-        aliases.append(code)
-        base_code = re.sub(r"\.(?:SH|SZ|HK)$", "", code)
-        if base_code != code:
-            aliases.append(base_code)
-        left = text[max(0, match.start() - 18) : match.start()]
-        right = text[match.end() : match.end() + 18]
+    rule_indicators = {
+        str(value or "").strip().upper()
+        for item in extract_structured_rule_contract(text).get("indicators") or []
+        if isinstance(item, Mapping)
+        for value in (item.get("raw"), item.get("name"))
+    }
+    for located in get_asset_registry().find_references(text):
+        reference = located.reference
+        if reference.raw.upper() in rule_indicators:
+            continue
+        aliases.extend(
+            [reference.raw.upper(), reference.code.upper(), reference.canonical.upper()]
+        )
+        left = text[max(0, located.start - 18) : located.start]
+        right = text[located.end : located.end + 18]
         name_match = re.search(r"([\u4e00-\u9fff]{2,12})\s*$", left)
         if name_match:
             name = re.sub(
@@ -2943,24 +2911,34 @@ def _request_target_aliases(user_prompt: str) -> list[str]:
     return list(dict.fromkeys(alias for alias in aliases if alias))
 
 
+def _requirement_is_answered(body: str, aliases: Sequence[str]) -> bool:
+    for alias in aliases:
+        escaped = re.escape(str(alias or "")).replace(r"\ ", r"\s*")
+        if not escaped:
+            continue
+        for match in re.finditer(escaped, body, re.IGNORECASE):
+            context = body[max(0, match.start() - 18) : match.end() + 18]
+            if not _RULE_UNCERTAINTY_RE.search(context):
+                return True
+    return False
+
+
 def _assess_original_request_coverage(report: str, user_prompt: str) -> dict[str, Any]:
     prompt = str(user_prompt or "")
     body = str(report or "")
-    required: list[str] = []
-    missing: list[str] = []
-    unanswered = bool(_RULE_UNANSWERED_RE.search(body))
-    if _RULE_CROSSOVER_REQUEST_RE.search(prompt):
-        required.append("金叉/死叉或均线交叉状态")
-        if unanswered or not _RULE_CROSSOVER_ANSWER_RE.search(body):
-            missing.append("金叉/死叉或均线交叉状态")
-    if _RULE_STOP_REQUEST_RE.search(prompt):
-        required.append("止损/止盈或触发条件")
-        if unanswered or not _RULE_STOP_ANSWER_RE.search(body):
-            missing.append("止损/止盈或触发条件")
-    if _RULE_ACTION_REQUEST_RE.search(prompt):
-        required.append("买卖或持有结论")
-        if unanswered or not _RULE_ACTION_ANSWER_RE.search(body):
-            missing.append("买卖或持有结论")
+    contract = extract_structured_rule_contract(prompt)
+    requirements = [
+        item
+        for key in ("indicators", "operators", "signals")
+        for item in contract.get(key) or []
+        if isinstance(item, Mapping)
+    ] if contract.get("applicable") else []
+    required = [str(item.get("label") or "") for item in requirements]
+    missing = [
+        str(item.get("label") or "")
+        for item in requirements
+        if not _requirement_is_answered(body, item.get("aliases") or [])
+    ]
     aliases = _request_target_aliases(prompt)
     target_mentioned = not aliases or any(alias in body.upper() for alias in aliases)
     if (
@@ -2970,7 +2948,8 @@ def _assess_original_request_coverage(report: str, user_prompt: str) -> dict[str
     ):
         missing.insert(0, "针对用户目标实体的结论")
     return {
-        "applicable": bool(required),
+        "applicable": bool(contract.get("applicable")),
+        "rule_contract": contract,
         "target_aliases": aliases,
         "target_mentioned": target_mentioned,
         "required_signals": required,

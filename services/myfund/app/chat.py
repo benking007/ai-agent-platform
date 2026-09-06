@@ -56,7 +56,6 @@ from .db import (
 )
 from .jobs import JobOutcome, publish_job_progress
 from .orchestration_core import (
-    RULE_TRIGGER_SINGLE_REASON,
     AdaptiveResearchDecision,
     decide_adaptive_research,
     detect_explicit_research_depth,
@@ -141,24 +140,6 @@ class ChatIn(BaseModel):
 
 
 ASK_USER_ANSWER_PREFIX = "【澄清回答】"
-
-_RULE_TRIGGER_SINGLE_TOOLS = (
-    "kline_a_daily",
-    "kline_hk_daily",
-    "quote_a_realtime",
-    "quote_hk_realtime",
-    "quote_us_realtime",
-    "data_index_search",
-    "fin_data_catalog",
-    "fin_data_query",
-)
-_RULE_TRIGGER_SINGLE_SYSTEM = """
-这是明确交易规则的单标的确定性计算任务。只处理用户点名的标的，不扩展为综合研究或子任务。
-一次获取足够的历史 K 线（计算 MA60 至少需要 61 个交易日），优先使用专用 K 线工具，必要时使用金融数据查询。
-若工具返回 kline_compact/v1，直接使用其中 MA20/MA60 的 current、previous、spread 和 cross_state，避免重复缩小窗口取数。
-回答必须给出标的、数据截止日、当前与前一交易日均线值、金叉/死叉或上穿/下穿状态、规则触发结论，以及用户要求的止损/止盈条件。
-用户没有定义止损公式或参数时，必须明确说明所采用的假设；不得编造实时成交事实。
-""".strip()
 
 
 def format_ask_user_reply(answer: str, extra: str = "") -> str:
@@ -618,10 +599,6 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     route_decision = research_decision or decide_adaptive_research(
         message, symbols, {"task_creation": auto_task}
     )
-    rule_trigger_single = (
-        route_decision.effective_mode.value == AgentExecutionMode.SINGLE.value
-        and RULE_TRIGGER_SINGLE_REASON in route_decision.reasons
-    )
     research_decision_payload = route_decision.as_dict()
     if execution_mode is AgentExecutionMode.ADAPTIVE:
         effective_mode = route_decision.effective_mode.value
@@ -774,12 +751,6 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     history=history,
                     context=ctx,
                     max_iter=max(1, int(gate_config.max_rounds)),
-                    tools_allowlist=(
-                        _RULE_TRIGGER_SINGLE_TOOLS if rule_trigger_single else None
-                    ),
-                    system_extra=(
-                        _RULE_TRIGGER_SINGLE_SYSTEM if rule_trigger_single else None
-                    ),
                     timeout_sec=attempt_timeout,
                 ),
                 run_single=run_agent,

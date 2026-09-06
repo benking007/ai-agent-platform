@@ -1322,9 +1322,17 @@ def _target_is_mentioned(
 def _target_count(
     request_text: str, symbols: Sequence[str] | None, context: Mapping[str, Any] | None
 ) -> int:
+    rule_indicators = {
+        str(value or "").strip().upper()
+        for item in extract_structured_rule_contract(request_text).get("indicators")
+        or []
+        if isinstance(item, Mapping)
+        for value in (item.get("raw"), item.get("name"))
+    }
     request_symbols = {
         item.reference.canonical
         for item in get_asset_registry().find_references(request_text)
+        if item.reference.raw.upper() not in rule_indicators
     }
     targets = set(request_symbols)
     candidates: list[Any] = list(symbols or [])
@@ -1425,11 +1433,12 @@ def evaluate_research_mode(
 _ASSET_ANALYSIS_INTENT_RE = re.compile(
     r"分析|研究|评估|诊断|比较|对比|筛选|配置|复盘|估值|基本面|"
     r"持仓|组合|策略|建议|机会|风险|相关性|回撤|收益|完整报告|深度报告|"
-    r"收集|汇总|监测|跟踪|追踪|新闻|资讯|快讯",
+    r"收集|汇总|监测|跟踪|追踪|新闻|资讯|快讯|规则|指标|信号|触发|结论",
     re.IGNORECASE,
 )
 _RESEARCH_ACTION_RE = re.compile(
-    r"分析|研究|评估|诊断|比较|对比|筛选|配置|复盘|策略|建议|完整报告|深度报告",
+    r"分析|研究|评估|诊断|比较|对比|筛选|配置|复盘|策略|建议|"
+    r"判断|核验|计算|规则|信号|触发|结论|完整报告|深度报告",
     re.IGNORECASE,
 )
 _COMPREHENSIVE_RESEARCH_RE = re.compile(
@@ -1437,20 +1446,187 @@ _COMPREHENSIVE_RESEARCH_RE = re.compile(
     r"同业|产业链|上中下游|情景|压力测试|归因|筛选|排名|报告",
     re.IGNORECASE,
 )
-_RULE_TRIGGER_RE = re.compile(
-    r"金叉|死叉|上穿|下穿|止损|止盈|触发价|"
-    r"买卖(?:点|信号|判定)|买入(?:点|信号|条件)|卖出(?:点|信号|条件)|"
-    r"均线(?:交叉|穿越)|MA\s*\d+.{0,12}(?:交叉|穿越)|"
-    r"MA\s*\d+\s*(?:/|、|和|与|及|-)\s*MA\s*\d+",
-    re.IGNORECASE,
+_RULE_SCOPE_PREFIX_RE = re.compile(r"按(?:照)?|根据|基于")
+_RULE_CUE_RE = re.compile(r"按(?:照)?|根据|基于|规则|条件|信号|触发|判断|结论")
+_RULE_INDICATOR_RES = (
+    re.compile(
+        r"(?<![A-Za-z0-9])(?P<name>[A-Za-z][A-Za-z0-9_.-]{1,31})\s*"
+        r"[（(]\s*(?P<period>\d+(?:\.\d+)?)\s*"
+        r"(?P<unit>分钟|小时|日|周|月|年)?\s*[)）]"
+    ),
+    re.compile(
+        r"(?<![A-Za-z0-9])(?P<name>[A-Za-z][A-Za-z_.-]{0,31})"
+        r"(?P<period>\d+(?:\.\d+)?)(?P<unit>分钟|小时|日|周|月|年)?"
+        r"(?![A-Za-z0-9])"
+    ),
+    re.compile(r"(?<![A-Z0-9])(?P<name>[A-Z][A-Z0-9_.-]{1,31})(?![A-Z0-9])"),
 )
-RULE_TRIGGER_SINGLE_REASON = "rule_trigger_single:deterministic_signal_calculation"
-_RULE_TRIGGER_DIMENSIONS = (
-    "目标标的、数据截止日与价格口径",
-    "均线当前值、前值与金叉/死叉或上穿/下穿状态",
-    "止损、止盈或触发条件及规则假设",
-    "买入、卖出或观望结论与失效条件",
+_RULE_OPERATOR_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("gte", (">=", "≥", "大于等于", "不低于")),
+    ("lte", ("<=", "≤", "小于等于", "不高于")),
+    ("gt", (">", "高于", "大于", "突破", "上穿", "向上穿越")),
+    ("lt", ("<", "低于", "小于", "跌破", "下穿", "向下穿越")),
+    ("eq", ("==", "=", "等于")),
+    ("ne", ("!=", "≠", "不等于")),
 )
+_RULE_SIGNAL_SPLIT_RE = re.compile(r"[\s+/，,。；;、|]+|(?:与|和|及|或)")
+_RULE_SIGNAL_PREFIX_RE = re.compile(
+    r"^(?:请|帮我|需要|要求|并|且|再|同时|当|若|则|在|以|用)+"
+)
+_RULE_SIGNAL_SUFFIX_RE = re.compile(r"(?:规则|信号|状态|条件)$")
+_RULE_OUTPUT_INSTRUCTION_RE = re.compile(
+    r"(?:给出?|输出|说明|判断|核验|计算|分析)(?:最终|操作|交易)?(?:结论|结果)?.*$"
+)
+
+
+def _signal_alternatives(value: str) -> list[str]:
+    """Split compact alternatives only when their shared morphology is explicit."""
+
+    text = str(value or "").strip()
+    if len(text) == 4 and text[1] == text[3]:
+        return [text[:2], text[2:]]
+    return [text] if text else []
+
+
+def extract_structured_rule_contract(request_text: str) -> dict[str, Any]:
+    """Extract request-defined indicators, periods, operators, and signals.
+
+    Indicator names and periods are parsed from syntax rather than a maintained
+    indicator vocabulary.  The resulting dimensions therefore grow or shrink
+    with the rule written by the user instead of selecting a fixed strategy.
+    """
+
+    text = " ".join(str(request_text or "").split())
+    scope_prefix = _RULE_SCOPE_PREFIX_RE.search(text)
+    clause = text[scope_prefix.end() :] if scope_prefix is not None else text
+    located: list[tuple[int, int, dict[str, Any]]] = []
+    occupied: list[tuple[int, int]] = []
+    for pattern in _RULE_INDICATOR_RES:
+        for match in pattern.finditer(clause):
+            span = match.span()
+            if any(span[0] < end and span[1] > start for start, end in occupied):
+                continue
+            name = str(match.groupdict().get("name") or "").strip()
+            period = str(match.groupdict().get("period") or "").strip()
+            unit = str(match.groupdict().get("unit") or "").strip()
+            if not name:
+                continue
+            occupied.append(span)
+            raw = match.group(0).strip()
+            normalized_name = name.upper()
+            aliases = [raw]
+            if period:
+                aliases.extend(
+                    [
+                        f"{normalized_name}{period}",
+                        f"{normalized_name}({period}{unit})",
+                        f"{normalized_name}（{period}{unit}）",
+                    ]
+                )
+            else:
+                aliases.append(normalized_name)
+            label = f"指标 {normalized_name}"
+            if period:
+                label += f"（周期 {period}{unit}）"
+            located.append(
+                (
+                    span[0],
+                    span[1],
+                    {
+                        "raw": raw,
+                        "name": normalized_name,
+                        "period": period or None,
+                        "period_unit": unit or None,
+                        "aliases": list(dict.fromkeys(aliases)),
+                        "label": label,
+                    },
+                )
+            )
+    indicators = [
+        item
+        for _start, _end, item in sorted(located, key=lambda entry: entry[0])
+    ]
+    indicators = list(
+        {
+            (item["name"], item.get("period"), item.get("period_unit")): item
+            for item in indicators
+        }.values()
+    )
+
+    operator_matches: list[tuple[int, int, str, str, tuple[str, ...]]] = []
+    for canonical, aliases in _RULE_OPERATOR_ALIASES:
+        for alias in aliases:
+            operator_matches.extend(
+                (match.start(), match.end(), canonical, alias, aliases)
+                for match in re.finditer(re.escape(alias), clause, re.IGNORECASE)
+            )
+    operators: list[dict[str, Any]] = []
+    operator_spans: list[tuple[int, int]] = []
+    seen_operators: set[str] = set()
+    for start, end, canonical, raw, aliases in sorted(
+        operator_matches, key=lambda item: (item[0], -(item[1] - item[0]))
+    ):
+        if canonical in seen_operators or any(
+            start < occupied_end and end > occupied_start
+            for occupied_start, occupied_end in operator_spans
+        ):
+            continue
+        operator_spans.append((start, end))
+        seen_operators.add(canonical)
+        operators.append(
+            {
+                "raw": raw,
+                "canonical": canonical,
+                "aliases": list(aliases),
+                "label": f"运算符 {raw}",
+            }
+        )
+
+    residual = (
+        clause[min(start for start, _end, _item in located) :]
+        if scope_prefix is None and located
+        else clause
+    )
+    for item in indicators:
+        residual = re.sub(
+            re.escape(str(item["raw"])), " ", residual, flags=re.IGNORECASE
+        )
+    for _canonical, aliases in _RULE_OPERATOR_ALIASES:
+        for alias in aliases:
+            residual = residual.replace(alias, " ")
+    residual = _RULE_OUTPUT_INSTRUCTION_RE.sub(" ", residual)
+    signals: list[dict[str, Any]] = []
+    for raw_part in _RULE_SIGNAL_SPLIT_RE.split(residual):
+        value = _RULE_SIGNAL_PREFIX_RE.sub("", raw_part.strip())
+        value = _RULE_SIGNAL_SUFFIX_RE.sub("", value).strip("：:'\"“”()（）")
+        if len(value) < 2 or not re.search(r"[A-Za-z\u4e00-\u9fff]", value):
+            continue
+        alternatives = _signal_alternatives(value)
+        signals.append(
+            {
+                "raw": value,
+                "alternatives": alternatives,
+                "aliases": list(dict.fromkeys([value, *alternatives])),
+                "label": f"信号 {value}",
+            }
+        )
+    signals = list({item["raw"]: item for item in signals}.values())
+    applicable = bool(
+        indicators and (operators or (_RULE_CUE_RE.search(text) and signals))
+    )
+    dimensions = [
+        str(item["label"])
+        for item in [*indicators, *operators, *signals]
+        if applicable
+    ]
+    return {
+        "schema_version": 1,
+        "applicable": applicable,
+        "indicators": indicators,
+        "operators": operators,
+        "signals": signals,
+        "dimensions": dimensions,
+    }
 _EXPLICIT_RESEARCH_DEPTH_PATTERNS: tuple[tuple[ResearchDepth, re.Pattern[str]], ...] = (
     (
         ResearchDepth.QUICK,
@@ -1699,32 +1875,6 @@ def decide_adaptive_research(
     )
 
     target_count = _target_count(text, symbols, context)
-    rule_trigger_single = bool(
-        not task_creation
-        and asset_types
-        and target_count == 1
-        and _RULE_TRIGGER_RE.search(text)
-    )
-    if rule_trigger_single:
-        reasons = [
-            reason for reason in reasons if reason not in {"quick_lookup_guard:single"}
-        ]
-        reasons.append(RULE_TRIGGER_SINGLE_REASON)
-        return AdaptiveResearchDecision(
-            effective_mode=ResearchMode.SINGLE,
-            depth=ResearchDepth.QUICK,
-            asset_research=True,
-            asset_types=asset_types,
-            score=score,
-            reasons=tuple(reasons),
-            required_dimensions=_RULE_TRIGGER_DIMENSIONS,
-            initial_child_count=0,
-            max_waves=1,
-            max_followup_children=0,
-            guide_statuses=guide_statuses,
-            target_count=target_count or 1,
-        )
-
     if quick or task_creation or not asset_research:
         reasons.append("adaptive_goal:quick_or_non_asset_single")
         return AdaptiveResearchDecision(
@@ -1754,6 +1904,10 @@ def decide_adaptive_research(
     reasons = [reason for reason in reasons if reason != "quick_lookup_guard:single"]
     depth = ResearchDepth.COMPREHENSIVE if comprehensive else ResearchDepth.FOCUSED
     reasons.append(f"adaptive_asset_research:{depth.value}")
+    rule_contract = extract_structured_rule_contract(text)
+    rule_dimensions = tuple(str(item) for item in rule_contract["dimensions"])
+    if rule_contract["applicable"]:
+        reasons.append(f"structured_rule_contract:{len(rule_dimensions)}")
     return AdaptiveResearchDecision(
         effective_mode=ResearchMode.ORCHESTRATED,
         depth=depth,
@@ -1761,9 +1915,8 @@ def decide_adaptive_research(
         asset_types=asset_types,
         score=score,
         reasons=tuple(reasons),
-        required_dimensions=asset_research_dimensions(
-            text, depth=depth, asset_types=asset_types
-        ),
+        required_dimensions=rule_dimensions
+        or asset_research_dimensions(text, depth=depth, asset_types=asset_types),
         initial_child_count=2 if comprehensive else 1,
         max_waves=3 if comprehensive else 2,
         max_followup_children=1,

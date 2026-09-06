@@ -23,6 +23,7 @@ from app.agent_orchestrator import (
     _normalize_chat_plan,
     _orchestrated_child_max_iter,
     _report_harness_prompt,
+    _single_fast_path_eligible,
     _validate_harness_report,
     run_orchestrated_chat,
 )
@@ -261,6 +262,36 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
 
 
 class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    def test_rule_request_fast_path_depends_on_feasibility(self):
+        prompt = "分析股票 600570，按 ALPHA(13)/BETA(47) 上穿给结论"
+        decision = decide_adaptive_research(prompt, ["600570"])
+        feasible = {
+            "single": {"feasible": True},
+            "decision": {"recommended_strategy": "single"},
+        }
+
+        self.assertTrue(
+            _single_fast_path_eligible(
+                prompt,
+                decision.as_dict(),
+                feasible,
+                source_count=1,
+                context={},
+            )
+        )
+        self.assertFalse(
+            _single_fast_path_eligible(
+                prompt,
+                decision.as_dict(),
+                {
+                    "single": {"feasible": False},
+                    "decision": {"recommended_strategy": "delegated"},
+                },
+                source_count=1,
+                context={},
+            )
+        )
+
     async def test_low_complexity_single_target_uses_main_agent_without_child(self):
         prompt = "分析股票 600519 的估值和主要风险"
         decision = decide_adaptive_research(prompt, ["600519"])
@@ -1516,8 +1547,8 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(contract["facts"], [])
         self.assertEqual(contract["coverage"]["score"], 0.0)
 
-    def test_rule_report_must_answer_target_signal_stop_and_action(self):
-        user_prompt = "恒生电子 600570，按 MA20/MA60 金叉死叉+止损给结论"
+    def test_rule_report_validates_request_defined_indicator_contract(self):
+        user_prompt = "恒生电子 600570，按 ALPHA(13) >= BETA(47)+保护阈值给结论"
         generic = (
             "# 恒生电子研究结论\n\n600570 已完成数据查询。目前存在风险，建议谨慎。"
         )
@@ -1534,15 +1565,17 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             coverage["missing_signals"],
             [
-                "金叉/死叉或均线交叉状态",
-                "止损/止盈或触发条件",
-                "买卖或持有结论",
+                "指标 ALPHA（周期 13）",
+                "指标 BETA（周期 47）",
+                "运算符 >=",
+                "信号 保护阈值",
             ],
         )
 
         answered = (
-            "# 操作结论\n\n恒生电子（600570）当前 MA20 低于 MA60，处于死叉状态；"
-            "建议观望，不买入。若后续介入，止损设置在 42.50 元。"
+            "# 操作结论\n\n恒生电子（600570）的 ALPHA(13) 为 12.4，"
+            "BETA(47) 为 11.8，当前 ALPHA(13) >= BETA(47)；"
+            "据此判断保护阈值应设为 42.50 元。"
         )
         self.assertIsNone(
             _validate_harness_report(
@@ -1552,17 +1585,17 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-    def test_rule_report_with_unresolved_signal_stays_partial(self):
-        user_prompt = "恒生电子 600570，按 MA20/MA60 金叉死叉+止损给结论"
+    def test_rule_report_with_unresolved_request_terms_stays_partial(self):
+        user_prompt = "恒生电子 600570，按 ALPHA(13) >= BETA(47)+保护阈值给结论"
         unresolved = (
-            "# 结论\n\n恒生电子（600570）目前无法判断金叉死叉，"
-            "也不能给出止损位或买入结论。"
+            "# 结论\n\n恒生电子（600570）的 ALPHA(13) 与 BETA(47) 暂时无法核验，"
+            ">= 关系与保护阈值也不确定。"
         )
 
         coverage = _assess_original_request_coverage(unresolved, user_prompt)
 
         self.assertFalse(coverage["complete"])
-        self.assertEqual(len(coverage["missing_signals"]), 3)
+        self.assertEqual(len(coverage["missing_signals"]), 4)
 
     def test_writer_prompt_requests_one_natural_gap_sentence(self):
         prompt = (
@@ -1946,7 +1979,7 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
             )
             rule_signal = await _run_chat_agent_job(
                 _handle("myfund-m2-rule-signal"),
-                message=("全面分析恒生电子 600570，按 MA20/MA60 金叉死叉+止损给结论"),
+                message=("分析恒生电子 600570，按 ALPHA(13)/BETA(47) 上穿给结论"),
                 symbols=["600519", "00700", "AAPL", "510300"],
                 model="flash",
                 persona=None,
@@ -1963,19 +1996,17 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
                 image_paths=None,
             )
 
-        self.assertEqual(routed, ["single", "single", "orchestrated"])
+        self.assertEqual(routed, ["single", "orchestrated", "orchestrated"])
         self.assertEqual(quick_lookup.payload["answer"], "single-ok")
         self.assertNotIn("orchestration", quick_lookup.payload)
         self.assertEqual(quick_lookup.payload["agent_run"]["mode"], "single")
         self.assertEqual(
             quick_lookup.payload["agent_run"]["requested_mode"], "adaptive"
         )
-        self.assertEqual(rule_signal.payload["answer"], "single-ok")
-        self.assertNotIn("orchestration", rule_signal.payload)
-        self.assertIn("kline_a_daily", single_kwargs[1]["tools_allowlist"])
-        self.assertIn("kline_compact/v1", single_kwargs[1]["system_extra"])
+        self.assertEqual(rule_signal.payload["answer"], "orchestrated-ok")
+        self.assertIn("orchestration", rule_signal.payload)
         self.assertIn(
-            "rule_trigger_single:deterministic_signal_calculation",
+            "structured_rule_contract:3",
             rule_signal.payload["research_decision"]["reasons"],
         )
         self.assertEqual(goal_driven.payload["answer"], "orchestrated-ok")
