@@ -1098,6 +1098,118 @@ async def _h_announcements(args: dict) -> str:
     )
 
 
+_NEWS_DATE_KEYS = frozenset(
+    {
+        "date",
+        "datetime",
+        "publish_date",
+        "publish_time",
+        "published_at",
+        "created_at",
+        "create_time",
+        "index_date",
+        "latest_date",
+        "latest_index_date",
+        "time",
+    }
+)
+
+
+def _news_date(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        timestamp = float(value)
+        if timestamp > 10_000_000_000:
+            timestamp /= 1000.0
+        try:
+            return datetime.fromtimestamp(timestamp, tz=_TZ_SH).date()
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(value or "").strip()
+    if not text:
+        return None
+    match = re.search(r"(?<!\d)(20\d{2})[-/.]?(\d{2})[-/.]?(\d{2})(?!\d)", text)
+    if not match:
+        return None
+    try:
+        return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    except ValueError:
+        return None
+
+
+def _news_dates(payload: Any, *, depth: int = 0) -> list[date]:
+    if depth > 5:
+        return []
+    found: list[date] = []
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            if str(key).lower() in _NEWS_DATE_KEYS:
+                parsed = _news_date(value)
+                if parsed is not None:
+                    found.append(parsed)
+            if isinstance(value, (dict, list, tuple)):
+                found.extend(_news_dates(value, depth=depth + 1))
+    elif isinstance(payload, (list, tuple)):
+        for item in payload:
+            found.extend(_news_dates(item, depth=depth + 1))
+    return found
+
+
+def news_source_health(
+    payload: Any,
+    *,
+    today: date | None = None,
+    stale_days: int | None = None,
+) -> dict[str, Any]:
+    """Return a small, deterministic health record for a news payload."""
+    current = today or datetime.now(_TZ_SH).date()
+    threshold = max(
+        1,
+        int(
+            stale_days
+            if stale_days is not None
+            else getattr(config, "NEWS_SOURCE_STALE_DAYS", 3)
+        ),
+    )
+    dates = _news_dates(payload)
+    latest = max(dates) if dates else None
+    lag_days = max(0, (current - latest).days) if latest is not None else None
+    if latest is None:
+        status = "unknown"
+    elif lag_days is not None and lag_days > threshold:
+        status = "stalled"
+    else:
+        status = "healthy"
+    return {
+        "status": status,
+        "latest_index_date": latest.isoformat() if latest is not None else None,
+        "lag_days": lag_days,
+        "stale_after_days": threshold,
+        "checked_date": current.isoformat(),
+    }
+
+
+async def _news_web_fallback(query: str) -> dict[str, Any]:
+    result = await _h_web_search(
+        {
+            "query": query or "财经 新闻",
+            "time_range": "day",
+            "category": "news",
+            "language": "zh-CN",
+        }
+    )
+    failed = result.startswith(("搜索失败", "未找到搜索结果"))
+    return {
+        "source": "web_search",
+        "ok": not failed,
+        "query": query or "财经 新闻",
+        "result": result,
+    }
+
+
 async def _h_news(args: dict) -> str:
     src = (_str(args, "source") or "flash").lower()
     if src not in {"flash", "global"}:
@@ -1113,19 +1225,97 @@ async def _h_news(args: dict) -> str:
             max_rows=limit_raw,
             extra={"source": "/api/v1/aspd/news/global"},
         )
-    if q:
-        return await _fin_text(
-            "/api/v1/sources/ths_flash/search",
-            {"q": q, "limit": limit_raw},
-            max_rows=limit_raw,
-            extra={"source": "/api/v1/sources/ths_flash/search"},
-        )
-    return await _fin_text(
-        "/api/v1/sources/ths_flash/latest",
-        {"limit": limit_raw},
-        max_rows=limit_raw,
-        extra={"source": "/api/v1/sources/ths_flash/latest"},
+    primary_path = (
+        "/api/v1/sources/ths_flash/search"
+        if q
+        else "/api/v1/sources/ths_flash/latest"
     )
+    primary_params = {"limit": limit_raw}
+    if q:
+        primary_params["q"] = q
+    primary: Any = None
+    primary_error = ""
+    try:
+        primary = await _fin_get(primary_path, primary_params)
+    except Exception as exc:  # noqa: BLE001 - fallback owns failure semantics
+        primary_error = _exc_text(exc)
+
+    # 关键词结果的最新日期只能说明“该关键词最近何时命中”，不能代表整条
+    # ths_flash 索引是否仍在更新。搜索时额外读最新一条，独立探测源健康度。
+    health_payload = primary
+    health_error = ""
+    if q:
+        try:
+            health_payload = await _fin_get(
+                "/api/v1/sources/ths_flash/latest", {"limit": 1}
+            )
+        except Exception as exc:  # noqa: BLE001 - fallback owns failure semantics
+            health_payload = None
+            health_error = _exc_text(exc)
+    health = news_source_health(health_payload)
+    if not primary_error and health["status"] == "healthy":
+        payload = {
+            "source": primary_path,
+            "active_source": primary_path,
+            "source_health": health,
+            "fallback": {"attempted": False},
+            "data": primary,
+        }
+        return compact_json(payload, max_rows=limit_raw)
+
+    if primary_error:
+        declaration = f"源停滞：ths_flash 查询不可用（{primary_error}）"
+    elif health_error:
+        declaration = f"源停滞：ths_flash 最新索引探测失败（{health_error}）"
+    elif health["status"] == "stalled":
+        declaration = (
+            "源停滞：ths_flash 最新索引日期 "
+            f"{health['latest_index_date']}，距检查日 {health['lag_days']} 天，"
+            f"超过 {health['stale_after_days']} 天阈值"
+        )
+    else:
+        declaration = "源停滞：ths_flash 返回内容无法探测最新索引日期"
+    logger.warning(
+        "news source stalled source=ths_flash query=%s health=%s error=%s probe_error=%s",
+        q,
+        health,
+        primary_error,
+        health_error,
+    )
+
+    global_path = "/api/v1/aspd/news/global"
+    global_data: Any = None
+    global_error = ""
+    try:
+        global_data = await _fin_get(global_path, {"limit": limit_raw})
+    except Exception as exc:  # noqa: BLE001 - web search remains available
+        global_error = _exc_text(exc)
+    fallback_health = news_source_health(global_data)
+    fallback: dict[str, Any] = {
+        "attempted": True,
+        "source": global_path,
+        "ok": not global_error,
+        "health": fallback_health,
+    }
+    active_source = global_path if not global_error else None
+    if global_error:
+        fallback["error"] = global_error
+    if global_error or fallback_health["status"] != "healthy":
+        fallback["web_search"] = await _news_web_fallback(q)
+        if fallback["web_search"]["ok"]:
+            active_source = "web_search"
+
+    payload = {
+        "source": primary_path,
+        "active_source": active_source,
+        "source_health": health,
+        "source_stalled": True,
+        "declaration": declaration,
+        "fallback": fallback,
+        "primary_data": primary,
+        "data": global_data,
+    }
+    return compact_json(payload, max_rows=limit_raw)
 
 
 _FLOW_PATH = {
@@ -3116,7 +3306,7 @@ _reg(
 )
 _reg(
     "news",
-    "财经资讯。source=flash 同花快讯（可用 q 关键词搜）；source=global 东财 7×24。",
+    "财经资讯。source=flash 同花快讯（可用 q 关键词搜，自动探测停滞并切换 global/网页搜索）；source=global 东财 7×24。",
     _schema(
         {
             "source": {"type": "string", "description": "flash（默认）或 global"},

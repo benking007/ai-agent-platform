@@ -225,6 +225,79 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             text = await invoke_tool("web_quote", {"symbol": "AAPL", "market": "US"})
         self.assertIn("上游", text)
 
+    async def test_stalled_flash_news_declares_and_switches_to_global(self):
+        today = date.today()
+        stale = (today - timedelta(days=5)).isoformat()
+        current = today.isoformat()
+
+        async def fake_get(path, _params):
+            if path == "/api/v1/sources/ths_flash/search":
+                return {"items": [{"publish_time": f"{current} 09:00:00"}]}
+            if path == "/api/v1/sources/ths_flash/latest":
+                return {"items": [{"create_time": f"{stale} 09:00:00"}]}
+            if path == "/api/v1/aspd/news/global":
+                return {"items": [{"publish_time": f"{current} 10:00:00"}]}
+            raise AssertionError(path)
+
+        with patch.object(at, "_fin_get", new=AsyncMock(side_effect=fake_get)) as mocked:
+            text = await invoke_tool("news", {"source": "flash", "q": "金银"})
+
+        payload = json.loads(text)
+        self.assertEqual(mocked.await_count, 3)
+        self.assertTrue(payload["source_stalled"])
+        self.assertIn("源停滞", payload["declaration"])
+        self.assertEqual(payload["source_health"]["latest_index_date"], stale)
+        self.assertEqual(payload["active_source"], "/api/v1/aspd/news/global")
+        self.assertTrue(payload["fallback"]["ok"])
+
+    async def test_fresh_flash_news_does_not_use_fallback(self):
+        current = date.today().isoformat()
+
+        async def fake_get(path, _params):
+            if path == "/api/v1/sources/ths_flash/search":
+                # 旧关键词命中不能误判整个新闻源停滞。
+                return {"items": [{"date": "2024-01-01"}]}
+            if path == "/api/v1/sources/ths_flash/latest":
+                return {"items": [{"create_time": f"{current} 10:00:00"}]}
+            raise AssertionError(path)
+
+        with patch.object(
+            at,
+            "_fin_get",
+            new=AsyncMock(side_effect=fake_get),
+        ) as mocked:
+            text = await invoke_tool("news", {"source": "flash", "q": "金银"})
+
+        payload = json.loads(text)
+        self.assertEqual(mocked.await_count, 2)
+        self.assertEqual(payload["source_health"]["status"], "healthy")
+        self.assertFalse(payload["fallback"]["attempted"])
+
+    async def test_flash_and_global_failure_attempts_web_news_search(self):
+        with patch.object(
+            at,
+            "_fin_get",
+            new=AsyncMock(side_effect=RuntimeError("news upstream down")),
+        ), patch.object(
+            at,
+            "_news_web_fallback",
+            new=AsyncMock(
+                return_value={
+                    "source": "web_search",
+                    "ok": True,
+                    "query": "金银",
+                    "result": "来源: test",
+                }
+            ),
+        ) as web_fallback:
+            text = await invoke_tool("news", {"source": "flash", "q": "金银"})
+
+        payload = json.loads(text)
+        web_fallback.assert_awaited_once_with("金银")
+        self.assertIn("源停滞", payload["declaration"])
+        self.assertEqual(payload["active_source"], "web_search")
+        self.assertTrue(payload["fallback"]["web_search"]["ok"])
+
     async def test_web_quote_defaults_to_hybrid_auto_source(self):
         with patch.object(
             at,

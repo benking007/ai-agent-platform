@@ -306,6 +306,9 @@ OBSERVABILITY_DIR = Path(
         str(SERVICE_DIR / "data" / "observability"),
     )
 )
+NEWS_SOURCE_STALE_DAYS = max(
+    1, int(os.getenv("MYFUND_NEWS_SOURCE_STALE_DAYS", "3"))
+)
 
 
 def validate_runtime_config() -> None:
