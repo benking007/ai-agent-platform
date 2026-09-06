@@ -133,6 +133,24 @@ export const HOME_TABS = [
   { key: 'market', label: '市场', icon: 'search' },
 ];
 
+/** 按首页分类聚合可用模板，并移除没有模板的分类。 */
+export function groupTemplatesByHomeTab(templates, tabs = HOME_TABS) {
+  const categoryTabs = Array.isArray(tabs) ? tabs : [];
+  const defaultCategory = categoryTabs[0]?.key;
+  const availableTemplates = Array.isArray(templates)
+    ? templates.filter((template) => template?.enabled !== false)
+    : [];
+
+  return categoryTabs
+    .map((tab) => ({
+      ...tab,
+      templates: availableTemplates.filter(
+        (template) => (template.category || defaultCategory) === tab.key,
+      ),
+    }))
+    .filter((group) => group.templates.length > 0);
+}
+
 export function templateByType(taskType) {
   return TASK_TEMPLATES.find((t) => t.task_type === taskType) || TASK_TEMPLATES[0];
 }

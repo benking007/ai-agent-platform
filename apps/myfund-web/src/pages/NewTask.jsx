@@ -6,9 +6,9 @@ import ChatStream from '../components/ChatStream.jsx';
 import useChatFlow from '../hooks/useChatFlow.js';
 import { templatesApi } from '../api/client.js';
 import {
-  HOME_TABS,
   TASK_TEMPLATES,
   emptySegments,
+  groupTemplatesByHomeTab,
   labelForVar,
   normalizeTemplate,
   splitPromptParts,
@@ -211,10 +211,9 @@ export default function NewTask() {
 
   const inConversation = messages.length > 0 || diagnosing;
 
-  const visibleTemplates = useMemo(() => {
-    if (!templates.some((tpl) => tpl.category)) return templates;
-    return templates.filter((tpl) => !tpl.category || tpl.category === tab);
-  }, [tab, templates]);
+  const templateGroups = useMemo(() => groupTemplatesByHomeTab(templates), [templates]);
+  const activeTemplateGroup = templateGroups.find((group) => group.key === tab) || templateGroups[0];
+  const visibleTemplates = activeTemplateGroup?.templates || [];
 
   const fillTemplate = (tpl) => {
     const displayTpl = localizeTemplate(tpl, t);
@@ -262,19 +261,21 @@ export default function NewTask() {
             model={model}
             onModelChange={setModel}
           />
-          <div className="home-pills">
-            {HOME_TABS.map((tabItem) => (
-              <button
-                key={tabItem.key}
-                type="button"
-                className={`home-pill${tab === tabItem.key ? ' active' : ''}`}
-                onClick={() => setTab(tabItem.key)}
-              >
-                <TabIcon id={tabItem.icon} />
-                {t(`home.tab${tabItem.key[0].toUpperCase()}${tabItem.key.slice(1)}`)}
-              </button>
-            ))}
-          </div>
+          {templateGroups.length > 0 && (
+            <div className="home-pills">
+              {templateGroups.map((tabItem) => (
+                <button
+                  key={tabItem.key}
+                  type="button"
+                  className={`home-pill${activeTemplateGroup?.key === tabItem.key ? ' active' : ''}`}
+                  onClick={() => setTab(tabItem.key)}
+                >
+                  <TabIcon id={tabItem.icon} />
+                  {t(`home.tab${tabItem.key[0].toUpperCase()}${tabItem.key.slice(1)}`)}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
