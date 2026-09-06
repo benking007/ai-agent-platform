@@ -196,7 +196,16 @@ class SpectrumPolicyTests(unittest.TestCase):
 
     def test_empty_pipeline_contract_gate(self):
         self.assertFalse(
-            orchestration_contract_ready({"prompt": ""}, {"pipeline": []})["ok"]
+            orchestration_contract_ready(
+                {"prompt": "", "description": "", "name": ""},
+                {"pipeline": []},
+            )["ok"]
+        )
+        self.assertTrue(
+            orchestration_contract_ready(
+                {"prompt": "", "description": "每日解读"},
+                {"pipeline": []},
+            )["ok"]
         )
         self.assertTrue(
             orchestration_contract_ready(

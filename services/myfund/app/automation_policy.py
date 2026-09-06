@@ -289,10 +289,12 @@ def orchestration_contract_ready(
             continue
         sources.append(raw)
         prompt_parts.append(str(raw.get("prompt") or ""))
+        prompt_parts.append(str(raw.get("description") or ""))
         definition = raw.get("definition")
         if isinstance(definition, Mapping):
             sources.append(definition)
             prompt_parts.append(str(definition.get("prompt") or ""))
+            prompt_parts.append(str(definition.get("description") or ""))
             analysis = definition.get("analysis")
             if isinstance(analysis, Mapping):
                 sources.append(analysis)

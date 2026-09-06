@@ -231,6 +231,7 @@ class SnapshotInjectionTests(unittest.TestCase):
             market="a",
             requested_rows=60,
             moving_average_periods=(20, 60),
+            user_id=None,
         )
 
     def test_list_task_snapshots_prefers_run(self):

@@ -475,7 +475,16 @@ class RunScriptTests(unittest.TestCase):
             with patch.dict(os.environ, {"JWT_SECRET": "parent-secret"}, clear=False):
                 out = run_script(
                     str(script),
-                    {"task_id": 1, "date": "2026-09-06", "retry": 0},
+                    {
+                        "task_id": 1,
+                        "date": "2026-09-06",
+                        "retry": 0,
+                        "env": {
+                            "MYFUND_DB_NAME": "myfund_test_hardening",
+                            "MYFUND_DB_HOST": "127.0.0.1",
+                            "DB_ENGINE": "sqlite",
+                        },
+                    },
                 )
         self.assertTrue(out.get("ok"), out)
         self.assertEqual(out["data"]["disabled"], "1")
@@ -502,7 +511,10 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         mock_notify,
         _mock_art,
     ):
-        mock_task.return_value = _task(prompt="   ")
+        blank = _task(prompt="   ")
+        blank["description"] = ""
+        blank["name"] = ""
+        mock_task.return_value = blank
         mock_pkg.return_value = _pkg(self._tmpdir, pipeline=[], needs_harness=True)
         out = run_task_with_scripts(42, "schedule")
         self.assertEqual(out["status"], "failed")
