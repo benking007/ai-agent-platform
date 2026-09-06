@@ -3,6 +3,10 @@
   "generated_at": "2026-09-03T00:00:00+08:00",
   "inventory_verified_at": "2026-09-03",
   "inventory_hash": "123c3779f12b",
+  "render_policy": {
+    "catalog_response_max_bytes": 2048,
+    "data_index_search_max_items": 20
+  },
   "sources": {
     "manifest": "services/myfund/scripts/fin_data_manifest.md",
     "code_routes": "services/fin_data/routes/tushare_*_routes.py",

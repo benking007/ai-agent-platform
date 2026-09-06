@@ -1959,6 +1959,8 @@ async def run_child(
                         f"最多 {int(config.child_max_rounds)} 个 Agent 轮次；"
                         "证据足够立即停止。"
                     ),
+                    "max_rounds": int(config.child_max_rounds),
+                    "artifact_budget": f"最多输出 {child_output_limit} tokens",
                     "acknowledgement": (
                         "无需确认或提问；直接执行，最终消息返回完整合法 result JSON。"
                     ),

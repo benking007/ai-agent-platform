@@ -266,17 +266,17 @@ class OrchestratorTests(unittest.TestCase):
         )
         self.assertIn("反模式", AUTOMATION_PARENT_SYNTHESIS_PROMPT)
 
-    def test_news_dual_source_hard_rule_is_shared_by_chat_and_child(self):
+    def test_static_prompts_do_not_pin_news_tool_routes(self):
         for prompt in (
             EXECUTOR_SYSTEM_PROMPT,
             ORCHESTRATED_RESEARCH_EXECUTOR_PROMPT,
             AUTOMATION_CHILD_SYSTEM_PROMPT,
         ):
             with self.subTest(prompt=prompt[:40]):
-                self.assertIn("先用 news", prompt)
-                self.assertIn("无论内部源是否有结果", prompt)
-                self.assertIn("web_search", prompt)
-        self.assertIn("fin_data_catalog → fin_data_query", AUTOMATION_CHILD_SYSTEM_PROMPT)
+                self.assertNotIn("先用 news", prompt)
+                self.assertNotIn("无论内部源是否有结果", prompt)
+                self.assertNotIn("fin_data_catalog → fin_data_query", prompt)
+        self.assertIn("运行时工具目录", AUTOMATION_CHILD_SYSTEM_PROMPT)
 
     def test_gate_retries_empty_news_conclusion_without_web_evidence(self):
         result = self._result(

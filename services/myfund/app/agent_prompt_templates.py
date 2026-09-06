@@ -107,7 +107,7 @@ DEFAULT_ANALYSIS_TEMPLATE = """# 子代理分析任务书
 NON_OVERRIDABLE_CHILD_CONTRACT = """- 数据库模板只提供任务结构；本节和下方运行时 assignment / 输出契约优先级更高。
 - 只完成本分项，不得创建任务、提问或向其他代理二次派发。
 - 最终回答使用中文，并在 FINAL / 最终消息中返回完整可交付正文，不得只返回状态或文件路径。
-- 最终全文上限 8,000 字符；超限时先压缩次要材料，仍超限才明确标注截断。JSON 输出不得截成无效 JSON。
+- 服从下方运行时注入的轮次与产物预算；接近上限时先压缩次要材料，JSON 输出不得截成无效 JSON。
 - 只可使用运行时实际挂载的工具；模板中出现的工具名不构成授权。"""
 
 _PLACEHOLDER_RE = re.compile(r"{{\s*([a-z][a-z0-9_]*)\s*}}", re.IGNORECASE)
@@ -300,24 +300,51 @@ def build_analysis_subagent_prompt(
 ) -> str:
     """Render a DB template and append the non-editable runtime contract.
 
-    Missing/disabled templates and any render failure return the former prompt
-    unchanged, keeping child dispatch fail-open during rolling migrations.
+    Missing/disabled templates and render failures keep the former task body.
+    When the caller supplies runtime limits, the non-editable budget contract
+    is still appended during rolling migrations.
     """
+    has_runtime_budget = any(
+        key in variables for key in ("max_rounds", "artifact_budget", "token_budget")
+    )
+    runtime_budget_lines: list[str] = []
+    if "max_rounds" in variables:
+        runtime_budget_lines.append(
+            f"- 本次实际轮次预算：{_render_value(variables.get('max_rounds'))}"
+        )
+    if "artifact_budget" in variables or "token_budget" in variables:
+        runtime_budget_lines.append(
+            "- 本次实际产物预算："
+            + _render_value(
+                variables.get("artifact_budget", variables.get("token_budget"))
+            )
+        )
+    runtime_budget_contract = "\n".join(runtime_budget_lines)
+    suffix = "\n\n".join(
+        item.strip()
+        for item in (
+            NON_OVERRIDABLE_CHILD_CONTRACT,
+            runtime_budget_contract,
+            fixed_contract,
+        )
+        if str(item or "").strip()
+    )
+    legacy_with_contract = (
+        f"{str(legacy_prompt).strip()}\n\n"
+        f"## 不可覆盖的运行契约\n\n{suffix}"
+    ).strip()
     template = get_agent_prompt_template(template_key, task_type=task_type)
     if template is None:
-        return str(legacy_prompt)
+        if not has_runtime_budget:
+            return str(legacy_prompt)
+        return legacy_with_contract
     try:
         rendered = render_template_body(template["template_body"], variables)
     except Exception:
         logger.warning(
             "agent prompt template render failed; using legacy prompt", exc_info=True
         )
-        return str(legacy_prompt)
-    suffix = "\n\n".join(
-        item.strip()
-        for item in (NON_OVERRIDABLE_CHILD_CONTRACT, fixed_contract)
-        if str(item or "").strip()
-    )
+        return legacy_with_contract if has_runtime_budget else str(legacy_prompt)
     return f"{rendered}\n\n## 不可覆盖的运行契约\n\n{suffix}".strip()
 
 

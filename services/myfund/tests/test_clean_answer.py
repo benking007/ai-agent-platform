@@ -12,8 +12,10 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from app.agent_prompts import (  # noqa: E402
+    AUTOMATION_CHILD_SYSTEM_PROMPT,
     EXECUTOR_SYSTEM_PROMPT,
     INVEST_SYSTEM_PROMPT,
+    ORCHESTRATED_RESEARCH_EXECUTOR_PROMPT,
     clean_answer,
     resolve_system_prompt,
 )
@@ -88,16 +90,36 @@ class CleanAnswerTest(unittest.TestCase):
         self.assertNotIn("http://127.0.0.1:8000", prompt)
         self.assertNotIn("注明来源 URL", prompt)
 
+    def test_runtime_prompts_do_not_embed_asset_strategy_or_static_budgets(self):
+        combined = "\n".join(
+            (
+                INVEST_SYSTEM_PROMPT,
+                ORCHESTRATED_RESEARCH_EXECUTOR_PROMPT,
+                AUTOMATION_CHILD_SYSTEM_PROMPT,
+            )
+        )
+        for removed in (
+            "检查集中度、相关性和风格漂移",
+            "一致预期 EPS",
+            "产业链瓶颈",
+            "最多六轮",
+            "8,000 字符",
+            "600519",
+            "00700",
+            "AAPL",
+        ):
+            self.assertNotIn(removed, combined)
+
     def test_invest_prompt_uses_self_hosted_tools(self):
         prompt = resolve_system_prompt("invest")
         self.assertNotIn("mcp_fin_", prompt)
         self.assertNotIn("mcp_guides_load_analysis_guide", prompt)
         self.assertNotIn("search_memos", prompt)
-        self.assertIn("load_analysis_guide", prompt)
-        self.assertIn("quote_a_realtime", prompt)
-        self.assertIn("kline_a_daily", prompt)
-        self.assertIn("memory_search", prompt)
-        self.assertIn("memory_save", prompt)
+        self.assertNotIn("quote_a_realtime", INVEST_SYSTEM_PROMPT)
+        self.assertNotIn("kline_a_daily", INVEST_SYSTEM_PROMPT)
+        self.assertIn("运行时数据目录", prompt)
+        self.assertIn("目录登记示例（运行时读取）", prompt)
+        self.assertIn("asset registry 当前登记 guide 对象", prompt)
         self.assertNotIn("记忆能力暂未接入", prompt)
 
 

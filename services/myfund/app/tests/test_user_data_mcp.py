@@ -313,10 +313,11 @@ class TestUserDataMcpBridge(unittest.IsolatedAsyncioTestCase):
 
 class TestInvestPromptWatchlistRule(unittest.TestCase):
     def test_prompt_mentions_watchlist_tools(self):
-        self.assertIn("watchlist_funds", INVEST_SYSTEM_PROMPT)
-        self.assertIn("watchlist_list", INVEST_SYSTEM_PROMPT)
-        self.assertIn("watchlist_groups", INVEST_SYSTEM_PROMPT)
+        self.assertNotIn("watchlist_funds", INVEST_SYSTEM_PROMPT)
+        self.assertNotIn("watchlist_list", INVEST_SYSTEM_PROMPT)
+        self.assertNotIn("watchlist_groups", INVEST_SYSTEM_PROMPT)
         self.assertIn("我的自选", INVEST_SYSTEM_PROMPT)
+        self.assertIn("运行时实际挂载的只读自选清单能力", INVEST_SYSTEM_PROMPT)
         self.assertIn("不要向用户索要已在自选里的清单", INVEST_SYSTEM_PROMPT)
 
 

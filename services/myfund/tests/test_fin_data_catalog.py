@@ -25,13 +25,14 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 from app import agent_tools as at
 from app.agent_tools import TOOL_REGISTRY, invoke_tool
 from app.fin_data_catalog import (
-    CATALOG_MAX_BYTES,
     catalog_payload,
+    catalog_runtime_metadata,
     catalog_text,
     data_index_search_payload,
     endpoint_policy_error,
     endpoint_record,
     load_catalog,
+    render_catalog_prompt_context,
 )
 from scripts import generate_fin_data_index as generator
 from scripts.generate_fin_data_index import (
@@ -87,6 +88,26 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             self.assertTrue(entry["example"]["path"], entry["path"])
             self.assertIsInstance(entry["example"]["params"], dict)
             self.assertTrue(entry["semantic_source"], entry["path"])
+
+    def test_loader_and_rendering_follow_catalog_metadata_not_fixed_counts(self):
+        catalog = deepcopy(load_catalog(force=True))
+        catalog["counts"]["tushare_calls"] = 9
+        catalog["counts"]["tushare_paths"] = 11
+        catalog["render_policy"]["data_index_search_max_items"] = 3
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            path = Path(raw_tmp) / "catalog.json"
+            path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+
+            loaded = load_catalog(catalog_path=path, force=True)
+            metadata = catalog_runtime_metadata(catalog_path=path)
+            prompt = render_catalog_prompt_context(catalog_path=path)
+            limited = data_index_search_payload("资金流", limit=99, catalog_path=path)
+
+        self.assertEqual(loaded["counts"]["tushare_calls"], 9)
+        self.assertEqual(metadata["data_index_search_max_items"], 3)
+        self.assertLessEqual(limited["returned"], 3)
+        self.assertIn(metadata["version"], prompt)
+        self.assertIn(str(metadata["queryable_get_paths"]), prompt)
 
     def test_data_index_search_semantic_hits_empty_no_hit_and_limit(self):
         expected = {
@@ -336,9 +357,10 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             self.assertNotIn(path, catalog["paths"])
 
     def test_overview_and_expansion_never_exceed_2kb(self):
+        max_bytes = catalog_runtime_metadata()["catalog_response_max_bytes"]
         for kwargs in ({}, {"group": "stock"}, {"group": "raw"}, {"keyword": "资金"}):
             text = catalog_text(**kwargs)
-            self.assertLessEqual(len(text.encode("utf-8")), CATALOG_MAX_BYTES, kwargs)
+            self.assertLessEqual(len(text.encode("utf-8")), max_bytes, kwargs)
             payload = json.loads(text)
             self.assertTrue(payload["ok"])
         overview = json.loads(catalog_text())
@@ -380,10 +402,47 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
 
 
 class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    def test_catalog_tool_descriptions_are_rendered_at_mount_time(self):
+        dynamic = {
+            "version": "runtime-v9",
+            "generated_at": "runtime",
+            "queryable_get_paths": 31,
+            "semantic_paths": 29,
+            "catalog_response_max_bytes": 1536,
+            "data_index_search_max_items": 7,
+            "endpoint_example": {
+                "path": "/api/v1/runtime/example",
+                "params": {"subject": "runtime"},
+            },
+            "registered_assets": [{"name": "runtime", "label": "运行时对象"}],
+        }
+        with patch.object(
+            at, "_fin_data_catalog_runtime_metadata", return_value=dynamic
+        ):
+            tools = {
+                item["function"]["name"]: item["function"] for item in at.openai_tools()
+            }
+
+        self.assertIn("runtime-v9", tools["fin_data_catalog"]["description"])
+        self.assertIn("31", tools["fin_data_catalog"]["description"])
+        self.assertEqual(
+            tools["data_index_search"]["parameters"]["properties"]["limit"][
+                "maximum"
+            ],
+            7,
+        )
+        self.assertIn(
+            "/api/v1/runtime/example",
+            tools["fin_data_query"]["parameters"]["properties"]["path"][
+                "description"
+            ],
+        )
+
     async def test_catalog_tool_is_registered(self):
         self.assertIn("fin_data_catalog", TOOL_REGISTRY)
         text = await invoke_tool("fin_data_catalog", {})
-        self.assertLessEqual(len(text.encode("utf-8")), CATALOG_MAX_BYTES)
+        max_bytes = catalog_runtime_metadata()["catalog_response_max_bytes"]
+        self.assertLessEqual(len(text.encode("utf-8")), max_bytes)
         self.assertEqual(json.loads(text)["coverage"]["tushare_calls"], 243)
 
     async def test_data_index_search_tool_is_registered_and_local(self):

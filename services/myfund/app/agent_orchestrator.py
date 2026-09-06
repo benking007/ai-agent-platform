@@ -347,6 +347,8 @@ def _research_prompt(user_prompt: str, task: dict[str, str]) -> str:
             "deadline": "由父代理运行时硬截止控制。",
             "priority": "先覆盖目标，再补充背景；结论和证据优先于过程描述。",
             "api_call_limit": f"最多 {SUB_MAX_ITER} 个 Agent 循环内按需调用。",
+            "max_rounds": SUB_MAX_ITER,
+            "artifact_budget": "由父代理共享输出预算控制",
             "acknowledgement": "直接执行；最终回执给出完整分项简报与未解决缺口。",
         },
         legacy_prompt=legacy_prompt,
@@ -2239,7 +2241,12 @@ def _forward_public_event(
             logger.exception("orchestrated chat public event callback failed")
 
 
-def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> str:
+def _child_research_prompt(
+    user_prompt: str,
+    assignment: Mapping[str, Any],
+    *,
+    max_rounds: int | str = "由父代理运行时控制",
+) -> str:
     named_dimensions = list(
         assignment.get("named_dimensions")
         or assignment.get("required_dimensions")
@@ -2360,6 +2367,12 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
             ),
             "priority": "必须覆盖维度与可核验证据优先，背景扩展次之。",
             "api_call_limit": "由父代理 max_iter 与硬截止共同限制；证据足够立即停止。",
+            "max_rounds": max_rounds,
+            "artifact_budget": (
+                f"最多输出 {int(child_budget['output_tokens'])} tokens"
+                if child_budget.get("output_tokens")
+                else "由父代理运行时输出预算控制"
+            ),
             "acknowledgement": "无需复述任务；直接执行，并在最终消息返回完整合法 JSON。",
         },
         legacy_prompt=legacy_prompt,
@@ -2648,14 +2661,17 @@ async def _run_orchestrated_child(
                 on_event=on_event,
             )
 
+        child_max_rounds = _orchestrated_child_max_iter(assignment, parent_context)
         task = asyncio.create_task(
             run_agent(
                 "flash",
-                _child_research_prompt(user_prompt, assignment),
+                _child_research_prompt(
+                    user_prompt, assignment, max_rounds=child_max_rounds
+                ),
                 role="executor",
                 persona=None,
                 symbols=symbols,
-                max_iter=_orchestrated_child_max_iter(assignment, parent_context),
+                max_iter=child_max_rounds,
                 max_tokens=max(1, int(child_budget.get("output_tokens") or 4_096)),
                 tools_allowlist=list(
                     (assignment.get("tool_scope") or {}).get("allowed_tools") or []

@@ -225,13 +225,17 @@ class AgentPromptTemplateTests(unittest.TestCase):
             "tool_scope": {"allowed_tools": ["stock_daily_basic"]},
             "budget": {"input_tokens": 1000, "output_tokens": 500},
         }
-        first_prompt = _child_research_prompt("分析 600519", assignment)
+        first_prompt = _child_research_prompt(
+            "分析 600519", assignment, max_rounds=7
+        )
         self.assertIn("# HOT-V2", first_prompt)
         self.assertIn("核验当前估值", first_prompt)
         self.assertIn(MISSING_VARIABLE_TEXT, first_prompt)
         self.assertIn("不可覆盖的运行契约", first_prompt)
         self.assertIn("最终仅输出一个 JSON 对象", first_prompt)
-        self.assertIn("8,000 字符", first_prompt)
+        self.assertNotIn("8,000 字符", first_prompt)
+        self.assertIn("本次实际轮次预算：7", first_prompt)
+        self.assertIn("本次实际产物预算：最多输出 500 tokens", first_prompt)
 
         second_body = "# HOT-V3\n\n{{objective}}"
         updated_again = self.client.put(
@@ -240,7 +244,9 @@ class AgentPromptTemplateTests(unittest.TestCase):
             json={"template_body": second_body},
         )
         self.assertEqual(updated_again.status_code, 200, updated_again.text)
-        second_prompt = _child_research_prompt("分析 600519", assignment)
+        second_prompt = _child_research_prompt(
+            "分析 600519", assignment, max_rounds=7
+        )
         self.assertIn("# HOT-V3", second_prompt)
         self.assertNotIn("# HOT-V2", second_prompt)
 

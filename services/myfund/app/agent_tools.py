@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -29,6 +30,9 @@ from fastapi import HTTPException
 
 from . import config
 from .asset_registry import get_asset_registry, resolve_asset_reference
+from .fin_data_catalog import (
+    catalog_runtime_metadata as _fin_data_catalog_runtime_metadata,
+)
 from .fin_data_catalog import (
     catalog_text as _fin_data_catalog_text,
 )
@@ -96,19 +100,70 @@ class ToolSpec:
 TOOL_REGISTRY: dict[str, ToolSpec] = {}
 
 
+def _runtime_catalog_tool_contract(spec: ToolSpec) -> tuple[str, dict]:
+    """Render catalogue-backed tool help from current generated metadata."""
+
+    schema = deepcopy(spec.schema.get("parameters") or spec.schema)
+    if spec.name not in {"data_index_search", "fin_data_catalog", "fin_data_query"}:
+        return spec.description, schema
+    try:
+        metadata = _fin_data_catalog_runtime_metadata()
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        return spec.description, schema
+    asset_labels = "、".join(
+        str(item.get("label") or item.get("name"))
+        for item in metadata["registered_assets"]
+    )
+    example = metadata["endpoint_example"]
+    example_text = json.dumps(example, ensure_ascii=False, separators=(",", ":"))
+    if spec.name == "data_index_search":
+        maximum = metadata["data_index_search_max_items"]
+        schema["properties"]["limit"]["maximum"] = maximum
+        schema["properties"]["limit"]["description"] = (
+            f"返回条数；上限 {maximum}，未提供时由 handler 使用默认值"
+        )
+        description = (
+            "本地金融数据语义索引检索；按用途、标签、参数和路径动态发现安全 GET 端点。"
+            f"当前目录含 {metadata['semantic_paths']} 条语义端点，单次最多返回 {maximum} 条；"
+            f"asset registry 当前登记对象为 {asset_labels or '无'}。"
+        )
+    elif spec.name == "fin_data_catalog":
+        description = (
+            "fin-data 轻量只读端点目录。"
+            f"当前版本 {metadata['version']}，可查询 GET "
+            f"{metadata['queryable_get_paths']} 条，单次响应预算 "
+            f"{metadata['catalog_response_max_bytes']} 字节。"
+            "无参数返回概览，按 group 或 keyword 展开；目录返回的 GET path 才可交给通用查询。"
+        )
+    else:
+        schema["properties"]["path"]["description"] = (
+            "fin-data 目录返回的精确 GET path；当前目录示例："
+            + str(example.get("path") or "目录暂未提供示例")
+        )
+        schema["properties"]["params"]["description"] = (
+            "查询参数 JSON 对象字符串；当前目录示例：" + example_text
+        )
+        description = (
+            "fin-data 通用只读查询；仅接受当前目录/OpenAPI 成员中的 GET。"
+            "先用专用工具，覆盖不到时先检索目录并照目录返回的 path/params 调用。"
+        )
+    return description, schema
+
+
 def openai_tools() -> list[dict]:
     """openai chat.completions tools= 数组（P2b 使用）。"""
     _schedule_user_data_mcp()
     _schedule_ifund_mcp()
     out = []
     for spec in list(TOOL_REGISTRY.values()):
+        description, parameters = _runtime_catalog_tool_contract(spec)
         out.append(
             {
                 "type": "function",
                 "function": {
                     "name": spec.name,
-                    "description": spec.description,
-                    "parameters": spec.schema.get("parameters") or spec.schema,
+                    "description": description,
+                    "parameters": parameters,
                 },
             }
         )
@@ -3588,17 +3643,16 @@ _reg(
 )
 _reg(
     "data_index_search",
-    "本地金融数据语义索引检索。按自然语言用途、标签、参数和路径，从完整安全 GET 目录中动态发现端点；"
-    "纯本地执行，不调用 LLM/网络，不挂载全量 schema。返回 path、作用、用途标签、关键参数、返回结构和示例。",
+    "本地金融数据语义索引检索。具体覆盖、示例与限制在工具挂载时从当前目录渲染。",
     _schema(
         {
             "query": {
                 "type": "string",
-                "description": "数据需求，如 个股资金流、ETF日线、龙虎榜、机构调研、股东数据、港股通",
+                "description": "用自然语言描述数据需求",
             },
             "limit": {
                 "type": "integer",
-                "description": "返回条数 1-20，默认 8",
+                "description": "返回条数；限制由当前目录声明",
             },
         },
         ["query"],
@@ -3608,14 +3662,12 @@ _reg(
 )
 _reg(
     "fin_data_catalog",
-    "fin-data 轻量端点目录，覆盖完整安全 GET 白名单，并保留 243 个 Tushare 调用名/247 条代码侧路径口径。"
-    "无参数返回分类、数量、版本与运行态一致性；group 或 keyword 按需展开，单次不超过 2KB。"
-    "高频场景优先用专用工具；自然语言发现优先用 data_index_search；目录中的 GET path 才可交给 fin_data_query。",
+    "fin-data 轻量只读端点目录。具体覆盖、版本与响应预算在工具挂载时从当前目录渲染。",
     _schema(
         {
             "group": {
                 "type": "string",
-                "description": "可选分类/别名，如 stock/fund/etf/macro/bond/financial/flow/news/raw",
+                "description": "可选目录分类或别名",
             },
             "keyword": {
                 "type": "string",
@@ -3628,19 +3680,16 @@ _reg(
 )
 _reg(
     "fin_data_query",
-    "fin-data 通用只读查询。仅允许 FIN_DATA_CATALOG/OpenAPI 成员中的 GET；"
-    "先用专用工具，覆盖不到时先查 data_index_search/fin_data_catalog，再传精确 path。"
-    "自动化 child 还会按端点分类执行管理员开关；普通 invest 不受自动化开关影响。"
-    "params 为 JSON 对象字符串；404/禁写/开关拒绝会返回结构化提示。",
+    "fin-data 通用只读查询。具体 path/params 示例在工具挂载时从当前目录渲染。",
     _schema(
         {
             "path": {
                 "type": "string",
-                "description": "fin-data 路径，如 /api/v1/composite/stock-dossier",
+                "description": "由当前目录返回的精确 GET path",
             },
             "params": {
                 "type": "string",
-                "description": '查询参数 JSON 对象，如 {"code":"600519"}；可省略',
+                "description": "查询参数 JSON 对象字符串；可省略",
             },
         },
         ["path"],

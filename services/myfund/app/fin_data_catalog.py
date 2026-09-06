@@ -12,7 +12,6 @@ from typing import Any
 
 SERVICE_DIR = Path(__file__).resolve().parent.parent
 CATALOG_PATH = SERVICE_DIR / "FIN_DATA_CATALOG.json"
-CATALOG_MAX_BYTES = 2_048
 
 _CACHE_LOCK = threading.RLock()
 _CACHE: tuple[Path, int, dict[str, Any]] | None = None
@@ -213,14 +212,22 @@ def load_catalog(
             raise TypeError("FIN_DATA_CATALOG.json 缺少 counts/paths")
         if (
             payload.get("schema_version") != 3
-            or counts.get("tushare_calls") != 243
-            or counts.get("tushare_paths") != 247
             or counts.get("queryable_get_paths") != len(paths)
             or counts.get("queryable_get_paths")
             != len(payload.get("query_endpoints") or [])
             or counts.get("semantic_paths") != len(payload.get("query_endpoints") or [])
         ):
-            raise ValueError("FIN_DATA_CATALOG.json 覆盖口径不是 243/247")
+            raise ValueError("FIN_DATA_CATALOG.json 覆盖计数与目录内容不一致")
+        render_policy = payload.get("render_policy")
+        if not isinstance(render_policy, dict) or any(
+            not isinstance(render_policy.get(key), int)
+            or int(render_policy[key]) <= 0
+            for key in (
+                "catalog_response_max_bytes",
+                "data_index_search_max_items",
+            )
+        ):
+            raise ValueError("FIN_DATA_CATALOG.json 缺少有效 render_policy")
         for entry in payload.get("query_endpoints") or []:
             if not isinstance(entry, dict) or not all(
                 entry.get(key)
@@ -238,6 +245,75 @@ def load_catalog(
                 raise TypeError("FIN_DATA_CATALOG.json 关键参数格式错误")
         _CACHE = (path, stat.st_mtime_ns, payload)
         return payload
+
+
+def catalog_runtime_metadata(
+    *, catalog_path: Path | None = None
+) -> dict[str, Any]:
+    """Return prompt/tool metadata owned by the generated catalogue."""
+
+    catalog = load_catalog(catalog_path=catalog_path)
+    policy = catalog["render_policy"]
+    endpoints = catalog.get("query_endpoints") or []
+    example = next(
+        (
+            dict(item.get("example") or {})
+            for item in endpoints
+            if isinstance(item, Mapping) and item.get("example")
+        ),
+        {},
+    )
+    from .asset_registry import get_asset_registry
+
+    registered_assets = get_asset_registry().guide_prompt_catalog()
+    return {
+        "version": str(catalog.get("inventory_hash") or "unknown"),
+        "generated_at": str(catalog.get("generated_at") or "unknown"),
+        "queryable_get_paths": int(catalog["counts"]["queryable_get_paths"]),
+        "semantic_paths": int(catalog["counts"]["semantic_paths"]),
+        "catalog_response_max_bytes": int(policy["catalog_response_max_bytes"]),
+        "data_index_search_max_items": int(policy["data_index_search_max_items"]),
+        "endpoint_example": example,
+        "registered_assets": registered_assets,
+    }
+
+
+def render_catalog_prompt_context(*, catalog_path: Path | None = None) -> str:
+    """Render current capabilities without embedding a second inventory in code."""
+
+    try:
+        metadata = catalog_runtime_metadata(catalog_path=catalog_path)
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        return (
+            "### 运行时数据目录\n"
+            "目录当前不可读；仅使用实际挂载的只读工具，缺少能力时明确说明，"
+            "不得猜测工具名、路径、参数或资产默认值。"
+        )
+    example = json.dumps(
+        metadata["endpoint_example"], ensure_ascii=False, separators=(",", ":")
+    )
+    assets = "、".join(
+        str(item.get("label") or item.get("name"))
+        for item in metadata["registered_assets"]
+    )
+    return "\n".join(
+        [
+            "### 运行时数据目录",
+            (
+                f"目录版本 {metadata['version']}（生成于 {metadata['generated_at']}），"
+                f"当前可查询 GET 与语义端点分别为 "
+                f"{metadata['queryable_get_paths']} / {metadata['semantic_paths']}。"
+            ),
+            (
+                "目录响应字节预算与语义搜索返回上限分别为 "
+                f"{metadata['catalog_response_max_bytes']} / "
+                f"{metadata['data_index_search_max_items']}；以工具 schema 为准。"
+            ),
+            f"目录登记示例（运行时读取）：{example}",
+            f"asset registry 当前登记 guide 对象：{assets or '无'}。",
+            "先用当前专用只读工具；覆盖不到时检索目录，再把目录返回的 GET path 和参数交给通用查询。不得猜路径、参数或代表资产。",
+        ]
+    )
 
 
 def _compact_json(payload: Mapping[str, Any]) -> str:
@@ -458,7 +534,7 @@ def data_index_search_payload(
     limit: int = 8,
     catalog_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Search the fixed local semantic index without LLM or network access."""
+    """Search the local semantic index without LLM or network access."""
     raw_query = str(query or "").strip()
     terms = _search_terms(raw_query)
     if not terms:
@@ -469,8 +545,9 @@ def data_index_search_payload(
             "matched": 0,
             "items": [],
         }
-    safe_limit = max(1, min(20, int(limit)))
     catalog = load_catalog(catalog_path=catalog_path)
+    max_items = int(catalog["render_policy"]["data_index_search_max_items"])
+    safe_limit = max(1, min(max_items, int(limit)))
     ranked: list[tuple[float, str, Mapping[str, Any]]] = []
     for entry in catalog.get("query_endpoints") or []:
         if not isinstance(entry, Mapping):
@@ -523,10 +600,15 @@ def catalog_payload(
     group: str = "",
     keyword: str = "",
     catalog_path: Path | None = None,
-    max_bytes: int = CATALOG_MAX_BYTES,
+    max_bytes: int | None = None,
 ) -> dict[str, Any]:
-    """Return overview or filtered details while keeping the serialized result <=2KB."""
+    """Return overview/details within the catalogue-declared response budget."""
     catalog = load_catalog(catalog_path=catalog_path)
+    effective_max_bytes = int(
+        max_bytes
+        if max_bytes is not None
+        else catalog["render_policy"]["catalog_response_max_bytes"]
+    )
     counts = catalog["counts"]
     group = str(group or "").strip()
     keyword = str(keyword or "").strip()
@@ -570,8 +652,8 @@ def catalog_payload(
             ],
             "usage": "未知端点时优先 data_index_search 语义检索；也可按 categories/query_groups 传 group 或 keyword 浏览，再把 GET path 交给 fin_data_query。",
         }
-        if _json_size(payload) > max_bytes:
-            raise ValueError("fin-data 顶层目录超过 2KB 预算")
+        if _json_size(payload) > effective_max_bytes:
+            raise ValueError("fin-data 顶层目录超过目录声明的响应预算")
         return payload
 
     entries = [
@@ -596,18 +678,18 @@ def catalog_payload(
         remaining = len(entries) - len(candidate["items"])
         if remaining:
             candidate["truncated"] = remaining
-        if _json_size(candidate) > max_bytes:
+        if _json_size(candidate) > effective_max_bytes:
             break
         base = candidate
     omitted = len(entries) - len(base["items"])
     if omitted:
         base["truncated"] = omitted
-        base["hint"] = "结果受 2KB 上限截断，请缩小 group 或增加 keyword。"
-        while base["items"] and _json_size(base) > max_bytes:
+        base["hint"] = "结果受目录响应预算截断，请缩小 group 或增加 keyword。"
+        while base["items"] and _json_size(base) > effective_max_bytes:
             base["items"].pop()
             base["truncated"] += 1
-    if _json_size(base) > max_bytes:
-        raise ValueError("fin-data 目录元数据超过 2KB 预算")
+    if _json_size(base) > effective_max_bytes:
+        raise ValueError("fin-data 目录元数据超过目录声明的响应预算")
     return base
 
 

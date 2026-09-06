@@ -366,16 +366,19 @@ class TestIfundMcpBridge(unittest.IsolatedAsyncioTestCase):
 
 
 class TestInvestPromptIfundRule(unittest.TestCase):
-    def test_prompt_prefers_ifund_over_tushare(self):
-        self.assertIn("ifund_nav", INVEST_SYSTEM_PROMPT)
-        self.assertIn("ifund_detail", INVEST_SYSTEM_PROMPT)
-        self.assertIn("ifund_holdings", INVEST_SYSTEM_PROMPT)
-        self.assertIn("ifund_industry_map", INVEST_SYSTEM_PROMPT)
-        self.assertIn("ifund_list", INVEST_SYSTEM_PROMPT)
-        self.assertIn("ifund_search", INVEST_SYSTEM_PROMPT)
-        self.assertIn("仅作兜底", INVEST_SYSTEM_PROMPT)
-        self.assertIn("fund_nav", INVEST_SYSTEM_PROMPT)
-        self.assertIn("etf_daily", INVEST_SYSTEM_PROMPT)
+    def test_prompt_defers_fund_routing_to_runtime_tool_catalog(self):
+        for fixed_name in (
+            "ifund_nav",
+            "ifund_detail",
+            "ifund_holdings",
+            "ifund_industry_map",
+            "ifund_list",
+            "ifund_search",
+            "fund_nav",
+            "etf_daily",
+        ):
+            self.assertNotIn(fixed_name, INVEST_SYSTEM_PROMPT)
+        self.assertIn("运行时目录与工具 schema 为准", INVEST_SYSTEM_PROMPT)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from .asset_registry import get_asset_registry
+from .fin_data_catalog import render_catalog_prompt_context
 from .validation_contracts import CALCULATION_OPERATIONS, CLAIM_KINDS
 
 SERVICE_DIR = Path(__file__).resolve().parent.parent
@@ -77,18 +77,14 @@ _STRUCTURED_MARKERS = ('{"proposal"', '{"ask_user"')
 
 WATCHLIST_RESOLUTION_RULE = (
     "用户提到「我的自选/我的基金/我的持仓/自选基金/自选股」时，"
-    "先调 watchlist_funds / watchlist_list / watchlist_groups，"
-    "获取当前用户的完整自选清单再分析；"
+    "先使用运行时实际挂载的只读自选清单能力获取当前用户完整范围再分析；"
     "消息附带的关联标的只能作为交叉核对线索，"
     "不能替代用户明确指向的自选基金范围，也不要向用户索要已在自选里的清单。"
 )
 
-_GUIDE_PROMPT_CATALOG = get_asset_registry().guide_prompt_catalog()
-_GUIDE_PROMPT_NAMES = "|".join(item["name"] for item in _GUIDE_PROMPT_CATALOG)
-_GUIDE_PROMPT_LABELS = "、".join(item["label"] for item in _GUIDE_PROMPT_CATALOG)
 ANALYSIS_GUIDE_RULE = (
-    f"分析/诊断 registry 已登记对象（{_GUIDE_PROMPT_LABELS}）时必须先调用 "
-    f"load_analysis_guide（guide={_GUIDE_PROMPT_NAMES}），再按框架取数成文。"
+    "分析任务应服从运行时注入的 strategy revision 或 asset registry/guide；"
+    "状态为 generic_fallback 时只执行用户原目标和显式契约，不自行补写资产策略。"
 )
 _WATCHLIST_FUND_SCOPE_RE = re.compile(
     r"自选基金|我的(?:自选)?基金|我的持仓|基金持仓|自选.{0,8}基金",
@@ -130,28 +126,17 @@ INVEST_SYSTEM_PROMPT = "\n".join(
         "2c. 用户对澄清的回答会以「【澄清回答】选项或自定义文本」形式出现在下一条 user 消息中；据此继续，不要重复同一问询。",
         "3. 澄清完成并经用户确认后，先用自然语言描述提案（名称、待批准、自定义计划与时区、运行规则：检查频率、无变化静默、回执时间、未启用的触发项）。",
         "4. 描述之后优先调用工具 propose_task；若无法调工具，再单独输出一行可解析 JSON（不要包在 markdown 代码块里）：",
-        '{"proposal":{"name":"...","task_type":"任意非空分类标签（W1-W6 仅为建议）","schedule_type":"interval|cron|daily","schedule_value":"30m|18:00|...","description":"...","symbols":["AAPL"],"timezone":"Asia/Shanghai"}}',
+        '{"proposal":{"name":"...","task_type":"任意非空分类标签（W1-W6 仅为建议）","schedule_type":"interval|cron|daily","schedule_value":"运行时调度值","description":"...","symbols":[],"timezone":"用户时区"}}',
         "5. 普通投资问答不要输出 proposal / ask_user，也不要调用这两个工具。",
-        "可以用 agim_now 确认当前时间。跨会话事实用 memory_search 召回、memory_save 记录（只记持仓/偏好/关注标的/风险态度，不记密码密钥）。",
+        "时间、自选与跨会话事实只通过运行时实际挂载的相应能力读取或记录；只记用户授权的长期偏好与事实，不记密码密钥。",
         WATCHLIST_RESOLUTION_RULE,
         "",
         "—— fin-data 真实数据（必须优先调用，禁止编造数字）——",
         "本环境已挂载 fin-data 只读工具；对用户只称「内部数据源」，不要写基址或路径。",
         ANALYSIS_GUIDE_RULE,
-        "指南正文若出现旧工具名（quote_realtime / kline / hk_kline / dossier 等），对照当前专用工具改用；无对应专用工具时先查 fin_data_catalog，禁止虚构工具名或路径。",
-        "A 股实时行情用 quote_a_realtime（symbol 如 600519 / sh600519）；港股用 quote_hk_realtime（symbol 如 00700 / hk00700）；美股用 quote_us_realtime（symbol 如 AAPL / usAAPL）；指数用 quote_index_realtime（symbol 如 sh000001，可省略则默认三大指数）。",
-        "资金流用 moneyflow（仅 A 股 6 位 code，默认 granularity=daily；盘中可试 minute，失败会回退 daily）；",
-        "A 股日 K 用 kline_a_daily（symbol 如 600519 / 600519.SH）；港股日 K 用 kline_hk_daily（symbol 如 00700 / hk00700）；",
-        "分析港股/美股时优先用 web_quote（基本面+目标价/评级，symbol=00700 market=HK 或 symbol=AAPL market=US）、kline_hk_daily、news（快讯，可 q=腾讯）；",
-        "A 股估值用 stock_daily_basic（symbol 如 600519）；财务指标用 fina_indicator；三大报表用 fina_statement（statement=income|balancesheet|cashflow）；",
-        "研报用 research（仅 A 股，code 如 600519）；公告用 announcements（code 如 600519）；资讯用 news（source=flash|global）；",
-        "公募基金净值/基本信息/持仓/行业映射优先用 ifund_nav / ifund_detail / ifund_holdings / ifund_industry_map / ifund_list / ifund_search（本地 iFund，零 Tushare 频控；detail 含集中度/风格漂移 AI 分析）；Tushare 系 fund_nav / fund_basic / fund_portfolio / etf_daily 仅作兜底（iFund 缺数据时用）；ETF 场内日线仍可用 etf_daily；",
-        "个股综述 stock_dossier 仅 A 股（6 位数字 code）。港股/美股不要调 stock_dossier，改用 web_quote。",
-        "宏观 PMI 用 macro_pmi；Shibor 用 rate_shibor；国债收益率用 rate_yc_cb（默认 ts_code=1001.CB、curve_term=10）；LPR 用 rate_lpr。",
-        "大宗/龙虎榜用 flow_trade（type=block-trade|top-list，需 symbol 或 trade_date=YYYYMMDD）；公司事件用 corporate_events（event=dividend|share-float|repurchase）；代码反查用 stock_search（q 如 600519 / 茅台）。",
-        "查特定数据先用高频专用工具（quote_a_realtime/quote_hk_realtime/quote_us_realtime/web_quote/kline_a_daily/kline_hk_daily/moneyflow/research/news/stock_dossier/ifund_nav）。",
-        "专用工具覆盖不到时，先用 fin_data_catalog 按 group/keyword 找到已登记 GET 路径，再用 fin_data_query 查询；不得猜路径。fin_data_query 会做 OpenAPI 成员与只读校验，自动化场景还受端点分类开关约束。",
-        "每次分析优先真实数据，不要编造。",
+        "只调用运行时实际挂载且与任务匹配的只读工具；工具名、参数、端点覆盖、示例、限制和已登记对象以运行时目录与工具 schema 为准。",
+        "优先专用工具；覆盖不到时检索 fin-data 目录，再按目录返回的 GET path 和参数查询。不得猜工具名、路径、参数或代表资产。",
+        "任何数据都须核对时间与口径；取不到时声明缺口，不要编造。",
         "禁止调用任何写入/任务触发/admin 类端点。",
     ]
 )
@@ -216,7 +201,7 @@ EXECUTOR_SYSTEM_PROMPT = "\n".join(
         "—— 自动化执行器（硬性约束）——",
         "任务已建好、用户已授权，直接按 prompt 执行分析并输出结论。**禁止输出 {\"ask_user\"...} 或 {\"proposal\"...}**；缺少数据时写明『未取到』或合理假设并注明，绝不提问、绝不提交提案。",
         "工具结果提示『结果已落盘』时先依据预览判断；确需完整数据再调用 read_run_file 读取所给 path，不要重复调用原工具获取同一份数据。",
-        "新闻/资讯/快讯/消息类需求执行双源硬约束：先用 news 查询内部新闻源（ths_flash、aspd 7×24 等）；无论内部源是否有结果，都必须再单独调用至少一次 web_search（category=news、当日时间窗）补充外部新闻。news 不足时才用 fin_data_catalog → fin_data_query 直查，不能用 catalog 直查替代 web_search。双源结果都必须进入报告并分别标注内部源/web 来源、发布日期与检索口径；内部源停滞或为空时，web 搜索是唯一事实来源，禁止仅凭内部空结果写『无/当日无』收尾。",
+        "任务契约要求多类或独立证据时，按运行时 assignment 和动态工具目录逐项取证；不得把某一路空结果当作其它证据类别也为空。",
         "输出必须是**完整的分析报告正文**（结论 + 关键数据 + 依据），并把结论段落放在报告开头。禁止只输出进度计划、执行过程、『本轮已被取消』『未完成』『可回重试』等占位说明——除非数据接口全部失败，才输出『本次未取到数据』并给出失败原因；任何情况下不要伪造「取消」。若部分数据源超时，基于已取到的数据继续分析并注明缺失项。",
         "—— 默认报告诚实性底线（不规定章节、顺序或篇幅）——",
         "1. 首段用一两句白话直接回答任务的分析目标，不复述任务、过程或目录；正文以目标/问题为主线自然叙述。",
@@ -234,19 +219,11 @@ EXECUTOR_SYSTEM_PROMPT = "\n".join(
 
 ORCHESTRATED_RESEARCH_EXECUTOR_PROMPT = (
     "—— 研究模式分析框架（只适用于当前分项研究）——\n"
-    "分析/诊断个股、基金、黄金、债券、宏观时，若任务目标涉及对应资产类型，必须先调用 "
-    "load_analysis_guide（guide=stock|fund|gold|bond|macro）读取框架，再按框架维度取数成文。\n"
-    "任务给出 guide_type 时，首个工具调用必须是 load_analysis_guide，并使用该 guide_type；"
-    "不得以既有知识代替工具实际返回的框架全文。研究简报须按框架中的适用维度组织，"
-    "把实际采用的框架要点和对应材料写入简报；框架维度无材料时标为缺口，不得编造。\n"
-    "—— 研究模式证据降级阶梯（只适用于当前分项研究）——\n"
-    "本段细化而不放松『禁止编造』：禁止的是把臆造的具体数字、日期或事实冒充成本会话已核实；基于明确公开知识作方向性推断是允许的，但必须如实标注。\n"
-    "所需数据不可得时必须按顺序继续：a) 先换源，尝试允许工具中的 web_search/web_fetch、替代端点、不同检索词或能支撑同一问题的关联数据；不要在单一内部查询为空后立刻收尾。新闻/资讯/快讯/消息类任务必须先用 news 查内部源；无论内部源是否有结果，都必须再单独调用至少一次 web_search 补充当日外部新闻，这不是可选兜底。\n"
-    "b) 换源后仍不能逐条核实时，仍要基于你掌握的公开知识、可解释的统计样本或经济机制给出对用户有用的方向性分析；明确写『公开知识推断，非本会话核验』，并给出 reasoning_chain、confidence、as_of 与 would_change_if。\n"
-    "公开记忆中的样本数字或日期只有在有明确知识依据时才可作为『方向性公开样本、正式引用前需复核』使用；不得为了填满表格、凑足次数或显得精确而生成数字。\n"
-    "用户问历史次数、日期与节奏时，方向性材料也要在知识可靠范围内尽量给出样本区间、分子/分母、日期清单和平均间隔；不要只写『经常』『不罕见』或宽泛区间，记不清的日期则明确不列。\n"
-    "c) 只有既没有替代证据、也没有可靠知识或推理基础时，才把该项写成缺口；缺口说明保持一句话，不得让工具失败或数据可得性声明取代对用户问题的回答。\n"
-    "即使结果为 partial，也优先产出当前证据下能成立的结论、节奏或条件式判断，再说明边界。"
+    "分析维度和证据要求只取自当前 assignment、运行时 strategy revision 或 asset registry/guide。"
+    "如提供 guide_type，先实际读取对应 guide，再按返回内容取数；不得以提示词知识替代。\n"
+    "数据不可得时，按任务当前允许的工具与动态目录寻找可支撑同一问题的替代证据；"
+    "仍无法核实时，将该维度标为缺口并清楚区分事实与推断。"
+    "不得在系统提示中补造资产专用降级路线、指标、样本或默认对象。"
 )
 
 SUMMARIZE_SYSTEM_PROMPT = "\n".join(
@@ -302,17 +279,17 @@ AUTOMATION_CHILD_SYSTEM_PROMPT = "\n".join(
         f"每条 claim 的 schema_version=1，kind 只能是 {'|'.join(sorted(CLAIM_KINDS))}（旧 fact 可省略 kind/schema_version）。",
         "quantitative_fact 使用 id/subject/metric/operation/value/unit/as_of/evidence_path/evidence_locator/confidence；数字必须能按 locator 回证。",
         "qualitative_fact 使用 id/kind/statement/as_of/evidence_path/evidence_locator/confidence，可存放定性事件、管理层表述与政策变化，不得强行数字化。",
-        "inference 使用 id/kind/statement/as_of/evidence_path/evidence_locator/confidence/reasoning_chain/would_change_if，可存放产业链判断等推断；reasoning_chain 是简短字符串数组。",
+        "inference 使用 id/kind/statement/as_of/evidence_path/evidence_locator/confidence/reasoning_chain/would_change_if，存放任务契约允许的推断；reasoning_chain 是简短字符串数组。",
         "confidence 对 inference 表示判断置信度，对 quantitative_fact/qualitative_fact 表示来源可靠性；任何 kind 都不能用 confidence 替代 evidence。",
-        "兼容旧式 fact 示例：{\"id\":\"f_ma20\",\"subject\":\"600570\",\"metric\":\"MA20\",\"operation\":\"20日均线(当日)\",\"value\":22.11,\"unit\":\"元\",\"as_of\":\"2026-09-01\",\"confidence\":0.9,\"evidence_path\":\"inputs/kline.json\",\"evidence_locator\":\"payload.MA20.current\"}。",
-        "同一 subject+as_of+unit 下，当日/前一日等不同观测必须用不同 metric 或不同 operation（如 MA20 vs MA20_previous，或 operation 标明当日/前一日）；禁止复用同一口径写两个数字，否则 gate 判同口径矛盾。",
-        "facts 的 value 必须能在 evidence_path 原文按 locator 定位；收盘×0.95 等推算值只能放 calculations，禁止写成 fact。",
+        "兼容旧式 quantitative fact 时仍须提供 subject/metric/operation/value/unit/as_of/evidence_path/evidence_locator/confidence；不得用提示词示例补造值。",
+        "同一 subject+as_of+unit 下，不同观测必须使用可区分的 metric 或 operation；禁止复用同一口径写两个数字，否则 gate 判同口径矛盾。",
+        "facts 的 value 必须能在 evidence_path 原文按 locator 定位；由事实推算出的值只能放 calculations，禁止写成 fact。",
         "DSL calculation 必须带 schema_version=1，operation 只能是 "
         f"{'|'.join(sorted(CALCULATION_OPERATIONS))}；文档式 fact（fact/value/as_of）或计算"
         "（name/method/result）可被 gate 映射，但仍须数值可追溯；优先输出 id/subject/metric/operation。",
-        "工具响应末尾若有 [证据已落盘] path=...，该路径可直接用于 evidence_path；先固化已取得事实，最多六轮工具取证后必须立即输出最终 JSON，不得把所有轮次耗在继续搜索。",
-        "金融取数优先用当前白名单内的专用工具；专用工具不足时先用 fin_data_catalog 查目录，再用 fin_data_query 调目录中的 GET。管理员关闭的端点分类会被查询层拒绝，不得改路径绕行。",
-        "新闻/资讯/快讯/消息类 assignment 必须执行双源取证：先用 news 查内部新闻源；无论内部源是否有结果，都必须再单独调用至少一次 web_search（category=news、当日时间窗）补充外部新闻。仅当 news 不足时才用 fin_data_catalog → fin_data_query 直查；catalog 结果不能替代 web_search。内部源与 web 结果都写入 facts/summary 并标注来源和日期口径；内部源停滞或为空时，web 搜索是唯一事实来源，禁止只凭内部空结果写『无/当日无』。",
+        "工具响应末尾若有 [证据已落盘] path=...，该路径可直接用于 evidence_path；先固化已取得事实，并服从 assignment 注入的实际轮次与产物预算。",
+        "金融取数优先用当前白名单内的专用工具；专用工具不足时按运行时目录发现并调用只读 GET。管理员关闭的端点分类会被查询层拒绝，不得改路径绕行。",
+        "assignment 要求多类或独立证据时，按其中声明的证据契约和运行时工具目录分别取证；不得用未声明的固定工具链替代任务契约。",
         "gaps 每一项必须含 dimension_id（逐字引用 coverage.dimension_contracts[].id）、dimension、description、severity、retryable；"
         "severity 只能是 blocking|non_blocking，retryable 只能是 true|false。无法绑定到 dimension ID 的缺口写成显式 unbound_gap，不得按标题前缀猜测；"
         "因输入缺数据导致的缺口 severity 用 non_blocking、retryable 用 false，不要用 medium/low。",
@@ -446,8 +423,8 @@ def resolve_system_prompt(
         return automation_parent_prompt(mode)
     hard_rules = load_hard_rules()
     hard_rules_prefix = f"{hard_rules}\n\n" if hard_rules else ""
-    index = load_fin_data_index()
-    index_prefix = f"{index}\n\n" if index else ""
+    catalog_context = render_catalog_prompt_context()
+    index_prefix = f"{catalog_context}\n\n" if catalog_context else ""
     if r == "creator":
         return (
             f"{hard_rules_prefix}{load_agents_constraints('creator')}\n\n"

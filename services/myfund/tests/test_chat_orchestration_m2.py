@@ -329,8 +329,8 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
         )
         automation_prompt = resolve_system_prompt("executor", mode="automation")
 
-        self.assertIn("首个工具调用必须是 load_analysis_guide", research_prompt)
-        self.assertIn("研究简报须按框架中的适用维度组织", research_prompt)
+        self.assertIn("如提供 guide_type，先实际读取对应 guide", research_prompt)
+        self.assertIn("strategy revision 或 asset registry/guide", research_prompt)
         self.assertNotIn("load_analysis_guide", automation_prompt)
 
     def test_writer_prompt_preserves_available_stock_framework_sections(self):
@@ -1483,8 +1483,8 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue({"web_search", "web_fetch"}.issubset(child["tools_allowlist"]))
         self.assertIn("reasoning_chain", child["prompt"])
         resolved = resolve_system_prompt("executor", mode=child["mode"])
-        self.assertIn("先换源", resolved)
-        self.assertIn("公开知识推断，非本会话核验", resolved)
+        self.assertIn("动态目录寻找可支撑同一问题的替代证据", resolved)
+        self.assertIn("清楚区分事实与推断", resolved)
         self.assertEqual(len(harness_prompts), 1)
         writer_input = harness_prompts[0]
         self.assertIn('"kind": "inference"', writer_input)

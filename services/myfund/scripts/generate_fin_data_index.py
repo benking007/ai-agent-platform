@@ -35,6 +35,8 @@ DEFAULT_OPENAPI = SERVICE_DIR / "scripts" / "fin_data_openapi_baseline.json"
 DEFAULT_CATALOG = SERVICE_DIR / "FIN_DATA_CATALOG.json"
 DEFAULT_INDEX = SERVICE_DIR / "FIN_DATA_INDEX.md"
 DEFAULT_MANIFEST = SERVICE_DIR / "scripts" / "fin_data_manifest.md"
+CATALOG_RESPONSE_MAX_BYTES = 2_048
+DATA_INDEX_SEARCH_MAX_ITEMS = 20
 HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
 WRITE_CALLS = frozenset({"p_save", "p_delete"})
 QUERY_AUTOMATION_GROUPS = frozenset(
@@ -927,6 +929,10 @@ def build_catalog(
         "generated_at": generated_at,
         "inventory_verified_at": verified,
         "inventory_hash": version_hash,
+        "render_policy": {
+            "catalog_response_max_bytes": CATALOG_RESPONSE_MAX_BYTES,
+            "data_index_search_max_items": DATA_INDEX_SEARCH_MAX_ITEMS,
+        },
         "sources": {
             "manifest": manifest_source,
             "code_routes": "services/fin_data/routes/tushare_*_routes.py",
