@@ -359,6 +359,32 @@ class DistillArtifactTests(unittest.TestCase):
         self.assertTrue(_is_valid_report("结论：风险可控，建议继续观察。", "F1_FUND_PREVIEW"))
         self.assertFalse(_is_valid_report('{"hit": true, "reason": "命中"}', "judge"))
 
+    def test_declared_artifact_types_bypass_legacy_report_vocabulary(self):
+        self.assertTrue(
+            _is_valid_report(
+                "MA5 横盘，不触发。",
+                output_contract={"artifact_type": "rule_output"},
+            )
+        )
+        self.assertTrue(
+            _is_valid_report(
+                '{"signal":"flat","hit":false}',
+                output_contract={"artifact_type": "structured"},
+            )
+        )
+        self.assertTrue(
+            _is_valid_report(
+                "指标 | 状态\n--- | ---\nMA5 | 横盘",
+                output_contract={"artifact_type": "table"},
+            )
+        )
+        self.assertFalse(
+            _is_valid_report(
+                "MA5 横盘",
+                output_contract={"artifact_type": "unsupported"},
+            )
+        )
+
     @patch("app.automation_runner.invoke_agent")
     def test_non_report_raw_gets_regeneration_instruction(self, mock_invoke):
         mock_invoke.return_value = _ok_result("# 完整报告\n正文")

@@ -209,14 +209,14 @@ def _agent_stage_context(
     """为 executor + 可选 distill 建立一个共享的 Agent 阶段硬 deadline。"""
     from .automation_runner import automation_config_snapshot
 
-    wall_sec = max(
-        0.001, float(automation_config_snapshot().get("wall_timeout_sec") or 0)
-    )
+    automation_snapshot = automation_config_snapshot()
+    wall_sec = max(0.001, float(automation_snapshot.get("wall_timeout_sec") or 0))
     context = {
         "_run_workspace": str(run_root),
         "_automation_deadline_monotonic": time.monotonic() + wall_sec,
         "_cancel_event": cancel_event or threading.Event(),
         "task_id": task_id,
+        "_automation_config": automation_snapshot,
     }
     if run_id is not None:
         context["run_id"] = run_id
@@ -261,6 +261,8 @@ def _validate_or_distill_report(
     user_id: int,
     run_root: str | Path | None = None,
     context: dict | None = None,
+    output_contract: Mapping[str, Any] | None = None,
+    validation_policy: Mapping[str, Any] | None = None,
 ) -> tuple[str, str | None]:
     """脚本产物统一过 gate；无效 executor 输出只允许提炼一次。"""
     from .automation_runner import (
@@ -270,8 +272,22 @@ def _validate_or_distill_report(
         _strip_leading_process_text,
     )
 
-    raw = _strip_leading_process_text(content, task_type)
-    if _is_valid_report(raw, task_type):
+    if validation_policy is None and isinstance(context, Mapping):
+        automation_snapshot = context.get("_automation_config")
+        if isinstance(automation_snapshot, Mapping):
+            validation_policy = automation_snapshot.get("validation_contract")
+    raw = _strip_leading_process_text(
+        content,
+        task_type,
+        output_contract=output_contract,
+        validation_policy=validation_policy,
+    )
+    if _is_valid_report(
+        raw,
+        task_type,
+        output_contract=output_contract,
+        validation_policy=validation_policy,
+    ):
         return raw, None
     distill_context = dict(context or {})
     if run_root is not None:
@@ -282,9 +298,21 @@ def _validate_or_distill_report(
         user_id,
         task_type=task_type,
         context=distill_context or None,
+        output_contract=output_contract,
+        validation_policy=validation_policy,
     )
-    cleaned = _strip_leading_process_text(distilled, task_type)
-    if _is_valid_report(cleaned, task_type):
+    cleaned = _strip_leading_process_text(
+        distilled,
+        task_type,
+        output_contract=output_contract,
+        validation_policy=validation_policy,
+    )
+    if _is_valid_report(
+        cleaned,
+        task_type,
+        output_contract=output_contract,
+        validation_policy=validation_policy,
+    ):
         return cleaned, None
     return "", INVALID_REPORT_ERROR
 
@@ -318,8 +346,25 @@ def _is_infrastructure_failure(error: Any) -> bool:
     )
 
 
-def _contract_emergency_report(reason: Any) -> str:
+def _contract_emergency_report(
+    reason: Any, output_contract: Mapping[str, Any] | None = None
+) -> str:
     detail = re.sub(r"\s+", " ", str(reason or "模型输出契约未满足")).strip()[:500]
+    artifact_type = str((output_contract or {}).get("artifact_type") or "report")
+    if artifact_type == "structured":
+        return json.dumps(
+            {
+                "schema_version": 1,
+                "status": "partial",
+                "result": None,
+                "gap": detail,
+            },
+            ensure_ascii=False,
+        )
+    if artifact_type == "table":
+        return "字段 | 内容\n--- | ---\n状态 | partial\n缺口 | " + detail
+    if artifact_type == "rule_output":
+        return f"状态：无法判定；缺口：{detail}"
     return (
         "# 自动化分析报告（部分结果）\n\n"
         "## 结论\n\n"
@@ -1064,6 +1109,9 @@ def _run_executor_after_script_error(  # pylint: disable=too-many-arguments,too-
             "result": result,
         }
     raw_content = str(result["answer"])
+    from .automation_orchestrator import _compile_output_contract
+
+    output_contract = _compile_output_contract(task, pkg, prompt)
     content, report_error = _validate_or_distill_report(
         raw_content,
         prompt,
@@ -1071,6 +1119,7 @@ def _run_executor_after_script_error(  # pylint: disable=too-many-arguments,too-
         uid,
         run_root,
         context=agent_context,
+        output_contract=output_contract,
     )
     if report_error:
         return {
@@ -1148,6 +1197,9 @@ def _run_executor_after_judge_error(  # pylint: disable=too-many-arguments
             "result": result,
         }
     raw_content = str(result["answer"])
+    from .automation_orchestrator import _compile_output_contract
+
+    output_contract = _compile_output_contract(task, pkg, prompt)
     content, report_error = _validate_or_distill_report(
         raw_content,
         prompt,
@@ -1155,6 +1207,7 @@ def _run_executor_after_judge_error(  # pylint: disable=too-many-arguments
         uid,
         run_root,
         context=agent_context,
+        output_contract=output_contract,
     )
     if report_error:
         return {
@@ -1678,6 +1731,22 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     pkg = freeze_execution_package(
         pkg, run_workspace_path(uid, task_id, current_run_id)
     )
+    from .automation_orchestrator import _compile_output_contract
+    from .validation_contracts import validate_validation_contract
+
+    task_contract_goal = str(
+        task.get("prompt") or task.get("description") or task.get("name") or ""
+    )
+    resolved_output_contract = _compile_output_contract(
+        task, pkg, task_contract_goal
+    )
+    validation_policy = validate_validation_contract(
+        _run_policy_value(
+            run_config_snapshot,
+            "validation_contract",
+            None,
+        )
+    )
     run_root = create_run_workspace(
         uid,
         task_id,
@@ -1776,22 +1845,16 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             if is_full_context_quality(existing):
                 quality = dict(existing or {})
             else:
-                from .automation_orchestrator import (
-                    _compile_output_contract,
-                    _compile_required_dimensions,
-                )
+                from .automation_orchestrator import _compile_required_dimensions
 
                 required_dimensions = _compile_required_dimensions(
-                    task or {}, pkg or {}, task_goal
-                )
-                output_contract = _compile_output_contract(
                     task or {}, pkg or {}, task_goal
                 )
                 quality = evaluate_report_quality_safely(
                     content,
                     task_goal,
                     required_dimensions,
-                    output_contract,
+                    resolved_output_contract,
                     {"reduced_snapshot": snapshot},
                     unresolved_gaps,
                     finalization_method,
@@ -1804,6 +1867,14 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                         _run_policy_value(
                             run_config_snapshot, "quality_observe_below", 65
                         )
+                    ),
+                    dimension_limit=int(
+                        validation_policy["report_quality"]["dimension_limit"]
+                    ),
+                    keyword_coverage_threshold=float(
+                        validation_policy["report_quality"][
+                            "keyword_coverage_threshold"
+                        ]
                     ),
                 )
                 quality["evaluation_context"] = "reduced"
@@ -1849,10 +1920,19 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         nonlocal output_name, output_path, error, obs_final_action
         nonlocal obs_report_quality, obs_outcome_status, obs_freshness
         content = _strip_leading_process_text(
-            content, str((task or {}).get("task_type") or "")
+            content,
+            str((task or {}).get("task_type") or ""),
+            output_contract=resolved_output_contract,
+            validation_policy=validation_policy,
         )
-        if not _is_valid_report(content):
-            content = _contract_emergency_report(INVALID_REPORT_ERROR)
+        if not _is_valid_report(
+            content,
+            output_contract=resolved_output_contract,
+            validation_policy=validation_policy,
+        ):
+            content = _contract_emergency_report(
+                INVALID_REPORT_ERROR, resolved_output_contract
+            )
             warning = (
                 f"{warning}；{INVALID_REPORT_ERROR}"
                 if warning
@@ -1860,20 +1940,27 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             )
             obs_final_action = "finalize_partial"
             obs_outcome_status = "emergency"
-        obs_freshness = assess_news_report_freshness(
-            content,
-            run_context=(
-                pkg.get("run_context")
-                if isinstance(pkg.get("run_context"), Mapping)
-                else {}
-            ),
-            task_context={
-                "name": (task or {}).get("name"),
-                "description": (task or {}).get("description"),
-                "task_type": (task or {}).get("task_type"),
-                "data_requirements": (pkg or {}).get("data_requirements"),
-                "completion_criteria": (pkg or {}).get("completion_criteria"),
-            },
+        artifact_type = str(
+            resolved_output_contract.get("artifact_type") or "report"
+        )
+        obs_freshness = (
+            assess_news_report_freshness(
+                content,
+                run_context=(
+                    pkg.get("run_context")
+                    if isinstance(pkg.get("run_context"), Mapping)
+                    else {}
+                ),
+                task_context={
+                    "name": (task or {}).get("name"),
+                    "description": (task or {}).get("description"),
+                    "task_type": (task or {}).get("task_type"),
+                    "data_requirements": (pkg or {}).get("data_requirements"),
+                    "completion_criteria": (pkg or {}).get("completion_criteria"),
+                },
+            )
+            if artifact_type == "report"
+            else {"requires_partial": False, "status": "not_applicable"}
         )
         if obs_freshness.get("requires_partial"):
             content = apply_news_freshness_notice(content, obs_freshness)
@@ -1893,7 +1980,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 uid,
                 automation_artifact_stem(task_name or "任务"),
                 content,
-                "md",
+                "json" if artifact_type == "structured" else "md",
             )
             output_path = str(artifact["path"])
             output_name = str(artifact["name"])
@@ -1962,7 +2049,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         obs_final_action = "finalize_partial"
         obs_outcome_status = "emergency"
         return _complete_report(
-            _contract_emergency_report(detail),
+            _contract_emergency_report(detail, resolved_output_contract),
             raw_content=raw_content,
             result=result,
             prompt=prompt,
@@ -2304,6 +2391,8 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         uid,
         run_root,
         context=agent_context,
+        output_contract=resolved_output_contract,
+        validation_policy=validation_policy,
     )
     if report_error:
         return _complete_contract_partial(

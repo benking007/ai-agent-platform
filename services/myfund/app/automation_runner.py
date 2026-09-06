@@ -19,7 +19,7 @@ from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from . import config
 from .agent_harness import (
@@ -43,6 +43,7 @@ from .artifacts import write_artifact  # noqa: F401 - compatibility patch point
 from .db import get_conn, table_columns
 from .points import consume_points, estimate_usage_tokens_with_cache, normalize_usage
 from .report_quality import strip_process_preamble_before_heading
+from .validation_contracts import ARTIFACT_TYPES, validation_contract_defaults
 
 logger = logging.getLogger(__name__)
 
@@ -81,20 +82,75 @@ INVALID_REPORT_ERROR = (
 )
 
 
-def _is_valid_report(text: Optional[str], task_type: str | None = None) -> bool:
-    """统一自动化最终产物门禁。
+def _artifact_validation_policy(value: Any = None) -> dict[str, Any]:
+    defaults = validation_contract_defaults()["artifact_validation"]
+    if not isinstance(value, Mapping):
+        return defaults
+    source = value.get("artifact_validation")
+    source = source if isinstance(source, Mapping) else value
+    for key in defaults:
+        if key in source:
+            try:
+                defaults[key] = max(1, int(source[key]))
+            except (TypeError, ValueError, OverflowError):
+                logger.warning(
+                    "invalid artifact validation policy %s=%r; using legacy default",
+                    key,
+                    source.get(key),
+                )
+    return defaults
 
-    task_type 仅保留调用兼容，不参与判定。所有最终产物都必须不是过程文本，
-    并包含 Markdown 标题或结论/报告特征；judge 短输出不走 final gate。
-    """
+
+def _has_markdown_table(value: str) -> bool:
+    lines = value.splitlines()
+    for index, line in enumerate(lines[1:], 1):
+        if not re.fullmatch(r"\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*", line):
+            continue
+        header = lines[index - 1].strip().strip("|").split("|")
+        separator = line.strip().strip("|").split("|")
+        if len(header) >= 2 and len(header) == len(separator):
+            return True
+    return False
+
+
+def _is_valid_report(
+    text: Optional[str],
+    task_type: str | None = None,
+    *,
+    output_contract: Mapping[str, Any] | None = None,
+    validation_policy: Mapping[str, Any] | None = None,
+) -> bool:
+    """Validate the declared final-artifact type; legacy callers default to report."""
+
     value = str(text or "").strip()
     if not value:
         return False
     if _PLACEHOLDER_RE.search(value) and value.count("\n") < 6:
         return False
     _ = task_type
+    contract = output_contract if isinstance(output_contract, Mapping) else {}
+    artifact_type = str(contract.get("artifact_type") or "report").strip().lower()
+    if artifact_type not in ARTIFACT_TYPES:
+        logger.warning(
+            "unsupported output_contract.artifact_type=%r; extension point "
+            "app.validation_contracts.ARTIFACT_TYPES",
+            artifact_type,
+        )
+        return False
+    if artifact_type == "structured":
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError):
+            return False
+        return isinstance(parsed, (dict, list))
+    if artifact_type == "rule_output":
+        return True
+    if artifact_type == "table":
+        return _has_markdown_table(value)
+    if _is_plan_like_content(value):
+        return False
     is_structured = value.startswith(("{", "[")) and value.endswith(("}", "]"))
-    if is_structured or _is_plan_like_content(value):
+    if is_structured:
         return False
     return bool(
         _MARKDOWN_HEADING_RE.search(value) or _CHINESE_REPORT_FEATURE_RE.search(value)
@@ -102,7 +158,11 @@ def _is_valid_report(text: Optional[str], task_type: str | None = None) -> bool:
 
 
 def _strip_leading_process_text(
-    text: Optional[str], task_type: str | None = None
+    text: Optional[str],
+    task_type: str | None = None,
+    *,
+    output_contract: Mapping[str, Any] | None = None,
+    validation_policy: Mapping[str, Any] | None = None,
 ) -> str:
     """Remove only consecutive process paragraphs at the start of a valid report."""
     original = str(text or "").strip()
@@ -125,7 +185,12 @@ def _strip_leading_process_text(
         leading = original[: first_heading.start()]
         if _LEADING_PROCESS_RE.search(leading.strip()):
             heading_candidate = original[first_heading.start() :].strip()
-            if _is_valid_report(heading_candidate, task_type):
+            if _is_valid_report(
+                heading_candidate,
+                task_type,
+                output_contract=output_contract,
+                validation_policy=validation_policy,
+            ):
                 return heading_candidate
 
     # Prefer line removal so a provider that omits a blank line before a Markdown
@@ -152,7 +217,12 @@ def _strip_leading_process_text(
             while line_count < len(lines) and not lines[line_count].strip():
                 line_count += 1
         line_candidate = "\n".join(lines[line_count:]).lstrip()
-        if line_candidate and _is_valid_report(line_candidate, task_type):
+        if line_candidate and _is_valid_report(
+            line_candidate,
+            task_type,
+            output_contract=output_contract,
+            validation_policy=validation_policy,
+        ):
             return line_candidate
 
     paragraphs = re.split(r"\n\s*\n", original)
@@ -166,7 +236,15 @@ def _strip_leading_process_text(
     candidate = "\n\n".join(paragraphs[removed:]).strip() if removed else original
 
     return (
-        candidate if candidate and _is_valid_report(candidate, task_type) else original
+        candidate
+        if candidate
+        and _is_valid_report(
+            candidate,
+            task_type,
+            output_contract=output_contract,
+            validation_policy=validation_policy,
+        )
+        else original
     )
 
 
@@ -177,6 +255,8 @@ def _distill_artifact(
     backend: str | None = None,
     task_type: str | None = None,
     context: dict | None = None,
+    output_contract: Mapping[str, Any] | None = None,
+    validation_policy: Mapping[str, Any] | None = None,
 ) -> str:
     """把 executor 原始输出当数据，结合原始任务提示词提炼最终产物（框架通用）。
 
@@ -185,12 +265,31 @@ def _distill_artifact(
     提炼失败（超时/无 answer/异常或提炼结果未过 gate）返回空串；
     调用方只有在原始内容本身过 gate 时才允许安全回退。
     """
-    raw = _strip_leading_process_text(raw_answer, task_type)
+    raw = _strip_leading_process_text(
+        raw_answer,
+        task_type,
+        output_contract=output_contract,
+        validation_policy=validation_policy,
+    )
     if not raw:
         return ""
     has_heading = bool(_MARKDOWN_HEADING_RE.search(raw))
-    non_report = not _is_valid_report(raw, task_type) or (
-        not has_heading and (len(raw) < 200 or bool(_PLAN_TEXT_RE.search(raw)))
+    artifact_policy = _artifact_validation_policy(validation_policy)
+    artifact_type = str(
+        (output_contract or {}).get("artifact_type") or "report"
+    ).strip().lower()
+    non_report = not _is_valid_report(
+        raw,
+        task_type,
+        output_contract=output_contract,
+        validation_policy=artifact_policy,
+    ) or (
+        artifact_type == "report"
+        and not has_heading
+        and (
+            len(raw) < artifact_policy["report_min_chars_without_heading"]
+            or bool(_PLAN_TEXT_RE.search(raw))
+        )
     )
     if non_report:
         distill_prompt = (
@@ -224,10 +323,20 @@ def _distill_artifact(
         if not distilled.get("ok"):
             logger.warning("distill failed: %s", distilled.get("error"))
             return ""
-        answer = _strip_leading_process_text(distilled.get("answer"), task_type)
+        answer = _strip_leading_process_text(
+            distilled.get("answer"),
+            task_type,
+            output_contract=output_contract,
+            validation_policy=artifact_policy,
+        )
         if not answer or answer == "已达最大工具轮次":
             return ""
-        if not _is_valid_report(answer, task_type):
+        if not _is_valid_report(
+            answer,
+            task_type,
+            output_contract=output_contract,
+            validation_policy=artifact_policy,
+        ):
             logger.warning("distill returned invalid report task_type=%s", task_type)
             return ""
         return answer
@@ -1910,7 +2019,9 @@ def _strip_md(text: str) -> str:
     return t
 
 
-def _extract_human_summary(content: Optional[str], limit: int = 400) -> str:
+def _extract_human_summary(
+    content: Optional[str], limit: int = 400, *, analysis_min_chars: int = 12
+) -> str:
     """产物 → 人话摘要：优先「## 结论/总结」段；否则首个自然语言段落；剔除 JSON 块。"""
     if not content or not isinstance(content, str):
         return ""
@@ -1937,12 +2048,12 @@ def _extract_human_summary(content: Optional[str], limit: int = 400) -> str:
         text = _strip_md(m.group(1))
         if text:
             return text[:limit]
-    # 回退：首个≥12 字的非标题非 JSON 行
+    # 回退：首个达到 validation contract 最小长度的非标题非 JSON 行。
     for line in cleaned.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or line.startswith("{"):
             continue
-        if len(line) < 12:
+        if len(line) < max(1, int(analysis_min_chars)):
             continue
         return _strip_md(line)[:limit]
     return ""
@@ -1987,7 +2098,22 @@ def _summarize_for_push(
                 return txt
     except Exception:
         logger.exception("summarize_for_push failed, fallback")
-    return _extract_human_summary(text)
+    try:
+        from .automation_config import get_automation_config
+
+        artifact_policy = _artifact_validation_policy(
+            get_automation_config().validation_contract
+        )
+    except Exception:  # noqa: BLE001 - notification fallback must remain available
+        logger.warning(
+            "automation validation contract unavailable for summary; "
+            "using legacy default",
+            exc_info=True,
+        )
+        artifact_policy = _artifact_validation_policy()
+    return _extract_human_summary(
+        text, analysis_min_chars=artifact_policy["analysis_min_chars"]
+    )
 
 
 def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches
