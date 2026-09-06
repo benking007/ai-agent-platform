@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, Mapping, Optional
 
@@ -26,6 +25,7 @@ from .strategy_contract import (
     strategy_definition_extension_paths,
     strategy_definition_schema_version,
 )
+from .time_semantics import format_utc_storage
 
 router = APIRouter(prefix="/api", tags=["strategy-platform"])
 logger = logging.getLogger("myfund.strategy_platform")
@@ -38,7 +38,7 @@ _MAX_EVALUATION_HORIZONS = 8
 
 
 def _now() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return format_utc_storage()
 
 
 def _json_load(value: Any, fallback: Any) -> Any:

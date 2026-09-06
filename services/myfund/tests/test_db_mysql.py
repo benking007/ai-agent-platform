@@ -6,7 +6,9 @@ import os
 import re
 import tempfile
 import unittest
+from datetime import datetime
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
 os.environ.setdefault("DB_ENGINE", "mysql")
 os.environ.setdefault("MYFUND_DB_NAME", "myfund_test")
@@ -30,6 +32,7 @@ from app.db import (  # noqa: E402
 from app.db_engine import (  # noqa: E402
     MysqlConnection,
     OperationalError,
+    _connect_kwargs,
     _resolve_lastrowid,
     adapt_sql,
 )
@@ -72,6 +75,17 @@ class ResetTargetGuardTests(unittest.TestCase):
 
 
 class DialectAdaptTests(unittest.TestCase):
+    def test_connection_and_datetime_parameters_use_utc(self):
+        kwargs = _connect_kwargs(config)
+        self.assertIn("time_zone='+00:00'", kwargs["init_command"])
+        conn = MysqlConnection(MagicMock())
+        tokyo = datetime(2026, 9, 1, 18, 30, tzinfo=ZoneInfo("Asia/Tokyo"))
+
+        self.assertEqual(
+            conn._bind_args((tokyo,)),
+            (datetime(2026, 9, 1, 9, 30),),
+        )
+
     def test_mysql_rolling_mode_requires_legacy_core_tables(self):
         conn = MagicMock()
         conn.execute.return_value.fetchall.return_value = [
@@ -236,10 +250,10 @@ class MysqlConnTests(unittest.TestCase):
     def test_engine(self):
         self.assertTrue(is_mysql())
 
-    def test_timezone_plus8(self):
+    def test_timezone_utc(self):
         with get_conn() as conn:
             row = conn.execute("SELECT @@session.time_zone AS tz").fetchone()
-            self.assertEqual(row["tz"], "+08:00")
+            self.assertEqual(row["tz"], "+00:00")
 
     def test_autocommit_with_block(self):
         with get_conn() as conn:

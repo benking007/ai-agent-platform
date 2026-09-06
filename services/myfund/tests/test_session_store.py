@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 from app.db import ensure_chat_job_table
@@ -47,9 +48,13 @@ class SessionStoreTests(unittest.TestCase):
         self.assertIsNotNone(head)
         assert head is not None
         self.assertEqual(head["type"], "session")
-        self.assertEqual(head["version"], 1)
+        self.assertEqual(head["version"], 2)
         self.assertEqual(head["id"], SID)
         self.assertEqual(head["user_id"], 3)
+        self.assertEqual(
+            datetime.fromisoformat(head["created_at"]).utcoffset().total_seconds(),
+            0,
+        )
         rows = self.store.read_messages(SID, include_events=True)
         self.assertIsNotNone(rows)
         assert rows is not None
@@ -57,11 +62,68 @@ class SessionStoreTests(unittest.TestCase):
         self.assertEqual(rows[0]["content"], "你好")
         self.assertEqual(rows[0]["events"], [{"t": "tool"}])
         self.assertEqual(rows[0]["job_id"], "job-a")
+        self.assertEqual(
+            datetime.fromisoformat(rows[0]["timestamp"]).utcoffset().total_seconds(),
+            0,
+        )
         path = self.store.session_path(SID)
         self.assertEqual(path.name, f"{SID}.jsonl")
         lines = path.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 2)
         self.assertEqual(json.loads(lines[0])["type"], "session")
+
+    def test_legacy_naive_session_time_keeps_original_shanghai_wall_time(self) -> None:
+        path = self.store.session_path(SID)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        records = [
+            {
+                "type": "session",
+                "version": 1,
+                "id": SID,
+                "created_at": "2026-09-01 09:00:00",
+            },
+            {
+                "type": "message",
+                "id": "legacy-message",
+                "role": "user",
+                "content": "legacy",
+                "timestamp": "2026-09-01 09:01:00",
+            },
+        ]
+        path.write_text(
+            "\n".join(json.dumps(item, ensure_ascii=False) for item in records) + "\n",
+            encoding="utf-8",
+        )
+
+        head = self.store.get_session_head(SID)
+        rows = self.store.read_messages(SID)
+
+        assert head is not None and rows is not None
+        self.assertEqual(head["created_at"], "2026-09-01 09:00:00+08:00")
+        self.assertEqual(rows[0]["timestamp"], "2026-09-01 09:01:00+08:00")
+
+    def test_appending_to_legacy_session_writes_explicit_utc(self) -> None:
+        path = self.store.session_path(SID)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "type": "session",
+                    "version": 1,
+                    "id": SID,
+                    "created_at": "2026-09-01 09:00:00",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        written = self.store.append_message(SID, "user", "new")
+        rows = self.store.read_messages(SID)
+
+        assert rows is not None
+        self.assertTrue(written["timestamp"].endswith("+00:00"))
+        self.assertEqual(rows[0]["timestamp"], written["timestamp"])
 
     def test_research_decision_roundtrip_is_additive(self) -> None:
         decision = {

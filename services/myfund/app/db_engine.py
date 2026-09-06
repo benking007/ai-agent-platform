@@ -7,7 +7,7 @@ import re
 import sqlite3
 import threading
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Iterable, Optional, Sequence
 
@@ -29,6 +29,8 @@ class OperationalError(sqlite3.OperationalError):
 
 def _coerce(value: Any) -> Any:
     if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
         return value.strftime("%Y-%m-%d %H:%M:%S")
     if isinstance(value, date):
         return value.isoformat()
@@ -437,7 +439,12 @@ class MysqlConnection:
     def _bind_args(self, params: Sequence[Any] | None) -> tuple | None:
         if params is None:
             return None
-        bind = tuple(params)
+        bind = tuple(
+            item.astimezone(timezone.utc).replace(tzinfo=None)
+            if isinstance(item, datetime) and item.tzinfo is not None
+            else item
+            for item in params
+        )
         return bind if bind else None
 
     def _run_once(self, sql: str, params: Sequence[Any] | None = None) -> Cursor:
@@ -672,7 +679,7 @@ def _connect_kwargs(cfg) -> dict[str, Any]:
         # 不用 MULTI_STATEMENTS：未读完的结果集会污染下一次 lastrowid。
         "client_flag": CLIENT.FOUND_ROWS,
         "init_command": (
-            "SET time_zone='+08:00', "
+            "SET time_zone='+00:00', "
             "sql_mode=CONCAT(@@sql_mode, ',ANSI_QUOTES,PIPES_AS_CONCAT'), "
             "NAMES utf8mb4 COLLATE utf8mb4_unicode_ci"
         ),

@@ -2,7 +2,6 @@
 """myfund 后端入口（FastAPI，端口 8010）。"""
 import asyncio
 import logging
-import re
 import threading
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -53,6 +52,7 @@ from .proxy import router as proxy_router
 from .scheduler import scheduler_loop
 from .strategy_platform import router as strategy_platform_router
 from .templates import router as templates_router
+from .time_semantics import format_timestamp_for_timezone
 from .watchlist import router as watchlist_router
 from .watchlist import search_router as watchlist_search_router
 
@@ -62,7 +62,6 @@ _RUNTIME_COMPONENTS: dict[str, str] = {}
 _RUNTIME_COMPONENTS_LOCK = threading.Lock()
 
 
-_CN_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$")
 _CN_TS_KEYS = frozenset(
     {
         "created_at",
@@ -77,6 +76,7 @@ _CN_TS_KEYS = frozenset(
         "occurred_at",
         "created",
         "updated",
+        "timestamp",
     }
 )
 
@@ -85,8 +85,8 @@ def _annotate_cn_ts(value):
     if isinstance(value, dict):
         annotated = {}
         for key, item in value.items():
-            if key in _CN_TS_KEYS and isinstance(item, str) and _CN_TS_RE.match(item):
-                annotated[key] = item + "+08:00"
+            if key in _CN_TS_KEYS and isinstance(item, str):
+                annotated[key] = format_timestamp_for_timezone(item) or item
             else:
                 annotated[key] = _annotate_cn_ts(item)
         return annotated

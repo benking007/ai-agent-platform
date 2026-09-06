@@ -7,7 +7,7 @@ import os
 import sqlite3
 import sys
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -148,16 +148,16 @@ class UserTimezoneTests(unittest.TestCase):
 
     def test_point_transaction_date_boundaries_follow_user_timezone(self):
         cases = (
-            ("Asia/Shanghai", "2026-09-01 00:00:00"),
+            ("Asia/Shanghai", "2026-08-31 16:00:00"),
             # ZoneInfo observes US daylight saving time: 2026-09-01 is UTC-4.
-            ("America/New_York", "2026-09-01 12:00:00"),
-            ("Asia/Tokyo", "2026-08-31 23:00:00"),
+            ("America/New_York", "2026-09-01 04:00:00"),
+            ("Asia/Tokyo", "2026-08-31 15:00:00"),
         )
         for timezone_name, boundary in cases:
             with self.subTest(timezone=timezone_name):
                 self._patch_timezone(timezone_name)
                 before = datetime.strptime(boundary, "%Y-%m-%d %H:%M:%S").replace(
-                    tzinfo=_SERVER_TIMEZONE
+                    tzinfo=timezone.utc
                 )
                 before -= timedelta(seconds=1)
                 before_text = before.strftime("%Y-%m-%d %H:%M:%S")

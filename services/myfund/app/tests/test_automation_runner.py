@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -133,6 +133,23 @@ def _test_orchestrated_phase(
 
 
 class NextRunForTests(unittest.TestCase):
+    def test_aware_scheduler_interprets_naive_db_times_as_utc(self):
+        task = {
+            "schedule_type": "daily",
+            "schedule_value": "08:30",
+            "timezone": "Asia/Shanghai",
+        }
+        now = datetime(2026, 8, 27, 0, 31, tzinfo=timezone.utc)
+
+        self.assertEqual(
+            next_run_for(task, None, now=now),
+            datetime(2026, 8, 27, 0, 30, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            next_run_for(task, "2026-08-27 00:30:00", now=now),
+            datetime(2026, 8, 28, 0, 30, tzinfo=timezone.utc),
+        )
+
     def test_daily_due_and_next_day(self):
         task = {"schedule_type": "daily", "schedule_value": "08:30"}
         now = datetime(2026, 8, 27, 9, 0, 0)

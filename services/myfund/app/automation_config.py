@@ -9,11 +9,11 @@ import math
 import threading
 import time
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from typing import Any, Mapping
 
 from . import config
 from .db import _is_mysql_conn, get_conn
+from .time_semantics import format_utc_storage
 from .validation_contracts import (
     validate_validation_contract,
     validation_contract_defaults,
@@ -459,7 +459,7 @@ def save_automation_config(
 ) -> AutomationConfigDocument:
     settings = AutomationEngineConfig.from_payload(payload)
     encoded = json.dumps(settings.to_dict(), ensure_ascii=False, separators=(",", ":"))
-    updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    updated_at = format_utc_storage()
     with get_conn() as conn:
         ensure_automation_config_table(conn)
         exists = conn.execute(

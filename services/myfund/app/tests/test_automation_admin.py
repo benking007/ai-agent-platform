@@ -43,6 +43,7 @@ from app.db import get_conn, init_db  # noqa: E402
 from app.creator_observability import record_creator_quality  # noqa: E402
 from app.main import app  # noqa: E402
 from app.run_workspace import create_run_workspace, write_run_report  # noqa: E402
+from app.time_semantics import format_utc_storage  # noqa: E402
 
 
 def tearDownModule():
@@ -275,9 +276,9 @@ class AutomationAdminApiTests(unittest.TestCase):
     @classmethod
     def _seed_runs(cls):
         now_dt = datetime.now(ZoneInfo("Asia/Shanghai"))
-        now = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        now = format_utc_storage(now_dt)
         yesterday_dt = now_dt - timedelta(days=1)
-        yesterday = yesterday_dt.strftime("%Y-%m-%d %H:%M:%S")
+        yesterday = format_utc_storage(yesterday_dt)
         cls.today_date = now_dt.strftime("%Y-%m-%d")
         cls.yesterday_date = yesterday_dt.strftime("%Y-%m-%d")
         with get_conn() as conn:

@@ -35,7 +35,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime
 from typing import Annotated, Any, List, Literal, Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -58,6 +57,7 @@ from .strategy_contract import (
     public_strategy_value,
     strategy_definition_fingerprint,
 )
+from .time_semantics import format_utc_storage
 
 logger = logging.getLogger("myfund.automation")
 
@@ -1608,7 +1608,7 @@ async def confirm_run(
     answer = (body.answer or "").strip()
     if not answer:
         raise HTTPException(status_code=422, detail="answer 不能为空")
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = format_utc_storage()
     with get_conn() as conn:
         row = conn.execute(
             "SELECT * FROM automation_run WHERE id = ? AND user_id = ?",
@@ -1675,7 +1675,7 @@ def decide_run_proposal(
     user: dict = Depends(get_current_user),
 ):
     """采纳或忽略 waiting_proposal；不写 automation_confirm。"""
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = format_utc_storage()
     create_fields = None
     with get_conn() as conn:
         row = conn.execute(
@@ -1836,7 +1836,7 @@ async def supplement_task(
     content = (body.content or "").strip()
     if not content:
         raise HTTPException(status_code=422, detail="content 不能为空")
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = format_utc_storage()
     with get_conn() as conn:
         _get_task_or_404(conn, task_id, user["id"])
         conn.execute(

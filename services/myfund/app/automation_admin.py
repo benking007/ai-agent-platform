@@ -31,6 +31,7 @@ from .run_workspace import (
     run_workspace_path,
 )
 from .templates import get_admin_user
+from .time_semantics import format_utc_storage
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/admin", tags=["automation-admin"])
@@ -176,8 +177,8 @@ def _date_bounds(date: str | None = "today") -> tuple[str, str, str]:
     start = datetime(day.year, day.month, day.day, tzinfo=_SHANGHAI_TZ)
     end = start + timedelta(days=1)
     return (
-        start.strftime("%Y-%m-%d %H:%M:%S"),
-        end.strftime("%Y-%m-%d %H:%M:%S"),
+        format_utc_storage(start),
+        format_utc_storage(end),
         date_key,
     )
 

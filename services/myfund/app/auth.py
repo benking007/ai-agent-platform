@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field, field_validator
 from . import config
 from .db import get_conn
 from .points import get_balance, get_user_point_summary, grant_signup
+from .time_semantics import format_utc_storage
 from .uploads import (
     AVATAR_MAX_BYTES,
     PUBLIC_AVATAR_URL,
@@ -1516,12 +1517,10 @@ def user_point_transactions(
         user_timezone = ZoneInfo(timezone_name)
     except (TypeError, ValueError, ZoneInfoNotFoundError):
         user_timezone = ZoneInfo(_DEFAULT_TIMEZONE)
-    server_timezone = ZoneInfo(_DEFAULT_TIMEZONE)
-
     def _boundary(value: date) -> str:
-        return datetime.combine(
-            value, datetime_time.min, tzinfo=user_timezone
-        ).astimezone(server_timezone).strftime("%Y-%m-%d %H:%M:%S")
+        return format_utc_storage(
+            datetime.combine(value, datetime_time.min, tzinfo=user_timezone)
+        )
 
     where = ["user_id = ?"]
     args: list[object] = [int(user["id"])]

@@ -59,6 +59,7 @@ from .run_workspace import (
 )
 from .strategy_contract import build_strategy_snapshot
 from .strategy_platform import portfolio_snapshot_for_run
+from .time_semantics import display_timezone
 
 logger = logging.getLogger(__name__)
 
@@ -1491,7 +1492,7 @@ def fix_task_script(task_id: int, warning: str) -> dict:  # pylint: disable=impo
                 "error": f"含有非模板脚本: {','.join(bad)}",
             }
         new_pipeline = names
-    ts = datetime.now().strftime("%Y%m%d%H%M%S")
+    ts = datetime.now(display_timezone()).strftime("%Y%m%d%H%M%S")
     backup = dest / f"task.json.bak.{ts}"
     shutil.copy2(task_json, backup)
     ver_dir = dest / "versions" / ts
@@ -1793,9 +1794,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     params = dict(pkg.get("params")) if isinstance(pkg.get("params"), dict) else {}
     params["user_id"] = uid
     snapshot: dict = dict(params)
-    today = (started if isinstance(started, datetime) else _now_local()).strftime(
-        "%Y-%m-%d"
-    )
+    today = str(pkg["run_context"]["run_date"])
 
     pipeline = pkg.get("pipeline") or []
     if not isinstance(pipeline, list):

@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from . import config
 from .auth import get_artifact_file_user, get_current_user
+from .time_semantics import display_timezone
 
 router = APIRouter(prefix="/api/artifacts", tags=["artifacts"])
 
@@ -127,7 +128,7 @@ def unique_dest(root: Path, stem: str, ext: str) -> Path:
     dest = root / f"{stem} (1).{ext}"
     if not dest.exists():
         return dest
-    ts = datetime.now().strftime("%Y%m%d%H%M%S")
+    ts = datetime.now(display_timezone()).strftime("%Y%m%d%H%M%S")
     return root / f"{stem}_{ts}.{ext}"
 
 

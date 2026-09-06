@@ -7,9 +7,9 @@ mutable run-time guidance, not part of the versioned strategy contract.
 from __future__ import annotations
 
 import re
-from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo
+
+from .time_semantics import format_utc_storage
 
 FEEDBACK_COMMENT_MAX_CHARS = 500
 FEEDBACK_CONTEXT_MAX_CHARS = 800
@@ -67,7 +67,7 @@ def _feedback_dict(row: Any) -> dict[str, Any]:
 
 
 def _now_text() -> str:
-    return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S")
+    return format_utc_storage()
 
 
 def save_task_feedback(

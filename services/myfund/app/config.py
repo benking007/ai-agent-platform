@@ -53,6 +53,10 @@ def _load_env_file(path: Path) -> None:
 # 导致旧 token 全部 401。
 _load_env_file(SERVICE_DIR / ".env")
 
+DISPLAY_TIMEZONE = os.getenv("MYFUND_DISPLAY_TIMEZONE", "Asia/Shanghai").strip() or (
+    "Asia/Shanghai"
+)
+
 
 def _env_bool(name: str, default: bool = False) -> bool:
     val = os.getenv(name)

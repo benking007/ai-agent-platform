@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from .db import get_conn
+from .time_semantics import ensure_utc, format_utc_storage, utc_now
 
 logger = logging.getLogger("myfund.build_service")
 
@@ -56,7 +57,7 @@ def _parse_dt(raw: Any) -> Optional[datetime]:
 
 
 def _stamp_build_started(task_id: int, when: datetime) -> None:
-    stamp = when.strftime("%Y-%m-%d %H:%M:%S")
+    stamp = format_utc_storage(when)
     try:
         with get_conn() as conn:
             if not _has_column(conn, "build_started_at"):
@@ -385,7 +386,7 @@ def run_build(task_id: int) -> None:
 def submit_build(task_id: int) -> bool:
     """启动后台构建线程。同任务仅一次，重复调用返回 False。记录 build_started_at。"""
     tid = int(task_id)
-    now = datetime.now()
+    now = utc_now()
     with _lock:
         if tid in _started:
             return False
@@ -402,7 +403,7 @@ def submit_build(task_id: int) -> bool:
 
 def expire_stale_builds(now: Optional[datetime] = None) -> int:
     """building 超过 10 分钟 → failed（error=构建超时）。返回过期条数。"""
-    now = now or datetime.now()
+    now = ensure_utc(now or utc_now())
     expired = 0
     with get_conn() as conn:
         has_started = _has_column(conn, "build_started_at")

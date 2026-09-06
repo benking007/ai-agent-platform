@@ -21,6 +21,7 @@ from typing import Any, Mapping, Optional
 
 from . import config
 from .data_plan import normalize_data_plan
+from .time_semantics import display_timezone
 
 logger = logging.getLogger(__name__)
 
@@ -921,7 +922,7 @@ def _dry_run_fetch(
     data_plan: Mapping[str, Any] | None = None,
 ) -> dict:
     """试跑 fetch 脚本（真实数据源，无副作用）。失败返回 {ok:False,error}。"""
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = datetime.now(display_timezone()).strftime("%Y-%m-%d")
     env = os.environ.copy()
     service = str(config.SERVICE_DIR)
     app_dir = str(config.SERVICE_DIR / "app")

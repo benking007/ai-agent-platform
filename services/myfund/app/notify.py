@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field, StrictBool
 from . import config
 from .auth import get_current_user
 from .db import get_conn
+from .time_semantics import format_utc_storage
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/channels", tags=["channels"])
@@ -1554,10 +1555,7 @@ def _insert_outbox(
 
 
 def _utc_text(value: datetime | None = None) -> str:
-    current = value or datetime.now(timezone.utc)
-    if current.tzinfo is None:
-        current = current.replace(tzinfo=timezone.utc)
-    return current.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return format_utc_storage(value)
 
 
 def _mark_outbox(

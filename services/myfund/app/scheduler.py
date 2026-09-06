@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """自动化调度：asyncio 后台循环，每 30s 扫描 enabled 任务。
 
-无 APScheduler。存储与调度比较使用服务器本地（Asia/Shanghai），日历型任务按任务时区计算。
+无 APScheduler。存储与调度比较使用 aware UTC，日历型任务按任务时区计算。
 纯函数 next_run_for(task_row, last_run_at, now=None) 可单测。
 """
 from __future__ import annotations
@@ -19,6 +19,7 @@ from typing import Any, Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import config
+from .time_semantics import UTC, ensure_utc, parse_timestamp, utc_now
 
 logger = logging.getLogger("myfund.scheduler")
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
@@ -83,26 +84,13 @@ def _as_mapping(task_row: Any) -> dict:
     return {}
 
 
-def parse_dt(raw: Union[str, datetime, None]) -> Optional[datetime]:
-    if raw is None or raw == "":
-        return None
-    if isinstance(raw, datetime):
-        return raw.replace(tzinfo=None)
-    text = str(raw).strip()
-    if not text:
-        return None
-    text = text.replace("T", " ").replace("Z", "")
-    if "+" in text[10:]:
-        text = text.split("+", 1)[0]
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S.%f"):
-        try:
-            return datetime.strptime(text[:26], fmt)
-        except ValueError:
-            continue
-    try:
-        return datetime.fromisoformat(str(raw).replace("Z", "")).replace(tzinfo=None)
-    except ValueError:
-        return None
+def parse_dt(
+    raw: Union[str, datetime, None],
+    *,
+    naive_timezone=UTC,
+) -> Optional[datetime]:
+    """Parse stored timestamps as aware UTC; offsets are converted, never dropped."""
+    return parse_timestamp(raw, naive_timezone=naive_timezone)
 
 
 def parse_interval(value: str) -> Optional[timedelta]:
@@ -345,9 +333,7 @@ def _next_clock(
     tz: str = _DEFAULT_TIMEZONE,
 ) -> datetime:
     task_timezone = ZoneInfo(_resolve_timezone(tz))
-    local_now = now.replace(tzinfo=None).replace(tzinfo=_SERVER_TIMEZONE).astimezone(
-        task_timezone
-    )
+    local_now = ensure_utc(now).astimezone(task_timezone)
 
     def _candidate_for(local_date):
         local_candidate = datetime.combine(
@@ -355,8 +341,8 @@ def _next_clock(
             datetime_time(hour, minute),
             tzinfo=task_timezone,
         )
-        server_candidate = local_candidate.astimezone(_SERVER_TIMEZONE).replace(tzinfo=None)
-        return local_candidate, server_candidate
+        utc_candidate = local_candidate.astimezone(UTC)
+        return local_candidate, utc_candidate
 
     candidate_local, candidate = _candidate_for(local_now.date())
 
@@ -378,9 +364,7 @@ def _next_cron(
     tz: str = _DEFAULT_TIMEZONE,
 ) -> Optional[datetime]:
     task_timezone = ZoneInfo(_resolve_timezone(tz))
-    local_now = now.replace(tzinfo=None).replace(tzinfo=_SERVER_TIMEZONE).astimezone(
-        task_timezone
-    )
+    local_now = ensure_utc(now).astimezone(task_timezone)
     start_date = local_now.date()
     # A Gregorian calendar repeats every 400 years. Parser validation guarantees
     # at least one match within such a cycle, including Feb-29 + DOW conjunctions.
@@ -407,11 +391,9 @@ def _next_cron(
                             minute,
                             tzinfo=task_timezone,
                         )
-                        server_candidate = local_candidate.astimezone(
-                            _SERVER_TIMEZONE
-                        ).replace(tzinfo=None)
-                        if last is None or last < server_candidate:
-                            return server_candidate
+                        utc_candidate = local_candidate.astimezone(UTC)
+                        if last is None or last < utc_candidate:
+                            return utc_candidate
     return None
 
 
@@ -422,7 +404,7 @@ def next_run_for(
     *,
     last_run_status: Optional[str] = None,
 ) -> Optional[datetime]:
-    """计算下一次应触发的本地时刻。无法解析则返回 None（不触发）。
+    """计算下一次应触发的 aware UTC 时刻。无法解析则返回 None（不触发）。
 
     daily: schedule_value='HH:MM'
     interval: '30m' / '1h' 等；无 last 则冷静期后再到期，避免重启全量触发
@@ -430,10 +412,21 @@ def next_run_for(
     """
     row = _as_mapping(task_row)
     task_timezone = _resolve_timezone(row.get("timezone"))
-    now = (now or datetime.now()).replace(tzinfo=None)
-    last = parse_dt(last_run_at)
+    # Naive ``now`` is accepted only for the old in-process call contract and
+    # means the former server timezone, including its peer inputs and return
+    # value. The scheduler supplies aware UTC, so DB values use the UTC contract.
+    current = now or utc_now()
+    legacy_naive_boundary = now is not None and now.tzinfo is None
+    source_timezone = _SERVER_TIMEZONE if legacy_naive_boundary else UTC
+    now = ensure_utc(current, naive_timezone=_SERVER_TIMEZONE)
+    last = parse_dt(last_run_at, naive_timezone=source_timezone)
     kind = (row.get("schedule_type") or "").strip()
     value = (row.get("schedule_value") or "").strip()
+
+    def boundary_result(value: Optional[datetime]) -> Optional[datetime]:
+        if value is None or not legacy_naive_boundary:
+            return value
+        return value.astimezone(_SERVER_TIMEZONE).replace(tzinfo=None)
 
     # 单次计划沿用已有存储格式；仅命中其 completion policy 后永不再 due。
     if last is not None and once_completion_reached(row, last_run_status):
@@ -443,26 +436,30 @@ def next_run_for(
         hm = parse_daily_hm(value)
         if hm is None:
             return None
-        return _next_clock(now, hm[0], hm[1], last, tz=task_timezone)
+        return boundary_result(
+            _next_clock(now, hm[0], hm[1], last, tz=task_timezone)
+        )
 
     if kind == "interval":
         delta = parse_interval(value)
         if delta is None:
             return None
         if last is None:
-            created = parse_dt(row.get("created_at"))
+            created = parse_dt(
+                row.get("created_at"), naive_timezone=source_timezone
+            )
             if created is not None:
                 candidate = created + delta
                 if candidate > now:
-                    return candidate
-            return now + min(delta, _INTERVAL_NULL_LAST_COOLDOWN)
-        return last + delta
+                    return boundary_result(candidate)
+            return boundary_result(now + min(delta, _INTERVAL_NULL_LAST_COOLDOWN))
+        return boundary_result(last + delta)
 
     if kind == "cron":
         parsed = parse_cron(value)
         if parsed is None:
             return None
-        return _next_cron(now, last, parsed, tz=task_timezone)
+        return boundary_result(_next_cron(now, last, parsed, tz=task_timezone))
 
     return None
 

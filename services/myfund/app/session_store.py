@@ -14,11 +14,11 @@ import os
 import re
 import threading
 import uuid
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from . import config
+from .time_semantics import format_utc_iso, normalize_legacy_local_timestamp
 
 _VALID_ROLES = frozenset({"user", "assistant"})
 # 允许 uuid / 旧数字 id；拒绝路径分隔与穿越。
@@ -45,7 +45,19 @@ def _session_lock(session_id: str) -> threading.Lock:
 
 
 def _now_ts() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return format_utc_iso()
+
+
+def _normalize_record_timestamps(
+    record: dict[str, Any], *, legacy: bool
+) -> dict[str, Any]:
+    if not legacy:
+        return record
+    normalized = dict(record)
+    for key in ("created_at", "timestamp"):
+        if key in normalized:
+            normalized[key] = normalize_legacy_local_timestamp(normalized[key])
+    return normalized
 
 
 def _coerce_session_id(session_id: int | str) -> str:
@@ -91,7 +103,9 @@ class SessionStore:
             return None
         if not isinstance(rec, dict) or rec.get("type") != "session":
             return None
-        return rec
+        return _normalize_record_timestamps(
+            rec, legacy=int(rec.get("version") or 1) < 2
+        )
 
     def append_message(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
@@ -129,7 +143,7 @@ class SessionStore:
                 if is_new:
                     head = {
                         "type": "session",
-                        "version": 1,
+                        "version": 2,
                         "id": sid,
                         "user_id": user_id,
                         "created_at": record["timestamp"],
@@ -153,6 +167,7 @@ class SessionStore:
         if not path.is_file():
             return None
         messages: list[dict[str, Any]] = []
+        session_version = 1
         with path.open("r", encoding="utf-8") as handle:
             for raw in handle:
                 line = raw.strip()
@@ -162,8 +177,16 @@ class SessionStore:
                     rec = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if not isinstance(rec, dict) or rec.get("type") != "message":
+                if not isinstance(rec, dict):
                     continue
+                if rec.get("type") == "session":
+                    session_version = int(rec.get("version") or 1)
+                    continue
+                if rec.get("type") != "message":
+                    continue
+                rec = _normalize_record_timestamps(
+                    rec, legacy=session_version < 2
+                )
                 if not include_events:
                     rec = dict(rec)
                     rec["events"] = None

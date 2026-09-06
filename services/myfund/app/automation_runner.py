@@ -43,6 +43,7 @@ from .artifacts import write_artifact  # noqa: F401 - compatibility patch point
 from .db import get_conn, table_columns
 from .points import consume_points, estimate_usage_tokens_with_cache, normalize_usage
 from .report_quality import strip_process_preamble_before_heading
+from .time_semantics import display_timezone, format_utc_storage, utc_now
 from .validation_contracts import ARTIFACT_TYPES, validation_contract_defaults
 
 logger = logging.getLogger(__name__)
@@ -755,15 +756,21 @@ _LEASE_SECONDS = _normalize_lease_seconds(
 
 
 def _now_local() -> datetime:
-    return datetime.now()
+    """Compatibility name: runtime timestamps are now aware UTC."""
+    return utc_now()
 
 
 def _now_text(dt: Optional[datetime] = None) -> str:
-    return (dt or _now_local()).strftime("%Y-%m-%d %H:%M:%S")
+    return format_utc_storage(dt)
 
 
 def _stamp(dt: Optional[datetime] = None) -> str:
-    return (dt or _now_local()).strftime("%Y%m%d_%H%M")
+    value = dt or _now_local()
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=display_timezone())
+    else:
+        value = value.astimezone(display_timezone())
+    return value.strftime("%Y%m%d_%H%M")
 
 
 def _summarize_error(err: str) -> str:

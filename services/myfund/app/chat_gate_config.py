@@ -13,12 +13,11 @@ import math
 import os
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from . import config
 from .db import _is_mysql_conn, get_conn
+from .time_semantics import format_utc_storage
 
 logger = logging.getLogger(__name__)
 
@@ -475,7 +474,7 @@ def save_chat_gate_config(
         raise ValueError(f"未知门控配置项: {', '.join(unknown)}")
     for name, value in raw.items():
         _coerce_value(name, value)
-    changed_at = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S")
+    changed_at = format_utc_storage()
     with get_conn() as conn:
         ensure_chat_gate_config_tables(conn)
         current, _old_by, _old_at, stored_fields = _read_db_document(conn)
