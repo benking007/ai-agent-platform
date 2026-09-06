@@ -81,6 +81,7 @@ from .report_quality import (
     assess_news_report_freshness,
     evaluate_report_quality_safely,
     failed_quality_result,
+    is_process_preamble_paragraph,
     load_previous_quality_results,
 )
 from .run_workspace import (
@@ -100,11 +101,6 @@ FINAL_OUTPUT_RESERVE_TOKENS = 6_144
 FALLBACK_INPUT_RESERVE_TOKENS = 20_000
 FALLBACK_OUTPUT_RESERVE_TOKENS = 4_096
 ROUND_CONCLUSION_SIMILARITY_THRESHOLD = 0.9
-_CHILD_PROCESS_PARAGRAPH_RE = re.compile(
-    r"^(?:I\s+have\s+(?:confirmed|verified|checked)|Let\s+me|Key\s+facts?\s*:|"
-    r"Now\s+I\b|数据已确认|让我|现在(?:我)?(?:开始)?(?:撰写|生成|整理))",
-    re.IGNORECASE,
-)
 CHILD_RESULT_TOP_LEVEL = frozenset(
     {
         "schema_version",
@@ -3815,7 +3811,7 @@ def _conclusion_only_summary(value: Any, *, limit: int) -> str:
         paragraph.strip()
         for paragraph in paragraphs
         if paragraph.strip()
-        and not _CHILD_PROCESS_PARAGRAPH_RE.match(paragraph.strip())
+        and not is_process_preamble_paragraph(paragraph)
     ]
     return "\n\n".join(kept)[: max(0, int(limit))]
 

@@ -769,6 +769,64 @@ class OrchestratorTests(unittest.TestCase):
         self.assertNotIn("I have confirmed", emergency)
         self.assertNotIn("Let me write", emergency)
 
+    def test_finalizer_strips_run869_chinese_preamble_and_child_summary(self):
+        result = self._result(
+            round_no=1,
+            child_no=1,
+            status="success",
+            required=["运行日当天有哪些金银快讯？"],
+        )
+        result["summary"] = (
+            "确认运行日 2026-09-06 为周日。让我确认一下行情数据时点。\n\n"
+            "材料充分，直接撰写报告。\n\n"
+            "结论：周日休市，当日无匹配快讯。"
+        )
+
+        async def fake_invoke(_prompt, **_kwargs):
+            return {
+                "ok": True,
+                "answer": (
+                    "确认运行日 2026-09-06 为周日，材料已足够成稿。"
+                    "让我确认一下行情数据时点。\n\n"
+                    "材料充分，直接撰写报告。\n\n"
+                    "# 金银市场早报\n\n## 核心结论\n\n当日无匹配快讯。"
+                ),
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+                "model": "m1",
+            }
+
+        finalized = asyncio.run(
+            force_finalize(
+                usable_results=[result],
+                unresolved_gaps=[],
+                conflicts=[],
+                invoke=fake_invoke,
+                user_id=1,
+                context={"_run_workspace": str(self.root)},
+                deadline_monotonic=time.monotonic() + 10,
+                usage=UsageAccumulator(),
+                reason="accepted",
+                original_task_goal="生成金银早报",
+                required_dimensions=["运行日当天有哪些金银快讯？"],
+            )
+        )
+        emergency = _emergency_report(
+            [result],
+            [],
+            [],
+            reason="fallback",
+            original_task_goal="生成金银早报",
+            required_dimensions=["运行日当天有哪些金银快讯？"],
+        )
+
+        self.assertEqual(finalized["method"], "harness_llm")
+        self.assertTrue(finalized["report"].startswith("# 金银市场早报"))
+        self.assertNotIn("确认运行日", finalized["report"])
+        self.assertNotIn("材料充分，直接撰写报告", finalized["report"])
+        self.assertNotIn("让我确认", emergency)
+        self.assertNotIn("材料充分，直接撰写报告", emergency)
+        self.assertIn("结论：周日休市，当日无匹配快讯。", emergency)
+
     def test_report_harness_receives_dynamic_run_and_comparison_context(self):
         result = self._result(round_no=1, child_no=1, status="success")
         prompts: list[str] = []

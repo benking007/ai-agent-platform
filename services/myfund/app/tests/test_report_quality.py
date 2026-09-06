@@ -23,6 +23,7 @@ from app.report_quality import (
     assess_report_dimension_coverage,
     evaluate_report_quality,
     evaluate_report_quality_safely,
+    strip_process_preamble_before_heading,
 )
 from app.run_workspace import record_report_quality, write_run_report
 
@@ -304,6 +305,28 @@ child_01 的 evidence_path 指向 children/round_01/child_01/derived/result.json
             any(item.startswith("internal_audit_leak") for item in audit["warnings"])
         )
         self.assertTrue(result["advisory_only"])
+
+    def test_process_preamble_detection_and_publish_cleanup_share_boundary(self):
+        report = (
+            "确认运行日 2026-09-06 为周日，材料已足够成稿。"
+            "让我确认一下行情数据时点。\n\n"
+            "材料充分，直接撰写报告。\n\n"
+            "# 金银市场早报\n\n"
+            "| 品种 | 收盘价 |\n|---|---|\n| 伦敦金 | 4430.96 |\n\n"
+            "> 说明：数据截至上一交易日。"
+        )
+
+        flagged = _evaluate(report)["breakdown"]["leakage_and_process_preamble"]
+        cleaned = strip_process_preamble_before_heading(report)
+        cleaned_audit = _evaluate(cleaned)["breakdown"][
+            "leakage_and_process_preamble"
+        ]
+
+        self.assertIn("process_preamble", flagged["warnings"])
+        self.assertTrue(cleaned.startswith("# 金银市场早报"))
+        self.assertNotIn("process_preamble", cleaned_audit["warnings"])
+        self.assertIn("| 品种 | 收盘价 |", cleaned)
+        self.assertIn("> 说明：数据截至上一交易日。", cleaned)
 
     def test_topic_alignment_rewards_title_opening_ending_and_dimensions(self):
         aligned = """# 贵州茅台估值与风险

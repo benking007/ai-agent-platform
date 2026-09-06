@@ -42,6 +42,7 @@ from .agent_runtime import (
 from .artifacts import write_artifact  # noqa: F401 - compatibility patch point
 from .db import get_conn, table_columns
 from .points import consume_points, estimate_usage_tokens_with_cache, normalize_usage
+from .report_quality import strip_process_preamble_before_heading
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,13 @@ def _strip_leading_process_text(
     original = str(text or "").strip()
     if not original:
         return ""
+
+    # The quality detector owns the cross-language process-preamble decision.
+    # If it recognizes narration anywhere before the first Markdown heading,
+    # remove that complete unheaded prefix before any legacy line fallback.
+    quality_aligned = strip_process_preamble_before_heading(original)
+    if quality_aligned != original:
+        return quality_aligned
 
     # A valid Markdown document may be preceded by several paragraphs of
     # provider-visible reasoning (including a "Key facts" scratch list).  If

@@ -228,6 +228,27 @@ class ReportCleanupTests(unittest.TestCase):
         self.assertNotIn("Key facts", cleaned)
         self.assertNotIn("Let me write", cleaned)
 
+    def test_strips_run869_chinese_process_preamble_before_heading(self):
+        raw = (
+            "确认运行日 2026-09-06 为周日，快讯源健康但当日无金银相关条目。"
+            "材料已足够成稿，无需再补取。让我确认一下行情数据时点——"
+            "材料中伦敦金/银为 09-05（周五）收盘，上金所为 09-04。"
+            "运行日 09-06 是周日，国际与上金所均休市，无当日盘中数据。\n\n"
+            "材料充分，直接撰写报告。\n\n"
+            "# 金银市场早报（2026-09-06）\n\n"
+            "## 核心结论\n\n周日休市，当日无匹配快讯。\n\n"
+            "| 品种 | 收盘价 |\n|---|---|\n| 伦敦金 | 4430.96 |\n\n"
+            "> 说明：引用口径保持不变。"
+        )
+
+        cleaned = _strip_leading_process_text(raw)
+
+        self.assertTrue(cleaned.startswith("# 金银市场早报（2026-09-06）"))
+        self.assertNotIn("确认运行日", cleaned)
+        self.assertNotIn("材料充分，直接撰写报告", cleaned)
+        self.assertIn("| 品种 | 收盘价 |", cleaned)
+        self.assertIn("> 说明：引用口径保持不变。", cleaned)
+
     def test_cron_everyday_and_weekday(self):
         everyday = {"schedule_type": "cron", "schedule_value": "30 8 * * *"}
         now = datetime(2026, 8, 27, 9, 0, 0)  # Thursday

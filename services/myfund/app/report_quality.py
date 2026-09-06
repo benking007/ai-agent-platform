@@ -51,8 +51,18 @@ _INVALIDATION_RE = re.compile(
 _NEGATIVE_FACT_RE = re.compile(r"无变化|无风险|未触发|不存在|没有异常|毫无风险")
 _DECISIVE_RE = re.compile(r"已经确定|明确证明|可以确认|必然|保证|不存在|毫无风险")
 _PROCESS_PREAMBLE_RE = re.compile(
-    r"(?:^|[。！？\n])\s*(?:让我|我将|数据已确认|现在(?:我)?(?:开始)?撰写报告)|"
-    r"(?:^|\n)\s*(?:I\s+have\s+(?:confirmed|verified|checked)|Let\s+me|Key\s+facts?\s*:)",
+    r"(?:^|[。！？\n])\s*(?:"
+    r"让我|数据已确认|思考\s*[:：]|分析过程\s*[:：]|"
+    r"我将|我(?:会|需要|先|来|打算|准备)(?:确认|核对|整理|撰写|生成|写)|"
+    r"(?:现在|接下来|下面)(?:我)?(?:开始)?(?:确认|核对|整理|撰写|生成|写)|"
+    r"材料(?:已)?(?:足够|充分)[^。！？\n]{0,40}(?:成稿|撰写|写(?:这份|本份|本)?报告)|"
+    r"直接撰写报告"
+    r")|"
+    r"(?:^|\n)\s*(?:"
+    r"I\s+have\s+(?:confirmed|verified|checked)|Let\s+me|Key\s+facts?\s*:|"
+    r"Thinking\s*:|Analysis\s*:|Now\s+I\b|I\s+have\s+enough\b|"
+    r"(?:I|We)\s+(?:will|need|should|can)\b"
+    r")",
     re.IGNORECASE,
 )
 _LEAK_PATTERNS = (
@@ -212,6 +222,29 @@ def _text(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False, default=str)
     except (TypeError, ValueError, OverflowError):
         return str(value)
+
+
+def is_process_preamble_paragraph(value: Any) -> bool:
+    """Return whether a free-form paragraph narrates model work or decisions."""
+    return bool(_PROCESS_PREAMBLE_RE.search(_text(value).strip()))
+
+
+def strip_process_preamble_before_heading(report: Any) -> str:
+    """Strip a detected process preamble before the first Markdown heading.
+
+    The detector and publisher share this exact boundary: once process narration
+    is found anywhere in the unheaded prefix, the whole prefix is non-report
+    framing. Content from the first heading onward is returned byte-for-byte
+    apart from surrounding whitespace.
+    """
+    text = _text(report).strip()
+    first_heading = _HEADING_RE.search(text)
+    if first_heading is None or first_heading.start() == 0:
+        return text
+    leading = text[: first_heading.start()]
+    if not leading.strip() or not is_process_preamble_paragraph(leading):
+        return text
+    return text[first_heading.start() :].strip()
 
 
 def _items(value: Any, *, limit: int = 64) -> list[Any]:
@@ -762,8 +795,7 @@ def _score_leakage(report: str, accepted_materials: Any) -> tuple[float, list[st
     for label, pattern in _LEAK_PATTERNS:
         if pattern.search(report):
             warnings.append(f"internal_audit_leak:{label}")
-    leading = report[:600]
-    if _PROCESS_PREAMBLE_RE.search(leading):
+    if strip_process_preamble_before_heading(report) != report.strip():
         warnings.append("process_preamble")
     lowered = report.lower()
     for filename in _material_filenames(accepted_materials):
