@@ -143,6 +143,21 @@ class TestEventKinds(unittest.TestCase):
 
 
 class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
+    def test_default_chat_excludes_write_tools_but_explicit_list_authorizes(self):
+        default_names = {
+            item["function"]["name"]
+            for item in _tools_payload(None, role="invest")
+        }
+        self.assertIn("agim_now", default_names)
+        self.assertNotIn("memory_save", default_names)
+        explicit_names = {
+            item["function"]["name"]
+            for item in _tools_payload(["memory_save"], role="invest")
+        }
+        self.assertEqual(explicit_names, {"memory_save"})
+        self.assertEqual(TOOL_REGISTRY["memory_save"].access, "write")
+        self.assertEqual(TOOL_REGISTRY["memory_save"].credential_scope, "user")
+
     async def test_child_write_and_interaction_tools_denied_in_schema_and_handler(self):
         requested = ["data_index_search", *sorted(AUTOMATION_CHILD_DENIED_TOOLS)]
         allowlist = filter_executor_tools(requested)

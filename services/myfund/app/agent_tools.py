@@ -95,9 +95,24 @@ class ToolSpec:
     schema: dict
     handler: Callable[[dict], Awaitable[str]]
     icon: str = ""
+    access: str = "read"
+    external: bool = False
+    credential_scope: str | None = None
 
 
 TOOL_REGISTRY: dict[str, ToolSpec] = {}
+
+# Capability metadata is part of the registration contract.  Unlisted tools
+# are read-only by default; every state-changing or credentialed surface must
+# opt in here or in its dynamic MCP registration call.
+_TOOL_ACCESS_METADATA: dict[str, dict[str, Any]] = {
+    "memory_save": {"access": "write", "credential_scope": "user"},
+    "ask_user": {"access": "interaction"},
+    "propose_task": {"access": "interaction"},
+    "web_search": {"external": True},
+    "web_fetch": {"external": True},
+    "web_quote": {"external": True},
+}
 
 
 def _runtime_catalog_tool_contract(spec: ToolSpec) -> tuple[str, dict]:
@@ -2685,6 +2700,7 @@ async def register_user_data_mcp(*, db_path: str | None = None) -> bool:
                     _mcp_schema_for_llm(tool.get("inputSchema")),
                     _make_user_data_handler(raw_name),
                     "📌",
+                    credential_scope="user",
                 )
                 if name not in _user_data_mcp_names:
                     _user_data_mcp_names.append(name)
@@ -3012,6 +3028,9 @@ async def register_ifund_mcp() -> bool:
                     _mcp_schema_for_llm(tool.get("inputSchema")),
                     _make_ifund_handler(raw_name),
                     "🏦",
+                    access="write" if raw_name == "fund_ai_analyze" else "read",
+                    external=True,
+                    credential_scope="ifund",
                 )
                 if name not in _ifund_mcp_names:
                     _ifund_mcp_names.append(name)
@@ -3043,13 +3062,28 @@ def _reg(
     schema: dict,
     handler: Callable[[dict], Awaitable[str]],
     icon: str = "",
+    *,
+    access: str | None = None,
+    external: bool | None = None,
+    credential_scope: str | None = None,
 ) -> None:
+    metadata = _TOOL_ACCESS_METADATA.get(name, {})
+    resolved_access = str(access or metadata.get("access") or "read")
+    if resolved_access not in {"read", "write", "interaction"}:
+        raise ValueError(f"invalid tool access metadata: {name}={resolved_access}")
     TOOL_REGISTRY[name] = ToolSpec(
         name=name,
         description=description,
         schema=schema,
         handler=handler,
         icon=icon,
+        access=resolved_access,
+        external=bool(metadata.get("external") if external is None else external),
+        credential_scope=(
+            credential_scope
+            if credential_scope is not None
+            else metadata.get("credential_scope")
+        ),
     )
 
 

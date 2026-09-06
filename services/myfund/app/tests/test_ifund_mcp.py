@@ -308,6 +308,9 @@ class TestIfundMcpBridge(unittest.IsolatedAsyncioTestCase):
         self.assertIs(TOOL_REGISTRY["fund_nav"].handler, _h_fund_nav)
         self.assertNotIn("本地 iFund", TOOL_REGISTRY["fund_nav"].description)
         ai_spec = TOOL_REGISTRY["ifund_ai_analyze"]
+        self.assertEqual(ai_spec.access, "write")
+        self.assertTrue(ai_spec.external)
+        self.assertEqual(ai_spec.credential_scope, "ifund")
         self.assertIn("非只读", ai_spec.description)
         self.assertIn("自动化", ai_spec.description)
 

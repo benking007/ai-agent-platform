@@ -869,12 +869,38 @@ def _build_system_prompt(
     return text
 
 
-def _tools_payload(allowlist: list[str] | None) -> list[dict[str, Any]]:
+_DEFAULT_ROLE_TOOL_ACCESS = {
+    "invest": frozenset({"read", "interaction"}),
+    "executor": frozenset({"read"}),
+    "automation_child": frozenset({"read"}),
+    "automation_parent": frozenset({"read"}),
+    "creator": frozenset(),
+    "distill": frozenset(),
+    "summarize": frozenset(),
+    "judge": frozenset(),
+}
+
+
+def default_tool_allowlist(role: str) -> list[str]:
+    """Resolve a concrete least-privilege allowlist from tool metadata."""
+    allowed_access = _DEFAULT_ROLE_TOOL_ACCESS.get(role, frozenset())
+    return [
+        name
+        for name, spec in TOOL_REGISTRY.items()
+        if spec.access in allowed_access
+    ]
+
+
+def _tools_payload(
+    allowlist: list[str] | None,
+    *,
+    role: str = "invest",
+) -> list[dict[str, Any]]:
     if allowlist is not None and not allowlist:
         return []
     payload = openai_tools()
     if allowlist is None:
-        return payload
+        allowlist = default_tool_allowlist(role)
     allowed = set(allowlist)
     return [item for item in payload if item.get("function", {}).get("name") in allowed]
 
@@ -2282,6 +2308,7 @@ async def run_agent(
         tools_allowlist is None and role_key in NO_TOOLS_ROLES
     ):
         tools = []
+        tools_allowlist = []
     else:
         try:
             await _await_registered(
@@ -2303,7 +2330,15 @@ async def run_agent(
             )
         except (asyncio.TimeoutError, Exception):
             logger.debug("ifund MCP register skipped", exc_info=True)
-        tools = _tools_payload(tools_allowlist)
+        tools = _tools_payload(tools_allowlist, role=role_key)
+        # Handler authorization must use the exact same concrete names exposed
+        # in the schema.  This also prevents a model from guessing a hidden tool
+        # when the caller used the default metadata policy.
+        tools_allowlist = [
+            item["function"]["name"]
+            for item in tools
+            if item.get("function", {}).get("name")
+        ]
     # 显式传参优先；None 时按「model 表字段（可配）→ _output_cap 默认值」兜底，
     # 不让 chat_completion 收到 None（避免 API 端静默默认 4096）
     max_tokens = max_tokens if max_tokens is not None else _resolve_max_tokens(effective_key)
