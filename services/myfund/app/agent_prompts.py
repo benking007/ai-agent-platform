@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from .fin_data_catalog import render_catalog_prompt_context
+from .model_routing import resolve_model_route
 from .validation_contracts import CALCULATION_OPERATIONS, CLAIM_KINDS
 
 SERVICE_DIR = Path(__file__).resolve().parent.parent
@@ -53,17 +54,6 @@ INPUT_GATE_RE = re.compile(
     r"密码|密钥|验证码|\bsecret\b|\btoken\b|命令行|删掉|\brm\s|sudo|退钱|转帐|转账"
     r"|修改.{0,16}(配置|文件)|配置文件|执行.{0,24}(脚本|命令|python|bash|shell)"
     r"|python\s*脚本|写(入|到).{0,10}文件",
-    re.I,
-)
-
-BACKEND_NAME_BY_ALIAS = {
-    "pro": "deepseek-v4-pro",
-    "flash": "deepseek-v4-flash",
-    "vision": "deepseek-v4-flash-vision-exp",
-}
-THINKING_VARIANT = "high"
-VISION_MARKER_RE = re.compile(
-    r"\[图片附件[:：]|\.png\b|\.jpe?g\b|\.webp\b|!\[[^\]]*\]\s*[（(]",
     re.I,
 )
 
@@ -341,10 +331,17 @@ def automation_parent_prompt(stage: Optional[str]) -> str:
     return AUTOMATION_PARENT_PLAN_PROMPT
 
 
+class UnknownAgentRoleError(ValueError):
+    """An unregistered role must never inherit another role's permissions."""
+
+
 def canonicalize_role(role: Optional[str]) -> str:
-    """role 别名 → 标准名；未知回退 invest（对齐 AGENTS_ROLE_BY_INPUT || 'invest'）。"""
+    """role 别名 → 标准名；未知角色 fail-closed。"""
     key = str(role or "").strip().lower() or "default"
-    return AGENTS_ROLE_BY_INPUT.get(key, "invest")
+    resolved = AGENTS_ROLE_BY_INPUT.get(key)
+    if resolved is None:
+        raise UnknownAgentRoleError(f"未知 Agent 角色: {key}")
+    return resolved
 
 
 class AgentsConstraintsError(Exception):
@@ -402,7 +399,7 @@ def check_input_gate(text: str) -> dict:
 
 def gate_for_role(role: Optional[str], text: str) -> dict:
     """executor / summarize / judge 跳过门禁（输入为已批准任务或数据快照）。"""
-    r = str(role or "").strip().lower()
+    r = canonicalize_role(role)
     if r in SKIP_GATE_ROLES:
         return {"ok": True}
     return check_input_gate(text)
@@ -411,8 +408,8 @@ def gate_for_role(role: Optional[str], text: str) -> dict:
 def resolve_system_prompt(
     role: Optional[str], persona: Optional[str] = None, mode: Optional[str] = None
 ) -> str:
-    """creator / executor / summarize / judge / 缺省（投资问询）。未知 role 回退 INVEST。"""
-    r = str(role or "").strip().lower()
+    """creator / executor / summarize / judge / 缺省（投资问询）。"""
+    r = canonicalize_role(role)
     if r == "summarize":
         return SUMMARIZE_SYSTEM_PROMPT
     if r == "judge":
@@ -445,7 +442,7 @@ def resolve_system_prompt(
             f"{hard_rules_prefix}{load_agents_constraints('distill')}\n\n"
             f"{index_prefix}{DISTILL_SYSTEM_PROMPT}"
         )
-    is_invest = (not r) or r in ("default", "invest") or r not in AGENTS_ROLE_BY_INPUT
+    is_invest = r == "invest"
     persona_text = str(persona or "").strip() if is_invest else ""
     persona_prefix = f"{persona_text}\n\n" if persona_text else ""
     return (
@@ -454,30 +451,20 @@ def resolve_system_prompt(
     )
 
 
-def prompt_has_vision_marker(prompt: str) -> bool:
-    return bool(VISION_MARKER_RE.search(str(prompt or "")))
-
-
 def resolve_backend_alias(requested: Optional[str], prompt: str) -> str:
-    raw = str(requested or "auto").strip().lower()
-    if raw in ("pro", "flash", "vision"):
-        return raw
-    return "vision" if prompt_has_vision_marker(prompt) else "flash"
+    return resolve_model_route(requested, prompt=prompt).key
 
 
 def resolve_ask_model(requested: Optional[str], prompt: str) -> dict:
-    requested_norm = str(requested or "auto").strip().lower() or "auto"
-    if requested_norm not in ("pro", "flash", "vision", "auto"):
-        requested_norm = "auto"
-    alias = resolve_backend_alias(requested_norm, prompt)
+    route = resolve_model_route(requested, prompt=prompt)
     return {
-        "requested": requested_norm,
-        "alias": alias,
-        "backend": BACKEND_NAME_BY_ALIAS[alias],
-        "thinkingLevel": THINKING_VARIANT,
-        "variant": THINKING_VARIANT,
-        "stepReflect": True,
-        "hasVision": prompt_has_vision_marker(prompt),
+        "requested": route.requested,
+        "alias": route.key,
+        "backend": route.backend,
+        "thinkingLevel": route.thinking_level,
+        "variant": route.thinking_level,
+        "stepReflect": route.step_reflect,
+        "hasVision": route.has_vision,
     }
 
 

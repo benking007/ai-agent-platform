@@ -56,6 +56,11 @@ from .db import (
     insert_chat_job,
 )
 from .jobs import JobOutcome, publish_job_progress
+from .model_routing import (
+    is_enabled_model,
+    normalize_model_reference,
+    resolve_model_route,
+)
 from .orchestration_core import (
     AdaptiveResearchDecision,
     decide_adaptive_research,
@@ -95,7 +100,7 @@ class ChatIn(BaseModel):
     model: str = Field(
         default="auto",
         max_length=64,
-        description="支持内建分层模型及 model 表中的任意 key/backend；auto=有图片标记则 vision 否则 flash",
+        description="支持 model 表中的任意 key/backend；auto=表默认模型，图片内容使用配置的视觉模型",
     )
     symbols: Optional[List[str]] = Field(
         default=None,
@@ -153,9 +158,6 @@ def format_ask_user_reply(answer: str, extra: str = "") -> str:
         return f"{wrapped}\n{extra_text}"
     return wrapped
 
-
-CHAT_MODELS = frozenset({"pro", "flash", "auto"})
-CHAT_BACKENDS = frozenset({"pro", "flash", "auto", "vision"})
 
 # ``re.ASCII`` makes ``\b`` treat the Chinese task text after ``@auto`` as a
 # boundary too, while still rejecting ASCII identifiers such as ``@autonomous``.
@@ -302,21 +304,13 @@ def parse_auto_command(prompt: str) -> tuple[str, Optional[str]]:
 
 
 def normalize_chat_model(model: Optional[str]) -> str:
-    """前端/API 分层：支持内建别名及 model 表中的任意 key/backend。"""
-    raw = str(model or "").strip()
-    if not raw:
-        return "auto"
-    lowered = raw.lower()
-    return lowered if lowered in CHAT_MODELS else raw
+    """前端/API 分层：auto 或 model 表中的任意 key/backend。"""
+    return normalize_model_reference(model)
 
 
 def normalize_backend(model: Optional[str]) -> str:
-    """已解析后端别名：支持内建别名及 model 表中的任意 key/backend。"""
-    raw = str(model or "").strip()
-    if not raw:
-        return "auto"
-    lowered = raw.lower()
-    return lowered if lowered in CHAT_BACKENDS else raw
+    """兼容旧调用；规范化由统一路由策略完成。"""
+    return normalize_model_reference(model)
 
 
 def resolve_effective_model(
@@ -325,12 +319,11 @@ def resolve_effective_model(
     attachments=None,
     user_id: Optional[int] = None,
 ) -> str:
-    """消息含图片附件（id 或 [图片附件：] 标记）时强制 vision，覆盖显式 pro/flash。"""
-    if attachments_have_image(attachments, user_id) or message_has_image_marker(
-        message
-    ):
-        return "vision"
-    return normalize_chat_model(model)
+    """显式模型优先；仅 auto 根据图片内容升级到已配置 vision 模型。"""
+    has_image = attachments_have_image(
+        attachments, user_id
+    ) or message_has_image_marker(message)
+    return resolve_model_route(model, has_vision=has_image, prompt=message).key
 
 
 class ChatSessionPatch(BaseModel):
@@ -593,7 +586,11 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     prompt += _template_schedule_confirmation(auto_meta)
     if symbols:
         prompt += f"\n\n关联标的: {', '.join(symbols)}"
-    runtime_key = "flash" if model == "auto" else model
+    runtime_key = resolve_model_route(
+        model,
+        has_vision=bool(image_paths),
+        prompt=message,
+    ).key
     resolved_mode = str(mode or "").strip().lower()
     # Normal chat enters ADAPTIVE. Private/internal callers may still force a
     # concrete legacy route through ``mode`` during the migration.
@@ -1754,7 +1751,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     chat_model = resolve_effective_model(
         body.model, stored_message, att_payload, user_id=user["id"]
     )
-    if chat_model.strip().lower() not in CHAT_BACKENDS:
+    if not is_enabled_model(chat_model):
         from .llm import LLMError, _load_model
 
         try:

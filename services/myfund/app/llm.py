@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """DeepSeek openai-compat 客户端：读 model 表，直连 /chat/completions。
 
-P1 地基模块，不接入 chat.py。配置全部来自 model 表（key 为别名 pro/flash/vision，
-backend 为上游模型名如 deepseek-v4-pro）。
+配置全部来自 model 表（key 为调用别名，backend 为上游模型名）。
 """
 
 from __future__ import annotations
@@ -19,10 +18,10 @@ import httpx
 
 from .agent_prompts import canonicalize_role
 from .db import get_conn
+from .model_routing import resolve_default_backend, thinking_policy
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_TIMEOUT_SEC = 60.0
 
 # extra_config 中由本模块接管的 openai 顶层键（其余原样透传）
@@ -46,10 +45,7 @@ _CONTROLLED_KEYS = frozenset(
 # 不得改 agent_runtime：chat_completion 可显式传 role；未传时从 system 文案推断。
 _THINKING_DISABLED: dict[str, Any] = {"type": "disabled"}
 _THINKING_ENABLED: dict[str, Any] = {"type": "enabled"}
-_REASONING_EFFORTS = frozenset({"low", "high", "max"})
 _GLM_MAX_TOKENS = 131_072
-# invest 保留思考；执行/创建/提炼/摘要/判定关闭，避免思考链吃满预算或超时。
-ROLE_THINKING_ON = frozenset({"invest"})
 _ROLE_MARKERS: tuple[tuple[str, str], ...] = (
     ("executor", "—— 自动化执行器（硬性约束）——"),
     ("distill", "—— 产物提炼器（硬性约束）——"),
@@ -249,14 +245,26 @@ def thinking_for_role(
     glm = _is_glm(row or {})
     if not (role or "").strip():
         return {} if glm else {"thinking": dict(_THINKING_DISABLED)}
+    policy = thinking_policy()
     key = canonicalize_role(role)
-    if key in ROLE_THINKING_ON:
+    enabled_roles = frozenset(str(item) for item in policy.get("enabled_roles", []))
+    if key in enabled_roles:
         out: dict[str, Any] = {"thinking": dict(_THINKING_ENABLED)}
         level = (thinking_level or "").strip().lower()
-        if level in _REASONING_EFFORTS:
+        reasoning_efforts = frozenset(
+            str(item) for item in policy.get("reasoning_efforts", [])
+        )
+        if level in reasoning_efforts:
             out["reasoning_effort"] = level
         return out
-    return {} if glm else {"thinking": dict(_THINKING_DISABLED)}
+    default_mode = str(policy.get("default") or "disabled").strip().lower()
+    if glm:
+        return {}
+    return {
+        "thinking": dict(
+            _THINKING_ENABLED if default_mode == "enabled" else _THINKING_DISABLED
+        )
+    }
 
 
 def _apply_thinking(
@@ -309,7 +317,9 @@ def _load_model(backend_key: str) -> dict[str, Any]:
     api_key = str(row["api_key"] or "").strip()
     if not api_key:
         raise LLMError(f"模型 {row['key']} 未配置 api_key", status_code=503)
-    base_url = str(row["base_url"] or "").strip().rstrip("/") or DEFAULT_BASE_URL
+    base_url = str(row["base_url"] or "").strip().rstrip("/")
+    if not base_url:
+        raise LLMError(f"模型 {row['key']} 未配置 base_url", status_code=503)
     timeout = _as_float(row["timeout_sec"])
     if timeout is None or timeout <= 0:
         timeout = DEFAULT_TIMEOUT_SEC
@@ -331,23 +341,6 @@ def _load_model(backend_key: str) -> dict[str, Any]:
         "enabled": row["enabled"],
         "is_default": row["is_default"],
     }
-
-
-def resolve_default_backend(fallback: str = "flash") -> str:
-    """返回 model 表启用的 default alias；表不可用/无默认行时回落 flash。"""
-    safe_fallback = (fallback or "flash").strip() or "flash"
-    try:
-        with get_conn() as conn:
-            row = conn.execute(
-                "SELECT `key` AS model_key FROM model "
-                "WHERE enabled = 1 AND is_default = 1 "
-                "ORDER BY sort_order, id LIMIT 1"
-            ).fetchone()
-        if row is not None and str(row["model_key"] or "").strip():
-            return str(row["model_key"]).strip()
-    except Exception:  # noqa: BLE001 - 启动早期/旧测试库允许安全回落
-        logger.warning("resolve default model failed; fallback=%s", safe_fallback)
-    return safe_fallback
 
 
 def resolve_model_timeout_sec(backend_key: str, fallback: float = 60.0) -> float:

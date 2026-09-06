@@ -13,84 +13,12 @@ from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from .auth import get_current_user
 from .db import get_conn
+from .model_routing import default_model_catalog
 from .templates import get_admin_user
 
 router = APIRouter(prefix="/api/models", tags=["models"])
 
-DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
-
-# DeepSeek v4 系列最大上下文 384K = 393216 tokens；max_tokens 预设统一用此值，
-# 生产以 model 表（后台可配）为准，此处仅作新环境建表兜底。
-DEFAULT_MAX_TOKENS = 393216
-
-DEFAULT_MODELS = (
-    {
-        "id": 1,
-        "key": "flash",
-        "name": "DeepSeek Flash",
-        "backend": "deepseek-v4-flash",
-        "provider": "deepseek",
-        "base_url": DEFAULT_BASE_URL,
-        "api_key_masked": "",
-        "timeout_sec": 60,
-        "max_tokens": DEFAULT_MAX_TOKENS,
-        "temperature": 0.2,
-        "top_p": 0.9,
-        "seed": 42,
-        "extra_config": "{}",
-        "price_per_1k_input": 1,
-        "price_per_1k_output": 2,
-        "thinking_level": "high",
-        "step_reflect": True,
-        "enabled": True,
-        "sort_order": 0,
-        "is_default": True,
-    },
-    {
-        "id": 2,
-        "key": "pro",
-        "name": "DeepSeek Pro",
-        "backend": "deepseek-v4-pro",
-        "provider": "deepseek",
-        "base_url": DEFAULT_BASE_URL,
-        "api_key_masked": "",
-        "timeout_sec": 60,
-        "max_tokens": DEFAULT_MAX_TOKENS,
-        "temperature": 0.3,
-        "top_p": 0.9,
-        "seed": 42,
-        "extra_config": "{}",
-        "price_per_1k_input": 1,
-        "price_per_1k_output": 2,
-        "thinking_level": "high",
-        "step_reflect": True,
-        "enabled": True,
-        "sort_order": 1,
-        "is_default": False,
-    },
-    {
-        "id": 3,
-        "key": "vision",
-        "name": "DeepSeek Vision",
-        "backend": "deepseek-v4-flash-vision-exp",
-        "provider": "deepseek",
-        "base_url": DEFAULT_BASE_URL,
-        "api_key_masked": "",
-        "timeout_sec": 60,
-        "max_tokens": DEFAULT_MAX_TOKENS,
-        "temperature": 0.2,
-        "top_p": 0.9,
-        "seed": 42,
-        "extra_config": "{}",
-        "price_per_1k_input": 1,
-        "price_per_1k_output": 2,
-        "thinking_level": "high",
-        "step_reflect": True,
-        "enabled": True,
-        "sort_order": 2,
-        "is_default": False,
-    },
-)
+DEFAULT_MODELS = default_model_catalog()
 
 
 class ModelCreate(BaseModel):

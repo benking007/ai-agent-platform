@@ -890,24 +890,12 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(captured), 2)
         self.assertIn("长度限制被截断", captured[1][-1]["content"])
 
-    async def test_unknown_role_falls_back_to_invest(self):
-        async def fake_chat(_backend_key, messages, **_kwargs):
-            return _answer_resp("## 结论\n回退 invest")
-
-        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+    async def test_unknown_role_fails_closed(self):
+        with patch("app.agent_runtime.chat_completion") as fake_chat:
             result = await run_agent("pro", "hi", role="nonexistent")
-        self.assertIsNone(result.error)
-        self.assertEqual(result.answer, "## 结论\n回退 invest")
-        system = None
-
-        async def capture(backend_key, messages, **kwargs):
-            nonlocal system
-            system = messages[0]["content"]
-            return _answer_resp("## 结论\nok")
-
-        with patch("app.agent_runtime.chat_completion", side_effect=capture):
-            await run_agent("pro", "现在几点", role="nonexistent")
-        self.assertIn("投资问询人设", system)
+        fake_chat.assert_not_called()
+        self.assertEqual(result.finish_reason, "role")
+        self.assertIn("未知 Agent 角色", result.error or "")
 
     async def test_input_gate_denied(self):
         with patch("app.agent_runtime.chat_completion") as mocked:
@@ -928,7 +916,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
             result = await run_agent(
-                "pro",
+                "auto",
                 "帮我看 [图片附件：/tmp/chart.png]",
                 role="executor",
             )
@@ -955,7 +943,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
             patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
         ):
             result = await run_agent(
-                "flash",
+                "auto",
                 f"帮我看 [图片附件：{tmp}]",
                 role="executor",
                 image_paths=[str(tmp)],

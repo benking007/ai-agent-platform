@@ -180,9 +180,9 @@ class ModelAndBudgetTests(unittest.TestCase):
         conn.execute(
             "INSERT INTO model VALUES (1, 'configured-default', 1, 1, 0)"
         )
-        with patch("app.llm.get_conn", return_value=nullcontext(conn)):
+        with patch("app.db.get_conn", return_value=nullcontext(conn)):
             self.assertEqual(resolve_default_backend(), "configured-default")
-        with patch("app.llm.get_conn", side_effect=RuntimeError("no table")):
+        with patch("app.db.get_conn", side_effect=RuntimeError("no table")):
             self.assertEqual(resolve_default_backend(), "flash")
         conn.close()
 

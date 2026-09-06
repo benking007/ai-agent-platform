@@ -20,6 +20,7 @@ from . import config
 from .agent_prompts import (
     NO_TOOLS_ROLES,
     AgentsConstraintsError,
+    UnknownAgentRoleError,
     canonicalize_role,
     clean_answer,
     gate_for_role,
@@ -40,6 +41,7 @@ from .automation_policy import (
     report_writer_tools_for,
 )
 from .llm import LLMError, chat_completion
+from .model_routing import resolve_model_route
 from .orchestration_core import billable_input_tokens, strip_unparsed_tool_call_xml
 
 logger = logging.getLogger(__name__)
@@ -403,7 +405,6 @@ def build_deterministic_chat_summary(
     return "\n".join(lines).strip()
 
 
-_IMAGE_MARKER_RE = re.compile(r"\[图片附件[:：]")
 _IMAGE_PATH_RE = re.compile(r"\[图片附件[:：]\s*([^\]\n]+)\]")
 _IMAGE_MIME = {
     ".png": "image/png",
@@ -2199,9 +2200,24 @@ async def run_agent(
     usage = _empty_usage()
     tool_names: list[str] = []
     structured_emits: list[str] = []
-    role_key = canonicalize_role(role)
-    effective_key = (backend_key or "pro").strip() or "pro"
     resolved_images = extract_image_paths(user_prompt, image_paths)
+
+    try:
+        role_key = canonicalize_role(role)
+    except UnknownAgentRoleError as exc:
+        return _failed_result(
+            events,
+            usage,
+            tool_names,
+            str(exc),
+            "role",
+            on_event=on_event,
+        )
+    effective_key = resolve_model_route(
+        backend_key,
+        has_vision=bool(resolved_images),
+        prompt=user_prompt,
+    ).key
 
     try:
         _prepare_orchestration_context(role_key, context)
@@ -2246,9 +2262,6 @@ async def run_agent(
             if name != "read_child_result"
             and name not in AUTOMATION_CHILD_DENIED_TOOLS
         ]
-
-    if resolved_images or _IMAGE_MARKER_RE.search(user_prompt or ""):
-        effective_key = "vision"
 
     gate = gate_for_role(role_key, user_prompt)
     if not gate.get("ok"):

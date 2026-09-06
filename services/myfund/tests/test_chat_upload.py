@@ -102,13 +102,13 @@ class UploadHelperTest(unittest.TestCase):
         self.assertIn("名称:readme.txt", prompt)
         self.assertTrue(prompt.startswith("图上有什么"))
 
-    def test_force_vision_overrides_pro(self):
+    def test_explicit_model_wins_and_auto_upgrades_to_vision(self):
         img = save_bytes(PNG_1X1, "v.png", None, 1)
         marker = f"[图片附件：{Path(_uploads) / '1' / (img['id'] + '.png')}]"
-        self.assertEqual(resolve_effective_model("pro", marker), "vision")
+        self.assertEqual(resolve_effective_model("pro", marker), "pro")
         self.assertEqual(
             resolve_effective_model(
-                "flash", "看图", [{"id": img["id"], "kind": "image"}], user_id=1
+                "auto", "看图", [{"id": img["id"], "kind": "image"}], user_id=1
             ),
             "vision",
         )
@@ -213,7 +213,7 @@ class UploadApiTest(unittest.TestCase):
                 headers=self.headers,
                 json={
                     "message": "图上有什么",
-                    "model": "pro",
+                    "model": "auto",
                     "attachments": [{"id": file_id, "kind": "image", "name": "ui.png"}],
                 },
             )

@@ -30,6 +30,7 @@ from app.chat import (  # noqa: E402
     _extract_model_from_log,
     _extract_payload_from_log,
     normalize_chat_model,
+    resolve_effective_model,
 )
 from app.main import app  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -82,7 +83,7 @@ class AskModelResolveTest(unittest.TestCase):
         self.assertEqual(r["alias"], "vision")
         self.assertEqual(r["backend"], "deepseek-v4-flash-vision-exp")
 
-    def test_auto_plain_is_flash(self):
+    def test_auto_plain_uses_configured_default(self):
         r = _resolve("auto", "分析下600519")
         self.assertEqual(r["alias"], "flash")
         self.assertEqual(r["backend"], "deepseek-v4-flash")
@@ -102,6 +103,12 @@ class AskModelResolveTest(unittest.TestCase):
         r = _resolve("flash", "[图片附件：/tmp/a.jpg] 描述一下")
         self.assertEqual(r["alias"], "flash")
         self.assertEqual(r["backend"], "deepseek-v4-flash")
+
+    def test_chat_and_prompt_policy_share_explicit_model_semantics(self):
+        marker = "[图片附件：/tmp/a.jpg] 描述一下"
+        self.assertEqual(resolve_effective_model("pro", marker), "pro")
+        self.assertEqual(resolve_effective_model("auto", marker), "vision")
+        self.assertEqual(_resolve("pro", marker)["alias"], "pro")
 
     def test_resolve_only_pro(self):
         payload = _resolve("pro", "分析下600519")
@@ -223,8 +230,8 @@ class ChatApiModelTest(unittest.TestCase):
                 json={"message": "分析下600519"},
             )
             self.assertEqual(auto.status_code, 202, auto.text)
-            self.assertEqual(auto.json()["model"], "auto")
-            self.assertEqual(captured["model"], "auto")
+            self.assertEqual(auto.json()["model"], "flash")
+            self.assertEqual(captured["model"], "flash")
 
             pro = self.client.post(
                 "/api/chat",

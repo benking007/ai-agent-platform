@@ -1,0 +1,79 @@
+{
+  "routing": {
+    "fallback_default_key": "flash",
+    "vision_model_key": "vision"
+  },
+  "thinking": {
+    "default": "disabled",
+    "enabled_roles": ["invest"],
+    "reasoning_efforts": ["low", "high", "max"]
+  },
+  "models": [
+    {
+      "id": 1,
+      "key": "flash",
+      "name": "DeepSeek Flash",
+      "backend": "deepseek-v4-flash",
+      "provider": "deepseek",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key_masked": "",
+      "timeout_sec": 60,
+      "max_tokens": 393216,
+      "temperature": 0.2,
+      "top_p": 0.9,
+      "seed": 42,
+      "extra_config": "{}",
+      "price_per_1k_input": 1,
+      "price_per_1k_output": 2,
+      "thinking_level": "high",
+      "step_reflect": true,
+      "enabled": true,
+      "sort_order": 0,
+      "is_default": true
+    },
+    {
+      "id": 2,
+      "key": "pro",
+      "name": "DeepSeek Pro",
+      "backend": "deepseek-v4-pro",
+      "provider": "deepseek",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key_masked": "",
+      "timeout_sec": 60,
+      "max_tokens": 393216,
+      "temperature": 0.3,
+      "top_p": 0.9,
+      "seed": 42,
+      "extra_config": "{}",
+      "price_per_1k_input": 1,
+      "price_per_1k_output": 2,
+      "thinking_level": "high",
+      "step_reflect": true,
+      "enabled": true,
+      "sort_order": 1,
+      "is_default": false
+    },
+    {
+      "id": 3,
+      "key": "vision",
+      "name": "DeepSeek Vision",
+      "backend": "deepseek-v4-flash-vision-exp",
+      "provider": "deepseek",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key_masked": "",
+      "timeout_sec": 60,
+      "max_tokens": 393216,
+      "temperature": 0.2,
+      "top_p": 0.9,
+      "seed": 42,
+      "extra_config": "{}",
+      "price_per_1k_input": 1,
+      "price_per_1k_output": 2,
+      "thinking_level": "high",
+      "step_reflect": true,
+      "enabled": true,
+      "sort_order": 2,
+      "is_default": false
+    }
+  ]
+}
