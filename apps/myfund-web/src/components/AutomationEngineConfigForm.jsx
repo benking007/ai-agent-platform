@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { automationAdminApi, modelsApi } from '../api/client.js';
 import {
   AUTOMATION_ENGINE_NUMBER_FIELDS,
+  AUTOMATION_WAVE_PROFILE_FIELDS,
   automationConfigPayload,
   enabledModelItems,
   validateAutomationNumberFields,
@@ -19,7 +20,9 @@ export function AutomationEngineConfigFields({
   const { t } = useTranslation();
   return (
     <div className="automation-engine-grid">
-      {AUTOMATION_ENGINE_NUMBER_FIELDS.map(({ key, labelKey, hintKey, min, max }) => (
+      {AUTOMATION_ENGINE_NUMBER_FIELDS.map(({
+        key, labelKey, hintKey, min, max, integer = true, step = 1,
+      }) => (
         <label key={key} className="automation-engine-field">
           <span className="field-label">{t(labelKey)}</span>
           <input
@@ -27,7 +30,7 @@ export function AutomationEngineConfigFields({
             type="number"
             min={min}
             max={max}
-            step="1"
+            step={step}
             value={form[key] ?? ''}
             disabled={saving}
             aria-invalid={Boolean(fieldErrors[key])}
@@ -35,10 +38,58 @@ export function AutomationEngineConfigFields({
           />
           {hintKey && <small className="ntf-hint">{t(hintKey)}</small>}
           <small className={fieldErrors[key] ? 'ntf-field-error' : 'ntf-hint'}>
-            {fieldErrors[key] || t('settings.automationIntegerRangeHint', { min, max })}
+            {fieldErrors[key] || t(
+              integer
+                ? 'settings.automationIntegerRangeHint'
+                : 'settings.automationNumberRangeHint',
+              { min, max },
+            )}
           </small>
         </label>
       ))}
+      {AUTOMATION_WAVE_PROFILE_FIELDS.map(({ depth, key, labelKey, min, max }) => {
+        const errorKey = `wave_profile.${depth}.${key}`;
+        return (
+          <label key={errorKey} className="automation-engine-field">
+            <span className="field-label">{t(labelKey)}</span>
+            <input
+              className="input"
+              type="number"
+              min={min}
+              max={max}
+              step="1"
+              value={form.wave_profile?.[depth]?.[key] ?? ''}
+              disabled={saving}
+              aria-invalid={Boolean(fieldErrors[errorKey])}
+              onChange={(event) => onFieldChange('wave_profile', {
+                ...(form.wave_profile || {}),
+                [depth]: {
+                  ...(form.wave_profile?.[depth] || {}),
+                  [key]: event.target.value,
+                },
+              })}
+            />
+            <small className={fieldErrors[errorKey] ? 'ntf-field-error' : 'ntf-hint'}>
+              {fieldErrors[errorKey]
+                || t('settings.automationIntegerRangeHint', { min, max })}
+            </small>
+          </label>
+        );
+      })}
+      <label className="automation-engine-field">
+        <span className="field-label">{t('settings.qualityToOutcome')}</span>
+        <span className="switch ntf-toggle">
+          <input
+            type="checkbox"
+            checked={form.quality_to_outcome !== false}
+            disabled={saving}
+            aria-label={t('settings.qualityToOutcome')}
+            onChange={(event) => onFieldChange('quality_to_outcome', event.target.checked)}
+          />
+          <span className="switch-slider" />
+        </span>
+        <small className="ntf-hint">{t('settings.qualityToOutcomeHint')}</small>
+      </label>
       <label className="automation-engine-field">
         <span className="field-label">{t('settings.automationDefaultModel')}</span>
         <select

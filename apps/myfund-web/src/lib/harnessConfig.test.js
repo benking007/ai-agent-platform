@@ -60,6 +60,11 @@ describe('Harness configuration helpers', () => {
     const form = Object.fromEntries(
       AUTOMATION_ENGINE_NUMBER_FIELDS.map(({ key, min }) => [key, String(min)]),
     );
+    form.wave_profile = {
+      focused: { initial_child_count: '1', max_waves: '1', max_followup_children: '0' },
+      comprehensive: { initial_child_count: '1', max_waves: '1', max_followup_children: '0' },
+    };
+    form.quality_to_outcome = false;
     form.child_timeout_hard = '45';
     form.child_timeout_soft = '30';
     form.wall_timeout_sec = '300';
@@ -69,6 +74,8 @@ describe('Harness configuration helpers', () => {
     assert.deepEqual(validateAutomationNumberFields(form, t), {});
     const payload = automationConfigPayload(form);
     assert.equal(payload.child_max_rounds, 4);
+    assert.equal(payload.wave_profile.comprehensive.initial_child_count, 1);
+    assert.equal(payload.quality_to_outcome, false);
     assert.equal(payload.default_model_alias, null);
   });
 });

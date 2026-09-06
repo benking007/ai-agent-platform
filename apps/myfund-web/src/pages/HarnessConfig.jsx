@@ -145,6 +145,11 @@ export default function HarnessConfig() {
     const { errors, values } = validateChatGateForm(
       chatForm,
       (min, max) => t('admin.chatGateRangeError', { min, max }),
+      {
+        inputBudget: t('admin.chatInputBudgetOrderError'),
+        outputBudget: t('admin.chatOutputBudgetOrderError'),
+        childTimeout: t('admin.chatChildTimeoutOrderError'),
+      },
     );
     if (Object.keys(errors).length) {
       setChatFieldErrors(errors);
