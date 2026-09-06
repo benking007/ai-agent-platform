@@ -18,6 +18,7 @@ from app.agent_prompts import (
     AUTOMATION_PARENT_SYNTHESIS_PROMPT,
     DISTILL_SYSTEM_PROMPT,
     EXECUTOR_SYSTEM_PROMPT,
+    ORCHESTRATED_RESEARCH_EXECUTOR_PROMPT,
 )
 from app.agent_prompt_templates import DEFAULT_ANALYSIS_TEMPLATE
 from app.automation_config import AutomationEngineConfig
@@ -212,6 +213,47 @@ class OrchestratorTests(unittest.TestCase):
             "confidence 对 inference 表示判断置信度", AUTOMATION_CHILD_SYSTEM_PROMPT
         )
         self.assertIn("反模式", AUTOMATION_PARENT_SYNTHESIS_PROMPT)
+
+    def test_news_dual_source_hard_rule_is_shared_by_chat_and_child(self):
+        for prompt in (
+            EXECUTOR_SYSTEM_PROMPT,
+            ORCHESTRATED_RESEARCH_EXECUTOR_PROMPT,
+            AUTOMATION_CHILD_SYSTEM_PROMPT,
+        ):
+            with self.subTest(prompt=prompt[:40]):
+                self.assertIn("先用 news", prompt)
+                self.assertIn("无论内部源是否有结果", prompt)
+                self.assertIn("web_search", prompt)
+        self.assertIn("fin_data_catalog → fin_data_query", AUTOMATION_CHILD_SYSTEM_PROMPT)
+
+    def test_gate_retries_empty_news_conclusion_without_web_evidence(self):
+        result = self._result(
+            round_no=1,
+            child_no=1,
+            status="success",
+            required=["运行日当天有哪些金银新闻？"],
+        )
+        result["summary"] = "内部新闻源停滞，当日无金银新闻"
+        child_root = Path(result["_child_root"])
+        result = _write_child_result(child_root, result)
+
+        gate = deterministic_gate([result], round_no=1, run_root=self.root)
+
+        self.assertFalse(gate["pass"])
+        self.assertEqual(gate["recommended_action"], "retry")
+        web_gap = next(
+            item
+            for item in gate["unresolved_gaps"]
+            if "web_search/web" in item["description"]
+        )
+        self.assertTrue(web_gap["retryable"])
+
+        web_evidence = child_root / "derived" / "tool_outputs" / "0002_web_search.json"
+        web_evidence.write_text('{"source":"https://example.test/news"}', encoding="utf-8")
+        _register_child_file(child_root, web_evidence, source="tool_result")
+        result = _write_child_result(child_root, result)
+        gate_with_web = deterministic_gate([result], round_no=1, run_root=self.root)
+        self.assertTrue(gate_with_web["pass"])
 
     def test_task_draft_drives_completion_plan_and_report_contract(self):
         prompt = json.dumps(

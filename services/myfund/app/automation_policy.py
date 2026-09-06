@@ -181,6 +181,46 @@ AUTOMATION_FRESHNESS_DAYS = {
     "financial": 180.0,
 }
 
+_NEWS_DIMENSION_RE = re.compile(r"新闻|资讯|快讯|消息|\bnews\b", re.IGNORECASE)
+_EMPTY_NEWS_CONCLUSION_RE = re.compile(
+    r"(?:当日|当天|今日|本日)?(?:暂无|未有|没有|无)(?:[^。；;\n]{0,24})"
+    r"(?:新闻|资讯|快讯|消息)|"
+    r"(?:新闻|资讯|快讯|消息)(?:[^。；;\n]{0,24})"
+    r"(?:暂无|未有|没有|为空|无匹配|无结果)",
+    re.IGNORECASE,
+)
+_WEB_NEWS_EVIDENCE_RE = re.compile(
+    r"web_search|\bweb\b|https?://|外部新闻|公开网页", re.IGNORECASE
+)
+
+
+def is_news_dimension(value: Any) -> bool:
+    """Return whether a required dimension asks for news-like evidence."""
+    return bool(_NEWS_DIMENSION_RE.search(str(value or "")))
+
+
+def news_empty_conclusion_lacks_web_evidence(
+    required_dimensions: Any,
+    conclusion: Any,
+    evidence_sources: Any,
+) -> bool:
+    """Enforce F1: an empty-news conclusion needs explicit public-web evidence."""
+    dimensions = (
+        required_dimensions
+        if isinstance(required_dimensions, (list, tuple, set, frozenset))
+        else [required_dimensions]
+    )
+    if not any(is_news_dimension(item) for item in dimensions):
+        return False
+    if not _EMPTY_NEWS_CONCLUSION_RE.search(str(conclusion or "")):
+        return False
+    sources = (
+        evidence_sources
+        if isinstance(evidence_sources, (list, tuple, set, frozenset))
+        else [evidence_sources]
+    )
+    return not any(_WEB_NEWS_EVIDENCE_RE.search(str(item or "")) for item in sources)
+
 
 def child_tools_for(tool_groups: Mapping[str, Any] | None = None) -> list[str]:
     """Return the DB-filtered all-readonly, parent-tool-free worker allowlist."""

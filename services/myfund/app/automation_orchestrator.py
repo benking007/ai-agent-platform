@@ -42,6 +42,8 @@ from .automation_policy import (
     AUTOMATION_PARENT_PLAN_TOOLS,
     AUTOMATION_PARENT_RESULT_TOOLS,
     child_tools_for,
+    is_news_dimension,
+    news_empty_conclusion_lacks_web_evidence,
     report_writer_tools_for,
 )
 from .orchestration_core import (
@@ -1899,6 +1901,44 @@ def _registered_evidence_paths(child_root: Path) -> set[str]:
     return result
 
 
+def _child_evidence_sources(
+    child_root: Path | None, facts: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """Collect trusted source markers from registered child evidence."""
+    sources: list[str] = []
+    for fact in facts:
+        sources.extend(
+            [str(fact.get("source_type") or ""), str(fact.get("evidence_path") or "")]
+        )
+    if child_root is None:
+        return sources
+    manifest = _read_json(child_root / "manifest.json", {})
+    files = manifest.get("files") if isinstance(manifest, Mapping) else {}
+    entries = files.get("derived") if isinstance(files, Mapping) else []
+    for entry in entries or []:
+        if not isinstance(entry, Mapping):
+            continue
+        path = str(entry.get("path") or "")
+        candidate = _safe_relative(child_root, path)
+        if not path or candidate is None or not candidate.is_file():
+            continue
+        sources.extend(
+            [
+                path,
+                str(entry.get("tool") or ""),
+                str(entry.get("source") or ""),
+            ]
+        )
+        # news may transparently fall back to web_search; preserve that marker
+        # even though the persisted filename still names the outer news tool.
+        if str(entry.get("tool") or "") == "news":
+            try:
+                sources.append(candidate.read_text(encoding="utf-8", errors="replace")[:8192])
+            except OSError:
+                pass
+    return sources
+
+
 def _lookup_locator(data: Any, locator: str) -> Any:
     text = str(locator or "").strip()
     if not text:
@@ -2650,6 +2690,36 @@ def _deterministic_gate_impl(
         required = set(coverage_assessment.required_dimensions)
         covered = set(coverage_assessment.covered_dimensions)
         missing = set(coverage_assessment.missing_dimensions)
+        conclusion_text = "\n".join(
+            [
+                str(result.get("summary") or ""),
+                *(str(item.get("statement") or item.get("fact") or "") for item in valid_facts),
+                *(str(item.get("description") or "") for item in gaps if isinstance(item, Mapping)),
+            ]
+        )
+        if news_empty_conclusion_lacks_web_evidence(
+            required,
+            conclusion_text,
+            _child_evidence_sources(child_root, valid_facts),
+        ):
+            news_dimension = next(
+                (item for item in sorted(required) if is_news_dimension(item)),
+                "运行日当日新闻",
+            )
+            gid = _gap_id(current_round, "news:web_evidence")
+            if gid not in already_completed_gaps:
+                unresolved[gid] = {
+                    "gap_id": gid,
+                    "description": (
+                        "结论声明无/当日无新闻，但没有任何 web_search/web 外部来源证据；"
+                        "必须补查运行日外部新闻并标注来源口径"
+                    ),
+                    "severity": "blocking",
+                    "retryable": True,
+                    "required": True,
+                    "dimension": news_dimension,
+                }
+                result_blocking_gap = True
         for dimension in sorted(missing):
             gid = _gap_id(current_round, dimension)
             if gid not in already_completed_gaps:

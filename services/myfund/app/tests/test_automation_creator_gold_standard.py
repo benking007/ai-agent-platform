@@ -218,7 +218,13 @@ class Task73GoldStandardTests(unittest.TestCase):
             final_reserve_sec=0.1,
             child_count=1,
         )
-        call_counts = {"plan": 0, "child": 0, "verdict": 0, "synthesis": 0}
+        call_counts = {
+            "plan": 0,
+            "child": 0,
+            "verdict": 0,
+            "synthesis": 0,
+            "web_search": 0,
+        }
 
         async def stalled_news_invoke(prompt, **kwargs):
             mode = str(kwargs.get("mode") or "")
@@ -245,15 +251,36 @@ class Task73GoldStandardTests(unittest.TestCase):
                 }
             if role == "automation_child":
                 call_counts["child"] += 1
-                evidence = record_tool_output(
+                internal_evidence = record_tool_output(
                     kwargs["context"]["_run_workspace"],
                     sequence=1,
-                    tool_name="news_source_probe",
+                    tool_name="news",
                     content=json.dumps(
                         {
                             "query": "金 银 贵金属",
                             "latest_index_date": "2026-08-29",
                             "items_in_run_window": [],
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+                call_counts["web_search"] += 1
+                record_tool_output(
+                    kwargs["context"]["_run_workspace"],
+                    sequence=2,
+                    tool_name="web_search",
+                    content=json.dumps(
+                        {
+                            "source": "web_search",
+                            "query": "2026-09-06 金银 贵金属 新闻",
+                            "items": [
+                                {
+                                    "title": "贵金属市场关注当日避险需求",
+                                    "published_at": "2026-09-06 09:30:00",
+                                    "publisher": "Reuters",
+                                    "url": "https://www.reuters.com/markets/commodities/",
+                                }
+                            ],
                         },
                         ensure_ascii=False,
                     ),
@@ -280,7 +307,7 @@ class Task73GoldStandardTests(unittest.TestCase):
                                     "value": "2026-08-29",
                                     "unit": "date",
                                     "as_of": "2026-09-06",
-                                    "evidence_path": evidence["path"],
+                                    "evidence_path": internal_evidence["path"],
                                     "evidence_locator": "/latest_index_date",
                                     "source_type": "internal_data",
                                     "confidence": 1.0,
@@ -300,7 +327,10 @@ class Task73GoldStandardTests(unittest.TestCase):
                                 }
                             ],
                             "errors": [],
-                            "summary": "运行日新闻源仍停滞，当日时间窗无新增金银新闻",
+                            "summary": (
+                                "内部新闻源仍停滞且当日无新增金银新闻；"
+                                "已强制补查 web_search 并取得运行日外部新闻来源"
+                            ),
                         },
                         ensure_ascii=False,
                     ),
@@ -310,6 +340,7 @@ class Task73GoldStandardTests(unittest.TestCase):
                         "output_tokens": 1_000,
                     },
                     "model": "gold-mock",
+                    "tool_names": ["news", "web_search"],
                 }
             if mode == "verdict":
                 call_counts["verdict"] += 1
@@ -341,12 +372,15 @@ class Task73GoldStandardTests(unittest.TestCase):
                     "ok": True,
                     "answer": (
                         "# 金银当日新闻核验\n\n"
-                        "## 核心结论\n\n当日无相关新闻，不能用历史报道替代运行日结论。\n\n"
-                        "## 搜索依据\n\n"
+                        "## 核心结论\n\n内部新闻源停滞，但外部公开新闻显示贵金属市场"
+                        "仍在关注当日避险需求，不能用历史报道替代运行日结论。\n\n"
+                        "## 双源搜索依据\n\n"
                         "- 搜索关键词：金、银、黄金、白银、贵金属\n"
-                        "- 搜索来源：金银专题新闻源、全球财经新闻源\n"
+                        "- 内部来源：ths_flash / aspd 7×24（索引停滞）\n"
+                        "- 外部新闻来源：Reuters，2026-09-06，"
+                        "https://www.reuters.com/markets/commodities/\n"
                         "- 时间窗：2026-09-06 00:00 至 18:00（Asia/Shanghai）\n\n"
-                        "新闻源索引停滞，本报告只陈述当日检索为空。"
+                        "内部源为空时仅以 web_search 的当日公开结果陈述事实。"
                     ),
                     "usage": {"input_tokens": 15_000, "output_tokens": 1_500},
                     "model": "gold-mock",
@@ -375,12 +409,20 @@ class Task73GoldStandardTests(unittest.TestCase):
         self.assertTrue(result["ok"], result.get("error"))
         self.assertEqual(len(result["orchestration"]["rounds"]), 2)
         self.assertEqual(
-            call_counts, {"plan": 1, "child": 2, "verdict": 1, "synthesis": 1}
+            call_counts,
+            {
+                "plan": 1,
+                "child": 2,
+                "verdict": 1,
+                "synthesis": 1,
+                "web_search": 2,
+            },
         )
         self.assertEqual(result["final_action"], "finalize_partial")
         self.assertEqual(result["orchestration"]["finalization_method"], "harness_llm")
-        self.assertIn("当日无", result["answer"])
-        for marker in ("搜索关键词", "搜索来源", "时间窗"):
+        self.assertGreaterEqual(call_counts["web_search"], 1)
+        self.assertIn("Reuters", result["answer"])
+        for marker in ("搜索关键词", "内部来源", "外部新闻来源", "时间窗"):
             self.assertIn(marker, result["answer"])
         self.assertNotIn("2026-08", result["answer"])
         reported_input = int(result["usage"]["input_tokens"])

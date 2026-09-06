@@ -35,6 +35,7 @@ from app.automation_policy import (  # noqa: E402
     format_failed_notify,
     format_script_fail_error,
     is_upstream_error,
+    news_empty_conclusion_lacks_web_evidence,
     plan_is_ready,
     plan_lint,
     requires_task_package,
@@ -146,6 +147,31 @@ class SpectrumPolicyTests(unittest.TestCase):
             plan_is_ready({"planned": False, "reason": "missing_params"}, "W3_CONDITION")
         )
         self.assertFalse(plan_is_ready({"ok": True}, "W6_SCHEDULED_REPORT"))
+
+    def test_empty_news_conclusion_requires_web_evidence(self):
+        dimensions = ["运行日当天有哪些金银新闻？"]
+
+        self.assertTrue(
+            news_empty_conclusion_lacks_web_evidence(
+                dimensions,
+                "内部快讯源停滞，当日无金银新闻",
+                ["news", "ths_flash"],
+            )
+        )
+        self.assertFalse(
+            news_empty_conclusion_lacks_web_evidence(
+                dimensions,
+                "内部快讯源停滞，当日无金银新闻",
+                ["news", "web_search", "https://example.test/news"],
+            )
+        )
+        self.assertFalse(
+            news_empty_conclusion_lacks_web_evidence(
+                ["当前估值是多少？"],
+                "当日无变化",
+                ["internal_data"],
+            )
+        )
 
     def test_ai_explain_default_off(self):
         self.assertFalse(ai_explain_on_fail({}, {}))
