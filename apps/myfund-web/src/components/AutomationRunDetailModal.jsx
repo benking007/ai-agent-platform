@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useTranslation } from '../lib/i18n.js';
+import { runStatusLabel } from '../lib/automationUtils.js';
 import AutomationFeedback from './AutomationFeedback.jsx';
 
 function asText(value) {
@@ -111,8 +112,8 @@ export default function AutomationRunDetailModal({
             <p className="modal-desc">
               {run?.task_name || t('automations.deletedTask')} · #{run?.run_id}
               {detail?.run?.outcome_status
-                ? ` · ${detail.run.outcome_status}`
-                : detail?.run?.status ? ` · ${detail.run.status}` : ''}
+                ? ` · ${runStatusLabel(detail.run.outcome_status, t)}`
+                : detail?.run?.status ? ` · ${runStatusLabel(detail.run.status, t)}` : ''}
               {detail?.run?.report_quality_band
                 ? ` · quality ${detail.run.report_quality_band}${detail.run.report_quality_score == null ? '' : `/${detail.run.report_quality_score}`}`
                 : ''}

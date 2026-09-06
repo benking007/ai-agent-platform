@@ -717,7 +717,7 @@ const zh = {
   'automations.waitingConfirm': '待确认',
   'automations.confirmed': '已确认',
   'automations.success': '成功',
-  'automations.partial': '部分完成',
+  'automations.partial': '完成',
   'automations.emergency': '紧急成稿',
   'automations.failure': '失败',
   'automations.silent': '未命中',

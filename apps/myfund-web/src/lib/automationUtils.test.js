@@ -283,9 +283,9 @@ describe('status + runs helpers', () => {
     assert.equal(runStatusTone('failed'), 'failed');
     assert.equal(runStatusLabel('success'), '成功');
     assert.equal(runStatusLabel('failed'), '失败');
-    assert.equal(runStatusTone('partial'), 'warning');
+    assert.equal(runStatusTone('partial'), 'success');
     assert.equal(runStatusTone('emergency'), 'failed');
-    assert.equal(runStatusLabel('partial'), '部分完成');
+    assert.equal(runStatusLabel('partial'), '完成');
     assert.equal(runStatusLabel('emergency'), '紧急成稿');
     assert.equal(
       runEffectiveStatus({ status: 'success', outcome_status: 'emergency' }),

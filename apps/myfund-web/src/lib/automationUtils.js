@@ -330,8 +330,7 @@ export function runEffectiveStatus(run) {
 /** success | warning | failed | running | waiting | confirmed | silent | muted */
 export function runStatusTone(status) {
   const s = String(status || '').toLowerCase();
-  if (s === 'success' || s === 'succeeded' || s === 'ok') return 'success';
-  if (s === 'partial') return 'warning';
+  if (s === 'success' || s === 'succeeded' || s === 'ok' || s === 'partial') return 'success';
   if (s === 'emergency') return 'failed';
   if (s === 'failed' || s === 'error' || s === 'fail') return 'failed';
   if (s === 'waiting_user' || s === 'waiting_proposal') return 'waiting';
@@ -360,7 +359,7 @@ export function runStatusLabel(status, translateLabel) {
   if (s === 'waiting_proposal') return '待批准';
   if (s === 'confirmed') return '已确认';
   if (s === 'silent') return '未命中';
-  if (s === 'partial') return '部分完成';
+  if (s === 'partial') return '完成';
   if (s === 'emergency') return '紧急成稿';
   const tone = runStatusTone(status);
   if (tone === 'success') return '成功';
