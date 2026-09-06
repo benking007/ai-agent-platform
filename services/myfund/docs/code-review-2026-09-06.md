@@ -1,8 +1,9 @@
 # myfund / fin-data 深度代码审查（2026-09-06）
 
-> 范围：`163e4b8..e9dec63`（9 月 1 日 CR 合入 `main` 之后的 **151** 个提交，约 470 文件）。
+> 范围：`163e4b8..0ad18a3`（9 月 1 日 CR 合入 `main` 之后至最新远端）。
+> 第一轮覆盖到 `e9dec63`（151 提交）；**补轮**覆盖 `e9dec63..0ad18a3` 两笔修复（见 §10）。
 > 方法：对照编排核、自动化管线、鉴权/工具、fin-data 同步与前端接入，交叉核对关键函数与测试。
-> 本轮**只出审查结论，不改代码**。优先项见 §8。
+> **只出审查结论，不改业务代码。** 优先项见 §8。
 
 ---
 
@@ -13,7 +14,7 @@
 当前最严重的问题仍集中在三类（部分是 9 月 1 日 CR 的延续，且被新代码放大）：
 
 1. **任务脚本沙箱被 `import app` 打穿**——子进程 env 白名单挡不住 `app.config` 重新读 `.env`；fix-script AST 白名单仍允许顶层 `app`。
-2. **证据覆盖率可以虚报**——legacy 子结果在 `success` 时把全部必答维度标成已覆盖；自动化侧未对齐 chat 的 named packet / 双源门槛。
+2. **证据覆盖率可以虚报**——legacy 子结果在 `success` 时把全部必答维度标成已覆盖；自动化仍无 named packet。新闻 child 已强制挂上 `news/web_search/web_fetch`（§10），双源**工具面**已补，双源**证据**仍靠 gate 的「空结论缺 web」规则。
 3. **快照全局命名空间**——`data/snapshots/{task_id}/{run_id}` 无 `user_id`，invest 对话可挂 `read_snapshot_file`。
 
 其余为：空 pipeline / 模板跳过 lint、6h 租约孤儿、emergency 伪装成 partial、fin-data 任务写接口缺第二层管理鉴权、`web_fetch` 无单请求超时。
@@ -126,7 +127,8 @@
 
 - **位置**：chat `agent_orchestrator._normalize_chat_plan` 有强制；`automation_orchestrator._normalize_assignment` 无 `packet_type` / `require_dual_source`
 - **问题**：自动化新闻任务 child 可单源出结论；gate 只拦「空结论且无 web 证据」，不强制双结构化源。
-- **建议**：assignment 规范化对齐 chat；gate 增加「新闻维度 ≥2 独立 evidence source」。
+- **补轮（`4df023c`）**：新闻维度（含早报/晨报）在 plan 规范化与 `_child_tools_for_assignment` **强制挂上** `news` / `web_search` / `web_fetch`，并写入 child `manifest.tool_scope`。空结论缺 web 证据仍 `retry`。这修的是「planner 只建议 `read_run_file`」那类生产失败，**不是** named packet，也**不是**「必须出现两条独立 evidence source」的硬门。
+- **建议**：assignment 规范化对齐 chat packet 字段；gate 增加「新闻维度 ≥2 独立 evidence source」（工具挂上 ≠ 实际调用/落证）。
 
 ### P1-6 非基础设施失败收成 emergency partial，易被当成「有报告」
 
@@ -178,6 +180,10 @@
 | P2-12 | fin-data `data_board` / dashboard quality | 双层缓存，刷新打不穿 15min | admin `?refresh=1` + 展示 cache age |
 | P2-13 | fin-data `_auth_ok` | 允许 `?token=` | 生产禁用 query token |
 | P2-14 | mirror vs canonical | mirror 先 commit，canonical 失败仍对外读 mirror | 切 `canonical` 前盯 `shadow_write_audit` |
+| P2-15 | `_child_tools_for_assignment` | 新闻硬规则绕过 `general_data_web` | 见 §10.3 |
+| P2-16 | `_NEWS_DIMENSION_RE` | 裸「消息」过宽 | 见 §10.3 |
+| P2-17 | 过程稿正则 | 能漏 `I've confirmed`，也能误伤 Key facts 小节 | 见 §10.3 |
+| P2-18 | `_report_harness_materials` | 丢掉整个 `summary` | 可只留剥稿后的结论 |
 
 ---
 
@@ -211,14 +217,76 @@
 1. **P0-1 / P0-2**：禁 dotenv 重载 + 收窄 import + 真实 subprocess 测试  
 2. **P1-1 / P1-2**：coverage 虚报 + 快照归属  
 3. **P1-3 / P1-4**：空 pipeline / 模板 lint  
-4. **P1-5 / P1-6**：自动化双源对齐 + emergency 展示  
+4. **P1-5 / P1-6**：新闻证据双源硬门（不仅挂工具）+ emergency 展示  
 5. **P1-7 / P1-8 / P1-9**：租约 TTL、jobs 管理鉴权、web_fetch 超时  
 
 ---
 
 ## 9. 审查范围与方法说明
 
-- 提交区间：`163e4b8`（`fix(myfund-web): 设置页标题用 margin 避开手机 FAB`）→ `e9dec63`（`feat(myfund): make gap handling main-agent driven`）
-- 已对 P0-1、P0-2、P1-1、P1-2、P1-3、P1-4、P1-7、P1-8 的关键行做源码核对
+- 第一轮：`163e4b8` → `e9dec63`
+- 补轮：`e9dec63` → `0ad18a3`（`4df023c` 新闻 child 强制 web 工具；`0ad18a3` 剥离过程草稿）
+- 已对 P0-1、P0-2、P1-1～P1-5、P1-7、P1-8 及补轮两笔 diff 做源码核对
 - 未跑全量官方 `./run_tests.sh`，未做动态 exploit
 - 前端 XSS / markdown 为静态结论，需在浏览器补一轮点击验证
+
+---
+
+## 10. 补轮（`e9dec63..0ad18a3`）
+
+远端 `main` 在第一轮 CR 之后又进了 **2** 个提交，均针对自动化早报/新闻失败形态（如 run-866：planner 不挂 web、成稿带英文过程稿）。
+
+### 10.1 变更摘要
+
+| 提交 | 做什么 |
+|------|--------|
+| `4df023c` `enforce web tools for news children` | `is_news_dimension` 扩到早报/晨报/morning brief；`_normalize_assignment` 与 `_child_tools_for_assignment` 强制加入 `news/web_search/web_fetch`；child `manifest.json` 记录 `tool_scope` |
+| `0ad18a3` `strip process drafts from reports` | harness 材料只留结构化字段（去掉 `summary`/`runtime`）；`_conclusion_only_summary` / `_strip_leading_process_text` / `report_quality` 过程稿正则对齐英文「I have confirmed / Let me / Key facts」；从首个 Markdown 标题起发布 |
+
+测试：新闻 child 即使 `general_data_web=false` 仍挂上 web 工具；非新闻 child 不挂；空内部新闻 + 无 web 证据 → gate `retry`；英文过程稿 + `# 金银市场早报` 能剥到标题。
+
+### 10.2 对上一轮条目的影响
+
+| 条目 | 补轮后 |
+|------|--------|
+| P0-1 / P0-2 脚本沙箱 | **未动** |
+| P1-1 coverage 虚报 | **未动** |
+| P1-2 快照归属 | **未动** |
+| P1-3 / P1-4 空包 / 模板 lint | **未动** |
+| P1-5 双源不对称 | **部分关闭**：工具面强制挂上；证据面仍是「空结论才要 web」，不是「必须双源都用过」 |
+| P1-6 emergency partial | **未动** 终态语义；成稿更干净，emergency 维度摘要会剥过程段 |
+| P1-7～P1-10、P2 其余 | **未动** |
+
+### 10.3 补轮新问题
+
+#### P2-15 新闻硬规则绕过 `general_data_web` 开关
+
+- **位置**：`automation_orchestrator._child_tools_for_assignment`；单测 `test_news_child_requires_web_tools_even_when_planner_omits_them` 显式关掉 `general_data_web` 仍断言 `web_search`/`web_fetch` 在 allowlist
+- **问题**：引擎配置「关闭联网」对新闻 child 不生效。若开关本意是合规/成本熔断，早报任务仍会打公开网。
+- **建议**：文档写明 F1 优先于 tool_groups；或熔断时改为「禁止出空结论成功」而不是暗中打开 web。
+
+#### P2-16 `消息` 子串过宽，非新闻 child 也可能被挂上三件套
+
+- **位置**：`automation_policy._NEWS_DIMENSION_RE` 含 `消息`
+- **问题**：objective / dimension 里出现「消息面」「没有消息」「资金消息」即 `is_news_dimension=True`，进而强制 `news/web_search/web_fetch`，多耗 token，且可能把非新闻任务送进新闻 gate。
+- **建议**：去掉裸 `消息`，或要求与新闻/资讯/快讯/早报共现；补「计算均线 + 消息面」负例。
+
+#### P2-17 过程稿剥离是启发式，能漏也能误伤
+
+- **位置**：`_LEADING_PROCESS_RE`、`_CHILD_PROCESS_PARAGRAPH_RE`、`_PROCESS_PREAMBLE_RE`
+- **问题**：从首个 `#` 标题切开能修好 run-866；`I've confirmed` / `Here are the key facts` 仍可能漏。正文合法小节「Key facts:」若出现在标题前会被整段丢掉。无标题的合格中文「核心结论」报告若前缀匹配失败，可能整篇带着过程稿通过 `_CHINESE_REPORT_FEATURE_RE`。
+- **建议**：剥稿后仍跑 `_is_valid_report`（已有）；对无标题中文报告在特征句之前同样切一刀；补「I've confirmed」与「正文 Key facts 小节」两例。
+
+#### P2-18 harness 不再传入 child `summary`
+
+- **位置**：`_report_harness_materials` 白名单字段
+- **问题**：防止过程稿进成稿，方向对。若 `facts` 为空、有用信息只在 `summary`，writer 会少上下文，更容易走 emergency。
+- **建议**：可保留一份 `_conclusion_only_summary(summary)` 而不是整字段丢掉。
+
+### 10.4 补轮做得好的点
+
+- F1 写成运行时契约而不是 planner 提示，并在 plan.json 与最终工具装配两处落地，避免只改一处被 raw `run_child` 绕过。
+- `tool_scope` 落入 child manifest，事后能对「当时到底给了哪些工具」审计。
+- 成稿材料与过程叙述分离；从 Markdown 标题起发布，避免漏空行时误删第一节。
+- 回归对准具体生产失败形态（run-866 英文稿、planner 漏 web），而不是只改文案。
+
