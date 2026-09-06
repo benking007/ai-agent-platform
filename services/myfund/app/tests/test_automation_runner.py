@@ -652,6 +652,17 @@ class AutomationApiTests(unittest.TestCase):
         self.assertEqual(row["status"], "completed")
         self.assertFalse(bool(row["enabled"]))
 
+    def test_once_task_completes_after_partial_terminal_result(self):
+        created = self._create(name="单次部分完成", plan_type="once")
+        _complete_one_off_task(created, "schedule", {"status": "partial"})
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, enabled FROM automation_task WHERE id = ?",
+                (created["id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "completed")
+        self.assertFalse(bool(row["enabled"]))
+
     def test_once_task_completes_after_manual_terminal_result(self):
         created = self._create(name="单次手动任务", plan_type="once")
         _complete_one_off_task(created, "manual", {"status": "success"})
@@ -813,7 +824,7 @@ class AutomationApiTests(unittest.TestCase):
         self.assertEqual(res.status_code, 202, res.text)
         data = self._wait_task_runs(created["id"])
         row = data["runs"][0]
-        self.assertEqual(row["status"], "success")
+        self.assertEqual(row["status"], "partial")
         self.assertEqual(row["outcome_status"], "emergency")
         self.assertIsNone(row["error"])
         self.assertTrue(row["output_name"])

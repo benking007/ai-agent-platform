@@ -996,6 +996,57 @@ class OrchestratorTests(unittest.TestCase):
             verdict["retry_tasks"][0]["target_gap_ids"], ["initial:metric"]
         )
 
+    def test_non_retryable_required_gap_finalizes_without_next_round(self):
+        result = self._result(
+            round_no=2,
+            child_no=1,
+            status="partial",
+            required=["metric", "news"],
+            covered=["metric"],
+            gaps=[
+                {
+                    "id": "gap_news_stalled",
+                    "dimension": "news",
+                    "description": "已穷尽当前可用新闻源",
+                    "severity": "non_blocking",
+                    "retryable": False,
+                    "attempted_request_hashes": [],
+                }
+            ],
+        )
+        result = _write_child_result(Path(result["_child_root"]), result)
+
+        gate = deterministic_gate([result], round_no=2, run_root=self.root)
+
+        self.assertFalse(gate["pass"])
+        self.assertTrue(gate["usable"])
+        self.assertEqual(gate["recommended_action"], "finalize_partial")
+        self.assertTrue(gate["unresolved_gaps"])
+        self.assertFalse(any(gap["retryable"] for gap in gate["unresolved_gaps"]))
+
+        verdict = constrain_verdict(
+            {
+                "schema_version": 1,
+                "action": "retry",
+                "reason": "try an unnecessary third round",
+                "retry_tasks": [
+                    {
+                        "objective": "retry stalled news",
+                        "required_dimensions": ["news"],
+                        "target_gap_ids": ["gap_news_stalled"],
+                    }
+                ],
+            },
+            gate,
+            round_no=2,
+            max_rounds=3,
+            completed_scopes=set(),
+            completed_gaps=set(),
+            child_count=1,
+        )
+        self.assertEqual(verdict["action"], "finalize_partial")
+        self.assertEqual(verdict["retry_tasks"], [])
+
     def test_retry_requires_gate_gap_and_changes_completed_scope(self):
         gate = {
             "pass": False,
@@ -1974,7 +2025,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(normalized["subtask_id"], assignment["subtask_id"])
         self.assertEqual(normalized["coverage"]["score"], 1.0)
 
-    def test_gate_keeps_doc_style_material_but_retries_missing_required_dimension(self):
+    def test_gate_keeps_doc_style_material_and_finalizes_nonretryable_gap(self):
         """§5.1 文档型 child result（fact 描述式 + non_blocking 数据缺口）
         应被 gate 接受为可用 partial，而不是整包拒绝。"""
         import pathlib
@@ -2071,13 +2122,13 @@ class OrchestratorTests(unittest.TestCase):
         self.assertFalse(gate["pass"], gate["violations"])
         self.assertTrue(gate["usable"])
         self.assertFalse(gate["blocks_finalization"])
-        self.assertEqual(gate["recommended_action"], "retry")
+        self.assertEqual(gate["recommended_action"], "finalize_partial")
         non_blocking = [
             item for item in gate["unresolved_gaps"] if "止损" in item["description"]
         ]
         self.assertTrue(non_blocking)
         required_gap = next(item for item in non_blocking if item.get("required"))
-        self.assertTrue(required_gap["retryable"])
+        self.assertFalse(required_gap["retryable"])
 
         early = constrain_verdict(
             {"schema_version": 1, "action": "accept", "reason": "premature"},
@@ -2097,7 +2148,7 @@ class OrchestratorTests(unittest.TestCase):
             completed_gaps=set(),
             child_count=2,
         )
-        self.assertEqual(early["action"], "retry")
+        self.assertEqual(early["action"], "finalize_partial")
         self.assertEqual(exhausted["action"], "finalize_partial")
 
 

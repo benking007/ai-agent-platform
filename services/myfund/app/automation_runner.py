@@ -1833,6 +1833,7 @@ def _symbols_of(task: dict) -> list[str]:
 
 _STATUS_LABEL = {
     "success": "完成",
+    "partial": "部分完成",
     "waiting_user": "待确认",
     "waiting_proposal": "待批准",
     "failed": "失败",
@@ -1968,7 +1969,7 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
     elif status == "waiting_user":
         q = str(pending_question or "").strip()
         body = f"任务需要你确认：{q[:80]}" if q else "任务需要你确认，请在产物页查看"
-    elif status == "success" and outcome in {"partial", "emergency"}:
+    elif status in {"success", "partial"} and outcome in {"partial", "emergency"}:
         outcome_label = "紧急成稿" if outcome == "emergency" else "部分完成"
         title = f"【{outcome_label}】{task_name}"
         content = _read_output_content(int(task["user_id"]), output_path, output_name)
@@ -2124,7 +2125,12 @@ def _complete_one_off_task(task: Optional[dict], trigger: str, result: dict) -> 
     """单次计划在任一执行终态后关闭；等待用户交互时保持可确认。"""
     if not task or task.get("plan_type") != "once":
         return
-    if str(result.get("status") or "") not in {"success", "silent", "failed"}:
+    if str(result.get("status") or "") not in {
+        "success",
+        "partial",
+        "silent",
+        "failed",
+    }:
         return
     try:
         with get_conn() as conn:
@@ -2421,7 +2427,7 @@ def collect_due_tasks(now: Optional[datetime] = None) -> list[dict]:
             "  SELECT task_id, "
             "    MAX(CASE WHEN `trigger` = 'schedule' THEN started_at END) "
             "      AS last_schedule_started_at, "
-            "    MAX(CASE WHEN status IN ('success', 'silent', 'failed') "
+            "    MAX(CASE WHEN status IN ('success', 'partial', 'silent', 'failed') "
             "      THEN started_at END) AS last_terminal_started_at "
             "  FROM automation_run "
             "  GROUP BY task_id"

@@ -56,7 +56,7 @@ def record_tick_result(result: Any) -> None:
                 _breaker_cooldown(),
             )
         return
-    if status in ("success", "silent"):
+    if status in ("success", "partial", "silent"):
         _breaker_fails = 0
 
 

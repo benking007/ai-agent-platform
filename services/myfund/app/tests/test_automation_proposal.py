@@ -139,6 +139,9 @@ class MigrateProposalColumnsTests(unittest.TestCase):
         conn.execute(
             "INSERT INTO automation_run (status, trigger) VALUES ('waiting_proposal', 'manual')"
         )
+        conn.execute(
+            "INSERT INTO automation_run (status, trigger) VALUES ('partial', 'manual')"
+        )
         _migrate_automation_runtime(conn)
         cols2 = {r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()}
         self.assertEqual(cols, cols2)

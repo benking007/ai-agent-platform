@@ -385,7 +385,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     user_id          BIGINT NULL,
     task_name        TEXT NULL,
     status           VARCHAR(32) NOT NULL CHECK (status IN (
-                       'success','failed','running','waiting_user',
+                       'success','partial','failed','running','waiting_user',
                        'waiting_proposal','confirmed','silent'
                      )),
     `trigger`        VARCHAR(32) NOT NULL DEFAULT 'schedule',

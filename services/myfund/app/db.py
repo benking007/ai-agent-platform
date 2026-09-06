@@ -325,7 +325,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     user_id      INTEGER,
     task_name    TEXT,
     status       TEXT NOT NULL CHECK (status IN (
-                     'success', 'failed', 'running', 'waiting_user',
+                     'success', 'partial', 'failed', 'running', 'waiting_user',
                      'waiting_proposal', 'confirmed', 'silent'
                  )),
     trigger      TEXT NOT NULL DEFAULT 'schedule',
@@ -1317,7 +1317,7 @@ _AUTOMATION_TASK_STATUSES_SQL = (
 
 _AUTOMATION_RUN_STATUSES_SQL = (
     "status TEXT NOT NULL CHECK (status IN ("
-    "'success', 'failed', 'running', 'waiting_user', "
+    "'success', 'partial', 'failed', 'running', 'waiting_user', "
     "'waiting_proposal', 'confirmed', 'silent'))"
 )
 
@@ -1679,14 +1679,19 @@ def _relax_automation_confirm_run_id(conn: sqlite3.Connection) -> None:
 
 
 def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
-    """SQLite 无法 ALTER CHECK：老库缺 waiting_user / waiting_proposal 时重建。"""
+    """SQLite 无法 ALTER CHECK：老库缺运行终态时重建。"""
     if _is_mysql_conn(conn):
         return
     sql_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='automation_run'"
     ).fetchone()
     sql = (sql_row[0] if sql_row else "") or ""
-    if "waiting_user" in sql and "waiting_proposal" in sql and "silent" in sql:
+    if (
+        "waiting_user" in sql
+        and "waiting_proposal" in sql
+        and "silent" in sql
+        and "'partial'" in sql
+    ):
         return
     cols = {
         r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()

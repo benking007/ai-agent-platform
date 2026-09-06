@@ -715,7 +715,7 @@ class RunTaskWithScriptsTests(unittest.TestCase):
 
         out = run_task_with_scripts(42, "schedule")
 
-        self.assertEqual(out["status"], "success")
+        self.assertEqual(out["status"], "partial")
         self.assertEqual(out["outcome_status"], "emergency")
         self.assertIsNone(out["error"])
         self.assertIn("产物无效", out["warning"] or "")
@@ -769,7 +769,7 @@ class RunTaskWithScriptsTests(unittest.TestCase):
             42, "schedule", started=datetime(2026, 9, 6, 18, 0, 0)
         )
 
-        self.assertEqual(out["status"], "success")
+        self.assertEqual(out["status"], "partial")
         self.assertEqual(out["outcome_status"], "partial")
         self.assertTrue(out["freshness"]["requires_partial"])
         self.assertIn("数据截至 2026-09-05", out["warning"])
@@ -829,7 +829,7 @@ class RunTaskWithScriptsTests(unittest.TestCase):
 
         out = run_task_with_scripts(42, "schedule")
 
-        self.assertEqual(out["status"], "success")
+        self.assertEqual(out["status"], "partial")
         self.assertEqual(out["outcome_status"], "emergency")
         self.assertIn("判定结果无法解析", out["warning"] or "")
         report = Path(out["manifest_path"]).parent / "final" / "report.md"

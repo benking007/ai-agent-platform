@@ -2743,20 +2743,30 @@ def _deterministic_gate_impl(
                         ):
                             declared = dim_value
                             break
-                if declared is not None and declared["severity"] != "blocking":
+                if declared is not None:
+                    declared_severity = str(declared["severity"])
+                    declared_retryable = bool(declared["retryable"])
                     required_gap = unresolved.setdefault(
                         gid,
                         {
                             "gap_id": gid,
                             "description": declared["description"],
-                            "severity": "non_blocking",
-                            "retryable": True,
+                            "severity": declared_severity,
+                            "retryable": declared_retryable,
                             "required": True,
                             "dimension": dimension,
                         },
                     )
                     required_gap.update(
-                        {"retryable": True, "required": True, "dimension": dimension}
+                        {
+                            "severity": declared_severity,
+                            "retryable": declared_retryable,
+                            "required": True,
+                            "dimension": dimension,
+                        }
+                    )
+                    result_blocking_gap = (
+                        result_blocking_gap or declared_severity == "blocking"
                     )
                 else:
                     required_gap = unresolved.setdefault(
@@ -3162,21 +3172,31 @@ def _constrain_verdict_impl(
     """Validate a parent suggestion and bind every retry to a gate gap id."""
     parsed = _json_object(raw)
     fallback = str(gate.get("recommended_action") or "fail")
-    # Child failure, empty data, and child/gate contract mismatch are research
-    # outcomes, not master-engine failures. They must consume every available
-    # orchestration round and then finalize an honest partial report.
-    if fallback == "fail":
-        fallback = "retry" if round_no < max_rounds else "finalize_partial"
-    if round_no >= max_rounds and fallback == "retry":
-        fallback = "finalize_partial"
     gaps = {
         str(item.get("gap_id")): item
         for item in _mapping_list(gate.get("unresolved_gaps"), limit=256)
         if isinstance(item, Mapping) and item.get("gap_id")
     }
+    retryable_gaps_pending = any(
+        bool(item.get("retryable")) for item in gaps.values()
+    )
+    # Child failure, empty data, and child/gate contract mismatch are research
+    # outcomes, not master-engine failures. They must consume every available
+    # orchestration round only while a concrete retryable gap remains, then
+    # finalize an honest partial report.
+    if fallback == "fail":
+        fallback = (
+            "retry"
+            if retryable_gaps_pending and round_no < max_rounds
+            else "finalize_partial"
+        )
+    if round_no >= max_rounds and fallback == "retry":
+        fallback = "finalize_partial"
     required_gaps_pending = any(bool(item.get("required")) for item in gaps.values())
-    if required_gaps_pending and round_no < max_rounds:
+    if required_gaps_pending and retryable_gaps_pending and round_no < max_rounds:
         fallback = "retry"
+    elif not gate.get("pass") and not retryable_gaps_pending:
+        fallback = "finalize_partial"
 
     def _deterministic_retry_tasks() -> list[dict]:
         tasks: list[dict] = []
@@ -3198,7 +3218,7 @@ def _constrain_verdict_impl(
                 tasks.append(task)
             if len(tasks) >= min(4, int(child_count)):
                 break
-        if not tasks and round_no < max_rounds:
+        if not tasks and retryable_gaps_pending and round_no < max_rounds:
             synthetic_gap = _gap_id(round_no, "unusable_child_material")
             tasks.append(
                 _normalize_assignment(
@@ -3245,12 +3265,18 @@ def _constrain_verdict_impl(
     # 不允许被 parent verdict 提前降为 fail；至少消耗一次剩余编排轮次。
     if fallback == "retry" and round_no < max_rounds and action != "retry":
         action = "retry"
-    if required_gaps_pending and round_no < max_rounds:
+    if required_gaps_pending and retryable_gaps_pending and round_no < max_rounds:
         action = "retry"
+    elif not gate.get("pass") and not retryable_gaps_pending:
+        action = "finalize_partial"
     if action == "accept" and not gate.get("pass"):
         action = fallback
     if action == "fail":
-        action = "retry" if round_no < max_rounds else "finalize_partial"
+        action = (
+            "retry"
+            if retryable_gaps_pending and round_no < max_rounds
+            else "finalize_partial"
+        )
     status_sync_only = {
         str(item.get("code"))
         for item in (gate.get("warnings") or [])
@@ -4568,7 +4594,19 @@ async def orchestrate_async(
                 list(gate.get("unresolved_gaps") or []),
             )
             gate["progress"] = progress
-            early_finalize = bool(progress.get("should_finalize_partial"))
+            no_retryable_gate_gap = not bool(gate.get("pass")) and not any(
+                bool(item.get("retryable"))
+                for item in gate.get("unresolved_gaps") or []
+                if isinstance(item, Mapping)
+            )
+            early_finalize = bool(progress.get("should_finalize_partial")) or (
+                no_retryable_gate_gap
+            )
+            early_finalize_reason = str(progress.get("reason") or "").strip()
+            if no_retryable_gate_gap:
+                early_finalize_reason = (
+                    "deterministic gate 未发现可重试缺口，直接保留现有材料并部分完成"
+                )
             if early_finalize:
                 gate["recommended_action"] = "finalize_partial"
             gate_disk = {
@@ -4594,7 +4632,7 @@ async def orchestrate_async(
                     "schema_version": 1,
                     "round": round_no,
                     "action": "finalize_partial",
-                    "reason": str(progress.get("reason") or "轮次无实质进展"),
+                    "reason": early_finalize_reason or "轮次无实质进展",
                     "accepted_child_ids": _string_list(
                         gate.get("valid_child_ids"), limit=256
                     ),

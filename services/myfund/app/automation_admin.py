@@ -163,6 +163,7 @@ def _empty_group(task_type: str) -> dict[str, Any]:
         "display_name": TYPE_SPECTRUM.get(task_type, {}).get("display_name", task_type),
         "task_total": 0,
         "today_success": 0,
+        "today_partial": 0,
         "today_failed": 0,
         "today_running": 0,
     }
@@ -205,7 +206,8 @@ def _automation_stats(
         run_rows = conn.execute(
             "SELECT t.task_type, r.status, COUNT(*) AS n "
             "FROM automation_run r JOIN automation_task t ON t.id = r.task_id "
-            f"WHERE {run_where} AND r.status IN ('success', 'failed', 'running') "
+            f"WHERE {run_where} "
+            "AND r.status IN ('success', 'partial', 'failed', 'running') "
             "GROUP BY t.task_type, r.status",
             run_args,
         ).fetchall()
@@ -224,6 +226,7 @@ def _automation_stats(
         groups.setdefault(key, _empty_group(key))["task_total"] = int(row["n"] or 0)
     status_keys = {
         "success": "today_success",
+        "partial": "today_partial",
         "failed": "today_failed",
         "running": "today_running",
     }
@@ -242,6 +245,7 @@ def _automation_stats(
         "type": selected,
         "task_total": sum(item["task_total"] for item in by_type),
         "today_success": sum(item["today_success"] for item in by_type),
+        "today_partial": sum(item["today_partial"] for item in by_type),
         "today_failed": sum(item["today_failed"] for item in by_type),
         "today_running": sum(item["today_running"] for item in by_type),
         "by_type": by_type,
@@ -261,8 +265,11 @@ def _listed_automation_runs(
     date: str = "today",
     task_type: str | None = None,
 ):
-    if status not in {"success", "failed"}:
-        raise HTTPException(status_code=422, detail="status 仅支持 success 或 failed")
+    if status not in {"success", "partial", "failed"}:
+        raise HTTPException(
+            status_code=422,
+            detail="status 仅支持 success、partial 或 failed",
+        )
     start, end, date_key = _date_bounds(date)
     selected = _selected_type(task_type)
     conditions = [

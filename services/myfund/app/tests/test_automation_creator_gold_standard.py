@@ -1,4 +1,4 @@
-"""Task 73 gold-standard acceptance in isolated SQLite and artifact roots."""
+"""Run 864 / task 76 gold-standard clone in isolated DB and artifact roots."""
 
 from __future__ import annotations
 
@@ -55,9 +55,9 @@ from app.scripts_runner import (
     run_task_with_scripts,
 )
 
-RUN_861_REPORTED_INPUT_TOKENS = 479_000
+RUN_864_REPORTED_INPUT_TOKENS = 479_000
 RUN_DATE = datetime(2026, 9, 6, 18, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
-TASK_73_TEXT = "第一手关于金银的新闻"
+TASK_76_TEXT = "第一手关于金银的新闻"
 
 
 def tearDownModule() -> None:
@@ -138,7 +138,7 @@ def _creator_draft() -> dict:
     }
 
 
-class Task73GoldStandardTests(unittest.TestCase):
+class Run864Task76GoldStandardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         init_db()
@@ -146,15 +146,15 @@ class Task73GoldStandardTests(unittest.TestCase):
             cls.user_id = int(
                 conn.execute(
                     "INSERT INTO user (username, password_hash) VALUES (?, ?)",
-                    ("task73_gold", "test-only"),
+                    ("run864_task76_gold", "test-only"),
                 ).lastrowid
             )
 
     def _build_clone(self) -> tuple[dict, dict]:
         task = insert_automation(
             self.user_id,
-            name=TASK_73_TEXT,
-            description=TASK_73_TEXT,
+            name=TASK_76_TEXT,
+            description=TASK_76_TEXT,
             task_type="CUSTOM",
             schedule_type="daily",
             schedule_value="18:00",
@@ -185,7 +185,7 @@ class Task73GoldStandardTests(unittest.TestCase):
         self.assertIsNotNone(package)
         return built, package
 
-    def test_task73_build_stalled_run_and_truthful_terminal_state(self):
+    def test_task76_build_stalled_run_and_truthful_terminal_state(self):
         task, package = self._build_clone()
 
         # 1/2 — real build output, including the Lane 1 contract improvements.
@@ -322,7 +322,7 @@ class Task73GoldStandardTests(unittest.TestCase):
                                     else required[-1],
                                     "description": "新闻源停滞，运行日时间窗内没有新证据",
                                     "severity": "non_blocking",
-                                    "retryable": True,
+                                    "retryable": call_counts["child"] == 1,
                                     "attempted_request_hashes": [],
                                 }
                             ],
@@ -427,7 +427,20 @@ class Task73GoldStandardTests(unittest.TestCase):
         self.assertNotIn("2026-08", result["answer"])
         reported_input = int(result["usage"]["input_tokens"])
         self.assertEqual(reported_input, 115_000)
-        self.assertLessEqual(reported_input, int(RUN_861_REPORTED_INPUT_TOKENS * 0.60))
+        self.assertLessEqual(reported_input, int(RUN_864_REPORTED_INPUT_TOKENS * 0.60))
+        second_gate = json.loads(
+            (run_root / "derived/orchestration/round_02_gate.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertFalse(second_gate["pass"])
+        self.assertEqual(second_gate["recommended_action"], "finalize_partial")
+        self.assertFalse(
+            any(gap["retryable"] for gap in second_gate["unresolved_gaps"])
+        )
+        self.assertFalse(
+            (run_root / "derived/orchestration/round_03_gate.json").exists()
+        )
         finalization = json.loads(
             (run_root / "derived/orchestration/finalization.json").read_text(
                 encoding="utf-8"
@@ -440,6 +453,14 @@ class Task73GoldStandardTests(unittest.TestCase):
             )
         )
         self.assertNotEqual(finalization["method"], "emergency")
+        persisted_text = "\n".join(
+            path.read_text(encoding="utf-8", errors="ignore")
+            for path in run_root.rglob("*")
+            if path.is_file()
+        )
+        self.assertNotIn(
+            "token budget exhausted before child dispatch", persisted_text
+        )
 
         # 4 — persist through the normal runner into the isolated DB and verify API fields.
         with (
@@ -451,9 +472,10 @@ class Task73GoldStandardTests(unittest.TestCase):
             patch("app.automation_runner.charge_automation_run"),
         ):
             terminal = run_task_with_scripts(task["id"], "schedule", started=RUN_DATE)
-        self.assertEqual(terminal["status"], "success")
+        self.assertEqual(terminal["status"], "partial")
         self.assertEqual(terminal["outcome_status"], "partial")
-        self.assertNotEqual(terminal["outcome_status"], terminal["status"])
+        self.assertEqual(terminal["outcome_status"], terminal["status"])
+        self.assertTrue(terminal["warning"])
         self.assertIsNotNone(terminal["report_quality_band"])
         self.assertEqual(notify.call_args.kwargs["outcome_status"], "partial")
         with get_conn() as conn:
@@ -462,7 +484,7 @@ class Task73GoldStandardTests(unittest.TestCase):
                 "report_quality_band FROM automation_run WHERE id = ?",
                 (terminal["run_id"],),
             ).fetchone()
-        self.assertEqual(stored["status"], "success")
+        self.assertEqual(stored["status"], "partial")
         self.assertEqual(stored["outcome_status"], "partial")
         self.assertIsNotNone(stored["report_quality_band"])
 

@@ -1574,7 +1574,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             report_quality_score=quality_score,
             report_quality_band=quality_band,
         )
-        if st == "success" and charge_result and charge_answer:
+        if st in {"success", "partial"} and charge_result and charge_answer:
             charge_automation_run(
                 user_id=uid,
                 run_id=current_run_id,
@@ -1870,7 +1870,13 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             if isinstance(score, (int, float)) and not isinstance(score, bool):
                 detail += f"（score={score:g}）"
             warning = f"{warning}；{detail}" if warning else detail
-        return _finish("success", None, notify=True, warn=warning)
+        # Advisory quality warnings remain outcome_status=partial without
+        # changing the execution terminal. An explicit finalize_partial action
+        # is different: persist it truthfully as a partial run.
+        terminal_status = (
+            "partial" if obs_final_action == "finalize_partial" else "success"
+        )
+        return _finish(terminal_status, None, notify=True, warn=warning)
 
     def _complete_contract_partial(
         reason: Any,
