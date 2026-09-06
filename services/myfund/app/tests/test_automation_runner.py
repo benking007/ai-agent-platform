@@ -83,6 +83,7 @@ from app.automation_runner import (  # noqa: E402
     run_automation_task,
     try_acquire_task,
     _now_text,
+    _normalize_lease_seconds,
     _try_db_lease,
 )
 from app.db import _migrate_automation_runtime, get_conn, init_db  # noqa: E402
@@ -436,6 +437,11 @@ class StartupCleanupTests(unittest.TestCase):
 
 
 class LeaseSemanticsTests(unittest.TestCase):
+    def test_invalid_lease_duration_falls_back_without_import_failure(self):
+        self.assertEqual(_normalize_lease_seconds("invalid"), 2 * 3600)
+        self.assertEqual(_normalize_lease_seconds(None), 2 * 3600)
+        self.assertEqual(_normalize_lease_seconds("5"), 60)
+
     def test_lease_stores_expiry_and_blocks_until_expired(self):
         conn = sqlite3.connect(":memory:")
         conn.row_factory = sqlite3.Row

@@ -621,7 +621,19 @@ _running_lock = threading.Lock()
 _FINALIZATION_RETRY_LOCK = threading.Lock()
 # 租约存到期时间。默认 2h，可用 MYFUND_AUTOMATION_LEASE_SEC 覆盖。
 # executing 标志仍看 running 行，不跟租约窗口绑死。
-_LEASE_SECONDS = int(os.getenv("MYFUND_AUTOMATION_LEASE_SEC") or 2 * 3600)
+_DEFAULT_LEASE_SECONDS = 2 * 3600
+
+
+def _normalize_lease_seconds(value: object) -> int:
+    try:
+        return max(60, int(value))
+    except (TypeError, ValueError):
+        return _DEFAULT_LEASE_SECONDS
+
+
+_LEASE_SECONDS = _normalize_lease_seconds(
+    os.getenv("MYFUND_AUTOMATION_LEASE_SEC") or _DEFAULT_LEASE_SECONDS
+)
 
 
 def _now_local() -> datetime:
@@ -996,10 +1008,7 @@ def charge_llm_result(
 
 
 def _lease_seconds() -> int:
-    try:
-        return max(60, int(_LEASE_SECONDS))
-    except (TypeError, ValueError):
-        return 2 * 3600
+    return _normalize_lease_seconds(_LEASE_SECONDS)
 
 
 def _lease_expiry_text(now: Optional[datetime] = None) -> str:
