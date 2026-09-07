@@ -8,6 +8,7 @@ import {
 } from '../hooks/useChatComposerMenus.js';
 import {
   FALLBACK_FACTORS,
+  composerSegmentsToText,
   insertFactorSegment,
   matchFactorHints,
   normalizeFactorCatalog,
@@ -42,6 +43,34 @@ describe('home hero shared @/# composer menus', () => {
       items[0].name,
     );
     assert.equal(serializeSegments(selected), '请交给 @data_fetcher');
+  });
+
+  it('inserts bare and partial @ commands into the active text segment', () => {
+    const bare = applySubagentCommandToSegments(
+      [{ id: 'active', type: 'text', value: '@' }],
+      'data_fetcher',
+      'active',
+    );
+    assert.equal(composerSegmentsToText(bare), '@data_fetcher ');
+
+    const partial = applySubagentCommandToSegments(
+      [{ id: 'active', type: 'text', value: '交给 @qu' }],
+      'quant_researcher',
+      'active',
+    );
+    assert.equal(composerSegmentsToText(partial), '交给 @quant_researcher ');
+  });
+
+  it('updates a focused middle text segment and preserves all following content', () => {
+    const segments = [
+      { id: 'lead', type: 'text', value: '请 @qu' },
+      { id: 'symbol', type: 'chip', label: '贵州茅台' },
+      { id: 'tail', type: 'text', value: ' 后随文字' },
+    ];
+    const selected = applySubagentCommandToSegments(segments, 'quant_researcher', 'lead');
+    assert.equal(composerSegmentsToText(selected), '请 @quant_researcher 贵州茅台 后随文字');
+    assert.equal(selected[1], segments[1]);
+    assert.equal(selected[2], segments[2]);
   });
 
   it('shows ten common # factors, opens the full picker, and inserts/removes a factor chip', () => {
@@ -79,6 +108,10 @@ describe('home hero shared @/# composer menus', () => {
     assert.match(home, /onInputKeyDown=\{heroComposerMenus\.handleInputKeyDown\}/);
     assert.match(home, /onInputBlur=\{heroComposerMenus\.dismissMenus\}/);
     assert.match(chatStream, /<ComposerMenus menus=\{composerMenus\}/);
+    assert.match(chatStream, /focusTarget=\{composerMenus\.focusTarget\}/);
+    assert.match(composerMenus, /className=\{menuClassName\}/);
+    assert.match(composerMenus, /onMouseDown=\{\(event\) => selectOnMouseDown/);
+    assert.match(menuHook, /shouldOpenMenuUp\(triggerRect, menuHeight, viewportHeight\)/);
     assert.match(menuHook, /chatApi\.subagents\(\)/);
     assert.match(menuHook, /factorsApi\.list\(\)/);
     assert.match(commandBar, /const plain = chipMode \? serializeSegments\(segments\)/);

@@ -13,7 +13,7 @@ const styles = readFileSync(new URL('../styles/components.css', import.meta.url)
 describe('# factor composer UI wiring', () => {
   it('loads the cached catalog and renders ten common hints plus the fixed more entry', () => {
     assert.match(menuHook, /factorCatalogPromise = factorsApi\.list\(\)/);
-    assert.match(menuHook, /matchFactorHints\(draft, factorCatalog\)/);
+    assert.match(menuHook, /matchFactorHints\(activeTextValue, factorCatalog\)/);
     assert.match(composerMenus, /data-testid="chat-factor-command-menu"/);
     assert.match(composerMenus, /factorHints\.map\(\(factor, index\)/);
     assert.match(composerMenus, /data-testid="chat-factor-command-more"/);

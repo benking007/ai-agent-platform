@@ -1155,12 +1155,11 @@ html[data-theme='dark'] .logo-domain {
 .chat-at-command-menu {
   position: absolute;
   z-index: 30;
-  bottom: calc(100% - 2px);
   left: 16px;
   display: flex;
   flex-direction: column;
   width: min(520px, calc(100% - 32px));
-  max-height: min(336px, 44vh);
+  max-height: min(336px, 44vh, var(--composer-menu-max-height, 336px));
   padding: 6px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1168,6 +1167,16 @@ html[data-theme='dark'] .logo-domain {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-modal);
+}
+
+.chat-at-command-menu.is-up {
+  top: auto;
+  bottom: calc(100% - 2px);
+}
+
+.chat-at-command-menu.is-down {
+  top: calc(100% - 2px);
+  bottom: auto;
 }
 
 .chat-at-command-option {
@@ -1259,7 +1268,7 @@ html[data-theme='dark'] .logo-domain {
 }
 
 .chat-factor-command-menu {
-  max-height: min(480px, 58vh);
+  max-height: min(480px, 58vh, var(--composer-menu-max-height, 480px));
 }
 
 .chat-factor-command-icon {

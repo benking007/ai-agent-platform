@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { chatApi, factorsApi } from '../api/client.js';
 import {
   applySubagentHint,
@@ -16,6 +16,7 @@ import {
   updateTrailingTextSegment,
 } from '../lib/factorComposer.js';
 import { useTranslation } from '../lib/i18n.js';
+import { shouldOpenMenuUp } from '../lib/menuPlacement.js';
 
 export const SUBAGENT_COMMAND_MENU_ID = 'chat-subagent-command-menu';
 export const FACTOR_COMMAND_MENU_ID = 'chat-factor-command-menu';
@@ -62,11 +63,27 @@ export function buildSubagentCommandMenuItems(value, subagents, automationCopy =
   ];
 }
 
-export function applySubagentCommandToSegments(segments, name) {
+export function applySubagentCommandToSegments(segments, name, activeSegmentId) {
+  const current = Array.isArray(segments) ? segments : [];
+  const updateMention = (value) => applySubagentHint(value, name);
+  const activeSegmentIndex = activeSegmentId
+    ? current.findIndex((segment) => (
+      segment.id === activeSegmentId
+      && segment.type === 'text'
+      && getSubagentHintFragment(segment.value) !== null
+    ))
+    : -1;
+  if (activeSegmentIndex >= 0) {
+    return current.map((segment, index) => (
+      index === activeSegmentIndex
+        ? { ...segment, value: updateMention(segment.value) }
+        : segment
+    ));
+  }
   return updateTrailingTextSegment(
-    segments,
+    current,
     (value) => getSubagentHintFragment(value) !== null,
-    (value) => applySubagentHint(value, name),
+    updateMention,
   );
 }
 
@@ -87,26 +104,33 @@ export default function useChatComposerMenus({
   const [activeCommandIndex, setActiveCommandIndex] = useState(0);
   const [dismissedFactorDraft, setDismissedFactorDraft] = useState(null);
   const [activeFactorIndex, setActiveFactorIndex] = useState(0);
+  const [activeTextSegmentId, setActiveTextSegmentId] = useState(null);
+  const [menuLayout, setMenuLayout] = useState({ placement: 'up', maxHeight: null });
+  const [focusTarget, setFocusTarget] = useState('last');
   const rootRef = useRef(null);
   const inputRef = useRef(null);
   const commandMenuRef = useRef(null);
   const factorMenuRef = useRef(null);
 
-  const requestInputFocus = useCallback(() => {
+  const requestInputFocus = useCallback((target = 'last') => {
+    setFocusTarget(target);
     setFocusNonce((current) => current + 1);
-    onFocusRequest?.('last');
+    onFocusRequest?.(target);
   }, [onFocusRequest]);
 
   const availableSubagents = availableSubagentsProp ?? loadedSubagents;
   const factorCatalog = factorCatalogProp ?? loadedFactors;
   const draft = composerSegmentsToText(segments);
-  const subagentHintFragment = getSubagentHintFragment(draft);
-  const factorHintFragment = getFactorHintFragment(draft);
-  const commandMenuItems = buildSubagentCommandMenuItems(draft, availableSubagents, {
+  const activeTextSegment = (Array.isArray(segments) ? segments : [])
+    .find((segment) => segment.id === activeTextSegmentId && segment.type === 'text');
+  const activeTextValue = activeTextSegment?.value ?? draft;
+  const subagentHintFragment = getSubagentHintFragment(activeTextValue);
+  const factorHintFragment = getFactorHintFragment(activeTextValue);
+  const commandMenuItems = buildSubagentCommandMenuItems(activeTextValue, availableSubagents, {
     displayName: t('chat.createAutomationCommand'),
     description: t('chat.createAutomationCommandDescription'),
   });
-  const factorHints = matchFactorHints(draft, factorCatalog);
+  const factorHints = matchFactorHints(activeTextValue, factorCatalog);
   const commandMenuOpen = !disabled
     && subagentHintFragment !== null
     && factorHintFragment === null
@@ -189,13 +213,63 @@ export default function useChatComposerMenus({
       ?.scrollIntoView({ block: 'nearest' });
   }, [factorMenuOpen, resolvedActiveFactorIndex]);
 
+  useLayoutEffect(() => {
+    if (!commandMenuOpen && !factorMenuOpen) return undefined;
+
+    const updateMenuLayout = () => {
+      const triggerNode = inputRef.current || rootRef.current;
+      const hostNode = rootRef.current;
+      const menuNode = factorMenuOpen ? factorMenuRef.current : commandMenuRef.current;
+      if (!triggerNode || !hostNode || !menuNode) return;
+
+      const viewportHeight = window.innerHeight;
+      const triggerRect = triggerNode.getBoundingClientRect();
+      const hostRect = hostNode.getBoundingClientRect();
+      const menuRect = menuNode.getBoundingClientRect();
+      const menuCap = factorMenuOpen
+        ? Math.min(480, viewportHeight * 0.58)
+        : Math.min(336, viewportHeight * 0.44);
+      const menuHeight = Math.min(
+        Math.max(menuRect.height, menuNode.scrollHeight),
+        menuCap,
+      );
+      const placement = shouldOpenMenuUp(triggerRect, menuHeight, viewportHeight)
+        ? 'up'
+        : 'down';
+      const viewportMargin = 8;
+      const availableHeight = placement === 'up'
+        ? hostRect.top - viewportMargin
+        : viewportHeight - hostRect.bottom - viewportMargin;
+      const maxHeight = Math.max(0, Math.floor(availableHeight));
+
+      setMenuLayout((current) => (
+        current.placement === placement && current.maxHeight === maxHeight
+          ? current
+          : { placement, maxHeight }
+      ));
+    };
+
+    updateMenuLayout();
+    window.addEventListener('resize', updateMenuLayout);
+    window.addEventListener('scroll', updateMenuLayout, true);
+    return () => {
+      window.removeEventListener('resize', updateMenuLayout);
+      window.removeEventListener('scroll', updateMenuLayout, true);
+    };
+  }, [
+    commandMenuItems.length,
+    commandMenuOpen,
+    factorHints.length,
+    factorMenuOpen,
+  ]);
+
   const selectCommandMenuItem = useCallback((item) => {
     if (!item) return;
-    const nextSegments = applySubagentCommandToSegments(segments, item.name);
+    const nextSegments = applySubagentCommandToSegments(segments, item.name, activeTextSegmentId);
     onSegmentsChange(nextSegments);
     setDismissedCommandDraft(draft);
-    requestInputFocus();
-  }, [draft, onSegmentsChange, requestInputFocus, segments]);
+    requestInputFocus(activeTextSegmentId || 'last');
+  }, [activeTextSegmentId, draft, onSegmentsChange, requestInputFocus, segments]);
 
   const selectFactor = useCallback((factor) => {
     if (!factor) return;
@@ -222,10 +296,12 @@ export default function useChatComposerMenus({
     setDismissedFactorDraft(draft);
   }, [draft]);
 
-  const handleInputFocus = useCallback(() => {
-    if (subagentHintFragment !== null) setDismissedCommandDraft(null);
-    if (factorHintFragment !== null) setDismissedFactorDraft(null);
-  }, [factorHintFragment, subagentHintFragment]);
+  const handleInputFocus = useCallback((event) => {
+    const focusedValue = event?.currentTarget?.textContent ?? '';
+    setActiveTextSegmentId(event?.currentTarget?.dataset?.segmentId || null);
+    if (getSubagentHintFragment(focusedValue) !== null) setDismissedCommandDraft(null);
+    if (getFactorHintFragment(focusedValue) !== null) setDismissedFactorDraft(null);
+  }, []);
 
   const handleInputKeyDown = useCallback((event) => {
     if (factorMenuOpen) {
@@ -290,7 +366,10 @@ export default function useChatComposerMenus({
     factorMenuRef,
     factorPickerOpen,
     focusNonce,
+    focusTarget,
     inputRef,
+    menuMaxHeight: menuLayout.maxHeight,
+    menuPlacement: menuLayout.placement,
     resolvedActiveCommandIndex,
     resolvedActiveFactorIndex,
     rootRef,

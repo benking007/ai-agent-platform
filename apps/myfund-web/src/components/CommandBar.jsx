@@ -66,6 +66,7 @@ function collectPasteFiles(clipboardData) {
 
 function EditableText({
   value,
+  segmentId,
   disabled,
   onChange,
   onSubmit,
@@ -110,6 +111,7 @@ function EditableText({
       contentEditable={!disabled}
       suppressContentEditableWarning
       data-editable="1"
+      data-segment-id={segmentId}
       role="textbox"
       tabIndex={disabled ? -1 : 0}
       spellCheck={false}
@@ -182,7 +184,9 @@ function ChipEditor({
     const root = rootRef.current;
     if (!root) return;
     const nodes = root.querySelectorAll('[data-editable="1"]');
-    const target = focusTarget === 'last' ? nodes[nodes.length - 1] : nodes[0];
+    const target = focusTarget === 'last'
+      ? nodes[nodes.length - 1]
+      : ([...nodes].find((node) => node.dataset.segmentId === focusTarget) || nodes[0]);
     if (!target) return;
     if (inputRef) inputRef.current = target;
     target.focus();
@@ -255,6 +259,7 @@ function ChipEditor({
           <EditableText
             key={seg.id}
             value={seg.value}
+            segmentId={seg.id}
             disabled={disabled}
             autoFocus={false}
             onChange={(next) => onSegmentsChange(updateTextSegment(safeSegments, seg.id, next))}
@@ -273,6 +278,7 @@ function ChipEditor({
         <EditableText
           key="t-fallback"
           value=""
+          segmentId="t-tail"
           disabled={disabled}
           onChange={(next) => onSegmentsChange(ensureTextSegment([
             ...(safeSegments || []),

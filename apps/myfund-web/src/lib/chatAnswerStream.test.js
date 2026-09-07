@@ -74,8 +74,8 @@ describe('@ subagent hints', () => {
     assert.match(menus, /data-testid="chat-at-command-menu"/);
     assert.match(menus, /role="listbox"/);
     assert.match(menus, /role="option"/);
-    assert.match(menus, /onMouseDown=\{\(event\) => event\.preventDefault\(\)\}/);
-    assert.match(menus, /onClick=\{\(\) => selectCommandMenuItem\(item\)\}/);
+    assert.match(menus, /onMouseDown=\{\(event\) => selectOnMouseDown/);
+    assert.match(menus, /onClick=\{\(event\) => selectOnKeyboardClick/);
     assert.match(hook, /subagentHintFragment !== null/);
     assert.match(hook, /event\.key === 'ArrowDown'/);
     assert.match(hook, /event\.key === 'Enter'/);
@@ -89,10 +89,12 @@ describe('@ subagent hints', () => {
     assert.match(client, /subagents:\s*\(\)\s*=>\s*api\.get\('\/chat\/subagents'\)/);
   });
 
-  it('styles the command panel as a scrollable upward overlay with a mobile layout', () => {
+  it('styles the command panel as a scrollable bidirectional overlay with a mobile layout', () => {
     const css = readFileSync(new URL('../styles/components.css', import.meta.url), 'utf8');
     assert.match(css, /\.chat-at-command-menu\s*\{[\s\S]*?position:\s*absolute;/);
-    assert.match(css, /\.chat-at-command-menu\s*\{[\s\S]*?bottom:\s*calc\(100% - 2px\);/);
+    assert.match(css, /\.chat-at-command-menu\.is-up\s*\{[\s\S]*?bottom:\s*calc\(100% - 2px\);/);
+    assert.match(css, /\.chat-at-command-menu\.is-down\s*\{[\s\S]*?top:\s*calc\(100% - 2px\);/);
+    assert.match(css, /--composer-menu-max-height/);
     assert.match(css, /\.chat-at-command-menu\s*\{[\s\S]*?overflow-y:\s*auto;/);
     assert.match(css, /\.chat-at-command-description\s*\{[\s\S]*?text-overflow:\s*ellipsis;/);
     assert.match(css, /@media \(max-width: 767px\)[\s\S]*?\.chat-at-command-menu/);

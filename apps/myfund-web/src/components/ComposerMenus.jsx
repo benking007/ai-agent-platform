@@ -42,6 +42,16 @@ function FactorCommandIcon({ more = false }) {
   );
 }
 
+function selectOnMouseDown(event, select) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  select();
+}
+
+function selectOnKeyboardClick(event, select) {
+  if (event.detail === 0) select();
+}
+
 export default function ComposerMenus({ menus }) {
   const { t } = useTranslation();
   const {
@@ -53,6 +63,8 @@ export default function ComposerMenus({ menus }) {
     factorMenuOpen,
     factorMenuRef,
     factorPickerOpen,
+    menuMaxHeight = null,
+    menuPlacement = 'up',
     resolvedActiveCommandIndex,
     resolvedActiveFactorIndex,
     closeFactorPicker,
@@ -62,6 +74,10 @@ export default function ComposerMenus({ menus }) {
     setActiveCommandIndex,
     setActiveFactorIndex,
   } = menus;
+  const menuClassName = `chat-at-command-menu is-${menuPlacement}`;
+  const menuStyle = menuMaxHeight === null
+    ? undefined
+    : { '--composer-menu-max-height': `${menuMaxHeight}px` };
 
   return (
     <>
@@ -69,7 +85,8 @@ export default function ComposerMenus({ menus }) {
         <div
           ref={factorMenuRef}
           id={FACTOR_COMMAND_MENU_ID}
-          className="chat-at-command-menu chat-factor-command-menu"
+          className={`${menuClassName} chat-factor-command-menu`}
+          style={menuStyle}
           data-testid="chat-factor-command-menu"
           role="listbox"
           aria-label={t('chat.factorMenu')}
@@ -89,8 +106,8 @@ export default function ComposerMenus({ menus }) {
                 role="option"
                 aria-selected={index === resolvedActiveFactorIndex}
                 onMouseEnter={() => setActiveFactorIndex(index)}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => selectFactor(factor)}
+                onMouseDown={(event) => selectOnMouseDown(event, () => selectFactor(factor))}
+                onClick={(event) => selectOnKeyboardClick(event, () => selectFactor(factor))}
               >
                 <FactorCommandIcon />
                 <span className="chat-at-command-copy">
@@ -113,8 +130,8 @@ export default function ComposerMenus({ menus }) {
             role="option"
             aria-selected={resolvedActiveFactorIndex === factorHints.length}
             onMouseEnter={() => setActiveFactorIndex(factorHints.length)}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={openFactorPicker}
+            onMouseDown={(event) => selectOnMouseDown(event, openFactorPicker)}
+            onClick={(event) => selectOnKeyboardClick(event, openFactorPicker)}
           >
             <FactorCommandIcon more />
             <span className="chat-at-command-copy">
@@ -128,7 +145,8 @@ export default function ComposerMenus({ menus }) {
         <div
           ref={commandMenuRef}
           id={SUBAGENT_COMMAND_MENU_ID}
-          className="chat-at-command-menu"
+          className={menuClassName}
+          style={menuStyle}
           data-testid="chat-at-command-menu"
           role="listbox"
           aria-label={t('chat.commandMenu')}
@@ -149,8 +167,8 @@ export default function ComposerMenus({ menus }) {
                 role="option"
                 aria-selected={index === resolvedActiveCommandIndex}
                 onMouseEnter={() => setActiveCommandIndex(index)}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => selectCommandMenuItem(item)}
+                onMouseDown={(event) => selectOnMouseDown(event, () => selectCommandMenuItem(item))}
+                onClick={(event) => selectOnKeyboardClick(event, () => selectCommandMenuItem(item))}
               >
                 <AtCommandIcon automation={item.kind === 'automation'} />
                 <span className="chat-at-command-copy">

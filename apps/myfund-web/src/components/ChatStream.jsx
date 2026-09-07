@@ -1344,7 +1344,7 @@ export default function ChatStream({
               segments={composerSegments}
               onSegmentsChange={commitComposerSegments}
               focusNonce={composerMenus.focusNonce}
-              focusTarget="last"
+              focusTarget={composerMenus.focusTarget}
               onSubmit={submit}
               placeholder={t('chat.subagentPlaceholder')}
               disabled={disabled}
