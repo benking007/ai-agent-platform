@@ -64,21 +64,25 @@ describe('@ subagent hints', () => {
 
   it('wires the registry, listbox interactions, focus retention, and dismissal into the composer', () => {
     const component = readFileSync(new URL('../components/ChatStream.jsx', import.meta.url), 'utf8');
+    const menus = readFileSync(new URL('../components/ComposerMenus.jsx', import.meta.url), 'utf8');
+    const hook = readFileSync(new URL('../hooks/useChatComposerMenus.js', import.meta.url), 'utf8');
     const commandBar = readFileSync(new URL('../components/CommandBar.jsx', import.meta.url), 'utf8');
     const client = readFileSync(new URL('../api/client.js', import.meta.url), 'utf8');
-    assert.match(component, /chatApi\.subagents\(\)/);
-    assert.match(component, /data-testid="chat-at-command-menu"/);
-    assert.match(component, /role="listbox"/);
-    assert.match(component, /role="option"/);
-    assert.match(component, /onMouseDown=\{\(event\) => event\.preventDefault\(\)\}/);
-    assert.match(component, /onClick=\{\(\) => selectCommandMenuItem\(item\)\}/);
-    assert.match(component, /subagentHintFragment !== null/);
-    assert.match(component, /event\.key === 'ArrowDown'/);
-    assert.match(component, /event\.key === 'Enter'/);
-    assert.match(component, /event\.key === 'Escape'/);
-    assert.match(component, /document\.addEventListener\('pointerdown'/);
-    assert.match(component, /onInputBlur=\{dismissComposerMenus\}/);
-    assert.match(component, /setDismissedCommandDraft\(draft\)[\s\S]*setDismissedFactorDraft\(draft\)/);
+    assert.match(component, /useChatComposerMenus\(\{/);
+    assert.match(component, /<ComposerMenus menus=\{composerMenus\}/);
+    assert.match(hook, /chatApi\.subagents\(\)/);
+    assert.match(menus, /data-testid="chat-at-command-menu"/);
+    assert.match(menus, /role="listbox"/);
+    assert.match(menus, /role="option"/);
+    assert.match(menus, /onMouseDown=\{\(event\) => event\.preventDefault\(\)\}/);
+    assert.match(menus, /onClick=\{\(\) => selectCommandMenuItem\(item\)\}/);
+    assert.match(hook, /subagentHintFragment !== null/);
+    assert.match(hook, /event\.key === 'ArrowDown'/);
+    assert.match(hook, /event\.key === 'Enter'/);
+    assert.match(hook, /event\.key === 'Escape'/);
+    assert.match(hook, /document\.addEventListener\('pointerdown'/);
+    assert.match(component, /onInputBlur=\{composerMenus\.dismissMenus\}/);
+    assert.match(hook, /setDismissedCommandDraft\(draft\)[\s\S]*setDismissedFactorDraft\(draft\)/);
     assert.match(commandBar, /if \(e\.defaultPrevented\) return;/);
     assert.doesNotMatch(component, /chat-subagent-mentions/);
     assert.doesNotMatch(component, /showAutoHint/);

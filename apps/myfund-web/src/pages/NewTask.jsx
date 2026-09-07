@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
 import CommandBar, { PromptPreview } from '../components/CommandBar.jsx';
+import ComposerMenus from '../components/ComposerMenus.jsx';
 import ChatStream from '../components/ChatStream.jsx';
 import useChatFlow from '../hooks/useChatFlow.js';
+import useChatComposerMenus from '../hooks/useChatComposerMenus.js';
 import { templatesApi } from '../api/client.js';
 import {
   TASK_TEMPLATES,
@@ -163,6 +165,11 @@ export default function NewTask() {
   ));
   const [pendingTplSchedule, setPendingTplSchedule] = useState(null);
   const [focusNonce, setFocusNonce] = useState(0);
+  const [focusTarget, setFocusTarget] = useState('first');
+  const requestHeroFocus = useCallback((target = 'first') => {
+    setFocusTarget(target);
+    setFocusNonce((current) => current + 1);
+  }, []);
   const {
     messages,
     sending,
@@ -175,6 +182,12 @@ export default function NewTask() {
     model,
     setModel,
   } = useChatFlow({ initialSessionId });
+  const heroComposerMenus = useChatComposerMenus({
+    segments,
+    onSegmentsChange: setSegments,
+    disabled: sending,
+    onFocusRequest: requestHeroFocus,
+  });
 
   useEffect(() => {
     // 仅在 URL 尚无 session 参数时补充（新会话创建后首次同步）；
@@ -229,7 +242,7 @@ export default function NewTask() {
       scheduleHint: displayTpl.scheduleHint || displayTpl.schedule?.scheduleHint || '',
     };
     setPendingTplSchedule(hasAutoSchedule(schedule) ? schedule : null);
-    setFocusNonce((n) => n + 1);
+    requestHeroFocus('first');
   };
 
   const handleHeroSubmit = (text, attachments = [], extras = {}) => {
@@ -251,16 +264,27 @@ export default function NewTask() {
 
       {!inConversation && (
         <div className="home-command">
-          <CommandBar
-            variant="hero"
-            segments={segments}
-            onSegmentsChange={setSegments}
-            focusNonce={focusNonce}
-            onSubmit={handleHeroSubmit}
-            disabled={sending}
-            model={model}
-            onModelChange={setModel}
-          />
+          <div className="composer-menu-host" ref={heroComposerMenus.rootRef}>
+            <ComposerMenus menus={heroComposerMenus} />
+            <CommandBar
+              variant="hero"
+              segments={segments}
+              onSegmentsChange={setSegments}
+              focusNonce={focusNonce}
+              focusTarget={focusTarget}
+              onSubmit={handleHeroSubmit}
+              disabled={sending}
+              model={model}
+              onModelChange={setModel}
+              inputRef={heroComposerMenus.inputRef}
+              inputAriaControls={heroComposerMenus.activeMenuId}
+              inputAriaExpanded={heroComposerMenus.factorMenuOpen || heroComposerMenus.commandMenuOpen}
+              inputAriaActiveDescendant={heroComposerMenus.activeMenuOptionId}
+              onInputFocus={heroComposerMenus.handleInputFocus}
+              onInputBlur={heroComposerMenus.dismissMenus}
+              onInputKeyDown={heroComposerMenus.handleInputKeyDown}
+            />
+          </div>
           {templateGroups.length > 0 && (
             <div className="home-pills">
               {templateGroups.map((tabItem) => (

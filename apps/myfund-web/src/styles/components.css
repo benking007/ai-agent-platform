@@ -540,6 +540,11 @@ html[data-theme='dark'] .logo-domain {
   margin: 8px auto 0;
 }
 
+.composer-menu-host {
+  position: relative;
+  width: 100%;
+}
+
 .command-bar {
   display: flex;
   flex-direction: column;
@@ -1151,10 +1156,10 @@ html[data-theme='dark'] .logo-domain {
   position: absolute;
   z-index: 30;
   bottom: calc(100% - 2px);
-  left: 48px;
+  left: 16px;
   display: flex;
   flex-direction: column;
-  width: min(520px, calc(100% - 96px));
+  width: min(520px, calc(100% - 32px));
   max-height: min(336px, 44vh);
   padding: 6px;
   overflow-y: auto;
@@ -3109,8 +3114,8 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
     padding: 8px 12px 16px;
   }
   .chat-at-command-menu {
-    left: 20px;
-    width: calc(100% - 40px);
+    left: 8px;
+    width: calc(100% - 16px);
     max-height: min(300px, 46vh);
   }
   .chat-factor-command-menu {
