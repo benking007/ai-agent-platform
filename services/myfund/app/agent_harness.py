@@ -68,6 +68,7 @@ class AgentRunIdentity:
     mode: AgentExecutionMode
     role: str
     backend: str
+    trace_id: str = field(default_factory=lambda: f"trace-{uuid.uuid4().hex}")
     parent_run_id: str | None = None
     session_id: str | None = None
     created_at_ms: int = field(default_factory=lambda: int(time.time() * 1000))
@@ -81,6 +82,7 @@ class AgentRunIdentity:
         role: str,
         backend: str,
         run_id: Any = None,
+        trace_id: Any = None,
         parent_run_id: Any = None,
         session_id: Any = None,
     ) -> AgentRunIdentity:
@@ -90,6 +92,9 @@ class AgentRunIdentity:
             mode=AgentExecutionMode(mode),
             role=_clean_identifier(role, fallback="invest", limit=64),
             backend=_clean_identifier(backend, fallback="auto", limit=128),
+            trace_id=_clean_identifier(
+                trace_id, fallback=f"trace-{uuid.uuid4().hex}", limit=160
+            ),
             parent_run_id=(
                 _clean_identifier(parent_run_id) if parent_run_id is not None else None
             ),
@@ -102,6 +107,7 @@ class AgentRunIdentity:
         payload: dict[str, Any] = {
             "schema_version": AGENT_RUN_SCHEMA_VERSION,
             "run_id": self.run_id,
+            "trace_id": self.trace_id,
             "surface": self.surface.value,
             "mode": self.mode.value,
             "role": self.role,
@@ -214,6 +220,7 @@ def read_agent_run_context(
 def _tag_event(event: Any, identity: AgentRunIdentity) -> Any:
     metadata = {
         "run_id": identity.run_id,
+        "trace_id": identity.trace_id,
         "agent_surface": identity.surface.value,
         "agent_mode": identity.mode.value,
         "agent_role": identity.role,
@@ -248,6 +255,17 @@ def correlated_event_callback(
             callback(tagged)
 
     return _forward
+
+
+def _attach_result_trace_id(result: Any, trace_id: str) -> None:
+    if isinstance(result, dict):
+        result.setdefault("trace_id", trace_id)
+        return
+    try:
+        if not getattr(result, "trace_id", None):
+            result.trace_id = trace_id
+    except (AttributeError, TypeError):
+        return
 
 
 async def execute_async_agent_run(
@@ -341,6 +359,7 @@ async def execute_async_agent_run(
         if spec.timeout_sec is None
         else await asyncio.wait_for(call, timeout=float(spec.timeout_sec))
     )
+    _attach_result_trace_id(result, identity.trace_id)
     return AgentHarnessResult(identity=identity, result=result, context=ctx)
 
 
@@ -356,6 +375,7 @@ def execute_sync_agent_run(
     result = invoke(spec, ctx, correlated_event_callback(spec.identity, on_event))
     if inspect.isawaitable(result):
         raise TypeError("sync agent adapter returned an awaitable")
+    _attach_result_trace_id(result, spec.identity.trace_id)
     return AgentHarnessResult(identity=spec.identity, result=result, context=ctx)
 
 
@@ -405,9 +425,11 @@ def build_subagent_run(
     normalized_status = status_aliases.get(
         str(status or "").strip().lower(), AgentRunStatus.FAILED.value
     )
+    subrun_id = f"subrun-{digest}"
     payload: dict[str, Any] = {
         "schema_version": SUBAGENT_RUN_SCHEMA_VERSION,
-        "run_id": f"subrun-{digest}",
+        "run_id": subrun_id,
+        "trace_id": f"trace-{subrun_id}",
         "parent_run_id": parent_run_id,
         "surface": AgentSurface(surface).value,
         "target": {

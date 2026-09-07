@@ -2002,6 +2002,7 @@ async def run_child(
                 child_context,
                 AgentRunIdentity.create(
                     run_id=child_record["run_id"],
+                    trace_id=child_record["trace_id"],
                     parent_run_id=parent_identity.get("run_id"),
                     surface=AgentSurface.AUTOMATION,
                     mode=AgentExecutionMode.SINGLE,

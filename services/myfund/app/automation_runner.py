@@ -847,6 +847,7 @@ def invoke_agent(
         # child).  Reuse it instead of inventing an extra invisible nesting.
         run_identity = AgentRunIdentity.create(
             run_id=parent_identity.get("run_id"),
+            trace_id=parent_identity.get("trace_id"),
             parent_run_id=parent_identity.get("parent_run_id"),
             session_id=parent_identity.get("session_id"),
             surface=AgentSurface.AUTOMATION,

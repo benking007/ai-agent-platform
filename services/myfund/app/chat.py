@@ -47,6 +47,7 @@ from .automation import (
 )
 from .automation_config import get_automation_config
 from .chat_gate_config import ChatGateConfig, get_chat_gate_config
+from .chat_trace import ChatTraceWriter
 from .db import (
     ensure_chat_session_uuid_column,
     finish_chat_job,
@@ -562,6 +563,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     automation_config: dict[str, Any] | None = None,
     session_key: Optional[str] = None,
     research_decision: AdaptiveResearchDecision | None = None,
+    trace_id: str = "",
+    trace_writer: ChatTraceWriter | None = None,
 ) -> JobOutcome:
     from .agent_orchestrator import (
         run_deep_research,
@@ -572,6 +575,13 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     from .automation_runner import charge_llm_result
     from .jobs import _append_log
 
+    trace_id = str(trace_id or f"trace-{uuid.uuid4().hex}")
+    trace_writer = trace_writer or ChatTraceWriter(
+        user_id=user_id,
+        job_id=handle.job_id,
+        trace_id=trace_id,
+        session_id=session_key,
+    )
     # Direct internal/test callers may omit the snapshot. Normal submissions resolve
     # it once in start_chat_job and keep all attempts of this job consistent.
     gate_config = gate_config or get_chat_gate_config()
@@ -614,13 +624,21 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     else:
         effective_mode = execution_mode.value
         requested_mode = f"internal:{effective_mode}"
+    trace_writer.set_enabled(effective_mode != AgentExecutionMode.SINGLE.value)
     run_identity = AgentRunIdentity.create(
         run_id=handle.job_id,
+        trace_id=trace_id,
         surface=AgentSurface.CHAT,
         mode=execution_mode,
         role="invest",
         backend=runtime_key,
         session_id=(str(session_key).removeprefix("myfund-") if session_key else None),
+    )
+    trace_writer.record_start(
+        run_identity.as_dict(),
+        requested_mode=requested_mode,
+        effective_mode=effective_mode,
+        research_depth=route_decision.depth.value,
     )
     try:
         publish_job_progress(
@@ -658,6 +676,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     shadow_event = {
         "kind": "research_shadow",
         "research_shadow": research_shadow,
+        "run_id": run_identity.run_id,
+        "trace_id": run_identity.trace_id,
         "ts": int(time.time() * 1000),
     }
     # Intentionally omitted from ``streamed_events``: this is an audit event,
@@ -668,6 +688,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         setattr(handle, "events", handle_events)
     handle_events.append(shadow_event)
     _write_event_lines(handle.log_path, shadow_event)
+    trace_writer.record_event(shadow_event)
     _append_log(handle.log_path, "[myfund] diagnosis queued")
     _append_log(handle.log_path, f"job: {handle.job_id}")
     _append_log(handle.log_path, f"[myfund] model: {runtime_key}")
@@ -691,6 +712,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         streamed_events.append(payload)
         handle.events.append(dict(payload))
         _write_event_lines(handle.log_path, payload)
+        trace_writer.record_event(payload)
         if execution_mode is not AgentExecutionMode.SINGLE and payload.get("kind") in {
             "child_started",
             "child_complete",
@@ -745,6 +767,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 ),
                 "_chat_gate_config": gate_config.to_dict(),
                 "_automation_config": dict(automation_config),
+                "_trace_tool_call": trace_writer.record_tool_call,
             }
             if user_id is not None:
                 ctx["user_id"] = user_id
@@ -908,6 +931,16 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         }
         if orchestration_summary is not None:
             payload["orchestration"] = orchestration_summary
+        payload["trace_id"] = run_identity.trace_id
+        trace_writer.record_terminal(
+            status="partial",
+            duration_ms=(time.monotonic() - started_at) * 1000,
+            usage=payload.get("usage"),
+            answer=answer,
+            error=str(terminal_reason),
+            finish_reason=finish_reason,
+            tool_calls=attempted_tools,
+        )
         _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
         return JobOutcome(exit_code=0, payload=payload)
 
@@ -922,6 +955,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         "finish_reason": result.finish_reason,
         "research_shadow": research_shadow,
         "research_decision": research_decision_payload,
+        "trace_id": run_identity.trace_id,
         "agent_run": {
             **run_identity.as_dict(),
             "mode": effective_mode,
@@ -938,6 +972,15 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         payload["orchestration"] = orchestration_summary
         if orchestration_summary.get("partial"):
             payload["partial"] = True
+    trace_writer.record_terminal(
+        status=("partial" if payload.get("partial") else "completed"),
+        duration_ms=(time.monotonic() - started_at) * 1000,
+        usage=result.usage,
+        answer=answer,
+        error=result.error,
+        finish_reason=result.finish_reason,
+        tool_calls=list(result.tool_calls or []),
+    )
     _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
     if user_id is not None and payload["ok"]:
         charge_llm_result(user_id, payload, prompt, handle.job_id)
@@ -988,10 +1031,18 @@ def start_chat_job(
     acquired = user_id is not None
 
     slug = f"myfund-dx-{uuid.uuid4().hex}"
+    trace_id = f"trace-{uuid.uuid4().hex}"
     model_norm = normalize_backend(model)
 
     async def _factory(handle):
         factory_started_at = time.monotonic()
+        trace_writer = ChatTraceWriter(
+            user_id=user_id,
+            job_id=handle.job_id,
+            trace_id=trace_id,
+            session_id=session_key,
+            enabled=False,
+        )
         try:
             try:
                 return await _run_chat_agent_job(
@@ -1011,6 +1062,8 @@ def start_chat_job(
                     automation_config=automation_config,
                     session_key=session_key,
                     research_decision=research_decision,
+                    trace_id=trace_id,
+                    trace_writer=trace_writer,
                 )
             except Exception as exc:  # terminal answer is mandatory
                 logger.exception("chat job boundary degraded job=%s", handle.job_id)
@@ -1034,6 +1087,7 @@ def start_chat_job(
                     )
                 boundary_identity = AgentRunIdentity.create(
                     run_id=handle.job_id,
+                    trace_id=trace_id,
                     surface=AgentSurface.CHAT,
                     mode=boundary_mode,
                     role="invest",
@@ -1043,6 +1097,14 @@ def start_chat_job(
                         if session_key
                         else None
                     ),
+                )
+                trace_writer.set_enabled(
+                    boundary_mode != AgentExecutionMode.SINGLE
+                )
+                trace_writer.record_start(
+                    boundary_identity.as_dict(),
+                    effective_mode=boundary_mode.value,
+                    boundary_recovery=True,
                 )
                 answer = _compact_partial_summary(
                     list(handle.events),
@@ -1055,6 +1117,8 @@ def start_chat_job(
                 event = {
                     "kind": "answer",
                     "text": answer,
+                    "run_id": boundary_identity.run_id,
+                    "trace_id": boundary_identity.trace_id,
                     "seq": len(handle.events) + 1,
                     "ts": int(time.time() * 1000),
                 }
@@ -1071,6 +1135,7 @@ def start_chat_job(
                     "tool_calls": [],
                     "finish_reason": "boundary_partial",
                     "research_decision": boundary_decision.as_dict(),
+                    "trace_id": boundary_identity.trace_id,
                     "agent_run": {
                         **boundary_identity.as_dict(),
                         "research_depth": boundary_decision.depth.value,
@@ -1090,6 +1155,15 @@ def start_chat_job(
                         "usage": {},
                         "finalization_method": "deterministic_boundary",
                     }
+                trace_writer.record_terminal(
+                    status="partial",
+                    duration_ms=(time.monotonic() - factory_started_at) * 1000,
+                    usage={},
+                    answer=answer,
+                    error=reason,
+                    finish_reason="boundary_partial",
+                    tool_calls=[],
+                )
                 _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
                 return JobOutcome(exit_code=0, payload=payload)
         finally:
@@ -1113,6 +1187,7 @@ def start_chat_job(
         "log_path": str(handle.log_path),
         "model": model_norm,
         "session_key": session_key,
+        "trace_id": trace_id,
     }
 
 
@@ -1815,6 +1890,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         "job_id": result["job_id"],
         "session_id": session_uuid or str(session_pk),
         "model": result.get("model") or chat_model,
+        "trace_id": result.get("trace_id"),
     }
 
 

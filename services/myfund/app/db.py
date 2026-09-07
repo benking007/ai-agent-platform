@@ -319,6 +319,46 @@ CREATE TABLE IF NOT EXISTS automation_task_version (
 CREATE INDEX IF NOT EXISTS idx_automation_task_version_user
     ON automation_task_version(user_id, task_id, version);
 
+CREATE TABLE IF NOT EXISTS subagent_registry (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                 TEXT NOT NULL UNIQUE,
+    display_name         TEXT NOT NULL,
+    description          TEXT NOT NULL,
+    enabled              INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    agent_type           TEXT NOT NULL DEFAULT 'executor',
+    model_alias          TEXT,
+    constraint_file      TEXT,
+    prompt_override      TEXT,
+    tool_whitelist       TEXT NOT NULL DEFAULT '[]',
+    tool_groups_override TEXT,
+    readonly             INTEGER NOT NULL DEFAULT 1 CHECK (readonly IN (0, 1)),
+    max_react_steps      INTEGER NOT NULL DEFAULT 8,
+    token_quota          TEXT,
+    timeout_seconds      INTEGER NOT NULL DEFAULT 120,
+    audit_level          TEXT NOT NULL DEFAULT 'strict' CHECK (audit_level IN ('strict', 'trace', 'summary')),
+    fallback_policy      TEXT,
+    params_schema        TEXT,
+    created_at           TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at           TEXT NOT NULL DEFAULT (datetime('now')),
+    version              INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_subagent_registry_enabled
+    ON subagent_registry(enabled, name);
+
+CREATE TABLE IF NOT EXISTS subagent_registry_version (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    subagent_id   INTEGER NOT NULL REFERENCES subagent_registry(id) ON DELETE CASCADE,
+    version       INTEGER NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    content_hash  TEXT NOT NULL,
+    created_by    TEXT NOT NULL DEFAULT 'system',
+    change_note   TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (subagent_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_subagent_registry_version_lookup
+    ON subagent_registry_version(subagent_id, version);
+
 CREATE TABLE IF NOT EXISTS strategy_binding (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id             INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
@@ -1282,6 +1322,15 @@ def init_db() -> None:
                         "agent prompt template table unavailable; legacy prompts remain active",
                         exc_info=True,
                     )
+                try:
+                    from .subagent_registry import seed_builtin_subagents
+
+                    seed_builtin_subagents(conn)
+                except Exception:
+                    logger.warning(
+                        "subagent registry unavailable; runtime will use builtin fallback",
+                        exc_info=True,
+                    )
                 _MYSQL_POST_DONE = True
             ensure_chat_job_table(conn)
             ensure_chat_session_uuid_column(conn)
@@ -1356,6 +1405,9 @@ def init_db() -> None:
         from .agent_prompt_templates import seed_default_agent_prompt_templates
 
         seed_default_agent_prompt_templates(conn)
+        from .subagent_registry import seed_builtin_subagents
+
+        seed_builtin_subagents(conn)
 
 
 _AUTOMATION_RUN_CONFIRM_COLUMNS = {

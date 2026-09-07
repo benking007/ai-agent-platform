@@ -52,6 +52,7 @@ from .proxy import close_http_client
 from .proxy import router as proxy_router
 from .scheduler import scheduler_loop
 from .strategy_platform import router as strategy_platform_router
+from .subagent_admin import router as subagent_admin_router
 from .templates import router as templates_router
 from .time_semantics import format_timestamp_for_timezone
 from .watchlist import router as watchlist_router
@@ -445,6 +446,7 @@ app.include_router(agent_prompt_templates_router)
 app.include_router(guides_files_router)
 app.include_router(hard_rules_router)
 app.include_router(index_files_router)
+app.include_router(subagent_admin_router)
 
 # ---- 前端静态伺服（无域名/无 nginx 时单端口 8010 直接可用）----
 FRONTEND_DIST = (

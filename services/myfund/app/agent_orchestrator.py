@@ -908,6 +908,7 @@ async def run_deep_research(
         parent_identity = read_agent_run_context(ctx) or {}
         child_identity = AgentRunIdentity.create(
             run_id=child_record["run_id"],
+            trace_id=child_record["trace_id"],
             parent_run_id=parent_identity.get("run_id"),
             session_id=parent_identity.get("session_id"),
             surface=AgentSurface.CHAT,
@@ -929,6 +930,7 @@ async def run_deep_research(
                     context=child_context,
                     on_event=correlated_event_callback(child_identity, _on_sub),
                 )
+                result.trace_id = child_identity.trace_id
         except BaseException as exc:
             if child_complete_events_enabled(context):
                 _emit_child_complete_card(
@@ -2518,6 +2520,7 @@ def _child_result_contract(
         errors.append({"message": _public_text(result.error)[:300]})
     return {
         "schema_version": 1,
+        "trace_id": result.trace_id,
         "packet_type": str(assignment.get("packet_type") or ""),
         "subtask_id": str(assignment.get("subtask_id") or ""),
         "scope_hash": str(assignment.get("scope_hash") or ""),
@@ -2644,6 +2647,7 @@ async def _run_orchestrated_child(
         parent_identity = read_agent_run_context(parent_context) or {}
         child_identity = AgentRunIdentity.create(
             run_id=child_record["run_id"],
+            trace_id=child_record["trace_id"],
             parent_run_id=parent_identity.get("run_id"),
             session_id=parent_identity.get("session_id"),
             surface=AgentSurface.CHAT,
@@ -2734,6 +2738,8 @@ async def _run_orchestrated_child(
             ensure_child_execution_registry(parent_context).unregister_task(task)
             budget.commit(reservation, result.usage if "result" in locals() else {})
 
+    if reservation is not None:
+        result.trace_id = child_identity.trace_id
     status, confidence, data_status = _assess_child_result(
         result,
         error=asyncio.TimeoutError() if status == "timeout" else None,

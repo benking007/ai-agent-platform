@@ -49,6 +49,8 @@ MYSQL_TABLES = [
     "automation_task_feedback",
     "automation_run",
     "strategy_binding",
+    "subagent_registry_version",
+    "subagent_registry",
     "automation_task_version",
     "automation_task",
     "strategy_revision",
@@ -376,6 +378,49 @@ CREATE TABLE IF NOT EXISTS automation_task_version (
     KEY idx_automation_task_version_user (user_id, task_id, version),
     CONSTRAINT fk_automation_task_version_task FOREIGN KEY (task_id) REFERENCES automation_task(id) ON DELETE CASCADE,
     CONSTRAINT fk_automation_task_version_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS subagent_registry (
+    id                   BIGINT NOT NULL AUTO_INCREMENT,
+    name                 VARCHAR(64) NOT NULL,
+    display_name         VARCHAR(128) NOT NULL,
+    description          VARCHAR(512) NOT NULL,
+    enabled              TINYINT(1) NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    agent_type           VARCHAR(32) NOT NULL DEFAULT 'executor',
+    model_alias          VARCHAR(64) NULL,
+    constraint_file      VARCHAR(255) NULL,
+    prompt_override      TEXT NULL,
+    tool_whitelist       JSON NOT NULL,
+    tool_groups_override JSON NULL,
+    readonly             TINYINT(1) NOT NULL DEFAULT 1 CHECK (readonly IN (0, 1)),
+    max_react_steps      INT NOT NULL DEFAULT 8,
+    token_quota          JSON NULL,
+    timeout_seconds      INT NOT NULL DEFAULT 120,
+    audit_level          VARCHAR(16) NOT NULL DEFAULT 'strict' CHECK (audit_level IN ('strict','trace','summary')),
+    fallback_policy      JSON NULL,
+    params_schema        JSON NULL,
+    created_at           {TS},
+    updated_at           {TS},
+    version              BIGINT NOT NULL DEFAULT 1,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_subagent_registry_name (name),
+    KEY idx_subagent_registry_enabled (enabled, name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS subagent_registry_version (
+    id            BIGINT NOT NULL AUTO_INCREMENT,
+    subagent_id   BIGINT NOT NULL,
+    version       BIGINT NOT NULL,
+    snapshot_json LONGTEXT NOT NULL,
+    content_hash  CHAR(64) NOT NULL,
+    created_by    VARCHAR(64) NOT NULL DEFAULT 'system',
+    change_note   VARCHAR(2048) NOT NULL DEFAULT '',
+    created_at    {TS},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_subagent_registry_version (subagent_id, version),
+    KEY idx_subagent_registry_version_lookup (subagent_id, version),
+    CONSTRAINT fk_subagent_registry_version_registry
+        FOREIGN KEY (subagent_id) REFERENCES subagent_registry(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS strategy_binding (

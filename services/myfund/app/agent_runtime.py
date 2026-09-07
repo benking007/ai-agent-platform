@@ -11,7 +11,7 @@ import mimetypes
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -530,6 +530,7 @@ class AgentResult:
     # 兼容 automation_runner 的运行观测；运行时不再统计取数次数，始终使用默认值 0。
     fetch_calls: int = 0
     llm_round_ms: list[float] = field(default_factory=list)
+    trace_id: str | None = None
 
 
 class ChildExecutionRegistry:
@@ -1823,6 +1824,36 @@ def _emit(
         logger.exception("on_event callback failed kind=%s", kind)
 
 
+def _trace_tool_call(
+    context: dict | None,
+    *,
+    name: str,
+    arguments: Any,
+    output: Any,
+    duration_ms: float | None,
+    status: str,
+) -> None:
+    """Forward raw tool I/O to an optional product trace sink."""
+    callback = context.get("_trace_tool_call") if isinstance(context, dict) else None
+    if not callable(callback):
+        return
+    try:
+        callback(
+            name=name,
+            arguments=arguments,
+            output=output,
+            duration_ms=duration_ms,
+            status=status,
+            agent_run=(
+                context.get("_agent_run")
+                if isinstance(context.get("_agent_run"), Mapping)
+                else None
+            ),
+        )
+    except Exception:  # audit sink must never break tool execution
+        logger.warning("tool trace callback failed name=%s", name, exc_info=True)
+
+
 def _emit_todo_step(
     events: list[AgentEvent],
     todo_items: list[str],
@@ -3096,6 +3127,14 @@ async def run_agent(
                 cancelled = _cancel_requested(context)
                 if cancelled:
                     result_text = CANCELLED_NOTICE
+                    _trace_tool_call(
+                        context,
+                        name=name,
+                        arguments=call["_args"],
+                        output=result_text,
+                        duration_ms=0,
+                        status="cancelled",
+                    )
                     _emit(
                         events,
                         "tool",
@@ -3128,6 +3167,14 @@ async def run_agent(
                         round=_round + 1,
                         name=name,
                         reason="consecutive_failures",
+                    )
+                    _trace_tool_call(
+                        context,
+                        name=name,
+                        arguments=call["_args"],
+                        output=result_text,
+                        duration_ms=0,
+                        status="skipped",
                     )
                     result_previews.append(_preview(result_text))
                     _emit(
@@ -3178,6 +3225,17 @@ async def run_agent(
                             "tool_timeout",
                             round=_round + 1,
                             name=name,
+                        )
+                        _trace_tool_call(
+                            context,
+                            name=name,
+                            arguments=call["_args"],
+                            output="子 Agent 工具调用达到硬截止",
+                            duration_ms=max(
+                                0,
+                                round((time.monotonic() - tool_started_at) * 1000),
+                            ),
+                            status="timeout",
                         )
                         return _fail("子 Agent 工具调用达到硬截止", "hard_timeout")
                 else:
@@ -3238,6 +3296,19 @@ async def run_agent(
                             )
                     else:
                         tool_failure_streaks[name] = 0
+                tool_duration_ms = max(
+                    0, round((time.monotonic() - tool_started_at) * 1000)
+                )
+                _trace_tool_call(
+                    context,
+                    name=name,
+                    arguments=call["_args"],
+                    output=result_text,
+                    duration_ms=tool_duration_ms,
+                    status=(
+                        "failed" if _tool_result_failed(result_text) else "completed"
+                    ),
+                )
                 result_text = _maybe_dedup_tool_result(
                     name, call["_args"], result_text, seen_dedup
                 )
@@ -3251,9 +3322,7 @@ async def run_agent(
                     result_previews[-1],
                     icon=icon,
                     label=name,
-                    duration_ms=max(
-                        0, round((time.monotonic() - tool_started_at) * 1000)
-                    ),
+                    duration_ms=tool_duration_ms,
                     on_event=on_event,
                 )
                 if todo_items:
