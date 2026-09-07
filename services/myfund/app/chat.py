@@ -57,7 +57,7 @@ from .db import (
     get_latest_chat_job,
     insert_chat_job,
 )
-from .factor_catalog import inject_factor_tool_hint
+from .factor_catalog import inject_factor_tool_hint, is_explicit_factor_lookup
 from .jobs import JobOutcome, publish_job_progress
 from .model_routing import (
     is_enabled_model,
@@ -638,6 +638,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         else None
     )
     prompt = message
+    raw_request = shadow_request_text if shadow_request_text is not None else message
+    factor_lookup_intent = is_explicit_factor_lookup(raw_request)
     if auto_task:
         prompt += f"\n\n{AUTO_TASK_HINT}"
     prompt += _template_schedule_confirmation(auto_meta)
@@ -660,7 +662,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     route_decision = research_decision or decide_adaptive_research(
         message,
         symbols,
-        {"task_creation": auto_task},
+        {"task_creation": auto_task, "factor_lookup": factor_lookup_intent},
         wave_profile=automation_config.get("wave_profile"),
         child_cap=int(automation_config.get("child_cap") or 3),
     )
@@ -743,9 +745,9 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             "chat agent identity status write failed job=%s", handle.job_id
         )
     shadow_decision = decide_adaptive_research(
-        shadow_request_text if shadow_request_text is not None else message,
+        raw_request,
         symbols,
-        {"task_creation": auto_task},
+        {"task_creation": auto_task, "factor_lookup": factor_lookup_intent},
         wave_profile=automation_config.get("wave_profile"),
         child_cap=int(automation_config.get("child_cap") or 3),
     )
@@ -925,6 +927,15 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             # 主流程可完整使用 600s；仅当 runtime 进入最终化时，才使用额外一次
             # 独立收尾窗口。共享 harness 负责三类执行模式的统一分派和事件关联。
             attempt_timeout = max(0.001, final_deadline - time.monotonic())
+            remaining_rounds = max(
+                1,
+                int(gate_config.max_rounds)
+                - max(0, int(resume_state.get("completed_rounds") or 0)),
+            )
+            factor_only = (
+                factor_lookup_intent
+                and effective_mode == AgentExecutionMode.SINGLE.value
+            )
             harness_result = await execute_async_agent_run(
                 AgentRunSpec(
                     identity=run_identity,
@@ -934,10 +945,16 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     image_paths=image_paths,
                     history=history,
                     context=ctx,
-                    max_iter=max(
-                        1,
-                        int(gate_config.max_rounds)
-                        - max(0, int(resume_state.get("completed_rounds") or 0)),
+                    max_iter=min(4, remaining_rounds)
+                    if factor_only
+                    else remaining_rounds,
+                    tools_allowlist=["factor_insight"] if factor_only else None,
+                    system_extra=(
+                        "显式 #因子轻量查询：必须直接调用且仅调用 factor_insight；"
+                        "依据其结构化 current、pct_rank_market、as_of、note 和 signal 回答，"
+                        "不得改用 fin_data_query 拉取全市场长表，也不得扩展为深度研究。"
+                        if factor_only
+                        else None
                     ),
                     timeout_sec=attempt_timeout,
                 ),
@@ -1845,7 +1862,10 @@ def _resolve_session_mode(
     current = decide_adaptive_research(
         routing_message if routing_message is not None else user_message,
         symbols,
-        {"task_creation": auto_task},
+        {
+            "task_creation": auto_task,
+            "factor_lookup": is_explicit_factor_lookup(user_message),
+        },
         wave_profile=automation_config.wave_profile,
         child_cap=automation_config.child_cap,
     )

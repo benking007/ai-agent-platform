@@ -21,11 +21,64 @@ os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from app import agent_tools
-from app.factor_catalog import extract_factor_mentions, inject_factor_tool_hint
+from app.factor_catalog import (
+    extract_factor_mentions,
+    inject_factor_tool_hint,
+    is_explicit_factor_lookup,
+)
 from app.factor_insight import build_factor_insight, interpret_signal
 
 
 class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_fin_data_shape_keeps_target_values_and_percentiles(self):
+        samples = {
+            "pegh5": {
+                "count": 3042,
+                "factor_value": 0.200197238658777,
+                "pct_rank": 0.199934,
+            },
+            "earnings_to_price": {
+                "count": 5515,
+                "factor_value": 0.04898,
+                "pct_rank": 0.843852,
+            },
+        }
+
+        async def fetch(path, params):
+            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            sample = samples[params["factor_name"]]
+            row = {
+                "factor_name": params["factor_name"],
+                "ts_code": "600519.SH",
+                "trade_date": "20260904",
+                "factor_value": sample["factor_value"],
+            }
+            if params.get("with_pct"):
+                row["pct_rank"] = sample["pct_rank"]
+            return {
+                "source": "TS",
+                "cached": False,
+                "as_of": "20260904",
+                "count": sample["count"] if params.get("with_pct") else 1,
+                "items": [row],
+            }
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["pegh5", "earnings_to_price"],
+            fetcher=fetch,
+            trade_date="20260904",
+        )
+
+        peg, ep = result["insights"]
+        self.assertEqual(peg["current"], 0.200197)
+        self.assertEqual(peg["pct_rank_market"], 0.199934)
+        self.assertEqual(peg["market_sample_size"], 3042)
+        self.assertEqual(ep["current"], 0.04898)
+        self.assertEqual(ep["pct_rank_market"], 0.843852)
+        self.assertEqual(ep["market_sample_size"], 5515)
+        self.assertEqual(result["gaps"], [])
+
     async def test_market_table_is_reduced_to_target_and_rules_are_applied(self):
         async def fetch(path, params):
             self.assertEqual(path, "/api/v1/tushare/factor/value")
@@ -246,6 +299,19 @@ class FactorRoutingTests(unittest.IsolatedAsyncioTestCase):
         hint = inject_factor_tool_hint("分析茅台 #PEG5Y因子 #EP因子")
         self.assertIn("factor_insight", hint)
         self.assertIn("禁止请求/回显全市场因子长表", hint)
+        self.assertIn("只使用该专用工具", hint)
+
+    def test_explicit_factor_lookup_excludes_broad_research(self):
+        self.assertTrue(
+            is_explicit_factor_lookup(
+                "查 600519 的 #PEG5Y因子 #EP因子，给数值与分位结论"
+            )
+        )
+        self.assertFalse(
+            is_explicit_factor_lookup(
+                "全面分析 600519 的基本面、公告和 #EP因子，写完整报告"
+            )
+        )
 
     async def test_agent_tool_is_read_only_and_returns_structured_material(self):
         self.assertIn("factor_insight", agent_tools.TOOL_REGISTRY)

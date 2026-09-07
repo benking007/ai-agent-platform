@@ -24,6 +24,11 @@ _REQUIRED_FIELDS = {
     "enabled",
     "local_fallback",
 }
+_BROAD_FACTOR_RESEARCH_RE = re.compile(
+    r"全面|深度|完整(?:分析|报告)|基本面|财务|公告|研报|新闻|资讯|资金流|"
+    r"行业|同业|持仓|组合|配置|技术面|压力测试|归因",
+    re.IGNORECASE,
+)
 
 
 class FactorCatalogError(ValueError):
@@ -207,6 +212,14 @@ def extract_factor_mentions(
     return out[:MAX_FACTORS_PER_INSIGHT]
 
 
+def is_explicit_factor_lookup(message: str) -> bool:
+    """Return whether known ``#factor`` tags form a bounded point lookup."""
+
+    return bool(extract_factor_mentions(message)) and not bool(
+        _BROAD_FACTOR_RESEARCH_RE.search(str(message or ""))
+    )
+
+
 def inject_factor_tool_hint(message: str) -> str:
     """Add a compact routing hint; never expand an all-market factor table."""
 
@@ -217,9 +230,16 @@ def inject_factor_tool_hint(message: str) -> str:
         f"{item['display_name']}→{item['factor_key']}" for item in mentions
     )
     keys = ",".join(item["factor_key"] for item in mentions)
-    return (
-        f"{message}\n\n【#因子路由提示】检测到 {mapping}。"
-        f"先调用 factor_insight(ts_code, factors=[{keys}])，使用其规则化结论作为"
-        "对应分析模块的量化证据；禁止请求/回显全市场因子长表，也不要把不同来源的"
-        "同名因子当成同口径比较。因子证据需与基本面/事件交叉验证。"
-    )
+    if is_explicit_factor_lookup(message):
+        instruction = (
+            f"直接调用 factor_insight(ts_code, factors=[{keys}]) 取数并据其输出回答；"
+            "这是轻量因子点查，只使用该专用工具，禁止展开全量深析、派发子代理，"
+            "也禁止请求/回显全市场因子长表。"
+        )
+    else:
+        instruction = (
+            f"先调用 factor_insight(ts_code, factors=[{keys}])，使用其规则化结论作为"
+            "对应分析模块的量化证据；禁止请求/回显全市场因子长表，也不要把不同来源的"
+            "同名因子当成同口径比较。因子证据需与基本面/事件交叉验证。"
+        )
+    return f"{message}\n\n【#因子路由提示】检测到 {mapping}。{instruction}"

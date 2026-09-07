@@ -2109,6 +2109,21 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
                 user_id=None,
                 image_paths=None,
             )
+            factor_lookup = await _run_chat_agent_job(
+                _handle("myfund-m2-factor-lookup"),
+                message=(
+                    "查 600519 的 #PEG5Y因子 #EP因子，给数值与分位结论\n\n"
+                    "【#因子路由提示】直接调用 factor_insight。"
+                ),
+                shadow_request_text=(
+                    "查 600519 的 #PEG5Y因子 #EP因子，给数值与分位结论"
+                ),
+                symbols=["600519"],
+                model="flash",
+                persona=None,
+                user_id=None,
+                image_paths=None,
+            )
             rule_signal = await _run_chat_agent_job(
                 _handle("myfund-m2-rule-signal"),
                 message=("分析恒生电子 600570，按 ALPHA(13)/BETA(47) 上穿给结论"),
@@ -2128,13 +2143,17 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
                 image_paths=None,
             )
 
-        self.assertEqual(routed, ["single", "orchestrated", "orchestrated"])
+        self.assertEqual(routed, ["single", "single", "orchestrated", "orchestrated"])
         self.assertEqual(quick_lookup.payload["answer"], "single-ok")
         self.assertNotIn("orchestration", quick_lookup.payload)
         self.assertEqual(quick_lookup.payload["agent_run"]["mode"], "single")
         self.assertEqual(
             quick_lookup.payload["agent_run"]["requested_mode"], "adaptive"
         )
+        self.assertEqual(factor_lookup.payload["answer"], "single-ok")
+        self.assertEqual(single_kwargs[1]["tools_allowlist"], ["factor_insight"])
+        self.assertLessEqual(single_kwargs[1]["max_iter"], 4)
+        self.assertIn("仅调用 factor_insight", single_kwargs[1]["system_extra"])
         self.assertEqual(rule_signal.payload["answer"], "orchestrated-ok")
         self.assertIn("orchestration", rule_signal.payload)
         self.assertIn(

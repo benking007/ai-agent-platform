@@ -1961,7 +1961,10 @@ def decide_adaptive_research(
     task_creation = bool(
         context.get("task_creation") if isinstance(context, Mapping) else False
     )
-    quick = (
+    factor_lookup = bool(
+        context.get("factor_lookup") if isinstance(context, Mapping) else False
+    )
+    quick = factor_lookup or (
         bool(_QUICK_LOOKUP_RE.search(text))
         and not bool(_COMPREHENSIVE_RESEARCH_RE.search(text))
         and not bool(_RESEARCH_ACTION_RE.search(text))
@@ -1972,6 +1975,8 @@ def decide_adaptive_research(
     reasons = list(base_reasons)
     if task_creation:
         reasons.append("task_creation_guard:single")
+    if factor_lookup:
+        reasons.append("explicit_factor_lookup:single")
     reasons.extend(
         f"guide_fallback:{item['asset_type']}:{item['reason']}"
         for item in guide_statuses

@@ -123,6 +123,18 @@ class SessionDepthResolutionTests(unittest.TestCase):
         classifier.assert_called_once()
         self.assertEqual(resolved.depth, ResearchDepth.FOCUSED)
 
+    def test_explicit_factor_lookup_stays_single_even_when_asking_for_conclusion(
+        self,
+    ) -> None:
+        resolved = self._resolve(
+            "查 600519 的 #PEG5Y因子 #EP因子，给数值与分位结论",
+            symbols=["600519"],
+        )
+
+        self.assertEqual(resolved.effective_mode.value, "single")
+        self.assertEqual(resolved.depth, ResearchDepth.QUICK)
+        self.assertIn("explicit_factor_lookup:single", resolved.reasons)
+
     def test_normal_chat_continuation_does_not_inherit_research_depth(self) -> None:
         ordinary = decide_adaptive_research("你好，帮我写一句问候")
         self.assertFalse(ordinary.asset_research)
