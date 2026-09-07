@@ -33,6 +33,7 @@ from .agent_harness import (
     execute_async_agent_run,
     read_agent_run_context,
 )
+from .asset_registry import get_asset_registry
 from .automation_policy import (
     AUTOMATION_CHILD_DENIED_TOOLS,
     IFUND_READONLY_AUTOMATION_TOOLS,
@@ -58,6 +59,15 @@ _NEWS_RE = re.compile(r"新闻|资讯|快讯|公告|消息|news", re.IGNORECASE)
 _TIMEOUT_RE = re.compile(r"timeout|超时|deadline|截止|cancel", re.IGNORECASE)
 _EXPLICIT_MENTION_RE = re.compile(
     r"(?<![A-Za-z0-9_@])@([A-Za-z][A-Za-z0-9_]*)", re.ASCII
+)
+_EXPLICIT_SYMBOL_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"(?:sh|sz|bj)\d{6}|"
+    r"\d{6}\.(?:SH|SZ|BJ)|"
+    r"\d{5}\.HK|"
+    r"(?!20\d{4}\b)\d{5,6}"
+    r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
 )
 _INTERNAL_NEWS_TOOLS = frozenset(
     {"news", "announcements", "research", "corporate_events", "fin_data_query"}
@@ -93,12 +103,75 @@ class PreparedSubagent:
     constraint_text: str
 
 
-def parse_explicit_subagent_requests(message: str) -> list[dict[str, Any]]:
+def _explicit_symbol_candidates(
+    instruction: str,
+    *,
+    symbols: Sequence[str] | None,
+    history: Sequence[Mapping[str, Any]] | None,
+) -> list[str]:
+    """Collect current and recent explicit symbol candidates without DB lookups."""
+
+    values = [match.group(0) for match in _EXPLICIT_SYMBOL_RE.finditer(instruction)]
+    try:
+        registry = get_asset_registry()
+    except (OSError, TypeError, ValueError):
+        registry = None
+    if registry is not None:
+        values.extend(registry.find_type_mentions(instruction))
+    values.extend(str(item).strip() for item in symbols or [] if str(item).strip())
+    for item in reversed(list(history or [])):
+        if not isinstance(item, Mapping):
+            continue
+        content = str(item.get("content") or "")
+        values.extend(match.group(0) for match in _EXPLICIT_SYMBOL_RE.finditer(content))
+        if registry is not None:
+            values.extend(registry.find_type_mentions(content))
+    return list(dict.fromkeys(value for value in values if value))[:32]
+
+
+def _inherit_explicit_params(
+    config_value: Mapping[str, Any],
+    params: Mapping[str, Any] | None,
+    instruction: str,
+    *,
+    symbols: Sequence[str] | None,
+    history: Sequence[Mapping[str, Any]] | None,
+) -> dict[str, Any]:
+    """Fill only schema-declared fields from the explicit instruction/session scope."""
+
+    inherited = dict(params or {})
+    schema = config_value.get("params_schema")
+    schema = schema if isinstance(schema, Mapping) else {}
+    properties = schema.get("properties")
+    properties = properties if isinstance(properties, Mapping) else {}
+    candidates = _explicit_symbol_candidates(
+        instruction, symbols=symbols, history=history
+    )
+    if "symbols" in properties and not inherited.get("symbols") and candidates:
+        inherited["symbols"] = candidates
+    if "symbol" in properties and not inherited.get("symbol") and candidates:
+        inherited["symbol"] = candidates[0]
+    natural_instruction = re.sub(r"\s+", " ", instruction).strip()
+    if natural_instruction:
+        if "keywords" in properties and not inherited.get("keywords"):
+            inherited["keywords"] = [natural_instruction]
+        if "instruction" in properties and not inherited.get("instruction"):
+            inherited["instruction"] = natural_instruction
+    return inherited
+
+
+def parse_explicit_subagent_requests(
+    message: str,
+    *,
+    symbols: Sequence[str] | None = None,
+    history: Sequence[Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """Parse ``@registry_name {json}|natural language`` mentions for invest chat.
 
     Every syntactic mention is returned so unknown/disabled names can be shown as
-    non-blocking errors. JSON parameters remain strict; omitted or natural-language
-    parameters use the full user request as the specialist instruction.
+    non-blocking errors. JSON parameters remain strict. Natural-language arguments
+    are preserved as the specialist instruction and copied only into schema-declared
+    ``keywords``/``instruction`` fields; recent symbols fill declared symbol fields.
     """
 
     text = str(message or "")
@@ -131,6 +204,14 @@ def parse_explicit_subagent_requests(message: str) -> list[dict[str, Any]]:
         elif not config_value.get("enabled"):
             error = f"专职子代理 @{requested_name} 未启用"
             error_code = "explicit_subagent_disabled"
+        if config_value is not None and not error:
+            params = _inherit_explicit_params(
+                config_value,
+                params,
+                instruction,
+                symbols=symbols,
+                history=history,
+            )
         requests.append(
             {
                 "name": name,
@@ -296,6 +377,7 @@ class SpecialistDispatchState:
             "gaps": gaps[:32],
             "tool_calls": list(dict.fromkeys(tools))[:64],
             "subagent_runs": records,
+            "results": results,
         }
 
 
@@ -350,6 +432,18 @@ def bind_subagent_dispatch_state(
     return state
 
 
+def reuse_subagent_dispatch_state(
+    context: dict[str, Any], state: SpecialistDispatchState
+) -> SpecialistDispatchState:
+    """Attach one existing guard to a fresh parent-attempt context."""
+
+    if not isinstance(state, SpecialistDispatchState):
+        raise TypeError("specialist dispatch state is required")
+    context[_STATE_KEY] = state
+    state.parent_context = context
+    return state
+
+
 def subagent_dispatch_snapshot(context: Mapping[str, Any] | None) -> dict[str, Any]:
     state = context.get(_STATE_KEY) if isinstance(context, Mapping) else None
     if not isinstance(state, SpecialistDispatchState):
@@ -362,6 +456,7 @@ def subagent_dispatch_snapshot(context: Mapping[str, Any] | None) -> dict[str, A
             "gaps": [],
             "tool_calls": [],
             "subagent_runs": [],
+            "results": [],
         }
     return state.snapshot()
 
@@ -406,7 +501,6 @@ def prepare_subagent(
     params: Mapping[str, Any] | None,
     *,
     parent_context: Mapping[str, Any],
-    allow_omitted_params: bool = False,
 ) -> PreparedSubagent:
     normalized_name = str(name or "").strip().lower()
     config_value = get_subagent(normalized_name, include_disabled=True)
@@ -414,11 +508,7 @@ def prepare_subagent(
         raise SubagentDispatchError(f"专职子代理不存在: {normalized_name or '(empty)'}")
     if not config_value.get("enabled"):
         raise SubagentDispatchError(f"专职子代理未启用: {normalized_name}")
-    validated = (
-        {}
-        if params is None and allow_omitted_params
-        else validate_subagent_params(params, config_value.get("params_schema"))
-    )
+    validated = validate_subagent_params(params, config_value.get("params_schema"))
     automation_config = parent_context.get("_automation_config")
     automation_config = (
         automation_config if isinstance(automation_config, Mapping) else {}
@@ -669,7 +759,7 @@ def _normalize_runtime_result(
             {
                 "code": "token_quota_exceeded",
                 "dimension": "specialist_task",
-                "description": "专职子代理达到自身 token 配额，已保留现有材料并停止扩展",
+                "description": "专职子代理达到自身额度上限，已保留现有材料并停止扩展",
                 "retryable": False,
             }
         )
@@ -909,7 +999,6 @@ async def _execute_one(
     name: str,
     params: Mapping[str, Any] | None,
     *,
-    allow_omitted_params: bool = False,
     explicit_instruction: str = "",
 ) -> dict[str, Any]:
     parent_context = state.parent_context
@@ -920,7 +1009,6 @@ async def _execute_one(
             name,
             params,
             parent_context=parent_context,
-            allow_omitted_params=allow_omitted_params,
         )
     except SubagentDispatchError as exc:
         code = "not_enabled" if "未启用" in str(exc) else "not_found"
@@ -1239,6 +1327,16 @@ async def _execute_one(
             "token": dict(result.get("usage") or {}),
             "duration_ms": elapsed_ms,
             "tool_calls": list(result.get("tool_calls") or []),
+            "claims": [
+                dict(item)
+                for item in result.get("claims") or []
+                if isinstance(item, Mapping)
+            ][:16],
+            "gaps": [
+                dict(item)
+                for item in result.get("gaps") or []
+                if isinstance(item, Mapping)
+            ][:16],
         },
     )
     return result
@@ -1409,7 +1507,6 @@ async def dispatch_explicit_subagents(
                 state,
                 name,
                 params if isinstance(params, Mapping) else None,
-                allow_omitted_params=params is None,
                 explicit_instruction=str(item.get("instruction") or ""),
             )
         )
@@ -1418,6 +1515,30 @@ async def dispatch_explicit_subagents(
         completed = await asyncio.gather(*pending)
         for index, result in zip(positions, completed):
             results[index] = result
+            gap_codes = {
+                str(gap.get("code") or "")
+                for gap in result.get("gaps") or []
+                if isinstance(gap, Mapping)
+            }
+            if gap_codes & {"invalid_params", "not_enabled", "not_found"}:
+                request = requests[index]
+                _trace_event(
+                    parent_context,
+                    {
+                        "kind": "subagent_terminal",
+                        "dispatch_id": f"explicit-{index + 1}-{result.get('subagent') or 'unknown'}",
+                        "parent_trace_id": _parent_trace_id(parent_context),
+                        "subagent": result.get("subagent"),
+                        "display_name": f"@{request.get('requested_name') or result.get('subagent') or 'unknown'}",
+                        "text": result.get("summary"),
+                        "summary": result.get("summary"),
+                        "status": result.get("status"),
+                        "claims": result.get("claims") or [],
+                        "gaps": result.get("gaps") or [],
+                        "duration_ms": 0,
+                        "tool_calls": [],
+                    },
+                )
     return [
         item
         if isinstance(item, dict)

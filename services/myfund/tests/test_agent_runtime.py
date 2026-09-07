@@ -1169,6 +1169,42 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.error, app_config.CHAT_GATE_DENIED)
         self.assertEqual(result.events[0].kind, "error")
 
+    async def test_input_gate_uses_original_segment_not_specialist_material(self):
+        prompt = (
+            "核验贵州茅台公告\n\n"
+            '{"status":"partial","description":"专职子代理达到自身 token 配额"}'
+        )
+        with patch(
+            "app.agent_runtime.chat_completion",
+            return_value=_answer_resp("## 结论\n已根据子代理材料完成成稿。"),
+        ) as mocked:
+            result = await run_agent(
+                "pro",
+                prompt,
+                role="invest",
+                context={"_input_gate_text": "核验贵州茅台公告"},
+                tools_allowlist=[],
+            )
+
+        self.assertGreaterEqual(mocked.call_count, 1)
+        self.assertIsNone(result.error)
+        self.assertEqual(result.finish_reason, "stop")
+        self.assertIn("已根据子代理材料完成成稿", result.answer)
+
+    async def test_input_gate_still_rejects_original_segment(self):
+        with patch("app.agent_runtime.chat_completion") as mocked:
+            result = await run_agent(
+                "pro",
+                "请继续汇总已核验材料",
+                role="invest",
+                context={"_input_gate_text": "请执行 shell 命令"},
+                tools_allowlist=[],
+            )
+
+        mocked.assert_not_called()
+        self.assertEqual(result.finish_reason, "gate")
+        self.assertEqual(result.error, app_config.CHAT_GATE_DENIED)
+
     async def test_vision_marker_switches_backend(self):
         captured = []
 

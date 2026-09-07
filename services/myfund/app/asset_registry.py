@@ -230,6 +230,36 @@ class AssetRegistry:
                     resolved.append(reference.asset_type)
         return tuple(dict.fromkeys(resolved))
 
+    def find_type_mentions(self, request_text: str) -> tuple[str, ...]:
+        """Return exact manifest-recognized asset/indicator terms in text order."""
+
+        text = str(request_text or "")
+        matches: list[tuple[int, int, int, int, str]] = []
+        for name, patterns in self._recognition_patterns.items():
+            for pattern in patterns:
+                for match in pattern.finditer(text):
+                    matches.append(
+                        (
+                            match.start(),
+                            -len(match.group(0)),
+                            match.end(),
+                            self._type_order[name],
+                            match.group(0),
+                        )
+                    )
+        ordered: list[str] = []
+        occupied: list[tuple[int, int]] = []
+        for start, _length, end, _order, value in sorted(matches):
+            overlaps = any(
+                start < prior_end and end > prior_start
+                for prior_start, prior_end in occupied
+            )
+            if overlaps:
+                continue
+            occupied.append((start, end))
+            ordered.append(value)
+        return tuple(dict.fromkeys(ordered))
+
     @staticmethod
     def _code_from_match(match: re.Match[str], rule: dict[str, Any]) -> str:
         groups = rule.get("code_groups") or ["code"]

@@ -202,6 +202,70 @@ class SpecialistDispatchTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(invalid[0]["error_code"], "invalid_explicit_params")
 
+    def test_explicit_natural_instruction_inherits_recent_symbols_into_params(
+        self,
+    ) -> None:
+        news_config = _config("news_sentinel")
+        news_config["params_schema"] = {
+            "type": "object",
+            "properties": {
+                "symbols": {"type": "array", "items": {"type": "string"}},
+                "keywords": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["symbols"],
+            "additionalProperties": False,
+        }
+        with patch("app.subagent_dispatch.get_subagent", return_value=news_config):
+            requests = parse_explicit_subagent_requests(
+                "@news_sentinel 核验今天公告和潜在利空",
+                history=[
+                    {"role": "user", "content": "上一轮分析标的是 600519.SH"},
+                    {"role": "assistant", "content": "已完成上一轮分析"},
+                ],
+            )
+
+        self.assertEqual(requests[0]["instruction"], "核验今天公告和潜在利空")
+        self.assertEqual(requests[0]["params"]["symbols"], ["600519.SH"])
+        self.assertEqual(requests[0]["params"]["keywords"], ["核验今天公告和潜在利空"])
+
+        with patch("app.subagent_dispatch.get_subagent", return_value=news_config):
+            subject_request = parse_explicit_subagent_requests(
+                "@news_sentinel 再探查下相关新闻",
+                history=[
+                    {"role": "user", "content": "分析最近一年的美国 CPI 数据"},
+                    {"role": "assistant", "content": "美国 CPI 时间线已整理"},
+                ],
+            )[0]
+        self.assertEqual(subject_request["params"]["symbols"], ["CPI"])
+
+    async def test_explicit_required_symbols_fail_clearly_without_inheritance(
+        self,
+    ) -> None:
+        news_config = _config("news_sentinel")
+        news_config["params_schema"] = {
+            "type": "object",
+            "properties": {
+                "symbols": {"type": "array", "items": {"type": "string"}},
+                "keywords": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["symbols"],
+            "additionalProperties": False,
+        }
+        observed: list[dict] = []
+        context = self._context(_specialist_event_callback=observed.append)
+        bind_subagent_dispatch_state(context, usage_target={})
+        with patch("app.subagent_dispatch.get_subagent", return_value=news_config):
+            requests = parse_explicit_subagent_requests("@news_sentinel 核验今天公告")
+            results = await dispatch_explicit_subagents(
+                requests, parent_context=context
+            )
+
+        self.assertEqual(results[0]["status"], "failed")
+        self.assertEqual(results[0]["gaps"][0]["code"], "invalid_params")
+        self.assertIn("缺少必填字段: symbols", results[0]["summary"])
+        self.assertEqual(observed[-1]["kind"], "subagent_terminal")
+        self.assertIn("缺少必填字段: symbols", observed[-1]["summary"])
+
     async def test_explicit_dispatch_forces_all_and_keeps_partial_timeout(self) -> None:
         configs = {
             "ok_agent": _config("ok_agent"),
@@ -222,7 +286,11 @@ class SpecialistDispatchTests(unittest.IsolatedAsyncioTestCase):
         context = self._context(_specialist_event_callback=observed.append)
         bind_subagent_dispatch_state(context, usage_target={}, run_single=fake_run)
         requests = [
-            {"name": "ok_agent", "params": None, "instruction": "核验行情"},
+            {
+                "name": "ok_agent",
+                "params": {"symbol": "600519.SH"},
+                "instruction": "核验行情",
+            },
             {"name": "tight_agent", "params": {"symbol": "600519.SH"}},
             {"name": "slow_agent", "params": {"symbol": "600519.SH"}},
         ]
@@ -240,6 +308,7 @@ class SpecialistDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             "token_quota_exceeded", {item["code"] for item in results[1]["gaps"]}
         )
+        self.assertNotIn("token 配额", results[1]["gaps"][0]["description"])
         self.assertEqual(results[2]["runtime"]["finish_reason"], "hard_timeout")
         self.assertEqual(
             len([item for item in observed if item["kind"] == "subagent_terminal"]),

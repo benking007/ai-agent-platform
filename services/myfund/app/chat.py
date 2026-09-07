@@ -599,6 +599,12 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     from .agent_runtime import AgentEvent, run_agent
     from .automation_runner import charge_llm_result
     from .jobs import _append_log
+    from .subagent_dispatch import (
+        bind_subagent_dispatch_state,
+        dispatch_explicit_subagents,
+        reuse_subagent_dispatch_state,
+        subagent_dispatch_snapshot,
+    )
 
     trace_id = str(trace_id or f"trace-{uuid.uuid4().hex}")
     trace_writer = trace_writer or ChatTraceWriter(
@@ -832,6 +838,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     explicit_results: list[dict[str, Any]] = []
     explicit_usage: dict[str, int] = {}
     explicit_material = ""
+    explicit_dispatch_state = None
+    last_context: dict[str, Any] = {}
     attempted_tools: list[str] = [
         str(item.get("tool") or "") for item in resume_observations if item.get("tool")
     ]
@@ -859,7 +867,15 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 "_trace_writer": trace_writer,
                 "_specialist_event_callback": on_event,
                 "_answer_streaming_enabled": True,
+                "_input_gate_text": (
+                    shadow_request_text
+                    if shadow_request_text is not None
+                    else message
+                ),
             }
+            last_context = ctx
+            if explicit_dispatch_state is not None:
+                reuse_subagent_dispatch_state(ctx, explicit_dispatch_state)
             if resume_observations:
                 ctx["_resume_tool_observations"] = resume_observations
                 ctx["_resumed_from_trace_id"] = resume_metadata["source_trace_id"]
@@ -868,17 +884,12 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             if effective_mode != AgentExecutionMode.SINGLE.value:
                 ctx["_child_complete_events_enabled"] = True
             if explicit_subagents and not explicit_results:
-                from .subagent_dispatch import (
-                    bind_subagent_dispatch_state,
-                    dispatch_explicit_subagents,
-                )
-
-                explicit_context = dict(ctx)
+                explicit_context = ctx
                 bind_agent_run_context(explicit_context, run_identity)
                 explicit_context["_agent_role"] = "invest"
                 explicit_context["_dispatch_user_prompt"] = message
                 explicit_context["_dispatch_parent_backend"] = runtime_key
-                bind_subagent_dispatch_state(
+                explicit_dispatch_state = bind_subagent_dispatch_state(
                     explicit_context, usage_target=explicit_usage
                 )
                 explicit_results = await dispatch_explicit_subagents(
@@ -892,6 +903,9 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     + json.dumps(explicit_results, ensure_ascii=False, default=str)
                 )
                 for item in explicit_results:
+                    attempted_tools.extend(
+                        str(name) for name in item.get("tool_calls") or [] if str(name)
+                    )
                     summary = str(item.get("summary") or "").strip()
                     if summary:
                         on_event(
@@ -996,6 +1010,13 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
 
     if result is not None and explicit_usage:
         result.usage = _merge_chat_usage(result.usage, explicit_usage)
+    attempted_tools = list(dict.fromkeys(attempted_tools))
+    specialist_dispatch = subagent_dispatch_snapshot(last_context)
+    if explicit_results:
+        specialist_dispatch = {
+            **specialist_dispatch,
+            "explicit_results": [dict(item) for item in explicit_results],
+        }
 
     if (
         effective_mode != AgentExecutionMode.SINGLE.value
@@ -1026,6 +1047,12 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             "usage": usage,
             "finalization_method": "deterministic_outer",
         }
+    has_specialist_dispatch = bool(
+        specialist_dispatch.get("dispatched")
+        or specialist_dispatch.get("explicit_results")
+    )
+    if orchestration_summary is not None and has_specialist_dispatch:
+        orchestration_summary["specialist_dispatch"] = specialist_dispatch
 
     answer = str(result.answer or "").strip() if result is not None else ""
     degraded = result is None or bool(result.error) or not answer
@@ -1033,8 +1060,29 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         terminal_reason = (
             result.error if result is not None else last_error
         ) or "Agent 未产出可用最终正文"
+        fallback_events = list(streamed_events)
+        has_specialist_material_event = any(
+            item.get("kind") == "subagent_terminal"
+            and item.get("status") in {"success", "partial"}
+            and (item.get("summary") or item.get("claims"))
+            for item in fallback_events
+        )
+        if explicit_results and not has_specialist_material_event:
+            fallback_events.extend(
+                {
+                    "kind": "subagent_terminal",
+                    "subagent": item.get("subagent"),
+                    "display_name": f"@{item.get('subagent') or 'subagent'}",
+                    "status": item.get("status"),
+                    "summary": item.get("summary"),
+                    "claims": item.get("claims") or [],
+                    "gaps": item.get("gaps") or [],
+                    "tool_calls": item.get("tool_calls") or [],
+                }
+                for item in explicit_results
+            )
         answer = _compact_partial_summary(
-            streamed_events,
+            fallback_events,
             attempted_tools,
             terminal_reason,
             user_prompt=message,
@@ -1056,7 +1104,11 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             "answer": answer,
             "degraded_reason": str(terminal_reason)[:400],
             "model": runtime_key,
-            "usage": result.usage if result is not None else {},
+            "usage": (
+                result.usage
+                if result is not None
+                else (normalize_usage(explicit_usage) or {})
+            ),
             "events": streamed_events,
             "tool_calls": attempted_tools,
             "finish_reason": finish_reason,
@@ -1072,6 +1124,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         }
         if orchestration_summary is not None:
             payload["orchestration"] = orchestration_summary
+        if has_specialist_dispatch:
+            payload["specialist_dispatch"] = specialist_dispatch
         if resume_metadata is not None:
             payload["resume"] = resume_metadata
         payload["trace_id"] = run_identity.trace_id
@@ -1094,7 +1148,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         "model": runtime_key,
         "usage": result.usage,
         "events": streamed_events or [e.as_dict() for e in result.events],
-        "tool_calls": result.tool_calls,
+        "tool_calls": attempted_tools,
         "finish_reason": result.finish_reason,
         "research_shadow": research_shadow,
         "research_decision": research_decision_payload,
@@ -1115,6 +1169,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         payload["orchestration"] = orchestration_summary
         if orchestration_summary.get("partial"):
             payload["partial"] = True
+    if has_specialist_dispatch:
+        payload["specialist_dispatch"] = specialist_dispatch
     if resume_metadata is not None:
         payload["resume"] = resume_metadata
     trace_writer.record_terminal(
@@ -1124,7 +1180,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         answer=answer,
         error=result.error,
         finish_reason=result.finish_reason,
-        tool_calls=list(result.tool_calls or []),
+        tool_calls=attempted_tools,
     )
     _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
     if user_id is not None and payload["ok"]:
@@ -1768,6 +1824,7 @@ def _resolve_session_mode(
     routing_message: Optional[str] = None,
     symbols: Optional[List[str]] = None,
     auto_task: bool = False,
+    explicit_subagents: bool = False,
 ) -> tuple[str, str, AdaptiveResearchDecision]:
     """Keep continuation evidence and bind the adaptive decision for this turn."""
 
@@ -1794,7 +1851,7 @@ def _resolve_session_mode(
     if auto_task or is_automation_intent(user_message) or last is None:
         return AgentExecutionMode.ADAPTIVE.value, extra, current
     explicit_depth = detect_explicit_research_depth(user_message)
-    if not is_continuation and explicit_depth is None:
+    if not is_continuation and explicit_depth is None and not explicit_subagents:
         return AgentExecutionMode.ADAPTIVE.value, extra, current
     previous = _load_previous_research_decision(last, session_uuid)
     if previous is None:
@@ -1932,15 +1989,13 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     stored_message, has_image = apply_attachments(seed_message, att_payload, user["id"])
     stored_message, command_marker = parse_auto_command(stored_message)
     auto_task = command_marker == "auto"
-    from .subagent_dispatch import parse_explicit_subagent_requests
-
-    explicit_subagents = parse_explicit_subagent_requests(stored_message)
     if not has_image:
         has_image = attachments_have_image(att_payload, user["id"])
     symbols_s = ",".join(body.symbols) if body.symbols else None
     session_pk: Optional[int] = None
     session_uuid: Optional[str] = None
     history: list = []
+    prior_symbols: list[str] = []
     with get_conn() as conn:
         _ensure_chat_session_columns(conn)
         if body.session_id is not None:
@@ -1948,6 +2003,14 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
                 row = _resolve_owned_session(conn, body.session_id, user["id"])
                 session_pk = int(row["id"])
                 session_uuid = _session_public_id(row)
+                try:
+                    prior_symbols = [
+                        item.strip()
+                        for item in str(row["symbols"] or "").split(",")
+                        if item.strip()
+                    ]
+                except (KeyError, IndexError, TypeError):
+                    prior_symbols = []
                 history = _load_session_history(
                     conn, session_pk, session_uuid=session_uuid
                 )
@@ -1995,6 +2058,14 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         if session_pk:
             mark_ask_user_answered(session_pk, body.ask_user_answer.strip())
 
+    from .subagent_dispatch import parse_explicit_subagent_requests
+
+    explicit_subagents = parse_explicit_subagent_requests(
+        stored_message,
+        symbols=[*(body.symbols or []), *prior_symbols],
+        history=history,
+    )
+
     session_key = f"myfund-{session_uuid or session_pk}"
     prompt_message = _with_automations_context(user["id"], stored_message)
     with get_conn() as conn:
@@ -2005,6 +2076,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
             routing_message=prompt_message,
             symbols=body.symbols,
             auto_task=auto_task,
+            explicit_subagents=bool(explicit_subagents),
         )
     if mode_extra:
         prompt_message = f"{prompt_message}{mode_extra}"
@@ -2298,6 +2370,7 @@ async def chat_job_status(
     research_shadow = None
     research_decision = None
     orchestration = None
+    specialist_dispatch = None
     agent_run = (
         dict(meta.get("agent_run")) if isinstance(meta.get("agent_run"), dict) else None
     )
@@ -2345,6 +2418,11 @@ async def chat_job_status(
             if isinstance(meta.get("orchestration"), dict)
             else None
         )
+        specialist_dispatch = (
+            dict(meta.get("specialist_dispatch"))
+            if isinstance(meta.get("specialist_dispatch"), dict)
+            else None
+        )
         agent_run = (
             dict(meta.get("agent_run"))
             if isinstance(meta.get("agent_run"), dict)
@@ -2370,6 +2448,7 @@ async def chat_job_status(
             research_shadow = parsed.get("research_shadow")
             research_decision = parsed.get("research_decision")
             orchestration = parsed.get("orchestration")
+            specialist_dispatch = parsed.get("specialist_dispatch")
             agent_run = parsed.get("agent_run")
         except OSError:
             pass
@@ -2549,6 +2628,8 @@ async def chat_job_status(
         payload["research_decision"] = research_decision
     if orchestration:
         payload["orchestration"] = orchestration
+    if specialist_dispatch:
+        payload["specialist_dispatch"] = specialist_dispatch
     if agent_run:
         payload["agent_run"] = agent_run
     if clarification:
@@ -3175,6 +3256,7 @@ def _extract_payload_from_log(log_text: str) -> dict:
     research_shadow = None
     research_decision = None
     orchestration = None
+    specialist_dispatch = None
     agent_run = None
     for line in (log_text or "").splitlines():
         raw = line.strip()
@@ -3211,6 +3293,8 @@ def _extract_payload_from_log(log_text: str) -> dict:
                 research_decision = dict(obj["research_decision"])
             if isinstance(obj.get("orchestration"), dict):
                 orchestration = dict(obj["orchestration"])
+            if isinstance(obj.get("specialist_dispatch"), dict):
+                specialist_dispatch = dict(obj["specialist_dispatch"])
             if isinstance(obj.get("agent_run"), dict):
                 agent_run = dict(obj["agent_run"])
             alias = obj.get("model")
@@ -3227,6 +3311,7 @@ def _extract_payload_from_log(log_text: str) -> dict:
         "research_shadow": research_shadow,
         "research_decision": research_decision,
         "orchestration": orchestration,
+        "specialist_dispatch": specialist_dispatch,
         "agent_run": agent_run,
     }
 

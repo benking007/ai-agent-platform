@@ -97,6 +97,19 @@ class SessionDepthResolutionTests(unittest.TestCase):
         self.assertTrue(downgraded.asset_research)
         self.assertIn("continuation_depth_override:quick", downgraded.reasons)
 
+    def test_explicit_subagent_turn_inherits_prior_research_depth(self) -> None:
+        prior = decide_adaptive_research("全面分析股票 600519 的投资价值和主要风险")
+        self._store(prior)
+
+        resolved = self._resolve(
+            "@news_sentinel 核验今天公告",
+            explicit_subagents=True,
+        )
+
+        self.assertEqual(resolved.depth, ResearchDepth.COMPREHENSIVE)
+        self.assertEqual(resolved.effective_mode.value, "orchestrated")
+        self.assertIn("continuation_depth_inherited:comprehensive", resolved.reasons)
+
     def test_first_request_without_history_uses_adaptive_classifier(self) -> None:
         with patch(
             "app.chat.decide_adaptive_research", wraps=decide_adaptive_research

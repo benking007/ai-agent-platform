@@ -40,6 +40,14 @@ class AssetRegistryTests(unittest.TestCase):
         self.assertEqual(hk_share.market, "HK")
         self.assertEqual(hk_share.output("ts_code"), "00700.HK")
 
+    def test_type_mentions_preserve_manifest_terms_for_subject_inheritance(self) -> None:
+        registry = get_asset_registry()
+
+        self.assertEqual(
+            registry.find_type_mentions("继续核验美国 CPI 新闻以及对黄金的影响"),
+            ("CPI", "黄金"),
+        )
+
     def test_manifest_adds_an_asset_and_guide_without_python_changes(self) -> None:
         payload = {
             "schema_version": 1,

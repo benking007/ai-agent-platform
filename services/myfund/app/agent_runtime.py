@@ -345,13 +345,40 @@ def build_deterministic_chat_summary(
             return item.get(name)
         return getattr(item, name, None)
 
+    event_items = list(events or [])
     tool_events: list[tuple[str, str]] = []
-    for event in events or []:
+    for event in event_items:
         if str(_field(event, "kind") or "") != "tool":
             continue
         text = re.sub(r"\s+", " ", str(_field(event, "text") or "")).strip()
         label = str(_field(event, "label") or "工具").strip() or "工具"
         tool_events.append((label, text))
+
+    specialist_materials: list[str] = []
+    specialist_calls: list[str] = []
+    for event in event_items:
+        if str(_field(event, "kind") or "") != "subagent_terminal":
+            continue
+        if str(_field(event, "status") or "").lower() not in {"success", "partial"}:
+            continue
+        summary = re.sub(r"\s+", " ", str(_field(event, "summary") or "")).strip()
+        raw_claims = _field(event, "claims")
+        claims = raw_claims if isinstance(raw_claims, list) else []
+        statements = [
+            re.sub(r"\s+", " ", str(item.get("statement") or "")).strip()
+            for item in claims
+            if isinstance(item, dict) and str(item.get("statement") or "").strip()
+        ]
+        if not summary and not statements:
+            continue
+        label = str(
+            _field(event, "display_name") or _field(event, "subagent") or "专职子代理"
+        ).strip()
+        material = "；".join([summary, *statements[:3]])
+        specialist_materials.append(f"{label}：{material[:500]}")
+        raw_calls = _field(event, "tool_calls")
+        if isinstance(raw_calls, list):
+            specialist_calls.extend(str(name) for name in raw_calls if str(name))
 
     failed_events = [
         (label, text)
@@ -366,7 +393,7 @@ def build_deterministic_chat_summary(
         and not _tool_result_failed(text)
         and _tool_result_empty(text)
     ]
-    materials = [
+    tool_materials = [
         f"{label}：{text[:220]}"
         for label, text in tool_events
         if text
@@ -375,10 +402,21 @@ def build_deterministic_chat_summary(
         and text != DEDUP_PLACEHOLDER
         and not text.startswith("[工具跳过]")
     ][-3:]
+    materials = [*tool_materials, *specialist_materials][-6:]
     call_names = [str(name) for name in tool_calls or [] if str(name)]
-    call_count = len(tool_events) if tool_events else len(call_names)
-    unique_names = list(dict.fromkeys(call_names or [label for label, _ in tool_events]))
+    if not call_names:
+        call_names.extend(specialist_calls)
+    call_count = max(len(tool_events), len(call_names))
+    unique_names = list(
+        dict.fromkeys(call_names or [label for label, _ in tool_events])
+    )
     unavailable_count = len(failed_events) + len(empty_events)
+    if specialist_materials:
+        data_line = f"- 数据获取：已取得 {len(materials)} 条可核验材料。"
+    elif tool_materials:
+        data_line = f"- 数据获取：已取得 {len(materials)} 条可用工具材料。"
+    else:
+        data_line = "- 数据获取：未取得数据；没有可核验的工具材料可用于回答。"
 
     target = re.sub(r"\s+", " ", str(user_prompt or "")).strip()
     target = re.sub(r"\[图片附件[:：]\s*[^\]\n]+\]", "[图片附件]", target)
@@ -416,16 +454,17 @@ def build_deterministic_chat_summary(
         "## 执行情况",
         f"- 总耗时：{elapsed_text}；Agent 尝试：{attempts_text} 次。",
         f"- 工具调用：{call_count} 次；失败或空结果：{unavailable_count} 次。",
+        *(
+            [f"- 专职子代理：已取得 {len(specialist_materials)} 项可用材料并予以保留。"]
+            if specialist_materials
+            else []
+        ),
         (
             f"- 涉及工具：{', '.join(unique_names)[:300]}。"
             if unique_names
             else "- 涉及工具：未成功发起工具调用。"
         ),
-        (
-            f"- 数据获取：已取得 {len(materials)} 条可用工具材料。"
-            if materials
-            else "- 数据获取：未取得数据；没有可核验的工具材料可用于回答。"
-        ),
+        data_line,
         "",
         "## 未能回答的原因",
     ]
@@ -442,7 +481,7 @@ def build_deterministic_chat_summary(
 
     lines.extend(["", "## 已确认的有限结论"])
     if materials:
-        lines.append("- 仅确认以下原始工具材料；未对缺失部分作推断：")
+        lines.append("- 仅确认以下已返回材料；未对缺失部分作推断：")
         lines.extend(f"  - {item}" for item in materials)
     else:
         lines.append("- 无法确认请求中的事实、数值或投资结论；本总结未编造缺失数据。")
@@ -2523,7 +2562,13 @@ async def run_agent(
             and name not in AUTOMATION_CHILD_DENIED_TOOLS
         ]
 
-    gate = gate_for_role(role_key, user_prompt)
+    gate_prompt = user_prompt
+    if isinstance(context, dict):
+        # The outer chat runtime can append trusted specialist JSON to the model
+        # prompt.  Input policy must keep scanning the original user-authored
+        # segment rather than treating that machine material as a new request.
+        gate_prompt = str(context.get("_input_gate_text") or user_prompt)
+    gate = gate_for_role(role_key, gate_prompt)
     if not gate.get("ok"):
         return _failed_result(
             events,

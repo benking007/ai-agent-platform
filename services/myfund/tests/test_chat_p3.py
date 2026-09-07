@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -422,6 +422,195 @@ class ChatP3ApiTest(unittest.TestCase):
         self.assertEqual(order, [("explicit", "data_fetcher"), ("main", "invest")])
         self.assertIn("已核验 600519.SH 日线", main_prompts[0])
         self.assertEqual(status["answer"], "# 结论\n已根据显式材料完成回答。")
+
+    def test_explicit_material_with_token_word_does_not_gate_parent(self):
+        async def explicit_dispatch(_requests, *, parent_context):
+            del parent_context
+            return [
+                {
+                    "subagent": "news_sentinel",
+                    "status": "partial",
+                    "summary": "公告与新闻已核验，可供主代理成稿。",
+                    "claims": [
+                        {
+                            "kind": "research_finding",
+                            "statement": "未发现已确认的重大利空公告",
+                        }
+                    ],
+                    "gaps": [
+                        {
+                            "code": "token_quota_exceeded",
+                            "description": "专职子代理达到自身 token 配额",
+                        }
+                    ],
+                    "tool_calls": ["news"],
+                    "usage": {"input_tokens": 36_254, "output_tokens": 10},
+                }
+            ]
+
+        response = {
+            "content": "# 结论\n已基于新闻哨兵材料正常完成成稿。",
+            "finish_reason": "stop",
+            "tool_calls": [],
+            "usage": _usage(),
+        }
+        with (
+            patch(
+                "app.subagent_dispatch.dispatch_explicit_subagents",
+                side_effect=explicit_dispatch,
+            ),
+            patch(
+                "app.agent_runtime.chat_completion",
+                new=AsyncMock(return_value=response),
+            ),
+            patch(
+                "app.agent_runtime.register_user_data_mcp",
+                new=AsyncMock(return_value=False),
+            ),
+            patch(
+                "app.agent_runtime.register_ifund_mcp",
+                new=AsyncMock(return_value=False),
+            ),
+            patch("app.agent_runtime.openai_tools", return_value=[]),
+        ):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": '@news_sentinel {"symbols":["600519.SH"]} 核验公告'},
+            )
+            self.assertEqual(created.status_code, 202, created.text)
+            status = self._poll_done(created.json()["job_id"])
+
+        self.assertEqual(status["finish_reason"], "stop")
+        self.assertIn("正常完成成稿", status["answer"])
+        self.assertNotEqual(status.get("degraded_reason"), config.CHAT_GATE_DENIED)
+
+    def test_explicit_success_material_survives_parent_degraded_summary(self):
+        async def explicit_dispatch(_requests, *, parent_context):
+            del parent_context
+            return [
+                {
+                    "subagent": "news_sentinel",
+                    "status": "success",
+                    "summary": "已核验 600519.SH 当日公告。",
+                    "claims": [
+                        {
+                            "kind": "research_finding",
+                            "statement": "公告口径与交易所披露一致",
+                        }
+                    ],
+                    "gaps": [],
+                    "tool_calls": ["announcements"],
+                    "usage": {"input_tokens": 20, "output_tokens": 10},
+                }
+            ]
+
+        async def parent_failed(_backend, _prompt, **_kwargs):
+            return AgentResult(
+                answer="",
+                usage=_usage(),
+                tool_calls=[],
+                finish_reason="error",
+                error="最终成稿阶段异常",
+            )
+
+        with (
+            patch(
+                "app.subagent_dispatch.dispatch_explicit_subagents",
+                side_effect=explicit_dispatch,
+            ),
+            patch("app.agent_runtime.run_agent", side_effect=parent_failed),
+        ):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": '@news_sentinel {"symbols":["600519.SH"]} 核验公告'},
+            )
+            self.assertEqual(created.status_code, 202, created.text)
+            status = self._poll_done(created.json()["job_id"])
+
+        self.assertTrue(status["partial"])
+        self.assertIn("已核验 600519.SH 当日公告", status["answer"])
+        self.assertIn("公告口径与交易所披露一致", status["answer"])
+        self.assertNotIn("工具调用：0 次", status["answer"])
+        self.assertNotIn("未取得数据", status["answer"])
+        self.assertEqual(
+            status["specialist_dispatch"]["explicit_results"][0]["status"],
+            "success",
+        )
+
+    def test_explicit_dispatch_state_reaches_parent_and_fast_path_payload(self):
+        specialist = {
+            "name": "state_probe",
+            "display_name": "状态探针",
+            "description": "核验显式派发状态",
+            "enabled": True,
+            "agent_type": "executor",
+            "model_alias": "flash",
+            "constraint_file": None,
+            "prompt_override": "只返回结构化材料。",
+            "tool_whitelist": [],
+            "tool_groups_override": {},
+            "readonly": True,
+            "max_react_steps": 2,
+            "token_quota": {"input_tokens": 2_000, "output_tokens": 1_000},
+            "timeout_seconds": 2,
+            "audit_level": "strict",
+            "fallback_policy": {"on_source_failure": "mark_gap"},
+            "params_schema": {
+                "type": "object",
+                "properties": {
+                    "symbols": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["symbols"],
+                "additionalProperties": False,
+            },
+        }
+        parent_snapshot = {}
+
+        async def child_and_parent(_backend, _prompt, **kwargs):
+            context = kwargs.get("context") or {}
+            if context.get("_specialist_subagent"):
+                return AgentResult(
+                    answer=json.dumps(
+                        {
+                            "schema_version": 1,
+                            "status": "success",
+                            "claims": [
+                                {
+                                    "kind": "inference",
+                                    "statement": "显式材料已返回",
+                                }
+                            ],
+                            "gaps": [],
+                            "summary": "状态探针完成",
+                        },
+                        ensure_ascii=False,
+                    ),
+                    usage=_usage(),
+                    tool_calls=[],
+                    finish_reason="stop",
+                )
+            from app.subagent_dispatch import subagent_dispatch_snapshot
+
+            parent_snapshot.update(subagent_dispatch_snapshot(context))
+            return _fake_result("# 结论\n父代理已接收显式材料。")
+
+        with (
+            patch("app.subagent_dispatch.get_subagent", return_value=specialist),
+            patch("app.agent_runtime.run_agent", side_effect=child_and_parent),
+        ):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": '@state_probe {"symbols":["600519.SH"]} 核验状态'},
+            )
+            self.assertEqual(created.status_code, 202, created.text)
+            status = self._poll_done(created.json()["job_id"])
+
+        self.assertEqual(parent_snapshot["dispatched"], 1)
+        self.assertEqual(status["specialist_dispatch"]["dispatched"], 1)
+        self.assertEqual(len(status["specialist_dispatch"]["results"]), 1)
 
     def test_long_running_log_keeps_all_structured_events_outside_tail_window(self):
         job_id = f"long-live-{time.time_ns()}"
