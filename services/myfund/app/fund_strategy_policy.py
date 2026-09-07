@@ -7,9 +7,10 @@ import json
 import logging
 import math
 import os
+import tempfile
 import threading
 from collections.abc import Mapping
-from datetime import date, time
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any
 
@@ -18,10 +19,13 @@ logger = logging.getLogger(__name__)
 DEFAULT_POLICY_PATH = (
     Path(__file__).resolve().parents[1] / "fund_strategy_policy.v1.json"
 )
+MANAGED_POLICY_PATH = (
+    Path(__file__).resolve().parents[1] / "data" / "fund_strategy_policy.v1.json"
+)
 POLICY_PATH_ENV = "MYFUND_FUND_STRATEGY_POLICY_PATH"
 
 _CACHE_LOCK = threading.RLock()
-_CACHE: tuple[str, int, dict[str, Any]] | None = None
+_CACHE: tuple[str, int, dict[str, Any], dict[str, Any]] | None = None
 
 
 def clear_fund_strategy_policy_cache() -> None:
@@ -281,6 +285,21 @@ def validate_fund_strategy_policy(policy: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def merge_fund_strategy_policy(override: Mapping[str, Any]) -> dict[str, Any]:
+    """Recursively fill omitted fields from the bundled policy, then validate."""
+
+    if not isinstance(override, Mapping):
+        raise TypeError("fund strategy policy root must be an object")
+    defaults = _read_json(DEFAULT_POLICY_PATH)
+    effective = _merge_policy(
+        defaults,
+        override,
+        path="",
+        missing=[],
+    )
+    return validate_fund_strategy_policy(effective)
+
+
 def load_fund_strategy_policy(path: str | Path | None = None) -> dict[str, Any]:
     """Strictly load a policy, merging missing override fields from bundled defaults."""
 
@@ -302,35 +321,116 @@ def load_fund_strategy_policy(path: str | Path | None = None) -> dict[str, Any]:
     return validate_fund_strategy_policy(effective)
 
 
-def get_fund_strategy_policy(*, force: bool = False) -> dict[str, Any]:
-    """Return the active policy; an invalid external override safely falls back."""
+def configured_fund_strategy_policy_path() -> Path:
+    """Resolve the configured override, managed override, or bundled default."""
+
+    raw_path = str(os.getenv(POLICY_PATH_ENV) or "").strip()
+    if raw_path:
+        return Path(raw_path).expanduser().resolve()
+    if MANAGED_POLICY_PATH.is_file():
+        return MANAGED_POLICY_PATH.resolve()
+    return DEFAULT_POLICY_PATH.resolve()
+
+
+def writable_fund_strategy_policy_path() -> Path:
+    """Resolve the admin write target without ever selecting the bundled file."""
+
+    raw_path = str(os.getenv(POLICY_PATH_ENV) or "").strip()
+    selected = (
+        Path(raw_path).expanduser().resolve()
+        if raw_path
+        else MANAGED_POLICY_PATH.resolve()
+    )
+    if selected == DEFAULT_POLICY_PATH.resolve():
+        raise ValueError(
+            f"{POLICY_PATH_ENV} 不能指向仓内默认策略文件，请改为运营覆盖路径"
+        )
+    return selected
+
+
+def _policy_mtime_ns(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return -1
+
+
+def get_fund_strategy_policy_snapshot(*, force: bool = False) -> dict[str, Any]:
+    """Return the active policy together with cache/source metadata."""
 
     global _CACHE
-    raw_path = os.getenv(POLICY_PATH_ENV)
-    selected = (
-        Path(raw_path).expanduser().resolve() if raw_path else DEFAULT_POLICY_PATH
-    )
-    try:
-        mtime_ns = selected.stat().st_mtime_ns
-    except OSError:
-        mtime_ns = -1
+    selected = configured_fund_strategy_policy_path()
+    mtime_ns = _policy_mtime_ns(selected)
     cache_key = str(selected)
     with _CACHE_LOCK:
         if not force and _CACHE and _CACHE[0] == cache_key and _CACHE[1] == mtime_ns:
-            return copy.deepcopy(_CACHE[2])
+            return {
+                "policy": copy.deepcopy(_CACHE[2]),
+                "meta": copy.deepcopy(_CACHE[3]),
+            }
+        effective_source = selected
         try:
             policy = load_fund_strategy_policy(selected)
         except Exception as exc:
-            if selected == DEFAULT_POLICY_PATH:
+            if selected == DEFAULT_POLICY_PATH.resolve():
                 raise
             logger.warning(
                 "fund strategy policy override %s invalid; using bundled policy: %s",
                 selected,
                 exc,
             )
-            policy = load_fund_strategy_policy(DEFAULT_POLICY_PATH)
-        _CACHE = (cache_key, mtime_ns, policy)
-        return copy.deepcopy(policy)
+            effective_source = DEFAULT_POLICY_PATH.resolve()
+            policy = load_fund_strategy_policy(effective_source)
+        meta = {
+            "source_path": str(effective_source),
+            "is_override": effective_source != DEFAULT_POLICY_PATH.resolve(),
+            "loaded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "schema_version": int(policy["schema_version"]),
+        }
+        _CACHE = (cache_key, mtime_ns, policy, meta)
+        return {
+            "policy": copy.deepcopy(policy),
+            "meta": copy.deepcopy(meta),
+        }
+
+
+def get_fund_strategy_policy(*, force: bool = False) -> dict[str, Any]:
+    """Return the active policy; an invalid external override safely falls back."""
+
+    return get_fund_strategy_policy_snapshot(force=force)["policy"]
+
+
+def _write_policy_atomically(path: Path, policy: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        text=True,
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(policy, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
+
+
+def save_fund_strategy_policy_override(
+    override: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Validate and atomically persist the complete managed override snapshot."""
+
+    effective = merge_fund_strategy_policy(override)
+    target = writable_fund_strategy_policy_path()
+    _write_policy_atomically(target, effective)
+    clear_fund_strategy_policy_cache()
+    return get_fund_strategy_policy_snapshot(force=True)
 
 
 def policy_calendar_status(policy: Mapping[str, Any], data_as_of: date | None) -> str:

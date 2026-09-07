@@ -105,11 +105,20 @@ describe('Admin settings page wiring', () => {
   const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8');
   const sidebar = readFileSync(new URL('../components/Sidebar.jsx', import.meta.url), 'utf8');
 
-  it('adds the admin route/menu and two requested tabs', () => {
+  it('adds the admin route/menu and three requested tabs', () => {
     assert.match(app, /path="\/admin\/settings"/);
     assert.match(sidebar, /to: '\/admin\/settings', labelKey: 'nav\.adminSettings'/);
     assert.match(page, /admin\.settingsValidationTab/);
     assert.match(page, /admin\.settingsNotifyTab/);
+    assert.match(page, /admin\.settingsFundTab/);
+  });
+
+  it('keeps admin settings as the final item in the admin section', () => {
+    const adminPaths = [...sidebar.matchAll(
+      /\{ to: '([^']+)'[^\n]+section: 'admin' \}/g,
+    )].map((match) => match[1]);
+    assert.equal(adminPaths.at(-1), '/admin/settings');
+    assert.ok(adminPaths.indexOf('/admin/settings') > adminPaths.indexOf('/admin/users'));
   });
 
   it('loads and saves only through automation config without Harness fields', () => {

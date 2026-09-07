@@ -20,6 +20,12 @@
   overflow: visible;
 }
 
+.settings-admin-source {
+  max-width: min(48%, 560px);
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
 .settings-admin-body {
   padding: 22px;
 }
@@ -52,6 +58,41 @@
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.55;
+}
+
+.settings-admin-accordions {
+  display: grid;
+  gap: 12px;
+}
+
+.settings-admin-accordion {
+  overflow: hidden;
+  background: var(--content-bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.settings-admin-accordion summary {
+  padding: 14px 16px;
+  color: var(--text-strong);
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 650;
+  list-style-position: inside;
+}
+
+.settings-admin-accordion[open] summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-admin-accordion-grid {
+  padding: 16px;
+}
+
+.settings-admin-readonly-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
 }
 
 .settings-admin-json {
@@ -91,5 +132,14 @@
 @media (max-width: 720px) {
   .settings-admin-body {
     padding: 18px;
+  }
+
+  .settings-admin-source {
+    max-width: 100%;
+    text-align: left;
+  }
+
+  .settings-admin-readonly-grid {
+    grid-template-columns: 1fr;
   }
 }

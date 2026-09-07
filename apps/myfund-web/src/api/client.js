@@ -519,6 +519,12 @@ export const automationAdminApi = {
   ),
 };
 
+// 基金估值策略运营覆盖；GET/PUT 均由后端校验 admin 权限。
+export const fundStrategyAdminApi = {
+  get: () => api.get('/admin/fund-strategy-policy'),
+  update: (payload) => api.put('/admin/fund-strategy-policy', payload),
+};
+
 // 普通 invest 对话门控；GET/PUT 均由后端校验 admin 权限。
 export const chatGateAdminApi = {
   get: () => api.get('/admin/chat-gate-config'),
