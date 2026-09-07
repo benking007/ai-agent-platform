@@ -171,6 +171,41 @@ class TestToolResultClassification(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(_tool_result_failed(json.dumps({"error": "x"})))
         self.assertTrue(_tool_result_failed(json.dumps({"ok": False})))
         self.assertTrue(_tool_result_failed(json.dumps({"data": []})))
+        empty_success = json.dumps(
+            {
+                "ok": True,
+                "matched": 0,
+                "returned": 0,
+                "items": [],
+                "hint": "try another query",
+            }
+        )
+        self.assertFalse(_tool_result_failed(empty_success))
+        self.assertTrue(_tool_result_empty(empty_success))
+        self.assertTrue(
+            _tool_result_failed(
+                json.dumps(
+                    {
+                        "success": False,
+                        "symbol": "AAPL",
+                        "source": "yfinance",
+                        "price": None,
+                    }
+                )
+            )
+        )
+        self.assertFalse(
+            _tool_result_failed(
+                json.dumps(
+                    {
+                        "success": True,
+                        "symbol": "AAPL",
+                        "source": "yfinance",
+                        "price": None,
+                    }
+                )
+            )
+        )
 
         markdown = "# 数据源降级说明\n\n" + "失败与无数据均需披露。" * 50
         self.assertGreater(len(markdown), 400)

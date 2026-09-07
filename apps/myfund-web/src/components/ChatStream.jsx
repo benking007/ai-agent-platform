@@ -1053,7 +1053,6 @@ function TraceOpRow({ item }) {
             {params}
           </div>
         ) : null}
-        {stepState === 'failed' && <span className="msg-trace-op-retry">{t('chat.toolRetryHint')}</span>}
       </div>
       {dur ? <span className="msg-trace-op-dur">{dur}</span> : null}
       <span className="msg-trace-op-state" aria-label={t(stepState === 'failed' ? 'chat.toolFailed' : stepState === 'running' ? 'chat.toolRunning' : 'chat.toolCompleted')}>

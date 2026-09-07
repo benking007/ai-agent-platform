@@ -277,10 +277,22 @@ def _tool_result_empty(text: str) -> bool:
     if not value or _is_document_tool_result(value):
         return False
     try:
-        json.loads(value)
+        payload = json.loads(value)
     except (TypeError, ValueError):
         return _result_matches_any(value, EMPTY_RESULT_MARKERS)
-    return False
+    if not isinstance(payload, dict):
+        return False
+    if (
+        payload.get("error")
+        or payload.get("ok") is False
+        or payload.get("success") is False
+    ):
+        return False
+    if payload.get("ok") is not True and payload.get("success") is not True:
+        return False
+    data_keys = ("data", "items", "rows", "results")
+    present = [key for key in data_keys if key in payload]
+    return bool(present) and all(payload.get(key) in (None, [], {}) for key in present)
 
 
 def _tool_result_failed(text: str) -> bool:
@@ -301,8 +313,10 @@ def _tool_result_failed(text: str) -> bool:
     if isinstance(payload, dict):
         if payload.get("error"):
             return True
-        if payload.get("ok") is False:
+        if payload.get("ok") is False or payload.get("success") is False:
             return True
+        if payload.get("ok") is True or payload.get("success") is True:
+            return False
         data_keys = ("data", "items", "rows", "results")
         present = [key for key in data_keys if key in payload]
         if present and all(payload.get(key) in (None, [], {}) for key in present):
