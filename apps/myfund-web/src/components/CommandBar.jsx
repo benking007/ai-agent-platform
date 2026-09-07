@@ -88,10 +88,13 @@ function EditableText({
     if (!el) return;
     if (!shouldResetEditableText({
       composing: composingRef.current,
-      isActiveElement: document.activeElement === el,
     })) return;
     const next = value || '';
-    if (el.textContent !== next) el.textContent = next;
+    if (el.textContent !== next) {
+      el.textContent = next;
+      // 程序化写回（菜单选择/模板填充）后光标复位到段尾，避免跳到开头
+      if (document.activeElement === el) placeCaretEnd(el);
+    }
   }, [value]);
 
   useEffect(() => {

@@ -11,10 +11,11 @@ export function isImeComposing(e) {
   );
 }
 
-/** contentEditable 的 textContent 同步：组合中或已聚焦时不得写回 DOM。 */
-export function shouldResetEditableText({ composing, isActiveElement }) {
+/** contentEditable 的 textContent 同步：仅 IME 组合中不得写回 DOM。
+ *  已聚焦不构成跳过理由：菜单选择/模板填充等程序化 value 推送必须同步进 DOM，
+ *  否则 state 更新了、输入框视觉不变（点击不填充 bug 的根因）。 */
+export function shouldResetEditableText({ composing }) {
   if (composing) return false;
-  if (isActiveElement) return false;
   return true;
 }
 

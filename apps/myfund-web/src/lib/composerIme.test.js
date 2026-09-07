@@ -22,10 +22,11 @@ describe('IME composition guards', () => {
     assert.equal(isImeComposing({ key: 'a' }), false);
   });
 
-  it('never resets contentEditable text during composition or while focused', () => {
+  it('only blocks reset during IME composition; programmatic value push syncs even while focused', () => {
     assert.equal(shouldResetEditableText({ composing: true, isActiveElement: false }), false);
-    assert.equal(shouldResetEditableText({ composing: false, isActiveElement: true }), false);
     assert.equal(shouldResetEditableText({ composing: true, isActiveElement: true }), false);
+    // 已聚焦不再挡写回：菜单选择等程序化更新必须同步进 DOM（修复点选不填充）
+    assert.equal(shouldResetEditableText({ composing: false, isActiveElement: true }), true);
     assert.equal(shouldResetEditableText({ composing: false, isActiveElement: false }), true);
   });
 
