@@ -91,6 +91,10 @@ from .report_quality import (
     evaluate_report_quality_safely,
 )
 from .session_store import default_store
+from .subagent_dispatch import (
+    bind_subagent_dispatch_state,
+    subagent_dispatch_snapshot,
+)
 from .validation_contracts import dimension_contracts, validation_contract_defaults
 
 logger = logging.getLogger(__name__)
@@ -186,7 +190,8 @@ ORCHESTRATED_PLANNER_SYSTEM = (
 
 MAIN_AGENT_FAST_PATH_SYSTEM = (
     "你是本次分析的主代理和默认执行主体。直接使用获准的只读工具完成取数、换源、核验、"
-    "框架自检和最终成稿；不创建或假设任何子代理工作。若 guide_types 非空，首个工具调用"
+    "框架自检和最终成稿。简单任务保持零子代理；只有出现多源并行、专门复核或明确资源瓶颈时，"
+    "才可由你决定调用 dispatch_subagent 点名 enabled 专职外援。若 guide_types 非空，首个工具调用"
     "必须是对应的 load_analysis_guide，并以本轮实际返回的 guide 为框架唯一真源。"
     "若 guide_statuses 标记 generic_fallback，必须在正文自然说明对应框架当前不可用，"
     "按通用研究结构降级，不臆造维度或模块。事实写清来源、时点和口径；新闻仍执行内部 news"
@@ -195,6 +200,8 @@ MAIN_AGENT_FAST_PATH_SYSTEM = (
 
 ORCHESTRATED_REPORT_SYSTEM = (
     "你是面向最终读者的只读研究报告撰写器。下方是经核验的研究资料。"
+    "你仍是最终成稿主体；仅当现有资料存在适合专门核验或并行补取的明确缺口时，才调用"
+    "dispatch_subagent，且要把其 partial/failed gaps 自然并入正文而不中断成稿。"
     "直接从结论写起，并在开头明确回答用户要的次数、日期、节奏、方向或建议；"
     "资料里若有标明边界的公开知识推断或方向性样本，应把其可用结论放在最前并保留标注，不能因为尚未在本会话逐条复核就整体退守为『无法核实』。"
     "再围绕用户实际提出的问题逐节展开；不要写执行过程、校验过程或系统说明。"
@@ -855,6 +862,7 @@ async def run_deep_research(
     events: list[AgentEvent] = []
     usage = _empty_usage()
     tool_names: list[str] = []
+    bind_subagent_dispatch_state(ctx, usage_target=usage)
 
     _emit(
         events,
@@ -1020,17 +1028,26 @@ async def run_deep_research(
     if main.error and not answer:
         child_events = [event.as_dict() for event in events]
         child_progress = summarize_child_card_events(child_events)
+        specialist_dispatch = subagent_dispatch_snapshot(ctx)
+        generic_runs = subagent_runs_from_events(
+            child_events,
+            parent=read_agent_run_context(ctx),
+            surface=AgentSurface.CHAT,
+            role="executor",
+            backend="flash",
+        )
+        specialist_runs = list(specialist_dispatch.get("subagent_runs") or [])
         ctx["_orchestration_summary"] = {
             "effective_mode": "deep_research",
             "requested_mode": "deep_research",
             **child_progress,
-            "subagent_runs": subagent_runs_from_events(
-                child_events,
-                parent=read_agent_run_context(ctx),
-                surface=AgentSurface.CHAT,
-                role="executor",
-                backend="flash",
+            "child_total": int(child_progress.get("child_total") or 0)
+            + len(specialist_runs),
+            "child_terminal_counts": _with_specialist_terminal_counts(
+                child_progress.get("child_terminal_counts"), specialist_dispatch
             ),
+            "subagent_runs": [*generic_runs, *specialist_runs],
+            "specialist_dispatch": specialist_dispatch,
             "partial": True,
             "usage": dict(usage),
             "finalization_method": "parent_failed",
@@ -1078,12 +1095,23 @@ async def run_deep_research(
         role="executor",
         backend="flash",
     )
+    specialist_dispatch = subagent_dispatch_snapshot(ctx)
+    specialist_runs = list(specialist_dispatch.get("subagent_runs") or [])
+    all_subagent_runs = [*subagent_runs, *specialist_runs]
     ctx["_orchestration_summary"] = {
         "effective_mode": "deep_research",
         "requested_mode": "deep_research",
         **child_progress,
-        "subagent_runs": subagent_runs,
-        "partial": any(item.get("status") != "completed" for item in subagent_runs),
+        "child_total": int(child_progress.get("child_total") or 0)
+        + len(specialist_runs),
+        "child_terminal_counts": _with_specialist_terminal_counts(
+            child_progress.get("child_terminal_counts"), specialist_dispatch
+        ),
+        "subagent_runs": all_subagent_runs,
+        "specialist_dispatch": specialist_dispatch,
+        "partial": any(
+            item.get("status") != "completed" for item in all_subagent_runs
+        ),
         "usage": dict(usage),
         "finalization_method": "parent_harness",
     }
@@ -1092,7 +1120,9 @@ async def run_deep_research(
         answer=answer,
         events=events,
         usage=usage,
-        tool_calls=tool_names,
+        tool_calls=list(
+            dict.fromkeys([*tool_names, *(specialist_dispatch.get("tool_calls") or [])])
+        ),
         finish_reason=main.finish_reason or "stop",
         error=None,
     )
@@ -1435,6 +1465,29 @@ def _chat_child_tools(tool_groups: Mapping[str, Any] | None = None) -> list[str]
         name for name in AUTOMATION_CHILD_INDEX_TOOLS if name in set(enabled)
     ]
     return list(dict.fromkeys((*resident_index, *enabled)))
+
+
+def _chat_main_tools(tool_groups: Mapping[str, Any] | None = None) -> list[str]:
+    """Read-only report tools plus the chat-only specialist control surface."""
+
+    return list(
+        dict.fromkeys((*report_writer_tools_for(tool_groups), "dispatch_subagent"))
+    )
+
+
+def _with_specialist_terminal_counts(
+    base: Mapping[str, Any] | None,
+    specialist_dispatch: Mapping[str, Any],
+) -> dict[str, int]:
+    counts = {
+        status: int((base or {}).get(status) or 0)
+        for status in ("success", "partial", "failed", "timeout", "cancelled")
+    }
+    specialist_counts = specialist_dispatch.get("terminal_counts")
+    if isinstance(specialist_counts, Mapping):
+        for status in ("success", "partial", "failed"):
+            counts[status] += int(specialist_counts.get(status) or 0)
+    return counts
 
 
 def _analysis_guide_type(
@@ -1892,7 +1945,7 @@ async def _run_main_agent_single_fast_path(
     )
     thresholds = dict(task_contract["thresholds"])
     evidence_surfaces = _main_agent_evidence_surfaces(research_decision, source_count)
-    report_tools = report_writer_tools_for(tool_groups)
+    report_tools = _chat_main_tools(tool_groups)
     execution_contract = {
         "guide_types": guide_types,
         "guide_statuses": guide_statuses,
@@ -2008,21 +2061,20 @@ async def _run_main_agent_single_fast_path(
         ),
     )
     usage_snapshot = usage_ledger.snapshot()
+    specialist_dispatch = subagent_dispatch_snapshot(context)
+    specialist_runs = list(specialist_dispatch.get("subagent_runs") or [])
     context["_orchestration_summary"] = {
         "effective_mode": "single",
         "requested_mode": "orchestrated",
         "execution_strategy": "single",
-        "child_total": 0,
+        "child_total": len(specialist_runs),
         "child_running": 0,
         "running_children": [],
-        "subagent_runs": [],
-        "child_terminal_counts": {
-            "success": 0,
-            "partial": 0,
-            "failed": 0,
-            "timeout": 0,
-            "cancelled": 0,
-        },
+        "subagent_runs": specialist_runs,
+        "specialist_dispatch": specialist_dispatch,
+        "child_terminal_counts": _with_specialist_terminal_counts(
+            None, specialist_dispatch
+        ),
         "partial": not goal_reached or degraded,
         "usage": usage_snapshot["total"],
         "usage_breakdown": usage_snapshot,
@@ -2071,7 +2123,14 @@ async def _run_main_agent_single_fast_path(
         answer=answer,
         events=events,
         usage=usage,
-        tool_calls=list(result.tool_calls or []),
+        tool_calls=list(
+            dict.fromkeys(
+                [
+                    *(result.tool_calls or []),
+                    *(specialist_dispatch.get("tool_calls") or []),
+                ]
+            )
+        ),
         finish_reason=(
             "main_agent_single_stop" if goal_reached else "main_agent_single_partial"
         ),
@@ -3493,7 +3552,7 @@ async def _run_report_harness(
             integer=True,
         )
     )
-    report_tools = report_writer_tools_for(automation_values.get("tool_groups"))
+    report_tools = _chat_main_tools(automation_values.get("tool_groups"))
     material_prompt = _report_harness_prompt(user_prompt, gate)
     all_tools: list[str] = []
     audit: list[dict[str, Any]] = []
@@ -3824,20 +3883,19 @@ async def _fallback_single_after_planner_failure(
         and context["_research_decision"].get("asset_research")
     )
     partial = bool(asset_goal or result.error or not result.answer)
+    specialist_dispatch = subagent_dispatch_snapshot(context)
+    specialist_runs = list(specialist_dispatch.get("subagent_runs") or [])
     summary = {
         "effective_mode": "single",
         "requested_mode": "orchestrated",
-        "child_total": 0,
+        "child_total": len(specialist_runs),
         "child_running": 0,
         "running_children": [],
-        "subagent_runs": [],
-        "child_terminal_counts": {
-            "success": 0,
-            "partial": 0,
-            "failed": 0,
-            "timeout": 0,
-            "cancelled": 0,
-        },
+        "subagent_runs": specialist_runs,
+        "specialist_dispatch": specialist_dispatch,
+        "child_terminal_counts": _with_specialist_terminal_counts(
+            None, specialist_dispatch
+        ),
         "partial": partial,
         "usage": usage_ledger.snapshot()["total"],
         "usage_breakdown": usage_ledger.snapshot(),
@@ -3866,7 +3924,14 @@ async def _fallback_single_after_planner_failure(
         answer=sanitize_report_body(result.answer),
         events=events,
         usage=usage,
-        tool_calls=list(result.tool_calls or []),
+        tool_calls=list(
+            dict.fromkeys(
+                [
+                    *(result.tool_calls or []),
+                    *(specialist_dispatch.get("tool_calls") or []),
+                ]
+            )
+        ),
         finish_reason=(
             "planner_fallback_partial"
             if partial
@@ -4092,6 +4157,19 @@ async def run_orchestrated_chat(
         ),
     )
     ctx["_feasibility_estimate"] = feasibility_estimate
+    budget = TokenBudget(
+        input_budget,
+        output_budget,
+        final_input_reserve=final_input_reserve,
+        final_output_reserve=final_output_reserve,
+        cache_discount_percent=100,
+    )
+    bind_subagent_dispatch_state(
+        ctx,
+        budget=budget,
+        usage_target=usage,
+        usage_ledger=usage_ledger,
+    )
     if _single_fast_path_eligible(
         user_prompt,
         research_decision,
@@ -4135,13 +4213,6 @@ async def run_orchestrated_chat(
             child_cap,
             int(1 if raw_followup_children is None else raw_followup_children),
         ),
-    )
-    budget = TokenBudget(
-        input_budget,
-        output_budget,
-        final_input_reserve=final_input_reserve,
-        final_output_reserve=final_output_reserve,
-        cache_discount_percent=100,
     )
     allocation = allocate_child_budget(
         input_budget - planner_input_reserve,
@@ -4253,7 +4324,7 @@ async def run_orchestrated_chat(
     gap_handling_audit: list[dict[str, Any]] = []
     followup_attempts = 0
     max_followup_attempts = max(0, max_waves - 1)
-    main_gap_tools = report_writer_tools_for(
+    main_gap_tools = _chat_main_tools(
         tool_groups if isinstance(tool_groups, Mapping) else None
     )
     child_semaphore = asyncio.Semaphore(max(1, concurrency_cap))
@@ -4579,14 +4650,20 @@ async def run_orchestrated_chat(
     budget_audit = budget.snapshot()
     budget_audit["accounting_basis"] = "raw_provider_tokens"
     budget_audit["cached_input_weight_percent"] = 100
+    specialist_dispatch = subagent_dispatch_snapshot(ctx)
+    specialist_runs = list(specialist_dispatch.get("subagent_runs") or [])
+    generic_runs = _chat_subagent_runs(child_results, ctx)
     summary = {
         "effective_mode": "orchestrated",
         "requested_mode": "orchestrated",
-        "child_total": len(child_results),
+        "child_total": len(child_results) + len(specialist_runs),
         "child_running": 0,
         "running_children": [],
-        "child_terminal_counts": dict(gate["terminal_counts"]),
-        "subagent_runs": _chat_subagent_runs(child_results, ctx),
+        "child_terminal_counts": _with_specialist_terminal_counts(
+            gate["terminal_counts"], specialist_dispatch
+        ),
+        "subagent_runs": [*generic_runs, *specialist_runs],
+        "specialist_dispatch": specialist_dispatch,
         "partial": partial,
         "usage": usage_ledger.snapshot()["total"],
         "usage_breakdown": usage_ledger.snapshot(),
@@ -4681,6 +4758,7 @@ async def run_orchestrated_chat(
                     for name in fact.get("source_tools") or []
                 ),
                 *harness_tools,
+                *(specialist_dispatch.get("tool_calls") or []),
             ]
         )
     )

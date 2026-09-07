@@ -259,6 +259,11 @@ def bind_tool_context_args(
         and role != "automation_child"
     ):
         args["_parent_run_workspace"] = ctx["_parent_run_workspace"]
+    if name == "dispatch_subagent" and ctx:
+        # The model cannot supply this private reference: all model-provided
+        # underscore keys were removed above.  The handler receives the live
+        # parent context so budget, identity and trace sinks stay correlated.
+        args["_dispatch_context"] = ctx
     return args
 
 
@@ -3179,6 +3184,12 @@ def _reg(
     )
 
 
+async def _h_dispatch_subagent(args: dict) -> str:
+    from .subagent_dispatch import dispatch_subagent_tool
+
+    return await dispatch_subagent_tool(args)
+
+
 _reg(
     "load_analysis_guide",
     "用户请求分析/诊断 registry 已登记对象时必须先调用，返回方法论框架全文，严格按框架执行。",
@@ -3194,6 +3205,29 @@ _reg(
     ),
     _h_load_analysis_guide,
     "📚",
+)
+_reg(
+    "dispatch_subagent",
+    "chat 主代理按注册表 name 点名只读专职子代理。传单个 name+params，或传等长数组进行"
+    "受并发/总 TokenBudget 保护的并行扇出；返回摘要级结构化 result，partial/failed 不会中断主流程。",
+    _schema(
+        {
+            "name": {
+                "type": ["string", "array"],
+                "items": {"type": "string"},
+                "maxItems": 9,
+                "description": "注册表 name；多个互补任务可传 name 数组",
+            },
+            "params": {
+                "type": ["object", "array"],
+                "items": {"type": "object"},
+                "description": "单个 params 对象，或与 name 等长的 params 对象数组",
+            },
+        },
+        ["name", "params"],
+    ),
+    _h_dispatch_subagent,
+    "🧩",
 )
 _reg(
     "quote_a_realtime",

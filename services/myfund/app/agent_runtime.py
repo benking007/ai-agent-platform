@@ -916,6 +916,7 @@ def default_tool_allowlist(role: str) -> list[str]:
         name
         for name, spec in TOOL_REGISTRY.items()
         if spec.access in allowed_access
+        and (name != "dispatch_subagent" or role == "invest")
     ]
 
 
@@ -1649,6 +1650,15 @@ async def _run_handler(
     spec = TOOL_REGISTRY.get(name)
     if spec is None:
         return f"未知工具: {name}", None
+    if isinstance(context, dict) and context.get("_readonly_tool_boundary"):
+        allowed = context.get("_specialist_allowed_tools")
+        allowed = {str(item) for item in allowed or []}
+        if (
+            name not in allowed
+            or name in AUTOMATION_CHILD_DENIED_TOOLS
+            or str(spec.access) != "read"
+        ):
+            return f"工具授权拒绝: readonly specialist boundary ({name})", None
     call_args = bind_tool_context_args(name, arguments, context)
     try:
         result = await spec.handler(call_args)
@@ -1988,6 +1998,14 @@ def _tool_timeout_policy_enabled(context: dict | None) -> bool:
     return isinstance(context, dict) and "_tool_timeout_sec" in context
 
 
+def _bounded_child_runtime(role_key: str, context: dict | None) -> bool:
+    """Whether this invocation must obey child JSON, deadline and token rules."""
+
+    return role_key == "automation_child" or bool(
+        isinstance(context, dict) and context.get("_specialist_subagent")
+    )
+
+
 def _tool_failure_streak_limit(context: dict | None) -> int:
     try:
         return max(
@@ -2004,7 +2022,8 @@ def _tool_failure_streak_limit(context: dict | None) -> int:
 
 def _finalization_timeout(context: dict | None, cap: float, role_key: str) -> float:
     """普通对话收尾使用独立 deadline；自动化 child 继续服从自身 hard deadline。"""
-    if role_key != "automation_child":
+    bounded_child = _bounded_child_runtime(role_key, context)
+    if not bounded_child:
         try:
             cap = max(
                 0.0,
@@ -2014,7 +2033,7 @@ def _finalization_timeout(context: dict | None, cap: float, role_key: str) -> fl
             pass
     key = (
         "_hard_deadline_monotonic"
-        if role_key == "automation_child"
+        if bounded_child
         else "_final_deadline_monotonic"
     )
     remaining = _deadline_remaining(context, key)
@@ -2297,6 +2316,8 @@ async def run_agent(
             "role",
             on_event=on_event,
         )
+    if context is None and role_key == "invest":
+        context = {}
     effective_key = resolve_model_route(
         backend_key,
         has_vision=bool(resolved_images),
@@ -2397,6 +2418,22 @@ async def run_agent(
             for item in tools
             if item.get("function", {}).get("name")
         ]
+    if role_key == "invest" and "dispatch_subagent" in (tools_allowlist or []):
+        try:
+            from .subagent_dispatch import (
+                bind_subagent_dispatch_state,
+                specialist_dispatch_prompt,
+            )
+
+            assert isinstance(context, dict)
+            context["_dispatch_user_prompt"] = user_prompt
+            context["_dispatch_parent_backend"] = effective_key
+            bind_subagent_dispatch_state(context, usage_target=usage)
+            dispatch_prompt = specialist_dispatch_prompt(user_prompt)
+            if dispatch_prompt:
+                system_prompt = f"{system_prompt}\n\n{dispatch_prompt}"
+        except Exception:
+            logger.warning("specialist dispatch prompt unavailable", exc_info=True)
     # 显式传参优先；None 时按「model 表字段（可配）→ _output_cap 默认值」兜底，
     # 不让 chat_completion 收到 None（避免 API 端静默默认 4096）
     max_tokens = max_tokens if max_tokens is not None else _resolve_max_tokens(effective_key)
@@ -2469,7 +2506,7 @@ async def run_agent(
 
     def _clean_runtime_answer(value: str) -> str:
         text = str(value or "").strip()
-        return text if role_key == "automation_child" else clean_answer(text)
+        return text if _bounded_child_runtime(role_key, context) else clean_answer(text)
 
     def _pack_result(
         answer: str,
@@ -2648,14 +2685,14 @@ async def run_agent(
         if not final_instruction:
             final_instruction = (
                 CHILD_GRACEFUL_FINALIZE_INSTRUCTION
-                if role_key == "automation_child"
+                if _bounded_child_runtime(role_key, context)
                 else (
                     "当前已达到工具调用轮次上限。请现在直接输出最终报告正文，"
                     "基于已有信息给出结论、建议和风险；不要调用任何工具，"
                     "不要描述计划、过程或下一步动作。"
                 )
             )
-        if _cancel_requested(context) and role_key != "automation_child":
+        if _cancel_requested(context) and not _bounded_child_runtime(role_key, context):
             return PROTOCOL_ERROR, "", "cancelled", "执行已取消（墙钟超时）"
         uid = (context or {}).get("user_id")
         if uid is not None:
@@ -2676,7 +2713,7 @@ async def run_agent(
         if final_timeout <= 0:
             return PROTOCOL_ERROR, "", "hard_timeout", "收尾阶段已到独立截止"
         final_max_tokens = max_tokens
-        if role_key == "automation_child":
+        if _bounded_child_runtime(role_key, context):
             child_budget_state = _child_token_budget_state(context, usage)
             if child_budget_state is not None:
                 final_max_tokens = min(
@@ -2876,7 +2913,7 @@ async def run_agent(
                     on_event=on_event,
                 )
         for _round in range(max_rounds):
-            if role_key == "automation_child" and _child_token_budget_exhausted(
+            if _bounded_child_runtime(role_key, context) and _child_token_budget_exhausted(
                 context, usage
             ):
                 return await _finish_gracefully("child_token_budget")
@@ -2890,7 +2927,7 @@ async def run_agent(
 
                 if get_balance(int(uid)) <= 0:
                     return _fail("点数不足，已中止", "points")
-            if role_key != "automation_child" and _main_phase_expired(context):
+            if not _bounded_child_runtime(role_key, context) and _main_phase_expired(context):
                 return await _finish_invest(
                     "主执行墙钟已耗尽",
                     finish_reason="wall_timeout_partial",
@@ -2900,19 +2937,19 @@ async def run_agent(
             round_timeout = _bounded_timeout(
                 context,
                 single_llm_timeout,
-                include_soft=role_key == "automation_child",
+                include_soft=_bounded_child_runtime(role_key, context),
             )
             if round_timeout <= 0:
                 if role_key == "automation_child" and _graceful_stop_requested(context):
                     return await _finish_gracefully("soft_deadline")
-                if role_key == "automation_child":
+                if _bounded_child_runtime(role_key, context):
                     return _fail("子 Agent 已到硬截止", "hard_timeout")
                 return await _finish_invest(
                     "主执行墙钟已耗尽",
                     finish_reason="wall_timeout_partial",
                 )
             round_max_tokens = max_tokens
-            if role_key == "automation_child":
+            if _bounded_child_runtime(role_key, context):
                 child_budget_state = _child_token_budget_state(context, usage)
                 if child_budget_state is not None:
                     round_max_tokens = min(
@@ -2949,7 +2986,7 @@ async def run_agent(
                     round=_round + 1,
                     elapsed_ms=llm_round_ms[-1],
                 )
-                if role_key == "automation_child":
+                if _bounded_child_runtime(role_key, context):
                     hard_remaining = _deadline_remaining(
                         context, "_hard_deadline_monotonic"
                     )
@@ -2999,7 +3036,7 @@ async def run_agent(
             _emit(events, "thinking", thinking_text, on_event=on_event)
 
             if (
-                role_key == "automation_child"
+                _bounded_child_runtime(role_key, context)
                 and termination == TOOL_REQUEST
                 and _child_token_budget_exhausted(context, usage)
             ):
@@ -3010,13 +3047,13 @@ async def run_agent(
                 # 交互正文是既有合法收尾，不应被短文本启发式误拦。
                 plan_like = (
                     False
-                    if role_key == "automation_child"
+                    if _bounded_child_runtime(role_key, context)
                     else _is_plan_like_content(last_content)
                 )
                 if structured_emits and last_content:
                     plan_like = False
                 if termination == FINAL and not plan_like and last_content:
-                    if role_key == "automation_child":
+                    if _bounded_child_runtime(role_key, context):
                         # 子 Agent 契约要求输出 §5.1 result.json；无工具调用时
                         # 输出非 JSON 文本（如读文件感想/过程残留）不能当最终答案。
                         try:
@@ -3058,7 +3095,7 @@ async def run_agent(
                         {"role": "system", "content": TRUNCATED_OUTPUT_INSTRUCTION}
                     )
                     continue
-                if role_key == "automation_child":
+                if _bounded_child_runtime(role_key, context):
                     # Keep the child inside its bounded loop. If it never
                     # produces a valid §5.1 result, the MAX_ITER finalizer
                     # below persists checkpoint facts and explicit gaps.
@@ -3202,7 +3239,7 @@ async def run_agent(
                     round=_round + 1,
                     name=name,
                 )
-                if role_key == "automation_child":
+                if _bounded_child_runtime(role_key, context):
                     tool_timeout = _bounded_timeout(
                         context,
                         CHILD_HARD_TIMEOUT_SEC,
@@ -3341,7 +3378,7 @@ async def run_agent(
                     (context or {}).get("_run_workspace")
                     and name not in {"read_run_file", "read_child_result"}
                 )
-                if role_key == "automation_child" and persistable:
+                if _bounded_child_runtime(role_key, context) and persistable:
                     tool_output_sequence += 1
                     evidence_entry = _record_tool_result(
                         result_text,
@@ -3411,7 +3448,7 @@ async def run_agent(
                         "content": message_result,
                     }
                 )
-            if role_key == "automation_child":
+            if _bounded_child_runtime(role_key, context):
                 completed_tool_rounds += 1
                 _record_child_checkpoint(
                     context,
@@ -3421,7 +3458,7 @@ async def run_agent(
             if role_key == "automation_child" and _graceful_stop_requested(context):
                 return await _finish_gracefully("signal_after_current_round")
             if (
-                role_key == "automation_child"
+                _bounded_child_runtime(role_key, context)
                 and completed_tool_rounds >= child_evidence_round_limit
             ):
                 return await _finish_gracefully("evidence_round_budget")
@@ -3488,11 +3525,11 @@ async def run_agent(
                 and final_content
                 and (
                     (
-                        role_key == "automation_child"
+                        _bounded_child_runtime(role_key, context)
                         and _child_json_object(final_content) is not None
                     )
                     or (
-                        role_key != "automation_child"
+                        not _bounded_child_runtime(role_key, context)
                         and not _is_plan_like_content(final_content)
                     )
                 )
@@ -3508,7 +3545,7 @@ async def run_agent(
             detail = "轮次耗尽且未产出有效报告"
             if final_error:
                 detail = f"{detail}：{final_error}"
-            if role_key == "automation_child":
+            if _bounded_child_runtime(role_key, context):
                 answer = _child_partial_answer(detail, final_content)
                 _emit(events, "answer", answer, on_event=on_event)
                 return _pack_result(answer, "max_iter_partial")
@@ -3518,7 +3555,7 @@ async def run_agent(
                 return _pack_result(answer, "max_iter_partial")
             return _fail(detail, "max_iter")
 
-        if role_key == "automation_child":
+        if _bounded_child_runtime(role_key, context):
             answer = _child_partial_answer("轮次耗尽且未产出有效报告")
             _emit(events, "answer", answer, on_event=on_event)
             return _pack_result(answer, "max_iter_partial")
@@ -3530,16 +3567,20 @@ async def run_agent(
     except asyncio.CancelledError:
         logger.warning("agent task cancelled role=%s (wall-clock timeout)", role_key)
         hard_remaining = _deadline_remaining(context, "_hard_deadline_monotonic")
-        if role_key == "automation_child" and hard_remaining is not None and hard_remaining <= 0:
+        if (
+            _bounded_child_runtime(role_key, context)
+            and hard_remaining is not None
+            and hard_remaining <= 0
+        ):
             return _fail("子 Agent 已到硬截止", "hard_timeout")
         return _fail("执行已取消（墙钟超时）", "cancelled")
     except LLMError as exc:
         logger.warning("agent llm error: %s", exc)
         return _fail(str(exc), "error")
     except Exception as exc:
-        if role_key != "automation_child":
+        if not _bounded_child_runtime(role_key, context):
             raise
-        logger.exception("automation child failed unexpectedly")
+        logger.exception("bounded child failed unexpectedly role=%s", role_key)
         return _fail(f"子 Agent 异常: {exc}", "error")
     finally:
         _unbind_agent_task(context, bound_task)

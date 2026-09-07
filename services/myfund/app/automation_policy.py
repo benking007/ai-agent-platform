@@ -37,7 +37,15 @@ IFUND_READONLY_AUTOMATION_TOOLS = (
 )
 IFUND_MUTATING_TOOLS = frozenset({"ifund_ai_analyze"})
 AUTOMATION_CHILD_DENIED_TOOLS = frozenset(
-    {"ifund_ai_analyze", "memory_save", "ask_user", "propose_task"}
+    {
+        "ifund_ai_analyze",
+        "memory_save",
+        "ask_user",
+        "propose_task",
+        # Specialist dispatch is a parent control-plane capability.  A child
+        # must never recursively expand its own tool surface or budget.
+        "dispatch_subagent",
+    }
 )
 AUTOMATION_CHILD_INDEX_TOOLS = (
     "data_index_search",

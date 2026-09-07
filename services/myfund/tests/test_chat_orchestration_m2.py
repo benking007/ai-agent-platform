@@ -446,7 +446,10 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         summary = context["_orchestration_summary"]
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["role"], "invest")
-        self.assertEqual(calls[0]["tools_allowlist"], report_writer_tools_for())
+        self.assertEqual(
+            calls[0]["tools_allowlist"],
+            [*report_writer_tools_for(), "dispatch_subagent"],
+        )
         self.assertEqual(summary["execution_strategy"], "single")
         self.assertEqual(summary["child_total"], 0)
         self.assertEqual(summary["subagent_runs"], [])
@@ -590,7 +593,10 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("## 估值分析", result.answer)
         self.assertIn("## 资金、筹码与持仓", result.answer)
         self.assertIn("## 公告、消息与催化剂", result.answer)
-        self.assertEqual(writer_allowlists, [report_writer_tools_for()])
+        self.assertEqual(
+            writer_allowlists,
+            [[*report_writer_tools_for(), "dispatch_subagent"]],
+        )
         for forbidden in (
             "memory_save",
             "ask_user",
@@ -764,7 +770,12 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(harness_inputs), 1)
         self.assertEqual(
             harness_allowlists,
-            [report_writer_tools_for(context["_automation_config"]["tool_groups"])],
+            [
+                report_writer_tools_for(
+                    context["_automation_config"]["tool_groups"]
+                )
+                + ["dispatch_subagent"]
+            ],
         )
         self.assertIn("load_analysis_guide", harness_allowlists[0])
         self.assertIn("web_search", harness_allowlists[0])

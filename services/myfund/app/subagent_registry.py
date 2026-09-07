@@ -673,16 +673,19 @@ def resolve_subagent_tools(
     *,
     global_groups: Mapping[str, Any] | None = None,
 ) -> list[str]:
-    switches = {name: True for name in AUTOMATION_TOOL_GROUPS}
+    global_switches = {name: True for name in AUTOMATION_TOOL_GROUPS}
     if global_groups is not None:
         for name, enabled in global_groups.items():
-            if name in switches:
-                switches[name] = enabled is not False
+            if name in global_switches:
+                global_switches[name] = enabled is not False
+    switches = dict(global_switches)
     overrides = config_value.get("tool_groups_override")
     if isinstance(overrides, Mapping):
         for name, enabled in overrides.items():
             if name in switches:
-                switches[name] = enabled is not False
+                # A specialist may narrow the globally enabled surface, but it
+                # may never turn a globally disabled group back on.
+                switches[name] = global_switches[name] and enabled is not False
     tools = list(
         dict.fromkeys(
             tool
@@ -723,6 +726,52 @@ def _matches_json_type(value: Any, expected: str) -> bool:
     return True
 
 
+def _validate_json_value(value: Any, schema: Mapping[str, Any], path: str) -> None:
+    expected = schema.get("type")
+    expected_types = expected if isinstance(expected, list) else [expected]
+    if expected and not any(
+        _matches_json_type(value, str(item)) for item in expected_types
+    ):
+        raise ValueError(f"参数 {path} 类型不符合 schema")
+    enum_values = schema.get("enum")
+    if isinstance(enum_values, list) and value not in enum_values:
+        raise ValueError(f"参数 {path} 不在允许值内")
+    if isinstance(value, str):
+        minimum = schema.get("minLength")
+        maximum = schema.get("maxLength")
+        if isinstance(minimum, int) and len(value) < minimum:
+            raise ValueError(f"参数 {path} 长度小于 {minimum}")
+        if isinstance(maximum, int) and len(value) > maximum:
+            raise ValueError(f"参数 {path} 长度大于 {maximum}")
+    if isinstance(value, list):
+        minimum = schema.get("minItems")
+        maximum = schema.get("maxItems")
+        if isinstance(minimum, int) and len(value) < minimum:
+            raise ValueError(f"参数 {path} 条目少于 {minimum}")
+        if isinstance(maximum, int) and len(value) > maximum:
+            raise ValueError(f"参数 {path} 条目多于 {maximum}")
+        item_schema = schema.get("items")
+        if isinstance(item_schema, Mapping):
+            for index, item in enumerate(value):
+                _validate_json_value(item, item_schema, f"{path}[{index}]")
+    if isinstance(value, Mapping):
+        properties = schema.get("properties")
+        properties = properties if isinstance(properties, Mapping) else {}
+        required = schema.get("required")
+        required = required if isinstance(required, list) else []
+        missing = [str(key) for key in required if key not in value]
+        if missing:
+            raise ValueError(f"参数 {path} 缺少必填字段: {', '.join(missing)}")
+        if schema.get("additionalProperties") is False:
+            unknown = sorted(str(key) for key in set(value) - set(properties))
+            if unknown:
+                raise ValueError(f"参数 {path} 含未知字段: {', '.join(unknown)}")
+        for key, item in value.items():
+            declaration = properties.get(key)
+            if isinstance(declaration, Mapping):
+                _validate_json_value(item, declaration, f"{path}.{key}")
+
+
 def validate_subagent_params(
     params: Mapping[str, Any] | None,
     schema: Mapping[str, Any] | None,
@@ -730,26 +779,55 @@ def validate_subagent_params(
     normalized = dict(params or {})
     if not schema:
         return normalized
-    properties = schema.get("properties") or {}
-    required = schema.get("required") or []
-    missing = [key for key in required if key not in normalized]
-    if missing:
-        raise ValueError(f"缺少必填参数: {', '.join(missing)}")
-    if schema.get("additionalProperties") is False:
-        unknown = sorted(set(normalized) - set(properties))
-        if unknown:
-            raise ValueError(f"未知参数: {', '.join(unknown)}")
-    for key, value in normalized.items():
-        declaration = properties.get(key)
-        if not isinstance(declaration, Mapping):
-            continue
-        expected = declaration.get("type")
-        expected_types = expected if isinstance(expected, list) else [expected]
-        if expected and not any(
-            _matches_json_type(value, str(item)) for item in expected_types
-        ):
-            raise ValueError(f"参数 {key} 类型不符合 schema")
+    _validate_json_value(normalized, schema, "params")
     return normalized
+
+
+def suggest_subagents(task: str, *, top_k: int = 3) -> list[dict[str, Any]]:
+    """Return enabled registry entries ranked by lightweight task relevance.
+
+    This is advisory only: callers still decide whether to dispatch.  The
+    scorer deliberately stays dependency-free and hot-reads the registry.
+    """
+
+    text = re.sub(r"\s+", " ", str(task or "").strip().lower())
+    if not text:
+        return []
+    latin = set(re.findall(r"[a-z0-9_]{2,}", text))
+    cjk = "".join(re.findall(r"[\u4e00-\u9fff]", text))
+    grams = {cjk[index : index + 2] for index in range(max(0, len(cjk) - 1))}
+    scored: list[tuple[int, str, dict[str, Any]]] = []
+    for config_value in get_enabled_subagents():
+        haystack = " ".join(
+            str(config_value.get(key) or "").lower()
+            for key in ("name", "display_name", "description")
+        )
+        hay_latin = set(re.findall(r"[a-z0-9_]{2,}", haystack))
+        hay_cjk = "".join(re.findall(r"[\u4e00-\u9fff]", haystack))
+        hay_grams = {
+            hay_cjk[index : index + 2] for index in range(max(0, len(hay_cjk) - 1))
+        }
+        name = str(config_value.get("name") or "")
+        display_name = str(config_value.get("display_name") or "")
+        score = 4 * len(latin & hay_latin) + len(grams & hay_grams)
+        if name and name.lower() in text:
+            score += 20
+        if display_name and display_name.lower() in text:
+            score += 20
+        if score <= 0:
+            continue
+        scored.append((score, name, config_value))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [
+        {
+            "name": item.get("name"),
+            "display_name": item.get("display_name"),
+            "description": item.get("description"),
+            "model_alias": item.get("model_alias"),
+            "relevance_score": score,
+        }
+        for score, _name, item in scored[: max(1, min(10, int(top_k)))]
+    ]
 
 
 def fixed_sample_params(schema: Mapping[str, Any] | None) -> dict[str, Any]:
