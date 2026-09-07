@@ -14,6 +14,8 @@ import {
   publicTraceLabel,
   sanitizePublicTraceText,
   splitTracePayload,
+  traceActionText,
+  traceEventCategory,
 } from '../traceEvents.js';
 
 const ANN_JSON = '{"source":"/api/v1/aspd/announcements","records":[{"title":"恒生电子股份有限公司关于向特定对象发行股票的公告"}]}';
@@ -53,10 +55,46 @@ describe('humanToolName / headlines', () => {
     const ev = { kind: 'tool', label: 'announcements', icon: '📢', text: ANN_JSON };
     const line = formatTraceLine(ev);
     const head = formatCollapsedHead(ev);
-    assert.match(line, /^操作 · 📢 检索资讯$/);
-    assert.match(head, /^操作 · 📢 检索资讯$/);
+    assert.match(line, /^工具使用 📢 检索资讯$/);
+    assert.match(head, /^工具使用 📢 检索资讯$/);
     assert.ok(!line.includes('source'));
     assert.ok(!head.includes('恒生电子'));
+  });
+});
+
+describe('flat trace categories and action text', () => {
+  it('renders reasoning as a compact category, emoji, and summary', () => {
+    const ev = { kind: 'thinking', text: '正在核验数据口径。后续内容不展示' };
+    assert.equal(traceEventCategory(ev), 'reason');
+    assert.equal(traceActionText(ev), '核验数据口径');
+    assert.equal(formatTraceLine(ev), '推理 💭 核验数据口径');
+  });
+
+  it('classifies guide and skill loading as injection and extracts the framework title', () => {
+    const ev = {
+      kind: 'tool',
+      label: 'load_analysis_guide',
+      text: `# 个股分析框架（STOCK_ANALYSIS_GUIDE）\n\n${ANN_JSON}`,
+      durationMs: 18,
+    };
+    const [item] = classifyEvents([ev]).items;
+    assert.equal(traceEventCategory(ev), 'inject');
+    assert.equal(traceEventCategory({ kind: 'skill', label: 'fin-data-index', text: '加载技能' }), 'inject');
+    assert.equal(traceActionText(ev), '个股分析框架');
+    assert.equal(item.category, 'inject');
+    assert.equal(item.icon, '📚');
+    assert.equal(item.display, '注入 📚 个股分析框架');
+    assert.ok(!item.display.includes('source'));
+  });
+
+  it('keeps ordinary tools in the tool-use category without payload details', () => {
+    const ev = { kind: 'tool', label: 'web_search', icon: '🧭', text: '{"q":"恒生电子"}' };
+    const [item] = classifyEvents([ev]).items;
+    assert.equal(traceEventCategory(ev), 'tool');
+    assert.equal(item.category, 'tool');
+    assert.equal(item.action, '检索资讯');
+    assert.equal(item.display, '工具使用 🧭 检索资讯');
+    assert.ok(!item.display.includes('恒生电子'));
   });
 });
 

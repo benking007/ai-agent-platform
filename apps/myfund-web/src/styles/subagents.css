@@ -456,29 +456,6 @@
 @keyframes subagent-spin { to { transform: rotate(360deg); } }
 @keyframes subagent-dot { 0%, 60%, 100% { opacity: 0.28; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
 
-.msg-trace-op-state {
-  display: inline-flex;
-  flex: 0 0 15px;
-  align-items: center;
-  justify-content: center;
-  width: 15px;
-  height: 15px;
-  margin-top: 1px;
-  color: var(--success);
-  font-size: 11px;
-  font-weight: 800;
-}
-
-.msg-trace-op.is-failed .msg-trace-op-state,
-.msg-trace-op.is-failed .msg-trace-op-name {
-  color: var(--danger);
-}
-
-.msg-trace-op-retry {
-  color: var(--danger);
-  font-size: 10px;
-}
-
 @media (max-width: 720px) {
   .subagent-field-wide { grid-column: auto; }
   .subagent-preview dl { grid-template-columns: 1fr; }

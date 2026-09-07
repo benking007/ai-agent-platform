@@ -48,7 +48,7 @@ export function clipChars(s, n) {
 
 export function stripTracePrefix(text) {
   return String(text || '')
-    .replace(/^(推理|操作)\s*[·•.\-—]?\s*/u, '')
+    .replace(/^(?:推理|操作|注入|工具使用|Reasoning|Operation|Injection|Tool use)\s*[·•.\-—]?\s*/iu, '')
     .replace(/^正在/u, '')
     .trim();
 }
@@ -178,6 +178,7 @@ export function inferIcon(kind, text, icon) {
   if (icon) return icon;
   const t = String(text || '');
   if (kind === 'reason' || /分析：/.test(t)) return '💭';
+  if (/guide|skill|框架|指南/i.test(t)) return '📚';
   if (/研报/.test(t)) return '📚';
   if (/网页/.test(t)) return '🌐';
   if (/子代理/.test(t)) return '🔄';
@@ -196,7 +197,7 @@ export function eventKind(ev) {
   if (/^todo$/i.test(type)) return 'todo';
   if (/^(reason|reflect|think)/i.test(type)) return 'reason';
   if (/^(op|tool|skill|agent|action|call)/i.test(type)) return 'op';
-  if (/^操作\s*[·•]/.test(text) || /查询行情|检索资讯|分析研报|读取网页|查询资金流|查询日K|子代理|正在查询|正在检索|正在读取/.test(text)) {
+  if (/^(?:操作|注入|工具使用)\s*[·•]?/.test(text) || /查询行情|检索资讯|分析研报|读取网页|查询资金流|查询日K|子代理|正在查询|正在检索|正在读取/.test(text)) {
     return 'op';
   }
   if (/tool_call|tool_use|function_call|调用了|操作了|执行了|running tool|calling /i.test(blob)) return 'op';
@@ -211,38 +212,82 @@ function opHeadlineText(rec, body, translateLabel) {
   return translateLabel('chat.traceOperationRunning');
 }
 
-export function formatTraceLine(ev, translateLabel = translate) {
+export function traceEventCategory(ev) {
   const rec = coerceEvent(ev);
-  const kind = eventKind(rec);
-  const raw = eventText(rec);
-  const body = stripTracePrefix(raw);
-  if (!body) return kind === 'op'
-    ? translateLabel('chat.traceOperationRunning')
-    : translateLabel('chat.analyzing');
-  const icon = inferIcon(kind, body, rec?.icon);
-  const prefix = kind === 'op' ? translateLabel('chat.traceOperation') : translateLabel('chat.traceReason');
-  if (kind === 'reason') {
-    const summary = reasonSummary(body);
-    return `${prefix} · ${icon} ${summary || translateLabel('chat.analyzing')}`;
-  }
-  return `${prefix} · ${icon} ${opHeadlineText(rec, body, translateLabel)}`;
+  if (eventKind(rec) !== 'op') return 'reason';
+  if (rec?.category === 'inject' || rec?.category === 'tool') return rec.category;
+  const firstTextLine = eventText(rec).split('\n')[0] || '';
+  const firstDetailLine = sanitizePublicTraceText(rec?.detail).split('\n')[0] || '';
+  const identity = [
+    rec?.type,
+    rec?.kind,
+    rec?.event,
+    rec?.role,
+    rec?.label,
+    rec?.name,
+    firstTextLine,
+    firstDetailLine,
+  ].filter(Boolean).join(' ');
+  return /guide|skill|框架|指南/i.test(identity) ? 'inject' : 'tool';
 }
 
-/** 折叠头：icon + 约 12 字 + …（推理只取一句话摘要） */
-export function formatCollapsedHead(ev, maxChars = COLLAPSED_BODY_MAX, translateLabel = translate) {
+function cleanInjectionTitle(value) {
+  const raw = sanitizePublicTraceText(value);
+  if (!raw || looksLikeJson(raw)) return '';
+  const heading = raw.match(/(?:^|\n)\s*#{1,6}\s+([^\n]+)/u)?.[1];
+  const firstLine = (heading || raw.split('\n')[0] || '').replace(/^#+\s*/, '').trim();
+  if (!heading && !/guide|skill|框架|指南/i.test(firstLine)) return '';
+  return firstLine
+    .replace(/\s*[（(][^）)]*(?:guide|skill|框架|指南)[^）)]*[）)]\s*$/iu, '')
+    .trim();
+}
+
+export function traceActionText(ev, translateLabel = translate) {
   const rec = coerceEvent(ev);
+  if (rec?.action) return sanitizePublicTraceText(rec.action);
   const kind = eventKind(rec);
   const raw = eventText(rec);
-  const body = stripTracePrefix(raw);
-  if (!body) return kind === 'op'
-    ? translateLabel('chat.traceOperationRunning')
-    : translateLabel('chat.analyzing');
-  const icon = inferIcon(kind, body, rec?.icon);
-  const prefix = kind === 'op' ? translateLabel('chat.traceOperation') : translateLabel('chat.traceReason');
-  const short = kind === 'reason'
-    ? reasonSummary(body, maxChars)
-    : clipChars(opHeadlineText(rec, body, translateLabel), maxChars);
-  return `${prefix} · ${icon} ${short}`;
+  if (kind === 'reason') {
+    const detail = sanitizePublicTraceText(rec?.detail);
+    return reasonSummary(detail || raw) || translateLabel('chat.analyzing');
+  }
+  if (traceEventCategory(rec) === 'inject') {
+    return cleanInjectionTitle(rec?.detail)
+      || cleanInjectionTitle(raw)
+      || humanToolName(rec?.label, raw, translateLabel);
+  }
+  return opHeadlineText(rec, stripTracePrefix(raw), translateLabel);
+}
+
+function traceCategoryLabel(category, translateLabel) {
+  if (category === 'inject') return translateLabel('chat.traceInject');
+  if (category === 'tool') return translateLabel('chat.traceToolUse');
+  return translateLabel('chat.traceReason');
+}
+
+function traceDisplayIcon(rec, category) {
+  if (category === 'reason') return '💭';
+  if (category === 'inject') return '📚';
+  return inferIcon('op', eventText(rec), rec?.icon);
+}
+
+export function formatTraceLine(ev, translateLabel = translate) {
+  const rec = coerceEvent(ev);
+  const category = traceEventCategory(rec);
+  const prefix = traceCategoryLabel(category, translateLabel);
+  const icon = traceDisplayIcon(rec, category);
+  const action = traceActionText(rec, translateLabel);
+  return `${prefix} ${icon} ${action}`.trim();
+}
+
+/** 折叠头：类别 + icon + 约 12 字动作摘要。 */
+export function formatCollapsedHead(ev, maxChars = COLLAPSED_BODY_MAX, translateLabel = translate) {
+  const rec = coerceEvent(ev);
+  const category = traceEventCategory(rec);
+  const prefix = traceCategoryLabel(category, translateLabel);
+  const icon = traceDisplayIcon(rec, category);
+  const short = clipChars(traceActionText(rec, translateLabel), maxChars);
+  return `${prefix} ${icon} ${short}`.trim();
 }
 
 function pickLongerItem(prev, next) {
@@ -265,10 +310,13 @@ export function classifyEvents(events = [], translateLabel = translate) {
     const rec = coerceEvent(ev);
     const text = eventText(rec);
     const kind = eventKind(rec);
+    const category = traceEventCategory(rec);
     return {
       text,
       kind,
-      icon: inferIcon(kind, text, rec?.icon),
+      category,
+      action: traceActionText(rec, translateLabel),
+      icon: traceDisplayIcon(rec, category),
       display: formatTraceLine(rec, translateLabel),
       collapsed: formatCollapsedHead(rec, COLLAPSED_BODY_MAX, translateLabel),
       label: rec?.label || '',

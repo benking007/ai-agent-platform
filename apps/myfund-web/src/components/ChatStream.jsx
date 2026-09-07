@@ -11,11 +11,6 @@ import {
   extractChildCompleteCards,
   formatCollapsedHead,
   formatTraceLine,
-  humanToolName,
-  looksLikeJson,
-  minifyTracePayload,
-  reasonSummary,
-  splitTracePayload,
 } from '../traceEvents.js';
 import ChildResultCards from './ChildResultCards.jsx';
 import SubagentStatusCards from './SubagentStatusCards.jsx';
@@ -25,9 +20,11 @@ import { formatUserTime, resolveUserTimezone } from '../lib/time.js';
 import { translate, useTranslation } from '../lib/i18n.js';
 import {
   CURRENT_TURN_STICKY_TOP_PX,
+  MESSAGE_AUTO_SCROLL_THRESHOLD_PX,
   USER_MESSAGE_COLLAPSE_LINE_THRESHOLD,
   USER_MESSAGE_SUMMARY_LINES,
   getCurrentUserMessageIndex,
+  isMessageListNearBottom,
   isUserMessageOverflowing,
 } from '../lib/chatStreamLayout.js';
 import { mergeSpecialistEvents, toolStepState } from '../lib/subagentLive.js';
@@ -987,27 +984,6 @@ export function formatReasonLine(raw) {
 
 export { formatTraceClock } from '../lib/traceTiming.js';
 
-function formatCompactParams(detail) {
-  const s = minifyTracePayload(detail);
-  if (!s) return '';
-  try {
-    const obj = JSON.parse(s);
-    if (obj && typeof obj === 'object') {
-      return JSON.stringify(obj).replace(/"([^"]+)":/g, '$1:').replace(/,/g, ', ');
-    }
-  } catch {
-    // 非 JSON 原样
-  }
-  return s;
-}
-
-function opRowPayload(item) {
-  const fromDetail = splitTracePayload(item.detail);
-  if (fromDetail.payload) return fromDetail.payload;
-  const fromText = splitTracePayload(item.text);
-  return fromText.payload || (looksLikeJson(item.detail) ? item.detail : '');
-}
-
 function WandIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -1022,46 +998,30 @@ function WandIcon() {
   );
 }
 
-function TraceThinkRow({ item }) {
+function TraceRow({ item }) {
   const { t } = useTranslation();
-  const full = item.detail || item.text;
-  const summary = reasonSummary(full) || full || t('chat.analyzing');
-  return (
-    <div className="msg-trace-think msg-trace-enter" title={full}>
-      <span className="msg-trace-think-icon" aria-hidden="true">{item.icon || '✨'}</span>
-      <span className="msg-trace-think-text">{summary}</span>
-    </div>
-  );
-}
-
-function TraceOpRow({ item }) {
-  const { t } = useTranslation();
-  const split = splitTracePayload(item.detail || item.text);
-  const name = humanToolName(item.label, item.text, t) || split.title || t('chat.queryQuote');
-  const payload = opRowPayload(item);
-  const params = formatCompactParams(payload || (looksLikeJson(item.detail) ? item.detail : ''));
-  const stacked = Boolean(params && looksLikeJson(payload || params));
+  const category = item.kind === 'reason' ? 'reason' : item.category;
+  const categoryKey = category === 'inject'
+    ? 'chat.traceInject'
+    : category === 'tool'
+      ? 'chat.traceToolUse'
+      : 'chat.traceReason';
+  const text = item.action || (item.kind === 'reason' ? t('chat.analyzing') : t('chat.queryQuote'));
+  const icon = category === 'reason' ? '💭' : category === 'inject' ? '📚' : item.icon || '🔍';
   const dur = formatTraceClock(item.durationMs);
-  const title = item.detail || item.text;
-  const stepState = toolStepState(item);
+  const stepState = item.kind === 'reason' && !item.status ? 'completed' : toolStepState(item);
   return (
     <div
-      className={`msg-trace-op msg-trace-enter is-${stepState}${stacked ? ' has-payload' : ''}`}
-      data-trace-op={name}
+      className={`msg-trace-row msg-trace-enter is-${stepState}`}
+      data-trace-category={category}
       data-trace-status={stepState}
-      title={title}
+      title={text}
     >
-      <span className="msg-trace-op-icon" aria-hidden="true">{item.icon || '🔍'}</span>
-      <div className="msg-trace-op-body">
-        <div className="msg-trace-op-name">{name}</div>
-        {params ? (
-          <div className={stacked ? 'msg-trace-op-payload' : 'msg-trace-op-params'} data-testid="trace-op-payload">
-            {params}
-          </div>
-        ) : null}
-      </div>
-      {dur ? <span className="msg-trace-op-dur">{dur}</span> : null}
-      <span className="msg-trace-op-state" aria-label={t(stepState === 'failed' ? 'chat.toolFailed' : stepState === 'running' ? 'chat.toolRunning' : 'chat.toolCompleted')}>
+      <span className="msg-trace-row-category">{t(categoryKey)}</span>
+      <span className="msg-trace-row-icon" aria-hidden="true">{icon}</span>
+      <span className="msg-trace-row-text">{text}</span>
+      {dur ? <span className="msg-trace-row-dur">{dur}</span> : null}
+      <span className="msg-trace-row-state" aria-label={t(stepState === 'failed' ? 'chat.toolFailed' : stepState === 'running' ? 'chat.toolRunning' : 'chat.toolCompleted')}>
         {stepState === 'failed' ? '!' : stepState === 'running' ? '…' : '✓'}
       </span>
     </div>
@@ -1070,7 +1030,7 @@ function TraceOpRow({ item }) {
 
 const TRACE_RENDER_LIMIT = 200;
 
-function AssistantTrace({ events, fallbackLines = [], live = false }) {
+function AssistantTrace({ events, fallbackLines = [], live = false, onInteraction }) {
   const { t } = useTranslation();
   const raw = events?.length ? events : fallbackLines;
   const todoItems = extractTodoItems(raw);
@@ -1083,39 +1043,16 @@ function AssistantTrace({ events, fallbackLines = [], live = false }) {
   const items = hiddenCount
     ? classified.items.slice(-TRACE_RENDER_LIMIT)
     : classified.items;
-  const { reasoning, operations, latest } = classified;
+  const { latest } = classified;
   const [open, setOpen] = useState(false);
-  const [opPulse, setOpPulse] = useState(false);
-  const prevOpN = useRef(0);
-  const reasonN = reasoning.length;
-  const opN = operations.length;
   const foldable = items.length > 1;
   const latestLine = latest ? (latest.collapsed || formatCollapsedHead(latest, undefined, t)) : '';
   const clock = formatTraceClock(totalDurationMs(items));
-  const topics = [];
-  const seenTopics = new Set();
-  for (const op of operations) {
-    const name = humanToolName(op.label, op.text, t);
-    if (!name || seenTopics.has(name)) continue;
-    seenTopics.add(name);
-    topics.push(name);
-  }
-
-  useEffect(() => {
-    if (opN > prevOpN.current) {
-      setOpPulse(true);
-      const timer = window.setTimeout(() => setOpPulse(false), 420);
-      prevOpN.current = opN;
-      return () => window.clearTimeout(timer);
-    }
-    prevOpN.current = opN;
-    return undefined;
-  }, [opN]);
 
   if (!items.length && !latestLine && !todoItems.length && !childCards.length && !specialistCards.length) {
     if (!live) return null;
     return (
-      <div className="msg-status-line">
+      <div className="msg-status-line is-live">
         <WandIcon />
         <span>{t('chat.analyzing')}</span>
       </div>
@@ -1123,30 +1060,12 @@ function AssistantTrace({ events, fallbackLines = [], live = false }) {
   }
 
   const head = (
-    <span className="trace-head" data-testid="trace-dynamic">
+    <span className={`trace-head${live ? ' is-live' : ''}`} data-testid="trace-dynamic">
+      {live ? <span className="trace-live-dot" aria-hidden="true" /> : null}
       {latestLine ? (
         <span key={latestLine} className="trace-latest trace-latest-enter">{latestLine}</span>
       ) : null}
-      {topics.length > 0 && (
-        <span className="trace-topics">
-          {topics.slice(0, 3).map((name) => (
-            <span key={name} className="trace-topic" data-trace-topic={name}>{`#${name}`}</span>
-          ))}
-        </span>
-      )}
-      <span className="trace-counts">
-        <span>{t('chat.reasoningCount', { count: reasonN })}</span>
-        <span className="trace-count-sep"> · </span>
-        <span className={opPulse ? 'trace-count-num is-pulse' : 'trace-count-num'} data-op-count={opN}>
-          {t('chat.operationCount', { count: opN })}
-        </span>
-        {clock ? (
-          <>
-            <span className="trace-count-sep"> · </span>
-            <span>{clock}</span>
-          </>
-        ) : null}
-      </span>
+      {clock ? <span className="trace-clock">{clock}</span> : null}
     </span>
   );
 
@@ -1159,9 +1078,12 @@ function AssistantTrace({ events, fallbackLines = [], live = false }) {
         {foldable ? (
           <button
             type="button"
-            className={`msg-trace-toggle${open ? ' open' : ''}`}
+            className={`msg-trace-toggle${open ? ' open' : ''}${live ? ' is-live' : ''}`}
             title={t('chat.expandSteps')}
-            onClick={() => setOpen((v) => !v)}
+            onClick={() => {
+              onInteraction?.();
+              setOpen((v) => !v);
+            }}
           >
             <span className="msg-trace-chevron">›</span>
             {head}
@@ -1177,9 +1099,7 @@ function AssistantTrace({ events, fallbackLines = [], live = false }) {
               </div>
             ) : null}
             {items.map((it, i) => (
-              it.kind === 'op'
-                ? <TraceOpRow key={`${it.kind}-${it.label || it.text}-${i}`} item={it} />
-                : <TraceThinkRow key={`${it.kind}-${it.text}-${i}`} item={it} />
+              <TraceRow key={`${it.kind}-${it.label || it.text}-${i}`} item={it} />
             ))}
           </div>
         )}
@@ -1240,6 +1160,7 @@ export default function ChatStream({
     },
   ];
   const listRef = useRef(null);
+  const autoFollowMessagesRef = useRef(true);
   const composerRef = useRef(null);
   const composerInputRef = useRef(null);
   const commandMenuRef = useRef(null);
@@ -1254,6 +1175,20 @@ export default function ChatStream({
   const resolvedActiveCommandIndex = Math.min(activeCommandIndex, commandMenuItems.length - 1);
   const currentUserIndex = getCurrentUserMessageIndex(messages);
 
+  const updateAutoFollow = useCallback((list) => {
+    if (!list) return;
+    autoFollowMessagesRef.current = isMessageListNearBottom(
+      list.scrollTop,
+      list.clientHeight,
+      list.scrollHeight,
+      MESSAGE_AUTO_SCROLL_THRESHOLD_PX,
+    );
+  }, []);
+
+  const suspendAutoFollow = useCallback(() => {
+    autoFollowMessagesRef.current = false;
+  }, []);
+
   const registerUserCard = useCallback((index, node) => {
     if (node) userCardRefs.current.set(index, node);
     else userCardRefs.current.delete(index);
@@ -1264,6 +1199,7 @@ export default function ChatStream({
   }, []);
 
   useEffect(() => {
+    autoFollowMessagesRef.current = true;
     setExpandedUserIndex(null);
   }, [sessionId]);
 
@@ -1349,9 +1285,11 @@ export default function ChatStream({
   }, [currentUserIndex, messages.length]);
 
   useEffect(() => {
-    if (!listRef.current) return;
-    listRef.current.scrollTop = listRef.current.scrollHeight;
-  }, [messages, statusLines, diagnosing]);
+    const list = listRef.current;
+    if (!list || !autoFollowMessagesRef.current) return;
+    list.scrollTop = list.scrollHeight;
+    updateAutoFollow(list);
+  }, [messages, statusLines, diagnosing, updateAutoFollow]);
 
   const submit = (text, attachments, extras = {}) => {
     const sent = onSend(text, attachments, extras);
@@ -1394,7 +1332,12 @@ export default function ChatStream({
 
   return (
     <div className="chat-stream" data-testid="chat-stream">
-      <div className="chat-messages" ref={listRef} data-testid="chat-messages">
+      <div
+        className="chat-messages"
+        ref={listRef}
+        data-testid="chat-messages"
+        onScroll={(event) => updateAutoFollow(event.currentTarget)}
+      >
         <div className="chat-messages-content">
           {messages.length === 0 && !diagnosing && (
             <div className="empty-state" data-testid="chat-empty-state">
@@ -1417,7 +1360,7 @@ export default function ChatStream({
               />
             ) : (
               <div key={`assistant-${i}`} className="msg msg-assistant">
-                <AssistantTrace events={m.events} />
+                <AssistantTrace events={m.events} onInteraction={suspendAutoFollow} />
                 {m.content && (
                   <div className="msg-body markdown-body">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>
@@ -1462,7 +1405,7 @@ export default function ChatStream({
 
           {diagnosing && (
             <div className="msg msg-assistant">
-              <AssistantTrace events={statusLines} fallbackLines={statusLines} live />
+              <AssistantTrace events={statusLines} fallbackLines={statusLines} live onInteraction={suspendAutoFollow} />
               {liveAnswer && (
                 <div className="msg-body markdown-body chat-live-answer" data-testid="chat-live-answer" aria-live="polite">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{stripStructuredJson(liveAnswer)}</ReactMarkdown>
