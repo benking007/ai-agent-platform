@@ -31,7 +31,12 @@ import {
   isUserMessageOverflowing,
 } from '../lib/chatStreamLayout.js';
 import { mergeSpecialistEvents, toolStepState } from '../lib/subagentLive.js';
-import { applySubagentHint, matchSubagentHints } from '../lib/chatAnswerStream.js';
+import {
+  applySubagentHint,
+  getSubagentHintFragment,
+  matchSubagentHints,
+  moveSubagentHintSelection,
+} from '../lib/chatAnswerStream.js';
 import '../styles/analysis-artifact.css';
 
 const PROPOSAL_STATUS_LABEL = {
@@ -46,6 +51,7 @@ const PROPOSAL_STATUS_LABEL = {
 };
 
 const SCHEDULER_LIVE = false;
+const SUBAGENT_COMMAND_MENU_ID = 'chat-subagent-command-menu';
 
 function extractJsonObject(text, start) {
   if (start < 0 || start >= text.length || text[start] !== '{') return '';
@@ -1182,6 +1188,23 @@ function AssistantTrace({ events, fallbackLines = [], live = false }) {
   );
 }
 
+function AtCommandIcon({ automation = false }) {
+  return (
+    <span className="chat-at-command-icon" aria-hidden="true">
+      {automation ? (
+        <svg viewBox="0 0 20 20" fill="none">
+          <path d="M10 3.25v13.5M3.25 10h13.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 20 20" fill="none">
+          <circle cx="10" cy="8" r="3.25" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M4.4 16c.8-2.45 2.67-3.68 5.6-3.68s4.8 1.23 5.6 3.68" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      )}
+    </span>
+  );
+}
+
 export default function ChatStream({
   messages = [],
   onSend,
@@ -1203,12 +1226,32 @@ export default function ChatStream({
   const [availableSubagents, setAvailableSubagents] = useState([]);
   const draft = draftProp !== undefined ? draftProp : innerDraft;
   const setDraft = onDraftChange || setInnerDraft;
-  const showAutoHint = String(draft || '').trim().toLowerCase().startsWith('@auto');
+  const subagentHintFragment = getSubagentHintFragment(draft);
   const subagentHints = matchSubagentHints(draft, availableSubagents);
+  const commandMenuItems = [
+    ...subagentHints
+      .filter((item) => String(item.name).toLowerCase() !== 'auto')
+      .map((item) => ({ ...item, kind: 'subagent' })),
+    {
+      kind: 'automation',
+      name: 'auto',
+      display_name: t('chat.createAutomationCommand'),
+      description: t('chat.createAutomationCommandDescription'),
+    },
+  ];
   const listRef = useRef(null);
+  const composerRef = useRef(null);
+  const composerInputRef = useRef(null);
+  const commandMenuRef = useRef(null);
   const userCardRefs = useRef(new Map());
   const [expandedUserIndex, setExpandedUserIndex] = useState(null);
   const [currentTurnPinned, setCurrentTurnPinned] = useState(false);
+  const [dismissedCommandDraft, setDismissedCommandDraft] = useState(null);
+  const [activeCommandIndex, setActiveCommandIndex] = useState(0);
+  const commandMenuOpen = !disabled
+    && subagentHintFragment !== null
+    && dismissedCommandDraft !== draft;
+  const resolvedActiveCommandIndex = Math.min(activeCommandIndex, commandMenuItems.length - 1);
   const currentUserIndex = getCurrentUserMessageIndex(messages);
 
   const registerUserCard = useCallback((index, node) => {
@@ -1235,6 +1278,26 @@ export default function ChatStream({
       });
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    setActiveCommandIndex(0);
+  }, [draft, commandMenuItems.length]);
+
+  useEffect(() => {
+    if (!commandMenuOpen) return undefined;
+    const handleOutsidePointerDown = (event) => {
+      if (!composerRef.current?.contains(event.target)) setDismissedCommandDraft(draft);
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () => document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+  }, [commandMenuOpen, draft]);
+
+  useEffect(() => {
+    if (!commandMenuOpen) return;
+    commandMenuRef.current
+      ?.querySelector(`[data-command-index="${resolvedActiveCommandIndex}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [commandMenuOpen, resolvedActiveCommandIndex]);
 
   useEffect(() => {
     if (expandedUserIndex === null) return undefined;
@@ -1294,6 +1357,39 @@ export default function ChatStream({
     const sent = onSend(text, attachments, extras);
     setDraft('');
     return sent;
+  };
+
+  const selectCommandMenuItem = (item) => {
+    setDraft(applySubagentHint(draft, item.name));
+    setDismissedCommandDraft(draft);
+    requestAnimationFrame(() => {
+      const input = composerInputRef.current;
+      input?.focus();
+      if (input && typeof input.setSelectionRange === 'function') {
+        const end = input.value.length;
+        input.setSelectionRange(end, end);
+      }
+    });
+  };
+
+  const handleCommandMenuKeyDown = (event) => {
+    if (!commandMenuOpen) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveCommandIndex((current) => (
+        moveSubagentHintSelection(current, event.key, commandMenuItems.length)
+      ));
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      selectCommandMenuItem(commandMenuItems[resolvedActiveCommandIndex]);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setDismissedCommandDraft(draft);
+    }
   };
 
   return (
@@ -1378,7 +1474,48 @@ export default function ChatStream({
       </div>
 
       {showComposer && (
-        <div className="chat-composer">
+        <div className="chat-composer" ref={composerRef}>
+          {commandMenuOpen && (
+            <div
+              ref={commandMenuRef}
+              id={SUBAGENT_COMMAND_MENU_ID}
+              className="chat-at-command-menu"
+              data-testid="chat-at-command-menu"
+              role="listbox"
+              aria-label={t('chat.commandMenu')}
+            >
+              {commandMenuItems.map((item, index) => {
+                const title = item.display_name || item.name;
+                const description = item.description || t('chat.subagentCommandFallback');
+                const optionId = `${SUBAGENT_COMMAND_MENU_ID}-option-${index}`;
+                return (
+                  <button
+                    key={`${item.kind}-${item.name}`}
+                    id={optionId}
+                    type="button"
+                    tabIndex={-1}
+                    className={`chat-at-command-option${index === resolvedActiveCommandIndex ? ' is-active' : ''}${item.kind === 'automation' ? ' is-automation' : ''}`}
+                    data-command-index={index}
+                    data-testid={`chat-at-command-${item.name}`}
+                    role="option"
+                    aria-selected={index === resolvedActiveCommandIndex}
+                    onMouseEnter={() => setActiveCommandIndex(index)}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => selectCommandMenuItem(item)}
+                  >
+                    <AtCommandIcon automation={item.kind === 'automation'} />
+                    <span className="chat-at-command-copy">
+                      <span className="chat-at-command-heading">
+                        <span className="chat-at-command-title">{title}</span>
+                        <span className="chat-at-command-name">@{item.name}</span>
+                      </span>
+                      <span className="chat-at-command-description" title={description}>{description}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <CommandBar
             variant="dock"
             value={draft}
@@ -1390,29 +1527,18 @@ export default function ChatStream({
             onModelChange={onModelChange}
             running={running}
             onStop={onStop}
+            inputRef={composerInputRef}
+            inputAriaControls={commandMenuOpen ? SUBAGENT_COMMAND_MENU_ID : undefined}
+            inputAriaExpanded={commandMenuOpen}
+            inputAriaActiveDescendant={commandMenuOpen
+              ? `${SUBAGENT_COMMAND_MENU_ID}-option-${resolvedActiveCommandIndex}`
+              : undefined}
+            onInputFocus={() => {
+              if (subagentHintFragment !== null) setDismissedCommandDraft(null);
+            }}
+            onInputBlur={() => setDismissedCommandDraft(draft)}
+            onInputKeyDown={handleCommandMenuKeyDown}
           />
-          {subagentHints.length > 0 && (
-            <div className="chat-subagent-mentions" data-testid="chat-subagent-mentions" role="listbox" aria-label={t('chat.availableSubagents')}>
-              <span>{t('chat.availableSubagents')}</span>
-              {subagentHints.map((item) => (
-                <button
-                  key={item.name}
-                  type="button"
-                  role="option"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => setDraft(applySubagentHint(draft, item.name))}
-                  title={item.description || item.display_name}
-                >
-                  @{item.name}
-                </button>
-              ))}
-            </div>
-          )}
-          {showAutoHint && (
-            <div className="msg-status-line" style={{ margin: '6px 4px 0' }}>
-              {t('chat.autoHint')}
-            </div>
-          )}
         </div>
       )}
     </div>

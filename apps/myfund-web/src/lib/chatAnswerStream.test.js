@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import {
   answerFromDeltaEvents,
   applySubagentHint,
+  getSubagentHintFragment,
   matchSubagentHints,
+  moveSubagentHintSelection,
   nextTypewriterText,
 } from './chatAnswerStream.js';
 
@@ -29,7 +31,14 @@ describe('chat answer delta stream', () => {
 describe('@ subagent hints', () => {
   const items = [{ name: 'data_fetcher' }, { name: 'news_sentinel' }];
 
+  it('recognizes a trailing @ command fragment even when no subagent matches it', () => {
+    assert.equal(getSubagentHintFragment('请 @'), '');
+    assert.equal(getSubagentHintFragment('请 @UNKNOWN'), 'unknown');
+    assert.equal(getSubagentHintFragment('普通问题'), null);
+  });
+
   it('filters names case-insensitively and inserts the selected mention', () => {
+    assert.deepEqual(matchSubagentHints('请 @', items), items);
     assert.deepEqual(matchSubagentHints('请 @DA', items), [{ name: 'data_fetcher' }]);
     assert.equal(applySubagentHint('请 @DA', 'data_fetcher'), '请 @data_fetcher ');
     assert.deepEqual(matchSubagentHints('请用：@NEWS', items), [{ name: 'news_sentinel' }]);
@@ -40,11 +49,47 @@ describe('@ subagent hints', () => {
     assert.deepEqual(matchSubagentHints('普通问题', items), []);
   });
 
-  it('wires the authenticated registry endpoint into the composer', () => {
+  it('applies the fixed automation command with the same replacement semantics', () => {
+    assert.equal(applySubagentHint('@au', 'auto'), '@auto ');
+    assert.equal(applySubagentHint('请安排：@anything', 'auto'), '请安排：@auto ');
+  });
+
+  it('wraps keyboard navigation through the command options', () => {
+    assert.equal(moveSubagentHintSelection(0, 'ArrowDown', 3), 1);
+    assert.equal(moveSubagentHintSelection(2, 'ArrowDown', 3), 0);
+    assert.equal(moveSubagentHintSelection(0, 'ArrowUp', 3), 2);
+    assert.equal(moveSubagentHintSelection(1, 'Escape', 3), 1);
+    assert.equal(moveSubagentHintSelection(0, 'ArrowDown', 0), -1);
+  });
+
+  it('wires the registry, listbox interactions, focus retention, and dismissal into the composer', () => {
     const component = readFileSync(new URL('../components/ChatStream.jsx', import.meta.url), 'utf8');
+    const commandBar = readFileSync(new URL('../components/CommandBar.jsx', import.meta.url), 'utf8');
     const client = readFileSync(new URL('../api/client.js', import.meta.url), 'utf8');
     assert.match(component, /chatApi\.subagents\(\)/);
-    assert.match(component, /data-testid="chat-subagent-mentions"/);
+    assert.match(component, /data-testid="chat-at-command-menu"/);
+    assert.match(component, /role="listbox"/);
+    assert.match(component, /role="option"/);
+    assert.match(component, /onMouseDown=\{\(event\) => event\.preventDefault\(\)\}/);
+    assert.match(component, /onClick=\{\(\) => selectCommandMenuItem\(item\)\}/);
+    assert.match(component, /subagentHintFragment !== null/);
+    assert.match(component, /event\.key === 'ArrowDown'/);
+    assert.match(component, /event\.key === 'Enter'/);
+    assert.match(component, /event\.key === 'Escape'/);
+    assert.match(component, /document\.addEventListener\('pointerdown'/);
+    assert.match(component, /onInputBlur=\{\(\) => setDismissedCommandDraft\(draft\)\}/);
+    assert.match(commandBar, /if \(e\.defaultPrevented\) return;/);
+    assert.doesNotMatch(component, /chat-subagent-mentions/);
+    assert.doesNotMatch(component, /showAutoHint/);
     assert.match(client, /subagents:\s*\(\)\s*=>\s*api\.get\('\/chat\/subagents'\)/);
+  });
+
+  it('styles the command panel as a scrollable upward overlay with a mobile layout', () => {
+    const css = readFileSync(new URL('../styles/components.css', import.meta.url), 'utf8');
+    assert.match(css, /\.chat-at-command-menu\s*\{[\s\S]*?position:\s*absolute;/);
+    assert.match(css, /\.chat-at-command-menu\s*\{[\s\S]*?bottom:\s*calc\(100% - 2px\);/);
+    assert.match(css, /\.chat-at-command-menu\s*\{[\s\S]*?overflow-y:\s*auto;/);
+    assert.match(css, /\.chat-at-command-description\s*\{[\s\S]*?text-overflow:\s*ellipsis;/);
+    assert.match(css, /@media \(max-width: 767px\)[\s\S]*?\.chat-at-command-menu/);
   });
 });

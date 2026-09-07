@@ -1125,30 +1125,117 @@ html[data-theme='dark'] .logo-domain {
 }
 
 .chat-composer {
+  position: relative;
   width: 100%;
   max-width: 880px;
   margin: 0 auto;
   padding: 8px 32px 28px;
 }
 
-.chat-subagent-mentions {
+.chat-at-command-menu {
+  position: absolute;
+  z-index: 30;
+  bottom: calc(100% - 2px);
+  left: 48px;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 6px 4px 0;
-  color: var(--text-muted);
-  font-size: 11px;
+  flex-direction: column;
+  width: min(520px, calc(100% - 96px));
+  max-height: min(336px, 44vh);
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
 }
 
-.chat-subagent-mentions button {
-  padding: 2px 7px;
-  color: var(--primary);
-  background: var(--primary-soft);
+.chat-at-command-option {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  color: var(--text-main);
+  text-align: left;
+  background: transparent;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  font: inherit;
+}
+
+.chat-at-command-option:hover,
+.chat-at-command-option.is-active {
+  background: var(--primary-soft);
+}
+
+.chat-at-command-option.is-automation {
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+
+.chat-at-command-icon {
+  display: inline-flex;
+  flex: 0 0 36px;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  color: var(--text-main);
+  background: var(--input-bg);
+  border-radius: var(--radius-sm);
+}
+
+.chat-at-command-icon svg {
+  width: 19px;
+  height: 19px;
+}
+
+.chat-at-command-copy,
+.chat-at-command-heading {
+  display: flex;
+  min-width: 0;
+}
+
+.chat-at-command-copy {
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.chat-at-command-heading {
+  align-items: baseline;
+  gap: 7px;
+}
+
+.chat-at-command-title {
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-at-command-name {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.chat-at-command-description {
+  display: block;
+  overflow: hidden;
+  color: var(--text-sub);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-live-answer {
@@ -2922,6 +3009,15 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   }
   .chat-composer {
     padding: 8px 12px 16px;
+  }
+  .chat-at-command-menu {
+    left: 20px;
+    width: calc(100% - 40px);
+    max-height: min(300px, 46vh);
+  }
+  .chat-at-command-option {
+    gap: 9px;
+    padding: 8px;
   }
   .command-bar-input-row,
   .command-bar-hero .command-bar-input-row {

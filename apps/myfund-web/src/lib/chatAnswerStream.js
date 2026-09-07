@@ -30,13 +30,20 @@ export function nextTypewriterText(current, target, maxStep = 12) {
   return wanted.slice(0, shown.length + step);
 }
 
-export function matchSubagentHints(value, subagents = [], limit = 6) {
+export function getSubagentHintFragment(value) {
   const text = String(value || '');
   const match = text.match(/(?:^|[^A-Za-z0-9_@])@([A-Za-z0-9_]*)$/);
-  if (!match) return [];
-  const fragment = match[1].toLowerCase();
+  return match ? match[1].toLowerCase() : null;
+}
+
+export function matchSubagentHints(value, subagents = [], limit = 6) {
+  const fragment = getSubagentHintFragment(value);
+  if (fragment === null) return [];
   return (Array.isArray(subagents) ? subagents : [])
-    .filter((item) => String(item?.name || '').toLowerCase().startsWith(fragment))
+    .filter((item) => {
+      const name = String(item?.name || '').trim().toLowerCase();
+      return name && name.startsWith(fragment);
+    })
     .slice(0, Math.max(0, limit));
 }
 
@@ -44,4 +51,13 @@ export function applySubagentHint(value, name) {
   const text = String(value || '');
   const mention = `@${String(name || '').trim()} `;
   return text.replace(/(^|[^A-Za-z0-9_@])@[A-Za-z0-9_]*$/, (_whole, prefix) => `${prefix}${mention}`);
+}
+
+export function moveSubagentHintSelection(current, key, itemCount) {
+  const count = Math.max(0, Number(itemCount) || 0);
+  if (!count) return -1;
+  const index = Number.isInteger(current) && current >= 0 ? current : 0;
+  if (key === 'ArrowDown') return (index + 1) % count;
+  if (key === 'ArrowUp') return (index - 1 + count) % count;
+  return Math.min(index, count - 1);
 }

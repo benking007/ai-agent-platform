@@ -404,6 +404,13 @@ export default function CommandBar({
   segments,
   onSegmentsChange,
   focusNonce = 0,
+  inputRef,
+  inputAriaControls,
+  inputAriaActiveDescendant,
+  inputAriaExpanded,
+  onInputBlur,
+  onInputFocus,
+  onInputKeyDown,
   model: modelProp,
   onModelChange,
   running = false,
@@ -660,7 +667,10 @@ export default function CommandBar({
             />
           ) : (
             <textarea
-              ref={textareaRef}
+              ref={(node) => {
+                textareaRef.current = node;
+                if (inputRef) inputRef.current = node;
+              }}
               className="command-bar-input"
               value={value}
               rows={1}
@@ -668,6 +678,8 @@ export default function CommandBar({
               onInput={(e) => autoResizeTextarea(e.currentTarget)}
               onKeyDown={(e) => {
                 if (isImeComposing(e)) return;
+                if (typeof onInputKeyDown === 'function') onInputKeyDown(e);
+                if (e.defaultPrevented) return;
                 // Enter 提交；Shift+Enter 换行；Ctrl/Cmd+Enter 手动换行
                 if (e.key !== 'Enter') return;
                 if (e.ctrlKey || e.metaKey) {
@@ -688,9 +700,15 @@ export default function CommandBar({
                 }
               }}
               onPaste={onPaste}
+              onBlur={onInputBlur}
+              onFocus={onInputFocus}
               placeholder={hint}
               disabled={disabled}
               spellCheck={false}
+              aria-controls={inputAriaControls}
+              aria-expanded={inputAriaExpanded}
+              aria-haspopup={inputAriaControls ? 'listbox' : undefined}
+              aria-activedescendant={inputAriaActiveDescendant}
             />
           )}
         </div>
