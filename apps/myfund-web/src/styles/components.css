@@ -1408,10 +1408,9 @@ html[data-theme='dark'] .logo-domain {
 }
 
 .msg-trace-row {
-  display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  display: flex;
   align-items: center;
-  column-gap: 7px;
+  gap: 7px;
   padding: 2px 4px;
   font-size: 12px;
   line-height: 1.45;
@@ -1424,11 +1423,13 @@ html[data-theme='dark'] .logo-domain {
   color: var(--text-sub);
   font-weight: 500;
   white-space: nowrap;
+  flex: none;
 }
 
 .msg-trace-row-icon {
   line-height: 1;
   font-size: 13px;
+  flex: none;
 }
 
 .msg-trace-row-text {
@@ -1438,18 +1439,21 @@ html[data-theme='dark'] .logo-domain {
   overflow: hidden;
   text-overflow: ellipsis;
   word-break: normal;
+  flex: 0 1 auto;
 }
 
 .msg-trace-row-dur {
   font-size: 11px;
   color: var(--text-muted);
   white-space: nowrap;
+  flex: none;
 }
 
 .msg-trace-row-state {
   width: 10px;
   text-align: center;
   color: var(--text-muted);
+  flex: none;
 }
 
 .msg-trace-row.is-completed .msg-trace-row-state {
