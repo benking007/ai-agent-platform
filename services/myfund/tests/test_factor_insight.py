@@ -1,0 +1,274 @@
+"""Programmatic factor interpretation and local fallback tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+_db_fd, _db_path = tempfile.mkstemp(suffix=".db")
+os.close(_db_fd)
+os.environ["DB_PATH"] = _db_path
+os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
+os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+
+from app import agent_tools
+from app.factor_catalog import extract_factor_mentions, inject_factor_tool_hint
+from app.factor_insight import build_factor_insight, interpret_signal
+
+
+class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
+    async def test_market_table_is_reduced_to_target_and_rules_are_applied(self):
+        async def fetch(path, params):
+            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            factor = params["factor_name"]
+            if params.get("with_pct"):
+                rows = [
+                    {
+                        "factor_name": factor,
+                        "ts_code": f"{index:06d}.SZ",
+                        "trade_date": "20260904",
+                        "factor_value": 0.01,
+                        "pct_rank": 0.1,
+                        "secret_raw_column": "MUST_NOT_LEAK",
+                    }
+                    for index in range(500)
+                ]
+                target_value = 0.08 if factor == "earnings_to_price" else 75.0
+                target_pct = 0.83 if factor == "earnings_to_price" else 0.9
+                rows.append(
+                    {
+                        "factor_name": factor,
+                        "ts_code": "600519.SH",
+                        "trade_date": "20260904",
+                        "factor_value": target_value,
+                        "pct_rank": target_pct,
+                        "secret_raw_column": "MUST_NOT_LEAK",
+                    }
+                )
+                return {"count": len(rows), "as_of": "20260904", "items": rows}
+            base = 0.04 if factor == "earnings_to_price" else 55.0
+            return {
+                "items": [
+                    {
+                        "factor_name": factor,
+                        "ts_code": "600519.SH",
+                        "trade_date": f"202608{20 + index:02d}",
+                        "factor_value": base
+                        + index * (0.004 if factor == "earnings_to_price" else 2),
+                        "another_raw_field": "MUST_NOT_LEAK",
+                    }
+                    for index in range(12)
+                ]
+            }
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["#EP因子", "#RSI"],
+            fetcher=fetch,
+            trade_date="20260904",
+        )
+        self.assertEqual(result["schema"], "factor_insight/v1")
+        self.assertEqual(result["factor_count"], 2)
+        self.assertIn("未向 Agent 返回原始长表", result["data_policy"])
+        self.assertNotIn("MUST_NOT_LEAK", json.dumps(result, ensure_ascii=False))
+        ep, rsi = result["insights"]
+        self.assertEqual(ep["signal"], "估值便宜(市场前20%)")
+        self.assertEqual(rsi["signal"], "超买")
+        self.assertEqual(ep["trend"], "上行")
+        self.assertEqual(len(ep["series"]), 10)
+        self.assertEqual(ep["market_sample_size"], 501)
+        self.assertEqual(ep["basis"], "值=0.08；市场分位=83%")
+        self.assertIsNone(ep["pct_rank_industry"])
+        self.assertIn("价值", result["group_summary"])
+        self.assertIn("趋势", result["group_summary"])
+
+    async def test_missing_requested_date_retries_latest_history_snapshot(self):
+        calls = []
+
+        async def fetch(_path, params):
+            calls.append(dict(params))
+            if params.get("ts_code"):
+                return {
+                    "items": [
+                        {
+                            "factor_name": "return_252d",
+                            "ts_code": "600519.SH",
+                            "trade_date": "20260904",
+                            "factor_value": 0.12,
+                        }
+                    ]
+                }
+            if params["trade_date"] == "20260907":
+                return {"count": 0, "items": []}
+            return {
+                "count": 3000,
+                "as_of": "20260904",
+                "items": [
+                    {
+                        "factor_name": "return_252d",
+                        "ts_code": "600519.SH",
+                        "trade_date": "20260904",
+                        "factor_value": 0.12,
+                        "pct_rank": 0.7,
+                    }
+                ],
+            }
+
+        result = await build_factor_insight(
+            "600519", ["return_252d"], fetcher=fetch, trade_date="20260907"
+        )
+        insight = result["insights"][0]
+        self.assertEqual(insight["source"], "tushare")
+        self.assertEqual(insight["as_of"], "2026-09-04")
+        self.assertTrue(any(call.get("trade_date") == "20260904" for call in calls))
+
+    async def test_local_peg_fallback_is_marked_and_method_difference_is_explicit(self):
+        async def fetch(path, params):
+            if path == "/api/v1/tushare/factor/value":
+                raise RuntimeError("tushare_rate_limit")
+            if path.endswith("/daily-basic"):
+                return {
+                    "items": [
+                        {"trade_date": "20260904", "pe": 25.0, "turnover_rate": 1.2}
+                    ]
+                }
+            if path.endswith("/fina/indicator"):
+                return {"items": [{"end_date": "20260630", "netprofit_yoy": 20.0}]}
+            raise AssertionError((path, params))
+
+        result = await build_factor_insight(
+            "600519.SH", ["peg_252d"], fetcher=fetch, trade_date="20260904"
+        )
+        insight = result["insights"][0]
+        self.assertEqual(insight["source"], "local")
+        self.assertTrue(insight["degraded"])
+        self.assertEqual(insight["current"], 1.25)
+        self.assertTrue(insight["fallback"]["same_metric_not_same_method"])
+        self.assertIn("不同", insight["note"])
+        self.assertIn("source=local", result["material_text"])
+
+    async def test_rsi_gap_does_not_substitute_another_period(self):
+        async def fetch(path, _params):
+            if path == "/api/v1/tushare/factor/value":
+                raise RuntimeError("upstream unavailable")
+            if path.endswith("/quote/factor"):
+                return {
+                    "items": [{"trade_date": "20260904", "rsi_6": 80, "rsi_24": 50}]
+                }
+            raise AssertionError(path)
+
+        result = await build_factor_insight(
+            "600519.SH", ["rsi"], fetcher=fetch, trade_date="20260904"
+        )
+        insight = result["insights"][0]
+        self.assertEqual(insight["source"], "unavailable")
+        self.assertIn("LOCAL_NOT_CONNECTED", insight["flags"])
+        self.assertIn("需 Tushare", result["gaps"][0]["reason"])
+
+    async def test_local_kline_fallback_computes_factors_once_without_filling(self):
+        factor_pro_calls = 0
+        first_date = date(2026, 1, 1)
+
+        async def fetch(path, _params):
+            nonlocal factor_pro_calls
+            if path == "/api/v1/tushare/factor/value":
+                raise RuntimeError("factor service unavailable")
+            if path.endswith("/quote/factor-pro"):
+                factor_pro_calls += 1
+                return {
+                    "items": [
+                        {
+                            "trade_date": (first_date + timedelta(days=index)).strftime(
+                                "%Y%m%d"
+                            ),
+                            "close_qfq": 100 + index + (index % 3) * 0.2,
+                        }
+                        for index in range(80)
+                    ]
+                }
+            raise AssertionError(path)
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["return_63d", "return_std_21d", "sharpe_60d"],
+            fetcher=fetch,
+            trade_date="20260904",
+        )
+        self.assertEqual(factor_pro_calls, 1)
+        self.assertTrue(all(item["source"] == "local" for item in result["insights"]))
+        self.assertTrue(all(item["current"] is not None for item in result["insights"]))
+        self.assertTrue(all(len(item["series"]) <= 10 for item in result["insights"]))
+        self.assertNotIn("DATA_GAP", result["insights"][0]["flags"])
+
+    async def test_unknown_factor_and_six_factor_limit_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "未知"):
+            await build_factor_insight("600519", ["not-real"], fetcher=AsyncMock())
+        with self.assertRaisesRegex(ValueError, "最多 6"):
+            await build_factor_insight(
+                "600519",
+                ["earnings_to_price"] * 7,
+                fetcher=AsyncMock(),
+            )
+
+    def test_signal_threshold_boundaries(self):
+        self.assertEqual(interpret_signal("rsi", 71, 0.9, source="tushare")[0], "超买")
+        self.assertEqual(interpret_signal("rsi", 29, 0.1, source="tushare")[0], "超卖")
+        self.assertEqual(
+            interpret_signal("return_252d", -0.01, 0.4, source="tushare")[0],
+            "趋势偏弱",
+        )
+        self.assertEqual(
+            interpret_signal("pegh5", 1.24, 0.83, source="tushare")[0],
+            "成长性价比偏低",
+        )
+
+
+class FactorRoutingTests(unittest.IsolatedAsyncioTestCase):
+    def test_hashtag_mentions_map_without_prefix_collision(self):
+        mentions = extract_factor_mentions("分析茅台 #PEG5Y因子 #EP因子")
+        self.assertEqual(
+            [item["factor_key"] for item in mentions],
+            ["pegh5", "earnings_to_price"],
+        )
+        aliases = extract_factor_mentions("比较 #PEG5Y 与 #PEG")
+        self.assertEqual(
+            [item["factor_key"] for item in aliases], ["pegh5", "peg_252d"]
+        )
+        hint = inject_factor_tool_hint("分析茅台 #PEG5Y因子 #EP因子")
+        self.assertIn("factor_insight", hint)
+        self.assertIn("禁止请求/回显全市场因子长表", hint)
+
+    async def test_agent_tool_is_read_only_and_returns_structured_material(self):
+        self.assertIn("factor_insight", agent_tools.TOOL_REGISTRY)
+        spec = agent_tools.TOOL_REGISTRY["factor_insight"]
+        self.assertEqual(spec.access, "read")
+        self.assertEqual(
+            spec.schema["parameters"]["properties"]["factors"]["maxItems"], 6
+        )
+        fake = {
+            "schema": "factor_insight/v1",
+            "material_text": "#EP因子 600519.SH",
+            "insights": [],
+        }
+        with patch.object(
+            agent_tools, "build_factor_insight", new=AsyncMock(return_value=fake)
+        ) as mocked:
+            output = await agent_tools.invoke_tool(
+                "factor_insight",
+                {"ts_code": "600519.SH", "factors": ["earnings_to_price"]},
+            )
+        mocked.assert_awaited_once()
+        self.assertEqual(json.loads(output)["schema"], "factor_insight/v1")
+
+
+if __name__ == "__main__":
+    unittest.main()

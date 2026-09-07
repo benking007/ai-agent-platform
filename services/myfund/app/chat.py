@@ -57,6 +57,7 @@ from .db import (
     get_latest_chat_job,
     insert_chat_job,
 )
+from .factor_catalog import inject_factor_tool_hint
 from .jobs import JobOutcome, publish_job_progress
 from .model_routing import (
     is_enabled_model,
@@ -2078,6 +2079,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
             auto_task=auto_task,
             explicit_subagents=bool(explicit_subagents),
         )
+    prompt_message = inject_factor_tool_hint(prompt_message)
     if mode_extra:
         prompt_message = f"{prompt_message}{mode_extra}"
     chat_model = resolve_effective_model(

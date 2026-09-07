@@ -48,18 +48,18 @@ from scripts.generate_fin_data_index import (
 
 
 class FinDataCatalogCoverageTests(unittest.TestCase):
-    def test_generated_coverage_is_243_calls_and_247_paths(self):
+    def test_generated_coverage_is_243_calls_and_249_paths(self):
         catalog = load_catalog(force=True)
         counts = catalog["counts"]
         self.assertEqual(counts["tushare_calls"], 243)
-        self.assertEqual(counts["tushare_business_paths"], 245)
+        self.assertEqual(counts["tushare_business_paths"], 247)
         self.assertEqual(counts["tushare_diagnostic_paths"], 2)
-        self.assertEqual(counts["tushare_paths"], 247)
+        self.assertEqual(counts["tushare_paths"], 249)
         self.assertEqual(counts["raw_paths"], 90)
         self.assertEqual(counts["raw_get_paths"], 88)
         self.assertEqual(counts["raw_post_paths"], 2)
-        self.assertEqual(counts["query_source_paths"], 497)
-        self.assertEqual(counts["queryable_get_paths"], 427)
+        self.assertEqual(counts["query_source_paths"], 499)
+        self.assertEqual(counts["queryable_get_paths"], 429)
         self.assertEqual(counts["queryable_template_paths"], 12)
         self.assertEqual(counts["query_excluded_paths"], 70)
         self.assertEqual(len({item["call_name"] for item in catalog["endpoints"]}), 243)
@@ -242,7 +242,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
                 generated_index.read_bytes(), (ROOT / "FIN_DATA_INDEX.md").read_bytes()
             )
 
-    def test_inventory_hash_changes_when_496_members_become_497(self):
+    def test_inventory_hash_changes_when_498_members_become_499(self):
         entries, verified = parse_manifest(DEFAULT_MANIFEST)
         baseline, _captured_at = load_openapi_baseline(DEFAULT_OPENAPI)
         code_paths = scan_tushare_routes(FIN_DATA_DIR)
@@ -263,8 +263,8 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             baseline,
             generated_at="2026-09-03T00:00:00+08:00",
         )
-        self.assertEqual(old["counts"]["query_source_paths"], 496)
-        self.assertEqual(new["counts"]["query_source_paths"], 497)
+        self.assertEqual(old["counts"]["query_source_paths"], 498)
+        self.assertEqual(new["counts"]["query_source_paths"], 499)
         self.assertEqual(
             new["counts"]["queryable_get_paths"],
             old["counts"]["queryable_get_paths"] + 1,
@@ -365,8 +365,8 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             self.assertTrue(payload["ok"])
         overview = json.loads(catalog_text())
         self.assertEqual(overview["coverage"]["tushare_calls"], 243)
-        self.assertEqual(overview["coverage"]["paths"], 247)
-        self.assertEqual(overview["coverage"]["queryable_get"], 427)
+        self.assertEqual(overview["coverage"]["paths"], 249)
+        self.assertEqual(overview["coverage"]["queryable_get"], 429)
         self.assertEqual(
             {item["name"] for item in overview["query_groups"]},
             QUERY_AUTOMATION_GROUPS,

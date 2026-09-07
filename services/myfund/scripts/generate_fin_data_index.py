@@ -816,8 +816,8 @@ def build_catalog(
         raise ValueError(f"manifest paths absent from code-side routes: {missing[:8]}")
     diagnostic_paths = sorted(set(code_paths) - manifest_paths)
     if (
-        len(manifest_paths) != 245
-        or len(code_paths) != 247
+        len(manifest_paths) != 247
+        or len(code_paths) != 249
         or len(diagnostic_paths) != 2
     ):
         raise ValueError(
@@ -1015,7 +1015,7 @@ def render_index(catalog: dict[str, Any]) -> str:
         )
         deployment_status = (
             "- 升级指引：在维护窗口部署当前 fin-data 代码并重启后刷新 OpenAPI "
-            "快照，再运行本生成器核对 247/90。"
+            "快照，再运行本生成器核对 249/90。"
         )
     category_rows = "\n".join(
         f"| {item['name']} | {item['count']} | {_CAPABILITIES.get(item['name'], '结构化金融数据')} |"
@@ -1034,13 +1034,13 @@ def render_index(catalog: dict[str, Any]) -> str:
 4. 索引给出路径后才用 `fin_data_query`；它只允许本地索引中的 GET，并做 OpenAPI 成员校验。404/禁写/自动化开关拒绝均为结构化错误，禁止反复猜路径。
 5. 所有内部路径仅用于工具参数，不得在面向用户的答案中展示；不得调用 admin/任务触发/写入端点。
 
-## Tushare 覆盖（243 调用名 / 247 路径）
+## Tushare 覆盖（243 调用名 / 249 路径）
 
 | 分类 | 调用名数 | 代表能力 |
 |---|---:|---|
 {category_rows}
 
-口径：243 个唯一调用名对应 245 条业务路径，另有 2 条诊断路径，共 247；90 条 `raw` 为 88 GET + 2 POST。`p_save`/`p_delete` 是写操作，普通只读对话和自动化均不可调用。
+口径：243 个唯一调用名对应 247 条业务路径，另有 2 条诊断路径，共 249；90 条 `raw` 为 88 GET + 2 POST。`p_save`/`p_delete` 是写操作，普通只读对话和自动化均不可调用。
 
 ## 通用查询安全口径
 

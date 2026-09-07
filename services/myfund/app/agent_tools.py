@@ -32,6 +32,7 @@ from . import config
 from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
 from .asset_registry import get_asset_registry
 from .db import get_conn
+from .factor_insight import build_factor_insight
 from .fin_data_catalog import (
     catalog_runtime_metadata as _fin_data_catalog_runtime_metadata,
 )
@@ -1000,6 +1001,20 @@ async def _h_web_quote(args: dict) -> str:
 # ---------------------------------------------------------------------------
 # handlers：财务
 # ---------------------------------------------------------------------------
+
+
+async def _h_factor_insight(args: dict) -> str:
+    ts_code = _str(args, "ts_code") or _str(args, "symbol")
+    factors = args.get("factors")
+    if not ts_code:
+        return _err("缺少 ts_code：A 股代码，如 600519.SH")
+    if not isinstance(factors, list):
+        return _err("参数错误: factors 必须是 1-6 个因子名称数组")
+    try:
+        payload = await build_factor_insight(ts_code, factors)
+    except ValueError as exc:
+        return _err(f"参数错误: {exc}")
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
 async def _h_daily_basic(args: dict) -> str:
@@ -3460,6 +3475,30 @@ _reg(
     ),
     _h_web_quote,
     "🌐",
+)
+_reg(
+    "factor_insight",
+    "A 股 #因子 程序化解译：一次接收1-6个目录因子，优先取Tushare因子库，失败按明确口径降级本地；"
+    "只返回目标股票、最多10期趋势、分位、规则信号与价值/成长/动量/风险/流动性分组摘要，绝不回显全市场长表。"
+    "#因子请求先用本工具；因子只是 STOCK_ANALYSIS_GUIDE 的量化证据，须与基本面/事件交叉。",
+    _schema(
+        {
+            "ts_code": {
+                "type": "string",
+                "description": "A 股代码，如 600519.SH / 000001.SZ",
+            },
+            "factors": {
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": 1,
+                "maxItems": 6,
+                "description": "factor_key或#展示名，如 pegh5、#EP因子",
+            },
+        },
+        ["ts_code", "factors"],
+    ),
+    _h_factor_insight,
+    "📐",
 )
 _reg(
     "stock_daily_basic",

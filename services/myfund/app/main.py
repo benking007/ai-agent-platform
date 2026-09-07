@@ -36,6 +36,7 @@ from .chat_job_recovery import (
     sweep_orphan_chat_jobs,
 )
 from .db import get_conn, init_db
+from .factors_files import router as factors_files_router
 from .fund_nav import router as fund_nav_router
 from .fund_strategy_admin import router as fund_strategy_admin_router
 from .guides_files import router as guides_files_router
@@ -428,6 +429,7 @@ app.include_router(
 app.include_router(automation_router)  # 路由内已含 /api/automations 前缀
 app.include_router(automation_admin_router)
 app.include_router(fund_strategy_admin_router)
+app.include_router(factors_files_router)
 app.include_router(strategy_platform_router)
 app.include_router(package_view_router)  # 任务包只读 tree/file
 app.include_router(channels_router)    # 旧 PUT /api/channels/{type}（message_channel 占位）

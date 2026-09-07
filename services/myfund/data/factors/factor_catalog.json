@@ -1,0 +1,230 @@
+[
+  {
+    "display_name": "#EP因子",
+    "factor_key": "earnings_to_price",
+    "description": "盈利收益率=归母净利润TTM/市值（约等于PE倒数）；值与市场分位越高通常越便宜。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Value",
+    "category": "价值",
+    "tier": "P0",
+    "enabled": true,
+    "aliases": ["#EP", "EP因子"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "direct",
+      "note": "daily_basic 的 PE 倒数；PE<=0 或缺值时不计算。与官方归母净利TTM/市值口径可能不同，禁止混比。"
+    }
+  },
+  {
+    "display_name": "#PEG5Y因子",
+    "factor_key": "pegh5",
+    "description": "5年EPS复合增速PEG；官方对PEG取负后做截面排名，低PEG对应更好的成长性价比。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Value",
+    "category": "价值",
+    "tier": "P0",
+    "enabled": true,
+    "aliases": ["#PEG5Y", "PEG5Y因子"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本地未维护5年EPS复合增长序列，需 Tushare；不得用单期同比PEG替代，禁止混比。"
+    }
+  },
+  {
+    "display_name": "#PEG因子",
+    "factor_key": "peg_252d",
+    "description": "PE除以252交易日EPS增速×100，用于观察估值与成长的匹配程度。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Growth",
+    "category": "成长",
+    "tier": "P0",
+    "enabled": true,
+    "aliases": ["#PEG", "PEG因子"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "calc",
+      "note": "daily_basic.pe ÷ fina_indicator.netprofit_yoy 的近似PEG；与官方 peg_252d 的EPS 252日增长口径不同，禁止混比。"
+    }
+  },
+  {
+    "display_name": "#净利增速",
+    "factor_key": "yoy_net_profit",
+    "description": "净利润同比增长；正值表示增长、负值表示收缩，财报披露存在滞后。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Growth",
+    "category": "成长",
+    "tier": "P0",
+    "enabled": true,
+    "aliases": ["#净利润增速", "净利增速"],
+    "as_of_note": "因子库日更；本地财报值按报告期",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "direct",
+      "note": "fina_indicator.netprofit_yoy（百分数、按报告期）；与官方252日同比小数口径不同，禁止混比。"
+    }
+  },
+  {
+    "display_name": "#60日动量",
+    "factor_key": "return_63d",
+    "description": "近63个交易日的前复权累计收益率；正值偏强、负值偏弱。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Momentum",
+    "category": "动量",
+    "tier": "P0",
+    "enabled": true,
+    "aliases": ["#63日动量", "60日动量"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "calc",
+      "note": "前复权 close_qfq 的63个交易日累计收益；停牌日不计，缺样本标 DATA_GAP，不填充。"
+    }
+  },
+  {
+    "display_name": "#年动量",
+    "factor_key": "return_252d",
+    "description": "近252个交易日的前复权累计收益率；正值偏强、负值偏弱。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Momentum",
+    "category": "动量",
+    "tier": "P0",
+    "enabled": true,
+    "aliases": ["#252日动量", "年动量"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "calc",
+      "note": "前复权 close_qfq 的252个交易日累计收益；停牌日不计，缺样本标 DATA_GAP，不填充。"
+    }
+  },
+  {
+    "display_name": "#RSRS",
+    "factor_key": "rsrs",
+    "description": "18日高低价回归斜率经200日标准化，用于刻画阻力支撑相对强度。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Momentum",
+    "category": "动量",
+    "tier": "P0",
+    "enabled": true,
+    "aliases": ["#RSRS因子", "RSRS"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "仅在 stk_factor 返回同口径 rsrs 字段时直读；当前本地未接18/200回归计算，通常需 Tushare。"
+    }
+  },
+  {
+    "display_name": "#RSI",
+    "factor_key": "rsi",
+    "description": "14日Wilder RSI；高于70通常超买，低于30通常超卖。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Reversal",
+    "category": "动量",
+    "tier": "P0",
+    "enabled": true,
+    "aliases": ["#RSI因子", "RSI"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "仅在 stk_factor 返回 rsi_14/rsi 同口径字段时直读；rsi_6/12/24 不替代14日口径，否则需 Tushare。"
+    }
+  },
+  {
+    "display_name": "#波动率",
+    "factor_key": "return_std_21d",
+    "description": "近21个交易日日收益标准差；市场分位越高表示短期波动风险越高。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Risk",
+    "category": "风险",
+    "tier": "P0",
+    "enabled": true,
+    "aliases": ["#21日波动率", "波动率"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "calc",
+      "note": "前复权 close_qfq 日收益的21日样本标准差（不年化）；停牌日不计，缺样本标 DATA_GAP。"
+    }
+  },
+  {
+    "display_name": "#Beta",
+    "factor_key": "beta_250d_000300",
+    "description": "相对沪深300的250日滚动Beta，衡量系统性风险敏感度。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Risk",
+    "category": "风险",
+    "tier": "P0",
+    "enabled": true,
+    "aliases": ["#贝塔", "#Beta因子", "Beta"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "calc",
+      "note": "个股前复权收益与沪深300日收益按交易日对齐，250日协方差/方差；缺样本标 DATA_GAP。"
+    }
+  },
+  {
+    "display_name": "#夏普",
+    "factor_key": "sharpe_60d",
+    "description": "近60日平均收益/收益标准差，不扣无风险利率；越高表示风险调整收益越好。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Risk",
+    "category": "风险",
+    "tier": "P0",
+    "enabled": true,
+    "aliases": ["#夏普因子", "夏普"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "calc",
+      "note": "前复权日收益60日均值/样本标准差，不年化且不扣无风险利率；停牌日不计，缺样本标 DATA_GAP。"
+    }
+  },
+  {
+    "display_name": "#换手率",
+    "factor_key": "avg_turnover_21d",
+    "description": "近21个交易日平均换手率；市场分位高表示交易更活跃。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Liquidity",
+    "category": "流动性",
+    "tier": "P0",
+    "enabled": true,
+    "aliases": ["#平均换手率", "换手率"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "direct",
+      "note": "daily_basic.turnover_rate 的21个交易日算术均值（百分数）；停牌日不计，缺样本标 DATA_GAP。"
+    }
+  }
+]

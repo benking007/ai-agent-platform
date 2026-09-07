@@ -1,6 +1,6 @@
 # Tushare → fin-data 端点权威清单（生成器稳定输入）
 
-> 生成/核验日期：2026-09-03（Asia/Shanghai）
+> 生成/核验日期：2026-09-07（Asia/Shanghai）
 > 本文件由 generate_fin_data_index.py 从已审查的 243 项清单净化生成。
 
 | # | 分类 | doc_id | Tushare 接口 | fin-data 路径 | 策略 | 新增 | 可用性/降级 | 验证状态 |
@@ -228,8 +228,8 @@
 | 221 | 大模型语料 | - | `pro.anns_d`（上市公司公告） | `GET /api/v1/tushare/stock/anns` | - | - | 单独权限/高积分；失败503 | 已审查 |
 | 222 | 大模型语料 | - | `pro.irm_qa_sh`（上证e互动问答） | `GET /api/v1/tushare/raw/irm_qa_sh` | - | - | 单独权限/高积分；失败503 | 已审查 |
 | 223 | 大模型语料 | - | `pro.irm_qa_sz`（深证易互动问答） | `GET /api/v1/tushare/raw/irm_qa_sz` | - | - | 单独权限/高积分；失败503 | 已审查 |
-| 224 | 量化因子库 | - | `pro.factor_list`（因子列表） | `GET /api/v1/tushare/raw/factor_list` | - | - | 单独权限/高积分；失败503 | 已审查 |
-| 225 | 量化因子库 | - | `pro.factor_value`（因子数据） | `GET /api/v1/tushare/raw/factor_value` | - | - | 单独权限/高积分；失败503 | 已审查 |
+| 224 | 量化因子库 | - | `pro.factor_list`（因子列表） | `GET /api/v1/tushare/factor/list`<br>`GET /api/v1/tushare/raw/factor_list` | - | - | 专用端点含7日目录缓存；单独权限/高积分；失败503 | 已审查 |
+| 225 | 量化因子库 | - | `pro.factor_value`（因子数据） | `GET /api/v1/tushare/factor/value`<br>`GET /api/v1/tushare/raw/factor_value` | - | - | 专用端点含缓存/分页/退避/交易日回退/可选市场分位；单独权限/高积分；失败503 | 已审查 |
 | 226 | 自选组合 | - | `pro.p_list`（组合列表） | `GET /api/v1/tushare/raw/p_list` | - | - | 可用（受Token积分/上游频限约束） | 已审查 |
 | 227 | 自选组合 | - | `pro.p_get`（成分查询） | `GET /api/v1/tushare/raw/p_get` | - | - | 可用（受Token积分/上游频限约束） | 已审查 |
 | 228 | 自选组合 | - | `pro.p_save`（组合保存） | `POST /api/v1/tushare/raw/p_save` | - | - | 可用；有副作用，仅POST | 已审查 |

@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "generated_at": "2026-09-03T00:00:00+08:00",
-  "inventory_verified_at": "2026-09-03",
-  "inventory_hash": "123c3779f12b",
+  "generated_at": "2026-09-07T00:00:00+08:00",
+  "inventory_verified_at": "2026-09-07",
+  "inventory_hash": "29efeefa8250",
   "render_policy": {
     "catalog_response_max_bytes": 2048,
     "data_index_search_max_items": 20
@@ -14,19 +14,19 @@
   },
   "counts": {
     "tushare_calls": 243,
-    "tushare_business_paths": 245,
+    "tushare_business_paths": 247,
     "tushare_diagnostic_paths": 2,
-    "tushare_paths": 247,
+    "tushare_paths": 249,
     "raw_paths": 90,
     "raw_get_paths": 88,
     "raw_post_paths": 2,
-    "runtime_tushare_paths": 247,
+    "runtime_tushare_paths": 249,
     "runtime_raw_paths": 90,
-    "query_validation_paths": 427,
-    "query_source_paths": 497,
-    "queryable_get_paths": 427,
+    "query_validation_paths": 429,
+    "query_source_paths": 499,
+    "queryable_get_paths": 429,
     "queryable_template_paths": 12,
-    "semantic_paths": 427,
+    "semantic_paths": 429,
     "semantic_generic_paths": 0,
     "query_excluded_paths": 70,
     "query_excluded_non_v1": 12,
@@ -3766,10 +3766,14 @@
       "endpoints": [
         {
           "method": "get",
+          "path": "/api/v1/tushare/factor/list"
+        },
+        {
+          "method": "get",
           "path": "/api/v1/tushare/raw/factor_list"
         }
       ],
-      "availability": "单独权限/高积分；失败503",
+      "availability": "专用端点含7日目录缓存；单独权限/高积分；失败503",
       "is_raw": true,
       "is_write": false
     },
@@ -3782,10 +3786,14 @@
       "endpoints": [
         {
           "method": "get",
+          "path": "/api/v1/tushare/factor/value"
+        },
+        {
+          "method": "get",
           "path": "/api/v1/tushare/raw/factor_value"
         }
       ],
-      "availability": "单独权限/高积分；失败503",
+      "availability": "专用端点含缓存/分页/退避/交易日回退/可选市场分位；单独权限/高积分；失败503",
       "is_raw": true,
       "is_write": false
     },
@@ -13296,6 +13304,143 @@
         "path": "/api/v1/tushare/etf/share-size",
         "params": {
           "ts_code": "510300.SH",
+          "trade_date": "20250102",
+          "start_date": "20250101"
+        }
+      },
+      "semantic_source": "fin-data OpenAPI description"
+    },
+    {
+      "path": "/api/v1/tushare/factor/list",
+      "method": "get",
+      "title": "因子列表",
+      "category": "量化因子库",
+      "category_root": "量化因子库",
+      "call_names": [
+        "factor_list"
+      ],
+      "automation_groups": [
+        "market_quotes"
+      ],
+      "is_tushare": true,
+      "is_raw": false,
+      "is_template": false,
+      "name": "因子列表",
+      "purpose": "读取七天本地目录缓存；缺失或陈旧时全量刷新 Tushare factor_list。",
+      "use_cases": [
+        "量化因子库",
+        "tushare-factor"
+      ],
+      "key_parameters": [
+        {
+          "description": "因子类型过滤",
+          "in": "query",
+          "name": "factor_type",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "returns": {
+        "description": "返回动态因子目录、实际数量、缓存状态与目录同步时间。",
+        "fields": [
+          "source",
+          "cached",
+          "as_of",
+          "count",
+          "items"
+        ],
+        "shape": "json",
+        "source": "fin-data OpenAPI"
+      },
+      "example": {
+        "path": "/api/v1/tushare/factor/list",
+        "params": {}
+      },
+      "semantic_source": "fin-data OpenAPI description"
+    },
+    {
+      "path": "/api/v1/tushare/factor/value",
+      "method": "get",
+      "title": "因子数据",
+      "category": "量化因子库",
+      "category_root": "量化因子库",
+      "call_names": [
+        "factor_value"
+      ],
+      "automation_groups": [
+        "market_quotes"
+      ],
+      "is_tushare": true,
+      "is_raw": false,
+      "is_template": false,
+      "name": "因子数据",
+      "purpose": "查询长表因子值，含目录白名单、持久缓存、6000行分页、频限退避、交易日回退与可选市场分位。",
+      "use_cases": [
+        "量化因子库",
+        "tushare-factor"
+      ],
+      "key_parameters": [
+        {
+          "description": "A股TS代码；可逗号分隔",
+          "in": "query",
+          "name": "ts_code",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "动态目录中的 factor_name",
+          "in": "query",
+          "name": "factor_name",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "交易日 YYYYMMDD",
+          "in": "query",
+          "name": "trade_date",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "起始日期 YYYYMMDD",
+          "in": "query",
+          "name": "start_date",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "结束日期 YYYYMMDD",
+          "in": "query",
+          "name": "end_date",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": false,
+          "description": "按单因子单日全市场快照计算市场分位",
+          "in": "query",
+          "name": "with_pct",
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "returns": {
+        "description": "返回因子长表、实际 as_of、缓存/回退标记；with_pct 时每行增加 pct_rank。",
+        "fields": [
+          "source",
+          "cached",
+          "as_of",
+          "count",
+          "items",
+          "note"
+        ],
+        "shape": "json",
+        "source": "fin-data OpenAPI"
+      },
+      "example": {
+        "path": "/api/v1/tushare/factor/value",
+        "params": {
+          "ts_code": "600519.SH",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -31095,6 +31240,48 @@
         "ETF专题"
       ],
       "title": "ETF份额规模",
+      "is_tushare": true,
+      "is_raw": false,
+      "is_template": false
+    },
+    "/api/v1/tushare/factor/list": {
+      "methods": [
+        "get"
+      ],
+      "source_methods": [
+        "get"
+      ],
+      "automation_groups": [
+        "market_quotes"
+      ],
+      "call_names": [
+        "factor_list"
+      ],
+      "categories": [
+        "量化因子库"
+      ],
+      "title": "因子列表",
+      "is_tushare": true,
+      "is_raw": false,
+      "is_template": false
+    },
+    "/api/v1/tushare/factor/value": {
+      "methods": [
+        "get"
+      ],
+      "source_methods": [
+        "get"
+      ],
+      "automation_groups": [
+        "market_quotes"
+      ],
+      "call_names": [
+        "factor_value"
+      ],
+      "categories": [
+        "量化因子库"
+      ],
+      "title": "因子数据",
       "is_tushare": true,
       "is_raw": false,
       "is_template": false

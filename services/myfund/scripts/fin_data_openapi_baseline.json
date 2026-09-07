@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-09-03T00:00:00+08:00",
+  "captured_at": "2026-09-07T00:00:00+08:00",
   "paths": {
     "/": {
       "methods": [
@@ -6453,6 +6453,105 @@
       "summary": "Etf Share Size",
       "tags": [
         "tushare-etf"
+      ]
+    },
+    "/api/v1/tushare/factor/list": {
+      "description": "读取七天本地目录缓存；缺失或陈旧时全量刷新 Tushare factor_list。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "因子类型过滤",
+          "in": "query",
+          "name": "factor_type",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "返回动态因子目录、实际数量、缓存状态与目录同步时间。",
+        "fields": [
+          "source",
+          "cached",
+          "as_of",
+          "count",
+          "items"
+        ],
+        "shape": "json",
+        "source": "fin-data OpenAPI"
+      },
+      "summary": "Factor List",
+      "tags": [
+        "tushare-factor"
+      ]
+    },
+    "/api/v1/tushare/factor/value": {
+      "description": "查询长表因子值，含目录白名单、持久缓存、6000行分页、频限退避、交易日回退与可选市场分位。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "A股TS代码；可逗号分隔",
+          "in": "query",
+          "name": "ts_code",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "动态目录中的 factor_name",
+          "in": "query",
+          "name": "factor_name",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "交易日 YYYYMMDD",
+          "in": "query",
+          "name": "trade_date",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "起始日期 YYYYMMDD",
+          "in": "query",
+          "name": "start_date",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "结束日期 YYYYMMDD",
+          "in": "query",
+          "name": "end_date",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": false,
+          "description": "按单因子单日全市场快照计算市场分位",
+          "in": "query",
+          "name": "with_pct",
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "response": {
+        "description": "返回因子长表、实际 as_of、缓存/回退标记；with_pct 时每行增加 pct_rank。",
+        "fields": [
+          "source",
+          "cached",
+          "as_of",
+          "count",
+          "items",
+          "note"
+        ],
+        "shape": "json",
+        "source": "fin-data OpenAPI"
+      },
+      "summary": "Factor Value",
+      "tags": [
+        "tushare-factor"
       ]
     },
     "/api/v1/tushare/fina/audit": {
