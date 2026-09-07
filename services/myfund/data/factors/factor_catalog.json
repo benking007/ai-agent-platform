@@ -226,5 +226,550 @@
       "calc_type": "direct",
       "note": "daily_basic.turnover_rate 的21个交易日算术均值（百分数）；停牌日不计，缺样本标 DATA_GAP。"
     }
+  },
+  {
+    "display_name": "#BP因子",
+    "factor_key": "book_to_market",
+    "description": "仅A股；账面市值比=账面价值/市值，值与市场分位越高通常越便宜。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Value",
+    "category": "价值",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#BP", "BP因子"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare book_to_market；本地未接同口径计算，缺值时不替代。"
+    }
+  },
+  {
+    "display_name": "#股息率因子",
+    "factor_key": "dividend_yield_3y_avg",
+    "description": "仅A股；近3年实际现金分红均值/最新股价，值与市场分位越高股息吸引力通常越强。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Value",
+    "category": "价值",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#股息率", "股息率因子"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare dividend_yield_3y_avg；不以本地 TTM 股息率替代，避免混用口径。"
+    }
+  },
+  {
+    "display_name": "#ROE因子",
+    "factor_key": "roe_ttm",
+    "description": "仅A股；归母净利润/净资产的TTM净资产收益率，市场分位越高通常盈利效率越强。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Quality",
+    "category": "质量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#ROE", "ROE因子"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare roe_ttm；本地财务指标不作为同口径兜底。"
+    }
+  },
+  {
+    "display_name": "#毛利率因子",
+    "factor_key": "gpm_ttm",
+    "description": "仅A股；TTM毛利率因子，市场分位越高通常表示产品盈利能力越强。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Quality",
+    "category": "质量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#毛利率", "毛利率因子"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare gpm_ttm；本地财务指标不作为同口径兜底。"
+    }
+  },
+  {
+    "display_name": "#净利率因子",
+    "factor_key": "npm_ttm",
+    "description": "仅A股；TTM净利率因子，市场分位越高通常表示收入转化为利润的能力越强。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Quality",
+    "category": "质量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#净利率", "净利率因子"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare npm_ttm；本地财务指标不作为同口径兜底。"
+    }
+  },
+  {
+    "display_name": "#ROE改善",
+    "factor_key": "delta_roe",
+    "description": "仅A股；ROE同比变化因子，正值表示盈利效率改善，负值表示走弱。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Quality",
+    "category": "质量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#ROE变化", "ROE改善"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare delta_roe；本地未接同口径同比变化计算。"
+    }
+  },
+  {
+    "display_name": "#营收增速",
+    "factor_key": "yoy_revenue",
+    "description": "仅A股；营业收入同比增长因子，正值表示增长、负值表示收缩。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Growth",
+    "category": "成长",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#营业收入增速", "营收增速"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare yoy_revenue；本地财报同比不作为同口径兜底。"
+    }
+  },
+  {
+    "display_name": "#20日动量",
+    "factor_key": "return_21d",
+    "description": "仅A股；近21个交易日累计收益率，正值偏强、负值偏弱。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Momentum",
+    "category": "动量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#21日动量", "20日动量"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare return_21d；缺值时不临时自算，避免口径漂移。"
+    }
+  },
+  {
+    "display_name": "#振幅",
+    "factor_key": "high_low_21d",
+    "description": "仅A股；近21个交易日净值曲线最高点/最低点之比，越高表示近期价格区间越宽。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Risk",
+    "category": "风险",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#21日振幅", "振幅"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare high_low_21d；缺值时不临时自算，避免口径漂移。"
+    }
+  },
+  {
+    "display_name": "#主力净流入",
+    "factor_key": "moneyflow_net",
+    "description": "仅A股；moneyflow.net_mf_amount，当日主力净流入额，单位万元，正值为净流入。",
+    "source": "local",
+    "sources": ["local"],
+    "factor_type": "CapitalFlow",
+    "category": "资金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#主力资金", "主力净流入"],
+    "as_of_note": "交易日更新；仅展示原始值，无市场分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "direct",
+      "note": "fin-data moneyflow.net_mf_amount，单位万元；按交易日取最新及近10期，仅A股；无横截面分位。"
+    }
+  },
+  {
+    "display_name": "#融资余额",
+    "factor_key": "margin_balance",
+    "description": "仅A股；margin_detail.rzye，个股融资余额，单位元，用于观察杠杆资金变化。",
+    "source": "local",
+    "sources": ["local"],
+    "factor_type": "CapitalFlow",
+    "category": "两融",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#两融余额", "融资余额"],
+    "as_of_note": "交易日更新；仅展示原始值，无市场分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "direct",
+      "note": "fin-data margin_detail.rzye，单位元；按交易日取最新及近10期，仅A股；无横截面分位。"
+    }
+  },
+  {
+    "display_name": "#获利比例",
+    "factor_key": "chip_winner_rate",
+    "description": "仅A股；cyq_perf.winner_rate，持仓获利筹码占比，单位%。",
+    "source": "local",
+    "sources": ["local"],
+    "factor_type": "Chips",
+    "category": "筹码",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#筹码胜率", "获利比例"],
+    "as_of_note": "交易日更新；仅展示原始值，无市场分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "direct",
+      "note": "fin-data cyq_perf.winner_rate，单位%；按交易日取最新及近10期，仅A股；无横截面分位。"
+    }
+  },
+  {
+    "display_name": "#股东户数",
+    "factor_key": "holder_number",
+    "description": "仅A股；stk_holdernumber.holder_num，按公告日展示最新披露股东户数，单位户。",
+    "source": "local",
+    "sources": ["local"],
+    "factor_type": "Holder",
+    "category": "股东",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#持有人数", "股东户数"],
+    "as_of_note": "随公告披露更新；仅展示原始值，无市场分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "direct",
+      "note": "fin-data stk_holdernumber.holder_num，单位户；以 ann_date 作为可用日期取近10期，仅A股；无横截面分位。"
+    }
+  },
+  {
+    "display_name": "#一致预期",
+    "factor_key": "analyst_consensus",
+    "description": "仅A股；report_rc当前自然年度Q4预测净利润一致预期中位数，单位万元。",
+    "source": "local",
+    "sources": ["local"],
+    "factor_type": "Consensus",
+    "category": "预期",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#机构一致预期", "一致预期"],
+    "as_of_note": "随研报发布更新；仅展示原始值，无市场分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "calc",
+      "note": "fin-data report_rc.np，单位万元；当前自然年度Q4、每机构保留最新预测后取中位数，按研报日生成近10期，仅A股；无横截面分位。"
+    }
+  },
+  {
+    "display_name": "#质押比例",
+    "factor_key": "pledge_ratio",
+    "description": "仅A股；pledge_stat.pledge_ratio，股权质押占总股本比例，单位%。",
+    "source": "local",
+    "sources": ["local"],
+    "factor_type": "Holder",
+    "category": "股东",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#股权质押", "质押比例"],
+    "as_of_note": "按统计截止日更新；仅展示原始值，无市场分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "direct",
+      "note": "fin-data pledge_stat.pledge_ratio，单位%；按 end_date 取最新及近10期，仅A股；无横截面分位。"
+    }
+  },
+  {
+    "display_name": "#MACD",
+    "factor_key": "MACD",
+    "description": "仅A股；指数平滑异同平均，12/26日EMA之差为DIF、DIF的9日EMA为DEA，因子值=2×(DIF−DEA)，供趋势及金叉/死叉参考（周线模板用）。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Momentum",
+    "category": "动量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#指数平滑异同平均", "MACD"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare MACD；缺值时不临时自算，避免口径漂移。"
+    }
+  },
+  {
+    "display_name": "#20日均线",
+    "factor_key": "ma_20d",
+    "description": "仅A股；20日简单移动平均价=Mean(Close, 20)，用于比较当前收盘价相对均线的乖离与位置；因子值本身为均线价格，并非比值。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Momentum",
+    "category": "动量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#MA20", "20日均线"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare ma_20d；缺值时不临时自算，避免口径漂移。"
+    }
+  },
+  {
+    "display_name": "#5日动量",
+    "factor_key": "return_5d",
+    "description": "仅A股；近5个交易日累计收益率=Product(1+DailyReturn, 5)−1，是 return_21d/63d/252d 同族短端动量。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Momentum",
+    "category": "动量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#5日收益", "5日动量"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare return_5d；缺值时不临时自算，避免口径漂移。"
+    }
+  },
+  {
+    "display_name": "#现金流增速",
+    "factor_key": "yoy_ocf",
+    "description": "仅A股；经营活动现金流净额TTM同比增长率=OCF_TTM当前值/252交易日前值−1，并作横截面排名；财报披露存在滞后。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Growth",
+    "category": "成长",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#经营现金流增速", "现金流增速"],
+    "as_of_note": "因子库日更，底层财报披露存在滞后",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare yoy_ocf；本地财报同比不作为同口径兜底。"
+    }
+  },
+  {
+    "display_name": "#现金流市值比",
+    "factor_key": "ocf_to_market",
+    "description": "仅A股；经营活动现金流净额TTM/总市值，并作横截面排名，值越高表示每单位市值对应的主营现金创造能力越强。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Value",
+    "category": "价值",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#OCF市值比", "现金流市值比"],
+    "as_of_note": "因子库日更，底层财报披露存在滞后",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare ocf_to_market；本地未接经营现金流TTM/总市值的同口径截面排名。"
+    }
+  },
+  {
+    "display_name": "#5年盈利市值比",
+    "factor_key": "etp5",
+    "description": "仅A股；年度净利润与年末总市值分别取1260交易日滚动均值后相除，并作横截面排名。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Value",
+    "category": "价值",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#ETP5", "5年盈利市值比"],
+    "as_of_note": "因子库日更，使用约5年滚动窗口",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare etp5；本地未维护1260交易日净利润与市值滚动均值的同口径计算。"
+    }
+  },
+  {
+    "display_name": "#ROE同比",
+    "factor_key": "yoy_roe",
+    "description": "仅A股；ROE_TTM当前值/252交易日前值−1，并作横截面排名，用于观察净资产收益率的同比变化。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Growth",
+    "category": "成长",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#ROE同比增速", "ROE同比"],
+    "as_of_note": "因子库日更，底层财报披露存在滞后",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare yoy_roe；本地财务指标同比不作为同口径截面排名兜底。"
+    }
+  },
+  {
+    "display_name": "#ROA同比",
+    "factor_key": "yoy_roa",
+    "description": "仅A股；ROA_TTM当前值/252交易日前值−1，并作横截面排名，用于观察总资产收益率的同比变化。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Growth",
+    "category": "成长",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#ROA同比增速", "ROA同比"],
+    "as_of_note": "因子库日更，底层财报披露存在滞后",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare yoy_roa；本地财务指标同比不作为同口径截面排名兜底。"
+    }
+  },
+  {
+    "display_name": "#42日动量",
+    "factor_key": "return_42d",
+    "description": "仅A股；近42个交易日累计收益率=Product(1+DailyReturn, 42)−1，正值偏强、负值偏弱。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Momentum",
+    "category": "动量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#两月动量", "42日动量"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare return_42d；缺值时不临时自算，避免口径漂移。"
+    }
+  },
+  {
+    "display_name": "#250日超额",
+    "factor_key": "alpha_250d_000300",
+    "description": "仅A股；用日频收益对沪深300日收益做250交易日滚动OLS回归，取截距项Alpha衡量基准外收益。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Momentum",
+    "category": "动量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#250日Alpha", "250日超额"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare alpha_250d_000300；本地未接相对沪深300的250日日频滚动回归。"
+    }
+  },
+  {
+    "display_name": "#资产负债率",
+    "factor_key": "debt_asset_ratio",
+    "description": "仅A股；直接采用预计算资产负债率=总负债/总资产，用于衡量公司财务杠杆水平。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Quality",
+    "category": "质量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#负债率", "资产负债率"],
+    "as_of_note": "因子库日更，底层财报披露存在滞后",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare debt_asset_ratio 预计算字段；本地财务指标不作为同口径兜底。"
+    }
+  },
+  {
+    "display_name": "#流动比率",
+    "factor_key": "current_ratio",
+    "description": "仅A股；直接采用预计算流动比率=流动资产/流动负债，用于衡量短期偿债能力。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Quality",
+    "category": "质量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#短期偿债", "流动比率"],
+    "as_of_note": "因子库日更，底层财报披露存在滞后",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare current_ratio 预计算字段；本地财务指标不作为同口径兜底。"
+    }
+  },
+  {
+    "display_name": "#资产周转率",
+    "factor_key": "asset_turnover",
+    "description": "仅A股；营业收入TTM/总资产，并作横截面排名，用于观察资产创造收入的效率。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Quality",
+    "category": "质量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#总资产周转率", "资产周转率"],
+    "as_of_note": "因子库日更，底层财报披露存在滞后",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare asset_turnover；本地未接营业收入TTM/总资产的同口径截面排名。"
+    }
+  },
+  {
+    "display_name": "#市值因子",
+    "factor_key": "size",
+    "description": "仅A股；市值因子=−log(总股本×收盘价/1e6)，值越小表示公司总市值越大。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare"],
+    "factor_type": "Size",
+    "category": "规模",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#规模因子", "市值因子"],
+    "as_of_note": "因子库日更、非实时",
+    "local_fallback": {
+      "supported": false,
+      "calc_type": "unavailable",
+      "note": "本次仅接 Tushare size；本地总市值不替代负对数后的官方因子值，避免混用口径。"
+    }
   }
 ]

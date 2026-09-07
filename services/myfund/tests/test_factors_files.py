@@ -45,14 +45,14 @@ def tearDownModule():
 class FactorCatalogTests(unittest.TestCase):
     def test_p0_seed_is_complete_and_matches_dynamic_fin_data_catalog(self):
         items = load_factor_catalog()
-        self.assertEqual(len(items), P0_FACTOR_COUNT)
-        self.assertTrue(all(item["tier"] == "P0" for item in items))
+        self.assertEqual(len(items), P0_FACTOR_COUNT + 29)
+        self.assertEqual(
+            len([item for item in items if item["tier"] == "P0"]), P0_FACTOR_COUNT
+        )
         self.assertTrue(all(item["enabled"] for item in items))
-        self.assertTrue(all(item["source"] == "tushare" for item in items))
-        self.assertTrue(all(item["fallback_source"] == "local" for item in items))
         self.assertTrue(all(item["local_fallback"]["note"] for item in items))
         self.assertEqual(
-            {item["factor_key"] for item in items},
+            {item["factor_key"] for item in items if item["tier"] == "P0"},
             {
                 "earnings_to_price",
                 "pegh5",
@@ -68,6 +68,10 @@ class FactorCatalogTests(unittest.TestCase):
                 "avg_turnover_21d",
             },
         )
+        self.assertEqual(
+            len([item for item in items if item["source"] == "tushare"]), 35
+        )
+        self.assertEqual(len([item for item in items if item["source"] == "local"]), 6)
 
         upstream_path = (
             REPO_ROOT
@@ -106,7 +110,7 @@ class FactorsAdminApiTests(unittest.TestCase):
     def test_admin_list_filters_and_detail(self):
         response = self.client.get("/api/admin/factors", headers=self.admin_headers)
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["count"], P0_FACTOR_COUNT)
+        self.assertEqual(response.json()["count"], P0_FACTOR_COUNT + 29)
 
         risk = self.client.get(
             "/api/admin/factors",
@@ -124,7 +128,7 @@ class FactorsAdminApiTests(unittest.TestCase):
             headers=self.admin_headers,
         )
         self.assertEqual(local.status_code, 200, local.text)
-        self.assertEqual(local.json()["count"], P0_FACTOR_COUNT)
+        self.assertEqual(local.json()["count"], P0_FACTOR_COUNT + 6)
 
         detail = self.client.get("/api/admin/factors/pegh5", headers=self.admin_headers)
         self.assertEqual(detail.status_code, 200, detail.text)

@@ -228,12 +228,42 @@ def interpret_signal(
         if comparable < rules["growth"]["weak"]:
             return "盈利收缩", "净利润同比为负，基本面增长动能偏弱。"
         return "盈利温和增长", "净利润同比为正但未进入高增长区间。"
-    if factor_key in {"return_63d", "return_252d"}:
+    if factor_key in {"return_21d", "return_63d", "return_252d"}:
         if current > 0:
             return "趋势偏强", "区间累计收益为正，价格动量偏强。"
         if current < 0:
             return "趋势偏弱", "区间累计收益为负，价格动量偏弱。"
         return "趋势中性", "区间累计收益接近零，未形成明确方向。"
+    if factor_key == "book_to_market":
+        if pct_rank_market is not None and pct_rank_market >= high_pct:
+            return "价值偏低估", "账面市值比处于市场高分位，价值属性相对突出。"
+        if pct_rank_market is not None and pct_rank_market <= low_pct:
+            return "价值偏高估", "账面市值比处于市场低分位，账面价值支撑相对偏弱。"
+        return "价值中性", "账面市值比未进入市场两端分位。"
+    if factor_key == "dividend_yield_3y_avg":
+        if pct_rank_market is not None and pct_rank_market >= high_pct:
+            return "股息吸引力较高", "近3年平均股息率处于市场高分位。"
+        if pct_rank_market is not None and pct_rank_market <= low_pct:
+            return "股息吸引力偏低", "近3年平均股息率处于市场低分位。"
+        return "股息吸引力中性", "近3年平均股息率未进入市场两端分位。"
+    if factor_key in {"roe_ttm", "gpm_ttm", "npm_ttm"}:
+        if pct_rank_market is not None and pct_rank_market >= high_pct:
+            return "盈利质量偏强", "盈利质量指标处于市场高分位。"
+        if pct_rank_market is not None and pct_rank_market <= low_pct:
+            return "盈利质量偏弱", "盈利质量指标处于市场低分位。"
+        return "盈利质量中性", "盈利质量指标未进入市场两端分位。"
+    if factor_key == "delta_roe":
+        if current > 0:
+            return "ROE改善", "ROE变化为正，盈利效率边际改善。"
+        if current < 0:
+            return "ROE走弱", "ROE变化为负，盈利效率边际承压。"
+        return "ROE平稳", "ROE变化接近零，盈利效率未见明显拐点。"
+    if factor_key == "yoy_revenue":
+        if current >= rules["growth"]["strong"]:
+            return "营收高增长", "营收同比增速较强，但仍需核验基数与持续性。"
+        if current < rules["growth"]["weak"]:
+            return "营收收缩", "营收同比为负，业务扩张动能偏弱。"
+        return "营收温和增长", "营收同比为正但未进入高增长区间。"
     if factor_key == "rsrs":
         if current >= rules["rsrs"]["strong"]:
             return "趋势结构偏强", "RSRS处于强势区间，阻力支撑结构偏多。"
@@ -257,6 +287,12 @@ def interpret_signal(
         if current <= rules["volatility"]["low"]:
             return "低波动", "21日收益标准差较低，短期价格相对稳定。"
         return "中等波动", "21日收益标准差处于中间风险档。"
+    if factor_key == "high_low_21d":
+        if pct_rank_market is not None and pct_rank_market >= high_pct:
+            return "振幅风险偏高", "21日高低比处于市场高分位，近期价格区间较宽。"
+        if pct_rank_market is not None and pct_rank_market <= low_pct:
+            return "振幅较低", "21日高低比处于市场低分位，近期价格区间较窄。"
+        return "振幅中性", "21日高低比未进入市场两端分位。"
     if factor_key == "beta_250d_000300":
         if current >= rules["beta"]["high"]:
             return "高Beta", "对沪深300的系统性风险敏感度较高。"
@@ -275,6 +311,30 @@ def interpret_signal(
         if pct_rank_market is not None and pct_rank_market <= low_pct:
             return "交易清淡", "平均换手率位于市场低分位，流动性相对偏弱。"
         return "流动性中性", "平均换手率未进入市场两端分位。"
+    if factor_key == "moneyflow_net":
+        if current > 0:
+            return "主力净流入", "当日主力资金净流入，需结合连续多日方向判断持续性。"
+        if current < 0:
+            return "主力净流出", "当日主力资金净流出，需结合连续多日方向判断持续性。"
+        return "主力资金持平", "当日主力资金净额接近零。"
+    if factor_key == "margin_balance":
+        return "融资余额可用", "融资余额需结合近几期趋势判断杠杆资金升降温。"
+    if factor_key == "chip_winner_rate":
+        if current >= 70:
+            return "获利盘偏高", "获利筹码占比较高，需关注兑现压力。"
+        if current <= 30:
+            return "套牢盘偏多", "获利筹码占比较低，价格上方解套压力可能较大。"
+        return "筹码盈亏中性", "获利筹码占比处于常用中间区间。"
+    if factor_key == "holder_number":
+        return "股东户数可用", "股东户数需结合近几期趋势判断筹码集中或分散。"
+    if factor_key == "analyst_consensus":
+        return "一致预期可用", "预测净利润中位数需结合近几期趋势及覆盖机构变化判断。"
+    if factor_key == "pledge_ratio":
+        if current >= 50:
+            return "高质押风险", "质押比例较高，需关注平仓与控制权风险。"
+        if current >= 30:
+            return "质押风险偏高", "质押比例进入偏高区间，需跟踪变化。"
+        return "质押风险较低", "质押比例未进入常用高风险区间。"
     return "中性", "当前值未触发该因子的极端阈值。"
 
 
@@ -383,12 +443,144 @@ def _local_result(
     }
 
 
+def _local_values(
+    payload: Any,
+    ts_code: str,
+    value_keys: tuple[str, ...],
+    *,
+    date_keys: tuple[str, ...] = ("trade_date", "end_date", "report_date", "ann_date"),
+    max_date: str,
+) -> list[tuple[str, float]]:
+    by_date: dict[str, float] = {}
+    for row in _payload_items(payload):
+        row_code = str(row.get("ts_code") or "").upper()
+        if row_code and row_code != ts_code:
+            continue
+        date_value = ""
+        for key in date_keys:
+            date_value = _compact_date(row.get(key))
+            if date_value:
+                break
+        number = _value(row, *value_keys)
+        if date_value and date_value <= max_date and number is not None:
+            by_date[date_value] = number
+    return sorted(by_date.items())
+
+
+def _consensus_net_profit_values(
+    payload: Any, ts_code: str, trade_date: str
+) -> list[tuple[str, float]]:
+    target_quarter = f"{trade_date[:4]}Q4"
+    rows_by_date: dict[str, list[dict[str, Any]]] = {}
+    for row in _payload_items(payload):
+        row_code = str(row.get("ts_code") or "").upper()
+        report_date = _compact_date(row.get("report_date"))
+        if (
+            row_code == ts_code
+            and report_date
+            and report_date <= trade_date
+            and str(row.get("quarter") or "").upper() == target_quarter
+            and _value(row, "np", "net_profit") is not None
+        ):
+            rows_by_date.setdefault(report_date, []).append(row)
+    latest_by_org: dict[str, float] = {}
+    values: list[tuple[str, float]] = []
+    for report_date in sorted(rows_by_date):
+        for index, row in enumerate(rows_by_date[report_date]):
+            org = str(
+                row.get("org_name")
+                or row.get("author_name")
+                or f"{report_date}:{index}"
+            )
+            number = _value(row, "np", "net_profit")
+            if number is not None:
+                latest_by_org[org] = number
+        if latest_by_org:
+            values.append((report_date, statistics.median(latest_by_org.values())))
+    return values
+
+
 async def _local_fallback(
-    item: dict[str, Any], ts_code: str, cache: _RequestCache
+    item: dict[str, Any], ts_code: str, trade_date: str, cache: _RequestCache
 ) -> dict[str, Any]:
     factor_key = str(item["factor_key"])
     fallback = dict(item.get("local_fallback") or {})
     note = str(fallback.get("note") or "本地兜底口径未声明")
+    end = datetime.strptime(trade_date, "%Y%m%d").replace(tzinfo=_TZ_SH).date()
+    recent_start = (end - timedelta(days=60)).strftime("%Y%m%d")
+    if factor_key in {"moneyflow_net", "margin_balance", "chip_winner_rate"}:
+        endpoint, value_keys = {
+            "moneyflow_net": (
+                "/api/v1/tushare/raw/moneyflow",
+                ("net_mf_amount", "net_amount"),
+            ),
+            "margin_balance": (
+                "/api/v1/tushare/flow/margin-detail",
+                ("rzye",),
+            ),
+            "chip_winner_rate": (
+                "/api/v1/tushare/stock/cyq/perf",
+                ("winner_rate",),
+            ),
+        }[factor_key]
+        params: dict[str, Any] = {
+            "ts_code": ts_code,
+            "start_date": recent_start,
+            "end_date": trade_date,
+        }
+        if factor_key != "moneyflow_net":
+            params["limit"] = _SERIES_LIMIT
+        payload = await cache.get(endpoint, params)
+        values = _local_values(
+            payload,
+            ts_code,
+            value_keys,
+            date_keys=("trade_date",),
+            max_date=trade_date,
+        )
+        return _local_result(values, note, flags=[] if values else ["DATA_GAP"])
+    if factor_key == "holder_number":
+        payload = await cache.get(
+            "/api/v1/tushare/fina/holdernumber",
+            {
+                "ts_code": ts_code,
+                "start_date": (end - timedelta(days=1500)).strftime("%Y%m%d"),
+                "end_date": trade_date,
+                "limit": _SERIES_LIMIT,
+            },
+        )
+        values = _local_values(
+            payload,
+            ts_code,
+            ("holder_num",),
+            date_keys=("ann_date", "end_date"),
+            max_date=trade_date,
+        )
+        return _local_result(values, note, flags=[] if values else ["DATA_GAP"])
+    if factor_key == "analyst_consensus":
+        payload = await cache.get(
+            "/api/v1/tushare/raw/report_rc",
+            {
+                "ts_code": ts_code,
+                "start_date": f"{trade_date[:4]}0101",
+                "end_date": trade_date,
+            },
+        )
+        values = _consensus_net_profit_values(payload, ts_code, trade_date)
+        return _local_result(values, note, flags=[] if values else ["DATA_GAP"])
+    if factor_key == "pledge_ratio":
+        payload = await cache.get(
+            "/api/v1/tushare/fina/pledge-stat",
+            {"ts_code": ts_code, "limit": _SERIES_LIMIT},
+        )
+        values = _local_values(
+            payload,
+            ts_code,
+            ("pledge_ratio",),
+            date_keys=("end_date",),
+            max_date=trade_date,
+        )
+        return _local_result(values, note, flags=[] if values else ["DATA_GAP"])
     if factor_key in {"earnings_to_price", "avg_turnover_21d"}:
         limit = 40 if factor_key == "avg_turnover_21d" else 12
         payload = await cache.get(
@@ -637,34 +829,63 @@ async def _build_one(
     local_cache: _RequestCache,
     threshold_overrides: Mapping[str, Mapping[str, float]] | None,
 ) -> dict[str, Any]:
-    primary, primary_error = await _primary_factor(item, ts_code, trade_date, fetcher)
-    degraded = primary is None
-    if primary is not None:
-        evidence = primary
-        source = "tushare"
-        source_status = "primary"
-    else:
+    declared_source = str(item.get("source") or "").casefold()
+    primary_error = ""
+    degraded = False
+    if declared_source == "local":
         try:
-            evidence = await _local_fallback(item, ts_code, local_cache)
+            evidence = await _local_fallback(item, ts_code, trade_date, local_cache)
         except Exception as exc:  # noqa: BLE001 - one failed factor must not hide peers
             evidence = {
                 "current": None,
                 "series": [],
                 "as_of": None,
                 "note": str((item.get("local_fallback") or {}).get("note") or ""),
-                "flags": ["LOCAL_FALLBACK_FAILED"],
+                "flags": ["LOCAL_SOURCE_FAILED"],
                 "local_error": str(exc) or type(exc).__name__,
             }
         source = "local" if evidence.get("current") is not None else "unavailable"
-        source_status = "fallback" if source == "local" else "gap"
+        source_status = "primary" if source == "local" else "gap"
         evidence.update(
             {
                 "pct_rank_market": None,
+                "pct_rank_market_note": "fin-data 本地端点未返回横截面分位；仅展示原始值",
                 "pct_rank_industry": None,
-                "pct_rank_industry_note": "本地兜底未计算横截面分位",
-                "primary_error": primary_error,
+                "pct_rank_industry_note": "fin-data 本地端点未返回行业分位；仅展示原始值",
             }
         )
+    else:
+        primary, primary_error = await _primary_factor(
+            item, ts_code, trade_date, fetcher
+        )
+        degraded = primary is None
+        if primary is not None:
+            evidence = primary
+            source = "tushare"
+            source_status = "primary"
+        else:
+            try:
+                evidence = await _local_fallback(item, ts_code, trade_date, local_cache)
+            except Exception as exc:  # noqa: BLE001 - stable per-factor failure
+                evidence = {
+                    "current": None,
+                    "series": [],
+                    "as_of": None,
+                    "note": str((item.get("local_fallback") or {}).get("note") or ""),
+                    "flags": ["LOCAL_FALLBACK_FAILED"],
+                    "local_error": str(exc) or type(exc).__name__,
+                }
+            source = "local" if evidence.get("current") is not None else "unavailable"
+            source_status = "fallback" if source == "local" else "gap"
+            evidence.update(
+                {
+                    "pct_rank_market": None,
+                    "pct_rank_market_note": "本地兜底未计算横截面分位；仅展示原始值",
+                    "pct_rank_industry": None,
+                    "pct_rank_industry_note": "本地兜底未计算行业分位；仅展示原始值",
+                    "primary_error": primary_error,
+                }
+            )
     current = _finite(evidence.get("current"))
     percentile = _finite(evidence.get("pct_rank_market"))
     signal, conclusion = interpret_signal(
@@ -684,6 +905,7 @@ async def _build_one(
         "ts_code": ts_code,
         "current": _round(current),
         "pct_rank_market": _round(percentile),
+        "pct_rank_market_note": evidence.get("pct_rank_market_note"),
         "pct_rank_industry": _round(evidence.get("pct_rank_industry")),
         "pct_rank_industry_note": evidence.get("pct_rank_industry_note"),
         "series": list(evidence.get("series") or [])[-_SERIES_LIMIT:],
@@ -700,6 +922,8 @@ async def _build_one(
     }
     if evidence.get("market_sample_size") is not None:
         result["market_sample_size"] = evidence["market_sample_size"]
+    if evidence.get("local_error"):
+        result["local_error"] = evidence["local_error"]
     if degraded:
         result["fallback"] = {
             "from": "tushare",
@@ -753,7 +977,11 @@ async def build_factor_insight(
                 {
                     "factor_key": insight["factor_key"],
                     "display_name": insight["display_name"],
-                    "reason": str(insight.get("note") or "本地未接，需 Tushare"),
+                    "reason": str(
+                        insight.get("local_error")
+                        or insight.get("note")
+                        or "本地未接，需 Tushare"
+                    ),
                 }
             )
     return {

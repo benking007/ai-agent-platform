@@ -78,6 +78,9 @@ function FactorRow({ factor }) {
       <td data-label={t('admin.factorDescription')}>
         <FactorDescription value={factor.description || '—'} />
       </td>
+      <td data-label={t('admin.factorUsage')}>
+        <FactorDescription value={factor.usage_plain || '—'} />
+      </td>
       <td data-label={t('admin.factorSource')}>
         <FactorSourceBadges factor={factor} />
       </td>
@@ -271,6 +274,7 @@ export default function FactorsAdmin() {
                       <tr>
                         <th>{t('admin.factorName')}</th>
                         <th>{t('admin.factorDescription')}</th>
+                        <th>{t('admin.factorUsage')}</th>
                         <th>{t('admin.factorSource')}</th>
                         <th>{t('admin.factorCategory')}</th>
                         <th>{t('admin.factorMethodology')}</th>

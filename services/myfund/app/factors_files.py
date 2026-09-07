@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -11,13 +13,45 @@ from .templates import get_admin_user
 
 router = APIRouter(prefix="/api/admin/factors", tags=["factors-files"])
 AdminUser = Annotated[dict, Depends(get_admin_user)]
+USAGE_PLAIN_PATH = (
+    Path(__file__).resolve().parent.parent / "data" / "factors" / "usage_plain.json"
+)
+
+
+def _load_usage_plain(path: str | Path = USAGE_PLAIN_PATH) -> dict[str, str]:
+    """Load optional plain-language usage notes without blocking the catalogue."""
+
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    if not text.strip():
+        return {}
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(key): str(value).strip() if value is not None else ""
+        for key, value in raw.items()
+    }
 
 
 def _catalog_or_500() -> list[dict]:
     try:
-        return load_factor_catalog()
+        catalog = load_factor_catalog()
     except FactorCatalogError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    usage_plain = _load_usage_plain()
+    return [
+        {
+            **item,
+            "usage_plain": usage_plain.get(str(item.get("factor_key") or ""), ""),
+        }
+        for item in catalog
+    ]
 
 
 @router.get("")

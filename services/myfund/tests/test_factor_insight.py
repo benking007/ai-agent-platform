@@ -262,6 +262,165 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(len(item["series"]) <= 10 for item in result["insights"]))
         self.assertNotIn("DATA_GAP", result["insights"][0]["flags"])
 
+    async def test_local_primary_factors_use_fin_data_endpoints_without_percentiles(
+        self,
+    ):
+        first_date = date(2026, 8, 20)
+        calls = []
+
+        async def fetch(path, params):
+            calls.append((path, dict(params)))
+            if path.endswith("/raw/moneyflow"):
+                return {
+                    "items": [
+                        {
+                            "ts_code": "600519.SH",
+                            "trade_date": (first_date + timedelta(days=index)).strftime(
+                                "%Y%m%d"
+                            ),
+                            "net_mf_amount": -1000 + index * 100,
+                            "raw_secret": "MUST_NOT_LEAK",
+                        }
+                        for index in range(16)
+                    ]
+                }
+            if path.endswith("/flow/margin-detail"):
+                return {
+                    "items": [
+                        {
+                            "ts_code": "600519.SH",
+                            "trade_date": "20260903",
+                            "rzye": 17_302_398_388,
+                        },
+                        {
+                            "ts_code": "600519.SH",
+                            "trade_date": "20260904",
+                            "rzye": 17_034_742_324,
+                        },
+                    ]
+                }
+            if path.endswith("/stock/cyq/perf"):
+                return {
+                    "items": [
+                        {
+                            "ts_code": "600519.SH",
+                            "trade_date": "20260903",
+                            "winner_rate": 35.69,
+                        },
+                        {
+                            "ts_code": "600519.SH",
+                            "trade_date": "20260904",
+                            "winner_rate": 43.12,
+                        },
+                    ]
+                }
+            if path.endswith("/fina/holdernumber"):
+                return {
+                    "items": [
+                        {
+                            "ts_code": "600519.SH",
+                            "ann_date": "20260425",
+                            "end_date": "20260331",
+                            "holder_num": 243_159,
+                        },
+                        {
+                            "ts_code": "600519.SH",
+                            "ann_date": "20260815",
+                            "end_date": "20260630",
+                            "holder_num": 296_404,
+                        },
+                    ]
+                }
+            if path.endswith("/raw/report_rc"):
+                return {
+                    "items": [
+                        {
+                            "ts_code": "600519.SH",
+                            "report_date": "20260901",
+                            "org_name": "机构A",
+                            "quarter": "2026Q4",
+                            "np": 8_000_000,
+                        },
+                        {
+                            "ts_code": "600519.SH",
+                            "report_date": "20260901",
+                            "org_name": "机构B",
+                            "quarter": "2026Q4",
+                            "np": 10_000_000,
+                        },
+                        {
+                            "ts_code": "600519.SH",
+                            "report_date": "20260903",
+                            "org_name": "机构A",
+                            "quarter": "2026Q4",
+                            "np": 9_000_000,
+                        },
+                        {
+                            "ts_code": "600519.SH",
+                            "report_date": "20260903",
+                            "org_name": "机构A",
+                            "quarter": "2027Q4",
+                            "np": 11_000_000,
+                        },
+                    ]
+                }
+            if path.endswith("/fina/pledge-stat"):
+                return {
+                    "items": [
+                        {
+                            "ts_code": "600519.SH",
+                            "end_date": "20260828",
+                            "pledge_ratio": 0.03,
+                        },
+                        {
+                            "ts_code": "600519.SH",
+                            "end_date": "20260904",
+                            "pledge_ratio": 0.04,
+                        },
+                    ]
+                }
+            raise AssertionError((path, params))
+
+        result = await build_factor_insight(
+            "600519.SH",
+            [
+                "moneyflow_net",
+                "margin_balance",
+                "chip_winner_rate",
+                "holder_number",
+                "analyst_consensus",
+                "pledge_ratio",
+            ],
+            fetcher=fetch,
+            trade_date="20260904",
+        )
+
+        insights = {item["factor_key"]: item for item in result["insights"]}
+        self.assertFalse(
+            any(path == "/api/v1/tushare/factor/value" for path, _params in calls)
+        )
+        self.assertTrue(all(item["source"] == "local" for item in insights.values()))
+        self.assertTrue(all(not item["degraded"] for item in insights.values()))
+        self.assertTrue(all(len(item["series"]) <= 10 for item in insights.values()))
+        self.assertTrue(
+            all(item["pct_rank_market"] is None for item in insights.values())
+        )
+        self.assertTrue(
+            all(
+                "仅展示原始值" in item["pct_rank_market_note"]
+                for item in insights.values()
+            )
+        )
+        self.assertEqual(insights["moneyflow_net"]["current"], 500.0)
+        self.assertEqual(insights["margin_balance"]["current"], 17_034_742_324.0)
+        self.assertEqual(insights["chip_winner_rate"]["current"], 43.12)
+        self.assertEqual(insights["holder_number"]["current"], 296_404.0)
+        self.assertEqual(insights["holder_number"]["as_of"], "2026-08-15")
+        self.assertEqual(insights["analyst_consensus"]["current"], 9_500_000.0)
+        self.assertEqual(insights["analyst_consensus"]["as_of"], "2026-09-03")
+        self.assertEqual(insights["pledge_ratio"]["current"], 0.04)
+        self.assertNotIn("MUST_NOT_LEAK", json.dumps(result, ensure_ascii=False))
+
     async def test_unknown_factor_and_six_factor_limit_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "未知"):
             await build_factor_insight("600519", ["not-real"], fetcher=AsyncMock())
