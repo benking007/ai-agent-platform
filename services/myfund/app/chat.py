@@ -769,6 +769,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 "_automation_config": dict(automation_config),
                 "_trace_tool_call": trace_writer.record_tool_call,
                 "_trace_writer": trace_writer,
+                "_specialist_event_callback": on_event,
             }
             if user_id is not None:
                 ctx["user_id"] = user_id

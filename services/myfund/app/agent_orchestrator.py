@@ -3971,6 +3971,10 @@ async def run_orchestrated_chat(
             ),
         )
     ctx["_child_complete_events_enabled"] = True
+    # Specialist dispatch runs inside the main agent's tool handler. Preserve the
+    # existing public event callback on context so queued/running/terminal spans
+    # can use the same chat status channel as thinking/tool/todo events.
+    ctx["_specialist_event_callback"] = on_event
     ctx.setdefault("_cancel_event", threading.Event())
     automation_config = _orchestrated_automation_config(ctx)
     ctx["_automation_config"] = automation_config

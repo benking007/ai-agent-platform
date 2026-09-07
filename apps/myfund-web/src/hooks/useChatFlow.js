@@ -8,8 +8,9 @@ import { mergeAskUser } from '../lib/askUser.js';
 import { isAutoMessage } from '../lib/autoConfirm.js';
 import { translate, useTranslation } from '../lib/i18n.js';
 
-const POLL_INTERVAL_MS = 5000;
-const MAX_POLL_TICKS = 60;
+// chat 状态接口直接读取进程内 events；1 秒刷新让工具/子代理状态接近流式，同时保持轮询兼容。
+const POLL_INTERVAL_MS = 1000;
+const MAX_POLL_TICKS = 600;
 
 export function extractAnswer(status) {
   if (status?.answer && typeof status.answer === 'string') return status.answer;

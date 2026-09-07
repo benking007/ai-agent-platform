@@ -18,6 +18,7 @@ import {
   splitTracePayload,
 } from '../traceEvents.js';
 import ChildResultCards from './ChildResultCards.jsx';
+import SubagentStatusCards from './SubagentStatusCards.jsx';
 import CommandBar from './CommandBar.jsx';
 import { friendlyArtifactErrorKey } from '../lib/artifactsLayout.js';
 import { formatUserTime, resolveUserTimezone } from '../lib/time.js';
@@ -29,6 +30,7 @@ import {
   getCurrentUserMessageIndex,
   isUserMessageOverflowing,
 } from '../lib/chatStreamLayout.js';
+import { mergeSpecialistEvents, toolStepState } from '../lib/subagentLive.js';
 import '../styles/analysis-artifact.css';
 
 const PROPOSAL_STATUS_LABEL = {
@@ -627,7 +629,7 @@ export function formatRuntimeSchedule(proposal = {}, language = 'zh') {
 function visibleEvents(events) {
   return (Array.isArray(events) ? events : []).filter((ev) => {
     const kind = ev?.kind || ev?.type;
-    return kind !== 'proposal' && kind !== 'clarification' && kind !== 'ask_user' && kind !== 'todo' && kind !== 'todo_step' && kind !== 'child_started' && kind !== 'child_complete';
+    return kind !== 'proposal' && kind !== 'clarification' && kind !== 'ask_user' && kind !== 'todo' && kind !== 'todo_step' && kind !== 'child_started' && kind !== 'child_complete' && kind !== 'subagent_queued' && kind !== 'subagent_started' && kind !== 'subagent_terminal';
   });
 }
 
@@ -1034,10 +1036,12 @@ function TraceOpRow({ item }) {
   const stacked = Boolean(params && looksLikeJson(payload || params));
   const dur = formatTraceClock(item.durationMs);
   const title = item.detail || item.text;
+  const stepState = toolStepState(item);
   return (
     <div
-      className={`msg-trace-op msg-trace-enter${stacked ? ' has-payload' : ''}`}
+      className={`msg-trace-op msg-trace-enter is-${stepState}${stacked ? ' has-payload' : ''}`}
       data-trace-op={name}
+      data-trace-status={stepState}
       title={title}
     >
       <span className="msg-trace-op-icon" aria-hidden="true">{item.icon || '🔍'}</span>
@@ -1048,8 +1052,12 @@ function TraceOpRow({ item }) {
             {params}
           </div>
         ) : null}
+        {stepState === 'failed' && <span className="msg-trace-op-retry">{t('chat.toolRetryHint')}</span>}
       </div>
       {dur ? <span className="msg-trace-op-dur">{dur}</span> : null}
+      <span className="msg-trace-op-state" aria-label={t(stepState === 'failed' ? 'chat.toolFailed' : stepState === 'running' ? 'chat.toolRunning' : 'chat.toolCompleted')}>
+        {stepState === 'failed' ? '!' : stepState === 'running' ? '…' : '✓'}
+      </span>
     </div>
   );
 }
@@ -1062,6 +1070,7 @@ function AssistantTrace({ events, fallbackLines = [], live = false }) {
   const todoItems = extractTodoItems(raw);
   const stepStates = resolveTodoStepStates(todoItems, raw, { live });
   const childCards = extractChildCompleteCards(raw, t);
+  const specialistCards = mergeSpecialistEvents(raw);
   const source = visibleEvents(raw);
   const classified = classifyEvents(source, t);
   const hiddenCount = Math.max(0, classified.items.length - TRACE_RENDER_LIMIT);
@@ -1097,7 +1106,7 @@ function AssistantTrace({ events, fallbackLines = [], live = false }) {
     return undefined;
   }, [opN]);
 
-  if (!items.length && !latestLine && !todoItems.length && !childCards.length) {
+  if (!items.length && !latestLine && !todoItems.length && !childCards.length && !specialistCards.length) {
     if (!live) return null;
     return (
       <div className="msg-status-line">
@@ -1139,6 +1148,7 @@ function AssistantTrace({ events, fallbackLines = [], live = false }) {
     <>
       <TodoPlan items={todoItems} stepStates={stepStates} />
       <ChildResultCards cards={childCards} />
+      <SubagentStatusCards events={raw} live={live} />
       {items.length || latestLine ? <div className="msg-trace">
         {foldable ? (
           <button

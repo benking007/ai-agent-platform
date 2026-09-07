@@ -543,6 +543,35 @@ export const agentsFilesApi = {
   update: (role, content) => api.put(`/admin/agents-files/${encodeURIComponent(role)}`, { content }),
 };
 
+// 专职子代理注册表、版本、试运行与 chat trace 审计；全部由后端校验 admin 权限。
+export const subagentsAdminApi = {
+  list: () => api.get('/admin/subagents?include_disabled=true&include_stats=true'),
+  get: (id) => api.get(`/admin/subagents/${encodeURIComponent(id)}`),
+  create: (payload) => api.post('/admin/subagents', payload),
+  update: (id, payload) => api.patch(`/admin/subagents/${encodeURIComponent(id)}`, payload),
+  setEnabled: (id, enabled, expectedVersion) => api.post(
+    `/admin/subagents/${encodeURIComponent(id)}/enabled`,
+    { enabled: Boolean(enabled), expected_version: expectedVersion },
+  ),
+  remove: (id, expectedVersion) => apiFetch(`/admin/subagents/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    body: { expected_version: expectedVersion },
+  }),
+  versions: (id) => api.get(`/admin/subagents/${encodeURIComponent(id)}/versions`),
+  rollback: (id, version, expectedVersion) => api.post(
+    `/admin/subagents/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/rollback`,
+    { expected_version: expectedVersion },
+  ),
+  dryRun: (id, params = null) => api.post(
+    `/admin/subagents/${encodeURIComponent(id)}/dry-run`,
+    params ? { params } : {},
+  ),
+  trace: (traceRef) => api.get(`/admin/subagents/traces/${encodeURIComponent(traceRef)}`),
+  traceFile: (traceRef, path) => api.get(
+    `/admin/subagents/traces/${encodeURIComponent(traceRef)}/files/${String(path || '').split('/').map(encodeURIComponent).join('/')}`,
+  ),
+};
+
 // 分析框架指南管理接口；所有操作由后端校验 admin 权限。
 export const guidesFilesApi = {
   list: () => api.get('/admin/guides-files'),

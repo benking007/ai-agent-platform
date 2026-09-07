@@ -677,13 +677,24 @@ def _parent_trace_id(context: Mapping[str, Any]) -> str:
 
 def _trace_event(context: Mapping[str, Any], payload: Mapping[str, Any]) -> None:
     writer = context.get("_trace_writer")
+    if writer is not None:
+        try:
+            writer.set_enabled(True)
+            parent = read_agent_run_context(context) or {}
+            if parent:
+                writer.record_start(parent, late_specialist_dispatch=True)
+        except Exception:  # noqa: BLE001 -- tracing must never break events
+            writer = None
+    callback = context.get("_specialist_event_callback")
+    if callable(callback):
+        try:
+            callback(dict(payload))
+            return
+        except Exception:  # noqa: BLE001 -- fall through to audit-only sink
+            callback = None
     if writer is None:
         return
     try:
-        writer.set_enabled(True)
-        parent = read_agent_run_context(context) or {}
-        if parent:
-            writer.record_start(parent, late_specialist_dispatch=True)
         writer.record_event(dict(payload))
     except Exception:  # noqa: BLE001 -- tracing must never break the answer path
         # Trace is explicitly best effort and may never break the answer path.
@@ -773,6 +784,22 @@ async def _execute_one(
             status="partial",
             trace_id=parent_trace,
         )
+    dispatch_id = f"specialist-{sequence}-{prepared.config.get('name') or name}"
+    event_identity = {
+        "dispatch_id": dispatch_id,
+        "parent_trace_id": parent_trace,
+        "subagent": prepared.config.get("name"),
+        "display_name": prepared.config.get("display_name") or name,
+        "description": prepared.config.get("description") or "",
+    }
+    _trace_event(
+        parent_context,
+        {
+            **event_identity,
+            "kind": "subagent_queued",
+            "text": f"{prepared.config.get('display_name') or name} 等待执行",
+        },
+    )
     reservation = state.budget.reserve(prepared.input_quota, prepared.output_quota)
     if reservation is None:
         result = _failure_result(
@@ -795,6 +822,18 @@ async def _execute_one(
                 backend=prepared.backend,
                 boundaries=["readonly", "global_token_budget"],
             ),
+        )
+        _trace_event(
+            parent_context,
+            {
+                **event_identity,
+                "kind": "subagent_terminal",
+                "text": result["summary"],
+                "summary": result["summary"],
+                "status": result["status"],
+                "duration_ms": 0,
+                "tool_calls": [],
+            },
         )
         return result
 
@@ -845,12 +884,11 @@ async def _execute_one(
             _trace_event(
                 parent_context,
                 {
+                    **event_identity,
                     "kind": "subagent_started",
                     "text": f"{prepared.config.get('display_name') or name} 开始执行",
                     "trace_id": child_identity.trace_id,
                     "run_id": child_identity.run_id,
-                    "parent_trace_id": parent_trace,
-                    "subagent": prepared.config.get("name"),
                 },
             )
             child_context = dict(parent_context)
@@ -993,12 +1031,12 @@ async def _execute_one(
     _trace_event(
         parent_context,
         {
+            **event_identity,
             "kind": "subagent_terminal",
             "text": str(result.get("summary") or "专职子代理已结束")[:1_000],
+            "summary": str(result.get("summary") or "专职子代理已结束")[:1_000],
             "trace_id": span_trace or parent_trace,
             "run_id": run.get("run_id"),
-            "parent_trace_id": parent_trace,
-            "subagent": prepared.config.get("name"),
             "status": result.get("status"),
             "token": dict(result.get("usage") or {}),
             "duration_ms": elapsed_ms,

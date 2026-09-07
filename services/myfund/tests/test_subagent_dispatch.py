@@ -420,6 +420,33 @@ class SpecialistDispatchTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
+    async def test_specialist_lifecycle_is_forwarded_to_chat_event_callback(
+        self,
+    ) -> None:
+        observed: list[dict] = []
+
+        async def fake_run(_backend, _prompt, **_kwargs):
+            return AgentResult(
+                answer=_answer(),
+                usage={"input_tokens": 20, "output_tokens": 10},
+                tool_calls=["quote_a_realtime"],
+            )
+
+        context = self._context(_specialist_event_callback=observed.append)
+        bind_subagent_dispatch_state(context, usage_target={}, run_single=fake_run)
+        with patch("app.subagent_dispatch.get_subagent", return_value=_config()):
+            result = await dispatch_subagents(
+                "quote_specialist", {"symbol": "600519.SH"}, parent_context=context
+            )
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(
+            [item["kind"] for item in observed],
+            ["subagent_queued", "subagent_started", "subagent_terminal"],
+        )
+        self.assertEqual(len({item["dispatch_id"] for item in observed}), 1)
+        self.assertEqual(observed[-1]["status"], "success")
+
     async def test_description_candidates_are_advisory_and_enabled_only(self) -> None:
         rows = [
             _config(

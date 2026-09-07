@@ -5,6 +5,7 @@ import {
   mergeChildResearchRecord,
   reasonTextsRelated,
 } from '../traceEvents.js';
+import { isSpecialistEvent, subagentEventKey } from './subagentLive.js';
 
 export function keepLiveEvent(ev) {
   if (!ev) return false;
@@ -13,6 +14,7 @@ export function keepLiveEvent(ev) {
   if (kind === 'todo_step') return true;
   if (kind === 'todo' && ev.items?.length) return true;
   if (isResearchChildKind(kind) && (ev.card_type === 'research_child_result' || !ev.card_type)) return true;
+  if (isSpecialistEvent(ev)) return true;
   return Boolean(ev.text);
 }
 
@@ -55,6 +57,15 @@ export function pickEventFields(obj) {
     data_status: obj.data_status && typeof obj.data_status === 'object'
       ? { ...obj.data_status }
       : undefined,
+    subagent: obj.subagent,
+    display_name: obj.display_name,
+    description: obj.description,
+    summary: obj.summary,
+    trace_id: obj.trace_id,
+    span_trace_id: obj.span_trace_id,
+    parent_trace_id: obj.parent_trace_id,
+    run_id: obj.run_id,
+    dispatch_id: obj.dispatch_id,
   };
 }
 
@@ -182,6 +193,19 @@ export function mergeLiveEvents(previous = [], incoming = []) {
       if (slotIndex >= 0) {
         merged = merged.map((item, index) => (
           index === slotIndex ? mergeChildResearchRecord(item, ev) : item
+        ));
+        continue;
+      }
+    }
+
+    const specialistKey = subagentEventKey(ev);
+    if (specialistKey && isSpecialistEvent(ev)) {
+      const specialistIndex = merged.findIndex((item) => (
+        isSpecialistEvent(item) && subagentEventKey(item) === specialistKey
+      ));
+      if (specialistIndex >= 0) {
+        merged = merged.map((item, index) => (
+          index === specialistIndex ? { ...item, ...ev } : item
         ));
         continue;
       }
