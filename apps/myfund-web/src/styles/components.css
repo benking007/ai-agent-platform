@@ -1389,8 +1389,14 @@ html[data-theme='dark'] .logo-domain {
 }
 
 .msg-trace-chevron {
-  display: inline-block;
-  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  line-height: 1;
+  font-size: 14px;
   transition: transform 0.12s ease;
 }
 
