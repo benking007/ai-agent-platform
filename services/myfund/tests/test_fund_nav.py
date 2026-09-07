@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import os
 import sys
 import tempfile
@@ -23,6 +24,7 @@ os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
 from app import config as _config  # noqa: E402
 from app import fund_nav  # noqa: E402
+from app.fund_strategy_policy import get_fund_strategy_policy  # noqa: E402
 
 _config.DB_ENGINE = "sqlite"
 _config.DB_PATH = _db.name
@@ -113,6 +115,39 @@ class LiveNavSnapshotTests(unittest.IsolatedAsyncioTestCase):
         fund_nav.clear_nav_live_cache()
         none = await fund_nav.fetch_live_nav_snapshot("000001", client=Boom())
         self.assertIsNone(none)
+
+    async def test_stale_cache_reports_age_and_honors_configured_hard_limit(self):
+        class Ok:
+            async def ifund_nav(self, code, limit=2):
+                return {
+                    "items": [
+                        {"date": "2026-08-27", "unit_nav": 1.00},
+                        {"date": "2026-08-28", "unit_nav": 1.02},
+                    ]
+                }
+
+        class Boom:
+            async def ifund_nav(self, code, limit=2):
+                raise RuntimeError("ifund down")
+
+        policy = copy.deepcopy(get_fund_strategy_policy(force=True))
+        policy["nav_source_policy"]["live_cache_ttl_seconds"] = 60.0
+        policy["nav_source_policy"]["live_cache_max_stale_seconds"] = 100.0
+        with patch.object(fund_nav, "get_fund_strategy_policy", return_value=policy):
+            fresh = await fund_nav.fetch_live_nav_snapshot(
+                "000001", client=Ok(), now=1000.0
+            )
+            stale = await fund_nav.fetch_live_nav_snapshot(
+                "000001", client=Boom(), now=1070.0
+            )
+            expired = await fund_nav.fetch_live_nav_snapshot(
+                "000001", client=Boom(), now=1110.0
+            )
+        self.assertFalse(fresh["cache_stale"])
+        self.assertEqual(fresh["cache_age_seconds"], 0)
+        self.assertTrue(stale["cache_stale"])
+        self.assertEqual(stale["cache_age_seconds"], 70)
+        self.assertIsNone(expired)
 
 
 class RefreshFundRowsTests(unittest.IsolatedAsyncioTestCase):

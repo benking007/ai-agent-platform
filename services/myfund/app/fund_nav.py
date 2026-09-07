@@ -28,7 +28,9 @@ from .fund_estimate import (
     read_nav_cache,
     read_nav_cache_many,
     refresh_fund_row,
+    restore_estimate_policy_metadata,
 )
+from .fund_strategy_policy import get_fund_strategy_policy
 from .returns import interval_return, parse_nav_date, period_returns, to_nav_points
 from .watchlist import _get_owned_group, ensure_default_group
 
@@ -41,8 +43,7 @@ _REFRESH_RUNNING = False  # 3s 轮询下只允许一个基金刷新任务在进�
 _ALLOWED_PERIODS = frozenset({"3m", "6m", "12m", "1y", "ytd"})
 _DEFAULT_PERIODS = ("3m", "6m", "12m")
 
-# 当日净值快照：请求时穿透 iFund，进程内约 60s 缓存，避免 3s 轮询打爆上游。
-NAV_LIVE_TTL_SECONDS = 60
+# 当日净值快照：请求时穿透 iFund，进程内短缓存避免轮询打爆上游。
 _NAV_LIVE_CACHE: dict[str, tuple[float, dict]] = {}
 
 
@@ -109,6 +110,9 @@ def snapshot_from_ifund_payload(payload: dict | None) -> dict | None:
         "accum_nav": change.get("accum_nav"),
         "change": change.get("change"),
         "change_pct": change.get("change_pct"),
+        "nav_current": change.get("nav_current"),
+        "previous_nav": change.get("previous_nav"),
+        "nav_prev_deprecated": change.get("nav_prev_deprecated", True),
         "name": name or "",
     }
 
@@ -119,14 +123,28 @@ async def fetch_live_nav_snapshot(
     client: FundDataClient | None = None,
     now: float | None = None,
 ) -> dict | None:
-    """当日快照：命中 60s 内存缓存则直接返回；否则穿透 iFund。永不抛异常。"""
+    """当日快照：命中策略 TTL 内存缓存则返回；否则穿透 iFund。永不抛异常。"""
     raw = _fund_code(code)
     if not raw:
         return None
     ts = time.monotonic() if now is None else now
+    nav_policy = get_fund_strategy_policy()["nav_source_policy"]
+    fresh_ttl = float(nav_policy["live_cache_ttl_seconds"])
+    max_stale = nav_policy["live_cache_max_stale_seconds"]
     hit = _NAV_LIVE_CACHE.get(raw)
-    if hit is not None and (ts - hit[0]) < NAV_LIVE_TTL_SECONDS:
-        return hit[1]
+    age = max(0.0, ts - hit[0]) if hit is not None else None
+
+    def annotate(snapshot: dict, *, cache_age: float, stale: bool) -> dict:
+        return {
+            **snapshot,
+            "nav_source": "ifund",
+            "cache_age_seconds": int(cache_age),
+            "cache_stale": stale,
+            "cache_max_stale_seconds": max_stale,
+        }
+
+    if hit is not None and age is not None and age < fresh_ttl:
+        return annotate(hit[1], cache_age=age, stale=False)
     snap = None
     try:
         cli = client or FundDataClient()
@@ -137,9 +155,11 @@ async def fetch_live_nav_snapshot(
         snap = None
     if snap is not None:
         _NAV_LIVE_CACHE[raw] = (ts, snap)
-        return snap
-    if hit is not None:
-        return hit[1]
+        return annotate(snap, cache_age=0.0, stale=False)
+    if hit is not None and age is not None and (
+        max_stale is None or age <= float(max_stale)
+    ):
+        return annotate(hit[1], cache_age=age, stale=True)
     return None
 
 
@@ -182,6 +202,11 @@ def _est_payload(est: dict | None, *, compact: bool = True) -> dict | None:
             "strategy": est.get("strategy"),
             "disclaimer": est.get("disclaimer") or DISCLAIMER,
             "error": est.get("error"),
+            "policy_version": est.get("policy_version"),
+            "policy_snapshot": est.get("policy_snapshot"),
+            "backtest_status": est.get("backtest_status"),
+            "data_as_of": est.get("data_as_of"),
+            "calendar_status": est.get("calendar_status"),
         }
     out = {
         "est_change_pct": est.get("est_change_pct"),
@@ -193,6 +218,11 @@ def _est_payload(est: dict | None, *, compact: bool = True) -> dict | None:
         "alpha": est.get("alpha"),
         "bias": est.get("bias"),
         "bias_n": est.get("bias_n"),
+        "policy_version": est.get("policy_version"),
+        "policy_snapshot": est.get("policy_snapshot"),
+        "backtest_status": est.get("backtest_status"),
+        "data_as_of": est.get("data_as_of"),
+        "calendar_status": est.get("calendar_status"),
     }
     if not compact:
         out["breakdown"] = est.get("breakdown")
@@ -204,7 +234,7 @@ def _est_payload(est: dict | None, *, compact: bool = True) -> dict | None:
 
 
 def _cache_to_estimate(row: dict) -> dict:
-    return {
+    return restore_estimate_policy_metadata({
         "code": row.get("code"),
         "name": "",
         "nav_prev": row.get("nav_prev"),
@@ -222,7 +252,7 @@ def _cache_to_estimate(row: dict) -> dict:
         "source": None,
         "asof": row.get("updated_at"),
         "error": None,
-    }
+    })
 
 
 async def refresh_fund_rows(items: list[dict]) -> dict:
@@ -353,6 +383,12 @@ async def list_watchlist_funds(
                 "accum_nav": snap.get("accum_nav"),
                 "change": snap.get("change"),
                 "change_pct": snap.get("change_pct"),
+                "nav_current": snap.get("nav_current"),
+                "previous_nav": snap.get("previous_nav"),
+                "nav_prev_deprecated": True,
+                "nav_source": snap.get("nav_source") or ("cache" if cached_nav else None),
+                "cache_age_seconds": snap.get("cache_age_seconds"),
+                "cache_stale": snap.get("cache_stale", False),
                 "ret_3m": rets.get("ret_3m"),
                 "ret_6m": rets.get("ret_6m"),
                 "ret_12m": rets.get("ret_12m"),
@@ -458,6 +494,9 @@ def build_returns_payload(
         "code": hist.get("code"),
         "name": name,
         "source": hist.get("source"),
+        "source_selection": hist.get("source_selection"),
+        "policy_version": hist.get("policy_version"),
+        "nav_source_policy_version": hist.get("nav_source_policy_version"),
         "as_of": as_of_d.isoformat() if as_of_d else None,
         "returns": rets,
     }

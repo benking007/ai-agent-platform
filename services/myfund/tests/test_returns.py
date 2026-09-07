@@ -200,13 +200,27 @@ class NavChangeTests(unittest.TestCase):
         out = nav_change(points)
         self.assertEqual(
             set(out),
-            {"nav", "nav_date", "unit_nav", "accum_nav", "change", "change_pct", "nav_prev"},
+            {
+                "nav",
+                "nav_date",
+                "unit_nav",
+                "accum_nav",
+                "change",
+                "change_pct",
+                "nav_prev",
+                "nav_current",
+                "previous_nav",
+                "nav_prev_deprecated",
+            },
         )
         self.assertAlmostEqual(out["nav"], 1.02)
         self.assertEqual(out["nav_date"], "2026-08-28")
         self.assertAlmostEqual(out["change"], 0.02)
         self.assertAlmostEqual(out["change_pct"], 2.0)
         self.assertAlmostEqual(out["nav_prev"], 1.02)
+        self.assertAlmostEqual(out["nav_current"], 1.02)
+        self.assertAlmostEqual(out["previous_nav"], 1.00)
+        self.assertTrue(out["nav_prev_deprecated"])
 
     def test_empty_and_single(self):
         empty = nav_change([])

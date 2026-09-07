@@ -225,6 +225,11 @@ class LoadProfileContractTests(unittest.TestCase):
             "est_change_pct": 0.5,
             "est_time": "2026-08-30T09:00:00",
             "strategy": "equity",
+            "policy_version": "test-policy.v1",
+            "policy_snapshot": {"strategy": "equity"},
+            "backtest_status": "not_run",
+            "data_as_of": "2026-08-29",
+            "calendar_status": "degraded_static_calendar",
         }):
             profile = load_profile(
                 "000051",
@@ -238,6 +243,9 @@ class LoadProfileContractTests(unittest.TestCase):
         self.assertEqual(profile["top10"][0]["asset_code"], "600519")
         self.assertEqual(profile["holdings_asof"], "2026Q2")
         self.assertEqual(profile["est_change_pct"], 0.5)
+        self.assertEqual(profile["policy_version"], "test-policy.v1")
+        self.assertEqual(profile["policy_snapshot"]["strategy"], "equity")
+        self.assertEqual(profile["backtest_status"], "not_run")
 
 
 if __name__ == "__main__":

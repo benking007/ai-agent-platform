@@ -18,7 +18,6 @@ from typing import Any, Mapping, Sequence
 
 from .db import get_conn
 from .fund_estimate import (
-    _SW_INDEX,
     _pct,
     bare_code,
     classify_strategy,
@@ -27,6 +26,7 @@ from .fund_estimate import (
     to_of_code,
     to_stock_symbol,
 )
+from .fund_strategy_policy import get_fund_strategy_policy
 from .tasksdk.api import _as_float, _as_str, _norm_date, _rows
 from .tasksdk.errors import DataError
 from .tasksdk.fin_data_client import FinDataClient
@@ -51,6 +51,11 @@ PROFILE_FIELDS = (
     "holdings_asof",
     "est_change_pct",
     "est_time",
+    "policy_version",
+    "policy_snapshot",
+    "backtest_status",
+    "data_as_of",
+    "calendar_status",
     "source",
 )
 
@@ -359,11 +364,21 @@ def load_profile(
 
     est_change_pct = None
     est_time = None
+    policy_version = None
+    policy_snapshot = None
+    backtest_status = None
+    data_as_of = None
+    calendar_status = None
     if with_estimate:
         est = estimate_sync(code)
         if isinstance(est, dict):
             est_change_pct = est.get("est_change_pct")
             est_time = est.get("est_time")
+            policy_version = est.get("policy_version")
+            policy_snapshot = est.get("policy_snapshot")
+            backtest_status = est.get("backtest_status")
+            data_as_of = est.get("data_as_of")
+            calendar_status = est.get("calendar_status")
             if not name:
                 name = str(est.get("name") or "")
             if nav_prev is None:
@@ -391,6 +406,11 @@ def load_profile(
         "holdings_asof": holdings_asof,
         "est_change_pct": est_change_pct,
         "est_time": est_time,
+        "policy_version": policy_version,
+        "policy_snapshot": policy_snapshot,
+        "backtest_status": backtest_status,
+        "data_as_of": data_as_of,
+        "calendar_status": calendar_status,
         "source": "+".join(dict.fromkeys(source_bits)) or None,
     }
     if full_holdings:
@@ -405,6 +425,9 @@ def industry_exposure(
 ) -> list[dict[str, Any]]:
     """组合行业暴露：``industry_w[j] = Σ_i w_i · h_ij``（h 为分数）。"""
     ws = _norm_weights(profiles, weights)
+    industry_proxies = get_fund_strategy_policy()["benchmark_proxy_registry"][
+        "industry_proxies"
+    ]
     agg: dict[str, dict[str, Any]] = {}
     for w, profile in zip(ws, profiles):
         by_ind: dict[str, float] = {}
@@ -417,7 +440,12 @@ def industry_exposure(
             contrib = w * h_ij
             item = agg.setdefault(
                 ind,
-                {"industry": ind, "weight": 0.0, "funds": [], "proxy": _SW_INDEX.get(ind)},
+                {
+                    "industry": ind,
+                    "weight": 0.0,
+                    "funds": [],
+                    "proxy": industry_proxies.get(ind),
+                },
             )
             item["weight"] += contrib
             label = f"{name} {code}".strip() or code
@@ -758,4 +786,6 @@ def style_drift(profiles: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 def sw_index_map() -> dict[str, str]:
     """申万一级 → 代理指数代码（盘前行情兜底）。"""
-    return dict(_SW_INDEX)
+    return dict(
+        get_fund_strategy_policy()["benchmark_proxy_registry"]["industry_proxies"]
+    )

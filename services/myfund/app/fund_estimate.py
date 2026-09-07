@@ -16,6 +16,11 @@ from urllib.parse import quote
 from . import config
 from .asset_identity import resolve_asset_identity
 from .db import get_conn
+from .fund_strategy_policy import (
+    get_fund_strategy_policy,
+    policy_calendar_status,
+    policy_parameter_snapshot,
+)
 from .proxy import _client
 from .quotes import now_iso, parse_ts
 from .returns import nav_change as _nav_change
@@ -52,117 +57,44 @@ _EMPTY_BREAKDOWN = {
     "cash": None,
     "fx": None,
 }
+_POLICY_CACHE_META_KEY = "_policy_metadata"
 
-_INDEX_ALIASES: list[tuple[tuple[str, ...], str]] = [
-    (("沪深300", "hs300", "csi300"), "sh000300"),
-    (("中证500", "csi500"), "sh000905"),
-    (("中证1000", "csi1000"), "sh000852"),
-    (("中证800",), "sh000906"),
-    (("上证50",), "sh000016"),
-    (("创业板",), "sz399006"),
-    (("上证指数", "上证综指"), "sh000001"),
-    (("中证转债",), "sh000832"),
-    (("中证白酒", "白酒指数"), "sz399997"),
-    (("中证银行",), "sz399986"),
-    (("恒生",), "hkHSI"),
-    (("纳斯达克100", "nasdaq100"), "usNDX"),
-    (("纳斯达克", "nasdaq"), "usNDX"),
-    (("标普500", "s&p 500", "spx"), "usSPX"),
-    (("国债指数", "上证国债"), "sh000012"),
-    (("企债指数",), "sh000013"),
-]
-
-# 申万 2021 一级 31 行业。已有 Tencent 实时代码的沿用 399；其余走 801xxx.SI（sector/sw）。
-_SW_INDEX = {
-    "农林牧渔": "801010.SI",
-    "基础化工": "801030.SI",
-    "钢铁": "801040.SI",
-    "有色金属": "801050.SI",
-    "电子": "sz399811",
-    "家用电器": "801110.SI",
-    "食品饮料": "sz399997",
-    "纺织服饰": "801130.SI",
-    "轻工制造": "801140.SI",
-    "医药生物": "sz399989",
-    "公用事业": "801160.SI",
-    "交通运输": "801170.SI",
-    "房地产": "801180.SI",
-    "商贸零售": "801200.SI",
-    "社会服务": "801210.SI",
-    "综合": "801230.SI",
-    "建筑材料": "801710.SI",
-    "建筑装饰": "801720.SI",
-    "电力设备": "sz399808",
-    "国防军工": "801740.SI",
-    "计算机": "sz399996",
-    "传媒": "801760.SI",
-    "通信": "sz399813",
-    "银行": "sz399986",
-    "非银金融": "sz399975",
-    "汽车": "sz399637",
-    "机械设备": "801890.SI",
-    "煤炭": "801950.SI",
-    "石油石化": "801960.SI",
-    "环保": "801970.SI",
-    "美容护理": "801980.SI",
-}
-_SW_INDEX_ALIASES = {
-    "化工": "801030.SI",
-    "电气设备": "sz399808",
-    "证券": "sz399975",
-    "非银": "sz399975",
-}
-_SW_REALTIME_ALIAS = {
-    "食品饮料": "sz399997",
-    "医药生物": "sz399989",
-    "银行": "sz399986",
-    "非银金融": "sz399975",
-    "电子": "sz399811",
-    "计算机": "sz399996",
-    "通信": "sz399813",
-    "电力设备": "sz399808",
-    "汽车": "sz399637",
-}
-_CN_TZ = timezone(timedelta(hours=8))
 _UNSET = object()
-_ERROR_WINDOW = 20
-_BIAS_APPLY_MIN_N = 5
-_ENHANCED_THETA = 0.70
-
-# 仅作估算缓存 TTL 的轻量兜底；精确交易日仍由 iFund trade-dates/latest 锚定。
-_CN_HOLIDAY_DATES = frozenset(
-    {
-        date(2026, 1, 1),
-        date(2026, 2, 16),
-        date(2026, 2, 17),
-        date(2026, 2, 18),
-        date(2026, 4, 6),
-        date(2026, 5, 1),
-        date(2026, 6, 19),
-        date(2026, 9, 25),
-        date(2026, 10, 1),
-        date(2026, 10, 2),
-        date(2026, 10, 3),
-        date(2026, 10, 5),
-        date(2026, 10, 6),
-        date(2026, 10, 7),
-    }
-)
 
 
-def est_stale_seconds(now: datetime | None = None) -> int:
+def _policy(value: dict[str, Any] | None = None) -> dict[str, Any]:
+    return value if value is not None else get_fund_strategy_policy()
+
+
+def _cn_timezone(policy: dict[str, Any] | None = None) -> timezone:
+    hours = float(_policy(policy)["trading_calendar"]["timezone_offset_hours"])
+    return timezone(timedelta(hours=hours))
+
+
+def est_stale_seconds(
+    now: datetime | None = None,
+    *,
+    policy: dict[str, Any] | None = None,
+) -> int:
     """返回估算缓存 TTL：A 股盘中 90 秒，其余时段 1 小时。"""
-    current = now or datetime.now(_CN_TZ)
+    effective = _policy(policy)
+    calendar = effective["trading_calendar"]
+    local_tz = _cn_timezone(effective)
+    current = now or datetime.now(local_tz)
     if current.tzinfo is None:
-        current = current.replace(tzinfo=_CN_TZ)
+        current = current.replace(tzinfo=local_tz)
     else:
-        current = current.astimezone(_CN_TZ)
-    if current.weekday() >= 5 or current.date() in _CN_HOLIDAY_DATES:
-        return 3600
+        current = current.astimezone(local_tz)
+    holidays = {date.fromisoformat(str(raw)) for raw in calendar["holidays"]}
+    ttl = calendar["estimate_cache_ttl_seconds"]
+    if current.weekday() >= 5 or current.date() in holidays:
+        return int(ttl["out_of_session"])
     current_time = current.time()
-    in_morning = time(9, 30) <= current_time <= time(11, 30)
-    in_afternoon = time(13, 0) <= current_time <= time(15, 0)
-    return 90 if in_morning or in_afternoon else 3600
+    in_session = any(
+        (_parse_hms(start) or time.min) <= current_time <= (_parse_hms(end) or time.max)
+        for start, end in calendar["sessions"]
+    )
+    return int(ttl["in_session"] if in_session else ttl["out_of_session"])
 
 
 _REALTIME_QUOTES_CACHE: dict[tuple[str, ...], tuple[float, dict[str, dict]]] = {}
@@ -176,31 +108,6 @@ def clear_realtime_quotes_cache() -> None:
 def _copy_quote_map(quotes: dict[str, dict]) -> dict[str, dict]:
     # 调用方会给 quotes 注入行业指数等字段，不能让其修改缓存里的对象。
     return {key: dict(row) for key, row in quotes.items()}
-
-
-_MONEY_KW = ("货币", "余额宝", "理财货币")
-_GOLD_KW = ("黄金", "商品", "白银", "原油")
-_QDII_KW = ("qdii", "纳斯达克", "标普500", "恒生", "全球股票", "德国", "dax")
-_FOF_KW = ("fof", "基金中基金")
-_BOND_KW = ("纯债", "短债", "中债", "信用债", "利率债", "国债", "转债", "债券")
-_ENHANCED_KW = ("增强",)
-_SECTOR_KW = (
-    "白酒",
-    "医药",
-    "银行",
-    "证券",
-    "新能源",
-    "消费",
-    "行业",
-    "主题",
-    "芯片",
-    "人工智能",
-    "军工",
-    "地产",
-    "传媒",
-)
-_PASSIVE_KW = ("etf联接", "指数联接", "联接", "指数")
-_BROAD_INDEX_KW = ("沪深300", "中证500", "中证1000", "中证800", "上证50", "创业板", "上证指数")
 
 
 def _num(value: Any) -> float | None:
@@ -277,6 +184,7 @@ def classify_strategy(
     position_stock: float | None = None,
     position_bond: float | None = None,
     fund_class: str = "",
+    policy: dict[str, Any] | None = None,
 ) -> str:
     """名称 + 类型 + AI + 基准 + 持仓集中度 → 策略路由名。
 
@@ -287,11 +195,17 @@ def classify_strategy(
     bm = _lower(benchmark)
     kind = _lower((ai or {}).get("fund_kind") if isinstance(ai, dict) else "")
     ftype = _lower(fund_type)
-    blob = f"{n} {bm} {ftype}"
     fc = _lower(fund_class or "")
+    rules = _policy(policy)["classification_rules"]
+    keywords = rules["keywords"]
+    thresholds = rules["thresholds"]
 
-    # 权威类型优先（iFund list type）
-    if fc:
+    def contains(group: str, *texts: str) -> bool:
+        return any(key in text for key in keywords[group] for text in texts)
+
+    def authoritative_fund_class() -> str | None:
+        if not fc:
+            return None
         if fc.startswith("货币"):
             return "money"
         if fc.startswith("债券"):
@@ -301,62 +215,91 @@ def classify_strategy(
         if "fof" in fc:
             return "fof"
         if fc.startswith("指数") or "指数" in fc:
-            if any(k in n for k in _ENHANCED_KW):
+            if contains("enhanced", n):
                 return "enhanced"
-            if "海外" in fc or any(k in n for k in ("纳指", "标普", "恒生", "日经", "德国", "dax")):
+            if "海外" in fc or contains("overseas_index", n):
                 return "qdii"
-            if any(k in n for k in _GOLD_KW) or any(k in bm for k in _GOLD_KW):
+            if contains("gold", n, bm):
                 return "gold"
-            if any(k in n for k in _SECTOR_KW) and any(
-                k in n for k in ("指数", "主题", "行业", "lof")
-            ):
+            if contains("sector", n) and contains("sector_markers", n):
                 return "sector"
             return "passive"
+        return None
 
-    if any(k in n or k in ftype for k in _MONEY_KW):
-        return "money"
-    if any(k in n or k in bm for k in _GOLD_KW) or "au99" in bm:
-        return "gold"
-    if "fof" in n or any(k in n for k in _FOF_KW):
-        return "fof"
-    if any(k in n or k in ftype for k in _QDII_KW):
-        return "qdii"
-    if any(k in n for k in _BOND_KW) and "混合" not in n and "股票" not in n:
-        return "bond"
-    if any(k in n for k in _ENHANCED_KW):
-        return "enhanced"
-    if any(k in n for k in _SECTOR_KW) and (
-        kind == "sector" or any(k in n for k in ("指数", "主题", "行业", "lof"))
-    ):
-        return "sector"
-    if kind == "sector" and any(k in n for k in ("指数", "主题", "行业")):
-        return "sector"
-    if any(k in n for k in _PASSIVE_KW) and any(k in n or k in bm for k in _BROAD_INDEX_KW):
-        return "passive"
-    if any(k in n for k in ("etf联接", "指数联接")) and "增强" not in n:
-        return "passive"
-    if any(k in n for k in ("指数", "etf")) and "增强" not in n and "混合" not in n:
-        if any(k in n for k in _SECTOR_KW):
+    def classify_rule(rule: str) -> str | None:
+        if rule == "authoritative_fund_class":
+            return authoritative_fund_class()
+        if rule == "money_keywords" and contains("money", n, ftype):
+            return "money"
+        if rule == "gold_keywords" and (contains("gold", n, bm) or "au99" in bm):
+            return "gold"
+        if rule == "fof_keywords" and contains("fof", n):
+            return "fof"
+        if rule == "qdii_keywords" and contains("qdii", n, ftype):
+            return "qdii"
+        if rule == "bond_keywords" and contains("bond", n) and not contains(
+            "equity_name", n
+        ):
+            return "bond"
+        if rule == "enhanced_keywords" and contains("enhanced", n):
+            return "enhanced"
+        if rule == "sector_keywords" and contains("sector", n) and (
+            kind == "sector" or contains("sector_markers", n)
+        ):
             return "sector"
-        return "passive"
-    if (position_bond or 0) >= 70 and (position_stock or 0) < 15:
-        return "bond"
-    if (position_stock or 0) >= 20 or (holdings and any(
-        (h.get("holding_type") or "") == "stock" for h in holdings if isinstance(h, dict)
-    )):
-        return "equity"
-    if "混合" in n or "股票" in n:
-        return "equity"
+        if rule == "sector_ai_kind" and kind == "sector" and contains(
+            "sector_markers", n
+        ):
+            return "sector"
+        if rule == "passive_broad_index" and contains("passive", n) and contains(
+            "broad_index", n, bm
+        ):
+            return "passive"
+        if rule == "passive_linkage" and contains(
+            "linkage_markers", n
+        ) and not contains("enhanced", n):
+            return "passive"
+        if rule == "passive_index" and contains("index_markers", n) and not contains(
+            "enhanced", n
+        ) and "混合" not in n:
+            return "sector" if contains("sector", n) else "passive"
+        if rule == "equity_positions_or_holdings":
+            bond_match = (position_bond or 0) >= float(
+                thresholds["bond_position_min_pct"]
+            ) and (position_stock or 0) < float(thresholds["bond_stock_max_pct"])
+            if bond_match:
+                return "bond"
+            if (position_stock or 0) >= float(thresholds["equity_stock_min_pct"]) or (
+                holdings
+                and any(
+                    (h.get("holding_type") or "") == "stock"
+                    for h in holdings
+                    if isinstance(h, dict)
+                )
+            ):
+                return "equity"
+        if rule == "equity_name" and contains("equity_name", n):
+            return "equity"
+        return None
+
+    for rule in rules["priority"]:
+        matched = classify_rule(str(rule))
+        if matched:
+            return matched
     return "none"
 
 
-def parse_index_symbol(text: str | None) -> str | None:
+def parse_index_symbol(
+    text: str | None,
+    policy: dict[str, Any] | None = None,
+) -> str | None:
     blob = _lower(text)
     if not blob:
         return None
-    for keys, symbol in _INDEX_ALIASES:
-        if any(k in blob for k in keys):
-            return symbol
+    registry = _policy(policy)["benchmark_proxy_registry"]
+    for row in registry["aliases"]:
+        if any(key in blob for key in row["keywords"]):
+            return str(row["symbol"])
     return None
 
 
@@ -412,8 +355,8 @@ def compute_nav_change(rows: list[dict]) -> dict[str, Any]:
     return out
 
 
-def _today() -> date:
-    return datetime.now(_CN_TZ).date()
+def _today(policy: dict[str, Any] | None = None) -> date:
+    return datetime.now(_cn_timezone(policy)).date()
 
 
 def _date_matches_trade_anchor(d: date | None, latest: str | None) -> bool:
@@ -470,8 +413,10 @@ def empty_estimate(
     nav_date: str | None = None,
     source: str | None = None,
     error: str | None = None,
+    policy: dict[str, Any] | None = None,
+    data_as_of: date | None = None,
 ) -> dict:
-    return {
+    result = {
         "code": bare_code(code),
         "name": name,
         "nav_prev": nav_prev,
@@ -490,6 +435,53 @@ def empty_estimate(
         "asof": now_iso(),
         "error": error,
     }
+    return _attach_policy_metadata(
+        result,
+        policy=_policy(policy),
+        strategy=strategy,
+        data_as_of=data_as_of or parse_nav_date(nav_date),
+    )
+
+
+def _attach_policy_metadata(
+    result: dict[str, Any],
+    *,
+    policy: dict[str, Any],
+    strategy: str,
+    data_as_of: date | None,
+) -> dict[str, Any]:
+    backtest = policy["backtest"]
+    result.update(
+        {
+            "policy_version": policy["policy_version"],
+            "policy_snapshot": policy_parameter_snapshot(
+                policy,
+                strategy,
+                data_as_of=data_as_of,
+            ),
+            "backtest_status": backtest["status"],
+            "data_as_of": data_as_of.isoformat() if data_as_of else None,
+            "calendar_status": policy_calendar_status(policy, data_as_of),
+        }
+    )
+    return result
+
+
+def restore_estimate_policy_metadata(result: dict[str, Any]) -> dict[str, Any]:
+    """Restore policy metadata embedded in ``breakdown_json`` without a schema change."""
+
+    breakdown = dict(result.get("breakdown") or {})
+    metadata = breakdown.pop(_POLICY_CACHE_META_KEY, None)
+    result["breakdown"] = breakdown
+    if isinstance(metadata, dict):
+        result.update(metadata)
+        return result
+    return _attach_policy_metadata(
+        result,
+        policy=get_fund_strategy_policy(),
+        strategy=str(result.get("strategy") or "none"),
+        data_as_of=parse_nav_date(result.get("nav_date")),
+    )
 
 
 def _chg(quote: dict | None) -> float | None:
@@ -535,6 +527,7 @@ def _industry_return(
     holdings: list[dict],
     quotes: dict[str, dict],
     market_r: float | None,
+    policy: dict[str, Any] | None = None,
 ) -> float | None:
     buckets: dict[str, float] = {}
     for h in holdings:
@@ -544,30 +537,34 @@ def _industry_return(
             continue
         buckets[sw] = buckets.get(sw, 0.0) + w
     if not buckets:
-        return market_r
+        return None
     num = 0.0
     den = 0.0
     for sw, w in buckets.items():
-        r = _sw_quote_return(sw, quotes)
-        if r is None:
-            r = market_r
+        r = _sw_quote_return(sw, quotes, policy=policy)
         if r is None:
             continue
         num += w * r
         den += w
     if den <= 0:
-        return market_r
+        return None
     return num / den
 
 
-def _sw_quote_return(sw: str, quotes: dict[str, dict]) -> float | None:
+def _sw_quote_return(
+    sw: str,
+    quotes: dict[str, dict],
+    *,
+    policy: dict[str, Any] | None = None,
+) -> float | None:
     name = (sw or "").strip()
     if not name:
         return None
+    registry = _policy(policy)["benchmark_proxy_registry"]
     candidates = [
-        _SW_INDEX.get(name),
-        _SW_INDEX_ALIASES.get(name),
-        _SW_REALTIME_ALIAS.get(name),
+        registry["industry_proxies"].get(name),
+        registry["industry_aliases"].get(name),
+        registry["realtime_industry_proxies"].get(name),
         name,
     ]
     for key in candidates:
@@ -579,7 +576,11 @@ def _sw_quote_return(sw: str, quotes: dict[str, dict]) -> float | None:
     return None
 
 
-def _quote_trade_date(quotes: dict[str, dict]) -> date | None:
+def _quote_trade_date(
+    quotes: dict[str, dict],
+    *,
+    policy: dict[str, Any] | None = None,
+) -> date | None:
     for q in quotes.values():
         if not isinstance(q, dict):
             continue
@@ -588,14 +589,20 @@ def _quote_trade_date(quotes: dict[str, dict]) -> date | None:
             continue
         dt = parse_ts(str(raw))
         if dt is not None:
-            return dt.astimezone(_CN_TZ).date()
+            return dt.astimezone(_cn_timezone(policy)).date()
         d = parse_nav_date(raw)
         if d:
             return d
     return None
 
 
-def _inject_sw_quotes(quotes: dict[str, dict], payload: dict | None) -> None:
+def _inject_sw_quotes(
+    quotes: dict[str, dict],
+    payload: dict | None,
+    *,
+    policy: dict[str, Any] | None = None,
+) -> None:
+    registry = _policy(policy)["benchmark_proxy_registry"]
     for item in _items(payload):
         ts = str(item.get("ts_code") or "").strip()
         name = str(item.get("name") or "").strip()
@@ -611,21 +618,33 @@ def _inject_sw_quotes(quotes: dict[str, dict], payload: dict | None) -> None:
             quotes.setdefault(ts, row)
         if name:
             quotes.setdefault(name, row)
-            mapped = _SW_INDEX.get(name) or _SW_INDEX_ALIASES.get(name)
+            mapped = registry["industry_proxies"].get(name) or registry[
+                "industry_aliases"
+            ].get(name)
             if mapped:
                 quotes.setdefault(mapped, row)
 
 
-def _style_proxy(holdings: list[dict], benchmark: str, name: str) -> str:
-    parsed = parse_index_symbol(f"{benchmark} {name}")
+def _style_proxy(
+    holdings: list[dict],
+    benchmark: str,
+    name: str,
+    *,
+    policy: dict[str, Any] | None = None,
+) -> str | None:
+    effective = _policy(policy)
+    parsed = parse_index_symbol(f"{benchmark} {name}", policy=effective)
     if parsed:
         return parsed
     codes = [str(h.get("asset_code") or "") for h in holdings if isinstance(h, dict)]
-    if codes and all(c.startswith(("30", "68")) for c in codes if c):
-        return "sz399006"
-    if codes and sum(1 for c in codes if c.startswith(("00", "30"))) >= len(codes) / 2:
-        return "sh000905"
-    return "sh000300"
+    if not codes:
+        return None
+    for rule in effective["benchmark_proxy_registry"]["style_rules"]:
+        prefixes = tuple(str(prefix) for prefix in rule["prefixes"])
+        matched = sum(1 for code in codes if code.startswith(prefixes))
+        if matched / len(codes) >= float(rule["minimum_share"]):
+            return str(rule["symbol"])
+    return None
 
 
 def _asset_code_of(row: dict) -> str:
@@ -740,9 +759,12 @@ def regress_fund_beta(
     nav_rows: list[dict] | None,
     index_rows: list[dict] | None,
     *,
-    min_n: int = 20,
+    min_n: int | None = None,
+    policy: dict[str, Any] | None = None,
 ) -> float | None:
     """基金日收益对沪深300回归得 beta；样本不足返回 None。"""
+    statistical = _policy(policy)["statistical_policy"]
+    minimum = int(statistical["beta_min_samples"] if min_n is None else min_n)
     nav_map: dict[date, float] = {}
     for row in nav_rows or []:
         if not isinstance(row, dict):
@@ -781,7 +803,7 @@ def regress_fund_beta(
         fund_rets.append(nav_map[d1] / prev - 1.0)
         mkt_rets.append(idx_map[d1])
     n = len(fund_rets)
-    if n < min_n:
+    if n < minimum:
         return None
     mean_f = sum(fund_rets) / n
     mean_m = sum(mkt_rets) / n
@@ -790,11 +812,24 @@ def regress_fund_beta(
         return None
     cov = sum((f - mean_f) * (m - mean_m) for f, m in zip(fund_rets, mkt_rets))
     beta = cov / var_m
-    return max(-0.5, min(3.0, beta))
+    return max(
+        float(statistical["beta_clip_min"]),
+        min(float(statistical["beta_clip_max"]), beta),
+    )
 
 
-def load_estimate_error_stats(code: str, limit: int = _ERROR_WINDOW) -> dict:
+def load_estimate_error_stats(
+    code: str,
+    limit: int | None = None,
+    *,
+    policy: dict[str, Any] | None = None,
+) -> dict:
     """近 N 条 fund_estimate_error 聚合：bias / mae / hit_rate / n。"""
+    effective_limit = int(
+        _policy(policy)["statistical_policy"]["error_window"]
+        if limit is None
+        else limit
+    )
     empty = {"bias": None, "bias_n": 0, "mae": None, "hit_rate": None}
     try:
         with get_conn() as conn:
@@ -804,7 +839,7 @@ def load_estimate_error_stats(code: str, limit: int = _ERROR_WINDOW) -> dict:
                 WHERE code = ? AND date IS NOT NULL
                 ORDER BY date DESC LIMIT ?
                 """,
-                (bare_code(code), limit),
+                (bare_code(code), effective_limit),
             ).fetchall()
     except Exception:  # noqa: BLE001
         return empty
@@ -861,7 +896,14 @@ def insert_estimate_error(
         return False
 
 
-def maybe_write_estimate_error(code: str, est: dict, actual_pct: float | None, actual_date: str | None) -> bool:
+def maybe_write_estimate_error(
+    code: str,
+    est: dict,
+    actual_pct: float | None,
+    actual_date: str | None,
+    *,
+    policy: dict[str, Any] | None = None,
+) -> bool:
     est_pct = _num((est or {}).get("est_change_pct"))
     if est_pct is None or actual_pct is None or not actual_date:
         return False
@@ -871,7 +913,7 @@ def maybe_write_estimate_error(code: str, est: dict, actual_pct: float | None, a
     if est_time:
         dt = parse_ts(str(est_time))
         if dt is not None:
-            local = dt.astimezone(_CN_TZ)
+            local = dt.astimezone(_cn_timezone(policy))
             est_day = local.date()
             est_t = local.time()
     nav_d = parse_nav_date(actual_date)
@@ -879,7 +921,9 @@ def maybe_write_estimate_error(code: str, est: dict, actual_pct: float | None, a
         return False
     # 盘中同日估算 vs 官方日涨跌会污染 bias；仅收盘后或对 T-1 写入。
     if est_day == nav_d:
-        if est_t is None or est_t < time(15, 0):
+        sessions = _policy(policy)["trading_calendar"]["sessions"]
+        close_time = _parse_hms(str(sessions[-1][1])) or time.max
+        if est_t is None or est_t < close_time:
             return False
     elif est_day != nav_d + timedelta(days=1):
         return False
@@ -891,18 +935,30 @@ def _confidence_from_stats(
     base: float,
     tau: int,
     error_stats: dict | None,
+    policy: dict[str, Any] | None = None,
 ) -> float:
-    age = max(0.0, 1.0 - 0.3 * (float(tau) / 120.0))
+    statistical = _policy(policy)["statistical_policy"]
+    age = max(
+        0.0,
+        1.0
+        - float(statistical["confidence_age_penalty"])
+        * (float(tau) / float(statistical["confidence_age_days"])),
+    )
     conf = base * age
     stats = error_stats or {}
     n = int(stats.get("bias_n") or 0)
-    if n >= _BIAS_APPLY_MIN_N:
+    if n >= int(statistical["bias_apply_min_samples"]):
         mae = _num(stats.get("mae"))
         hit = _num(stats.get("hit_rate"))
         if mae is not None:
-            conf *= max(0.5, min(1.0, 1.0 - mae / 2.0))
+            conf *= max(
+                float(statistical["confidence_mae_floor"]),
+                min(1.0, 1.0 - mae / float(statistical["confidence_mae_scale"])),
+            )
         if hit is not None:
-            conf *= 0.6 + 0.4 * max(0.0, min(1.0, hit))
+            conf *= float(statistical["confidence_hit_base"]) + float(
+                statistical["confidence_hit_weight"]
+            ) * max(0.0, min(1.0, hit))
     return max(0.0, min(1.0, conf))
 
 
@@ -922,6 +978,8 @@ def _finalize(
     extra_note: str | None = None,
     bias: float | None = None,
     bias_n: int | None = None,
+    policy: dict[str, Any] | None = None,
+    data_as_of: date | None = None,
 ) -> dict:
     disclaimer = DISCLAIMER
     if extra_note:
@@ -929,7 +987,7 @@ def _finalize(
     est_nav = None
     if r_est is not None and nav_prev is not None:
         est_nav = round(nav_prev * (1.0 + r_est / 100.0), 6)
-    return {
+    result = {
         "code": bare_code(code),
         "name": name,
         "nav_prev": nav_prev,
@@ -948,6 +1006,12 @@ def _finalize(
         "asof": now_iso(),
         "error": None,
     }
+    return _attach_policy_metadata(
+        result,
+        policy=_policy(policy),
+        strategy=strategy,
+        data_as_of=data_as_of or parse_nav_date(nav_date),
+    )
 
 
 def apply_strategy(
@@ -975,39 +1039,40 @@ def apply_strategy(
     fund_beta: float | None = None,
     error_stats: dict | None = None,
     as_of: date | None = None,
+    policy: dict[str, Any] | None = None,
 ) -> dict:
     """纯计算：给定行情与持仓，按策略出估算。r_* 均为百分点。"""
+    effective_policy = _policy(policy)
+    strategy_table = effective_policy["fund_strategy_policy"]["strategies"]
+    strategy_config = strategy_table.get(strategy, {})
     s_eq = _as_frac(position_stock)
     b = _as_frac(position_bond)
     c = _as_frac(position_cash)
     if s_eq <= 0 and b <= 0 and c <= 0:
-        if strategy == "passive":
-            s_eq, c = (0.92, 0.08) if "联接" in name else (0.995, 0.005)
-        elif strategy == "gold":
-            s_eq, c = 0.95, 0.05
-        elif strategy in ("qdii", "enhanced"):
-            s_eq, c = 0.92, 0.08
-        elif strategy == "bond":
-            b, c = 0.95, 0.05
-        elif strategy == "money":
-            c = 1.0
-        elif strategy in ("sector", "equity"):
-            s_eq = 0.80
-            c = 0.10
-            b = 0.10
+        positions = strategy_config.get("default_positions") or {}
+        if strategy == "passive" and "联接" in name:
+            positions = strategy_config["feeder_positions"]
+        s_eq = float(positions.get("stock") or 0.0)
+        b = float(positions.get("bond") or 0.0)
+        c = float(positions.get("cash") or 0.0)
 
     r_cash = 0.0
-    market_sym = "sh000300"
+    registry = effective_policy["benchmark_proxy_registry"]
+    assets = effective_policy["underlying_assets"]
+    market_sym = str(registry["market_symbol"])
     r_market = _chg(quotes.get(market_sym))
-    index_sym = parse_index_symbol(f"{benchmark} {name}") or market_sym
-    r_index = _chg(quotes.get(index_sym))
-    if r_index is None:
-        r_index = r_market
-    r_bond_idx = _chg(quotes.get("sh000012"))
-    r_cb = _chg(quotes.get("sh000832"))
+    index_sym = parse_index_symbol(f"{benchmark} {name}", policy=effective_policy)
+    r_index = _chg(quotes.get(index_sym)) if index_sym else None
+    r_bond_idx = _chg(quotes.get(str(assets["bond_index"])))
+    r_cb = _chg(quotes.get(str(assets["convertible_bond_index"])))
     r_top, p_top_pct = _weighted_stock_return(holdings, quotes)
     p_top = p_top_pct / 100.0
-    r_ind = _industry_return(holdings, quotes, r_market if r_market is not None else r_index)
+    r_ind = _industry_return(
+        holdings,
+        quotes,
+        r_market if r_market is not None else r_index,
+        policy=effective_policy,
+    )
     est_time = _quote_time(quotes.values())
     extra = None
 
@@ -1016,40 +1081,57 @@ def apply_strategy(
             return empty_estimate(
                 code, name=name, strategy=strategy, nav_prev=nav_prev,
                 nav_date=nav_date, source=source, error="跟踪 ETF 行情不可用",
+                policy=effective_policy, data_as_of=as_of,
             )
-        r_est = etf_chg * 0.95
+        r_est = etf_chg * float(strategy_config["tracking_coefficient"])
         return _finalize(
             code, name, strategy, nav_prev, nav_date, r_est,
             {"market_adj": round(r_est, 4)},
-            alpha=1.0, confidence=0.9, source=source, est_time=est_time,
+            alpha=1.0,
+            confidence=float(strategy_config["confidence"]),
+            source=source,
+            est_time=est_time,
             extra_note="跟踪 ETF 实时价估算",
+            policy=effective_policy,
+            data_as_of=as_of,
         )
 
     if strategy == "passive":
-        w_stock = 0.92 if "联接" in name else 0.995
+        weights = strategy_config["stock_weight"]
+        w_stock = float(weights["feeder"] if "联接" in name else weights["default"])
         if "etf" in _lower(name) and "联接" not in name:
-            w_stock = 0.995
+            w_stock = float(weights["etf"])
         if position_stock is not None and position_stock > 1:
-            w_stock = min(0.995, max(0.80, s_eq))
+            w_stock = min(
+                float(weights["observed_max"]),
+                max(float(weights["observed_min"]), s_eq),
+            )
         w_cash = max(0.0, 1.0 - w_stock)
         if r_index is None:
             return empty_estimate(
                 code, name=name, strategy=strategy, nav_prev=nav_prev,
                 nav_date=nav_date, source=source, error="跟踪指数行情不可用",
+                policy=effective_policy, data_as_of=as_of,
             )
         r_est = w_stock * r_index + w_cash * r_cash
         return _finalize(
             code, name, strategy, nav_prev, nav_date, r_est,
             {"market_adj": round(w_stock * r_index, 4), "cash": round(w_cash * r_cash, 4)},
-            alpha=1.0, confidence=0.85, source=source, est_time=est_time,
+            alpha=1.0,
+            confidence=float(strategy_config["confidence"]),
+            source=source,
+            est_time=est_time,
+            policy=effective_policy,
+            data_as_of=as_of,
         )
 
     if strategy == "enhanced":
-        theta = _ENHANCED_THETA
+        theta = float(strategy_config["theta"])
         if r_index is None:
             return empty_estimate(
                 code, name=name, strategy=strategy, nav_prev=nav_prev,
                 nav_date=nav_date, source=source, error="基准指数行情不可用",
+                policy=effective_policy, data_as_of=as_of,
             )
         active = 0.0
         if r_top is not None:
@@ -1059,13 +1141,21 @@ def apply_strategy(
             code, name, strategy, nav_prev, nav_date, r_est,
             {"top10": None if r_top is None else round(active, 4), "market_adj": round(r_index, 4)},
             alpha=1.0,
-            confidence=0.75 if r_top is not None else 0.55,
+            confidence=float(
+                strategy_config[
+                    "confidence_with_holdings"
+                    if r_top is not None
+                    else "confidence_without_holdings"
+                ]
+            ),
             source=source, est_time=est_time,
+            policy=effective_policy,
+            data_as_of=as_of,
         )
 
     if strategy == "sector":
         if s_eq <= 0:
-            s_eq = 0.90
+            s_eq = float(strategy_config["default_positions"]["stock"])
         r_eq = None
         if r_top is not None and r_ind is not None and s_eq > 0:
             rest = max(0.0, s_eq - p_top)
@@ -1080,8 +1170,9 @@ def apply_strategy(
             return empty_estimate(
                 code, name=name, strategy=strategy, nav_prev=nav_prev,
                 nav_date=nav_date, source=source, error="行业/重仓行情不可用",
+                policy=effective_policy, data_as_of=as_of,
             )
-        kappa = 0.2
+        kappa = float(strategy_config["industry_market_coefficient"])
         market_adj = 0.0
         if r_market is not None and r_ind is not None:
             market_adj = kappa * (r_market - r_ind)
@@ -1096,25 +1187,37 @@ def apply_strategy(
                 "bond": round(r_bond * b, 4),
                 "cash": round(r_cash * c, 4),
             },
-            alpha=1.0, confidence=0.7, source=source, est_time=est_time,
+            alpha=1.0,
+            confidence=float(strategy_config["confidence"]),
+            source=source,
+            est_time=est_time,
+            policy=effective_policy,
+            data_as_of=as_of,
         )
 
     if strategy == "equity":
         tau = holdings_age_days(holdings, today=as_of)
         alpha = 1.0
         # 未知披露日不套用默认 60 天陈旧惩罚
-        alpha_rest = 1.0 if tau is None else max(0.7, 1.0 - tau / 180.0)
-        proxy_sym = _style_proxy(holdings, benchmark, name)
-        r_proxy = _chg(quotes.get(proxy_sym))
-        if r_proxy is None:
-            r_proxy = r_index
-        r_rest = _industry_return(holdings, quotes, None)
+        alpha_rest = 1.0 if tau is None else max(
+            float(strategy_config["holdings_decay_floor"]),
+            1.0 - tau / float(strategy_config["holdings_decay_days"]),
+        )
+        proxy_sym = _style_proxy(
+            holdings,
+            benchmark,
+            name,
+            policy=effective_policy,
+        )
+        r_proxy = _chg(quotes.get(proxy_sym)) if proxy_sym else None
+        r_rest = _industry_return(holdings, quotes, None, policy=effective_policy)
         if r_rest is None:
             r_rest = r_proxy
         if r_top is None and r_rest is None and r_index is None:
             return empty_estimate(
                 code, name=name, strategy=strategy, nav_prev=nav_prev,
                 nav_date=nav_date, source=source, error="重仓股与代理指数行情均不可用",
+                policy=effective_policy, data_as_of=as_of,
             )
         stock_part = (r_top * p_top) if r_top is not None else 0.0
         rest_eq = max(0.0, s_eq - p_top)
@@ -1123,10 +1226,13 @@ def apply_strategy(
         cash_part = c * r_cash
         r_base = stock_part + rest_part + bond_part + cash_part
         coverage = (p_top / s_eq) if s_eq > 0 else 0.0
-        if s_eq > 0 and coverage >= 0.6:
+        if s_eq > 0 and coverage >= float(strategy_config["coverage_full_threshold"]):
             kappa = 0.0
         elif s_eq > 0:
-            kappa = min(0.5, max(0.0, 1.0 - coverage))
+            kappa = min(
+                float(strategy_config["market_adjustment_max"]),
+                max(0.0, 1.0 - coverage),
+            )
         else:
             kappa = 0.0
         ref = r_rest if r_rest is not None else r_proxy
@@ -1140,11 +1246,25 @@ def apply_strategy(
         stats = error_stats or {}
         bias = _num(stats.get("bias"))
         bias_n = int(stats.get("bias_n") or 0)
-        if bias is not None and bias_n >= _BIAS_APPLY_MIN_N:
+        statistical = effective_policy["statistical_policy"]
+        if (
+            statistical["bias_correction_enabled"]
+            and bias is not None
+            and bias_n >= int(statistical["bias_apply_min_samples"])
+        ):
             r_est = r_est - bias
-        base_conf = 0.65 if r_top is not None else 0.4
+        base_conf = float(
+            strategy_config[
+                "confidence_with_holdings"
+                if r_top is not None
+                else "confidence_without_holdings"
+            ]
+        )
         confidence = _confidence_from_stats(
-            base=base_conf, tau=0 if tau is None else tau, error_stats=stats
+            base=base_conf,
+            tau=0 if tau is None else tau,
+            error_stats=stats,
+            policy=effective_policy,
         )
         return _finalize(
             code, name, strategy, nav_prev, nav_date, r_est,
@@ -1159,16 +1279,25 @@ def apply_strategy(
             confidence=confidence,
             source=source, est_time=est_time,
             bias=bias, bias_n=bias_n if bias_n else None,
+            policy=effective_policy,
+            data_as_of=as_of,
         )
 
     if strategy == "gold":
-        r_g = gold_chg if gold_chg is not None else _chg(quotes.get("hf_XAU"))
+        r_g = gold_chg if gold_chg is not None else _chg(
+            quotes.get(str(assets["gold"]["international"]))
+        )
         if r_g is None:
             return empty_estimate(
                 code, name=name, strategy=strategy, nav_prev=nav_prev,
                 nav_date=nav_date, source=source, error="黄金行情不可用",
+                policy=effective_policy, data_as_of=as_of,
             )
-        w_gold = 0.95 if position_stock is None else max(0.8, 1.0 - c)
+        w_gold = (
+            float(strategy_config["default_positions"]["stock"])
+            if position_stock is None
+            else max(float(strategy_config["minimum_gold_weight"]), 1.0 - c)
+        )
         r_est = w_gold * r_g
         fx_part = 0.0
         if gold_actual_fallback:
@@ -1182,11 +1311,19 @@ def apply_strategy(
         return _finalize(
             code, name, strategy, nav_prev, nav_date, r_est,
             {"top10": round(w_gold * r_g, 4), "fx": round(fx_part, 4), "cash": round(c * r_cash, 4)},
-            alpha=1.0, confidence=0.8, source=source, est_time=est_time, extra_note=extra,
+            alpha=1.0,
+            confidence=float(strategy_config["confidence"]),
+            source=source,
+            est_time=est_time,
+            extra_note=extra,
+            policy=effective_policy,
+            data_as_of=as_of,
         )
 
     if strategy == "qdii":
-        overseas_sym = parse_index_symbol(f"{benchmark} {name}") or "hkHSI"
+        overseas_sym = parse_index_symbol(
+            f"{benchmark} {name}", policy=effective_policy
+        ) or str(assets["overseas_default_index"])
         r_ov = _chg(quotes.get(overseas_sym))
         if r_ov is None:
             r_ov = r_index
@@ -1194,16 +1331,25 @@ def apply_strategy(
             return empty_estimate(
                 code, name=name, strategy=strategy, nav_prev=nav_prev,
                 nav_date=nav_date, source=source, error="海外基准行情不可用",
+                policy=effective_policy, data_as_of=as_of,
             )
-        w_eq = s_eq if s_eq > 0 else 0.90
-        w_fx = min(0.25, max(0.0, 1.0 - w_eq))
+        w_eq = s_eq if s_eq > 0 else float(strategy_config["fallback_equity_weight"])
+        w_fx = min(
+            float(strategy_config["maximum_fx_weight"]),
+            max(0.0, 1.0 - w_eq),
+        )
         fx_part = fx_chg or 0.0
         r_est = w_eq * r_ov + w_fx * fx_part
         return _finalize(
             code, name, strategy, nav_prev, nav_date, r_est,
             {"market_adj": round(w_eq * r_ov, 4), "fx": round(fx_part, 4)},
-            alpha=1.0, confidence=0.6, source=source, est_time=est_time,
+            alpha=1.0,
+            confidence=float(strategy_config["confidence"]),
+            source=source,
+            est_time=est_time,
             extra_note="估算基于最近可得行情",
+            policy=effective_policy,
+            data_as_of=as_of,
         )
 
     if strategy == "fof":
@@ -1214,11 +1360,17 @@ def apply_strategy(
                 return empty_estimate(
                     code, name=name, strategy=strategy, nav_prev=nav_prev,
                     nav_date=nav_date, source=source, error="底层基金估算不可用",
+                    policy=effective_policy, data_as_of=as_of,
                 )
             return _finalize(
                 code, name, strategy, nav_prev, nav_date, r_est,
                 {"top10": round(r_est, 4)},
-                alpha=1.0, confidence=0.55, source=source, est_time=est_time,
+                alpha=1.0,
+                confidence=float(strategy_config["confidence"]),
+                source=source,
+                est_time=est_time,
+                policy=effective_policy,
+                data_as_of=as_of,
             )
         # 季报穿透到股票时按权益兜底
         return apply_strategy(
@@ -1228,6 +1380,7 @@ def apply_strategy(
             position_cash=position_cash, nav_prev=nav_prev, nav_date=nav_date,
             code=code, source=source,
             fund_beta=fund_beta, error_stats=error_stats, as_of=as_of,
+            policy=effective_policy,
         )
 
     if strategy == "bond":
@@ -1236,45 +1389,69 @@ def apply_strategy(
                 return empty_estimate(
                     code, name=name, strategy=strategy, nav_prev=nav_prev,
                     nav_date=nav_date, source=source, error="中证转债行情不可用",
+                    policy=effective_policy, data_as_of=as_of,
                 )
-            w = 0.95
+            w = float(strategy_config["tracking_coefficient"])
             r_est = w * r_cb
             return _finalize(
                 code, name, strategy, nav_prev, nav_date, r_est,
                 {"bond": round(r_est, 4)},
-                alpha=1.0, confidence=0.75, source=source, est_time=est_time,
+                alpha=1.0,
+                confidence=float(strategy_config["convertible_confidence"]),
+                source=source,
+                est_time=est_time,
+                policy=effective_policy,
+                data_as_of=as_of,
             )
         if "指数" in name and r_bond_idx is not None:
-            w = 0.95
+            w = float(strategy_config["tracking_coefficient"])
             r_est = w * r_bond_idx
             return _finalize(
                 code, name, strategy, nav_prev, nav_date, r_est,
                 {"bond": round(r_est, 4)},
-                alpha=1.0, confidence=0.7, source=source, est_time=est_time,
+                alpha=1.0,
+                confidence=float(strategy_config["index_confidence"]),
+                source=source,
+                est_time=est_time,
+                policy=effective_policy,
+                data_as_of=as_of,
             )
-        duration = 4.0
+        duration = float(strategy_config["duration_default"])
         if "7-10" in name or "7－10" in name:
-            duration = 7.5
+            duration = float(strategy_config["duration_long"])
         elif "1-3" in name or "短债" in name:
-            duration = 2.0
+            duration = float(strategy_config["duration_short"])
         if yield_chg is not None:
-            carry = (ytm or 2.0) / 365.0
+            carry = (ytm or float(strategy_config["ytm_default"])) / float(
+                strategy_config["annualization_days"]
+            )
             r_est = -duration * yield_chg * 100.0 + carry
             return _finalize(
                 code, name, strategy, nav_prev, nav_date, r_est,
                 {"bond": round(r_est, 4)},
-                alpha=1.0, confidence=0.6, source=source, est_time=est_time,
+                alpha=1.0,
+                confidence=float(strategy_config["duration_confidence"]),
+                source=source,
+                est_time=est_time,
+                policy=effective_policy,
+                data_as_of=as_of,
             )
         if r_bond_idx is None:
             return empty_estimate(
                 code, name=name, strategy=strategy, nav_prev=nav_prev,
                 nav_date=nav_date, source=source, error="债市代理行情不可用",
+                policy=effective_policy, data_as_of=as_of,
             )
-        r_est = 0.95 * r_bond_idx
+        r_est = float(strategy_config["tracking_coefficient"]) * r_bond_idx
         return _finalize(
             code, name, strategy, nav_prev, nav_date, r_est,
             {"bond": round(r_est, 4)},
-            alpha=1.0, confidence=0.5, source=source, est_time=est_time,
+            alpha=1.0,
+            confidence=float(strategy_config["proxy_confidence"]),
+            source=source,
+            est_time=est_time,
+            policy=effective_policy,
+            data_as_of=as_of,
         )
 
     if strategy == "money":
@@ -1282,17 +1459,24 @@ def apply_strategy(
             return empty_estimate(
                 code, name=name, strategy=strategy, nav_prev=nav_prev,
                 nav_date=nav_date, source=source, error="七日年化不可用",
+                policy=effective_policy, data_as_of=as_of,
             )
-        r_est = weekly_yield / 365.0
+        r_est = weekly_yield / float(strategy_config["annualization_days"])
         return _finalize(
             code, name, strategy, nav_prev, nav_date, r_est,
             {"cash": round(r_est, 6)},
-            alpha=1.0, confidence=0.9, source=source, est_time=now_iso(),
+            alpha=1.0,
+            confidence=float(strategy_config["confidence"]),
+            source=source,
+            est_time=now_iso(),
+            policy=effective_policy,
+            data_as_of=as_of,
         )
 
     return empty_estimate(
         code, name=name, strategy=strategy or "none", nav_prev=nav_prev,
         nav_date=nav_date, source=source, error="未识别策略",
+        policy=effective_policy, data_as_of=as_of,
     )
 
 
@@ -1427,7 +1611,7 @@ class FundDataClient:
         if raw:
             dt = parse_ts(str(raw))
             if dt is not None:
-                d = dt.astimezone(_CN_TZ).date()
+                d = dt.astimezone(_cn_timezone()).date()
             else:
                 d = parse_nav_date(raw)
         latest = await self.latest_trade_date()
@@ -1539,9 +1723,12 @@ class FundDataClient:
         return _copy_quote_map(out)
 
     async def precious_metal_change(self) -> float | None:
+        product = str(
+            get_fund_strategy_policy()["underlying_assets"]["gold"]["international"]
+        )
         data = await _soft_get(
             f"{self.fin_base}/api/v1/realtime/precious-metals",
-            {"products": "hf_XAU"},
+            {"products": product},
         )
         if not isinstance(data, dict):
             return None
@@ -1549,8 +1736,8 @@ class FundDataClient:
         if isinstance(items, list) and items:
             return _num(items[0].get("change_percent"))
         blob = data.get("data")
-        if isinstance(blob, dict) and isinstance(blob.get("hf_XAU"), dict):
-            return _num(blob["hf_XAU"].get("change_percent"))
+        if isinstance(blob, dict) and isinstance(blob.get(product), dict):
+            return _num(blob[product].get("change_percent"))
         return None
 
     async def sge_gold_change(self) -> float | None:
@@ -1560,26 +1747,29 @@ class FundDataClient:
         upsert gold_close_cache；接口失败时退回「==今天且工作日」。
         非交易日实时失败则读 gold_close_cache；无缓存返回 None（caller 回退）。
         """
+        product = str(
+            get_fund_strategy_policy()["underlying_assets"]["gold"]["domestic_spot"]
+        )
         latest = await self.latest_trade_date()
         data = await _soft_get(
             f"{self.fin_base}/api/v1/realtime/sge",
-            {"products": "AU9999"},
+            {"products": product},
             timeout=10.0,
         )
         if not isinstance(data, dict):
-            return _gold_cache_fallback("AU9999", latest)
+            return _gold_cache_fallback(product, latest)
         items = data.get("items")
         if not (isinstance(items, list) and items):
-            return _gold_cache_fallback("AU9999", latest)
+            return _gold_cache_fallback(product, latest)
         it = items[0]
         raw_date = str(it.get("date") or "")
         d = parse_nav_date(raw_date)
         if not _date_matches_trade_anchor(d, latest):
-            return _gold_cache_fallback("AU9999", latest)
+            return _gold_cache_fallback(product, latest)
         cp = _num(it.get("change_percent"))
         if cp is None:
-            return _gold_cache_fallback("AU9999", latest)
-        upsert_gold_close_cache("AU9999", d.isoformat(), float(cp))
+            return _gold_cache_fallback(product, latest)
+        upsert_gold_close_cache(product, d.isoformat(), float(cp))
         return cp
 
     async def autd_gold_change(self) -> float | None:
@@ -1590,27 +1780,30 @@ class FundDataClient:
         15:30 收盘后快照定格为收盘价并缓存；夜盘（21:00-02:30）快照为夜盘实时价，
         与净值锚点（15:30 收盘）不符，优先 gold_close_cache，再回落 _TD_CLOSE_CACHE。
         """
+        gold_assets = get_fund_strategy_policy()["underlying_assets"]["gold"]
+        product = str(gold_assets["domestic_deferred"])
+        cache_product = str(gold_assets["deferred_cache_product"])
         latest = await self.latest_trade_date()
         data = await _soft_get(
             f"{self.fin_base}/api/v1/realtime/precious-metals",
-            {"products": "gds_AUTD"},
+            {"products": product},
             timeout=10.0,
         )
         if not isinstance(data, dict):
-            return _gold_cache_fallback("AUTD", latest)
+            return _gold_cache_fallback(cache_product, latest)
         items = data.get("items")
         it = items[0] if isinstance(items, list) and items else None
         if not it:
-            return _gold_cache_fallback("AUTD", latest)
+            return _gold_cache_fallback(cache_product, latest)
         raw_date = str(it.get("date") or "")
         d = parse_nav_date(raw_date)
         if not _date_matches_trade_anchor(d, latest):
-            return _gold_cache_fallback("AUTD", latest)
+            return _gold_cache_fallback(cache_product, latest)
         date_key = d.isoformat()
         upd = _parse_hms(str(it.get("update_time") or ""))
         if upd is not None and (upd >= time(21, 0) or upd < time(9, 0)):
             # 夜盘/凌晨快照 = 夜盘实时价，非 15:30 收盘口径 → 持久化优先
-            persisted = read_gold_close_cache("AUTD", date_key)
+            persisted = read_gold_close_cache(cache_product, date_key)
             if persisted is not None:
                 return persisted
             cached = _TD_CLOSE_CACHE.get(date_key)
@@ -1624,11 +1817,11 @@ class FundDataClient:
             if cur is not None and lc and lc > 0:
                 cp = round((cur / lc - 1.0) * 100.0, 4)
         if cp is None:
-            return _gold_cache_fallback("AUTD", latest)
+            return _gold_cache_fallback(cache_product, latest)
         now_t = _now_time()
         if now_t >= time(15, 30) and (upd is None or upd <= time(15, 31)):
             _td_close_cache_set(date_key, cp)
-        upsert_gold_close_cache("AUTD", date_key, float(cp))
+        upsert_gold_close_cache(cache_product, date_key, float(cp))
         return cp
 
 
@@ -1708,7 +1901,7 @@ def _parse_hms(s: str) -> time | None:
 
 
 def _now_time() -> time:
-    return datetime.now(_CN_TZ).time()
+    return datetime.now(_cn_timezone()).time()
 
 
 def _holding_list(detail: dict | None, holdings_payload: dict | None) -> list[dict]:
@@ -1732,7 +1925,12 @@ def _position(detail: dict | None, key: str, holdings: list[dict]) -> float | No
     return None
 
 
-def _weekly_yield_from_nav(rows: list[dict], detail: dict | None) -> float | None:
+def _weekly_yield_from_nav(
+    rows: list[dict],
+    detail: dict | None,
+    *,
+    policy: dict[str, Any] | None = None,
+) -> float | None:
     """七日年化（%）。优先用近 8 个累计净值点年化，其次 iFund 近一月收益。"""
     points: list[tuple[date, float]] = []
     for row in rows:
@@ -1741,17 +1939,21 @@ def _weekly_yield_from_nav(rows: list[dict], detail: dict | None) -> float | Non
         if d and acc and acc > 0:
             points.append((d, acc))
     points.sort()
-    if len(points) >= 8:
-        a, b = points[-8][1], points[-1][1]
-        days = max(1, (points[-1][0] - points[-8][0]).days)
+    settings = _policy(policy)["fund_strategy_policy"]["strategies"]["money"]
+    point_count = int(settings["weekly_nav_points"])
+    if len(points) >= point_count:
+        a, b = points[-point_count][1], points[-1][1]
+        days = max(1, (points[-1][0] - points[-point_count][0]).days)
         if a > 0:
-            annual = ((b / a) ** (365.0 / days) - 1.0) * 100.0
+            annual = (
+                (b / a) ** (float(settings["annualization_days"]) / days) - 1.0
+            ) * 100.0
             if abs(annual) > 1e-6:
                 return annual
     if isinstance(detail, dict):
         r1m = _num(detail.get("return_1m"))
         if r1m is not None and abs(r1m) > 1e-9:
-            return r1m * 12.0
+            return r1m * float(settings["monthly_to_annual_multiplier"])
         r1y = _num(detail.get("return_1y"))
         if r1y is not None and abs(r1y) > 1e-9:
             return r1y
@@ -1790,7 +1992,81 @@ def _nav_rows_from_ifund(payload: dict | None) -> list[dict]:
     return rows
 
 
-async def load_nav_history(code: str, client: FundDataClient | None = None) -> dict:
+def _nav_candidate_metadata(source: str, rows: list[dict]) -> dict[str, Any]:
+    parsed_dates = [
+        parsed
+        for row in rows
+        if (parsed := parse_nav_date(row.get("nav_date") or row.get("date")))
+        is not None
+    ]
+    usable = sum(
+        1
+        for row in rows
+        if _num(row.get("unit_nav")) is not None
+        or _num(row.get("accum_nav")) is not None
+        or _num(row.get("nav")) is not None
+    )
+    unit = sum(1 for row in rows if _num(row.get("unit_nav")) is not None)
+    accum = sum(1 for row in rows if _num(row.get("accum_nav")) is not None)
+    return {
+        "source": source,
+        "latest_date": max(parsed_dates).isoformat() if parsed_dates else None,
+        "quality": {
+            "row_count": len(rows),
+            "usable_rows": usable,
+            "unit_nav_rows": unit,
+            "accum_nav_rows": accum,
+        },
+    }
+
+
+def _select_nav_candidate(
+    candidates: list[tuple[str, list[dict]]],
+    *,
+    policy: dict[str, Any],
+) -> tuple[str | None, list[dict], dict[str, Any]]:
+    settings = policy["nav_source_policy"]
+    priorities = {
+        source: len(settings["source_priority"]) - index
+        for index, source in enumerate(settings["source_priority"])
+    }
+    described = [
+        (source, rows, _nav_candidate_metadata(source, rows))
+        for source, rows in candidates
+        if rows
+    ]
+    if not described:
+        return None, [], {"selected": None, "candidates": []}
+
+    def rank(item: tuple[str, list[dict], dict[str, Any]]) -> tuple[Any, ...]:
+        source, _rows, metadata = item
+        quality = metadata["quality"]
+        values = {
+            "latest_date": parse_nav_date(metadata["latest_date"]) or date.min,
+            "source_priority": priorities.get(source, 0),
+            "quality": (
+                quality["usable_rows"],
+                quality["unit_nav_rows"],
+                quality["accum_nav_rows"],
+                quality["row_count"],
+            ),
+        }
+        return tuple(values[str(key)] for key in settings["selection_order"])
+
+    selected = max(described, key=rank)
+    return selected[0], selected[1], {
+        "selected": selected[2],
+        "selection_order": list(settings["selection_order"]),
+        "candidates": [item[2] for item in described],
+    }
+
+
+async def load_nav_history(
+    code: str,
+    client: FundDataClient | None = None,
+    *,
+    policy: dict[str, Any] | None = None,
+) -> dict:
     """iFund 累计净值优先（主源，公募基金一律 iFund）；不足/失败时 Tushare 兜底。
 
     - 最新净值（nav）= 单位净值（对齐三方平台展示，非复权）
@@ -1798,24 +2074,32 @@ async def load_nav_history(code: str, client: FundDataClient | None = None) -> d
     - 区间收益率（ret_3m/6m/12m）= **直读 fund_details**（蛋卷口径 return_3m/6m/1y，
       2026-09-01 数据唯一性调整）；fund_details 缺失时回退 iFund 复权净值（adj_nav）自算兜底
     """
+    effective_policy = _policy(policy)
+    nav_policy = effective_policy["nav_source_policy"]
     client = client or FundDataClient()
     # Tushare 基金表统一用 .OF（to_of_code 会按 A 股规则给 519981 判成 .SH，导致 fund 接口查空）
     ts = f"{bare_code(code)}.OF"
-    ifund = await client.ifund_nav(bare_code(code), limit=400)
-    rows = _nav_rows_from_ifund(ifund)
-    source = "ifund" if rows else None
-    if not rows or len(rows) < 30:
-        tushare = await client.tushare_nav(ts, limit=400)
+    history_limit = int(nav_policy["history_limit"])
+    ifund = await client.ifund_nav(bare_code(code), limit=history_limit)
+    ifund_rows = _nav_rows_from_ifund(ifund)
+    candidates: list[tuple[str, list[dict]]] = [("ifund", ifund_rows)]
+    if not ifund_rows or len(ifund_rows) < int(nav_policy["primary_min_history_rows"]):
+        tushare = await client.tushare_nav(ts, limit=history_limit)
         alt = _nav_rows_from_tushare(tushare)
-        if alt and (not rows or len(alt) > len(rows)):
-            rows = alt
-            source = "tushare"
+        candidates.append(("tushare", alt))
+    source, rows, selection_metadata = _select_nav_candidate(
+        candidates,
+        policy=effective_policy,
+    )
     change = compute_nav_change(rows)
     # 日涨幅对齐平台（单位净值口径）：仅当 iFund 无 unit_nav 时，用 Tushare limit=8 的 unit 序列重算。
     # 注意：unit==accum（无分红基金）是正常现象，不再触发重算覆盖 iFund 更新的净值。
     if not change.get("unit_nav"):
         try:
-            tsh8 = await client.tushare_nav(ts, limit=8)
+            tsh8 = await client.tushare_nav(
+                ts,
+                limit=int(nav_policy["unit_nav_fallback_limit"]),
+            )
             urows = _nav_rows_from_tushare(tsh8)
             up = to_nav_points(urows, nav_field="unit_nav", fallback=())
             if len(up) >= 2:
@@ -1861,6 +2145,9 @@ async def load_nav_history(code: str, client: FundDataClient | None = None) -> d
         "code": bare_code(code),
         "rows": rows,
         "source": source,
+        "source_selection": selection_metadata,
+        "policy_version": effective_policy["policy_version"],
+        "nav_source_policy_version": nav_policy["version"],
         **change,
         **rets,
     }
@@ -1872,15 +2159,23 @@ async def estimate(
     client: FundDataClient | None = None,
     depth: int = 0,
     write_cache: bool = False,
+    policy: dict[str, Any] | None = None,
 ) -> dict:
     """估算单只基金净值。数据源失败时 est=null，不抛错。"""
     client = client or FundDataClient()
     code = bare_code(code)
+    effective_policy = _policy(policy)
     try:
-        return await _estimate_inner(code, client=client, depth=depth, write_cache=write_cache)
+        return await _estimate_inner(
+            code,
+            client=client,
+            depth=depth,
+            write_cache=write_cache,
+            policy=effective_policy,
+        )
     except Exception as exc:  # noqa: BLE001
         logger.warning("fund estimate failed %s: %s", code, exc)
-        return empty_estimate(code, error=str(exc)[:200])
+        return empty_estimate(code, error=str(exc)[:200], policy=effective_policy)
 
 
 async def _estimate_inner(
@@ -1889,12 +2184,13 @@ async def _estimate_inner(
     client: FundDataClient,
     depth: int,
     write_cache: bool,
+    policy: dict[str, Any],
 ) -> dict:
     detail, holdings_payload, cls_info, nav_bundle, etf_code = await asyncio.gather(
         client.ifund_detail(code),
         client.ifund_holdings(code),
         client.ifund_class(code),
-        load_nav_history(code, client=client),
+        load_nav_history(code, client=client, policy=policy),
         client.etf_linkage(code),
     )
     holdings = _holding_list(detail, holdings_payload)
@@ -1937,11 +2233,13 @@ async def _estimate_inner(
         position_stock=pos_s,
         position_bond=pos_b,
         fund_class=fund_class,
+        policy=policy,
     )
 
-    symbols: list[str] = ["sh000300", "sh000905", "sh000852", "sz399006", "sh000001",
-                          "sh000012", "sh000013", "sh000832", "hkHSI", "usNDX"]
-    idx = parse_index_symbol(f"{benchmark} {name}")
+    registry = policy["benchmark_proxy_registry"]
+    assets = policy["underlying_assets"]
+    symbols: list[str] = [str(item) for item in assets["quote_basket"]]
+    idx = parse_index_symbol(f"{benchmark} {name}", policy=policy)
     if idx:
         symbols.append(idx)
     for h in holdings:
@@ -1949,18 +2247,25 @@ async def _estimate_inner(
         if sym:
             symbols.append(sym)
         sw = (h.get("sw_l1") or "").strip()
-        for key in (_SW_INDEX.get(sw), _SW_INDEX_ALIASES.get(sw), _SW_REALTIME_ALIAS.get(sw)):
+        for key in (
+            registry["industry_proxies"].get(sw),
+            registry["industry_aliases"].get(sw),
+            registry["realtime_industry_proxies"].get(sw),
+        ):
             if key and not str(key).endswith(".SI"):
                 symbols.append(key)
-    for alias in _SW_REALTIME_ALIAS.values():
-        symbols.append(alias)
+    symbols.extend(registry["realtime_industry_proxies"].values())
 
     async def _resolve_gold() -> tuple[float | None, bool]:
         if strategy not in ("gold", "qdii"):
             return None, False
-        cross = "qdii" in _lower(name) or "伦敦" in _lower(name) or "全球" in _lower(name)
+        gold_assets = assets["gold"]
+        cross = any(
+            keyword in _lower(name)
+            for keyword in gold_assets["international_name_keywords"]
+        )
         if strategy == "gold" and not cross:
-            if "上海金" in name:
+            if any(keyword in name for keyword in gold_assets["deferred_name_keywords"]):
                 # 上海金 ETF/联接 → 黄金 T+D（gds_AUTD）
                 autd = await client.autd_gold_change()
                 gold = autd if autd is not None else await client.sge_gold_change()
@@ -1981,20 +2286,28 @@ async def _estimate_inner(
         client.etf_realtime_change(etf_code) if etf_code else asyncio.sleep(0, result=None),
         client.realtime_quotes(dict.fromkeys(symbols)),
         _resolve_gold() if strategy in ("gold", "qdii") else asyncio.sleep(0, result=(None, False)),
-        client.realtime_quotes(["USDCNY", "usdcny"])
+        client.realtime_quotes(assets["fx_symbols"])
         if strategy in ("gold", "qdii")
         else asyncio.sleep(0, result={}),
-        client.tushare_index_daily("000300.SH"),
+        client.tushare_index_daily(str(assets["beta_benchmark"])),
     )
     if etf_code and etf_chg is not None:
         strategy = "etf_linkage"
     gold_chg, gold_actual_fallback = gold_result
-    fx_chg = _chg(fx_map.get("USDCNY") or fx_map.get("usdcny"))
+    fx_quote = next(
+        (fx_map.get(str(symbol)) for symbol in assets["fx_symbols"] if fx_map.get(str(symbol))),
+        None,
+    )
+    fx_chg = _chg(fx_quote)
 
-    quote_day = _quote_trade_date(quotes) or _today()
+    quote_day = (
+        _quote_trade_date(quotes, policy=policy)
+        or parse_nav_date(nav_date)
+        or _today(policy)
+    )
 
     async def _load_sw_payload() -> dict | None:
-        for offset in range(5):
+        for offset in range(int(assets["industry_history_lookback_days"])):
             day = quote_day - timedelta(days=offset)
             if day.weekday() >= 5:
                 continue
@@ -2005,13 +2318,18 @@ async def _estimate_inner(
 
     weekly = None
     if strategy == "money":
-        weekly = _weekly_yield_from_nav(nav_bundle.get("rows") or [], detail)
+        weekly = _weekly_yield_from_nav(
+            nav_bundle.get("rows") or [],
+            detail,
+            policy=policy,
+        )
 
     async def _load_child_returns() -> list[tuple[float, float]] | None:
-        if strategy != "fof" or depth >= 2:
+        fof_policy = policy["fund_strategy_policy"]["strategies"]["fof"]
+        if strategy != "fof" or depth >= int(fof_policy["maximum_depth"]):
             return None
         child_inputs: list[tuple[float, Any]] = []
-        for h in holdings[:8]:
+        for h in holdings[: int(fof_policy["maximum_children"])]:
             htype = (h.get("holding_type") or "").lower()
             asset = str(h.get("asset_code") or "")
             w = _pct(h.get("hold_ratio")) or 0.0
@@ -2020,7 +2338,16 @@ async def _estimate_inner(
             if len(re.sub(r"\D", "", asset)) != 6:
                 continue
             child_inputs.append(
-                (w, estimate(asset, client=client, depth=depth + 1, write_cache=False))
+                (
+                    w,
+                    estimate(
+                        asset,
+                        client=client,
+                        depth=depth + 1,
+                        write_cache=False,
+                        policy=policy,
+                    ),
+                )
             )
         if not child_inputs:
             return None
@@ -2035,9 +2362,13 @@ async def _estimate_inner(
         _load_sw_payload(),
         _load_child_returns(),
     )
-    _inject_sw_quotes(quotes, sw_payload)
-    fund_beta = regress_fund_beta(nav_bundle.get("rows") or [], _items(index_daily))
-    error_stats = load_estimate_error_stats(code)
+    _inject_sw_quotes(quotes, sw_payload, policy=policy)
+    fund_beta = regress_fund_beta(
+        nav_bundle.get("rows") or [],
+        _items(index_daily),
+        policy=policy,
+    )
+    error_stats = load_estimate_error_stats(code, policy=policy)
 
     result = apply_strategy(
         strategy,
@@ -2061,6 +2392,7 @@ async def _estimate_inner(
         fund_beta=fund_beta,
         error_stats=error_stats,
         as_of=quote_day,
+        policy=policy,
     )
     if result.get("bias") is None and error_stats.get("bias") is not None:
         result["bias"] = round(float(error_stats["bias"]), 4)
@@ -2068,7 +2400,11 @@ async def _estimate_inner(
     elif result.get("bias_n") is None and error_stats.get("bias_n"):
         result["bias_n"] = error_stats.get("bias_n")
     maybe_write_estimate_error(
-        code, result, _num(nav_bundle.get("change_pct")), nav_bundle.get("nav_date")
+        code,
+        result,
+        _num(nav_bundle.get("change_pct")),
+        nav_bundle.get("nav_date"),
+        policy=policy,
     )
     if write_cache:
         upsert_estimate_cache(result)
@@ -2080,6 +2416,7 @@ def is_est_stale(
     stale_seconds: int | None = None,
     *,
     now: datetime | None = None,
+    policy: dict[str, Any] | None = None,
 ) -> bool:
     dt = parse_ts(updated_at)
     if dt is None:
@@ -2089,7 +2426,11 @@ def is_est_stale(
         reference = reference.replace(tzinfo=timezone.utc)
     else:
         reference = reference.astimezone(timezone.utc)
-    ttl = est_stale_seconds(now) if stale_seconds is None else stale_seconds
+    ttl = (
+        est_stale_seconds(now, policy=policy)
+        if stale_seconds is None
+        else stale_seconds
+    )
     return (reference - dt).total_seconds() > ttl
 
 
@@ -2132,6 +2473,19 @@ def upsert_nav_cache(row: dict) -> None:
 
 
 def upsert_estimate_cache(est: dict) -> None:
+    if not est.get("policy_version"):
+        est = restore_estimate_policy_metadata(dict(est))
+    breakdown = dict(est.get("breakdown") or {})
+    breakdown[_POLICY_CACHE_META_KEY] = {
+        key: est.get(key)
+        for key in (
+            "policy_version",
+            "policy_snapshot",
+            "backtest_status",
+            "data_as_of",
+            "calendar_status",
+        )
+    }
     with get_conn() as conn:
         conn.execute(
             """
@@ -2159,7 +2513,7 @@ def upsert_estimate_cache(est: dict) -> None:
                 _num(est.get("est_nav")),
                 _num(est.get("est_change_pct")),
                 est.get("est_time"),
-                json.dumps(est.get("breakdown") or {}, ensure_ascii=False),
+                json.dumps(breakdown, ensure_ascii=False),
                 _num(est.get("alpha")),
                 _num(est.get("confidence")),
                 _num(est.get("bias")),

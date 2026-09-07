@@ -179,9 +179,8 @@ def nav_change(
 ) -> dict[str, Any]:
     """相邻两点涨跌。``change`` 绝对值，``change_pct`` 百分比。
 
-    输出形状兼容 ``compute_nav_change``：``nav`` / ``nav_date`` / ``change`` /
-    ``change_pct`` / ``nav_prev``；``unit_nav`` / ``accum_nav`` 由调用方补齐。
-    ``nav_prev`` 与历史实现一致，等于最新点净值（非前一日）。
+    输出保留外部兼容字段 ``nav_prev``（历史上实际等于最新点净值），并新增语义
+    正确的 ``nav_current`` / ``previous_nav`` 与弃用标记。调用方可渐进迁移。
     """
     empty = {
         "nav": None,
@@ -191,6 +190,9 @@ def nav_change(
         "change": None,
         "change_pct": None,
         "nav_prev": None,
+        "nav_current": None,
+        "previous_nav": None,
+        "nav_prev_deprecated": True,
     }
     if not points:
         return empty
@@ -215,6 +217,9 @@ def nav_change(
         "change": None if change is None else round(change, 6),
         "change_pct": None if change_pct is None else round(change_pct, 4),
         "nav_prev": last[1],
+        "nav_current": last[1],
+        "previous_nav": prev[1] if prev else None,
+        "nav_prev_deprecated": True,
     }
 
 

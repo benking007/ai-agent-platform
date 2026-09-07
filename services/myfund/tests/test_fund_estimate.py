@@ -2,6 +2,8 @@
 """净值估算引擎：策略路由 / 收益率边界 / 缓存过期 / 降级。"""
 from __future__ import annotations
 
+import copy
+import json
 import os
 import sys
 import tempfile
@@ -75,6 +77,10 @@ from app.fund_estimate import (  # noqa: E402
     to_etf_qq_symbol,
     upsert_estimate_cache,
     upsert_gold_close_cache,
+)
+from app.fund_strategy_policy import (  # noqa: E402
+    get_fund_strategy_policy,
+    load_fund_strategy_policy,
 )
 from app.main import app  # noqa: E402
 from app.quotes import now_iso  # noqa: E402
@@ -551,6 +557,30 @@ class DegradeTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(bundle["nav"], 5.0751, places=4)
         self.assertAlmostEqual(bundle["unit_nav"], 5.0751, places=4)
 
+    async def test_nav_source_selection_prefers_latest_date_then_priority(self):
+        ifund_nav = {
+            "items": [
+                {"date": "2026-08-27", "unit_nav": 1.0, "nav": 1.0},
+                {"date": "2026-08-28", "unit_nav": 1.1, "nav": 1.1},
+            ]
+        }
+        tushare_nav = {
+            "items": [
+                {"nav_date": "20260828", "unit_nav": 1.1, "accum_nav": 1.1},
+                {"nav_date": "20260831", "unit_nav": 1.2, "accum_nav": 1.2},
+            ]
+        }
+        bundle = await load_nav_history(
+            "000001",
+            client=FakeClient(ifund_nav=ifund_nav, nav=tushare_nav),
+        )
+        self.assertEqual(bundle["source"], "tushare")
+        self.assertEqual(bundle["nav_date"], "2026-08-31")
+        self.assertEqual(
+            bundle["source_selection"]["selection_order"],
+            ["latest_date", "source_priority", "quality"],
+        )
+
     async def test_change_pct_uses_unit_when_ifund_lacks_unit(self):
         # 平台日涨幅规则 = 单位净值口径：(今-昨)/昨。iFund 无 unit → 用 Tushare limit=8 的 unit 序列
         ifund_nav = {
@@ -843,6 +873,12 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(row["strategy"], "equity")
         self.assertAlmostEqual(row["est_change_pct"], 0.77)
         self.assertEqual(row["breakdown"]["top10"], 0.4)
+        restored = fund_nav._cache_to_estimate(row)
+        self.assertEqual(
+            restored["policy_version"], get_fund_strategy_policy()["policy_version"]
+        )
+        self.assertIn("strategy_parameters", restored["policy_snapshot"])
+        self.assertEqual(restored["backtest_status"], "not_run")
 
     def test_three_tables_exist(self):
         with get_conn() as conn:
@@ -1555,3 +1591,219 @@ class LatestTradeDateGoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(read_gold_close_cache("AU9999", "2026-08-27"), 0.10, places=4)
         self.assertAlmostEqual(read_gold_close_cache("AU9999", "2026-08-28"), 0.21, places=4)
         self.assertIsNone(read_gold_close_cache("AU9999", "2026-08-29"))
+
+
+class FundStrategyPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.policy = get_fund_strategy_policy(force=True)
+
+    def test_partial_policy_falls_back_with_warning_and_validates(self):
+        override = {
+            "schema_version": 1,
+            "policy_version": "test-partial.v1",
+            "fund_strategy_policy": {
+                "strategies": {"passive": {"stock_weight": {"feeder": 0.5}}}
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "policy.json"
+            path.write_text(json.dumps(override), encoding="utf-8")
+            with self.assertLogs("app.fund_strategy_policy", level="WARNING"):
+                loaded = load_fund_strategy_policy(path)
+        self.assertEqual(loaded["policy_version"], "test-partial.v1")
+        self.assertEqual(
+            loaded["fund_strategy_policy"]["strategies"]["passive"]["stock_weight"][
+                "feeder"
+            ],
+            0.5,
+        )
+        self.assertEqual(
+            loaded["fund_strategy_policy"]["strategies"]["enhanced"]["theta"],
+            0.7,
+        )
+
+    def test_policy_rejects_unknown_fields(self):
+        override = {"schema_version": 1, "policy_version": "invalid.v1", "typo": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "policy.json"
+            path.write_text(json.dumps(override), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "unknown fund strategy policy"):
+                load_fund_strategy_policy(path)
+
+    def test_strategy_override_changes_estimate_and_snapshots_version(self):
+        default = apply_strategy(
+            "passive",
+            name="华夏沪深300ETF联接A",
+            benchmark="沪深300",
+            holdings=[],
+            quotes={"sh000300": _q("sh000300", 1.0)},
+            position_stock=None,
+            position_bond=None,
+            position_cash=None,
+            nav_prev=1.0,
+            nav_date="2026-08-28",
+            code="000051",
+            source="ifund",
+            as_of=date(2026, 8, 28),
+            policy=self.policy,
+        )
+        override = copy.deepcopy(self.policy)
+        override["policy_version"] = "strategy-override.v1"
+        override["fund_strategy_policy"]["strategies"]["passive"]["stock_weight"][
+            "feeder"
+        ] = 0.5
+        changed = apply_strategy(
+            "passive",
+            name="华夏沪深300ETF联接A",
+            benchmark="沪深300",
+            holdings=[],
+            quotes={"sh000300": _q("sh000300", 1.0)},
+            position_stock=None,
+            position_bond=None,
+            position_cash=None,
+            nav_prev=1.0,
+            nav_date="2026-08-28",
+            code="000051",
+            source="ifund",
+            as_of=date(2026, 8, 28),
+            policy=override,
+        )
+        self.assertAlmostEqual(default["est_change_pct"], 0.92)
+        self.assertAlmostEqual(changed["est_change_pct"], 0.5)
+        self.assertEqual(changed["policy_version"], "strategy-override.v1")
+        self.assertEqual(changed["policy_snapshot"]["strategy"], "passive")
+        self.assertEqual(changed["backtest_status"], "not_run")
+
+    def test_classification_threshold_and_priority_are_configurable(self):
+        self.assertEqual(
+            classify_strategy(name="未分类产品", position_stock=50.0, policy=self.policy),
+            "equity",
+        )
+        override = copy.deepcopy(self.policy)
+        override["classification_rules"]["thresholds"][
+            "equity_stock_min_pct"
+        ] = 70.0
+        self.assertEqual(
+            classify_strategy(name="未分类产品", position_stock=50.0, policy=override),
+            "none",
+        )
+        priority = override["classification_rules"]["priority"]
+        priority.remove("passive_index")
+        priority.insert(0, "passive_index")
+        self.assertEqual(classify_strategy(name="黄金指数", policy=override), "passive")
+
+    def test_benchmark_override_changes_estimate_and_unmatched_is_gap(self):
+        missing = apply_strategy(
+            "passive",
+            name="未知被动产品",
+            benchmark="自定义基准",
+            holdings=[],
+            quotes={"sh000300": _q("sh000300", 9.0)},
+            position_stock=None,
+            position_bond=None,
+            position_cash=None,
+            nav_prev=1.0,
+            nav_date="2026-08-28",
+            code="000051",
+            source="ifund",
+            policy=self.policy,
+        )
+        self.assertIsNone(missing["est_change_pct"])
+        self.assertEqual(missing["error"], "跟踪指数行情不可用")
+        override = copy.deepcopy(self.policy)
+        override["benchmark_proxy_registry"]["aliases"] = [
+            {"keywords": ["自定义基准"], "symbol": "custom001"}
+        ]
+        changed = apply_strategy(
+            "passive",
+            name="未知被动产品",
+            benchmark="自定义基准",
+            holdings=[],
+            quotes={"custom001": _q("custom001", 2.0)},
+            position_stock=None,
+            position_bond=None,
+            position_cash=None,
+            nav_prev=1.0,
+            nav_date="2026-08-28",
+            code="000051",
+            source="ifund",
+            policy=override,
+        )
+        self.assertAlmostEqual(changed["est_change_pct"], 1.99)
+
+    def test_statistical_override_changes_bias_correction(self):
+        kwargs = {
+            "name": "主动股票",
+            "benchmark": "",
+            "holdings": [
+                {
+                    "asset_code": "600519",
+                    "hold_ratio": 80.0,
+                    "holding_type": "stock",
+                }
+            ],
+            "quotes": {"sh600519": _q("sh600519", 1.0)},
+            "position_stock": 80.0,
+            "position_bond": 10.0,
+            "position_cash": 10.0,
+            "nav_prev": 1.0,
+            "nav_date": "2026-08-28",
+            "code": "000001",
+            "source": "ifund",
+            "error_stats": {"bias": 0.5, "bias_n": 1, "mae": 0.5, "hit_rate": 1.0},
+            "as_of": date(2026, 8, 28),
+        }
+        default = apply_strategy("equity", policy=self.policy, **kwargs)
+        override = copy.deepcopy(self.policy)
+        override["statistical_policy"]["bias_apply_min_samples"] = 1
+        changed = apply_strategy("equity", policy=override, **kwargs)
+        self.assertAlmostEqual(changed["est_change_pct"], default["est_change_pct"] - 0.5)
+
+    def test_calendar_and_underlying_asset_overrides_are_effective(self):
+        local_tz = timezone(timedelta(hours=8))
+        now = datetime(2026, 8, 28, 10, 0, tzinfo=local_tz)
+        self.assertEqual(est_stale_seconds(now, policy=self.policy), 90)
+        calendar_override = copy.deepcopy(self.policy)
+        calendar_override["trading_calendar"]["estimate_cache_ttl_seconds"][
+            "in_session"
+        ] = 17
+        self.assertEqual(est_stale_seconds(now, policy=calendar_override), 17)
+
+        default = apply_strategy(
+            "bond",
+            name="普通债券",
+            benchmark="",
+            holdings=[],
+            quotes={"sh000012": _q("sh000012", 1.0)},
+            position_stock=None,
+            position_bond=None,
+            position_cash=None,
+            nav_prev=1.0,
+            nav_date="2026-08-28",
+            code="000000",
+            source="ifund",
+            as_of=date(2026, 8, 28),
+            policy=self.policy,
+        )
+        asset_override = copy.deepcopy(self.policy)
+        asset_override["underlying_assets"]["bond_index"] = "custom-bond"
+        changed = apply_strategy(
+            "bond",
+            name="普通债券",
+            benchmark="",
+            holdings=[],
+            quotes={"custom-bond": _q("custom-bond", 2.0)},
+            position_stock=None,
+            position_bond=None,
+            position_cash=None,
+            nav_prev=1.0,
+            nav_date="2026-08-28",
+            code="000000",
+            source="ifund",
+            as_of=date(2026, 8, 28),
+            policy=asset_override,
+        )
+        self.assertAlmostEqual(default["est_change_pct"], 0.95)
+        self.assertAlmostEqual(changed["est_change_pct"], 1.9)
+        self.assertEqual(changed["data_as_of"], "2026-08-28")
+        self.assertEqual(changed["calendar_status"], "degraded_static_calendar")
