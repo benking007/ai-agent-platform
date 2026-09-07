@@ -1397,6 +1397,8 @@ html[data-theme='dark'] .logo-domain {
   flex: 0 0 14px;
   line-height: 1;
   font-size: 14px;
+  margin-top: -1px;
+  margin-right: -2px;
   transition: transform 0.12s ease;
 }
 
