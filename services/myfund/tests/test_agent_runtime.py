@@ -119,6 +119,9 @@ class TestEventKinds(unittest.TestCase):
                 "todo",
                 "todo_step",
                 "todo_clear",
+                "answer_delta",
+                "answer_reset",
+                "answer_stream_fallback",
             },
         )
         # tool 被 chat.py 显式当成非 reason（工具活动）
@@ -230,6 +233,65 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.finish_reason, "stop")
         self.assertEqual(len(captured), 2)
         self.assertIn("长度限制被截断", captured[1][-1]["content"])
+
+    async def test_invest_stream_forwards_deltas_and_keeps_terminal_result(self):
+        observed: list[AgentEvent] = []
+        report = "# 实时报告\n已完成分析并给出结论。"
+
+        async def fake_chat(_backend_key, _messages, **kwargs):
+            callback = kwargs.get("on_delta")
+            if callback is None:
+                return _answer_resp("[]")
+            callback("# 实时报告\n")
+            callback("已完成分析并给出结论。")
+            return _answer_resp(report)
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "pro",
+                "生成报告",
+                role="invest",
+                tools_allowlist=[],
+                context={"_answer_streaming_enabled": True},
+                on_event=observed.append,
+            )
+
+        self.assertEqual(result.answer, report)
+        deltas = [event.text for event in observed if event.kind == "answer_delta"]
+        self.assertEqual(deltas, ["# 实时报告\n", "已完成分析并给出结论。"])
+        self.assertTrue(any(event.kind == "answer_reset" for event in observed))
+
+    async def test_invest_stream_error_resets_and_falls_back_to_terminal(self):
+        observed: list[AgentEvent] = []
+        nonstream_calls = 0
+
+        async def fake_chat(_backend_key, _messages, **kwargs):
+            nonlocal nonstream_calls
+            callback = kwargs.get("on_delta")
+            if callback is not None:
+                callback("未完成草稿")
+                raise LLMError("provider rejects stream", status_code=400)
+            nonstream_calls += 1
+            return _answer_resp(
+                "[]" if nonstream_calls == 1 else "# 回退报告\n已使用终态响应完成分析。"
+            )
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "pro",
+                "生成报告",
+                role="invest",
+                tools_allowlist=[],
+                context={"_answer_streaming_enabled": True},
+                on_event=observed.append,
+            )
+
+        self.assertEqual(result.answer, "# 回退报告\n已使用终态响应完成分析。")
+        self.assertTrue(
+            any(event.kind == "answer_stream_fallback" for event in observed)
+        )
+        resets = [event for event in observed if event.kind == "answer_reset"]
+        self.assertGreaterEqual(len(resets), 2)
 
     async def test_plan_text_with_non_stop_finish_is_retried_before_answer(self):
         plan = "Let me review the remaining data before I write the answer."

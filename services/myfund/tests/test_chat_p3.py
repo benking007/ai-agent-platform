@@ -281,6 +281,42 @@ class ChatP3ApiTest(unittest.TestCase):
             }
             for i in range(30)
         )
+        events.extend(
+            [
+                {
+                    "seq": 32,
+                    "kind": "answer_reset",
+                    "text": "",
+                    "stream_id": "answer-2",
+                    "generation": 2,
+                    "ts": 1_032,
+                },
+                {
+                    "seq": 33,
+                    "kind": "answer_delta",
+                    "text": "流式",
+                    "stream_id": "answer-2",
+                    "generation": 2,
+                    "ts": 1_033,
+                },
+                {
+                    "seq": 33,
+                    "kind": "answer_delta",
+                    "text": "流式",
+                    "stream_id": "answer-2",
+                    "generation": 2,
+                    "ts": 1_033,
+                },
+                {
+                    "seq": 34,
+                    "kind": "answer_delta",
+                    "text": "正文",
+                    "stream_id": "answer-2",
+                    "generation": 2,
+                    "ts": 1_034,
+                },
+            ]
+        )
 
         async def running_status(_job_id):
             return {"status": "running", "events": events, "log_path": None}
@@ -290,11 +326,102 @@ class ChatP3ApiTest(unittest.TestCase):
         self.assertEqual(running.status_code, 200, running.text)
         body = running.json()
         self.assertEqual(body["status"], "running")
-        self.assertEqual(len(body["events"]), 31)
+        self.assertEqual(len(body["events"]), 35)
         self.assertEqual(body["events"][0]["kind"], "todo")
         self.assertEqual(body["events"][0]["items"], ["查行情", "核对数据", "写结论"])
-        self.assertEqual([ev["seq"] for ev in body["events"]], list(range(1, 32)))
+        self.assertEqual([ev["seq"] for ev in body["events"][:31]], list(range(1, 32)))
         self.assertTrue(all(isinstance(ev["ts"], int) for ev in body["events"]))
+        self.assertEqual(body["answer_so_far"], "流式正文")
+        self.assertEqual(body["answer_delta_seq"], 34)
+        self.assertEqual(body["answer_generation"], 2)
+        self.assertTrue(body["answer_streaming"])
+
+    def test_chat_passes_case_insensitive_explicit_mentions_to_job(self):
+        captured = {}
+
+        def capture_start(message, symbols, **kwargs):
+            captured["message"] = message
+            captured["symbols"] = symbols
+            captured.update(kwargs)
+            return {
+                "job_id": f"myfund-dx-explicit-{time.time_ns()}",
+                "slug": "explicit-mention",
+                "log_path": "/tmp/explicit-mention.log",
+                "model": "flash",
+                "trace_id": "trace-explicit",
+            }
+
+        with patch("app.chat.start_chat_job", side_effect=capture_start):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={
+                    "message": (
+                        '@DATA_FETCHER {"symbol":"600519.SH"} 只看日线 '
+                        "@not_registered 继续回答"
+                    )
+                },
+            )
+
+        self.assertEqual(created.status_code, 202, created.text)
+        requests = captured["explicit_subagents"]
+        self.assertEqual([item["name"] for item in requests], ["data_fetcher", "not_registered"])
+        self.assertEqual(requests[0]["params"], {"symbol": "600519.SH"})
+        self.assertEqual(requests[0]["instruction"], "只看日线")
+        self.assertEqual(requests[1]["error_code"], "explicit_subagent_not_found")
+
+        available = self.client.get("/api/chat/subagents", headers=self.headers)
+        self.assertEqual(available.status_code, 200, available.text)
+        names = {item["name"] for item in available.json()["items"]}
+        self.assertIn("data_fetcher", names)
+
+    def test_explicit_subagent_runs_before_main_agent_and_material_is_injected(self):
+        order = []
+        main_prompts = []
+
+        async def explicit_dispatch(requests, *, parent_context):
+            order.append(("explicit", requests[0]["name"]))
+            self.assertEqual(parent_context["_agent_role"], "invest")
+            return [
+                {
+                    "subagent": "data_fetcher",
+                    "status": "success",
+                    "summary": "已核验 600519.SH 日线",
+                    "claims": [],
+                    "gaps": [],
+                    "tool_calls": ["kline_a_daily"],
+                    "usage": {"input_tokens": 7, "output_tokens": 3},
+                }
+            ]
+
+        async def main_agent(_backend, prompt, **kwargs):
+            order.append(("main", "invest"))
+            main_prompts.append(prompt)
+            result = _fake_result("# 结论\n已根据显式材料完成回答。")
+            on_event = kwargs.get("on_event")
+            if on_event:
+                for event in result.events:
+                    on_event(event)
+            return result
+
+        with (
+            patch(
+                "app.subagent_dispatch.dispatch_explicit_subagents",
+                side_effect=explicit_dispatch,
+            ),
+            patch("app.agent_runtime.run_agent", side_effect=main_agent),
+        ):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": "@data_fetcher 查 600519.SH 日线", "mode": "single"},
+            )
+            self.assertEqual(created.status_code, 202, created.text)
+            status = self._poll_done(created.json()["job_id"])
+
+        self.assertEqual(order, [("explicit", "data_fetcher"), ("main", "invest")])
+        self.assertIn("已核验 600519.SH 日线", main_prompts[0])
+        self.assertEqual(status["answer"], "# 结论\n已根据显式材料完成回答。")
 
     def test_long_running_log_keeps_all_structured_events_outside_tail_window(self):
         job_id = f"long-live-{time.time_ns()}"

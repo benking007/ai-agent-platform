@@ -7,11 +7,12 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import threading
 import weakref
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -612,6 +613,126 @@ async def _iter_stream(
         raise LLMError(f"上游不可达: {reason}", status_code=502) from exc
 
 
+def _merge_stream_tool_calls(
+    target: dict[int, dict[str, Any]], raw_calls: Any
+) -> None:
+    """Merge OpenAI-compatible tool-call fragments by their stream index."""
+
+    if not isinstance(raw_calls, list):
+        return
+    for position, raw in enumerate(raw_calls):
+        if not isinstance(raw, Mapping):
+            continue
+        try:
+            index = int(raw.get("index", position))
+        except (TypeError, ValueError, OverflowError):
+            index = position
+        item = target.setdefault(
+            index,
+            {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+        )
+        if raw.get("id"):
+            item["id"] += str(raw["id"])
+        if raw.get("type"):
+            item["type"] = str(raw["type"])
+        function = raw.get("function")
+        if not isinstance(function, Mapping):
+            continue
+        if function.get("name"):
+            item["function"]["name"] += str(function["name"])
+        if function.get("arguments"):
+            item["function"]["arguments"] += str(function["arguments"])
+
+
+async def _collect_stream(
+    url: str,
+    body: dict[str, Any],
+    headers: dict[str, str],
+    timeout: float,
+    row: Mapping[str, Any],
+    on_delta: Callable[[str], Any],
+) -> dict[str, Any]:
+    """Collect an SSE completion while forwarding content deltas immediately."""
+
+    content: list[str] = []
+    reasoning: list[str] = []
+    tool_calls: dict[int, dict[str, Any]] = {}
+    finish_reason: Any = None
+    usage_payload: dict[str, Any] = {}
+    saw_choice = False
+    try:
+        async with _client().stream(
+            "POST", url, json=body, headers=headers, timeout=timeout
+        ) as resp:
+            if resp.status_code >= 400:
+                raw = await resp.aread()
+                try:
+                    data = json.loads(raw)
+                except ValueError:
+                    data = None
+                _raise_http_error(
+                    resp.status_code, data, raw.decode("utf-8", errors="replace")
+                )
+            async for line in resp.aiter_lines():
+                if not line or line.startswith(":") or not line.startswith("data:"):
+                    continue
+                data_s = line[5:].strip()
+                if data_s == "[DONE]":
+                    break
+                if not data_s:
+                    continue
+                try:
+                    chunk = json.loads(data_s)
+                except ValueError:
+                    continue
+                if not isinstance(chunk, Mapping):
+                    continue
+                if isinstance(chunk.get("usage"), Mapping):
+                    usage_payload = dict(chunk)
+                choices = chunk.get("choices")
+                choice = choices[0] if isinstance(choices, list) and choices else None
+                if not isinstance(choice, Mapping):
+                    continue
+                saw_choice = True
+                if choice.get("finish_reason") is not None:
+                    finish_reason = choice.get("finish_reason")
+                delta = choice.get("delta")
+                if not isinstance(delta, Mapping):
+                    continue
+                text = delta.get("content")
+                if isinstance(text, str) and text:
+                    content.append(text)
+                    callback_result = on_delta(text)
+                    if inspect.isawaitable(callback_result):
+                        await callback_result
+                reasoning_text = delta.get("reasoning_content")
+                if isinstance(reasoning_text, str) and reasoning_text:
+                    reasoning.append(reasoning_text)
+                _merge_stream_tool_calls(tool_calls, delta.get("tool_calls"))
+    except LLMError:
+        raise
+    except httpx.TimeoutException as exc:
+        raise LLMError(f"请求超时（{timeout}s）", status_code=504) from exc
+    except httpx.HTTPError as exc:
+        reason = str(exc) or type(exc).__name__
+        raise LLMError(f"上游不可达: {reason}", status_code=502) from exc
+
+    if not saw_choice or finish_reason is None:
+        raise LLMError("流式响应缺少完整终止标记", status_code=502)
+
+    message: dict[str, Any] = {"content": "".join(content)}
+    if reasoning:
+        message["reasoning_content"] = "".join(reasoning)
+    if tool_calls:
+        message["tool_calls"] = [tool_calls[index] for index in sorted(tool_calls)]
+    payload: dict[str, Any] = {
+        "choices": [{"finish_reason": finish_reason, "message": message}],
+    }
+    if isinstance(usage_payload.get("usage"), Mapping):
+        payload["usage"] = dict(usage_payload["usage"])
+    return _unify_response(payload, row)
+
+
 async def chat_completion(
     backend_key: str,
     messages: Sequence[Mapping[str, Any]],
@@ -622,19 +743,22 @@ async def chat_completion(
     max_tokens: int | None = None,
     role: str | None = None,
     thinking: Mapping[str, Any] | None = None,
+    on_delta: Callable[[str], Any] | None = None,
 ) -> dict[str, Any] | AsyncIterator[str]:
     """openai-compat chat.completions。
 
     非流式返回统一 dict（content / usage / finish_reason）；
-    流式返回 async generator，yield 文本增量。
+    流式返回 async generator，yield 文本增量；传入 on_delta 时边转发增量边
+    聚合为与非流式一致的统一 dict（含可用的 usage/tool_calls/finish_reason）。
     max_tokens / temperature：显式参数 > model 表字段 > extra_config > 不发送。
     role / thinking：显式 thinking > extra_config > role（或 system 文案推断）> 关闭。
     """
     row = _load_model(backend_key)
+    use_stream = stream or on_delta is not None
     body = _build_body(
         row,
         messages,
-        stream=stream,
+        stream=use_stream,
         tools=tools,
         temperature=temperature,
         max_tokens=max_tokens,
@@ -651,8 +775,14 @@ async def chat_completion(
         "llm chat_completion key=%s model=%s stream=%s",
         row["key"],
         row["backend"],
-        stream,
+        use_stream,
     )
+    if on_delta is not None:
+        # OpenAI-compatible providers that support it return usage on the final
+        # empty choices chunk. Providers rejecting the option are retried by the
+        # runtime through the existing non-streaming terminal path.
+        body.setdefault("stream_options", {"include_usage": True})
+        return await _collect_stream(url, body, headers, timeout, row, on_delta)
     if stream:
         return _iter_stream(url, body, headers, timeout)
     payload = await _post_json(url, body, headers, timeout)

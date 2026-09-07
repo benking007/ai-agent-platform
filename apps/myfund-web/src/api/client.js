@@ -830,6 +830,7 @@ export function buildChatPayload(payload = {}) {
 
 export const chatApi = {
   send: (payload) => api.post('/chat', buildChatPayload(payload)),
+  subagents: () => api.get('/chat/subagents'),
   upload: (file) => {
     const body = new FormData();
     body.append('file', file);

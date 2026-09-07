@@ -56,6 +56,9 @@ _STATE_KEY = "_specialist_dispatch_state"
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _NEWS_RE = re.compile(r"新闻|资讯|快讯|公告|消息|news", re.IGNORECASE)
 _TIMEOUT_RE = re.compile(r"timeout|超时|deadline|截止|cancel", re.IGNORECASE)
+_EXPLICIT_MENTION_RE = re.compile(
+    r"(?<![A-Za-z0-9_@])@([A-Za-z][A-Za-z0-9_]*)", re.ASCII
+)
 _INTERNAL_NEWS_TOOLS = frozenset(
     {"news", "announcements", "research", "corporate_events", "fin_data_query"}
 )
@@ -88,6 +91,57 @@ class PreparedSubagent:
     max_react_steps: int
     require_dual_source: bool
     constraint_text: str
+
+
+def parse_explicit_subagent_requests(message: str) -> list[dict[str, Any]]:
+    """Parse ``@registry_name {json}|natural language`` mentions for invest chat.
+
+    Every syntactic mention is returned so unknown/disabled names can be shown as
+    non-blocking errors. JSON parameters remain strict; omitted or natural-language
+    parameters use the full user request as the specialist instruction.
+    """
+
+    text = str(message or "")
+    matches = list(_EXPLICIT_MENTION_RE.finditer(text))
+    requests: list[dict[str, Any]] = []
+    decoder = json.JSONDecoder()
+    for index, match in enumerate(matches):
+        requested_name = match.group(1)
+        name = requested_name.lower()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        argument = text[match.end() : end].strip()
+        params: dict[str, Any] | None = None
+        instruction = argument
+        error = ""
+        error_code = ""
+        if argument.startswith("{"):
+            try:
+                decoded, consumed = decoder.raw_decode(argument)
+                if not isinstance(decoded, dict):
+                    raise ValueError("参数 JSON 必须是对象")
+                params = decoded
+                instruction = argument[consumed:].strip(" \t\r\n,，;；")
+            except (TypeError, ValueError) as exc:
+                error = f"@{requested_name} 参数 JSON 无法解析: {exc}"
+                error_code = "invalid_explicit_params"
+        config_value = get_subagent(name, include_disabled=True)
+        if config_value is None:
+            error = f"未知专职子代理 @{requested_name}"
+            error_code = "explicit_subagent_not_found"
+        elif not config_value.get("enabled"):
+            error = f"专职子代理 @{requested_name} 未启用"
+            error_code = "explicit_subagent_disabled"
+        requests.append(
+            {
+                "name": name,
+                "requested_name": requested_name,
+                "params": params,
+                "instruction": instruction,
+                "error": error or None,
+                "error_code": error_code or None,
+            }
+        )
+    return requests
 
 
 def _merge_usage(target: dict[str, int], usage: Any) -> None:
@@ -189,11 +243,13 @@ class SpecialistDispatchState:
             identity = read_agent_run_context(self.parent_context) or {}
             user_id = self.parent_context.get("user_id")
             if _parent_surface(self.parent_context) is AgentSurface.AUTOMATION:
-                raw = self.parent_context.get("_parent_run_workspace") or self.parent_context.get(
-                    "_run_workspace"
-                )
+                raw = self.parent_context.get(
+                    "_parent_run_workspace"
+                ) or self.parent_context.get("_run_workspace")
                 if not raw:
-                    raise SubagentDispatchError("automation executor 缺少 run workspace")
+                    raise SubagentDispatchError(
+                        "automation executor 缺少 run workspace"
+                    )
                 self._workspace_root = validate_run_workspace_root(
                     raw,
                     allow_child=False,
@@ -350,6 +406,7 @@ def prepare_subagent(
     params: Mapping[str, Any] | None,
     *,
     parent_context: Mapping[str, Any],
+    allow_omitted_params: bool = False,
 ) -> PreparedSubagent:
     normalized_name = str(name or "").strip().lower()
     config_value = get_subagent(normalized_name, include_disabled=True)
@@ -357,7 +414,11 @@ def prepare_subagent(
         raise SubagentDispatchError(f"专职子代理不存在: {normalized_name or '(empty)'}")
     if not config_value.get("enabled"):
         raise SubagentDispatchError(f"专职子代理未启用: {normalized_name}")
-    validated = validate_subagent_params(params, config_value.get("params_schema"))
+    validated = (
+        {}
+        if params is None and allow_omitted_params
+        else validate_subagent_params(params, config_value.get("params_schema"))
+    )
     automation_config = parent_context.get("_automation_config")
     automation_config = (
         automation_config if isinstance(automation_config, Mapping) else {}
@@ -638,7 +699,9 @@ def _specialist_system_extra(
     prepared: PreparedSubagent, *, parent_surface: AgentSurface
 ) -> str:
     parent_label = (
-        "automation executor" if parent_surface is AgentSurface.AUTOMATION else "chat 主代理"
+        "automation executor"
+        if parent_surface is AgentSurface.AUTOMATION
+        else "chat 主代理"
     )
     sections = [
         (
@@ -661,7 +724,10 @@ def _specialist_system_extra(
 
 
 def _specialist_prompt(
-    prepared: PreparedSubagent, parent_context: Mapping[str, Any]
+    prepared: PreparedSubagent,
+    parent_context: Mapping[str, Any],
+    *,
+    explicit_instruction: str = "",
 ) -> str:
     parent_prompt = str(parent_context.get("_dispatch_user_prompt") or "")[:20_000]
     task_dimension = (
@@ -695,6 +761,11 @@ def _specialist_prompt(
         f"职责：{prepared.config.get('description')}\n"
         "params："
         + json.dumps(prepared.params, ensure_ascii=False, default=str)
+        + (
+            "\n用户在 @ 显式委派后附带的自然语言参数：" + explicit_instruction[:4_000]
+            if explicit_instruction
+            else ""
+        )
         + "\n允许的只读工具："
         + json.dumps(list(prepared.tools), ensure_ascii=False)
         + f"\n双源要求：{prepared.require_dual_source}\n"
@@ -746,7 +817,9 @@ def _persist_specialist_result(
         fd, temporary = tempfile.mkstemp(prefix=".result-", dir=str(destination.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(dict(result), handle, ensure_ascii=False, indent=2, default=str)
+                json.dump(
+                    dict(result), handle, ensure_ascii=False, indent=2, default=str
+                )
                 handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -812,7 +885,9 @@ def _create_specialist_workspace(
     if state.surface() is AgentSurface.CHAT:
         from .run_workspace import create_child_workspace
 
-        return create_child_workspace(state.workspace_root(), 1, sequence, dict(assignment))
+        return create_child_workspace(
+            state.workspace_root(), 1, sequence, dict(assignment)
+        )
 
     root = state.workspace_root()
     child_root = (root / "specialists" / _safe_workspace_token(dispatch_id)).resolve()
@@ -833,12 +908,20 @@ async def _execute_one(
     state: SpecialistDispatchState,
     name: str,
     params: Mapping[str, Any] | None,
+    *,
+    allow_omitted_params: bool = False,
+    explicit_instruction: str = "",
 ) -> dict[str, Any]:
     parent_context = state.parent_context
     parent_trace = _parent_trace_id(parent_context)
     parent_surface = state.surface()
     try:
-        prepared = prepare_subagent(name, params, parent_context=parent_context)
+        prepared = prepare_subagent(
+            name,
+            params,
+            parent_context=parent_context,
+            allow_omitted_params=allow_omitted_params,
+        )
     except SubagentDispatchError as exc:
         code = "not_enabled" if "未启用" in str(exc) else "not_found"
         return _failure_result(
@@ -1052,7 +1135,11 @@ async def _execute_one(
             harness = await execute_async_agent_run(
                 AgentRunSpec(
                     identity=child_identity,
-                    prompt=_specialist_prompt(prepared, parent_context),
+                    prompt=_specialist_prompt(
+                        prepared,
+                        parent_context,
+                        explicit_instruction=explicit_instruction,
+                    ),
                     context=child_context,
                     max_iter=prepared.max_react_steps,
                     max_tokens=prepared.output_quota,
@@ -1209,8 +1296,7 @@ async def dispatch_subagents(
     role = str(parent_context.get("_agent_role") or "").strip().lower()
     surface = _parent_surface(parent_context)
     parent_allowed = (role == "invest" and surface is AgentSurface.CHAT) or (
-        role in {"executor", "automation_parent"}
-        and surface is AgentSurface.AUTOMATION
+        role in {"executor", "automation_parent"} and surface is AgentSurface.AUTOMATION
     )
     if not parent_allowed:
         return _failure_result(
@@ -1264,6 +1350,85 @@ async def dispatch_subagents(
             if isinstance(gap, Mapping)
         ][:32],
     }
+
+
+async def dispatch_explicit_subagents(
+    requests: Sequence[Mapping[str, Any]],
+    *,
+    parent_context: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Force valid ``@`` requests before main-agent planning; errors stay material."""
+
+    if (
+        _parent_surface(parent_context) is not AgentSurface.CHAT
+        or str(parent_context.get("_agent_role") or "").lower() != "invest"
+    ):
+        return [
+            _failure_result(
+                name=str(item.get("name") or ""),
+                message="@ 显式委派仅允许 invest chat 使用",
+                code="explicit_parent_role_denied",
+                trace_id=_parent_trace_id(parent_context),
+            )
+            for item in requests
+        ]
+    state = bind_subagent_dispatch_state(parent_context)
+    pending: list[Awaitable[dict[str, Any]]] = []
+    positions: list[int] = []
+    results: list[dict[str, Any] | None] = [None] * len(requests)
+    for index, item in enumerate(requests):
+        name = str(item.get("name") or "")
+        error = str(item.get("error") or "")
+        if error:
+            result = _failure_result(
+                name=name,
+                message=error,
+                code=str(item.get("error_code") or "invalid_explicit_request"),
+                trace_id=_parent_trace_id(parent_context),
+            )
+            results[index] = result
+            _trace_event(
+                parent_context,
+                {
+                    "kind": "subagent_terminal",
+                    "dispatch_id": f"explicit-{index + 1}-{name or 'unknown'}",
+                    "parent_trace_id": _parent_trace_id(parent_context),
+                    "subagent": name,
+                    "display_name": f"@{item.get('requested_name') or name}",
+                    "text": error,
+                    "summary": error,
+                    "status": "failed",
+                    "duration_ms": 0,
+                    "tool_calls": [],
+                },
+            )
+            continue
+        params = item.get("params")
+        pending.append(
+            _execute_one(
+                state,
+                name,
+                params if isinstance(params, Mapping) else None,
+                allow_omitted_params=params is None,
+                explicit_instruction=str(item.get("instruction") or ""),
+            )
+        )
+        positions.append(index)
+    if pending:
+        completed = await asyncio.gather(*pending)
+        for index, result in zip(positions, completed):
+            results[index] = result
+    return [
+        item
+        if isinstance(item, dict)
+        else _failure_result(
+            name="",
+            message="@ 显式委派未返回结果",
+            code="explicit_dispatch_missing_result",
+            trace_id=_parent_trace_id(parent_context),
+        )
+        for item in results
+    ]
 
 
 async def dispatch_subagent_tool(arguments: Mapping[str, Any]) -> str:

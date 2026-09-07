@@ -31,6 +31,7 @@ import {
   isUserMessageOverflowing,
 } from '../lib/chatStreamLayout.js';
 import { mergeSpecialistEvents, toolStepState } from '../lib/subagentLive.js';
+import { applySubagentHint, matchSubagentHints } from '../lib/chatAnswerStream.js';
 import '../styles/analysis-artifact.css';
 
 const PROPOSAL_STATUS_LABEL = {
@@ -629,7 +630,7 @@ export function formatRuntimeSchedule(proposal = {}, language = 'zh') {
 function visibleEvents(events) {
   return (Array.isArray(events) ? events : []).filter((ev) => {
     const kind = ev?.kind || ev?.type;
-    return kind !== 'proposal' && kind !== 'clarification' && kind !== 'ask_user' && kind !== 'todo' && kind !== 'todo_step' && kind !== 'child_started' && kind !== 'child_complete' && kind !== 'subagent_queued' && kind !== 'subagent_started' && kind !== 'subagent_terminal';
+    return kind !== 'proposal' && kind !== 'clarification' && kind !== 'ask_user' && kind !== 'todo' && kind !== 'todo_step' && kind !== 'child_started' && kind !== 'child_complete' && kind !== 'subagent_queued' && kind !== 'subagent_started' && kind !== 'subagent_terminal' && kind !== 'answer_delta' && kind !== 'answer_reset';
   });
 }
 
@@ -1188,6 +1189,7 @@ export default function ChatStream({
   disabled = false,
   diagnosing = false,
   statusLines = [],
+  liveAnswer = '',
   draft: draftProp,
   onDraftChange,
   showComposer = true,
@@ -1199,9 +1201,11 @@ export default function ChatStream({
 }) {
   const { t } = useTranslation();
   const [innerDraft, setInnerDraft] = useState('');
+  const [availableSubagents, setAvailableSubagents] = useState([]);
   const draft = draftProp !== undefined ? draftProp : innerDraft;
   const setDraft = onDraftChange || setInnerDraft;
   const showAutoHint = String(draft || '').trim().toLowerCase().startsWith('@auto');
+  const subagentHints = matchSubagentHints(draft, availableSubagents);
   const listRef = useRef(null);
   const userCardRefs = useRef(new Map());
   const [expandedUserIndex, setExpandedUserIndex] = useState(null);
@@ -1220,6 +1224,18 @@ export default function ChatStream({
   useEffect(() => {
     setExpandedUserIndex(null);
   }, [sessionId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    chatApi.subagents()
+      .then((payload) => {
+        if (!cancelled) setAvailableSubagents(Array.isArray(payload?.items) ? payload.items : []);
+      })
+      .catch(() => {
+        if (!cancelled) setAvailableSubagents([]);
+      });
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     if (expandedUserIndex === null) return undefined;
@@ -1352,6 +1368,11 @@ export default function ChatStream({
           {diagnosing && (
             <div className="msg msg-assistant">
               <AssistantTrace events={statusLines} fallbackLines={statusLines} live />
+              {liveAnswer && (
+                <div className="msg-body markdown-body chat-live-answer" data-testid="chat-live-answer" aria-live="polite">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{stripStructuredJson(liveAnswer)}</ReactMarkdown>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1364,13 +1385,30 @@ export default function ChatStream({
             value={draft}
             onChange={setDraft}
             onSubmit={submit}
-            placeholder={t('chat.autoPlaceholder')}
+            placeholder={t('chat.subagentPlaceholder')}
             disabled={disabled}
             model={model}
             onModelChange={onModelChange}
             running={running}
             onStop={onStop}
           />
+          {subagentHints.length > 0 && (
+            <div className="chat-subagent-mentions" data-testid="chat-subagent-mentions" role="listbox" aria-label={t('chat.availableSubagents')}>
+              <span>{t('chat.availableSubagents')}</span>
+              {subagentHints.map((item) => (
+                <button
+                  key={item.name}
+                  type="button"
+                  role="option"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => setDraft(applySubagentHint(draft, item.name))}
+                  title={item.description || item.display_name}
+                >
+                  @{item.name}
+                </button>
+              ))}
+            </div>
+          )}
           {showAutoHint && (
             <div className="msg-status-line" style={{ margin: '6px 4px 0' }}>
               {t('chat.autoHint')}

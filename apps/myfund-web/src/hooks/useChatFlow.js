@@ -6,6 +6,7 @@ import { shouldFailPollTimeout } from '../lib/chatPoll.js';
 import { eventsFromStatus, mergeLiveEvents } from '../lib/liveEvents.js';
 import { mergeAskUser } from '../lib/askUser.js';
 import { isAutoMessage } from '../lib/autoConfirm.js';
+import { answerFromDeltaEvents, nextTypewriterText } from '../lib/chatAnswerStream.js';
 import { translate, useTranslation } from '../lib/i18n.js';
 
 // chat 状态接口直接读取进程内 events；1 秒刷新让工具/子代理状态接近流式，同时保持轮询兼容。
@@ -147,6 +148,8 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
   const [sending, setSending] = useState(false);
   const [diagnosing, setDiagnosing] = useState(false);
   const [statusLines, setStatusLines] = useState([]);
+  const [liveAnswerTarget, setLiveAnswerTarget] = useState('');
+  const [liveAnswer, setLiveAnswer] = useState('');
   const [sessionId, setSessionId] = useState(() => {
     const urlSid = normalizeSessionId(initialSessionId);
     if (urlSid != null) return urlSid;
@@ -182,6 +185,18 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
   }, []);
 
   useEffect(() => {
+    if (liveAnswer === liveAnswerTarget) return undefined;
+    if (!liveAnswerTarget) {
+      setLiveAnswer('');
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setLiveAnswer((current) => nextTypewriterText(current, liveAnswerTarget));
+    }, 20);
+    return () => clearTimeout(timer);
+  }, [liveAnswer, liveAnswerTarget]);
+
+  useEffect(() => {
     // 只响应 URL / 外部传入的 session 变化。handleSend 自己写入的 sessionId
     // 不能当切换：否则会清空刚插入的 user 消息，闪回 empty-state。
     const urlSession = normalizeSessionId(initialSessionId);
@@ -192,6 +207,8 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     sessionIdRef.current = urlSession;
     setMessages([]);
     setStatusLines([]);
+    setLiveAnswerTarget('');
+    setLiveAnswer('');
     setSending(false);
     setDiagnosing(false);
     loadedSession.current = false;
@@ -250,6 +267,7 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
           const live = eventsFromStatus(status);
           liveEvents = mergeLiveEvents(liveEvents, live);
           if (liveEvents.length) setStatusLines(liveEvents);
+          setLiveAnswerTarget(answerFromDeltaEvents(liveEvents, status?.answer_so_far));
           if (status?.proposal_id || status?.clarification || status?.ask_user || status?.artifact) {
             setMessages((prev) => {
               const last = prev[prev.length - 1];
@@ -297,6 +315,8 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     if (genRef.current !== pollGen || !mountedRef.current) return false;
     setMessages((prev) => [...prev, assistantMessageFromJob(result, t, sid)]);
     setStatusLines([]);
+    setLiveAnswerTarget('');
+    setLiveAnswer('');
     if (TERMINAL_JOB.has(result?.status)) {
       notifySessionsChanged();
     }
@@ -310,6 +330,8 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     setSending(true);
     setDiagnosing(true);
     setStatusLines([t('chat.analyzing')]);
+    setLiveAnswerTarget('');
+    setLiveAnswer('');
     try {
       const result = await pollJob(jobId, pollGen);
       if (result?.status === 'stopped' || stoppingRef.current) {
@@ -377,6 +399,8 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     setSending(true);
     setDiagnosing(true);
     setStatusLines([t('chat.analyzing')]);
+    setLiveAnswerTarget('');
+    setLiveAnswer('');
 
     try {
       const payload = {
@@ -418,6 +442,8 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
       if (!mountedRef.current || genRef.current !== sendGen || stoppingRef.current) return;
       setMessages((prev) => [...prev, { role: 'assistant', content: friendlyChatError(err, t) }]);
       setStatusLines([]);
+      setLiveAnswerTarget('');
+      setLiveAnswer('');
       notifySessionsChanged();
     } finally {
       if (mountedRef.current && genRef.current === sendGen) {
@@ -458,6 +484,8 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
       setSending(false);
       setDiagnosing(false);
       setStatusLines([]);
+      setLiveAnswerTarget('');
+      setLiveAnswer('');
       notifySessionsChanged();
     }
   };
@@ -468,6 +496,7 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     running: sending,
     diagnosing,
     statusLines,
+    liveAnswer,
     sessionId,
     model,
     setModel,

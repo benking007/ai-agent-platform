@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import threading
+import time
 from collections.abc import Mapping
+from pathlib import Path as FilePath
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
+from . import config
 from .automation_config import get_automation_config
 from .db import get_conn
 from .subagent_registry import (
@@ -29,6 +34,10 @@ from .templates import get_admin_user
 
 router = APIRouter(prefix="/api/admin/subagents", tags=["subagent-admin"])
 AdminUser = Annotated[dict, Depends(get_admin_user)]
+_RUN_STATS_CACHE_TTL_SECONDS = 15.0
+_RUN_STATS_MAX_FILES = 2000
+_RUN_STATS_LOCK = threading.RLock()
+_RUN_STATS_CACHE: tuple[float, str, dict[str, dict[str, Any]]] | None = None
 
 
 class SubagentCreate(BaseModel):
@@ -167,6 +176,129 @@ def _row_response(row: Any, *, include_tools: bool = True) -> dict[str, Any]:
     return decoded
 
 
+def invalidate_subagent_run_stats_cache() -> None:
+    global _RUN_STATS_CACHE
+    with _RUN_STATS_LOCK:
+        _RUN_STATS_CACHE = None
+
+
+def _empty_run_stats() -> dict[str, Any]:
+    return {
+        "trace_count": 0,
+        "execution_count": 0,
+        "last_trace_id": None,
+        "last_parent_trace_id": None,
+        "last_executed_at": None,
+        "collection": "filesystem_specialist_spans",
+    }
+
+
+def _specialist_event_files(root: FilePath) -> tuple[list[FilePath], bool]:
+    files = [
+        *root.glob("*/chat/*/trace.jsonl"),
+        *root.glob("*/automation/*/*/events.jsonl"),
+    ]
+    stamped: list[tuple[float, FilePath]] = []
+    for path in files:
+        try:
+            stamped.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    stamped.sort(key=lambda item: item[0], reverse=True)
+    truncated = len(stamped) > _RUN_STATS_MAX_FILES
+    return [path for _mtime, path in stamped[:_RUN_STATS_MAX_FILES]], truncated
+
+
+def collect_subagent_run_stats(
+    names: list[str] | tuple[str, ...], *, force: bool = False
+) -> dict[str, dict[str, Any]]:
+    """Count terminal specialist spans in chat and automation JSONL traces."""
+
+    global _RUN_STATS_CACHE
+    requested = {
+        str(name or "").strip().lower() for name in names if str(name or "").strip()
+    }
+    root = FilePath(config.ARTIFACTS_ROOT).expanduser().resolve()
+    cache_key = str(root)
+    now = time.monotonic()
+    with _RUN_STATS_LOCK:
+        cached = _RUN_STATS_CACHE
+        if (
+            not force
+            and cached is not None
+            and cached[0] > now
+            and cached[1] == cache_key
+            and requested.issubset(cached[2])
+        ):
+            values = cached[2]
+            return {
+                name: dict(values.get(name) or _empty_run_stats()) for name in requested
+            }
+
+    trace_ids: dict[str, set[str]] = {name: set() for name in requested}
+    execution_ids: dict[str, set[str]] = {name: set() for name in requested}
+    latest_marks: dict[str, tuple[str, int, int]] = {
+        name: ("", -_RUN_STATS_MAX_FILES, -1) for name in requested
+    }
+    values = {name: _empty_run_stats() for name in requested}
+    files, truncated = _specialist_event_files(root) if root.is_dir() else ([], False)
+    for file_rank, path in enumerate(files):
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                for line_rank, raw in enumerate(handle):
+                    if "subagent_terminal" not in raw:
+                        continue
+                    try:
+                        record = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    if (
+                        not isinstance(record, Mapping)
+                        or str(record.get("kind") or "") != "subagent_terminal"
+                    ):
+                        continue
+                    name = str(record.get("subagent") or "").strip().lower()
+                    if name not in values:
+                        continue
+                    span_trace = str(
+                        record.get("span_trace_id") or record.get("trace_id") or ""
+                    ).strip()
+                    parent_trace = str(record.get("trace_id") or "").strip()
+                    dispatch_id = str(record.get("dispatch_id") or "").strip()
+                    trace_key = span_trace or f"{path}:{line_rank}"
+                    execution_key = dispatch_id or trace_key
+                    trace_ids[name].add(trace_key)
+                    execution_ids[name].add(execution_key)
+                    mark = (
+                        str(record.get("created_at") or ""),
+                        -file_rank,
+                        line_rank,
+                    )
+                    if mark >= latest_marks[name]:
+                        latest_marks[name] = mark
+                        values[name].update(
+                            {
+                                "last_trace_id": span_trace or parent_trace or None,
+                                "last_parent_trace_id": parent_trace or None,
+                                "last_executed_at": record.get("created_at"),
+                            }
+                        )
+        except OSError:
+            continue
+    for name, item in values.items():
+        item["trace_count"] = len(trace_ids[name])
+        item["execution_count"] = len(execution_ids[name])
+        item["files_scanned"] = len(files)
+        item["truncated"] = truncated
+    with _RUN_STATS_LOCK:
+        _RUN_STATS_CACHE = (
+            now + _RUN_STATS_CACHE_TTL_SECONDS,
+            cache_key,
+            {name: dict(item) for name, item in values.items()},
+        )
+    return {name: dict(item) for name, item in values.items()}
+
+
 def _update_row(
     conn,
     subagent_id: int,
@@ -273,12 +405,13 @@ def list_admin_subagents(
         rows = conn.execute(sql + " ORDER BY id", args).fetchall()
     items = [_row_response(row) for row in rows]
     if include_stats:
+        stats = collect_subagent_run_stats(
+            [str(item.get("name") or "") for item in items]
+        )
         for item in items:
-            item["run_stats"] = {
-                "trace_count": 0,
-                "last_trace_id": None,
-                "collection": "Phase B dispatch 尚未接入",
-            }
+            item["run_stats"] = stats.get(
+                str(item.get("name") or ""), _empty_run_stats()
+            )
     return {"items": items, "total": len(items)}
 
 
@@ -316,10 +449,16 @@ def create_admin_subagent(
 def get_admin_subagent(
     subagent_id: int,
     _admin: AdminUser,
+    include_stats: bool = Query(default=True),
 ):
     with get_conn() as conn:
         _require_schema(conn)
-        return _row_response(_get_row(conn, subagent_id))
+        result = _row_response(_get_row(conn, subagent_id))
+    if include_stats:
+        result["run_stats"] = collect_subagent_run_stats(
+            [str(result.get("name") or "")]
+        ).get(str(result.get("name") or ""), _empty_run_stats())
+    return result
 
 
 @router.patch("/{subagent_id}")

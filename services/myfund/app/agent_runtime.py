@@ -426,6 +426,8 @@ _IMAGE_MIME = {
 #   todo      → 显式非 reason（循环前计划快照）
 #   todo_step → 显式非 reason（仅本轮执行过工具且存在对应计划项时发送）
 #   todo_clear → 显式非 reason（清除已有计划；供编排器/前端协议使用）
+#   answer_delta / answer_reset → 轮询通道中的临时正文，不进入终态 events
+#   answer_stream_fallback → 上游不支持完整 SSE 时的非阻塞降级提示
 EVENT_KINDS = (
     "thinking",
     "tool",
@@ -434,6 +436,9 @@ EVENT_KINDS = (
     "todo",
     "todo_step",
     "todo_clear",
+    "answer_delta",
+    "answer_reset",
+    "answer_stream_fallback",
 )
 EventCallback = Callable[["AgentEvent"], Any]
 TODO_PLAN_SYSTEM = (
@@ -1814,6 +1819,7 @@ def _emit(
     index: int | None = None,
     total: int | None = None,
     duration_ms: int | None = None,
+    metadata: dict[str, Any] | None = None,
     on_event: EventCallback | None = None,
 ) -> None:
     if kind == "thinking":
@@ -1827,6 +1833,7 @@ def _emit(
         index=index,
         total=total,
         duration_ms=duration_ms,
+        metadata=metadata,
     )
     events.append(ev)
     if on_event is None:
@@ -2606,6 +2613,77 @@ async def run_agent(
     completed_tool_rounds = 0
     tool_failure_streaks: dict[str, int] = {}
     disabled_tools: set[str] = set()
+    answer_stream_enabled = bool(
+        role_key == "invest"
+        and isinstance(context, dict)
+        and context.get("_answer_streaming_enabled") is True
+        and on_event is not None
+    )
+    answer_stream_generation = 0
+    active_answer_stream_id = ""
+
+    def _answer_stream_event(kind: str, text: str, **metadata: Any) -> None:
+        _emit(
+            events,
+            kind,
+            text,
+            metadata={
+                "stream_id": active_answer_stream_id,
+                "generation": answer_stream_generation,
+                **metadata,
+            },
+            on_event=on_event,
+        )
+
+    async def _completion(
+        *,
+        tools_payload: list[dict[str, Any]] | None,
+        max_tokens_value: int,
+    ) -> Any:
+        """Use upstream SSE for invest answers, with a same-round terminal fallback."""
+
+        nonlocal answer_stream_generation, active_answer_stream_id
+        completion_kwargs = {
+            "stream": False,
+            "tools": tools_payload,
+            "max_tokens": max_tokens_value,
+            "role": role_key,
+        }
+        if not answer_stream_enabled:
+            return await chat_completion(effective_key, messages, **completion_kwargs)
+
+        answer_stream_generation += 1
+        active_answer_stream_id = f"answer-{answer_stream_generation}"
+        _answer_stream_event("answer_reset", "", reason="new_generation")
+
+        def forward_delta(delta: str) -> None:
+            if delta:
+                _answer_stream_event("answer_delta", delta)
+
+        try:
+            return await chat_completion(
+                effective_key,
+                messages,
+                **completion_kwargs,
+                on_delta=forward_delta,
+            )
+        except LLMError as exc:
+            # Streaming support differs between OpenAI-compatible providers.
+            # Reset any partial draft and preserve the proven non-stream terminal
+            # behavior instead of failing the chat.
+            _answer_stream_event("answer_reset", "", reason="stream_fallback")
+            _answer_stream_event(
+                "answer_stream_fallback",
+                "实时正文不可用，已切换为终态交付",
+                status_code=exc.status_code,
+            )
+            logger.warning(
+                "answer stream unavailable role=%s backend=%s; falling back: %s",
+                role_key,
+                effective_key,
+                exc,
+            )
+            return await chat_completion(effective_key, messages, **completion_kwargs)
 
     def _clean_runtime_answer(value: str) -> str:
         text = str(value or "").strip()
@@ -2831,13 +2909,9 @@ async def run_agent(
                     )
         try:
             resp = await _await_registered(
-                chat_completion(
-                    effective_key,
-                    messages,
-                    stream=False,
-                    tools=None,
-                    max_tokens=final_max_tokens,
-                    role=role_key,
+                _completion(
+                    tools_payload=None,
+                    max_tokens_value=final_max_tokens,
                 ),
                 timeout=final_timeout,
                 context=context,
@@ -3061,13 +3135,9 @@ async def run_agent(
                     )
             try:
                 resp = await _await_registered(
-                    chat_completion(
-                        effective_key,
-                        messages,
-                        stream=False,
-                        tools=tools or None,
-                        max_tokens=round_max_tokens,
-                        role=role_key,
+                    _completion(
+                        tools_payload=tools or None,
+                        max_tokens_value=round_max_tokens,
                     ),
                     timeout=round_timeout,
                     context=context,
@@ -3129,6 +3199,11 @@ async def run_agent(
             last_finish = _normalize_finish_reason(resp.get("finish_reason"))
             raw_tool_calls = resp.get("tool_calls")
             calls = _normalize_tool_calls(raw_tool_calls)
+            if answer_stream_enabled and calls:
+                # Some providers emit short prose before a tool-call delta. It is
+                # process text, not the final answer, so remove it from the live
+                # draft before the tool executes.
+                _answer_stream_event("answer_reset", "", reason="tool_request")
             termination = (
                 PROTOCOL_ERROR
                 if raw_tool_calls and not calls

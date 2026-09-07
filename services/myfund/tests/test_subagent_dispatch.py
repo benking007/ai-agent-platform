@@ -35,7 +35,9 @@ from app.orchestration_core import TokenBudget
 from app.run_workspace import create_run_workspace
 from app.subagent_dispatch import (
     bind_subagent_dispatch_state,
+    dispatch_explicit_subagents,
     dispatch_subagents,
+    parse_explicit_subagent_requests,
     readonly_subagent_tools,
     specialist_dispatch_prompt,
 )
@@ -164,6 +166,85 @@ class SpecialistDispatchTests(unittest.IsolatedAsyncioTestCase):
             self._context(),
         )
         self.assertIsInstance(model_args["_dispatch_context"], dict)
+
+    def test_explicit_parser_handles_case_json_natural_and_errors(self) -> None:
+        configs = {
+            "data_fetcher": _config("data_fetcher"),
+            "news_sentinel": _config("news_sentinel"),
+            "disabled_agent": _config("disabled_agent", enabled=False),
+        }
+        message = (
+            '@DATA_FETCHER {"symbol":"600519.SH"} 核对最新价 '
+            "@news_sentinel 核验今天公告 "
+            "@disabled_agent @missing_agent"
+        )
+        with patch(
+            "app.subagent_dispatch.get_subagent",
+            side_effect=lambda name, **_kwargs: configs.get(name),
+        ):
+            requests = parse_explicit_subagent_requests(message)
+
+        self.assertEqual([item["name"] for item in requests], [
+            "data_fetcher", "news_sentinel", "disabled_agent", "missing_agent",
+        ])
+        self.assertEqual(requests[0]["params"], {"symbol": "600519.SH"})
+        self.assertEqual(requests[0]["instruction"], "核对最新价")
+        self.assertEqual(requests[1]["instruction"], "核验今天公告")
+        self.assertEqual(requests[2]["error_code"], "explicit_subagent_disabled")
+        self.assertEqual(requests[3]["error_code"], "explicit_subagent_not_found")
+
+        with patch(
+            "app.subagent_dispatch.get_subagent",
+            return_value=configs["data_fetcher"],
+        ):
+            invalid = parse_explicit_subagent_requests(
+                '@data_fetcher {"symbol": "600519.SH"'
+            )
+        self.assertEqual(invalid[0]["error_code"], "invalid_explicit_params")
+
+    async def test_explicit_dispatch_forces_all_and_keeps_partial_timeout(self) -> None:
+        configs = {
+            "ok_agent": _config("ok_agent"),
+            "tight_agent": _config("tight_agent", input_quota=1),
+            "slow_agent": _config("slow_agent", timeout=0.01),
+        }
+        observed: list[dict] = []
+
+        async def fake_run(_backend, prompt, **_kwargs):
+            if "slow_agent" in prompt:
+                await asyncio.sleep(0.05)
+            return AgentResult(
+                answer=_answer(),
+                usage={"input_tokens": 20, "output_tokens": 10},
+                tool_calls=["quote_a_realtime"],
+            )
+
+        context = self._context(_specialist_event_callback=observed.append)
+        bind_subagent_dispatch_state(context, usage_target={}, run_single=fake_run)
+        requests = [
+            {"name": "ok_agent", "params": None, "instruction": "核验行情"},
+            {"name": "tight_agent", "params": {"symbol": "600519.SH"}},
+            {"name": "slow_agent", "params": {"symbol": "600519.SH"}},
+        ]
+        with patch(
+            "app.subagent_dispatch.get_subagent",
+            side_effect=lambda name, **_kwargs: configs.get(name),
+        ):
+            results = await dispatch_explicit_subagents(
+                requests, parent_context=context
+            )
+
+        self.assertEqual(results[0]["status"], "success")
+        self.assertEqual(results[1]["status"], "partial")
+        self.assertEqual(results[2]["status"], "partial")
+        self.assertIn(
+            "token_quota_exceeded", {item["code"] for item in results[1]["gaps"]}
+        )
+        self.assertEqual(results[2]["runtime"]["finish_reason"], "hard_timeout")
+        self.assertEqual(
+            len([item for item in observed if item["kind"] == "subagent_terminal"]),
+            3,
+        )
 
     async def test_named_hit_disabled_and_params_schema_rejection(self) -> None:
         configs = {

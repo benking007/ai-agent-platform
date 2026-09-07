@@ -1131,6 +1131,47 @@ html[data-theme='dark'] .logo-domain {
   padding: 8px 32px 28px;
 }
 
+.chat-subagent-mentions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 4px 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.chat-subagent-mentions button {
+  padding: 2px 7px;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.chat-live-answer {
+  position: relative;
+}
+
+.chat-live-answer::after {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: -0.12em;
+  background: var(--primary);
+  content: '';
+  animation: chat-stream-caret 0.8s steps(1) infinite;
+}
+
+@keyframes chat-stream-caret { 50% { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-live-answer::after { animation: none; }
+}
+
 .chat-context-inline {
   width: 100%;
   max-width: 880px;

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 import unittest
 import uuid
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("MYFUND_DB_NAME", "myfund_test")
@@ -18,7 +21,11 @@ from fastapi.testclient import TestClient
 from app.auth import get_current_user
 from app.db import get_conn, init_db, table_columns
 from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
-from app.subagent_admin import router
+from app.subagent_admin import (
+    collect_subagent_run_stats,
+    invalidate_subagent_run_stats_cache,
+    router,
+)
 from app.subagent_registry import (
     AUTOMATION_TOOL_GROUPS,
     get_enabled_subagents,
@@ -49,6 +56,7 @@ class SubagentRegistryTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.app.dependency_overrides.clear()
         invalidate_subagent_registry_cache()
+        invalidate_subagent_run_stats_cache()
 
     def _create(self, name: str | None = None) -> dict:
         response = self.client.post(
@@ -232,6 +240,67 @@ class SubagentRegistryTests(unittest.TestCase):
         self.assertEqual(
             set(fallback[0]["tool_groups_override"]), set(AUTOMATION_TOOL_GROUPS)
         )
+
+    def test_run_stats_count_chat_and_automation_specialist_spans(self) -> None:
+        records = {
+            "chat": [
+                {
+                    "kind": "subagent_terminal",
+                    "subagent": "data_fetcher",
+                    "trace_id": "trace-chat-parent",
+                    "span_trace_id": "trace-data-chat",
+                    "dispatch_id": "dispatch-chat",
+                    "created_at": "2026-09-06T01:00:00Z",
+                },
+                {
+                    "kind": "subagent_terminal",
+                    "subagent": "news_sentinel",
+                    "trace_id": "trace-chat-parent",
+                    "span_trace_id": "trace-news-chat",
+                    "dispatch_id": "dispatch-news",
+                    "created_at": "2026-09-06T02:00:00Z",
+                },
+            ],
+            "automation": [
+                {
+                    "kind": "subagent_terminal",
+                    "subagent": "data_fetcher",
+                    "trace_id": "trace-auto-parent",
+                    "span_trace_id": "trace-data-auto",
+                    "dispatch_id": "dispatch-auto",
+                    "created_at": "2026-09-07T03:00:00Z",
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory(prefix="myfund-subagent-stats-") as temp:
+            root = Path(temp)
+            chat_path = root / "7" / "chat" / "job-1" / "trace.jsonl"
+            auto_path = root / "7" / "automation" / "task-1" / "run-1" / "events.jsonl"
+            chat_path.parent.mkdir(parents=True)
+            auto_path.parent.mkdir(parents=True)
+            chat_path.write_text(
+                "\n".join(json.dumps(item) for item in records["chat"]) + "\n",
+                encoding="utf-8",
+            )
+            auto_path.write_text(
+                "\n".join(json.dumps(item) for item in records["automation"]) + "\n",
+                encoding="utf-8",
+            )
+            with patch("app.subagent_admin.config.ARTIFACTS_ROOT", root):
+                first = collect_subagent_run_stats(["data_fetcher"], force=True)
+                second = collect_subagent_run_stats(["news_sentinel"])
+
+                self.assertEqual(first["data_fetcher"]["trace_count"], 2)
+                self.assertEqual(first["data_fetcher"]["execution_count"], 2)
+                self.assertEqual(
+                    first["data_fetcher"]["last_trace_id"], "trace-data-auto"
+                )
+                self.assertEqual(second["news_sentinel"]["trace_count"], 1)
+
+                listed = self.client.get("/api/admin/subagents?include_stats=true")
+                self.assertEqual(listed.status_code, 200, listed.text)
+                by_name = {item["name"]: item for item in listed.json()["items"]}
+                self.assertEqual(by_name["data_fetcher"]["run_stats"]["trace_count"], 2)
 
 
 if __name__ == "__main__":

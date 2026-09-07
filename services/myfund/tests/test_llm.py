@@ -316,6 +316,72 @@ class TestChatCompletion(unittest.IsolatedAsyncioTestCase):
             chunks = [item async for item in gen]
         self.assertEqual(chunks, ["你", "好"])
 
+    async def test_stream_callback_returns_unified_terminal_payload(self):
+        stream = FakeStreamResp(
+            [
+                'data: {"choices":[{"delta":{"content":"结论"}}]}',
+                'data: {"choices":[{"delta":{"content":"完成"},"finish_reason":"stop"}]}',
+                'data: {"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}',
+                "data: [DONE]",
+            ]
+        )
+
+        class StreamClient:
+            is_closed = False
+
+            def __init__(self):
+                self.body = None
+
+            def stream(self, _method, _url, json=None, **_kwargs):
+                self.body = json
+                return stream
+
+        client = StreamClient()
+        deltas: list[str] = []
+        with (
+            patch.object(llm, "_load_model", return_value=_row()),
+            patch.object(llm, "_client", return_value=client),
+        ):
+            result = await llm.chat_completion(
+                "pro",
+                [{"role": "user", "content": "hi"}],
+                on_delta=deltas.append,
+            )
+
+        self.assertEqual(deltas, ["结论", "完成"])
+        self.assertEqual(result["content"], "结论完成")
+        self.assertEqual(result["finish_reason"], "stop")
+        self.assertEqual(result["usage"]["total_tokens"], 10)
+        self.assertEqual(client.body["stream_options"], {"include_usage": True})
+
+    async def test_stream_callback_rejects_incomplete_terminal_marker(self):
+        stream = FakeStreamResp(
+            [
+                'data: {"choices":[{"delta":{"content":"半截"}}]}',
+                "data: [DONE]",
+            ]
+        )
+
+        class StreamClient:
+            is_closed = False
+
+            def stream(self, _method, _url, **_kwargs):
+                return stream
+
+        with (
+            patch.object(llm, "_load_model", return_value=_row()),
+            patch.object(llm, "_client", return_value=StreamClient()),
+            self.assertRaises(llm.LLMError) as raised,
+        ):
+            await llm.chat_completion(
+                "pro",
+                [{"role": "user", "content": "hi"}],
+                on_delta=lambda _text: None,
+            )
+
+        self.assertEqual(raised.exception.status_code, 502)
+        self.assertIn("终止标记", raised.exception.reason)
+
 
 def _ok_payload(content: str = "ok") -> dict:
     return {

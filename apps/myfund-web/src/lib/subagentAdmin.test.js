@@ -64,6 +64,11 @@ test('subagent admin page wires soft delete, rollback, dry-run preview, and trac
   assert.match(page, /subagentsAdminApi\.rollback\(selected\.id, version, selected\.version\)/);
   assert.match(page, /data-testid="subagent-dry-run-preview"/);
   assert.match(page, /subagentsAdminApi\.traceFile\(ref, path\)/);
+  assert.match(page, /item\.run_stats\?\.trace_count/);
+  assert.match(
+    readFileSync(new URL('../api/client.js', import.meta.url), 'utf8'),
+    /include_disabled=true&include_stats=true/,
+  );
   assert.match(app, /path="\/admin\/subagents"/);
   assert.match(sidebar, /to: '\/admin\/subagents'/);
 });

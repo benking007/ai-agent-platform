@@ -34,6 +34,7 @@ from .agent_harness import (
     AgentRunIdentity,
     AgentRunSpec,
     AgentSurface,
+    bind_agent_run_context,
     execute_async_agent_run,
     subagent_runs_from_events,
 )
@@ -428,6 +429,28 @@ def _compact_partial_summary(
     )
 
 
+def _merge_chat_usage(primary: Any, extra: Any) -> dict[str, int]:
+    """Merge main and explicitly delegated usage without changing old aliases."""
+
+    left = normalize_usage(primary) or {}
+    right = normalize_usage(extra) or {}
+    merged = {
+        key: max(0, int(left.get(key) or 0)) + max(0, int(right.get(key) or 0))
+        for key in (
+            "input_tokens",
+            "output_tokens",
+            "cached_input_tokens",
+            "prompt_cache_miss_tokens",
+        )
+    }
+    merged["prompt_tokens"] = merged["input_tokens"]
+    merged["completion_tokens"] = merged["output_tokens"]
+    merged["cached_tokens"] = merged["cached_input_tokens"]
+    merged["prompt_cache_hit_tokens"] = merged["cached_input_tokens"]
+    merged["total_tokens"] = merged["input_tokens"] + merged["output_tokens"]
+    return merged
+
+
 def _try_acquire_user_chat_slot(
     user_id: int, max_concurrent_jobs: int | None = None
 ) -> bool:
@@ -566,6 +589,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     trace_id: str = "",
     trace_writer: ChatTraceWriter | None = None,
     resume_state: dict[str, Any] | None = None,
+    explicit_subagents: list[dict[str, Any]] | None = None,
 ) -> JobOutcome:
     from .agent_orchestrator import (
         run_deep_research,
@@ -749,9 +773,12 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     _append_log(handle.log_path, f"prompt: {_safe_prompt_for_log(prompt)}")
 
     streamed_events: list[dict] = []
+    event_seq = 0
 
     def on_event(ev: AgentEvent) -> None:
-        seq = len(streamed_events) + 1
+        nonlocal event_seq
+        event_seq += 1
+        seq = event_seq
         if hasattr(ev, "seq") and ev.seq is None:
             ev.seq = seq
         payload = ev.as_dict() if hasattr(ev, "as_dict") else dict(ev or {})
@@ -762,10 +789,13 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             # terminal interaction is always the answer summary below.
             payload["kind"] = "thinking"
             payload.setdefault("label", "执行降级")
-        streamed_events.append(payload)
+        live_only = payload.get("kind") in {"answer_delta", "answer_reset"}
+        if not live_only:
+            streamed_events.append(payload)
         handle.events.append(dict(payload))
-        _write_event_lines(handle.log_path, payload)
-        trace_writer.record_event(payload)
+        if not live_only:
+            _write_event_lines(handle.log_path, payload)
+            trace_writer.record_event(payload)
         if execution_mode is not AgentExecutionMode.SINGLE and payload.get("kind") in {
             "child_started",
             "child_complete",
@@ -799,6 +829,9 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     orchestration_summary: dict[str, Any] | None = None
     last_error = ""
     attempts_run = 0
+    explicit_results: list[dict[str, Any]] = []
+    explicit_usage: dict[str, int] = {}
+    explicit_material = ""
     attempted_tools: list[str] = [
         str(item.get("tool") or "") for item in resume_observations if item.get("tool")
     ]
@@ -825,6 +858,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 "_trace_tool_call": trace_writer.record_tool_call,
                 "_trace_writer": trace_writer,
                 "_specialist_event_callback": on_event,
+                "_answer_streaming_enabled": True,
             }
             if resume_observations:
                 ctx["_resume_tool_observations"] = resume_observations
@@ -833,13 +867,53 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 ctx["user_id"] = user_id
             if effective_mode != AgentExecutionMode.SINGLE.value:
                 ctx["_child_complete_events_enabled"] = True
+            if explicit_subagents and not explicit_results:
+                from .subagent_dispatch import (
+                    bind_subagent_dispatch_state,
+                    dispatch_explicit_subagents,
+                )
+
+                explicit_context = dict(ctx)
+                bind_agent_run_context(explicit_context, run_identity)
+                explicit_context["_agent_role"] = "invest"
+                explicit_context["_dispatch_user_prompt"] = message
+                explicit_context["_dispatch_parent_backend"] = runtime_key
+                bind_subagent_dispatch_state(
+                    explicit_context, usage_target=explicit_usage
+                )
+                explicit_results = await dispatch_explicit_subagents(
+                    explicit_subagents,
+                    parent_context=explicit_context,
+                )
+                explicit_material = (
+                    "以下是用户通过 @ 语法强制点名、已先行执行的专职子代理材料。"
+                    "逐项核验后继续由主代理成稿；不得再次派发这些同名代理；"
+                    "partial/failed 只披露缺口，不得中断回答：\n"
+                    + json.dumps(explicit_results, ensure_ascii=False, default=str)
+                )
+                for item in explicit_results:
+                    summary = str(item.get("summary") or "").strip()
+                    if summary:
+                        on_event(
+                            AgentEvent(
+                                kind="answer_delta",
+                                text=(
+                                    f"{item.get('subagent') or 'subagent'}："
+                                    f"{summary[:500]}\n\n"
+                                ),
+                                metadata={"source": "specialist_summary"},
+                            )
+                        )
+            attempt_prompt = (
+                f"{prompt}\n\n{explicit_material}" if explicit_material else prompt
+            )
             # 主流程可完整使用 600s；仅当 runtime 进入最终化时，才使用额外一次
             # 独立收尾窗口。共享 harness 负责三类执行模式的统一分派和事件关联。
             attempt_timeout = max(0.001, final_deadline - time.monotonic())
             harness_result = await execute_async_agent_run(
                 AgentRunSpec(
                     identity=run_identity,
-                    prompt=prompt,
+                    prompt=attempt_prompt,
                     persona=persona,
                     symbols=symbols,
                     image_paths=image_paths,
@@ -919,6 +993,9 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             break
         await asyncio.sleep(min(float(backoff), remaining))
         backoff *= 2
+
+    if result is not None and explicit_usage:
+        result.usage = _merge_chat_usage(result.usage, explicit_usage)
 
     if (
         effective_mode != AgentExecutionMode.SINGLE.value
@@ -1075,6 +1152,7 @@ def start_chat_job(
     shadow_request_text: Optional[str] = None,
     research_decision: AdaptiveResearchDecision | None = None,
     resume_state: dict[str, Any] | None = None,
+    explicit_subagents: list[dict[str, Any]] | None = None,
 ) -> dict:
     """注册进程内 agent 协程，立即返回 {job_id, log_path, model}。"""
     from .jobs import (
@@ -1133,6 +1211,7 @@ def start_chat_job(
                     research_decision=research_decision,
                     trace_id=trace_id,
                     trace_writer=trace_writer,
+                    explicit_subagents=explicit_subagents,
                     resume_state=resume_state,
                 )
             except Exception as exc:  # terminal answer is mandatory
@@ -1811,6 +1890,26 @@ def chat_upload_file(
     return FileResponse(path, filename=path.name)
 
 
+@router.get("/api/chat/subagents")
+def chat_enabled_subagents(user: dict = Depends(get_current_user)):
+    """Expose the enabled invest-chat mention names without admin-only config."""
+
+    del user
+    from .subagent_registry import get_enabled_subagents
+
+    return {
+        "items": [
+            {
+                "name": str(item.get("name") or ""),
+                "display_name": str(item.get("display_name") or ""),
+                "description": str(item.get("description") or ""),
+            }
+            for item in get_enabled_subagents()
+            if item.get("name")
+        ]
+    }
+
+
 @router.post("/api/chat", status_code=202)
 async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     """发起快速诊断（进程内 agent，立即返回 job id / 日志路径 / session_id）。"""
@@ -1833,6 +1932,9 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     stored_message, has_image = apply_attachments(seed_message, att_payload, user["id"])
     stored_message, command_marker = parse_auto_command(stored_message)
     auto_task = command_marker == "auto"
+    from .subagent_dispatch import parse_explicit_subagent_requests
+
+    explicit_subagents = parse_explicit_subagent_requests(stored_message)
     if not has_image:
         has_image = attachments_have_image(att_payload, user["id"])
     symbols_s = ",".join(body.symbols) if body.symbols else None
@@ -1935,6 +2037,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         "auto_task": auto_task,
         "shadow_request_text": stored_message,
         "research_decision": research_decision,
+        "explicit_subagents": explicit_subagents or None,
     }
     if body.auto_meta is not None:
         diagnosis_kwargs["auto_meta"] = body.auto_meta
@@ -2417,6 +2520,17 @@ async def chat_job_status(
         "answer": display_answer,
         "events": events,
     }
+    if status == "running":
+        answer_stream = _answer_stream_from_events(events)
+        if answer_stream["started"]:
+            payload.update(
+                {
+                    "answer_so_far": answer_stream["answer_so_far"],
+                    "answer_delta_seq": answer_stream["answer_delta_seq"],
+                    "answer_generation": answer_stream["answer_generation"],
+                    "answer_streaming": True,
+                }
+            )
     if terminal_partial:
         payload["partial"] = True
     if terminal_error:
@@ -2854,6 +2968,9 @@ def _is_reason_event(ev: dict) -> bool:
         "todo_clear",
         "denied",
         "answer",
+        "answer_delta",
+        "answer_reset",
+        "answer_stream_fallback",
         "error",
     ):
         return False
@@ -2892,9 +3009,14 @@ def _merge_reason_event(prev: dict, ev: dict) -> dict:
 
 
 def _upsert_activity_event(events: list, ev: dict) -> None:
-    if not isinstance(ev, dict) or _is_placeholder_event(ev):
+    if not isinstance(ev, dict):
         return
     kind = str(ev.get("kind") or ev.get("type") or "")
+    if kind in {"answer_delta", "answer_reset"}:
+        events.append(ev)
+        return
+    if _is_placeholder_event(ev):
+        return
     if kind == "answer":
         return
     last = events[-1] if events else None
@@ -2919,6 +3041,48 @@ def _compact_activity_events(events) -> list:
         else:
             out.append(ev)
     return out
+
+
+def _answer_stream_from_events(events: Any) -> dict[str, Any]:
+    """Fold ordered delta/reset events into an additive running-status snapshot."""
+
+    answer = ""
+    last_seq = 0
+    generation = 0
+    started = False
+    seen: set[tuple[Any, ...]] = set()
+    for event in events if isinstance(events, list) else []:
+        if not isinstance(event, dict):
+            continue
+        kind = str(event.get("kind") or event.get("type") or "")
+        if kind not in {"answer_delta", "answer_reset"}:
+            continue
+        seq = event.get("seq")
+        key = (
+            seq if isinstance(seq, int) else None,
+            kind,
+            event.get("stream_id"),
+            event.get("text"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        started = True
+        try:
+            last_seq = max(last_seq, int(seq or 0))
+            generation = max(generation, int(event.get("generation") or 0))
+        except (TypeError, ValueError, OverflowError):
+            pass
+        if kind == "answer_reset":
+            answer = ""
+        else:
+            answer += str(event.get("text") or "")
+    return {
+        "started": started,
+        "answer_so_far": answer,
+        "answer_delta_seq": last_seq,
+        "answer_generation": generation,
+    }
 
 
 def _normalize_research_shadow(value: Any) -> Optional[dict]:
