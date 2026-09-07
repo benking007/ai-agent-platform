@@ -17,6 +17,7 @@ const Artifacts = lazy(() => import('./pages/Artifacts.jsx'));
 const TemplatesAdmin = lazy(() => import('./pages/TemplatesAdmin.jsx'));
 const ModelsAdmin = lazy(() => import('./pages/ModelsAdmin.jsx'));
 const SubagentsAdmin = lazy(() => import('./pages/SubagentsAdmin.jsx'));
+const FactorsAdmin = lazy(() => import('./pages/FactorsAdmin.jsx'));
 const AutomationAdmin = lazy(() => import('./pages/AutomationAdmin.jsx'));
 const AutomationEngineAdmin = lazy(() => import('./pages/AutomationEngineAdmin.jsx'));
 const ChatGateAdmin = lazy(() => import('./pages/ChatGateAdmin.jsx'));
@@ -142,6 +143,14 @@ export default function App() {
         element={
           <RequireAuth>
             <SubagentsAdmin />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/factors"
+        element={
+          <RequireAuth>
+            <FactorsAdmin />
           </RequireAuth>
         }
       />

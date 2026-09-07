@@ -11,7 +11,7 @@ describe('assistant trace UI contract', () => {
     assert.match(component, /className={`msg-trace-row msg-trace-enter is-\$\{stepState\}`}/);
     assert.match(component, /data-trace-category=\{category\}/);
     assert.doesNotMatch(component, /trace-op-payload|opRowPayload|formatCompactParams/);
-    assert.match(styles, /grid-template-columns: auto auto minmax\(0, 1fr\) auto auto/);
+    assert.match(styles, /\.msg-trace-row\s*\{[\s\S]*?display: flex;/);
     assert.doesNotMatch(styles, /msg-trace-op-payload|msg-trace-op-params/);
   });
 

@@ -572,6 +572,19 @@ export const subagentsAdminApi = {
   ),
 };
 
+// 可消费因子目录只读接口；列表与详情均由后端校验 admin 权限。
+export const factorsApi = {
+  list: ({ source, type, enabled } = {}) => {
+    const params = new URLSearchParams();
+    if (source) params.set('source', String(source));
+    if (type) params.set('type', String(type));
+    if (enabled != null) params.set('enabled', String(Boolean(enabled)));
+    const query = params.toString();
+    return api.get(`/admin/factors${query ? `?${query}` : ''}`);
+  },
+  detail: (factorKey) => api.get(`/admin/factors/${encodeURIComponent(factorKey)}`),
+};
+
 // 分析框架指南管理接口；所有操作由后端校验 admin 权限。
 export const guidesFilesApi = {
   list: () => api.get('/admin/guides-files'),

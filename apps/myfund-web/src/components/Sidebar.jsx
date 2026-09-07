@@ -92,6 +92,17 @@ function IconFileText() {
   );
 }
 
+function IconFactors() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <circle cx="4" cy="4" r="1.5" />
+      <circle cx="12" cy="4" r="1.5" />
+      <circle cx="8" cy="12" r="1.5" />
+      <path d="M5.4 4.7l1.8 5.7M10.6 4.7l-1.8 5.7M5.5 4h5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function IconSearch() {
   return (
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6">
@@ -130,6 +141,7 @@ const NAV_ITEMS = [
   { to: '/admin/harness', labelKey: 'nav.harnessConfig', icon: <IconCpu />, adminOnly: true, section: 'admin' },
   { to: '/admin/models', labelKey: 'nav.models', icon: <IconCpu />, adminOnly: true, section: 'admin' },
   { to: '/admin/subagents', labelKey: 'nav.subagents', icon: <IconCpu />, adminOnly: true, section: 'admin' },
+  { to: '/admin/factors', labelKey: 'nav.factors', icon: <IconFactors />, adminOnly: true, section: 'admin' },
   { to: '/admin/agents-files', labelKey: 'nav.agentsFiles', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/hard-rules', labelKey: 'nav.hardRules', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/index-files', labelKey: 'nav.indexFiles', icon: <IconFileText />, adminOnly: true, section: 'admin' },
