@@ -187,9 +187,6 @@ _TOOL_FAILURE_MARKERS = (
     "抓取失败",
     "上游不可达",
     "暂不可用",
-    "未找到搜索结果",
-    "查询结果为空",
-    "无数据",
 )
 _MARKDOWN_HEADING_RE = re.compile(r"(?m)^\s*#")
 _PLAN_TEXT_RE = re.compile(
@@ -259,15 +256,46 @@ def _result_matches_any(text: str, markers: tuple[str, ...]) -> bool:
     return any(m in (text or "") for m in markers)
 
 
-def _tool_result_failed(text: str) -> bool:
-    """工具错误、超时及语义空载荷统一计入该工具的连续失败。"""
+def _is_document_tool_result(value: str) -> bool:
+    return len(value) > 400 or bool(_MARKDOWN_HEADING_RE.search(value))
+
+
+def _has_explicit_tool_failure_prefix(value: str) -> bool:
+    prefixes = (*_TOOL_FAILURE_MARKERS, "fin-data 上游不可达")
+    for prefix in prefixes:
+        if not value.startswith(prefix):
+            continue
+        suffix = value[len(prefix) : len(prefix) + 1]
+        if not suffix or suffix.isspace() or suffix in ":：（(":
+            return True
+    return value.startswith("[工具超时]")
+
+
+def _tool_result_empty(text: str) -> bool:
+    """识别短文本业务空结果；长正文中的同名词不算空载荷。"""
     value = str(text or "").strip()
-    if not value or _result_matches_any(value, _TOOL_FAILURE_MARKERS):
+    if not value or _is_document_tool_result(value):
+        return False
+    try:
+        json.loads(value)
+    except (TypeError, ValueError):
+        return _result_matches_any(value, EMPTY_RESULT_MARKERS)
+    return False
+
+
+def _tool_result_failed(text: str) -> bool:
+    """识别硬失败；业务空结果与正文回显不计入连续失败。"""
+    value = str(text or "").strip()
+    if not value:
         return True
     try:
         payload = json.loads(value)
     except (TypeError, ValueError):
-        return False
+        if _is_document_tool_result(value):
+            return _has_explicit_tool_failure_prefix(value)
+        return _result_matches_any(value, _TOOL_FAILURE_MARKERS)
+    if _result_matches_any(value, _TOOL_FAILURE_MARKERS):
+        return True
     if payload in (None, [], {}):
         return True
     if isinstance(payload, dict):
@@ -316,18 +344,27 @@ def build_deterministic_chat_summary(
         for label, text in tool_events
         if text and not text.startswith("[工具跳过]") and _tool_result_failed(text)
     ]
+    empty_events = [
+        (label, text)
+        for label, text in tool_events
+        if text
+        and not text.startswith("[工具跳过]")
+        and not _tool_result_failed(text)
+        and _tool_result_empty(text)
+    ]
     materials = [
         f"{label}：{text[:220]}"
         for label, text in tool_events
         if text
         and not _tool_result_failed(text)
+        and not _tool_result_empty(text)
         and text != DEDUP_PLACEHOLDER
         and not text.startswith("[工具跳过]")
     ][-3:]
     call_names = [str(name) for name in tool_calls or [] if str(name)]
     call_count = len(tool_events) if tool_events else len(call_names)
     unique_names = list(dict.fromkeys(call_names or [label for label, _ in tool_events]))
-    failure_count = len(failed_events)
+    unavailable_count = len(failed_events) + len(empty_events)
 
     target = re.sub(r"\s+", " ", str(user_prompt or "")).strip()
     target = re.sub(r"\[图片附件[:：]\s*[^\]\n]+\]", "[图片附件]", target)
@@ -364,7 +401,7 @@ def build_deterministic_chat_summary(
         "",
         "## 执行情况",
         f"- 总耗时：{elapsed_text}；Agent 尝试：{attempts_text} 次。",
-        f"- 工具调用：{call_count} 次；失败或空结果：{failure_count} 次。",
+        f"- 工具调用：{call_count} 次；失败或空结果：{unavailable_count} 次。",
         (
             f"- 涉及工具：{', '.join(unique_names)[:300]}。"
             if unique_names
@@ -3672,7 +3709,7 @@ async def run_agent(
                 non_empty_previews = [
                     p
                     for p in result_previews
-                    if not _result_matches_any(p, EMPTY_RESULT_MARKERS)
+                    if not _tool_result_empty(p)
                 ]
                 if result_previews and all(
                     _result_matches_any(p, UPSTREAM_DOWN_MARKERS)

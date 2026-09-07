@@ -39,12 +39,14 @@ from app.agent_runtime import (  # noqa: E402
     _emit_todo_step,
     _encode_image_part,
     _run_handler,
+    _tool_result_empty,
+    _tool_result_failed,
     _tools_payload,
     extract_image_paths,
     run_agent,
     run_agent_sync,
 )
-from app.agent_tools import TOOL_REGISTRY  # noqa: E402
+from app.agent_tools import TOOL_REGISTRY, invoke_tool  # noqa: E402
 from app.automation_policy import (  # noqa: E402
     AUTOMATION_CHILD_DENIED_TOOLS,
     filter_executor_tools,
@@ -144,6 +146,40 @@ class TestEventKinds(unittest.TestCase):
         _emit_todo_step(events, items, 3)
         _emit_todo_step(events, items, 4)
         self.assertEqual([(ev.index, ev.total) for ev in events], [(1, 3), (3, 3)])
+
+
+class TestToolResultClassification(unittest.IsolatedAsyncioTestCase):
+    async def test_analysis_guides_are_not_hard_failures(self):
+        guides = {
+            guide: await invoke_tool("load_analysis_guide", {"guide": guide})
+            for guide in TOOL_REGISTRY["load_analysis_guide"]
+            .schema["parameters"]["properties"]["guide"]["enum"]
+        }
+
+        self.assertGreater(len(guides["macro"]), 400)
+        self.assertIn("无数据", guides["macro"])
+        self.assertGreater(len(guides["stock"]), 400)
+        for guide, text in guides.items():
+            self.assertFalse(_tool_result_failed(text), guide)
+            self.assertFalse(_tool_result_empty(text), guide)
+
+    def test_hard_failure_empty_result_and_document_rules(self):
+        self.assertTrue(_tool_result_failed("工具执行失败: upstream reset"))
+        self.assertFalse(_tool_result_failed("未找到搜索结果"))
+        self.assertTrue(_tool_result_empty("未找到搜索结果"))
+
+        self.assertTrue(_tool_result_failed(json.dumps({"error": "x"})))
+        self.assertTrue(_tool_result_failed(json.dumps({"ok": False})))
+        self.assertTrue(_tool_result_failed(json.dumps({"data": []})))
+
+        markdown = "# 数据源降级说明\n\n" + "失败与无数据均需披露。" * 50
+        self.assertGreater(len(markdown), 400)
+        self.assertFalse(_tool_result_failed(markdown))
+        self.assertFalse(_tool_result_empty(markdown))
+
+        long_error = "搜索失败: upstream reset\n" + "trace line\n" * 50
+        self.assertGreater(len(long_error), 400)
+        self.assertTrue(_tool_result_failed(long_error))
 
 
 class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
@@ -512,6 +548,98 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             any(event.kind == "tool" and "工具跳过" in event.text for event in result.events)
         )
+
+    async def test_empty_text_results_do_not_increment_hard_failure_streak(self):
+        queue = [
+            _tool_resp(
+                "web_search",
+                '{"query":"美国 CPI"}',
+                "继续换词搜索",
+                f"call_empty_{index}",
+            )
+            for index in range(1, 7)
+        ]
+        queue.append(_answer_resp("## 结论\n多次搜索无命中，已基于现有材料收尾。"))
+        handler_calls = 0
+        traces = []
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            return queue.pop(0)
+
+        async def empty_handler(*_args, **_kwargs):
+            nonlocal handler_calls
+            handler_calls += 1
+            return "未找到搜索结果", None
+
+        context = {
+            "_hard_deadline_monotonic": time.monotonic() + 2,
+            "_final_deadline_monotonic": time.monotonic() + 3,
+            "_tool_timeout_sec": 120,
+            "_trace_tool_call": lambda **payload: traces.append(payload),
+        }
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch("app.agent_runtime._run_handler", side_effect=empty_handler),
+        ):
+            result = await run_agent(
+                "pro",
+                "分析美国 CPI",
+                role="invest",
+                max_iter=10,
+                tools_allowlist=["web_search"],
+                context=context,
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(handler_calls, 6)
+        self.assertEqual([trace["status"] for trace in traces], ["completed"] * 6)
+        tool_events = [event for event in result.events if event.kind == "tool"]
+        self.assertEqual([event.status for event in tool_events], ["completed"] * 6)
+        self.assertFalse(any("工具跳过" in event.text for event in tool_events))
+
+    async def test_macro_guide_is_completed_in_trace_and_event(self):
+        queue = [
+            _tool_resp(
+                "load_analysis_guide",
+                '{"guide":"macro"}',
+                "先读宏观框架",
+                "call_macro_guide",
+            ),
+            _answer_resp("## 结论\n宏观框架读取成功。"),
+        ]
+        traces = []
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            return queue.pop(0)
+
+        context = {
+            "_hard_deadline_monotonic": time.monotonic() + 2,
+            "_final_deadline_monotonic": time.monotonic() + 3,
+            "_tool_timeout_sec": 120,
+            "_trace_tool_call": lambda **payload: traces.append(payload),
+        }
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+        ):
+            result = await run_agent(
+                "pro",
+                "分析美国 CPI",
+                role="invest",
+                max_iter=2,
+                tools_allowlist=["load_analysis_guide"],
+                context=context,
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(len(traces), 1)
+        self.assertEqual(traces[0]["status"], "completed")
+        self.assertGreater(len(traces[0]["output"]), 400)
+        self.assertIn("无数据", traces[0]["output"])
+        tool_events = [event for event in result.events if event.kind == "tool"]
+        self.assertEqual(len(tool_events), 1)
+        self.assertEqual(tool_events[0].status, "completed")
 
     async def test_wall_clock_expiry_gets_independent_finalization_call(self):
         queue = [
