@@ -14,7 +14,8 @@ Creator（任务构建）与执行链路逐项对比，结合实证案例定位�
 （含验收标准与优先级），作为后续改造的输入。
 
 范围：myfund 自动化任务从「用户自然语言 → 可重复执行任务」的**创建期（Creator）**与
-**执行期（编排 + 动态任务契约）**。不包含 chat 会话链路（除共享缺陷旁证）、不包含 fin-data 上游修复本身。
+**执行期（编排 + 动态任务契约）**。不包含 chat 会话链路（除共享缺陷旁证与 **F1 新闻双源约束**——
+该约束为跨 automation/chat 的行为约定，属范围例外）、不包含 fin-data 上游修复本身。
 
 ---
 
@@ -260,11 +261,36 @@ AGENTS.creator.md 改版（114 行新版模板）落地后新建两个任务，c
 
 ---
 
+### F. 跨链路通用约束（automation + chat 共享）
+
+#### F1 新闻/资讯类双源硬约束：内部源优先 + web 搜索必须（P0，用户 2026-09-06 确立）
+- 现状/实证：run 864（task 76 金银快讯）child 白名单含 `news`（自带停滞探测与网页切换）与
+  `web_search`/`web_fetch`（automation_config tool_groups 全开），但 child 按
+  AUTOMATION_CHILD_SYSTEM_PROMPT 引导走 `fin_data_catalog → fin_data_query` 直查底层端点，
+  ths_flash 停滞时得到空结果即写"当日无"收尾，**内置 web 兜底全程未触发**；chat 侧 executor 虽有
+  "先换源"降级阶梯但非强制。用户据此确立：资讯/快讯/新闻/消息类取数，无论 automation 还是普通 chat，
+  都必须"内部数据源新闻优先 + web_search 新闻源补充"。
+- 期望（约束语义）：
+  ① 先查内部新闻源（ths_flash / aspd 7×24 等 fin-data 源），内部源结果优先采用；
+  ② **无论内部源是否有结果，都必须再执行一次 web_search 补充当日外部新闻**——web 为强制项，非内部源
+     空时的可选兜底；
+  ③ 双源结果都入产物并标注来源与口径（内部源 vs web，含日期）；内部源停滞/为空时，web 是唯一事实来源；
+     禁止仅凭内部源空结果写"当日无"，禁止"当日无"不带任何搜索证据；
+  ④ 适用面：automation child、chat executor（含资讯类问答）、news 工具层与 gate 验收统一口径。
+- 验收：克隆 run 864 场景（ths_flash 停更）重跑——child 至少一次 web_search，报告含当日外部新闻来源；
+  chat 发"今天金银有什么新闻"类问题——回复含 web 当日来源，不只回内部库旧闻。
+- 涉及：`app/agent_prompts.py`（AUTOMATION_CHILD_SYSTEM_PROMPT + chat executor/研究模式提示词，
+  工具路由与强制项措辞）；`app/automation_policy.py`（gate：新闻类 required_dimension 的结论若含
+  "无/当日无"且证据中无任何 web_search/web 来源 → 判 retryable 缺口）；`app/agent_tools.py` news
+  停滞切换（可选服务端强制，agent 无感）；chat 侧 executor 降级阶梯升级为强制（可选）。
+- 定位：与 D2（数据源备用告警）互补——D2 治源（自动切备用+告警），F1 治 agent 行为（双源必须，
+  不依赖单一源健康度）。
+
 ## 6. 分期路线（建议）
 
 | 期 | 内容 | 预估 | 依赖 |
 |---|---|---|---|
-| P0 止血 | A1 解析容错、A2 词表补盲与"不确定不给维度"、A3 AGENTS.creator.md 重写、A4 质量门槛、A7 creator 模型选型、B1 当日语义、C1 gate 终局、C2 预算预留、C3 终态上浮、D1 新鲜度校验 | 3–5 工作日 | 无（A3 已落地但单独无效，须配 A1/A7；A1/A2 小改） |
+| P0 止血 | A1 解析容错、A2 词表补盲与"不确定不给维度"、A3 AGENTS.creator.md 重写、A4 质量门槛、A7 creator 模型选型、B1 当日语义、C1 gate 终局、C2 预算预留、C3 终态上浮、D1 新鲜度校验、F1 新闻双源约束 | 3–5 工作日 | 无（A3 已落地但单独无效，须配 A1/A7；A1/A2 小改） |
 | P1 质量 | A5 推断元数据回流、D2 数据源备用告警、D3 通知配置、E1 creator 指标 | 1–1.5 周 | P0 的 A4 基础 |
 | P2 演进 | A6 定义版本化、B2 动态提示词引擎、E2 反馈闭环 | 待 P0/P1 验证后评估 | B2 依赖 E2 数据与 C2 预算分层 |
 
@@ -273,7 +299,8 @@ AGENTS.creator.md 改版（114 行新版模板）落地后新建两个任务，c
 2. task.json data_requirements 含"当日新闻 + 时间窗"验收项（B1/D1）；
 3. 运行日新闻源停滞时：产物明说"当日无 + 搜索依据"，不把 8 月旧闻当 9 月结论（B1/D1）；
 4. run 终态如实标记（emergency/partial 上浮），不再出现 success 掩盖（C3）；
-5. token 消耗不触发 emergency 成稿（C2），且整体较 run 861 有量级下降（C1）。
+5. token 消耗不触发 emergency 成稿（C2），且整体较 run 861 有量级下降（C1）；
+6. 新闻源停滞时 child 至少一次 web_search，产物含当日外部新闻来源（F1 双源约束）。
 
 ---
 
