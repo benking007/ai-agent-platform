@@ -1,0 +1,830 @@
+"""Tushare 因子库 L1：目录文件、值缓存、分页与日更回退。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import threading
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from datetime import time as dt_time
+from pathlib import Path
+from typing import Any
+
+import clients.tushare_client_pool as _pool
+from core._timeutil import BJ_TZ
+from core.db_config import is_mysql
+from core.db_connection import get_connection
+
+FACTOR_CATALOG_PATH = Path(__file__).resolve().parent / "tushare_factor_catalog.json"
+CATALOG_MAX_AGE_SECONDS = 7 * 24 * 3600
+TUSHARE_MAX_ROWS = 6000
+TUSHARE_TS_CODE_BATCH = 2000
+MAX_RATE_LIMIT_RETRIES = 3
+
+_FACTOR_COLUMNS = ("factor_name", "ts_code", "trade_date", "factor_value")
+_RATE_LIMIT_MARKERS = (
+    "429",
+    "403",
+    "rate limit",
+    "too many requests",
+    "频率",
+    "频限",
+    "频次",
+    "每分钟",
+    "访问太频繁",
+)
+
+
+class FactorError(RuntimeError):
+    """可安全映射为结构化 HTTP 错误的因子服务异常。"""
+
+    def __init__(self, code: str, message: str, *, status_code: int = 503):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+
+
+class TushareRateLimitError(FactorError):
+    def __init__(self, message: str):
+        super().__init__("tushare_rate_limit", message, status_code=503)
+
+
+def _is_rate_limit_error(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    return any(marker in message for marker in _RATE_LIMIT_MARKERS)
+
+
+def _records(value: Any) -> list[dict[str, Any]]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [dict(row) for row in value]
+    if hasattr(value, "to_dict"):
+        return [dict(row) for row in value.to_dict(orient="records")]
+    return [dict(row) for row in value]
+
+
+def _call_with_retry(
+    api_name: str,
+    *,
+    call_fn: Callable[..., Any] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    max_retries: int = MAX_RATE_LIMIT_RETRIES,
+    **kwargs: Any,
+) -> Any:
+    """绕过进程 TTL 缓存调用 Tushare，并仅对频限类错误退避重试。"""
+    for retry_index in range(max_retries + 1):
+        try:
+            caller = call_fn or _pool.call
+            return caller(api_name, ttl=0, **kwargs)
+        except Exception as exc:
+            if not _is_rate_limit_error(exc):
+                raise FactorError(
+                    "tushare_upstream_error",
+                    f"Tushare {api_name} 调用失败：{exc}",
+                ) from exc
+            if retry_index >= max_retries:
+                raise TushareRateLimitError(
+                    f"Tushare {api_name} 频限，退避重试 {max_retries} 次后仍失败"
+                ) from exc
+            sleep_fn(0.25 * (2**retry_index))
+    raise AssertionError("unreachable")
+
+
+@dataclass(frozen=True)
+class CatalogSnapshot:
+    items: list[dict[str, Any]]
+    synced_at: str
+    refreshed: bool
+
+
+class FactorCatalog:
+    """以 JSON 文件持久化 Tushare 目录；文件 mtime 是低频缓存时间。"""
+
+    def __init__(
+        self,
+        path: str | Path = FACTOR_CATALOG_PATH,
+        *,
+        max_age_seconds: int = CATALOG_MAX_AGE_SECONDS,
+        call_fn: Callable[..., Any] | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        now_fn: Callable[[], float] = time.time,
+    ) -> None:
+        self.path = Path(path)
+        self.max_age_seconds = max(0, int(max_age_seconds))
+        self.call_fn = call_fn
+        self.sleep_fn = sleep_fn
+        self.now_fn = now_fn
+        self._lock = threading.RLock()
+
+    def _synced_at(self) -> str:
+        mtime = self.path.stat().st_mtime
+        return datetime.fromtimestamp(mtime, BJ_TZ).isoformat(timespec="seconds")
+
+    def is_fresh(self) -> bool:
+        try:
+            age = self.now_fn() - self.path.stat().st_mtime
+        except OSError:
+            return False
+        return age <= self.max_age_seconds
+
+    def _read_unlocked(self) -> list[dict[str, Any]]:
+        try:
+            payload = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise FactorError(
+                "factor_catalog_unavailable",
+                f"因子目录不存在：{self.path}",
+            ) from exc
+        except (OSError, json.JSONDecodeError) as exc:
+            raise FactorError(
+                "factor_catalog_invalid",
+                f"因子目录无法读取：{exc}",
+            ) from exc
+        if not isinstance(payload, list):
+            raise FactorError(
+                "factor_catalog_invalid", "因子目录根节点必须是 JSON 数组"
+            )
+        items: list[dict[str, Any]] = []
+        for raw in payload:
+            if (
+                not isinstance(raw, dict)
+                or not str(raw.get("factor_name") or "").strip()
+            ):
+                raise FactorError(
+                    "factor_catalog_invalid", "因子目录含缺失 factor_name 的条目"
+                )
+            items.append(
+                {
+                    "factor_name": str(raw["factor_name"]).strip(),
+                    "factor_type": str(raw.get("factor_type") or "").strip(),
+                    "factor_desc": str(raw.get("factor_desc") or ""),
+                    "enabled": bool(raw.get("enabled", True)),
+                }
+            )
+        return items
+
+    def read_local(self) -> CatalogSnapshot:
+        """只读本地目录，即使陈旧也不隐式访问上游。"""
+        with self._lock:
+            items = self._read_unlocked()
+            return CatalogSnapshot(items, self._synced_at(), False)
+
+    def load(self, *, factor_type: str | None = None) -> CatalogSnapshot:
+        """新鲜文件直接读；缺失或超过七天则同步全量目录。"""
+        snapshot = self.read_local() if self.is_fresh() else self.refresh()
+        if factor_type:
+            wanted = factor_type.casefold()
+            items = [
+                item
+                for item in snapshot.items
+                if item["factor_type"].casefold() == wanted
+            ]
+            return CatalogSnapshot(items, snapshot.synced_at, snapshot.refreshed)
+        return snapshot
+
+    def refresh(self) -> CatalogSnapshot:
+        """强制拉取 STK 全量目录并原子替换 JSON，保留人工 enabled 开关。"""
+        with self._lock:
+            enabled_by_name: dict[str, bool] = {}
+            if self.path.is_file():
+                try:
+                    enabled_by_name = {
+                        item["factor_name"]: bool(item["enabled"])
+                        for item in self._read_unlocked()
+                    }
+                except FactorError:
+                    enabled_by_name = {}
+
+            raw_rows = _records(
+                _call_with_retry(
+                    "factor_list",
+                    call_fn=self.call_fn,
+                    sleep_fn=self.sleep_fn,
+                    asset_type="STK",
+                    fields="factor_name,factor_type,factor_desc",
+                )
+            )
+            items_by_name: dict[str, dict[str, Any]] = {}
+            for row in raw_rows:
+                name = str(row.get("factor_name") or "").strip()
+                if not name:
+                    continue
+                items_by_name[name] = {
+                    "factor_name": name,
+                    "factor_type": str(row.get("factor_type") or "").strip(),
+                    # 官方算法全文原样保留，不截断、不摘要。
+                    "factor_desc": str(row.get("factor_desc") or ""),
+                    "enabled": enabled_by_name.get(name, True),
+                }
+            if not items_by_name:
+                raise FactorError(
+                    "factor_catalog_empty", "Tushare factor_list 返回空目录"
+                )
+            items = sorted(
+                items_by_name.values(),
+                key=lambda item: (item["factor_type"].casefold(), item["factor_name"]),
+            )
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.path.with_name(
+                f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
+            try:
+                tmp_path.write_text(
+                    json.dumps(items, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                os.replace(tmp_path, self.path)
+            finally:
+                try:
+                    tmp_path.unlink()
+                except FileNotFoundError:
+                    pass
+            return CatalogSnapshot(items, self._synced_at(), True)
+
+    def resolve_factor_name(self, factor_name: str) -> str:
+        wanted = factor_name.strip()
+        snapshot = self.read_local()
+        exact = {item["factor_name"]: item for item in snapshot.items}
+        item = exact.get(wanted)
+        if item is None:
+            folded = {
+                catalog_item["factor_name"].casefold(): catalog_item
+                for catalog_item in snapshot.items
+            }
+            item = folded.get(wanted.casefold())
+        if item is None:
+            raise FactorError(
+                "unknown_factor",
+                f"因子不在本地目录中：{wanted}",
+                status_code=404,
+            )
+        if not item["enabled"]:
+            raise FactorError(
+                "factor_disabled",
+                f"因子已停用：{item['factor_name']}",
+                status_code=400,
+            )
+        return str(item["factor_name"])
+
+
+_SQLITE_FACTOR_SCHEMA = """
+CREATE TABLE IF NOT EXISTS factor_cache (
+    trade_date TEXT NOT NULL,
+    factor_name TEXT NOT NULL,
+    ts_code TEXT NOT NULL,
+    factor_value REAL NULL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (trade_date, factor_name, ts_code)
+);
+CREATE INDEX IF NOT EXISTS idx_factor_cache_factor_date
+    ON factor_cache(factor_name, trade_date);
+CREATE TABLE IF NOT EXISTS factor_cache_requests (
+    query_key TEXT PRIMARY KEY,
+    params_json TEXT NOT NULL,
+    as_of TEXT NULL,
+    row_count INTEGER NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+"""
+
+
+@dataclass(frozen=True)
+class CacheEntry:
+    rows: list[dict[str, Any]]
+    as_of: str | None
+
+
+def _normalise_factor_value(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _normalise_query(query: dict[str, str | None]) -> dict[str, str]:
+    out = {
+        key: str(value).strip()
+        for key, value in query.items()
+        if value is not None and str(value).strip()
+    }
+    if "ts_code" in out:
+        out["ts_code"] = ",".join(_split_ts_codes(out["ts_code"]))
+    return out
+
+
+def _query_key(query: dict[str, str | None]) -> tuple[str, str]:
+    payload = json.dumps(
+        _normalise_query(query),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest(), payload
+
+
+class FactorCacheStore:
+    """双后端因子缓存；请求覆盖元数据防止把局部行误当完整快照。"""
+
+    def __init__(self, db_path: str | None = None) -> None:
+        self.db_path = db_path
+        self._schema_ready = False
+        self._schema_lock = threading.Lock()
+
+    def _ensure_dev_schema(self) -> None:
+        # MySQL 生产严格走 migration，不让 API 请求隐式执行 DDL。
+        if self.db_path is None and is_mysql():
+            return
+        if self._schema_ready:
+            return
+        with self._schema_lock:
+            if self._schema_ready:
+                return
+            conn = get_connection(db_path=self.db_path)
+            try:
+                conn.executescript(_SQLITE_FACTOR_SCHEMA)
+                conn.commit()
+                self._schema_ready = True
+            finally:
+                conn.close()
+
+    def ensure_schema(self) -> None:
+        """显式初始化开发/测试 SQLite schema。"""
+        self._ensure_dev_schema()
+
+    def _connect(self):
+        self._ensure_dev_schema()
+        return get_connection(db_path=self.db_path)
+
+    @staticmethod
+    def _selection_query(
+        query: dict[str, str], as_of: str | None
+    ) -> tuple[str, list[Any]]:
+        where: list[str] = []
+        args: list[Any] = []
+        if query.get("factor_name"):
+            where.append("factor_name = %s")
+            args.append(query["factor_name"])
+        codes = _split_ts_codes(query.get("ts_code"))
+        if codes:
+            placeholders = ",".join(["%s"] * len(codes))
+            where.append(f"ts_code IN ({placeholders})")
+            args.extend(codes)
+        if query.get("trade_date"):
+            where.append("trade_date = %s")
+            args.append(as_of or query["trade_date"])
+        else:
+            if query.get("start_date"):
+                where.append("trade_date >= %s")
+                args.append(query["start_date"])
+            if query.get("end_date"):
+                where.append("trade_date <= %s")
+                args.append(query["end_date"])
+        clause = " AND ".join(where) if where else "1 = 1"
+        sql = (
+            "SELECT factor_name, ts_code, trade_date, factor_value "
+            f"FROM factor_cache WHERE {clause} "
+            "ORDER BY trade_date, factor_name, ts_code"
+        )
+        return sql, args
+
+    def load(self, query: dict[str, str | None]) -> CacheEntry | None:
+        key, _ = _query_key(query)
+        normalised = _normalise_query(query)
+        conn = self._connect()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT as_of, row_count FROM factor_cache_requests WHERE query_key = %s",
+                (key,),
+            )
+            marker = cur.fetchone()
+            if marker is None:
+                return None
+            row_count = int(marker["row_count"])
+            as_of = str(marker["as_of"]) if marker["as_of"] else None
+            sql, args = self._selection_query(normalised, as_of)
+            cur.execute(sql, args)
+            rows = [
+                {
+                    "factor_name": str(row["factor_name"]),
+                    "ts_code": str(row["ts_code"]),
+                    "trade_date": str(row["trade_date"]),
+                    "factor_value": _normalise_factor_value(row["factor_value"]),
+                }
+                for row in cur.fetchall()
+            ]
+            # 重叠查询可能让值表多出行；覆盖标记不再完整时强制回源。
+            if len(rows) != row_count:
+                return None
+            return CacheEntry(rows, as_of)
+        except Exception as exc:
+            raise FactorError(
+                "factor_cache_unavailable", f"因子缓存读取失败：{exc}"
+            ) from exc
+        finally:
+            conn.close()
+
+    def store(
+        self,
+        query: dict[str, str | None],
+        rows: Iterable[dict[str, Any]],
+        *,
+        as_of: str | None,
+    ) -> None:
+        key, payload = _query_key(query)
+        materialised = list(rows)
+        fetched_at = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S.%f")
+        values = [
+            (
+                str(row["trade_date"]),
+                str(row["factor_name"]),
+                str(row["ts_code"]),
+                _normalise_factor_value(row.get("factor_value")),
+                fetched_at,
+            )
+            for row in materialised
+        ]
+        conn = self._connect()
+        try:
+            cur = conn.cursor()
+            if values:
+                cur.executemany(
+                    "INSERT INTO factor_cache "
+                    "(trade_date, factor_name, ts_code, factor_value, fetched_at) "
+                    "VALUES (%s, %s, %s, %s, %s) "
+                    "ON CONFLICT(trade_date, factor_name, ts_code) DO UPDATE SET "
+                    "factor_value = excluded.factor_value, fetched_at = excluded.fetched_at",
+                    values,
+                )
+            cur.execute(
+                "INSERT INTO factor_cache_requests "
+                "(query_key, params_json, as_of, row_count, fetched_at) "
+                "VALUES (%s, %s, %s, %s, %s) "
+                "ON CONFLICT(query_key) DO UPDATE SET "
+                "params_json = excluded.params_json, as_of = excluded.as_of, "
+                "row_count = excluded.row_count, fetched_at = excluded.fetched_at",
+                (key, payload, as_of, len(materialised), fetched_at),
+            )
+            conn.commit()
+        except Exception as exc:
+            conn.rollback()
+            raise FactorError(
+                "factor_cache_unavailable", f"因子缓存写入失败：{exc}"
+            ) from exc
+        finally:
+            conn.close()
+
+
+def _split_ts_codes(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in str(raw).split(","):
+        code = part.strip().upper()
+        if code and code not in seen:
+            seen.add(code)
+            out.append(code)
+    return out
+
+
+def _normalise_value_rows(value: Any) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for raw in _records(value):
+        if any(raw.get(column) is None for column in _FACTOR_COLUMNS[:3]):
+            continue
+        rows.append(
+            {
+                "factor_name": str(raw["factor_name"]),
+                "ts_code": str(raw["ts_code"]),
+                "trade_date": str(raw["trade_date"]).replace("-", "")[:8],
+                "factor_value": _normalise_factor_value(raw.get("factor_value")),
+            }
+        )
+    return rows
+
+
+def _dedupe_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = (row["factor_name"], row["ts_code"], row["trade_date"])
+        by_key[key] = row
+    return sorted(
+        by_key.values(),
+        key=lambda row: (row["trade_date"], row["factor_name"], row["ts_code"]),
+    )
+
+
+def _validate_date(name: str, value: str | None) -> str | None:
+    if value is None or not value.strip():
+        return None
+    compact = value.strip()
+    if len(compact) != 8 or not compact.isdigit():
+        raise FactorError("invalid_date", f"{name} 必须为 YYYYMMDD", status_code=400)
+    try:
+        date.fromisoformat(f"{compact[:4]}-{compact[4:6]}-{compact[6:]}")
+    except ValueError as exc:
+        raise FactorError(
+            "invalid_date", f"{name} 不是有效日期：{compact}", status_code=400
+        ) from exc
+    return compact
+
+
+def _percent_rank(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按因子+交易日做 M±5σ 截断后平均秩分位；null 不参与。"""
+    result = [dict(row, pct_rank=None) for row in rows]
+    groups: dict[tuple[str, str], list[tuple[int, float]]] = {}
+    for index, row in enumerate(result):
+        value = row.get("factor_value")
+        if value is not None:
+            groups.setdefault((row["factor_name"], row["trade_date"]), []).append(
+                (index, float(value))
+            )
+    for values in groups.values():
+        raw = [value for _, value in values]
+        mean = sum(raw) / len(raw)
+        variance = sum((value - mean) ** 2 for value in raw) / len(raw)
+        std = math.sqrt(variance)
+        lower, upper = mean - 5 * std, mean + 5 * std
+        ranked = sorted(
+            (min(upper, max(lower, value)), index) for index, value in values
+        )
+        pos = 0
+        count = len(ranked)
+        while pos < count:
+            end = pos + 1
+            while end < count and ranked[end][0] == ranked[pos][0]:
+                end += 1
+            average_rank = (pos + end - 1) / 2
+            pct = average_rank / (count - 1) if count > 1 else 1.0
+            for _, row_index in ranked[pos:end]:
+                result[row_index]["pct_rank"] = round(pct, 8)
+            pos = end
+    return result
+
+
+class TushareFactorService:
+    def __init__(
+        self,
+        catalog: FactorCatalog | None = None,
+        cache: FactorCacheStore | None = None,
+        *,
+        call_fn: Callable[..., Any] | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        now_fn: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.catalog = catalog or FactorCatalog(call_fn=call_fn, sleep_fn=sleep_fn)
+        self.cache = cache or FactorCacheStore()
+        self.call_fn = call_fn
+        self.sleep_fn = sleep_fn
+        self.now_fn = now_fn or (lambda: datetime.now(BJ_TZ))
+
+    def list_catalog(self, factor_type: str | None = None) -> dict[str, Any]:
+        snapshot = self.catalog.load(factor_type=factor_type)
+        return {
+            "source": "TS",
+            "cached": not snapshot.refreshed,
+            "as_of": snapshot.synced_at,
+            "count": len(snapshot.items),
+            "items": snapshot.items,
+        }
+
+    def _call(self, api_name: str, **kwargs: Any) -> Any:
+        return _call_with_retry(
+            api_name,
+            call_fn=self.call_fn,
+            sleep_fn=self.sleep_fn,
+            **kwargs,
+        )
+
+    def _stock_universe(self) -> list[str]:
+        codes: set[str] = set()
+        for status in ("L", "D", "P"):
+            rows = _records(
+                self._call("stock_basic", list_status=status, fields="ts_code")
+            )
+            codes.update(
+                str(row.get("ts_code") or "").strip().upper()
+                for row in rows
+                if row.get("ts_code")
+            )
+        if not codes:
+            raise FactorError(
+                "tushare_pagination_unavailable",
+                "factor_value 达到 6000 条上限，但无法取得股票代码目录进行分页",
+                status_code=502,
+            )
+        return sorted(codes)
+
+    def _estimated_combinations(self, query: dict[str, str]) -> int:
+        if query.get("factor_name"):
+            factor_count = 1
+        else:
+            factor_count = max(1, len(self.catalog.read_local().items))
+        date_count = 1
+        if query.get("start_date") and query.get("end_date"):
+            start_raw = query["start_date"]
+            end_raw = query["end_date"]
+            start = date.fromisoformat(
+                f"{start_raw[:4]}-{start_raw[4:6]}-{start_raw[6:]}"
+            )
+            end = date.fromisoformat(f"{end_raw[:4]}-{end_raw[4:6]}-{end_raw[6:]}")
+            date_count = max(1, (end - start).days + 1)
+        return factor_count * date_count
+
+    def _batch_size(self, query: dict[str, str]) -> int:
+        combinations = self._estimated_combinations(query)
+        # 5999 而不是 6000：返回恰好 6000 时仍可判断为疑似截断。
+        return min(TUSHARE_TS_CODE_BATCH, max(1, 5999 // combinations))
+
+    def _factor_value_call(self, query: dict[str, str]) -> list[dict[str, Any]]:
+        return _normalise_value_rows(self._call("factor_value", **query))
+
+    def _fetch_code_batch(
+        self, query: dict[str, str], codes: list[str]
+    ) -> list[dict[str, Any]]:
+        part_query = dict(query, ts_code=",".join(codes))
+        rows = self._factor_value_call(part_query)
+        if len(rows) < TUSHARE_MAX_ROWS:
+            return rows
+        if len(codes) <= 1:
+            raise FactorError(
+                "tushare_result_limit",
+                "单只股票查询仍达到 6000 条上限，请缩小日期范围或指定 factor_name",
+                status_code=400,
+            )
+        middle = len(codes) // 2
+        return self._fetch_code_batch(query, codes[:middle]) + self._fetch_code_batch(
+            query, codes[middle:]
+        )
+
+    def _fetch_rows(self, query: dict[str, str]) -> list[dict[str, Any]]:
+        requested_codes = _split_ts_codes(query.get("ts_code"))
+        batch_size = self._batch_size(query)
+        if len(requested_codes) > batch_size:
+            rows: list[dict[str, Any]] = []
+            base_query = {
+                key: value for key, value in query.items() if key != "ts_code"
+            }
+            for offset in range(0, len(requested_codes), batch_size):
+                rows.extend(
+                    self._fetch_code_batch(
+                        base_query, requested_codes[offset : offset + batch_size]
+                    )
+                )
+            return _dedupe_rows(rows)
+
+        rows = self._factor_value_call(query)
+        if len(rows) < TUSHARE_MAX_ROWS:
+            return _dedupe_rows(rows)
+
+        if requested_codes:
+            base_query = {
+                key: value for key, value in query.items() if key != "ts_code"
+            }
+            return _dedupe_rows(self._fetch_code_batch(base_query, requested_codes))
+
+        # 无代码过滤且命中上限：用全量股票目录分批重取，调用方无需感知。
+        universe = self._stock_universe()
+        paged: list[dict[str, Any]] = []
+        for offset in range(0, len(universe), batch_size):
+            paged.extend(
+                self._fetch_code_batch(query, universe[offset : offset + batch_size])
+            )
+        return _dedupe_rows(paged)
+
+    def _fallback_trade_dates(self, requested_date: str) -> list[str]:
+        requested = date.fromisoformat(
+            f"{requested_date[:4]}-{requested_date[4:6]}-{requested_date[6:]}"
+        )
+        start = (requested - timedelta(days=40)).strftime("%Y%m%d")
+        rows = _records(
+            self._call(
+                "trade_cal",
+                exchange="SSE",
+                start_date=start,
+                end_date=requested_date,
+                is_open=1,
+                fields="cal_date,is_open",
+            )
+        )
+        dates = {
+            str(row.get("cal_date") or "").replace("-", "")[:8]
+            for row in rows
+            if str(row.get("is_open", "1")) in {"1", "True", "true"}
+        }
+        return sorted(
+            (date for date in dates if date and date < requested_date), reverse=True
+        )[:10]
+
+    def _can_use_cache(
+        self, query: dict[str, str], entry: CacheEntry, now: datetime
+    ) -> bool:
+        requested = query.get("trade_date")
+        if not requested or entry.as_of == requested:
+            return True
+        # 当日空值/回退标记只在 19:00 前有效，避免把昨日 as_of 永久缓存。
+        return requested == now.strftime("%Y%m%d") and now.time() < dt_time(19, 0)
+
+    def query_values(
+        self,
+        *,
+        ts_code: str | None = None,
+        factor_name: str | None = None,
+        trade_date: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        with_pct: bool = False,
+    ) -> dict[str, Any]:
+        codes = _split_ts_codes(ts_code)
+        if not codes and not (factor_name and factor_name.strip()):
+            raise FactorError(
+                "invalid_parameters",
+                "ts_code 与 factor_name 至少提供一个",
+                status_code=400,
+            )
+        trade_date = _validate_date("trade_date", trade_date)
+        start_date = _validate_date("start_date", start_date)
+        end_date = _validate_date("end_date", end_date)
+        if trade_date and (start_date or end_date):
+            raise FactorError(
+                "invalid_parameters",
+                "trade_date 不能与 start_date/end_date 同时使用",
+                status_code=400,
+            )
+        if start_date and end_date and start_date > end_date:
+            raise FactorError(
+                "invalid_date_range", "start_date 不能晚于 end_date", status_code=400
+            )
+        canonical_factor = None
+        if factor_name and factor_name.strip():
+            canonical_factor = self.catalog.resolve_factor_name(factor_name)
+        if with_pct and (codes or not canonical_factor or not trade_date):
+            raise FactorError(
+                "pct_requires_market_snapshot",
+                "with_pct=true 仅支持按 trade_date+factor_name 查询全市场快照",
+                status_code=400,
+            )
+
+        query = _normalise_query(
+            {
+                "ts_code": ",".join(codes) if codes else None,
+                "factor_name": canonical_factor,
+                "trade_date": trade_date,
+                "start_date": start_date,
+                "end_date": end_date,
+            }
+        )
+        now = self.now_fn()
+        entry = self.cache.load(query)
+        cache_hit = entry is not None and self._can_use_cache(query, entry, now)
+        if cache_hit:
+            assert entry is not None
+            rows = entry.rows
+            as_of = entry.as_of
+        else:
+            rows = self._fetch_rows(query)
+            as_of = max((row["trade_date"] for row in rows), default=trade_date)
+            is_today = trade_date == now.strftime("%Y%m%d")
+            # 当前交易日空响应不能成为永久负缓存；更新完成前持续允许回源。
+            if not rows and is_today:
+                as_of = None
+            is_today_before_cutoff = is_today and now.time() < dt_time(19, 0)
+            if not rows and is_today_before_cutoff:
+                for fallback_date in self._fallback_trade_dates(trade_date):
+                    fallback_query = dict(query, trade_date=fallback_date)
+                    rows = self._fetch_rows(fallback_query)
+                    if rows:
+                        as_of = fallback_date
+                        break
+                if not rows:
+                    as_of = None
+            self.cache.store(query, rows, as_of=as_of)
+
+        output_rows = _percent_rank(rows) if with_pct else rows
+        payload: dict[str, Any] = {
+            "source": "TS",
+            "cached": cache_hit,
+            "as_of": as_of,
+            "count": len(output_rows),
+            "items": output_rows,
+            "note": "Tushare 因子值日更、非实时；每日约 18:30-19:30 更新",
+        }
+        if trade_date and as_of and as_of != trade_date:
+            payload["requested_trade_date"] = trade_date
+            payload["fallback"] = True
+        if with_pct:
+            payload["pct_method"] = (
+                "cross_sectional_rank_after_mean_plus_minus_5sigma_clip"
+            )
+        return payload

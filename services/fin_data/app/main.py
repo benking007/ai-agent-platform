@@ -483,6 +483,10 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     from routes.tushare_macro_routes import router as tushare_macro_router
     app.include_router(tushare_macro_router)
 
+    # Tushare 量化因子库（目录、值缓存、分页与日更回退）
+    from routes.tushare_factor_routes import router as tushare_factor_router
+    app.include_router(tushare_factor_router)
+
     # Tushare 全量参考缺口（90 个静态白名单端点，共享既有 client pool）
     from routes.tushare_extended_routes import router as tushare_extended_router
     app.include_router(tushare_extended_router)
