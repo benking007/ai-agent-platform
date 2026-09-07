@@ -84,10 +84,12 @@ export function specialistWaitingCount(cards = []) {
 }
 
 export function toolStepState(item = {}) {
-  const status = String(item.status || '').toLowerCase();
-  const text = `${item.text || ''} ${item.detail || ''}`;
-  if (['failed', 'error', 'timeout', 'cancelled', 'skipped'].includes(status)
-      || /(?:失败|错误|超时|不可用|failed|error|timeout)/i.test(text)) return 'failed';
+  const status = String(item.status || '').trim().toLowerCase();
+  if (['completed', 'success', 'ok', 'done', 'finished'].includes(status)) return 'completed';
+  if (['failed', 'error', 'timeout', 'cancelled', 'skipped'].includes(status)) return 'failed';
   if (['running', 'queued', 'pending'].includes(status)) return 'running';
+  const text = `${item.text || ''} ${item.detail || ''}`.trim();
+  const isDocumentOutput = text.length > 400 || /(^|\n)\s{0,3}#{1,6}\s+\S/m.test(text);
+  if (!isDocumentOutput && /(?:失败|错误|超时|不可用|failed|error|timeout)/i.test(text)) return 'failed';
   return 'completed';
 }

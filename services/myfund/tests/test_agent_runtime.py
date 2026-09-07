@@ -1082,11 +1082,14 @@ class TestAgentEventShape(unittest.TestCase):
         self.assertEqual(payload["text"], "preview")
         self.assertEqual(payload["icon"], "📈")
         self.assertEqual(payload["label"], "quote_hk_realtime")
+        self.assertEqual(payload["status"], "completed")
         self.assertIsInstance(payload["ts"], int)
         self.assertNotIn("durationMs", payload)
 
         timed = AgentEvent(kind="tool", text="ok", duration_ms=125)
         self.assertEqual(timed.as_dict()["durationMs"], 125)
+        failed = AgentEvent(kind="tool", text="upstream unavailable", status="failed")
+        self.assertEqual(failed.as_dict()["status"], "failed")
 
     def test_run_agent_sync_twice_does_not_hit_closed_loop(self):
         async def fake_chat(_backend_key, _messages, **_kwargs):

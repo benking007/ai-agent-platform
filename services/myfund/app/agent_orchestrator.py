@@ -605,6 +605,7 @@ def _forward_event(
         ts=ev.ts,
         duration_ms=ev.duration_ms,
         metadata=ev.metadata,
+        status=ev.status,
     )
     events.append(labeled)
     if on_event is None:
@@ -2293,6 +2294,7 @@ def _forward_public_event(
         ts=ev.ts,
         duration_ms=ev.duration_ms,
         metadata=ev.metadata,
+        status=ev.status,
     )
     events.append(forwarded)
     if on_event is not None:

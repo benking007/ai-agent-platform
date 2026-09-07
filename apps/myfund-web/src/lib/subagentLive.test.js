@@ -49,10 +49,16 @@ test('poll snapshots merge specialist lifecycle into one live event slot', () =>
   assert.equal(mergeSpecialistEvents(terminal)[0].status, 'completed');
 });
 
-test('tool steps render completed and failed states with a retry hint signal', () => {
-  assert.equal(toolStepState({ status: 'completed', text: '行情已返回' }), 'completed');
+test('tool steps trust explicit status before inspecting output text', () => {
+  assert.equal(toolStepState({ status: 'completed', text: 'dossier 失败改用原子端点' }), 'completed');
   assert.equal(toolStepState({ status: 'running' }), 'running');
+});
+
+test('tool steps use a conservative text fallback when status is absent', () => {
   assert.equal(toolStepState({ text: '上游请求超时，请稍后重试' }), 'failed');
+  const guide = `# STOCK_ANALYSIS_GUIDE\n\n${'dossier 失败改用原子端点；超时降级。'.repeat(30)}`;
+  assert.ok(guide.length > 400);
+  assert.equal(toolStepState({ text: guide }), 'completed');
 });
 
 test('chat status component renders lifecycle cards, waiting copy, and mobile layout', () => {

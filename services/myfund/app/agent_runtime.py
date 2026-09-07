@@ -480,6 +480,7 @@ class AgentEvent:
     ts: int = field(default_factory=lambda: int(time.time() * 1000))
     duration_ms: int | None = None
     metadata: dict[str, Any] | None = None
+    status: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         payload = {
@@ -499,6 +500,10 @@ class AgentEvent:
         payload["ts"] = self.ts
         if self.duration_ms is not None:
             payload["durationMs"] = self.duration_ms
+        if self.kind == "tool":
+            payload["status"] = self.status or "completed"
+        elif self.status is not None:
+            payload["status"] = self.status
         if self.metadata:
             payload.update(
                 {
@@ -1819,6 +1824,7 @@ def _emit(
     index: int | None = None,
     total: int | None = None,
     duration_ms: int | None = None,
+    status: str | None = None,
     metadata: dict[str, Any] | None = None,
     on_event: EventCallback | None = None,
 ) -> None:
@@ -1834,6 +1840,7 @@ def _emit(
         total=total,
         duration_ms=duration_ms,
         metadata=metadata,
+        status=status,
     )
     events.append(ev)
     if on_event is None:
@@ -3357,6 +3364,7 @@ async def run_agent(
                         result_text,
                         icon=None,
                         label=name,
+                        status="failed",
                         on_event=on_event,
                     )
                     messages.append(
@@ -3401,6 +3409,7 @@ async def run_agent(
                         icon=icon,
                         label=name,
                         duration_ms=0,
+                        status="failed",
                         on_event=on_event,
                     )
                     if todo_items:
@@ -3531,17 +3540,14 @@ async def run_agent(
                 tool_duration_ms = max(
                     0, round((time.monotonic() - tool_started_at) * 1000)
                 )
+                tool_failed = resumed_result is None and _tool_result_failed(result_text)
                 _trace_tool_call(
                     context,
                     name=name,
                     arguments=call["_args"],
                     output=result_text,
                     duration_ms=tool_duration_ms,
-                    status=(
-                        "failed"
-                        if resumed_result is None and _tool_result_failed(result_text)
-                        else tool_trace_status
-                    ),
+                    status="failed" if tool_failed else tool_trace_status,
                     round_no=_round + 1,
                 )
                 result_text = _maybe_dedup_tool_result(
@@ -3558,6 +3564,7 @@ async def run_agent(
                     icon=icon,
                     label=name,
                     duration_ms=tool_duration_ms,
+                    status="failed" if tool_failed else "completed",
                     on_event=on_event,
                 )
                 if todo_items:
