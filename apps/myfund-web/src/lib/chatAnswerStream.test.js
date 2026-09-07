@@ -77,7 +77,8 @@ describe('@ subagent hints', () => {
     assert.match(component, /event\.key === 'Enter'/);
     assert.match(component, /event\.key === 'Escape'/);
     assert.match(component, /document\.addEventListener\('pointerdown'/);
-    assert.match(component, /onInputBlur=\{\(\) => setDismissedCommandDraft\(draft\)\}/);
+    assert.match(component, /onInputBlur=\{dismissComposerMenus\}/);
+    assert.match(component, /setDismissedCommandDraft\(draft\)[\s\S]*setDismissedFactorDraft\(draft\)/);
     assert.match(commandBar, /if \(e\.defaultPrevented\) return;/);
     assert.doesNotMatch(component, /chat-subagent-mentions/);
     assert.doesNotMatch(component, /showAutoHint/);

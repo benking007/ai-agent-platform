@@ -874,6 +874,21 @@ html[data-theme='dark'] .logo-domain {
   user-select: none;
 }
 
+.var-chip.factor-chip {
+  color: var(--gold-fg);
+  background: var(--gold-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gold) 28%, transparent);
+}
+
+.factor-chip .var-chip-x {
+  color: var(--gold-fg);
+}
+
+.factor-chip .var-chip-x:hover:not(:disabled) {
+  color: var(--text-strong);
+  background: var(--gold-bg-strong);
+}
+
 .var-chip-label {
   font-weight: 500;
 }
@@ -1236,6 +1251,166 @@ html[data-theme='dark'] .logo-domain {
   line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.chat-factor-command-menu {
+  max-height: min(480px, 58vh);
+}
+
+.chat-factor-command-icon {
+  color: var(--gold-fg);
+  background: var(--gold-bg);
+}
+
+.chat-factor-command-icon > span {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.chat-factor-more {
+  position: sticky;
+  z-index: 1;
+  bottom: -6px;
+  margin-top: 4px;
+  background: var(--card-bg);
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+
+.factor-picker-overlay {
+  z-index: 120;
+  padding: 24px;
+}
+
+.factor-picker-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, calc(100vw - 48px));
+  max-width: 760px;
+  max-height: min(760px, calc(100vh - 48px));
+  padding: 24px;
+  overflow: hidden;
+}
+
+.factor-picker-head > div {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.factor-picker-head .modal-title {
+  font-size: 22px;
+}
+
+.factor-picker-count {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.factor-picker-desc {
+  margin: 6px 0 16px;
+}
+
+.factor-picker-search {
+  display: block;
+  margin-bottom: 12px;
+}
+
+.factor-picker-search input {
+  width: 100%;
+  height: 42px;
+  padding: 0 13px;
+  color: var(--text-main);
+  font: inherit;
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  outline: none;
+}
+
+.factor-picker-search input:focus {
+  border-color: var(--primary-lighter);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.factor-picker-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding-right: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.factor-picker-option {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 13px 14px;
+  color: var(--text-main);
+  text-align: left;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.factor-picker-option:hover,
+.factor-picker-option:focus-visible {
+  background: var(--primary-soft);
+  border-color: var(--primary-lighter);
+  outline: none;
+}
+
+.factor-picker-option-head {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+
+.factor-picker-option-name {
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.factor-picker-option-key {
+  color: var(--gold-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.factor-picker-option-description,
+.factor-picker-usage {
+  color: var(--text-sub);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.factor-picker-usage {
+  display: flex;
+  gap: 8px;
+  padding: 7px 9px;
+  background: var(--gold-bg);
+  border-radius: var(--radius-sm);
+}
+
+.factor-picker-usage strong {
+  flex: 0 0 auto;
+  color: var(--gold-fg);
+  font-weight: 650;
+}
+
+.factor-picker-empty {
+  padding: 48px 16px;
+  color: var(--text-muted);
+  text-align: center;
 }
 
 .chat-live-answer {
@@ -2937,6 +3112,23 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
     left: 20px;
     width: calc(100% - 40px);
     max-height: min(300px, 46vh);
+  }
+  .chat-factor-command-menu {
+    max-height: min(380px, 52vh);
+  }
+  .factor-picker-overlay {
+    align-items: flex-end;
+    padding: 12px;
+  }
+  .factor-picker-modal {
+    width: 100%;
+    max-height: min(82vh, 720px);
+    padding: 18px;
+    border-radius: 16px;
+  }
+  .factor-picker-usage {
+    flex-direction: column;
+    gap: 2px;
   }
   .chat-at-command-option {
     gap: 9px;

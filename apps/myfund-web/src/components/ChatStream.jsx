@@ -5,7 +5,13 @@ import { formatTraceClock, totalDurationMs } from '../lib/traceTiming.js';
 import { Link } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { artifactsApi, automationsApi, chatApi, readCachedUser } from '../api/client.js';
+import {
+  artifactsApi,
+  automationsApi,
+  chatApi,
+  factorsApi,
+  readCachedUser,
+} from '../api/client.js';
 import {
   classifyEvents,
   extractChildCompleteCards,
@@ -13,6 +19,7 @@ import {
   formatTraceLine,
 } from '../traceEvents.js';
 import ChildResultCards from './ChildResultCards.jsx';
+import FactorPickerModal from './FactorPickerModal.jsx';
 import SubagentStatusCards from './SubagentStatusCards.jsx';
 import CommandBar from './CommandBar.jsx';
 import { friendlyArtifactErrorKey } from '../lib/artifactsLayout.js';
@@ -34,6 +41,18 @@ import {
   matchSubagentHints,
   moveSubagentHintSelection,
 } from '../lib/chatAnswerStream.js';
+import {
+  FACTOR_PRESENTATION,
+  FALLBACK_FACTORS,
+  composerSegmentsToText,
+  factorDisplayName,
+  getFactorHintFragment,
+  insertFactorSegment,
+  matchFactorHints,
+  normalizeFactorCatalog,
+  textToComposerSegments,
+  updateTrailingTextSegment,
+} from '../lib/factorComposer.js';
 import '../styles/analysis-artifact.css';
 
 const PROPOSAL_STATUS_LABEL = {
@@ -49,6 +68,26 @@ const PROPOSAL_STATUS_LABEL = {
 
 const SCHEDULER_LIVE = false;
 const SUBAGENT_COMMAND_MENU_ID = 'chat-subagent-command-menu';
+const FACTOR_COMMAND_MENU_ID = 'chat-factor-command-menu';
+const FALLBACK_FACTOR_CATALOG = normalizeFactorCatalog({ items: FALLBACK_FACTORS });
+let factorCatalogPromise;
+
+function loadFactorCatalog() {
+  if (!factorCatalogPromise) {
+    factorCatalogPromise = factorsApi.list()
+      .then(normalizeFactorCatalog)
+      .catch((error) => {
+        factorCatalogPromise = null;
+        throw error;
+      });
+  }
+  return factorCatalogPromise;
+}
+
+function factorMenuDescription(factor, t) {
+  const key = FACTOR_PRESENTATION[factor.factor_key]?.summaryKey;
+  return (key ? t(key) : '') || factor.description || t('chat.factorDescriptionFallback');
+}
 
 function extractJsonObject(text, start) {
   if (start < 0 || start >= text.length || text[start] !== '{') return '';
@@ -1125,6 +1164,20 @@ function AtCommandIcon({ automation = false }) {
   );
 }
 
+function FactorCommandIcon({ more = false }) {
+  return (
+    <span className="chat-at-command-icon chat-factor-command-icon" aria-hidden="true">
+      {more ? (
+        <svg viewBox="0 0 20 20" fill="none">
+          <circle cx="5" cy="10" r="1.4" fill="currentColor" />
+          <circle cx="10" cy="10" r="1.4" fill="currentColor" />
+          <circle cx="15" cy="10" r="1.4" fill="currentColor" />
+        </svg>
+      ) : <span>#</span>}
+    </span>
+  );
+}
+
 export default function ChatStream({
   messages = [],
   onSend,
@@ -1146,8 +1199,14 @@ export default function ChatStream({
   const [availableSubagents, setAvailableSubagents] = useState([]);
   const draft = draftProp !== undefined ? draftProp : innerDraft;
   const setDraft = onDraftChange || setInnerDraft;
+  const [composerSegments, setComposerSegments] = useState(() => textToComposerSegments(draft));
+  const [factorCatalog, setFactorCatalog] = useState(FALLBACK_FACTOR_CATALOG);
+  const [factorPickerOpen, setFactorPickerOpen] = useState(false);
+  const [composerFocusNonce, setComposerFocusNonce] = useState(0);
   const subagentHintFragment = getSubagentHintFragment(draft);
   const subagentHints = matchSubagentHints(draft, availableSubagents);
+  const factorHintFragment = getFactorHintFragment(draft);
+  const factorHints = matchFactorHints(draft, factorCatalog);
   const commandMenuItems = [
     ...subagentHints
       .filter((item) => String(item.name).toLowerCase() !== 'auto')
@@ -1164,15 +1223,36 @@ export default function ChatStream({
   const composerRef = useRef(null);
   const composerInputRef = useRef(null);
   const commandMenuRef = useRef(null);
+  const factorMenuRef = useRef(null);
   const userCardRefs = useRef(new Map());
   const [expandedUserIndex, setExpandedUserIndex] = useState(null);
   const [currentTurnPinned, setCurrentTurnPinned] = useState(false);
   const [dismissedCommandDraft, setDismissedCommandDraft] = useState(null);
   const [activeCommandIndex, setActiveCommandIndex] = useState(0);
+  const [dismissedFactorDraft, setDismissedFactorDraft] = useState(null);
+  const [activeFactorIndex, setActiveFactorIndex] = useState(0);
   const commandMenuOpen = !disabled
     && subagentHintFragment !== null
+    && factorHintFragment === null
+    && !factorPickerOpen
     && dismissedCommandDraft !== draft;
+  const factorMenuOpen = !disabled
+    && factorHintFragment !== null
+    && subagentHintFragment === null
+    && !factorPickerOpen
+    && dismissedFactorDraft !== draft;
   const resolvedActiveCommandIndex = Math.min(activeCommandIndex, commandMenuItems.length - 1);
+  const resolvedActiveFactorIndex = Math.min(activeFactorIndex, factorHints.length);
+  const activeMenuId = factorMenuOpen
+    ? FACTOR_COMMAND_MENU_ID
+    : (commandMenuOpen ? SUBAGENT_COMMAND_MENU_ID : undefined);
+  const activeMenuOptionId = factorMenuOpen
+    ? (resolvedActiveFactorIndex === factorHints.length
+      ? `${FACTOR_COMMAND_MENU_ID}-more`
+      : `${FACTOR_COMMAND_MENU_ID}-option-${resolvedActiveFactorIndex}`)
+    : (commandMenuOpen
+      ? `${SUBAGENT_COMMAND_MENU_ID}-option-${resolvedActiveCommandIndex}`
+      : undefined);
   const currentUserIndex = getCurrentUserMessageIndex(messages);
 
   const updateAutoFollow = useCallback((list) => {
@@ -1216,8 +1296,33 @@ export default function ChatStream({
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    loadFactorCatalog()
+      .then((items) => {
+        if (!cancelled) setFactorCatalog(items);
+      })
+      .catch(() => {
+        if (!cancelled) setFactorCatalog(FALLBACK_FACTOR_CATALOG);
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    const nextDraft = String(draft || '');
+    setComposerSegments((current) => (
+      composerSegmentsToText(current) === nextDraft
+        ? current
+        : textToComposerSegments(nextDraft)
+    ));
+  }, [draft]);
+
+  useEffect(() => {
     setActiveCommandIndex(0);
   }, [draft, commandMenuItems.length]);
+
+  useEffect(() => {
+    setActiveFactorIndex(0);
+  }, [draft, factorHints.length]);
 
   useEffect(() => {
     if (!commandMenuOpen) return undefined;
@@ -1229,11 +1334,27 @@ export default function ChatStream({
   }, [commandMenuOpen, draft]);
 
   useEffect(() => {
+    if (!factorMenuOpen) return undefined;
+    const handleOutsidePointerDown = (event) => {
+      if (!composerRef.current?.contains(event.target)) setDismissedFactorDraft(draft);
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () => document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+  }, [factorMenuOpen, draft]);
+
+  useEffect(() => {
     if (!commandMenuOpen) return;
     commandMenuRef.current
       ?.querySelector(`[data-command-index="${resolvedActiveCommandIndex}"]`)
       ?.scrollIntoView({ block: 'nearest' });
   }, [commandMenuOpen, resolvedActiveCommandIndex]);
+
+  useEffect(() => {
+    if (!factorMenuOpen) return;
+    factorMenuRef.current
+      ?.querySelector(`[data-factor-index="${resolvedActiveFactorIndex}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [factorMenuOpen, resolvedActiveFactorIndex]);
 
   useEffect(() => {
     if (expandedUserIndex === null) return undefined;
@@ -1291,26 +1412,74 @@ export default function ChatStream({
     updateAutoFollow(list);
   }, [messages, statusLines, diagnosing, updateAutoFollow]);
 
+  const commitComposerSegments = useCallback((nextSegments) => {
+    setComposerSegments(nextSegments);
+    setDraft(composerSegmentsToText(nextSegments));
+  }, [setDraft]);
+
+  const closeFactorPicker = useCallback(() => {
+    setFactorPickerOpen(false);
+    setDismissedFactorDraft(draft);
+    setComposerFocusNonce((current) => current + 1);
+  }, [draft]);
+
   const submit = (text, attachments, extras = {}) => {
     const sent = onSend(text, attachments, extras);
+    setComposerSegments(textToComposerSegments(''));
     setDraft('');
     return sent;
   };
 
   const selectCommandMenuItem = (item) => {
-    setDraft(applySubagentHint(draft, item.name));
+    const nextSegments = updateTrailingTextSegment(
+      composerSegments,
+      (value) => getSubagentHintFragment(value) !== null,
+      (value) => applySubagentHint(value, item.name),
+    );
+    commitComposerSegments(nextSegments);
     setDismissedCommandDraft(draft);
-    requestAnimationFrame(() => {
-      const input = composerInputRef.current;
-      input?.focus();
-      if (input && typeof input.setSelectionRange === 'function') {
-        const end = input.value.length;
-        input.setSelectionRange(end, end);
-      }
-    });
+    setComposerFocusNonce((current) => current + 1);
+  };
+
+  const selectFactor = (factor) => {
+    const nextSegments = insertFactorSegment(composerSegments, factor);
+    commitComposerSegments(nextSegments);
+    setDismissedFactorDraft(draft);
+    setFactorPickerOpen(false);
+    setComposerFocusNonce((current) => current + 1);
+  };
+
+  const openFactorPicker = () => {
+    setDismissedFactorDraft(draft);
+    setFactorPickerOpen(true);
+  };
+
+  const dismissComposerMenus = () => {
+    setDismissedCommandDraft(draft);
+    setDismissedFactorDraft(draft);
   };
 
   const handleCommandMenuKeyDown = (event) => {
+    if (factorMenuOpen) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        setActiveFactorIndex((current) => (
+          moveSubagentHintSelection(current, event.key, factorHints.length + 1)
+        ));
+        return;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (resolvedActiveFactorIndex === factorHints.length) openFactorPicker();
+        else selectFactor(factorHints[resolvedActiveFactorIndex]);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setDismissedFactorDraft(draft);
+      }
+      return;
+    }
     if (!commandMenuOpen) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
@@ -1418,6 +1587,65 @@ export default function ChatStream({
 
       {showComposer && (
         <div className="chat-composer" ref={composerRef}>
+          {factorMenuOpen && (
+            <div
+              ref={factorMenuRef}
+              id={FACTOR_COMMAND_MENU_ID}
+              className="chat-at-command-menu chat-factor-command-menu"
+              data-testid="chat-factor-command-menu"
+              role="listbox"
+              aria-label={t('chat.factorMenu')}
+            >
+              {factorHints.map((factor, index) => {
+                const description = factorMenuDescription(factor, t);
+                const optionId = `${FACTOR_COMMAND_MENU_ID}-option-${index}`;
+                return (
+                  <button
+                    key={factor.factor_key}
+                    id={optionId}
+                    type="button"
+                    tabIndex={-1}
+                    className={`chat-at-command-option chat-factor-command-option${index === resolvedActiveFactorIndex ? ' is-active' : ''}`}
+                    data-factor-index={index}
+                    data-testid={`chat-factor-command-${factor.factor_key}`}
+                    role="option"
+                    aria-selected={index === resolvedActiveFactorIndex}
+                    onMouseEnter={() => setActiveFactorIndex(index)}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => selectFactor(factor)}
+                  >
+                    <FactorCommandIcon />
+                    <span className="chat-at-command-copy">
+                      <span className="chat-at-command-heading">
+                        <span className="chat-at-command-title">{factorDisplayName(factor)}</span>
+                        <span className="chat-at-command-name">#{factor.factor_key}</span>
+                      </span>
+                      <span className="chat-at-command-description" title={description}>{description}</span>
+                    </span>
+                  </button>
+                );
+              })}
+              <button
+                id={`${FACTOR_COMMAND_MENU_ID}-more`}
+                type="button"
+                tabIndex={-1}
+                className={`chat-at-command-option chat-factor-command-option chat-factor-more${resolvedActiveFactorIndex === factorHints.length ? ' is-active' : ''}`}
+                data-factor-index={factorHints.length}
+                data-testid="chat-factor-command-more"
+                role="option"
+                aria-selected={resolvedActiveFactorIndex === factorHints.length}
+                onMouseEnter={() => setActiveFactorIndex(factorHints.length)}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={openFactorPicker}
+              >
+                <FactorCommandIcon more />
+                <span className="chat-at-command-copy">
+                  <span className="chat-at-command-title">{t('chat.moreFactors')}</span>
+                  <span className="chat-at-command-description">{t('chat.moreFactorsDescription')}</span>
+                </span>
+              </button>
+            </div>
+          )}
           {commandMenuOpen && (
             <div
               ref={commandMenuRef}
@@ -1461,8 +1689,10 @@ export default function ChatStream({
           )}
           <CommandBar
             variant="dock"
-            value={draft}
-            onChange={setDraft}
+            segments={composerSegments}
+            onSegmentsChange={commitComposerSegments}
+            focusNonce={composerFocusNonce}
+            focusTarget="last"
             onSubmit={submit}
             placeholder={t('chat.subagentPlaceholder')}
             disabled={disabled}
@@ -1471,19 +1701,25 @@ export default function ChatStream({
             running={running}
             onStop={onStop}
             inputRef={composerInputRef}
-            inputAriaControls={commandMenuOpen ? SUBAGENT_COMMAND_MENU_ID : undefined}
-            inputAriaExpanded={commandMenuOpen}
-            inputAriaActiveDescendant={commandMenuOpen
-              ? `${SUBAGENT_COMMAND_MENU_ID}-option-${resolvedActiveCommandIndex}`
-              : undefined}
+            inputAriaControls={activeMenuId}
+            inputAriaExpanded={factorMenuOpen || commandMenuOpen}
+            inputAriaActiveDescendant={activeMenuOptionId}
             onInputFocus={() => {
               if (subagentHintFragment !== null) setDismissedCommandDraft(null);
+              if (factorHintFragment !== null) setDismissedFactorDraft(null);
             }}
-            onInputBlur={() => setDismissedCommandDraft(draft)}
+            onInputBlur={dismissComposerMenus}
             onInputKeyDown={handleCommandMenuKeyDown}
           />
         </div>
       )}
+      {factorPickerOpen ? (
+        <FactorPickerModal
+          factors={factorCatalog}
+          onClose={closeFactorPicker}
+          onSelect={selectFactor}
+        />
+      ) : null}
     </div>
   );
 }

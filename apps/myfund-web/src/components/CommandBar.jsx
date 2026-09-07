@@ -9,6 +9,7 @@ import {
 } from '../api/client.js';
 import { ensureTextSegment, removeSegment, serializeSegments, updateTextSegment } from '../data/templates.js';
 import { isImeComposing, shouldPlaceCaretOnEditorClick, shouldResetEditableText } from '../lib/composerIme.js';
+import { removeFactorSegment } from '../lib/factorComposer.js';
 import { useTranslation } from '../lib/i18n.js';
 import { shouldOpenMenuUp } from '../lib/menuPlacement.js';
 
@@ -63,7 +64,21 @@ function collectPasteFiles(clipboardData) {
   return out;
 }
 
-function EditableText({ value, disabled, onChange, onSubmit, autoFocus, onPaste }) {
+function EditableText({
+  value,
+  disabled,
+  onChange,
+  onSubmit,
+  autoFocus,
+  onPaste,
+  inputRef,
+  inputAriaControls,
+  inputAriaActiveDescendant,
+  inputAriaExpanded,
+  onInputBlur,
+  onInputFocus,
+  onInputKeyDown,
+}) {
   const ref = useRef(null);
   const composingRef = useRef(false);
 
@@ -98,6 +113,15 @@ function EditableText({ value, disabled, onChange, onSubmit, autoFocus, onPaste 
       role="textbox"
       tabIndex={disabled ? -1 : 0}
       spellCheck={false}
+      aria-controls={inputAriaControls}
+      aria-expanded={inputAriaExpanded}
+      aria-haspopup={inputAriaControls ? 'listbox' : undefined}
+      aria-activedescendant={inputAriaActiveDescendant}
+      onFocus={(event) => {
+        if (inputRef) inputRef.current = event.currentTarget;
+        onInputFocus?.(event);
+      }}
+      onBlur={onInputBlur}
       onCompositionStart={() => {
         composingRef.current = true;
       }}
@@ -112,6 +136,8 @@ function EditableText({ value, disabled, onChange, onSubmit, autoFocus, onPaste 
       onPaste={onPaste}
       onKeyDown={(e) => {
         if (isImeComposing(e)) return;
+        onInputKeyDown?.(e);
+        if (e.defaultPrevented) return;
         // Enter 提交；Shift+Enter 换行；Ctrl/Cmd+Enter 手动换行
         if (e.key !== 'Enter') return;
         if (e.ctrlKey || e.metaKey) {
@@ -135,7 +161,15 @@ function ChipEditor({
   disabled,
   placeholder,
   focusNonce,
+  focusTarget,
   onPaste,
+  inputRef,
+  inputAriaControls,
+  inputAriaActiveDescendant,
+  inputAriaExpanded,
+  onInputBlur,
+  onInputFocus,
+  onInputKeyDown,
 }) {
   const { t } = useTranslation();
   const rootRef = useRef(null);
@@ -147,11 +181,13 @@ function ChipEditor({
     if (!focusNonce) return;
     const root = rootRef.current;
     if (!root) return;
-    const first = root.querySelector('[data-editable="1"]');
-    if (!first) return;
-    first.focus();
-    placeCaretEnd(first);
-  }, [focusNonce]);
+    const nodes = root.querySelectorAll('[data-editable="1"]');
+    const target = focusTarget === 'last' ? nodes[nodes.length - 1] : nodes[0];
+    if (!target) return;
+    if (inputRef) inputRef.current = target;
+    target.focus();
+    placeCaretEnd(target);
+  }, [focusNonce, focusTarget, inputRef]);
 
   return (
     <div
@@ -190,17 +226,26 @@ function ChipEditor({
       </span>
       {safeSegments.map((seg) => (
         seg.type === 'chip' ? (
-          <span key={seg.id} className="var-chip" contentEditable={false}>
+          <span
+            key={seg.id}
+            className={`var-chip${seg.kind === 'factor' ? ' factor-chip' : ''}`}
+            contentEditable={false}
+            data-testid={seg.kind === 'factor' ? `factor-chip-${seg.key}` : undefined}
+          >
             <span className="var-chip-label">{seg.label}</span>
             <button
               type="button"
               className="var-chip-x"
-              aria-label={t('chat.deleteVariable', { label: seg.label })}
+              aria-label={t(seg.kind === 'factor' ? 'chat.deleteFactor' : 'chat.deleteVariable', { label: seg.label })}
               disabled={disabled}
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                onSegmentsChange(removeSegment(safeSegments, seg.id));
+                onSegmentsChange(
+                  seg.kind === 'factor'
+                    ? removeFactorSegment(safeSegments, seg.id)
+                    : removeSegment(safeSegments, seg.id),
+                );
               }}
             >
               ×
@@ -214,6 +259,13 @@ function ChipEditor({
             autoFocus={false}
             onChange={(next) => onSegmentsChange(updateTextSegment(safeSegments, seg.id, next))}
             onSubmit={onSubmit}
+            inputRef={inputRef}
+            inputAriaControls={inputAriaControls}
+            inputAriaActiveDescendant={inputAriaActiveDescendant}
+            inputAriaExpanded={inputAriaExpanded}
+            onInputBlur={onInputBlur}
+            onInputFocus={onInputFocus}
+            onInputKeyDown={onInputKeyDown}
           />
         )
       ))}
@@ -227,6 +279,13 @@ function ChipEditor({
             { id: 't-tail', type: 'text', value: next },
           ]))}
           onSubmit={onSubmit}
+          inputRef={inputRef}
+          inputAriaControls={inputAriaControls}
+          inputAriaActiveDescendant={inputAriaActiveDescendant}
+          inputAriaExpanded={inputAriaExpanded}
+          onInputBlur={onInputBlur}
+          onInputFocus={onInputFocus}
+          onInputKeyDown={onInputKeyDown}
         />
       )}
     </div>
@@ -404,6 +463,7 @@ export default function CommandBar({
   segments,
   onSegmentsChange,
   focusNonce = 0,
+  focusTarget = 'first',
   inputRef,
   inputAriaControls,
   inputAriaActiveDescendant,
@@ -663,7 +723,15 @@ export default function CommandBar({
               disabled={disabled}
               placeholder={hint}
               focusNonce={focusNonce}
+              focusTarget={focusTarget}
               onPaste={onPaste}
+              inputRef={inputRef}
+              inputAriaControls={inputAriaControls}
+              inputAriaActiveDescendant={inputAriaActiveDescendant}
+              inputAriaExpanded={inputAriaExpanded}
+              onInputBlur={onInputBlur}
+              onInputFocus={onInputFocus}
+              onInputKeyDown={onInputKeyDown}
             />
           ) : (
             <textarea
