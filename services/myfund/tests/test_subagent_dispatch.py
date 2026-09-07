@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("MYFUND_DB_NAME", "myfund_test")
 os.environ.setdefault("MYFUND_TEST_RESET", "1")
@@ -24,11 +24,15 @@ from app.agent_runtime import (
     _run_handler,
     _trace_tool_call,
     default_tool_allowlist,
+    run_agent,
 )
 from app.agent_tools import TOOL_REGISTRY, bind_tool_context_args
 from app.automation_policy import AUTOMATION_TOOL_GROUPS
+from app.automation_orchestrator import _merge_specialist_unresolved_gaps
+from app.automation_trace import AutomationRunTraceWriter
 from app.chat_trace import ChatTraceWriter, load_chat_trace
 from app.orchestration_core import TokenBudget
+from app.run_workspace import create_run_workspace
 from app.subagent_dispatch import (
     bind_subagent_dispatch_state,
     dispatch_subagents,
@@ -150,7 +154,9 @@ class SpecialistDispatchTests(unittest.IsolatedAsyncioTestCase):
         spec = TOOL_REGISTRY["dispatch_subagent"]
         self.assertEqual(spec.access, "read")
         self.assertIn("dispatch_subagent", default_tool_allowlist("invest"))
-        self.assertNotIn("dispatch_subagent", default_tool_allowlist("executor"))
+        self.assertIn("dispatch_subagent", default_tool_allowlist("executor"))
+        self.assertIn("dispatch_subagent", default_tool_allowlist("automation_parent"))
+        self.assertNotIn("dispatch_subagent", default_tool_allowlist("automation_child"))
         self.assertEqual(spec.schema["parameters"]["required"], ["name", "params"])
         model_args = bind_tool_context_args(
             "dispatch_subagent",
@@ -447,6 +453,129 @@ class SpecialistDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len({item["dispatch_id"] for item in observed}), 1)
         self.assertEqual(observed[-1]["status"], "success")
 
+    async def test_automation_executor_dispatch_trace_and_partial_are_run_local(
+        self,
+    ) -> None:
+        run_root = create_run_workspace(0, "77", "8801")
+        identity = AgentRunIdentity.create(
+            run_id="8801",
+            trace_id="trace-automation-8801",
+            parent_run_id="77",
+            surface=AgentSurface.AUTOMATION,
+            mode=AgentExecutionMode.ORCHESTRATED,
+            role="automation_parent",
+            backend="flash",
+        )
+        writer = AutomationRunTraceWriter(
+            run_root=run_root,
+            user_id=0,
+            task_id="77",
+            run_id="8801",
+            trace_id=identity.trace_id,
+        )
+        calls = 0
+
+        async def fake_run(_backend, _prompt, **kwargs):
+            nonlocal calls
+            calls += 1
+            _trace_tool_call(
+                kwargs["context"],
+                name="quote_a_realtime",
+                arguments={"symbol": "600519.SH"},
+                output="automation specialist raw tool output",
+                duration_ms=2,
+                status="completed",
+                round_no=1,
+            )
+            return AgentResult(
+                answer=_answer(),
+                usage={"input_tokens": 20, "output_tokens": 10},
+                tool_calls=["quote_a_realtime"],
+            )
+
+        context = {
+            "_agent_role": "automation_parent",
+            "_agent_run": identity.as_dict(),
+            "_automation_config": {
+                "tool_groups": {name: True for name in AUTOMATION_TOOL_GROUPS}
+            },
+            "_automation_task_prompt": "自动化任务：核验贵州茅台行情",
+            "_automation_deadline_monotonic": time.monotonic() + 5,
+            "_run_workspace": str(run_root),
+            "_trace_writer": writer,
+            "_trace_tool_call": writer.record_tool_call,
+            "user_id": 0,
+            "task_id": "77",
+            "run_id": "8801",
+        }
+        state = bind_subagent_dispatch_state(
+            context,
+            budget=TokenBudget(
+                10_000, 5_000, final_input_reserve=0, final_output_reserve=0
+            ),
+            usage_target={},
+            run_single=fake_run,
+        )
+        configs = {
+            "quote_specialist": _config(),
+            "disabled_specialist": _config("disabled_specialist", enabled=False),
+            "tight_specialist": _config(
+                "tight_specialist", input_quota=1, output_quota=100
+            ),
+        }
+        with patch(
+            "app.subagent_dispatch.get_subagent",
+            side_effect=lambda name, **_kwargs: configs.get(name),
+        ):
+            success = await dispatch_subagents(
+                "quote_specialist", {"symbol": "600519.SH"}, parent_context=context
+            )
+            disabled = await dispatch_subagents(
+                "disabled_specialist",
+                {"symbol": "600519.SH"},
+                parent_context=context,
+            )
+            partial = await dispatch_subagents(
+                "tight_specialist", {"symbol": "600519.SH"}, parent_context=context
+            )
+        self.assertEqual(success["status"], "success")
+        self.assertEqual(disabled["gaps"][0]["code"], "not_enabled")
+        self.assertEqual(partial["status"], "partial", partial)
+        self.assertIn(
+            "token_quota_exceeded", {item["code"] for item in partial["gaps"]}
+        )
+        self.assertEqual(calls, 2)
+        self.assertEqual(success["trace_id"], identity.trace_id)
+        self.assertTrue((run_root / str(state.snapshot()["subagent_runs"][0]["source_ref"])).is_file())
+        self.assertFalse((run_root / "children" / "round_01").exists())
+
+        events = [
+            json.loads(line)
+            for line in (run_root / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        lifecycle = [
+            item
+            for item in events
+            if item.get("kind")
+            in {"subagent_queued", "subagent_started", "subagent_terminal"}
+        ]
+        self.assertEqual(len(lifecycle), 6)
+        for dispatch_id in {item["dispatch_id"] for item in lifecycle}:
+            span = [item for item in lifecycle if item["dispatch_id"] == dispatch_id]
+            self.assertEqual(
+                [item["kind"] for item in span],
+                ["subagent_queued", "subagent_started", "subagent_terminal"],
+            )
+            self.assertEqual(len({item["span_trace_id"] for item in span}), 1)
+        self.assertTrue(
+            any(
+                item.get("event_type") == "tool_call"
+                and item.get("span_trace_id") == success["span_trace_id"]
+                for item in events
+            )
+        )
+        self.assertEqual(lifecycle[-1]["token"]["input_tokens"], 20)
+
     async def test_description_candidates_are_advisory_and_enabled_only(self) -> None:
         rows = [
             _config(
@@ -465,6 +594,87 @@ class SpecialistDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(candidates[0]["name"], "news_sentinel")
         self.assertIn("候选列表只提供建议", prompt)
         self.assertIn("简单任务", prompt)
+
+    def test_automation_outcome_merges_specialist_gaps(self) -> None:
+        unresolved: list[dict] = []
+        _merge_specialist_unresolved_gaps(
+            unresolved,
+            {
+                "gaps": [
+                    {
+                        "subagent": "quote_specialist",
+                        "code": "token_quota_exceeded",
+                        "dimension": "行情时点",
+                        "description": "额度内未完成第二来源核验",
+                        "retryable": False,
+                    }
+                ]
+            },
+        )
+        self.assertEqual(unresolved[0]["source"], "dispatch_subagent")
+        self.assertEqual(unresolved[0]["subagent"], "quote_specialist")
+        self.assertEqual(unresolved[0]["severity"], "non_blocking")
+
+    async def test_automation_topk_prompt_uses_original_task(self) -> None:
+        identity = AgentRunIdentity.create(
+            run_id="8802",
+            trace_id="trace-automation-8802",
+            surface=AgentSurface.AUTOMATION,
+            mode=AgentExecutionMode.ORCHESTRATED,
+            role="automation_parent",
+            backend="flash",
+        )
+        response = {
+            "content": "## 结论\n已基于现有材料完成自动化分析。",
+            "finish_reason": "stop",
+            "tool_calls": [],
+            "usage": {"input_tokens": 8, "output_tokens": 4},
+        }
+        with (
+            patch("app.agent_runtime.chat_completion", new=AsyncMock(return_value=response)) as completion,
+            patch(
+                "app.agent_runtime.register_user_data_mcp",
+                new=AsyncMock(return_value=False),
+            ),
+            patch(
+                "app.agent_runtime.register_ifund_mcp",
+                new=AsyncMock(return_value=False),
+            ),
+            patch(
+                "app.agent_runtime.openai_tools",
+                return_value=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "dispatch_subagent",
+                            "description": "test",
+                            "parameters": {"type": "object", "properties": {}},
+                        },
+                    }
+                ],
+            ),
+            patch(
+                "app.subagent_dispatch.specialist_dispatch_prompt",
+                return_value="TOP-K-SPECIALIST-SUGGESTIONS",
+            ) as suggest,
+        ):
+            result = await run_agent(
+                "flash",
+                "最终合成阶段的大段 harness",
+                role="automation_parent",
+                mode="synthesis",
+                max_iter=1,
+                tools_allowlist=["dispatch_subagent"],
+                context={
+                    "_agent_role": "automation_parent",
+                    "_agent_run": identity.as_dict(),
+                    "_automation_task_prompt": "原始任务：核验贵州茅台实时行情",
+                },
+            )
+        self.assertFalse(result.error)
+        suggest.assert_called_once_with("原始任务：核验贵州茅台实时行情")
+        messages = completion.await_args.args[1]
+        self.assertIn("TOP-K-SPECIALIST-SUGGESTIONS", messages[0]["content"])
 
 
 if __name__ == "__main__":

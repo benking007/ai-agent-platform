@@ -830,9 +830,12 @@ def invoke_agent(
     retry_attempts = max(1, int(engine_config.retry_attempts))
     allowlist = tools_allowlist
     if allowlist is None and role_key == "executor":
-        allowlist = list(AUTOMATION_PROMPT_FETCH_TOOLS)
+        allowlist = [*AUTOMATION_PROMPT_FETCH_TOOLS, "dispatch_subagent"]
     if role_key == "executor" and allowlist is not None:
+        requested_dispatch = "dispatch_subagent" in allowlist
         allowlist = filter_executor_tools(allowlist, engine_config.tool_groups)
+        if requested_dispatch:
+            allowlist.append("dispatch_subagent")
     ctx = dict(context or {})
     ctx["_automation_config"] = engine_config.to_dict()
     if user_id is not None:

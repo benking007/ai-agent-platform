@@ -174,6 +174,15 @@ def report_writer_tools_for(
     """
     return list(dict.fromkeys(("read_child_result", *child_tools_for(tool_groups))))
 
+
+def automation_parent_tools_for(
+    tool_groups: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Read-only report surface plus the parent-only specialist control plane."""
+
+    return [*report_writer_tools_for(tool_groups), "dispatch_subagent"]
+
+
 # Worker surface is deliberately smaller than the legacy executor surface.  It
 # keeps run-local reads plus the high-signal structured sources, and excludes
 # arbitrary child-result reads and task mutation tools by construction.
@@ -417,7 +426,7 @@ def executor_tools_for(
     ``fetch`` 写入提示词策略，不在这里再切一份更窄的白名单。
     """
     _ = (fetch, has_snapshot, polish, prompt_track)
-    return filter_executor_tools(AUTOMATION_PROMPT_FETCH_TOOLS)
+    return [*filter_executor_tools(AUTOMATION_PROMPT_FETCH_TOOLS), "dispatch_subagent"]
 
 
 def filter_executor_tools(

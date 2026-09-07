@@ -28,6 +28,10 @@ _TEXT_PREVIEW_CHARS = 4000
 _INPUT_PREVIEW_CHARS = 2000
 
 
+class ChatResumeError(ValueError):
+    """The referenced trace cannot be resumed safely."""
+
+
 def _safe_token(name: str, value: Any) -> str:
     text = str(value if value is not None else "").strip()
     if not text or text in {".", ".."} or not _SAFE_TOKEN_RE.fullmatch(text):
@@ -236,6 +240,7 @@ class ChatTraceWriter:
         duration_ms: float | None = None,
         status: str = "completed",
         agent_run: Mapping[str, Any] | None = None,
+        round_no: int | None = None,
     ) -> None:
         if self._failed:
             return
@@ -264,6 +269,7 @@ class ChatTraceWriter:
                         "role": agent.get("role"),
                         "tool": str(name),
                         "status": str(status),
+                        "round": int(round_no) if round_no is not None else None,
                         "duration_ms": max(0, int(duration_ms or 0)),
                         "input": (
                             input_text
@@ -408,3 +414,106 @@ def resolve_chat_trace_file(trace_ref: str, relative_path: str) -> Path | None:
     except ValueError as exc:
         raise ValueError("trace 文件路径越界") from exc
     return target if target.is_file() else None
+
+
+def _read_trace_ref_file(trace_ref: str, relative_path: Any) -> str:
+    try:
+        path = resolve_chat_trace_file(trace_ref, str(relative_path or ""))
+    except ValueError as exc:
+        raise ChatResumeError("trace 工具输入/输出路径非法，无法安全 resume") from exc
+    if path is None:
+        raise ChatResumeError("trace 工具输入/输出文件缺失，无法安全 resume")
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ChatResumeError("trace 工具输入/输出文件不可读，无法安全 resume") from exc
+
+
+def load_chat_resume_state(
+    trace_ref: str,
+    *,
+    user_id: int,
+) -> dict[str, Any]:
+    """Load hash-verified, completed read-only Observations from one chat trace."""
+
+    trace = load_chat_trace(trace_ref, limit=10_000)
+    try:
+        owner_matches = trace is not None and int(trace.get("user_id") or -1) == int(
+            user_id
+        )
+    except (TypeError, ValueError, OverflowError):
+        owner_matches = False
+    if not owner_matches:
+        raise ChatResumeError("原始 chat trace 不存在")
+    assert trace is not None
+    if trace.get("has_more"):
+        raise ChatResumeError("原始 chat trace 超过安全扫描上限，禁止 resume")
+
+    # Import lazily to keep trace persistence independent from the tool registry.
+    from .agent_tools import TOOL_REGISTRY
+
+    observations: list[dict[str, Any]] = []
+    completed_rounds: set[int] = set()
+    for record in trace.get("events") or []:
+        if not isinstance(record, Mapping) or record.get("event_type") != "tool_call":
+            continue
+        name = str(record.get("tool") or "").strip()
+        spec = TOOL_REGISTRY.get(name)
+        if spec is None or str(spec.access) != "read":
+            raise ChatResumeError(
+                f"原运行包含非只读或未知工具 {name or '(empty)'}，禁止 resume"
+            )
+        if str(record.get("status") or "") not in {"completed", "reused"}:
+            continue
+        input_text = _read_trace_ref_file(trace_ref, record.get("input_ref")).rstrip(
+            "\n"
+        )
+        output_text = _read_trace_ref_file(trace_ref, record.get("output_ref"))
+        if hashlib.sha256(input_text.encode()).hexdigest() != str(
+            record.get("input_hash") or ""
+        ):
+            raise ChatResumeError("trace 工具输入完整性校验失败")
+        if hashlib.sha256(output_text.encode()).hexdigest() != str(
+            record.get("output_hash") or ""
+        ):
+            raise ChatResumeError("trace 工具输出完整性校验失败")
+        try:
+            arguments = json.loads(input_text)
+        except (TypeError, ValueError) as exc:
+            raise ChatResumeError("trace 工具输入不是合法 JSON") from exc
+        if not isinstance(arguments, dict):
+            raise ChatResumeError("trace 工具输入必须是对象")
+        round_value = record.get("round")
+        if isinstance(round_value, int) and round_value > 0:
+            completed_rounds.add(round_value)
+        observations.append(
+            {
+                "tool": name,
+                "arguments": arguments,
+                "output": output_text,
+                "input_hash": str(record.get("input_hash") or ""),
+                "output_hash": str(record.get("output_hash") or ""),
+                "source_span_trace_id": str(record.get("span_trace_id") or ""),
+                "source_seq": int(record.get("seq") or 0),
+                "round": round_value if isinstance(round_value, int) else None,
+            }
+        )
+
+    terminal = next(
+        (
+            dict(item)
+            for item in reversed(trace.get("events") or [])
+            if isinstance(item, Mapping) and item.get("event_type") == "run_terminal"
+        ),
+        None,
+    )
+    return {
+        "schema_version": 1,
+        "source_job_id": str(trace.get("job_id") or ""),
+        "source_trace_id": str(trace.get("trace_id") or trace_ref),
+        "completed_tool_calls": observations,
+        "completed_rounds": (
+            max(completed_rounds) if completed_rounds else len(observations)
+        ),
+        "terminal": terminal,
+    }

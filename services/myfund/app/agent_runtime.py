@@ -38,7 +38,7 @@ from .agent_tools import (
 )
 from .automation_policy import (
     AUTOMATION_CHILD_DENIED_TOOLS,
-    report_writer_tools_for,
+    automation_parent_tools_for,
 )
 from .llm import LLMError, chat_completion
 from .model_routing import resolve_model_route
@@ -916,7 +916,10 @@ def default_tool_allowlist(role: str) -> list[str]:
         name
         for name, spec in TOOL_REGISTRY.items()
         if spec.access in allowed_access
-        and (name != "dispatch_subagent" or role == "invest")
+        and (
+            name != "dispatch_subagent"
+            or role in {"invest", "executor", "automation_parent"}
+        )
     ]
 
 
@@ -1842,6 +1845,7 @@ def _trace_tool_call(
     output: Any,
     duration_ms: float | None,
     status: str,
+    round_no: int | None = None,
 ) -> None:
     """Forward raw tool I/O to an optional product trace sink."""
     callback = context.get("_trace_tool_call") if isinstance(context, dict) else None
@@ -1854,6 +1858,7 @@ def _trace_tool_call(
             output=output,
             duration_ms=duration_ms,
             status=status,
+            round_no=round_no,
             agent_run=(
                 context.get("_agent_run")
                 if isinstance(context.get("_agent_run"), Mapping)
@@ -1862,6 +1867,89 @@ def _trace_tool_call(
         )
     except Exception:  # audit sink must never break tool execution
         logger.warning("tool trace callback failed name=%s", name, exc_info=True)
+
+
+def _resume_tool_key(name: Any, arguments: Any) -> tuple[str, str]:
+    payload = arguments if isinstance(arguments, dict) else {}
+    return (
+        str(name or "").strip(),
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ),
+    )
+
+
+def _resume_observations(context: dict | None) -> list[dict[str, Any]]:
+    raw = context.get("_resume_tool_observations") if isinstance(context, dict) else None
+    if not isinstance(raw, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in raw[:128]:
+        if not isinstance(item, Mapping):
+            continue
+        name = str(item.get("tool") or "").strip()
+        arguments = item.get("arguments")
+        output = item.get("output")
+        if name and isinstance(arguments, dict) and isinstance(output, str):
+            result.append({**dict(item), "tool": name, "arguments": dict(arguments)})
+    return result
+
+
+def _resume_tool_result(
+    context: dict | None,
+    name: str,
+    arguments: dict[str, Any],
+) -> str | None:
+    if not isinstance(context, dict):
+        return None
+    index = context.get("_resume_tool_index")
+    if not isinstance(index, dict):
+        index = {
+            _resume_tool_key(item["tool"], item["arguments"]): item["output"]
+            for item in _resume_observations(context)
+        }
+        context["_resume_tool_index"] = index
+    value = index.get(_resume_tool_key(name, arguments))
+    return value if isinstance(value, str) else None
+
+
+def _append_resume_messages(
+    messages: list[dict[str, Any]],
+    observations: list[dict[str, Any]],
+) -> None:
+    if not observations:
+        return
+    for index, item in enumerate(observations, 1):
+        call_id = f"resume_call_{index:04d}"
+        messages.append(
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": item["tool"],
+                            "arguments": json.dumps(
+                                item["arguments"], ensure_ascii=False, default=str
+                            ),
+                        },
+                    }
+                ],
+            }
+        )
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": item["output"],
+            }
+        )
 
 
 def _emit_todo_step(
@@ -2348,7 +2436,9 @@ async def run_agent(
             automation_values = (
                 automation_values if isinstance(automation_values, dict) else {}
             )
-            allowed = report_writer_tools_for(automation_values.get("tool_groups"))
+            allowed = automation_parent_tools_for(
+                automation_values.get("tool_groups")
+            )
             if tools_allowlist is None:
                 tools_allowlist = allowed
             else:
@@ -2418,7 +2508,9 @@ async def run_agent(
             for item in tools
             if item.get("function", {}).get("name")
         ]
-    if role_key == "invest" and "dispatch_subagent" in (tools_allowlist or []):
+    if role_key in {"invest", "executor", "automation_parent"} and (
+        "dispatch_subagent" in (tools_allowlist or [])
+    ):
         try:
             from .subagent_dispatch import (
                 bind_subagent_dispatch_state,
@@ -2426,10 +2518,11 @@ async def run_agent(
             )
 
             assert isinstance(context, dict)
-            context["_dispatch_user_prompt"] = user_prompt
+            dispatch_task = str(context.get("_automation_task_prompt") or user_prompt)
+            context["_dispatch_user_prompt"] = dispatch_task
             context["_dispatch_parent_backend"] = effective_key
             bind_subagent_dispatch_state(context, usage_target=usage)
-            dispatch_prompt = specialist_dispatch_prompt(user_prompt)
+            dispatch_prompt = specialist_dispatch_prompt(dispatch_task)
             if dispatch_prompt:
                 system_prompt = f"{system_prompt}\n\n{dispatch_prompt}"
         except Exception:
@@ -2463,6 +2556,14 @@ async def run_agent(
     )
     context_compress_limit, context_input_limit = _automation_context_limits(context)
 
+    resume_observations = (
+        _resume_observations(context) if role_key == "invest" else []
+    )
+    if resume_observations:
+        system_prompt += (
+            "\n\n这是只读断点续传。随后附带的 tool Observation 已在原 trace 成功完成"
+            "并通过完整性校验；把它们视为已完成步骤，直接继续剩余分析，不要重新调用相同工具和参数。"
+        )
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     messages.extend(
         _prepare_history(
@@ -2473,6 +2574,8 @@ async def run_agent(
     messages.append(
         {"role": "user", "content": _user_message_content(user_prompt, resolved_images)}
     )
+    _append_resume_messages(messages, resume_observations)
+    tool_names.extend(item["tool"] for item in resume_observations)
 
     def _manage_run_context() -> None:
         _manage_context(
@@ -3171,6 +3274,7 @@ async def run_agent(
                         output=result_text,
                         duration_ms=0,
                         status="cancelled",
+                        round_no=_round + 1,
                     )
                     _emit(
                         events,
@@ -3212,6 +3316,7 @@ async def run_agent(
                         output=result_text,
                         duration_ms=0,
                         status="skipped",
+                        round_no=_round + 1,
                     )
                     result_previews.append(_preview(result_text))
                     _emit(
@@ -3233,13 +3338,27 @@ async def run_agent(
                         }
                     )
                     continue
-                _observation_checkpoint(
-                    context,
-                    "tool_started",
-                    round=_round + 1,
-                    name=name,
-                )
-                if _bounded_child_runtime(role_key, context):
+                resumed_result = _resume_tool_result(context, name, call["_args"])
+                tool_trace_status = "completed"
+                if resumed_result is not None:
+                    result_text = resumed_result
+                    spec = TOOL_REGISTRY.get(name)
+                    icon = (spec.icon or None) if spec is not None else None
+                    tool_trace_status = "reused"
+                    _observation_checkpoint(
+                        context,
+                        "tool_reused",
+                        round=_round + 1,
+                        name=name,
+                    )
+                else:
+                    _observation_checkpoint(
+                        context,
+                        "tool_started",
+                        round=_round + 1,
+                        name=name,
+                    )
+                if resumed_result is None and _bounded_child_runtime(role_key, context):
                     tool_timeout = _bounded_timeout(
                         context,
                         CHILD_HARD_TIMEOUT_SEC,
@@ -3273,9 +3392,10 @@ async def run_agent(
                                 round((time.monotonic() - tool_started_at) * 1000),
                             ),
                             status="timeout",
+                            round_no=_round + 1,
                         )
                         return _fail("子 Agent 工具调用达到硬截止", "hard_timeout")
-                else:
+                elif resumed_result is None:
                     if _tool_timeout_policy_enabled(context):
                         tool_cap = _tool_timeout_cap(context, name)
                         tool_timeout = _tool_phase_timeout(context, tool_cap)
@@ -3317,7 +3437,7 @@ async def run_agent(
                     structured_emits.append(result_text)
                     if isinstance(context, dict):
                         context.setdefault("_structured_emits", []).append(result_text)
-                if _tool_timeout_policy_enabled(context):
+                if resumed_result is None and _tool_timeout_policy_enabled(context):
                     failure_streak_limit = _tool_failure_streak_limit(context)
                     if _tool_result_failed(result_text):
                         streak = tool_failure_streaks.get(name, 0) + 1
@@ -3343,8 +3463,11 @@ async def run_agent(
                     output=result_text,
                     duration_ms=tool_duration_ms,
                     status=(
-                        "failed" if _tool_result_failed(result_text) else "completed"
+                        "failed"
+                        if resumed_result is None and _tool_result_failed(result_text)
+                        else tool_trace_status
                     ),
+                    round_no=_round + 1,
                 )
                 result_text = _maybe_dedup_tool_result(
                     name, call["_args"], result_text, seen_dedup

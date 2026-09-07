@@ -47,7 +47,7 @@ from .automation import (
 )
 from .automation_config import get_automation_config
 from .chat_gate_config import ChatGateConfig, get_chat_gate_config
-from .chat_trace import ChatTraceWriter
+from .chat_trace import ChatResumeError, ChatTraceWriter, load_chat_resume_state
 from .db import (
     ensure_chat_session_uuid_column,
     finish_chat_job,
@@ -565,6 +565,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     research_decision: AdaptiveResearchDecision | None = None,
     trace_id: str = "",
     trace_writer: ChatTraceWriter | None = None,
+    resume_state: dict[str, Any] | None = None,
 ) -> JobOutcome:
     from .agent_orchestrator import (
         run_deep_research,
@@ -589,6 +590,21 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         dict(automation_config)
         if isinstance(automation_config, dict)
         else get_automation_config().to_dict()
+    )
+    resume_state = dict(resume_state) if isinstance(resume_state, dict) else {}
+    resume_observations = [
+        dict(item)
+        for item in resume_state.get("completed_tool_calls") or []
+        if isinstance(item, dict)
+    ]
+    resume_metadata = (
+        {
+            "source_job_id": str(resume_state.get("source_job_id") or ""),
+            "source_trace_id": str(resume_state.get("source_trace_id") or ""),
+            "reused_tool_calls": len(resume_observations),
+        }
+        if resume_state
+        else None
     )
     prompt = message
     if auto_task:
@@ -639,7 +655,43 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         requested_mode=requested_mode,
         effective_mode=effective_mode,
         research_depth=route_decision.depth.value,
+        resume=resume_metadata,
     )
+    if resume_metadata is not None:
+        trace_writer.record_event(
+            {
+                "kind": "resume_started",
+                "text": "从原 trace 的已完成只读 Observation 继续",
+                "trace_id": run_identity.trace_id,
+                "resume": resume_metadata,
+            }
+        )
+        for item in resume_observations:
+            trace_writer.record_tool_call(
+                name=str(item.get("tool") or "unknown"),
+                arguments=item.get("arguments") or {},
+                output=str(item.get("output") or ""),
+                duration_ms=0,
+                status="reused",
+                agent_run=run_identity.as_dict(),
+                round_no=(
+                    int(item["round"])
+                    if isinstance(item.get("round"), int)
+                    else None
+                ),
+            )
+            trace_writer.record_event(
+                {
+                    "kind": "resume_observation_reused",
+                    "text": f"复用已完成 Observation：{item.get('tool') or 'unknown'}",
+                    "trace_id": run_identity.trace_id,
+                    "source_trace_id": resume_metadata["source_trace_id"],
+                    "source_seq": item.get("source_seq"),
+                    "tool": item.get("tool"),
+                    "input_hash": item.get("input_hash"),
+                    "output_hash": item.get("output_hash"),
+                }
+            )
     try:
         publish_job_progress(
             handle,
@@ -652,6 +704,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     "status": "running",
                 },
                 "research_decision": research_decision_payload,
+                **({"resume": resume_metadata} if resume_metadata else {}),
             },
         )
     except Exception:
@@ -746,7 +799,9 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     orchestration_summary: dict[str, Any] | None = None
     last_error = ""
     attempts_run = 0
-    attempted_tools: list[str] = []
+    attempted_tools: list[str] = [
+        str(item.get("tool") or "") for item in resume_observations if item.get("tool")
+    ]
     for attempt in range(1, max_attempts + 1):
         attempts_run = attempt
         _append_log(
@@ -771,6 +826,9 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 "_trace_writer": trace_writer,
                 "_specialist_event_callback": on_event,
             }
+            if resume_observations:
+                ctx["_resume_tool_observations"] = resume_observations
+                ctx["_resumed_from_trace_id"] = resume_metadata["source_trace_id"]
             if user_id is not None:
                 ctx["user_id"] = user_id
             if effective_mode != AgentExecutionMode.SINGLE.value:
@@ -787,7 +845,11 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     image_paths=image_paths,
                     history=history,
                     context=ctx,
-                    max_iter=max(1, int(gate_config.max_rounds)),
+                    max_iter=max(
+                        1,
+                        int(gate_config.max_rounds)
+                        - max(0, int(resume_state.get("completed_rounds") or 0)),
+                    ),
                     timeout_sec=attempt_timeout,
                 ),
                 run_single=run_agent,
@@ -933,6 +995,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         }
         if orchestration_summary is not None:
             payload["orchestration"] = orchestration_summary
+        if resume_metadata is not None:
+            payload["resume"] = resume_metadata
         payload["trace_id"] = run_identity.trace_id
         trace_writer.record_terminal(
             status="partial",
@@ -974,6 +1038,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         payload["orchestration"] = orchestration_summary
         if orchestration_summary.get("partial"):
             payload["partial"] = True
+    if resume_metadata is not None:
+        payload["resume"] = resume_metadata
     trace_writer.record_terminal(
         status=("partial" if payload.get("partial") else "completed"),
         duration_ms=(time.monotonic() - started_at) * 1000,
@@ -1008,6 +1074,7 @@ def start_chat_job(
     auto_task: bool = False,
     shadow_request_text: Optional[str] = None,
     research_decision: AdaptiveResearchDecision | None = None,
+    resume_state: dict[str, Any] | None = None,
 ) -> dict:
     """注册进程内 agent 协程，立即返回 {job_id, log_path, model}。"""
     from .jobs import (
@@ -1066,6 +1133,7 @@ def start_chat_job(
                     research_decision=research_decision,
                     trace_id=trace_id,
                     trace_writer=trace_writer,
+                    resume_state=resume_state,
                 )
             except Exception as exc:  # terminal answer is mandatory
                 logger.exception("chat job boundary degraded job=%s", handle.job_id)
@@ -1190,6 +1258,19 @@ def start_chat_job(
         "model": model_norm,
         "session_key": session_key,
         "trace_id": trace_id,
+        **(
+            {
+                "resume": {
+                    "source_job_id": resume_state.get("source_job_id"),
+                    "source_trace_id": resume_state.get("source_trace_id"),
+                    "reused_tool_calls": len(
+                        resume_state.get("completed_tool_calls") or []
+                    ),
+                }
+            }
+            if isinstance(resume_state, dict)
+            else {}
+        ),
     }
 
 
@@ -1893,6 +1974,111 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         "session_id": session_uuid or str(session_pk),
         "model": result.get("model") or chat_model,
         "trace_id": result.get("trace_id"),
+    }
+
+
+@router.post("/api/chat/jobs/{job_id}/resume", status_code=202)
+async def resume_chat_job(
+    job_id: str = Path(
+        ..., min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_.\-]+$"
+    ),
+    user: dict = Depends(get_current_user),
+):
+    """Resume an interrupted read-only chat run from persisted Observations."""
+
+    from .jobs import chat_jobs_accepting, has_live_job, job_status
+
+    if not chat_jobs_accepting():
+        raise HTTPException(status_code=503, detail="服务正在关闭，暂不接收新对话任务")
+    if get_balance(user["id"]) <= 0:
+        raise HTTPException(status_code=402, detail="点数不足，请联系管理员或稍后再试")
+
+    with get_conn() as conn:
+        _ensure_chat_session_columns(conn)
+        job_row = get_chat_job(conn, job_id, user_id=user["id"])
+        if job_row is None:
+            raise HTTPException(status_code=404, detail="诊断任务不存在")
+        session = conn.execute(
+            "SELECT id, session_uuid, symbols FROM chat_session "
+            "WHERE session_uuid = ? AND user_id = ?",
+            (job_row.get("session_id"), user["id"]),
+        ).fetchone()
+    if session is None:
+        raise HTTPException(status_code=404, detail="诊断任务不存在")
+
+    meta = await job_status(job_id)
+    live = has_live_job(job_id)
+    runtime_status = str(meta.get("status") or "not_found")
+    durable_status = str(job_row.get("status") or "")
+    if live or runtime_status == "running" or (
+        runtime_status == "not_found" and durable_status == "running"
+    ):
+        raise HTTPException(status_code=409, detail="运行中的任务不能 resume")
+    finish_reason = str(meta.get("finish_reason") or "")
+    interrupted_partial = bool(meta.get("partial")) and bool(
+        re.search(
+            r"timeout|cancel|degraded|attempts_exhausted|boundary_partial|wall",
+            finish_reason,
+            re.IGNORECASE,
+        )
+    )
+    if (
+        runtime_status not in {"failed", "stopped"}
+        and durable_status not in {"failed", "stopped"}
+        and not interrupted_partial
+    ):
+        raise HTTPException(status_code=409, detail="只有中断或失败终态可以 resume")
+
+    try:
+        resume_state = load_chat_resume_state(job_id, user_id=int(user["id"]))
+    except ChatResumeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    prompt = str(job_row.get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(status_code=409, detail="原任务 prompt 缺失，无法 resume")
+    model = str(job_row.get("model") or "auto")
+    if not is_enabled_model(model):
+        raise HTTPException(status_code=409, detail=f"原任务模型已禁用: {model}")
+    symbols = [
+        item.strip()
+        for item in str(session["symbols"] or "").split(",")
+        if item.strip()
+    ]
+    session_uuid = _session_public_id(session)
+    persona = _agent_persona_from_user(user) or None
+    result = start_chat_job(
+        prompt,
+        symbols or None,
+        session_key=f"myfund-{session_uuid}",
+        model=model,
+        persona=persona,
+        user_id=user["id"],
+        mode=str(job_row.get("mode") or "") or None,
+        shadow_request_text=prompt,
+        resume_state=resume_state,
+    )
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE chat_session SET status = 'running', updated_at = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND user_id = ?",
+            (int(session["id"]), user["id"]),
+        )
+        insert_chat_job(
+            conn,
+            session_uuid,
+            result["job_id"],
+            prompt,
+            result.get("model") or model,
+            str(job_row.get("mode") or "") or None,
+            user_id=user["id"],
+        )
+    return {
+        "job_id": result["job_id"],
+        "session_id": session_uuid,
+        "model": result.get("model") or model,
+        "trace_id": result.get("trace_id"),
+        "resume": result.get("resume"),
     }
 
 

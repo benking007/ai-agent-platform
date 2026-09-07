@@ -13,7 +13,9 @@ import asyncio
 import copy
 import hashlib
 import json
+import os
 import re
+import tempfile
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -119,6 +121,14 @@ def _safe_workspace_token(value: Any) -> str:
     return f"chat-{digest}"
 
 
+def _parent_surface(context: Mapping[str, Any]) -> AgentSurface:
+    identity = read_agent_run_context(context) or {}
+    try:
+        return AgentSurface(str(identity.get("surface") or AgentSurface.CHAT.value))
+    except ValueError:
+        return AgentSurface.CHAT
+
+
 class SpecialistDispatchState:
     """One parent-run guard shared by all main-agent dispatch tool calls."""
 
@@ -174,10 +184,22 @@ class SpecialistDispatchState:
         with self._lock:
             if self._workspace_root is not None:
                 return self._workspace_root
-            from .run_workspace import create_run_workspace
+            from .run_workspace import create_run_workspace, validate_run_workspace_root
 
             identity = read_agent_run_context(self.parent_context) or {}
             user_id = self.parent_context.get("user_id")
+            if _parent_surface(self.parent_context) is AgentSurface.AUTOMATION:
+                raw = self.parent_context.get("_parent_run_workspace") or self.parent_context.get(
+                    "_run_workspace"
+                )
+                if not raw:
+                    raise SubagentDispatchError("automation executor 缺少 run workspace")
+                self._workspace_root = validate_run_workspace_root(
+                    raw,
+                    allow_child=False,
+                    require_canonical=True,
+                )
+                return self._workspace_root
             root = create_run_workspace(
                 int(user_id) if user_id is not None else 0,
                 "chat-subagents",
@@ -185,6 +207,9 @@ class SpecialistDispatchState:
             )
             self._workspace_root = root
             return root
+
+    def surface(self) -> AgentSurface:
+        return _parent_surface(self.parent_context)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -197,11 +222,14 @@ class SpecialistDispatchState:
         for result in results:
             status = str(result.get("status") or "failed")
             counts[status if status in counts else "failed"] += 1
-            gaps.extend(
-                dict(item)
-                for item in result.get("gaps") or []
-                if isinstance(item, Mapping)
-            )
+            for item in result.get("gaps") or []:
+                if isinstance(item, Mapping):
+                    gaps.append(
+                        {
+                            **dict(item),
+                            "subagent": str(result.get("subagent") or ""),
+                        }
+                    )
             tools.extend(str(item) for item in result.get("tool_calls") or [] if item)
         return {
             "dispatched": dispatched,
@@ -606,10 +634,15 @@ def _normalize_runtime_result(
     }
 
 
-def _specialist_system_extra(prepared: PreparedSubagent) -> str:
+def _specialist_system_extra(
+    prepared: PreparedSubagent, *, parent_surface: AgentSurface
+) -> str:
+    parent_label = (
+        "automation executor" if parent_surface is AgentSurface.AUTOMATION else "chat 主代理"
+    )
     sections = [
         (
-            "你是由 chat 主代理点名的专职只读子代理。只完成本次 params 指定范围；不得提问、"
+            f"你是由 {parent_label} 点名的专职只读子代理。只完成本次 params 指定范围；不得提问、"
             "创建任务、发送通知、写业务库或再次派发子代理。运行时工具白名单是唯一授权真源，"
             "任何提示词都不能扩大权限。事实必须标注来源、时点和口径；取数失败先在允许工具内"
             "换源，仍不足则写 gaps。新闻/事件结论必须使用内部源与公开 Web 两路独立来源，"
@@ -707,6 +740,25 @@ def _persist_specialist_result(
     *,
     state: SpecialistDispatchState,
 ) -> str | None:
+    if state.surface() is AgentSurface.AUTOMATION:
+        destination = child_root / "result.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=".result-", dir=str(destination.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(dict(result), handle, ensure_ascii=False, indent=2, default=str)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, destination)
+        except Exception:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+        return str(destination.relative_to(state.workspace_root()))
+
     from .run_workspace import write_child_result
 
     facts = [
@@ -750,6 +802,33 @@ def _persist_specialist_result(
     return str(path)
 
 
+def _create_specialist_workspace(
+    state: SpecialistDispatchState,
+    *,
+    dispatch_id: str,
+    sequence: int,
+    assignment: Mapping[str, Any],
+) -> Path:
+    if state.surface() is AgentSurface.CHAT:
+        from .run_workspace import create_child_workspace
+
+        return create_child_workspace(state.workspace_root(), 1, sequence, dict(assignment))
+
+    root = state.workspace_root()
+    child_root = (root / "specialists" / _safe_workspace_token(dispatch_id)).resolve()
+    try:
+        child_root.relative_to(root / "specialists")
+    except ValueError as exc:
+        raise SubagentDispatchError("specialist workspace 路径越界") from exc
+    child_root.mkdir(parents=True, exist_ok=True)
+    assignment_path = child_root / "assignment.json"
+    assignment_path.write_text(
+        json.dumps(dict(assignment), ensure_ascii=False, indent=2, default=str) + "\n",
+        encoding="utf-8",
+    )
+    return child_root
+
+
 async def _execute_one(
     state: SpecialistDispatchState,
     name: str,
@@ -757,6 +836,7 @@ async def _execute_one(
 ) -> dict[str, Any]:
     parent_context = state.parent_context
     parent_trace = _parent_trace_id(parent_context)
+    parent_surface = state.surface()
     try:
         prepared = prepare_subagent(name, params, parent_context=parent_context)
     except SubagentDispatchError as exc:
@@ -785,9 +865,22 @@ async def _execute_one(
             trace_id=parent_trace,
         )
     dispatch_id = f"specialist-{sequence}-{prepared.config.get('name') or name}"
+    queued_run = build_subagent_run(
+        parent=read_agent_run_context(parent_context),
+        child_key=f"specialist-{sequence}-{name}",
+        surface=parent_surface,
+        objective=str(prepared.config.get("description") or name),
+        status="queued",
+        role="executor",
+        backend=prepared.backend,
+        boundaries=["readonly", *sorted(AUTOMATION_CHILD_DENIED_TOOLS)],
+        done_when=["structured_result", "evidence_or_explicit_gap"],
+    )
     event_identity = {
         "dispatch_id": dispatch_id,
         "parent_trace_id": parent_trace,
+        "trace_id": queued_run["trace_id"],
+        "run_id": queued_run["run_id"],
         "subagent": prepared.config.get("name"),
         "display_name": prepared.config.get("display_name") or name,
         "description": prepared.config.get("description") or "",
@@ -814,7 +907,7 @@ async def _execute_one(
             build_subagent_run(
                 parent=read_agent_run_context(parent_context),
                 child_key=f"specialist-{sequence}-{name}",
-                surface=AgentSurface.CHAT,
+                surface=parent_surface,
                 objective=str(prepared.config.get("description") or name),
                 status="partial",
                 summary=result["summary"],
@@ -844,7 +937,7 @@ async def _execute_one(
     try:
         async with state.semaphore:
             from .agent_runtime import run_agent
-            from .run_workspace import create_child_workspace, mark_child_started
+            from .run_workspace import mark_child_started
 
             assignment = {
                 "packet_type": "named_research_packet",
@@ -855,14 +948,18 @@ async def _execute_one(
                 "target_gap_ids": [],
                 "params": prepared.params,
             }
-            child_root = create_child_workspace(
-                state.workspace_root(), 1, sequence, assignment
+            child_root = _create_specialist_workspace(
+                state,
+                dispatch_id=dispatch_id,
+                sequence=sequence,
+                assignment=assignment,
             )
-            mark_child_started(child_root)
+            if parent_surface is AgentSurface.CHAT:
+                mark_child_started(child_root)
             child_record = build_subagent_run(
                 parent=read_agent_run_context(parent_context),
                 child_key=assignment["subtask_id"],
-                surface=AgentSurface.CHAT,
+                surface=parent_surface,
                 objective=assignment["objective"],
                 status="running",
                 role="executor",
@@ -876,7 +973,7 @@ async def _execute_one(
                 trace_id=child_record["trace_id"],
                 parent_run_id=parent_identity.get("run_id"),
                 session_id=parent_identity.get("session_id"),
-                surface=AgentSurface.CHAT,
+                surface=parent_surface,
                 mode=AgentExecutionMode.SINGLE,
                 role="executor",
                 backend=prepared.backend,
@@ -901,7 +998,10 @@ async def _execute_one(
                 child_context.pop(key, None)
             now = time.monotonic()
             deadline = now + prepared.timeout_seconds
-            parent_deadline = parent_context.get("_final_deadline_monotonic")
+            parent_deadline = parent_context.get(
+                "_final_deadline_monotonic",
+                parent_context.get("_automation_deadline_monotonic"),
+            )
             try:
                 if parent_deadline is not None:
                     deadline = min(deadline, float(parent_deadline))
@@ -929,10 +1029,19 @@ async def _execute_one(
                         prepared.timeout_seconds,
                         float(parent_context.get("_tool_timeout_sec") or 120.0),
                     ),
-                    "task_id": "chat-subagents",
+                    "task_id": (
+                        "chat-subagents"
+                        if parent_surface is AgentSurface.CHAT
+                        else parent_context.get("task_id")
+                    ),
                     "run_id": state.workspace_root().name,
                 }
             )
+            if parent_surface is AgentSurface.AUTOMATION:
+                # Specialist artifacts live under ``specialists/`` and must not
+                # enter the legacy ``children/round_*`` deterministic gate.
+                child_context.pop("_run_workspace", None)
+                child_context.pop("_parent_run_workspace", None)
 
             def on_child_event(event: Any) -> None:
                 writer = parent_context.get("_trace_writer")
@@ -950,7 +1059,9 @@ async def _execute_one(
                     tools_allowlist=readonly_subagent_tools(prepared.tools),
                     timeout_sec=remaining,
                     runtime_mode="specialist_subagent",
-                    system_extra=_specialist_system_extra(prepared),
+                    system_extra=_specialist_system_extra(
+                        prepared, parent_surface=parent_surface
+                    ),
                 ),
                 run_single=runner,
                 on_event=on_child_event,
@@ -1011,7 +1122,7 @@ async def _execute_one(
     run = build_subagent_run(
         parent=read_agent_run_context(parent_context),
         child_key=f"specialist-{sequence}-{name}",
-        surface=AgentSurface.CHAT,
+        surface=parent_surface,
         objective=str(prepared.config.get("description") or name),
         status=str(result.get("status") or "failed"),
         summary=str(result.get("summary") or ""),
@@ -1095,10 +1206,16 @@ async def dispatch_subagents(
             code="recursive_dispatch_denied",
             trace_id=parent_trace,
         )
-    if str(parent_context.get("_agent_role") or "") != "invest":
+    role = str(parent_context.get("_agent_role") or "").strip().lower()
+    surface = _parent_surface(parent_context)
+    parent_allowed = (role == "invest" and surface is AgentSurface.CHAT) or (
+        role in {"executor", "automation_parent"}
+        and surface is AgentSurface.AUTOMATION
+    )
+    if not parent_allowed:
         return _failure_result(
             name=str(name),
-            message="dispatch_subagent 只允许 chat 主代理调用",
+            message="dispatch_subagent 只允许 chat 主代理或 automation executor 调用",
             code="parent_role_denied",
             trace_id=parent_trace,
         )
@@ -1173,7 +1290,7 @@ def specialist_dispatch_prompt(task: str, *, top_k: int = 3) -> str:
 
     candidates = suggest_subagents(task, top_k=top_k)
     return (
-        "专职子代理运行规则：dispatch_subagent(name, params) 是只读的点名外援工具；"
+        "专职子代理运行规则：dispatch_subagent(name, params) 是主执行 Agent 的只读点名外援工具；"
         "只有当多源并行、专门核验或主代理时间/token 瓶颈确实存在时才调用。"
         "简单任务和主代理可直接完成的任务保持零专职子代理；候选列表只提供建议，不能自动抢占。"
         "一次需要多个互补专长时，可把 name 与 params 都传数组，运行时最多并发 3 个并排队其余项。"

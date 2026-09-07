@@ -45,11 +45,11 @@ from .automation_policy import (
     AUTOMATION_FRESHNESS_DAYS,
     AUTOMATION_PARENT_PLAN_TOOLS,
     AUTOMATION_PARENT_RESULT_TOOLS,
+    automation_parent_tools_for,
     child_tools_for,
     is_news_dimension,
     news_empty_conclusion_lacks_web_evidence,
     news_lacks_dual_source_evidence,
-    report_writer_tools_for,
 )
 from .automation_prompt_context import (
     append_bounded_execution_context,
@@ -4652,7 +4652,7 @@ async def force_finalize(
             stage="finalize",
             fixed_prefix=AUTOMATION_PARENT_SYNTHESIS_PROMPT,
         )
-    report_tools = report_writer_tools_for(
+    report_tools = automation_parent_tools_for(
         context.get("_automation_config", {}).get("tool_groups")
         if isinstance(context.get("_automation_config"), Mapping)
         else None
@@ -5011,6 +5011,45 @@ def _automation_subagent_runs(
     return records
 
 
+def _merge_specialist_unresolved_gaps(
+    unresolved_gaps: list[dict[str, Any]],
+    dispatch_snapshot: Mapping[str, Any],
+) -> None:
+    """Project specialist partial/failed gaps onto automation outcome semantics."""
+
+    existing = {
+        str(item.get("gap_id") or "")
+        for item in unresolved_gaps
+        if isinstance(item, Mapping)
+    }
+    for index, raw in enumerate(dispatch_snapshot.get("gaps") or [], 1):
+        if not isinstance(raw, Mapping):
+            continue
+        subagent = re.sub(
+            r"[^A-Za-z0-9_.-]+", "_", str(raw.get("subagent") or "unknown")
+        ).strip("_") or "unknown"
+        code = re.sub(
+            r"[^A-Za-z0-9_.-]+", "_", str(raw.get("code") or "evidence_gap")
+        ).strip("_") or "evidence_gap"
+        gap_id = f"specialist:{subagent}:{code}:{index}"
+        if gap_id in existing:
+            continue
+        existing.add(gap_id)
+        unresolved_gaps.append(
+            {
+                "gap_id": gap_id,
+                "dimension": str(raw.get("dimension") or "specialist_task")[:160],
+                "description": str(raw.get("description") or "专职子代理材料不完整")[
+                    :500
+                ],
+                "severity": "non_blocking",
+                "retryable": bool(raw.get("retryable", True)),
+                "source": "dispatch_subagent",
+                "subagent": str(raw.get("subagent") or ""),
+            }
+        )
+
+
 async def orchestrate_async(
     task: Mapping[str, Any],
     pkg: Mapping[str, Any],
@@ -5049,6 +5088,7 @@ async def orchestrate_async(
             ctx,
             AgentRunIdentity.create(
                 run_id=ctx.get("run_id") or root.name,
+                trace_id=f"trace-automation-{ctx.get('run_id') or root.name}",
                 parent_run_id=ctx.get("task_id"),
                 surface=AgentSurface.AUTOMATION,
                 mode=AgentExecutionMode.ORCHESTRATED,
@@ -5056,6 +5096,19 @@ async def orchestrate_async(
                 backend=str(getattr(config, "default_model_alias", "") or "auto"),
             ),
         )
+    if ctx.get("_trace_writer") is None:
+        from .automation_trace import AutomationRunTraceWriter
+
+        identity = read_agent_run_context(ctx) or {}
+        trace_writer = AutomationRunTraceWriter(
+            run_root=root,
+            user_id=user_id,
+            task_id=ctx.get("task_id") or root.parent.name,
+            run_id=ctx.get("run_id") or root.name,
+            trace_id=str(identity.get("trace_id") or f"trace-automation-{root.name}"),
+        )
+        ctx["_trace_writer"] = trace_writer
+        ctx["_trace_tool_call"] = trace_writer.record_tool_call
     started = time.monotonic()
     configured_deadline = started + float(config.wall_timeout_sec)
     try:
@@ -5099,6 +5152,9 @@ async def orchestrate_async(
         fallback_output_reserve=FALLBACK_OUTPUT_RESERVE_TOKENS,
         cache_discount_percent=int(config.cache_discount_percent),
     )
+    from .subagent_dispatch import bind_subagent_dispatch_state
+
+    bind_subagent_dispatch_state(ctx, budget=budget, usage_ledger=usage)
     supplied_observations = ctx.get("_observation_sink")
     observations = (
         supplied_observations
@@ -5607,6 +5663,14 @@ async def orchestrate_async(
         budget=budget,
     )
     report = str(finalized.get("report") or "")
+    from .subagent_dispatch import subagent_dispatch_snapshot
+
+    specialist_dispatch = subagent_dispatch_snapshot(ctx)
+    _merge_specialist_unresolved_gaps(unresolved_gaps, specialist_dispatch)
+    if specialist_dispatch.get("partial"):
+        final_action = "finalize_partial"
+        if final_reason in {"accept", "编排未产生可用结果"}:
+            final_reason = "专职子代理存在未完成证据缺口"
     freshness = assess_news_report_freshness(
         report,
         run_context=(
@@ -5689,6 +5753,7 @@ async def orchestrate_async(
             "budget": budget.snapshot(),
             "quality": quality,
             "freshness": freshness,
+            "specialist_dispatch": specialist_dispatch,
         },
     )
 
@@ -5739,9 +5804,13 @@ async def orchestrate_async(
         "freshness": freshness,
         "orchestration": {
             "rounds": rounds,
-            "subagent_runs": _automation_subagent_runs(settled_history, ctx, root),
+            "subagent_runs": [
+                *_automation_subagent_runs(settled_history, ctx, root),
+                *list(specialist_dispatch.get("subagent_runs") or []),
+            ],
             "unresolved_gaps": unresolved_gaps,
             "conflicts": conflicts,
+            "specialist_dispatch": specialist_dispatch,
             "finalization_method": finalized.get("method"),
             "finalization_supplement_tools": finalized.get("supplement_tools") or [],
             "freshness": freshness,
@@ -5768,6 +5837,7 @@ def run_orchestrated_agent_phase(
     ctx = context if isinstance(context, dict) else dict(context or {})
     run_identity = AgentRunIdentity.create(
         run_id=ctx.get("run_id") or Path(run_root).name,
+        trace_id=f"trace-automation-{ctx.get('run_id') or Path(run_root).name}",
         parent_run_id=ctx.get("task_id"),
         surface=AgentSurface.AUTOMATION,
         mode=AgentExecutionMode.ORCHESTRATED,

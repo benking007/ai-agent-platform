@@ -28,6 +28,7 @@ from app.automation_policy import (  # noqa: E402
     IFUND_READONLY_AUTOMATION_TOOLS,
     ai_explain_on_fail,
     allows_llm_track,
+    automation_parent_tools_for,
     automation_tool_group_metadata,
     budget_for_emit,
     child_tools_for,
@@ -338,7 +339,9 @@ class SpectrumPolicyTests(unittest.TestCase):
             {"has_snapshot": True, "fetch": "quote"},
         ):
             tools = executor_tools_for(**kwargs)
-            self.assertEqual(tools, list(AUTOMATION_PROMPT_FETCH_TOOLS))
+            self.assertEqual(
+                tools, [*AUTOMATION_PROMPT_FETCH_TOOLS, "dispatch_subagent"]
+            )
             self.assertIn("read_run_file", tools)
             self.assertIn("read_snapshot_file", tools)
             self.assertIn("quote_a_realtime", tools)
@@ -392,6 +395,7 @@ class SpectrumPolicyTests(unittest.TestCase):
             self.assertIn(name, tools)
         for name in (*AUTOMATION_CHILD_DENIED_TOOLS, "ifund_ai_analyze"):
             self.assertNotIn(name, tools)
+        self.assertIn("dispatch_subagent", automation_parent_tools_for())
 
     def test_child_ifund_tools_follow_funds_switch_and_exclude_writer(self):
         enabled = child_tools_for({"funds_etf": True})
