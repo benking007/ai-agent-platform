@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
 from app.candidate_snapshot import (
     CandidateSnapshot,
     deserialize_candidate_snapshot,
+    read_snapshot,
     serialize_candidate_snapshot,
+    write_snapshot,
 )
 
 
@@ -36,7 +42,8 @@ def _snapshot(**changes):
         "coverage": {
             "scanned": 5000,
             "matched": 12,
-            "truncated": 2,
+            "truncated": True,
+            "truncated_count": 2,
             "per_predicate": [{"field_id": "rsi", "matched": 12}],
         },
         "created_at": "2026-09-08T09:30:00+08:00",
@@ -54,6 +61,8 @@ class CandidateSnapshotTests(unittest.TestCase):
         self.assertEqual(decoded, snapshot)
         self.assertEqual(json.loads(encoded), snapshot.model_dump(mode="json"))
         self.assertEqual(decoded.candidates[0].subject_key, "600519.SH")
+        self.assertIs(decoded.coverage.truncated, True)
+        self.assertEqual(decoded.coverage.truncated_count, 2)
 
     def test_empty_candidates_require_an_explicit_reason(self):
         with self.assertRaisesRegex(ValidationError, "empty_reason"):
@@ -76,6 +85,65 @@ class CandidateSnapshotTests(unittest.TestCase):
         ):
             with self.subTest(changes=changes), self.assertRaises(ValidationError):
                 CandidateSnapshot.model_validate(_snapshot(**changes))
+
+    def test_legacy_integer_truncated_shape_is_rejected_without_compatibility(self):
+        value = _snapshot()
+        value["coverage"] = {
+            "scanned": 5000,
+            "matched": 12,
+            "truncated": 2,
+            "per_predicate": [],
+        }
+
+        with self.assertRaises(ValidationError):
+            CandidateSnapshot.model_validate(value)
+
+    def test_atomic_write_and_read_round_trip(self):
+        snapshot = CandidateSnapshot.model_validate(_snapshot())
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            with patch(
+                "app.candidate_snapshot.os.replace", wraps=os.replace
+            ) as replace:
+                target = write_snapshot(snapshot, temporary_dir)
+
+            self.assertEqual(
+                target,
+                Path(temporary_dir).resolve()
+                / "derived/orchestration/candidate_snapshot.json",
+            )
+            replace.assert_called_once()
+            temporary, replaced_target = replace.call_args.args
+            self.assertNotEqual(Path(temporary), target)
+            self.assertEqual(Path(replaced_target), target)
+            self.assertEqual(read_snapshot(temporary_dir), snapshot)
+            self.assertEqual(list(target.parent.glob("*.tmp")), [])
+
+    def test_read_missing_or_damaged_snapshot_returns_none(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            self.assertIsNone(read_snapshot(temporary_dir))
+
+            target = (
+                Path(temporary_dir) / "derived/orchestration/candidate_snapshot.json"
+            )
+            target.parent.mkdir(parents=True)
+            target.write_text("not-json", encoding="utf-8")
+            self.assertIsNone(read_snapshot(temporary_dir))
+
+            target.write_text(
+                json.dumps(
+                    {
+                        **_snapshot(),
+                        "coverage": {
+                            "scanned": 5000,
+                            "matched": 12,
+                            "truncated": 2,
+                            "per_predicate": [],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertIsNone(read_snapshot(temporary_dir))
 
 
 if __name__ == "__main__":

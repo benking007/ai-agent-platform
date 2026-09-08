@@ -78,15 +78,16 @@ empty_reason              <- receipt.empty_reason（candidates 为空时必填�
 {
   "scanned": 0,
   "matched": 0,
-  "returned": 0,
   "truncated": false,
   "truncated_count": 0,
-  "per_predicate": [],
-  "partial_failures": []
+  "per_predicate": []
 }
 ```
 
-其中 `partial_failures` 可选但建议冻结，便于最终明确披露数据源降级。若选择不改 D1 schema，则 builder 必须显式转换且保留 `truncated` 布尔含义；不能把布尔塞进 `StrictInt`，也不能无声丢弃 `returned/truncated_count`。
+`returned` 由 C2 receipt 校验，并由 snapshot 的 `len(candidates)` 唯一表达；
+`partial_failures` 仍保留在 C2 receipt/consumer terminal 中，不混入 coverage。
+builder 必须显式投影并保留 `truncated` 布尔含义与 `truncated_count`，不能把
+布尔塞进 `StrictInt`。
 
 `snapshot_id` 使用不可变 UUID/ULID；artifact manifest 另存序列化文件的 SHA-256。`depends_on` 必须等于 `snapshot.snapshot_id`，不能用文件路径替代。
 
@@ -411,3 +412,49 @@ D2/D3 各自完成不以“测试通过”单点判断，而须同时满足：
 5. 所有 failure/empty/partial 路径保留 typed semantics，且不会回退到原始全市场 prompt。
 6. C3a 在 screen route 的候选冻结后、stage-2 plan 前观察；非 screen 路径不变。
 7. comprehensive、single asset、portfolio、automation legacy 回归套件全部通过。
+
+## 7. Shared 实施补记 v0.2（2026-09-08）
+
+### 7.1 Coverage 契约
+
+`CandidateSnapshot` 保持预发布的 `schema_version=1`，并在生产落盘前原位修正
+coverage，固定为
+`scanned:int`、`matched:int`、`truncated:bool`、
+`truncated_count:int`、`per_predicate:list`，与 C2 的截断语义一致。
+C2 的 `returned` 仍由 screen client 校验，但不重复冻结进 snapshot coverage；
+snapshot 的返回数量由 `len(candidates)` 唯一表达。此前 v1 的
+`truncated:int` 形态没有生产实例，因此不提供兼容读取或迁移层；旧形态 artifact
+即使同为 schema v1，也会因字段类型/缺失 `truncated_count` 被 reader 判为不可用。
+
+### 7.2 Sector group_keys 的确定性来源
+
+侦察确认 `core_instruments` 本表没有行业列；fin-data 内部通过
+`core_instrument_industry_map` + `core_industry_classification` 维护当前申万 L1
+映射，并已有只读接口
+`GET /api/v1/tushare/index/member/sw?is_new=Y&limit=10000`，返回
+`ts_code/l1_code/l1_name`。Shared 的 `resolve_sector_groups()` 一次拉取当前成分，
+再由纯函数 `aggregate_sector_groups()` 将候选 symbols 完整映射为稳定排序的
+`group_keys`、各组 symbols 和 count。任一候选缺失映射或存在多个 L1 归属时，
+抛出 `SectorGroupMappingError(code=sector_group_binding_unavailable)`，不得丢弃
+候选或让模型猜行业。
+
+myfund `asset_registry` 仅负责资产类型/代码识别，不含行业归属；watchlist group
+由 `(user_id, symbol)` 唯一约束提供用户域内的一对一自定义分组，可用于已经绑定
+owner 的 watchlist universe，但只覆盖该用户自选标的，不能作为全市场行业真值。
+D2/D3 接入行业 sector stage-2 时必须先成功调用上述 helper；接入自定义 group 时
+必须同时校验 user 与 watchlist universe。在映射不可用的灰度环境中仅启用 asset
+两阶段，并返回 typed unsupported。C2 receipt 仍保持 symbol-level，Shared 不要求
+修改 fin-data。
+
+### 7.3 Shared client、flags 与 artifact
+
+- `app/screen_client.py` 直连 `{FIN_DATA_BASE_URL}/api/v1/screen/execute`，提供
+  async/sync POST 封装；连接失败、非 2xx、2xx 非法回执分别为独立 typed
+  exception。默认 HTTP 上限 120 秒，consumer 应传入不超过 run 剩余预算的值。
+- `MYFUND_SCREEN_BARRIER_ENABLED` 与
+  `MYFUND_SCREEN_CHAT_BINDING_ENABLED` 均按 myfund 既有 env bool 规则读取，默认
+  false。本阶段不把它们接入 D2/D3 runtime。
+- automation 与 chat 都以各自既有 run root 为基准，快照统一位于
+  `derived/orchestration/candidate_snapshot.json`。`write_snapshot()` 使用同目录
+  临时文件、`fsync`、`os.replace` 原子写入；`read_snapshot()` 对缺失、损坏或
+  schema 不匹配返回 `None`，不抛异常。

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from collections.abc import Mapping
 from datetime import date, datetime
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     field_validator,
@@ -26,6 +30,7 @@ NonNegativeStrictInt = Annotated[StrictInt, Field(ge=0)]
 SnapshotSchemaVersion = Annotated[StrictInt, Field(ge=1, le=1)]
 SnapshotStage = Annotated[StrictInt, Field(ge=1, le=1)]
 FiniteStrictFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
+SNAPSHOT_RELATIVE_PATH = Path("derived/orchestration/candidate_snapshot.json")
 
 
 class CandidateSnapshotCandidate(BaseModel):
@@ -62,12 +67,13 @@ class CandidateSnapshotCoverage(BaseModel):
 
     scanned: NonNegativeStrictInt
     matched: NonNegativeStrictInt
-    truncated: NonNegativeStrictInt
+    truncated: StrictBool
+    truncated_count: NonNegativeStrictInt
     per_predicate: list[dict[str, Any]]
 
 
 class CandidateSnapshot(BaseModel):
-    """Version-one stage-one result; execution and persistence are out of scope."""
+    """Version-one stage-one result with C2-aligned coverage semantics."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -165,15 +171,62 @@ def deserialize_candidate_snapshot(value: str | bytes | bytearray) -> CandidateS
     except (TypeError, ValueError) as exc:
         raise ValueError("CandidateSnapshot 必须是有效 JSON") from exc
     if not isinstance(payload, Mapping):
-        raise ValueError("CandidateSnapshot JSON 顶层必须是对象")
+        # Keep one public codec error family for callers and tolerant readers.
+        raise ValueError("CandidateSnapshot JSON 顶层必须是对象")  # noqa: TRY004
     return CandidateSnapshot.model_validate(payload)
 
 
+def snapshot_path(run_dir: str | Path) -> Path:
+    """Return the shared snapshot path below an automation or chat run root."""
+
+    return Path(run_dir).expanduser().resolve() / SNAPSHOT_RELATIVE_PATH
+
+
+def write_snapshot(
+    snapshot: CandidateSnapshot | Mapping[str, Any], run_dir: str | Path
+) -> Path:
+    """Atomically persist one validated snapshot below ``run_dir``."""
+
+    target = snapshot_path(run_dir)
+    payload = serialize_candidate_snapshot(snapshot)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+def read_snapshot(run_dir: str | Path) -> CandidateSnapshot | None:
+    """Read a validated snapshot; missing or damaged artifacts are unavailable."""
+
+    try:
+        payload = snapshot_path(run_dir).read_bytes()
+        return deserialize_candidate_snapshot(payload)
+    except (OSError, TypeError, UnicodeError, ValueError):
+        return None
+
+
 __all__ = [
+    "SNAPSHOT_RELATIVE_PATH",
     "CandidateSnapshot",
     "CandidateSnapshotCandidate",
     "CandidateSnapshotCoverage",
     "deserialize_candidate_snapshot",
+    "read_snapshot",
     "serialize_candidate_snapshot",
+    "snapshot_path",
     "validate_candidate_snapshot",
+    "write_snapshot",
 ]
