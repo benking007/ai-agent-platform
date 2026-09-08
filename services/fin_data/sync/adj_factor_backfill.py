@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 from clients.tushare_client_pool import call as tushare_call
 from core.db_config import require_mysql_production
 from core.db_connection import get_connection
+from jobs.errors import is_retryable_job_error
 from jobs.tushare_global_limiter import GlobalAdaptiveLimiter
 from sync.canonical_sink import write_canonical_rows
 from sync.watermark import (
@@ -602,6 +603,7 @@ def _record_failure(
             "key": key,
             "kind": kind,
             "error": str(exc)[:500],
+            "retryable": is_retryable_job_error(exc),
             "watermark_advanced": False,
         }
     )

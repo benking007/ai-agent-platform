@@ -553,6 +553,18 @@ def _call_with_timeout(fn: Callable[..., Any], timeout_s: float, *args: Any) -> 
     return _bounded_call_with_timeout(fn, timeout_s, *args)
 
 
+def _raise_retryable_report_failures(report: dict[str, Any], label: str) -> None:
+    retryable_count = sum(
+        1
+        for failure in report.get("failures") or []
+        if failure.get("retryable")
+    )
+    if retryable_count:
+        raise RetryableJobError(
+            f"{label} has {retryable_count} retryable failure(s)"
+        )
+
+
 def _yf_history(symbol: str, start: str, end: str) -> list[dict]:
     """yfinance 日线兜底（港美）。end 按闭区间，内部 +1 天。"""
     import yfinance as yf  # type: ignore
@@ -825,6 +837,8 @@ def _a_day_batch(
         except Exception as ex:  # noqa: BLE001
             ctx.log(f"daily_basic {trade_date} 失败: {ex}", "WARN")
             failed.append(f"daily_basic:{trade_date}:{ex}")
+            if is_retryable_job_error(ex):
+                raise
             return stats
 
     if want_adj:
@@ -865,6 +879,8 @@ def _a_day_batch(
         except Exception as ex:  # noqa: BLE001
             ctx.log(f"adj_factor {trade_date} 失败: {ex}", "WARN")
             failed.append(f"adj_factor:{trade_date}:{ex}")
+            if is_retryable_job_error(ex):
+                raise
             return stats
 
     # 所有需要的响应和映射都通过校验后才落库，失败批次不推进水位、不覆盖旧值。
@@ -1037,6 +1053,8 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                         except Exception as ex:  # noqa: BLE001
                             failed.append(f"daily_basic:{sym}:{ex}")
                             ctx.log(f"daily_basic {sym} 失败: {ex}", "WARN")
+                            if is_retryable_job_error(ex):
+                                raise
                     if want_adj and len(failed) == failure_start:
                         try:
                             adf = _tushare_with_retry(
@@ -1059,6 +1077,8 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                         except Exception as ex:  # noqa: BLE001
                             failed.append(f"adj_factor:{sym}:{ex}")
                             ctx.log(f"adj_factor {sym} 失败: {ex}", "WARN")
+                            if is_retryable_job_error(ex):
+                                raise
                 if len(failed) > failure_start:
                     failure = "; ".join(failed[failure_start:])
                     ctx.save_cursor({
@@ -1505,6 +1525,7 @@ def tushare_financial_backfill(ctx: JobContext) -> str:
         )
         if report.get("yielded"):
             return str(report["yielded"])
+        _raise_retryable_report_failures(report, f"financial shard {shard_id}")
         succeeded += int(report["watermarks_advanced"])
         failed += int(report["failure_count"])
         last_instrument_id = (
@@ -1683,6 +1704,9 @@ def tushare_adj_factor_backfill(ctx: JobContext) -> str:
                 f"shard={shard.shard_id} failed without cursor advance: "
                 f"{json.dumps(report['failures'], ensure_ascii=False)}",
                 level="ERROR",
+            )
+            _raise_retryable_report_failures(
+                report, f"adj-factor shard {shard.shard_id}"
             )
             raise RuntimeError(
                 f"adj-factor shard {shard.shard_id} has "

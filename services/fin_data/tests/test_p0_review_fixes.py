@@ -32,6 +32,7 @@ from jobs.errors import (
 from jobs.job_worker import _retryable
 from sync.daily_kline_backfill import RateLimitError as DailyRateLimitError
 from sync.us_daily import USFetchError
+from sync import us_daily
 
 
 def test_eastmoney_token_supports_environment_override(monkeypatch):
@@ -107,6 +108,24 @@ def test_bounded_call_releases_slot_when_thread_construction_fails(monkeypatch):
     assert runner.call(lambda: "recovered", 0.1) == "recovered"
 
 
+def test_bounded_call_releases_slot_when_thread_start_fails(monkeypatch):
+    runner = BoundedCallRunner(1)
+
+    class BrokenThread:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("start failed")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr("jobs.bounded_call.threading.Thread", BrokenThread)
+        with pytest.raises(RuntimeError, match="start failed"):
+            runner.call(lambda: None, 0.1)
+    assert runner.active == 0
+    assert runner.call(lambda: "recovered", 0.1) == "recovered"
+
+
 class _HttpFailure(RuntimeError):
     def __init__(self, status_code: int):
         self.status_code = status_code
@@ -134,7 +153,8 @@ class _DbFailure(RuntimeError):
         (_DbFailure(2006, "server gone"), True),
         (_DbFailure(1045, "access denied"), False),
         (DailyRateLimitError("rate limit retries exhausted"), True),
-        (USFetchError("all providers failed"), True),
+        (USFetchError("transient providers", retryable=True), True),
+        (USFetchError("unsupported providers"), False),
         # Localized text alone is intentionally not a retry contract.
         (RuntimeError("频率超限"), False),
     ],
@@ -214,3 +234,74 @@ def test_a_share_fetch_preserves_retryable_failure(monkeypatch):
             failed,
         )
     assert failed == ["600519.SH:quota"]
+
+
+def test_a_share_auxiliary_fetch_preserves_retryable_failure(monkeypatch):
+    def fetch(_ctx, api_name, **_kwargs):
+        if api_name == "daily":
+            return [{"ts_code": "600519.SH"}]
+        raise JobRateLimitError("aux quota")
+
+    monkeypatch.setattr(handlers, "_tushare_with_retry", fetch)
+    monkeypatch.setattr(handlers, "_records_issue", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(handlers, "_map_recs", lambda *_args, **_kwargs: [(1,)])
+
+    with pytest.raises(JobRateLimitError, match="aux quota"):
+        handlers._a_day_batch(
+            _Context(),
+            "2026-09-02",
+            {"600519": 1},
+            True,
+            False,
+            [],
+        )
+
+
+def test_retryable_report_failure_is_not_aggregated_to_runtime_error():
+    with pytest.raises(RetryableJobError, match="2 retryable"):
+        handlers._raise_retryable_report_failures(
+            {
+                "failures": [
+                    {"retryable": True},
+                    {"retryable": False},
+                    {"retryable": True},
+                ]
+            },
+            "shard",
+        )
+    handlers._raise_retryable_report_failures(
+        {"failures": [{"retryable": False}]},
+        "shard",
+    )
+
+
+def test_us_provider_retryability_is_derived_from_exception_type():
+    with pytest.raises(USFetchError) as permanent:
+        us_daily._fetch_in_order(
+            "AAPL.US",
+            "2026-09-02",
+            providers={
+                "tushare": lambda *_args: (_ for _ in ()).throw(
+                    ValueError("unsupported symbol")
+                )
+            },
+            start_for_source=lambda _source: "2026-09-01",
+            log=None,
+        )
+    assert permanent.value.retryable is False
+    assert _retryable(permanent.value) is False
+
+    with pytest.raises(USFetchError) as transient:
+        us_daily._fetch_in_order(
+            "AAPL.US",
+            "2026-09-02",
+            providers={
+                "tushare": lambda *_args: (_ for _ in ()).throw(
+                    TimeoutError("provider timeout")
+                )
+            },
+            start_for_source=lambda _source: "2026-09-01",
+            log=None,
+        )
+    assert transient.value.retryable is True
+    assert _retryable(transient.value) is True

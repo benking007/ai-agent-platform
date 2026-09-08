@@ -22,6 +22,7 @@ from clients.tushare_client_pool import call as tushare_call
 from core.db_config import require_mysql_production
 from core.db_connection import get_connection
 from core.symbol_utils import parse_ts_code
+from jobs.errors import is_retryable_job_error
 from sync.canonical_sink import write_canonical_rows
 from sync.watermark import (
     advance_watermark,
@@ -44,7 +45,9 @@ Logger = Callable[[str], None]
 class USFetchError(RuntimeError):
     """All configured US-daily sources failed or returned unusable data."""
 
-    retryable = True
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = bool(retryable)
 
 
 @dataclass(frozen=True)
@@ -352,6 +355,7 @@ def _fetch_in_order(
 
     end_iso = normalize_date(end_date)
     errors: list[str] = []
+    retryable = False
     for source in SOURCE_ORDER:
         provider = providers.get(source)
         if provider is None:
@@ -372,10 +376,14 @@ def _fetch_in_order(
             return FetchBatch(normalized_symbol, source, start_iso, end_iso, rows)
         except Exception as exc:  # noqa: BLE001 - source isolation drives fallback
             errors.append(f"{source}:{exc}")
+            retryable = retryable or is_retryable_job_error(exc)
             if log:
                 log(f"US daily {normalized_symbol} source={source} unavailable: {exc}")
     detail = " | ".join(errors) if errors else "no providers configured"
-    raise USFetchError(f"US daily {normalized_symbol} all sources failed: {detail}")
+    raise USFetchError(
+        f"US daily {normalized_symbol} all sources failed: {detail}",
+        retryable=retryable,
+    )
 
 
 def fetch_us_daily(
