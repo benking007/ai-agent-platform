@@ -7,8 +7,10 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from importlib import reload
 from pathlib import Path
 
+import pymysql
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +30,8 @@ from jobs.errors import (
     is_retryable_job_error,
 )
 from jobs.job_worker import _retryable
+from sync.daily_kline_backfill import RateLimitError as DailyRateLimitError
+from sync.us_daily import USFetchError
 
 
 def test_eastmoney_token_supports_environment_override(monkeypatch):
@@ -37,6 +41,19 @@ def test_eastmoney_token_supports_environment_override(monkeypatch):
     assert eastmoney_ut_token() == "rotated-public-token"
     monkeypatch.setenv("FIN_DATA_EM_UT_TOKEN", "  ")
     assert eastmoney_ut_token() == DEFAULT_EM_UT_TOKEN
+
+
+def test_realtime_services_consume_eastmoney_environment_override(monkeypatch):
+    from services import realtime_hsgt_em, realtime_sge_em
+
+    monkeypatch.setenv("FIN_DATA_EM_UT_TOKEN", "runtime-rotated-token")
+    try:
+        assert reload(realtime_hsgt_em).UT_TOKEN == "runtime-rotated-token"
+        assert reload(realtime_sge_em).UT_TOKEN == "runtime-rotated-token"
+    finally:
+        monkeypatch.delenv("FIN_DATA_EM_UT_TOKEN", raising=False)
+        reload(realtime_hsgt_em)
+        reload(realtime_sge_em)
 
 
 def test_bounded_call_returns_and_propagates_errors():
@@ -77,6 +94,19 @@ def test_bounded_call_caps_lingering_timeout_threads():
     assert runner.call(lambda: "recovered", 0.1) == "recovered"
 
 
+def test_bounded_call_releases_slot_when_thread_construction_fails(monkeypatch):
+    runner = BoundedCallRunner(1)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(
+            "jobs.bounded_call.threading.Thread",
+            lambda **_kwargs: (_ for _ in ()).throw(MemoryError("no thread")),
+        )
+        with pytest.raises(MemoryError, match="no thread"):
+            runner.call(lambda: None, 0.1)
+    assert runner.active == 0
+    assert runner.call(lambda: "recovered", 0.1) == "recovered"
+
+
 class _HttpFailure(RuntimeError):
     def __init__(self, status_code: int):
         self.status_code = status_code
@@ -100,8 +130,11 @@ class _DbFailure(RuntimeError):
         (_HttpFailure(429), True),
         (_HttpFailure(503), True),
         (_HttpFailure(403), False),
+        (pymysql.err.OperationalError(1040, "Too many connections"), True),
         (_DbFailure(2006, "server gone"), True),
         (_DbFailure(1045, "access denied"), False),
+        (DailyRateLimitError("rate limit retries exhausted"), True),
+        (USFetchError("all providers failed"), True),
         # Localized text alone is intentionally not a retry contract.
         (RuntimeError("频率超限"), False),
     ],
@@ -144,3 +177,40 @@ def test_tushare_boundary_normalizes_permanent_failure(monkeypatch):
     )
     with pytest.raises(PermanentJobError):
         handlers._tushare_with_retry(_Context(), "daily")
+
+
+def test_tushare_unavailable_without_transient_cause_is_permanent(monkeypatch):
+    from clients.tushare_client_pool import TushareSkillUnavailable
+
+    monkeypatch.setattr(handlers, "pace", lambda _api: 0)
+    monkeypatch.setattr(
+        handlers,
+        "tushare_call",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            TushareSkillUnavailable(
+                "tushare package not installed; pip install tushare"
+            )
+        ),
+    )
+    with pytest.raises(PermanentJobError):
+        handlers._tushare_with_retry(_Context(), "daily")
+
+
+def test_a_share_fetch_preserves_retryable_failure(monkeypatch):
+    monkeypatch.setattr(
+        handlers,
+        "_tushare_with_retry",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            JobRateLimitError("quota")
+        ),
+    )
+    failed: list[str] = []
+    with pytest.raises(JobRateLimitError):
+        handlers._fetch_symbol_kline(
+            _Context(),
+            "600519.SH",
+            "2026-09-01",
+            "2026-09-02",
+            failed,
+        )
+    assert failed == ["600519.SH:quota"]

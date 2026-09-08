@@ -76,12 +76,12 @@ class BoundedCallRunner:
                 self._slots.release()
                 done.set()
 
-        thread = threading.Thread(
-            target=_run,
-            name="fin-job-timeout",
-            daemon=True,
-        )
         try:
+            thread = threading.Thread(
+                target=_run,
+                name="fin-job-timeout",
+                daemon=True,
+            )
             thread.start()
         except BaseException:
             with self._state_lock:

@@ -103,6 +103,8 @@ class AdjFactorBackfillError(RuntimeError):
 class RateLimitError(AdjFactorBackfillError):
     """The upstream rate-limit retry budget was exhausted."""
 
+    retryable = True
+
 
 class MappingConflictError(AdjFactorBackfillError):
     """Duplicate upstream business keys disagree on the factor value."""

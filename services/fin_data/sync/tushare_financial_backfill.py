@@ -322,6 +322,8 @@ class FinancialBackfillError(RuntimeError):
 class RateLimitError(FinancialBackfillError):
     """The upstream or local token guard rejected a request."""
 
+    retryable = True
+
 
 class MappingConflictError(FinancialBackfillError):
     """Duplicate upstream rows disagree on a canonical business value."""

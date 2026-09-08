@@ -44,6 +44,8 @@ Logger = Callable[[str], None]
 class USFetchError(RuntimeError):
     """All configured US-daily sources failed or returned unusable data."""
 
+    retryable = True
+
 
 @dataclass(frozen=True)
 class FetchBatch:

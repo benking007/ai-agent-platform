@@ -17,7 +17,12 @@ from clients.tushare_client_pool import call as tushare_call
 from core.db_connection import get_connection
 from core.symbol_utils import SymbolError, parse_ts_code
 from jobs.bounded_call import call_with_timeout as _bounded_call_with_timeout
-from jobs.errors import JobRateLimitError, PermanentJobError
+from jobs.errors import (
+    JobRateLimitError,
+    PermanentJobError,
+    RetryableJobError,
+    is_retryable_job_error,
+)
 from jobs.job_manager import JobContext
 from jobs.rate_limit import (
     is_permanent,
@@ -491,7 +496,11 @@ def _tushare_with_retry(ctx: JobContext, api_name: str, **kwargs: Any) -> Any:
         except Exception as ex:  # noqa: BLE001
             if is_permanent(ex):
                 raise PermanentJobError(str(ex)) from ex
-            if is_rate_limit(ex) or isinstance(ex, TushareSkillUnavailable):
+            cause = ex.__cause__ or ex.__context__
+            transient_cause = (
+                cause is not None and is_retryable_job_error(cause)
+            )
+            if is_rate_limit(ex) or transient_cause:
                 if hard_limit or attempt >= max_retry:
                     raise JobRateLimitError(str(ex)) from ex
                 event = record_global_rate_limit(api_name, attempt, ex)
@@ -508,6 +517,8 @@ def _tushare_with_retry(ctx: JobContext, api_name: str, **kwargs: Any) -> Any:
                 if ctx.should_yield():
                     raise JobRateLimitError(str(ex)) from ex
                 continue
+            if isinstance(ex, TushareSkillUnavailable):
+                raise PermanentJobError(str(ex)) from ex
             raise
 
 
@@ -656,6 +667,7 @@ def _fetch_symbol_kline(
     api = {"A": "daily", "HK": "hk_daily", "US": "us_daily"}[bucket]
     code = tushare_code(symbol)
     source_issue: Optional[str] = None
+    retryable_causes: list[BaseException] = []
     try:
         df = _tushare_with_retry(
             ctx, api,
@@ -672,9 +684,13 @@ def _fetch_symbol_kline(
         else:
             ctx.log(f"{api} {symbol} 空结果，尝试港美兜底", "WARN")
     except Exception as ex:  # noqa: BLE001
+        if is_retryable_job_error(ex):
+            retryable_causes.append(ex)
         if bucket == "A":
             failed.append(f"{symbol}:{ex}")
             ctx.log(f"{api} {symbol} 失败: {ex}", "ERROR")
+            if retryable_causes:
+                raise
             return []
         ctx.log(f"{api} {symbol} 失败，改走兜底: {ex}", "WARN")
     if bucket in ("HK", "US"):
@@ -696,10 +712,16 @@ def _fetch_symbol_kline(
                 else:
                     errors.append(f"{name}:empty")
             except Exception as yex:  # noqa: BLE001
+                if is_retryable_job_error(yex):
+                    retryable_causes.append(yex)
                 errors.append(f"{name}:{yex}")
                 ctx.log(f"{name} {symbol} 失败: {yex}", "WARN")
         failed.append(f"{symbol}:{' | '.join(errors)}")
         ctx.log(f"{symbol} 港美兜底均失败", "ERROR")
+        if retryable_causes:
+            raise RetryableJobError(
+                f"{symbol} transient sources exhausted: {' | '.join(errors)}"
+            ) from retryable_causes[-1]
         return []
     failure = source_issue or f"{api} {symbol} empty"
     failed.append(failure)
@@ -1824,7 +1846,7 @@ def tushare_daily_kline_backfill(ctx: JobContext) -> str:
                 f"{json.dumps(report['failures'], ensure_ascii=False)}",
                 level="ERROR",
             )
-            raise RuntimeError(
+            raise RetryableJobError(
                 f"daily-kline shard {shard.shard_id} has "
                 f"{report['retryable_failure_count']} retryable failure(s)"
             )

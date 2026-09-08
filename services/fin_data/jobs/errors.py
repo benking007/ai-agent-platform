@@ -37,7 +37,7 @@ _TRANSIENT_ERRNOS = frozenset(
         errno.ETIMEDOUT,
     }
 )
-_TRANSIENT_DB_CODES = frozenset({1205, 1213, 2002, 2003, 2006, 2013})
+_TRANSIENT_DB_CODES = frozenset({1040, 1205, 1213, 2002, 2003, 2006, 2013})
 _TRANSIENT_HTTP_STATUSES = frozenset({408, 425, 429})
 
 
@@ -63,6 +63,9 @@ def is_retryable_job_error(exc: BaseException) -> bool:
         return False
     if isinstance(exc, RetryableJobError):
         return True
+    retryable_hint = getattr(exc, "retryable", None)
+    if isinstance(retryable_hint, bool):
+        return retryable_hint
     if isinstance(exc, (ValueError, KeyError, PermissionError, NotImplementedError)):
         return False
     if isinstance(exc, (TimeoutError, ConnectionError)):
