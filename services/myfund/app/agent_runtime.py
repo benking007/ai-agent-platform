@@ -2881,11 +2881,15 @@ def run_agent_sync(
 ) -> AgentResult:
     """同步封装，供现有同步 handler 调用。
 
-    每次 ``asyncio.run`` 结束后关闭「本 loop」的 llm / fin-data AsyncClient。
-    两者均按 loop 隔离缓存，可被同进程反复调用，不伤 uvicorn 主 loop。
+    每次 ``asyncio.run`` 结束前关闭「本 loop」的 HTTP client 和 MCP。
+    MCP 清理仅在临时 loop 是 owner 时生效，不伤仍运行的 uvicorn 主 loop。
     """
 
     async def _once() -> AgentResult:
+        from .agent_tools_ifund_mcp import _shutdown_ifund_mcp_if_owned
+        from .agent_tools_user_data_mcp import (
+            _shutdown_user_data_mcp_if_owned,
+        )
         from .llm import close_http_client as close_llm_client
         from .proxy import close_http_client as close_fin_data_client
 
@@ -2908,8 +2912,14 @@ def run_agent_sync(
             return await run_agent(backend_key, user_prompt, **agent_kwargs)
         finally:
             try:
-                await close_llm_client()
+                try:
+                    await _shutdown_user_data_mcp_if_owned()
+                finally:
+                    await _shutdown_ifund_mcp_if_owned()
             finally:
-                await close_fin_data_client()
+                try:
+                    await close_llm_client()
+                finally:
+                    await close_fin_data_client()
 
     return asyncio.run(_once())

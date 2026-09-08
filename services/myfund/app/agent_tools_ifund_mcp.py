@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import os
+import subprocess
+import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 from . import config
 from .agent_tool_helpers import (
-    _await_optional_task,
     _mcp_schema_for_llm,
     _mcp_tool_text,
     _shutdown_stdio_proc,
@@ -25,17 +27,177 @@ IFUND_MCP_PREFIX = "ifund_"  # 避免与现有 fund_nav / fund_basic 等撞名
 _IFUND_DESC_HINT = "本地 iFund 基金数据（免 Tushare 频控），基金查询优先用本组"
 _IFUND_MUTATING_HINT = "非只读：会写入 fund_ai_analysis；自动化 executor/child 不可用"
 
+_IFUND_MCP_STATE_LOCK = threading.Lock()
 _IFUND_MCP_LOCK = asyncio.Lock()
 _IFUND_MCP_RPC_LOCK = asyncio.Lock()
+_ifund_mcp_owner_loop: asyncio.AbstractEventLoop | None = None
 _ifund_mcp_proc: asyncio.subprocess.Process | None = None
 _ifund_mcp_reader: asyncio.Task | None = None
 _ifund_mcp_stderr: asyncio.Task | None = None
 _ifund_mcp_pending: dict[int, asyncio.Future] = {}
 _ifund_mcp_next_id = 0
 _ifund_mcp_names: list[str] = []
+_ifund_mcp_registry_entries: dict[str, Any] = {}
 _ifund_mcp_ready = False
 _ifund_mcp_scheduled = False
 _ifund_mcp_task: asyncio.Task | None = None
+_IFUND_MCP_RETRY = object()
+
+
+def _ifund_mcp_loop_running(
+    loop: asyncio.AbstractEventLoop | None,
+) -> bool:
+    return bool(loop is not None and not loop.is_closed() and loop.is_running())
+
+
+def _ifund_mcp_remove_registry_tools() -> None:
+    """只移除本桥仍拥有的动态注册项，不误删后来替换的同名工具。"""
+
+    for name in _ifund_mcp_names:
+        registered = _ifund_mcp_registry_entries.get(name)
+        if registered is None or TOOL_REGISTRY.get(name) is registered:
+            TOOL_REGISTRY.pop(name, None)
+    _ifund_mcp_names.clear()
+    _ifund_mcp_registry_entries.clear()
+
+
+def _ifund_mcp_detach_locked(
+    next_owner: asyncio.AbstractEventLoop | None,
+) -> tuple[asyncio.subprocess.Process | None, tuple[asyncio.Task, ...]]:
+    """在状态锁内丢弃旧 loop 的对象，并为新 owner 建立全新锁。"""
+
+    global _IFUND_MCP_LOCK, _IFUND_MCP_RPC_LOCK
+    global _ifund_mcp_owner_loop, _ifund_mcp_proc
+    global _ifund_mcp_reader, _ifund_mcp_stderr
+    global _ifund_mcp_next_id, _ifund_mcp_ready
+    global _ifund_mcp_scheduled, _ifund_mcp_task
+
+    proc = _ifund_mcp_proc
+    tasks = tuple(
+        task
+        for task in (
+            _ifund_mcp_reader,
+            _ifund_mcp_stderr,
+            _ifund_mcp_task,
+        )
+        if task is not None
+    )
+    _ifund_mcp_owner_loop = next_owner
+    _ifund_mcp_proc = None
+    _ifund_mcp_reader = None
+    _ifund_mcp_stderr = None
+    _ifund_mcp_pending.clear()
+    _ifund_mcp_next_id = 0
+    _ifund_mcp_ready = False
+    _ifund_mcp_scheduled = False
+    _ifund_mcp_task = None
+    _ifund_mcp_remove_registry_tools()
+    # asyncio primitives must never be carried from a dead owner to a new loop.
+    _IFUND_MCP_LOCK = asyncio.Lock()
+    _IFUND_MCP_RPC_LOCK = asyncio.Lock()
+    return proc, tasks
+
+
+def _ifund_mcp_stop_detached_proc(
+    proc: asyncio.subprocess.Process | None,
+) -> None:
+    """同步回收已失去 owner loop 的子进程。"""
+
+    if proc is None:
+        return
+    raw_proc = getattr(getattr(proc, "_transport", None), "_proc", None)
+    try:
+        if proc.returncode is None:
+            proc.terminate()
+    except ProcessLookupError:
+        pass
+    except Exception:
+        logger.debug("stale ifund MCP terminate failed", exc_info=True)
+    if raw_proc is not None:
+        try:
+            raw_proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                raw_proc.kill()
+                raw_proc.wait(timeout=3)
+            except Exception:
+                logger.debug("stale ifund MCP kill failed", exc_info=True)
+        except Exception:
+            logger.debug("stale ifund MCP wait failed", exc_info=True)
+    transport = getattr(proc, "_transport", None)
+    if transport is not None:
+        try:
+            transport.close()
+        except Exception:
+            logger.debug("stale ifund MCP transport close failed", exc_info=True)
+
+
+async def _ifund_mcp_dispose_detached(
+    detached: tuple[
+        asyncio.subprocess.Process | None,
+        tuple[asyncio.Task, ...],
+    ],
+) -> None:
+    proc, tasks = detached
+    current = asyncio.current_task()
+    for task in tasks:
+        if task is current or task.done():
+            continue
+        try:
+            task.cancel()
+        except RuntimeError:
+            # A task owned by a closed loop cannot be awaited or safely reused.
+            logger.debug("stale ifund MCP task loop already closed")
+    await asyncio.to_thread(_ifund_mcp_stop_detached_proc, proc)
+
+
+def _ifund_mcp_claim(
+    current: asyncio.AbstractEventLoop,
+) -> tuple[
+    asyncio.AbstractEventLoop,
+    tuple[asyncio.subprocess.Process | None, tuple[asyncio.Task, ...]] | None,
+]:
+    """返回可执行 I/O 的 owner；旧 owner 停止时由当前 loop 接管。"""
+
+    with _IFUND_MCP_STATE_LOCK:
+        owner = _ifund_mcp_owner_loop
+        if owner is current or _ifund_mcp_loop_running(owner):
+            assert owner is not None
+            return owner, None
+        return current, _ifund_mcp_detach_locked(current)
+
+
+async def _ifund_mcp_on_owner(
+    owner: asyncio.AbstractEventLoop,
+    factory: Callable[[], Awaitable[Any]],
+) -> Any:
+    """把协程安全投递到仍运行的 owner loop。"""
+
+    coroutine = factory()
+    try:
+        submitted = asyncio.run_coroutine_threadsafe(coroutine, owner)
+    except RuntimeError:
+        coroutine.close()
+        return _IFUND_MCP_RETRY
+    wrapped = asyncio.wrap_future(submitted)
+    try:
+        while not wrapped.done():
+            await asyncio.wait((wrapped,), timeout=0.05)
+            if (
+                not _ifund_mcp_loop_running(owner)
+                or _ifund_mcp_owner_loop is not owner
+            ):
+                submitted.cancel()
+                return _IFUND_MCP_RETRY
+        return await wrapped
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        submitted.cancel()
+        if current is not None and current.cancelling():
+            raise
+        return _IFUND_MCP_RETRY
+    except concurrent.futures.CancelledError:
+        return _IFUND_MCP_RETRY
 
 
 def _ifund_mcp_node() -> str:
@@ -86,25 +248,37 @@ def _ifund_normalize_args(args: dict | None) -> dict:
 
 
 def _schedule_ifund_mcp() -> None:
-    """不阻塞：若已有事件循环则后台注册；import 期无循环则跳过。"""
+    """保留非阻塞兼容入口；MCP 启动必须由显式 await 的注册路径完成。
+
+    仅凭 ``get_running_loop`` 无法判断 loop 是 uvicorn 主 loop 还是即将
+    结束的 ``asyncio.run`` 临时 loop。这里 fire-and-forget spawn 会在
+    subprocess transport 初始化中途被 loop shutdown 取消，因此不再启动
+    无 owner 的后台任务。lifespan 和 run_agent 都会显式 await 注册。
+    """
 
     global _ifund_mcp_scheduled, _ifund_mcp_task
-    if _ifund_mcp_ready or _ifund_mcp_scheduled:
-        return
     try:
-        loop = asyncio.get_running_loop()
+        asyncio.get_running_loop()
     except RuntimeError:
         return
-    _ifund_mcp_scheduled = True
-    _ifund_mcp_task = loop.create_task(register_ifund_mcp())
+    with _IFUND_MCP_STATE_LOCK:
+        scheduled = _ifund_mcp_task
+        if scheduled is None or scheduled.done():
+            _ifund_mcp_task = None
+            _ifund_mcp_scheduled = False
 
 
 async def _ifund_mcp_read_loop(proc: asyncio.subprocess.Process) -> None:
+    global _ifund_mcp_ready
+
+    owner = asyncio.get_running_loop()
     assert proc.stdout is not None
     try:
         while True:
             line = await proc.stdout.readline()
             if not line:
+                break
+            if _ifund_mcp_owner_loop is not owner or _ifund_mcp_proc is not proc:
                 break
             try:
                 msg = json.loads(line.decode("utf-8", errors="replace"))
@@ -123,13 +297,21 @@ async def _ifund_mcp_read_loop(proc: asyncio.subprocess.Process) -> None:
                 fut.set_result({"error": msg.get("error")})
             else:
                 fut.set_result(msg.get("result"))
+    except asyncio.CancelledError:
+        if _ifund_mcp_owner_loop is owner and _ifund_mcp_proc is proc:
+            # asyncio.run 会在关 loop 前取消 reader；此时仍可在 owner 上
+            # 完整关闭 transport/process，避免把半死资源留给下一个 loop。
+            await _shutdown_ifund_mcp_resources(owner)
+        raise
     except Exception:
         logger.debug("ifund MCP reader stopped", exc_info=True)
     finally:
-        for fut in list(_ifund_mcp_pending.values()):
-            if not fut.done():
-                fut.set_result({"error": {"message": "iFund 数据通道已关闭"}})
-        _ifund_mcp_pending.clear()
+        if _ifund_mcp_owner_loop is owner and _ifund_mcp_proc is proc:
+            _ifund_mcp_ready = False
+            for fut in list(_ifund_mcp_pending.values()):
+                if not fut.done():
+                    fut.set_result({"error": {"message": "iFund 数据通道已关闭"}})
+            _ifund_mcp_pending.clear()
 
 
 async def _ifund_mcp_drain_stderr(proc: asyncio.subprocess.Process) -> None:
@@ -148,15 +330,24 @@ async def _ifund_mcp_drain_stderr(proc: asyncio.subprocess.Process) -> None:
         return
 
 
-async def _ifund_mcp_rpc(
+async def _ifund_mcp_rpc_on_owner(
+    owner: asyncio.AbstractEventLoop,
     method: str,
     params: dict | None = None,
 ) -> Any:
     global _ifund_mcp_next_id
+    if asyncio.get_running_loop() is not owner or _ifund_mcp_owner_loop is not owner:
+        return _IFUND_MCP_RETRY
     proc = _ifund_mcp_proc
     if proc is None or proc.stdin is None or proc.returncode is not None:
         return {"error": {"message": "iFund 数据暂不可用（MCP 未就绪）"}}
     async with _IFUND_MCP_RPC_LOCK:
+        if (
+            _ifund_mcp_owner_loop is not owner
+            or _ifund_mcp_proc is not proc
+            or proc.returncode is not None
+        ):
+            return {"error": {"message": "iFund 数据暂不可用（MCP 未就绪）"}}
         loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
         _ifund_mcp_next_id += 1
@@ -180,6 +371,37 @@ async def _ifund_mcp_rpc(
         except Exception as exc:  # noqa: BLE001
             _ifund_mcp_pending.pop(msg_id, None)
             return {"error": {"message": f"iFund 数据调用失败: {exc}"}}
+
+
+async def _ifund_mcp_rpc(
+    method: str,
+    params: dict | None = None,
+) -> Any:
+    """在 owner loop 执行 RPC；跨 loop 调用只等待线程安全的代理 Future。"""
+
+    unavailable = {"error": {"message": "iFund 数据暂不可用（MCP 未就绪）"}}
+    for _attempt in range(3):
+        current = asyncio.get_running_loop()
+        detached = None
+        with _IFUND_MCP_STATE_LOCK:
+            owner = _ifund_mcp_owner_loop
+            if owner is not None and not _ifund_mcp_loop_running(owner):
+                detached = _ifund_mcp_detach_locked(None)
+                owner = None
+        if detached is not None:
+            await _ifund_mcp_dispose_detached(detached)
+        if owner is None:
+            return unavailable
+        if owner is current:
+            result = await _ifund_mcp_rpc_on_owner(owner, method, params)
+        else:
+            result = await _ifund_mcp_on_owner(
+                owner,
+                lambda: _ifund_mcp_rpc_on_owner(owner, method, params),
+            )
+        if result is not _IFUND_MCP_RETRY:
+            return result
+    return unavailable
 
 
 def _make_ifund_handler(mcp_name: str) -> Callable[[dict], Awaitable[str]]:
@@ -213,60 +435,160 @@ def _make_ifund_handler(mcp_name: str) -> Callable[[dict], Awaitable[str]]:
     return _handler
 
 
-async def shutdown_ifund_mcp() -> None:
-    """关闭 iFund stdio 子进程；测试可重复调用。失败静默。"""
+async def _shutdown_ifund_mcp_resources(
+    owner: asyncio.AbstractEventLoop,
+) -> None:
+    """仅在 owner loop 内释放实际 asyncio/stdio 资源。"""
 
     global _ifund_mcp_proc, _ifund_mcp_reader, _ifund_mcp_stderr
-    global _ifund_mcp_ready, _ifund_mcp_scheduled, _ifund_mcp_next_id
-    global _ifund_mcp_task
-    sched = _ifund_mcp_task
-    _ifund_mcp_task = None
-    await _await_optional_task(sched)
+    global _ifund_mcp_ready, _ifund_mcp_next_id
+
+    if _ifund_mcp_owner_loop is not owner:
+        return
+    if asyncio.get_running_loop() is not owner:
+        raise RuntimeError("ifund MCP resources must close on their owner loop")
     proc = _ifund_mcp_proc
+    reader = _ifund_mcp_reader
+    stderr = _ifund_mcp_stderr
     _ifund_mcp_proc = None
+    _ifund_mcp_reader = None
+    _ifund_mcp_stderr = None
     _ifund_mcp_ready = False
-    _ifund_mcp_scheduled = False
     _ifund_mcp_next_id = 0
-    for name in _ifund_mcp_names:
-        TOOL_REGISTRY.pop(name, None)
-    _ifund_mcp_names.clear()
+    _ifund_mcp_remove_registry_tools()
     for fut in list(_ifund_mcp_pending.values()):
         if not fut.done():
             fut.set_result({"error": {"message": "iFund 数据通道已关闭"}})
     _ifund_mcp_pending.clear()
-    for task in (_ifund_mcp_reader, _ifund_mcp_stderr):
-        if task is not None and not task.done():
+    current = asyncio.current_task()
+    for task in (reader, stderr):
+        if task is not None and task is not current and not task.done():
             task.cancel()
             try:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
-    _ifund_mcp_reader = None
-    _ifund_mcp_stderr = None
     await _shutdown_stdio_proc(proc)
 
 
-async def register_ifund_mcp() -> bool:
-    """拉起 scripts/ifund_mcp.mjs，initialize → tools/list → 动态 _reg。
+async def _shutdown_ifund_mcp_on_owner(
+    owner: asyncio.AbstractEventLoop,
+) -> Any:
+    global _ifund_mcp_owner_loop
 
-    工具名统一加 ifund_ 前缀，绝不覆盖已有工具。进程内只 spawn 一次；
-    失败返回 False，绝不影响其它工具。
-    """
+    if asyncio.get_running_loop() is not owner or _ifund_mcp_owner_loop is not owner:
+        return _IFUND_MCP_RETRY
+    lock = _IFUND_MCP_LOCK
+    async with lock:
+        if _ifund_mcp_owner_loop is not owner:
+            return _IFUND_MCP_RETRY
+        await _shutdown_ifund_mcp_resources(owner)
+        with _IFUND_MCP_STATE_LOCK:
+            if _ifund_mcp_owner_loop is owner:
+                _ifund_mcp_owner_loop = None
+        return True
+
+
+async def _ifund_mcp_cancel_scheduled_task() -> None:
+    global _ifund_mcp_scheduled, _ifund_mcp_task
+
+    current = asyncio.current_task()
+    with _IFUND_MCP_STATE_LOCK:
+        task = _ifund_mcp_task
+        _ifund_mcp_task = None
+        _ifund_mcp_scheduled = False
+    if task is None or task is current or task.done():
+        return
+    task_loop = task.get_loop()
+    if task_loop is asyncio.get_running_loop():
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    elif _ifund_mcp_loop_running(task_loop):
+        try:
+            task_loop.call_soon_threadsafe(task.cancel)
+        except RuntimeError:
+            logger.debug("scheduled ifund MCP task loop already closed")
+
+
+async def shutdown_ifund_mcp() -> None:
+    """关闭 iFund stdio 子进程；跨 loop 时在实际 owner 上完成清理。"""
+
+    await _ifund_mcp_cancel_scheduled_task()
+    for _attempt in range(3):
+        current = asyncio.get_running_loop()
+        detached = None
+        with _IFUND_MCP_STATE_LOCK:
+            owner = _ifund_mcp_owner_loop
+            if owner is None or not _ifund_mcp_loop_running(owner):
+                detached = _ifund_mcp_detach_locked(None)
+                owner = None
+        if detached is not None:
+            await _ifund_mcp_dispose_detached(detached)
+            return
+        assert owner is not None
+        if owner is current:
+            result = await _shutdown_ifund_mcp_on_owner(owner)
+        else:
+            result = await _ifund_mcp_on_owner(
+                owner,
+                lambda: _shutdown_ifund_mcp_on_owner(owner),
+            )
+        if result is not _IFUND_MCP_RETRY:
+            return
+
+
+async def _shutdown_ifund_mcp_if_owned() -> bool:
+    """只清理当前 loop 自己创建的桥；临时 loop 不得关闭主 loop MCP。"""
+
+    current = asyncio.get_running_loop()
+    with _IFUND_MCP_STATE_LOCK:
+        if _ifund_mcp_owner_loop is not current:
+            return False
+    await _ifund_mcp_cancel_scheduled_task()
+    result = await _shutdown_ifund_mcp_on_owner(current)
+    return result is True
+
+
+def _ifund_mcp_healthy_on_owner(
+    owner: asyncio.AbstractEventLoop,
+) -> bool:
+    proc = _ifund_mcp_proc
+    reader = _ifund_mcp_reader
+    return bool(
+        _ifund_mcp_owner_loop is owner
+        and _ifund_mcp_ready
+        and proc is not None
+        and proc.returncode is None
+        and reader is not None
+        and not reader.done()
+        and _ifund_mcp_names
+        and all(
+            TOOL_REGISTRY.get(name) is _ifund_mcp_registry_entries.get(name)
+            for name in _ifund_mcp_names
+        )
+    )
+
+
+async def _register_ifund_mcp_on_owner(
+    owner: asyncio.AbstractEventLoop,
+) -> Any:
+    """在 owner loop 拉起并注册 MCP。"""
 
     global _ifund_mcp_proc, _ifund_mcp_reader, _ifund_mcp_stderr
     global _ifund_mcp_ready
-    try:
-        async with _IFUND_MCP_LOCK:
-            proc = _ifund_mcp_proc
-            if (
-                _ifund_mcp_ready
-                and proc is not None
-                and proc.returncode is None
-                and _ifund_mcp_names
-            ):
+    if asyncio.get_running_loop() is not owner or _ifund_mcp_owner_loop is not owner:
+        return _IFUND_MCP_RETRY
+    lock = _IFUND_MCP_LOCK
+    async with lock:
+        if _ifund_mcp_owner_loop is not owner:
+            return _IFUND_MCP_RETRY
+        try:
+            if _ifund_mcp_healthy_on_owner(owner):
                 return True
-            if proc is not None:
-                await shutdown_ifund_mcp()
+            await _shutdown_ifund_mcp_resources(owner)
 
             script = _ifund_mcp_script()
             if not script.is_file():
@@ -281,12 +603,16 @@ async def register_ifund_mcp() -> bool:
                 cwd=str(config.SERVICE_DIR),
                 env=_ifund_mcp_env(),
             )
+            if _ifund_mcp_owner_loop is not owner:
+                await _shutdown_stdio_proc(spawned)
+                return _IFUND_MCP_RETRY
             _ifund_mcp_proc = spawned
             _ifund_mcp_reader = asyncio.create_task(_ifund_mcp_read_loop(spawned))
             _ifund_mcp_stderr = asyncio.create_task(
                 _ifund_mcp_drain_stderr(spawned)
             )
-            init = await _ifund_mcp_rpc(
+            init = await _ifund_mcp_rpc_on_owner(
+                owner,
                 "initialize",
                 {
                     "protocolVersion": "2024-11-05",
@@ -296,13 +622,13 @@ async def register_ifund_mcp() -> bool:
             )
             if not isinstance(init, dict) or init.get("error"):
                 logger.warning("ifund MCP initialize failed: %s", init)
-                await shutdown_ifund_mcp()
+                await _shutdown_ifund_mcp_resources(owner)
                 return False
-            listed = await _ifund_mcp_rpc("tools/list", {})
+            listed = await _ifund_mcp_rpc_on_owner(owner, "tools/list", {})
             tools = listed.get("tools") if isinstance(listed, dict) else None
             if not isinstance(tools, list) or not tools:
                 logger.warning("ifund MCP tools/list empty: %s", listed)
-                await shutdown_ifund_mcp()
+                await _shutdown_ifund_mcp_resources(owner)
                 return False
             for tool in tools:
                 if not isinstance(tool, dict):
@@ -341,12 +667,36 @@ async def register_ifund_mcp() -> bool:
                 )
                 if name not in _ifund_mcp_names:
                     _ifund_mcp_names.append(name)
+                _ifund_mcp_registry_entries[name] = TOOL_REGISTRY[name]
             _ifund_mcp_ready = bool(_ifund_mcp_names)
+            if not _ifund_mcp_ready:
+                await _shutdown_ifund_mcp_resources(owner)
             return _ifund_mcp_ready
-    except Exception:
-        logger.exception("ifund MCP register failed")
-        try:
-            await shutdown_ifund_mcp()
+        except asyncio.CancelledError:
+            await _shutdown_ifund_mcp_resources(owner)
+            raise
         except Exception:
-            pass
-        return False
+            logger.exception("ifund MCP register failed")
+            await _shutdown_ifund_mcp_resources(owner)
+            return False
+
+
+async def register_ifund_mcp() -> bool:
+    """注册 MCP；健康 owner 可跨 event loop 安全复用。"""
+
+    for _attempt in range(3):
+        current = asyncio.get_running_loop()
+        owner, detached = _ifund_mcp_claim(current)
+        if detached is not None:
+            await _ifund_mcp_dispose_detached(detached)
+        if owner is current:
+            result = await _register_ifund_mcp_on_owner(owner)
+        else:
+            result = await _ifund_mcp_on_owner(
+                owner,
+                lambda: _register_ifund_mcp_on_owner(owner),
+            )
+        if result is not _IFUND_MCP_RETRY:
+            return bool(result)
+    logger.warning("ifund MCP owner loop changed repeatedly during register")
+    return False
