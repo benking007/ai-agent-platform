@@ -85,39 +85,55 @@ from .agent_types import (  # noqa: F401
     EventCallback,
     _empty_usage,
 )
+from .agent_runtime_context import (  # noqa: F401
+    COMPRESS_CHAR_LIMIT,
+    COMPRESS_SUMMARY_NOTE,
+    COMPRESS_SUMMARY_PREFIX,
+    CONTEXT_CHAR_LIMIT,
+    CONTEXT_INPUT_LIMIT,
+    HISTORY_CHAR_BUDGET,
+    HISTORY_CHAR_LIMIT,
+    HISTORY_ITEM_CHAR_LIMIT,
+    INPUT_CHAR_BUDGET,
+    OUTPUT_CHAR_RESERVE,
+    RESTORED_ASSISTANT_PREFIX,
+    SYSTEM_CHAR_BUDGET,
+    TOOL_ARGS_CHAR_LIMIT,
+    TOOL_PREVIEW_CHARS,
+    _apply_budget_caps,
+    _build_compress_summary,
+    _clip_history_content,
+    _compact_series_json,
+    _COMPRESS_HEADER_RE,
+    _compress_pair_at,
+    _drop_first_orphan_tool,
+    _drop_orphan_tools,
+    _format_tool_args_short,
+    _HISTORY_TRUNCATE_NOTE,
+    _is_compress_summary,
+    _is_tool_call_assistant,
+    _iter_tool_pairs,
+    _manage_context,
+    _message_chars,
+    _messages_chars,
+    _normalize_tool_params,
+    _NUM_LINE_RE,
+    _oldest_compress_summary_index,
+    _oldest_tool_pair,
+    _pair_summary_lines,
+    _parse_arguments,
+    _parse_compress_summary,
+    _prepare_history,
+    _preview,
+    _shrink_pair_tool_content,
+    _summarize_tool_line,
+    _trim_old_tool_pairs,
+)
 
 logger = logging.getLogger(__name__)
 
-CONTEXT_CHAR_LIMIT = max(
-    1, int(getattr(config, "AGENT_CONTEXT_CHAR_LIMIT", 1_000_000) or 1_000_000)
-)
-INPUT_CHAR_BUDGET = max(
-    1, int(getattr(config, "AGENT_INPUT_BUDGET_CHARS", 300_000) or 300_000)
-)
-OUTPUT_CHAR_RESERVE = max(
-    0, int(getattr(config, "AGENT_OUTPUT_RESERVE_CHARS", 64_000) or 64_000)
-)
-CONTEXT_INPUT_LIMIT = max(
-    1,
-    min(
-        INPUT_CHAR_BUDGET,
-        max(1, CONTEXT_CHAR_LIMIT - OUTPUT_CHAR_RESERVE),
-    ),
-)
-COMPRESS_CHAR_LIMIT = min(80_000, CONTEXT_INPUT_LIMIT)
-HISTORY_CHAR_LIMIT = 24_000
-HISTORY_ITEM_CHAR_LIMIT = 6_000
-SYSTEM_CHAR_BUDGET = 40_000
-HISTORY_CHAR_BUDGET = 100_000
-_HISTORY_TRUNCATE_NOTE = "\n…[已截断]"
-TOOL_PREVIEW_CHARS = 400
-_NUM_LINE_RE = re.compile(r"[\d.%％]+")
-TOOL_ARGS_CHAR_LIMIT = 80
 TOOL_RESULT_FILE_THRESHOLD_CHARS = 2_000
 TOOL_RESULT_FILE_PREVIEW_CHARS = 300
-COMPRESS_SUMMARY_PREFIX = "[上下文压缩]"
-COMPRESS_SUMMARY_NOTE = "[上下文压缩] 已压缩 {n} 轮工具调用（{m} 次）："
-RESTORED_ASSISTANT_PREFIX = "[历史助手回复（非 thinking 协议轮）]"
 IMAGE_MAX_BYTES = 8 * 1024 * 1024
 
 # 确定性快照/参考数据：同一 run_agent 内同参结果不变，重复注入只会挤掉上下文。
@@ -546,254 +562,6 @@ def _append_structured_emits(answer: str, context: dict | None) -> str:
     return text
 
 
-def _compact_series_json(raw: str) -> str | None:
-    """行情/K线类 JSON（含 items 列表）压缩为紧凑行：每项一行，保留日期与关键数值。
-
-    保留**全部条数**，避免 LLM 因长 JSON 被预览截断而误判「数据不全」，
-    从而反复分片重拉同一区间（曾致自动化任务 executor 180s 超时）。
-    非行情 JSON 返回 None。
-    """
-    s = (raw or "").strip()
-    if not s.startswith("{"):
-        return None
-    try:
-        obj = json.loads(s)
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(obj, dict):
-        return None
-    items = obj.get("items")
-    if not isinstance(items, list) or not items or not isinstance(items[0], dict):
-        return None
-    first = items[0]
-    if not any(k in first for k in ("trade_date", "date", "ts_code", "symbol")):
-        return None
-    lines: list[str] = []
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        key = (
-            it.get("trade_date")
-            or it.get("date")
-            or it.get("ts_code")
-            or it.get("symbol")
-            or ""
-        )
-        parts = [str(key)]
-        for k in ("open", "high", "low", "close", "vol", "amount", "pct_chg"):
-            v = it.get(k)
-            if v is not None and v != "":
-                parts.append(f"{k}={v}")
-        lines.append(" ".join(parts))
-    if not lines:
-        return None
-    meta = {k: v for k, v in obj.items() if k != "items"}
-    head = json.dumps(meta, ensure_ascii=False)
-    body = "[" + " | ".join(lines) + "]"
-    return f'{head[:-1]}, "items_compact": {body}}}'
-
-
-def _preview(text: str, limit: int = TOOL_PREVIEW_CHARS) -> str:
-    raw = text or ""
-    # 行情/K线序列：返回全量紧凑版，关键数据不被预览截断
-    compact = _compact_series_json(raw)
-    if compact is not None:
-        return compact
-    if len(raw) <= limit:
-        return raw
-    head = raw[:limit]
-    extra: list[str] = []
-    used = 0
-    for ln in raw.splitlines():
-        if not _NUM_LINE_RE.search(ln):
-            continue
-        if ln in head:
-            continue
-        clip = ln[:220]
-        extra.append(clip)
-        used += len(clip) + 1
-        if used >= 400:
-            break
-    if extra:
-        return head.rstrip() + "\n" + "\n".join(extra) + "…"
-    return raw[: limit - 1] + "…"
-
-
-def _message_chars(message: dict[str, Any]) -> int:
-    total = 0
-    content = message.get("content")
-    if isinstance(content, str):
-        total += len(content)
-    elif content is not None:
-        try:
-            total += len(json.dumps(content, ensure_ascii=False))
-        except (TypeError, ValueError):
-            total += len(str(content))
-    tool_calls = message.get("tool_calls")
-    if tool_calls:
-        try:
-            total += len(json.dumps(tool_calls, ensure_ascii=False))
-        except (TypeError, ValueError):
-            total += len(str(tool_calls))
-    reasoning_content = message.get("reasoning_content")
-    if isinstance(reasoning_content, str):
-        total += len(reasoning_content)
-    elif reasoning_content is not None:
-        try:
-            total += len(json.dumps(reasoning_content, ensure_ascii=False))
-        except (TypeError, ValueError):
-            total += len(str(reasoning_content))
-    return total
-
-
-def _messages_chars(messages: list[dict[str, Any]]) -> int:
-    return sum(_message_chars(m) for m in messages)
-
-
-def _clip_history_content(content: str) -> str:
-    """单条历史超 HISTORY_ITEM_CHAR_LIMIT 时保留头部并注明截断。"""
-    raw = content or ""
-    if len(raw) <= HISTORY_ITEM_CHAR_LIMIT:
-        return raw
-    return raw[:HISTORY_ITEM_CHAR_LIMIT] + _HISTORY_TRUNCATE_NOTE
-
-
-def _prepare_history(
-    history: list[dict] | None,
-    *,
-    thinking_with_tools: bool = False,
-) -> list[dict[str, Any]]:
-    """清洗恢复历史，并完整保留可续传的 thinking 工具协议轮。
-
-    普通会话持久层通常只有 user/assistant 正文；在 DeepSeek thinking + tools
-    请求中，这类缺少 ``reasoning_content`` 的 assistant 不能伪装成模型协议轮，
-    否则上游会报 400，因此降级为非 assistant 历史说明。checkpoint 若保存了完整的
-    assistant/tool 组，则原样保留 reasoning_content 与调用关系。
-    """
-    if not history:
-        return []
-    units: list[list[dict[str, Any]]] = []
-    i = 0
-    while i < len(history):
-        item = history[i]
-        if not isinstance(item, dict):
-            i += 1
-            continue
-        role = item.get("role")
-        if role == "tool":
-            # 仅作为完整 assistant.tool_calls checkpoint 组的一部分恢复；
-            # 单独出现的 tool 消息会形成非法协议序列。
-            i += 1
-            continue
-        if role not in ("user", "assistant"):
-            i += 1
-            continue
-
-        tool_calls = item.get("tool_calls") if role == "assistant" else None
-        if isinstance(tool_calls, list) and tool_calls:
-            end = i + 1
-            tool_messages: list[dict[str, Any]] = []
-            expected_ids = {
-                str(call.get("id"))
-                for call in tool_calls
-                if isinstance(call, dict) and call.get("id")
-            }
-            returned_ids: set[str] = set()
-            while end < len(history):
-                candidate = history[end]
-                if not isinstance(candidate, dict) or candidate.get("role") != "tool":
-                    break
-                call_id = str(candidate.get("tool_call_id") or "")
-                if call_id in expected_ids:
-                    restored_tool = {
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "content": _clip_history_content(
-                            ""
-                            if candidate.get("content") is None
-                            else str(candidate.get("content"))
-                        ),
-                    }
-                    if candidate.get("name") is not None:
-                        restored_tool["name"] = candidate["name"]
-                    tool_messages.append(restored_tool)
-                    returned_ids.add(call_id)
-                end += 1
-
-            if (
-                "reasoning_content" in item
-                and expected_ids
-                and expected_ids == returned_ids
-            ):
-                restored_assistant: dict[str, Any] = {
-                    "role": "assistant",
-                    "content": (
-                        None
-                        if item.get("content") is None
-                        else _clip_history_content(str(item.get("content")))
-                    ),
-                    "tool_calls": tool_calls,
-                    "reasoning_content": item["reasoning_content"],
-                }
-                units.append([restored_assistant, *tool_messages])
-            else:
-                content = item.get("content")
-                if isinstance(content, str) and content.strip():
-                    units.append(
-                        [
-                            {
-                                "role": "user" if thinking_with_tools else "assistant",
-                                "content": (
-                                    f"{RESTORED_ASSISTANT_PREFIX}\n"
-                                    if thinking_with_tools
-                                    else ""
-                                )
-                                + _clip_history_content(content),
-                            }
-                        ]
-                    )
-            i = end
-            continue
-
-        content = item.get("content")
-        if content is None:
-            i += 1
-            continue
-        if not isinstance(content, str):
-            content = str(content)
-        if not content.strip():
-            i += 1
-            continue
-        restored: dict[str, Any] = {
-            "role": role,
-            "content": _clip_history_content(content),
-        }
-        if role == "assistant" and "reasoning_content" in item:
-            restored["reasoning_content"] = item["reasoning_content"]
-        elif role == "assistant" and thinking_with_tools:
-            restored = {
-                "role": "user",
-                "content": f"{RESTORED_ASSISTANT_PREFIX}\n{restored['content']}",
-            }
-        units.append([restored])
-        i += 1
-
-    selected: list[list[dict[str, Any]]] = []
-    total = 0
-    for unit in reversed(units):
-        n = _messages_chars(unit)
-        if selected and total + n > HISTORY_CHAR_LIMIT:
-            break
-        selected.append(unit)
-        total += n
-    selected.reverse()
-    return [message for unit in selected for message in unit]
-
-
-def _is_tool_call_assistant(message: dict[str, Any]) -> bool:
-    return message.get("role") == "assistant" and bool(message.get("tool_calls"))
-
-
 def _child_json_object(text: Any) -> dict | None:
     """子 Agent 契约 JSON 解析：容忍代码围栏/前后缀，失败返回 None。"""
     raw = str(text or "").strip()
@@ -819,273 +587,6 @@ def _child_json_object(text: Any) -> dict | None:
         except Exception:
             continue
     return None
-
-
-def _is_compress_summary(message: dict[str, Any]) -> bool:
-    if message.get("role") not in ("assistant", "system", "user") or message.get(
-        "tool_calls"
-    ):
-        return False
-    content = message.get("content")
-    return isinstance(content, str) and content.startswith(COMPRESS_SUMMARY_PREFIX)
-
-
-def _iter_tool_pairs(messages: list[dict[str, Any]]) -> list[tuple[int, int]]:
-    pairs: list[tuple[int, int]] = []
-    i = 0
-    n = len(messages)
-    while i < n:
-        if _is_tool_call_assistant(messages[i]):
-            end = i + 1
-            while end < n and messages[end].get("role") == "tool":
-                end += 1
-            pairs.append((i, end))
-            i = end
-            continue
-        i += 1
-    return pairs
-
-
-def _oldest_tool_pair(
-    messages: list[dict[str, Any]], *, protect_latest: bool = True
-) -> tuple[int, int] | None:
-    pairs = _iter_tool_pairs(messages)
-    if not pairs:
-        return None
-    if protect_latest and len(pairs) >= 2:
-        return pairs[0]
-    if protect_latest:
-        return None
-    return pairs[0]
-
-
-def _shrink_pair_tool_content(
-    messages: list[dict[str, Any]], start: int, end: int
-) -> bool:
-    """保留 assistant.tool_calls 元数据，只压缩 tool content。"""
-    changed = False
-    for i in range(start + 1, end):
-        msg = messages[i]
-        if msg.get("role") != "tool":
-            continue
-        content = "" if msg.get("content") is None else str(msg.get("content"))
-        preview = _preview(content)
-        if preview != content:
-            messages[i] = {**msg, "content": preview}
-            changed = True
-    return changed
-
-
-def _apply_budget_caps(messages: list[dict[str, Any]]) -> None:
-    """system / history 单独预算，避免固定开销先占满 1M。"""
-    if not messages:
-        return
-    if messages[0].get("role") == "system":
-        sys_c = "" if messages[0].get("content") is None else str(messages[0]["content"])
-        if len(sys_c) > SYSTEM_CHAR_BUDGET:
-            logger.warning(
-                "system prompt over budget %s > %s, trimming",
-                len(sys_c),
-                SYSTEM_CHAR_BUDGET,
-            )
-            note = "\n…[system 已精简]"
-            messages[0]["content"] = sys_c[: SYSTEM_CHAR_BUDGET - len(note)] + note
-
-    hist_idxs = [
-        i
-        for i, msg in enumerate(messages)
-        if i > 0
-        and msg.get("role") in ("user", "assistant")
-        and not msg.get("tool_calls")
-        and not _is_compress_summary(msg)
-    ]
-    if len(hist_idxs) <= 1:
-        return
-    last_user = hist_idxs[-1]
-    older = hist_idxs[:-1]
-    total = 0
-    for i in older:
-        total += _message_chars(messages[i])
-    if total <= HISTORY_CHAR_BUDGET:
-        return
-    drop: list[int] = []
-    for i in older:
-        if total <= HISTORY_CHAR_BUDGET:
-            break
-        total -= _message_chars(messages[i])
-        drop.append(i)
-    for i in reversed(drop):
-        if i != last_user:
-            del messages[i]
-
-
-def _format_tool_args_short(args: Any) -> str:
-    raw = _normalize_tool_params(args)
-    if len(raw) <= TOOL_ARGS_CHAR_LIMIT:
-        return raw
-    return raw[: TOOL_ARGS_CHAR_LIMIT - 1] + "…"
-
-
-def _summarize_tool_line(name: str, args: Any, result: str) -> str:
-    preview = _preview(result or "", TOOL_PREVIEW_CHARS)
-    return f"- {name}({_format_tool_args_short(args)}) → {preview}"
-
-
-def _build_compress_summary(n_rounds: int, lines: list[str]) -> str:
-    header = COMPRESS_SUMMARY_NOTE.format(n=n_rounds, m=len(lines))
-    if not lines:
-        return header
-    return header + "\n" + "\n".join(lines)
-
-
-_COMPRESS_HEADER_RE = re.compile(
-    r"^\[上下文压缩\] 已压缩 (\d+) 轮工具调用（(\d+) 次）：\n?"
-)
-
-
-def _parse_compress_summary(content: str) -> tuple[int, list[str]]:
-    text = content or ""
-    match = _COMPRESS_HEADER_RE.match(text)
-    if not match:
-        return 1, []
-    n_rounds = int(match.group(1))
-    rest = text[match.end() :]
-    lines = [ln for ln in rest.splitlines() if ln.startswith("- ")]
-    return n_rounds, lines
-
-
-def _pair_summary_lines(pair_msgs: list[dict[str, Any]]) -> list[str]:
-    assistant = pair_msgs[0]
-    result_by_id: dict[str, str] = {}
-    leftovers: list[str] = []
-    call_ids: set[str] = set()
-    for tc in assistant.get("tool_calls") or []:
-        if isinstance(tc, dict) and tc.get("id"):
-            call_ids.add(str(tc.get("id")))
-    for item in pair_msgs[1:]:
-        cid = str(item.get("tool_call_id") or "")
-        body = "" if item.get("content") is None else str(item.get("content"))
-        if cid and cid in call_ids:
-            result_by_id[cid] = body
-        else:
-            leftovers.append(body)
-    lines: list[str] = []
-    leftover_i = 0
-    for tc in assistant.get("tool_calls") or []:
-        if not isinstance(tc, dict):
-            continue
-        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-        name = str((fn or {}).get("name") or "unknown")
-        args = _parse_arguments((fn or {}).get("arguments"))
-        cid = str(tc.get("id") or "")
-        result = result_by_id.get(cid, "")
-        if not result and leftover_i < len(leftovers):
-            result = leftovers[leftover_i]
-            leftover_i += 1
-        lines.append(_summarize_tool_line(name, args, result))
-    while leftover_i < len(leftovers):
-        lines.append(_summarize_tool_line("tool", {}, leftovers[leftover_i]))
-        leftover_i += 1
-    return lines
-
-
-def _compress_pair_at(messages: list[dict[str, Any]], start: int, end: int) -> None:
-    lines = _pair_summary_lines(messages[start:end])
-    if start > 0 and _is_compress_summary(messages[start - 1]):
-        n_old, old_lines = _parse_compress_summary(
-            str(messages[start - 1].get("content") or "")
-        )
-        messages[start - 1]["content"] = _build_compress_summary(
-            n_old + 1, old_lines + lines
-        )
-        del messages[start:end]
-        return
-    # DeepSeek thinking + tools requires reasoning_content on every historical
-    # assistant message.  This text is synthesized locally, so it must not be
-    # represented as an assistant protocol turn with fabricated/missing CoT.  Keep
-    # it at user priority so summarized tool output cannot gain system authority.
-    messages[start:end] = [
-        {"role": "user", "content": _build_compress_summary(1, lines)}
-    ]
-
-
-def _oldest_compress_summary_index(messages: list[dict[str, Any]]) -> int | None:
-    for i, msg in enumerate(messages):
-        if _is_compress_summary(msg):
-            return i
-    return None
-
-
-def _drop_first_orphan_tool(messages: list[dict[str, Any]]) -> bool:
-    expecting = False
-    for i, msg in enumerate(messages):
-        if _is_tool_call_assistant(msg):
-            expecting = True
-            continue
-        if msg.get("role") == "tool":
-            if not expecting:
-                del messages[i]
-                return True
-            continue
-        expecting = False
-    return False
-
-
-def _drop_orphan_tools(messages: list[dict[str, Any]]) -> None:
-    while _drop_first_orphan_tool(messages):
-        pass
-
-
-def _manage_context(
-    messages: list[dict[str, Any]],
-    compress_limit: int = COMPRESS_CHAR_LIMIT,
-    hard_limit: int = CONTEXT_INPUT_LIMIT,
-) -> None:
-    """两级上下文：输入预算已扣除 output 预留，超限时先压缩再硬删。
-
-    唯一一轮也可压缩 tool content（保留 tool_calls）。摘要保留工具名 + 参数 + 结果预览。
-    """
-    _apply_budget_caps(messages)
-    while _messages_chars(messages) > compress_limit:
-        prev = _messages_chars(messages)
-        pair = _oldest_tool_pair(messages, protect_latest=True)
-        if pair is not None:
-            _compress_pair_at(messages, pair[0], pair[1])
-        else:
-            pairs = _iter_tool_pairs(messages)
-            if not pairs or not _shrink_pair_tool_content(
-                messages, pairs[0][0], pairs[0][1]
-            ):
-                break
-        if _messages_chars(messages) >= prev:
-            break
-
-    while _messages_chars(messages) > hard_limit:
-        prev = _messages_chars(messages)
-        pair = _oldest_tool_pair(messages, protect_latest=True)
-        if pair is not None:
-            del messages[pair[0] : pair[1]]
-        else:
-            pairs = _iter_tool_pairs(messages)
-            if pairs and _shrink_pair_tool_content(messages, pairs[0][0], pairs[0][1]):
-                pass
-            else:
-                idx = _oldest_compress_summary_index(messages)
-                if idx is not None:
-                    del messages[idx]
-                elif not _drop_first_orphan_tool(messages):
-                    break
-        if _messages_chars(messages) >= prev:
-            break
-
-    _drop_orphan_tools(messages)
-
-
-def _trim_old_tool_pairs(
-    messages: list[dict[str, Any]], limit: int = CONTEXT_INPUT_LIMIT
-) -> None:
-    """兼容旧名：走两级上下文管理（压缩优先，limit 仅作硬上限）。"""
-    _manage_context(messages, hard_limit=limit)
 
 
 def _add_usage(acc: dict[str, int], piece: Any) -> None:
@@ -1134,14 +635,6 @@ def _add_usage(acc: dict[str, int], piece: Any) -> None:
     acc["output_tokens"] += completion
 
 
-def _normalize_tool_params(args: Any) -> str:
-    """归一化工具参数，供去重键与循环签名使用。不可 JSON 序列化时降级为 str。"""
-    try:
-        return json.dumps(args, sort_keys=True, ensure_ascii=False)
-    except (TypeError, ValueError):
-        return str(args)
-
-
 def _tool_call_sig(name: str, args: Any) -> tuple[str, str]:
     return (name, _normalize_tool_params(args))
 
@@ -1181,20 +674,6 @@ def _maybe_dedup_tool_result(
         return DEDUP_PLACEHOLDER
     seen[key] = result_text
     return result_text
-
-
-def _parse_arguments(raw: Any) -> dict[str, Any]:
-    if raw is None or raw == "":
-        return {}
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw)
-        except (TypeError, ValueError):
-            return {"_raw": raw}
-        return parsed if isinstance(parsed, dict) else {"_raw": parsed}
-    return {}
 
 
 def _normalize_tool_calls(raw: Any) -> list[dict[str, Any]]:
