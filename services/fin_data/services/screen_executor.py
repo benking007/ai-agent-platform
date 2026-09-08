@@ -106,6 +106,9 @@ class FieldRegistration:
 
 # 跨服务不得 import myfund；这里是 C1 注册表的 fin-data 契约镜像。
 PREDICATE_FIELD_REGISTRY: dict[str, FieldRegistration] = {
+    "amplitude_5d": FieldRegistration(
+        "kline_local", _CMP, frozenset({"5d"}), frozenset({"percent"})
+    ),
     "close": FieldRegistration(
         "kline_local", _CROSS_CMP, frozenset({"1d"}), frozenset({"yuan"})
     ),
@@ -755,6 +758,7 @@ class _PredicateRun:
 
 
 _KLINE_FIELDS = {
+    "amplitude_5d",
     "close",
     "close_vs_ema",
     "close_vs_high",
@@ -1274,6 +1278,19 @@ def _kline_metric(
     if not closes:
         return None, None
     raw_closes = [_float(row.get("close")) for row in bars]
+    if field == "amplitude_5d":
+        highs = _adjusted_values(bars, "high")
+        lows = _adjusted_values(bars, "low")
+        if not highs or not lows or len(closes) < period + 2:
+            return None, None
+        # 区间不含 as_of；分母是该区间前一交易日的复权收盘价。
+        base_close = closes[-period - 2]
+        amplitude_ratio = _ratio(
+            max(highs[-period - 1 : -1]) - min(lows[-period - 1 : -1]),
+            base_close,
+        )
+        current = amplitude_ratio * 100.0 if amplitude_ratio is not None else None
+        return current, None
     if field == "close":
         return raw_closes[-1], raw_closes[-2] if len(raw_closes) >= 2 else None
     if field == "close_vs_ma":

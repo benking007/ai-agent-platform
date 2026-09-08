@@ -71,6 +71,95 @@ class ScreenSpecCompilerTests(unittest.TestCase):
             validate_screen_spec(payload).universe.mode, spec.universe.mode
         )
 
+    def test_amplitude_5d_compiles_with_registered_capabilities(self):
+        spec = compile_screen_spec(
+            UNIVERSE,
+            [
+                {
+                    "field_id": "amplitude_5d",
+                    "op": "lte",
+                    "window": "5d",
+                    "unit": "percent",
+                    "value": 10,
+                }
+            ],
+            as_of="2026-09-08",
+        )
+
+        predicate = spec.predicates[0]
+        self.assertEqual(predicate.field_id, "amplitude_5d")
+        self.assertEqual(predicate.op, "lte")
+        self.assertEqual(predicate.window, "5d")
+        self.assertEqual(predicate.unit, "percent")
+        self.assertEqual(predicate.value, 10)
+        self.assertEqual(predicate_source("amplitude_5d"), "kline_local")
+
+    def test_amplitude_5d_rejects_invalid_capabilities_and_unknown_field(self):
+        invalid_predicates = (
+            (
+                {
+                    "field_id": "amplitude_5d",
+                    "op": "lte",
+                    "window": "10d",
+                    "unit": "percent",
+                    "value": 10,
+                },
+                "不支持 window=10d",
+            ),
+            (
+                {
+                    "field_id": "amplitude_5d",
+                    "op": "lte",
+                    "window": "5d",
+                    "unit": "ratio",
+                    "value": 0.1,
+                },
+                "不支持 unit=ratio",
+            ),
+            (
+                {
+                    "field_id": "amplitude_unknown",
+                    "op": "lte",
+                    "window": "5d",
+                    "unit": "percent",
+                    "value": 10,
+                },
+                "未注册 field_id: amplitude_unknown",
+            ),
+        )
+
+        for predicate, expected_error in invalid_predicates:
+            with self.subTest(predicate=predicate):
+                with self.assertRaises(ScreenSpecCompileError) as caught:
+                    compile_screen_spec(
+                        UNIVERSE,
+                        [predicate],
+                        as_of="2026-09-08",
+                    )
+                self.assertIn(expected_error, str(caught.exception))
+
+    def test_close_vs_high_gte_compiles_for_new_high(self):
+        spec = compile_screen_spec(
+            UNIVERSE,
+            [
+                {
+                    "field_id": "close_vs_high",
+                    "op": "gte",
+                    "window": "20d",
+                    "unit": "ratio",
+                    "value": 1.0,
+                }
+            ],
+            as_of="2026-09-08",
+        )
+
+        predicate = spec.predicates[0]
+        self.assertEqual(predicate.field_id, "close_vs_high")
+        self.assertEqual(predicate.op, "gte")
+        self.assertEqual(predicate.window, "20d")
+        self.assertEqual(predicate.unit, "ratio")
+        self.assertEqual(predicate.value, 1.0)
+
     def test_all_three_legacy_shapes_compile(self):
         list_spec = compile_screen_spec(
             UNIVERSE,

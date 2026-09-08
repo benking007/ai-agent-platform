@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -80,6 +80,42 @@ CLOSES = {
     1: [8.0, 9.0, 10.0, 11.0, 13.0],
     2: [11.0, 10.0, 9.0, 8.0, 7.0],
     3: [10.0, 10.0, 10.0, 10.0, 10.0],
+}
+
+PLATFORM_DATES = [
+    (date(2026, 8, 14) + timedelta(days=offset)).isoformat() for offset in range(22)
+]
+PLATFORM_CASES = {
+    10: {
+        "symbol": "600010.SH",
+        "name": "边界突破",
+        "market": "SH",
+        "platform_high": 105.0,
+        "platform_low": 97.0,
+        "base_close": 80.0,
+        "current_close": 106.0,
+        "current_volume": 160.0,
+    },
+    11: {
+        "symbol": "000011.SZ",
+        "name": "宽幅突破",
+        "market": "SZ",
+        "platform_high": 112.0,
+        "platform_low": 88.0,
+        "base_close": 100.0,
+        "current_close": 113.0,
+        "current_volume": 200.0,
+    },
+    12: {
+        "symbol": "000012.SZ",
+        "name": "未突破平台",
+        "market": "SZ",
+        "platform_high": 105.0,
+        "platform_low": 97.0,
+        "base_close": 100.0,
+        "current_close": 102.0,
+        "current_volume": 150.0,
+    },
 }
 
 
@@ -162,8 +198,87 @@ def screen_db(tmp_path) -> str:
 
 
 @pytest.fixture
+def platform_db(tmp_path) -> str:
+    path = str(tmp_path / "platform.db")
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    conn.executemany(
+        "INSERT INTO core_trade_calendar VALUES ('SH', ?, 1)",
+        [(trade_date,) for trade_date in PLATFORM_DATES],
+    )
+    conn.executemany(
+        "INSERT INTO core_instruments "
+        "(id, symbol, name, market, asset_type, is_index, list_status, list_date) "
+        "VALUES (?, ?, ?, ?, 'EQUITY', 0, 'L', '2020-01-01')",
+        [
+            (instrument_id, case["symbol"], case["name"], case["market"])
+            for instrument_id, case in PLATFORM_CASES.items()
+        ],
+    )
+    for instrument_id, case in PLATFORM_CASES.items():
+        for index, trade_date in enumerate(PLATFORM_DATES):
+            is_current = index == len(PLATFORM_DATES) - 1
+            is_platform_base = index == len(PLATFORM_DATES) - 7
+            is_platform = len(PLATFORM_DATES) - 6 <= index < len(PLATFORM_DATES) - 1
+            if is_current:
+                close = float(case["current_close"])
+            elif is_platform_base:
+                close = float(case["base_close"])
+            else:
+                close = 100.0
+            if is_current or is_platform_base:
+                high, low = close + 1.0, close - 1.0
+            elif is_platform:
+                high = float(case["platform_high"])
+                low = float(case["platform_low"])
+            else:
+                high, low = 101.0, 99.0
+            previous = (
+                100.0
+                if index == 0
+                else (
+                    float(case["base_close"])
+                    if index == len(PLATFORM_DATES) - 6
+                    else 100.0
+                )
+            )
+            volume = float(case["current_volume"]) if is_current else 100.0
+            conn.execute(
+                "INSERT INTO market_daily_kline VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    instrument_id,
+                    trade_date,
+                    close,
+                    high,
+                    low,
+                    close,
+                    previous,
+                    (close / previous - 1.0) * 100.0,
+                    volume,
+                    1_000.0,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO market_adj_factor VALUES (?, ?, 1.0)",
+                (instrument_id, trade_date),
+            )
+    conn.commit()
+    conn.close()
+    return path
+
+
+@pytest.fixture
 def client(monkeypatch, screen_db) -> TestClient:
     executor = ScreenExecutor(ScreenDataStore(screen_db))
+    monkeypatch.setattr(screen_routes, "_executor", executor)
+    app = FastAPI()
+    app.include_router(screen_routes.router)
+    return TestClient(app)
+
+
+@pytest.fixture
+def platform_client(monkeypatch, platform_db) -> TestClient:
+    executor = ScreenExecutor(ScreenDataStore(platform_db))
     monkeypatch.setattr(screen_routes, "_executor", executor)
     app = FastAPI()
     app.include_router(screen_routes.router)
@@ -202,6 +317,12 @@ def _request(*predicates: dict, logic: str = "AND", limit: int = 100) -> dict:
         "limit": limit,
         "scope": "A",
     }
+
+
+def _platform_request(*predicates: dict, logic: str = "AND") -> dict:
+    request = _request(*predicates, logic=logic)
+    request["as_of"] = PLATFORM_DATES[-1]
+    return request
 
 
 def test_legal_request_and_and_combination(client: TestClient) -> None:
@@ -382,6 +503,121 @@ def test_moneyflow_and_financial_sources_are_executable(client: TestClient) -> N
         "main_net_inflow": 100.0,
         "roe": 15.0,
     }
+
+
+def test_amplitude_5d_uses_previous_five_days_and_lte_boundary(
+    platform_client: TestClient,
+) -> None:
+    response = platform_client.post(
+        "/api/v1/screen/execute",
+        json=_platform_request(
+            _predicate("amplitude_5d", "lte", 10, window="5d", unit="percent")
+        ),
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [item["symbol"] for item in payload["results"]] == [
+        "600010.SH",
+        "000012.SZ",
+    ]
+    evidence = {item["symbol"]: item["evidence"] for item in payload["results"]}
+    assert evidence["600010.SH"]["amplitude_5d"] == pytest.approx(10.0)
+    assert evidence["000012.SZ"]["amplitude_5d"] == pytest.approx(8.0)
+    assert payload["coverage"]["per_predicate"] == [
+        {
+            "field_id": "amplitude_5d",
+            "executed": True,
+            "unsupported": False,
+            "counts": {"evaluated": 3, "matched": 2, "missing": 0},
+            "data_as_of": PLATFORM_DATES[-1],
+        }
+    ]
+
+    wide_response = platform_client.post(
+        "/api/v1/screen/execute",
+        json=_platform_request(
+            _predicate("amplitude_5d", "gt", 10, window="5d", unit="percent")
+        ),
+    )
+    assert wide_response.status_code == 200
+    wide_results = wide_response.json()["results"]
+    assert [item["symbol"] for item in wide_results] == ["000011.SZ"]
+    assert wide_results[0]["evidence"]["amplitude_5d"] == pytest.approx(24.0)
+
+
+def test_close_vs_high_20d_uses_current_close_over_previous_highs(
+    platform_client: TestClient,
+) -> None:
+    response = platform_client.post(
+        "/api/v1/screen/execute",
+        json=_platform_request(
+            _predicate("close_vs_high", "gte", 1.0, window="20d", unit="ratio")
+        ),
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [item["symbol"] for item in payload["results"]] == [
+        "600010.SH",
+        "000011.SZ",
+    ]
+    evidence = {item["symbol"]: item["evidence"] for item in payload["results"]}
+    assert evidence["600010.SH"]["close_vs_high"] == pytest.approx(106.0 / 105.0)
+    assert evidence["000011.SZ"]["close_vs_high"] == pytest.approx(113.0 / 112.0)
+
+
+def test_volume_ratio_5d_uses_current_volume_over_previous_five_day_average(
+    platform_client: TestClient,
+) -> None:
+    response = platform_client.post(
+        "/api/v1/screen/execute",
+        json=_platform_request(
+            _predicate("volume_ratio", "gt", 1.5, window="5d", unit="ratio")
+        ),
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [item["symbol"] for item in payload["results"]] == [
+        "000011.SZ",
+        "600010.SH",
+    ]
+    evidence = {item["symbol"]: item["evidence"] for item in payload["results"]}
+    assert evidence["600010.SH"]["volume_ratio"] == pytest.approx(1.6)
+    assert evidence["000011.SZ"]["volume_ratio"] == pytest.approx(2.0)
+
+
+def test_platform_breakout_three_predicates_and_hit_constructed_sample(
+    platform_client: TestClient,
+) -> None:
+    response = platform_client.post(
+        "/api/v1/screen/execute",
+        json=_platform_request(
+            _predicate("close_vs_high", "gte", 1.0, window="20d", unit="ratio"),
+            _predicate("volume_ratio", "gt", 1.5, window="5d", unit="ratio"),
+            _predicate("amplitude_5d", "lte", 10, window="5d", unit="percent"),
+        ),
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [item["symbol"] for item in payload["results"]] == ["600010.SH"]
+    assert payload["results"][0]["evidence"] == pytest.approx(
+        {
+            "close_vs_high": 106.0 / 105.0,
+            "volume_ratio": 1.6,
+            "amplitude_5d": 10.0,
+        }
+    )
+    receipts = payload["coverage"]["per_predicate"]
+    assert [item["field_id"] for item in receipts] == [
+        "close_vs_high",
+        "volume_ratio",
+        "amplitude_5d",
+    ]
+    assert all(item["executed"] is True for item in receipts)
+    assert all(item["unsupported"] is False for item in receipts)
 
 
 def test_runtime_source_failure_is_partial_when_another_predicate_executes(

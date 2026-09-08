@@ -96,6 +96,11 @@ _CROSS_CMP = frozenset({*_CMP, "crosses_above", "crosses_below"})
 # This is the only authority for field -> source routing and field-specific
 # op/window/unit capabilities.  Keep aliases and presets outside this table.
 PREDICATE_FIELD_REGISTRY: dict[str, PredicateFieldRegistration] = {
+    # 以 as_of 为准，取不含当日的前 5 个交易日区间振幅：
+    # (区间最高 - 区间最低) / 区间前一日收盘 * 100，用于表达平台整理（低振幅）。
+    "amplitude_5d": PredicateFieldRegistration(
+        "kline_local", _CMP, frozenset({"5d"}), frozenset({"percent"})
+    ),
     "close": PredicateFieldRegistration(
         "kline_local", _CROSS_CMP, frozenset({"1d"}), frozenset({"yuan"})
     ),
