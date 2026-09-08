@@ -58,5 +58,8 @@ def test_cache_is_thread_safe_for_hot_queries():
 
     assert len(set(results)) == 1
     info = db_connection._adapt_sql.cache_info()
-    assert info.misses == 1
-    assert info.hits == 63
+    # functools.lru_cache keeps its state thread-safe but intentionally does
+    # not provide single-flight computation for simultaneous cold misses.
+    assert info.misses >= 1
+    assert info.hits + info.misses == 64
+    assert info.currsize == 1
