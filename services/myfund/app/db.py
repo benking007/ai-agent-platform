@@ -971,6 +971,9 @@ def _mysql_truncate_all(conn) -> None:
 _TEST_RESET_DONE = False
 _MYSQL_POST_DONE = False
 
+_chat_job_ensured = False
+_chat_job_columns_cache: Optional[set[str]] = None
+
 
 def _mysql_add_column_if_missing(conn, table: str, column: str, decl: str) -> None:
     cols = table_columns(conn, table)
@@ -1257,7 +1260,7 @@ def init_db() -> None:
     SQLite：保留原 SCHEMA / 重建表迁移，供回滚。
     """
     if is_mysql():
-        global _TEST_RESET_DONE, _MYSQL_POST_DONE
+        global _TEST_RESET_DONE, _MYSQL_POST_DONE, _chat_job_ensured, _chat_job_columns_cache
         with get_conn() as conn:
             reset = os.getenv("MYFUND_TEST_RESET", "").strip().lower() in {
                 "1",
@@ -1276,6 +1279,8 @@ def init_db() -> None:
                         conn.executescript(MYSQL_SCHEMA)
                 _TEST_RESET_DONE = True
                 _MYSQL_POST_DONE = False
+                _chat_job_ensured = False
+                _chat_job_columns_cache = None
             elif not _mysql_tables_ready(conn):
                 try:
                     if hasattr(conn, "executescript_native"):
@@ -1283,6 +1288,8 @@ def init_db() -> None:
                     else:
                         conn.executescript(MYSQL_SCHEMA)
                     _MYSQL_POST_DONE = False
+                    _chat_job_ensured = False
+                    _chat_job_columns_cache = None
                 except OperationalError as exc:
                     code = str(exc).lower()
                     if "denied" not in code and "1142" not in code and "1044" not in code:
@@ -1332,7 +1339,7 @@ def init_db() -> None:
                         exc_info=True,
                     )
                 _MYSQL_POST_DONE = True
-            ensure_chat_job_table(conn)
+            ensure_chat_job_table(conn, _force=True)
             ensure_chat_session_uuid_column(conn)
             from .maintenance import ensure_app_settings_table
 
@@ -1365,7 +1372,7 @@ def init_db() -> None:
         _migrate_model_columns(conn)
         conn.executescript(SCHEMA)
         _ensure_user_memory_table(conn)
-        ensure_chat_job_table(conn)
+        ensure_chat_job_table(conn, _force=True)
         ensure_chat_session_uuid_column(conn)
         from .maintenance import ensure_app_settings_table
 
@@ -2046,11 +2053,21 @@ def _rebuild_chat_job_table(conn) -> None:
     conn.executescript(_CHAT_JOB_SQLITE_DDL)
 
 
-def ensure_chat_job_table(conn) -> None:
-    """幂等创建 / 重建 chat_job。session_id 存 session_uuid（VARCHAR/TEXT）。"""
+def ensure_chat_job_table(conn, *, _force: bool = False) -> None:
+    """幂等创建 / 重建 chat_job。session_id 存 session_uuid（VARCHAR/TEXT）。
+
+    init_db() 调用后设置进程级缓存，后续 CRUD 热路径跳过重复的
+    table_columns / PRAGMA 查询。传入 ``_force=True`` 可绕过缓存
+    （仅用于 init_db 本身）。
+    """
+    global _chat_job_ensured, _chat_job_columns_cache
+    if _chat_job_ensured and not _force:
+        return
     cols = table_columns(conn, "chat_job")
     if cols and _chat_job_session_id_is_int(conn):
         _rebuild_chat_job_table(conn)
+        _chat_job_columns_cache = table_columns(conn, "chat_job")
+        _chat_job_ensured = True
         return
     if cols:
         if "user_id" not in cols:
@@ -2060,8 +2077,6 @@ def ensure_chat_job_table(conn) -> None:
                 conn.execute("ALTER TABLE chat_job ADD COLUMN user_id INTEGER")
         if "heartbeat_at" not in cols:
             if _is_mysql_conn(conn):
-                # Production DDL is migration-only. Existing test databases may
-                # self-heal so run_tests.sh can validate the new runtime paths.
                 if config.MYFUND_DB_NAME in _TEST_DB_NAMES:
                     conn.execute(
                         "ALTER TABLE chat_job ADD COLUMN heartbeat_at DATETIME NULL"
@@ -2084,11 +2099,15 @@ def ensure_chat_job_table(conn) -> None:
                     )
             else:
                 conn.execute("ALTER TABLE chat_job ADD COLUMN research_context TEXT")
+        _chat_job_columns_cache = table_columns(conn, "chat_job")
+        _chat_job_ensured = True
         return
     if _is_mysql_conn(conn):
         conn.execute(CHAT_JOB_MYSQL_DDL)
-        return
-    conn.executescript(_CHAT_JOB_SQLITE_DDL)
+    else:
+        conn.executescript(_CHAT_JOB_SQLITE_DDL)
+    _chat_job_columns_cache = table_columns(conn, "chat_job")
+    _chat_job_ensured = True
 
 
 def _row_to_mapping(row) -> Optional[dict[str, Any]]:
@@ -2122,7 +2141,7 @@ def insert_chat_job(  # pylint: disable=too-many-arguments,too-many-positional-a
         if decision is not None
         else None
     )
-    columns = table_columns(conn, "chat_job")
+    columns = _chat_job_columns_cache or table_columns(conn, "chat_job")
     insert_names = ["session_id", "job_id", "user_id", "prompt", "model", "mode"]
     insert_values: list[Any] = [
         str(session_id_uuid),
