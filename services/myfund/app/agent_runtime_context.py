@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from . import config
+from .facade_compat import resolve_facade_dependency
 
 logger = logging.getLogger(f"{__package__}.agent_runtime")
 
@@ -409,6 +410,9 @@ def _apply_budget_caps(messages: list[dict[str, Any]]) -> None:
             del messages[i]
 
 
+_ORIGINAL_APPLY_BUDGET_CAPS = _apply_budget_caps
+
+
 def _format_tool_args_short(args: Any) -> str:
     raw = _normalize_tool_params(args)
     if len(raw) <= TOOL_ARGS_CHAR_LIMIT:
@@ -535,7 +539,13 @@ def _manage_context(
 
     唯一一轮也可压缩 tool content（保留 tool_calls）。摘要保留工具名 + 参数 + 结果预览。
     """
-    _apply_budget_caps(messages)
+    apply_budget_caps = resolve_facade_dependency(
+        f"{__package__}.agent_runtime",
+        "_apply_budget_caps",
+        _apply_budget_caps,
+        _ORIGINAL_APPLY_BUDGET_CAPS,
+    )
+    apply_budget_caps(messages)
     while _messages_chars(messages) > compress_limit:
         prev = _messages_chars(messages)
         pair = _oldest_tool_pair(messages, protect_latest=True)
@@ -571,8 +581,17 @@ def _manage_context(
     _drop_orphan_tools(messages)
 
 
+_ORIGINAL_MANAGE_CONTEXT = _manage_context
+
+
 def _trim_old_tool_pairs(
     messages: list[dict[str, Any]], limit: int = CONTEXT_INPUT_LIMIT
 ) -> None:
     """兼容旧名：走两级上下文管理（压缩优先，limit 仅作硬上限）。"""
-    _manage_context(messages, hard_limit=limit)
+    manage_context = resolve_facade_dependency(
+        f"{__package__}.agent_runtime",
+        "_manage_context",
+        _manage_context,
+        _ORIGINAL_MANAGE_CONTEXT,
+    )
+    manage_context(messages, hard_limit=limit)

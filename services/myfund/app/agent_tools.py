@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from . import config
 from . import agent_tools_ifund_mcp as _agent_tools_ifund_mcp
 from . import agent_tools_user_data_mcp as _agent_tools_user_data_mcp
+from . import agent_tools_web as _agent_tools_web
 from .agent_tool_helpers import (
     MAX_CHARS,
     _await_optional_task,
@@ -43,6 +44,7 @@ from .agent_tool_registry import (
     invoke_tool,
     openai_tools,
 )
+from .facade_compat import resolve_facade_dependency
 from .agent_tools_ifund_mcp import (
     IFUND_MCP_PREFIX,
     _IFUND_DESC_HINT,
@@ -2031,11 +2033,27 @@ async def _h_data_index_search(args: dict) -> str:
 
 
 async def _h_web_search(args: dict) -> str:
-    return await _h_web_search_impl(args)
+    handler = resolve_facade_dependency(
+        f"{__package__}.agent_tools",
+        "_h_web_search",
+        _agent_tools_web._h_web_search,
+        _ORIGINAL_H_WEB_SEARCH_FACADE,
+    )
+    return await handler(args)
 
 
 async def _h_web_fetch(args: dict) -> str:
-    return await _h_web_fetch_impl(args)
+    handler = resolve_facade_dependency(
+        f"{__package__}.agent_tools",
+        "_h_web_fetch",
+        _agent_tools_web._h_web_fetch,
+        _ORIGINAL_H_WEB_FETCH_FACADE,
+    )
+    return await handler(args)
+
+
+_ORIGINAL_H_WEB_SEARCH_FACADE = _h_web_search
+_ORIGINAL_H_WEB_FETCH_FACADE = _h_web_fetch
 
 
 # ---------------------------------------------------------------------------

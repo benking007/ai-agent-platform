@@ -9,17 +9,26 @@ import sys
 from typing import Any, Optional
 
 from .db import get_conn as _default_get_conn
+from .facade_compat import resolve_facade_dependency
 from .session_store import default_store as _default_store
 
+_ORIGINAL_NOT_GIVEN = object()
 
-def _resolve_chat_dependency(name: str, fallback=None):
+
+def _resolve_chat_dependency(
+    name: str,
+    current=None,
+    original=_ORIGINAL_NOT_GIVEN,
+):
     """Prefer the compatibility facade so existing ``app.chat`` patches work."""
     facade_name = f"{__package__}.chat"
+    if original is not _ORIGINAL_NOT_GIVEN:
+        return resolve_facade_dependency(facade_name, name, current, original)
     facade = sys.modules.get(facade_name)
     if facade is not None and hasattr(facade, name):
         return getattr(facade, name)
-    if fallback is not None:
-        return fallback
+    if current is not None:
+        return current
     return getattr(importlib.import_module(facade_name), name)
 
 
@@ -40,12 +49,17 @@ def _artifact_from_events(events) -> Optional[dict]:
     return None
 
 
+_ORIGINAL_ARTIFACT_FROM_EVENTS = _artifact_from_events
+
+
 def _session_artifact_event(session_id: int) -> Optional[dict]:
     """从已落库的助理消息中取已有产物，避免轮询重复生成。"""
     get_conn = _resolve_chat_dependency("get_conn", _default_get_conn)
     assistant_event_rows = _resolve_chat_dependency("_assistant_event_rows")
     artifact_from_events = _resolve_chat_dependency(
-        "_artifact_from_events", _artifact_from_events
+        "_artifact_from_events",
+        _artifact_from_events,
+        _ORIGINAL_ARTIFACT_FROM_EVENTS,
     )
     try:
         with get_conn() as conn:
@@ -62,7 +76,9 @@ def _session_artifact_event(session_id: int) -> Optional[dict]:
 def _append_artifact_if_missing(events_list: list, artifact: dict) -> Optional[list]:
     """已有产物则 None；否则返回追加 artifact 后的新列表。"""
     artifact_from_events = _resolve_chat_dependency(
-        "_artifact_from_events", _artifact_from_events
+        "_artifact_from_events",
+        _artifact_from_events,
+        _ORIGINAL_ARTIFACT_FROM_EVENTS,
     )
     if artifact_from_events(events_list) is not None:
         return None
@@ -71,19 +87,26 @@ def _append_artifact_if_missing(events_list: list, artifact: dict) -> Optional[l
     return updated
 
 
+_ORIGINAL_APPEND_ARTIFACT_IF_MISSING = _append_artifact_if_missing
+
+
 def _persist_duplicate_assistant_jsonl(
     session_uuid: str, last: dict[str, Any], events
 ) -> None:
     """jsonl 末条已是相同助理正文时，仅补 artifact。"""
     artifact_from_events = _resolve_chat_dependency(
-        "_artifact_from_events", _artifact_from_events
+        "_artifact_from_events",
+        _artifact_from_events,
+        _ORIGINAL_ARTIFACT_FROM_EVENTS,
     )
     artifact = artifact_from_events(events)
     if not artifact:
         return
     parse_stored_events = _resolve_chat_dependency("_parse_stored_events")
     append_artifact = _resolve_chat_dependency(
-        "_append_artifact_if_missing", _append_artifact_if_missing
+        "_append_artifact_if_missing",
+        _append_artifact_if_missing,
+        _ORIGINAL_APPEND_ARTIFACT_IF_MISSING,
     )
     default_store = _resolve_chat_dependency("default_store", _default_store)
     stored_events = parse_stored_events(last.get("events"))
@@ -94,10 +117,15 @@ def _persist_duplicate_assistant_jsonl(
         )
 
 
+_ORIGINAL_PERSIST_DUPLICATE_ASSISTANT_JSONL = _persist_duplicate_assistant_jsonl
+
+
 def _persist_duplicate_assistant_mysql(conn, session_id: int, events) -> None:
     """存量回退：旧会话助理正文相同，仅补 chat_message.events。"""
     artifact_from_events = _resolve_chat_dependency(
-        "_artifact_from_events", _artifact_from_events
+        "_artifact_from_events",
+        _artifact_from_events,
+        _ORIGINAL_ARTIFACT_FROM_EVENTS,
     )
     artifact = artifact_from_events(events)
     if not artifact:
@@ -111,7 +139,9 @@ def _persist_duplicate_assistant_mysql(conn, session_id: int, events) -> None:
         return
     parse_stored_events = _resolve_chat_dependency("_parse_stored_events")
     append_artifact = _resolve_chat_dependency(
-        "_append_artifact_if_missing", _append_artifact_if_missing
+        "_append_artifact_if_missing",
+        _append_artifact_if_missing,
+        _ORIGINAL_APPEND_ARTIFACT_IF_MISSING,
     )
     stored_events = parse_stored_events(stored["events"])
     updated = append_artifact(stored_events, artifact)
@@ -120,6 +150,9 @@ def _persist_duplicate_assistant_mysql(conn, session_id: int, events) -> None:
             "UPDATE chat_message SET events = ? WHERE id = ?",
             (json.dumps(updated, ensure_ascii=False), stored["id"]),
         )
+
+
+_ORIGINAL_PERSIST_DUPLICATE_ASSISTANT_MYSQL = _persist_duplicate_assistant_mysql
 
 
 def _persist_assistant_if_needed(
@@ -141,10 +174,12 @@ def _persist_assistant_if_needed(
     persist_duplicate_jsonl = _resolve_chat_dependency(
         "_persist_duplicate_assistant_jsonl",
         _persist_duplicate_assistant_jsonl,
+        _ORIGINAL_PERSIST_DUPLICATE_ASSISTANT_JSONL,
     )
     persist_duplicate_mysql = _resolve_chat_dependency(
         "_persist_duplicate_assistant_mysql",
         _persist_duplicate_assistant_mysql,
+        _ORIGINAL_PERSIST_DUPLICATE_ASSISTANT_MYSQL,
     )
     insert_chat_message = _resolve_chat_dependency("_insert_chat_message")
     ensure_chat_session_columns = _resolve_chat_dependency(

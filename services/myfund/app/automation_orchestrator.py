@@ -39,6 +39,7 @@ from .agent_prompts import (
 from .automation_policy import (
     AUTOMATION_CHILD_INDEX_TOOLS,
     AUTOMATION_CHILD_TOOLS,
+    AUTOMATION_FRESHNESS_DAYS,
     AUTOMATION_PARENT_PLAN_TOOLS,
     AUTOMATION_PARENT_RESULT_TOOLS,
     automation_parent_tools_for,
@@ -129,7 +130,9 @@ from .orchestration_core import (
     TERMINAL_CHILD_STATUSES,
     TokenBudget,
     UsageAccumulator,
+    VERDICT_ACTIONS,
     assess_coverage,
+    decide_adaptive_research,
     report_body_contains_internal_reference,
 )
 from .orchestration_core import (
@@ -157,6 +160,7 @@ from .run_workspace import (
 from .run_workspace import record_report_quality
 from .run_workspace import write_child_result as write_isolated_child_result
 from .validation_contracts import (
+    ARTIFACT_TYPES,
     CALCULATION_OPERATIONS,
     CALCULATION_SCHEMA_VERSION,
     CLAIM_KINDS,

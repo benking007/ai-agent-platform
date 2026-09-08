@@ -24,6 +24,7 @@ from .automation_orchestrator_evidence import (
     _read_json,
     _safe_relative,
 )
+from .facade_compat import resolve_facade_dependency
 from .orchestration_core import TERMINAL_CHILD_STATUSES, VERDICT_ACTIONS
 from .orchestration_core import (
     normalize_string_list as _string_list,
@@ -332,6 +333,9 @@ def _constrain_verdict_impl(
     }
 
 
+_ORIGINAL_CONSTRAIN_VERDICT_IMPL = _constrain_verdict_impl
+
+
 def constrain_verdict(
     raw: Any,
     gate: Mapping[str, Any],
@@ -373,8 +377,14 @@ def constrain_verdict(
     )
     safe_scopes = set(_string_list(scope_values, limit=4096))
     safe_gaps = set(_string_list(gap_values, limit=4096))
+    verdict_impl = resolve_facade_dependency(
+        f"{__package__}.automation_orchestrator",
+        "_constrain_verdict_impl",
+        _constrain_verdict_impl,
+        _ORIGINAL_CONSTRAIN_VERDICT_IMPL,
+    )
     try:
-        return _constrain_verdict_impl(
+        return verdict_impl(
             raw,
             safe_gate,
             round_no=safe_round,
@@ -386,7 +396,7 @@ def constrain_verdict(
     except Exception as exc:  # noqa: BLE001 - parent output must never break the run
         logger.exception("parent verdict fail-safe activated round=%s", safe_round)
         try:
-            return _constrain_verdict_impl(
+            return verdict_impl(
                 {
                     "schema_version": 0,
                     "error": f"verdict contract error: {type(exc).__name__}",

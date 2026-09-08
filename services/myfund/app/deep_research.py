@@ -11,7 +11,6 @@ import asyncio
 import json
 import logging
 import re
-import sys
 import threading
 import time
 import weakref
@@ -39,6 +38,7 @@ from .agent_runtime import (
     ensure_child_execution_registry,
     run_agent,
 )
+from .facade_compat import resolve_facade_dependency
 from .llm import chat_completion
 from .orchestration_core import (
     child_complete_events_enabled,
@@ -73,9 +73,12 @@ _ORIGINAL_RUN_AGENT = run_agent
 
 def _compat_callable(name: str, current: Any, original: Any) -> Any:
     """Honor patches on either the implementation or legacy façade module."""
-    facade = sys.modules.get(f"{__package__}.agent_orchestrator")
-    candidate = getattr(facade, name, original) if facade is not None else original
-    return candidate if candidate is not original else current
+    return resolve_facade_dependency(
+        f"{__package__}.agent_orchestrator",
+        name,
+        current,
+        original,
+    )
 
 # ---------------------------------------------------------------------------
 # Constants – deep-research path

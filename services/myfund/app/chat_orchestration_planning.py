@@ -7,7 +7,6 @@ import asyncio
 import json
 import logging
 import re
-import sys
 import time
 from collections import deque
 from collections.abc import Mapping, Sequence
@@ -35,6 +34,7 @@ from .automation_policy import (
     child_tools_for,
     report_writer_tools_for,
 )
+from .facade_compat import resolve_facade_dependency
 from .guides_files import guide_report_modules
 from .llm import chat_completion
 from .orchestration_core import (
@@ -131,9 +131,12 @@ _ORIGINAL_DEFAULT_STORE = default_store
 def _compat_callable(name: str, current: Any, original: Any) -> Any:
     """Honor patches on either the implementation or legacy façade module."""
 
-    facade = sys.modules.get(f"{__package__}.agent_orchestrator")
-    candidate = getattr(facade, name, original) if facade is not None else original
-    return candidate if candidate is not original else current
+    return resolve_facade_dependency(
+        f"{__package__}.agent_orchestrator",
+        name,
+        current,
+        original,
+    )
 
 
 def _context_number(
@@ -344,6 +347,9 @@ def _chat_child_tools(tool_groups: Mapping[str, Any] | None = None) -> list[str]
     return list(dict.fromkeys((*resident_index, *enabled)))
 
 
+_ORIGINAL_CHAT_CHILD_TOOLS = _chat_child_tools
+
+
 def _chat_main_tools(tool_groups: Mapping[str, Any] | None = None) -> list[str]:
     """Read-only report tools plus the chat-only specialist control surface."""
 
@@ -389,7 +395,13 @@ def _normalize_chat_plan(
     tasks = payload.get("tasks") if isinstance(payload, dict) else None
     if not isinstance(tasks, list):
         raise ValueError("planner 未返回 tasks")
-    available = _chat_child_tools(tool_groups)
+    chat_child_tools = resolve_facade_dependency(
+        f"{__package__}.agent_orchestrator",
+        "_chat_child_tools",
+        _chat_child_tools,
+        _ORIGINAL_CHAT_CHILD_TOOLS,
+    )
+    available = chat_child_tools(tool_groups)
     available_set = set(available)
     normalized: list[dict[str, Any]] = []
     child_limit = max(1, int(max_children))

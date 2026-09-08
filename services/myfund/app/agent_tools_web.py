@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
 import httpx
 
 from . import config
+from .facade_compat import resolve_facade_dependency
 
 WEB_SEARCH_MAX_CHARS = 4000
 WEB_SEARCH_SNIPPET_MAX = 220
@@ -31,11 +32,20 @@ _WEB_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
+_AGENT_TOOLS_FACADE_ORIGINALS: dict[str, Any] = {}
 
 
 def _agent_tools_compat_attr(name: str, default: Any) -> Any:
     """Honor legacy patches made through ``app.agent_tools``."""
 
+    original = _AGENT_TOOLS_FACADE_ORIGINALS.get(name)
+    if original is not None:
+        return resolve_facade_dependency(
+            f"{__package__}.agent_tools",
+            name,
+            default,
+            original,
+        )
     facade = sys.modules.get(f"{__package__}.agent_tools")
     if facade is None:
         return default
@@ -443,3 +453,34 @@ async def _h_web_fetch(args: dict) -> str:
         return error_text("抓取失败: 重定向过多")
     except Exception as exc:  # noqa: BLE001
         return error_text(f"抓取失败: {exc}")
+
+
+_AGENT_TOOLS_FACADE_ORIGINALS.update(
+    {
+        "config": config,
+        "httpx": httpx,
+        "WEB_FETCH_MAX_CHARS": WEB_FETCH_MAX_CHARS,
+        "WEB_SEARCH_CATEGORIES": WEB_SEARCH_CATEGORIES,
+        "WEB_SEARCH_MAX_CHARS": WEB_SEARCH_MAX_CHARS,
+        "WEB_SEARCH_MIN_INTERVAL": WEB_SEARCH_MIN_INTERVAL,
+        "WEB_SEARCH_SNIPPET_MAX": WEB_SEARCH_SNIPPET_MAX,
+        "WEB_SEARCH_TIME_RANGES": WEB_SEARCH_TIME_RANGES,
+        "_ATTR_CLASS_RE": _ATTR_CLASS_RE,
+        "_ATTR_HREF_RE": _ATTR_HREF_RE,
+        "_A_TAG_RE": _A_TAG_RE,
+        "_SNIPPET_RE": _SNIPPET_RE,
+        "_WEB_UA": _WEB_UA,
+        "_clip_search_text": _clip_search_text,
+        "_decode_ddg_href": _decode_ddg_href,
+        "_format_search_hits": _format_search_hits,
+        "_h_web_search_ddg_fallback": _h_web_search_ddg_fallback,
+        "_ip_blocked": _ip_blocked,
+        "_load_response_json": _load_response_json,
+        "_searxng_search": _searxng_search,
+        "_strip_html": _strip_html,
+        "_throttle_web_search": _throttle_web_search,
+        "parse_ddg_lite_results": parse_ddg_lite_results,
+        "parse_searxng_results": parse_searxng_results,
+        "public_http_url_error": public_http_url_error,
+    }
+)

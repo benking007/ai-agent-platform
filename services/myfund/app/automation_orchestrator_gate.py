@@ -103,6 +103,9 @@ def _result_digest(result: Mapping[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+_ORIGINAL_RESULT_DIGEST = _result_digest
+
+
 def _deterministic_gate_impl(
     settled: Sequence[Mapping[str, Any]],
     *,
@@ -265,7 +268,11 @@ def _deterministic_gate_impl(
             if isinstance(runtime, Mapping)
             else ""
         )
-        result_digest = facade_dependency("_result_digest", _result_digest)
+        result_digest = facade_dependency(
+            "_result_digest",
+            _result_digest,
+            _ORIGINAL_RESULT_DIGEST,
+        )
         if expected_digest and expected_digest != result_digest(result):
             schema_ok = False
             violations.append({"code": "result_hash_mismatch", "child_id": child_id})
@@ -1280,6 +1287,9 @@ def _deterministic_gate_impl(
     }
 
 
+_ORIGINAL_DETERMINISTIC_GATE_IMPL = _deterministic_gate_impl
+
+
 def deterministic_gate(
     settled: Sequence[Mapping[str, Any]],
     *,
@@ -1317,7 +1327,9 @@ def deterministic_gate(
     safe_round = max(1, _safe_int(inferred_round, 1))
     try:
         gate_impl = facade_dependency(
-            "_deterministic_gate_impl", _deterministic_gate_impl
+            "_deterministic_gate_impl",
+            _deterministic_gate_impl,
+            _ORIGINAL_DETERMINISTIC_GATE_IMPL,
         )
         return gate_impl(
             safe_settled,

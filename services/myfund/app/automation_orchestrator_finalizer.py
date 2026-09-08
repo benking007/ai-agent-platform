@@ -47,6 +47,9 @@ from .validation_contracts import (
 
 logger = logging.getLogger(__name__.removesuffix("_finalizer"))
 
+_ORIGINAL_QUALITY_EVALUATOR = evaluate_report_quality_safely
+_ORIGINAL_PROCESS_PREAMBLE_CHECK = is_process_preamble_paragraph
+
 
 def _required_facade_dependency(name: str) -> Any:
     dependency = facade_dependency(name, None)
@@ -163,6 +166,9 @@ def _report_harness_materials(
     return materials, evidence_dictionary
 
 
+_ORIGINAL_REPORT_HARNESS_MATERIALS = _report_harness_materials
+
+
 def _report_harness_run_files(run_root: str | Path | None) -> dict[str, Any]:
     """Expose a bounded path dictionary, not file contents, to the writer."""
     if not run_root:
@@ -198,13 +204,18 @@ def _report_harness_run_files(run_root: str | Path | None) -> dict[str, Any]:
     }
 
 
+_ORIGINAL_REPORT_HARNESS_RUN_FILES = _report_harness_run_files
+
+
 def _required_dimension_answers(
     usable_results: Sequence[Mapping[str, Any]],
     unresolved_gaps: Sequence[Mapping[str, Any]],
     required_dimensions: Sequence[str],
 ) -> list[str]:
     conclusion_only_summary = facade_dependency(
-        "_conclusion_only_summary", _conclusion_only_summary
+        "_conclusion_only_summary",
+        _conclusion_only_summary,
+        _ORIGINAL_CONCLUSION_ONLY_SUMMARY,
     )
     required = _string_list(required_dimensions, limit=32)
     lines: list[str] = []
@@ -258,10 +269,15 @@ def _required_dimension_answers(
     return lines
 
 
+_ORIGINAL_REQUIRED_DIMENSION_ANSWERS = _required_dimension_answers
+
+
 def _conclusion_only_summary(value: Any, *, limit: int) -> str:
     """Drop child action/thinking paragraphs before deterministic reporting."""
     process_preamble = facade_dependency(
-        "is_process_preamble_paragraph", is_process_preamble_paragraph
+        "is_process_preamble_paragraph",
+        is_process_preamble_paragraph,
+        _ORIGINAL_PROCESS_PREAMBLE_CHECK,
     )
     paragraphs = re.split(r"\n\s*\n", str(value or "").strip())
     kept = [
@@ -271,6 +287,9 @@ def _conclusion_only_summary(value: Any, *, limit: int) -> str:
         and not process_preamble(paragraph)
     ]
     return "\n\n".join(kept)[: max(0, int(limit))]
+
+
+_ORIGINAL_CONCLUSION_ONLY_SUMMARY = _conclusion_only_summary
 
 
 def _emergency_report(
@@ -284,7 +303,9 @@ def _emergency_report(
     output_contract: Mapping[str, Any] | None = None,
 ) -> str:
     required_dimension_answers = facade_dependency(
-        "_required_dimension_answers", _required_dimension_answers
+        "_required_dimension_answers",
+        _required_dimension_answers,
+        _ORIGINAL_REQUIRED_DIMENSION_ANSWERS,
     )
     draft = _task_draft(original_task_goal)
     objective_values = _contract_texts(draft.get("objective"), limit=1)
@@ -493,6 +514,9 @@ def _emergency_report(
     return "\n".join(lines)
 
 
+_ORIGINAL_EMERGENCY_REPORT = _emergency_report
+
+
 async def force_finalize(
     *,
     usable_results: Sequence[Mapping[str, Any]],
@@ -518,12 +542,20 @@ async def force_finalize(
     invoke_agent = _required_facade_dependency("_invoke")
     orchestration_error = _required_facade_dependency("OrchestrationError")
     report_harness_materials = facade_dependency(
-        "_report_harness_materials", _report_harness_materials
+        "_report_harness_materials",
+        _report_harness_materials,
+        _ORIGINAL_REPORT_HARNESS_MATERIALS,
     )
     report_harness_run_files = facade_dependency(
-        "_report_harness_run_files", _report_harness_run_files
+        "_report_harness_run_files",
+        _report_harness_run_files,
+        _ORIGINAL_REPORT_HARNESS_RUN_FILES,
     )
-    emergency_report = facade_dependency("_emergency_report", _emergency_report)
+    emergency_report = facade_dependency(
+        "_emergency_report",
+        _emergency_report,
+        _ORIGINAL_EMERGENCY_REPORT,
+    )
     run_root = str(context.get("_run_workspace") or "")
     automation_config = (
         context.get("_automation_config")
@@ -799,10 +831,14 @@ def _record_advisory_report_quality(
     try:
         runtime_config_value = _required_facade_dependency("_runtime_config_value")
         report_harness_materials = facade_dependency(
-            "_report_harness_materials", _report_harness_materials
+            "_report_harness_materials",
+            _report_harness_materials,
+            _ORIGINAL_REPORT_HARNESS_MATERIALS,
         )
         quality_evaluator = facade_dependency(
-            "evaluate_report_quality_safely", evaluate_report_quality_safely
+            "evaluate_report_quality_safely",
+            evaluate_report_quality_safely,
+            _ORIGINAL_QUALITY_EVALUATOR,
         )
         validation_policy = validate_validation_contract(
             runtime_config_value(

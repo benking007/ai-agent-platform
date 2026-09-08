@@ -8,7 +8,7 @@ import os
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 os.environ.setdefault("DB_ENGINE", "sqlite")
 os.environ.setdefault("MYFUND_DB_NAME", "myfund_test")
@@ -16,9 +16,20 @@ os.environ.setdefault("ALLOW_DEV_SECRET", "1")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from app import agent_orchestrator as facade  # noqa: E402
+from app import agent_runtime as runtime_facade  # noqa: E402
+from app import agent_runtime_context as runtime_implementation  # noqa: E402
+from app import agent_tools as tools_facade  # noqa: E402
+from app import agent_tools_web as web_implementation  # noqa: E402
+from app import automation_orchestrator as automation_facade  # noqa: E402
+from app import automation_orchestrator_rounds as rounds_implementation  # noqa: E402
+from app import chat as chat_facade  # noqa: E402
+from app import chat_auto_command as auto_command_implementation  # noqa: E402
+from app import chat_event_parser as event_parser_implementation  # noqa: E402
+from app import chat_persistence as persistence_implementation  # noqa: E402
 from app import chat_orchestration_planning as planning  # noqa: E402
 from app import deep_research as implementation  # noqa: E402
 from app import orchestration_shared as shared  # noqa: E402
+from app import automation_policy, orchestration_core, validation_contracts  # noqa: E402
 from app.agent_child_registry import ChildExecutionRegistry  # noqa: E402
 from app.agent_runtime import AgentResult  # noqa: E402
 from app.orchestration_core import TokenBudget, UsageAccumulator  # noqa: E402
@@ -181,6 +192,238 @@ class OrchestrationSplitCompatibilityTests(unittest.TestCase):
     def test_facade_source_stays_below_three_thousand_lines(self):
         with open(facade.__file__, encoding="utf-8") as handle:
             self.assertLess(len(handle.readlines()), 3_000)
+
+
+class BidirectionalMonkeypatchCompatibilityTests(unittest.TestCase):
+    @staticmethod
+    def _normalize_plan() -> dict:
+        return planning._normalize_chat_plan(
+            (
+                '{"tasks":[{"public_label":"估值核验","objective":"核验估值",'
+                '"named_dimensions":["估值"],"suggested_tools":[],'
+                '"require_source_fallback":false}]}'
+            ),
+            SimpleNamespace(child={"input_tokens": 100, "output_tokens": 20}),
+        )
+
+    @staticmethod
+    def _constrain_verdict() -> dict:
+        return rounds_implementation.constrain_verdict(
+            {},
+            {},
+            round_no=1,
+            max_rounds=1,
+            completed_scopes=set(),
+            completed_gaps=set(),
+            child_count=1,
+        )
+
+    def test_auto_command_regex_patch_is_bidirectional(self):
+        facade_regex = Mock()
+        facade_regex.match.return_value = None
+        with patch.object(chat_facade, "_AUTO_COMMAND_RE", facade_regex):
+            self.assertEqual(
+                auto_command_implementation.parse_auto_command("@auto 分析"),
+                ("@auto 分析", None),
+            )
+        facade_regex.match.assert_called_once_with("@auto 分析")
+
+        implementation_regex = Mock()
+        implementation_regex.match.return_value = None
+        with patch.object(
+            auto_command_implementation,
+            "_AUTO_COMMAND_RE",
+            implementation_regex,
+        ):
+            self.assertEqual(
+                chat_facade.parse_auto_command("@auto 分析"),
+                ("@auto 分析", None),
+            )
+        implementation_regex.match.assert_called_once_with("@auto 分析")
+
+    def test_runtime_budget_cap_patch_is_bidirectional(self):
+        with patch.object(runtime_facade, "_apply_budget_caps") as facade_caps:
+            runtime_implementation._manage_context(
+                [{"role": "user", "content": "facade"}],
+                compress_limit=100,
+                hard_limit=100,
+            )
+        facade_caps.assert_called_once()
+
+        with patch.object(
+            runtime_implementation,
+            "_apply_budget_caps",
+        ) as implementation_caps:
+            runtime_facade._manage_context(
+                [{"role": "user", "content": "implementation"}],
+                compress_limit=100,
+                hard_limit=100,
+            )
+        implementation_caps.assert_called_once()
+
+    def test_verdict_implementation_patch_is_bidirectional(self):
+        facade_result = {"source": "facade"}
+        with patch.object(
+            automation_facade,
+            "_constrain_verdict_impl",
+            return_value=facade_result,
+        ) as facade_impl:
+            self.assertIs(self._constrain_verdict(), facade_result)
+        facade_impl.assert_called_once()
+
+        implementation_result = {"source": "implementation"}
+        with patch.object(
+            rounds_implementation,
+            "_constrain_verdict_impl",
+            return_value=implementation_result,
+        ) as implementation_impl:
+            result = automation_facade.constrain_verdict(
+                {},
+                {},
+                round_no=1,
+                max_rounds=1,
+                completed_scopes=set(),
+                completed_gaps=set(),
+                child_count=1,
+            )
+        self.assertIs(result, implementation_result)
+        implementation_impl.assert_called_once()
+
+    def test_chat_child_tools_patch_is_bidirectional(self):
+        with patch.object(
+            facade,
+            "_chat_child_tools",
+            return_value=[],
+        ) as facade_tools:
+            self._normalize_plan()
+        facade_tools.assert_called_once_with(None)
+
+        with patch.object(
+            planning,
+            "_chat_child_tools",
+            return_value=[],
+        ) as implementation_tools:
+            facade._normalize_chat_plan(
+                (
+                    '{"tasks":[{"public_label":"估值核验","objective":"核验估值",'
+                    '"named_dimensions":["估值"],"suggested_tools":[],'
+                    '"require_source_fallback":false}]}'
+                ),
+                SimpleNamespace(child={"input_tokens": 100, "output_tokens": 20}),
+            )
+        implementation_tools.assert_called_once_with(None)
+
+    def test_artifact_parser_patch_is_bidirectional(self):
+        artifact = {"title": "已有", "md_rel": "old.md", "html_rel": "old.html"}
+        with patch.object(
+            chat_facade,
+            "_artifact_from_events",
+            return_value=artifact,
+        ) as facade_parser:
+            self.assertIsNone(
+                persistence_implementation._append_artifact_if_missing([], artifact)
+            )
+        facade_parser.assert_called_once_with([])
+
+        with patch.object(
+            persistence_implementation,
+            "_artifact_from_events",
+            return_value=artifact,
+        ) as implementation_parser:
+            self.assertIsNone(
+                chat_facade._append_artifact_if_missing([], artifact)
+            )
+        implementation_parser.assert_called_once_with([])
+
+    def test_web_search_patch_is_bidirectional(self):
+        facade_wrapper = tools_facade._h_web_search
+        facade_search = AsyncMock(return_value="facade")
+        with patch.object(tools_facade, "_h_web_search", facade_search):
+            self.assertEqual(
+                asyncio.run(facade_wrapper({"query": "facade"})),
+                "facade",
+            )
+        facade_search.assert_awaited_once_with({"query": "facade"})
+
+        implementation_search = AsyncMock(return_value="implementation")
+        with patch.object(
+            web_implementation,
+            "_h_web_search",
+            implementation_search,
+        ):
+            self.assertEqual(
+                asyncio.run(tools_facade._h_web_search({"query": "implementation"})),
+                "implementation",
+            )
+        implementation_search.assert_awaited_once_with({"query": "implementation"})
+
+
+class HistoricalFacadeSymbolTests(unittest.TestCase):
+    def test_chat_reexports_historical_low_risk_helpers(self):
+        for name in (
+            "_AUTO_COMMAND_PREFIX_RE",
+            "_AUTO_META_CRON_RE",
+            "_AUTO_META_DAILY_RE",
+            "_AUTO_META_FIELDS",
+            "_AUTO_META_INTERVAL_RE",
+            "_AUTO_META_SCHEDULE_TYPES",
+        ):
+            self.assertIs(
+                getattr(chat_facade, name),
+                getattr(auto_command_implementation, name),
+                name,
+            )
+        for name in (
+            "_MEANINGFUL_CHAR_RE",
+            "_MODEL_LOG_RE",
+            "_PLACEHOLDER_REASON_RE",
+            "_TRACE_ICON_RE",
+            "_TRACE_PREFIX_RE",
+            "_is_meaningful_reason_text",
+            "_is_placeholder_event",
+            "_merge_reason_event",
+            "_reason_core_text",
+            "_reason_texts_related",
+        ):
+            self.assertIs(
+                getattr(chat_facade, name),
+                getattr(event_parser_implementation, name),
+                name,
+            )
+
+    def test_orchestrator_facades_reexport_historical_low_risk_symbols(self):
+        for name in (
+            "_CHILD_DATA_FAILURE_RULES",
+            "_CHILD_DIAGNOSTIC_IGNORED_TOOLS",
+            "_CHILD_GENERIC_COMPLETION_RE",
+            "_CHILD_OPERATIONAL_TEXT_RE",
+            "_CHILD_RESULT_SIGNAL_RE",
+            "_FINANCIAL_METRIC_RE",
+            "_INFERENCE_DISCLOSURE_RE",
+            "_JSON_OBJECT_RE",
+            "_PUBLIC_INTERNAL_RE",
+            "_child_diagnostic_text",
+            "_is_substantive_child_finding",
+            "_strip_fence",
+        ):
+            self.assertIs(getattr(facade, name), getattr(shared, name), name)
+        for name in (
+            "_JSON_ARRAY_RE",
+            "_build_research_block",
+            "_deep_sub_sem",
+            "_forward_event",
+            "_prefixed_label",
+        ):
+            self.assertIs(getattr(facade, name), getattr(implementation, name), name)
+
+        automation_exports = {
+            "ARTIFACT_TYPES": validation_contracts.ARTIFACT_TYPES,
+            "AUTOMATION_FRESHNESS_DAYS": automation_policy.AUTOMATION_FRESHNESS_DAYS,
+            "VERDICT_ACTIONS": orchestration_core.VERDICT_ACTIONS,
+            "decide_adaptive_research": orchestration_core.decide_adaptive_research,
+        }
+        for name, value in automation_exports.items():
+            self.assertIs(getattr(automation_facade, name), value, name)
 
 
 class DeepResearchSemaphoreTests(unittest.TestCase):

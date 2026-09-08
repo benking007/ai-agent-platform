@@ -9,6 +9,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .automation import TASK_DRAFT_SEMANTIC_FIELDS, normalize_task_semantics
+from .facade_compat import resolve_facade_dependency
 
 ASK_USER_ANSWER_PREFIX = "【澄清回答】"
 
@@ -40,6 +41,8 @@ _AUTO_META_FIELDS = {
     "timezone",
     *TASK_DRAFT_SEMANTIC_FIELDS,
 }
+_ORIGINAL_AUTO_COMMAND_RE = _AUTO_COMMAND_RE
+_ORIGINAL_AUTO_COMMAND_PREFIX_RE = _AUTO_COMMAND_PREFIX_RE
 
 
 def _normalize_auto_meta(auto_meta: Optional[dict]) -> Optional[dict]:
@@ -162,7 +165,19 @@ def parse_auto_command(prompt: str) -> tuple[str, Optional[str]]:
     """解析消息开头的 ``@auto`` 命令，普通消息保持原文不变。"""
     raw = "" if prompt is None else str(prompt)
     stripped = raw.strip()
-    if not _AUTO_COMMAND_RE.match(stripped):
+    command_re = resolve_facade_dependency(
+        f"{__package__}.chat",
+        "_AUTO_COMMAND_RE",
+        _AUTO_COMMAND_RE,
+        _ORIGINAL_AUTO_COMMAND_RE,
+    )
+    if not command_re.match(stripped):
         return raw, None
-    cleaned = _AUTO_COMMAND_PREFIX_RE.sub("", stripped, count=1).strip()
+    prefix_re = resolve_facade_dependency(
+        f"{__package__}.chat",
+        "_AUTO_COMMAND_PREFIX_RE",
+        _AUTO_COMMAND_PREFIX_RE,
+        _ORIGINAL_AUTO_COMMAND_PREFIX_RE,
+    )
+    cleaned = prefix_re.sub("", stripped, count=1).strip()
     return cleaned, "auto"

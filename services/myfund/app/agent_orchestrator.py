@@ -25,6 +25,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from . import config
 from .agent_harness import (
     AgentExecutionMode,
     AgentRunIdentity,
@@ -41,11 +42,14 @@ from .agent_runtime import (
     AgentResult,
     EventCallback,
     _add_usage,
+    _emit,
     _empty_usage,
     ensure_child_execution_registry,
     run_agent,
 )
 from .chat_orchestration_planning import (
+    AUTOMATION_CHILD_INDEX_TOOLS,
+    AUTOMATION_TOOL_GROUPS,
     MAIN_AGENT_FAST_PATH_SYSTEM,
     ORCHESTRATED_FINAL_INPUT_RESERVE,
     ORCHESTRATED_FINAL_OUTPUT_RESERVE,
@@ -58,6 +62,11 @@ from .chat_orchestration_planning import (
     ORCHESTRATED_PLANNER_OUTPUT_RESERVE,
     ORCHESTRATED_PLANNER_SYSTEM,
     ORCHESTRATED_PLANNER_TIMEOUT_SEC,
+    WATCHLIST_RESOLUTION_RULE,
+    _ASSET_REGISTRY,
+    _GUIDE_TYPE_DESCRIPTIONS,
+    _GUIDE_TYPE_SCHEMA,
+    _RULE_UNCERTAINTY_RE,
     _analysis_guide_type,
     _assess_original_request_coverage,
     _chat_acceptance_contract,
@@ -79,6 +88,13 @@ from .chat_orchestration_planning import (
     _requirement_is_answered,
     _run_main_agent_single_fast_path,
     _single_fast_path_eligible,
+    child_tools_for,
+    default_store,
+    extract_structured_rule_contract,
+    get_asset_registry,
+    is_watchlist_fund_portfolio_review,
+    narrow_tool_scope,
+    report_writer_tools_for,
 )
 from .guides_files import guide_report_modules
 from .llm import chat_completion
@@ -120,8 +136,13 @@ from .deep_research import (
     JUDGE_SYSTEM,
     RESEARCH_CONTEXT_LIMIT,
     SUB_MAX_ITER,
+    _JSON_ARRAY_RE,
+    _build_research_block,
+    _deep_sub_sem,
     _decompose_subtasks,
+    _forward_event,
     _judge_answer,
+    _prefixed_label,
     _research_prompt,
     parse_judge_json,
     parse_subtasks_json,
@@ -129,14 +150,26 @@ from .deep_research import (
     should_deep_research,
 )
 from .orchestration_shared import (
+    _CHILD_DATA_FAILURE_RULES,
+    _CHILD_DIAGNOSTIC_IGNORED_TOOLS,
+    _CHILD_GENERIC_COMPLETION_RE,
+    _CHILD_OPERATIONAL_TEXT_RE,
+    _CHILD_RESULT_SIGNAL_RE,
+    _FINANCIAL_METRIC_RE,
+    _INFERENCE_DISCLOSURE_RE,
+    _JSON_OBJECT_RE,
+    _PUBLIC_INTERNAL_RE,
     _assess_child_result,
+    _child_diagnostic_text,
     _child_material_contract,
     _context_phase_timeout,
     _emit_child_complete_card,
     _emit_child_started_card,
     _extract_json_object,
+    _is_substantive_child_finding,
     _public_label,
     _public_text,
+    _strip_fence,
     _summarize_backend,
     _with_specialist_terminal_counts,
 )

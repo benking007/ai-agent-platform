@@ -82,8 +82,14 @@ router = APIRouter(tags=["chat"])
 
 from .chat_auto_command import (  # noqa: F401 — re-export
     ASK_USER_ANSWER_PREFIX,
+    _AUTO_COMMAND_PREFIX_RE,
     _AUTO_COMMAND_RE,
+    _AUTO_META_CRON_RE,
+    _AUTO_META_DAILY_RE,
+    _AUTO_META_FIELDS,
+    _AUTO_META_INTERVAL_RE,
     _AUTO_META_JOB_MARKER,
+    _AUTO_META_SCHEDULE_TYPES,
     _auto_meta_from_job_prompt,
     _job_prompt_with_auto_meta,
     _normalize_auto_meta,
@@ -2834,15 +2840,25 @@ def chat_session_history(
 
 
 from .chat_event_parser import (  # noqa: F401 — re-export
+    _MEANINGFUL_CHAR_RE,
+    _MODEL_LOG_RE,
+    _PLACEHOLDER_REASON_RE,
+    _TRACE_ICON_RE,
+    _TRACE_PREFIX_RE,
     _answer_stream_from_events,
     _compact_activity_events,
     _extract_answer_from_log,
     _extract_json_object,
     _extract_model_from_log,
     _extract_payload_from_log,
+    _is_meaningful_reason_text,
+    _is_placeholder_event,
     _is_reason_event,
+    _merge_reason_event,
     _normalize_research_shadow,
     _parse_event_line,
+    _reason_core_text,
+    _reason_texts_related,
     _research_shadow_from_events,
     _upsert_activity_event,
 )
