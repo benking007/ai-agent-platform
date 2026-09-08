@@ -134,7 +134,39 @@ logger = logging.getLogger(__name__)
 
 TOOL_RESULT_FILE_THRESHOLD_CHARS = 2_000
 TOOL_RESULT_FILE_PREVIEW_CHARS = 300
+CHILD_CHECKPOINT_PREVIEW_CHARS = 400
 IMAGE_MAX_BYTES = 8 * 1024 * 1024
+
+_CHECKPOINT_SCALAR_KEYS = (
+    "ok",
+    "mode",
+    "source",
+    "symbol",
+    "code",
+    "ts_code",
+    "name",
+    "as_of",
+    "data_as_of",
+    "date",
+    "trade_date",
+    "count",
+    "matched",
+    "latest_close",
+    "close",
+    "latest_pct_chg",
+    "pct_chg",
+    "source_row_count",
+    "valid_row_count",
+    "analysis_rows",
+)
+_CHECKPOINT_NESTED_KEYS = (
+    "payload",
+    "data",
+    "latest",
+    "technical_summary",
+    "moving_averages",
+)
+_CHECKPOINT_COLLECTION_KEYS = ("items", "rows", "results")
 
 # 确定性快照/参考数据：同一 run_agent 内同参结果不变，重复注入只会挤掉上下文。
 # 实时行情 / 搜索 / 新闻 / 研报 / 健康检查等易变工具绝不入此集合。
@@ -464,6 +496,97 @@ def _record_tool_result(
     except Exception:  # noqa: BLE001 - persistence failure must not hide tool data
         logger.warning("persist child tool result failed tool=%s", name, exc_info=True)
         return None
+
+
+def _checkpoint_material_preview(
+    value: Any,
+    *,
+    limit: int = CHILD_CHECKPOINT_PREVIEW_CHARS,
+) -> str:
+    """Build a hard-bounded, structure-only digest for child checkpoints.
+
+    ``_preview`` intentionally keeps complete compact market series in the live
+    tool conversation.  Reusing that value in a terminal checkpoint defeats the
+    result-size boundary, so checkpoint material gets a separate representation.
+    The original response remains available through ``evidence_path``.
+    """
+
+    bounded_limit = max(32, int(limit))
+
+    def compact_json(item: Any, depth: int = 0) -> Any:
+        if depth > 2:
+            return None
+        if isinstance(item, list):
+            samples = [
+                reduced
+                for sample in (item[:1] + item[-1:])
+                if (reduced := compact_json(sample, depth + 1))
+            ]
+            return {
+                "items_count": len(item),
+                **({"items_samples": samples} if samples else {}),
+            }
+        if not isinstance(item, Mapping):
+            return None
+        if set(item) == {"content"} and isinstance(item.get("content"), str):
+            content = str(item["content"]).strip()
+            if content.startswith(("{", "[")):
+                try:
+                    parsed = json.loads(content)
+                except (TypeError, ValueError):
+                    parsed = None
+                nested = compact_json(parsed, depth + 1)
+                if nested:
+                    return nested
+        digest: dict[str, Any] = {}
+        for key in _CHECKPOINT_SCALAR_KEYS:
+            scalar = item.get(key)
+            if scalar is None or isinstance(scalar, (Mapping, list, tuple, set)):
+                continue
+            if isinstance(scalar, str):
+                scalar = re.sub(r"\s+", " ", scalar).strip()[:80]
+            digest[key] = scalar
+        for key, scalar in item.items():
+            if not re.fullmatch(r"(?i)(?:ma(?:_bfq)?_?\d+|ema(?:_bfq)?_?\d+)", str(key)):
+                continue
+            if isinstance(scalar, (int, float)) and not isinstance(scalar, bool):
+                digest[str(key)] = scalar
+        for key in _CHECKPOINT_COLLECTION_KEYS:
+            collection = item.get(key)
+            if not isinstance(collection, list):
+                continue
+            digest[f"{key}_count"] = len(collection)
+            samples = []
+            for sample in (collection[:1] + collection[-1:]):
+                reduced = compact_json(sample, depth + 1)
+                if reduced and reduced not in samples:
+                    samples.append(reduced)
+            if samples:
+                digest[f"{key}_samples"] = samples
+        for key in _CHECKPOINT_NESTED_KEYS:
+            reduced = compact_json(item.get(key), depth + 1)
+            if reduced:
+                digest[key] = reduced
+        if digest:
+            return digest
+        return {"keys": [str(key)[:80] for key in list(item)[:12]]}
+
+    raw = str(value or "")
+    parsed: Any = None
+    stripped = raw.strip()
+    if stripped.startswith(("{", "[")):
+        try:
+            parsed = json.loads(stripped)
+        except (TypeError, ValueError):
+            parsed = None
+    compact = compact_json(parsed)
+    if compact is not None:
+        text = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+    else:
+        text = re.sub(r"\s+", " ", raw).strip()
+    if len(text) <= bounded_limit:
+        return text
+    return text[: bounded_limit - 1].rstrip() + "…"
 
 
 def _record_child_checkpoint(
@@ -1853,7 +1976,9 @@ async def run_agent(
                     f"工具 {str(item.get('tool') or 'unknown')} 已完成，"
                     "其原始响应已在耗尽前落盘供最终化核验"
                 ),
-                "value": str(item.get("preview") or "已落盘")[:500],
+                "value": str(item.get("preview") or "已落盘")[
+                    :CHILD_CHECKPOINT_PREVIEW_CHARS
+                ],
                 "unit": "text",
                 "as_of": as_of,
                 "confidence": 0.5,
@@ -2625,7 +2750,8 @@ async def run_agent(
                     name, call["_args"], result_text, seen_dedup
                 )
                 result_previews.append(_preview(result_text))
-                material_previews.append(result_previews[-1])
+                checkpoint_preview = _checkpoint_material_preview(result_text)
+                material_previews.append(checkpoint_preview)
                 if len(material_previews) > 8:
                     del material_previews[:-8]
                 _emit(
@@ -2669,7 +2795,7 @@ async def run_agent(
                                 "sequence": tool_output_sequence,
                                 "tool": name,
                                 "path": evidence_path,
-                                "preview": result_previews[-1],
+                                "preview": checkpoint_preview,
                             }
                         )
                         if len(material_evidence) > 32:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import math
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -169,6 +170,162 @@ def _report_harness_materials(
 _ORIGINAL_REPORT_HARNESS_MATERIALS = _report_harness_materials
 
 
+_CHILD_MANIFEST_RE = re.compile(
+    r"^children/round_[0-9]{2}/child_[0-9]{2}/manifest\.json$"
+)
+_FALLBACK_INPUT_RE = re.compile(r"^inputs/legacy_[A-Za-z0-9._-]+\.(?:json|txt)$")
+_FALLBACK_TOOL_OUTPUT_RE = re.compile(
+    r"^derived/tool_outputs/[A-Za-z0-9._-]+\.(?:json|txt)$"
+)
+_SPECIALIST_OUTPUT_RE = re.compile(
+    r"^tool_io/specialists/[0-9]{4}_[A-Za-z0-9._-]+_output\.txt$"
+)
+_FALLBACK_FILE_LIMIT = 64
+_FALLBACK_FILE_MAX_BYTES = 512 * 1024
+
+
+def _safe_existing_run_file(root: Path, relative: str) -> Path | None:
+    candidate = (root / relative).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def _trusted_fallback_file_entries(run_root: str | Path | None) -> list[dict[str, Any]]:
+    """Index bounded, internally persisted evidence without reading its prose.
+
+    Parent/child manifests are the authority for snapshots and tool outputs.
+    Specialist traces are created by the runtime in one fixed directory and are
+    admitted only through the generated output filename pattern.  Contents stay
+    untrusted data; downstream deterministic extraction reads numeric fields only.
+    """
+
+    if not run_root:
+        return []
+    root = Path(run_root).resolve()
+    manifest = _read_json(root / "manifest.json", {})
+    if not isinstance(manifest, Mapping):
+        return []
+    collected: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add(relative: str, **metadata: Any) -> None:
+        if relative in seen or len(collected) >= _FALLBACK_FILE_LIMIT:
+            return
+        candidate = _safe_existing_run_file(root, relative)
+        if candidate is None or candidate.stat().st_size > _FALLBACK_FILE_MAX_BYTES:
+            return
+        seen.add(relative)
+        collected.append(
+            {
+                "path": relative,
+                "size": candidate.stat().st_size,
+                **{
+                    key: value
+                    for key, value in metadata.items()
+                    if value not in (None, "")
+                },
+            }
+        )
+
+    files = manifest.get("files") if isinstance(manifest.get("files"), Mapping) else {}
+    for bucket in ("inputs", "derived"):
+        for entry in files.get(bucket) or []:
+            if not isinstance(entry, Mapping):
+                continue
+            relative = str(entry.get("path") or "")
+            allowed = (
+                _FALLBACK_INPUT_RE.fullmatch(relative)
+                if bucket == "inputs"
+                else _FALLBACK_TOOL_OUTPUT_RE.fullmatch(relative)
+            )
+            if allowed:
+                add(
+                    relative,
+                    source=entry.get("source"),
+                    tool=entry.get("tool"),
+                    scope="parent",
+                )
+
+    for child_entry in files.get("children") or []:
+        if not isinstance(child_entry, Mapping):
+            continue
+        manifest_relative = str(child_entry.get("path") or "")
+        if not _CHILD_MANIFEST_RE.fullmatch(manifest_relative):
+            continue
+        child_manifest_path = _safe_existing_run_file(root, manifest_relative)
+        if child_manifest_path is None:
+            continue
+        child_manifest = _read_json(child_manifest_path, {})
+        child_files = (
+            child_manifest.get("files")
+            if isinstance(child_manifest, Mapping)
+            and isinstance(child_manifest.get("files"), Mapping)
+            else {}
+        )
+        child_prefix = str(Path(manifest_relative).parent)
+        for bucket in ("inputs", "derived"):
+            for entry in child_files.get(bucket) or []:
+                if not isinstance(entry, Mapping):
+                    continue
+                child_relative = str(entry.get("path") or "")
+                allowed = (
+                    _FALLBACK_INPUT_RE.fullmatch(child_relative)
+                    if bucket == "inputs"
+                    else _FALLBACK_TOOL_OUTPUT_RE.fullmatch(child_relative)
+                )
+                if not allowed:
+                    continue
+                add(
+                    f"{child_prefix}/{child_relative}",
+                    source=entry.get("source"),
+                    tool=entry.get("tool"),
+                    scope="child",
+                )
+
+    specialist_root = root / "tool_io" / "specialists"
+    if specialist_root.is_dir():
+        for candidate in sorted(specialist_root.glob("*_output.txt")):
+            relative = str(candidate.relative_to(root))
+            if _SPECIALIST_OUTPUT_RE.fullmatch(relative):
+                add(relative, source="specialist_trace", scope="parent")
+    return collected
+
+
+def _needs_trusted_disk_fallback(
+    usable_results: Sequence[Mapping[str, Any]],
+    *,
+    run_root: str | Path | None,
+) -> bool:
+    for result in usable_results:
+        if str(result.get("status") or "").lower() in {
+            "partial",
+            "failed",
+            "timeout",
+            "cancelled",
+        }:
+            return True
+        if any(
+            str(error.get("code") or "") == "MAX_ITER_INCOMPLETE"
+            for error in result.get("errors") or []
+            if isinstance(error, Mapping)
+        ):
+            return True
+    if not run_root:
+        return False
+    manifest = _read_json(Path(run_root).resolve() / "manifest.json", {})
+    files = manifest.get("files") if isinstance(manifest, Mapping) else {}
+    children = files.get("children") if isinstance(files, Mapping) else []
+    return any(
+        isinstance(entry, Mapping)
+        and str(entry.get("status") or "").lower()
+        in {"partial", "failed", "timeout", "cancelled"}
+        for entry in children or []
+    )
+
+
 def _report_harness_run_files(run_root: str | Path | None) -> dict[str, Any]:
     """Expose a bounded path dictionary, not file contents, to the writer."""
     if not run_root:
@@ -207,10 +364,281 @@ def _report_harness_run_files(run_root: str | Path | None) -> dict[str, Any]:
 _ORIGINAL_REPORT_HARNESS_RUN_FILES = _report_harness_run_files
 
 
+def _finite_number(value: Any) -> float | int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        return None
+    return value
+
+
+def _normalized_market_date(value: Any) -> str:
+    text = str(value or "").strip()
+    if re.fullmatch(r"[0-9]{8}", text):
+        return f"{text[:4]}-{text[4:6]}-{text[6:]}"
+    match = re.match(r"([0-9]{4}-[0-9]{2}-[0-9]{2})", text)
+    return match.group(1) if match else ""
+
+
+def _market_fields_from_text(raw: str) -> dict[str, Any]:
+    """Extract only allowlisted numeric/date fields from one evidence file."""
+
+    try:
+        payload: Any = json.loads(raw)
+    except (TypeError, ValueError):
+        payload = None
+    if isinstance(payload, Mapping) and isinstance(payload.get("content"), str):
+        embedded = str(payload["content"]).strip()
+        if embedded.startswith(("{", "[")):
+            try:
+                decoded = json.loads(embedded)
+            except (TypeError, ValueError):
+                decoded = None
+            if isinstance(decoded, (Mapping, list)):
+                payload = decoded
+
+    state: dict[str, Any] = {
+        "as_of": "",
+        "symbol": "",
+        "close": None,
+        "pct_chg": None,
+        "row_count": 0,
+        "moving_averages": {},
+    }
+    visited = 0
+
+    def visit(value: Any, inherited_date: str = "") -> None:
+        nonlocal visited
+        if visited >= 4_000:
+            return
+        visited += 1
+        if isinstance(value, list):
+            for item in value:
+                visit(item, inherited_date)
+            return
+        if not isinstance(value, Mapping):
+            return
+        local_date = ""
+        for key in ("as_of", "data_as_of", "trade_date", "date"):
+            local_date = _normalized_market_date(value.get(key))
+            if local_date:
+                break
+        local_date = local_date or inherited_date
+        state["as_of"] = max(state["as_of"], local_date)
+        if not state["symbol"]:
+            for key in ("symbol", "ts_code", "code"):
+                symbol = str(value.get(key) or "").strip()
+                if re.fullmatch(r"[A-Za-z0-9._-]{1,40}", symbol):
+                    state["symbol"] = symbol
+                    break
+        for key in ("analysis_rows", "source_row_count", "valid_row_count", "count"):
+            count = _finite_number(value.get(key))
+            if count is not None:
+                state["row_count"] = max(state["row_count"], int(count))
+        for key in ("rows", "items"):
+            rows = value.get(key)
+            if isinstance(rows, list):
+                state["row_count"] = max(state["row_count"], len(rows))
+
+        close = _finite_number(value.get("latest_close"))
+        if close is None:
+            close = _finite_number(value.get("close"))
+        pct_chg = _finite_number(value.get("latest_pct_chg"))
+        if pct_chg is None:
+            pct_chg = _finite_number(value.get("pct_chg"))
+        if close is not None or pct_chg is not None:
+            observation_date = local_date or state["as_of"]
+            current_date = str(state.get("observation_as_of") or "")
+            if not current_date or observation_date >= current_date:
+                if close is not None:
+                    state["close"] = close
+                if pct_chg is not None:
+                    state["pct_chg"] = pct_chg
+                state["observation_as_of"] = observation_date
+
+        for key, number in value.items():
+            match = re.fullmatch(
+                r"(?i)ma(?:_bfq)?_?(5|10|20|30|60|90|120|200|250)", str(key)
+            )
+            if not match:
+                continue
+            if isinstance(number, Mapping):
+                number = number.get("current", number.get("value"))
+            numeric = _finite_number(number)
+            if numeric is not None:
+                state["moving_averages"][f"MA{match.group(1)}"] = numeric
+        for nested in value.values():
+            if isinstance(nested, (Mapping, list)):
+                visit(nested, local_date)
+
+    if isinstance(payload, (Mapping, list)):
+        visit(payload)
+    return state
+
+
+def _display_number(value: Any) -> str:
+    numeric = _finite_number(value)
+    if numeric is None:
+        return ""
+    return f"{float(numeric):.6f}".rstrip("0").rstrip(".")
+
+
+def _trusted_disk_dimension_material(
+    run_root: str | Path | None,
+    required_dimensions: Sequence[str],
+    *,
+    enabled: bool,
+) -> dict[str, Any]:
+    """Derive a conservative market-data fallback from trusted run-local files."""
+
+    if not enabled or not run_root:
+        return {"answers": {}, "facts": [], "answered_dimensions": set()}
+    root = Path(run_root).resolve()
+    aggregate: dict[str, Any] = {
+        "as_of": "",
+        "observation_as_of": "",
+        "symbol": "",
+        "close": None,
+        "pct_chg": None,
+        "row_count": 0,
+        "moving_averages": {},
+    }
+    for entry in _trusted_fallback_file_entries(run_root):
+        candidate = _safe_existing_run_file(root, str(entry.get("path") or ""))
+        if candidate is None:
+            continue
+        try:
+            raw = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        fields = _market_fields_from_text(raw)
+        if not any(
+            (
+                fields.get("close") is not None,
+                fields.get("pct_chg") is not None,
+                bool(fields.get("moving_averages")),
+                int(fields.get("row_count") or 0) > 0,
+            )
+        ):
+            continue
+        aggregate["row_count"] = max(
+            aggregate["row_count"], int(fields.get("row_count") or 0)
+        )
+        if not aggregate["symbol"] and fields.get("symbol"):
+            aggregate["symbol"] = fields["symbol"]
+        aggregate["as_of"] = max(aggregate["as_of"], fields.get("as_of") or "")
+        observation_as_of = str(
+            fields.get("observation_as_of") or fields.get("as_of") or ""
+        )
+        if (
+            not aggregate["observation_as_of"]
+            or observation_as_of >= aggregate["observation_as_of"]
+        ):
+            if fields.get("close") is not None:
+                aggregate["close"] = fields["close"]
+            if fields.get("pct_chg") is not None:
+                aggregate["pct_chg"] = fields["pct_chg"]
+            aggregate["observation_as_of"] = observation_as_of
+        aggregate["moving_averages"].update(fields.get("moving_averages") or {})
+
+    has_market_value = any(
+        (
+            aggregate["close"] is not None,
+            aggregate["pct_chg"] is not None,
+            bool(aggregate["moving_averages"]),
+        )
+    )
+    if not has_market_value:
+        return {"answers": {}, "facts": [], "answered_dimensions": set()}
+
+    as_of = aggregate["observation_as_of"] or aggregate["as_of"] or "未标明"
+    subject = aggregate["symbol"] or "标的"
+    market_parts = [f"截至 {as_of}，{subject}"]
+    if aggregate["close"] is not None:
+        market_parts.append(f"最新收盘价 {_display_number(aggregate['close'])}")
+    if aggregate["pct_chg"] is not None:
+        market_parts.append(f"当日涨跌幅 {_display_number(aggregate['pct_chg'])}%")
+    if aggregate["row_count"]:
+        market_parts.append(f"已落盘日 K 数据最多 {aggregate['row_count']} 条")
+    moving_averages = aggregate["moving_averages"]
+    if moving_averages:
+        ordered = sorted(moving_averages, key=lambda key: int(key[2:]))
+        market_parts.append(
+            "均线 "
+            + "、".join(
+                f"{key}={_display_number(moving_averages[key])}" for key in ordered
+            )
+        )
+        if aggregate["close"] is not None:
+            market_parts.append(
+                "收盘价"
+                + "、".join(
+                    ("高于" if aggregate["close"] >= moving_averages[key] else "低于")
+                    + key
+                    for key in ordered
+                )
+            )
+    market_summary = "；".join(market_parts) + "。"
+    baseline_summary = (
+        f"受信运行材料的数据时点为 {as_of}"
+        + (
+            f"，日 K 覆盖最多 {aggregate['row_count']} 条。"
+            if aggregate["row_count"]
+            else "。"
+        )
+    )
+    coverage_summary = (
+        baseline_summary
+        + "已确定字段包括"
+        + "、".join(
+            label
+            for present, label in (
+                (aggregate["close"] is not None, "最新收盘价"),
+                (aggregate["pct_chg"] is not None, "日涨跌幅"),
+                (bool(moving_averages), "均线"),
+            )
+            if present
+        )
+        + "；未列出的字段仍按缺口处理。"
+    )
+    answers: dict[str, str] = {}
+    for dimension in _string_list(required_dimensions, limit=32):
+        lower = dimension.lower()
+        if any(term in lower for term in ("数据覆盖", "数据限制", "覆盖与限制")):
+            answers[dimension] = coverage_summary
+        elif any(term in lower for term in ("数据基准", "分析边界", "数据口径")):
+            answers[dimension] = baseline_summary
+        elif any(
+            term in lower
+            for term in (
+                "行情",
+                "技术",
+                "交易特征",
+                "价格",
+                "收盘",
+                "涨跌",
+                "k 线",
+                "k线",
+                "均线",
+                "price",
+                "quote",
+            )
+        ):
+            answers[dimension] = market_summary
+    return {
+        "answers": answers,
+        "facts": [market_summary],
+        "answered_dimensions": set(answers),
+    }
+
+
 def _required_dimension_answers(
     usable_results: Sequence[Mapping[str, Any]],
     unresolved_gaps: Sequence[Mapping[str, Any]],
     required_dimensions: Sequence[str],
+    *,
+    trusted_answers: Mapping[str, str] | None = None,
 ) -> list[str]:
     conclusion_only_summary = facade_dependency(
         "_conclusion_only_summary",
@@ -227,6 +655,7 @@ def _required_dimension_answers(
         ),
         reverse=True,
     )
+    disk_answers = dict(trusted_answers or {})
     for dimension in required:
         matched: Mapping[str, Any] | None = None
         covered = False
@@ -249,6 +678,12 @@ def _required_dimension_answers(
             summary = conclusion_only_summary(matched.get("summary"), limit=1_200)
             lines.append(
                 f"- **{dimension}**：已覆盖；{summary or '可验证依据见下文关键依据。'}"
+            )
+            continue
+        if disk_answers.get(dimension):
+            lines.append(
+                f"- **{dimension}**：部分可核验（受信磁盘补充）；"
+                f"{disk_answers[dimension]}"
             )
             continue
         gap_detail = ""
@@ -301,6 +736,7 @@ def _emergency_report(
     original_task_goal: str = "",
     required_dimensions: Sequence[str] = (),
     output_contract: Mapping[str, Any] | None = None,
+    run_root: str | Path | None = None,
 ) -> str:
     required_dimension_answers = facade_dependency(
         "_required_dimension_answers",
@@ -310,12 +746,23 @@ def _emergency_report(
     draft = _task_draft(original_task_goal)
     objective_values = _contract_texts(draft.get("objective"), limit=1)
     required = _string_list(required_dimensions, limit=32)
+    disk_material = _trusted_disk_dimension_material(
+        run_root,
+        required,
+        enabled=_needs_trusted_disk_fallback(
+            usable_results,
+            run_root=run_root,
+        ),
+    )
+    disk_answers = disk_material["answers"]
+    disk_facts = disk_material["facts"]
+    disk_answered_dimensions = disk_material["answered_dimensions"]
     objective = (
         objective_values[0]
         if objective_values
         else (required[-1] if required else "原始决策问题")
     )
-    if not usable_results:
+    if not usable_results and not disk_facts:
         conclusion = (
             f"尚不确定：当前没有可验证证据回答『{objective}』；"
             "不能据此推断无变化、无风险或未触发。"
@@ -330,13 +777,23 @@ def _emergency_report(
             f"事实：关于『{objective}』，当前已取得通过确定性校验的证据；"
             "可成立的结论限于下列事实，不额外补造判断。"
         )
-    required_lines = required_dimension_answers(
-        usable_results, unresolved_gaps, required
-    )
+    if disk_answers:
+        required_lines = required_dimension_answers(
+            usable_results,
+            unresolved_gaps,
+            required,
+            trusted_answers=disk_answers,
+        )
+    else:
+        required_lines = required_dimension_answers(
+            usable_results, unresolved_gaps, required
+        )
     fact_lines: list[str] = []
     for result in usable_results:
         for fact in result.get("facts") or []:
             if not isinstance(fact, Mapping):
+                continue
+            if str(fact.get("id") or "").startswith("checkpoint_evidence_"):
                 continue
             kind = str(fact.get("kind") or "quantitative_fact")
             if kind == "inference":
@@ -358,6 +815,7 @@ def _emergency_report(
                         as_of=fact.get("as_of") or "未标明",
                     )
                 )
+    fact_lines.extend(f"- 事实（受信磁盘补充）：{fact}" for fact in disk_facts)
     inference_lines: list[str] = []
     for result in usable_results:
         for claim in result.get("facts") or []:
@@ -380,10 +838,20 @@ def _emergency_report(
                 f"若出现以下新证据将改变判断：{claim.get('would_change_if') or '未提供'}。"
             )
     gap_lines: list[str] = []
+    seen_gap_dimensions: set[str] = set()
     if unresolved_gaps:
         for gap in unresolved_gaps:
             missing = str(gap.get("dimension") or gap.get("gap_id") or "所需证据")
+            if missing in seen_gap_dimensions:
+                continue
+            seen_gap_dimensions.add(missing)
             detail = str(gap.get("description") or "").strip()
+            if missing in disk_answered_dimensions:
+                gap_lines.append(
+                    f"- {missing}：原 child 收尾缺口已由受信磁盘行情字段部分补足；"
+                    "未在上文列出的判断仍待确认。"
+                )
+                continue
             gap_lines.append(
                 f"- 缺少 {missing}"
                 + (f"（{detail}）" if detail and detail != missing else "")
@@ -578,6 +1046,10 @@ async def force_finalize(
         usable_results,
         run_root=run_root,
     )
+    disk_fallback_enabled = _needs_trusted_disk_fallback(
+        usable_results,
+        run_root=run_root,
+    )
     run_file_dictionary = report_harness_run_files(run_root)
     missing_dimensions = sorted(
         {
@@ -674,6 +1146,22 @@ async def force_finalize(
             validation_policy=artifact_validation_policy,
         ) and not report_body_contains_internal_reference(value)
 
+    def deterministic_emergency() -> str:
+        kwargs: dict[str, Any] = {
+            "reason": reason,
+            "original_task_goal": original_task_goal,
+            "required_dimensions": required_dimensions,
+            "output_contract": output_contract,
+        }
+        if disk_fallback_enabled:
+            kwargs["run_root"] = run_root
+        return emergency_report(
+            usable_results,
+            unresolved_gaps,
+            conflicts,
+            **kwargs,
+        )
+
     errors: list[str] = []
     if invoke is not None and time.monotonic() < deadline_monotonic:
         call_context = dict(context)
@@ -727,15 +1215,7 @@ async def force_finalize(
                 budget.commit(reservation, {})
             errors.append(f"synthesis: {exc}"[:500])
         if time.monotonic() < deadline_monotonic:
-            draft = emergency_report(
-                usable_results,
-                unresolved_gaps,
-                conflicts,
-                reason=reason,
-                original_task_goal=original_task_goal,
-                required_dimensions=required_dimensions,
-                output_contract=output_contract,
-            )
+            draft = deterministic_emergency()
             reservation = None
             committed = False
             try:
@@ -788,15 +1268,7 @@ async def force_finalize(
                 if budget is not None and reservation is not None and not committed:
                     budget.commit(reservation, {})
                 errors.append(f"distill: {exc}"[:500])
-    emergency = emergency_report(
-        usable_results,
-        unresolved_gaps,
-        conflicts,
-        reason=reason,
-        original_task_goal=original_task_goal,
-        required_dimensions=required_dimensions,
-        output_contract=output_contract,
-    )
+    emergency = deterministic_emergency()
     if _is_valid_report(
         emergency,
         output_contract=output_contract,
@@ -889,5 +1361,3 @@ def _record_advisory_report_quality(
     except Exception:  # noqa: BLE001 - report success is authoritative
         logger.exception("advisory report quality persistence failed")
     return quality
-
-

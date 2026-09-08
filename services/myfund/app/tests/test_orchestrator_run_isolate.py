@@ -560,6 +560,24 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
     async def test_max_iter_persists_material_facts_and_all_required_gaps(self):
         calls = {"value": 0}
         captured: list[dict] = []
+        raw_tail_marker = "RAW-EVIDENCE-TAIL-MUST-STAY-ON-DISK"
+        large_tool_result = json.dumps(
+            {
+                "source": "/api/v1/test/kline",
+                "symbol": "300308",
+                "count": 180,
+                "items": [
+                    {
+                        "trade_date": f"2026{i // 28 + 1:02d}{i % 28 + 1:02d}",
+                        "close": 100 + i,
+                        "pct_chg": round(i / 100, 2),
+                        "raw_blob": raw_tail_marker if i == 179 else "X" * 200,
+                    }
+                    for i in range(180)
+                ],
+            },
+            ensure_ascii=False,
+        )
 
         async def tool_then_truncated(_backend, _messages, **kwargs):
             calls["value"] += 1
@@ -595,7 +613,7 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
             patch("app.agent_runtime.chat_completion", side_effect=tool_then_truncated),
             patch(
                 "app.agent_runtime._run_handler",
-                new=AsyncMock(return_value=('{"price": 12.3}', "🔎")),
+                new=AsyncMock(return_value=(large_tool_result, "🔎")),
             ),
             patch("app.points.get_balance", return_value=100),
         ):
@@ -622,11 +640,25 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
         persisted = json.loads(
             (self.child / "derived" / "result.json").read_text(encoding="utf-8")
         )
+        self.assertLess((self.child / "derived" / "result.json").stat().st_size, 8_000)
         self.assertEqual(persisted["status"], "partial")
         self.assertGreater(len(persisted["facts"]), 0)
-        evidence_path = str(persisted["facts"][0]["evidence_path"])
+        checkpoint_fact = persisted["facts"][0]
+        evidence_path = str(checkpoint_fact["evidence_path"])
         self.assertTrue(evidence_path)
         self.assertTrue((self.child / evidence_path).is_file())
+        self.assertLessEqual(len(str(checkpoint_fact["value"])), 400)
+        self.assertIn("items_count", str(checkpoint_fact["value"]))
+        self.assertNotIn(raw_tail_marker, str(checkpoint_fact["value"]))
+        self.assertNotIn(raw_tail_marker, persisted["summary"])
+        self.assertIn(
+            raw_tail_marker,
+            (self.child / evidence_path).read_text(encoding="utf-8"),
+        )
+        checkpoint = json.loads(
+            (self.child / "derived" / "checkpoint.json").read_text(encoding="utf-8")
+        )
+        self.assertLessEqual(len(checkpoint["evidence"][0]["preview"]), 400)
         self.assertEqual(
             {gap["dimension"] for gap in persisted["gaps"]},
             {"price", "news"},
