@@ -12,6 +12,10 @@ function factorSummary(factor, t) {
 }
 
 function factorUsage(factor, t) {
+  const plain = typeof factor?.usage_plain === 'string' && factor.usage_plain.trim()
+    ? factor.usage_plain.trim()
+    : '';
+  if (plain) return plain;
   const key = FACTOR_PRESENTATION[factor.factor_key]?.usageKey;
   return (key ? t(key) : '') || t('chat.factorUsageFallback');
 }
