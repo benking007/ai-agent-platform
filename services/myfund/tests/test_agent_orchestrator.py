@@ -256,8 +256,8 @@ class TestRunDeepResearch(unittest.IsolatedAsyncioTestCase):
 
         history = [{"role": "user", "content": "之前问过腾讯"}]
         with (
-            patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
-            patch("app.agent_orchestrator.run_agent", side_effect=fake_run_agent),
+            patch("app.deep_research.chat_completion", side_effect=fake_chat),
+            patch("app.deep_research.run_agent", side_effect=fake_run_agent),
         ):
             result = await run_deep_research(
                 "flash",
@@ -341,8 +341,8 @@ class TestRunDeepResearch(unittest.IsolatedAsyncioTestCase):
             return result
 
         with (
-            patch("app.agent_orchestrator.chat_completion", side_effect=boom_chat),
-            patch("app.agent_orchestrator.run_agent", side_effect=fake_run_agent),
+            patch("app.deep_research.chat_completion", side_effect=boom_chat),
+            patch("app.deep_research.run_agent", side_effect=fake_run_agent),
         ):
             result = await run_deep_research(
                 "pro",
@@ -369,8 +369,8 @@ class TestRunDeepResearch(unittest.IsolatedAsyncioTestCase):
             return _agent_result("汇总" if extra else "子项")
 
         with (
-            patch("app.agent_orchestrator.chat_completion", side_effect=bad_json),
-            patch("app.agent_orchestrator.run_agent", side_effect=fake_run_agent),
+            patch("app.deep_research.chat_completion", side_effect=bad_json),
+            patch("app.deep_research.run_agent", side_effect=fake_run_agent),
         ):
             await run_deep_research("flash", "全面分析基金 000001", history=None, context=None)
 
@@ -396,8 +396,8 @@ class TestRunDeepResearch(unittest.IsolatedAsyncioTestCase):
             return result
 
         with (
-            patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
-            patch("app.agent_orchestrator.run_agent", side_effect=fake_run_agent),
+            patch("app.deep_research.chat_completion", side_effect=fake_chat),
+            patch("app.deep_research.run_agent", side_effect=fake_run_agent),
         ):
             result = await run_deep_research(
                 "flash",
@@ -422,11 +422,11 @@ class TestRunDeepResearch(unittest.IsolatedAsyncioTestCase):
         started = time.monotonic()
         with (
             patch(
-                "app.agent_orchestrator._decompose_subtasks",
+                "app.deep_research._decompose_subtasks",
                 return_value=DEFAULT_SUBTASKS[:2],
             ),
-            patch("app.agent_orchestrator.run_agent", side_effect=fake_run_agent),
-            patch("app.agent_orchestrator.chat_completion", side_effect=slow_judge),
+            patch("app.deep_research.run_agent", side_effect=fake_run_agent),
+            patch("app.deep_research.chat_completion", side_effect=slow_judge),
         ):
             result = await run_deep_research(
                 "pro",
