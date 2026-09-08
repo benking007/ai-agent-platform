@@ -148,6 +148,18 @@ PREDICATE_FIELD_REGISTRY: dict[str, FieldRegistration] = {
         frozenset({"60d", "120d", "250d"}),
         frozenset({"boolean"}),
     ),
+    "ma5_vs_ma60": FieldRegistration(
+        "factor_library",
+        _CMP,
+        frozenset({"60d"}),
+        frozenset({"percent"}),
+    ),
+    "ma_slope": FieldRegistration(
+        "factor_library",
+        _CMP,
+        frozenset({"60d"}),
+        frozenset({"percent"}),
+    ),
     "main_net_inflow": FieldRegistration(
         "moneyflow",
         _CMP,
@@ -158,6 +170,12 @@ PREDICATE_FIELD_REGISTRY: dict[str, FieldRegistration] = {
         "moneyflow",
         _CMP,
         frozenset({"1d", "5d", "10d", "20d"}),
+        frozenset({"percent"}),
+    ),
+    "netprofit_growth_yoy": FieldRegistration(
+        "financial",
+        _CMP,
+        frozenset({"latest_quarter", "ttm"}),
         frozenset({"percent"}),
     ),
     "pe_percentile": FieldRegistration(
@@ -192,6 +210,12 @@ PREDICATE_FIELD_REGISTRY: dict[str, FieldRegistration] = {
         _CMP,
         frozenset({"realtime"}),
         frozenset({"ratio"}),
+    ),
+    "revenue_growth_acceleration": FieldRegistration(
+        "financial",
+        _CMP,
+        frozenset({"latest_quarter"}),
+        frozenset({"percentage_point"}),
     ),
     "revenue_growth_yoy": FieldRegistration(
         "financial",
@@ -416,10 +440,43 @@ def _float(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _year_window_start(as_of: str, years: int) -> str:
+    current = date.fromisoformat(as_of)
+    try:
+        return current.replace(year=current.year - years).isoformat()
+    except ValueError:
+        # 2 月 29 日向前按自然年对齐到 2 月 28 日。
+        return current.replace(year=current.year - years, day=28).isoformat()
+
+
 @dataclass(frozen=True)
 class UniverseResolution:
     instruments: list[dict[str, Any]]
     unresolved: list[str]
+
+
+@dataclass(frozen=True)
+class PePercentileWindowData:
+    values: dict[str, float]
+    start_date: str
+    end_date: str
+    expected_trade_days: int
+    available_trade_days: int
+    complete: bool
+    reason: str | None = None
+
+    def receipt(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "start_date": self.start_date,
+            "end_date": self.end_date,
+            "expected_trade_days": self.expected_trade_days,
+            "available_trade_days": self.available_trade_days,
+            "complete_series": len(self.values),
+            "complete": self.complete,
+        }
+        if self.reason:
+            payload["reason"] = self.reason
+        return payload
 
 
 class ScreenDataStore:
@@ -465,6 +522,7 @@ class ScreenDataStore:
             {
                 "error": "as_of_unresolvable",
                 "message": "请求日期之前没有可用的 A 股交易日",
+                "resolved_as_of": None,
                 "results": [],
                 "empty_reason": "as_of_unresolvable",
             }
@@ -473,7 +531,7 @@ class ScreenDataStore:
     def normalize_as_of(self, requested: date) -> str:
         iso = requested.isoformat()
         compact = iso.replace("-", "")
-        return self._first_date(
+        calendar_as_of = self._first_date(
             (
                 (
                     (
@@ -503,6 +561,30 @@ class ScreenDataStore:
                 ),
             )
         )
+        try:
+            return self._first_date(
+                (
+                    (
+                        (
+                            "SELECT MAX(trade_date) AS trade_date "
+                            "FROM market_daily_kline WHERE trade_date <= ?"
+                        ),
+                        (calendar_as_of,),
+                        "market_daily_kline",
+                    ),
+                )
+            )
+        except ScreenExecutionError as exc:
+            raise ScreenExecutionError(
+                {
+                    "error": "as_of_data_unavailable",
+                    "message": "归一后的交易日之前没有可用的 A 股日线数据",
+                    "as_of": calendar_as_of,
+                    "resolved_as_of": None,
+                    "results": [],
+                    "empty_reason": "as_of_data_unavailable",
+                }
+            ) from exc
 
     def resolve_universe(
         self, universe: ScreenUniverseV1, as_of: str
@@ -516,6 +598,7 @@ class ScreenDataStore:
                         "fin-data 不持有 myfund 自选股"
                     ),
                     "as_of": as_of,
+                    "resolved_as_of": as_of,
                     "results": [],
                     "empty_reason": "universe_unresolved",
                 }
@@ -552,6 +635,7 @@ class ScreenDataStore:
                         "error": "universe_resolution_failed",
                         "message": "universe.symbols 中没有合法 A 股代码",
                         "as_of": as_of,
+                        "resolved_as_of": as_of,
                         "results": [],
                         "empty_reason": "universe_unresolved",
                     }
@@ -595,6 +679,7 @@ class ScreenDataStore:
                     "error": "universe_resolution_failed",
                     "message": "universe 未解析出任何有效 A 股标的",
                     "as_of": as_of,
+                    "resolved_as_of": as_of,
                     "results": [],
                     "empty_reason": "universe_empty",
                     "unresolved_symbols": unresolved,
@@ -684,6 +769,104 @@ class ScreenDataStore:
             grouped[str(row.get("symbol") or "")].append(row)
         return dict(grouped)
 
+    def load_pe_percentiles(
+        self,
+        instrument_ids: Sequence[int],
+        as_of: str,
+        windows: Sequence[str],
+    ) -> dict[str, PePercentileWindowData]:
+        results: dict[str, PePercentileWindowData] = {}
+        instrument_sql, ids = self._instrument_filter(instrument_ids)
+        calendar_bounds = self._fetchall(
+            "SELECT MIN(trade_date) AS min_date, MAX(trade_date) AS max_date "
+            "FROM core_trade_calendar WHERE market IN ('SH','SZ')",
+            label="core_trade_calendar",
+        )
+        calendar_min = _iso_date(calendar_bounds[0].get("min_date"))
+        calendar_max = _iso_date(calendar_bounds[0].get("max_date"))
+
+        for window in dict.fromkeys(windows):
+            years = {"3y": 3, "5y": 5}[window]
+            start = _year_window_start(as_of, years)
+            calendar_rows = self._fetchall(
+                "SELECT DISTINCT trade_date FROM core_trade_calendar "
+                "WHERE market IN ('SH','SZ') AND is_trade_day = 1 "
+                "AND trade_date >= ? AND trade_date <= ? ORDER BY trade_date",
+                (start, as_of),
+                label="core_trade_calendar",
+            )
+            expected_dates = {
+                item
+                for row in calendar_rows
+                if (item := _iso_date(row.get("trade_date"))) is not None
+            }
+            basic_rows = self._fetchall(
+                "SELECT DISTINCT trade_date FROM market_daily_basic "
+                "WHERE trade_date >= ? AND trade_date <= ? ORDER BY trade_date",
+                (start, as_of),
+                label="market_daily_basic",
+            )
+            available_dates = {
+                item
+                for row in basic_rows
+                if (item := _iso_date(row.get("trade_date"))) is not None
+            }
+            calendar_covers_window = (
+                calendar_min is not None
+                and calendar_min <= start
+                and calendar_max is not None
+                and calendar_max >= as_of
+                and bool(expected_dates)
+            )
+            complete = calendar_covers_window and available_dates == expected_dates
+            reason: str | None = None
+            if not calendar_covers_window:
+                reason = "calendar_window_unavailable"
+            elif not complete:
+                reason = "market_daily_basic_window_incomplete"
+
+            values: dict[str, float] = {}
+            if complete and instrument_ids:
+                rows = self._fetchall(
+                    "SELECT i.symbol, COUNT(*) AS observed_dates, "
+                    "COUNT(b.pe_ttm) AS valid_dates, "
+                    "SUM(CASE WHEN b.pe_ttm <= current.pe_ttm THEN 1 ELSE 0 END) "
+                    "AS rank_le FROM market_daily_basic current "
+                    "JOIN market_daily_basic b "
+                    "ON b.instrument_id = current.instrument_id "
+                    "JOIN core_instruments i ON i.id = current.instrument_id "
+                    "WHERE current.trade_date = ? AND b.trade_date >= ? "
+                    "AND b.trade_date <= ? AND current.pe_ttm IS NOT NULL"
+                    f"{instrument_sql} GROUP BY i.symbol, current.pe_ttm",
+                    (as_of, start, as_of, *ids),
+                    label="market_daily_basic.pe_ttm_history",
+                )
+                expected_count = len(expected_dates)
+                for row in rows:
+                    observed = int(row.get("observed_dates") or 0)
+                    valid = int(row.get("valid_dates") or 0)
+                    rank_le = _float(row.get("rank_le"))
+                    if (
+                        observed != expected_count
+                        or valid != expected_count
+                        or rank_le is None
+                    ):
+                        continue
+                    # C1 的 percentile 单位是 0~1；含当前值的经验分布函数保证
+                    # ``lte`` 边界稳定，且不把当前 PE 或稀疏样本冒充历史分位。
+                    values[str(row.get("symbol") or "")] = rank_le / valid
+
+            results[window] = PePercentileWindowData(
+                values=values,
+                start_date=start,
+                end_date=as_of,
+                expected_trade_days=len(expected_dates),
+                available_trade_days=len(available_dates),
+                complete=complete,
+                reason=reason,
+            )
+        return results
+
     def load_moneyflow(
         self, instrument_ids: Sequence[int], as_of: str, lookback: int
     ) -> dict[str, list[dict[str, Any]]]:
@@ -738,6 +921,7 @@ class _PredicateRun:
     evaluated: int = 0
     missing: int = 0
     data_as_of: str | None = None
+    window_coverage: dict[str, Any] | None = None
 
     def receipt(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -754,6 +938,8 @@ class _PredicateRun:
             payload["unsupported_reason"] = self.unsupported
         if self.data_as_of:
             payload["data_as_of"] = self.data_as_of
+        if self.window_coverage is not None:
+            payload["window_coverage"] = self.window_coverage
         return payload
 
 
@@ -766,15 +952,20 @@ _KLINE_FIELDS = {
     "consecutive_up_days",
     "drawdown",
     "is_multi_ma_bullish",
+    "ma5_vs_ma60",
+    "ma_slope",
     "price_change_pct",
     "rsi",
     "volume_ratio",
 }
 _BASIC_FIELDS = {"pe_ttm", "turnover_rate"}
+_PE_PERCENTILE_FIELDS = {"pe_percentile"}
 _MONEYFLOW_FIELDS = {"main_net_inflow", "main_net_inflow_pct"}
 _FINANCIAL_FIELDS = {
     "free_cash_flow",
+    "netprofit_growth_yoy",
     "profit_growth_acceleration",
+    "revenue_growth_acceleration",
     "revenue_growth_yoy",
     "roe",
 }
@@ -807,14 +998,15 @@ class ScreenExecutor:
 
     @staticmethod
     def _static_unsupported(predicate: ScreenPredicateV1) -> str | None:
-        if predicate.field_id == "pe_percentile":
-            return "历史 PE 分位尚无完整、点时一致的批量快照"
         if predicate.field_id == "drawdown" and predicate.window in {"3y", "5y"}:
             return "3y/5y 回撤需预计算长周期因子，当前批量执行器仅支持至 250d"
         if predicate.field_id == "free_cash_flow":
-            return "fundamental_fina_indicator.fcff 是报告期值，当前没有 TTM 聚合口径"
+            return (
+                "fundamental_fina_indicator 只有报告期 fcff/ocfps/cfps，"
+                "缺经营现金流与资本开支构成字段，当前不能生成 TTM 自由现金流"
+            )
         if (
-            predicate.field_id in {"revenue_growth_yoy", "roe"}
+            predicate.field_id in {"netprofit_growth_yoy", "revenue_growth_yoy", "roe"}
             and predicate.window == "ttm"
         ):
             return f"{predicate.field_id} 当前只有报告期口径，不伪装为 TTM"
@@ -841,6 +1033,8 @@ class ScreenExecutor:
             return "kline"
         if field in _BASIC_FIELDS:
             return "daily_basic"
+        if field in _PE_PERCENTILE_FIELDS:
+            return "pe_percentile"
         if field in _MONEYFLOW_FIELDS:
             return "moneyflow"
         if field in _FINANCIAL_FIELDS:
@@ -906,6 +1100,19 @@ class ScreenExecutor:
                 )
             except ScreenStoreError as exc:
                 source_failures["daily_basic"] = str(exc)
+
+        pe_percentile_runs = [
+            run for run in needed if self._source_for(run.predicate) == "pe_percentile"
+        ]
+        if pe_percentile_runs:
+            try:
+                data["pe_percentile"] = self.store.load_pe_percentiles(
+                    instrument_ids,
+                    actual_as_of,
+                    [str(run.predicate.window) for run in pe_percentile_runs],
+                )
+            except ScreenStoreError as exc:
+                source_failures["pe_percentile"] = str(exc)
 
         moneyflow_runs = [
             run for run in needed if self._source_for(run.predicate) == "moneyflow"
@@ -975,10 +1182,17 @@ class ScreenExecutor:
             run.matches = matches
             run.evaluated = len(values)
             run.missing = len(symbols) - len(values)
-            run.data_as_of = _data_as_of(source, data, actual_as_of)
+            run.data_as_of = actual_as_of
+            if run.predicate.field_id == "pe_percentile":
+                window_data = (data.get("pe_percentile") or {}).get(
+                    str(run.predicate.window)
+                )
+                if window_data is not None:
+                    run.window_coverage = window_data.receipt()
 
         executed = [run for run in runs if run.executed]
         coverage = {
+            "data_as_of": actual_as_of,
             "scanned": len(symbols),
             "matched": 0,
             "returned": 0,
@@ -992,6 +1206,7 @@ class ScreenExecutor:
                     "error": "all_predicates_unsupported",
                     "message": "没有可执行谓词；详见 coverage.per_predicate",
                     "as_of": actual_as_of,
+                    "resolved_as_of": actual_as_of,
                     "coverage": coverage,
                     "results": [],
                     "empty_reason": "all_predicates_unsupported",
@@ -1038,6 +1253,7 @@ class ScreenExecutor:
         )
         payload: dict[str, Any] = {
             "as_of": actual_as_of,
+            "resolved_as_of": actual_as_of,
             "coverage": coverage,
             "results": limited,
         }
@@ -1072,6 +1288,11 @@ class ScreenExecutor:
                 (data.get("daily_basic") or {}).get(symbol, []),
                 as_of,
             )
+        if field in _PE_PERCENTILE_FIELDS:
+            window_data = (data.get("pe_percentile") or {}).get(str(predicate.window))
+            if window_data is None:
+                return None, None
+            return _float(window_data.values.get(symbol)), None
         if field in _MONEYFLOW_FIELDS:
             return _moneyflow_metric(
                 field,
@@ -1150,7 +1371,7 @@ class ScreenExecutor:
         run.matches = matches
         run.evaluated = len(universe_symbols)
         run.missing = 0
-        run.data_as_of = str(payload.get("fetched_at") or as_of)
+        run.data_as_of = as_of
 
     @staticmethod
     def _sort_results(
@@ -1201,17 +1422,6 @@ def _adjusted_values(
             for value, factor in zip(values, factors, strict=True)
         ]
     return [float(value) for value in values if value is not None]
-
-
-def _data_as_of(source: str, data: Mapping[str, Any], fallback: str) -> str:
-    if source != "financial":
-        return fallback
-    dates = [
-        _iso_date(row.get("ann_date"))
-        for rows in (data.get("financial") or {}).values()
-        for row in rows[:1]
-    ]
-    return max((item for item in dates if item), default=fallback)
 
 
 def _ema(values: Sequence[float], period: int) -> list[float]:
@@ -1299,6 +1509,29 @@ def _kline_metric(
             period,
             lambda window: _ratio(window[-1], sum(window) / len(window)),
         )
+    if field == "ma5_vs_ma60":
+
+        def ma_spread(values: Sequence[float]) -> float | None:
+            if len(values) < period:
+                return None
+            ma5 = sum(values[-5:]) / 5
+            ma60 = sum(values[-period:]) / period
+            ratio = _ratio(ma5, ma60)
+            return (ratio - 1.0) * 100.0 if ratio is not None else None
+
+        return ma_spread(closes), ma_spread(closes[:-1])
+    if field == "ma_slope":
+
+        def ma_slope(values: Sequence[float]) -> float | None:
+            if len(values) < period + 1:
+                return None
+            current_ma = sum(values[-period:]) / period
+            previous_ma = sum(values[-period - 1 : -1]) / period
+            ratio = _ratio(current_ma, previous_ma)
+            return (ratio - 1.0) * 100.0 if ratio is not None else None
+
+        # “MA60 方向”按相邻两个交易日的 MA60 百分比变化定义。
+        return ma_slope(closes), ma_slope(closes[:-1])
     if field == "close_vs_ema":
         if len(closes) < period:
             return None, None
@@ -1458,13 +1691,16 @@ def _financial_metric(
         return value, None
     if field == "revenue_growth_yoy":
         return _float(latest.get("or_yoy")), None
+    if field == "netprofit_growth_yoy":
+        return _float(latest.get("netprofit_yoy")), None
     if field == "roe":
         return _float(latest.get("roe")), None
-    if field == "profit_growth_acceleration":
+    if field in {"profit_growth_acceleration", "revenue_growth_acceleration"}:
         if len(rows) < 2:
             return None, None
-        current = _float(rows[0].get("netprofit_yoy"))
-        previous = _float(rows[1].get("netprofit_yoy"))
+        column = "netprofit_yoy" if field == "profit_growth_acceleration" else "or_yoy"
+        current = _float(rows[0].get(column))
+        previous = _float(rows[1].get(column))
         if current is None or previous is None:
             return None, None
         return current - previous, None

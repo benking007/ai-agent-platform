@@ -81,6 +81,9 @@ CLOSES = {
     2: [11.0, 10.0, 9.0, 8.0, 7.0],
     3: [10.0, 10.0, 10.0, 10.0, 10.0],
 }
+STRATEGY_DATES = [
+    (date(2026, 7, 5) + timedelta(days=offset)).isoformat() for offset in range(62)
+]
 
 PLATFORM_DATES = [
     (date(2026, 8, 14) + timedelta(days=offset)).isoformat() for offset in range(22)
@@ -198,6 +201,133 @@ def screen_db(tmp_path) -> str:
 
 
 @pytest.fixture
+def strategy_fields_db(tmp_path) -> str:
+    path = str(tmp_path / "strategy-fields.db")
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    conn.executemany(
+        "INSERT INTO core_trade_calendar VALUES ('SH', ?, 1)",
+        [(trade_date,) for trade_date in STRATEGY_DATES],
+    )
+    instruments = [
+        (101, "600101.SH", "温和上行"),
+        (102, "600102.SH", "快速上行"),
+        (103, "600103.SH", "均线向下"),
+        (104, "600104.SH", "均线走平"),
+    ]
+    conn.executemany(
+        "INSERT INTO core_instruments "
+        "(id, symbol, name, market, asset_type, is_index, list_status, list_date) "
+        "VALUES (?, ?, ?, 'SH', 'EQUITY', 0, 'L', '2020-01-01')",
+        instruments,
+    )
+    closes_by_instrument = {
+        101: [100.0 + offset for offset in range(62)],
+        102: [10.0 + offset for offset in range(62)],
+        103: [200.0 - offset for offset in range(62)],
+        104: [100.0] * 62,
+    }
+    for instrument_id, closes in closes_by_instrument.items():
+        for trade_date, close in zip(STRATEGY_DATES, closes, strict=True):
+            conn.execute(
+                "INSERT INTO market_daily_kline VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, 0, 100, 1000)",
+                (
+                    instrument_id,
+                    trade_date,
+                    close,
+                    close,
+                    close,
+                    close,
+                    close,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO market_adj_factor VALUES (?, ?, 1.0)",
+                (instrument_id, trade_date),
+            )
+    conn.executemany(
+        "INSERT INTO fundamental_fina_indicator VALUES (?, ?, ?, 10, ?, ?, 0)",
+        [
+            (101, "2026-06-30", "2026-08-20", 20.0, 30.0),
+            (101, "2026-03-31", "2026-04-20", 15.0, 10.0),
+            (102, "2026-06-30", "2026-08-20", 15.0, 16.0),
+            (102, "2026-03-31", "2026-04-20", 15.0, 15.0),
+            (103, "2026-06-30", "2026-08-20", 5.0, 20.0),
+            (103, "2026-03-31", "2026-04-20", 10.0, 10.0),
+            (104, "2026-06-30", "2026-08-20", 25.0, 15.0),
+            (104, "2026-03-31", "2026-04-20", 5.0, 0.0),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    return path
+
+
+@pytest.fixture
+def pe_percentile_db(tmp_path) -> str:
+    path = str(tmp_path / "pe-percentile.db")
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    conn.executemany(
+        "INSERT INTO core_trade_calendar VALUES ('SH', ?, ?)",
+        [
+            ("2021-09-04", 0),
+            ("2021-09-06", 1),
+            ("2023-09-04", 1),
+            ("2024-09-04", 1),
+            ("2025-09-04", 1),
+            ("2026-09-04", 1),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO core_instruments "
+        "(id, symbol, name, market, asset_type, is_index, list_status, list_date) "
+        "VALUES (?, ?, ?, 'SH', 'EQUITY', 0, 'L', '2020-01-01')",
+        [
+            (1, "600001.SH", "高分位"),
+            (2, "600002.SH", "边界分位"),
+            (3, "600003.SH", "窗口不足"),
+        ],
+    )
+    for instrument_id in (1, 2, 3):
+        conn.execute(
+            "INSERT INTO market_daily_kline VALUES "
+            "(?, '2026-09-04', 10, 10, 10, 10, 10, 0, 100, 1000)",
+            (instrument_id,),
+        )
+    history = {
+        1: [10.0, 20.0, 30.0, 20.0],
+        2: [10.0, 20.0, 30.0, 5.0],
+    }
+    complete_dates = [
+        "2023-09-04",
+        "2024-09-04",
+        "2025-09-04",
+        "2026-09-04",
+    ]
+    for instrument_id, values in history.items():
+        conn.executemany(
+            "INSERT INTO market_daily_basic VALUES (?, ?, ?, 1, 1)",
+            [
+                (instrument_id, trade_date, value)
+                for trade_date, value in zip(complete_dates, values, strict=True)
+            ],
+        )
+    conn.executemany(
+        "INSERT INTO market_daily_basic VALUES (3, ?, ?, 1, 1)",
+        [
+            ("2024-09-04", 10.0),
+            ("2025-09-04", 20.0),
+            ("2026-09-04", 5.0),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    return path
+
+
+@pytest.fixture
 def platform_db(tmp_path) -> str:
     path = str(tmp_path / "platform.db")
     conn = sqlite3.connect(path)
@@ -285,6 +415,24 @@ def platform_client(monkeypatch, platform_db) -> TestClient:
     return TestClient(app)
 
 
+@pytest.fixture
+def pe_percentile_client(monkeypatch, pe_percentile_db) -> TestClient:
+    executor = ScreenExecutor(ScreenDataStore(pe_percentile_db))
+    monkeypatch.setattr(screen_routes, "_executor", executor)
+    app = FastAPI()
+    app.include_router(screen_routes.router)
+    return TestClient(app)
+
+
+@pytest.fixture
+def strategy_fields_client(monkeypatch, strategy_fields_db) -> TestClient:
+    executor = ScreenExecutor(ScreenDataStore(strategy_fields_db))
+    monkeypatch.setattr(screen_routes, "_executor", executor)
+    app = FastAPI()
+    app.include_router(screen_routes.router)
+    return TestClient(app)
+
+
 def _predicate(
     field_id: str,
     op: str,
@@ -337,7 +485,9 @@ def test_legal_request_and_and_combination(client: TestClient) -> None:
     assert response.status_code == 200
     payload = response.json()
     assert payload["as_of"] == "2026-09-04"
+    assert payload["resolved_as_of"] == "2026-09-04"
     assert payload["coverage"] == {
+        "data_as_of": "2026-09-04",
         "scanned": 3,
         "matched": 1,
         "returned": 1,
@@ -358,7 +508,59 @@ def test_non_trade_day_is_normalized_to_latest_trade_day(client: TestClient) -> 
     response = client.post("/api/v1/screen/execute", json=request)
 
     assert response.status_code == 200
-    assert response.json()["as_of"] == "2026-09-04"
+    payload = response.json()
+    assert payload["as_of"] == "2026-09-04"
+    assert payload["resolved_as_of"] == "2026-09-04"
+    assert payload["coverage"]["data_as_of"] == "2026-09-04"
+
+
+def test_trade_day_without_kline_falls_back_to_latest_data_day(
+    client: TestClient, screen_db: str
+) -> None:
+    conn = sqlite3.connect(screen_db)
+    conn.execute("INSERT INTO core_trade_calendar VALUES ('SH', '2026-09-07', 1)")
+    conn.commit()
+    conn.close()
+    request = _request(
+        _predicate("close", "gt", 0, window="1d", unit="yuan"),
+        _predicate("price_change_pct", "gt", -100, window="1d", unit="percent"),
+        _predicate("consecutive_up_days", "gte", 0, window="5d", unit="count"),
+    )
+    request["as_of"] = "2026-09-07"
+
+    response = client.post("/api/v1/screen/execute", json=request)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["as_of"] == "2026-09-04"
+    assert payload["resolved_as_of"] == "2026-09-04"
+    assert payload["coverage"]["data_as_of"] == "2026-09-04"
+    receipts = payload["coverage"]["per_predicate"]
+    assert len(receipts) == 3
+    assert all(receipt["counts"]["evaluated"] > 0 for receipt in receipts)
+    assert all(receipt["counts"]["missing"] == 0 for receipt in receipts)
+    assert all(receipt["data_as_of"] == "2026-09-04" for receipt in receipts)
+
+
+def test_as_of_before_kline_origin_returns_typed_empty_reason(
+    client: TestClient, screen_db: str
+) -> None:
+    conn = sqlite3.connect(screen_db)
+    conn.execute("INSERT INTO core_trade_calendar VALUES ('SH', '2026-08-28', 1)")
+    conn.commit()
+    conn.close()
+    request = _request(_predicate("close", "gt", 0, window="1d", unit="yuan"))
+    request["as_of"] = "2026-08-28"
+
+    response = client.post("/api/v1/screen/execute", json=request)
+
+    assert response.status_code == 422
+    payload = response.json()
+    assert payload["error"] == "as_of_data_unavailable"
+    assert payload["empty_reason"] == "as_of_data_unavailable"
+    assert payload["as_of"] == "2026-08-28"
+    assert payload["resolved_as_of"] is None
+    assert payload["results"] == []
 
 
 def test_or_combines_only_executable_predicates(client: TestClient) -> None:
@@ -385,13 +587,7 @@ def test_partial_unsupported_is_audited_without_failing_request(
         "/api/v1/screen/execute",
         json=_request(
             _predicate("close", "gt", 10, window="1d", unit="yuan"),
-            _predicate(
-                "pe_percentile",
-                "lte",
-                0.3,
-                window="5y",
-                unit="percentile",
-            ),
+            _predicate("free_cash_flow", "gt", 0, window="ttm", unit="yuan"),
         ),
     )
 
@@ -410,22 +606,89 @@ def test_partial_unsupported_is_audited_without_failing_request(
 def test_all_unsupported_returns_typed_422(client: TestClient) -> None:
     response = client.post(
         "/api/v1/screen/execute",
-        json=_request(
-            _predicate(
-                "pe_percentile",
-                "lte",
-                0.3,
-                window="5y",
-                unit="percentile",
-            )
-        ),
+        json=_request(_predicate("free_cash_flow", "gt", 0, window="ttm", unit="yuan")),
     )
 
     assert response.status_code == 422
     payload = response.json()
     assert payload["error"] == "all_predicates_unsupported"
     assert payload["empty_reason"] == "all_predicates_unsupported"
-    assert payload["coverage"]["per_predicate"][0]["executed"] is False
+    receipt = payload["coverage"]["per_predicate"][0]
+    assert receipt["executed"] is False
+    assert "fcff/ocfps/cfps" in receipt["unsupported_reason"]
+    assert "资本开支" in receipt["unsupported_reason"]
+
+
+def test_pe_percentile_inclusive_rank_hits_and_strict_boundary_excludes(
+    pe_percentile_client: TestClient,
+) -> None:
+    boundary = _predicate("pe_percentile", "lte", 0.25, window="3y", unit="percentile")
+
+    response = pe_percentile_client.post(
+        "/api/v1/screen/execute", json=_request(boundary)
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [item["symbol"] for item in payload["results"]] == ["600002.SH"]
+    assert payload["results"][0]["evidence"] == {"pe_percentile": 0.25}
+    receipt = payload["coverage"]["per_predicate"][0]
+    assert receipt["executed"] is True
+    assert receipt["unsupported"] is False
+    assert receipt["counts"] == {"evaluated": 2, "matched": 1, "missing": 1}
+    assert receipt["window_coverage"] == {
+        "start_date": "2023-09-04",
+        "end_date": "2026-09-04",
+        "expected_trade_days": 4,
+        "available_trade_days": 4,
+        "complete_series": 2,
+        "complete": True,
+    }
+
+    strict = copy.deepcopy(boundary)
+    strict["op"] = "lt"
+    response = pe_percentile_client.post(
+        "/api/v1/screen/execute", json=_request(strict)
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["results"] == []
+    assert payload["empty_reason"] == "no_matches"
+    assert payload["coverage"]["per_predicate"][0]["counts"] == {
+        "evaluated": 2,
+        "matched": 0,
+        "missing": 1,
+    }
+
+
+def test_pe_percentile_incomplete_window_returns_typed_no_data(
+    pe_percentile_client: TestClient,
+) -> None:
+    response = pe_percentile_client.post(
+        "/api/v1/screen/execute",
+        json=_request(
+            _predicate("pe_percentile", "lte", 0.2, window="5y", unit="percentile")
+        ),
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["results"] == []
+    assert payload["empty_reason"] == "no_predicate_data"
+    receipt = payload["coverage"]["per_predicate"][0]
+    assert receipt["executed"] is True
+    assert receipt["unsupported"] is False
+    assert receipt["counts"] == {"evaluated": 0, "matched": 0, "missing": 3}
+    assert receipt["window_coverage"] == {
+        "start_date": "2021-09-04",
+        "end_date": "2026-09-04",
+        "expected_trade_days": 5,
+        "available_trade_days": 4,
+        "complete_series": 0,
+        "complete": False,
+        "reason": "market_daily_basic_window_incomplete",
+    }
 
 
 @pytest.mark.parametrize(
@@ -498,11 +761,171 @@ def test_moneyflow_and_financial_sources_are_executable(client: TestClient) -> N
     )
 
     assert response.status_code == 200
-    assert [item["symbol"] for item in response.json()["results"]] == ["600001.SH"]
-    assert response.json()["results"][0]["evidence"] == {
+    payload = response.json()
+    assert [item["symbol"] for item in payload["results"]] == ["600001.SH"]
+    assert payload["results"][0]["evidence"] == {
         "main_net_inflow": 100.0,
         "roe": 15.0,
     }
+    assert payload["coverage"]["data_as_of"] == "2026-09-04"
+    assert {item["data_as_of"] for item in payload["coverage"]["per_predicate"]} == {
+        "2026-09-04"
+    }
+
+
+@pytest.mark.parametrize(
+    ("op", "expected_symbols"),
+    [
+        ("gt", ["600101.SH", "600102.SH"]),
+        ("lt", ["600103.SH"]),
+        ("eq", ["600104.SH"]),
+    ],
+)
+def test_ma_slope_positive_negative_and_zero_boundary(
+    strategy_fields_client: TestClient,
+    op: str,
+    expected_symbols: list[str],
+) -> None:
+    response = strategy_fields_client.post(
+        "/api/v1/screen/execute",
+        json=_request(_predicate("ma_slope", op, 0, window="60d", unit="percent")),
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert {item["symbol"] for item in payload["results"]} == set(expected_symbols)
+    slopes = [item["evidence"]["ma_slope"] for item in payload["results"]]
+    if op == "gt":
+        assert all(value > 0 for value in slopes)
+    elif op == "lt":
+        assert all(value < 0 for value in slopes)
+    else:
+        assert slopes == [0.0]
+
+
+def test_multi_ma_bullish_complete_fields_and_ma_spread_sort(
+    strategy_fields_client: TestClient,
+) -> None:
+    request = _request(
+        _predicate("is_multi_ma_bullish", "eq", True, window="60d", unit="boolean"),
+        _predicate("ma_slope", "gt", 0, window="60d", unit="percent"),
+        _predicate("ma5_vs_ma60", "gt", 0, window="60d", unit="percent"),
+    )
+    request["sort"] = {"field_id": "ma5_vs_ma60", "direction": "asc"}
+
+    response = strategy_fields_client.post("/api/v1/screen/execute", json=request)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [item["symbol"] for item in payload["results"]] == [
+        "600101.SH",
+        "600102.SH",
+    ]
+    spreads = [item["evidence"]["ma5_vs_ma60"] for item in payload["results"]]
+    assert spreads == sorted(spreads)
+    assert [item["field_id"] for item in payload["coverage"]["per_predicate"]] == [
+        "is_multi_ma_bullish",
+        "ma_slope",
+        "ma5_vs_ma60",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("op", "expected_symbols"),
+    [
+        ("gt", ["600101.SH", "600104.SH"]),
+        ("lt", ["600103.SH"]),
+        ("eq", ["600102.SH"]),
+    ],
+)
+def test_revenue_growth_acceleration_positive_negative_and_zero_boundary(
+    strategy_fields_client: TestClient,
+    op: str,
+    expected_symbols: list[str],
+) -> None:
+    response = strategy_fields_client.post(
+        "/api/v1/screen/execute",
+        json=_request(
+            _predicate(
+                "revenue_growth_acceleration",
+                op,
+                0,
+                window="latest_quarter",
+                unit="percentage_point",
+            )
+        ),
+    )
+
+    assert response.status_code == 200
+    assert {item["symbol"] for item in response.json()["results"]} == set(
+        expected_symbols
+    )
+
+
+def test_growth_accelerator_complete_fields_and_strict_profit_threshold(
+    strategy_fields_client: TestClient,
+) -> None:
+    request = _request(
+        _predicate(
+            "revenue_growth_acceleration",
+            "gt",
+            0,
+            window="latest_quarter",
+            unit="percentage_point",
+        ),
+        _predicate(
+            "profit_growth_acceleration",
+            "gt",
+            0,
+            window="latest_quarter",
+            unit="percentage_point",
+        ),
+        _predicate(
+            "netprofit_growth_yoy",
+            "gt",
+            15,
+            window="latest_quarter",
+            unit="percent",
+        ),
+    )
+    request["sort"] = {
+        "field_id": "profit_growth_acceleration",
+        "direction": "desc",
+    }
+
+    response = strategy_fields_client.post("/api/v1/screen/execute", json=request)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [item["symbol"] for item in payload["results"]] == ["600101.SH"]
+    assert payload["results"][0]["evidence"] == {
+        "revenue_growth_acceleration": 5.0,
+        "profit_growth_acceleration": 20.0,
+        "netprofit_growth_yoy": 30.0,
+    }
+
+
+def test_netprofit_growth_yoy_ttm_is_explicitly_unsupported(
+    strategy_fields_client: TestClient,
+) -> None:
+    response = strategy_fields_client.post(
+        "/api/v1/screen/execute",
+        json=_request(
+            _predicate(
+                "netprofit_growth_yoy",
+                "gt",
+                15,
+                window="ttm",
+                unit="percent",
+            )
+        ),
+    )
+
+    assert response.status_code == 422
+    receipt = response.json()["coverage"]["per_predicate"][0]
+    assert receipt["executed"] is False
+    assert "只有报告期口径" in receipt["unsupported_reason"]
+    assert "不伪装为 TTM" in receipt["unsupported_reason"]
 
 
 def test_amplitude_5d_uses_previous_five_days_and_lte_boundary(
