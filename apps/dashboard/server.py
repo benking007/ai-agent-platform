@@ -900,6 +900,41 @@ if not FIN_DATA_TOKEN:
     except OSError:
         pass
 
+
+def _read_env_value(path: Path, key: str) -> str:
+    """Read one value from a dotenv file without executing its contents."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    prefix = f"{key}="
+    export_prefix = f"export {key}="
+    for raw in lines:
+        line = raw.strip()
+        if line.startswith(export_prefix):
+            value = line[len(export_prefix) :]
+        elif line.startswith(prefix):
+            value = line[len(prefix) :]
+        else:
+            continue
+        return value.strip().strip("'\"")
+    return ""
+
+
+_FIN_DATA_ENV_FILE = Path(
+    os.getenv(
+        "FIN_DATA_ENV_FILE",
+        str(Path(__file__).resolve().parents[2] / "services" / "fin_data" / ".env"),
+    )
+).expanduser()
+FIN_DATA_ADMIN_PASSWORD = (
+    os.getenv("FIN_DATA_ADMIN_PASSWORD", "").strip().strip("'\"")
+    or _read_env_value(_FIN_DATA_ENV_FILE, "FIN_DATA_ADMIN_PASSWORD")
+)
+_FINDATA_ADMIN_HEADER_PATHS = frozenset(
+    {"/api/findata/api/v1/admin/stats/usage"}
+)
+
 # 跳过的 hop-by-hop headers + Content-Length（FastAPI/Starlette 自己算）+
 # X-Forwarded-* / X-Real-IP：必须剥掉。
 # 原因：dashboard 自己跑在 EdgeOne 反代后，uvicorn 把 XFF 用于 client.host；
@@ -1019,6 +1054,13 @@ def _forward_headers(request: Request, *, fin_data: bool) -> dict[str, str]:
     }
     if fin_data and FIN_DATA_TOKEN:
         headers["X-Fin-Data-Token"] = FIN_DATA_TOKEN
+    if (
+        fin_data
+        and FIN_DATA_ADMIN_PASSWORD
+        and request.method.upper() == "GET"
+        and request.url.path.rstrip("/") in _FINDATA_ADMIN_HEADER_PATHS
+    ):
+        headers["X-Admin-Password"] = FIN_DATA_ADMIN_PASSWORD
     return headers
 
 
