@@ -70,7 +70,7 @@ class DeepResearchFacadeTests(unittest.TestCase):
                     '[{"topic":"公告","tools_hint":"announcements"},'
                     '{"topic":"资金","tools_hint":"moneyflow"}]'
                 ),
-                "usage": {},
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0},
             }
         )
         with patch.object(implementation, "chat_completion", completion):
