@@ -10,7 +10,7 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Optional
 
-from jobs.errors import is_retryable_job_error
+from core.job_errors import is_retryable_job_error
 from jobs.job_manager import (
     JobContext,
     append_log,

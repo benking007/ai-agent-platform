@@ -22,7 +22,7 @@ from clients.tushare_client_pool import call as tushare_call
 from core.db_config import require_mysql_production
 from core.db_connection import get_connection
 from core.symbol_utils import parse_ts_code
-from jobs.errors import is_retryable_job_error
+from core.job_errors import is_retryable_job_error
 from sync.canonical_sink import write_canonical_rows
 from sync.watermark import (
     advance_watermark,

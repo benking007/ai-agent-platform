@@ -17,7 +17,7 @@ from clients.tushare_client_pool import call as tushare_call
 from core.db_connection import get_connection
 from core.symbol_utils import SymbolError, parse_ts_code
 from jobs.bounded_call import call_with_timeout as _bounded_call_with_timeout
-from jobs.errors import (
+from core.job_errors import (
     JobRateLimitError,
     PermanentJobError,
     RetryableJobError,

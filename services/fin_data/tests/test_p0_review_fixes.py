@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import threading
 import time
@@ -17,22 +18,34 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from core.eastmoney_config import DEFAULT_EM_UT_TOKEN, eastmoney_ut_token
+from core.job_errors import (
+    JobRateLimitError,
+    PermanentJobError,
+    RetryableJobError,
+    is_retryable_job_error,
+)
 from jobs import handlers
 from jobs.bounded_call import (
     BlockingCallSaturated,
     BlockingCallTimeout,
     BoundedCallRunner,
 )
-from jobs.errors import (
-    JobRateLimitError,
-    PermanentJobError,
-    RetryableJobError,
-    is_retryable_job_error,
-)
 from jobs.job_worker import _retryable
 from sync.daily_kline_backfill import RateLimitError as DailyRateLimitError
 from sync.us_daily import USFetchError
 from sync import us_daily
+
+
+def test_sync_module_import_does_not_trigger_jobs_registry_cycle():
+    proc = subprocess.run(
+        [sys.executable, "-c", "from sync import us_daily; print('ok')"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "ok"
 
 
 def test_eastmoney_token_supports_environment_override(monkeypatch):
@@ -273,6 +286,33 @@ def test_retryable_report_failure_is_not_aggregated_to_runtime_error():
         {"failures": [{"retryable": False}]},
         "shard",
     )
+
+
+def test_sync_reports_preserve_retryable_failure_metadata():
+    from types import SimpleNamespace
+
+    from sync import adj_factor_backfill, tushare_financial_backfill
+
+    adj_report = {"failures": []}
+    adj_factor_backfill._record_failure(
+        adj_report,
+        market="A",
+        endpoint="adj_factor",
+        key="2026-09-02",
+        kind="rate_limit",
+        exc=DailyRateLimitError("quota"),
+    )
+    assert adj_report["failures"][0]["retryable"] is True
+
+    financial_report = {"failures": []}
+    tushare_financial_backfill._record_failure(
+        financial_report,
+        SimpleNamespace(market="A", upstream_code="600519.SH"),
+        "fina_indicator",
+        "rate_limit",
+        JobRateLimitError("quota"),
+    )
+    assert financial_report["failures"][0]["retryable"] is True
 
 
 def test_us_provider_retryability_is_derived_from_exception_type():
