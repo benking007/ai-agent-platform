@@ -1,0 +1,216 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildKnowledgeGraphOption,
+  filterGraphByQuery,
+  filterKnowledgeGraphTypes,
+  knowledgeDocumentReadPath,
+  knowledgeNodeType,
+  normalizeKnowledgeGraph,
+  normalizeKnowledgeStats,
+  readKnowledgeGraphPalette,
+} from './knowledgeGraph.js';
+import { dictionaries } from './i18n.js';
+
+const TOKENS = {
+  '--primary': 'primary-token',
+  '--primary-lighter': 'primary-lighter-token',
+  '--card-bg': 'card-token',
+  '--content-bg': 'content-token',
+  '--border': 'border-token',
+  '--text-main': 'text-main-token',
+  '--text-sub': 'text-sub-token',
+  '--text-muted': 'text-muted-token',
+  '--up': 'up-token',
+  '--gold': 'gold-token',
+  '--success': 'success-token',
+};
+
+function fakeStyle(tokens = TOKENS) {
+  return { getPropertyValue: (name) => ` ${tokens[name] || ''} ` };
+}
+
+function translate(key, values = {}) {
+  if (key === 'knowledgeGraph.appearsInDocuments') return `documents:${values.count}`;
+  if (key === 'knowledgeGraph.mentionedTimes') return `mentions:${values.count}`;
+  if (key === 'knowledgeGraph.edgeSupportedBy') return `supported:${values.count}`;
+  return key.replace('knowledgeGraph.type.', '').replace('knowledgeGraph.relation.', '');
+}
+
+describe('knowledge graph palette', () => {
+  it('maps every category and canvas color from tokens.css values', () => {
+    const palette = readKnowledgeGraphPalette(fakeStyle());
+    assert.equal(palette.categories.stock, TOKENS['--up']);
+    assert.equal(palette.categories.fund, TOKENS['--gold']);
+    assert.equal(palette.categories.industry, TOKENS['--success']);
+    assert.equal(palette.categories.concept, TOKENS['--success']);
+    assert.equal(palette.categories.hk, TOKENS['--primary-lighter']);
+    assert.equal(palette.categories.us, TOKENS['--primary-lighter']);
+    assert.equal(palette.categories.date, TOKENS['--text-sub']);
+    assert.equal(palette.categories.keyword, TOKENS['--text-muted']);
+    assert.equal(palette.textMain, TOKENS['--text-main']);
+    assert.equal(palette.border, TOKENS['--border']);
+  });
+});
+
+describe('knowledge graph translations', () => {
+  it('keeps every Chinese page key paired with English copy', () => {
+    const keys = Object.keys(dictionaries.zh).filter((key) => key.startsWith('knowledgeGraph.'));
+    assert.ok(keys.length > 0);
+    keys.forEach((key) => assert.equal(typeof dictionaries.en[key], 'string', key));
+    assert.equal(dictionaries.zh['nav.knowledgeGraph'], '知识图谱');
+    assert.equal(dictionaries.en['nav.knowledgeGraph'], 'Knowledge graph');
+  });
+});
+
+describe('knowledge graph response normalization', () => {
+  it('accepts wrapped graph payloads and edges aliases', () => {
+    assert.deepEqual(normalizeKnowledgeGraph({ data: { graph: {
+      nodes: [{ id: 1 }],
+      edges: [{ source_id: 1, target_id: 2 }],
+    } } }), {
+      nodes: [{ id: 1 }],
+      links: [{ source_id: 1, target_id: 2 }],
+    });
+  });
+
+  it('accepts common stats field aliases', () => {
+    assert.deepEqual(normalizeKnowledgeStats({ stats: {
+      document_count: 12,
+      entities: 34,
+      relation_count: 56,
+      last_extracted_at: '2026-09-08',
+    } }), {
+      documents: 12,
+      entities: 34,
+      relations: 56,
+      lastIndexedAt: '2026-09-08',
+    });
+  });
+
+  it('keeps both industry/concept nodes and only links inside the combined filter', () => {
+    assert.deepEqual(filterKnowledgeGraphTypes({
+      nodes: [
+        { id: 1, entity_type: 'industry' },
+        { id: 2, entity_type: 'concept' },
+        { id: 3, entity_type: 'stock' },
+      ],
+      links: [
+        { source_id: 1, target_id: 2 },
+        { source_id: 1, target_id: 3 },
+      ],
+    }, ['industry', 'concept']), {
+      nodes: [
+        { id: 1, entity_type: 'industry' },
+        { id: 2, entity_type: 'concept' },
+      ],
+      links: [{ source_id: 1, target_id: 2 }],
+    });
+  });
+});
+
+describe('knowledge graph local product search', () => {
+  const graph = {
+    nodes: [
+      { id: 1, name: '贵州茅台', code: '600519' },
+      { id: 2, name: 'Moutai Supplier', code: 'SUP-01' },
+      { id: 3, name: '宁德时代', code: '300750' },
+    ],
+    links: [
+      { source_id: 1, target_id: 2 },
+      { source_id: 1, target_id: 3 },
+    ],
+  };
+
+  it('matches node names case-insensitively and keeps only internal edges', () => {
+    assert.deepEqual(filterGraphByQuery(graph, 'MoUtAi'), {
+      nodes: [graph.nodes[1]],
+      links: [],
+    });
+    assert.deepEqual(filterGraphByQuery(graph, '茅'), {
+      nodes: [graph.nodes[0]],
+      links: [],
+    });
+  });
+
+  it('matches product codes and retains edges whose endpoints both match', () => {
+    const result = filterGraphByQuery(graph, '0');
+    assert.deepEqual(result.nodes, graph.nodes);
+    assert.deepEqual(result.links, graph.links);
+    assert.deepEqual(filterGraphByQuery(graph, '300750').nodes, [graph.nodes[2]]);
+  });
+
+  it('returns the full graph when the query is cleared', () => {
+    assert.equal(filterGraphByQuery(graph, '   '), graph);
+  });
+});
+
+describe('knowledge graph document read paths', () => {
+  it('prefers the backend-provided read_path', () => {
+    assert.equal(knowledgeDocumentReadPath({
+      read_path: 'analysis/report.md',
+      rel_path: '42/artifacts/legacy.md',
+    }), 'analysis/report.md');
+  });
+
+  it('strips the user artifacts prefix from legacy rel_path values', () => {
+    assert.equal(
+      knowledgeDocumentReadPath({ rel_path: '42/artifacts/analysis/report.md' }),
+      'analysis/report.md',
+    );
+  });
+
+  it('keeps an already-relative fallback path unchanged', () => {
+    assert.equal(
+      knowledgeDocumentReadPath({ document: { rel_path: 'analysis/report.md' } }),
+      'analysis/report.md',
+    );
+  });
+});
+
+describe('knowledge graph option', () => {
+  it('builds a force graph with normalized ids, token colors, and focus styles', () => {
+    const palette = readKnowledgeGraphPalette(fakeStyle());
+    const option = buildKnowledgeGraphOption({
+      palette,
+      selectedId: 1,
+      t: translate,
+      nodes: [
+        { id: 1, entity_type: 'stock', name: '<Stock>', watchlisted: true, size: 30, doc_count: 3, mention_total: 8 },
+        { id: 2, entity_type: 'fund', name: 'Fund', size: 24 },
+        { id: 3, entity_type: 'concept', name: 'Concept', size: 20 },
+      ],
+      links: [{ source_id: 1, target_id: 2, rel_type: 'co_occur', weight: 4 }],
+    });
+    const series = option.series[0];
+    assert.equal(series.type, 'graph');
+    assert.equal(series.layout, 'force');
+    assert.equal(series.roam, true);
+    assert.equal(series.data[0].id, '1');
+    assert.equal(series.data[0].itemStyle.color, TOKENS['--up']);
+    assert.equal(series.data[0].itemStyle.borderColor, TOKENS['--primary']);
+    assert.equal(series.data[1].itemStyle.color, TOKENS['--gold']);
+    assert.equal(series.data[2].itemStyle.opacity, 0.28);
+    assert.equal(series.links[0].source, '1');
+    assert.equal(series.links[0].target, '2');
+    assert.equal(series.links[0].lineStyle.color, TOKENS['--border']);
+    assert.equal(option.backgroundColor, TOKENS['--card-bg']);
+  });
+
+  it('escapes node names in HTML tooltips', () => {
+    const palette = readKnowledgeGraphPalette(fakeStyle());
+    const option = buildKnowledgeGraphOption({
+      palette,
+      t: translate,
+      nodes: [{ id: 'unsafe', entity_type: 'stock', name: '<img onerror=x>' }],
+    });
+    const tooltip = option.tooltip.formatter({ dataType: 'node', data: option.series[0].data[0] });
+    assert.equal(tooltip.includes('<img onerror=x>'), false);
+    assert.equal(tooltip.includes('&lt;img onerror=x&gt;'), true);
+  });
+
+  it('recognizes document node variants', () => {
+    assert.equal(knowledgeNodeType({ type: 'document' }), 'doc');
+    assert.equal(knowledgeNodeType({ node_kind: 'doc', kind: 'automation' }), 'doc');
+  });
+});

@@ -63,6 +63,17 @@ function IconLibrary() {
   );
 }
 
+function IconGraph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <circle cx="3.5" cy="8" r="1.7" />
+      <circle cx="11.8" cy="3.5" r="1.7" />
+      <circle cx="11.8" cy="12.5" r="1.7" />
+      <path d="M5 7.2l5.2-2.8M5 8.8l5.2 2.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function IconCpu() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
@@ -136,6 +147,7 @@ const NAV_ITEMS = [
   { to: '/watchlist', labelKey: 'nav.watchlist', icon: <IconList />, section: 'business' },
   { to: '/automations', labelKey: 'nav.automations', icon: <IconClock />, section: 'business' },
   { to: '/artifacts', labelKey: 'nav.artifacts', icon: <IconLibrary />, section: 'business' },
+  { to: '/knowledge-graph', labelKey: 'nav.knowledgeGraph', icon: <IconGraph />, section: 'business' },
   { to: '/templates', labelKey: 'nav.templates', icon: <IconLibrary />, adminOnly: true, section: 'admin' },
   { to: '/admin/automations', labelKey: 'nav.automationAdmin', icon: <IconClock />, adminOnly: true, section: 'admin' },
   { to: '/admin/harness', labelKey: 'nav.harnessConfig', icon: <IconCpu />, adminOnly: true, section: 'admin' },

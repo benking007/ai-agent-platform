@@ -942,6 +942,30 @@ export const artifactsApi = {
   fetchBlob: (path, options) => fetchArtifactBlob(path, options),
 };
 
+// 个人知识图谱（后端按 JWT 用户隔离，不由前端传 user_id）
+export const knowledgeApi = {
+  graph: (filters = {}, options) => {
+    const params = new URLSearchParams();
+    params.set('limit', String(filters.limit ?? 300));
+    if (filters.entityType) params.set('entity_type', String(filters.entityType));
+    if (filters.watchlisted) params.set('watchlisted', '1');
+    if (filters.includeDocs) params.set('include_docs', '1');
+    return api.get(`/knowledge/graph?${params.toString()}`, options);
+  },
+  stats: (options) => api.get('/knowledge/stats', options),
+  entity: (id, options) => api.get(`/knowledge/entities/${encodeURIComponent(id)}`, options),
+  docs: (filters = {}, options) => {
+    const params = new URLSearchParams();
+    if (filters.page != null) params.set('page', String(filters.page));
+    if (filters.pageSize != null) params.set('page_size', String(filters.pageSize));
+    if (filters.status) params.set('status', String(filters.status));
+    const query = params.toString();
+    return api.get(`/knowledge/docs${query ? `?${query}` : ''}`, options);
+  },
+  doc: (id, options) => api.get(`/knowledge/docs/${encodeURIComponent(id)}`, options),
+  reindex: (options) => api.post('/knowledge/reindex', {}, options),
+};
+
 // 消息通道（密钥由后端脱敏；前端不 mock）
 export const channelsApi = {
   list: () => api.get('/channels'),

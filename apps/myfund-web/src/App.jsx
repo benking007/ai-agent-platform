@@ -14,6 +14,7 @@ const Watchlist = lazy(() => import('./pages/Watchlist.jsx'));
 const Chat = lazy(() => import('./pages/Chat.jsx'));
 const Automations = lazy(() => import('./pages/Automations.jsx'));
 const Artifacts = lazy(() => import('./pages/Artifacts.jsx'));
+const KnowledgeGraph = lazy(() => import('./pages/KnowledgeGraph.jsx'));
 const TemplatesAdmin = lazy(() => import('./pages/TemplatesAdmin.jsx'));
 const ModelsAdmin = lazy(() => import('./pages/ModelsAdmin.jsx'));
 const SubagentsAdmin = lazy(() => import('./pages/SubagentsAdmin.jsx'));
@@ -119,6 +120,14 @@ export default function App() {
         element={
           <RequireAuth>
             <Artifacts />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/knowledge-graph"
+        element={
+          <RequireAuth>
+            <KnowledgeGraph />
           </RequireAuth>
         }
       />
