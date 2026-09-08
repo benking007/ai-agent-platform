@@ -7,18 +7,14 @@
 from __future__ import annotations
 
 import asyncio
-import html
-import ipaddress
 import json
 import logging
 import re
-import socket
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
 
 import httpx
 from fastapi import HTTPException
@@ -77,6 +73,33 @@ from .agent_tools_user_data_mcp import (
     register_user_data_mcp,
     shutdown_user_data_mcp,
 )
+from .agent_tools_web import (
+    WEB_FETCH_MAX_CHARS,
+    WEB_SEARCH_CATEGORIES,
+    WEB_SEARCH_MAX_CHARS,
+    WEB_SEARCH_MIN_INTERVAL,
+    WEB_SEARCH_SNIPPET_MAX,
+    WEB_SEARCH_TIME_RANGES,
+    _ATTR_CLASS_RE,
+    _ATTR_HREF_RE,
+    _A_TAG_RE,
+    _SNIPPET_RE,
+    _WEB_UA,
+    _clip_search_text,
+    _decode_ddg_href,
+    _format_search_hits,
+    _h_web_fetch as _h_web_fetch_impl,
+    _h_web_search as _h_web_search_impl,
+    _h_web_search_ddg_fallback,
+    _ip_blocked,
+    _load_response_json,
+    _searxng_search,
+    _strip_html,
+    _throttle_web_search,
+    parse_ddg_lite_results,
+    parse_searxng_results,
+    public_http_url_error,
+)
 from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
 from .asset_registry import get_asset_registry
 from .db import get_conn
@@ -112,20 +135,10 @@ GUIDE_MAX_CHARS = 25000
 SKILL_BODY_MAX_CHARS = 20000
 SKILL_LIST_CACHE_TTL = 300.0
 SKILL_DESC_CATALOG_MAX = 360
-WEB_SEARCH_MAX_CHARS = 4000
-WEB_SEARCH_SNIPPET_MAX = 220
-WEB_FETCH_MAX_CHARS = 6000
-WEB_SEARCH_MIN_INTERVAL = 0.8
-WEB_SEARCH_TIME_RANGES = ("none", "day", "week", "month", "year")
-WEB_SEARCH_CATEGORIES = ("general", "news", "it", "science")
 # skills/ 为 /root/workspace/skills/fin-data-* 的副本（脱耦，不读工作区别目录）。
 # 同步：cp -r /root/workspace/skills/fin-data-* services/myfund/skills/
 SKILLS_DIR = config.SERVICE_DIR / "skills"
 _TZ_SH = timezone(timedelta(hours=8))
-_WEB_UA = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-)
 _WEB_SEARCH_STATE_LOCK = threading.Lock()
 _WEB_SEARCH_LAST = 0.0
 _skill_list_cache: tuple[float, list[dict[str, str]]] | None = None
@@ -1746,7 +1759,7 @@ async def _h_memory_save(args: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# skills 目录 + 通用 fin-data 透传 + web
+# skills 目录 + 通用 fin-data 透传
 # ---------------------------------------------------------------------------
 
 
@@ -1894,247 +1907,6 @@ def parse_fin_data_params(raw: Any) -> dict[str, Any] | str:
     return {str(k): v for k, v in params.items() if v is not None and v != ""}
 
 
-def _ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    return bool(
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
-
-
-def public_http_url_error(url: str) -> str | None:
-    """http/https 白名单 + 禁内网 IP；通过返回 None。"""
-    raw = (url or "").strip()
-    if not raw:
-        return "缺少 url"
-    parsed = urlparse(raw)
-    if parsed.scheme not in {"http", "https"}:
-        return "参数错误: url 仅支持 http/https"
-    host = (parsed.hostname or "").strip()
-    if not host:
-        return "参数错误: url 无主机"
-    low = host.lower()
-    if low in {"localhost", "localhost.localdomain"} or low.endswith(".localhost"):
-        return "参数错误: 禁止访问内网地址"
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        ip = None
-    if ip is not None:
-        return "参数错误: 禁止访问内网地址" if _ip_blocked(ip) else None
-    try:
-        infos = socket.getaddrinfo(host, parsed.port or None)
-    except OSError:
-        return "抓取失败: 无法解析主机"
-    for info in infos:
-        addr = info[4][0]
-        try:
-            if _ip_blocked(ipaddress.ip_address(addr)):
-                return "参数错误: 禁止访问内网地址"
-        except ValueError:
-            continue
-    return None
-
-
-def _strip_html(raw: str) -> str:
-    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw or "")
-    text = re.sub(r"(?is)<[^>]+>", " ", text)
-    text = html.unescape(text)
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def _decode_ddg_href(href: str) -> str:
-    href = html.unescape(href or "").strip()
-    if href.startswith("//"):
-        href = "https:" + href
-    parsed = urlparse(href)
-    qs = parse_qs(parsed.query)
-    if qs.get("uddg"):
-        return unquote(qs["uddg"][0])
-    return href
-
-
-_ATTR_CLASS_RE = re.compile(r"""\bclass\s*=\s*(['"])(.*?)\1""", re.IGNORECASE)
-_ATTR_HREF_RE = re.compile(r"""\bhref\s*=\s*(['"])(.*?)\1""", re.IGNORECASE)
-_A_TAG_RE = re.compile(r"<a\b([^>]*)>(.*?)</a>", re.IGNORECASE | re.DOTALL)
-_SNIPPET_RE = re.compile(
-    r"""class\s*=\s*(['"])[^'"]*\bresult-snippet\b[^'"]*\1[^>]*>(.*?)</(?:td|span|div|p)>""",
-    re.IGNORECASE | re.DOTALL,
-)
-
-
-def parse_ddg_lite_results(html_text: str, *, limit: int = 5) -> list[dict[str, str]]:
-    items: list[dict[str, str]] = []
-    for m in _A_TAG_RE.finditer(html_text or ""):
-        attrs, inner = m.group(1), m.group(2)
-        cm = _ATTR_CLASS_RE.search(attrs)
-        if not cm or "result-link" not in cm.group(2):
-            continue
-        hm = _ATTR_HREF_RE.search(attrs)
-        href = hm.group(2) if hm else ""
-        title = _strip_html(inner)
-        url = _decode_ddg_href(href)
-        if title or url:
-            items.append({"title": title, "url": url, "snippet": ""})
-    snippets = _SNIPPET_RE.findall(html_text or "")
-    for i, pair in enumerate(snippets):
-        snip = pair[1] if isinstance(pair, tuple) else pair
-        if i < len(items):
-            items[i]["snippet"] = _strip_html(snip)
-    return items[:limit]
-
-
-async def _throttle_web_search() -> None:
-    global _WEB_SEARCH_LAST
-    # Reserve a global slot under a thread lock, then sleep outside it.  The old
-    # module-level asyncio.Lock became bound to the first asyncio.run loop and
-    # raised "bound to a different event loop" in later automation workers.
-    with _WEB_SEARCH_STATE_LOCK:
-        now = time.monotonic()
-        scheduled = max(now, _WEB_SEARCH_LAST + WEB_SEARCH_MIN_INTERVAL)
-        _WEB_SEARCH_LAST = scheduled
-    wait = scheduled - now
-    if wait > 0:
-        await asyncio.sleep(wait)
-
-
-def _clip_search_text(text: str, limit: int) -> str:
-    raw = (text or "").strip()
-    if len(raw) <= limit:
-        return raw
-    return raw[: limit - 1] + "…"
-
-
-def _format_search_hits(
-    items: list[dict[str, str]],
-    *,
-    source: str = "",
-    engines: list[str] | None = None,
-) -> str:
-    lines: list[str] = []
-    if source:
-        lines.append(source)
-    if engines:
-        lines.append("来源引擎: " + ", ".join(engines))
-    for i, it in enumerate(items, 1):
-        title = (it.get("title") or "").strip() or "(无标题)"
-        url = (it.get("url") or "").strip()
-        snippet = _clip_search_text(
-            it.get("snippet") or it.get("content") or "", WEB_SEARCH_SNIPPET_MAX
-        )
-        lines.append(f"{i}. {title}\n   {url}\n   {snippet}")
-    text = "\n".join(lines)
-    if len(text) <= WEB_SEARCH_MAX_CHARS:
-        return text
-    note = "…(已截断)"
-    return text[: WEB_SEARCH_MAX_CHARS - len(note)] + note
-
-
-def parse_searxng_results(
-    payload: Any, *, limit: int = 8
-) -> tuple[list[dict[str, str]], list[str]]:
-    if not isinstance(payload, dict):
-        return [], []
-    raw = payload.get("results")
-    if not isinstance(raw, list):
-        return [], []
-    items: list[dict[str, str]] = []
-    engines: list[str] = []
-    seen: set[str] = set()
-    for row in raw:
-        if not isinstance(row, dict):
-            continue
-        title = str(row.get("title") or "").strip()
-        url = str(row.get("url") or "").strip()
-        content = str(row.get("content") or row.get("snippet") or "").strip()
-        if not title and not url:
-            continue
-        items.append({"title": title, "url": url, "snippet": content})
-        candidates: list[str] = []
-        eng = row.get("engine")
-        if isinstance(eng, str) and eng.strip():
-            candidates.append(eng.strip())
-        extra = row.get("engines")
-        if isinstance(extra, list):
-            candidates.extend(str(x).strip() for x in extra if str(x).strip())
-        for name in candidates:
-            if name not in seen:
-                seen.add(name)
-                engines.append(name)
-        if len(items) >= limit:
-            break
-    return items, engines
-
-
-def _load_response_json(resp: Any) -> Any:
-    try:
-        data = resp.json()
-        if callable(data):
-            data = data()
-        return data
-    except Exception:
-        pass
-    try:
-        return json.loads(getattr(resp, "text", None) or "")
-    except Exception:
-        return None
-
-
-async def _searxng_search(
-    query: str,
-    *,
-    time_range: str = "none",
-    category: str = "general",
-    language: str = "",
-) -> tuple[list[dict[str, str]], list[str]]:
-    base = (getattr(config, "SEARXNG_URL", "") or "http://127.0.0.1:18080").rstrip("/")
-    params: dict[str, str] = {
-        "q": query,
-        "format": "json",
-        "categories": category or "general",
-    }
-    if time_range and time_range != "none":
-        params["time_range"] = time_range
-    if language:
-        params["language"] = language
-    try:
-        async with httpx.AsyncClient(
-            timeout=None,
-            follow_redirects=True,
-            headers={"User-Agent": _WEB_UA, "Accept": "application/json"},
-        ) as client:
-            resp = await client.get(f"{base}/search", params=params)
-        if resp.status_code >= 400:
-            return [], []
-        payload = _load_response_json(resp)
-        items, engines = parse_searxng_results(payload)
-        return items, engines
-    except Exception:
-        return [], []
-
-
-async def _h_web_search_ddg_fallback(query: str) -> str:
-    url = f"https://lite.duckduckgo.com/lite/?q={quote_plus(query)}"
-    try:
-        async with httpx.AsyncClient(
-            timeout=None,
-            follow_redirects=True,
-            headers={"User-Agent": _WEB_UA, "Accept": "text/html"},
-        ) as client:
-            resp = await client.get(url)
-        if resp.status_code >= 400:
-            return _err(f"搜索失败: HTTP {resp.status_code}")
-        items = parse_ddg_lite_results(resp.text or "", limit=5)
-        if not items:
-            return _err("未找到搜索结果")
-        return _format_search_hits(items, source="来源: DuckDuckGo lite（兜底）")
-    except Exception as exc:  # noqa: BLE001
-        return _err(f"搜索失败: {exc}")
-
-
 async def _h_list_skills(_args: dict) -> str:
     items = list_skill_catalog()
     slim = []
@@ -2259,70 +2031,11 @@ async def _h_data_index_search(args: dict) -> str:
 
 
 async def _h_web_search(args: dict) -> str:
-    query = _str(args, "query")
-    if not query:
-        return _err("缺少 query")
-    if len(query) > 200:
-        query = query[:200]
-    time_range = _str(args, "time_range", "none").lower() or "none"
-    if time_range not in WEB_SEARCH_TIME_RANGES:
-        time_range = "none"
-    category = _str(args, "category", "general").lower() or "general"
-    if category not in WEB_SEARCH_CATEGORIES:
-        category = "general"
-    language = _str(args, "language")
-    await _throttle_web_search()
-    items, engines = await _searxng_search(
-        query, time_range=time_range, category=category, language=language
-    )
-    if items:
-        return _format_search_hits(
-            items,
-            source="来源: SearXNG",
-            engines=engines[:5],
-        )
-    return await _h_web_search_ddg_fallback(query)
+    return await _h_web_search_impl(args)
 
 
 async def _h_web_fetch(args: dict) -> str:
-    url = _str(args, "url")
-    blocked = public_http_url_error(url)
-    if blocked:
-        return _err(blocked)
-    headers = {
-        "User-Agent": _WEB_UA,
-        "Accept": "text/html,text/plain,*/*;q=0.8",
-    }
-    current = url
-    try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(15.0, connect=5.0),
-            follow_redirects=False,
-            headers=headers,
-        ) as client:
-            for _ in range(5):
-                hop_err = public_http_url_error(current)
-                if hop_err:
-                    return _err(hop_err)
-                resp = await client.get(current)
-                if resp.status_code in {301, 302, 303, 307, 308}:
-                    loc = (resp.headers.get("location") or "").strip()
-                    if not loc:
-                        return _err("抓取失败: 重定向无 Location")
-                    current = urljoin(current, loc)
-                    continue
-                if resp.status_code >= 400:
-                    return _err(f"抓取失败: HTTP {resp.status_code}")
-                text = _strip_html(resp.text or "")
-                if not text:
-                    return _err("抓取失败: 空页面")
-                if len(text) <= WEB_FETCH_MAX_CHARS:
-                    return text
-                note = f"…(已截断，原长{len(text)})"
-                return text[: WEB_FETCH_MAX_CHARS - len(note)] + note
-        return _err("抓取失败: 重定向过多")
-    except Exception as exc:  # noqa: BLE001
-        return _err(f"抓取失败: {exc}")
+    return await _h_web_fetch_impl(args)
 
 
 # ---------------------------------------------------------------------------

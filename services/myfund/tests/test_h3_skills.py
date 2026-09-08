@@ -24,6 +24,7 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 import httpx
 
 from app import agent_tools as at
+from app import agent_tools_web as web_tools
 from app.agent_tools import invoke_tool
 
 FAKE_DDG_HTML = """
@@ -153,6 +154,52 @@ FAKE_SEARXNG = {
         },
     ],
 }
+
+
+class TestWebExtractionContract(unittest.IsolatedAsyncioTestCase):
+    def test_legacy_facade_reexports_without_duplicate_throttle_state(self):
+        for name in (
+            "public_http_url_error",
+            "parse_ddg_lite_results",
+            "parse_searxng_results",
+            "_strip_html",
+            "_decode_ddg_href",
+            "_format_search_hits",
+            "_searxng_search",
+            "_throttle_web_search",
+        ):
+            self.assertIs(getattr(at, name), getattr(web_tools, name), name)
+        self.assertNotIn("_WEB_SEARCH_STATE_LOCK", vars(web_tools))
+        self.assertNotIn("_WEB_SEARCH_LAST", vars(web_tools))
+        self.assertIs(at.TOOL_REGISTRY["web_search"].handler, at._h_web_search)
+        self.assertIs(at.TOOL_REGISTRY["web_fetch"].handler, at._h_web_fetch)
+
+    async def test_legacy_patch_paths_reach_extracted_search(self):
+        hits = [
+            {
+                "title": "兼容路径",
+                "url": "https://example.com/compat",
+                "snippet": "patched",
+            }
+        ]
+        with (
+            patch.object(at, "_throttle_web_search", new=AsyncMock()) as throttle,
+            patch.object(
+                at,
+                "_searxng_search",
+                new=AsyncMock(return_value=(hits, ["test-engine"])),
+            ) as search,
+        ):
+            text = await at._h_web_search({"query": "patch compatibility"})
+
+        throttle.assert_awaited_once_with()
+        search.assert_awaited_once_with(
+            "patch compatibility",
+            time_range="none",
+            category="general",
+            language="",
+        )
+        self.assertIn("https://example.com/compat", text)
 
 
 class TestWebSearchMock(unittest.IsolatedAsyncioTestCase):
