@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger(f"{__package__}.agent_runtime")
 
 
 class ChildExecutionRegistry:

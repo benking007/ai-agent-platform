@@ -11,7 +11,10 @@ import asyncio
 import json
 import logging
 import re
+import sys
+import threading
 import time
+import weakref
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -54,7 +57,17 @@ from .subagent_dispatch import (
     subagent_dispatch_snapshot,
 )
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger(f"{__package__}.agent_orchestrator")
+
+_ORIGINAL_CHAT_COMPLETION = chat_completion
+_ORIGINAL_RUN_AGENT = run_agent
+
+
+def _compat_callable(name: str, current: Any, original: Any) -> Any:
+    """Honor patches on either the implementation or legacy façade module."""
+    facade = sys.modules.get(f"{__package__}.agent_orchestrator")
+    candidate = getattr(facade, name, original) if facade is not None else original
+    return candidate if candidate is not original else current
 
 # ---------------------------------------------------------------------------
 # Constants – deep-research path
@@ -91,7 +104,11 @@ JUDGE_SYSTEM = (
 
 RESEARCH_CONTEXT_LIMIT = 20_000
 SUB_MAX_ITER = 6
-_DEEP_SUB_SEM: asyncio.Semaphore | None = None
+_DEEP_SUB_SEMS: dict[int, asyncio.Semaphore] = {}
+_DEEP_SUB_LOOP_REFS: dict[
+    int, weakref.ReferenceType[asyncio.AbstractEventLoop]
+] = {}
+_DEEP_SUB_SEMS_LOCK = threading.Lock()
 
 _JSON_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
 _JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -359,10 +376,22 @@ def _with_specialist_terminal_counts(
 
 
 def _deep_sub_sem() -> asyncio.Semaphore:
-    global _DEEP_SUB_SEM
-    if _DEEP_SUB_SEM is None:
-        _DEEP_SUB_SEM = asyncio.Semaphore(2)
-    return _DEEP_SUB_SEM
+    """Return a shared concurrency gate scoped to the current event loop."""
+    loop = asyncio.get_running_loop()
+    key = id(loop)
+    with _DEEP_SUB_SEMS_LOCK:
+        for stale_key, loop_ref in list(_DEEP_SUB_LOOP_REFS.items()):
+            cached_loop = loop_ref()
+            if cached_loop is None or cached_loop.is_closed():
+                _DEEP_SUB_LOOP_REFS.pop(stale_key, None)
+                _DEEP_SUB_SEMS.pop(stale_key, None)
+        sem = _DEEP_SUB_SEMS.get(key)
+        loop_ref = _DEEP_SUB_LOOP_REFS.get(key)
+        if sem is None or loop_ref is None or loop_ref() is not loop:
+            sem = asyncio.Semaphore(2)
+            _DEEP_SUB_SEMS[key] = sem
+            _DEEP_SUB_LOOP_REFS[key] = weakref.ref(loop)
+        return sem
 
 
 def should_deep_research(prompt: str) -> bool:
@@ -782,7 +811,10 @@ async def _decompose_subtasks(
     context: dict | None = None,
 ) -> list[dict[str, str]]:
     try:
-        request = chat_completion(
+        completion = _compat_callable(
+            "chat_completion", chat_completion, _ORIGINAL_CHAT_COMPLETION
+        )
+        request = completion(
             "flash",
             [
                 {"role": "system", "content": DECOMPOSE_SYSTEM},
@@ -824,7 +856,10 @@ async def _judge_answer(
         "\n".join(numbers) if numbers else "（无）"
     )
     try:
-        request = chat_completion(
+        completion = _compat_callable(
+            "chat_completion", chat_completion, _ORIGINAL_CHAT_COMPLETION
+        )
+        request = completion(
             "flash",
             [
                 {"role": "system", "content": JUDGE_SYSTEM},
@@ -852,6 +887,10 @@ async def _judge_answer(
     except Exception as exc:
         logger.warning("deep_research judge failed: %s", exc)
         return {"hit": True, "reason": "校验跳过"}
+
+
+_ORIGINAL_DECOMPOSE_SUBTASKS = _decompose_subtasks
+_ORIGINAL_JUDGE_ANSWER = _judge_answer
 
 
 async def run_deep_research(
@@ -887,6 +926,7 @@ async def run_deep_research(
     usage = _empty_usage()
     tool_names: list[str] = []
     bind_subagent_dispatch_state(ctx, usage_target=usage)
+    agent_runner = _compat_callable("run_agent", run_agent, _ORIGINAL_RUN_AGENT)
 
     _emit(
         events,
@@ -895,7 +935,12 @@ async def run_deep_research(
         label="拆解",
         on_event=on_event,
     )
-    subtasks = await _decompose_subtasks(user_prompt, usage, context)
+    decompose = _compat_callable(
+        "_decompose_subtasks",
+        _decompose_subtasks,
+        _ORIGINAL_DECOMPOSE_SUBTASKS,
+    )
+    subtasks = await decompose(user_prompt, usage, context)
     topics = "、".join(t["topic"] for t in subtasks)
     _emit(
         events,
@@ -951,7 +996,7 @@ async def run_deep_research(
         bind_agent_run_context(child_context, child_identity)
         try:
             async with _deep_sub_sem():
-                result = await run_agent(
+                result = await agent_runner(
                     "flash",
                     _research_prompt(user_prompt, task),
                     role="executor",
@@ -1033,7 +1078,7 @@ async def run_deep_research(
         except Exception:
             logger.exception("deep_research summarize on_event failed")
 
-    main = await run_agent(
+    main = await agent_runner(
         _summarize_backend(backend_key),
         user_prompt,
         role=role or "invest",
@@ -1094,7 +1139,8 @@ async def run_deep_research(
         label="校验",
         on_event=on_event,
     )
-    verdict = await _judge_answer(answer, numbers, usage, context)
+    judge = _compat_callable("_judge_answer", _judge_answer, _ORIGINAL_JUDGE_ANSWER)
+    verdict = await judge(answer, numbers, usage, context)
     reason = str(verdict.get("reason") or "").strip()
     if not verdict.get("hit"):
         hint = f"数据校验提示：{reason or '发现不一致'}"
