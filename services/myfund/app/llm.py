@@ -10,8 +10,6 @@ import asyncio
 import inspect
 import json
 import logging
-import threading
-import weakref
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from typing import Any
 
@@ -19,6 +17,7 @@ import httpx
 
 from .agent_prompts import canonicalize_role
 from .db import get_conn
+from .http_pool import LoopBoundPool
 from .model_routing import resolve_default_backend, thinking_policy
 
 logger = logging.getLogger(__name__)
@@ -57,12 +56,12 @@ _ROLE_MARKERS: tuple[tuple[str, str], ...] = (
     ("invest", "—— fin-data 真实数据（必须优先调用，禁止编造数字）——"),
 )
 
-# 每个 running event loop 独立 AsyncClient。httpx 客户端绑死创建时的 loop，
-# 进程级单例会在 uvicorn loop 与 asyncio.run（build 线程 / run_agent_sync）
-# 之间炸出 Event loop is closed / bound to a different event loop。
-_clients: dict[int, httpx.AsyncClient] = {}
-_loop_refs: dict[int, weakref.ref] = {}
-_cache_lock = threading.Lock()
+_pool = LoopBoundPool(
+    lambda: httpx.AsyncClient(
+        timeout=httpx.Timeout(DEFAULT_TIMEOUT_SEC),
+        limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+    )
+)
 
 
 class LLMError(Exception):
@@ -84,77 +83,16 @@ class LLMError(Exception):
         return f"LLMError: {self.reason}"
 
 
-def _new_client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(
-        timeout=httpx.Timeout(DEFAULT_TIMEOUT_SEC),
-        limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
-    )
-
-
-def _drop_cached(key: int) -> httpx.AsyncClient | None:
-    _loop_refs.pop(key, None)
-    return _clients.pop(key, None)
-
-
-def _on_loop_gone(key: int) -> None:
-    with _cache_lock:
-        _drop_cached(key)
-
-
 def _client() -> httpx.AsyncClient:
-    """当前 event loop 的 AsyncClient（同 loop 复用 keepalive，跨 loop 不共享）。"""
-    loop = asyncio.get_running_loop()
-    key = id(loop)
-    with _cache_lock:
-        client = _clients.get(key)
-        loop_ref = _loop_refs.get(key)
-        stale = (
-            client is None
-            or client.is_closed
-            or loop.is_closed()
-            or (loop_ref is not None and loop_ref() is not loop)
-        )
-        if stale:
-            if client is not None:
-                _drop_cached(key)
-            client = _new_client()
-            _clients[key] = client
-            _loop_refs[key] = weakref.ref(loop, lambda _ref, k=key: _on_loop_gone(k))
-        return client
+    return _pool.get()
 
 
 def _reset_clients_for_tests() -> None:
-    """单测清理缓存；不 aclose（调用方应先 close_http_client）。"""
-    with _cache_lock:
-        _clients.clear()
-        _loop_refs.clear()
+    _pool.reset_for_tests()
 
 
 async def close_http_client() -> None:
-    """关闭当前 running loop 上的 client；无 running loop 时关闭全部。"""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        await _close_all_clients()
-        return
-    key = id(loop)
-    with _cache_lock:
-        client = _drop_cached(key)
-    if client is not None and not client.is_closed:
-        await client.aclose()
-
-
-async def _close_all_clients() -> None:
-    with _cache_lock:
-        items = list(_clients.values())
-        _clients.clear()
-        _loop_refs.clear()
-    for client in items:
-        if client is not None and not client.is_closed:
-            try:
-                await client.aclose()
-            except Exception:
-                logger.debug("close cached llm client failed", exc_info=True)
+    await _pool.close()
 
 
 def _short_reason(payload: Any, fallback: str) -> str:
