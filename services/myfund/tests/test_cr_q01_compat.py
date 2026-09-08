@@ -263,6 +263,40 @@ class BidirectionalMonkeypatchCompatibilityTests(unittest.TestCase):
             )
         implementation_caps.assert_called_once()
 
+    def test_runtime_message_size_patch_is_bidirectional(self):
+        facade_messages = [{"role": "user", "content": "facade" * 40}]
+        with patch.object(
+            runtime_facade,
+            "_messages_chars",
+            return_value=0,
+        ) as facade_size:
+            runtime_implementation._manage_context(
+                facade_messages,
+                compress_limit=1,
+                hard_limit=1,
+            )
+        facade_size.assert_called()
+        self.assertEqual(facade_messages[0]["content"], "facade" * 40)
+
+        implementation_messages = [
+            {"role": "user", "content": "implementation" * 40}
+        ]
+        with patch.object(
+            runtime_implementation,
+            "_messages_chars",
+            return_value=0,
+        ) as implementation_size:
+            runtime_facade._manage_context(
+                implementation_messages,
+                compress_limit=1,
+                hard_limit=1,
+            )
+        implementation_size.assert_called()
+        self.assertEqual(
+            implementation_messages[0]["content"],
+            "implementation" * 40,
+        )
+
     def test_verdict_implementation_patch_is_bidirectional(self):
         facade_result = {"source": "facade"}
         with patch.object(

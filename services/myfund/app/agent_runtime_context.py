@@ -168,6 +168,9 @@ def _messages_chars(messages: list[dict[str, Any]]) -> int:
     return sum(_message_chars(m) for m in messages)
 
 
+_ORIGINAL_MESSAGES_CHARS = _messages_chars
+
+
 def _clip_history_content(content: str) -> str:
     """单条历史超 HISTORY_ITEM_CHAR_LIMIT 时保留头部并注明截断。"""
     raw = content or ""
@@ -545,9 +548,15 @@ def _manage_context(
         _apply_budget_caps,
         _ORIGINAL_APPLY_BUDGET_CAPS,
     )
+    messages_chars = resolve_facade_dependency(
+        f"{__package__}.agent_runtime",
+        "_messages_chars",
+        _messages_chars,
+        _ORIGINAL_MESSAGES_CHARS,
+    )
     apply_budget_caps(messages)
-    while _messages_chars(messages) > compress_limit:
-        prev = _messages_chars(messages)
+    while messages_chars(messages) > compress_limit:
+        prev = messages_chars(messages)
         pair = _oldest_tool_pair(messages, protect_latest=True)
         if pair is not None:
             _compress_pair_at(messages, pair[0], pair[1])
@@ -557,11 +566,11 @@ def _manage_context(
                 messages, pairs[0][0], pairs[0][1]
             ):
                 break
-        if _messages_chars(messages) >= prev:
+        if messages_chars(messages) >= prev:
             break
 
-    while _messages_chars(messages) > hard_limit:
-        prev = _messages_chars(messages)
+    while messages_chars(messages) > hard_limit:
+        prev = messages_chars(messages)
         pair = _oldest_tool_pair(messages, protect_latest=True)
         if pair is not None:
             del messages[pair[0] : pair[1]]
@@ -575,7 +584,7 @@ def _manage_context(
                     del messages[idx]
                 elif not _drop_first_orphan_tool(messages):
                     break
-        if _messages_chars(messages) >= prev:
+        if messages_chars(messages) >= prev:
             break
 
     _drop_orphan_tools(messages)
