@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Focused tests for runtime SQL dialect adaptation and its bounded cache."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+
+from core import db_connection
+
+
+def setup_function():
+    db_connection._adapt_sql.cache_clear()
+
+
+def test_mysql_adaptation_preserves_existing_rewrites():
+    sql = (
+        "INSERT OR IGNORE INTO demo(date, status, value) VALUES (?, ?, ?) "
+        "ON CONFLICT(date) DO UPDATE SET value=excluded.value"
+    )
+    adapted = db_connection._adapt_sql(sql, True)
+
+    assert "INSERT IGNORE INTO" in adapted
+    assert "ON DUPLICATE KEY UPDATE" in adapted
+    assert "VALUES(value)" in adapted
+    assert adapted.count("%s") == 3
+    assert "`date`" in adapted
+    assert "`status`" in adapted
+
+
+def test_sqlite_adaptation_only_changes_placeholders():
+    sql = "SELECT * FROM demo WHERE symbol = %s AND trade_date >= %s"
+    assert db_connection._adapt_sql(sql, False) == (
+        "SELECT * FROM demo WHERE symbol = ? AND trade_date >= ?"
+    )
+
+
+def test_repeated_sql_uses_lru_cache_and_dialect_is_part_of_key():
+    sql = "SELECT date FROM demo WHERE id = ?"
+    mysql_first = db_connection._adapt_sql(sql, True)
+    mysql_second = db_connection._adapt_sql(sql, True)
+    sqlite_result = db_connection._adapt_sql(sql, False)
+    info = db_connection._adapt_sql.cache_info()
+
+    assert mysql_first == mysql_second
+    assert sqlite_result != mysql_first
+    assert info.hits == 1
+    assert info.misses == 2
+    assert info.currsize == 2
+    assert info.maxsize == db_connection._ADAPT_SQL_CACHE_MAXSIZE
+    assert 128 <= info.maxsize <= 8192
+
+
+def test_cache_is_thread_safe_for_hot_queries():
+    sql = "SELECT status, date FROM demo WHERE id = ?"
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _i: db_connection._adapt_sql(sql, True), range(64)))
+
+    assert len(set(results)) == 1
+    info = db_connection._adapt_sql.cache_info()
+    assert info.misses == 1
+    assert info.hits == 63
