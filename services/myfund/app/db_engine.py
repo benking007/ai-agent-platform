@@ -2,6 +2,7 @@
 """MySQL/SQLite 双引擎连接层：sqlite3 兼容 API + 轻量连接池 + SQL 方言适配。"""
 from __future__ import annotations
 
+import logging
 import queue
 import re
 import sqlite3
@@ -17,6 +18,9 @@ try:
     from pymysql.constants import CLIENT
 except ImportError:  # pragma: no cover - 仅 sqlite 回滚路径
     pymysql = None  # type: ignore[assignment]
+
+
+logger = logging.getLogger(__name__)
 
 
 class IntegrityError(sqlite3.IntegrityError):
@@ -741,3 +745,14 @@ def get_mysql_conn(cfg) -> MysqlConnection:
         pool = _pool
     raw = pool.acquire()
     return MysqlConnection(raw, pool=pool)
+
+
+def warm_pool(cfg) -> bool:
+    """创建并探活 MySQL 连接池；预热失败仅记录，不阻断服务启动。"""
+    try:
+        conn = get_mysql_conn(cfg)
+        conn.close()
+    except Exception:  # noqa: BLE001 - warmup is best-effort during startup
+        logger.warning("MySQL connection pool warmup failed", exc_info=True)
+        return False
+    return True

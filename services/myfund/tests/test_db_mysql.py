@@ -7,6 +7,7 @@ import re
 import tempfile
 import unittest
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
@@ -35,7 +36,49 @@ from app.db_engine import (  # noqa: E402
     _connect_kwargs,
     _resolve_lastrowid,
     adapt_sql,
+    get_mysql_conn,
+    reset_pool,
+    warm_pool,
 )
+
+
+class PoolWarmupTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_pool()
+        self.addCleanup(reset_pool)
+
+    @staticmethod
+    def _config():
+        return SimpleNamespace(
+            MYFUND_DB_HOST="127.0.0.1",
+            MYFUND_DB_PORT=3306,
+            MYFUND_DB_USER="test",
+            MYFUND_DB_PASSWORD="test",
+            MYFUND_DB_NAME="myfund_test",
+        )
+
+    def test_warm_pool_is_idempotent_and_connection_remains_acquirable(self):
+        cfg = self._config()
+        raw = MagicMock()
+
+        with patch("app.db_engine._raw_connect", return_value=raw) as connect:
+            self.assertTrue(warm_pool(cfg))
+            self.assertTrue(warm_pool(cfg))
+            conn = get_mysql_conn(cfg)
+            self.assertIs(conn._raw, raw)
+            conn.close()
+
+        connect.assert_called_once_with(cfg)
+
+    def test_warm_pool_failure_is_logged_and_does_not_escape(self):
+        cfg = self._config()
+        with (
+            patch("app.db_engine._raw_connect", side_effect=RuntimeError("offline")),
+            self.assertLogs("app.db_engine", level="WARNING") as captured,
+        ):
+            self.assertFalse(warm_pool(cfg))
+
+        self.assertTrue(any("warmup failed" in line for line in captured.output))
 
 
 class ResetTargetGuardTests(unittest.TestCase):

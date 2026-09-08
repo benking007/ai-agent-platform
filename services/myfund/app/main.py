@@ -36,6 +36,7 @@ from .chat_job_recovery import (
     sweep_orphan_chat_jobs,
 )
 from .db import get_conn, init_db
+from .db_engine import warm_pool
 from .factors_files import router as factors_files_router
 from .fund_nav import router as fund_nav_router
 from .fund_strategy_admin import router as fund_strategy_admin_router
@@ -229,6 +230,8 @@ async def chat_job_sweeper_loop() -> None:
 async def lifespan(_app: FastAPI):
     # 首次启动自动建表（幂等）；退出时关闭复用的 httpx 客户端
     config.validate_runtime_config()
+    if config.DB_ENGINE == "mysql":
+        warm_pool(config)
     init_db()
     _set_component_status("database", "ready")
     cleanup_orphaned_automation_runs()

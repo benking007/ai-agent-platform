@@ -30,7 +30,9 @@ from app.chat import (
 )
 from app.db import get_conn, init_db
 from app.intent_classifier import (
+    ROUTING_SHADOW_TIMEOUT_MS,
     ResolvedRoutingEntityV1,
+    _timeout_from_env,
     classify_routing_decision,
     resolve_routing_entities,
 )
@@ -49,6 +51,20 @@ class RoutingClassifierTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         init_db()
+
+    def test_shadow_timeout_default_and_environment_override(self):
+        self.assertEqual(ROUTING_SHADOW_TIMEOUT_MS, 300)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MYFUND_ROUTING_SHADOW_TIMEOUT_MS", None)
+            self.assertEqual(_timeout_from_env(), 300)
+        with patch.dict(
+            os.environ, {"MYFUND_ROUTING_SHADOW_TIMEOUT_MS": "425"}, clear=False
+        ):
+            self.assertEqual(_timeout_from_env(), 425)
+        with patch.dict(
+            os.environ, {"MYFUND_ROUTING_SHADOW_TIMEOUT_MS": "5000"}, clear=False
+        ):
+            self.assertEqual(_timeout_from_env(), 1000)
 
     def test_screen_profile_and_high_confidence_free_text_are_positive(self):
         profile_decision = classify_routing_decision(

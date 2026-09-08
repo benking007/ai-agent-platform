@@ -23,12 +23,14 @@ logger = logging.getLogger(__name__)
 
 def _timeout_from_env() -> int:
     try:
-        value = int(os.environ.get("MYFUND_ROUTING_SHADOW_TIMEOUT_MS", "50"))
+        value = int(os.environ.get("MYFUND_ROUTING_SHADOW_TIMEOUT_MS", "300"))
     except (TypeError, ValueError):
-        return 50
+        return 300
     return max(1, min(value, 1000))
 
 
+# 300ms covers occasional pool construction/reconnect latency; a warm pool is
+# normally below 15ms, and the shadow boundary remains capped at 1000ms.
 ROUTING_SHADOW_TIMEOUT_MS = _timeout_from_env()
 ROUTING_DECISION_SCHEMA_VERSION = 1
 _ROUTING_SHADOW_SLOTS = threading.BoundedSemaphore(value=4)
@@ -437,6 +439,9 @@ def run_routing_shadow(
             payload["metadata"] = _json_safe(dict(metadata))
         serialized = json.loads(json.dumps(payload, ensure_ascii=False))
         if event_sink is not None:
+            # Known timeout boundary: this runs in the worker.  If join times out,
+            # a later append may miss a caller that already inspected its sink.
+            # Shadow events therefore remain best-effort until cancellation exists.
             event_sink(serialized)
         return serialized
 

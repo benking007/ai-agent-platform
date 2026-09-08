@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from app.main import (
     _RUNTIME_COMPONENTS,
     _RUNTIME_COMPONENTS_LOCK,
     health,
+    lifespan,
     monitor_runtime_task,
     start_optional_components,
     stop_optional_components,
@@ -40,6 +42,28 @@ class RuntimeComponentTests(unittest.IsolatedAsyncioTestCase):
         payload = health()
         self.assertEqual(payload["status"], "degraded")
         self.assertEqual(payload["components"], result)
+
+    async def test_lifespan_warms_mysql_pool_before_database_init(self) -> None:
+        calls: list[str] = []
+
+        def stop_after_init() -> None:
+            calls.append("init")
+            raise RuntimeError("stop after database init")
+
+        with (
+            patch("app.main.config.DB_ENGINE", "mysql"),
+            patch(
+                "app.main.config.validate_runtime_config",
+                side_effect=lambda: calls.append("validate"),
+            ),
+            patch("app.main.warm_pool", side_effect=lambda _cfg: calls.append("warm")),
+            patch("app.main.init_db", side_effect=stop_after_init),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "stop after database init"):
+                async with lifespan(None):
+                    self.fail("lifespan should stop at the stubbed init_db")
+
+        self.assertEqual(calls, ["validate", "warm", "init"])
 
     async def test_shutdown_failure_does_not_skip_next_component(self) -> None:
         called: list[str] = []
