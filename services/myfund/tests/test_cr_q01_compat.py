@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("DB_ENGINE", "sqlite")
@@ -14,9 +16,12 @@ os.environ.setdefault("ALLOW_DEV_SECRET", "1")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from app import agent_orchestrator as facade  # noqa: E402
+from app import chat_orchestration_planning as planning  # noqa: E402
 from app import deep_research as implementation  # noqa: E402
+from app import orchestration_shared as shared  # noqa: E402
 from app.agent_child_registry import ChildExecutionRegistry  # noqa: E402
 from app.agent_runtime import AgentResult  # noqa: E402
+from app.orchestration_core import TokenBudget, UsageAccumulator  # noqa: E402
 
 
 class DeepResearchFacadeTests(unittest.TestCase):
@@ -81,6 +86,101 @@ class DeepResearchFacadeTests(unittest.TestCase):
             )
         self.assertEqual([item["topic"] for item in subtasks], ["公告", "资金"])
         completion.assert_awaited_once()
+
+
+class OrchestrationSplitCompatibilityTests(unittest.TestCase):
+    @staticmethod
+    def _run_planner() -> dict:
+        context = {
+            "_automation_config": {"child_cap": 1},
+            "_research_decision": {
+                "required_dimensions": ["估值"],
+                "initial_child_count": 1,
+            },
+            "_feasibility_estimate": {},
+        }
+        budget = TokenBudget(
+            100_000,
+            20_000,
+            final_input_reserve=0,
+            final_output_reserve=0,
+        )
+        allocation = SimpleNamespace(
+            child={"input_tokens": 10_000, "output_tokens": 2_000}
+        )
+        return asyncio.run(
+            planning._plan_orchestrated_chat(
+                "分析 600519 的估值",
+                ["600519"],
+                context=context,
+                budget=budget,
+                usage=facade._empty_usage(),
+                usage_ledger=UsageAccumulator(),
+                allocation=allocation,
+                tool_groups={},
+            )
+        )
+
+    def test_facade_reexports_shared_and_planning_boundaries(self):
+        for name in (
+            "_assess_child_result",
+            "_child_material_contract",
+            "_context_phase_timeout",
+            "_emit_child_complete_card",
+            "_emit_child_started_card",
+            "_extract_json_object",
+            "_public_label",
+            "_public_text",
+            "_summarize_backend",
+            "_with_specialist_terminal_counts",
+        ):
+            self.assertIs(getattr(facade, name), getattr(shared, name))
+            self.assertIs(getattr(implementation, name), getattr(shared, name))
+        for name in (
+            "ORCHESTRATED_PLANNER_SYSTEM",
+            "_chat_acceptance_contract",
+            "_normalize_chat_plan",
+            "_plan_orchestrated_chat",
+            "_single_fast_path_eligible",
+        ):
+            self.assertIs(getattr(facade, name), getattr(planning, name))
+
+    def test_extracted_modules_do_not_depend_on_orchestrator_facades(self):
+        shared_source = inspect.getsource(shared)
+        planning_source = inspect.getsource(planning)
+        deep_source = inspect.getsource(implementation)
+
+        self.assertNotIn("from .agent_orchestrator", shared_source)
+        self.assertNotIn("from .deep_research", shared_source)
+        self.assertNotIn("from .agent_orchestrator", planning_source)
+        self.assertNotIn("from .deep_research", planning_source)
+        self.assertNotIn("from .agent_orchestrator", deep_source)
+        self.assertNotIn("from .chat_orchestration_planning", deep_source)
+
+    def test_planner_honors_facade_and_implementation_patch_paths(self):
+        response = {
+            "content": (
+                '{"tasks":[{"public_label":"估值核验","objective":"核验估值",'
+                '"named_dimensions":["估值"],"suggested_tools":[]}]}'
+            ),
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }
+        facade_completion = AsyncMock(return_value=response)
+        with patch.object(facade, "chat_completion", facade_completion):
+            facade_plan = self._run_planner()
+        facade_completion.assert_awaited_once()
+
+        direct_completion = AsyncMock(return_value=response)
+        with patch.object(planning, "chat_completion", direct_completion):
+            direct_plan = self._run_planner()
+        direct_completion.assert_awaited_once()
+
+        self.assertEqual(facade_plan["tasks"], direct_plan["tasks"])
+        self.assertEqual(facade_plan["packet_coverage"]["missing_dimensions"], [])
+
+    def test_facade_source_stays_below_three_thousand_lines(self):
+        with open(facade.__file__, encoding="utf-8") as handle:
+            self.assertLess(len(handle.readlines()), 3_000)
 
 
 class DeepResearchSemaphoreTests(unittest.TestCase):
