@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
@@ -46,6 +47,53 @@ from app.scheduler import next_run_for
 
 
 class TaskDraftContractTests(unittest.TestCase):
+    def test_legacy_task_draft_without_execution_profile_stays_compatible(self):
+        body = AutomationCreate(
+            name="旧草案",
+            task_type="CUSTOM_RESEARCH",
+            schedule_type="daily",
+            schedule_value="09:05",
+        )
+        self.assertIsNone(body.execution_profile)
+        self.assertNotIn("execution_profile", resolve_create_definition(body))
+
+    def test_template_execution_profile_reaches_definition(self):
+        template = {
+            "id": 17,
+            "key": "SCREEN_TEMPLATE",
+            "task_type": "CUSTOM_RESEARCH",
+            "schedule": {"planType": "repeat"},
+            "var_defaults": {},
+            "card_config": {
+                "execution_kind": "screen_then_analyze",
+                "subject_type": "asset",
+                "subject_scope": "topk",
+                "pipeline": "screen_list",
+                "requires_advice_safety": True,
+            },
+        }
+        body = AutomationCreate(
+            name="模板筛选",
+            task_type="CUSTOM_RESEARCH",
+            schedule_type="daily",
+            schedule_value="09:05",
+            template_id="SCREEN_TEMPLATE",
+        )
+        with patch("app.templates.get_template_definition", return_value=template):
+            definition = resolve_create_definition(body)
+        self.assertEqual(
+            definition["execution_profile"],
+            {
+                "execution_kind": "screen_then_analyze",
+                "subject_type": "asset",
+                "subject_scope": "topk",
+                "pipeline": "screen_list",
+                "requires_advice_safety": True,
+                "analysis_topk": 10,
+                "schema_version": 1,
+            },
+        )
+
     def test_create_model_declares_semantics_and_forbids_unknown_fields(self):
         body = AutomationCreate(
             name="统一草案",
@@ -159,6 +207,13 @@ class TaskDraftContractTests(unittest.TestCase):
                 "optional_dimensions": ["news"],
                 "metrics": [{"key": "net_inflow"}],
                 "output_contract": {"format": "brief"},
+                "execution_profile": {
+                    "execution_kind": "screen_only",
+                    "subject_type": "asset",
+                    "subject_scope": "universe",
+                    "pipeline": "screen_list",
+                    "requires_advice_safety": False,
+                },
             }
         )
         self.assertTrue(out["planned"], out)
@@ -170,6 +225,10 @@ class TaskDraftContractTests(unittest.TestCase):
         self.assertEqual(pkg["required_dimensions"], ["capital_flow"])
         self.assertEqual(pkg["output_contract"], {"format": "brief"})
         self.assertEqual(pkg["task_draft"]["plugin"], "capital-flow")
+        self.assertEqual(pkg["execution_profile"]["analysis_topk"], 10)
+        self.assertEqual(
+            pkg["task_draft"]["execution_profile"], pkg["execution_profile"]
+        )
 
     def test_once_plan_has_no_second_due_time(self):
         task = {

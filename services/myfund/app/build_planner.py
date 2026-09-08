@@ -21,6 +21,7 @@ from typing import Any, Mapping, Optional
 
 from . import config
 from .data_plan import normalize_data_plan
+from .execution_profile import project_execution_profile
 from .time_semantics import display_timezone
 
 logger = logging.getLogger(__name__)
@@ -540,6 +541,7 @@ def _plan_task_package(
             )
             if task.get(key) is not None
         }
+        semantic_contract.update(project_execution_profile(task))
         if semantic_contract:
             pkg.update(semantic_contract)
             pkg["task_draft"] = {

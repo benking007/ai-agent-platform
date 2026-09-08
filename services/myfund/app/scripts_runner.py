@@ -29,8 +29,8 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import config
-from .asset_identity import resolve_asset_identity
 from .artifacts import write_artifact  # 兼容旧测试/外部 patch；统一管线不再调用
+from .asset_identity import resolve_asset_identity
 from .automation_feedback import combine_feedback_context, load_task_feedback_context
 from .automation_prompt_context import (
     build_execution_context,
@@ -39,6 +39,7 @@ from .automation_prompt_context import (
     load_previous_run_context,
 )
 from .data_plan import normalize_data_plan
+from .execution_profile import EXECUTION_PROFILE_FIELD, resolve_execution_profile
 from .report_quality import (
     apply_news_freshness_notice,
     apply_warning_policy,
@@ -63,6 +64,84 @@ from .strategy_platform import portfolio_snapshot_for_run
 from .time_semantics import display_timezone
 
 logger = logging.getLogger(__name__)
+
+
+def _record_automation_routing_shadow(
+    task: Mapping[str, Any],
+    package: Mapping[str, Any],
+    *,
+    run_id: Any,
+    task_id: Any,
+    trigger: str,
+    user_id: int,
+) -> None:
+    """Compare the resolved execution kind in a log-only shadow side path."""
+
+    try:
+        from .intent_classifier import (
+            execution_kind_intent,
+            resolve_routing_entities,
+            run_routing_shadow,
+        )
+
+        profile = package.get(EXECUTION_PROFILE_FIELD)
+        execution_kind = (
+            str(profile.get("execution_kind") or "").strip()
+            if isinstance(profile, Mapping)
+            else ""
+        )
+        existing_intent = execution_kind_intent(profile) or "asset_analysis"
+        original_text = str(
+            task.get("prompt") or task.get("description") or task.get("name") or ""
+        )
+
+        def _write_log(payload: dict[str, Any]) -> None:
+            decision = payload["routing_decision"]
+            event = {
+                "kind": "routing_shadow",
+                "surface": "automation",
+                "run_id": run_id,
+                "session_id": None,
+                "task_id": task_id,
+                "trigger": trigger,
+                "intent": decision["intent"],
+                "reason_code": decision["primary_reason_code"],
+                "existing_intent": payload["existing_intent"],
+                "intent_differs": payload["intent_differs"],
+                "routing_shadow": payload,
+            }
+            logger.info(
+                "routing_shadow %s",
+                json.dumps(event, ensure_ascii=False, separators=(",", ":")),
+            )
+
+        run_routing_shadow(
+            original_text,
+            existing_decision={
+                "execution_kind": execution_kind or None,
+                "runtime_path": "legacy_unified",
+            },
+            existing_intent=existing_intent,
+            execution_profile=profile,
+            entity_adapter=lambda: resolve_routing_entities(
+                original_text,
+                symbols=task.get("symbols"),
+                user_id=user_id,
+            ),
+            metadata={
+                "run_id": run_id,
+                "session_id": None,
+                "task_id": task_id,
+                "trigger": trigger,
+            },
+            event_sink=_write_log,
+            log=logger,
+        )
+    except Exception as exc:  # noqa: BLE001 - shadow must never escape
+        logger.warning(
+            "routing shadow failed stage=automation_boundary error=%s",
+            str(exc)[:300] or exc.__class__.__name__,
+        )
 
 
 def _run_policy_value(snapshot: Mapping[str, Any], key: str, legacy_default: Any) -> Any:
@@ -482,6 +561,9 @@ def _inherited_notify(task: dict | None) -> dict:
 
 def task_definition_for_run(task_id: Any, task: dict, pkg: dict | None) -> dict:
     """磁盘包优先；无包任务生成空 pipeline 定义并进入同一执行管线。"""
+    # ExecutionProfileV1 follows the immutable projection chain without
+    # rewriting it: definition snapshot -> strategy revision -> disk package.
+    execution_profile = resolve_execution_profile(task, pkg)
     if isinstance(pkg, dict):
         definition = dict(pkg)
         if task.get("_strategy_revision_bound"):
@@ -497,6 +579,9 @@ def task_definition_for_run(task_id: Any, task: dict, pkg: dict | None) -> dict:
                     if key != "schema_version"
                 }
             )
+        definition.pop(EXECUTION_PROFILE_FIELD, None)
+        if execution_profile:
+            definition[EXECUTION_PROFILE_FIELD] = execution_profile
         params = definition.get("params")
         if not isinstance(params, dict):
             params = {}
@@ -537,6 +622,8 @@ def task_definition_for_run(task_id: Any, task: dict, pkg: dict | None) -> dict:
                 if key != "schema_version"
             }
         )
+    if execution_profile:
+        definition[EXECUTION_PROFILE_FIELD] = execution_profile
     definition["data_plan"] = normalize_data_plan(None, task=task, params=params)
     return definition
 
@@ -1677,6 +1764,14 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             task_name=task_name,
         )
     pkg = task_definition_for_run(task_id, task, load_task_package(task_id))
+    _record_automation_routing_shadow(
+        task,
+        pkg,
+        run_id=current_run_id,
+        task_id=task_id,
+        trigger=trigger,
+        user_id=uid,
+    )
     pkg["run_context"] = build_run_context(task, pkg, started)
     notify_allowed = notify_enabled(task, pkg)
     obs_spectrum = resolve_spectrum(pkg, task)

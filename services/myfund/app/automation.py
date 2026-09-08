@@ -51,6 +51,11 @@ from pydantic import (
 
 from .auth import get_current_user
 from .db import get_conn
+from .execution_profile import (
+    EXECUTION_PROFILE_FIELD,
+    ExecutionProfileV1,
+    project_execution_profile,
+)
 from .strategy_contract import (
     STRATEGY_DEFINITION_SCHEMA_VERSION,
     content_fingerprint,
@@ -304,6 +309,7 @@ class TaskDraftSemantics(BaseModel):
     output_contract: Optional[dict[str, Any]] = None
     data_plan: Optional[dict[str, Any]] = None
     evaluation: Optional[TaskEvaluation] = None
+    execution_profile: Optional[ExecutionProfileV1] = None
 
     @field_validator("source", "template_id", "plugin")
     @classmethod
@@ -539,6 +545,7 @@ TASK_DRAFT_SEMANTIC_FIELDS = (
     "output_contract",
     "data_plan",
     "evaluation",
+    EXECUTION_PROFILE_FIELD,
 )
 
 
@@ -624,6 +631,7 @@ def _template_semantics(template: dict) -> dict:
         value = config.get(key) if key in config else template.get(key)
         if value is not None:
             data[key] = value
+    data.update(project_execution_profile(config, allow_flat=True))
     return normalize_task_semantics(data)
 
 
@@ -1149,6 +1157,7 @@ def insert_automation(
     output_contract: Optional[dict] = None,
     data_plan: Optional[dict] = None,
     evaluation: Optional[dict] = None,
+    execution_profile: Optional[dict] = None,
 ) -> dict:
     """写入一条 automation_task，供 HTTP 创建与 chat 提案落库共用。"""
     task_type = str(task_type or "").strip()
@@ -1184,6 +1193,7 @@ def insert_automation(
         "output_contract": output_contract,
         "data_plan": data_plan,
         "evaluation": evaluation,
+        EXECUTION_PROFILE_FIELD: execution_profile,
     }
     resolved_definition = dict(definition or {})
     semantic_values = {

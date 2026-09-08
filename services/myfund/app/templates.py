@@ -9,10 +9,11 @@ import sqlite3
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from .auth import get_current_user
 from .db import get_conn
+from .execution_profile import project_execution_profile
 
 router = APIRouter(prefix="/api/templates", tags=["templates"])
 
@@ -513,6 +514,13 @@ class TemplateCreate(BaseModel):
     enabled: StrictBool = True
     sort_order: int = 0
 
+    @field_validator("card_config")
+    @classmethod
+    def validate_execution_profile(cls, value: Optional[dict[str, Any]]):
+        if value is not None:
+            project_execution_profile(value, allow_flat=True)
+        return value
+
 
 class TemplateUpdate(BaseModel):
     key: Optional[str] = Field(default=None, min_length=1, max_length=64)
@@ -526,6 +534,13 @@ class TemplateUpdate(BaseModel):
     card_config: Optional[dict[str, Any]] = None
     enabled: Optional[StrictBool] = None
     sort_order: Optional[int] = None
+
+    @field_validator("card_config")
+    @classmethod
+    def validate_execution_profile(cls, value: Optional[dict[str, Any]]):
+        if value is not None:
+            project_execution_profile(value, allow_flat=True)
+        return value
 
 
 def get_admin_user(user: dict = Depends(get_current_user)) -> dict:

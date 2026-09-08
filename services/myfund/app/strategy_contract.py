@@ -15,6 +15,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from .execution_profile import EXECUTION_PROFILE_FIELD, resolve_execution_profile
+
 STRATEGY_DEFINITION_SCHEMA_VERSION = 1
 STRATEGY_SNAPSHOT_SCHEMA_VERSION = 1
 
@@ -52,6 +54,7 @@ CANONICAL_STRATEGY_TOP_LEVEL_FIELDS = frozenset(
         *CANONICAL_STRATEGY_SECTION_FIELDS,
         "universe",
         "evaluation",
+        EXECUTION_PROFILE_FIELD,
         # Known automation compatibility sections remain opaque pass-through data.
         "notification_config",
         "template",
@@ -81,6 +84,7 @@ _CONSUMED_TASK_DEFINITION_FIELDS = frozenset(
         "parameter_schema",
         "output_contract",
         "evaluation",
+        EXECUTION_PROFILE_FIELD,
         *CANONICAL_STRATEGY_SECTION_FIELDS,
     }
 )
@@ -323,6 +327,9 @@ def build_strategy_definition(task: Mapping[str, Any] | None) -> dict[str, Any]:
     evaluation = _first(definition.get("evaluation"), task_map.get("evaluation"))
     if evaluation is not None:
         strategy["evaluation"] = evaluation
+    execution_profile = resolve_execution_profile(task_map)
+    if execution_profile:
+        strategy[EXECUTION_PROFILE_FIELD] = execution_profile
     # New declarative sections must survive automation import/sync even before the
     # runtime learns how to interpret them. Known flat TaskDraft fields are already
     # projected above and are intentionally not duplicated.

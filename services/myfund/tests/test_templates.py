@@ -155,6 +155,83 @@ class TemplateApiTests(unittest.TestCase):
             ],
         )
 
+    def test_card_config_execution_kind_validation_and_legacy_compatibility(self):
+        valid = self._body(key="VALID_EXECUTION_PROFILE")
+        valid["card_config"] = {
+            "execution_kind": "screen_only",
+            "subject_type": "asset",
+            "subject_scope": "universe",
+            "pipeline": "screen_list",
+            "requires_advice_safety": False,
+        }
+        created = self.client.post(
+            "/api/templates", headers=self.admin_headers, json=valid
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(
+            created.json()["card_config"]["execution_kind"], "screen_only"
+        )
+        instantiated = self.client.post(
+            "/api/automations",
+            headers=self.user_headers,
+            json={
+                "name": "由 profile 模板创建",
+                "task_type": "W1_WATCH_TIME",
+                "schedule_type": "daily",
+                "schedule_value": "09:00",
+                "template_id": "VALID_EXECUTION_PROFILE",
+                "status": "draft",
+            },
+        )
+        self.assertEqual(instantiated.status_code, 201, instantiated.text)
+        self.assertEqual(
+            instantiated.json()["definition"]["execution_profile"],
+            {
+                "execution_kind": "screen_only",
+                "subject_type": "asset",
+                "subject_scope": "universe",
+                "pipeline": "screen_list",
+                "requires_advice_safety": False,
+                "analysis_topk": 10,
+                "schema_version": 1,
+            },
+        )
+
+        invalid = self._body(key="INVALID_EXECUTION_PROFILE")
+        invalid["card_config"] = {"execution_kind": "screen_sometimes"}
+        rejected = self.client.post(
+            "/api/templates", headers=self.admin_headers, json=invalid
+        )
+        self.assertEqual(rejected.status_code, 422, rejected.text)
+
+        legacy = self.client.post(
+            "/api/templates",
+            headers=self.admin_headers,
+            json=self._body(key="LEGACY_DIRTY_PROFILE"),
+        )
+        self.assertEqual(legacy.status_code, 201, legacy.text)
+        legacy_id = legacy.json()["id"]
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE task_template SET card_config = ? WHERE id = ?",
+                ('{"execution_kind":"legacy_unknown"}', legacy_id),
+            )
+        readable = self.client.get("/api/templates", headers=self.user_headers)
+        self.assertEqual(readable.status_code, 200, readable.text)
+        dirty = next(
+            item
+            for item in readable.json()["items"]
+            if item["id"] == legacy_id
+        )
+        self.assertEqual(dirty["card_config"]["execution_kind"], "legacy_unknown")
+        edited = self.client.put(
+            f"/api/templates/{legacy_id}",
+            headers=self.admin_headers,
+            json={"title": "旧模板仍可编辑"},
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(edited.json()["title"], "旧模板仍可编辑")
+
     def test_non_admin_cannot_mutate(self):
         body = self._body(key="FORBIDDEN_TEMPLATE")
         created = self.client.post(

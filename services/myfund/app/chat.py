@@ -392,6 +392,31 @@ def _write_event_lines(log_path, ev) -> None:
     _append_log(log_path, f"[event] {payload}")
 
 
+def _record_routing_shadow_event(handle, trace_writer, run_identity, payload) -> None:
+    """Persist the hidden routing audit without putting it on the response path."""
+
+    from .intent_classifier import run_isolated_shadow_step
+
+    def _record() -> None:
+        routing_event = {
+            "kind": "routing_shadow",
+            "routing_shadow": dict(payload),
+            "run_id": run_identity.run_id,
+            "trace_id": run_identity.trace_id,
+            "session_id": run_identity.session_id,
+            "ts": int(time.time() * 1000),
+        }
+        handle_events = getattr(handle, "events", None)
+        if not isinstance(handle_events, list):
+            handle_events = []
+            handle.events = handle_events
+        handle_events.append(routing_event)
+        _write_event_lines(handle.log_path, routing_event)
+        trace_writer.record_event(routing_event)
+
+    run_isolated_shadow_step("chat_telemetry", _record, log=logger)
+
+
 async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     handle,
     *,
@@ -406,6 +431,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     auto_task: bool = False,
     auto_meta: Optional[dict] = None,
     shadow_request_text: Optional[str] = None,
+    routing_shadow: Optional[dict[str, Any]] = None,
     gate_config: ChatGateConfig | None = None,
     automation_config: dict[str, Any] | None = None,
     session_key: Optional[str] = None,
@@ -598,6 +624,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     handle_events.append(shadow_event)
     _write_event_lines(handle.log_path, shadow_event)
     trace_writer.record_event(shadow_event)
+    if isinstance(routing_shadow, dict):
+        _record_routing_shadow_event(handle, trace_writer, run_identity, routing_shadow)
     _append_log(handle.log_path, "[myfund] diagnosis queued")
     _append_log(handle.log_path, f"job: {handle.job_id}")
     _append_log(handle.log_path, f"[myfund] model: {runtime_key}")
@@ -1047,6 +1075,7 @@ def start_chat_job(
     auto_meta: Optional[dict] = None,
     auto_task: bool = False,
     shadow_request_text: Optional[str] = None,
+    routing_shadow: Optional[dict[str, Any]] = None,
     research_decision: AdaptiveResearchDecision | None = None,
     resume_state: dict[str, Any] | None = None,
     explicit_subagents: list[dict[str, Any]] | None = None,
@@ -1102,6 +1131,7 @@ def start_chat_job(
                     auto_task=auto_task,
                     auto_meta=auto_meta,
                     shadow_request_text=shadow_request_text,
+                    routing_shadow=routing_shadow,
                     gate_config=gate_config,
                     automation_config=automation_config,
                     session_key=session_key,
@@ -1660,6 +1690,9 @@ def _resolve_session_mode(
     symbols: Optional[List[str]] = None,
     auto_task: bool = False,
     explicit_subagents: bool = False,
+    user_id: int | None = None,
+    routing_symbols: Any = None,
+    routing_shadow_out: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str, AdaptiveResearchDecision]:
     """Keep continuation evidence and bind the adaptive decision for this turn."""
 
@@ -1686,6 +1719,41 @@ def _resolve_session_mode(
         wave_profile=automation_config.wave_profile,
         child_cap=automation_config.child_cap,
     )
+    if routing_shadow_out is not None:
+        # Stage B is audit-only.  The existing decision above is final for this
+        # turn; the shadow result is merely collected before continuation
+        # retargeting and can never replace ``current`` or ``inherited``.
+        try:
+            from .intent_classifier import (
+                adaptive_existing_intent,
+                resolve_routing_entities,
+                run_routing_shadow,
+            )
+
+            existing_payload = current.as_dict()
+            run_routing_shadow(
+                user_message,
+                existing_decision=existing_payload,
+                existing_intent=adaptive_existing_intent(
+                    existing_payload, task_creation=auto_task
+                ),
+                task_creation=auto_task,
+                entity_adapter=lambda: resolve_routing_entities(
+                    user_message,
+                    symbols=(
+                        routing_symbols if routing_symbols is not None else symbols
+                    ),
+                    user_id=user_id,
+                ),
+                metadata={"session_id": session_uuid},
+                event_sink=routing_shadow_out.append,
+                log=logger,
+            )
+        except Exception as exc:  # noqa: BLE001 - shadow must never escape
+            logger.warning(
+                "routing shadow failed stage=chat_boundary error=%s",
+                str(exc)[:300] or exc.__class__.__name__,
+            )
     if auto_task or is_automation_intent(user_message) or last is None:
         return AgentExecutionMode.ADAPTIVE.value, extra, current
     explicit_depth = detect_explicit_research_depth(user_message)
@@ -1906,6 +1974,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
 
     session_key = f"myfund-{session_uuid or session_pk}"
     prompt_message = _with_automations_context(user["id"], stored_message)
+    routing_shadow_records: list[dict[str, Any]] = []
     with get_conn() as conn:
         chat_mode, mode_extra, research_decision = _resolve_session_mode(
             conn,
@@ -1915,6 +1984,9 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
             symbols=body.symbols,
             auto_task=auto_task,
             explicit_subagents=bool(explicit_subagents),
+            user_id=user["id"],
+            routing_symbols=[*(body.symbols or []), *prior_symbols],
+            routing_shadow_out=routing_shadow_records,
         )
     prompt_message = inject_factor_tool_hint(prompt_message)
     if mode_extra:
@@ -1950,6 +2022,8 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         "research_decision": research_decision,
         "explicit_subagents": explicit_subagents or None,
     }
+    if routing_shadow_records:
+        diagnosis_kwargs["routing_shadow"] = routing_shadow_records[0]
     if body.auto_meta is not None:
         diagnosis_kwargs["auto_meta"] = body.auto_meta
     if persona:
