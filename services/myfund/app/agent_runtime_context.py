@@ -301,8 +301,14 @@ def _prepare_history(
 
     selected: list[list[dict[str, Any]]] = []
     total = 0
+    messages_chars = resolve_facade_dependency(
+        f"{__package__}.agent_runtime",
+        "_messages_chars",
+        _messages_chars,
+        _ORIGINAL_MESSAGES_CHARS,
+    )
     for unit in reversed(units):
-        n = _messages_chars(unit)
+        n = messages_chars(unit)
         if selected and total + n > HISTORY_CHAR_LIMIT:
             break
         selected.append(unit)

@@ -297,6 +297,29 @@ class BidirectionalMonkeypatchCompatibilityTests(unittest.TestCase):
             "implementation" * 40,
         )
 
+    def test_runtime_history_size_patch_is_bidirectional(self):
+        history = [
+            {"role": "user", "content": f"turn-{index}"}
+            for index in range(4)
+        ]
+        with patch.object(
+            runtime_facade,
+            "_messages_chars",
+            return_value=runtime_implementation.HISTORY_CHAR_LIMIT,
+        ) as facade_size:
+            prepared = runtime_implementation._prepare_history(history)
+        facade_size.assert_called()
+        self.assertEqual([item["content"] for item in prepared], ["turn-3"])
+
+        with patch.object(
+            runtime_implementation,
+            "_messages_chars",
+            return_value=runtime_implementation.HISTORY_CHAR_LIMIT,
+        ) as implementation_size:
+            prepared = runtime_facade._prepare_history(history)
+        implementation_size.assert_called()
+        self.assertEqual([item["content"] for item in prepared], ["turn-3"])
+
     def test_verdict_implementation_patch_is_bidirectional(self):
         facade_result = {"source": "facade"}
         with patch.object(
