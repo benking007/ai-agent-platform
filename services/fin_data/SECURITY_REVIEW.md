@@ -22,12 +22,16 @@ ff066ee  phase 2 — CORS + DoS caps + dead-router cleanup
 # 服务器上读 token
 sudo cat /root/.fin-data/token
 
-# 浏览器外网入口（cookie 自动落，30 天有效）
-http://<host>:8000/?token=<那串>
+# 浏览器入口统一走 Dashboard（推荐；fin-data 默认仅监听 127.0.0.1）
+https://<dashboard-host>/?#findata
+
+# 独立暴露 fin-data 时必须由 HTTPS 代理终止 TLS，cookie 自动落、30 天有效
+https://<fin-data-host>/?token=<那串>
+# 仅隔离开发环境可显式 FIN_DATA_COOKIE_SECURE=0 使用 HTTP；生产禁止
 
 # 程序化客户端（CLI / Python 脚本 / 远程 agent）
 curl -H "X-Fin-Data-Token: $(sudo cat /root/.fin-data/token)" \
-  http://<host>:8000/api/v1/sources
+  https://<fin-data-host>/api/v1/sources
 
 # 本机 skill / agent / 调试 — 直接走 localhost，免 token
 curl http://localhost:8000/api/v1/sources
@@ -35,7 +39,7 @@ curl http://localhost:8000/api/v1/sources
 # cron 写操作 — token + 第二层管理密码
 curl -H "X-Fin-Data-Token: $(sudo cat /root/.fin-data/token)" \
      -H "X-Admin-Password: $FIN_DATA_ADMIN_PASSWORD" \
-     -X POST http://<host>:8000/api/v1/cron/tasks ...
+     -X POST https://<fin-data-host>/api/v1/cron/tasks ...
 ```
 
 token 文件：`~/.fin-data/token`（mode 0600，root only），首次启动自动生成。

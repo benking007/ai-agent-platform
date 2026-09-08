@@ -26,22 +26,27 @@ _HEADER_NAME = "X-Fin-Data-Token"
 _TRUSTED_IPS = {"127.0.0.1", "::1", "localhost"}
 
 
+def _harden_token_permissions() -> None:
+    try:
+        _TOKEN_FILE.chmod(0o600)
+        _TOKEN_FILE.parent.chmod(0o700)
+    except OSError:
+        pass
+
+
 def _load_or_create_token() -> str:
     if _TOKEN_FILE.exists():
         try:
             token = _TOKEN_FILE.read_text().strip()
             if token:
+                _harden_token_permissions()
                 return token
         except OSError:
             pass
     _TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
     token = secrets.token_urlsafe(32)
     _TOKEN_FILE.write_text(token)
-    try:
-        _TOKEN_FILE.chmod(0o600)
-        _TOKEN_FILE.parent.chmod(0o700)
-    except OSError:
-        pass
+    _harden_token_permissions()
     return token
 
 
@@ -80,6 +85,13 @@ def _cookie_secure() -> bool:
     return os.getenv("FIN_DATA_DEV") != "1"
 
 
+def _request_is_https(request: Request) -> bool:
+    if request.url.scheme.lower() == "https":
+        return True
+    forwarded = request.headers.get("X-Forwarded-Proto", "")
+    return forwarded.split(",", 1)[0].strip().lower() == "https"
+
+
 # Keep this page intentionally minimal: unauthenticated visitors should not
 # learn deployment details or the localhost-bypass policy.
 _LOGIN_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>Authentication required</title>
@@ -107,12 +119,25 @@ async def _auth_middleware(request: Request, call_next):
     if _auth_ok(request):
         query_token = request.query_params.get("token")
         if query_token and secrets.compare_digest(query_token, FIN_DATA_TOKEN):
+            secure_cookie = _cookie_secure()
+            if secure_cookie and not _request_is_https(request):
+                return JSONResponse(
+                    {
+                        "error": "https_required",
+                        "detail": (
+                            "Token cookie login requires HTTPS. "
+                            "Use the dashboard proxy or set "
+                            "FIN_DATA_COOKIE_SECURE=0 only for isolated development."
+                        ),
+                    },
+                    status_code=400,
+                )
             response = RedirectResponse(url=path, status_code=302)
             response.set_cookie(
                 key=_COOKIE_NAME,
                 value=FIN_DATA_TOKEN,
                 httponly=True,
-                secure=_cookie_secure(),
+                secure=secure_cookie,
                 samesite="lax",
                 max_age=60 * 60 * 24 * 30,
             )

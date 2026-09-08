@@ -16,13 +16,14 @@ def _request(
     *,
     host: str = "203.0.113.10",
     query_string: bytes = b"",
+    scheme: str = "http",
 ) -> Request:
     return Request(
         {
             "type": "http",
             "asgi": {"version": "3.0"},
             "http_version": "1.1",
-            "scheme": "http",
+            "scheme": scheme,
             "method": "GET",
             "root_path": "",
             "path": path,
@@ -133,18 +134,19 @@ def test_request_stats_ignore_probe_traffic(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("dev_mode", "override", "secure"),
+    ("dev_mode", "override", "scheme", "secure"),
     [
-        (None, None, True),
-        ("1", None, False),
-        ("1", "1", True),
-        (None, "0", False),
+        (None, None, "https", True),
+        ("1", None, "http", False),
+        ("1", "1", "https", True),
+        (None, "0", "http", False),
     ],
 )
 def test_query_token_cookie_secure_policy(
     monkeypatch,
     dev_mode,
     override,
+    scheme,
     secure,
 ):
     from app import http_security
@@ -162,7 +164,11 @@ def test_query_token_cookie_secure_policy(
 
     response = asyncio.run(
         http_security._auth_middleware(
-            _request("/", query_string=b"token=test-token"),
+            _request(
+                "/",
+                query_string=b"token=test-token",
+                scheme=scheme,
+            ),
             should_not_run,
         )
     )
@@ -171,6 +177,66 @@ def test_query_token_cookie_secure_policy(
     assert "httponly" in cookie
     assert "samesite=lax" in cookie
     assert ("; secure" in cookie) is secure
+
+
+def test_secure_cookie_login_rejects_plain_http(monkeypatch):
+    from app import http_security
+
+    monkeypatch.setattr(http_security, "FIN_DATA_TOKEN", "test-token")
+    monkeypatch.delenv("FIN_DATA_DEV", raising=False)
+    monkeypatch.delenv("FIN_DATA_COOKIE_SECURE", raising=False)
+
+    response = asyncio.run(
+        http_security._auth_middleware(
+            _request("/", query_string=b"token=test-token"),
+            lambda _request: None,
+        )
+    )
+
+    assert response.status_code == 400
+    assert response.body
+    assert b"https_required" in response.body
+    assert "set-cookie" not in response.headers
+
+
+def test_https_query_token_cookie_round_trip(monkeypatch):
+    from app import http_security
+
+    monkeypatch.setattr(http_security, "FIN_DATA_TOKEN", "test-token")
+    monkeypatch.delenv("FIN_DATA_DEV", raising=False)
+    monkeypatch.delenv("FIN_DATA_COOKIE_SECURE", raising=False)
+
+    app = FastAPI()
+    http_security.install_http_security(app)
+
+    @app.get("/")
+    def root():
+        return {"ok": True}
+
+    response = TestClient(
+        app,
+        base_url="https://external.example",
+    ).get("/?token=test-token", follow_redirects=True)
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+    assert response.history[0].status_code == 302
+    assert "secure" in response.history[0].headers["set-cookie"].lower()
+
+
+def test_existing_token_file_permissions_are_hardened(monkeypatch, tmp_path):
+    from app import http_security
+
+    token_dir = tmp_path / "token-dir"
+    token_dir.mkdir(mode=0o755)
+    token_file = token_dir / "token"
+    token_file.write_text("existing-token", encoding="utf-8")
+    token_file.chmod(0o644)
+    monkeypatch.setattr(http_security, "_TOKEN_FILE", token_file)
+
+    assert http_security._load_or_create_token() == "existing-token"
+    assert token_file.stat().st_mode & 0o777 == 0o600
+    assert token_dir.stat().st_mode & 0o777 == 0o700
 
 
 def test_localhost_bypasses_token_auth(monkeypatch):

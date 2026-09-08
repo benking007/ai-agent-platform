@@ -11,7 +11,10 @@ VENV_DIR="${FIN_DATA_DIR}/.venv"
 PID_FILE="${FIN_DATA_DIR}/.fin-data.pid"
 LOG_DIR="${FIN_DATA_DIR}/logs"
 LOG_FILE="${LOG_DIR}/uvicorn.log"
-HOST="${FIN_DATA_HOST:-0.0.0.0}"
+# Dashboard (:8001) is the supported browser entry and proxies to this service.
+# Bind loopback by default; explicit FIN_DATA_HOST=0.0.0.0 is required for a
+# separately TLS-terminated external API deployment.
+HOST="${FIN_DATA_HOST:-127.0.0.1}"
 PORT="${FIN_DATA_PORT:-8000}"
 SERVICE_NAME="fin-data"
 
