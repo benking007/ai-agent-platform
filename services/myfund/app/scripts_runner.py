@@ -1936,6 +1936,8 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 automation_artifact_stem(task_name or "任务"),
                 content,
                 "json" if artifact_type == "structured" else "md",
+                task_id=int(task_id),
+                run_id=int(current_run_id),
             )
             output_path = str(artifact["path"])
             output_name = str(artifact["name"])

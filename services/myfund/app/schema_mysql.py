@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS chat_job (
 """
 
 MYSQL_TABLES = [
+    "knowledge_edge",
+    "knowledge_entity",
+    "knowledge_doc",
     "chat_gate_config_audit",
     "chat_gate_config",
     "chat_job",
@@ -750,5 +753,64 @@ CREATE TABLE IF NOT EXISTS chat_gate_config_audit (
     changed_at DATETIME NOT NULL,
     PRIMARY KEY (id),
     KEY idx_chat_gate_audit_key_time (config_key, changed_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS knowledge_doc (
+    id          BIGINT NOT NULL AUTO_INCREMENT,
+    user_id     BIGINT NOT NULL,
+    rel_path    VARCHAR(512) NOT NULL,
+    kind        VARCHAR(16) NOT NULL DEFAULT 'automation',
+    title       TEXT NULL,
+    task_id     BIGINT NULL,
+    run_id      BIGINT NULL,
+    doc_date    VARCHAR(16) NULL,
+    sha256      CHAR(64) NOT NULL,
+    status      VARCHAR(16) NOT NULL DEFAULT 'pending',
+    error       TEXT NULL,
+    entity_count INT NOT NULL DEFAULT 0,
+    created_at  {TS},
+    updated_at  {TS_NULL},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_knowledge_doc_user_path (user_id, rel_path),
+    KEY idx_knowledge_doc_user_task (user_id, task_id),
+    KEY idx_knowledge_doc_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS knowledge_entity (
+    id          BIGINT NOT NULL AUTO_INCREMENT,
+    user_id     BIGINT NOT NULL,
+    entity_type VARCHAR(16) NOT NULL,
+    code        VARCHAR(64) NULL,
+    name        VARCHAR(256) NOT NULL,
+    meta        TEXT NULL,
+    doc_count   INT NOT NULL DEFAULT 0,
+    mention_total INT NOT NULL DEFAULT 0,
+    first_seen  VARCHAR(32) NULL,
+    last_seen   VARCHAR(32) NULL,
+    created_at  {TS},
+    updated_at  {TS_NULL},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_knowledge_entity_user_type_key (user_id, entity_type, code, name),
+    KEY idx_knowledge_entity_user_type (user_id, entity_type),
+    KEY idx_knowledge_entity_user_doc_count (user_id, doc_count)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS knowledge_edge (
+    id          BIGINT NOT NULL AUTO_INCREMENT,
+    user_id     BIGINT NOT NULL,
+    source_id   BIGINT NOT NULL,
+    target_id   BIGINT NOT NULL,
+    source_kind VARCHAR(8) NOT NULL,
+    target_kind VARCHAR(8) NOT NULL,
+    rel_type    VARCHAR(24) NOT NULL,
+    weight      INT NOT NULL DEFAULT 1,
+    doc_ids     TEXT NULL,
+    created_at  {TS},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_knowledge_edge_pair (
+        user_id, source_kind, source_id, target_kind, target_id, rel_type
+    ),
+    KEY idx_knowledge_edge_user_rel (user_id, rel_type),
+    KEY idx_knowledge_edge_user_source (user_id, source_kind, source_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 """

@@ -625,6 +625,65 @@ CREATE TABLE IF NOT EXISTS gold_close_cache (
     updated_at  TEXT,
     PRIMARY KEY (product, trade_date)
 );
+
+CREATE TABLE IF NOT EXISTS knowledge_doc (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL,
+    rel_path     TEXT NOT NULL,
+    kind         TEXT NOT NULL DEFAULT 'automation',
+    title        TEXT,
+    task_id      INTEGER,
+    run_id       INTEGER,
+    doc_date     TEXT,
+    sha256       TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'pending',
+    error        TEXT,
+    entity_count INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at   TEXT,
+    UNIQUE (user_id, rel_path)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_doc_user_task
+    ON knowledge_doc(user_id, task_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_doc_status ON knowledge_doc(status);
+
+CREATE TABLE IF NOT EXISTS knowledge_entity (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       INTEGER NOT NULL,
+    entity_type   TEXT NOT NULL,
+    code          TEXT,
+    name          TEXT NOT NULL,
+    meta          TEXT,
+    doc_count     INTEGER NOT NULL DEFAULT 0,
+    mention_total INTEGER NOT NULL DEFAULT 0,
+    first_seen    TEXT,
+    last_seen     TEXT,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at    TEXT,
+    UNIQUE (user_id, entity_type, code, name)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_entity_user_type
+    ON knowledge_entity(user_id, entity_type);
+CREATE INDEX IF NOT EXISTS idx_knowledge_entity_user_doc_count
+    ON knowledge_entity(user_id, doc_count);
+
+CREATE TABLE IF NOT EXISTS knowledge_edge (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL,
+    source_id   INTEGER NOT NULL,
+    target_id   INTEGER NOT NULL,
+    source_kind TEXT NOT NULL,
+    target_kind TEXT NOT NULL,
+    rel_type    TEXT NOT NULL,
+    weight      INTEGER NOT NULL DEFAULT 1,
+    doc_ids     TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, source_kind, source_id, target_kind, target_id, rel_type)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_edge_user_rel
+    ON knowledge_edge(user_id, rel_type);
+CREATE INDEX IF NOT EXISTS idx_knowledge_edge_user_source
+    ON knowledge_edge(user_id, source_kind, source_id);
 """
 
 _AUTOMATION_RUN_CONFIRM_COLUMNS = {

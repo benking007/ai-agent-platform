@@ -12,9 +12,11 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,6 +27,8 @@ from pydantic import BaseModel, Field
 from . import config
 from .auth import get_artifact_file_user, get_current_user
 from .time_semantics import display_timezone
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/artifacts", tags=["artifacts"])
 
@@ -138,6 +142,52 @@ def _artifact_kind(rel: str) -> str:
     return ANALYSIS_KIND if top_level == ANALYSIS_DIR else AUTOMATION_KIND
 
 
+def _trigger_knowledge_ingest(
+    user_id: int,
+    rel_path: str,
+    abs_path: Path,
+    *,
+    task_id: int | None = None,
+    run_id: int | None = None,
+) -> None:
+    """Run Markdown knowledge extraction without delaying artifact persistence."""
+
+    def worker() -> None:
+        try:
+            # Function-local import keeps the artifact module independent from the
+            # knowledge route/import graph during application startup.
+            from .knowledge import ingest_markdown_doc
+
+            result = ingest_markdown_doc(
+                user_id,
+                rel_path,
+                abs_path,
+                task_id=task_id,
+                run_id=run_id,
+            )
+            if result.get("status") == "failed":
+                logger.warning(
+                    "knowledge ingestion reported failure "
+                    "user_id=%s rel_path=%s error=%s",
+                    user_id,
+                    rel_path,
+                    result.get("error"),
+                )
+        except Exception:
+            logger.warning(
+                "knowledge ingestion trigger failed user_id=%s rel_path=%s",
+                user_id,
+                rel_path,
+                exc_info=True,
+            )
+
+    threading.Thread(
+        target=worker,
+        name=f"knowledge-ingest-{int(user_id)}",
+        daemon=True,
+    ).start()
+
+
 def write_artifact(
     user_id: int,
     name: str,
@@ -145,6 +195,8 @@ def write_artifact(
     ext: str | None = None,
     *,
     relative_dir: str | None = None,
+    task_id: int | None = None,
+    run_id: int | None = None,
 ) -> dict:
     """调度/报告落盘入口。
 
@@ -186,6 +238,25 @@ def write_artifact(
     stat = dest.stat()
     created = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
     rel_path = f"{rel_dir}/{dest.name}" if rel_dir else dest.name
+    if ext_n in {"md", "markdown"}:
+        try:
+            artifacts_root = Path(config.ARTIFACTS_ROOT).expanduser().resolve()
+            resolved_dest = dest.resolve()
+            knowledge_rel_path = resolved_dest.relative_to(artifacts_root).as_posix()
+            _trigger_knowledge_ingest(
+                int(user_id),
+                knowledge_rel_path,
+                resolved_dest,
+                task_id=task_id,
+                run_id=run_id,
+            )
+        except Exception:
+            logger.warning(
+                "knowledge ingestion scheduling failed user_id=%s path=%s",
+                user_id,
+                dest,
+                exc_info=True,
+            )
     return {
         "path": rel_path,
         "name": dest.name,

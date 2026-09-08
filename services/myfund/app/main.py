@@ -43,6 +43,7 @@ from .guides_files import router as guides_files_router
 from .hard_rules import router as hard_rules_router
 from .harness_admin import router as harness_admin_router
 from .index_files import router as index_files_router
+from .knowledge_routes import router as knowledge_router
 from .maintenance import is_maintenance_mode
 from .maintenance import router as maintenance_router
 from .models import router as models_router
@@ -449,6 +450,7 @@ app.include_router(guides_files_router)
 app.include_router(hard_rules_router)
 app.include_router(index_files_router)
 app.include_router(subagent_admin_router)
+app.include_router(knowledge_router)
 
 # ---- 前端静态伺服（无域名/无 nginx 时单端口 8010 直接可用）----
 FRONTEND_DIST = (
