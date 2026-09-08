@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional
 import requests
 
 from clients.aspd_em_client import EmHttpError, em_get
+from core.eastmoney_config import eastmoney_ut_token
 from services.realtime_precious_metals import DATA_URL as HJJ_DATA_URL
 from services.realtime_precious_metals import _parse_js_data
 
@@ -32,7 +33,7 @@ BEIJING_TZ = timezone(timedelta(hours=8))
 
 ULIST_URL = "https://push2.eastmoney.com/api/qt/ulist.np/get"
 SINGLE_URL = "https://push2.eastmoney.com/api/qt/stock/get"
-UT_TOKEN = "fa5fd1943c7b386f172d6893dbfba10b"
+UT_TOKEN = eastmoney_ut_token()
 
 # 批量端点的字段集（SGE 现货 ulist.np 只有 f2/f3/f17 有意义）
 ULIST_FIELDS = "f2,f3,f12,f14,f17"
