@@ -11,15 +11,10 @@ import html
 import ipaddress
 import json
 import logging
-import os
 import re
 import socket
-import sys
 import threading
 import time
-from collections.abc import Awaitable, Callable
-from copy import deepcopy
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -29,6 +24,59 @@ import httpx
 from fastapi import HTTPException
 
 from . import config
+from . import agent_tools_ifund_mcp as _agent_tools_ifund_mcp
+from . import agent_tools_user_data_mcp as _agent_tools_user_data_mcp
+from .agent_tool_helpers import (
+    MAX_CHARS,
+    _await_optional_task,
+    _mcp_schema_for_llm,
+    _mcp_tool_text,
+    _round_nums,
+    _shutdown_stdio_proc,
+    _trim_lists,
+    compact_json,
+)
+from .agent_tool_registry import (
+    TOOL_REGISTRY,
+    ToolSpec,
+    _reg,
+    _runtime_catalog_tool_contract,
+    _schema,
+    _TOOL_ACCESS_METADATA,
+    bind_tool_context_args,
+    invoke_tool,
+    openai_tools,
+)
+from .agent_tools_ifund_mcp import (
+    IFUND_MCP_PREFIX,
+    _IFUND_DESC_HINT,
+    _IFUND_MUTATING_HINT,
+    _ifund_mcp_drain_stderr,
+    _ifund_mcp_env,
+    _ifund_mcp_node,
+    _ifund_mcp_read_loop,
+    _ifund_mcp_rpc,
+    _ifund_mcp_script,
+    _ifund_normalize_args,
+    _ifund_registry_name,
+    _make_ifund_handler,
+    _schedule_ifund_mcp,
+    register_ifund_mcp,
+    shutdown_ifund_mcp,
+)
+from .agent_tools_user_data_mcp import (
+    USER_DATA_MCP_PREFIX,
+    _make_user_data_handler,
+    _schedule_user_data_mcp,
+    _user_data_mcp_drain_stderr,
+    _user_data_mcp_env,
+    _user_data_mcp_python,
+    _user_data_mcp_read_loop,
+    _user_data_mcp_rpc,
+    _user_data_mcp_script,
+    register_user_data_mcp,
+    shutdown_user_data_mcp,
+)
 from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
 from .asset_registry import get_asset_registry
 from .db import get_conn
@@ -60,7 +108,6 @@ from .snapshot import (
     resolve_snapshot_path,
 )
 
-MAX_CHARS = 4000
 GUIDE_MAX_CHARS = 25000
 SKILL_BODY_MAX_CHARS = 20000
 SKILL_LIST_CACHE_TTL = 300.0
@@ -83,205 +130,49 @@ _WEB_SEARCH_STATE_LOCK = threading.Lock()
 _WEB_SEARCH_LAST = 0.0
 _skill_list_cache: tuple[float, list[dict[str, str]]] | None = None
 logger = logging.getLogger(__name__)
-USER_DATA_MCP_PREFIX = ""  # 保持 MCP 原名 watchlist_*；需要隔离时可改成 "user_"
-IFUND_MCP_PREFIX = "ifund_"  # 避免与现有 fund_nav / fund_basic 等撞名
 
-# ---------------------------------------------------------------------------
-# 数据结构
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class ToolSpec:
-    name: str
-    description: str
-    schema: dict
-    handler: Callable[[dict], Awaitable[str]]
-    icon: str = ""
-    access: str = "read"
-    external: bool = False
-    credential_scope: str | None = None
-
-
-TOOL_REGISTRY: dict[str, ToolSpec] = {}
-
-# Capability metadata is part of the registration contract.  Unlisted tools
-# are read-only by default; every state-changing or credentialed surface must
-# opt in here or in its dynamic MCP registration call.
-_TOOL_ACCESS_METADATA: dict[str, dict[str, Any]] = {
-    "memory_save": {"access": "write", "credential_scope": "user"},
-    "ask_user": {"access": "interaction"},
-    "propose_task": {"access": "interaction"},
-    "web_search": {"external": True},
-    "web_fetch": {"external": True},
-    "web_quote": {"external": True},
+_EXTRACTED_MCP_STATE_MODULES = {
+    "_USER_DATA_MCP_LOCK": _agent_tools_user_data_mcp,
+    "_USER_DATA_MCP_RPC_LOCK": _agent_tools_user_data_mcp,
+    "_user_data_mcp_proc": _agent_tools_user_data_mcp,
+    "_user_data_mcp_reader": _agent_tools_user_data_mcp,
+    "_user_data_mcp_stderr": _agent_tools_user_data_mcp,
+    "_user_data_mcp_pending": _agent_tools_user_data_mcp,
+    "_user_data_mcp_next_id": _agent_tools_user_data_mcp,
+    "_user_data_mcp_names": _agent_tools_user_data_mcp,
+    "_user_data_mcp_ready": _agent_tools_user_data_mcp,
+    "_user_data_mcp_scheduled": _agent_tools_user_data_mcp,
+    "_user_data_mcp_task": _agent_tools_user_data_mcp,
+    "_IFUND_MCP_LOCK": _agent_tools_ifund_mcp,
+    "_IFUND_MCP_RPC_LOCK": _agent_tools_ifund_mcp,
+    "_ifund_mcp_proc": _agent_tools_ifund_mcp,
+    "_ifund_mcp_reader": _agent_tools_ifund_mcp,
+    "_ifund_mcp_stderr": _agent_tools_ifund_mcp,
+    "_ifund_mcp_pending": _agent_tools_ifund_mcp,
+    "_ifund_mcp_next_id": _agent_tools_ifund_mcp,
+    "_ifund_mcp_names": _agent_tools_ifund_mcp,
+    "_ifund_mcp_ready": _agent_tools_ifund_mcp,
+    "_ifund_mcp_scheduled": _agent_tools_ifund_mcp,
+    "_ifund_mcp_task": _agent_tools_ifund_mcp,
 }
 
 
-def _runtime_catalog_tool_contract(spec: ToolSpec) -> tuple[str, dict]:
-    """Render catalogue-backed tool help from current generated metadata."""
+def __getattr__(name: str) -> Any:
+    """Keep legacy reads of extracted MCP state on ``app.agent_tools``."""
 
-    schema = deepcopy(spec.schema.get("parameters") or spec.schema)
-    if spec.name not in {"data_index_search", "fin_data_catalog", "fin_data_query"}:
-        return spec.description, schema
-    try:
-        metadata = _fin_data_catalog_runtime_metadata()
-    except (OSError, TypeError, ValueError, json.JSONDecodeError):
-        return spec.description, schema
-    asset_labels = "、".join(
-        str(item.get("label") or item.get("name"))
-        for item in metadata["registered_assets"]
-    )
-    example = metadata["endpoint_example"]
-    example_text = json.dumps(example, ensure_ascii=False, separators=(",", ":"))
-    if spec.name == "data_index_search":
-        maximum = metadata["data_index_search_max_items"]
-        schema["properties"]["limit"]["maximum"] = maximum
-        schema["properties"]["limit"]["description"] = (
-            f"返回条数；上限 {maximum}，未提供时由 handler 使用默认值"
-        )
-        description = (
-            "本地金融数据语义索引检索；按用途、标签、参数和路径动态发现安全 GET 端点。"
-            f"当前目录含 {metadata['semantic_paths']} 条语义端点，单次最多返回 {maximum} 条；"
-            f"asset registry 当前登记对象为 {asset_labels or '无'}。"
-        )
-    elif spec.name == "fin_data_catalog":
-        description = (
-            "fin-data 轻量只读端点目录。"
-            f"当前版本 {metadata['version']}，可查询 GET "
-            f"{metadata['queryable_get_paths']} 条，单次响应预算 "
-            f"{metadata['catalog_response_max_bytes']} 字节。"
-            "无参数返回概览，按 group 或 keyword 展开；目录返回的 GET path 才可交给通用查询。"
-        )
-    else:
-        schema["properties"]["path"]["description"] = (
-            "fin-data 目录返回的精确 GET path；当前目录示例："
-            + str(example.get("path") or "目录暂未提供示例")
-        )
-        schema["properties"]["params"]["description"] = (
-            "查询参数 JSON 对象字符串；当前目录示例：" + example_text
-        )
-        description = (
-            "fin-data 通用只读查询；仅接受当前目录/OpenAPI 成员中的 GET。"
-            "先用专用工具，覆盖不到时先检索目录并照目录返回的 path/params 调用。"
-        )
-    return description, schema
+    module = _EXTRACTED_MCP_STATE_MODULES.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(module, name)
 
 
-def openai_tools() -> list[dict]:
-    """openai chat.completions tools= 数组（P2b 使用）。"""
-    _schedule_user_data_mcp()
-    _schedule_ifund_mcp()
-    out = []
-    for spec in list(TOOL_REGISTRY.values()):
-        description, parameters = _runtime_catalog_tool_contract(spec)
-        out.append(
-            {
-                "type": "function",
-                "function": {
-                    "name": spec.name,
-                    "description": description,
-                    "parameters": parameters,
-                },
-            }
-        )
-    return out
-
-
-async def invoke_tool(
-    name: str,
-    arguments: dict | None = None,
-    *,
-    context: dict | None = None,
-) -> str:
-    """按名称调用工具；缺工具 / 异常一律返回友好文本，不抛给上层。
-
-    context.user_id 会写入 args['_user_id']，供 memory_* / watchlist_* 读取；其它 handler 忽略。
-    """
-    spec = TOOL_REGISTRY.get(name)
-    if spec is None:
-        return f"未知工具: {name}"
-    args = bind_tool_context_args(name, arguments, context)
-    try:
-        return await asyncio.wait_for(
-            spec.handler(args),
-            timeout=max(0.1, float(config.CHAT_TOOL_TIMEOUT_SEC)),
-        )
-    except asyncio.TimeoutError:
-        return f"工具执行超时（{config.CHAT_TOOL_TIMEOUT_SEC:g}s）"
-    except NotImplementedError as exc:
-        return str(exc) or f"TODO: {name} 将在 P2b 接入数据源，当前未实现。"
-    except Exception as exc:  # noqa: BLE001 - 工具层不得把异常冒泡给 runtime
-        return f"工具执行失败: {exc}"
-
-
-def bind_tool_context_args(
-    name: str,
-    arguments: dict | None,
-    context: dict | None,
-) -> dict:
-    """Drop model-supplied private keys, then overlay trusted runtime context."""
-    source = arguments if isinstance(arguments, dict) else {}
-    ctx = context if isinstance(context, dict) else {}
-    # Policy-bearing keys are trusted-context-only.  Other legacy private keys
-    # remain available to context-free internal callers, but a real runtime
-    # context still replaces the entire private namespace.
-    policy_private = {"_agent_role", "_automation_tool_groups", "_automation_config"}
-    args = {
-        str(key): value
-        for key, value in source.items()
-        if (
-            not str(key).startswith("_")
-            or (not ctx and str(key) not in policy_private)
-        )
-    }
-    if ctx.get("user_id") is not None:
-        args["_user_id"] = ctx["user_id"]
-    if ctx.get("task_id") is not None:
-        args["_task_id"] = ctx["task_id"]
-    if ctx.get("run_id") is not None:
-        args["_run_id"] = ctx["run_id"]
-    if ctx.get("_run_workspace"):
-        args["_run_workspace"] = ctx["_run_workspace"]
-    if ctx.get("_orchestration_context"):
-        args["_orchestration_context"] = True
-    role = str(ctx.get("_agent_role") or "").strip().lower()
-    if role:
-        args["_agent_role"] = role
-    if role in {"automation_child", "automation_parent", "executor"}:
-        automation_config = ctx.get("_automation_config")
-        if isinstance(automation_config, dict):
-            tool_groups = automation_config.get("tool_groups")
-            if isinstance(tool_groups, dict):
-                args["_automation_tool_groups"] = dict(tool_groups)
-    if (
-        name == "read_child_result"
-        and ctx.get("_parent_run_workspace")
-        and role != "automation_child"
-    ):
-        args["_parent_run_workspace"] = ctx["_parent_run_workspace"]
-    if name == "dispatch_subagent" and ctx:
-        # The model cannot supply this private reference: all model-provided
-        # underscore keys were removed above.  The handler receives the live
-        # parent context so budget, identity and trace sinks stay correlated.
-        args["_dispatch_context"] = ctx
-    return args
+def __dir__() -> list[str]:
+    return sorted({*globals(), *_EXTRACTED_MCP_STATE_MODULES})
 
 
 # ---------------------------------------------------------------------------
 # 通用：参数 / 压缩 / 上游调用
 # ---------------------------------------------------------------------------
-
-
-def _schema(properties: dict, required: list[str] | None = None) -> dict:
-    params: dict[str, Any] = {
-        "type": "object",
-        "properties": properties,
-        "additionalProperties": False,
-    }
-    if required:
-        params["required"] = required
-    return {"type": "function", "parameters": params}
 
 
 def _str(args: dict, key: str, default: str = "") -> str:
@@ -304,45 +195,6 @@ def _int(args: dict, key: str, default: int, lo: int, hi: int) -> int | str:
 
 def _err(msg: str) -> str:
     return msg
-
-
-def _round_nums(obj: Any) -> Any:
-    if isinstance(obj, bool) or obj is None:
-        return obj
-    if isinstance(obj, float):
-        if obj != obj or obj in (float("inf"), float("-inf")):
-            return None
-        return round(obj, 6)
-    if isinstance(obj, dict):
-        return {k: _round_nums(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_round_nums(v) for v in obj]
-    return obj
-
-
-def _trim_lists(obj: Any, max_rows: int) -> Any:
-    if isinstance(obj, dict):
-        out = {}
-        for k, v in obj.items():
-            if isinstance(v, list) and len(v) > max_rows:
-                out[k] = [_trim_lists(x, max_rows) for x in v[:max_rows]]
-                out[f"_{k}_omitted"] = len(v) - max_rows
-            else:
-                out[k] = _trim_lists(v, max_rows)
-        return out
-    if isinstance(obj, list) and len(obj) > max_rows:
-        return [_trim_lists(x, max_rows) for x in obj[:max_rows]]
-    return obj
-
-
-def compact_json(obj: Any, *, max_rows: int = 24) -> str:
-    """压缩 JSON 文本：数值截断、列表封顶、总长 ≤ 4000。"""
-    payload = _round_nums(_trim_lists(obj, max_rows))
-    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    if len(text) <= MAX_CHARS:
-        return text
-    note = f"…(已截断，原长{len(text)})"
-    return text[: MAX_CHARS - len(note)] + note
 
 
 _KLINE_QUERY_PATH_RE = re.compile(
@@ -2474,690 +2326,6 @@ async def _h_web_fetch(args: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 用户自选数据 MCP 桥（stdio JSON-RPC，失败不影响其它工具）
-# ---------------------------------------------------------------------------
-
-_USER_DATA_MCP_LOCK = asyncio.Lock()
-_USER_DATA_MCP_RPC_LOCK = asyncio.Lock()
-_user_data_mcp_proc: asyncio.subprocess.Process | None = None
-_user_data_mcp_reader: asyncio.Task | None = None
-_user_data_mcp_stderr: asyncio.Task | None = None
-_user_data_mcp_pending: dict[int, asyncio.Future] = {}
-_user_data_mcp_next_id = 0
-_user_data_mcp_names: list[str] = []
-_user_data_mcp_ready = False
-_user_data_mcp_scheduled = False
-_user_data_mcp_task: asyncio.Task | None = None
-
-
-def _user_data_mcp_python() -> str:
-    venv_py = config.SERVICE_DIR / ".venv" / "bin" / "python"
-    if venv_py.is_file():
-        return str(venv_py)
-    return sys.executable
-
-
-def _user_data_mcp_script() -> Path:
-    return config.SERVICE_DIR / "scripts" / "user_data_mcp.py"
-
-
-def _user_data_mcp_env(db_path: str | None = None) -> dict[str, str]:
-    env = os.environ.copy()
-    if db_path:
-        env["MYFUND_USERDATA_DB"] = db_path
-        # 显式 sqlite 文件（单测隔离）时强制走 sqlite 只读 URI，避免继承 mysql
-        env["DB_ENGINE"] = "sqlite"
-    elif not (env.get("MYFUND_USERDATA_DB") or "").strip():
-        env["MYFUND_USERDATA_DB"] = str(config.DB_PATH)
-    return env
-
-
-async def _await_optional_task(task: asyncio.Task | None) -> None:
-    """等待后台 register 结束；若当前协程就是该 task 则跳过，避免自等死锁。"""
-    if task is None or task.done():
-        return
-    if task is asyncio.current_task():
-        return
-    try:
-        await asyncio.wait_for(asyncio.shield(task), timeout=8)
-    except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
-        if not task.done():
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-
-
-async def _shutdown_stdio_proc(proc: asyncio.subprocess.Process | None) -> None:
-    """terminate/kill 并 wait，避免 Event loop is closed 时残留子进程。"""
-    if proc is None:
-        return
-    try:
-        if proc.returncode is None:
-            proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=3)
-            except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
-    except ProcessLookupError:
-        pass
-    except Exception:
-        logger.debug("MCP subprocess shutdown failed", exc_info=True)
-
-
-def _schedule_user_data_mcp() -> None:
-    """不阻塞：若已有事件循环则后台注册；import 期无循环则跳过。"""
-    global _user_data_mcp_scheduled, _user_data_mcp_task
-    if _user_data_mcp_ready or _user_data_mcp_scheduled:
-        return
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    _user_data_mcp_scheduled = True
-    _user_data_mcp_task = loop.create_task(register_user_data_mcp())
-
-
-def _mcp_schema_for_llm(input_schema: dict | None) -> dict:
-    """对 LLM 隐藏 user_id（由会话 _user_id 注入，防止越权查询他人数据）。"""
-    src = input_schema if isinstance(input_schema, dict) else {}
-    props = dict(src.get("properties") or {})
-    props.pop("user_id", None)
-    required = [k for k in (src.get("required") or []) if k != "user_id"]
-    return _schema(props, required or None)
-
-
-def _mcp_tool_text(result: Any) -> str:
-    if isinstance(result, dict):
-        if "error" in result and "content" not in result:
-            err = result.get("error")
-            if isinstance(err, dict):
-                return json.dumps(
-                    {"error": err.get("message") or "MCP 调用失败"},
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-            return json.dumps(
-                {"error": str(err or "MCP 调用失败")},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-        content = result.get("content")
-        if isinstance(content, list) and content:
-            first = content[0]
-            if isinstance(first, dict) and first.get("text") is not None:
-                return str(first["text"])
-        return compact_json(result, max_rows=40)
-    return str(result or "")
-
-
-async def _user_data_mcp_read_loop(proc: asyncio.subprocess.Process) -> None:
-    assert proc.stdout is not None
-    try:
-        while True:
-            line = await proc.stdout.readline()
-            if not line:
-                break
-            try:
-                msg = json.loads(line.decode("utf-8", errors="replace"))
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(msg, dict) or "id" not in msg:
-                continue
-            try:
-                msg_id = int(msg["id"])
-            except (TypeError, ValueError):
-                continue
-            fut = _user_data_mcp_pending.pop(msg_id, None)
-            if fut is None or fut.done():
-                continue
-            if "error" in msg:
-                fut.set_result({"error": msg.get("error")})
-            else:
-                fut.set_result(msg.get("result"))
-    except Exception:
-        logger.debug("user-data MCP reader stopped", exc_info=True)
-    finally:
-        for fut in list(_user_data_mcp_pending.values()):
-            if not fut.done():
-                fut.set_result({"error": {"message": "用户自选数据通道已关闭"}})
-        _user_data_mcp_pending.clear()
-
-
-async def _user_data_mcp_drain_stderr(proc: asyncio.subprocess.Process) -> None:
-    if proc.stderr is None:
-        return
-    try:
-        while True:
-            line = await proc.stderr.readline()
-            if not line:
-                break
-            logger.debug(
-                "user-data-mcp: %s",
-                line.decode("utf-8", errors="replace").rstrip(),
-            )
-    except Exception:
-        return
-
-
-async def _user_data_mcp_rpc(
-    method: str,
-    params: dict | None = None,
-) -> Any:
-    global _user_data_mcp_next_id
-    proc = _user_data_mcp_proc
-    if proc is None or proc.stdin is None or proc.returncode is not None:
-        return {"error": {"message": "用户自选数据暂不可用（MCP 未就绪）"}}
-    async with _USER_DATA_MCP_RPC_LOCK:
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future = loop.create_future()
-        _user_data_mcp_next_id += 1
-        msg_id = _user_data_mcp_next_id
-        _user_data_mcp_pending[msg_id] = fut
-        payload = {
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "method": method,
-            "params": params or {},
-        }
-        try:
-            proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-            await proc.stdin.drain()
-            return await fut
-        except asyncio.CancelledError:
-            _user_data_mcp_pending.pop(msg_id, None)
-            raise
-        except Exception as exc:  # noqa: BLE001
-            _user_data_mcp_pending.pop(msg_id, None)
-            return {"error": {"message": f"用户自选数据调用失败: {exc}"}}
-
-
-def _make_user_data_handler(mcp_name: str) -> Callable[[dict], Awaitable[str]]:
-    async def _handler(args: dict) -> str:
-        ready = await register_user_data_mcp()
-        if not ready:
-            return json.dumps(
-                {"error": "用户自选数据暂不可用（MCP 未就绪），请稍后重试。"},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-        payload = {
-            k: v
-            for k, v in (args or {}).items()
-            if k and not str(k).startswith("_")
-        }
-        # 只认会话注入的 _user_id；无上下文则拒绝，不回退模型传入的 user_id。
-        injected = (args or {}).get("_user_id")
-        if injected in (None, ""):
-            return json.dumps(
-                {"error": "缺少用户上下文"},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-        payload["user_id"] = injected
-        result = await _user_data_mcp_rpc(
-            "tools/call",
-            {"name": mcp_name, "arguments": payload},
-        )
-        return _mcp_tool_text(result)
-
-    return _handler
-
-
-async def shutdown_user_data_mcp() -> None:
-    """关闭 stdio 子进程；测试可重复调用。失败静默。"""
-    global _user_data_mcp_proc, _user_data_mcp_reader, _user_data_mcp_stderr
-    global _user_data_mcp_ready, _user_data_mcp_scheduled, _user_data_mcp_next_id
-    global _user_data_mcp_task
-    sched = _user_data_mcp_task
-    _user_data_mcp_task = None
-    await _await_optional_task(sched)
-    proc = _user_data_mcp_proc
-    _user_data_mcp_proc = None
-    _user_data_mcp_ready = False
-    _user_data_mcp_scheduled = False
-    _user_data_mcp_next_id = 0
-    for name in _user_data_mcp_names:
-        TOOL_REGISTRY.pop(name, None)
-    _user_data_mcp_names.clear()
-    for fut in list(_user_data_mcp_pending.values()):
-        if not fut.done():
-            fut.set_result({"error": {"message": "用户自选数据通道已关闭"}})
-    _user_data_mcp_pending.clear()
-    for task in (_user_data_mcp_reader, _user_data_mcp_stderr):
-        if task is not None and not task.done():
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-    _user_data_mcp_reader = None
-    _user_data_mcp_stderr = None
-    await _shutdown_stdio_proc(proc)
-
-
-async def register_user_data_mcp(*, db_path: str | None = None) -> bool:
-    """拉起 scripts/user_data_mcp.py，initialize → tools/list → 动态 _reg。
-
-    进程内只 spawn 一次；失败返回 False，绝不影响其它工具。
-    """
-    global _user_data_mcp_proc, _user_data_mcp_reader, _user_data_mcp_stderr
-    global _user_data_mcp_ready
-    try:
-        async with _USER_DATA_MCP_LOCK:
-            proc = _user_data_mcp_proc
-            if (
-                _user_data_mcp_ready
-                and proc is not None
-                and proc.returncode is None
-                and _user_data_mcp_names
-            ):
-                return True
-            if proc is not None:
-                await shutdown_user_data_mcp()
-
-            script = _user_data_mcp_script()
-            if not script.is_file():
-                logger.warning("user-data MCP script missing: %s", script)
-                return False
-            spawned = await asyncio.create_subprocess_exec(
-                _user_data_mcp_python(),
-                str(script),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(config.SERVICE_DIR),
-                env=_user_data_mcp_env(db_path),
-            )
-            _user_data_mcp_proc = spawned
-            _user_data_mcp_reader = asyncio.create_task(
-                _user_data_mcp_read_loop(spawned)
-            )
-            _user_data_mcp_stderr = asyncio.create_task(
-                _user_data_mcp_drain_stderr(spawned)
-            )
-            init = await _user_data_mcp_rpc(
-                "initialize",
-                {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "myfund-agent", "version": "0.1"},
-                },
-            )
-            if not isinstance(init, dict) or init.get("error"):
-                logger.warning("user-data MCP initialize failed: %s", init)
-                await shutdown_user_data_mcp()
-                return False
-            listed = await _user_data_mcp_rpc("tools/list", {})
-            tools = listed.get("tools") if isinstance(listed, dict) else None
-            if not isinstance(tools, list) or not tools:
-                logger.warning("user-data MCP tools/list empty: %s", listed)
-                await shutdown_user_data_mcp()
-                return False
-            for tool in tools:
-                if not isinstance(tool, dict):
-                    continue
-                raw_name = str(tool.get("name") or "").strip()
-                if not raw_name:
-                    continue
-                name = f"{USER_DATA_MCP_PREFIX}{raw_name}"
-                desc = str(tool.get("description") or "").strip()
-                if "用户自选数据" not in desc:
-                    desc = f"用户自选数据：{desc}" if desc else "用户自选数据"
-                _reg(
-                    name,
-                    desc,
-                    _mcp_schema_for_llm(tool.get("inputSchema")),
-                    _make_user_data_handler(raw_name),
-                    "📌",
-                    credential_scope="user",
-                )
-                if name not in _user_data_mcp_names:
-                    _user_data_mcp_names.append(name)
-            _user_data_mcp_ready = bool(_user_data_mcp_names)
-            return _user_data_mcp_ready
-    except Exception:
-        logger.exception("user-data MCP register failed")
-        try:
-            await shutdown_user_data_mcp()
-        except Exception:
-            pass
-        return False
-
-
-# ---------------------------------------------------------------------------
-# iFund MCP 桥（stdio JSON-RPC，失败不影响其它工具）
-# ---------------------------------------------------------------------------
-
-_IFUND_MCP_LOCK = asyncio.Lock()
-_IFUND_MCP_RPC_LOCK = asyncio.Lock()
-_ifund_mcp_proc: asyncio.subprocess.Process | None = None
-_ifund_mcp_reader: asyncio.Task | None = None
-_ifund_mcp_stderr: asyncio.Task | None = None
-_ifund_mcp_pending: dict[int, asyncio.Future] = {}
-_ifund_mcp_next_id = 0
-_ifund_mcp_names: list[str] = []
-_ifund_mcp_ready = False
-_ifund_mcp_scheduled = False
-_ifund_mcp_task: asyncio.Task | None = None
-_IFUND_DESC_HINT = (
-    "本地 iFund 基金数据（免 Tushare 频控），基金查询优先用本组"
-)
-_IFUND_MUTATING_HINT = (
-    "非只读：会写入 fund_ai_analysis；自动化 executor/child 不可用"
-)
-
-
-def _ifund_mcp_node() -> str:
-    return "node"
-
-
-def _ifund_mcp_script() -> Path:
-    return config.SERVICE_DIR / "scripts" / "ifund_mcp.mjs"
-
-
-def _ifund_mcp_env() -> dict[str, str]:
-    env = os.environ.copy()
-    if not (env.get("IFUND_BASE_URL") or "").strip():
-        env["IFUND_BASE_URL"] = "http://127.0.0.1:8003"
-    return env
-
-
-def _ifund_registry_name(raw_name: str) -> str:
-    """MCP 原名 → TOOL_REGISTRY 名。
-
-    fund_* → ifund_*（避开现有 fund_nav）；已带 ifund_ 不再叠前缀；
-    其余（如 trade_calendar）加 ifund_。
-    """
-    name = str(raw_name or "").strip()
-    if not name:
-        return ""
-    if name.startswith(IFUND_MCP_PREFIX):
-        return name
-    if name.startswith("fund_"):
-        return f"{IFUND_MCP_PREFIX}{name[len('fund_'):]}"
-    return f"{IFUND_MCP_PREFIX}{name}"
-
-
-def _ifund_normalize_args(args: dict | None) -> dict:
-    """透传参数；兼容 Tushare 风格 ts_code / symbol → iFund 的 code。"""
-    payload = {
-        k: v
-        for k, v in (args or {}).items()
-        if k and not str(k).startswith("_")
-    }
-    if not str(payload.get("code") or "").strip():
-        raw = str(payload.get("ts_code") or payload.get("symbol") or "").strip()
-        if raw:
-            payload["code"] = raw.split(".")[0]
-    return payload
-
-
-def _schedule_ifund_mcp() -> None:
-    """不阻塞：若已有事件循环则后台注册；import 期无循环则跳过。"""
-    global _ifund_mcp_scheduled, _ifund_mcp_task
-    if _ifund_mcp_ready or _ifund_mcp_scheduled:
-        return
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    _ifund_mcp_scheduled = True
-    _ifund_mcp_task = loop.create_task(register_ifund_mcp())
-
-
-async def _ifund_mcp_read_loop(proc: asyncio.subprocess.Process) -> None:
-    assert proc.stdout is not None
-    try:
-        while True:
-            line = await proc.stdout.readline()
-            if not line:
-                break
-            try:
-                msg = json.loads(line.decode("utf-8", errors="replace"))
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(msg, dict) or "id" not in msg:
-                continue
-            try:
-                msg_id = int(msg["id"])
-            except (TypeError, ValueError):
-                continue
-            fut = _ifund_mcp_pending.pop(msg_id, None)
-            if fut is None or fut.done():
-                continue
-            if "error" in msg:
-                fut.set_result({"error": msg.get("error")})
-            else:
-                fut.set_result(msg.get("result"))
-    except Exception:
-        logger.debug("ifund MCP reader stopped", exc_info=True)
-    finally:
-        for fut in list(_ifund_mcp_pending.values()):
-            if not fut.done():
-                fut.set_result({"error": {"message": "iFund 数据通道已关闭"}})
-        _ifund_mcp_pending.clear()
-
-
-async def _ifund_mcp_drain_stderr(proc: asyncio.subprocess.Process) -> None:
-    if proc.stderr is None:
-        return
-    try:
-        while True:
-            line = await proc.stderr.readline()
-            if not line:
-                break
-            logger.debug(
-                "ifund-mcp: %s",
-                line.decode("utf-8", errors="replace").rstrip(),
-            )
-    except Exception:
-        return
-
-
-async def _ifund_mcp_rpc(
-    method: str,
-    params: dict | None = None,
-) -> Any:
-    global _ifund_mcp_next_id
-    proc = _ifund_mcp_proc
-    if proc is None or proc.stdin is None or proc.returncode is not None:
-        return {"error": {"message": "iFund 数据暂不可用（MCP 未就绪）"}}
-    async with _IFUND_MCP_RPC_LOCK:
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future = loop.create_future()
-        _ifund_mcp_next_id += 1
-        msg_id = _ifund_mcp_next_id
-        _ifund_mcp_pending[msg_id] = fut
-        payload = {
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "method": method,
-            "params": params or {},
-        }
-        try:
-            proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-            await proc.stdin.drain()
-            return await fut
-        except asyncio.CancelledError:
-            _ifund_mcp_pending.pop(msg_id, None)
-            raise
-        except Exception as exc:  # noqa: BLE001
-            _ifund_mcp_pending.pop(msg_id, None)
-            return {"error": {"message": f"iFund 数据调用失败: {exc}"}}
-
-
-def _make_ifund_handler(mcp_name: str) -> Callable[[dict], Awaitable[str]]:
-    async def _handler(args: dict) -> str:
-        role = str(args.get("_agent_role") or "").strip().lower()
-        if mcp_name == "fund_ai_analyze" and role in {
-            "automation_child",
-            "executor",
-        }:
-            return compact_json(
-                {
-                    "ok": False,
-                    "error": "ifund_non_readonly_automation_denied",
-                    "status": 403,
-                    "message": _IFUND_MUTATING_HINT,
-                }
-            )
-        ready = await register_ifund_mcp()
-        if not ready:
-            return json.dumps(
-                {"error": "iFund 数据暂不可用（MCP 未就绪），请稍后重试。"},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-        result = await _ifund_mcp_rpc(
-            "tools/call",
-            {"name": mcp_name, "arguments": _ifund_normalize_args(args)},
-        )
-        return _mcp_tool_text(result)
-
-    return _handler
-
-
-async def shutdown_ifund_mcp() -> None:
-    """关闭 iFund stdio 子进程；测试可重复调用。失败静默。"""
-    global _ifund_mcp_proc, _ifund_mcp_reader, _ifund_mcp_stderr
-    global _ifund_mcp_ready, _ifund_mcp_scheduled, _ifund_mcp_next_id
-    global _ifund_mcp_task
-    sched = _ifund_mcp_task
-    _ifund_mcp_task = None
-    await _await_optional_task(sched)
-    proc = _ifund_mcp_proc
-    _ifund_mcp_proc = None
-    _ifund_mcp_ready = False
-    _ifund_mcp_scheduled = False
-    _ifund_mcp_next_id = 0
-    for name in _ifund_mcp_names:
-        TOOL_REGISTRY.pop(name, None)
-    _ifund_mcp_names.clear()
-    for fut in list(_ifund_mcp_pending.values()):
-        if not fut.done():
-            fut.set_result({"error": {"message": "iFund 数据通道已关闭"}})
-    _ifund_mcp_pending.clear()
-    for task in (_ifund_mcp_reader, _ifund_mcp_stderr):
-        if task is not None and not task.done():
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-    _ifund_mcp_reader = None
-    _ifund_mcp_stderr = None
-    await _shutdown_stdio_proc(proc)
-
-
-async def register_ifund_mcp() -> bool:
-    """拉起 scripts/ifund_mcp.mjs，initialize → tools/list → 动态 _reg。
-
-    工具名统一加 ifund_ 前缀，绝不覆盖已有工具。进程内只 spawn 一次；
-    失败返回 False，绝不影响其它工具。
-    """
-    global _ifund_mcp_proc, _ifund_mcp_reader, _ifund_mcp_stderr
-    global _ifund_mcp_ready
-    try:
-        async with _IFUND_MCP_LOCK:
-            proc = _ifund_mcp_proc
-            if (
-                _ifund_mcp_ready
-                and proc is not None
-                and proc.returncode is None
-                and _ifund_mcp_names
-            ):
-                return True
-            if proc is not None:
-                await shutdown_ifund_mcp()
-
-            script = _ifund_mcp_script()
-            if not script.is_file():
-                logger.warning("ifund MCP script missing: %s", script)
-                return False
-            spawned = await asyncio.create_subprocess_exec(
-                _ifund_mcp_node(),
-                str(script),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(config.SERVICE_DIR),
-                env=_ifund_mcp_env(),
-            )
-            _ifund_mcp_proc = spawned
-            _ifund_mcp_reader = asyncio.create_task(_ifund_mcp_read_loop(spawned))
-            _ifund_mcp_stderr = asyncio.create_task(
-                _ifund_mcp_drain_stderr(spawned)
-            )
-            init = await _ifund_mcp_rpc(
-                "initialize",
-                {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "myfund-agent", "version": "0.1"},
-                },
-            )
-            if not isinstance(init, dict) or init.get("error"):
-                logger.warning("ifund MCP initialize failed: %s", init)
-                await shutdown_ifund_mcp()
-                return False
-            listed = await _ifund_mcp_rpc("tools/list", {})
-            tools = listed.get("tools") if isinstance(listed, dict) else None
-            if not isinstance(tools, list) or not tools:
-                logger.warning("ifund MCP tools/list empty: %s", listed)
-                await shutdown_ifund_mcp()
-                return False
-            for tool in tools:
-                if not isinstance(tool, dict):
-                    continue
-                raw_name = str(tool.get("name") or "").strip()
-                if not raw_name:
-                    continue
-                name = _ifund_registry_name(raw_name)
-                if not name:
-                    continue
-                if name in TOOL_REGISTRY and name not in _ifund_mcp_names:
-                    logger.warning(
-                        "ifund MCP skip name conflict (keep existing): %s <- %s",
-                        name,
-                        raw_name,
-                    )
-                    continue
-                desc = str(tool.get("description") or "").strip()
-                if raw_name == "fund_ai_analyze" and _IFUND_MUTATING_HINT not in desc:
-                    desc = (
-                        f"{_IFUND_MUTATING_HINT}。{desc}"
-                        if desc
-                        else _IFUND_MUTATING_HINT
-                    )
-                elif _IFUND_DESC_HINT not in desc:
-                    desc = f"{_IFUND_DESC_HINT}。{desc}" if desc else _IFUND_DESC_HINT
-                _reg(
-                    name,
-                    desc,
-                    _mcp_schema_for_llm(tool.get("inputSchema")),
-                    _make_ifund_handler(raw_name),
-                    "🏦",
-                    access="write" if raw_name == "fund_ai_analyze" else "read",
-                    external=True,
-                    credential_scope="ifund",
-                )
-                if name not in _ifund_mcp_names:
-                    _ifund_mcp_names.append(name)
-            _ifund_mcp_ready = bool(_ifund_mcp_names)
-            return _ifund_mcp_ready
-    except Exception:
-        logger.exception("ifund MCP register failed")
-        try:
-            await shutdown_ifund_mcp()
-        except Exception:
-            pass
-        return False
-
-
-# ---------------------------------------------------------------------------
 # 注册
 # ---------------------------------------------------------------------------
 
@@ -3166,37 +2334,6 @@ _GUIDE_TOOL_NAMES = [item["name"] for item in _GUIDE_TOOL_CATALOG]
 _GUIDE_TOOL_DESCRIPTION = " / ".join(
     f"{item['name']} {item['label']}" for item in _GUIDE_TOOL_CATALOG
 )
-
-
-def _reg(
-    name: str,
-    description: str,
-    schema: dict,
-    handler: Callable[[dict], Awaitable[str]],
-    icon: str = "",
-    *,
-    access: str | None = None,
-    external: bool | None = None,
-    credential_scope: str | None = None,
-) -> None:
-    metadata = _TOOL_ACCESS_METADATA.get(name, {})
-    resolved_access = str(access or metadata.get("access") or "read")
-    if resolved_access not in {"read", "write", "interaction"}:
-        raise ValueError(f"invalid tool access metadata: {name}={resolved_access}")
-    TOOL_REGISTRY[name] = ToolSpec(
-        name=name,
-        description=description,
-        schema=schema,
-        handler=handler,
-        icon=icon,
-        access=resolved_access,
-        external=bool(metadata.get("external") if external is None else external),
-        credential_scope=(
-            credential_scope
-            if credential_scope is not None
-            else metadata.get("credential_scope")
-        ),
-    )
 
 
 async def _h_dispatch_subagent(args: dict) -> str:
