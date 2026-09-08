@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config
+from .assignment_contract import assignment_stage_value
 from .agent_harness import read_agent_run_context
 from .agent_prompts import (
     WATCHLIST_RESOLUTION_RULE,
@@ -551,6 +552,7 @@ def _normalize_chat_plan(
             },
             "budget": dict(allocation.child),
         }
+        task.update(assignment_stage_value(item))
         normalized.append(task)
     if not normalized:
         raise ValueError("planner 未生成可执行任务")

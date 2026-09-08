@@ -9,6 +9,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from .assignment_contract import assignment_stage_value
 from .automation_policy import (
     AUTOMATION_CHILD_TOOLS,
     is_news_dimension,
@@ -545,6 +546,7 @@ def _normalize_assignment(raw: Mapping[str, Any], round_no: int, index: int) -> 
         "target_gap_ids": gap_ids,
         "suggested_tools": suggested,
     }
+    item.update(assignment_stage_value(raw))
     item["scope_hash"] = task_scope_hash(item)
     return item
 
