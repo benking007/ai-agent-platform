@@ -78,6 +78,10 @@ def register_routers(app: FastAPI) -> bool:
 
     app.include_router(realtime_router)
 
+    from routes.screen_routes import router as screen_router
+
+    app.include_router(screen_router)
+
     from routes.api_routes import router as sources_router
 
     app.include_router(sources_router)
