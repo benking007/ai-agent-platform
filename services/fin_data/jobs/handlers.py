@@ -7,7 +7,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import threading
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -17,6 +16,13 @@ from clients.tushare_client_pool import TushareSkillUnavailable
 from clients.tushare_client_pool import call as tushare_call
 from core.db_connection import get_connection
 from core.symbol_utils import SymbolError, parse_ts_code
+from jobs.bounded_call import call_with_timeout as _bounded_call_with_timeout
+from core.job_errors import (
+    JobRateLimitError,
+    PermanentJobError,
+    RetryableJobError,
+    is_retryable_job_error,
+)
 from jobs.job_manager import JobContext
 from jobs.rate_limit import (
     is_permanent,
@@ -480,17 +486,23 @@ def _tushare_with_retry(ctx: JobContext, api_name: str, **kwargs: Any) -> Any:
         if waited > 0:
             if waited > 30:
                 ctx.log(f"跳过 {api_name} 长等待 {waited:.0f}s，改走兜底", "WARN")
-                raise TushareSkillUnavailable(f"{api_name} paced {waited:.0f}s; use fallback")
+                raise JobRateLimitError(
+                    f"{api_name} paced {waited:.0f}s; use fallback"
+                )
             ctx.log(f"限频等待 {api_name} sleep={waited:.1f}s", "WARN")
             ctx.heartbeat()
         try:
             return tushare_call(api_name, ttl=0, **kwargs)
         except Exception as ex:  # noqa: BLE001
             if is_permanent(ex):
-                raise
-            if is_rate_limit(ex) or isinstance(ex, TushareSkillUnavailable):
+                raise PermanentJobError(str(ex)) from ex
+            cause = ex.__cause__ or ex.__context__
+            transient_cause = (
+                cause is not None and is_retryable_job_error(cause)
+            )
+            if is_rate_limit(ex) or transient_cause:
                 if hard_limit or attempt >= max_retry:
-                    raise
+                    raise JobRateLimitError(str(ex)) from ex
                 event = record_global_rate_limit(api_name, attempt, ex)
                 sleep_s = float(event["backoff_s"])
                 ctx.log(
@@ -503,8 +515,10 @@ def _tushare_with_retry(ctx: JobContext, api_name: str, **kwargs: Any) -> Any:
                 attempt += 1
                 ctx.heartbeat()
                 if ctx.should_yield():
-                    raise
+                    raise JobRateLimitError(str(ex)) from ex
                 continue
+            if isinstance(ex, TushareSkillUnavailable):
+                raise PermanentJobError(str(ex)) from ex
             raise
 
 
@@ -534,23 +548,21 @@ def _recs_from_ohlc(symbol: str, rows: list[dict]) -> list[dict]:
 
 
 def _call_with_timeout(fn: Callable[..., Any], timeout_s: float, *args: Any) -> Any:
-    """在工作线程里跑阻塞 IO，超时则放弃（不杀线程，只不再等待）。"""
-    box: dict[str, Any] = {}
+    """等待阻塞兜底调用；超时线程总量由共享 capacity gate 严格限制。"""
 
-    def _run() -> None:
-        try:
-            box["ok"] = fn(*args)
-        except Exception as ex:  # noqa: BLE001
-            box["err"] = ex
+    return _bounded_call_with_timeout(fn, timeout_s, *args)
 
-    t = threading.Thread(target=_run, name="fin-job-timeout", daemon=True)
-    t.start()
-    t.join(timeout_s)
-    if t.is_alive():
-        raise TimeoutError(f"{getattr(fn, '__name__', fn)} timeout {timeout_s:.0f}s")
-    if "err" in box:
-        raise box["err"]
-    return box.get("ok")
+
+def _raise_retryable_report_failures(report: dict[str, Any], label: str) -> None:
+    retryable_count = sum(
+        1
+        for failure in report.get("failures") or []
+        if failure.get("retryable")
+    )
+    if retryable_count:
+        raise RetryableJobError(
+            f"{label} has {retryable_count} retryable failure(s)"
+        )
 
 
 def _yf_history(symbol: str, start: str, end: str) -> list[dict]:
@@ -667,6 +679,7 @@ def _fetch_symbol_kline(
     api = {"A": "daily", "HK": "hk_daily", "US": "us_daily"}[bucket]
     code = tushare_code(symbol)
     source_issue: Optional[str] = None
+    retryable_causes: list[BaseException] = []
     try:
         df = _tushare_with_retry(
             ctx, api,
@@ -683,9 +696,13 @@ def _fetch_symbol_kline(
         else:
             ctx.log(f"{api} {symbol} 空结果，尝试港美兜底", "WARN")
     except Exception as ex:  # noqa: BLE001
+        if is_retryable_job_error(ex):
+            retryable_causes.append(ex)
         if bucket == "A":
             failed.append(f"{symbol}:{ex}")
             ctx.log(f"{api} {symbol} 失败: {ex}", "ERROR")
+            if retryable_causes:
+                raise
             return []
         ctx.log(f"{api} {symbol} 失败，改走兜底: {ex}", "WARN")
     if bucket in ("HK", "US"):
@@ -707,10 +724,16 @@ def _fetch_symbol_kline(
                 else:
                     errors.append(f"{name}:empty")
             except Exception as yex:  # noqa: BLE001
+                if is_retryable_job_error(yex):
+                    retryable_causes.append(yex)
                 errors.append(f"{name}:{yex}")
                 ctx.log(f"{name} {symbol} 失败: {yex}", "WARN")
         failed.append(f"{symbol}:{' | '.join(errors)}")
         ctx.log(f"{symbol} 港美兜底均失败", "ERROR")
+        if retryable_causes:
+            raise RetryableJobError(
+                f"{symbol} transient sources exhausted: {' | '.join(errors)}"
+            ) from retryable_causes[-1]
         return []
     failure = source_issue or f"{api} {symbol} empty"
     failed.append(failure)
@@ -814,6 +837,8 @@ def _a_day_batch(
         except Exception as ex:  # noqa: BLE001
             ctx.log(f"daily_basic {trade_date} 失败: {ex}", "WARN")
             failed.append(f"daily_basic:{trade_date}:{ex}")
+            if is_retryable_job_error(ex):
+                raise
             return stats
 
     if want_adj:
@@ -854,6 +879,8 @@ def _a_day_batch(
         except Exception as ex:  # noqa: BLE001
             ctx.log(f"adj_factor {trade_date} 失败: {ex}", "WARN")
             failed.append(f"adj_factor:{trade_date}:{ex}")
+            if is_retryable_job_error(ex):
+                raise
             return stats
 
     # 所有需要的响应和映射都通过校验后才落库，失败批次不推进水位、不覆盖旧值。
@@ -1026,6 +1053,8 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                         except Exception as ex:  # noqa: BLE001
                             failed.append(f"daily_basic:{sym}:{ex}")
                             ctx.log(f"daily_basic {sym} 失败: {ex}", "WARN")
+                            if is_retryable_job_error(ex):
+                                raise
                     if want_adj and len(failed) == failure_start:
                         try:
                             adf = _tushare_with_retry(
@@ -1048,6 +1077,8 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                         except Exception as ex:  # noqa: BLE001
                             failed.append(f"adj_factor:{sym}:{ex}")
                             ctx.log(f"adj_factor {sym} 失败: {ex}", "WARN")
+                            if is_retryable_job_error(ex):
+                                raise
                 if len(failed) > failure_start:
                     failure = "; ".join(failed[failure_start:])
                     ctx.save_cursor({
@@ -1494,6 +1525,7 @@ def tushare_financial_backfill(ctx: JobContext) -> str:
         )
         if report.get("yielded"):
             return str(report["yielded"])
+        _raise_retryable_report_failures(report, f"financial shard {shard_id}")
         succeeded += int(report["watermarks_advanced"])
         failed += int(report["failure_count"])
         last_instrument_id = (
@@ -1673,6 +1705,9 @@ def tushare_adj_factor_backfill(ctx: JobContext) -> str:
                 f"{json.dumps(report['failures'], ensure_ascii=False)}",
                 level="ERROR",
             )
+            _raise_retryable_report_failures(
+                report, f"adj-factor shard {shard.shard_id}"
+            )
             raise RuntimeError(
                 f"adj-factor shard {shard.shard_id} has "
                 f"{report['failure_count']} failure(s)"
@@ -1835,7 +1870,7 @@ def tushare_daily_kline_backfill(ctx: JobContext) -> str:
                 f"{json.dumps(report['failures'], ensure_ascii=False)}",
                 level="ERROR",
             )
-            raise RuntimeError(
+            raise RetryableJobError(
                 f"daily-kline shard {shard.shard_id} has "
                 f"{report['retryable_failure_count']} retryable failure(s)"
             )

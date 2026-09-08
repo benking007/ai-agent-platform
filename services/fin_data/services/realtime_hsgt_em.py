@@ -23,12 +23,13 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
 
 from clients.aspd_em_client import em_get, EmHttpError
+from core.eastmoney_config import eastmoney_ut_token
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 
 DATACENTER_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 PUSH2_KAMT_URL = "https://push2.eastmoney.com/api/qt/kamt/get"
-UT_TOKEN = "fa5fd1943c7b386f172d6893dbfba10b"
+UT_TOKEN = eastmoney_ut_token()
 
 # 进程级缓存（5s TTL — datacenter 数据日级，缓存可拉长）
 _HSGT_CACHE: Dict[str, tuple] = {}

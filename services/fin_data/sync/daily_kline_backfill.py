@@ -85,6 +85,8 @@ class DailyKlineBackfillError(RuntimeError):
 class RateLimitError(DailyKlineBackfillError):
     """The shared limiter exhausted its bounded retry budget."""
 
+    retryable = True
+
 
 class MappingConflictError(DailyKlineBackfillError):
     """An upstream code is unknown or duplicate business keys disagree."""

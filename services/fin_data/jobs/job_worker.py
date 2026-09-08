@@ -10,6 +10,7 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Optional
 
+from core.job_errors import is_retryable_job_error
 from jobs.job_manager import (
     JobContext,
     append_log,
@@ -204,14 +205,4 @@ def _handle_failure(job_id: int, ex: Exception) -> None:
 
 
 def _retryable(ex: Exception) -> bool:
-    s = str(ex).lower()
-    if "权限" in str(ex) or "参数" in str(ex) or "找不到" in str(ex):
-        return False
-    return (
-        "频率超限" in str(ex)
-        or "限频" in str(ex)
-        or "rate limit" in s
-        or "timeout" in s
-        or "timed out" in s
-        or "connection" in s
-    )
+    return is_retryable_job_error(ex)
