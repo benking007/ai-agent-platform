@@ -54,8 +54,13 @@ class _FakeStdin:
 
 
 class _FakeProcess:
-    def __init__(self, tools: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        tools: list[dict[str, Any]],
+        ignored_methods: set[str] | None = None,
+    ) -> None:
         self.tools = tools
+        self.ignored_methods = ignored_methods or set()
         self.owner_loop = asyncio.get_running_loop()
         self.owner_thread = threading.get_ident()
         self.stdout = _FakeReader()
@@ -71,6 +76,8 @@ class _FakeProcess:
         self.write_loops.append(asyncio.get_running_loop())
         self.write_threads.append(threading.get_ident())
         method = request.get("method")
+        if method in self.ignored_methods:
+            return
         if method == "initialize":
             result: Any = {
                 "protocolVersion": "2024-11-05",
@@ -134,6 +141,9 @@ class _Bridge:
     ready_name: str
     scheduled_name: str
     task_name: str
+    shutdown_requested_name: str
+    handshake_timeout_name: str
+    call_timeout_name: str
     raw_tool_name: str
     registry_tool_name: str
 
@@ -184,6 +194,9 @@ BRIDGES = (
         ready_name="_user_data_mcp_ready",
         scheduled_name="_user_data_mcp_scheduled",
         task_name="_user_data_mcp_task",
+        shutdown_requested_name="_user_data_mcp_shutdown_requested",
+        handshake_timeout_name="_USER_DATA_MCP_HANDSHAKE_TIMEOUT_SEC",
+        call_timeout_name="_USER_DATA_MCP_CALL_TIMEOUT_SEC",
         raw_tool_name="watchlist_fake_lifecycle",
         registry_tool_name="watchlist_fake_lifecycle",
     ),
@@ -204,6 +217,9 @@ BRIDGES = (
         ready_name="_ifund_mcp_ready",
         scheduled_name="_ifund_mcp_scheduled",
         task_name="_ifund_mcp_task",
+        shutdown_requested_name="_ifund_mcp_shutdown_requested",
+        handshake_timeout_name="_IFUND_MCP_HANDSHAKE_TIMEOUT_SEC",
+        call_timeout_name="_IFUND_MCP_CALL_TIMEOUT_SEC",
         raw_tool_name="fund_fake_lifecycle",
         registry_tool_name="ifund_fake_lifecycle",
     ),
@@ -226,9 +242,14 @@ class TestMcpLoopLifecycle(unittest.TestCase):
         self,
         bridge: _Bridge,
         processes: list[_FakeProcess],
+        *,
+        ignored_methods: set[str] | None = None,
     ):
         async def _spawn(*_args, **_kwargs) -> _FakeProcess:
-            proc = _FakeProcess(bridge.tools())
+            proc = _FakeProcess(
+                bridge.tools(),
+                ignored_methods=ignored_methods,
+            )
             processes.append(proc)
             return proc
 
@@ -245,7 +266,173 @@ class TestMcpLoopLifecycle(unittest.TestCase):
         self.assertFalse(getattr(module, bridge.ready_name))
         self.assertFalse(getattr(module, bridge.scheduled_name))
         self.assertIsNone(getattr(module, bridge.task_name))
+        self.assertFalse(getattr(module, bridge.shutdown_requested_name))
         self.assertNotIn(bridge.registry_tool_name, TOOL_REGISTRY)
+
+    def test_unresponsive_initialize_times_out_and_cleans(self) -> None:
+        for bridge in BRIDGES:
+            with self.subTest(module=bridge.module.__name__):
+                self._shutdown_all()
+                processes: list[_FakeProcess] = []
+
+                async def _run() -> None:
+                    self.assertFalse(
+                        await asyncio.wait_for(bridge.register(), timeout=0.3)
+                    )
+                    self.assertEqual(
+                        getattr(bridge.module, bridge.pending_name),
+                        {},
+                    )
+                    self.assertIsNone(
+                        getattr(bridge.module, bridge.proc_name)
+                    )
+                    self.assertIsNone(
+                        getattr(bridge.module, bridge.task_name)
+                    )
+                    await bridge.shutdown()
+
+                with (
+                    patch(
+                        "asyncio.create_subprocess_exec",
+                        new=self._factory(
+                            bridge,
+                            processes,
+                            ignored_methods={"initialize"},
+                        ),
+                    ),
+                    patch.object(
+                        bridge.module,
+                        bridge.handshake_timeout_name,
+                        0.03,
+                    ),
+                ):
+                    asyncio.run(_run())
+
+                self.assertEqual(len(processes), 1)
+                self.assertEqual(processes[0].returncode, 0)
+                self._assert_clean(bridge)
+
+    def test_unresponsive_tools_list_times_out_and_cleans(self) -> None:
+        for bridge in BRIDGES:
+            with self.subTest(module=bridge.module.__name__):
+                self._shutdown_all()
+                processes: list[_FakeProcess] = []
+
+                async def _run() -> None:
+                    self.assertFalse(
+                        await asyncio.wait_for(bridge.register(), timeout=0.3)
+                    )
+                    self.assertEqual(
+                        getattr(bridge.module, bridge.pending_name),
+                        {},
+                    )
+                    self.assertIsNone(
+                        getattr(bridge.module, bridge.proc_name)
+                    )
+                    await bridge.shutdown()
+
+                with (
+                    patch(
+                        "asyncio.create_subprocess_exec",
+                        new=self._factory(
+                            bridge,
+                            processes,
+                            ignored_methods={"tools/list"},
+                        ),
+                    ),
+                    patch.object(
+                        bridge.module,
+                        bridge.handshake_timeout_name,
+                        0.03,
+                    ),
+                ):
+                    asyncio.run(_run())
+
+                self.assertEqual(len(processes), 1)
+                self.assertEqual(processes[0].returncode, 0)
+                self._assert_clean(bridge)
+
+    def test_shutdown_preempts_unresponsive_initialize(self) -> None:
+        for bridge in BRIDGES:
+            with self.subTest(module=bridge.module.__name__):
+                self._shutdown_all()
+                processes: list[_FakeProcess] = []
+
+                async def _run() -> None:
+                    register_task = asyncio.create_task(bridge.register())
+
+                    async def _wait_until_pending() -> None:
+                        while not getattr(bridge.module, bridge.pending_name):
+                            await asyncio.sleep(0)
+
+                    await asyncio.wait_for(
+                        _wait_until_pending(),
+                        timeout=0.2,
+                    )
+                    await asyncio.wait_for(bridge.shutdown(), timeout=0.5)
+                    self.assertFalse(
+                        await asyncio.wait_for(register_task, timeout=0.2)
+                    )
+                    self._assert_clean(bridge)
+
+                with patch(
+                    "asyncio.create_subprocess_exec",
+                    new=self._factory(
+                        bridge,
+                        processes,
+                        ignored_methods={"initialize"},
+                    ),
+                ):
+                    asyncio.run(_run())
+
+                self.assertEqual(len(processes), 1)
+                self.assertEqual(processes[0].returncode, 0)
+                self.assertGreaterEqual(processes[0].terminate_calls, 1)
+                self._assert_clean(bridge)
+
+    def test_tools_call_timeout_is_structured_and_removes_pending(self) -> None:
+        for bridge in BRIDGES:
+            with self.subTest(module=bridge.module.__name__):
+                self._shutdown_all()
+                processes: list[_FakeProcess] = []
+
+                async def _run() -> None:
+                    self.assertTrue(await bridge.register())
+                    result = await asyncio.wait_for(bridge.rpc(), timeout=0.3)
+                    self.assertEqual(
+                        (result.get("error") or {}).get("code"),
+                        "mcp_rpc_timeout",
+                    )
+                    self.assertEqual(
+                        (result.get("error") or {}).get("method"),
+                        "tools/call",
+                    )
+                    self.assertEqual(
+                        getattr(bridge.module, bridge.pending_name),
+                        {},
+                    )
+                    await bridge.shutdown()
+
+                with (
+                    patch(
+                        "asyncio.create_subprocess_exec",
+                        new=self._factory(
+                            bridge,
+                            processes,
+                            ignored_methods={"tools/call"},
+                        ),
+                    ),
+                    patch.object(
+                        bridge.module,
+                        bridge.call_timeout_name,
+                        0.03,
+                    ),
+                ):
+                    asyncio.run(_run())
+
+                self.assertEqual(len(processes), 1)
+                self.assertEqual(processes[0].returncode, 0)
+                self._assert_clean(bridge)
 
     def test_two_sequential_asyncio_runs_rebuild_stale_owner(self) -> None:
         for bridge in BRIDGES:

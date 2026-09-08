@@ -25,6 +25,14 @@ from .agent_tool_registry import TOOL_REGISTRY, _reg
 logger = logging.getLogger(f"{__package__}.agent_tools")
 USER_DATA_MCP_PREFIX = ""  # 保持 MCP 原名 watchlist_*；需要隔离时可改成 "user_"
 
+_USER_DATA_MCP_HANDSHAKE_TIMEOUT_SEC = 5.0
+_USER_DATA_MCP_CALL_TIMEOUT_SEC = 30.0
+_USER_DATA_MCP_SPAWN_TIMEOUT_SEC = 5.0
+_USER_DATA_MCP_REGISTER_TIMEOUT_SEC = 18.0
+_USER_DATA_MCP_SHUTDOWN_CANCEL_TIMEOUT_SEC = 0.5
+_USER_DATA_MCP_SHUTDOWN_LOCK_TIMEOUT_SEC = 0.5
+_USER_DATA_MCP_SHUTDOWN_TIMEOUT_SEC = 5.0
+
 _USER_DATA_MCP_STATE_LOCK = threading.Lock()
 _USER_DATA_MCP_LOCK = asyncio.Lock()
 _USER_DATA_MCP_RPC_LOCK = asyncio.Lock()
@@ -39,6 +47,7 @@ _user_data_mcp_registry_entries: dict[str, Any] = {}
 _user_data_mcp_ready = False
 _user_data_mcp_scheduled = False
 _user_data_mcp_task: asyncio.Task | None = None
+_user_data_mcp_shutdown_requested = False
 _USER_DATA_MCP_RETRY = object()
 
 
@@ -69,6 +78,7 @@ def _user_data_mcp_detach_locked(
     global _user_data_mcp_reader, _user_data_mcp_stderr
     global _user_data_mcp_next_id, _user_data_mcp_ready
     global _user_data_mcp_scheduled, _user_data_mcp_task
+    global _user_data_mcp_shutdown_requested
 
     proc = _user_data_mcp_proc
     tasks = tuple(
@@ -89,6 +99,7 @@ def _user_data_mcp_detach_locked(
     _user_data_mcp_ready = False
     _user_data_mcp_scheduled = False
     _user_data_mcp_task = None
+    _user_data_mcp_shutdown_requested = False
     _user_data_mcp_remove_registry_tools()
     # asyncio primitives must never be carried from a dead owner to a new loop.
     _USER_DATA_MCP_LOCK = asyncio.Lock()
@@ -168,6 +179,8 @@ def _user_data_mcp_claim(
 async def _user_data_mcp_on_owner(
     owner: asyncio.AbstractEventLoop,
     factory: Callable[[], Awaitable[Any]],
+    *,
+    timeout_sec: float,
 ) -> Any:
     """把协程安全投递到仍运行的 owner loop。"""
 
@@ -178,9 +191,14 @@ async def _user_data_mcp_on_owner(
         coroutine.close()
         return _USER_DATA_MCP_RETRY
     wrapped = asyncio.wrap_future(submitted)
+    deadline = asyncio.get_running_loop().time() + max(0.01, timeout_sec)
     try:
         while not wrapped.done():
-            await asyncio.wait((wrapped,), timeout=0.05)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                submitted.cancel()
+                raise asyncio.TimeoutError
+            await asyncio.wait((wrapped,), timeout=min(0.05, remaining))
             if (
                 not _user_data_mcp_loop_running(owner)
                 or _user_data_mcp_owner_loop is not owner
@@ -314,12 +332,31 @@ async def _user_data_mcp_drain_stderr(proc: asyncio.subprocess.Process) -> None:
         return
 
 
+def _user_data_mcp_timeout_error(method: str, timeout_sec: float) -> dict:
+    return {
+        "error": {
+            "code": "mcp_rpc_timeout",
+            "message": f"用户自选数据调用超时: {method}",
+            "method": method,
+            "timeout_sec": timeout_sec,
+        }
+    }
+
+
 async def _user_data_mcp_rpc_on_owner(
     owner: asyncio.AbstractEventLoop,
     method: str,
     params: dict | None = None,
 ) -> Any:
     global _user_data_mcp_next_id
+
+    timeout_sec = (
+        _USER_DATA_MCP_HANDSHAKE_TIMEOUT_SEC
+        if method in {"initialize", "tools/list"}
+        else _USER_DATA_MCP_CALL_TIMEOUT_SEC
+    )
+    timeout_sec = max(0.01, float(timeout_sec))
+    timeout_error = _user_data_mcp_timeout_error(method, timeout_sec)
     if (
         asyncio.get_running_loop() is not owner
         or _user_data_mcp_owner_loop is not owner
@@ -328,36 +365,50 @@ async def _user_data_mcp_rpc_on_owner(
     proc = _user_data_mcp_proc
     if proc is None or proc.stdin is None or proc.returncode is not None:
         return {"error": {"message": "用户自选数据暂不可用（MCP 未就绪）"}}
-    async with _USER_DATA_MCP_RPC_LOCK:
-        if (
-            _user_data_mcp_owner_loop is not owner
-            or _user_data_mcp_proc is not proc
-            or proc.returncode is not None
-        ):
-            return {"error": {"message": "用户自选数据暂不可用（MCP 未就绪）"}}
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future = loop.create_future()
-        _user_data_mcp_next_id += 1
-        msg_id = _user_data_mcp_next_id
-        _user_data_mcp_pending[msg_id] = fut
-        payload = {
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "method": method,
-            "params": params or {},
-        }
-        try:
-            proc.stdin.write(
-                (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
-            )
-            await proc.stdin.drain()
-            return await fut
-        except asyncio.CancelledError:
+    msg_id: int | None = None
+    fut: asyncio.Future | None = None
+    try:
+        async with asyncio.timeout(timeout_sec):
+            async with _USER_DATA_MCP_RPC_LOCK:
+                if (
+                    _user_data_mcp_owner_loop is not owner
+                    or _user_data_mcp_proc is not proc
+                    or proc.returncode is not None
+                ):
+                    return {
+                        "error": {
+                            "message": "用户自选数据暂不可用（MCP 未就绪）"
+                        }
+                    }
+                loop = asyncio.get_running_loop()
+                fut = loop.create_future()
+                _user_data_mcp_next_id += 1
+                msg_id = _user_data_mcp_next_id
+                _user_data_mcp_pending[msg_id] = fut
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "method": method,
+                    "params": params or {},
+                }
+                proc.stdin.write(
+                    (json.dumps(payload, ensure_ascii=False) + "\n").encode(
+                        "utf-8"
+                    )
+                )
+                await proc.stdin.drain()
+                return await fut
+    except asyncio.TimeoutError:
+        return timeout_error
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        return {"error": {"message": f"用户自选数据调用失败: {exc}"}}
+    finally:
+        if msg_id is not None:
             _user_data_mcp_pending.pop(msg_id, None)
-            raise
-        except Exception as exc:  # noqa: BLE001
-            _user_data_mcp_pending.pop(msg_id, None)
-            return {"error": {"message": f"用户自选数据调用失败: {exc}"}}
+        if fut is not None and not fut.done():
+            fut.cancel()
 
 
 async def _user_data_mcp_rpc(
@@ -367,6 +418,12 @@ async def _user_data_mcp_rpc(
     """在 owner loop 执行 RPC；跨 loop 调用只等待线程安全的代理 Future。"""
 
     unavailable = {"error": {"message": "用户自选数据暂不可用（MCP 未就绪）"}}
+    timeout_sec = (
+        _USER_DATA_MCP_HANDSHAKE_TIMEOUT_SEC
+        if method in {"initialize", "tools/list"}
+        else _USER_DATA_MCP_CALL_TIMEOUT_SEC
+    )
+    timeout_sec = max(0.01, float(timeout_sec))
     for _attempt in range(3):
         current = asyncio.get_running_loop()
         detached = None
@@ -382,10 +439,14 @@ async def _user_data_mcp_rpc(
         if owner is current:
             result = await _user_data_mcp_rpc_on_owner(owner, method, params)
         else:
-            result = await _user_data_mcp_on_owner(
-                owner,
-                lambda: _user_data_mcp_rpc_on_owner(owner, method, params),
-            )
+            try:
+                result = await _user_data_mcp_on_owner(
+                    owner,
+                    lambda: _user_data_mcp_rpc_on_owner(owner, method, params),
+                    timeout_sec=timeout_sec + 0.5,
+                )
+            except asyncio.TimeoutError:
+                return _user_data_mcp_timeout_error(method, timeout_sec)
         if result is not _USER_DATA_MCP_RETRY:
             return result
     return unavailable
@@ -452,17 +513,25 @@ async def _shutdown_user_data_mcp_resources(
     for task in (reader, stderr):
         if task is not None and task is not current and not task.done():
             task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
+            done, _pending = await asyncio.wait(
+                (task,),
+                timeout=_USER_DATA_MCP_SHUTDOWN_CANCEL_TIMEOUT_SEC,
+            )
+            if not done:
+                logger.warning("user-data MCP I/O task cancellation timed out")
+            else:
+                try:
+                    task.result()
+                except (asyncio.CancelledError, Exception):
+                    pass
     await _shutdown_stdio_proc(proc)
 
 
 async def _shutdown_user_data_mcp_on_owner(
     owner: asyncio.AbstractEventLoop,
 ) -> Any:
-    global _user_data_mcp_owner_loop
+    global _user_data_mcp_owner_loop, _user_data_mcp_task
+    global _user_data_mcp_scheduled, _user_data_mcp_shutdown_requested
 
     if (
         asyncio.get_running_loop() is not owner
@@ -470,33 +539,57 @@ async def _shutdown_user_data_mcp_on_owner(
     ):
         return _USER_DATA_MCP_RETRY
     lock = _USER_DATA_MCP_LOCK
-    async with lock:
+    acquired = False
+    try:
+        try:
+            await asyncio.wait_for(
+                lock.acquire(),
+                timeout=_USER_DATA_MCP_SHUTDOWN_LOCK_TIMEOUT_SEC,
+            )
+            acquired = True
+        except asyncio.TimeoutError:
+            logger.warning(
+                "user-data MCP shutdown preempting stuck registration"
+            )
         if _user_data_mcp_owner_loop is not owner:
             return _USER_DATA_MCP_RETRY
         await _shutdown_user_data_mcp_resources(owner)
         with _USER_DATA_MCP_STATE_LOCK:
             if _user_data_mcp_owner_loop is owner:
                 _user_data_mcp_owner_loop = None
+                _user_data_mcp_task = None
+                _user_data_mcp_scheduled = False
+                _user_data_mcp_shutdown_requested = False
         return True
+    finally:
+        if acquired:
+            lock.release()
 
 
 async def _user_data_mcp_cancel_scheduled_task() -> None:
-    global _user_data_mcp_scheduled, _user_data_mcp_task
+    global _user_data_mcp_shutdown_requested
 
     current = asyncio.current_task()
     with _USER_DATA_MCP_STATE_LOCK:
         task = _user_data_mcp_task
-        _user_data_mcp_task = None
-        _user_data_mcp_scheduled = False
+        if _user_data_mcp_owner_loop is not None:
+            _user_data_mcp_shutdown_requested = True
     if task is None or task is current or task.done():
         return
     task_loop = task.get_loop()
     if task_loop is asyncio.get_running_loop():
         task.cancel()
         try:
-            await task
-        except (asyncio.CancelledError, Exception):
-            pass
+            await asyncio.wait_for(
+                asyncio.shield(task),
+                timeout=_USER_DATA_MCP_SHUTDOWN_CANCEL_TIMEOUT_SEC,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("user-data MCP register cancellation timed out")
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
     elif _user_data_mcp_loop_running(task_loop):
         try:
             task_loop.call_soon_threadsafe(task.cancel)
@@ -523,10 +616,15 @@ async def shutdown_user_data_mcp() -> None:
         if owner is current:
             result = await _shutdown_user_data_mcp_on_owner(owner)
         else:
-            result = await _user_data_mcp_on_owner(
-                owner,
-                lambda: _shutdown_user_data_mcp_on_owner(owner),
-            )
+            try:
+                result = await _user_data_mcp_on_owner(
+                    owner,
+                    lambda: _shutdown_user_data_mcp_on_owner(owner),
+                    timeout_sec=_USER_DATA_MCP_SHUTDOWN_TIMEOUT_SEC,
+                )
+            except asyncio.TimeoutError:
+                logger.warning("user-data MCP cross-loop shutdown timed out")
+                return
         if result is not _USER_DATA_MCP_RETRY:
             return
 
@@ -573,13 +671,32 @@ async def _register_user_data_mcp_on_owner(
 
     global _user_data_mcp_proc, _user_data_mcp_reader, _user_data_mcp_stderr
     global _user_data_mcp_ready
+    global _user_data_mcp_scheduled, _user_data_mcp_task
     if (
         asyncio.get_running_loop() is not owner
         or _user_data_mcp_owner_loop is not owner
     ):
         return _USER_DATA_MCP_RETRY
     lock = _USER_DATA_MCP_LOCK
-    async with lock:
+    try:
+        await asyncio.wait_for(
+            lock.acquire(),
+            timeout=_USER_DATA_MCP_REGISTER_TIMEOUT_SEC,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("user-data MCP register lock timed out")
+        return False
+    registration_task = asyncio.current_task()
+    with _USER_DATA_MCP_STATE_LOCK:
+        if _user_data_mcp_owner_loop is not owner:
+            lock.release()
+            return _USER_DATA_MCP_RETRY
+        if _user_data_mcp_shutdown_requested:
+            lock.release()
+            return False
+        _user_data_mcp_task = registration_task
+        _user_data_mcp_scheduled = True
+    try:
         if _user_data_mcp_owner_loop is not owner:
             return _USER_DATA_MCP_RETRY
         try:
@@ -591,18 +708,24 @@ async def _register_user_data_mcp_on_owner(
             if not script.is_file():
                 logger.warning("user-data MCP script missing: %s", script)
                 return False
-            spawned = await asyncio.create_subprocess_exec(
-                _user_data_mcp_python(),
-                str(script),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(config.SERVICE_DIR),
-                env=_user_data_mcp_env(db_path),
+            spawned = await asyncio.wait_for(
+                asyncio.create_subprocess_exec(
+                    _user_data_mcp_python(),
+                    str(script),
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=str(config.SERVICE_DIR),
+                    env=_user_data_mcp_env(db_path),
+                ),
+                timeout=_USER_DATA_MCP_SPAWN_TIMEOUT_SEC,
             )
             if _user_data_mcp_owner_loop is not owner:
                 await _shutdown_stdio_proc(spawned)
                 return _USER_DATA_MCP_RETRY
+            if _user_data_mcp_shutdown_requested:
+                await _shutdown_stdio_proc(spawned)
+                return False
             _user_data_mcp_proc = spawned
             _user_data_mcp_reader = asyncio.create_task(
                 _user_data_mcp_read_loop(spawned)
@@ -621,6 +744,9 @@ async def _register_user_data_mcp_on_owner(
             )
             if not isinstance(init, dict) or init.get("error"):
                 logger.warning("user-data MCP initialize failed: %s", init)
+                await _shutdown_user_data_mcp_resources(owner)
+                return False
+            if _user_data_mcp_shutdown_requested:
                 await _shutdown_user_data_mcp_resources(owner)
                 return False
             listed = await _user_data_mcp_rpc_on_owner(owner, "tools/list", {})
@@ -656,11 +782,19 @@ async def _register_user_data_mcp_on_owner(
             return _user_data_mcp_ready
         except asyncio.CancelledError:
             await _shutdown_user_data_mcp_resources(owner)
+            if _user_data_mcp_shutdown_requested:
+                return False
             raise
         except Exception:
             logger.exception("user-data MCP register failed")
             await _shutdown_user_data_mcp_resources(owner)
             return False
+    finally:
+        with _USER_DATA_MCP_STATE_LOCK:
+            if _user_data_mcp_task is registration_task:
+                _user_data_mcp_task = None
+                _user_data_mcp_scheduled = False
+        lock.release()
 
 
 async def register_user_data_mcp(*, db_path: str | None = None) -> bool:
@@ -677,13 +811,18 @@ async def register_user_data_mcp(*, db_path: str | None = None) -> bool:
                 db_path=db_path,
             )
         else:
-            result = await _user_data_mcp_on_owner(
-                owner,
-                lambda: _register_user_data_mcp_on_owner(
+            try:
+                result = await _user_data_mcp_on_owner(
                     owner,
-                    db_path=db_path,
-                ),
-            )
+                    lambda: _register_user_data_mcp_on_owner(
+                        owner,
+                        db_path=db_path,
+                    ),
+                    timeout_sec=_USER_DATA_MCP_REGISTER_TIMEOUT_SEC,
+                )
+            except asyncio.TimeoutError:
+                logger.warning("user-data MCP cross-loop register timed out")
+                return False
         if result is not _USER_DATA_MCP_RETRY:
             return bool(result)
     logger.warning("user-data MCP owner loop changed repeatedly during register")

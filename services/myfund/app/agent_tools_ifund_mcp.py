@@ -27,6 +27,14 @@ IFUND_MCP_PREFIX = "ifund_"  # 避免与现有 fund_nav / fund_basic 等撞名
 _IFUND_DESC_HINT = "本地 iFund 基金数据（免 Tushare 频控），基金查询优先用本组"
 _IFUND_MUTATING_HINT = "非只读：会写入 fund_ai_analysis；自动化 executor/child 不可用"
 
+_IFUND_MCP_HANDSHAKE_TIMEOUT_SEC = 5.0
+_IFUND_MCP_CALL_TIMEOUT_SEC = 30.0
+_IFUND_MCP_SPAWN_TIMEOUT_SEC = 5.0
+_IFUND_MCP_REGISTER_TIMEOUT_SEC = 18.0
+_IFUND_MCP_SHUTDOWN_CANCEL_TIMEOUT_SEC = 0.5
+_IFUND_MCP_SHUTDOWN_LOCK_TIMEOUT_SEC = 0.5
+_IFUND_MCP_SHUTDOWN_TIMEOUT_SEC = 5.0
+
 _IFUND_MCP_STATE_LOCK = threading.Lock()
 _IFUND_MCP_LOCK = asyncio.Lock()
 _IFUND_MCP_RPC_LOCK = asyncio.Lock()
@@ -41,6 +49,7 @@ _ifund_mcp_registry_entries: dict[str, Any] = {}
 _ifund_mcp_ready = False
 _ifund_mcp_scheduled = False
 _ifund_mcp_task: asyncio.Task | None = None
+_ifund_mcp_shutdown_requested = False
 _IFUND_MCP_RETRY = object()
 
 
@@ -71,6 +80,7 @@ def _ifund_mcp_detach_locked(
     global _ifund_mcp_reader, _ifund_mcp_stderr
     global _ifund_mcp_next_id, _ifund_mcp_ready
     global _ifund_mcp_scheduled, _ifund_mcp_task
+    global _ifund_mcp_shutdown_requested
 
     proc = _ifund_mcp_proc
     tasks = tuple(
@@ -91,6 +101,7 @@ def _ifund_mcp_detach_locked(
     _ifund_mcp_ready = False
     _ifund_mcp_scheduled = False
     _ifund_mcp_task = None
+    _ifund_mcp_shutdown_requested = False
     _ifund_mcp_remove_registry_tools()
     # asyncio primitives must never be carried from a dead owner to a new loop.
     _IFUND_MCP_LOCK = asyncio.Lock()
@@ -170,6 +181,8 @@ def _ifund_mcp_claim(
 async def _ifund_mcp_on_owner(
     owner: asyncio.AbstractEventLoop,
     factory: Callable[[], Awaitable[Any]],
+    *,
+    timeout_sec: float,
 ) -> Any:
     """把协程安全投递到仍运行的 owner loop。"""
 
@@ -180,9 +193,14 @@ async def _ifund_mcp_on_owner(
         coroutine.close()
         return _IFUND_MCP_RETRY
     wrapped = asyncio.wrap_future(submitted)
+    deadline = asyncio.get_running_loop().time() + max(0.01, timeout_sec)
     try:
         while not wrapped.done():
-            await asyncio.wait((wrapped,), timeout=0.05)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                submitted.cancel()
+                raise asyncio.TimeoutError
+            await asyncio.wait((wrapped,), timeout=min(0.05, remaining))
             if (
                 not _ifund_mcp_loop_running(owner)
                 or _ifund_mcp_owner_loop is not owner
@@ -330,47 +348,80 @@ async def _ifund_mcp_drain_stderr(proc: asyncio.subprocess.Process) -> None:
         return
 
 
+def _ifund_mcp_timeout_error(method: str, timeout_sec: float) -> dict:
+    return {
+        "error": {
+            "code": "mcp_rpc_timeout",
+            "message": f"iFund 数据调用超时: {method}",
+            "method": method,
+            "timeout_sec": timeout_sec,
+        }
+    }
+
+
 async def _ifund_mcp_rpc_on_owner(
     owner: asyncio.AbstractEventLoop,
     method: str,
     params: dict | None = None,
 ) -> Any:
     global _ifund_mcp_next_id
+
+    timeout_sec = (
+        _IFUND_MCP_HANDSHAKE_TIMEOUT_SEC
+        if method in {"initialize", "tools/list"}
+        else _IFUND_MCP_CALL_TIMEOUT_SEC
+    )
+    timeout_sec = max(0.01, float(timeout_sec))
+    timeout_error = _ifund_mcp_timeout_error(method, timeout_sec)
     if asyncio.get_running_loop() is not owner or _ifund_mcp_owner_loop is not owner:
         return _IFUND_MCP_RETRY
     proc = _ifund_mcp_proc
     if proc is None or proc.stdin is None or proc.returncode is not None:
         return {"error": {"message": "iFund 数据暂不可用（MCP 未就绪）"}}
-    async with _IFUND_MCP_RPC_LOCK:
-        if (
-            _ifund_mcp_owner_loop is not owner
-            or _ifund_mcp_proc is not proc
-            or proc.returncode is not None
-        ):
-            return {"error": {"message": "iFund 数据暂不可用（MCP 未就绪）"}}
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future = loop.create_future()
-        _ifund_mcp_next_id += 1
-        msg_id = _ifund_mcp_next_id
-        _ifund_mcp_pending[msg_id] = fut
-        payload = {
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "method": method,
-            "params": params or {},
-        }
-        try:
-            proc.stdin.write(
-                (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
-            )
-            await proc.stdin.drain()
-            return await fut
-        except asyncio.CancelledError:
+    msg_id: int | None = None
+    fut: asyncio.Future | None = None
+    try:
+        async with asyncio.timeout(timeout_sec):
+            async with _IFUND_MCP_RPC_LOCK:
+                if (
+                    _ifund_mcp_owner_loop is not owner
+                    or _ifund_mcp_proc is not proc
+                    or proc.returncode is not None
+                ):
+                    return {
+                        "error": {
+                            "message": "iFund 数据暂不可用（MCP 未就绪）"
+                        }
+                    }
+                loop = asyncio.get_running_loop()
+                fut = loop.create_future()
+                _ifund_mcp_next_id += 1
+                msg_id = _ifund_mcp_next_id
+                _ifund_mcp_pending[msg_id] = fut
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "method": method,
+                    "params": params or {},
+                }
+                proc.stdin.write(
+                    (json.dumps(payload, ensure_ascii=False) + "\n").encode(
+                        "utf-8"
+                    )
+                )
+                await proc.stdin.drain()
+                return await fut
+    except asyncio.TimeoutError:
+        return timeout_error
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        return {"error": {"message": f"iFund 数据调用失败: {exc}"}}
+    finally:
+        if msg_id is not None:
             _ifund_mcp_pending.pop(msg_id, None)
-            raise
-        except Exception as exc:  # noqa: BLE001
-            _ifund_mcp_pending.pop(msg_id, None)
-            return {"error": {"message": f"iFund 数据调用失败: {exc}"}}
+        if fut is not None and not fut.done():
+            fut.cancel()
 
 
 async def _ifund_mcp_rpc(
@@ -380,6 +431,12 @@ async def _ifund_mcp_rpc(
     """在 owner loop 执行 RPC；跨 loop 调用只等待线程安全的代理 Future。"""
 
     unavailable = {"error": {"message": "iFund 数据暂不可用（MCP 未就绪）"}}
+    timeout_sec = (
+        _IFUND_MCP_HANDSHAKE_TIMEOUT_SEC
+        if method in {"initialize", "tools/list"}
+        else _IFUND_MCP_CALL_TIMEOUT_SEC
+    )
+    timeout_sec = max(0.01, float(timeout_sec))
     for _attempt in range(3):
         current = asyncio.get_running_loop()
         detached = None
@@ -395,10 +452,14 @@ async def _ifund_mcp_rpc(
         if owner is current:
             result = await _ifund_mcp_rpc_on_owner(owner, method, params)
         else:
-            result = await _ifund_mcp_on_owner(
-                owner,
-                lambda: _ifund_mcp_rpc_on_owner(owner, method, params),
-            )
+            try:
+                result = await _ifund_mcp_on_owner(
+                    owner,
+                    lambda: _ifund_mcp_rpc_on_owner(owner, method, params),
+                    timeout_sec=timeout_sec + 0.5,
+                )
+            except asyncio.TimeoutError:
+                return _ifund_mcp_timeout_error(method, timeout_sec)
         if result is not _IFUND_MCP_RETRY:
             return result
     return unavailable
@@ -464,48 +525,78 @@ async def _shutdown_ifund_mcp_resources(
     for task in (reader, stderr):
         if task is not None and task is not current and not task.done():
             task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
+            done, _pending = await asyncio.wait(
+                (task,),
+                timeout=_IFUND_MCP_SHUTDOWN_CANCEL_TIMEOUT_SEC,
+            )
+            if not done:
+                logger.warning("ifund MCP I/O task cancellation timed out")
+            else:
+                try:
+                    task.result()
+                except (asyncio.CancelledError, Exception):
+                    pass
     await _shutdown_stdio_proc(proc)
 
 
 async def _shutdown_ifund_mcp_on_owner(
     owner: asyncio.AbstractEventLoop,
 ) -> Any:
-    global _ifund_mcp_owner_loop
+    global _ifund_mcp_owner_loop, _ifund_mcp_task
+    global _ifund_mcp_scheduled, _ifund_mcp_shutdown_requested
 
     if asyncio.get_running_loop() is not owner or _ifund_mcp_owner_loop is not owner:
         return _IFUND_MCP_RETRY
     lock = _IFUND_MCP_LOCK
-    async with lock:
+    acquired = False
+    try:
+        try:
+            await asyncio.wait_for(
+                lock.acquire(),
+                timeout=_IFUND_MCP_SHUTDOWN_LOCK_TIMEOUT_SEC,
+            )
+            acquired = True
+        except asyncio.TimeoutError:
+            logger.warning("ifund MCP shutdown preempting stuck registration")
         if _ifund_mcp_owner_loop is not owner:
             return _IFUND_MCP_RETRY
         await _shutdown_ifund_mcp_resources(owner)
         with _IFUND_MCP_STATE_LOCK:
             if _ifund_mcp_owner_loop is owner:
                 _ifund_mcp_owner_loop = None
+                _ifund_mcp_task = None
+                _ifund_mcp_scheduled = False
+                _ifund_mcp_shutdown_requested = False
         return True
+    finally:
+        if acquired:
+            lock.release()
 
 
 async def _ifund_mcp_cancel_scheduled_task() -> None:
-    global _ifund_mcp_scheduled, _ifund_mcp_task
+    global _ifund_mcp_shutdown_requested
 
     current = asyncio.current_task()
     with _IFUND_MCP_STATE_LOCK:
         task = _ifund_mcp_task
-        _ifund_mcp_task = None
-        _ifund_mcp_scheduled = False
+        if _ifund_mcp_owner_loop is not None:
+            _ifund_mcp_shutdown_requested = True
     if task is None or task is current or task.done():
         return
     task_loop = task.get_loop()
     if task_loop is asyncio.get_running_loop():
         task.cancel()
         try:
-            await task
-        except (asyncio.CancelledError, Exception):
-            pass
+            await asyncio.wait_for(
+                asyncio.shield(task),
+                timeout=_IFUND_MCP_SHUTDOWN_CANCEL_TIMEOUT_SEC,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("ifund MCP register cancellation timed out")
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
     elif _ifund_mcp_loop_running(task_loop):
         try:
             task_loop.call_soon_threadsafe(task.cancel)
@@ -532,10 +623,15 @@ async def shutdown_ifund_mcp() -> None:
         if owner is current:
             result = await _shutdown_ifund_mcp_on_owner(owner)
         else:
-            result = await _ifund_mcp_on_owner(
-                owner,
-                lambda: _shutdown_ifund_mcp_on_owner(owner),
-            )
+            try:
+                result = await _ifund_mcp_on_owner(
+                    owner,
+                    lambda: _shutdown_ifund_mcp_on_owner(owner),
+                    timeout_sec=_IFUND_MCP_SHUTDOWN_TIMEOUT_SEC,
+                )
+            except asyncio.TimeoutError:
+                logger.warning("ifund MCP cross-loop shutdown timed out")
+                return
         if result is not _IFUND_MCP_RETRY:
             return
 
@@ -579,10 +675,29 @@ async def _register_ifund_mcp_on_owner(
 
     global _ifund_mcp_proc, _ifund_mcp_reader, _ifund_mcp_stderr
     global _ifund_mcp_ready
+    global _ifund_mcp_scheduled, _ifund_mcp_task
     if asyncio.get_running_loop() is not owner or _ifund_mcp_owner_loop is not owner:
         return _IFUND_MCP_RETRY
     lock = _IFUND_MCP_LOCK
-    async with lock:
+    try:
+        await asyncio.wait_for(
+            lock.acquire(),
+            timeout=_IFUND_MCP_REGISTER_TIMEOUT_SEC,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("ifund MCP register lock timed out")
+        return False
+    registration_task = asyncio.current_task()
+    with _IFUND_MCP_STATE_LOCK:
+        if _ifund_mcp_owner_loop is not owner:
+            lock.release()
+            return _IFUND_MCP_RETRY
+        if _ifund_mcp_shutdown_requested:
+            lock.release()
+            return False
+        _ifund_mcp_task = registration_task
+        _ifund_mcp_scheduled = True
+    try:
         if _ifund_mcp_owner_loop is not owner:
             return _IFUND_MCP_RETRY
         try:
@@ -594,18 +709,24 @@ async def _register_ifund_mcp_on_owner(
             if not script.is_file():
                 logger.warning("ifund MCP script missing: %s", script)
                 return False
-            spawned = await asyncio.create_subprocess_exec(
-                _ifund_mcp_node(),
-                str(script),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(config.SERVICE_DIR),
-                env=_ifund_mcp_env(),
+            spawned = await asyncio.wait_for(
+                asyncio.create_subprocess_exec(
+                    _ifund_mcp_node(),
+                    str(script),
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=str(config.SERVICE_DIR),
+                    env=_ifund_mcp_env(),
+                ),
+                timeout=_IFUND_MCP_SPAWN_TIMEOUT_SEC,
             )
             if _ifund_mcp_owner_loop is not owner:
                 await _shutdown_stdio_proc(spawned)
                 return _IFUND_MCP_RETRY
+            if _ifund_mcp_shutdown_requested:
+                await _shutdown_stdio_proc(spawned)
+                return False
             _ifund_mcp_proc = spawned
             _ifund_mcp_reader = asyncio.create_task(_ifund_mcp_read_loop(spawned))
             _ifund_mcp_stderr = asyncio.create_task(
@@ -622,6 +743,9 @@ async def _register_ifund_mcp_on_owner(
             )
             if not isinstance(init, dict) or init.get("error"):
                 logger.warning("ifund MCP initialize failed: %s", init)
+                await _shutdown_ifund_mcp_resources(owner)
+                return False
+            if _ifund_mcp_shutdown_requested:
                 await _shutdown_ifund_mcp_resources(owner)
                 return False
             listed = await _ifund_mcp_rpc_on_owner(owner, "tools/list", {})
@@ -674,11 +798,19 @@ async def _register_ifund_mcp_on_owner(
             return _ifund_mcp_ready
         except asyncio.CancelledError:
             await _shutdown_ifund_mcp_resources(owner)
+            if _ifund_mcp_shutdown_requested:
+                return False
             raise
         except Exception:
             logger.exception("ifund MCP register failed")
             await _shutdown_ifund_mcp_resources(owner)
             return False
+    finally:
+        with _IFUND_MCP_STATE_LOCK:
+            if _ifund_mcp_task is registration_task:
+                _ifund_mcp_task = None
+                _ifund_mcp_scheduled = False
+        lock.release()
 
 
 async def register_ifund_mcp() -> bool:
@@ -692,10 +824,15 @@ async def register_ifund_mcp() -> bool:
         if owner is current:
             result = await _register_ifund_mcp_on_owner(owner)
         else:
-            result = await _ifund_mcp_on_owner(
-                owner,
-                lambda: _register_ifund_mcp_on_owner(owner),
-            )
+            try:
+                result = await _ifund_mcp_on_owner(
+                    owner,
+                    lambda: _register_ifund_mcp_on_owner(owner),
+                    timeout_sec=_IFUND_MCP_REGISTER_TIMEOUT_SEC,
+                )
+            except asyncio.TimeoutError:
+                logger.warning("ifund MCP cross-loop register timed out")
+                return False
         if result is not _IFUND_MCP_RETRY:
             return bool(result)
     logger.warning("ifund MCP owner loop changed repeatedly during register")
