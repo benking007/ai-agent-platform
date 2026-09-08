@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .agent_runtime import AgentEvent, AgentResult, EventCallback
+from .facade_compat import resolve_facade_dependency
 from .orchestration_core import (
     build_child_complete_event,
     build_child_started_event,
@@ -132,8 +133,17 @@ def _public_text(value: Any, *, fallback: str = "") -> str:
     return text or fallback
 
 
+_ORIGINAL_PUBLIC_TEXT = _public_text
+
+
 def _public_label(value: Any, *, fallback: str = "分项研究") -> str:
-    label = _public_text(value, fallback=fallback).replace("\n", " ")
+    public_text = resolve_facade_dependency(
+        f"{__package__}.agent_orchestrator",
+        "_public_text",
+        _public_text,
+        _ORIGINAL_PUBLIC_TEXT,
+    )
+    label = public_text(value, fallback=fallback).replace("\n", " ")
     return label[:80] or fallback
 
 

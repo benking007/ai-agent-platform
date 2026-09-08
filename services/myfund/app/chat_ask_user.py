@@ -24,8 +24,15 @@ def _ask_user_view(block: dict, *, answered: bool = False) -> dict:
     }
 
 
+_ORIGINAL_ASK_USER_VIEW = _ask_user_view
+
+
 def _ask_user_from_events(events) -> Optional[dict]:
-    ask_user_view = _resolve_chat_dependency("_ask_user_view", _ask_user_view)
+    ask_user_view = _resolve_chat_dependency(
+        "_ask_user_view",
+        _ask_user_view,
+        _ORIGINAL_ASK_USER_VIEW,
+    )
     for ev in reversed(events or []):
         if not isinstance(ev, dict):
             continue

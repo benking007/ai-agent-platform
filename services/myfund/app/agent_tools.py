@@ -2038,6 +2038,7 @@ async def _h_web_search(args: dict) -> str:
         "_h_web_search",
         _agent_tools_web._h_web_search,
         _ORIGINAL_H_WEB_SEARCH_FACADE,
+        avoid_recursive_wrapper=True,
     )
     return await handler(args)
 
@@ -2048,6 +2049,7 @@ async def _h_web_fetch(args: dict) -> str:
         "_h_web_fetch",
         _agent_tools_web._h_web_fetch,
         _ORIGINAL_H_WEB_FETCH_FACADE,
+        avoid_recursive_wrapper=True,
     )
     return await handler(args)
 

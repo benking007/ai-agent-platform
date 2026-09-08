@@ -18,11 +18,13 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 from app import agent_orchestrator as facade  # noqa: E402
 from app import agent_runtime as runtime_facade  # noqa: E402
 from app import agent_runtime_context as runtime_implementation  # noqa: E402
+from app import agent_tool_helpers as tool_helpers_implementation  # noqa: E402
 from app import agent_tools as tools_facade  # noqa: E402
 from app import agent_tools_web as web_implementation  # noqa: E402
 from app import automation_orchestrator as automation_facade  # noqa: E402
 from app import automation_orchestrator_rounds as rounds_implementation  # noqa: E402
 from app import chat as chat_facade  # noqa: E402
+from app import chat_ask_user as ask_user_implementation  # noqa: E402
 from app import chat_auto_command as auto_command_implementation  # noqa: E402
 from app import chat_event_parser as event_parser_implementation  # noqa: E402
 from app import chat_persistence as persistence_implementation  # noqa: E402
@@ -356,6 +358,135 @@ class BidirectionalMonkeypatchCompatibilityTests(unittest.TestCase):
                 "implementation",
             )
         implementation_search.assert_awaited_once_with({"query": "implementation"})
+
+    def test_agent_tools_round_nums_patch_affects_compact_json(self):
+        patched_payload = {"patched": True}
+        with patch(
+            "app.agent_tools._round_nums",
+            return_value=patched_payload,
+        ) as round_nums:
+            result = tools_facade.compact_json({"value": 1.123456789})
+
+        self.assertEqual(result, '{"patched":true}')
+        round_nums.assert_called_once_with({"value": 1.123456789})
+
+        implementation_payload = {"implementation": True}
+        with patch.object(
+            tool_helpers_implementation,
+            "_round_nums",
+            return_value=implementation_payload,
+        ) as implementation_round_nums:
+            implementation_result = tools_facade.compact_json({"value": 2.0})
+
+        self.assertEqual(implementation_result, '{"implementation":true}')
+        implementation_round_nums.assert_called_once_with({"value": 2.0})
+
+    def test_chat_ask_user_view_implementation_patch_not_shadowed_by_facade(self):
+        patched_view = {"question": "implementation patched"}
+        with patch.object(
+            ask_user_implementation,
+            "_ask_user_view",
+            return_value=patched_view,
+        ) as implementation_view:
+            result = ask_user_implementation._ask_user_from_events(
+                [{"kind": "ask_user", "question": "原问题"}]
+            )
+
+        self.assertIs(result, patched_view)
+        implementation_view.assert_called_once_with(
+            {
+                "question": "原问题",
+                "choices": [],
+                "allow_custom": True,
+                "answered": None,
+            }
+        )
+
+        facade_view_result = {"question": "facade patched"}
+        with patch.object(
+            chat_facade,
+            "_ask_user_view",
+            return_value=facade_view_result,
+        ) as facade_view:
+            result = ask_user_implementation._ask_user_from_events(
+                [{"kind": "ask_user", "question": "facade 原问题"}]
+            )
+
+        self.assertIs(result, facade_view_result)
+        facade_view.assert_called_once()
+
+    def test_agent_orchestrator_public_text_patch_affects_shared_public_label(self):
+        with patch.object(
+            facade,
+            "_public_text",
+            return_value="facade label",
+        ) as facade_public_text:
+            self.assertEqual(shared._public_label("原标签"), "facade label")
+
+        facade_public_text.assert_called_once_with(
+            "原标签",
+            fallback="分项研究",
+        )
+
+        with patch.object(
+            shared,
+            "_public_text",
+            return_value="implementation label",
+        ) as implementation_public_text:
+            self.assertEqual(facade._public_label("原标签"), "implementation label")
+
+        implementation_public_text.assert_called_once_with(
+            "原标签",
+            fallback="分项研究",
+        )
+
+    def test_agent_tools_web_search_wraps_original_without_recursion(self):
+        original = tools_facade._h_web_search
+        implementation_search = AsyncMock(return_value="wrapped search")
+        with (
+            patch.object(
+                web_implementation,
+                "_h_web_search",
+                implementation_search,
+            ),
+            patch.object(
+                tools_facade,
+                "_h_web_search",
+                wraps=original,
+            ) as wrapped_search,
+        ):
+            result = asyncio.run(
+                tools_facade._h_web_search({"query": "wrap search"})
+            )
+
+        self.assertEqual(result, "wrapped search")
+        wrapped_search.assert_awaited_once_with({"query": "wrap search"})
+        implementation_search.assert_awaited_once_with({"query": "wrap search"})
+
+    def test_agent_tools_web_fetch_wraps_original_without_recursion(self):
+        original = tools_facade._h_web_fetch
+        implementation_fetch = AsyncMock(return_value="wrapped fetch")
+        with (
+            patch.object(
+                web_implementation,
+                "_h_web_fetch",
+                implementation_fetch,
+            ),
+            patch.object(
+                tools_facade,
+                "_h_web_fetch",
+                wraps=original,
+            ) as wrapped_fetch,
+        ):
+            result = asyncio.run(
+                tools_facade._h_web_fetch({"url": "https://example.com"})
+            )
+
+        self.assertEqual(result, "wrapped fetch")
+        wrapped_fetch.assert_awaited_once_with({"url": "https://example.com"})
+        implementation_fetch.assert_awaited_once_with(
+            {"url": "https://example.com"}
+        )
 
 
 class HistoricalFacadeSymbolTests(unittest.TestCase):

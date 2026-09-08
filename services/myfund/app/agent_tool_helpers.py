@@ -5,22 +5,25 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import sys
 from typing import Any
 
 from .agent_tool_registry import _schema
+from .facade_compat import resolve_facade_dependency
 
 MAX_CHARS = 4000
+_ORIGINAL_MAX_CHARS = MAX_CHARS
 _logger = logging.getLogger(f"{__package__}.agent_tools")
 
 
 def _agent_tools_max_chars() -> int:
     """Honor legacy patches of ``app.agent_tools.MAX_CHARS``."""
 
-    facade = sys.modules.get(f"{__package__}.agent_tools")
-    if facade is None:
-        return MAX_CHARS
-    return getattr(facade, "MAX_CHARS", MAX_CHARS)
+    return resolve_facade_dependency(
+        f"{__package__}.agent_tools",
+        "MAX_CHARS",
+        MAX_CHARS,
+        _ORIGINAL_MAX_CHARS,
+    )
 
 
 def _round_nums(obj: Any) -> Any:
@@ -35,6 +38,9 @@ def _round_nums(obj: Any) -> Any:
     if isinstance(obj, list):
         return [_round_nums(v) for v in obj]
     return obj
+
+
+_ORIGINAL_ROUND_NUMS = _round_nums
 
 
 def _trim_lists(obj: Any, max_rows: int) -> Any:
@@ -52,10 +58,25 @@ def _trim_lists(obj: Any, max_rows: int) -> Any:
     return obj
 
 
+_ORIGINAL_TRIM_LISTS = _trim_lists
+
+
 def compact_json(obj: Any, *, max_rows: int = 24) -> str:
     """压缩 JSON 文本：数值截断、列表封顶、总长 ≤ 4000。"""
 
-    payload = _round_nums(_trim_lists(obj, max_rows))
+    trim_lists = resolve_facade_dependency(
+        f"{__package__}.agent_tools",
+        "_trim_lists",
+        _trim_lists,
+        _ORIGINAL_TRIM_LISTS,
+    )
+    round_nums = resolve_facade_dependency(
+        f"{__package__}.agent_tools",
+        "_round_nums",
+        _round_nums,
+        _ORIGINAL_ROUND_NUMS,
+    )
+    payload = round_nums(trim_lists(obj, max_rows))
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     max_chars = _agent_tools_max_chars()
     if len(text) <= max_chars:

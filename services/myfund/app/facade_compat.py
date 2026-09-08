@@ -13,6 +13,8 @@ def resolve_facade_dependency(
     name: str,
     current: T,
     original: Any,
+    *,
+    avoid_recursive_wrapper: bool = False,
 ) -> T:
     """Resolve patches on either side of an extraction boundary.
 
@@ -25,4 +27,9 @@ def resolve_facade_dependency(
     facade_value = (
         getattr(facade, name, original) if facade is not None else original
     )
+    if avoid_recursive_wrapper and facade_value is not original:
+        wrapped = getattr(facade_value, "__wrapped__", None)
+        mock_wraps = getattr(facade_value, "_mock_wraps", None)
+        if wrapped is original or mock_wraps is original:
+            return current
     return facade_value if facade_value is not original else current
