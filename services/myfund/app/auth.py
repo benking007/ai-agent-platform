@@ -862,14 +862,14 @@ def reset_password(body: ResetPasswordIn):
     if not _consume_email_code(email, "reset", body.code):
         raise HTTPException(status_code=400, detail="邮箱验证码错误或已过期")
     _assert_password_policy(body.new_password)
+    new_hash = hash_password(body.new_password)
     with get_conn() as conn:
         row = conn.execute("SELECT id FROM user WHERE email = ?", (email,)).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="用户不存在")
-    with get_conn() as conn:
+        if row is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
         conn.execute(
             "UPDATE user SET password_hash = ? WHERE id = ?",
-            (hash_password(body.new_password), row["id"]),
+            (new_hash, row["id"]),
         )
         _bump_token_version(row["id"], conn)
     return {"ok": True}
