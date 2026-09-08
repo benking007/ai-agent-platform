@@ -1,0 +1,193 @@
+# -*- coding: utf-8 -*-
+"""proxy.py 单元测试：_proxy_get 超时/降级/错误响应，辅助函数。"""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("DB_ENGINE", "sqlite")
+os.environ.setdefault("MYFUND_DB_NAME", "myfund_test")
+os.environ.setdefault("ALLOW_DEV_SECRET", "1")
+os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
+os.environ.setdefault("MYFUND_PROPOSAL_ENABLED", "0")
+
+import httpx  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
+
+from app.proxy import (  # noqa: E402
+    _map_basic_items,
+    _map_etf_items,
+    _proxy_get,
+    _reset_clients_for_tests,
+)
+
+
+class TestMapBasicItems(unittest.TestCase):
+    """_map_basic_items 数据映射。"""
+
+    def test_valid_items(self):
+        data = {
+            "items": [
+                {"ts_code": "600519.SH", "symbol": "600519", "name": "贵州茅台", "market": "主板"},
+            ]
+        }
+        result = _map_basic_items(data)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["symbol"], "600519")
+        self.assertEqual(result[0]["name"], "贵州茅台")
+        self.assertEqual(result[0]["type"], "stock")
+
+    def test_empty_items(self):
+        self.assertEqual(_map_basic_items({"items": []}), [])
+        self.assertEqual(_map_basic_items({}), [])
+        self.assertEqual(_map_basic_items(None), [])
+
+    def test_skips_invalid_rows(self):
+        data = {"items": [None, "string", {"ts_code": "", "symbol": ""}]}
+        result = _map_basic_items(data)
+        self.assertEqual(result, [])
+
+    def test_fallback_symbol_from_ts_code(self):
+        data = {"items": [{"ts_code": "300750.SZ", "name": "宁德时代"}]}
+        result = _map_basic_items(data)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["symbol"], "300750")
+
+
+class TestMapEtfItems(unittest.TestCase):
+    """_map_etf_items 数据映射。"""
+
+    def test_valid_etf(self):
+        data = {
+            "items": [
+                {
+                    "ts_code": "510300.SH",
+                    "symbol": "510300",
+                    "csname": "沪深300ETF",
+                    "exchange": "SSE",
+                },
+            ]
+        }
+        result = _map_etf_items(data)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["symbol"], "510300")
+        self.assertEqual(result[0]["name"], "沪深300ETF")
+        self.assertEqual(result[0]["type"], "fund")
+        self.assertEqual(result[0]["market"], "SSE")
+
+    def test_exchange_fallback_from_ts_code(self):
+        data = {"items": [{"ts_code": "159915.SZ", "symbol": "159915", "name": "创业板ETF"}]}
+        result = _map_etf_items(data)
+        self.assertEqual(result[0]["market"], "SZ")
+
+
+class TestProxyGet(unittest.TestCase):
+    """_proxy_get 网络交互测试。"""
+
+    def setUp(self):
+        _reset_clients_for_tests()
+
+    def _make_resp(self, status_code, json_data=None, text="", json_error=False):
+        resp = MagicMock()
+        resp.status_code = status_code
+        resp.text = text
+        if json_error:
+            resp.json.side_effect = ValueError("bad json")
+        else:
+            resp.json.return_value = json_data
+        return resp
+
+    def test_success(self):
+        mock_resp = self._make_resp(200, {"data": "ok"})
+
+        async def run():
+            with patch("app.proxy._client") as mock_client:
+                client_inst = AsyncMock()
+                client_inst.get.return_value = mock_resp
+                mock_client.return_value = client_inst
+                result = await _proxy_get("/api/v1/test", {"a": "1"})
+                self.assertEqual(result, {"data": "ok"})
+
+        asyncio.run(run())
+
+    def test_upstream_4xx_raises_502(self):
+        mock_resp = self._make_resp(404, {"detail": "not found"}, text="not found")
+
+        async def run():
+            with patch("app.proxy._client") as mock_client:
+                client_inst = AsyncMock()
+                client_inst.get.return_value = mock_resp
+                mock_client.return_value = client_inst
+                with self.assertRaises(HTTPException) as ctx:
+                    await _proxy_get("/api/v1/test", {})
+                self.assertEqual(ctx.exception.status_code, 502)
+                self.assertIn("HTTP 404", ctx.exception.detail)
+
+        asyncio.run(run())
+
+    def test_upstream_5xx_raises_502(self):
+        mock_resp = self._make_resp(500, {"detail": "server error"}, text="server error")
+
+        async def run():
+            with patch("app.proxy._client") as mock_client:
+                client_inst = AsyncMock()
+                client_inst.get.return_value = mock_resp
+                mock_client.return_value = client_inst
+                with self.assertRaises(HTTPException) as ctx:
+                    await _proxy_get("/api/v1/test", {})
+                self.assertEqual(ctx.exception.status_code, 502)
+
+        asyncio.run(run())
+
+    def test_network_timeout_raises_502(self):
+        async def run():
+            with patch("app.proxy._client") as mock_client:
+                client_inst = AsyncMock()
+                client_inst.get.side_effect = httpx.ReadTimeout("timeout")
+                mock_client.return_value = client_inst
+                with self.assertRaises(HTTPException) as ctx:
+                    await _proxy_get("/api/v1/test", {}, timeout=1.0)
+                self.assertEqual(ctx.exception.status_code, 502)
+                self.assertIn("上游不可达", ctx.exception.detail)
+
+        asyncio.run(run())
+
+    def test_connection_error_raises_502(self):
+        async def run():
+            with patch("app.proxy._client") as mock_client:
+                client_inst = AsyncMock()
+                client_inst.get.side_effect = httpx.ConnectError("refused")
+                mock_client.return_value = client_inst
+                with self.assertRaises(HTTPException) as ctx:
+                    await _proxy_get("/api/v1/test", {})
+                self.assertEqual(ctx.exception.status_code, 502)
+
+        asyncio.run(run())
+
+    def test_invalid_json_response_with_4xx(self):
+        mock_resp = self._make_resp(400, text="bad response body", json_error=True)
+
+        async def run():
+            with patch("app.proxy._client") as mock_client:
+                client_inst = AsyncMock()
+                client_inst.get.return_value = mock_resp
+                mock_client.return_value = client_inst
+                with self.assertRaises(HTTPException) as ctx:
+                    await _proxy_get("/api/v1/test", {})
+                self.assertEqual(ctx.exception.status_code, 502)
+                self.assertIn("bad response body", ctx.exception.detail)
+
+        asyncio.run(run())
+
+
+if __name__ == "__main__":
+    unittest.main()
