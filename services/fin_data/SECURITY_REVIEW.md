@@ -228,28 +228,29 @@ token 文件：`~/.fin-data/token`（mode 0600，root only），首次启动自�
 ```bash
 TOKEN=$(sudo cat /root/.fin-data/token)
 H="X-Fin-Data-Token: $TOKEN"
-EXT_IP=$(ip -o -4 addr show | awk '{print $4}' | sed 's:/.*::' | grep -v '^127\.' | head -1)
+# 独立外网验证必须指向已终止 TLS 的代理地址。
+EXTERNAL_BASE="${FIN_DATA_EXTERNAL_BASE:-https://fin-data.example}"
 
 # Auth
 curl -s -o /dev/null -w "localhost  %{http_code}\n" http://127.0.0.1:8000/api/v1/sources           # 期望 200
-curl -s -o /dev/null -w "ext+token  %{http_code}\n" -H "$H" http://${EXT_IP}:8000/api/v1/sources    # 期望 200
-curl -s -o /dev/null -w "ext-no-tok %{http_code}\n" http://${EXT_IP}:8000/api/v1/sources            # 期望 401
+curl -s -o /dev/null -w "ext+token  %{http_code}\n" -H "$H" "${EXTERNAL_BASE}/api/v1/sources"    # 期望 200
+curl -s -o /dev/null -w "ext-no-tok %{http_code}\n" "${EXTERNAL_BASE}/api/v1/sources"            # 期望 401
 
 # 登录页脱敏
-curl -s "http://${EXT_IP}:8000/" | grep -cE "8000|localhost|\.fin-data|~/"                          # 期望 0
+curl -s "${EXTERNAL_BASE}/" | grep -cE "8000|localhost|\.fin-data|~/"                              # 期望 0
 
 # Path traversal
-curl -s -H "$H" "http://${EXT_IP}:8000/api/v1/sentiment/report/download/..%2F..%2Fetc%2Fpasswd"     # 期望 invalid filename / 404
+curl -s -H "$H" "${EXTERNAL_BASE}/api/v1/sentiment/report/download/..%2F..%2Fetc%2Fpasswd"         # 期望 invalid filename / 404
 
 # DoS cap
 curl -s "http://127.0.0.1:8000/flash?start=2025-01-01&end=2026-01-01" | head -c 200                 # 期望 invalid_request 365 days > 180
 
 # 异常 sanitization
-curl -s -H "$H" "http://${EXT_IP}:8000/api/v1/sources/__nonexistent__/dates" | head -c 200          # 期望 source_not_found，无 detail
+curl -s -H "$H" "${EXTERNAL_BASE}/api/v1/sources/__nonexistent__/dates" | head -c 200              # 期望 source_not_found，无 detail
 
 # CORS wildcard rejection
 FIN_DATA_CORS_ORIGINS='*' /root/workspace/ai-agent-platform/services/fin_data/.venv/bin/python3 \
-  -c "import query_api"                                                                              # 期望 RuntimeError
+  -c "import app.main"                                                                                # 期望 RuntimeError
 
 # Phase 3: realtime 独立 pool（20 realtime + 5 db 并发应在数秒内完成）
 time bash -c '
