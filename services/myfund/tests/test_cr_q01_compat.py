@@ -75,7 +75,9 @@ class DeepResearchFacadeTests(unittest.TestCase):
         )
         with patch.object(implementation, "chat_completion", completion):
             subtasks = asyncio.run(
-                implementation._decompose_subtasks("分析", {}, None)
+                implementation._decompose_subtasks(
+                    "分析", facade._empty_usage(), None
+                )
             )
         self.assertEqual([item["topic"] for item in subtasks], ["公告", "资金"])
         completion.assert_awaited_once()
