@@ -384,6 +384,39 @@ class RenderPromptTests(unittest.TestCase):
         self.assertIn("用交易员口吻", text)
         self.assertIn("没有固定四段骨架", text)
 
+    def test_factor_intent_hint_is_injected_into_automation_prompt_once(self):
+        task = {
+            "name": "茅台估值监控",
+            "description": "茅台现在市盈率多少",
+            "task_type": "CUSTOM",
+            "symbols": ["600519"],
+            "prompt": "## 执行指引\n\n检查茅台市盈率并给出结论。",
+        }
+
+        text = compose_final_prompt(task)
+
+        self.assertEqual(text.count("【因子建议】"), 1)
+        self.assertIn("#EP因子→earnings_to_price", text)
+        self.assertIn("factor_insight", text)
+
+        task["prompt"] += "\n\n【因子建议】已有路由提示。"
+        already_injected = compose_final_prompt(task)
+        self.assertEqual(already_injected.count("【因子建议】"), 1)
+
+    def test_automation_routing_ignores_generic_wrapper_vocabulary(self):
+        text = compose_final_prompt(
+            {
+                "name": "公告摘要",
+                "description": "汇总茅台最近公告",
+                "task_type": "CUSTOM",
+                "symbols": ["600519"],
+                "prompt": "## 执行指引\n\n按时间汇总公司公告。",
+            }
+        )
+
+        self.assertNotIn("【因子建议】", text)
+        self.assertNotIn("【#因子路由提示】", text)
+
     def test_runtime_context_is_bound_for_legacy_prompt(self):
         text = compose_final_prompt(
             {

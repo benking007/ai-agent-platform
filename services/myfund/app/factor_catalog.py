@@ -1,4 +1,4 @@
-"""Read-only callable factor catalogue and ``#factor`` mention routing."""
+"""Read-only callable factor catalogue and explicit/implicit factor routing."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ _REQUIRED_FIELDS = {
     "factor_type",
     "category",
     "enabled",
+    "intent_keywords",
     "local_fallback",
 }
 _BROAD_FACTOR_RESEARCH_RE = re.compile(
@@ -29,6 +30,10 @@ _BROAD_FACTOR_RESEARCH_RE = re.compile(
     r"行业|同业|持仓|组合|配置|技术面|压力测试|归因",
     re.IGNORECASE,
 )
+_ENGLISH_INTENT_KEYWORD_RE = re.compile(
+    r"[a-z][a-z0-9]*(?:[._+-][a-z0-9]+)*", re.IGNORECASE | re.ASCII
+)
+_FACTOR_HINT_MARKERS = ("【#因子路由提示】", "【因子建议】")
 
 
 class FactorCatalogError(ValueError):
@@ -80,6 +85,23 @@ def _load_cached(path_text: str, mtime_ns: int) -> tuple[dict[str, Any], ...]:
             for alias in item.get("aliases") or []
             if str(alias).strip()
         ]
+        raw_intent_keywords = item.get("intent_keywords")
+        if not isinstance(raw_intent_keywords, list):
+            raise FactorCatalogError(f"因子 {key} 的 intent_keywords 必须是数组")
+        intent_keywords = [
+            str(keyword).strip()
+            for keyword in raw_intent_keywords
+            if str(keyword).strip()
+        ]
+        if not 1 <= len(intent_keywords) <= 6 or len(intent_keywords) != len(
+            raw_intent_keywords
+        ):
+            raise FactorCatalogError(f"因子 {key} 的 intent_keywords 须为 1-6 个非空词")
+        if len({keyword.casefold() for keyword in intent_keywords}) != len(
+            intent_keywords
+        ):
+            raise FactorCatalogError(f"因子 {key} 的 intent_keywords 不得重复")
+        item["intent_keywords"] = intent_keywords
         item["sources"] = [
             str(source).strip()
             for source in item.get("sources") or [item.get("source")]
@@ -212,6 +234,63 @@ def extract_factor_mentions(
     return out[:MAX_FACTORS_PER_INSIGHT]
 
 
+def detect_factor_intent(
+    message: str,
+    catalog: Iterable[dict[str, Any]] | None = None,
+) -> list[dict[str, str]]:
+    """Find colloquial factor intents in textual order without reading hashtags."""
+
+    text = str(message or "")
+    source_catalog = list(catalog) if catalog is not None else load_factor_catalog()
+    matches: list[tuple[int, int, int, dict[str, str]]] = []
+    for catalog_index, item in enumerate(source_catalog):
+        if not item.get("enabled"):
+            continue
+        for raw_keyword in item.get("intent_keywords") or []:
+            keyword = str(raw_keyword).strip()
+            if not keyword:
+                continue
+            escaped = re.escape(keyword)
+            flags = re.IGNORECASE
+            if _ENGLISH_INTENT_KEYWORD_RE.fullmatch(keyword):
+                escaped = rf"\b{escaped}\b"
+                flags |= re.ASCII
+            match = re.search(escaped, text, flags)
+            if match:
+                matches.append(
+                    (
+                        match.start(),
+                        match.end(),
+                        catalog_index,
+                        {
+                            "display_name": str(item["display_name"]),
+                            "factor_key": str(item["factor_key"]),
+                        },
+                    )
+                )
+    matches.sort(key=lambda value: (value[0], value[0] - value[1], value[2]))
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    occupied: list[tuple[int, int]] = []
+    for start, end, _, item in matches:
+        if any(
+            start < used_end
+            and end > used_start
+            and (start, end) != (used_start, used_end)
+            for used_start, used_end in occupied
+        ):
+            continue
+        folded = item["factor_key"].casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        occupied.append((start, end))
+        out.append(item)
+        if len(out) >= MAX_FACTORS_PER_INSIGHT:
+            break
+    return out
+
+
 def is_explicit_factor_lookup(message: str) -> bool:
     """Return whether known ``#factor`` tags form a bounded point lookup."""
 
@@ -220,17 +299,37 @@ def is_explicit_factor_lookup(message: str) -> bool:
     )
 
 
-def inject_factor_tool_hint(message: str) -> str:
+def inject_factor_tool_hint(
+    message: str,
+    *,
+    routing_message: str | None = None,
+) -> str:
     """Add a compact routing hint; never expand an all-market factor table."""
 
-    mentions = extract_factor_mentions(message)
-    if not mentions:
+    if any(marker in str(message or "") for marker in _FACTOR_HINT_MARKERS):
         return message
+    source_message = message if routing_message is None else routing_message
+    mentions = extract_factor_mentions(source_message)
+    if not mentions:
+        intents = detect_factor_intent(source_message)
+        if not intents:
+            return message
+        dimensions = "／".join(item["display_name"].lstrip("#") for item in intents)
+        mapping = "、".join(
+            f"{item['display_name']}→{item['factor_key']}" for item in intents
+        )
+        keys = ",".join(item["factor_key"] for item in intents)
+        return (
+            f"{message}\n\n【因子建议】检测到你可能在问「{dimensions}」相关维度，"
+            f"目录已有对应因子（{mapping}）：涉及这些数值维度时优先调用 "
+            f"factor_insight(ts_code, factors=[{keys}]) 取当前值/分位/序列作量化证据；"
+            "因子不可用再降级常规取数并注明。禁止请求/回显全市场因子长表。"
+        )
     mapping = "、".join(
         f"{item['display_name']}→{item['factor_key']}" for item in mentions
     )
     keys = ",".join(item["factor_key"] for item in mentions)
-    if is_explicit_factor_lookup(message):
+    if is_explicit_factor_lookup(source_message):
         instruction = (
             f"直接调用 factor_insight(ts_code, factors=[{keys}]) 取数并据其输出回答；"
             "这是轻量因子点查，只使用该专用工具，禁止展开全量深析、派发子代理，"

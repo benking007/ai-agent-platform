@@ -22,6 +22,7 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from app import agent_tools
 from app.factor_catalog import (
+    detect_factor_intent,
     extract_factor_mentions,
     inject_factor_tool_hint,
     is_explicit_factor_lookup,
@@ -445,6 +446,43 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
 
 
 class FactorRoutingTests(unittest.IsolatedAsyncioTestCase):
+    def test_colloquial_factor_intent_detection(self):
+        self.assertEqual(
+            detect_factor_intent("茅台现在市盈率多少"),
+            [
+                {
+                    "display_name": "#EP因子",
+                    "factor_key": "earnings_to_price",
+                }
+            ],
+        )
+        self.assertEqual(
+            [item["factor_key"] for item in detect_factor_intent("看看换手和主力资金")],
+            ["avg_turnover_21d", "moneyflow_net"],
+        )
+        self.assertEqual(detect_factor_intent("讲讲茅台最近的公告"), [])
+
+    def test_english_intent_uses_word_boundaries_and_weak_hint(self):
+        self.assertEqual(detect_factor_intent("OPEN 市场表现"), [])
+        self.assertEqual(
+            [item["factor_key"] for item in detect_factor_intent("PE 和 ROE 怎么样")],
+            ["earnings_to_price", "roe_ttm"],
+        )
+        hint = inject_factor_tool_hint("看看换手和主力资金")
+        self.assertIn("【因子建议】", hint)
+        self.assertIn("avg_turnover_21d,moneyflow_net", hint)
+        self.assertIn("因子不可用再降级常规取数并注明", hint)
+        self.assertNotIn("只使用该专用工具", hint)
+
+    def test_specific_intent_suppresses_an_overlapping_generic_keyword(self):
+        self.assertEqual(
+            [
+                item["factor_key"]
+                for item in detect_factor_intent("净资产收益率同比和现金流市值")
+            ],
+            ["yoy_roe", "ocf_to_market"],
+        )
+
     def test_hashtag_mentions_map_without_prefix_collision(self):
         mentions = extract_factor_mentions("分析茅台 #PEG5Y因子 #EP因子")
         self.assertEqual(

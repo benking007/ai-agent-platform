@@ -51,6 +51,13 @@ class FactorCatalogTests(unittest.TestCase):
         )
         self.assertTrue(all(item["enabled"] for item in items))
         self.assertTrue(all(item["local_fallback"]["note"] for item in items))
+        self.assertTrue(
+            all(
+                1 <= len(item["intent_keywords"]) <= 6
+                and all(keyword.strip() for keyword in item["intent_keywords"])
+                for item in items
+            )
+        )
         self.assertEqual(
             {item["factor_key"] for item in items if item["tier"] == "P0"},
             {

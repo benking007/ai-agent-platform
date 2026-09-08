@@ -1964,6 +1964,7 @@ def compose_final_prompt(
     from .analysis_guidance import append_analysis_guidance
     from .automation import render_task_prompt
     from .automation_creator import bind_task_run_context, wrap_agent_prompt_markdown
+    from .factor_catalog import inject_factor_tool_hint
 
     stored = (task.get("prompt") or "").strip()
     if stored:
@@ -1989,15 +1990,19 @@ def compose_final_prompt(
         )
     if run_context:
         compiled = bind_task_run_context(compiled, run_context)
+    routing_text = "\n".join(
+        str(task.get(field) or "") for field in ("name", "description", "prompt")
+    )
     request_text = str(
         task.get("description") or task.get("prompt") or task.get("name") or ""
     )
-    return append_analysis_guidance(
+    final_prompt = append_analysis_guidance(
         compiled,
         request_text,
         _symbols_of(task),
         task=task,
     )
+    return inject_factor_tool_hint(final_prompt, routing_message=routing_text)
 
 
 def _symbols_of(task: dict) -> list[str]:
