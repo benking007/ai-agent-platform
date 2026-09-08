@@ -7,7 +7,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import threading
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -17,6 +16,8 @@ from clients.tushare_client_pool import TushareSkillUnavailable
 from clients.tushare_client_pool import call as tushare_call
 from core.db_connection import get_connection
 from core.symbol_utils import SymbolError, parse_ts_code
+from jobs.bounded_call import call_with_timeout as _bounded_call_with_timeout
+from jobs.errors import JobRateLimitError, PermanentJobError
 from jobs.job_manager import JobContext
 from jobs.rate_limit import (
     is_permanent,
@@ -480,17 +481,19 @@ def _tushare_with_retry(ctx: JobContext, api_name: str, **kwargs: Any) -> Any:
         if waited > 0:
             if waited > 30:
                 ctx.log(f"跳过 {api_name} 长等待 {waited:.0f}s，改走兜底", "WARN")
-                raise TushareSkillUnavailable(f"{api_name} paced {waited:.0f}s; use fallback")
+                raise JobRateLimitError(
+                    f"{api_name} paced {waited:.0f}s; use fallback"
+                )
             ctx.log(f"限频等待 {api_name} sleep={waited:.1f}s", "WARN")
             ctx.heartbeat()
         try:
             return tushare_call(api_name, ttl=0, **kwargs)
         except Exception as ex:  # noqa: BLE001
             if is_permanent(ex):
-                raise
+                raise PermanentJobError(str(ex)) from ex
             if is_rate_limit(ex) or isinstance(ex, TushareSkillUnavailable):
                 if hard_limit or attempt >= max_retry:
-                    raise
+                    raise JobRateLimitError(str(ex)) from ex
                 event = record_global_rate_limit(api_name, attempt, ex)
                 sleep_s = float(event["backoff_s"])
                 ctx.log(
@@ -503,7 +506,7 @@ def _tushare_with_retry(ctx: JobContext, api_name: str, **kwargs: Any) -> Any:
                 attempt += 1
                 ctx.heartbeat()
                 if ctx.should_yield():
-                    raise
+                    raise JobRateLimitError(str(ex)) from ex
                 continue
             raise
 
@@ -534,23 +537,9 @@ def _recs_from_ohlc(symbol: str, rows: list[dict]) -> list[dict]:
 
 
 def _call_with_timeout(fn: Callable[..., Any], timeout_s: float, *args: Any) -> Any:
-    """在工作线程里跑阻塞 IO，超时则放弃（不杀线程，只不再等待）。"""
-    box: dict[str, Any] = {}
+    """等待阻塞兜底调用；超时线程总量由共享 capacity gate 严格限制。"""
 
-    def _run() -> None:
-        try:
-            box["ok"] = fn(*args)
-        except Exception as ex:  # noqa: BLE001
-            box["err"] = ex
-
-    t = threading.Thread(target=_run, name="fin-job-timeout", daemon=True)
-    t.start()
-    t.join(timeout_s)
-    if t.is_alive():
-        raise TimeoutError(f"{getattr(fn, '__name__', fn)} timeout {timeout_s:.0f}s")
-    if "err" in box:
-        raise box["err"]
-    return box.get("ok")
+    return _bounded_call_with_timeout(fn, timeout_s, *args)
 
 
 def _yf_history(symbol: str, start: str, end: str) -> list[dict]:
