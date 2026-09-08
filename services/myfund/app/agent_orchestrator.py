@@ -96,6 +96,7 @@ from .chat_orchestration_planning import (
     narrow_tool_scope,
     report_writer_tools_for,
 )
+from .guide_bundle import observe_guide_snapshots
 from .guides_files import guide_report_modules
 from .llm import chat_completion
 from .orchestration_core import (
@@ -2076,6 +2077,25 @@ async def run_orchestrated_chat(
         label="规划",
         on_event=on_event,
     )
+    # C3a hook-1 is observation-only.  It must not alter planner input, child
+    # assignments, system_extra, or the executor's first-call guide contract.
+    try:
+        run_context = read_agent_run_context(ctx) or {}
+        task_context = None
+        for key in ("_strategy_task", "_automation_task", "task"):
+            candidate = ctx.get(key)
+            if isinstance(candidate, Mapping):
+                task_context = candidate
+                break
+        observe_guide_snapshots(
+            ctx,
+            run_id=str(run_context.get("run_id") or ctx.get("run_id") or ""),
+            request_text=user_prompt,
+            symbols=symbols,
+            task=task_context,
+        )
+    except Exception:  # noqa: BLE001 - C3a observation must never affect execution
+        logger.warning("guide_snapshot hook failed before planner", exc_info=True)
     try:
         plan = await _plan_orchestrated_chat(
             user_prompt,

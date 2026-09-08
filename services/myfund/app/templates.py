@@ -14,8 +14,49 @@ from pydantic import BaseModel, Field, StrictBool, field_validator
 from .auth import get_current_user
 from .db import get_conn
 from .execution_profile import project_execution_profile
+from .screen_spec import compile_screen_spec, validate_screen_spec
 
 router = APIRouter(prefix="/api/templates", tags=["templates"])
+
+
+def _validate_template_screen_conditions(value: dict[str, Any] | None) -> None:
+    """Precompile condition-bearing templates without storing the projection.
+
+    Historical templates may carry UI condition options without a universe or
+    execution profile.  The synthetic A-share screening universe and default
+    kind exist only for this validation pass; neither is written to card_config.
+    """
+
+    if not isinstance(value, dict):
+        return
+    conditions = value.get("conditions")
+    if conditions in (None, [], {}):
+        return
+    projected = project_execution_profile(value, allow_flat=True).get(
+        "execution_profile", {}
+    )
+    kind = str(projected.get("execution_kind") or "screen_only")
+    if kind not in {
+        "screen_only",
+        "screen_then_analyze",
+        "screen_then_aggregate",
+    }:
+        kind = "screen_only"
+    universe = value.get("universe") or {
+        "mode": "screening",
+        "asset_type": "stock",
+        "filters": {"market": "A"},
+    }
+    try:
+        compiled = compile_screen_spec(
+            universe,
+            conditions,
+            kind=kind,
+            limit=int(value.get("limit") or 100),
+        )
+        validate_screen_spec(compiled)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"conditions 无法编译为 ScreenSpecV1: {exc}") from exc
 
 
 # 前端模板的默认变量只按各模板实际出现的尖括号变量写入数据库。
@@ -519,6 +560,7 @@ class TemplateCreate(BaseModel):
     def validate_execution_profile(cls, value: Optional[dict[str, Any]]):
         if value is not None:
             project_execution_profile(value, allow_flat=True)
+            _validate_template_screen_conditions(value)
         return value
 
 
@@ -540,6 +582,7 @@ class TemplateUpdate(BaseModel):
     def validate_execution_profile(cls, value: Optional[dict[str, Any]]):
         if value is not None:
             project_execution_profile(value, allow_flat=True)
+            _validate_template_screen_conditions(value)
         return value
 
 
