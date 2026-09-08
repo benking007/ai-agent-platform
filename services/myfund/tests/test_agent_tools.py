@@ -2,6 +2,7 @@
 """app.agent_tools 单元测试：注册表契约 / 缺参 / 压缩 / mock 上游。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -33,6 +34,57 @@ from app.agent_tools import (
 from app.asset_registry import configured_guides, get_asset_registry
 from app.guides_files import GUIDES_DIR
 
+EXPECTED_STATIC_TOOL_KEYS = (
+    "load_analysis_guide",
+    "dispatch_subagent",
+    "quote_a_realtime",
+    "quote_hk_realtime",
+    "quote_us_realtime",
+    "quote_index_realtime",
+    "kline_a_daily",
+    "kline_hk_daily",
+    "read_run_file",
+    "read_child_result",
+    "read_snapshot_file",
+    "ask_user",
+    "propose_task",
+    "web_quote",
+    "factor_insight",
+    "stock_daily_basic",
+    "fina_indicator",
+    "fina_statement",
+    "moneyflow",
+    "research",
+    "announcements",
+    "news",
+    "flow_trade",
+    "corporate_events",
+    "fund_nav",
+    "fund_basic",
+    "fund_portfolio",
+    "etf_daily",
+    "rate_shibor",
+    "rate_yc_cb",
+    "rate_lpr",
+    "macro_pmi",
+    "stock_search",
+    "stock_dossier",
+    "hk_ggt",
+    "agim_now",
+    "memory_search",
+    "memory_save",
+    "list_skills",
+    "read_skill",
+    "data_index_search",
+    "fin_data_catalog",
+    "fin_data_query",
+    "web_search",
+    "web_fetch",
+)
+EXPECTED_STATIC_CONTRACT_SHA256 = (
+    "ae666ecc6ab75768c2428cc2c4a5c68fd4ef23cc4fdbc475c775a66959fea3a3"
+)
+
 
 def tearDownModule():
     import asyncio
@@ -51,8 +103,34 @@ class TestRegistry(unittest.TestCase):
     def test_count_and_unique_names(self):
         names = list(TOOL_REGISTRY)
         self.assertEqual(len(names), len(set(names)))
-        self.assertGreaterEqual(len(names), 25)
-        self.assertLessEqual(len(names), 50)
+        self.assertEqual(names[:45], list(EXPECTED_STATIC_TOOL_KEYS))
+
+    def test_static_contract_hash_and_registry_singleton(self):
+        from app import agent_tool_registry
+
+        self.assertIs(TOOL_REGISTRY, agent_tool_registry.TOOL_REGISTRY)
+        payload = [
+            {
+                "key": key,
+                "description": TOOL_REGISTRY[key].description,
+                "schema": TOOL_REGISTRY[key].schema,
+                "handler": (
+                    f"{TOOL_REGISTRY[key].handler.__module__}."
+                    f"{TOOL_REGISTRY[key].handler.__qualname__}"
+                ),
+            }
+            for key in EXPECTED_STATIC_TOOL_KEYS
+        ]
+        encoded = json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        self.assertEqual(
+            hashlib.sha256(encoded).hexdigest(),
+            EXPECTED_STATIC_CONTRACT_SHA256,
+        )
 
     def test_required_surface(self):
         for name in (

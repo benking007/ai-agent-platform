@@ -11,8 +11,7 @@ import mimetypes
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -48,38 +47,93 @@ from .validation_contracts import (
     validation_contract_defaults,
 )
 
+# --- re-exports from extracted modules ---
+from .agent_child_registry import (  # noqa: F401
+    ChildExecutionRegistry,
+    cancel_registered_child_executions,
+    ensure_child_execution_registry,
+    register_child_thread,
+)
+from .agent_summary import (  # noqa: F401
+    CONTENT_FILTERED,
+    DEDUP_PLACEHOLDER,
+    EMPTY_RESULT_MARKERS,
+    FINAL,
+    MAX_ITER_INCOMPLETE,
+    PROTOCOL_ERROR,
+    TOOL_REQUEST,
+    TRUNCATED,
+    _CHINESE_REPORT_FEATURE_RE,
+    _MARKDOWN_HEADING_RE,
+    _PLAN_TEXT_RE,
+    _TOOL_FAILURE_MARKERS,
+    _classify_termination,
+    _has_explicit_tool_failure_prefix,
+    _is_document_tool_result,
+    _is_plan_like_content,
+    _normalize_finish_reason,
+    _result_matches_any,
+    _tool_result_empty,
+    _tool_result_failed,
+    build_deterministic_chat_summary,
+)
+from .agent_types import (  # noqa: F401
+    EVENT_KINDS,
+    AgentError,
+    AgentEvent,
+    AgentResult,
+    EventCallback,
+    _empty_usage,
+)
+from .agent_runtime_context import (  # noqa: F401
+    COMPRESS_CHAR_LIMIT,
+    COMPRESS_SUMMARY_NOTE,
+    COMPRESS_SUMMARY_PREFIX,
+    CONTEXT_CHAR_LIMIT,
+    CONTEXT_INPUT_LIMIT,
+    HISTORY_CHAR_BUDGET,
+    HISTORY_CHAR_LIMIT,
+    HISTORY_ITEM_CHAR_LIMIT,
+    INPUT_CHAR_BUDGET,
+    OUTPUT_CHAR_RESERVE,
+    RESTORED_ASSISTANT_PREFIX,
+    SYSTEM_CHAR_BUDGET,
+    TOOL_ARGS_CHAR_LIMIT,
+    TOOL_PREVIEW_CHARS,
+    _apply_budget_caps,
+    _build_compress_summary,
+    _clip_history_content,
+    _compact_series_json,
+    _COMPRESS_HEADER_RE,
+    _compress_pair_at,
+    _drop_first_orphan_tool,
+    _drop_orphan_tools,
+    _format_tool_args_short,
+    _HISTORY_TRUNCATE_NOTE,
+    _is_compress_summary,
+    _is_tool_call_assistant,
+    _iter_tool_pairs,
+    _manage_context,
+    _message_chars,
+    _messages_chars,
+    _normalize_tool_params,
+    _NUM_LINE_RE,
+    _oldest_compress_summary_index,
+    _oldest_tool_pair,
+    _pair_summary_lines,
+    _parse_arguments,
+    _parse_compress_summary,
+    _prepare_history,
+    _preview,
+    _shrink_pair_tool_content,
+    _summarize_tool_line,
+    _trim_old_tool_pairs,
+)
+
 logger = logging.getLogger(__name__)
 
-CONTEXT_CHAR_LIMIT = max(
-    1, int(getattr(config, "AGENT_CONTEXT_CHAR_LIMIT", 1_000_000) or 1_000_000)
-)
-INPUT_CHAR_BUDGET = max(
-    1, int(getattr(config, "AGENT_INPUT_BUDGET_CHARS", 300_000) or 300_000)
-)
-OUTPUT_CHAR_RESERVE = max(
-    0, int(getattr(config, "AGENT_OUTPUT_RESERVE_CHARS", 64_000) or 64_000)
-)
-CONTEXT_INPUT_LIMIT = max(
-    1,
-    min(
-        INPUT_CHAR_BUDGET,
-        max(1, CONTEXT_CHAR_LIMIT - OUTPUT_CHAR_RESERVE),
-    ),
-)
-COMPRESS_CHAR_LIMIT = min(80_000, CONTEXT_INPUT_LIMIT)
-HISTORY_CHAR_LIMIT = 24_000
-HISTORY_ITEM_CHAR_LIMIT = 6_000
-SYSTEM_CHAR_BUDGET = 40_000
-HISTORY_CHAR_BUDGET = 100_000
-_HISTORY_TRUNCATE_NOTE = "\n…[已截断]"
-TOOL_PREVIEW_CHARS = 400
-_NUM_LINE_RE = re.compile(r"[\d.%％]+")
-TOOL_ARGS_CHAR_LIMIT = 80
 TOOL_RESULT_FILE_THRESHOLD_CHARS = 2_000
 TOOL_RESULT_FILE_PREVIEW_CHARS = 300
-COMPRESS_SUMMARY_PREFIX = "[上下文压缩]"
-COMPRESS_SUMMARY_NOTE = "[上下文压缩] 已压缩 {n} 轮工具调用（{m} 次）："
-RESTORED_ASSISTANT_PREFIX = "[历史助手回复（非 thinking 协议轮）]"
 IMAGE_MAX_BYTES = 8 * 1024 * 1024
 
 # 确定性快照/参考数据：同一 run_agent 内同参结果不变，重复注入只会挤掉上下文。
@@ -110,9 +164,6 @@ LIVE_TOOLS = frozenset(
         "fund_nav",
         "ifund_nav",
     }
-)
-DEDUP_PLACEHOLDER = (
-    "[该工具同一参数已调用过，结果相同，勿重复调用；需要新数据请换参数]"
 )
 LOOP_GUARD_STREAK = 3
 LOOP_GUARD_ANSWER = (
@@ -170,333 +221,7 @@ UPSTREAM_DOWN_MARKERS = (
     "Connection refused",
     "ConnectionError",
 )
-# 正常业务空结果标记：查无命中/无数据是合理探索结果，不命中签名护栏；
-# 连续 EMPTY_RESULT_STREAK 轮全空才走软收尾（引导换思路，而非硬拦）。
-EMPTY_RESULT_MARKERS = (
-    "未找到搜索结果",
-    "查询结果为空",
-    "无数据",
-)
 EMPTY_RESULT_STREAK = 8
-_TOOL_FAILURE_MARKERS = (
-    "工具执行失败",
-    "工具执行超时",
-    "工具超时",
-    "查询失败",
-    "搜索失败",
-    "抓取失败",
-    "上游不可达",
-    "暂不可用",
-)
-_MARKDOWN_HEADING_RE = re.compile(r"(?m)^\s*#")
-_PLAN_TEXT_RE = re.compile(
-    r"\b(?:Let me|I (?:will|need|should))\b|"
-    r"接下来|我将|我要|首先|现在我需要|让我(?:获取|继续)|接下来补充|"
-    r"我先查询|还需要(?:确认|获取)|待补充",
-    re.IGNORECASE,
-)
-_CHINESE_REPORT_FEATURE_RE = re.compile(
-    r"报告|分析|结论|建议|风险|行情|数据|价格|涨跌|趋势|观点|估值|持仓|财报|"
-    r"机会|市场|摘要|表现|策略|原因|影响|支撑|压力"
-)
-
-# run_agent 的轻量终态分类。字符串常量方便日志/测试消费，也避免引入完整状态机。
-FINAL = "FINAL"
-TOOL_REQUEST = "TOOL_REQUEST"
-TRUNCATED = "TRUNCATED"
-CONTENT_FILTERED = "CONTENT_FILTERED"
-PROTOCOL_ERROR = "PROTOCOL_ERROR"
-MAX_ITER_INCOMPLETE = "MAX_ITER_INCOMPLETE"
-
-
-def _normalize_finish_reason(finish_reason: Any) -> str:
-    """归一化 OpenAI 兼容接口的 finish_reason，未知值原样保留为小写。"""
-    return str(finish_reason or "").strip().lower()
-
-
-def _classify_termination(
-    finish_reason: Any,
-    calls: list[dict[str, Any]],
-    content: str,
-) -> str:
-    """按 finish_reason / 工具调用 / 内容分类单轮响应。
-
-    ``content`` 保留在签名中是为了让分类的输入契约显式覆盖三元组；
-    空内容仍交给 FINAL 分支的过程文本检查处理。
-    """
-    del content
-    if calls:
-        return TOOL_REQUEST
-    reason = _normalize_finish_reason(finish_reason)
-    if reason == "stop":
-        return FINAL
-    if reason in {"length", "max_tokens"}:
-        return TRUNCATED
-    if reason == "content_filter":
-        return CONTENT_FILTERED
-    if reason == "max_iter":
-        return MAX_ITER_INCOMPLETE
-    # tool_calls/function_call、end_turn、空值及未知值都不能在无 calls 时
-    # 被误判为完成：前两类更接近协议错误，end_turn 在 OpenAI 兼容层中
-    # 也要求再次确认最终正文。
-    return PROTOCOL_ERROR
-
-
-def _is_plan_like_content(content: str) -> bool:
-    """识别没有标题的计划/过程文本，避免把它当作最终报告。"""
-    text = str(content or "").strip()
-    if not text or _MARKDOWN_HEADING_RE.search(text):
-        return False
-    return bool(_PLAN_TEXT_RE.search(text)) or (
-        len(text) < 80 and not _CHINESE_REPORT_FEATURE_RE.search(text)
-    )
-
-
-def _result_matches_any(text: str, markers: tuple[str, ...]) -> bool:
-    return any(m in (text or "") for m in markers)
-
-
-def _is_document_tool_result(value: str) -> bool:
-    return len(value) > 400 or bool(_MARKDOWN_HEADING_RE.search(value))
-
-
-def _has_explicit_tool_failure_prefix(value: str) -> bool:
-    prefixes = (*_TOOL_FAILURE_MARKERS, "fin-data 上游不可达")
-    for prefix in prefixes:
-        if not value.startswith(prefix):
-            continue
-        suffix = value[len(prefix) : len(prefix) + 1]
-        if not suffix or suffix.isspace() or suffix in ":：（(":
-            return True
-    return value.startswith("[工具超时]")
-
-
-def _tool_result_empty(text: str) -> bool:
-    """识别短文本业务空结果；长正文中的同名词不算空载荷。"""
-    value = str(text or "").strip()
-    if not value or _is_document_tool_result(value):
-        return False
-    try:
-        payload = json.loads(value)
-    except (TypeError, ValueError):
-        return _result_matches_any(value, EMPTY_RESULT_MARKERS)
-    if not isinstance(payload, dict):
-        return False
-    if (
-        payload.get("error")
-        or payload.get("ok") is False
-        or payload.get("success") is False
-    ):
-        return False
-    if payload.get("ok") is not True and payload.get("success") is not True:
-        return False
-    data_keys = ("data", "items", "rows", "results")
-    present = [key for key in data_keys if key in payload]
-    return bool(present) and all(payload.get(key) in (None, [], {}) for key in present)
-
-
-def _tool_result_failed(text: str) -> bool:
-    """识别硬失败；业务空结果与正文回显不计入连续失败。"""
-    value = str(text or "").strip()
-    if not value:
-        return True
-    try:
-        payload = json.loads(value)
-    except (TypeError, ValueError):
-        if _is_document_tool_result(value):
-            return _has_explicit_tool_failure_prefix(value)
-        return _result_matches_any(value, _TOOL_FAILURE_MARKERS)
-    if _result_matches_any(value, _TOOL_FAILURE_MARKERS):
-        return True
-    if payload in (None, [], {}):
-        return True
-    if isinstance(payload, dict):
-        if payload.get("error"):
-            return True
-        if payload.get("ok") is False or payload.get("success") is False:
-            return True
-        if payload.get("ok") is True or payload.get("success") is True:
-            return False
-        data_keys = ("data", "items", "rows", "results")
-        present = [key for key in data_keys if key in payload]
-        if present and all(payload.get(key) in (None, [], {}) for key in present):
-            return True
-    return False
-
-
-def build_deterministic_chat_summary(
-    user_prompt: str,
-    *,
-    events: Iterable[Any] | None = None,
-    tool_calls: Iterable[str] | None = None,
-    reason: str = "",
-    elapsed_sec: float | None = None,
-    attempt_count: int | None = None,
-) -> str:
-    """Build the non-LLM, evidence-only terminal summary for ordinary chat.
-
-    This is the last-resort invariant: provider failures, empty tool payloads and
-    exhausted budgets must still leave a truthful, non-empty answer.  It never
-    infers an investment conclusion from a failed or empty tool response.
-    """
-
-    def _field(item: Any, name: str) -> Any:
-        if isinstance(item, dict):
-            return item.get(name)
-        return getattr(item, name, None)
-
-    event_items = list(events or [])
-    tool_events: list[tuple[str, str]] = []
-    for event in event_items:
-        if str(_field(event, "kind") or "") != "tool":
-            continue
-        text = re.sub(r"\s+", " ", str(_field(event, "text") or "")).strip()
-        label = str(_field(event, "label") or "工具").strip() or "工具"
-        tool_events.append((label, text))
-
-    specialist_materials: list[str] = []
-    specialist_calls: list[str] = []
-    for event in event_items:
-        if str(_field(event, "kind") or "") != "subagent_terminal":
-            continue
-        if str(_field(event, "status") or "").lower() not in {"success", "partial"}:
-            continue
-        summary = re.sub(r"\s+", " ", str(_field(event, "summary") or "")).strip()
-        raw_claims = _field(event, "claims")
-        claims = raw_claims if isinstance(raw_claims, list) else []
-        statements = [
-            re.sub(r"\s+", " ", str(item.get("statement") or "")).strip()
-            for item in claims
-            if isinstance(item, dict) and str(item.get("statement") or "").strip()
-        ]
-        if not summary and not statements:
-            continue
-        label = str(
-            _field(event, "display_name") or _field(event, "subagent") or "专职子代理"
-        ).strip()
-        material = "；".join([summary, *statements[:3]])
-        specialist_materials.append(f"{label}：{material[:500]}")
-        raw_calls = _field(event, "tool_calls")
-        if isinstance(raw_calls, list):
-            specialist_calls.extend(str(name) for name in raw_calls if str(name))
-
-    failed_events = [
-        (label, text)
-        for label, text in tool_events
-        if text and not text.startswith("[工具跳过]") and _tool_result_failed(text)
-    ]
-    empty_events = [
-        (label, text)
-        for label, text in tool_events
-        if text
-        and not text.startswith("[工具跳过]")
-        and not _tool_result_failed(text)
-        and _tool_result_empty(text)
-    ]
-    tool_materials = [
-        f"{label}：{text[:220]}"
-        for label, text in tool_events
-        if text
-        and not _tool_result_failed(text)
-        and not _tool_result_empty(text)
-        and text != DEDUP_PLACEHOLDER
-        and not text.startswith("[工具跳过]")
-    ][-3:]
-    materials = [*tool_materials, *specialist_materials][-6:]
-    call_names = [str(name) for name in tool_calls or [] if str(name)]
-    if not call_names:
-        call_names.extend(specialist_calls)
-    call_count = max(len(tool_events), len(call_names))
-    unique_names = list(
-        dict.fromkeys(call_names or [label for label, _ in tool_events])
-    )
-    unavailable_count = len(failed_events) + len(empty_events)
-    if specialist_materials:
-        data_line = f"- 数据获取：已取得 {len(materials)} 条可核验材料。"
-    elif tool_materials:
-        data_line = f"- 数据获取：已取得 {len(materials)} 条可用工具材料。"
-    else:
-        data_line = "- 数据获取：未取得数据；没有可核验的工具材料可用于回答。"
-
-    target = re.sub(r"\s+", " ", str(user_prompt or "")).strip()
-    target = re.sub(r"\[图片附件[:：]\s*[^\]\n]+\]", "[图片附件]", target)
-    target = target[:300] or "完成本次投资问询"
-    detail = re.sub(r"\s+", " ", str(reason or "未产出可用最终正文")).strip()[:300]
-    diagnostic = " ".join([detail, *(text for _, text in failed_events)])
-    diagnostic_lower = diagnostic.lower()
-
-    has_timeout = bool(re.search(r"超时|timeout|timed out|deadline", diagnostic_lower))
-    has_config_gap = bool(
-        re.search(
-            r"未配置|配置(?:缺失|缺口)|缺少配置|api[_ -]?key|模型(?:未找到|已禁用)|"
-            r"权限不足|点数不足",
-            diagnostic_lower,
-        )
-    )
-    has_upstream_failure = bool(
-        re.search(
-            r"llmerror|上游|provider|connection|网络|请求失败|工具执行失败|"
-            r"查询失败|搜索失败|抓取失败|http\s*[45]\d\d|invalid protocol",
-            diagnostic_lower,
-        )
-    )
-
-    elapsed_text = (
-        f"{max(0.0, float(elapsed_sec)):.1f} 秒"
-        if elapsed_sec is not None
-        else "未记录"
-    )
-    attempts_text = max(1, int(attempt_count)) if attempt_count is not None else 1
-    lines = [
-        "## 本次请求目标",
-        f"- {target}",
-        "",
-        "## 执行情况",
-        f"- 总耗时：{elapsed_text}；Agent 尝试：{attempts_text} 次。",
-        f"- 工具调用：{call_count} 次；失败或空结果：{unavailable_count} 次。",
-        *(
-            [f"- 专职子代理：已取得 {len(specialist_materials)} 项可用材料并予以保留。"]
-            if specialist_materials
-            else []
-        ),
-        (
-            f"- 涉及工具：{', '.join(unique_names)[:300]}。"
-            if unique_names
-            else "- 涉及工具：未成功发起工具调用。"
-        ),
-        data_line,
-        "",
-        "## 未能回答的原因",
-    ]
-    if has_timeout:
-        lines.append("- 工具或上游调用超时，执行窗口内未返回可核验结果。")
-    if has_upstream_failure:
-        lines.append("- 数据源或模型上游调用失败，未获得稳定响应。")
-    if has_config_gap:
-        lines.append("- 运行所需的模型、数据源、权限或账户条件存在配置缺口。")
-    if not materials:
-        lines.append("- 查询无数据：本次未取得数据，无法据此形成事实性结论。")
-    if not any((has_timeout, has_upstream_failure, has_config_gap)):
-        lines.append(f"- 执行未完整完成：{detail}。")
-
-    lines.extend(["", "## 已确认的有限结论"])
-    if materials:
-        lines.append("- 仅确认以下已返回材料；未对缺失部分作推断：")
-        lines.extend(f"  - {item}" for item in materials)
-    else:
-        lines.append("- 无法确认请求中的事实、数值或投资结论；本总结未编造缺失数据。")
-
-    suggestions: list[str] = []
-    if has_config_gap:
-        suggestions.append("补齐模型/数据源配置、权限或账户条件后重试")
-    if has_timeout or has_upstream_failure:
-        suggestions.append("待上游恢复后重试失败的数据源")
-    if not materials:
-        suggestions.append("核对标的代码、市场和日期范围，或缩小查询范围")
-    if not suggestions:
-        suggestions.append("补充更明确的标的和时间范围后重新核验")
-    lines.extend(["", "## 建议下一步", f"- {'；'.join(dict.fromkeys(suggestions))}。"])
-    return "\n".join(lines).strip()
 
 
 _IMAGE_PATH_RE = re.compile(r"\[图片附件[:：]\s*([^\]\n]+)\]")
@@ -508,29 +233,6 @@ _IMAGE_MIME = {
     ".gif": "image/gif",
 }
 
-# AgentEvent.kind 全集。与 chat.py `_is_reason_event` 的兼容关系：
-#   tool      → 显式非 reason（工具活动）
-#   thinking  → 显式 reason（实质文本保留；「分析中」3 字被 ≥6 过滤）
-#   answer    → 显式非 reason（终答走 payload.answer）
-#   error     → 显式非 reason（门禁/运行失败）
-#   todo      → 显式非 reason（循环前计划快照）
-#   todo_step → 显式非 reason（仅本轮执行过工具且存在对应计划项时发送）
-#   todo_clear → 显式非 reason（清除已有计划；供编排器/前端协议使用）
-#   answer_delta / answer_reset → 轮询通道中的临时正文，不进入终态 events
-#   answer_stream_fallback → 上游不支持完整 SSE 时的非阻塞降级提示
-EVENT_KINDS = (
-    "thinking",
-    "tool",
-    "answer",
-    "error",
-    "todo",
-    "todo_step",
-    "todo_clear",
-    "answer_delta",
-    "answer_reset",
-    "answer_stream_fallback",
-)
-EventCallback = Callable[["AgentEvent"], Any]
 TODO_PLAN_SYSTEM = (
     "你是执行计划助手。根据用户请求产出 3-6 步简短执行计划。"
     "只输出一个 JSON 数组，例如 [\"确认标的\",\"核对阈值\",\"给出结论\"]，"
@@ -547,196 +249,6 @@ _MAX_TOKENS_BY_KEY = {
     "flash": _DEFAULT_MAX_TOKENS,
     "vision": _DEFAULT_MAX_TOKENS,
 }
-
-
-class AgentError(Exception):
-    """角色约束文件缺失或不可读。调用方应视为配置错误，不要当普通回答。"""
-
-    def __init__(self, message: str) -> None:
-        self.message = (message or "agent error").strip()[:400]
-        super().__init__(self.message)
-
-
-@dataclass
-class AgentEvent:
-    kind: str
-    text: str
-    icon: str | None = None
-    label: str | None = None
-    items: list | None = None
-    index: int | None = None
-    total: int | None = None
-    seq: int | None = None
-    ts: int = field(default_factory=lambda: int(time.time() * 1000))
-    duration_ms: int | None = None
-    metadata: dict[str, Any] | None = None
-    status: str | None = None
-
-    def as_dict(self) -> dict[str, Any]:
-        payload = {
-            "kind": self.kind,
-            "text": self.text,
-            "icon": self.icon,
-            "label": self.label,
-        }
-        if self.items is not None:
-            payload["items"] = self.items
-        if self.index is not None:
-            payload["index"] = self.index
-        if self.total is not None:
-            payload["total"] = self.total
-        if self.seq is not None:
-            payload["seq"] = self.seq
-        payload["ts"] = self.ts
-        if self.duration_ms is not None:
-            payload["durationMs"] = self.duration_ms
-        if self.kind == "tool":
-            payload["status"] = self.status or "completed"
-        elif self.status is not None:
-            payload["status"] = self.status
-        if self.metadata:
-            payload.update(
-                {
-                    key: value
-                    for key, value in self.metadata.items()
-                    if key not in payload
-                }
-            )
-        return payload
-
-
-def _empty_usage() -> dict[str, int]:
-    return {
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-        "cached_tokens": 0,
-        "cached_input_tokens": 0,
-        "prompt_cache_hit_tokens": 0,
-        "prompt_cache_miss_tokens": 0,
-        "input_tokens": 0,
-        "output_tokens": 0,
-    }
-
-
-@dataclass
-class AgentResult:
-    answer: str
-    events: list[AgentEvent] = field(default_factory=list)
-    usage: dict = field(default_factory=_empty_usage)
-    tool_calls: list[str] = field(default_factory=list)
-    finish_reason: str = ""
-    error: str | None = None
-    # 兼容 automation_runner 的运行观测；运行时不再统计取数次数，始终使用默认值 0。
-    fetch_calls: int = 0
-    llm_round_ms: list[float] = field(default_factory=list)
-    trace_id: str | None = None
-
-
-class ChildExecutionRegistry:
-    """Thread-safe registry for every child-owned task/thread.
-
-    Threads are cooperatively stopped through their registered event; asyncio
-    tasks are cancelled on their owning loop.  The parent orchestrator can keep
-    one registry per run and call :meth:`cancel_all` during hard shutdown.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.RLock()
-        self._tasks: dict[int, tuple[asyncio.AbstractEventLoop, asyncio.Task]] = {}
-        self._threads: dict[int, tuple[threading.Thread, Any]] = {}
-
-    def register_task(self, task: asyncio.Task) -> asyncio.Task:
-        with self._lock:
-            self._tasks[id(task)] = (task.get_loop(), task)
-        return task
-
-    def unregister_task(self, task: asyncio.Task | None) -> None:
-        if task is None:
-            return
-        with self._lock:
-            self._tasks.pop(id(task), None)
-
-    def register_thread(
-        self,
-        thread: threading.Thread,
-        stop_event: Any = None,
-    ) -> threading.Thread:
-        with self._lock:
-            self._threads[id(thread)] = (thread, stop_event)
-        return thread
-
-    def unregister_thread(self, thread: threading.Thread | None) -> None:
-        if thread is None:
-            return
-        with self._lock:
-            self._threads.pop(id(thread), None)
-
-    def cancel_all(self, *, join_timeout: float = 0.0) -> dict[str, int]:
-        with self._lock:
-            tasks = list(self._tasks.values())
-            threads = list(self._threads.values())
-        for _thread, stop_event in threads:
-            setter = getattr(stop_event, "set", None)
-            if callable(setter):
-                setter()
-        for loop, task in tasks:
-            if task.done():
-                continue
-            try:
-                if loop.is_running():
-                    loop.call_soon_threadsafe(task.cancel)
-                else:
-                    task.cancel()
-            except Exception:
-                logger.debug("cancel registered child task failed", exc_info=True)
-        if join_timeout > 0:
-            deadline = time.monotonic() + float(join_timeout)
-            current = threading.current_thread()
-            for thread, _stop_event in threads:
-                if thread is current or not thread.is_alive():
-                    continue
-                thread.join(max(0.0, deadline - time.monotonic()))
-        return self.snapshot()
-
-    def snapshot(self) -> dict[str, int]:
-        with self._lock:
-            tasks = [task for _loop, task in self._tasks.values() if not task.done()]
-            threads = [thread for thread, _event in self._threads.values() if thread.is_alive()]
-        return {"active_tasks": len(tasks), "active_threads": len(threads)}
-
-
-def ensure_child_execution_registry(context: dict | None) -> ChildExecutionRegistry:
-    if not isinstance(context, dict):
-        return ChildExecutionRegistry()
-    current = context.get("_child_execution_registry")
-    if isinstance(current, ChildExecutionRegistry):
-        return current
-    registry = ChildExecutionRegistry()
-    context["_child_execution_registry"] = registry
-    return registry
-
-
-def register_child_thread(
-    context: dict,
-    thread: threading.Thread,
-    stop_event: Any = None,
-) -> threading.Thread:
-    """Register a child worker thread so parent hard-cancel can stop/join it."""
-    return ensure_child_execution_registry(context).register_thread(thread, stop_event)
-
-
-def cancel_registered_child_executions(
-    context_or_registry: dict | ChildExecutionRegistry,
-    *,
-    join_timeout: float = 0.0,
-) -> dict[str, int]:
-    registry = (
-        context_or_registry
-        if isinstance(context_or_registry, ChildExecutionRegistry)
-        else ensure_child_execution_registry(context_or_registry)
-    )
-    return registry.cancel_all(join_timeout=join_timeout)
 
 
 def load_agents_constraints(role: str) -> str:
@@ -1050,254 +562,6 @@ def _append_structured_emits(answer: str, context: dict | None) -> str:
     return text
 
 
-def _compact_series_json(raw: str) -> str | None:
-    """行情/K线类 JSON（含 items 列表）压缩为紧凑行：每项一行，保留日期与关键数值。
-
-    保留**全部条数**，避免 LLM 因长 JSON 被预览截断而误判「数据不全」，
-    从而反复分片重拉同一区间（曾致自动化任务 executor 180s 超时）。
-    非行情 JSON 返回 None。
-    """
-    s = (raw or "").strip()
-    if not s.startswith("{"):
-        return None
-    try:
-        obj = json.loads(s)
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(obj, dict):
-        return None
-    items = obj.get("items")
-    if not isinstance(items, list) or not items or not isinstance(items[0], dict):
-        return None
-    first = items[0]
-    if not any(k in first for k in ("trade_date", "date", "ts_code", "symbol")):
-        return None
-    lines: list[str] = []
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        key = (
-            it.get("trade_date")
-            or it.get("date")
-            or it.get("ts_code")
-            or it.get("symbol")
-            or ""
-        )
-        parts = [str(key)]
-        for k in ("open", "high", "low", "close", "vol", "amount", "pct_chg"):
-            v = it.get(k)
-            if v is not None and v != "":
-                parts.append(f"{k}={v}")
-        lines.append(" ".join(parts))
-    if not lines:
-        return None
-    meta = {k: v for k, v in obj.items() if k != "items"}
-    head = json.dumps(meta, ensure_ascii=False)
-    body = "[" + " | ".join(lines) + "]"
-    return f'{head[:-1]}, "items_compact": {body}}}'
-
-
-def _preview(text: str, limit: int = TOOL_PREVIEW_CHARS) -> str:
-    raw = text or ""
-    # 行情/K线序列：返回全量紧凑版，关键数据不被预览截断
-    compact = _compact_series_json(raw)
-    if compact is not None:
-        return compact
-    if len(raw) <= limit:
-        return raw
-    head = raw[:limit]
-    extra: list[str] = []
-    used = 0
-    for ln in raw.splitlines():
-        if not _NUM_LINE_RE.search(ln):
-            continue
-        if ln in head:
-            continue
-        clip = ln[:220]
-        extra.append(clip)
-        used += len(clip) + 1
-        if used >= 400:
-            break
-    if extra:
-        return head.rstrip() + "\n" + "\n".join(extra) + "…"
-    return raw[: limit - 1] + "…"
-
-
-def _message_chars(message: dict[str, Any]) -> int:
-    total = 0
-    content = message.get("content")
-    if isinstance(content, str):
-        total += len(content)
-    elif content is not None:
-        try:
-            total += len(json.dumps(content, ensure_ascii=False))
-        except (TypeError, ValueError):
-            total += len(str(content))
-    tool_calls = message.get("tool_calls")
-    if tool_calls:
-        try:
-            total += len(json.dumps(tool_calls, ensure_ascii=False))
-        except (TypeError, ValueError):
-            total += len(str(tool_calls))
-    reasoning_content = message.get("reasoning_content")
-    if isinstance(reasoning_content, str):
-        total += len(reasoning_content)
-    elif reasoning_content is not None:
-        try:
-            total += len(json.dumps(reasoning_content, ensure_ascii=False))
-        except (TypeError, ValueError):
-            total += len(str(reasoning_content))
-    return total
-
-
-def _messages_chars(messages: list[dict[str, Any]]) -> int:
-    return sum(_message_chars(m) for m in messages)
-
-
-def _clip_history_content(content: str) -> str:
-    """单条历史超 HISTORY_ITEM_CHAR_LIMIT 时保留头部并注明截断。"""
-    raw = content or ""
-    if len(raw) <= HISTORY_ITEM_CHAR_LIMIT:
-        return raw
-    return raw[:HISTORY_ITEM_CHAR_LIMIT] + _HISTORY_TRUNCATE_NOTE
-
-
-def _prepare_history(
-    history: list[dict] | None,
-    *,
-    thinking_with_tools: bool = False,
-) -> list[dict[str, Any]]:
-    """清洗恢复历史，并完整保留可续传的 thinking 工具协议轮。
-
-    普通会话持久层通常只有 user/assistant 正文；在 DeepSeek thinking + tools
-    请求中，这类缺少 ``reasoning_content`` 的 assistant 不能伪装成模型协议轮，
-    否则上游会报 400，因此降级为非 assistant 历史说明。checkpoint 若保存了完整的
-    assistant/tool 组，则原样保留 reasoning_content 与调用关系。
-    """
-    if not history:
-        return []
-    units: list[list[dict[str, Any]]] = []
-    i = 0
-    while i < len(history):
-        item = history[i]
-        if not isinstance(item, dict):
-            i += 1
-            continue
-        role = item.get("role")
-        if role == "tool":
-            # 仅作为完整 assistant.tool_calls checkpoint 组的一部分恢复；
-            # 单独出现的 tool 消息会形成非法协议序列。
-            i += 1
-            continue
-        if role not in ("user", "assistant"):
-            i += 1
-            continue
-
-        tool_calls = item.get("tool_calls") if role == "assistant" else None
-        if isinstance(tool_calls, list) and tool_calls:
-            end = i + 1
-            tool_messages: list[dict[str, Any]] = []
-            expected_ids = {
-                str(call.get("id"))
-                for call in tool_calls
-                if isinstance(call, dict) and call.get("id")
-            }
-            returned_ids: set[str] = set()
-            while end < len(history):
-                candidate = history[end]
-                if not isinstance(candidate, dict) or candidate.get("role") != "tool":
-                    break
-                call_id = str(candidate.get("tool_call_id") or "")
-                if call_id in expected_ids:
-                    restored_tool = {
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "content": _clip_history_content(
-                            ""
-                            if candidate.get("content") is None
-                            else str(candidate.get("content"))
-                        ),
-                    }
-                    if candidate.get("name") is not None:
-                        restored_tool["name"] = candidate["name"]
-                    tool_messages.append(restored_tool)
-                    returned_ids.add(call_id)
-                end += 1
-
-            if (
-                "reasoning_content" in item
-                and expected_ids
-                and expected_ids == returned_ids
-            ):
-                restored_assistant: dict[str, Any] = {
-                    "role": "assistant",
-                    "content": (
-                        None
-                        if item.get("content") is None
-                        else _clip_history_content(str(item.get("content")))
-                    ),
-                    "tool_calls": tool_calls,
-                    "reasoning_content": item["reasoning_content"],
-                }
-                units.append([restored_assistant, *tool_messages])
-            else:
-                content = item.get("content")
-                if isinstance(content, str) and content.strip():
-                    units.append(
-                        [
-                            {
-                                "role": "user" if thinking_with_tools else "assistant",
-                                "content": (
-                                    f"{RESTORED_ASSISTANT_PREFIX}\n"
-                                    if thinking_with_tools
-                                    else ""
-                                )
-                                + _clip_history_content(content),
-                            }
-                        ]
-                    )
-            i = end
-            continue
-
-        content = item.get("content")
-        if content is None:
-            i += 1
-            continue
-        if not isinstance(content, str):
-            content = str(content)
-        if not content.strip():
-            i += 1
-            continue
-        restored: dict[str, Any] = {
-            "role": role,
-            "content": _clip_history_content(content),
-        }
-        if role == "assistant" and "reasoning_content" in item:
-            restored["reasoning_content"] = item["reasoning_content"]
-        elif role == "assistant" and thinking_with_tools:
-            restored = {
-                "role": "user",
-                "content": f"{RESTORED_ASSISTANT_PREFIX}\n{restored['content']}",
-            }
-        units.append([restored])
-        i += 1
-
-    selected: list[list[dict[str, Any]]] = []
-    total = 0
-    for unit in reversed(units):
-        n = _messages_chars(unit)
-        if selected and total + n > HISTORY_CHAR_LIMIT:
-            break
-        selected.append(unit)
-        total += n
-    selected.reverse()
-    return [message for unit in selected for message in unit]
-
-
-def _is_tool_call_assistant(message: dict[str, Any]) -> bool:
-    return message.get("role") == "assistant" and bool(message.get("tool_calls"))
-
-
 def _child_json_object(text: Any) -> dict | None:
     """子 Agent 契约 JSON 解析：容忍代码围栏/前后缀，失败返回 None。"""
     raw = str(text or "").strip()
@@ -1323,273 +587,6 @@ def _child_json_object(text: Any) -> dict | None:
         except Exception:
             continue
     return None
-
-
-def _is_compress_summary(message: dict[str, Any]) -> bool:
-    if message.get("role") not in ("assistant", "system", "user") or message.get(
-        "tool_calls"
-    ):
-        return False
-    content = message.get("content")
-    return isinstance(content, str) and content.startswith(COMPRESS_SUMMARY_PREFIX)
-
-
-def _iter_tool_pairs(messages: list[dict[str, Any]]) -> list[tuple[int, int]]:
-    pairs: list[tuple[int, int]] = []
-    i = 0
-    n = len(messages)
-    while i < n:
-        if _is_tool_call_assistant(messages[i]):
-            end = i + 1
-            while end < n and messages[end].get("role") == "tool":
-                end += 1
-            pairs.append((i, end))
-            i = end
-            continue
-        i += 1
-    return pairs
-
-
-def _oldest_tool_pair(
-    messages: list[dict[str, Any]], *, protect_latest: bool = True
-) -> tuple[int, int] | None:
-    pairs = _iter_tool_pairs(messages)
-    if not pairs:
-        return None
-    if protect_latest and len(pairs) >= 2:
-        return pairs[0]
-    if protect_latest:
-        return None
-    return pairs[0]
-
-
-def _shrink_pair_tool_content(
-    messages: list[dict[str, Any]], start: int, end: int
-) -> bool:
-    """保留 assistant.tool_calls 元数据，只压缩 tool content。"""
-    changed = False
-    for i in range(start + 1, end):
-        msg = messages[i]
-        if msg.get("role") != "tool":
-            continue
-        content = "" if msg.get("content") is None else str(msg.get("content"))
-        preview = _preview(content)
-        if preview != content:
-            messages[i] = {**msg, "content": preview}
-            changed = True
-    return changed
-
-
-def _apply_budget_caps(messages: list[dict[str, Any]]) -> None:
-    """system / history 单独预算，避免固定开销先占满 1M。"""
-    if not messages:
-        return
-    if messages[0].get("role") == "system":
-        sys_c = "" if messages[0].get("content") is None else str(messages[0]["content"])
-        if len(sys_c) > SYSTEM_CHAR_BUDGET:
-            logger.warning(
-                "system prompt over budget %s > %s, trimming",
-                len(sys_c),
-                SYSTEM_CHAR_BUDGET,
-            )
-            note = "\n…[system 已精简]"
-            messages[0]["content"] = sys_c[: SYSTEM_CHAR_BUDGET - len(note)] + note
-
-    hist_idxs = [
-        i
-        for i, msg in enumerate(messages)
-        if i > 0
-        and msg.get("role") in ("user", "assistant")
-        and not msg.get("tool_calls")
-        and not _is_compress_summary(msg)
-    ]
-    if len(hist_idxs) <= 1:
-        return
-    last_user = hist_idxs[-1]
-    older = hist_idxs[:-1]
-    total = 0
-    for i in older:
-        total += _message_chars(messages[i])
-    if total <= HISTORY_CHAR_BUDGET:
-        return
-    drop: list[int] = []
-    for i in older:
-        if total <= HISTORY_CHAR_BUDGET:
-            break
-        total -= _message_chars(messages[i])
-        drop.append(i)
-    for i in reversed(drop):
-        if i != last_user:
-            del messages[i]
-
-
-def _format_tool_args_short(args: Any) -> str:
-    raw = _normalize_tool_params(args)
-    if len(raw) <= TOOL_ARGS_CHAR_LIMIT:
-        return raw
-    return raw[: TOOL_ARGS_CHAR_LIMIT - 1] + "…"
-
-
-def _summarize_tool_line(name: str, args: Any, result: str) -> str:
-    preview = _preview(result or "", TOOL_PREVIEW_CHARS)
-    return f"- {name}({_format_tool_args_short(args)}) → {preview}"
-
-
-def _build_compress_summary(n_rounds: int, lines: list[str]) -> str:
-    header = COMPRESS_SUMMARY_NOTE.format(n=n_rounds, m=len(lines))
-    if not lines:
-        return header
-    return header + "\n" + "\n".join(lines)
-
-
-_COMPRESS_HEADER_RE = re.compile(
-    r"^\[上下文压缩\] 已压缩 (\d+) 轮工具调用（(\d+) 次）：\n?"
-)
-
-
-def _parse_compress_summary(content: str) -> tuple[int, list[str]]:
-    text = content or ""
-    match = _COMPRESS_HEADER_RE.match(text)
-    if not match:
-        return 1, []
-    n_rounds = int(match.group(1))
-    rest = text[match.end() :]
-    lines = [ln for ln in rest.splitlines() if ln.startswith("- ")]
-    return n_rounds, lines
-
-
-def _pair_summary_lines(pair_msgs: list[dict[str, Any]]) -> list[str]:
-    assistant = pair_msgs[0]
-    result_by_id: dict[str, str] = {}
-    leftovers: list[str] = []
-    call_ids: set[str] = set()
-    for tc in assistant.get("tool_calls") or []:
-        if isinstance(tc, dict) and tc.get("id"):
-            call_ids.add(str(tc.get("id")))
-    for item in pair_msgs[1:]:
-        cid = str(item.get("tool_call_id") or "")
-        body = "" if item.get("content") is None else str(item.get("content"))
-        if cid and cid in call_ids:
-            result_by_id[cid] = body
-        else:
-            leftovers.append(body)
-    lines: list[str] = []
-    leftover_i = 0
-    for tc in assistant.get("tool_calls") or []:
-        if not isinstance(tc, dict):
-            continue
-        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-        name = str((fn or {}).get("name") or "unknown")
-        args = _parse_arguments((fn or {}).get("arguments"))
-        cid = str(tc.get("id") or "")
-        result = result_by_id.get(cid, "")
-        if not result and leftover_i < len(leftovers):
-            result = leftovers[leftover_i]
-            leftover_i += 1
-        lines.append(_summarize_tool_line(name, args, result))
-    while leftover_i < len(leftovers):
-        lines.append(_summarize_tool_line("tool", {}, leftovers[leftover_i]))
-        leftover_i += 1
-    return lines
-
-
-def _compress_pair_at(messages: list[dict[str, Any]], start: int, end: int) -> None:
-    lines = _pair_summary_lines(messages[start:end])
-    if start > 0 and _is_compress_summary(messages[start - 1]):
-        n_old, old_lines = _parse_compress_summary(
-            str(messages[start - 1].get("content") or "")
-        )
-        messages[start - 1]["content"] = _build_compress_summary(
-            n_old + 1, old_lines + lines
-        )
-        del messages[start:end]
-        return
-    # DeepSeek thinking + tools requires reasoning_content on every historical
-    # assistant message.  This text is synthesized locally, so it must not be
-    # represented as an assistant protocol turn with fabricated/missing CoT.  Keep
-    # it at user priority so summarized tool output cannot gain system authority.
-    messages[start:end] = [
-        {"role": "user", "content": _build_compress_summary(1, lines)}
-    ]
-
-
-def _oldest_compress_summary_index(messages: list[dict[str, Any]]) -> int | None:
-    for i, msg in enumerate(messages):
-        if _is_compress_summary(msg):
-            return i
-    return None
-
-
-def _drop_first_orphan_tool(messages: list[dict[str, Any]]) -> bool:
-    expecting = False
-    for i, msg in enumerate(messages):
-        if _is_tool_call_assistant(msg):
-            expecting = True
-            continue
-        if msg.get("role") == "tool":
-            if not expecting:
-                del messages[i]
-                return True
-            continue
-        expecting = False
-    return False
-
-
-def _drop_orphan_tools(messages: list[dict[str, Any]]) -> None:
-    while _drop_first_orphan_tool(messages):
-        pass
-
-
-def _manage_context(
-    messages: list[dict[str, Any]],
-    compress_limit: int = COMPRESS_CHAR_LIMIT,
-    hard_limit: int = CONTEXT_INPUT_LIMIT,
-) -> None:
-    """两级上下文：输入预算已扣除 output 预留，超限时先压缩再硬删。
-
-    唯一一轮也可压缩 tool content（保留 tool_calls）。摘要保留工具名 + 参数 + 结果预览。
-    """
-    _apply_budget_caps(messages)
-    while _messages_chars(messages) > compress_limit:
-        prev = _messages_chars(messages)
-        pair = _oldest_tool_pair(messages, protect_latest=True)
-        if pair is not None:
-            _compress_pair_at(messages, pair[0], pair[1])
-        else:
-            pairs = _iter_tool_pairs(messages)
-            if not pairs or not _shrink_pair_tool_content(
-                messages, pairs[0][0], pairs[0][1]
-            ):
-                break
-        if _messages_chars(messages) >= prev:
-            break
-
-    while _messages_chars(messages) > hard_limit:
-        prev = _messages_chars(messages)
-        pair = _oldest_tool_pair(messages, protect_latest=True)
-        if pair is not None:
-            del messages[pair[0] : pair[1]]
-        else:
-            pairs = _iter_tool_pairs(messages)
-            if pairs and _shrink_pair_tool_content(messages, pairs[0][0], pairs[0][1]):
-                pass
-            else:
-                idx = _oldest_compress_summary_index(messages)
-                if idx is not None:
-                    del messages[idx]
-                elif not _drop_first_orphan_tool(messages):
-                    break
-        if _messages_chars(messages) >= prev:
-            break
-
-    _drop_orphan_tools(messages)
-
-
-def _trim_old_tool_pairs(
-    messages: list[dict[str, Any]], limit: int = CONTEXT_INPUT_LIMIT
-) -> None:
-    """兼容旧名：走两级上下文管理（压缩优先，limit 仅作硬上限）。"""
-    _manage_context(messages, hard_limit=limit)
 
 
 def _add_usage(acc: dict[str, int], piece: Any) -> None:
@@ -1638,14 +635,6 @@ def _add_usage(acc: dict[str, int], piece: Any) -> None:
     acc["output_tokens"] += completion
 
 
-def _normalize_tool_params(args: Any) -> str:
-    """归一化工具参数，供去重键与循环签名使用。不可 JSON 序列化时降级为 str。"""
-    try:
-        return json.dumps(args, sort_keys=True, ensure_ascii=False)
-    except (TypeError, ValueError):
-        return str(args)
-
-
 def _tool_call_sig(name: str, args: Any) -> tuple[str, str]:
     return (name, _normalize_tool_params(args))
 
@@ -1685,20 +674,6 @@ def _maybe_dedup_tool_result(
         return DEDUP_PLACEHOLDER
     seen[key] = result_text
     return result_text
-
-
-def _parse_arguments(raw: Any) -> dict[str, Any]:
-    if raw is None or raw == "":
-        return {}
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw)
-        except (TypeError, ValueError):
-            return {"_raw": raw}
-        return parsed if isinstance(parsed, dict) else {"_raw": parsed}
-    return {}
 
 
 def _normalize_tool_calls(raw: Any) -> list[dict[str, Any]]:
@@ -3906,11 +2881,15 @@ def run_agent_sync(
 ) -> AgentResult:
     """同步封装，供现有同步 handler 调用。
 
-    每次 ``asyncio.run`` 结束后关闭「本 loop」的 llm / fin-data AsyncClient。
-    两者均按 loop 隔离缓存，可被同进程反复调用，不伤 uvicorn 主 loop。
+    每次 ``asyncio.run`` 结束前关闭「本 loop」的 HTTP client 和 MCP。
+    MCP 清理仅在临时 loop 是 owner 时生效，不伤仍运行的 uvicorn 主 loop。
     """
 
     async def _once() -> AgentResult:
+        from .agent_tools_ifund_mcp import _shutdown_ifund_mcp_if_owned
+        from .agent_tools_user_data_mcp import (
+            _shutdown_user_data_mcp_if_owned,
+        )
         from .llm import close_http_client as close_llm_client
         from .proxy import close_http_client as close_fin_data_client
 
@@ -3933,8 +2912,14 @@ def run_agent_sync(
             return await run_agent(backend_key, user_prompt, **agent_kwargs)
         finally:
             try:
-                await close_llm_client()
+                try:
+                    await _shutdown_user_data_mcp_if_owned()
+                finally:
+                    await _shutdown_ifund_mcp_if_owned()
             finally:
-                await close_fin_data_client()
+                try:
+                    await close_llm_client()
+                finally:
+                    await close_fin_data_client()
 
     return asyncio.run(_once())

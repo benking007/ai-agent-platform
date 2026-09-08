@@ -21,6 +21,8 @@ os.environ["DB_PATH"] = _db.name
 os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
+from app import agent_runtime as runtime_facade  # noqa: E402
+from app import agent_runtime_context as context_implementation  # noqa: E402
 from app.agent_runtime import (  # noqa: E402
     COMPRESS_CHAR_LIMIT,
     COMPRESS_SUMMARY_NOTE,
@@ -135,6 +137,152 @@ def _summaries(messages: list) -> list[dict]:
         if "上下文压缩" in content:
             out.append(msg)
     return out
+
+
+class TestContextExtractionCompatibility(unittest.IsolatedAsyncioTestCase):
+    def test_facade_reexports_all_extracted_symbols(self):
+        names = (
+            "COMPRESS_CHAR_LIMIT",
+            "COMPRESS_SUMMARY_NOTE",
+            "COMPRESS_SUMMARY_PREFIX",
+            "CONTEXT_CHAR_LIMIT",
+            "CONTEXT_INPUT_LIMIT",
+            "HISTORY_CHAR_BUDGET",
+            "HISTORY_CHAR_LIMIT",
+            "HISTORY_ITEM_CHAR_LIMIT",
+            "INPUT_CHAR_BUDGET",
+            "OUTPUT_CHAR_RESERVE",
+            "RESTORED_ASSISTANT_PREFIX",
+            "SYSTEM_CHAR_BUDGET",
+            "TOOL_ARGS_CHAR_LIMIT",
+            "TOOL_PREVIEW_CHARS",
+            "_apply_budget_caps",
+            "_build_compress_summary",
+            "_clip_history_content",
+            "_compact_series_json",
+            "_COMPRESS_HEADER_RE",
+            "_compress_pair_at",
+            "_drop_first_orphan_tool",
+            "_drop_orphan_tools",
+            "_format_tool_args_short",
+            "_HISTORY_TRUNCATE_NOTE",
+            "_is_compress_summary",
+            "_is_tool_call_assistant",
+            "_iter_tool_pairs",
+            "_manage_context",
+            "_message_chars",
+            "_messages_chars",
+            "_normalize_tool_params",
+            "_NUM_LINE_RE",
+            "_oldest_compress_summary_index",
+            "_oldest_tool_pair",
+            "_pair_summary_lines",
+            "_parse_arguments",
+            "_parse_compress_summary",
+            "_prepare_history",
+            "_preview",
+            "_shrink_pair_tool_content",
+            "_summarize_tool_line",
+            "_trim_old_tool_pairs",
+        )
+
+        for name in names:
+            self.assertIs(
+                getattr(runtime_facade, name),
+                getattr(context_implementation, name),
+                name,
+            )
+
+    def test_direct_module_preserves_baseline_outputs_and_pair_order(self):
+        series = json.dumps(
+            {
+                "symbol": "X",
+                "items": [
+                    {"trade_date": "20260907", "open": 1, "close": 2, "vol": 3},
+                    {"trade_date": "20260908", "high": 4, "low": 2, "pct_chg": 1.25},
+                ],
+            },
+            ensure_ascii=False,
+        )
+        self.assertEqual(
+            context_implementation._compact_series_json(series),
+            (
+                '{"symbol": "X", "items_compact": '
+                "[20260907 open=1 close=2 vol=3 | "
+                "20260908 high=4 low=2 pct_chg=1.25]}"
+            ),
+        )
+        self.assertIsNone(
+            context_implementation._compact_series_json('{"items": [1]}')
+        )
+
+        messages = _base_messages()
+        _append_pair(
+            messages,
+            "old",
+            "watchlist_funds",
+            {"b": 1, "a": 2},
+            "OLD-" + ("9" * 900),
+        )
+        _append_pair(messages, "latest", "latest_tool", {"z": 3}, "LATEST")
+        context_implementation._manage_context(
+            messages,
+            compress_limit=600,
+            hard_limit=900,
+        )
+
+        self.assertEqual(
+            [message["role"] for message in messages[-2:]],
+            ["assistant", "tool"],
+        )
+        self.assertEqual(messages[-2]["tool_calls"][0]["id"], "latest")
+        self.assertEqual(messages[-1]["tool_call_id"], "latest")
+        self.assertEqual(messages[-1]["content"], "LATEST")
+        summary = next(
+            str(message.get("content") or "")
+            for message in messages
+            if context_implementation._is_compress_summary(message)
+        )
+        self.assertIn('watchlist_funds({"a": 2, "b": 1})', summary)
+        _assert_legal_tool_sequence(self, messages)
+
+    async def test_run_agent_honors_legacy_facade_context_patches(self):
+        history = [{"role": "user", "content": "ignored-original-history"}]
+        prepared = [{"role": "user", "content": "patched-history"}]
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append([dict(message) for message in messages])
+            return _answer_resp("## 结论\npatched-compatible")
+
+        with (
+            patch.object(
+                runtime_facade,
+                "_prepare_history",
+                return_value=prepared,
+            ) as prepare_history,
+            patch.object(runtime_facade, "_manage_context") as manage_context,
+            patch.object(
+                runtime_facade,
+                "chat_completion",
+                side_effect=fake_chat,
+            ),
+        ):
+            result = await runtime_facade.run_agent(
+                "flash",
+                "current",
+                role="executor",
+                history=history,
+                tools_allowlist=[],
+            )
+
+        self.assertEqual(result.answer, "## 结论\npatched-compatible")
+        prepare_history.assert_called_once_with(history, thinking_with_tools=False)
+        manage_context.assert_called_once()
+        self.assertEqual(
+            [message.get("content") for message in captured[0][1:]],
+            ["patched-history", "current"],
+        )
 
 
 class TestContextConstants(unittest.TestCase):
