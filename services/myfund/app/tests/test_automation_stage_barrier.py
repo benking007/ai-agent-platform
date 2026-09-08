@@ -583,6 +583,23 @@ class AutomationStageBarrierTests(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertEqual(out["final_action"], "accept")
         self.assertIn("600519.SH", out["answer"])
+        self.assertEqual(
+            out["answer"],
+            "# 条件筛选结果\n\n"
+            "以下名单来自已冻结的确定性筛选快照。\n\n"
+            "## 筛选阶段回执\n\n"
+            "- 数据日期：2026-09-08\n"
+            "- 候选数量：2\n"
+            "- 扫描/命中：5/2\n"
+            "- 截断：否（0）\n"
+            "- 冻结快照：`automation:run-1:"
+            "derived/orchestration/candidate_snapshot.json`\n\n"
+            "## 冻结候选名单\n\n"
+            "| 排名 | 代码 | 名称 | 得分 |\n"
+            "|---:|---|---|---:|\n"
+            "| 1 | 600519.SH | 贵州茅台 | 1 |\n"
+            "| 2 | 000001.SZ | 平安银行 | 0.8 |",
+        )
         self.assertFalse((self.root / "children").exists())
         snapshot = read_snapshot(self.root)
         self.assertIsNotNone(snapshot)
@@ -614,13 +631,13 @@ class AutomationStageBarrierTests(unittest.TestCase):
             {
                 "symbol": "600519.SH",
                 "name": "低倍量候选",
-                "score": 1.0,
+                "score": 0.8,
                 "evidence": {"volume_ratio": 1.8},
             },
             {
-                "symbol": "000001.SZ",
-                "name": "高倍量候选",
-                "score": 0.8,
+                "symbol": "301206.SZ",
+                "name": "三元生物",
+                "score": 1.0,
                 "evidence": {"volume_ratio": 2.6},
             },
         ]
@@ -659,13 +676,27 @@ class AutomationStageBarrierTests(unittest.TestCase):
         self.assertIsNotNone(snapshot)
         self.assertEqual(
             [candidate.subject_key for candidate in snapshot.candidates],
-            ["000001.SZ", "600519.SH"],
+            ["301206.SZ", "600519.SH"],
         )
         self.assertLess(
-            out["answer"].index("000001.SZ"), out["answer"].index("600519.SH")
+            out["answer"].index("301206.SZ"), out["answer"].index("600519.SH")
         )
         self.assertIn("| 排名 | 代码 | 名称 | 得分 | 标签 |", out["answer"])
         self.assertEqual(out["answer"].count("次日开盘关注"), 2)
+        table_lines = [
+            line for line in out["answer"].splitlines() if line.startswith("|")
+        ]
+        parsed_rows = [
+            [cell.strip() for cell in line.strip("|").split("|")]
+            for line in table_lines
+        ]
+        header, _separator, *candidate_rows = parsed_rows
+        self.assertTrue(candidate_rows)
+        self.assertTrue(all(len(row) == len(header) for row in candidate_rows))
+        self.assertEqual(
+            candidate_rows[0],
+            ["1", "301206.SZ", "三元生物", "1", "次日开盘关注"],
+        )
 
     def test_freezing_same_snapshot_is_idempotent_within_one_run(self):
         with (

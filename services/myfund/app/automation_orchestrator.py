@@ -671,7 +671,7 @@ def _screen_receipt_markdown(
                 f"{_markdown_cell(item.name or '-')} | {item.score:g} |"
             )
             if label_text:
-                row = row[:-1] + f" {_markdown_cell(label_text)} |"
+                row += f" {_markdown_cell(label_text)} |"
             lines.append(row)
     return "\n".join(lines)
 
