@@ -20,6 +20,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Mapping
 from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -61,12 +62,15 @@ from .model_routing import (
 )
 from .orchestration_core import (
     AdaptiveResearchDecision,
+    ResearchDepth,
+    ResearchMode,
     decide_adaptive_research,
     detect_explicit_research_depth,
     retarget_research_decision,
     summarize_child_card_events,
 )
 from .points import get_balance, normalize_usage
+from .screen_flags import screen_chat_binding_enabled
 from .session_store import default_store
 from .uploads import (
     apply_attachments,
@@ -436,6 +440,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     automation_config: dict[str, Any] | None = None,
     session_key: Optional[str] = None,
     research_decision: AdaptiveResearchDecision | None = None,
+    routing_decision: dict[str, Any] | None = None,
+    screen_chat_binding_enabled_snapshot: bool | None = None,
     trace_id: str = "",
     trace_writer: ChatTraceWriter | None = None,
     resume_state: dict[str, Any] | None = None,
@@ -471,6 +477,15 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         if isinstance(automation_config, dict)
         else get_automation_config().to_dict()
     )
+    screen_binding_enabled = (
+        screen_chat_binding_enabled()
+        if screen_chat_binding_enabled_snapshot is None
+        else bool(screen_chat_binding_enabled_snapshot)
+    )
+    screen_routing = _active_screen_routing_decision(
+        routing_decision,
+        enabled=screen_binding_enabled,
+    )
     resume_state = dict(resume_state) if isinstance(resume_state, dict) else {}
     resume_observations = [
         dict(item)
@@ -492,7 +507,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     if auto_task:
         prompt += f"\n\n{AUTO_TASK_HINT}"
     prompt += _template_schedule_confirmation(auto_meta)
-    if symbols:
+    if symbols and screen_routing is None:
         prompt += f"\n\n关联标的: {', '.join(symbols)}"
     runtime_key = resolve_model_route(
         model,
@@ -515,6 +530,12 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         wave_profile=automation_config.get("wave_profile"),
         child_cap=int(automation_config.get("child_cap") or 3),
     )
+    if screen_routing is not None:
+        route_decision = _screen_research_decision(
+            route_decision,
+            screen_routing,
+            child_cap=int(automation_config.get("child_cap") or 3),
+        )
     research_decision_payload = route_decision.as_dict()
     if execution_mode is AgentExecutionMode.ADAPTIVE:
         effective_mode = route_decision.effective_mode.value
@@ -575,19 +596,22 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 }
             )
     try:
+        progress_payload = {
+            "agent_run": {
+                **run_identity.as_dict(),
+                "mode": effective_mode,
+                "requested_mode": requested_mode,
+                "research_depth": route_decision.depth.value,
+                "status": "running",
+            },
+            "research_decision": research_decision_payload,
+            **({"resume": resume_metadata} if resume_metadata else {}),
+        }
+        if screen_routing is not None:
+            progress_payload["routing_decision"] = dict(screen_routing)
         publish_job_progress(
             handle,
-            {
-                "agent_run": {
-                    **run_identity.as_dict(),
-                    "mode": effective_mode,
-                    "requested_mode": requested_mode,
-                    "research_depth": route_decision.depth.value,
-                    "status": "running",
-                },
-                "research_decision": research_decision_payload,
-                **({"resume": resume_metadata} if resume_metadata else {}),
-            },
+            progress_payload,
         )
     except Exception:
         logger.exception(
@@ -726,6 +750,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     if shadow_request_text is not None
                     else message
                 ),
+                "_screen_chat_binding_enabled": screen_binding_enabled,
             }
             last_context = ctx
             if explicit_dispatch_state is not None:
@@ -735,9 +760,11 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 ctx["_resumed_from_trace_id"] = resume_metadata["source_trace_id"]
             if user_id is not None:
                 ctx["user_id"] = user_id
+            if screen_routing is not None:
+                ctx["_routing_decision"] = screen_routing
             if effective_mode != AgentExecutionMode.SINGLE.value:
                 ctx["_child_complete_events_enabled"] = True
-            if explicit_subagents and not explicit_results:
+            if explicit_subagents and not explicit_results and screen_routing is None:
                 explicit_context = ctx
                 bind_agent_run_context(explicit_context, run_identity)
                 explicit_context["_agent_role"] = "invest"
@@ -792,7 +819,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     identity=run_identity,
                     prompt=attempt_prompt,
                     persona=persona,
-                    symbols=symbols,
+                    symbols=symbols if screen_routing is None else None,
                     image_paths=image_paths,
                     history=history,
                     context=ctx,
@@ -916,6 +943,16 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             "usage": usage,
             "finalization_method": "deterministic_outer",
         }
+        if screen_routing is not None:
+            orchestration_summary.update(
+                {
+                    "routing_decision": dict(screen_routing),
+                    "candidate_snapshot_ref": screen_routing.get(
+                        "candidate_snapshot_ref"
+                    ),
+                    "stage_state": "outer_partial",
+                }
+            )
     has_specialist_dispatch = bool(
         specialist_dispatch.get("dispatched")
         or specialist_dispatch.get("explicit_results")
@@ -1077,6 +1114,7 @@ def start_chat_job(
     shadow_request_text: Optional[str] = None,
     routing_shadow: Optional[dict[str, Any]] = None,
     research_decision: AdaptiveResearchDecision | None = None,
+    routing_decision: dict[str, Any] | None = None,
     resume_state: dict[str, Any] | None = None,
     explicit_subagents: list[dict[str, Any]] | None = None,
 ) -> dict:
@@ -1096,6 +1134,7 @@ def start_chat_job(
     # immutable snapshot; environment/process overrides remain authoritative.
     gate_config = get_chat_gate_config()
     automation_config = get_automation_config().to_dict()
+    screen_chat_binding_enabled_snapshot = screen_chat_binding_enabled()
     acquired = False
     if user_id is not None and not _try_acquire_user_chat_slot(
         int(user_id), gate_config.max_concurrent_jobs
@@ -1136,6 +1175,10 @@ def start_chat_job(
                     automation_config=automation_config,
                     session_key=session_key,
                     research_decision=research_decision,
+                    routing_decision=routing_decision,
+                    screen_chat_binding_enabled_snapshot=(
+                        screen_chat_binding_enabled_snapshot
+                    ),
                     trace_id=trace_id,
                     trace_writer=trace_writer,
                     explicit_subagents=explicit_subagents,
@@ -1231,6 +1274,20 @@ def start_chat_job(
                         "usage": {},
                         "finalization_method": "deterministic_boundary",
                     }
+                    active_routing = _active_screen_routing_decision(
+                        routing_decision,
+                        enabled=screen_chat_binding_enabled_snapshot,
+                    )
+                    if active_routing is not None:
+                        payload["orchestration"].update(
+                            {
+                                "routing_decision": dict(active_routing),
+                                "candidate_snapshot_ref": active_routing.get(
+                                    "candidate_snapshot_ref"
+                                ),
+                                "stage_state": "boundary_partial",
+                            }
+                        )
                 trace_writer.record_terminal(
                     status="partial",
                     duration_ms=(time.monotonic() - factory_started_at) * 1000,
@@ -1621,6 +1678,282 @@ def _decode_research_decision(value: Any) -> Optional[dict[str, Any]]:
     return dict(value)
 
 
+_SCREEN_EXECUTION_KINDS = frozenset(
+    {"screen_only", "screen_then_analyze", "screen_then_aggregate"}
+)
+_SCREEN_TOPK_RE = re.compile(r"前\s*([0-9一二三四五六七八九十两]+)\s*(?:只|个)?")
+_SCREEN_RESAMPLE_RE = re.compile(r"(?:重新|再)\s*筛|重跑(?:筛选)?")
+_SCREEN_CONDITION_CHANGE_RE = re.compile(
+    r"(?:继续\s*)?(?:筛选)?.{0,12}(?:增加|追加|再加|加一个?)\s*(?:筛选)?条件"
+)
+_SCREEN_SUBSET_CHANGE_RE = re.compile(r"(?:并\s*)?(?:指定|限定|收窄到?)\s*子集")
+_SCREEN_RETARGET_RE = re.compile(r"(?:再看|分析|看看).{0,8}(?:另一只|另外一只)")
+
+
+def _active_screen_routing_decision(
+    value: Any, *, enabled: bool | None = None
+) -> dict[str, Any] | None:
+    flag_enabled = screen_chat_binding_enabled() if enabled is None else bool(enabled)
+    if not flag_enabled or not isinstance(value, Mapping):
+        return None
+    execution_kind = str(value.get("execution_kind") or "").strip()
+    if value.get("intent") != "screen" or execution_kind not in _SCREEN_EXECUTION_KINDS:
+        return None
+    return value if isinstance(value, dict) else dict(value)
+
+
+def _screen_research_decision(
+    current: AdaptiveResearchDecision,
+    routing: Mapping[str, Any],
+    *,
+    child_cap: int,
+) -> AdaptiveResearchDecision:
+    required_dimensions = current.required_dimensions or (
+        "候选标的基本面、估值与质量",
+        "候选标的风险、催化与相对结论",
+    )
+    requested_topk = max(
+        1,
+        int(
+            routing.get("requested_analysis_topk") or routing.get("analysis_topk") or 10
+        ),
+    )
+    bounded_child_cap = max(1, int(child_cap))
+    return AdaptiveResearchDecision(
+        effective_mode=ResearchMode.ORCHESTRATED,
+        depth=ResearchDepth.COMPREHENSIVE,
+        asset_research=True,
+        asset_types=current.asset_types or ("stock",),
+        score=current.score,
+        reasons=tuple(
+            dict.fromkeys((*current.reasons, "screen_candidate_binding:orchestrated"))
+        ),
+        required_dimensions=required_dimensions,
+        initial_child_count=min(2, bounded_child_cap),
+        max_waves=max(2, current.max_waves),
+        max_followup_children=min(1, bounded_child_cap),
+        guide_statuses=current.guide_statuses,
+        target_count=requested_topk,
+    )
+
+
+def _decode_routing_decision(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(value, Mapping):
+        return None
+    decision = dict(value)
+    execution_kind = str(decision.get("execution_kind") or "").strip()
+    if (
+        decision.get("intent") != "screen"
+        or execution_kind not in _SCREEN_EXECUTION_KINDS
+    ):
+        return None
+    try:
+        schema_version = int(decision.get("schema_version") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if schema_version != 1:
+        return None
+    return decision
+
+
+def _routing_decision_from_payload(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, Mapping):
+        return _decode_routing_decision(value)
+    orchestration = value.get("orchestration")
+    candidates = [
+        value.get("routing_decision"),
+        orchestration.get("routing_decision")
+        if isinstance(orchestration, Mapping)
+        else None,
+        value,
+    ]
+    for candidate in candidates:
+        decoded = _decode_routing_decision(candidate)
+        if decoded is not None:
+            return decoded
+    return None
+
+
+def _load_previous_routing_decision(
+    last_job: Mapping[str, Any], session_uuid: Optional[str]
+) -> dict[str, Any] | None:
+    """Read the last durable RoutingDecisionV1 without touching adaptive state."""
+
+    decision = _routing_decision_from_payload(last_job)
+    if decision is not None:
+        return decision
+    job_id = str(last_job.get("job_id") or "")
+    if job_id:
+        from .jobs import JobError, _read_status_file
+
+        try:
+            status_payload = _read_status_file(job_id)
+        except (JobError, OSError, TypeError, ValueError):
+            status_payload = None
+        decision = _routing_decision_from_payload(status_payload)
+        if decision is not None:
+            return decision
+    stored = _session_store_messages(session_uuid, include_events=True)
+    for record in reversed(stored or []):
+        if record.get("role") != "assistant":
+            continue
+        if job_id and record.get("job_id") not in (None, job_id):
+            continue
+        decision = _routing_decision_from_payload(record)
+        if decision is not None:
+            return decision
+    if job_id:
+        try:
+            with open(_resolve_log_path(job_id), "r", encoding="utf-8") as handle:
+                parsed = _extract_payload_from_log(handle.read())
+        except OSError:
+            parsed = None
+        decision = _routing_decision_from_payload(parsed)
+        if decision is not None:
+            return decision
+    return None
+
+
+def _screen_task_request(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, Mapping):
+        return None
+    request = {
+        key: value[key]
+        for key in ("universe", "conditions", "params", "as_of", "sort", "limit")
+        if value.get(key) is not None
+    }
+    return request if "universe" in request and "conditions" in request else None
+
+
+def _new_screen_routing_decision(
+    execution_profile: Any, screen_task: Any
+) -> dict[str, Any] | None:
+    if not isinstance(execution_profile, Mapping):
+        return None
+    profile = dict(execution_profile)
+    execution_kind = str(profile.get("execution_kind") or "").strip()
+    if execution_kind not in _SCREEN_EXECUTION_KINDS:
+        return None
+    # A recognized screen profile must fail closed in the stage compiler when
+    # its frozen request is incomplete; it must never fall through to legacy.
+    request = _screen_task_request(screen_task) or {}
+    subject_type = str(profile.get("subject_type") or "").strip()
+    if subject_type not in {"asset", "sector"}:
+        subject_type = (
+            "sector" if execution_kind == "screen_then_aggregate" else "asset"
+        )
+    analysis_topk = max(1, int(profile.get("analysis_topk") or 10))
+    return {
+        "schema_version": 1,
+        "intent": "screen",
+        "primary_reason_code": "execution_profile_screen",
+        "evidence_codes": [
+            f"execution_kind:{execution_kind}",
+            "source:execution_profile",
+        ],
+        "reason_codes": ["screen_stage_requested"],
+        "execution_kind": execution_kind,
+        "subject_type": subject_type,
+        "subject_scope": "group" if subject_type == "sector" else "candidate_ref",
+        "analysis_topk": analysis_topk,
+        "requested_analysis_topk": analysis_topk,
+        "snapshot_action": "rescreen",
+        "screen_request": request,
+    }
+
+
+def _screen_topk_from_message(message: str) -> int | None:
+    match = _SCREEN_TOPK_RE.search(str(message or ""))
+    if match is None:
+        return None
+    raw = match.group(1)
+    if raw.isdigit():
+        return max(1, min(200, int(raw)))
+    digits = {
+        "一": 1,
+        "二": 2,
+        "两": 2,
+        "三": 3,
+        "四": 4,
+        "五": 5,
+        "六": 6,
+        "七": 7,
+        "八": 8,
+        "九": 9,
+    }
+    if raw == "十":
+        return 10
+    if "十" in raw:
+        left, right = raw.split("十", 1)
+        value = (digits.get(left, 1) * 10) + digits.get(right, 0)
+        return max(1, min(200, value))
+    return digits.get(raw)
+
+
+def _screen_continuation_decision(
+    message: str,
+    previous: Mapping[str, Any],
+    *,
+    subset_symbols: list[str] | None = None,
+) -> dict[str, Any] | None:
+    text = " ".join(str(message or "").split())
+    if not text or "不筛" in text or _SCREEN_RETARGET_RE.search(text):
+        return None
+    decision = dict(previous)
+    reason_codes = [str(item) for item in decision.get("reason_codes") or []]
+    condition_changed = bool(_SCREEN_CONDITION_CHANGE_RE.search(text))
+    if condition_changed:
+        decision["snapshot_action"] = "rescreen"
+        _prefix, _separator, condition_text = text.rpartition("条件")
+        subset_match = _SCREEN_SUBSET_CHANGE_RE.search(condition_text)
+        if subset_match is not None:
+            decision["pending_subset_symbols"] = list(
+                dict.fromkeys(
+                    str(item or "").strip().upper()
+                    for item in subset_symbols or []
+                    if str(item or "").strip()
+                )
+            )
+            condition_text = condition_text[: subset_match.start()]
+            reason_codes.append("continuation_universe_narrowed")
+        decision["pending_condition_text"] = condition_text.strip(" ：:，,。并")
+        reason_codes.append("continuation_conditions_changed")
+    elif _SCREEN_RESAMPLE_RE.search(text):
+        decision["snapshot_action"] = "rescreen"
+        reason_codes.append("continuation_rescreen_requested")
+    else:
+        topk = _screen_topk_from_message(text)
+        if topk is not None:
+            decision["snapshot_action"] = "reuse"
+            decision["requested_analysis_topk"] = topk
+            reason_codes.append("continuation_topk_snapshot_reuse")
+        elif _is_continue_message(text):
+            decision["snapshot_action"] = "reuse"
+            reason_codes.append("continuation_snapshot_reuse")
+        else:
+            return None
+    decision["reason_codes"] = list(dict.fromkeys(reason_codes))
+    if decision.get("snapshot_action") == "rescreen":
+        for key in (
+            "candidate_snapshot_id",
+            "candidate_snapshot_ref",
+            "candidate_snapshot_sha256",
+            "candidate_snapshot_as_of",
+            "candidate_snapshot_created_at",
+            "candidate_count",
+            "candidate_shortfall",
+            "sector_group_keys",
+            "screen_receipt_status",
+        ):
+            decision.pop(key, None)
+    return decision
+
+
 def _research_decision_from_payload(value: Any) -> Optional[dict[str, Any]]:
     if not isinstance(value, dict):
         return _decode_research_decision(value)
@@ -1693,6 +2026,9 @@ def _resolve_session_mode(
     user_id: int | None = None,
     routing_symbols: Any = None,
     routing_shadow_out: list[dict[str, Any]] | None = None,
+    execution_profile: Mapping[str, Any] | None = None,
+    screen_task: Mapping[str, Any] | None = None,
+    routing_decision_out: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str, AdaptiveResearchDecision]:
     """Keep continuation evidence and bind the adaptive decision for this turn."""
 
@@ -1754,6 +2090,28 @@ def _resolve_session_mode(
                 "routing shadow failed stage=chat_boundary error=%s",
                 str(exc)[:300] or exc.__class__.__name__,
             )
+    active_routing: dict[str, Any] | None = None
+    if screen_chat_binding_enabled() and not auto_task:
+        active_routing = _new_screen_routing_decision(
+            execution_profile,
+            screen_task,
+        )
+        if active_routing is None and last is not None:
+            previous_routing = _load_previous_routing_decision(last, session_uuid)
+            if previous_routing is not None:
+                active_routing = _screen_continuation_decision(
+                    user_message,
+                    previous_routing,
+                    subset_symbols=symbols,
+                )
+        if active_routing is not None:
+            current = _screen_research_decision(
+                current,
+                active_routing,
+                child_cap=automation_config.child_cap,
+            )
+            if routing_decision_out is not None:
+                routing_decision_out.append(active_routing)
     if auto_task or is_automation_intent(user_message) or last is None:
         return AgentExecutionMode.ADAPTIVE.value, extra, current
     explicit_depth = detect_explicit_research_depth(user_message)
@@ -1975,6 +2333,14 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     session_key = f"myfund-{session_uuid or session_pk}"
     prompt_message = _with_automations_context(user["id"], stored_message)
     routing_shadow_records: list[dict[str, Any]] = []
+    routing_decisions: list[dict[str, Any]] = []
+    screen_task = body.auto_meta if isinstance(body.auto_meta, Mapping) else None
+    execution_profile = (
+        screen_task.get("execution_profile")
+        if isinstance(screen_task, Mapping)
+        and isinstance(screen_task.get("execution_profile"), Mapping)
+        else None
+    )
     with get_conn() as conn:
         chat_mode, mode_extra, research_decision = _resolve_session_mode(
             conn,
@@ -1987,6 +2353,9 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
             user_id=user["id"],
             routing_symbols=[*(body.symbols or []), *prior_symbols],
             routing_shadow_out=routing_shadow_records,
+            execution_profile=execution_profile,
+            screen_task=screen_task,
+            routing_decision_out=routing_decisions,
         )
     prompt_message = inject_factor_tool_hint(prompt_message)
     if mode_extra:
@@ -2022,6 +2391,8 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         "research_decision": research_decision,
         "explicit_subagents": explicit_subagents or None,
     }
+    if routing_decisions:
+        diagnosis_kwargs["routing_decision"] = routing_decisions[0]
     if routing_shadow_records:
         diagnosis_kwargs["routing_shadow"] = routing_shadow_records[0]
     if body.auto_meta is not None:
@@ -2135,6 +2506,11 @@ async def resume_chat_job(
     ]
     session_uuid = _session_public_id(session)
     persona = _agent_persona_from_user(user) or None
+    routing_decision = None
+    if screen_chat_binding_enabled():
+        routing_decision = _routing_decision_from_payload(meta)
+        if routing_decision is None:
+            routing_decision = _load_previous_routing_decision(job_row, session_uuid)
     result = start_chat_job(
         prompt,
         symbols or None,
@@ -2145,6 +2521,7 @@ async def resume_chat_job(
         mode=str(job_row.get("mode") or "") or None,
         shadow_request_text=prompt,
         resume_state=resume_state,
+        routing_decision=routing_decision,
     )
     with get_conn() as conn:
         conn.execute(

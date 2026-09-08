@@ -2396,6 +2396,52 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             f"{run_warning}；{fallback_warning}" if run_warning else fallback_warning
         )
     _absorb_obs(result)
+    terminal_kind = str(result.get("terminal_kind") or "").strip()
+    if terminal_kind in {"unsupported", "screen_unavailable", "screen_empty"}:
+        error_code = str(result.get("error_code") or terminal_kind).strip()
+        if terminal_kind == "screen_empty":
+            empty_report = str(result.get("answer") or "").strip()
+            if not empty_report:
+                empty_reason = str(
+                    result.get("empty_reason")
+                    or (result.get("details") or {}).get("empty_reason")
+                    or error_code
+                )
+                empty_report = (
+                    "# 条件筛选结果\n\n"
+                    "本次确定性筛选成功完成，候选集为空；未启动通用研究回退。\n\n"
+                    "## 筛选阶段回执\n\n"
+                    f"- 空集原因：{empty_reason}\n"
+                    "- 阶段二派发：0"
+                )
+            terminal_response = _complete_report(
+                empty_report,
+                raw_content=empty_report,
+                result=result,
+                prompt=prompt,
+                warning=str(result.get("warning") or "").strip() or None,
+            )
+        else:
+            typed_error = _summarize_error(
+                f"{error_code}: {result.get('error') or terminal_kind}"
+            )
+            terminal_response = _finish("failed", typed_error, notify=True)
+        terminal_response.update(
+            {
+                "terminal_kind": terminal_kind,
+                "error_code": error_code,
+                "retryable": bool(result.get("retryable")),
+                "details": (
+                    dict(result.get("details") or {})
+                    if isinstance(result.get("details"), Mapping)
+                    else {}
+                ),
+                "candidate_snapshot_ref": result.get("candidate_snapshot_ref"),
+            }
+        )
+        if terminal_kind == "screen_empty":
+            terminal_response["empty_reason"] = result.get("empty_reason")
+        return terminal_response
     if not (result.get("ok") and result.get("answer")):
         error = _summarize_error(str(result.get("error") or "无 answer"))
         if _is_infrastructure_failure(error):

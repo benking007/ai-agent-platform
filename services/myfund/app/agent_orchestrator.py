@@ -16,6 +16,7 @@ fin-data 工具（不在 NO_TOOLS_ROLES）。比 invest 更稳，避免任务构
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -23,6 +24,8 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from . import config
@@ -96,6 +99,17 @@ from .chat_orchestration_planning import (
     narrow_tool_scope,
     report_writer_tools_for,
 )
+from .assignment_contract import assignment_stage_value
+from .candidate_snapshot import (
+    SNAPSHOT_RELATIVE_PATH,
+    CandidateSnapshot,
+    read_snapshot,
+    serialize_candidate_snapshot,
+    snapshot_path,
+    validate_candidate_snapshot,
+    write_snapshot,
+)
+from .chat_trace import chat_trace_run_path
 from .guide_bundle import observe_guide_snapshots
 from .guides_files import guide_report_modules
 from .llm import chat_completion
@@ -125,6 +139,14 @@ from .report_quality import (
     assess_report_dimension_coverage,
     evaluate_report_quality_safely,
 )
+from .screen_client import (
+    ScreenClientError,
+    SectorGroupMappingError,
+    execute_screen_spec,
+    resolve_sector_groups,
+)
+from .screen_flags import screen_chat_binding_enabled
+from .screen_spec import ScreenSpecCompileError, compile_screen_spec, validate_screen_spec
 from .subagent_dispatch import (
     bind_subagent_dispatch_state,
     subagent_dispatch_snapshot,
@@ -182,6 +204,642 @@ ORCHESTRATED_TODO = ["规划", "并行研究", "核验", "成稿"]
 ORCHESTRATED_CHILD_SOFT_TIMEOUT_SEC = 120.0
 ORCHESTRATED_CHILD_HARD_TIMEOUT_SEC = 150.0
 ORCHESTRATED_HARNESS_MAX_ITER = 4
+CHAT_CANDIDATE_SNAPSHOT_MAX_AGE_SEC = 86_400.0
+_SCREEN_EXECUTION_KINDS = frozenset(
+    {"screen_only", "screen_then_analyze", "screen_then_aggregate"}
+)
+
+
+class ChatScreenStageError(RuntimeError):
+    """Typed terminal for the feature-gated chat screening boundary."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        terminal_kind: str = "unsupported",
+        retryable: bool = False,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.terminal_kind = terminal_kind
+        self.retryable = retryable
+        self.details = dict(details or {})
+
+
+def _active_chat_screen_routing(
+    context: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Return the authoritative screen routing payload only behind D3's flag."""
+
+    flag_snapshot = context.get("_screen_chat_binding_enabled")
+    enabled = (
+        screen_chat_binding_enabled()
+        if flag_snapshot is None
+        else bool(flag_snapshot)
+    )
+    if not enabled:
+        return None
+    value = context.get("_routing_decision")
+    if not isinstance(value, Mapping):
+        return None
+    execution_kind = str(value.get("execution_kind") or "").strip()
+    if value.get("intent") != "screen" or execution_kind not in _SCREEN_EXECUTION_KINDS:
+        return None
+    return value if isinstance(value, dict) else dict(value)
+
+
+def _candidate_symbols(snapshot: CandidateSnapshot) -> list[str]:
+    symbols: list[str] = []
+    for candidate in snapshot.candidates:
+        symbol = candidate.subject_key.strip().upper()
+        if symbol and symbol not in symbols:
+            symbols.append(symbol)
+    return symbols
+
+
+def resolve_assignment_subjects(
+    assignment: Mapping[str, Any],
+    snapshot: CandidateSnapshot | Mapping[str, Any],
+    *,
+    stage_context: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Bind one normalized stage-two assignment to frozen candidate subjects."""
+
+    frozen = validate_candidate_snapshot(snapshot)
+    fields = assignment_stage_value(assignment)
+    expected_ref = str((stage_context or {}).get("candidate_snapshot_ref") or "")
+    if fields.get("stage") != 2:
+        raise ChatScreenStageError(
+            "candidate_assignment_invalid", "assignment stage 必须为 2"
+        )
+    if fields.get("depends_on") != frozen.snapshot_id:
+        raise ChatScreenStageError(
+            "candidate_assignment_invalid", "assignment depends_on 与候选快照不一致"
+        )
+    if not fields.get("candidate_snapshot_ref") or (
+        expected_ref and fields.get("candidate_snapshot_ref") != expected_ref
+    ):
+        raise ChatScreenStageError(
+            "candidate_assignment_invalid", "assignment snapshot ref 与冻结引用不一致"
+        )
+
+    candidates = _candidate_symbols(frozen)
+    candidate_set = set(candidates)
+    subject_type = fields.get("subject_type")
+    if subject_type == "asset" and fields.get("subject_scope") == "candidate_ref":
+        topk = int(fields.get("analysis_topk") or 0)
+        if topk <= 0:
+            raise ChatScreenStageError(
+                "candidate_assignment_invalid", "asset assignment 缺少 analysis_topk"
+            )
+        return {
+            "symbols": candidates[: min(topk, len(candidates))],
+            "group_keys": [],
+            "snapshot_id": frozen.snapshot_id,
+            "snapshot_ref": fields["candidate_snapshot_ref"],
+        }
+
+    if subject_type == "sector" and fields.get("subject_scope") == "group":
+        selected_keys = list(fields.get("group_keys") or [])
+        groups = {
+            str(item.get("group_key") or "").strip().upper(): item
+            for item in (stage_context or {}).get("groups") or []
+            if isinstance(item, Mapping) and str(item.get("group_key") or "").strip()
+        }
+        if not selected_keys or any(key not in groups for key in selected_keys):
+            raise ChatScreenStageError(
+                "sector_group_binding_unavailable",
+                "assignment 行业分组缺失或超出冻结映射",
+            )
+        bound: list[str] = []
+        for group_key in selected_keys:
+            for raw in groups[group_key].get("symbols") or []:
+                symbol = str(raw or "").strip().upper()
+                if not symbol or symbol not in candidate_set:
+                    raise ChatScreenStageError(
+                        "sector_group_binding_unavailable",
+                        "行业分组包含候选快照之外的标的",
+                    )
+                if symbol not in bound:
+                    bound.append(symbol)
+        if not bound:
+            raise ChatScreenStageError(
+                "sector_group_binding_unavailable", "行业分组没有可绑定候选"
+            )
+        return {
+            "symbols": bound,
+            "group_keys": selected_keys,
+            "snapshot_id": frozen.snapshot_id,
+            "snapshot_ref": fields["candidate_snapshot_ref"],
+        }
+
+    raise ChatScreenStageError(
+        "candidate_assignment_invalid", "assignment subject_type/subject_scope 非法"
+    )
+
+
+def _screen_now(context: Mapping[str, Any]) -> datetime:
+    value = context.get("_candidate_snapshot_now")
+    if callable(value):
+        value = value()
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc)
+
+
+def _screen_run_root(
+    context: Mapping[str, Any], run_id: str, *, previous_job_id: str | None = None
+) -> Path:
+    override = context.get("_chat_run_dir")
+    if override is not None and previous_job_id in (None, run_id):
+        return Path(override).expanduser().resolve()
+    overrides = context.get("_candidate_snapshot_run_dirs")
+    if isinstance(overrides, Mapping) and previous_job_id in overrides:
+        return Path(overrides[previous_job_id]).expanduser().resolve()
+    trace_writer = context.get("_trace_writer")
+    if previous_job_id is None and isinstance(
+        getattr(trace_writer, "run_root", None), Path
+    ):
+        return trace_writer.run_root.resolve()
+    return chat_trace_run_path(
+        int(context.get("user_id") or 0), previous_job_id or run_id
+    )
+
+
+def _snapshot_sha256(snapshot: CandidateSnapshot) -> str:
+    return hashlib.sha256(
+        serialize_candidate_snapshot(snapshot).encode("utf-8")
+    ).hexdigest()
+
+
+def _snapshot_ref(job_id: str) -> str:
+    return f"chat:{job_id}:{SNAPSHOT_RELATIVE_PATH.as_posix()}"
+
+
+def _parse_snapshot_ref(value: Any) -> tuple[str, str]:
+    parts = str(value or "").split(":", 2)
+    expected_path = SNAPSHOT_RELATIVE_PATH.as_posix()
+    if len(parts) != 3 or parts[0] != "chat" or parts[2] != expected_path:
+        raise ChatScreenStageError(
+            "candidate_snapshot_unavailable", "上一轮候选快照引用无效"
+        )
+    job_id = parts[1].strip()
+    if not job_id or job_id in {".", ".."}:
+        raise ChatScreenStageError(
+            "candidate_snapshot_unavailable", "上一轮候选快照引用无效"
+        )
+    return job_id, parts[2]
+
+
+def _load_chat_candidate_snapshot(
+    context: Mapping[str, Any], routing: Mapping[str, Any], run_id: str
+) -> CandidateSnapshot:
+    previous_job_id, _relative_path = _parse_snapshot_ref(
+        routing.get("candidate_snapshot_ref")
+    )
+    try:
+        run_root = _screen_run_root(
+            context, run_id, previous_job_id=previous_job_id
+        )
+    except (TypeError, ValueError) as exc:
+        raise ChatScreenStageError(
+            "candidate_snapshot_unavailable",
+            "上一轮候选快照引用越界或 owner 校验失败；本轮未自动重筛",
+        ) from exc
+    try:
+        artifact_sha = hashlib.sha256(snapshot_path(run_root).read_bytes()).hexdigest()
+    except OSError:
+        artifact_sha = ""
+    snapshot = read_snapshot(run_root)
+    if snapshot is None:
+        raise ChatScreenStageError(
+            "candidate_snapshot_unavailable",
+            "上一轮候选快照缺失、损坏或 schema 不兼容；本轮未自动重筛",
+        )
+    expected_id = str(routing.get("candidate_snapshot_id") or "").strip()
+    expected_sha = str(routing.get("candidate_snapshot_sha256") or "").strip().lower()
+    expected_as_of = str(routing.get("candidate_snapshot_as_of") or "").strip()
+    if (
+        not expected_id
+        or not expected_sha
+        or snapshot.snapshot_id != expected_id
+        or artifact_sha != expected_sha
+        or (expected_as_of and snapshot.as_of != expected_as_of)
+    ):
+        raise ChatScreenStageError(
+            "candidate_snapshot_unavailable",
+            "上一轮候选快照身份或 hash 校验失败；本轮未自动重筛",
+        )
+    try:
+        created_text = (
+            snapshot.created_at[:-1] + "+00:00"
+            if snapshot.created_at.endswith("Z")
+            else snapshot.created_at
+        )
+        created_at = datetime.fromisoformat(created_text)
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        max_age = float(
+            context.get("_candidate_snapshot_max_age_sec")
+            or CHAT_CANDIDATE_SNAPSHOT_MAX_AGE_SEC
+        )
+        expired = (_screen_now(context) - created_at).total_seconds() > max_age
+    except (TypeError, ValueError, OverflowError):
+        expired = True
+    if expired:
+        raise ChatScreenStageError(
+            "candidate_snapshot_expired",
+            "上一轮候选快照已过期；本轮未自动重筛",
+        )
+    if not snapshot.candidates:
+        raise ChatScreenStageError(
+            "candidate_snapshot_empty",
+            snapshot.empty_reason or "上一轮筛选没有候选；本轮未自动重筛",
+            terminal_kind="screen_empty",
+        )
+    return snapshot
+
+
+def _screen_request_option(request: Mapping[str, Any], name: str, default: Any) -> Any:
+    if request.get(name) is not None:
+        return request[name]
+    params = request.get("params")
+    if isinstance(params, Mapping) and params.get(name) is not None:
+        return params[name]
+    return default
+
+
+async def _create_chat_candidate_snapshot(
+    context: Mapping[str, Any], routing: dict[str, Any], run_id: str
+) -> CandidateSnapshot:
+    raw_request = routing.get("screen_request")
+    if not isinstance(raw_request, Mapping):
+        raise ChatScreenStageError(
+            "screen_spec_compile_rejected", "screen task 缺少冻结的筛选请求"
+        )
+    request = dict(raw_request)
+    execution_kind = str(routing.get("execution_kind") or "")
+    as_of = _screen_request_option(request, "as_of", None)
+    sort = _screen_request_option(request, "sort", None)
+    limit = int(_screen_request_option(request, "limit", 100))
+    try:
+        if "pending_subset_symbols" in routing:
+            subset_symbols = list(routing.get("pending_subset_symbols") or [])
+            if not subset_symbols:
+                raise ValueError("指定子集未解析出明确标的")
+            universe = request.get("universe")
+            if not isinstance(universe, Mapping):
+                raise TypeError("旧筛选范围不是可收窄的 universe 对象")
+            request["universe"] = {
+                **dict(universe),
+                "mode": "snapshot",
+                "symbols": subset_symbols,
+                "ref": None,
+                "watchlist_id": None,
+            }
+        spec = compile_screen_spec(
+            request.get("universe"),
+            request.get("conditions"),
+            kind=execution_kind,
+            as_of=as_of,
+            sort=sort,
+            limit=limit,
+        )
+        pending_condition = str(routing.get("pending_condition_text") or "").strip()
+        if "pending_condition_text" in routing and not pending_condition:
+            raise ValueError("新增筛选条件为空")
+        if pending_condition:
+            if spec.logic != "AND":
+                raise ValueError("旧筛选条件为 OR，当前版本不能无歧义地追加 AND 条件")
+            appended = compile_screen_spec(
+                request.get("universe"),
+                {"logic": "AND", "custom": pending_condition},
+                kind=execution_kind,
+                as_of=as_of,
+                sort=sort,
+                limit=limit,
+            )
+            spec_payload = spec.model_dump(mode="json")
+            appended_payload = appended.model_dump(mode="json")
+            spec_payload["predicates"] = [
+                *spec_payload["predicates"],
+                *appended_payload["predicates"],
+            ]
+            spec = validate_screen_spec(spec_payload)
+            request["conditions"] = {
+                "logic": "AND",
+                "custom": list(spec_payload["predicates"]),
+            }
+        if "pending_subset_symbols" in routing or pending_condition:
+            routing["screen_request"] = request
+            routing.pop("pending_subset_symbols", None)
+            routing.pop("pending_condition_text", None)
+    except (ScreenSpecCompileError, TypeError, ValueError) as exc:
+        details = {
+            "unsupported": list(getattr(exc, "unsupported_clauses", []) or []),
+            "parsed": list(getattr(exc, "parsed_predicates", []) or []),
+        }
+        raise ChatScreenStageError(
+            "screen_spec_compile_rejected", str(exc), details=details
+        ) from exc
+
+    remaining = _context_phase_timeout(
+        context, deadline_keys=("_hard_deadline_monotonic",)
+    )
+    timeout = min(120.0, max(0.1, remaining if remaining is not None else 120.0))
+    try:
+        receipt = await execute_screen_spec(spec, timeout=timeout)
+    except ScreenClientError as exc:
+        raise ChatScreenStageError(
+            exc.code,
+            str(exc),
+            terminal_kind="screen_unavailable",
+            retryable=exc.retryable,
+        ) from exc
+
+    now = _screen_now(context)
+    spec_payload = spec.model_dump(mode="json")
+    snapshot_id = (
+        "chat-screen-"
+        + hashlib.sha256(
+            json.dumps(
+                {"run_id": run_id, "spec": spec_payload, "as_of": receipt.get("as_of")},
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()[:24]
+    )
+    candidates = [
+        {
+            "subject_key": str(item.get("symbol") or "").strip().upper(),
+            "subject_type": "asset",
+            "name": item.get("name"),
+            "score": item.get("score"),
+            "evidence": dict(item.get("evidence") or {}),
+        }
+        for item in receipt.get("results") or []
+        if isinstance(item, Mapping)
+    ]
+    coverage = dict(receipt.get("coverage") or {})
+    coverage.pop("returned", None)
+    snapshot = CandidateSnapshot.model_validate(
+        {
+            "schema_version": 1,
+            "snapshot_id": snapshot_id,
+            "run_id": run_id,
+            "stage": 1,
+            "kind": execution_kind,
+            "as_of": receipt.get("as_of"),
+            "universe": spec_payload["universe"],
+            "conditions_ast": {
+                "logic": spec_payload["logic"],
+                "predicates": spec_payload["predicates"],
+            },
+            "candidates": candidates,
+            "coverage": coverage,
+            "created_at": now.isoformat().replace("+00:00", "Z"),
+            "empty_reason": receipt.get("empty_reason"),
+        }
+    )
+    run_root = _screen_run_root(context, run_id)
+    try:
+        write_snapshot(snapshot, run_root)
+    except OSError as exc:
+        raise ChatScreenStageError(
+            "candidate_snapshot_unavailable",
+            "候选快照无法安全冻结",
+            terminal_kind="screen_unavailable",
+            retryable=True,
+        ) from exc
+    snapshot_ref = _snapshot_ref(run_id)
+    routing.update(
+        {
+            "snapshot_action": "reuse",
+            "candidate_snapshot_id": snapshot.snapshot_id,
+            "candidate_snapshot_ref": snapshot_ref,
+            "candidate_snapshot_sha256": _snapshot_sha256(snapshot),
+            "candidate_snapshot_as_of": snapshot.as_of,
+            "candidate_snapshot_created_at": snapshot.created_at,
+            "screen_receipt_status": "empty" if not candidates else "success",
+        }
+    )
+    if receipt.get("partial_failures"):
+        routing["screen_partial_failures"] = list(receipt["partial_failures"])
+    trace_writer = context.get("_trace_writer")
+    record_event = getattr(trace_writer, "record_event", None)
+    if callable(record_event):
+        record_event(
+            {
+                "kind": "candidate_snapshot_frozen",
+                "snapshot_id": snapshot.snapshot_id,
+                "candidate_snapshot_ref": snapshot_ref,
+                "sha256": routing["candidate_snapshot_sha256"],
+                "as_of": snapshot.as_of,
+                "coverage": snapshot.coverage.model_dump(mode="json"),
+            }
+        )
+    if not candidates:
+        raise ChatScreenStageError(
+            "screen_empty",
+            snapshot.empty_reason or "本轮筛选没有候选",
+            terminal_kind="screen_empty",
+        )
+    return snapshot
+
+
+async def _prepare_chat_screen_stage(
+    context: dict[str, Any], routing: dict[str, Any]
+) -> dict[str, Any]:
+    run_context = read_agent_run_context(context) or {}
+    run_id = str(run_context.get("run_id") or context.get("run_id") or "").strip()
+    if not run_id:
+        raise ChatScreenStageError(
+            "candidate_snapshot_unavailable", "chat run 缺少可绑定的 run_id"
+        )
+    if routing.get("snapshot_action") == "reuse":
+        snapshot = _load_chat_candidate_snapshot(context, routing, run_id)
+    else:
+        snapshot = await _create_chat_candidate_snapshot(context, routing, run_id)
+
+    execution_kind = str(routing.get("execution_kind") or "")
+    subject_type = str(routing.get("subject_type") or "").strip()
+    if subject_type not in {"asset", "sector"}:
+        subject_type = (
+            "sector" if execution_kind == "screen_then_aggregate" else "asset"
+        )
+    requested_topk = max(
+        1,
+        int(
+            routing.get("requested_analysis_topk") or routing.get("analysis_topk") or 10
+        ),
+    )
+    actual_topk = min(requested_topk, len(snapshot.candidates))
+    snapshot_ref = str(routing.get("candidate_snapshot_ref") or "")
+    stage_context: dict[str, Any] = {
+        "candidate_snapshot_ref": snapshot_ref,
+        "subject_type": subject_type,
+        "analysis_topk": actual_topk,
+    }
+    if subject_type == "sector" and execution_kind != "screen_only":
+        sector_groups = context.get("_candidate_sector_groups")
+        if not isinstance(sector_groups, Mapping):
+            try:
+                remaining = _context_phase_timeout(
+                    context, deadline_keys=("_hard_deadline_monotonic",)
+                )
+                sector_groups = await resolve_sector_groups(
+                    _candidate_symbols(snapshot),
+                    timeout=min(
+                        120.0,
+                        max(0.1, remaining if remaining is not None else 120.0),
+                    ),
+                )
+            except (ScreenClientError, SectorGroupMappingError) as exc:
+                raise ChatScreenStageError(
+                    "sector_group_binding_unavailable", str(exc)
+                ) from exc
+            context["_candidate_sector_groups"] = dict(sector_groups)
+        routing["sector_group_keys"] = list(sector_groups.get("group_keys") or [])
+        stage_context.update(
+            {
+                "group_keys": list(sector_groups.get("group_keys") or []),
+                "groups": list(sector_groups.get("groups") or []),
+            }
+        )
+    routing.update(
+        {
+            "subject_type": subject_type,
+            "subject_scope": "group" if subject_type == "sector" else "candidate_ref",
+            "requested_analysis_topk": requested_topk,
+            "analysis_topk": actual_topk,
+            "candidate_count": len(snapshot.candidates),
+        }
+    )
+    if requested_topk > len(snapshot.candidates):
+        routing["candidate_shortfall"] = requested_topk - len(snapshot.candidates)
+    context["_routing_decision"] = routing
+    context["_candidate_snapshot"] = snapshot
+    context["_candidate_stage_context"] = stage_context
+    observation_symbols = (
+        _candidate_symbols(snapshot)[:actual_topk]
+        if subject_type == "asset"
+        else _candidate_symbols(snapshot)
+    )
+    return {
+        "snapshot": snapshot,
+        "stage_context": stage_context,
+        "observation_symbols": observation_symbols,
+        "routing_decision": routing,
+    }
+
+
+def _chat_screen_terminal_result(
+    context: dict[str, Any],
+    routing: Mapping[str, Any],
+    error: ChatScreenStageError,
+    *,
+    events: list[AgentEvent],
+    usage: Mapping[str, Any],
+    usage_ledger: UsageAccumulator,
+    started_at: float,
+    planner_status: str = "not_started",
+) -> AgentResult:
+    decision = dict(routing)
+    decision.update(
+        {
+            "terminal_kind": error.terminal_kind,
+            "error_code": error.code,
+            "retryable": error.retryable,
+        }
+    )
+    context["_routing_decision"] = decision
+    summary = {
+        "effective_mode": "orchestrated",
+        "requested_mode": "orchestrated",
+        "child_total": 0,
+        "child_running": 0,
+        "running_children": [],
+        "subagent_runs": [],
+        "child_terminal_counts": {},
+        "partial": True,
+        "usage": usage_ledger.snapshot()["total"],
+        "usage_breakdown": usage_ledger.snapshot(),
+        "duration_ms": max(0, int((time.monotonic() - started_at) * 1000)),
+        "execution_strategy": "candidate_stage",
+        "routing_decision": decision,
+        "candidate_snapshot_ref": decision.get("candidate_snapshot_ref"),
+        "stage_state": "terminal",
+        "terminal_kind": error.terminal_kind,
+        "error_code": error.code,
+        "retryable": error.retryable,
+        "details": error.details,
+        "planner": {"status": planner_status},
+        "finalization_method": "deterministic_candidate_terminal",
+    }
+    context["_orchestration_summary"] = summary
+    answer = f"候选筛选流程未继续（{error.code}）：{str(error)}"
+    return AgentResult(
+        answer=answer,
+        events=events,
+        usage=dict(usage),
+        tool_calls=[],
+        finish_reason=error.code,
+        error=None,
+    )
+
+
+def _chat_screen_only_result(
+    context: dict[str, Any],
+    prepared: Mapping[str, Any],
+    *,
+    events: list[AgentEvent],
+    usage: Mapping[str, Any],
+    usage_ledger: UsageAccumulator,
+    started_at: float,
+) -> AgentResult:
+    snapshot = validate_candidate_snapshot(prepared["snapshot"])
+    routing = dict(prepared["routing_decision"])
+    lines = [
+        f"筛选完成：截至 {snapshot.as_of} 共返回 {len(snapshot.candidates)} 只候选。"
+    ]
+    lines.extend(
+        f"{index}. {candidate.subject_key}"
+        + (f" {candidate.name}" if candidate.name else "")
+        + f"（score={candidate.score:g}）"
+        for index, candidate in enumerate(snapshot.candidates, 1)
+    )
+    context["_orchestration_summary"] = {
+        "effective_mode": "orchestrated",
+        "requested_mode": "orchestrated",
+        "child_total": 0,
+        "child_running": 0,
+        "running_children": [],
+        "subagent_runs": [],
+        "child_terminal_counts": {},
+        "partial": False,
+        "usage": usage_ledger.snapshot()["total"],
+        "usage_breakdown": usage_ledger.snapshot(),
+        "duration_ms": max(0, int((time.monotonic() - started_at) * 1000)),
+        "execution_strategy": "candidate_stage",
+        "routing_decision": routing,
+        "candidate_snapshot_ref": routing.get("candidate_snapshot_ref"),
+        "stage_state": "screen_complete",
+        "planner": {"status": "not_required", "task_count": 0},
+        "finalization_method": "deterministic_screen_only",
+    }
+    return AgentResult(
+        answer="\n".join(lines),
+        events=events,
+        usage=dict(usage),
+        tool_calls=[],
+        finish_reason="screen_only_stop",
+        error=None,
+    )
+
 
 ORCHESTRATED_REPORT_SYSTEM = (
     "你是面向最终读者的只读研究报告撰写器。下方是经核验的研究资料。"
@@ -237,6 +895,23 @@ def _child_research_prompt(
         if guide_type
         else ""
     )
+    candidate_boundary = ""
+    if assignment.get("candidate_snapshot_ref"):
+        bound_symbols = normalize_string_list(
+            assignment.get("bound_symbols"), limit=200
+        )
+        group_keys = normalize_string_list(assignment.get("group_keys"), limit=200)
+        candidate_boundary = (
+            "候选边界："
+            f"snapshot_id={assignment.get('depends_on')}；"
+            f"本任务仅允许研究 {json.dumps(bound_symbols, ensure_ascii=False)}"
+            + (
+                f"；行业分组={json.dumps(group_keys, ensure_ascii=False)}"
+                if group_keys
+                else ""
+            )
+            + "。不得从用户原文、历史消息或工具结果扩展到候选外标的。\n"
+        )
     result_contract = (
         "只完成任务包点名维度，不写总报告，不提问，不创建任务，不补做未点名框架模块。"
         "先调用点名来源核验；数据为空或通道不可用时，"
@@ -275,6 +950,7 @@ def _child_research_prompt(
         f"双源要求：{bool(assignment.get('require_dual_source'))}\n"
         f"派发原因：{assignment.get('delegation_reason') or 'parallelism'}\n"
         f"允许的只读工具：{allowed}\n"
+        f"{candidate_boundary}"
         f"{guide_instruction}"
     )
     legacy_prompt = (
@@ -1892,6 +2568,33 @@ async def run_orchestrated_chat(
         if isinstance(ctx.get("_research_decision"), Mapping)
         else {}
     )
+    screen_routing = _active_chat_screen_routing(ctx)
+    prepared_screen: dict[str, Any] | None = None
+    orchestration_symbols = symbols
+    if screen_routing is not None:
+        try:
+            prepared_screen = await _prepare_chat_screen_stage(ctx, screen_routing)
+        except ChatScreenStageError as exc:
+            return _chat_screen_terminal_result(
+                ctx,
+                screen_routing,
+                exc,
+                events=events,
+                usage=usage,
+                usage_ledger=usage_ledger,
+                started_at=started_at,
+            )
+        if screen_routing.get("execution_kind") == "screen_only":
+            return _chat_screen_only_result(
+                ctx,
+                prepared_screen,
+                events=events,
+                usage=usage,
+                usage_ledger=usage_ledger,
+                started_at=started_at,
+            )
+        ctx["_force_child_dispatch"] = True
+        orchestration_symbols = list(prepared_screen["observation_symbols"])
     required_dimensions = normalize_string_list(
         research_decision.get("required_dimensions"), limit=64
     )
@@ -2077,21 +2780,26 @@ async def run_orchestrated_chat(
         label="规划",
         on_event=on_event,
     )
-    # C3a hook-1 is observation-only.  It must not alter planner input, child
-    # assignments, system_extra, or the executor's first-call guide contract.
+    # C3a remains observation-only. Screen routes move it behind snapshot
+    # freezing and receive only the candidate-bound view; legacy routes keep
+    # the original position and arguments below.
     try:
         run_context = read_agent_run_context(ctx) or {}
         task_context = None
-        for key in ("_strategy_task", "_automation_task", "task"):
-            candidate = ctx.get(key)
-            if isinstance(candidate, Mapping):
-                task_context = candidate
-                break
+        if prepared_screen is not None:
+            candidate = screen_routing.get("screen_request")
+            task_context = candidate if isinstance(candidate, Mapping) else None
+        else:
+            for key in ("_strategy_task", "_automation_task", "task"):
+                candidate = ctx.get(key)
+                if isinstance(candidate, Mapping):
+                    task_context = candidate
+                    break
         observe_guide_snapshots(
             ctx,
             run_id=str(run_context.get("run_id") or ctx.get("run_id") or ""),
             request_text=user_prompt,
-            symbols=symbols,
+            symbols=orchestration_symbols,
             task=task_context,
         )
     except Exception:  # noqa: BLE001 - C3a observation must never affect execution
@@ -2099,7 +2807,7 @@ async def run_orchestrated_chat(
     try:
         plan = await _plan_orchestrated_chat(
             user_prompt,
-            symbols,
+            orchestration_symbols,
             context=ctx,
             budget=budget,
             usage=usage,
@@ -2109,6 +2817,21 @@ async def run_orchestrated_chat(
         )
     except Exception as exc:
         planner_error = _public_text(exc, fallback=exc.__class__.__name__)
+        if prepared_screen is not None:
+            return _chat_screen_terminal_result(
+                ctx,
+                prepared_screen["routing_decision"],
+                ChatScreenStageError(
+                    "candidate_stage_planner_failed",
+                    planner_error,
+                    terminal_kind="partial",
+                ),
+                events=events,
+                usage=usage,
+                usage_ledger=usage_ledger,
+                started_at=started_at,
+                planner_status="failed",
+            )
         remaining = _context_phase_timeout(
             ctx, deadline_keys=("_hard_deadline_monotonic",)
         )
@@ -2161,6 +2884,33 @@ async def run_orchestrated_chat(
         )
 
     assignments = list(plan["tasks"])
+    if prepared_screen is not None:
+        bound_assignments: list[dict[str, Any]] = []
+        try:
+            for assignment in assignments:
+                bound = resolve_assignment_subjects(
+                    assignment,
+                    prepared_screen["snapshot"],
+                    stage_context=prepared_screen["stage_context"],
+                )
+                bound_assignment = dict(assignment)
+                bound_assignment["bound_symbols"] = list(bound["symbols"])
+                bound_assignment["scope_hash"] = assignment_scope_hash(
+                    bound_assignment
+                )
+                bound_assignments.append(bound_assignment)
+        except ChatScreenStageError as exc:
+            return _chat_screen_terminal_result(
+                ctx,
+                prepared_screen["routing_decision"],
+                exc,
+                events=events,
+                usage=usage,
+                usage_ledger=usage_ledger,
+                started_at=started_at,
+                planner_status="invalid",
+            )
+        assignments = bound_assignments
     initial_task_count = len(assignments)
     all_assignments = list(assignments)
     child_results: list[dict[str, Any]] = []
@@ -2175,10 +2925,22 @@ async def run_orchestrated_chat(
 
     async def run_bounded_child(assignment: Mapping[str, Any]) -> dict[str, Any]:
         async with child_semaphore:
+            child_assignment = assignment
+            child_symbols = symbols
+            if prepared_screen is not None:
+                bound = resolve_assignment_subjects(
+                    assignment,
+                    prepared_screen["snapshot"],
+                    stage_context=prepared_screen["stage_context"],
+                )
+                child_assignment = dict(assignment)
+                child_assignment["bound_symbols"] = list(bound["symbols"])
+                child_assignment["scope_hash"] = assignment_scope_hash(child_assignment)
+                child_symbols = list(bound["symbols"])
             return await _run_orchestrated_child(
-                assignment,
+                child_assignment,
                 user_prompt,
-                symbols,
+                child_symbols,
                 parent_context=ctx,
                 budget=budget,
                 usage=usage,
@@ -2345,6 +3107,15 @@ async def run_orchestrated_chat(
     harness_tools: list[str] = []
     harness_error: str | None = None
     if gate["usable"]:
+        report_symbols = symbols
+        if prepared_screen is not None:
+            report_symbols = list(
+                dict.fromkeys(
+                    symbol
+                    for assignment in all_assignments
+                    for symbol in assignment.get("bound_symbols") or []
+                )
+            )
         report, method, harness_tools, harness_error = await _run_report_harness(
             backend_key,
             user_prompt,
@@ -2353,7 +3124,7 @@ async def run_orchestrated_chat(
             context=ctx,
             role=role,
             persona=persona,
-            symbols=symbols,
+            symbols=report_symbols,
             max_iter=max_iter,
             budget=budget,
             usage=usage,
@@ -2541,20 +3312,40 @@ async def run_orchestrated_chat(
             "packet_coverage": dict(plan.get("packet_coverage") or {}),
             "task_packets": [
                 {
-                    key: assignment.get(key)
-                    for key in (
-                        "packet_type",
-                        "packet_version",
-                        "subtask_id",
-                        "objective",
-                        "named_dimensions",
-                        "source_requirements",
-                        "guide_type",
-                        "require_source_fallback",
-                        "require_dual_source",
-                        "delegation_reason",
-                        "scope_hash",
-                    )
+                    **{
+                        key: assignment.get(key)
+                        for key in (
+                            "packet_type",
+                            "packet_version",
+                            "subtask_id",
+                            "objective",
+                            "named_dimensions",
+                            "source_requirements",
+                            "guide_type",
+                            "require_source_fallback",
+                            "require_dual_source",
+                            "delegation_reason",
+                            "scope_hash",
+                        )
+                    },
+                    **(
+                        {
+                            key: assignment.get(key)
+                            for key in (
+                                "stage",
+                                "depends_on",
+                                "subject_type",
+                                "subject_scope",
+                                "analysis_topk",
+                                "candidate_snapshot_ref",
+                                "group_keys",
+                                "bound_symbols",
+                            )
+                            if key in assignment
+                        }
+                        if assignment.get("stage") == 2
+                        else {}
+                    ),
                 }
                 for assignment in all_assignments[:initial_task_count]
             ],
@@ -2584,6 +3375,17 @@ async def run_orchestrated_chat(
         "report_harness": report_harness_audit,
         "quality": quality,
     }
+    if prepared_screen is not None:
+        routing_decision = dict(prepared_screen["routing_decision"])
+        summary.update(
+            {
+                "routing_decision": routing_decision,
+                "candidate_snapshot_ref": routing_decision.get(
+                    "candidate_snapshot_ref"
+                ),
+                "stage_state": "analysis_complete" if not partial else "analysis_partial",
+            }
+        )
     if harness_error:
         summary["harness_error"] = harness_error[:300]
     ctx["_orchestration_summary"] = summary

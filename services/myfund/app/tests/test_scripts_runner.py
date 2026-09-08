@@ -1217,6 +1217,42 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
         mock_ins.assert_called()
 
     @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=79)
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package", return_value=None)
+    def test_typed_screen_terminal_is_not_rewritten_as_contract_partial(
+        self, _pkg, mock_task, mock_ins, _mock_notify
+    ):
+        mock_task.return_value = _task(tid=9012, task_type="W2_WATCH_REASON")
+        terminal = {
+            "ok": False,
+            "answer": "",
+            "error": "offline",
+            "terminal_kind": "screen_unavailable",
+            "error_code": "screen_connection_failed",
+            "retryable": True,
+            "final_action": "fail",
+            "orchestration": {"state": "screen_terminal"},
+        }
+        with (
+            patch(
+                "app.automation_orchestrator.run_orchestrated_agent_phase",
+                return_value=terminal,
+            ),
+            patch("app.automation_runner.invoke_agent") as invoke,
+        ):
+            out = run_automation_task(9012, "manual")
+
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(out["terminal_kind"], "screen_unavailable")
+        self.assertEqual(out["error_code"], "screen_connection_failed")
+        self.assertTrue(out["retryable"])
+        self.assertIsNone(out["output_path"])
+        self.assertIn("screen_connection_failed", out["error"])
+        invoke.assert_not_called()
+        mock_ins.assert_called()
+
+    @patch("app.automation_runner._notify_run_result")
     @patch("app.automation_runner._insert_run", return_value=78)
     @patch("app.automation_runner._load_task")
     @patch("app.scripts_runner.load_task_package", return_value=None)
