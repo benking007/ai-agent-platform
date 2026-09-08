@@ -208,6 +208,10 @@ source /root/workspace/ai-agent-platform/services/fin_data/.venv/bin/activate
 nohup python3 server.py > /tmp/dashboard.log 2>&1 &
 ```
 
+Dashboard 会从 `services/fin_data/.env`（可用 `FIN_DATA_ENV_FILE` 覆盖）
+仅读取 `FIN_DATA_ADMIN_PASSWORD`，用于服务端代理
+`/api/v1/admin/stats/usage`；管理密码不会下发浏览器。
+
 ### 重启
 ```bash
 kill $(lsof -t -i:8001) 2>/dev/null

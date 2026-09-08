@@ -80,8 +80,8 @@ vi .env          # 填写 FIN_DATA_ADMIN_PASSWORD / JIN10_MCP_TOKEN 等（非 DB
 # 4. 初始化数据库
 .venv/bin/python3 -c "from core.db import init_db; init_db()"
 
-# 5. 启动服务（端口默认 8000）
-.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+# 5. 启动服务（默认仅供本机 Dashboard 反代）
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 启动后：
@@ -89,6 +89,9 @@ vi .env          # 填写 FIN_DATA_ADMIN_PASSWORD / JIN10_MCP_TOKEN 等（非 DB
 - 健康检查：`http://localhost:8000/health`
 - API 文档：`http://localhost:8000/docs`
 - 根状态页：`http://localhost:8000/`
+
+独立对外提供 API 时必须放在 HTTPS/TLS 代理后；只有完成该配置后才显式
+使用 `FIN_DATA_HOST=0.0.0.0`。生产浏览器入口统一使用 Dashboard。
 
 > 依赖安装也可用 `bash deploy.sh install`（自动建 venv、装依赖、初始化库）。
 

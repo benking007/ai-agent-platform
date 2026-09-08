@@ -21,6 +21,7 @@ import threading
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
+from functools import lru_cache
 from typing import Any
 
 from core.db_config import (
@@ -39,9 +40,18 @@ YAHOO_CACHE_SQLITE_PATH = os.environ.get("YAHOO_CACHE_SQLITE_PATH", "/root/.fin-
 
 logger = logging.getLogger("fin_data.db_pool")
 
+try:
+    _ADAPT_SQL_CACHE_MAXSIZE = max(
+        128,
+        min(int(os.getenv("FIN_DATA_SQL_ADAPT_CACHE_SIZE", "2048")), 8192),
+    )
+except ValueError:
+    _ADAPT_SQL_CACHE_MAXSIZE = 2048
+
 
 # ---------- SQLite 包装：让 ? 占位符自动适配 %s 风格的 SQL ----------
 
+@lru_cache(maxsize=_ADAPT_SQL_CACHE_MAXSIZE)
 def _adapt_sql(sql: str, for_mysql: bool) -> str:
     """
     SQL 语法自动适配。
