@@ -20,13 +20,9 @@ import re
 import threading
 import time
 import uuid
-from typing import Any, List, Literal, Optional, Union
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
+from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-
 from . import config
 from .analysis_artifacts import detect_analysis_artifact, generate_analysis_artifacts
 from .agent_harness import (
@@ -40,7 +36,6 @@ from .agent_harness import (
 )
 from .auth import get_current_user
 from .automation import (
-    TASK_DRAFT_SEMANTIC_FIELDS,
     _row_to_dict,
     insert_automation,
     list_automations_summary,
@@ -85,225 +80,18 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["chat"])
 
 
-class AttachmentIn(BaseModel):
-    id: str = Field(min_length=8, max_length=64, pattern=r"^[0-9a-fA-F-]{8,64}$")
-    kind: Literal["image", "file"] = "file"
-    name: Optional[str] = Field(default=None, max_length=256)
-
-
-class ChatIn(BaseModel):
-    # Rolling compatibility: retired client-only controls are ignored, while
-    # the published schema contains only server-supported request fields.
-    model_config = ConfigDict(extra="ignore")
-
-    # 长消息保护：PRD 未定义 message 长度上限（验收规范取 8000），超长返回 422
-    # （Pydantic 自动校验），避免超长 prompt 打爆 harness / 拖垮任务日志。
-    # 仅附件、无正文时允许空 message（由 attachments 补齐标记）。
-    message: str = Field(default="", max_length=8000)
-    model: str = Field(
-        default="auto",
-        max_length=64,
-        description="支持 model 表中的任意 key/backend；auto=表默认模型，图片内容使用配置的视觉模型",
-    )
-    symbols: Optional[List[str]] = Field(
-        default=None,
-        max_length=32,
-        description="关联标的，如 ['sh600519', '00700']",
-    )
-    session_id: Optional[Union[int, str]] = Field(
-        default=None,
-        description="复用 chat_session.session_uuid 续聊；兼容旧数字 id",
-    )
-    attachments: Optional[List[AttachmentIn]] = Field(
-        default=None,
-        max_length=8,
-        description="已上传附件引用（id=uploads 目录 uuid，服务端映射绝对路径）",
-    )
-    ask_user_answer: Optional[str] = Field(
-        default=None,
-        max_length=1000,
-        description="对上一轮 ask_user 澄清卡的点选/自定义回答",
-    )
-    auto_meta: Optional[dict] = Field(
-        default=None,
-        description=(
-            "自动化模板确认参数与 TaskDraft 草案：调度、模板、维度、参数、"
-            "universe、输出契约"
-        ),
-    )
-
-    @model_validator(mode="after")
-    def _require_message_or_attachments(self):
-        if (
-            not (self.message or "").strip()
-            and not self.attachments
-            and not (self.ask_user_answer or "").strip()
-        ):
-            raise ValueError("消息或附件至少提供一项")
-        if self.auto_meta is not None:
-            normalized = _normalize_auto_meta(self.auto_meta)
-            if normalized is None:
-                raise ValueError("auto_meta 调度或 TaskDraft 字段不合法")
-            object.__setattr__(self, "auto_meta", normalized)
-        return self
-
-
-ASK_USER_ANSWER_PREFIX = "【澄清回答】"
-
-
-def format_ask_user_reply(answer: str, extra: str = "") -> str:
-    """把澄清点选拼进下一条 user 消息；agent 侧按此前缀识别。"""
-    wrapped = f"{ASK_USER_ANSWER_PREFIX}{str(answer or '').strip()}"
-    extra_text = str(extra or "").strip()
-    if extra_text and extra_text != str(answer or "").strip():
-        if extra_text.startswith(ASK_USER_ANSWER_PREFIX):
-            return extra_text
-        return f"{wrapped}\n{extra_text}"
-    return wrapped
-
-
-# ``re.ASCII`` makes ``\b`` treat the Chinese task text after ``@auto`` as a
-# boundary too, while still rejecting ASCII identifiers such as ``@autonomous``.
-_AUTO_COMMAND_RE = re.compile(r"^@auto\b", re.IGNORECASE | re.ASCII)
-_AUTO_COMMAND_PREFIX_RE = re.compile(r"^@auto\b\s*", re.IGNORECASE | re.ASCII)
-_AUTO_META_SCHEDULE_TYPES = frozenset({"cron", "interval", "daily"})
-_AUTO_META_DAILY_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
-_AUTO_META_INTERVAL_RE = re.compile(r"^[1-9]\d*[smhd]$", re.IGNORECASE)
-_AUTO_META_CRON_RE = re.compile(r"^[0-9*/?,\-]+(?:\s+[0-9*/?,\-]+){4}$")
-_AUTO_META_JOB_MARKER = "\n\n[myfund:auto_meta]"
-_AUTO_META_FIELDS = {
-    "task_type",
-    "schedule_type",
-    "schedule_value",
-    "timezone",
-    *TASK_DRAFT_SEMANTIC_FIELDS,
-}
-
-
-def _normalize_auto_meta(auto_meta: Optional[dict]) -> Optional[dict]:
-    """校验前端确认的调度与 TaskDraft 草案；任一非法字段都拒绝整块元数据。"""
-    if not isinstance(auto_meta, dict):
-        return None
-    raw = auto_meta.get("template_schedule")
-    if isinstance(raw, dict):
-        if set(auto_meta) != {"template_schedule"}:
-            return None
-    else:
-        raw = auto_meta
-    if set(raw) - _AUTO_META_FIELDS:
-        return None
-
-    schedule_type = raw.get("schedule_type")
-    schedule_value = raw.get("schedule_value")
-    if not isinstance(schedule_type, str) or not isinstance(schedule_value, str):
-        return None
-    schedule_type = schedule_type.strip().lower()
-    schedule_value = schedule_value.strip()
-    if schedule_type not in _AUTO_META_SCHEDULE_TYPES or not schedule_value:
-        return None
-    if len(schedule_value) > 256 or any(ord(ch) < 32 for ch in schedule_value):
-        return None
-
-    if schedule_type == "daily":
-        match = _AUTO_META_DAILY_RE.fullmatch(schedule_value)
-        if not match or int(match.group(1)) > 23 or int(match.group(2)) > 59:
-            return None
-        schedule_value = f"{int(match.group(1)):02d}:{int(match.group(2)):02d}"
-    elif schedule_type == "interval":
-        if not _AUTO_META_INTERVAL_RE.fullmatch(schedule_value):
-            return None
-        schedule_value = schedule_value.lower()
-    elif not _AUTO_META_CRON_RE.fullmatch(schedule_value):
-        return None
-
-    timezone = raw.get("timezone")
-    timezone = timezone.strip() if isinstance(timezone, str) else ""
-    if not timezone or len(timezone) > 64:
-        timezone = "Asia/Shanghai"
-    else:
-        try:
-            ZoneInfo(timezone)
-        except (TypeError, ValueError, ZoneInfoNotFoundError):
-            timezone = "Asia/Shanghai"
-
-    normalized = {
-        "schedule_type": schedule_type,
-        "schedule_value": schedule_value,
-        "timezone": timezone,
-    }
-    task_type = raw.get("task_type")
-    if isinstance(task_type, str):
-        task_type = task_type.strip()
-        if (
-            task_type
-            and len(task_type) <= 64
-            and not any(ord(ch) < 32 for ch in task_type)
-        ):
-            normalized["task_type"] = task_type
-    try:
-        semantics = normalize_task_semantics(raw)
-    except (TypeError, ValueError):
-        return None
-    normalized.update(semantics)
-    normalized["source"] = "auto"
-    normalized.setdefault("plan_type", "repeat")
-    return normalized
-
-
-def _template_schedule_confirmation(auto_meta: Optional[dict]) -> str:
-    normalized = _normalize_auto_meta(auto_meta)
-    if not normalized:
-        return ""
-    lines = [
-        "模板预设："
-        f"schedule_type={normalized['schedule_type']} "
-        f"schedule_value={normalized['schedule_value']} "
-        f"timezone={normalized['timezone']}，直接采用或澄清确认",
-    ]
-    if normalized.get("task_type"):
-        lines.append(f"task_type={normalized['task_type']}")
-    draft = {
-        key: normalized[key] for key in TASK_DRAFT_SEMANTIC_FIELDS if key in normalized
-    }
-    if draft:
-        lines.append(
-            "TaskDraft 草案（proposal 中保留这些字段）："
-            + json.dumps(draft, ensure_ascii=False, separators=(",", ":"))
-        )
-    return "\n\n" + "\n".join(lines)
-
-
-def _job_prompt_with_auto_meta(prompt: str, auto_meta: Optional[dict]) -> str:
-    normalized = _normalize_auto_meta(auto_meta)
-    if not normalized:
-        return prompt
-    return (
-        str(prompt or "")
-        + _AUTO_META_JOB_MARKER
-        + json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
-    )
-
-
-def _auto_meta_from_job_prompt(prompt: Optional[str]) -> Optional[dict]:
-    text = str(prompt or "")
-    index = text.rfind(_AUTO_META_JOB_MARKER)
-    if index < 0:
-        return None
-    try:
-        raw = json.loads(text[index + len(_AUTO_META_JOB_MARKER) :])
-    except (TypeError, ValueError):
-        return None
-    return _normalize_auto_meta(raw)
-
-
-def parse_auto_command(prompt: str) -> tuple[str, Optional[str]]:
-    """解析消息开头的 ``@auto`` 命令，普通消息保持原文不变。"""
-    raw = "" if prompt is None else str(prompt)
-    stripped = raw.strip()
-    if not _AUTO_COMMAND_RE.match(stripped):
-        return raw, None
-    cleaned = _AUTO_COMMAND_PREFIX_RE.sub("", stripped, count=1).strip()
-    return cleaned, "auto"
+from .chat_auto_command import (  # noqa: F401 — re-export
+    ASK_USER_ANSWER_PREFIX,
+    _AUTO_COMMAND_RE,
+    _AUTO_META_JOB_MARKER,
+    _auto_meta_from_job_prompt,
+    _job_prompt_with_auto_meta,
+    _normalize_auto_meta,
+    _template_schedule_confirmation,
+    format_ask_user_reply,
+    parse_auto_command,
+)
+from .chat_schemas import AttachmentIn, ChatIn, ChatSessionPatch  # noqa: F401 — re-export
 
 
 def normalize_chat_model(model: Optional[str]) -> str:
@@ -327,12 +115,6 @@ def resolve_effective_model(
         attachments, user_id
     ) or message_has_image_marker(message)
     return resolve_model_route(model, has_vision=has_image, prompt=message).key
-
-
-class ChatSessionPatch(BaseModel):
-    name: Optional[str] = Field(default=None, max_length=128)
-    is_pinned: Optional[bool] = None
-    is_archived: Optional[bool] = None
 
 
 _JOB_STATUSES = frozenset({"running", "done", "failed", "stopped"})
