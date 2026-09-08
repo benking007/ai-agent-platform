@@ -72,6 +72,8 @@ PositiveStrictInt = Annotated[StrictInt, Field(ge=1)]
 
 MAX_SCREEN_PREDICATES = 32
 MAX_SCREEN_LIMIT = 5_000
+MAX_SCREEN_OUTPUT_LABELS = 16
+MAX_SCREEN_OUTPUT_LABEL_LENGTH = 64
 
 
 @dataclass(frozen=True)
@@ -140,6 +142,12 @@ PREDICATE_FIELD_REGISTRY: dict[str, PredicateFieldRegistration] = {
         frozenset({"60d", "120d", "250d"}),
         frozenset({"boolean"}),
     ),
+    "ma5_vs_ma60": PredicateFieldRegistration(
+        "factor_library", _CMP, frozenset({"60d"}), frozenset({"percent"})
+    ),
+    "ma_slope": PredicateFieldRegistration(
+        "factor_library", _CMP, frozenset({"60d"}), frozenset({"percent"})
+    ),
     "main_net_inflow": PredicateFieldRegistration(
         "moneyflow",
         _CMP,
@@ -150,6 +158,12 @@ PREDICATE_FIELD_REGISTRY: dict[str, PredicateFieldRegistration] = {
         "moneyflow",
         _CMP,
         frozenset({"1d", "5d", "10d", "20d"}),
+        frozenset({"percent"}),
+    ),
+    "netprofit_growth_yoy": PredicateFieldRegistration(
+        "financial",
+        _CMP,
+        frozenset({"latest_quarter", "ttm"}),
         frozenset({"percent"}),
     ),
     "pe_percentile": PredicateFieldRegistration(
@@ -184,6 +198,12 @@ PREDICATE_FIELD_REGISTRY: dict[str, PredicateFieldRegistration] = {
         _CMP,
         frozenset({"realtime"}),
         frozenset({"ratio"}),
+    ),
+    "revenue_growth_acceleration": PredicateFieldRegistration(
+        "financial",
+        _CMP,
+        frozenset({"latest_quarter"}),
+        frozenset({"percentage_point"}),
     ),
     "revenue_growth_yoy": PredicateFieldRegistration(
         "financial",
@@ -278,6 +298,84 @@ class ScreenSortV1(BaseModel):
         if normalized not in PREDICATE_FIELD_REGISTRY:
             raise ValueError(f"排序 field_id 未注册: {normalized}")
         return normalized
+
+
+_TEMPLATE_PREDICATE_KEYS = frozenset(
+    {"field_id", "op", "window", "unit", "value", "missing"}
+)
+
+
+def normalize_screen_output_labels(value: Any) -> list[str]:
+    """Normalize explicitly declared report labels without guessing from prompts."""
+
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("labels 必须是字符串列表")
+    if len(value) > MAX_SCREEN_OUTPUT_LABELS:
+        raise ValueError(f"labels 最多 {MAX_SCREEN_OUTPUT_LABELS} 项")
+    labels: list[str] = []
+    for raw in value:
+        if not isinstance(raw, str):
+            raise ValueError("labels 每一项必须是字符串")
+        label = raw.strip()
+        if not label:
+            raise ValueError("labels 不接受空字符串")
+        if len(label) > MAX_SCREEN_OUTPUT_LABEL_LENGTH:
+            raise ValueError(f"labels 每一项最长 {MAX_SCREEN_OUTPUT_LABEL_LENGTH} 字符")
+        if label not in labels:
+            labels.append(label)
+    return labels
+
+
+def project_template_screen_fields(
+    source: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Validate and normalize structured template screening declarations.
+
+    Historical card configs also use ``conditions`` for presentation-only
+    ``{key, label}`` options and legacy preset objects.  Those values are not a
+    structured declaration and deliberately return an empty projection here;
+    the existing compiler adapter continues to validate and preserve them.
+    """
+
+    if not isinstance(source, Mapping):
+        return {}
+    has_universe = "universe" in source
+    has_sort = "sort" in source
+    has_labels = "labels" in source
+    conditions = source.get("conditions")
+    looks_like_predicates = isinstance(conditions, list) and any(
+        isinstance(item, Mapping) and bool(set(item) & _TEMPLATE_PREDICATE_KEYS)
+        for item in conditions
+    )
+    if (
+        not has_universe
+        and not looks_like_predicates
+        and not has_sort
+        and not has_labels
+    ):
+        return {}
+
+    projected: dict[str, Any] = {}
+    if has_universe:
+        projected["universe"] = TaskUniverse.model_validate(
+            source.get("universe")
+        ).model_dump(mode="json", exclude_none=True)
+    if looks_like_predicates:
+        if len(conditions) > MAX_SCREEN_PREDICATES:
+            raise ValueError(f"conditions 最多 {MAX_SCREEN_PREDICATES} 项")
+        projected["conditions"] = [
+            ScreenPredicateV1.model_validate(item).model_dump(mode="json")
+            for item in conditions
+        ]
+    if has_sort:
+        projected["sort"] = ScreenSortV1.model_validate(source.get("sort")).model_dump(
+            mode="json"
+        )
+    if has_labels:
+        projected["labels"] = normalize_screen_output_labels(source.get("labels"))
+    return projected
 
 
 class ScreenSpecV1(BaseModel):
@@ -673,6 +771,7 @@ def validate_screen_spec(value: ScreenSpecV1 | Mapping[str, Any]) -> ScreenSpecV
 __all__ = [
     "LEGACY_PRESET_REGISTRY",
     "MAX_SCREEN_LIMIT",
+    "MAX_SCREEN_OUTPUT_LABELS",
     "MAX_SCREEN_PREDICATES",
     "PREDICATE_FIELD_REGISTRY",
     "PredicateFieldRegistration",
@@ -681,6 +780,8 @@ __all__ = [
     "ScreenSpecCompileError",
     "ScreenSpecV1",
     "compile_screen_spec",
+    "normalize_screen_output_labels",
     "predicate_source",
+    "project_template_screen_fields",
     "validate_screen_spec",
 ]

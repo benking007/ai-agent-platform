@@ -234,19 +234,32 @@ def _active_chat_screen_routing(
 ) -> dict[str, Any] | None:
     """Return the authoritative screen routing payload only behind D3's flag."""
 
-    flag_snapshot = context.get("_screen_chat_binding_enabled")
-    enabled = (
-        screen_chat_binding_enabled()
-        if flag_snapshot is None
-        else bool(flag_snapshot)
-    )
-    if not enabled:
-        return None
     value = context.get("_routing_decision")
     if not isinstance(value, Mapping):
         return None
     execution_kind = str(value.get("execution_kind") or "").strip()
     if value.get("intent") != "screen" or execution_kind not in _SCREEN_EXECUTION_KINDS:
+        return None
+    gate_snapshot = context.get("_screen_chat_binding_snapshot")
+    legacy_enabled = context.get("_screen_chat_binding_enabled")
+    if isinstance(gate_snapshot, bool):
+        enabled = gate_snapshot
+    elif gate_snapshot is not None:
+        enabled = screen_chat_binding_enabled(
+            task_type=str(value.get("task_type") or ""),
+            template_id=str(value.get("template_id") or ""),
+            execution_kind=execution_kind,
+            snapshot=gate_snapshot,
+        )
+    elif legacy_enabled is not None:
+        enabled = bool(legacy_enabled)
+    else:
+        enabled = screen_chat_binding_enabled(
+            task_type=str(value.get("task_type") or ""),
+            template_id=str(value.get("template_id") or ""),
+            execution_kind=execution_kind,
+        )
+    if not enabled:
         return None
     return value if isinstance(value, dict) else dict(value)
 

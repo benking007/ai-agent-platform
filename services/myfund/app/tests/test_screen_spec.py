@@ -19,9 +19,11 @@ os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
 from app.automation import TaskDraftSemantics, TaskUniverse
 from app.screen_spec import (
+    PREDICATE_FIELD_REGISTRY,
     ScreenSpecCompileError,
     compile_screen_spec,
     predicate_source,
+    project_template_screen_fields,
     validate_screen_spec,
 )
 from app.templates import TemplateCreate, TemplateUpdate
@@ -93,6 +95,179 @@ class ScreenSpecCompilerTests(unittest.TestCase):
         self.assertEqual(predicate.unit, "percent")
         self.assertEqual(predicate.value, 10)
         self.assertEqual(predicate_source("amplitude_5d"), "kline_local")
+
+    def test_new_c2_fields_register_exact_capabilities_and_reject_invalid_ones(self):
+        all_comparison_ops = frozenset(
+            {"gt", "gte", "lt", "lte", "eq", "ne", "between"}
+        )
+        expected = {
+            "ma_slope": ("factor_library", {"60d"}, {"percent"}),
+            "ma5_vs_ma60": ("factor_library", {"60d"}, {"percent"}),
+            "revenue_growth_acceleration": (
+                "financial",
+                {"latest_quarter"},
+                {"percentage_point"},
+            ),
+            "netprofit_growth_yoy": (
+                "financial",
+                {"latest_quarter", "ttm"},
+                {"percent"},
+            ),
+        }
+        for field_id, (source, windows, units) in expected.items():
+            with self.subTest(field_id=field_id):
+                registration = PREDICATE_FIELD_REGISTRY[field_id]
+                self.assertEqual(registration.source, source)
+                self.assertEqual(registration.ops, all_comparison_ops)
+                self.assertEqual(registration.windows, frozenset(windows))
+                self.assertEqual(registration.units, frozenset(units))
+                self.assertEqual(predicate_source(field_id), source)
+
+        valid_predicates = [
+            {
+                "field_id": "ma_slope",
+                "op": "gt",
+                "window": "60d",
+                "unit": "percent",
+                "value": 0,
+            },
+            {
+                "field_id": "ma5_vs_ma60",
+                "op": "between",
+                "window": "60d",
+                "unit": "percent",
+                "value": [0, 20],
+            },
+            {
+                "field_id": "revenue_growth_acceleration",
+                "op": "gte",
+                "window": "latest_quarter",
+                "unit": "percentage_point",
+                "value": 0,
+            },
+            {
+                "field_id": "netprofit_growth_yoy",
+                "op": "gt",
+                "window": "latest_quarter",
+                "unit": "percent",
+                "value": 15,
+            },
+        ]
+        compiled = compile_screen_spec(
+            UNIVERSE,
+            valid_predicates,
+            as_of="2026-09-08",
+            sort={"field_id": "ma5_vs_ma60", "direction": "asc"},
+        )
+        self.assertEqual(
+            [predicate.field_id for predicate in compiled.predicates],
+            [predicate["field_id"] for predicate in valid_predicates],
+        )
+        ttm = compile_screen_spec(
+            UNIVERSE,
+            [
+                {
+                    "field_id": "netprofit_growth_yoy",
+                    "op": "gt",
+                    "window": "ttm",
+                    "unit": "percent",
+                    "value": 15,
+                }
+            ],
+            as_of="2026-09-08",
+        )
+        self.assertEqual(ttm.predicates[0].window, "ttm")
+
+        invalid_predicates = (
+            (
+                {
+                    "field_id": "ma_slope",
+                    "op": "gt",
+                    "window": "20d",
+                    "unit": "percent",
+                    "value": 0,
+                },
+                "field_id=ma_slope 不支持 window=20d",
+            ),
+            (
+                {
+                    "field_id": "ma5_vs_ma60",
+                    "op": "gt",
+                    "window": "60d",
+                    "unit": "ratio",
+                    "value": 0,
+                },
+                "field_id=ma5_vs_ma60 不支持 unit=ratio",
+            ),
+            (
+                {
+                    "field_id": "revenue_growth_acceleration",
+                    "op": "gt",
+                    "window": "ttm",
+                    "unit": "percentage_point",
+                    "value": 0,
+                },
+                "field_id=revenue_growth_acceleration 不支持 window=ttm",
+            ),
+            (
+                {
+                    "field_id": "netprofit_growth_yoy",
+                    "op": "crosses_above",
+                    "window": "latest_quarter",
+                    "unit": "percent",
+                    "value": 15,
+                },
+                "field_id=netprofit_growth_yoy 不支持 op=crosses_above",
+            ),
+        )
+        for predicate, expected_error in invalid_predicates:
+            with self.subTest(predicate=predicate):
+                with self.assertRaises(ScreenSpecCompileError) as caught:
+                    compile_screen_spec(
+                        UNIVERSE,
+                        [predicate],
+                        as_of="2026-09-08",
+                    )
+                self.assertIn(expected_error, str(caught.exception))
+
+    def test_template_projection_validates_sort_and_output_labels(self):
+        declaration = {
+            "universe": UNIVERSE,
+            "conditions": [
+                {
+                    "field_id": "close_vs_high",
+                    "op": "gte",
+                    "window": "20d",
+                    "unit": "ratio",
+                    "value": 1.0,
+                }
+            ],
+            "sort": {"field_id": "volume_ratio", "direction": "desc"},
+            "labels": [" 次日开盘关注 ", "次日开盘关注"],
+        }
+
+        projected = project_template_screen_fields(declaration)
+        spec = compile_screen_spec(
+            projected["universe"],
+            projected["conditions"],
+            as_of="2026-09-08",
+            sort=projected["sort"],
+        )
+
+        self.assertEqual(spec.sort.field_id, "volume_ratio")
+        self.assertEqual(spec.sort.direction, "desc")
+        self.assertEqual(projected["labels"], ["次日开盘关注"])
+
+        with self.assertRaisesRegex(ValidationError, "排序 field_id 未注册"):
+            project_template_screen_fields(
+                {"sort": {"field_id": "invented_field", "direction": "desc"}}
+            )
+        with self.assertRaisesRegex(ValidationError, "direction"):
+            project_template_screen_fields(
+                {"sort": {"field_id": "volume_ratio", "direction": "down"}}
+            )
+        with self.assertRaisesRegex(ValueError, "labels 必须是字符串列表"):
+            project_template_screen_fields({"labels": "次日开盘关注"})
 
     def test_amplitude_5d_rejects_invalid_capabilities_and_unknown_field(self):
         invalid_predicates = (
@@ -267,6 +442,8 @@ class ScreenSpecCompilerTests(unittest.TestCase):
                 "conditions": {"logic": "AND", "preset": ["rsi30"]},
                 "universe": UNIVERSE,
                 "execution_kind": "screen_only",
+                "sort": {"field_id": "volume_ratio", "direction": "desc"},
+                "labels": ["次日开盘关注"],
             },
         )
         self.assertNotIn("screen_spec", valid.card_config)

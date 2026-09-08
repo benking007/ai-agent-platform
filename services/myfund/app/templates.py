@@ -14,7 +14,11 @@ from pydantic import BaseModel, Field, StrictBool, field_validator
 from .auth import get_current_user
 from .db import get_conn
 from .execution_profile import project_execution_profile
-from .screen_spec import compile_screen_spec, validate_screen_spec
+from .screen_spec import (
+    compile_screen_spec,
+    project_template_screen_fields,
+    validate_screen_spec,
+)
 
 router = APIRouter(prefix="/api/templates", tags=["templates"])
 
@@ -29,6 +33,7 @@ def _validate_template_screen_conditions(value: dict[str, Any] | None) -> None:
 
     if not isinstance(value, dict):
         return
+    project_template_screen_fields(value)
     conditions = value.get("conditions")
     if conditions in (None, [], {}):
         return
@@ -52,6 +57,7 @@ def _validate_template_screen_conditions(value: dict[str, Any] | None) -> None:
             universe,
             conditions,
             kind=kind,
+            sort=value.get("sort"),
             limit=int(value.get("limit") or 100),
         )
         validate_screen_spec(compiled)
@@ -281,6 +287,106 @@ _FRONTEND_TEMPLATE_DATA = (
     },
 )
 
+_BREAKOUT_20D_SCREEN_DECLARATION = {
+    "universe": {"mode": "screening"},
+    "conditions": [
+        {
+            "field_id": "close_vs_high",
+            "op": "gte",
+            "window": "20d",
+            "unit": "ratio",
+            "value": 1.0,
+            "missing": "drop",
+        },
+        {
+            "field_id": "volume_ratio",
+            "op": "gt",
+            "window": "5d",
+            "unit": "ratio",
+            "value": 1.5,
+            "missing": "drop",
+        },
+        {
+            "field_id": "amplitude_5d",
+            "op": "lte",
+            "window": "5d",
+            "unit": "percent",
+            "value": 10,
+            "missing": "drop",
+        },
+    ],
+    "sort": {"field_id": "volume_ratio", "direction": "desc"},
+    "labels": ["次日开盘关注"],
+}
+
+_MULTI_MA_BULLISH_SCREEN_DECLARATION = {
+    "universe": {"mode": "screening"},
+    "conditions": [
+        {
+            "field_id": "is_multi_ma_bullish",
+            "op": "eq",
+            "window": "60d",
+            "unit": "boolean",
+            "value": True,
+            "missing": "drop",
+        },
+        {
+            "field_id": "ma_slope",
+            "op": "gt",
+            "window": "60d",
+            "unit": "percent",
+            "value": 0,
+            "missing": "drop",
+        },
+        {
+            "field_id": "ma5_vs_ma60",
+            "op": "gt",
+            "window": "60d",
+            "unit": "percent",
+            "value": 0,
+            "missing": "drop",
+        },
+    ],
+    "sort": {"field_id": "ma5_vs_ma60", "direction": "asc"},
+}
+
+_GROWTH_ACCELERATOR_SCREEN_DECLARATION = {
+    "universe": {"mode": "screening"},
+    "conditions": [
+        {
+            "field_id": "profit_growth_acceleration",
+            "op": "gt",
+            "window": "latest_quarter",
+            "unit": "percentage_point",
+            "value": 0,
+            "missing": "drop",
+        },
+        {
+            "field_id": "revenue_growth_acceleration",
+            "op": "gt",
+            "window": "latest_quarter",
+            "unit": "percentage_point",
+            "value": 0,
+            "missing": "drop",
+        },
+        {
+            "field_id": "netprofit_growth_yoy",
+            "op": "gt",
+            "window": "latest_quarter",
+            "unit": "percent",
+            "value": 15,
+            "missing": "drop",
+        },
+    ],
+    "sort": {"field_id": "profit_growth_acceleration", "direction": "desc"},
+}
+
+_BUILTIN_CARD_CONFIG_BACKFILLS = {
+    "breakout_20d": _BREAKOUT_20D_SCREEN_DECLARATION,
+    "multi_ma_bullish": _MULTI_MA_BULLISH_SCREEN_DECLARATION,
+    "growth_accelerator": _GROWTH_ACCELERATOR_SCREEN_DECLARATION,
+}
+
 _TEMPLATE_COLS = (
     'id, "key", task_type, category, title, "desc", prompt, '
     "var_defaults, schedule, enabled, sort_order, card_config"
@@ -476,6 +582,32 @@ def ensure_card_config_column(conn: sqlite3.Connection) -> None:
         )
 
 
+def _backfill_builtin_card_configs(conn: sqlite3.Connection) -> None:
+    """Add missing built-in declarations without overwriting operator edits."""
+
+    for template_key, additions in _BUILTIN_CARD_CONFIG_BACKFILLS.items():
+        row = conn.execute(
+            'SELECT id, card_config FROM task_template WHERE "key" = ?',
+            (template_key,),
+        ).fetchone()
+        if row is None:
+            continue
+        card_config = _parse_json_object(row["card_config"])
+        changed = False
+        for key, value in additions.items():
+            if key not in card_config:
+                card_config[key] = value
+                changed = True
+        if not changed:
+            continue
+        project_execution_profile(card_config, allow_flat=True)
+        _validate_template_screen_conditions(card_config)
+        conn.execute(
+            "UPDATE task_template SET card_config = ? WHERE id = ?",
+            (json.dumps(card_config, ensure_ascii=False), int(row["id"])),
+        )
+
+
 def _seed_templates(conn: sqlite3.Connection) -> None:
     from .automation import TASK_TEMPLATES
     from .db import is_mysql
@@ -484,6 +616,7 @@ def _seed_templates(conn: sqlite3.Connection) -> None:
         ensure_card_config_column(conn)
     existing = int(conn.execute("SELECT COUNT(*) AS n FROM task_template").fetchone()["n"])
     if existing >= len(_FRONTEND_TEMPLATE_DATA):
+        _backfill_builtin_card_configs(conn)
         return
     legacy_by_type = {item.get("task_type"): item for item in TASK_TEMPLATES}
     rows = []
@@ -527,6 +660,7 @@ def _seed_templates(conn: sqlite3.Connection) -> None:
                 "OR card_config = '{}')",
                 (cfg_json, key),
             )
+    _backfill_builtin_card_configs(conn)
 
 
 def seed_default_templates(conn: Optional[sqlite3.Connection] = None) -> None:
@@ -557,7 +691,7 @@ class TemplateCreate(BaseModel):
 
     @field_validator("card_config")
     @classmethod
-    def validate_execution_profile(cls, value: Optional[dict[str, Any]]):
+    def validate_card_config(cls, value: Optional[dict[str, Any]]):
         if value is not None:
             project_execution_profile(value, allow_flat=True)
             _validate_template_screen_conditions(value)
@@ -579,7 +713,7 @@ class TemplateUpdate(BaseModel):
 
     @field_validator("card_config")
     @classmethod
-    def validate_execution_profile(cls, value: Optional[dict[str, Any]]):
+    def validate_card_config(cls, value: Optional[dict[str, Any]]):
         if value is not None:
             project_execution_profile(value, allow_flat=True)
             _validate_template_screen_conditions(value)

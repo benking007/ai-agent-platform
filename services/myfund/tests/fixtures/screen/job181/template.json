@@ -1,0 +1,61 @@
+{
+  "scenario_id": "job181_breakout_20d",
+  "template_id": "breakout_20d",
+  "task": {
+    "id": 181,
+    "task_type": "breakout_20d",
+    "required_dimensions": [
+      "candidate_list"
+    ],
+    "definition": {
+      "template_id": "breakout_20d"
+    }
+  },
+  "execution_profile": {
+    "execution_kind": "screen_only",
+    "subject_type": "asset",
+    "subject_scope": "universe",
+    "pipeline": "screen_list",
+    "requires_advice_safety": false,
+    "analysis_topk": 10,
+    "schema_version": 1
+  },
+  "universe": {
+    "mode": "screening"
+  },
+  "conditions": [
+    {
+      "field_id": "close_vs_high",
+      "op": "gte",
+      "window": "20d",
+      "unit": "ratio",
+      "value": 1.0,
+      "missing": "drop"
+    },
+    {
+      "field_id": "volume_ratio",
+      "op": "gt",
+      "window": "5d",
+      "unit": "ratio",
+      "value": 1.5,
+      "missing": "drop"
+    },
+    {
+      "field_id": "amplitude_5d",
+      "op": "lte",
+      "window": "5d",
+      "unit": "percent",
+      "value": 10,
+      "missing": "drop"
+    }
+  ],
+  "sort": {
+    "field_id": "volume_ratio",
+    "direction": "desc"
+  },
+  "limit": 100,
+  "as_of": "2026-09-07",
+  "run_context": {
+    "run_date": "2026-09-07"
+  }
+}

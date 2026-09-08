@@ -25,10 +25,18 @@ from app.chat import (
     _resolve_session_mode,
     _run_chat_agent_job,
     _screen_continuation_decision,
+    start_chat_job,
 )
 from app.chat_orchestration_planning import _normalize_chat_plan
-from app.jobs import JobHandle
+from app.jobs import JobHandle, JobOutcome
 from app.orchestration_core import decide_adaptive_research
+from app.screen_flags import ScreenGateSnapshot
+
+_CHAT_SCREEN_ENV = {
+    "MYFUND_SCREEN_CHAT_BINDING_ENABLED": "1",
+    "MYFUND_SCREEN_TASK_ALLOWLIST": "",
+    "MYFUND_SCREEN_KIND_ALLOWLIST": "screen_then_analyze",
+}
 
 
 def _snapshot(*, run_id: str = "old-job", age_hours: int = 1) -> CandidateSnapshot:
@@ -284,7 +292,7 @@ class ChatScreenContinuationTests(unittest.TestCase):
         previous = _routing(snapshot)
         routing_out: list[dict] = []
         with (
-            patch.dict(os.environ, {"MYFUND_SCREEN_CHAT_BINDING_ENABLED": "1"}),
+            patch.dict(os.environ, _CHAT_SCREEN_ENV),
             patch("app.chat.get_latest_chat_job", return_value={"job_id": "old-job"}),
             patch("app.chat._load_previous_routing_decision", return_value=previous),
             patch(
@@ -306,7 +314,7 @@ class ChatScreenContinuationTests(unittest.TestCase):
     def test_flag_on_authoritative_screen_profile_enters_orchestrated_mode(self):
         routing_out: list[dict] = []
         with (
-            patch.dict(os.environ, {"MYFUND_SCREEN_CHAT_BINDING_ENABLED": "1"}),
+            patch.dict(os.environ, _CHAT_SCREEN_ENV),
             patch("app.chat.get_latest_chat_job", return_value=None),
             patch(
                 "app.chat.get_automation_config", side_effect=self._automation_config
@@ -332,6 +340,40 @@ class ChatScreenContinuationTests(unittest.TestCase):
         self.assertEqual(research.depth.value, "comprehensive")
         self.assertEqual(routing_out[0]["execution_kind"], "screen_then_analyze")
         self.assertEqual(routing_out[0]["snapshot_action"], "rescreen")
+
+    def test_task_allowlist_uses_definition_template_id_for_chat_binding(self):
+        routing_out: list[dict] = []
+        screen_task = {
+            "task_type": "W1_WATCH_TIME",
+            "definition": {"template_id": "breakout_20d"},
+            "universe": {"mode": "screening", "asset_type": "stock"},
+            "conditions": {"preset": "breakout_20d"},
+        }
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "MYFUND_SCREEN_CHAT_BINDING_ENABLED": "1",
+                    "MYFUND_SCREEN_TASK_ALLOWLIST": "breakout_20d",
+                    "MYFUND_SCREEN_KIND_ALLOWLIST": "",
+                },
+            ),
+            patch("app.chat.get_latest_chat_job", return_value=None),
+            patch(
+                "app.chat.get_automation_config", side_effect=self._automation_config
+            ),
+        ):
+            _resolve_session_mode(
+                object(),
+                None,
+                "运行突破筛选模板",
+                execution_profile={"execution_kind": "screen_only"},
+                screen_task=screen_task,
+                routing_decision_out=routing_out,
+            )
+
+        self.assertEqual(routing_out[0]["task_type"], "W1_WATCH_TIME")
+        self.assertEqual(routing_out[0]["template_id"], "breakout_20d")
 
 
 class SnapshotReuseTests(unittest.IsolatedAsyncioTestCase):
@@ -573,7 +615,7 @@ class SnapshotReuseTests(unittest.IsolatedAsyncioTestCase):
             }
             fallback = AsyncMock(side_effect=AssertionError("must not fallback"))
             with (
-                patch.dict(os.environ, {"MYFUND_SCREEN_CHAT_BINDING_ENABLED": "1"}),
+                patch.dict(os.environ, _CHAT_SCREEN_ENV),
                 patch(
                     "app.agent_orchestrator._plan_orchestrated_chat",
                     new=AsyncMock(side_effect=RuntimeError("planner down")),
@@ -601,6 +643,56 @@ class SnapshotReuseTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ChatJobScreenBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_start_chat_job_freezes_allowlist_snapshot(self):
+        captured: dict = {}
+        routing = {
+            "schema_version": 1,
+            "intent": "screen",
+            "execution_kind": "screen_only",
+            "template_id": "breakout_20d",
+        }
+
+        def fake_spawn(_slug, factory, **_kwargs):
+            captured["factory"] = factory
+            return captured["handle"]
+
+        async def fake_run(*_args, **kwargs):
+            captured["snapshot"] = kwargs["screen_chat_binding_enabled_snapshot"]
+            return JobOutcome(exit_code=0, payload={"ok": True})
+
+        with tempfile.TemporaryDirectory(prefix="chat-allowlist-freeze-") as temp_dir:
+            root = Path(temp_dir)
+            captured["handle"] = JobHandle(
+                job_id="allowlist-freeze-job",
+                log_path=root / "log.txt",
+                status_path=root / "status.json",
+            )
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "MYFUND_SCREEN_CHAT_BINDING_ENABLED": "1",
+                        "MYFUND_SCREEN_TASK_ALLOWLIST": "breakout_20d",
+                        "MYFUND_SCREEN_KIND_ALLOWLIST": "screen_only",
+                    },
+                ),
+                patch("app.jobs.spawn_coro_job", side_effect=fake_spawn),
+                patch("app.chat._run_chat_agent_job", side_effect=fake_run),
+                patch("app.chat.ChatTraceWriter"),
+            ):
+                start_chat_job("筛选", routing_decision=routing)
+                os.environ["MYFUND_SCREEN_TASK_ALLOWLIST"] = "other_template"
+                os.environ["MYFUND_SCREEN_KIND_ALLOWLIST"] = "screen_then_analyze"
+                await captured["factory"](captured["handle"])
+
+        snapshot = captured["snapshot"]
+        self.assertIsInstance(snapshot, ScreenGateSnapshot)
+        self.assertEqual(snapshot.task_allowlist, frozenset({"breakout_20d"}))
+        self.assertEqual(snapshot.kind_allowlist, frozenset({"screen_only"}))
+        self.assertIsNotNone(
+            _active_screen_routing_decision(routing, gate_snapshot=snapshot)
+        )
+
     async def test_screen_job_does_not_forward_global_symbols_to_orchestrator(self):
         captured: dict = {}
 
@@ -644,7 +736,7 @@ class ChatJobScreenBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 status_path=root / "status.json",
             )
             with (
-                patch.dict(os.environ, {"MYFUND_SCREEN_CHAT_BINDING_ENABLED": "1"}),
+                patch.dict(os.environ, _CHAT_SCREEN_ENV),
                 patch(
                     "app.agent_orchestrator.run_orchestrated_chat",
                     side_effect=fake_orchestrated,

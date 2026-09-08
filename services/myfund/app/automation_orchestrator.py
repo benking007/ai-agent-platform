@@ -177,7 +177,12 @@ from .screen_client import (
     resolve_sector_groups,
 )
 from .screen_flags import screen_barrier_enabled
-from .screen_spec import ScreenSpecCompileError, ScreenSpecV1, compile_screen_spec
+from .screen_spec import (
+    ScreenSpecCompileError,
+    ScreenSpecV1,
+    compile_screen_spec,
+    normalize_screen_output_labels,
+)
 from .validation_contracts import (
     ARTIFACT_TYPES,
     CALCULATION_OPERATIONS,
@@ -620,8 +625,10 @@ def _screen_receipt_markdown(
     snapshot_ref: str,
     *,
     include_candidates: bool,
+    labels: Sequence[str] = (),
 ) -> str:
     coverage = snapshot.coverage
+    label_text = "、".join(str(label) for label in labels)
     lines = [
         "## 筛选阶段回执",
         "",
@@ -641,21 +648,31 @@ def _screen_receipt_markdown(
                 + json.dumps(failures, ensure_ascii=False, default=_json_default)[:2000]
             ]
         )
+    if label_text and (not include_candidates or not snapshot.candidates):
+        lines.append(f"- 输出标签：{_markdown_cell(label_text)}")
     if include_candidates and snapshot.candidates:
+        table_header = "| 排名 | 代码 | 名称 | 得分 |"
+        table_separator = "|---:|---|---|---:|"
+        if label_text:
+            table_header = "| 排名 | 代码 | 名称 | 得分 | 标签 |"
+            table_separator = "|---:|---|---|---:|---|"
         lines.extend(
             [
                 "",
                 "## 冻结候选名单",
                 "",
-                "| 排名 | 代码 | 名称 | 得分 |",
-                "|---:|---|---|---:|",
+                table_header,
+                table_separator,
             ]
         )
-        lines.extend(
-            f"| {index} | {_markdown_cell(item.subject_key)} | "
-            f"{_markdown_cell(item.name or '-')} | {item.score:g} |"
-            for index, item in enumerate(snapshot.candidates, 1)
-        )
+        for index, item in enumerate(snapshot.candidates, 1):
+            row = (
+                f"| {index} | {_markdown_cell(item.subject_key)} | "
+                f"{_markdown_cell(item.name or '-')} | {item.score:g} |"
+            )
+            if label_text:
+                row = row[:-1] + f" {_markdown_cell(label_text)} |"
+            lines.append(row)
     return "\n".join(lines)
 
 
@@ -665,6 +682,7 @@ def _screen_direct_result(
     snapshot: CandidateSnapshot,
     receipt: Mapping[str, Any],
     snapshot_ref: str,
+    labels: Sequence[str] = (),
 ) -> dict[str, Any]:
     partial = _screen_receipt_partial(receipt)
     empty = not snapshot.candidates
@@ -676,7 +694,11 @@ def _screen_direct_result(
     else:
         body = "以下名单来自已冻结的确定性筛选快照。\n\n"
     report = title + body + _screen_receipt_markdown(
-        snapshot, receipt, snapshot_ref, include_candidates=True
+        snapshot,
+        receipt,
+        snapshot_ref,
+        include_candidates=True,
+        labels=labels,
     )
     final_action = "finalize_partial" if partial else "accept"
     terminal_kind = "screen_empty" if empty else None
@@ -754,6 +776,9 @@ async def _prepare_screen_stage(
 ) -> dict[str, Any]:
     kind = str(profile.get("execution_kind") or "")
     try:
+        labels = normalize_screen_output_labels(
+            _screen_source_value(task, pkg, "labels")
+        )
         explicit_as_of = _screen_source_value(task, pkg, "as_of")
         if explicit_as_of is None:
             run_context = _screen_mapping(pkg.get("run_context"))
@@ -873,6 +898,7 @@ async def _prepare_screen_stage(
         "snapshot": snapshot,
         "snapshot_ref": snapshot_ref,
         "snapshot_sha256": snapshot_sha256,
+        "labels": labels,
     }
 
 
@@ -2579,173 +2605,179 @@ async def orchestrate_async(
     existing_before_plan = collect_existing_child_results(root)
     screen_stage: dict[str, Any] | None = None
     finalization_task_goal = str(prompt)
-    if screen_barrier_enabled():
-        execution_profile = resolve_execution_profile(task, pkg)
-        if (
-            str(execution_profile.get("execution_kind") or "")
-            in _SCREEN_EXECUTION_KINDS
-        ):
-            prepared = await _prepare_screen_stage(
-                task,
-                pkg,
+    execution_profile = resolve_execution_profile(task, pkg)
+    execution_kind = str(execution_profile.get("execution_kind") or "")
+    task_definition = _screen_mapping(task.get("definition"))
+    if screen_barrier_enabled(
+        task_type=str(task.get("task_type") or ""),
+        template_id=str(task_definition.get("template_id") or ""),
+        execution_kind=execution_kind,
+    ) and execution_kind in _SCREEN_EXECUTION_KINDS:
+        prepared = await _prepare_screen_stage(
+            task,
+            pkg,
+            root,
+            ctx,
+            execution_profile,
+            deadline=deadline,
+        )
+        if prepared.get("terminal"):
+            return dict(prepared["terminal"])
+        snapshot = prepared["snapshot"]
+        receipt = prepared["receipt"]
+        snapshot_ref = str(prepared["snapshot_ref"])
+        if not snapshot.candidates or snapshot.kind == "screen_only":
+            try:
+                return _screen_direct_result(
+                    root,
+                    snapshot=snapshot,
+                    receipt=receipt,
+                    snapshot_ref=snapshot_ref,
+                    labels=prepared["labels"],
+                )
+            except Exception as exc:  # noqa: BLE001 - never open a broken barrier
+                return _screen_terminal_result(
+                    root,
+                    terminal_kind="screen_unavailable",
+                    error_code="screen_result_finalize_failed",
+                    error=str(exc),
+                    retryable=False,
+                    snapshot_ref=snapshot_ref,
+                )
+
+        subject_type = str(execution_profile.get("subject_type") or "asset")
+        requires_groups = subject_type in {"sector", "market"}
+        if snapshot.kind == "screen_then_aggregate" and not requires_groups:
+            return _screen_terminal_result(
                 root,
-                ctx,
-                execution_profile,
-                deadline=deadline,
+                terminal_kind="unsupported",
+                error_code="aggregate_group_binding_unavailable",
+                error="screen_then_aggregate 当前只支持确定性 sector/market 分组",
+                retryable=False,
+                snapshot_ref=snapshot_ref,
             )
-            if prepared.get("terminal"):
-                return dict(prepared["terminal"])
-            snapshot = prepared["snapshot"]
-            receipt = prepared["receipt"]
-            snapshot_ref = str(prepared["snapshot_ref"])
-            if not snapshot.candidates or snapshot.kind == "screen_only":
-                try:
-                    return _screen_direct_result(
-                        root,
-                        snapshot=snapshot,
-                        receipt=receipt,
-                        snapshot_ref=snapshot_ref,
-                    )
-                except Exception as exc:  # noqa: BLE001 - never open a broken barrier
-                    return _screen_terminal_result(
-                        root,
-                        terminal_kind="screen_unavailable",
-                        error_code="screen_result_finalize_failed",
-                        error=str(exc),
-                        retryable=False,
-                        snapshot_ref=snapshot_ref,
-                    )
-
-            subject_type = str(execution_profile.get("subject_type") or "asset")
-            requires_groups = subject_type in {"sector", "market"}
-            if snapshot.kind == "screen_then_aggregate" and not requires_groups:
+        if subject_type not in {"asset", "sector", "market"}:
+            return _screen_terminal_result(
+                root,
+                terminal_kind="unsupported",
+                error_code="screen_subject_type_unsupported",
+                error=f"screen stage-2 不支持 subject_type={subject_type}",
+                retryable=False,
+                snapshot_ref=snapshot_ref,
+            )
+        group_binding: Mapping[str, Any] | None = None
+        if requires_groups:
+            try:
+                group_binding = await resolve_sector_groups(
+                    [item.subject_key for item in snapshot.candidates],
+                    timeout=_screen_timeout(deadline),
+                )
+            except SectorGroupMappingError as exc:
                 return _screen_terminal_result(
                     root,
                     terminal_kind="unsupported",
-                    error_code="aggregate_group_binding_unavailable",
-                    error="screen_then_aggregate 当前只支持确定性 sector/market 分组",
+                    error_code=exc.code,
+                    error=str(exc),
+                    details={
+                        "missing_symbols": list(exc.missing_symbols),
+                        "ambiguous_symbols": list(exc.ambiguous_symbols),
+                    },
                     retryable=False,
                     snapshot_ref=snapshot_ref,
                 )
-            if subject_type not in {"asset", "sector", "market"}:
+            except ScreenClientError as exc:
                 return _screen_terminal_result(
                     root,
                     terminal_kind="unsupported",
-                    error_code="screen_subject_type_unsupported",
-                    error=f"screen stage-2 不支持 subject_type={subject_type}",
+                    error_code="sector_group_binding_unavailable",
+                    error=str(exc),
+                    details={"cause_code": exc.code, "url": exc.url},
                     retryable=False,
                     snapshot_ref=snapshot_ref,
                 )
-            group_binding: Mapping[str, Any] | None = None
-            if requires_groups:
-                try:
-                    group_binding = await resolve_sector_groups(
-                        [item.subject_key for item in snapshot.candidates],
-                        timeout=_screen_timeout(deadline),
-                    )
-                except SectorGroupMappingError as exc:
-                    return _screen_terminal_result(
-                        root,
-                        terminal_kind="unsupported",
-                        error_code=exc.code,
-                        error=str(exc),
-                        details={
-                            "missing_symbols": list(exc.missing_symbols),
-                            "ambiguous_symbols": list(exc.ambiguous_symbols),
-                        },
-                        retryable=False,
-                        snapshot_ref=snapshot_ref,
-                    )
-                except ScreenClientError as exc:
-                    return _screen_terminal_result(
-                        root,
-                        terminal_kind="unsupported",
-                        error_code="sector_group_binding_unavailable",
-                        error=str(exc),
-                        details={"cause_code": exc.code, "url": exc.url},
-                        retryable=False,
-                        snapshot_ref=snapshot_ref,
-                    )
-                except Exception as exc:  # noqa: BLE001 - sector mapping is fail-closed
-                    return _screen_terminal_result(
-                        root,
-                        terminal_kind="unsupported",
-                        error_code="sector_group_binding_unavailable",
-                        error=str(exc),
-                        retryable=False,
-                        snapshot_ref=snapshot_ref,
-                    )
-            plan = _build_stage2_plan(
-                snapshot=snapshot,
-                snapshot_ref=snapshot_ref,
-                profile=execution_profile,
-                required_dimensions=required_dimensions,
-                group_binding=group_binding,
-            )
-            assignments = list(plan["tasks"])
-            bindings = _validate_stage2_assignments(
-                assignments,
-                snapshot=snapshot,
-                snapshot_ref=snapshot_ref,
-                profile=execution_profile,
-                group_binding=group_binding,
-            )
-            ctx["_automation_candidate_bindings"] = bindings
-            screen_summary = _screen_receipt_summary(snapshot, receipt, snapshot_ref)
-            authorized_symbols = set(
-                next(iter(bindings.values())).get("symbols") or []
-            )
-            screen_summary["top_candidates"] = [
-                item
-                for item in screen_summary["top_candidates"]
-                if item["subject_key"] in authorized_symbols
-            ]
-            screen_summary["authorized_symbols"] = sorted(authorized_symbols)
-            ctx["_automation_screen_stage"] = screen_summary
-            ctx["_automation_task_prompt"] = (
-                "仅处理以下冻结候选快照，不得回到全市场或从原始措辞补充标的：\n"
-                + json.dumps(screen_summary, ensure_ascii=False, default=_json_default)
-            )
-            ctx["_automation_prompt_context"] = enrich_execution_context(
-                (
-                    ctx.get("_automation_prompt_context")
-                    if isinstance(ctx.get("_automation_prompt_context"), Mapping)
-                    else {}
-                ),
-                current_data={"screen_stage": screen_summary},
-            )
-            finalization_task_goal = ctx["_automation_task_prompt"]
-            final_report_instructions.append(
-                "报告必须披露筛选数据日期、扫描/命中/截断、部分失败及冻结快照引用；"
-                "研究结论不得扩展到冻结候选之外。"
-            )
-            _require_run_fence(ctx)
-            _write_orchestration_file(root, "plan.json", plan)
-
-            def _stage2_ready(manifest: dict) -> None:
-                state = manifest.setdefault("orchestration", {})
-                state.update(
-                    {
-                        "state": "stage_2_ready",
-                        "stage_state": "stage_2_ready",
-                        "stage": 2,
-                        "depends_on": snapshot.snapshot_id,
-                        "candidate_snapshot_ref": snapshot_ref,
-                    }
+            except Exception as exc:  # noqa: BLE001 - sector mapping is fail-closed
+                return _screen_terminal_result(
+                    root,
+                    terminal_kind="unsupported",
+                    error_code="sector_group_binding_unavailable",
+                    error=str(exc),
+                    retryable=False,
+                    snapshot_ref=snapshot_ref,
                 )
+        plan = _build_stage2_plan(
+            snapshot=snapshot,
+            snapshot_ref=snapshot_ref,
+            profile=execution_profile,
+            required_dimensions=required_dimensions,
+            group_binding=group_binding,
+        )
+        assignments = list(plan["tasks"])
+        bindings = _validate_stage2_assignments(
+            assignments,
+            snapshot=snapshot,
+            snapshot_ref=snapshot_ref,
+            profile=execution_profile,
+            group_binding=group_binding,
+        )
+        ctx["_automation_candidate_bindings"] = bindings
+        screen_summary = _screen_receipt_summary(snapshot, receipt, snapshot_ref)
+        if prepared["labels"]:
+            screen_summary["labels"] = list(prepared["labels"])
+        authorized_symbols = set(
+            next(iter(bindings.values())).get("symbols") or []
+        )
+        screen_summary["top_candidates"] = [
+            item
+            for item in screen_summary["top_candidates"]
+            if item["subject_key"] in authorized_symbols
+        ]
+        screen_summary["authorized_symbols"] = sorted(authorized_symbols)
+        ctx["_automation_screen_stage"] = screen_summary
+        ctx["_automation_task_prompt"] = (
+            "仅处理以下冻结候选快照，不得回到全市场或从原始措辞补充标的：\n"
+            + json.dumps(screen_summary, ensure_ascii=False, default=_json_default)
+        )
+        ctx["_automation_prompt_context"] = enrich_execution_context(
+            (
+                ctx.get("_automation_prompt_context")
+                if isinstance(ctx.get("_automation_prompt_context"), Mapping)
+                else {}
+            ),
+            current_data={"screen_stage": screen_summary},
+        )
+        finalization_task_goal = ctx["_automation_task_prompt"]
+        final_report_instructions.append(
+            "报告必须披露筛选数据日期、扫描/命中/截断、部分失败及冻结快照引用；"
+            "研究结论不得扩展到冻结候选之外。"
+        )
+        _require_run_fence(ctx)
+        _write_orchestration_file(root, "plan.json", plan)
 
-            _update_parent_manifest(root, _stage2_ready)
-            screen_stage = {
-                "profile": execution_profile,
-                "snapshot": snapshot,
-                "snapshot_ref": snapshot_ref,
-                "receipt": receipt,
-                "group_binding": group_binding,
-                "partial": _screen_receipt_partial(receipt),
-            }
-            # A newly enabled screen barrier must never recover or mix legacy
-            # child results that predate this frozen stage-2 plan.
-            existing_before_plan = []
+        def _stage2_ready(manifest: dict) -> None:
+            state = manifest.setdefault("orchestration", {})
+            state.update(
+                {
+                    "state": "stage_2_ready",
+                    "stage_state": "stage_2_ready",
+                    "stage": 2,
+                    "depends_on": snapshot.snapshot_id,
+                    "candidate_snapshot_ref": snapshot_ref,
+                }
+            )
+
+        _update_parent_manifest(root, _stage2_ready)
+        screen_stage = {
+            "profile": execution_profile,
+            "snapshot": snapshot,
+            "snapshot_ref": snapshot_ref,
+            "receipt": receipt,
+            "group_binding": group_binding,
+            "partial": _screen_receipt_partial(receipt),
+            "labels": prepared["labels"],
+        }
+        # A newly enabled screen barrier must never recover or mix legacy
+        # child results that predate this frozen stage-2 plan.
+        existing_before_plan = []
 
     if screen_stage is None:
         wall_near_before_plan = should_graceful_stop(deadline, config)
@@ -3273,6 +3305,7 @@ async def orchestrate_async(
             screen_stage["receipt"],
             screen_stage["snapshot_ref"],
             include_candidates=False,
+            labels=screen_stage["labels"],
         )
         if "## 筛选阶段回执" not in report:
             report = (
@@ -3281,6 +3314,12 @@ async def orchestrate_async(
                 + disclosure
                 if report.strip()
                 else "# 候选分析结果\n\n阶段二未生成完整分析正文。\n\n" + disclosure
+            )
+        elif screen_stage["labels"] and not all(
+            label in report for label in screen_stage["labels"]
+        ):
+            report = report.rstrip() + "\n\n- 输出标签：" + _markdown_cell(
+                "、".join(screen_stage["labels"])
             )
         if screen_stage["partial"]:
             final_action = "finalize_partial"

@@ -301,6 +301,8 @@ class TaskDraftSemantics(BaseModel):
     parameter_schema: Optional[dict[str, Any]] = None
     conditions: Optional[Union[dict[str, Any], list[Any]]] = None
     universe: Optional[TaskUniverse] = None
+    sort: Optional[dict[str, Any]] = None
+    labels: Optional[List[str]] = Field(default=None, max_length=16)
     required_dimensions: Optional[List[str]] = Field(default=None, max_length=64)
     optional_dimensions: Optional[List[str]] = Field(default=None, max_length=64)
     metrics: Optional[List[Union[str, dict[str, Any]]]] = Field(
@@ -539,6 +541,8 @@ TASK_DRAFT_SEMANTIC_FIELDS = (
     "parameter_schema",
     "conditions",
     "universe",
+    "sort",
+    "labels",
     "required_dimensions",
     "optional_dimensions",
     "metrics",
@@ -631,6 +635,12 @@ def _template_semantics(template: dict) -> dict:
         value = config.get(key) if key in config else template.get(key)
         if value is not None:
             data[key] = value
+    # Structured screening declarations are normalized at the same boundary as
+    # ExecutionProfileV1.  The empty projection preserves legacy UI-only
+    # ``conditions`` byte-for-byte.
+    from .screen_spec import project_template_screen_fields
+
+    data.update(project_template_screen_fields(config))
     data.update(project_execution_profile(config, allow_flat=True))
     return normalize_task_semantics(data)
 

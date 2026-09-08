@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "stage": "screen",
+  "kind": "screen_only",
+  "universe": {
+    "mode": "screening",
+    "asset_type": null,
+    "symbols": [],
+    "ref": null,
+    "watchlist_id": null,
+    "filters": {}
+  },
+  "as_of": "2026-09-07",
+  "logic": "AND",
+  "predicates": [
+    {
+      "field_id": "close_vs_high",
+      "op": "gte",
+      "window": "20d",
+      "unit": "ratio",
+      "value": 1.0,
+      "missing": "drop"
+    },
+    {
+      "field_id": "volume_ratio",
+      "op": "gt",
+      "window": "5d",
+      "unit": "ratio",
+      "value": 1.5,
+      "missing": "drop"
+    },
+    {
+      "field_id": "amplitude_5d",
+      "op": "lte",
+      "window": "5d",
+      "unit": "percent",
+      "value": 10,
+      "missing": "drop"
+    }
+  ],
+  "sort": {
+    "field_id": "volume_ratio",
+    "direction": "desc"
+  },
+  "limit": 100,
+  "scope": "A"
+}

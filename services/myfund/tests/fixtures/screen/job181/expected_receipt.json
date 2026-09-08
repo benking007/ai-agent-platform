@@ -1,0 +1,59 @@
+{
+  "as_of": "2026-09-04",
+  "resolved_as_of": "2026-09-04",
+  "coverage": {
+    "data_as_of": "2026-09-04",
+    "scanned": 3,
+    "matched": 1,
+    "returned": 1,
+    "truncated": false,
+    "truncated_count": 0,
+    "per_predicate": [
+      {
+        "field_id": "close_vs_high",
+        "executed": true,
+        "unsupported": false,
+        "counts": {
+          "evaluated": 3,
+          "matched": 2,
+          "missing": 0
+        },
+        "data_as_of": "2026-09-04"
+      },
+      {
+        "field_id": "volume_ratio",
+        "executed": true,
+        "unsupported": false,
+        "counts": {
+          "evaluated": 3,
+          "matched": 2,
+          "missing": 0
+        },
+        "data_as_of": "2026-09-04"
+      },
+      {
+        "field_id": "amplitude_5d",
+        "executed": true,
+        "unsupported": false,
+        "counts": {
+          "evaluated": 3,
+          "matched": 2,
+          "missing": 0
+        },
+        "data_as_of": "2026-09-04"
+      }
+    ]
+  },
+  "results": [
+    {
+      "symbol": "600010.SH",
+      "name": "边界突破",
+      "score": 1.0,
+      "evidence": {
+        "close_vs_high": 1.00952381,
+        "volume_ratio": 1.6,
+        "amplitude_5d": 10.0
+      }
+    }
+  ]
+}

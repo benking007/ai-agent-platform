@@ -70,7 +70,11 @@ from .orchestration_core import (
     summarize_child_card_events,
 )
 from .points import get_balance, normalize_usage
-from .screen_flags import screen_chat_binding_enabled
+from .screen_flags import (
+    ScreenGateSnapshot,
+    screen_chat_binding_enabled,
+    screen_chat_binding_snapshot,
+)
 from .session_store import default_store
 from .uploads import (
     apply_attachments,
@@ -441,7 +445,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     session_key: Optional[str] = None,
     research_decision: AdaptiveResearchDecision | None = None,
     routing_decision: dict[str, Any] | None = None,
-    screen_chat_binding_enabled_snapshot: bool | None = None,
+    screen_chat_binding_enabled_snapshot: ScreenGateSnapshot | bool | None = None,
     trace_id: str = "",
     trace_writer: ChatTraceWriter | None = None,
     resume_state: dict[str, Any] | None = None,
@@ -477,14 +481,14 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         if isinstance(automation_config, dict)
         else get_automation_config().to_dict()
     )
-    screen_binding_enabled = (
-        screen_chat_binding_enabled()
+    screen_binding_snapshot = (
+        screen_chat_binding_snapshot()
         if screen_chat_binding_enabled_snapshot is None
-        else bool(screen_chat_binding_enabled_snapshot)
+        else screen_chat_binding_enabled_snapshot
     )
     screen_routing = _active_screen_routing_decision(
         routing_decision,
-        enabled=screen_binding_enabled,
+        gate_snapshot=screen_binding_snapshot,
     )
     resume_state = dict(resume_state) if isinstance(resume_state, dict) else {}
     resume_observations = [
@@ -750,7 +754,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     if shadow_request_text is not None
                     else message
                 ),
-                "_screen_chat_binding_enabled": screen_binding_enabled,
+                "_screen_chat_binding_snapshot": screen_binding_snapshot,
             }
             last_context = ctx
             if explicit_dispatch_state is not None:
@@ -1134,7 +1138,7 @@ def start_chat_job(
     # immutable snapshot; environment/process overrides remain authoritative.
     gate_config = get_chat_gate_config()
     automation_config = get_automation_config().to_dict()
-    screen_chat_binding_enabled_snapshot = screen_chat_binding_enabled()
+    screen_chat_binding_enabled_snapshot = screen_chat_binding_snapshot()
     acquired = False
     if user_id is not None and not _try_acquire_user_chat_slot(
         int(user_id), gate_config.max_concurrent_jobs
@@ -1276,7 +1280,7 @@ def start_chat_job(
                     }
                     active_routing = _active_screen_routing_decision(
                         routing_decision,
-                        enabled=screen_chat_binding_enabled_snapshot,
+                        gate_snapshot=screen_chat_binding_enabled_snapshot,
                     )
                     if active_routing is not None:
                         payload["orchestration"].update(
@@ -1691,15 +1695,42 @@ _SCREEN_RETARGET_RE = re.compile(r"(?:再看|分析|看看).{0,8}(?:另一只|�
 
 
 def _active_screen_routing_decision(
-    value: Any, *, enabled: bool | None = None
+    value: Any,
+    *,
+    enabled: bool | None = None,
+    gate_snapshot: ScreenGateSnapshot | bool | None = None,
 ) -> dict[str, Any] | None:
-    flag_enabled = screen_chat_binding_enabled() if enabled is None else bool(enabled)
-    if not flag_enabled or not isinstance(value, Mapping):
+    if not isinstance(value, Mapping):
         return None
     execution_kind = str(value.get("execution_kind") or "").strip()
     if value.get("intent") != "screen" or execution_kind not in _SCREEN_EXECUTION_KINDS:
         return None
+    if enabled is not None:
+        flag_enabled = bool(enabled)
+    elif isinstance(gate_snapshot, bool):
+        flag_enabled = gate_snapshot
+    else:
+        flag_enabled = screen_chat_binding_enabled(
+            task_type=str(value.get("task_type") or ""),
+            template_id=str(value.get("template_id") or ""),
+            execution_kind=execution_kind,
+            snapshot=gate_snapshot,
+        )
+    if not flag_enabled:
+        return None
     return value if isinstance(value, dict) else dict(value)
+
+
+def _screen_task_identity(value: Any) -> tuple[str, str]:
+    if not isinstance(value, Mapping):
+        return "", ""
+    definition = value.get("definition")
+    if not isinstance(definition, Mapping):
+        definition = {}
+    return (
+        str(value.get("task_type") or "").strip(),
+        str(definition.get("template_id") or value.get("template_id") or "").strip(),
+    )
 
 
 def _screen_research_decision(
@@ -1848,7 +1879,8 @@ def _new_screen_routing_decision(
             "sector" if execution_kind == "screen_then_aggregate" else "asset"
         )
     analysis_topk = max(1, int(profile.get("analysis_topk") or 10))
-    return {
+    task_type, template_id = _screen_task_identity(screen_task)
+    decision = {
         "schema_version": 1,
         "intent": "screen",
         "primary_reason_code": "execution_profile_screen",
@@ -1865,6 +1897,11 @@ def _new_screen_routing_decision(
         "snapshot_action": "rescreen",
         "screen_request": request,
     }
+    if task_type:
+        decision["task_type"] = task_type
+    if template_id:
+        decision["template_id"] = template_id
+    return decision
 
 
 def _screen_topk_from_message(message: str) -> int | None:
@@ -2091,19 +2128,20 @@ def _resolve_session_mode(
                 str(exc)[:300] or exc.__class__.__name__,
             )
     active_routing: dict[str, Any] | None = None
-    if screen_chat_binding_enabled() and not auto_task:
-        active_routing = _new_screen_routing_decision(
+    if not auto_task:
+        candidate_routing = _new_screen_routing_decision(
             execution_profile,
             screen_task,
         )
-        if active_routing is None and last is not None:
+        if candidate_routing is None and last is not None:
             previous_routing = _load_previous_routing_decision(last, session_uuid)
             if previous_routing is not None:
-                active_routing = _screen_continuation_decision(
+                candidate_routing = _screen_continuation_decision(
                     user_message,
                     previous_routing,
                     subset_symbols=symbols,
                 )
+        active_routing = _active_screen_routing_decision(candidate_routing)
         if active_routing is not None:
             current = _screen_research_decision(
                 current,
@@ -2506,11 +2544,10 @@ async def resume_chat_job(
     ]
     session_uuid = _session_public_id(session)
     persona = _agent_persona_from_user(user) or None
-    routing_decision = None
-    if screen_chat_binding_enabled():
-        routing_decision = _routing_decision_from_payload(meta)
-        if routing_decision is None:
-            routing_decision = _load_previous_routing_decision(job_row, session_uuid)
+    routing_decision = _routing_decision_from_payload(meta)
+    if routing_decision is None:
+        routing_decision = _load_previous_routing_decision(job_row, session_uuid)
+    routing_decision = _active_screen_routing_decision(routing_decision)
     result = start_chat_job(
         prompt,
         symbols or None,
