@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { chatApi, notifySessionsChanged, persistModel, readStoredModel } from '../api/client.js';
 import { normalizeSessionId, resolveSendSessionId, shouldApplyUrlSession } from '../lib/chatSession.js';
-import { shouldFailPollTimeout } from '../lib/chatPoll.js';
+import {
+  buildPollErrorMessage,
+  createPollRetryPolicy,
+  resolvePollFailure,
+  shouldFailPollTimeout,
+} from '../lib/chatPoll.js';
 import { eventsFromStatus, mergeLiveEvents } from '../lib/liveEvents.js';
 import { mergeAskUser } from '../lib/askUser.js';
 import { isAutoMessage } from '../lib/autoConfirm.js';
@@ -185,6 +190,13 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
   }, []);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const retryWhenOnline = () => pollCtlRef.current?.retry?.();
+    window.addEventListener('online', retryWhenOnline);
+    return () => window.removeEventListener('online', retryWhenOnline);
+  }, []);
+
+  useEffect(() => {
     if (liveAnswer === liveAnswerTarget) return undefined;
     if (!liveAnswerTarget) {
       setLiveAnswer('');
@@ -230,18 +242,26 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     new Promise((resolve, reject) => {
       let ticks = 0;
       let liveEvents = [];
+      const retryPolicy = createPollRetryPolicy();
       const finish = (status) => {
-        if (pollCtlRef.current?.jobId === jobId) pollCtlRef.current = null;
+        if (pollCtlRef.current?.jobId === jobId) {
+          clearTimer(timerRef);
+          pollCtlRef.current = null;
+        }
         resolve(status);
       };
       const fail = (err) => {
-        if (pollCtlRef.current?.jobId === jobId) pollCtlRef.current = null;
+        if (pollCtlRef.current?.jobId === jobId) {
+          clearTimer(timerRef);
+          pollCtlRef.current = null;
+        }
         reject(err);
       };
       pollCtlRef.current = {
         jobId,
         resolve: (status) => finish(status),
         reject: (err) => fail(err),
+        retry: null,
       };
       const tick = async () => {
         if (!mountedRef.current) return;
@@ -256,6 +276,7 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
         ticks += 1;
         try {
           const status = await chatApi.status(jobId);
+          retryPolicy.succeeded();
           if (stoppingRef.current) {
             finish({ status: 'stopped', job_id: jobId, session_id: sessionIdRef.current });
             return;
@@ -305,7 +326,19 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
           }
           timerRef.current = setTimeout(tick, POLL_INTERVAL_MS);
         } catch (err) {
-          fail(err);
+          const failure = resolvePollFailure(retryPolicy, err, liveEvents);
+          if (failure.retryDelay !== null) {
+            const retry = () => {
+              if (pollCtlRef.current?.jobId !== jobId || pollCtlRef.current?.retry !== retry) return;
+              clearTimer(timerRef);
+              pollCtlRef.current.retry = null;
+              tick();
+            };
+            pollCtlRef.current.retry = retry;
+            timerRef.current = setTimeout(retry, failure.retryDelay);
+            return;
+          }
+          fail(failure.error);
         }
       };
       tick();
@@ -344,8 +377,14 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
       if (!applyJobResult(result, pollGen, sessionIdRef.current)) return;
     } catch (err) {
       if (!mountedRef.current || genRef.current !== pollGen || stoppingRef.current) return;
-      setMessages((prev) => [...prev, { role: 'assistant', content: friendlyChatError(err, t) }]);
+      setMessages((prev) => [...prev, buildPollErrorMessage(
+        err,
+        friendlyChatError(err, t),
+        sessionIdRef.current,
+      )]);
       setStatusLines([]);
+      setLiveAnswerTarget('');
+      setLiveAnswer('');
       notifySessionsChanged();
     } finally {
       if (mountedRef.current && genRef.current === pollGen) {
@@ -440,7 +479,11 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
       if (!applyJobResult(result, sendGen, data?.session_id || boundSid)) return;
     } catch (err) {
       if (!mountedRef.current || genRef.current !== sendGen || stoppingRef.current) return;
-      setMessages((prev) => [...prev, { role: 'assistant', content: friendlyChatError(err, t) }]);
+      setMessages((prev) => [...prev, buildPollErrorMessage(
+        err,
+        friendlyChatError(err, t),
+        sessionIdRef.current || boundSid,
+      )]);
       setStatusLines([]);
       setLiveAnswerTarget('');
       setLiveAnswer('');
