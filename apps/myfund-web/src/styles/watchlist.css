@@ -378,24 +378,11 @@
 
 .wl-dialog {
   width: 420px;
+  max-width: 100%;
 }
 
-.wl-close-circle {
-  width: 32px;
-  height: 32px;
-  border: none;
-  border-radius: 999px;
-  background: var(--input-bg);
-  color: var(--text-main);
-  font-size: 18px;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.wl-close-circle:hover {
-  background: var(--border);
+.wl-add-modal {
+  width: min(520px, 100%);
 }
 
 .wl-add-modal .modal-title {

@@ -388,13 +388,19 @@ html[data-theme='dark'] .logo-domain {
 }
 
 .modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  padding: 0;
   border: none;
+  border-radius: 999px;
   background: transparent;
-  font-size: 20px;
+  font-size: 18px;
   line-height: 1;
   color: var(--text-muted);
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
 }
 
 .modal-close:hover {
@@ -1294,15 +1300,14 @@ html[data-theme='dark'] .logo-domain {
 
 .factor-picker-overlay {
   z-index: 120;
-  padding: 24px;
 }
 
 .factor-picker-modal {
   display: flex;
   flex-direction: column;
-  width: min(760px, calc(100vw - 48px));
+  width: min(760px, 100%);
   max-width: 760px;
-  max-height: min(760px, calc(100vh - 48px));
+  max-height: min(72%, 720px);
   padding: 24px;
   overflow: hidden;
 }
@@ -3132,14 +3137,13 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
     max-height: min(380px, 52vh);
   }
   .factor-picker-overlay {
-    align-items: flex-end;
-    padding: 12px;
+    padding: 0 8px var(--sheet-bottom-offset, 0px);
   }
   .factor-picker-modal {
     width: 100%;
-    max-height: min(82vh, 720px);
+    max-height: min(72%, 720px);
     padding: 18px;
-    border-radius: 16px;
+    border-radius: 18px;
   }
   .factor-picker-usage {
     flex-direction: column;

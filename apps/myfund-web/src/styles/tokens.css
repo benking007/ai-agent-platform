@@ -77,6 +77,7 @@
   --sidebar-w: 288px;
   --gap: 16px;
   --page-max-width: 1200px; /* 主内容居中；AppShell/main 本身不设 max-width（chat 需撑满） */
+  --sheet-bottom-offset: 0px; /* 底部 sheet 与视口底边距，子类可覆盖 */
 
   /* 字体 */
   --font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
@@ -301,26 +302,110 @@ a:hover {
   margin-bottom: 6px;
 }
 
-/* 遮罩 + 居中模态 */
+/* 遮罩 + 底部 sheet 模态（与 .child-result-overlay / .child-result-modal 对齐） */
+@keyframes modal-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes modal-overlay-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes modal-sheet-in {
+  from { transform: translateY(calc(100% + 2px)); }
+  to { transform: none; }
+}
+
+@keyframes modal-sheet-out {
+  from { transform: none; }
+  to { transform: translateY(calc(100% + 2px)); }
+}
+
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: var(--overlay);
+  z-index: 120;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: center;
-  z-index: 100;
+  overflow: hidden;
+  padding: 0 16px var(--sheet-bottom-offset, 0px);
+  background: rgba(15, 23, 42, 0.24);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  animation: modal-overlay-in 240ms ease-out both;
 }
 
 .modal-card {
   background: var(--card-bg);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-modal);
-  width: 520px;
-  max-width: calc(100vw - 32px);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: 0 -18px 48px rgba(15, 23, 42, 0.2);
+  width: min(880px, 100%);
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
   padding: 40px 44px 36px;
-  max-height: calc(100vh - 48px);
+  max-height: min(72%, 720px);
   overflow: auto;
+  transform: translateY(calc(100% + 2px));
+  animation: modal-sheet-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* child-result 自管 is-ready / is-closing，避免基座入场动画抢跑 */
+.modal-overlay.child-result-overlay {
+  animation: none;
+}
+
+.modal-card.child-result-modal {
+  animation: none;
+}
+
+.wl-close-circle {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 18px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.wl-close-circle:hover {
+  background: var(--input-bg);
+  color: var(--text-main);
+}
+
+@media (max-width: 699px) {
+  .modal-overlay {
+    padding: 0 8px var(--sheet-bottom-offset, 0px);
+  }
+
+  .modal-card {
+    width: 100%;
+    max-width: 100%;
+    border-radius: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-overlay:not(.child-result-overlay),
+  .modal-card:not(.child-result-modal) {
+    animation: none;
+  }
+
+  .modal-card:not(.child-result-modal) {
+    transform: none;
+  }
 }
 
 /* 纯左右两栏（无顶栏） */

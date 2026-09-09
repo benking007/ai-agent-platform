@@ -418,9 +418,10 @@
 }
 
 .kg-document-modal {
-  width: min(880px, calc(100vw - 32px));
+  width: min(880px, 100%);
   max-width: 880px;
-  height: min(760px, calc(100vh - 48px));
+  height: min(72%, 720px);
+  max-height: min(72%, 720px);
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -564,9 +565,9 @@
   }
 
   .kg-document-modal {
-    width: calc(100vw - 24px);
-    height: calc(100vh - 24px);
-    max-height: calc(100vh - 24px);
+    width: 100%;
+    height: min(72%, 720px);
+    max-height: min(72%, 720px);
   }
 
   .kg-document-modal-head,
