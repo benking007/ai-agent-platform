@@ -8,7 +8,6 @@ untrusted until :func:`deterministic_gate` validates its contract and evidence.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import inspect
 import json
 import logging
@@ -18,7 +17,6 @@ import shutil
 import tempfile
 import threading
 import time
-import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -127,14 +125,7 @@ from .automation_orchestrator_rounds import (
     constrain_verdict as constrain_verdict,
     should_graceful_stop as should_graceful_stop,
 )
-from .candidate_snapshot import (
-    CandidateSnapshot,
-    read_snapshot,
-    serialize_candidate_snapshot,
-    snapshot_path,
-    write_snapshot,
-)
-from .execution_profile import resolve_execution_profile
+from .execution_profile import resolve_retired_execution_kind
 from .orchestration_core import (
     TERMINAL_CHILD_STATUSES,
     TokenBudget,
@@ -167,21 +158,6 @@ from .run_workspace import (
 )
 from .run_workspace import record_report_quality
 from .run_workspace import write_child_result as write_isolated_child_result
-from .screen_client import (
-    DEFAULT_SCREEN_TIMEOUT_SEC,
-    ScreenClientError,
-    ScreenHTTPError,
-    SectorGroupMappingError,
-    execute_screen_spec_sync,
-    resolve_sector_groups,
-)
-from .screen_flags import screen_barrier_enabled
-from .screen_spec import (
-    ScreenSpecCompileError,
-    ScreenSpecV1,
-    compile_screen_spec,
-    normalize_screen_output_labels,
-)
 from .validation_contracts import (
     ARTIFACT_TYPES,
     CALCULATION_OPERATIONS,
@@ -291,88 +267,21 @@ class OrchestrationError(RuntimeError):
     """The deterministic orchestration phase could not complete safely."""
 
 
-_SCREEN_EXECUTION_KINDS = frozenset(
-    {"screen_only", "screen_then_analyze", "screen_then_aggregate"}
-)
-_CANDIDATE_SNAPSHOT_RELATIVE_PATH = (
-    "derived/orchestration/candidate_snapshot.json"
-)
-
-
-def _screen_mapping(value: Any) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    if isinstance(value, str) and value.strip():
-        try:
-            parsed = json.loads(value)
-        except (TypeError, ValueError):
-            return {}
-        return dict(parsed) if isinstance(parsed, Mapping) else {}
-    return {}
-
-
-def _screen_source_value(
-    task: Mapping[str, Any], pkg: Mapping[str, Any], name: str, default: Any = None
-) -> Any:
-    """Read one frozen screen input without guessing it from the prompt."""
-
-    package_draft = _screen_mapping(pkg.get("task_draft"))
-    task_definition = _screen_mapping(task.get("definition"))
-    for source in (pkg, package_draft, task_definition, task):
-        if name in source and source.get(name) is not None:
-            return source.get(name)
-    return default
-
-
-def _screen_timeout(deadline: float) -> float:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("screen stage started after the shared deadline")
-    return max(0.001, min(DEFAULT_SCREEN_TIMEOUT_SEC, remaining))
-
-
-def _screen_error_code(payload: Any, fallback: str) -> str:
-    if isinstance(payload, Mapping):
-        for key in ("error", "error_code", "code"):
-            value = payload.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()[:128]
-        detail = payload.get("detail")
-        if detail is not payload:
-            return _screen_error_code(detail, fallback)
-    return fallback
-
-
-def _screen_receipt_partial(receipt: Mapping[str, Any]) -> bool:
-    if receipt.get("partial_failures"):
-        return True
-    coverage = receipt.get("coverage")
-    rows = coverage.get("per_predicate") if isinstance(coverage, Mapping) else []
-    return any(
-        isinstance(item, Mapping) and item.get("executed") is False
-        for item in (rows or [])
-    )
-
-
-def _screen_terminal_result(
-    root: Path,
-    *,
-    terminal_kind: str,
-    error_code: str,
-    error: str,
-    details: Mapping[str, Any] | None = None,
-    retryable: bool = False,
-    snapshot_ref: str | None = None,
+def _retired_execution_kind_result(
+    root: Path, execution_kind: str
 ) -> dict[str, Any]:
-    """Persist and return a typed, no-model D2 terminal."""
+    """Fail closed when an old task still carries a retired screen profile."""
 
+    error_code = "execution_kind_screen_retired"
+    message = (
+        f"execution_kind={execution_kind} 已退役，automation 不再执行确定性筛选任务"
+    )
     terminal = {
-        "terminal_kind": terminal_kind,
+        "terminal_kind": "unsupported",
         "error_code": error_code,
-        "error": str(error)[:2000],
-        "retryable": bool(retryable),
-        "details": dict(details or {}),
-        "candidate_snapshot_ref": snapshot_ref,
+        "error": message,
+        "retryable": False,
+        "details": {"execution_kind": execution_kind},
     }
     try:
         _write_orchestration_file(
@@ -381,7 +290,7 @@ def _screen_terminal_result(
             {
                 "schema_version": 1,
                 "action": "fail",
-                "method": "screen_stage_barrier",
+                "method": "execution_kind_retirement",
                 "warning": "",
                 "errors": [terminal],
                 "unresolved_gaps": [],
@@ -390,30 +299,28 @@ def _screen_terminal_result(
         )
 
         def _terminal_manifest(manifest: dict) -> None:
-            state = manifest.setdefault("orchestration", {})
-            state.update(
+            manifest.setdefault("orchestration", {}).update(
                 {
                     "state": "failed",
-                    "stage_state": "terminal",
-                    "terminal_kind": terminal_kind,
+                    "terminal_kind": "unsupported",
                     "error_code": error_code,
-                    "retryable": bool(retryable),
-                    "candidate_snapshot_ref": snapshot_ref,
+                    "retryable": False,
                     "final_action": "fail",
-                    "finalization_path": (
-                        "derived/orchestration/finalization.json"
-                    ),
+                    "finalization_path": "derived/orchestration/finalization.json",
                 }
             )
 
         _update_parent_manifest(root, _terminal_manifest)
-    except Exception:  # noqa: BLE001 - retain the typed terminal on audit failure
-        logger.exception("failed to persist screen terminal code=%s", error_code)
+    except Exception:  # noqa: BLE001 - preserve the typed runtime terminal
+        logger.exception(
+            "failed to persist retired execution kind terminal kind=%s",
+            execution_kind,
+        )
     return {
         "ok": False,
         "answer": "",
         **terminal,
-        "model": "deterministic-screen",
+        "model": "deterministic-retirement",
         "usage": _usage_item(),
         "usage_by_model": {},
         "usage_breakdown": {"total": _usage_item(), "by_model": {}, "by_stage": {}},
@@ -423,646 +330,17 @@ def _screen_terminal_result(
         "warning": "",
         "final_action": "fail",
         "orchestration": {
-            "state": "screen_terminal",
-            "terminal_kind": terminal_kind,
+            "state": "failed",
+            "terminal_kind": "unsupported",
             "error_code": error_code,
-            "retryable": bool(retryable),
-            "candidate_snapshot_ref": snapshot_ref,
-            "details": dict(details or {}),
+            "retryable": False,
+            "details": {"execution_kind": execution_kind},
             "rounds": [],
             "subagent_runs": [],
             "unresolved_gaps": [],
             "conflicts": [],
         },
     }
-
-
-def _build_candidate_snapshot(
-    spec: ScreenSpecV1,
-    receipt: Mapping[str, Any],
-    *,
-    run_id: Any,
-) -> CandidateSnapshot:
-    coverage = receipt.get("coverage")
-    coverage = dict(coverage) if isinstance(coverage, Mapping) else {}
-    return CandidateSnapshot.model_validate(
-        {
-            "schema_version": 1,
-            "snapshot_id": f"screen-{uuid.uuid4().hex}",
-            "run_id": str(run_id),
-            "stage": 1,
-            "kind": spec.kind,
-            "as_of": receipt.get("as_of"),
-            "universe": spec.universe.model_dump(mode="json"),
-            "conditions_ast": {
-                "logic": spec.logic,
-                "predicates": [
-                    item.model_dump(mode="json") for item in spec.predicates
-                ],
-            },
-            "candidates": [
-                {
-                    "subject_key": item.get("symbol"),
-                    "subject_type": "asset",
-                    "name": item.get("name"),
-                    "score": item.get("score"),
-                    "evidence": dict(item.get("evidence") or {}),
-                }
-                for item in receipt.get("results") or []
-                if isinstance(item, Mapping)
-            ],
-            "coverage": {
-                "data_as_of": coverage.get("data_as_of"),
-                "scanned": coverage.get("scanned"),
-                "matched": coverage.get("matched"),
-                "truncated": coverage.get("truncated"),
-                "truncated_count": coverage.get("truncated_count"),
-                "per_predicate": coverage.get("per_predicate"),
-            },
-            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "empty_reason": receipt.get("empty_reason"),
-        }
-    )
-
-
-def _append_manifest_artifact(
-    manifest: dict,
-    *,
-    relative_path: str,
-    digest: str,
-    size: int,
-    source: str,
-) -> None:
-    files = manifest.setdefault("files", {})
-    derived = files.setdefault("derived", [])
-    for raw in derived:
-        if not isinstance(raw, Mapping) or raw.get("path") != relative_path:
-            continue
-        if raw.get("sha256") != digest:
-            raise OrchestrationError(
-                f"已有运行产物 {relative_path} 的 sha256 不匹配"
-            )
-        return
-    derived.append(
-        {
-            "path": relative_path,
-            "sha256": digest,
-            "size": int(size),
-            "source": source,
-        }
-    )
-
-
-def _freeze_candidate_snapshot(
-    root: Path,
-    snapshot: CandidateSnapshot,
-    spec: ScreenSpecV1,
-    receipt: Mapping[str, Any],
-) -> tuple[CandidateSnapshot, str, str]:
-    """Freeze, read back, hash, then atomically open the manifest barrier."""
-
-    target = snapshot_path(root)
-    frozen = snapshot
-    if target.exists():
-        existing = read_snapshot(root)
-        existing_payload = (
-            existing.model_dump(mode="json") if existing is not None else None
-        )
-        candidate_payload = snapshot.model_dump(mode="json")
-        for payload in (existing_payload, candidate_payload):
-            if isinstance(payload, dict):
-                payload.pop("snapshot_id", None)
-                payload.pop("created_at", None)
-        if existing is None or existing_payload != candidate_payload:
-            raise OrchestrationError("candidate snapshot 已存在且内容不同")
-        frozen = existing
-    else:
-        write_snapshot(snapshot, root)
-    canonical = serialize_candidate_snapshot(frozen)
-    verified = read_snapshot(root)
-    if verified is None or serialize_candidate_snapshot(verified) != canonical:
-        raise OrchestrationError("candidate snapshot 回读校验失败")
-    snapshot_bytes = target.read_bytes()
-    snapshot_digest = hashlib.sha256(snapshot_bytes).hexdigest()
-    spec_path = _write_orchestration_file(
-        root, "screen_spec.json", spec.model_dump(mode="json")
-    )
-    spec_bytes = spec_path.read_bytes()
-    spec_digest = hashlib.sha256(spec_bytes).hexdigest()
-    snapshot_ref = (
-        f"automation:{frozen.run_id}:{_CANDIDATE_SNAPSHOT_RELATIVE_PATH}"
-    )
-
-    def _snapshot_manifest(manifest: dict) -> None:
-        _append_manifest_artifact(
-            manifest,
-            relative_path=_CANDIDATE_SNAPSHOT_RELATIVE_PATH,
-            digest=snapshot_digest,
-            size=len(snapshot_bytes),
-            source="screen_stage_candidate_snapshot",
-        )
-        _append_manifest_artifact(
-            manifest,
-            relative_path="derived/orchestration/screen_spec.json",
-            digest=spec_digest,
-            size=len(spec_bytes),
-            source="screen_stage_spec",
-        )
-        state = manifest.setdefault("orchestration", {})
-        state.update(
-            {
-                "state": "stage_1_frozen",
-                "stage_state": "snapshot_frozen",
-                "screen_spec_path": "derived/orchestration/screen_spec.json",
-                "candidate_snapshot_ref": snapshot_ref,
-                "candidate_snapshot_id": frozen.snapshot_id,
-                "candidate_snapshot_sha256": snapshot_digest,
-                "screen_receipt_status": (
-                    "partial" if _screen_receipt_partial(receipt) else "complete"
-                ),
-            }
-        )
-
-    _update_parent_manifest(root, _snapshot_manifest)
-    return frozen, snapshot_ref, snapshot_digest
-
-
-def _screen_receipt_summary(
-    snapshot: CandidateSnapshot,
-    receipt: Mapping[str, Any],
-    snapshot_ref: str,
-) -> dict[str, Any]:
-    return {
-        "snapshot_id": snapshot.snapshot_id,
-        "candidate_snapshot_ref": snapshot_ref,
-        "as_of": snapshot.as_of,
-        "candidate_count": len(snapshot.candidates),
-        "coverage": snapshot.coverage.model_dump(mode="json"),
-        "empty_reason": snapshot.empty_reason,
-        "partial_failures": list(receipt.get("partial_failures") or []),
-        "top_candidates": [
-            {
-                "subject_key": item.subject_key,
-                "name": item.name,
-                "score": item.score,
-            }
-            for item in snapshot.candidates[:20]
-        ],
-    }
-
-
-def _markdown_cell(value: Any) -> str:
-    return (
-        str(value if value is not None else "")
-        .replace("|", "\\|")
-        .replace("\n", " ")
-    )
-
-
-def _screen_receipt_markdown(
-    snapshot: CandidateSnapshot,
-    receipt: Mapping[str, Any],
-    snapshot_ref: str,
-    *,
-    include_candidates: bool,
-    labels: Sequence[str] = (),
-) -> str:
-    coverage = snapshot.coverage
-    label_text = "、".join(str(label) for label in labels)
-    lines = [
-        "## 筛选阶段回执",
-        "",
-        f"- 数据日期：{snapshot.as_of}",
-        f"- 候选数量：{len(snapshot.candidates)}",
-        f"- 扫描/命中：{coverage.scanned}/{coverage.matched}",
-        f"- 截断：{'是' if coverage.truncated else '否'}（{coverage.truncated_count}）",
-        f"- 冻结快照：`{snapshot_ref}`",
-    ]
-    if snapshot.empty_reason:
-        lines.append(f"- 空集原因：{snapshot.empty_reason}")
-    failures = list(receipt.get("partial_failures") or [])
-    if failures:
-        lines.extend(
-            [
-                "- 部分失败："
-                + json.dumps(failures, ensure_ascii=False, default=_json_default)[:2000]
-            ]
-        )
-    if label_text and (not include_candidates or not snapshot.candidates):
-        lines.append(f"- 输出标签：{_markdown_cell(label_text)}")
-    if include_candidates and snapshot.candidates:
-        table_header = "| 排名 | 代码 | 名称 | 得分 |"
-        table_separator = "|---:|---|---|---:|"
-        if label_text:
-            table_header = "| 排名 | 代码 | 名称 | 得分 | 标签 |"
-            table_separator = "|---:|---|---|---:|---|"
-        lines.extend(
-            [
-                "",
-                "## 冻结候选名单",
-                "",
-                table_header,
-                table_separator,
-            ]
-        )
-        for index, item in enumerate(snapshot.candidates, 1):
-            row = (
-                f"| {index} | {_markdown_cell(item.subject_key)} | "
-                f"{_markdown_cell(item.name or '-')} | {item.score:g} |"
-            )
-            if label_text:
-                row += f" {_markdown_cell(label_text)} |"
-            lines.append(row)
-    return "\n".join(lines)
-
-
-def _screen_direct_result(
-    root: Path,
-    *,
-    snapshot: CandidateSnapshot,
-    receipt: Mapping[str, Any],
-    snapshot_ref: str,
-    labels: Sequence[str] = (),
-) -> dict[str, Any]:
-    partial = _screen_receipt_partial(receipt)
-    empty = not snapshot.candidates
-    title = "# 条件筛选结果\n\n"
-    if empty:
-        body = (
-            "本次确定性筛选已执行完成，候选集为空；未启动研究 planner 或子任务。\n\n"
-        )
-    else:
-        body = "以下名单来自已冻结的确定性筛选快照。\n\n"
-    report = title + body + _screen_receipt_markdown(
-        snapshot,
-        receipt,
-        snapshot_ref,
-        include_candidates=True,
-        labels=labels,
-    )
-    final_action = "finalize_partial" if partial else "accept"
-    terminal_kind = "screen_empty" if empty else None
-    warning = "筛选阶段存在部分失败，结果仅覆盖已成功执行的谓词" if partial else ""
-    finalization = {
-        "schema_version": 1,
-        "action": final_action,
-        "method": "deterministic_screen",
-        "warning": warning,
-        "errors": [],
-        "unresolved_gaps": [],
-        "conflicts": [],
-        "candidate_snapshot_ref": snapshot_ref,
-        "terminal_kind": terminal_kind,
-    }
-    _write_orchestration_file(root, "finalization.json", finalization)
-
-    def _complete_manifest(manifest: dict) -> None:
-        state = manifest.setdefault("orchestration", {})
-        state.update(
-            {
-                "state": "completed",
-                "stage_state": "screen_empty" if empty else "screen_only_completed",
-                "terminal_kind": terminal_kind,
-                "current_round": 0,
-                "rounds": [],
-                "final_action": final_action,
-                "finalization_path": "derived/orchestration/finalization.json",
-            }
-        )
-
-    _update_parent_manifest(root, _complete_manifest)
-    result = {
-        "ok": True,
-        "answer": report,
-        "error": "",
-        "model": "deterministic-screen",
-        "usage": _usage_item(),
-        "usage_by_model": {},
-        "usage_breakdown": {"total": _usage_item(), "by_model": {}, "by_stage": {}},
-        "tool_names": [],
-        "fetch_calls": 0,
-        "llm_round_ms": [],
-        "warning": warning,
-        "final_action": final_action,
-        "orchestration": {
-            "state": "screen_empty" if empty else "screen_only_completed",
-            "rounds": [],
-            "subagent_runs": [],
-            "unresolved_gaps": [],
-            "conflicts": [],
-            **_screen_receipt_summary(snapshot, receipt, snapshot_ref),
-        },
-    }
-    if terminal_kind:
-        result.update(
-            {
-                "terminal_kind": terminal_kind,
-                "error_code": str(snapshot.empty_reason or "no_matches"),
-                "empty_reason": snapshot.empty_reason,
-                "retryable": False,
-            }
-        )
-    return result
-
-
-async def _prepare_screen_stage(
-    task: Mapping[str, Any],
-    pkg: Mapping[str, Any],
-    root: Path,
-    context: Mapping[str, Any],
-    profile: Mapping[str, Any],
-    *,
-    deadline: float,
-) -> dict[str, Any]:
-    kind = str(profile.get("execution_kind") or "")
-    try:
-        labels = normalize_screen_output_labels(
-            _screen_source_value(task, pkg, "labels")
-        )
-        explicit_as_of = _screen_source_value(task, pkg, "as_of")
-        if explicit_as_of is None:
-            run_context = _screen_mapping(pkg.get("run_context"))
-            explicit_as_of = run_context.get("run_date")
-        raw_limit = _screen_source_value(task, pkg, "limit", 100)
-        if isinstance(raw_limit, bool):
-            raise ValueError("screen limit 不接受布尔值")
-        spec = compile_screen_spec(
-            _screen_source_value(task, pkg, "universe"),
-            _screen_source_value(task, pkg, "conditions"),
-            kind=kind,
-            as_of=explicit_as_of,
-            sort=_screen_source_value(task, pkg, "sort"),
-            limit=int(raw_limit),
-        )
-    except ScreenSpecCompileError as exc:
-        return {
-            "terminal": _screen_terminal_result(
-                root,
-                terminal_kind="unsupported",
-                error_code="screen_spec_compile_rejected",
-                error=str(exc),
-                details={
-                    "unsupported_clauses": exc.unsupported_clauses,
-                    "parsed_predicates": exc.parsed_predicates,
-                },
-            )
-        }
-    except (TypeError, ValueError) as exc:
-        return {
-            "terminal": _screen_terminal_result(
-                root,
-                terminal_kind="unsupported",
-                error_code="screen_spec_compile_rejected",
-                error=str(exc),
-                details={"unsupported_clauses": [], "parsed_predicates": []},
-            )
-        }
-
-    try:
-        timeout = _screen_timeout(deadline)
-        receipt = await asyncio.to_thread(
-            execute_screen_spec_sync, spec, timeout=timeout
-        )
-    except ScreenHTTPError as exc:
-        code = _screen_error_code(exc.payload, exc.code)
-        terminal_kind = "screen_unavailable" if exc.retryable else "unsupported"
-        details = {
-            "status_code": exc.status_code,
-            "payload": exc.payload,
-            "response_text": exc.response_text,
-        }
-        return {
-            "terminal": _screen_terminal_result(
-                root,
-                terminal_kind=terminal_kind,
-                error_code=code,
-                error=str(exc),
-                details=details,
-                retryable=exc.retryable,
-            )
-        }
-    except ScreenClientError as exc:
-        return {
-            "terminal": _screen_terminal_result(
-                root,
-                terminal_kind="screen_unavailable",
-                error_code=exc.code,
-                error=str(exc),
-                details={"url": exc.url},
-                retryable=exc.retryable,
-            )
-        }
-    except (TimeoutError, TypeError, ValueError) as exc:
-        return {
-            "terminal": _screen_terminal_result(
-                root,
-                terminal_kind="screen_unavailable",
-                error_code="screen_execution_failed",
-                error=str(exc),
-                retryable=True,
-            )
-        }
-    except Exception as exc:  # noqa: BLE001 - keep the screen route fail-closed
-        return {
-            "terminal": _screen_terminal_result(
-                root,
-                terminal_kind="screen_unavailable",
-                error_code="screen_execution_failed",
-                error=str(exc),
-                retryable=False,
-            )
-        }
-
-    try:
-        snapshot = _build_candidate_snapshot(
-            spec,
-            receipt,
-            run_id=context.get("run_id") or root.name,
-        )
-        snapshot, snapshot_ref, snapshot_sha256 = _freeze_candidate_snapshot(
-            root, snapshot, spec, receipt
-        )
-    except Exception as exc:  # noqa: BLE001 - a closed barrier is a typed terminal
-        return {
-            "terminal": _screen_terminal_result(
-                root,
-                terminal_kind="screen_unavailable",
-                error_code="candidate_snapshot_freeze_failed",
-                error=str(exc),
-                retryable=False,
-            )
-        }
-    return {
-        "spec": spec,
-        "receipt": receipt,
-        "snapshot": snapshot,
-        "snapshot_ref": snapshot_ref,
-        "snapshot_sha256": snapshot_sha256,
-        "labels": labels,
-    }
-
-
-def _stage2_assignment(
-    raw: Mapping[str, Any],
-    *,
-    round_no: int,
-    index: int,
-    snapshot: CandidateSnapshot,
-    snapshot_ref: str,
-    profile: Mapping[str, Any],
-    group_binding: Mapping[str, Any] | None,
-) -> dict[str, Any]:
-    candidate_count = len(snapshot.candidates)
-    topk = min(max(1, int(profile.get("analysis_topk") or 10)), candidate_count)
-    subject_type = str(profile.get("subject_type") or "asset")
-    authoritative = dict(raw)
-    authoritative.update(
-        {
-            "stage": 2,
-            "depends_on": snapshot.snapshot_id,
-            "candidate_snapshot_ref": snapshot_ref,
-            "subject_type": subject_type,
-            "subject_scope": "group" if group_binding else "candidate_ref",
-            "analysis_topk": topk,
-        }
-    )
-    if group_binding:
-        authoritative["group_keys"] = list(group_binding.get("group_keys") or [])
-    else:
-        authoritative.pop("group_keys", None)
-    normalized = _normalize_assignment(authoritative, round_no, index)
-    if raw.get("prior_attempts"):
-        normalized["prior_attempts"] = list(raw.get("prior_attempts") or [])
-    return normalized
-
-
-def _build_stage2_plan(
-    *,
-    snapshot: CandidateSnapshot,
-    snapshot_ref: str,
-    profile: Mapping[str, Any],
-    required_dimensions: Sequence[str],
-    group_binding: Mapping[str, Any] | None,
-) -> dict[str, Any]:
-    candidate_count = len(snapshot.candidates)
-    topk = min(max(1, int(profile.get("analysis_topk") or 10)), candidate_count)
-    subject_type = str(profile.get("subject_type") or "asset")
-    kind = str(profile.get("execution_kind") or "")
-    if group_binding:
-        objective = (
-            f"仅按冻结快照 {snapshot.snapshot_id} 的确定性行业分组聚合并分析"
-            f" {candidate_count} 个候选；不得扩展到快照外标的或重跑筛选。"
-        )
-    else:
-        objective = (
-            f"仅研究冻结快照 {snapshot.snapshot_id} 排名前 {topk} 的候选标的；"
-            "不得扩展到快照外标的或重跑筛选。"
-        )
-    assignment = _stage2_assignment(
-        {
-            "objective": objective,
-            "required_dimensions": list(required_dimensions) or ["candidate_analysis"],
-            "target_gap_ids": [
-                f"initial:{(list(required_dimensions) or ['candidate_analysis'])[0]}"
-            ],
-        },
-        round_no=1,
-        index=1,
-        snapshot=snapshot,
-        snapshot_ref=snapshot_ref,
-        profile=profile,
-        group_binding=group_binding,
-    )
-    return {
-        "schema_version": 1,
-        "stage": 2,
-        "depends_on": snapshot.snapshot_id,
-        "candidate_snapshot_ref": snapshot_ref,
-        "execution_kind": kind,
-        "subject_type": subject_type,
-        "tasks": [assignment],
-        "planning_notes": "stage-1 快照冻结后生成的确定性候选绑定计划。",
-    }
-
-
-def _validate_stage2_assignments(
-    assignments: Sequence[Mapping[str, Any]],
-    *,
-    snapshot: CandidateSnapshot,
-    snapshot_ref: str,
-    profile: Mapping[str, Any],
-    group_binding: Mapping[str, Any] | None,
-) -> dict[str, dict[str, Any]]:
-    if not assignments:
-        raise OrchestrationError("stage-2 plan 没有 assignment")
-    candidate_symbols = list(
-        dict.fromkeys(item.subject_key for item in snapshot.candidates)
-    )
-    profile_topk = max(1, int(profile.get("analysis_topk") or 10))
-    expected_subject_type = str(profile.get("subject_type") or "asset")
-    expected_groups = (
-        list(group_binding.get("group_keys") or []) if group_binding else []
-    )
-    bindings: dict[str, dict[str, Any]] = {}
-    for assignment in assignments:
-        if assignment.get("stage") != 2:
-            raise OrchestrationError("stage-2 assignment.stage 必须为 2")
-        if assignment.get("depends_on") != snapshot.snapshot_id:
-            raise OrchestrationError(
-                "stage-2 assignment.depends_on 未绑定当前 snapshot"
-            )
-        if assignment.get("candidate_snapshot_ref") != snapshot_ref:
-            raise OrchestrationError("stage-2 assignment snapshot ref 不匹配")
-        if assignment.get("subject_type") != expected_subject_type:
-            raise OrchestrationError("stage-2 assignment subject_type 不匹配")
-        topk = int(assignment.get("analysis_topk") or 0)
-        if topk < 1 or topk > min(profile_topk, len(candidate_symbols)):
-            raise OrchestrationError("stage-2 assignment analysis_topk 越界")
-        if group_binding:
-            if assignment.get("subject_scope") != "group":
-                raise OrchestrationError("sector stage-2 subject_scope 必须为 group")
-            if list(assignment.get("group_keys") or []) != expected_groups:
-                raise OrchestrationError("sector stage-2 group_keys 未绑定确定性映射")
-            bound_symbols = candidate_symbols
-        else:
-            if assignment.get("subject_scope") != "candidate_ref":
-                raise OrchestrationError(
-                    "asset stage-2 subject_scope 必须为 candidate_ref"
-                )
-            if assignment.get("group_keys"):
-                raise OrchestrationError("asset stage-2 不接受 group_keys")
-            bound_symbols = candidate_symbols[:topk]
-        scope_hash = str(assignment.get("scope_hash") or task_scope_hash(assignment))
-        bindings[scope_hash] = {
-            "snapshot_id": snapshot.snapshot_id,
-            "candidate_snapshot_ref": snapshot_ref,
-            "subject_type": expected_subject_type,
-            "symbols": bound_symbols,
-            "group_keys": expected_groups,
-            "groups": list(group_binding.get("groups") or []) if group_binding else [],
-        }
-    return bindings
-
-
-def _candidate_binding_for_assignment(
-    context: Mapping[str, Any], assignment: Mapping[str, Any]
-) -> dict[str, Any] | None:
-    if assignment.get("stage") != 2:
-        return None
-    bindings = context.get("_automation_candidate_bindings")
-    if not isinstance(bindings, Mapping):
-        raise OrchestrationError("stage-2 candidate bindings 未初始化")
-    scope_hash = str(assignment.get("scope_hash") or task_scope_hash(assignment))
-    binding = bindings.get(scope_hash)
-    if not isinstance(binding, Mapping):
-        raise OrchestrationError("stage-2 assignment 没有候选绑定")
-    if binding.get("snapshot_id") != assignment.get("depends_on"):
-        raise OrchestrationError("stage-2 runtime binding 依赖不匹配")
-    if binding.get("candidate_snapshot_ref") != assignment.get(
-        "candidate_snapshot_ref"
-    ):
-        raise OrchestrationError("stage-2 runtime binding 快照引用不匹配")
-    return dict(binding)
 
 
 class _CombinedEvent:
@@ -1937,9 +1215,6 @@ async def run_child(
     child_fence.set()
     child_context = dict(context)
     child_context["_run_fence"] = child_fence
-    candidate_binding = _candidate_binding_for_assignment(context, assignment)
-    if candidate_binding is not None:
-        child_context["_automation_candidate_binding"] = candidate_binding
     child_input_limit = max(
         0,
         int(
@@ -2000,14 +1275,6 @@ async def run_child(
             )[:20_000]
             assignment_json = json.dumps(dict(assignment), ensure_ascii=False)
             available_files_json = json.dumps(available_files, ensure_ascii=False)
-            candidate_binding_text = ""
-            if candidate_binding is not None:
-                candidate_binding_text = (
-                    "\n\n【运行时冻结候选绑定】\n"
-                    + json.dumps(candidate_binding, ensure_ascii=False)
-                    + "\n上述 symbols/group_keys 是本 assignment 的唯一授权范围；"
-                    "不得从父任务背景、历史输入或工具结果添加候选外标的。"
-                )
             domain_directives = _child_assignment_directives(assignment, config)
             legacy_child_prompt = (
                 "你是自动化研究子 Agent。只能完成下列 assignment；兄弟目录不可见。"
@@ -2022,7 +1289,6 @@ async def run_child(
                 + "\n若存在 inputs/retry_context.json，先读取其中 prior_attempts；"
                 "carried_path 是上一轮已固化并复制到本 child 的证据，避免重复取证并据失败"
                 "原因更换策略。"
-                + candidate_binding_text
                 + domain_directives
                 + "\n每次工具响应都会给出可引用的 derived/tool_outputs 路径。"
                 "一旦足以覆盖 required_dimensions 就立即停止调用工具并输出最终 JSON。"
@@ -2036,7 +1302,6 @@ async def run_child(
                 + "\n\n当前 child 可读取的相对路径：\n"
                 + available_files_json
                 + "\n若存在 inputs/retry_context.json，先读取 prior_attempts 和已固化证据。"
-                + candidate_binding_text
                 + domain_directives
                 + "\n每次工具响应都会给出可引用的 derived/tool_outputs 路径。"
                 "一旦足以覆盖 required_dimensions 就立即停止调用工具并输出最终 JSON。"
@@ -2066,19 +1331,6 @@ async def run_child(
                         *(
                             f"目标缺口：{item}"
                             for item in assignment.get("target_gap_ids") or []
-                        ),
-                        *(
-                            [
-                                "唯一授权候选："
-                                + ", ".join(candidate_binding.get("symbols") or []),
-                                "冻结快照："
-                                + str(
-                                    candidate_binding.get("candidate_snapshot_ref")
-                                    or ""
-                                ),
-                            ]
-                            if candidate_binding is not None
-                            else []
                         ),
                     ],
                     "prohibited": (
@@ -2602,234 +1854,62 @@ async def orchestrate_async(
                 "requests": {},
             },
         )
+    retired_execution_kind = resolve_retired_execution_kind(task, pkg)
+    if retired_execution_kind is not None:
+        return _retired_execution_kind_result(root, retired_execution_kind)
+
     existing_before_plan = collect_existing_child_results(root)
-    screen_stage: dict[str, Any] | None = None
     finalization_task_goal = str(prompt)
-    execution_profile = resolve_execution_profile(task, pkg)
-    execution_kind = str(execution_profile.get("execution_kind") or "")
-    task_definition = _screen_mapping(task.get("definition"))
-    if screen_barrier_enabled(
-        task_type=str(task.get("task_type") or ""),
-        template_id=str(task_definition.get("template_id") or ""),
-        execution_kind=execution_kind,
-    ) and execution_kind in _SCREEN_EXECUTION_KINDS:
-        prepared = await _prepare_screen_stage(
-            task,
-            pkg,
-            root,
-            ctx,
-            execution_profile,
-            deadline=deadline,
-        )
-        if prepared.get("terminal"):
-            return dict(prepared["terminal"])
-        snapshot = prepared["snapshot"]
-        receipt = prepared["receipt"]
-        snapshot_ref = str(prepared["snapshot_ref"])
-        if not snapshot.candidates or snapshot.kind == "screen_only":
-            try:
-                return _screen_direct_result(
-                    root,
-                    snapshot=snapshot,
-                    receipt=receipt,
-                    snapshot_ref=snapshot_ref,
-                    labels=prepared["labels"],
-                )
-            except Exception as exc:  # noqa: BLE001 - never open a broken barrier
-                return _screen_terminal_result(
-                    root,
-                    terminal_kind="screen_unavailable",
-                    error_code="screen_result_finalize_failed",
-                    error=str(exc),
-                    retryable=False,
-                    snapshot_ref=snapshot_ref,
-                )
-
-        subject_type = str(execution_profile.get("subject_type") or "asset")
-        requires_groups = subject_type in {"sector", "market"}
-        if snapshot.kind == "screen_then_aggregate" and not requires_groups:
-            return _screen_terminal_result(
-                root,
-                terminal_kind="unsupported",
-                error_code="aggregate_group_binding_unavailable",
-                error="screen_then_aggregate 当前只支持确定性 sector/market 分组",
-                retryable=False,
-                snapshot_ref=snapshot_ref,
-            )
-        if subject_type not in {"asset", "sector", "market"}:
-            return _screen_terminal_result(
-                root,
-                terminal_kind="unsupported",
-                error_code="screen_subject_type_unsupported",
-                error=f"screen stage-2 不支持 subject_type={subject_type}",
-                retryable=False,
-                snapshot_ref=snapshot_ref,
-            )
-        group_binding: Mapping[str, Any] | None = None
-        if requires_groups:
-            try:
-                group_binding = await resolve_sector_groups(
-                    [item.subject_key for item in snapshot.candidates],
-                    timeout=_screen_timeout(deadline),
-                )
-            except SectorGroupMappingError as exc:
-                return _screen_terminal_result(
-                    root,
-                    terminal_kind="unsupported",
-                    error_code=exc.code,
-                    error=str(exc),
-                    details={
-                        "missing_symbols": list(exc.missing_symbols),
-                        "ambiguous_symbols": list(exc.ambiguous_symbols),
-                    },
-                    retryable=False,
-                    snapshot_ref=snapshot_ref,
-                )
-            except ScreenClientError as exc:
-                return _screen_terminal_result(
-                    root,
-                    terminal_kind="unsupported",
-                    error_code="sector_group_binding_unavailable",
-                    error=str(exc),
-                    details={"cause_code": exc.code, "url": exc.url},
-                    retryable=False,
-                    snapshot_ref=snapshot_ref,
-                )
-            except Exception as exc:  # noqa: BLE001 - sector mapping is fail-closed
-                return _screen_terminal_result(
-                    root,
-                    terminal_kind="unsupported",
-                    error_code="sector_group_binding_unavailable",
-                    error=str(exc),
-                    retryable=False,
-                    snapshot_ref=snapshot_ref,
-                )
-        plan = _build_stage2_plan(
-            snapshot=snapshot,
-            snapshot_ref=snapshot_ref,
-            profile=execution_profile,
-            required_dimensions=required_dimensions,
-            group_binding=group_binding,
-        )
-        assignments = list(plan["tasks"])
-        bindings = _validate_stage2_assignments(
-            assignments,
-            snapshot=snapshot,
-            snapshot_ref=snapshot_ref,
-            profile=execution_profile,
-            group_binding=group_binding,
-        )
-        ctx["_automation_candidate_bindings"] = bindings
-        screen_summary = _screen_receipt_summary(snapshot, receipt, snapshot_ref)
-        if prepared["labels"]:
-            screen_summary["labels"] = list(prepared["labels"])
-        authorized_symbols = set(
-            next(iter(bindings.values())).get("symbols") or []
-        )
-        screen_summary["top_candidates"] = [
-            item
-            for item in screen_summary["top_candidates"]
-            if item["subject_key"] in authorized_symbols
-        ]
-        screen_summary["authorized_symbols"] = sorted(authorized_symbols)
-        ctx["_automation_screen_stage"] = screen_summary
-        ctx["_automation_task_prompt"] = (
-            "仅处理以下冻结候选快照，不得回到全市场或从原始措辞补充标的：\n"
-            + json.dumps(screen_summary, ensure_ascii=False, default=_json_default)
-        )
-        ctx["_automation_prompt_context"] = enrich_execution_context(
-            (
-                ctx.get("_automation_prompt_context")
-                if isinstance(ctx.get("_automation_prompt_context"), Mapping)
-                else {}
-            ),
-            current_data={"screen_stage": screen_summary},
-        )
-        finalization_task_goal = ctx["_automation_task_prompt"]
-        final_report_instructions.append(
-            "报告必须披露筛选数据日期、扫描/命中/截断、部分失败及冻结快照引用；"
-            "研究结论不得扩展到冻结候选之外。"
-        )
-        _require_run_fence(ctx)
-        _write_orchestration_file(root, "plan.json", plan)
-
-        def _stage2_ready(manifest: dict) -> None:
-            state = manifest.setdefault("orchestration", {})
-            state.update(
-                {
-                    "state": "stage_2_ready",
-                    "stage_state": "stage_2_ready",
-                    "stage": 2,
-                    "depends_on": snapshot.snapshot_id,
-                    "candidate_snapshot_ref": snapshot_ref,
+    wall_near_before_plan = should_graceful_stop(deadline, config)
+    plan_prompt = (
+        "你是自动化主 Agent 的规划阶段。不得调用任何工具。把任务拆为 1.."
+        f"{fanout['child_count']} 个互不重叠的研究子任务，只输出 §5.2 plan JSON。"
+        "所有子任务合计必须覆盖 task_contract.required_dimensions，不得用其他维度替换。\n\n"
+        + json.dumps(
+            {
+                "task_contract": {
+                    "required_dimensions": required_dimensions,
+                    "completion_criteria": completion_criteria,
+                    "output_contract": output_contract,
+                    "report_instructions": final_report_instructions,
                 }
-            )
-
-        _update_parent_manifest(root, _stage2_ready)
-        screen_stage = {
-            "profile": execution_profile,
-            "snapshot": snapshot,
-            "snapshot_ref": snapshot_ref,
-            "receipt": receipt,
-            "group_binding": group_binding,
-            "partial": _screen_receipt_partial(receipt),
-            "labels": prepared["labels"],
-        }
-        # A newly enabled screen barrier must never recover or mix legacy
-        # child results that predate this frozen stage-2 plan.
-        existing_before_plan = []
-
-    if screen_stage is None:
-        wall_near_before_plan = should_graceful_stop(deadline, config)
-        plan_prompt = (
-            "你是自动化主 Agent 的规划阶段。不得调用任何工具。把任务拆为 1.."
-            f"{fanout['child_count']} 个互不重叠的研究子任务，只输出 §5.2 plan JSON。"
-            "所有子任务合计必须覆盖 task_contract.required_dimensions，不得用其他维度替换。\n\n"
-            + json.dumps(
-                {
-                    "task_contract": {
-                        "required_dimensions": required_dimensions,
-                        "completion_criteria": completion_criteria,
-                        "output_contract": output_contract,
-                        "report_instructions": final_report_instructions,
-                    }
-                },
-                ensure_ascii=False,
-                default=_json_default,
-            )
-            + "\n\n【原始任务】\n"
-            + str(prompt)
+            },
+            ensure_ascii=False,
+            default=_json_default,
         )
-        if wall_near_before_plan and existing_before_plan:
+        + "\n\n【原始任务】\n"
+        + str(prompt)
+    )
+    if wall_near_before_plan and existing_before_plan:
+        plan = deterministic_plan(prompt, required_dimensions=required_dimensions)
+        plan["plan_error"] = "共享墙钟已进入 graceful-stop 区间，跳过主 Agent 规划"
+    else:
+        try:
+            plan_response = await _call_parent(
+                invoke,
+                plan_prompt,
+                stage="plan",
+                tools=AUTOMATION_PARENT_PLAN_TOOLS,
+                user_id=user_id,
+                context=ctx,
+                deadline=(
+                    deadline
+                    if wall_near_before_plan and not existing_before_plan
+                    else max(started, deadline - float(config.final_reserve_sec))
+                ),
+                usage=usage,
+                budget=budget,
+            )
+            plan = validate_plan(
+                plan_response.get("answer"), child_count=fanout["child_count"]
+            )
+        except Exception as exc:  # noqa: BLE001 - deterministic fallback is required
             plan = deterministic_plan(prompt, required_dimensions=required_dimensions)
-            plan["plan_error"] = "共享墙钟已进入 graceful-stop 区间，跳过主 Agent 规划"
-        else:
-            try:
-                plan_response = await _call_parent(
-                    invoke,
-                    plan_prompt,
-                    stage="plan",
-                    tools=AUTOMATION_PARENT_PLAN_TOOLS,
-                    user_id=user_id,
-                    context=ctx,
-                    deadline=(
-                        deadline
-                        if wall_near_before_plan and not existing_before_plan
-                        else max(started, deadline - float(config.final_reserve_sec))
-                    ),
-                    usage=usage,
-                    budget=budget,
-                )
-                plan = validate_plan(
-                    plan_response.get("answer"), child_count=fanout["child_count"]
-                )
-            except Exception as exc:  # noqa: BLE001 - deterministic fallback is required
-                plan = deterministic_plan(prompt, required_dimensions=required_dimensions)
-                plan["plan_error"] = str(exc)[:500]
-        plan = _ensure_plan_covers_required_dimensions(plan, required_dimensions)
-        _require_run_fence(ctx)
-        _write_orchestration_file(root, "plan.json", plan)
-        assignments = list(plan["tasks"])
+            plan["plan_error"] = str(exc)[:500]
+    plan = _ensure_plan_covers_required_dimensions(plan, required_dimensions)
+    _require_run_fence(ctx)
+    _write_orchestration_file(root, "plan.json", plan)
+    assignments = list(plan["tasks"])
     completed_scopes: set[str] = set()
     completed_gaps: set[str] = set()
     usable_results: list[dict] = []
@@ -2843,11 +1923,7 @@ async def orchestrate_async(
     final_reason = "编排未产生可用结果"
     run_semaphore = asyncio.Semaphore(fanout["concurrency"])
     execute_child = child_runner or run_child
-    existing = (
-        []
-        if screen_stage is not None
-        else existing_before_plan or collect_existing_child_results(root)
-    )
+    existing = existing_before_plan or collect_existing_child_results(root)
     if should_graceful_stop(deadline, config) and existing:
         stop_dispatch.set()
         for round_value in sorted({int(item.get("round") or 1) for item in existing}):
@@ -2899,22 +1975,6 @@ async def orchestrate_async(
                 final_action = "finalize_partial"
                 final_reason = "没有未完成且绑定 gap 的子任务"
                 break
-            if screen_stage is not None:
-                round_bindings = _validate_stage2_assignments(
-                    filtered,
-                    snapshot=screen_stage["snapshot"],
-                    snapshot_ref=screen_stage["snapshot_ref"],
-                    profile=screen_stage["profile"],
-                    group_binding=screen_stage["group_binding"],
-                )
-                current_bindings = ctx.get("_automation_candidate_bindings")
-                current_bindings = (
-                    dict(current_bindings)
-                    if isinstance(current_bindings, Mapping)
-                    else {}
-                )
-                current_bindings.update(round_bindings)
-                ctx["_automation_candidate_bindings"] = current_bindings
             round_child_budget = budget.allocate_children(len(filtered))
             child_stop_events = [threading.Event() for _ in filtered]
             tasks = [
@@ -3160,35 +2220,16 @@ async def orchestrate_async(
             final_action = action
             final_reason = verdict.get("reason") or action
             if action == "retry":
-                retry_assignments = _enrich_retry_assignments(
+                assignments = _enrich_retry_assignments(
                     list(verdict.get("retry_tasks") or []),
                     settled_history,
                     run_root=root,
                 )
-                if screen_stage is not None:
-                    assignments = [
-                        _stage2_assignment(
-                            item,
-                            round_no=round_no + 1,
-                            index=index,
-                            snapshot=screen_stage["snapshot"],
-                            snapshot_ref=screen_stage["snapshot_ref"],
-                            profile=screen_stage["profile"],
-                            group_binding=screen_stage["group_binding"],
-                        )
-                        for index, item in enumerate(retry_assignments, 1)
-                    ]
-                else:
-                    assignments = retry_assignments
                 continue
             if action in {"accept", "finalize_partial", "fail"}:
                 break
     if not usable_results:
-        existing = (
-            list(settled_history)
-            if screen_stage is not None
-            else collect_existing_child_results(root)
-        )
+        existing = collect_existing_child_results(root)
         for round_value in sorted({int(item.get("round") or 1) for item in existing}):
             round_results = [
                 item for item in existing if int(item.get("round") or 1) == round_value
@@ -3299,32 +2340,6 @@ async def orchestrate_async(
         budget=budget,
     )
     report = str(finalized.get("report") or "")
-    if screen_stage is not None:
-        disclosure = _screen_receipt_markdown(
-            screen_stage["snapshot"],
-            screen_stage["receipt"],
-            screen_stage["snapshot_ref"],
-            include_candidates=False,
-            labels=screen_stage["labels"],
-        )
-        if "## 筛选阶段回执" not in report:
-            report = (
-                report.rstrip()
-                + "\n\n"
-                + disclosure
-                if report.strip()
-                else "# 候选分析结果\n\n阶段二未生成完整分析正文。\n\n" + disclosure
-            )
-        elif screen_stage["labels"] and not all(
-            label in report for label in screen_stage["labels"]
-        ):
-            report = report.rstrip() + "\n\n- 输出标签：" + _markdown_cell(
-                "、".join(screen_stage["labels"])
-            )
-        if screen_stage["partial"]:
-            final_action = "finalize_partial"
-            if final_reason in {"accept", "编排未产生可用结果"}:
-                final_reason = "筛选阶段存在部分失败"
     from .subagent_dispatch import subagent_dispatch_snapshot
 
     specialist_dispatch = subagent_dispatch_snapshot(ctx)
@@ -3387,11 +2402,7 @@ async def orchestrate_async(
     usage_snapshot = usage.snapshot()
     observation = observations.snapshot()
     observation.pop("usage", None)
-    partial = (
-        final_action != "accept"
-        or bool(unresolved_gaps or conflicts)
-        or bool(screen_stage is not None and screen_stage["partial"])
-    )
+    partial = final_action != "accept" or bool(unresolved_gaps or conflicts)
     warning = ""
     if partial:
         gap_ids = [
@@ -3480,17 +2491,6 @@ async def orchestrate_async(
             "finalization_method": finalized.get("method"),
             "finalization_supplement_tools": finalized.get("supplement_tools") or [],
             "freshness": freshness,
-            **(
-                {
-                    "screen_stage": _screen_receipt_summary(
-                        screen_stage["snapshot"],
-                        screen_stage["receipt"],
-                        screen_stage["snapshot_ref"],
-                    )
-                }
-                if screen_stage is not None
-                else {}
-            ),
         },
     }
 

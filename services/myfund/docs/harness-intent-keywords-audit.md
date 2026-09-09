@@ -1,5 +1,8 @@
 # Harness 意图关键词 → 注入映射审计(2026-09-09,基线 0684d73)
 
+> **历史审计快照。** 其中 screen 执行链、模块与门禁描述已于 2026-09-09
+> 完成退役；保留原文仅用于追溯当时结论，不代表当前产品路径。
+
 只读审计产物(3 个 codex lane 合并),文件域:orchestration_core.py / chat.py / agent_orchestrator.py / intent_classifier.py / screen_intent.py / guide_bundle.py / knowledge_routes.py / model_routing.py / screen_flags.py。
 
 ## 一、真实注入「分析框架/研究编排」的关键词(orchestration_core.py)

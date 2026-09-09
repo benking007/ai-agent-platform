@@ -43,9 +43,6 @@ RoutingIntent = Literal[
     "portfolio",
 ]
 
-_SCREEN_EXECUTION_KINDS = frozenset(
-    {"screen_only", "screen_then_analyze", "screen_then_aggregate"}
-)
 _EXECUTION_KIND_INTENTS: dict[str, RoutingIntent] = {
     "screen_only": "screen",
     "screen_then_analyze": "screen",
@@ -213,7 +210,7 @@ def classify_routing_decision(
         evidence = (f"execution_kind:{execution_kind}", "source:execution_profile")
         reason = (
             "execution_profile_screen"
-            if execution_kind in _SCREEN_EXECUTION_KINDS
+            if profile_intent == "screen"
             else f"execution_profile_{profile_intent}"
         )
         return _decision(profile_intent, reason, evidence, entities)

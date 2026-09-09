@@ -1,5 +1,10 @@
 # myfund D 阶段实施规格：D2 stage barrier 与 D3 chat 候选绑定
 
+> **状态：已退役，仅作历史设计归档（2026-09-09）。** D2 automation screen
+> stage barrier 与 D3 chat 候选绑定均不再进入产品执行链；旧 screen execution
+> kind 只在 automation runner 边界返回 `execution_kind_screen_retired`，不会规划、
+> 调用筛选服务或创建候选资产。下文描述的是退役前方案，不代表当前实现。
+
 > 规格版本：v1（2026-09-08）
 >
 > 侦察基线：`main` HEAD `c39e811a9e7e69c88bd2ec41121f0c94a1352a6e`

@@ -57,7 +57,7 @@ class TaskDraftContractTests(unittest.TestCase):
         self.assertIsNone(body.execution_profile)
         self.assertNotIn("execution_profile", resolve_create_definition(body))
 
-    def test_template_execution_profile_reaches_definition(self):
+    def test_non_screen_template_execution_profile_reaches_definition(self):
         template = {
             "id": 17,
             "key": "SCREEN_TEMPLATE",
@@ -65,10 +65,10 @@ class TaskDraftContractTests(unittest.TestCase):
             "schedule": {"planType": "repeat"},
             "var_defaults": {},
             "card_config": {
-                "execution_kind": "screen_then_analyze",
+                "execution_kind": "single_asset_research",
                 "subject_type": "asset",
-                "subject_scope": "topk",
-                "pipeline": "screen_list",
+                "subject_scope": "single",
+                "pipeline": "aggregate",
                 "requires_advice_safety": True,
             },
         }
@@ -84,10 +84,10 @@ class TaskDraftContractTests(unittest.TestCase):
         self.assertEqual(
             definition["execution_profile"],
             {
-                "execution_kind": "screen_then_analyze",
+                "execution_kind": "single_asset_research",
                 "subject_type": "asset",
-                "subject_scope": "topk",
-                "pipeline": "screen_list",
+                "subject_scope": "single",
+                "pipeline": "aggregate",
                 "requires_advice_safety": True,
                 "analysis_topk": 10,
                 "schema_version": 1,
@@ -208,10 +208,10 @@ class TaskDraftContractTests(unittest.TestCase):
                 "metrics": [{"key": "net_inflow"}],
                 "output_contract": {"format": "brief"},
                 "execution_profile": {
-                    "execution_kind": "screen_only",
-                    "subject_type": "asset",
+                    "execution_kind": "market_aggregate",
+                    "subject_type": "market",
                     "subject_scope": "universe",
-                    "pipeline": "screen_list",
+                    "pipeline": "aggregate",
                     "requires_advice_safety": False,
                 },
             }

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import re
 import sqlite3
@@ -388,12 +387,6 @@ _BUILTIN_CARD_CONFIG_BACKFILLS = {
     "growth_accelerator": _GROWTH_ACCELERATOR_SCREEN_DECLARATION,
 }
 
-
-def get_builtin_screen_declaration(template_id: str) -> dict[str, Any] | None:
-    """Return an isolated copy of a built-in deterministic screen declaration."""
-
-    declaration = _BUILTIN_CARD_CONFIG_BACKFILLS.get(str(template_id or "").strip())
-    return copy.deepcopy(declaration) if declaration is not None else None
 
 _TEMPLATE_COLS = (
     'id, "key", task_type, category, title, "desc", prompt, '

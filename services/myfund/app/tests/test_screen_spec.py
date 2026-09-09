@@ -441,7 +441,6 @@ class ScreenSpecCompilerTests(unittest.TestCase):
             card_config={
                 "conditions": {"logic": "AND", "preset": ["rsi30"]},
                 "universe": UNIVERSE,
-                "execution_kind": "screen_only",
                 "sort": {"field_id": "volume_ratio", "direction": "desc"},
                 "labels": ["次日开盘关注"],
             },

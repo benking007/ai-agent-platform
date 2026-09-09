@@ -1,5 +1,8 @@
 # E/F/G 阶段规划侦察路线（v1.1）
 
+> **状态：screen 相关路线已退役，仅作历史规划归档（2026-09-09）。** 文中
+> CandidateSnapshot、stage barrier、screen client 与灰度计划不再对应当前产品链。
+
 - 侦察日期：2026-09-09
 - 只读基线：`HEAD=27a65f7e2b9f453bcc4bbad71c99d73e36c9c459`
 - 设计事实源：`docs/screen-routing-guide-dedup-design.md` v0.4 全文，尤其 §4、§5、§6、§8、§9、§10

@@ -4,7 +4,7 @@
 CREATOR / EXECUTOR / SUMMARIZE 为原脚本常量；JUDGE 原脚本无独立常量，
 按 scripts_runner 的 judge 契约补齐（只输出 {"hit","reason"} JSON）。
 
-R1/R3/R4/R7/R8 行为语义规则的单一文本来源是仓库根 HARD_RULES.md；
+R1/R3/R4 行为语义规则的单一文本来源是仓库根 HARD_RULES.md；
 本模块只负责逐次读取、安全回退与 prompt 装配。
 """
 from __future__ import annotations

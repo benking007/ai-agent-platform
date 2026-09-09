@@ -1,8 +1,4 @@
-"""Versioned execution-profile contract and storage projection helpers.
-
-Stage A only makes this metadata durable and consistently readable.  Runtime
-routing must continue to ignore it until the later, feature-gated stages.
-"""
+"""Versioned execution-profile contract and storage projection helpers."""
 from __future__ import annotations
 
 import json
@@ -23,9 +19,6 @@ EXECUTION_PROFILE_FIELDS = (
 )
 
 ExecutionKind = Literal[
-    "screen_only",
-    "screen_then_analyze",
-    "screen_then_aggregate",
     "market_aggregate",
     "portfolio_diagnosis",
     "single_asset_research",
@@ -42,6 +35,10 @@ ExecutionSubjectScope = Literal[
 ExecutionPipeline = Literal["screen_list", "screen_group", "aggregate"]
 PositiveStrictInt = Annotated[StrictInt, Field(ge=1)]
 ExecutionProfileSchemaVersion = Annotated[StrictInt, Field(ge=1, le=1)]
+
+RETIRED_EXECUTION_KINDS = frozenset(
+    {"screen_only", "screen_then_analyze", "screen_then_aggregate"}
+)
 
 
 class ExecutionProfileV1(BaseModel):
@@ -113,6 +110,55 @@ def project_execution_profile(
     return {EXECUTION_PROFILE_FIELD: profile}
 
 
+def _profile_sources(
+    task: Mapping[str, Any] | Any,
+    package: Mapping[str, Any] | Any | None,
+) -> tuple[Any, ...]:
+    task_map = _mapping(task)
+    definition = _mapping(task_map.get("definition"))
+    if not definition:
+        definition = task_map
+    return (
+        definition,
+        _mapping(task_map.get("_strategy_revision_definition")),
+        package,
+    )
+
+
+def resolve_retired_execution_kind(
+    task: Mapping[str, Any] | Any,
+    package: Mapping[str, Any] | Any | None = None,
+) -> str | None:
+    """Resolve a retired kind using the same immutable-source precedence.
+
+    Retired profiles are intentionally not valid ``ExecutionProfileV1`` values,
+    but existing persisted tasks still need an authoritative fail-closed runtime
+    terminal instead of falling through to generic research.
+    """
+
+    retired: str | None = None
+    for source in _profile_sources(task, package):
+        if source is None:
+            continue
+        try:
+            raw = _raw_profile(source)
+        except (TypeError, ValueError):
+            continue
+        if raw is None:
+            continue
+        kind = str(raw.get("execution_kind") or "").strip()
+        if kind in RETIRED_EXECUTION_KINDS:
+            retired = kind
+            continue
+        try:
+            candidate = ExecutionProfileV1.model_validate(raw)
+        except (TypeError, ValueError):
+            continue
+        if candidate.execution_kind is not None:
+            retired = None
+    return retired
+
+
 def resolve_execution_profile(
     task: Mapping[str, Any] | Any,
     package: Mapping[str, Any] | Any | None = None,
@@ -122,26 +168,31 @@ def resolve_execution_profile(
     Authority moves forward through the durable projection chain: task
     definition snapshot -> bound strategy revision -> disk package overlay.
     An invalid historical projection is ignored so the previous valid source
-    remains usable; an entirely missing profile preserves legacy behaviour.
+    remains usable. A retired screen projection clears older active metadata;
+    the runtime detects it separately and fails closed.
     """
 
-    task_map = _mapping(task)
-    definition = _mapping(task_map.get("definition"))
-    if not definition:
-        definition = task_map
-    sources = (
-        definition,
-        _mapping(task_map.get("_strategy_revision_definition")),
-        package,
-    )
     resolved: dict[str, Any] = {}
-    for source in sources:
+    for source in _profile_sources(task, package):
         if source is None:
             continue
         try:
-            candidate = execution_profile_value(source)
+            raw = _raw_profile(source)
         except (TypeError, ValueError):
             continue
-        if candidate is not None:
-            resolved = candidate
+        if raw is None:
+            continue
+        if (
+            str(raw.get("execution_kind") or "").strip()
+            in RETIRED_EXECUTION_KINDS
+        ):
+            resolved = {}
+            continue
+        try:
+            candidate = ExecutionProfileV1.model_validate(raw).model_dump(
+                exclude_none=True, mode="json"
+            )
+        except (TypeError, ValueError):
+            continue
+        resolved = candidate
     return resolved

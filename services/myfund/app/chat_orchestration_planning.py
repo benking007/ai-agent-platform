@@ -14,8 +14,6 @@ from pathlib import Path
 from typing import Any
 
 from . import config
-from .assignment_contract import assignment_stage_value
-from .candidate_snapshot import CandidateSnapshot, validate_candidate_snapshot
 from .agent_harness import read_agent_run_context
 from .agent_prompts import is_watchlist_fund_portfolio_review
 from .agent_runtime import (
@@ -388,30 +386,11 @@ def _normalize_chat_plan(
     output_budget: int = ORCHESTRATED_OUTPUT_BUDGET,
     goal_dimensions: Sequence[str] | None = None,
     feasibility_estimate: Mapping[str, Any] | None = None,
-    candidate_snapshot: CandidateSnapshot | Mapping[str, Any] | None = None,
-    stage_context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     payload = _extract_json_object(raw)
     tasks = payload.get("tasks") if isinstance(payload, dict) else None
     if not isinstance(tasks, list):
         raise ValueError("planner 未返回 tasks")
-    snapshot = (
-        validate_candidate_snapshot(candidate_snapshot)
-        if candidate_snapshot is not None
-        else None
-    )
-    stage_values = dict(stage_context or {}) if snapshot is not None else {}
-    if snapshot is not None:
-        expected_ref = str(stage_values.get("candidate_snapshot_ref") or "").strip()
-        if not expected_ref:
-            raise ValueError("candidate stage 缺少运行时 snapshot ref")
-        for key, expected in (
-            ("stage", 2),
-            ("depends_on", snapshot.snapshot_id),
-            ("candidate_snapshot_ref", expected_ref),
-        ):
-            if key in payload and payload.get(key) != expected:
-                raise ValueError(f"planner {key} 与冻结候选快照不一致")
     chat_child_tools = resolve_facade_dependency(
         f"{__package__}.agent_orchestrator",
         "_chat_child_tools",
@@ -568,52 +547,6 @@ def _normalize_chat_plan(
             },
             "budget": dict(allocation.child),
         }
-        if snapshot is None:
-            task.update(assignment_stage_value(item))
-        else:
-            raw_stage = assignment_stage_value(item)
-            expected_subject_type = str(stage_values.get("subject_type") or "").strip()
-            expected_scope = (
-                "candidate_ref" if expected_subject_type == "asset" else "group"
-            )
-            expected_fields = {
-                "stage": 2,
-                "depends_on": snapshot.snapshot_id,
-                "subject_type": expected_subject_type,
-                "subject_scope": expected_scope,
-                "candidate_snapshot_ref": expected_ref,
-            }
-            for key, expected in expected_fields.items():
-                if key in raw_stage and raw_stage[key] != expected:
-                    raise ValueError(f"planner task {key} 与冻结候选快照不一致")
-
-            if expected_subject_type == "asset":
-                if raw_stage.get("group_keys"):
-                    raise ValueError("asset candidate assignment 不接受 group_keys")
-                profile_topk = max(1, int(stage_values.get("analysis_topk") or 1))
-                requested_topk = int(raw_stage.get("analysis_topk") or profile_topk)
-                expected_fields["analysis_topk"] = min(
-                    requested_topk,
-                    profile_topk,
-                    len(snapshot.candidates),
-                )
-            elif expected_subject_type == "sector":
-                available_group_keys = normalize_string_list(
-                    stage_values.get("group_keys"), limit=200
-                )
-                selected_group_keys = raw_stage.get("group_keys")
-                if selected_group_keys is None:
-                    selected_group_keys = available_group_keys
-                if not selected_group_keys or any(
-                    key not in available_group_keys for key in selected_group_keys
-                ):
-                    raise ValueError("planner task group_keys 超出确定性行业分组")
-                expected_fields["group_keys"] = list(selected_group_keys)
-                if "analysis_topk" in raw_stage:
-                    raise ValueError("sector assignment 不接受 analysis_topk")
-            else:
-                raise ValueError("candidate stage subject_type 必须是 asset 或 sector")
-            task.update(assignment_stage_value(expected_fields))
         normalized.append(task)
     if not normalized:
         raise ValueError("planner 未生成可执行任务")
@@ -698,14 +631,6 @@ def _normalize_chat_plan(
             "output_tokens": max(0, int(output_budget)),
         },
     }
-    if snapshot is not None:
-        plan.update(
-            {
-                "stage": 2,
-                "depends_on": snapshot.snapshot_id,
-                "candidate_snapshot_ref": expected_ref,
-            }
-        )
     return plan
 
 
@@ -1354,15 +1279,6 @@ async def _plan_orchestrated_chat(
                 else None
             ),
         }
-        candidate_snapshot = context.get("_candidate_snapshot")
-        stage_context = context.get("_candidate_stage_context")
-        if candidate_snapshot is not None and isinstance(stage_context, Mapping):
-            normalize_kwargs.update(
-                {
-                    "candidate_snapshot": candidate_snapshot,
-                    "stage_context": stage_context,
-                }
-            )
         return normalize_plan(
             str(response.get("content") or ""),
             allocation,

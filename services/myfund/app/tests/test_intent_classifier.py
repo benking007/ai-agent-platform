@@ -149,7 +149,6 @@ class ChatRoutingRetirementTests(unittest.TestCase):
                 None,
                 None,
                 "600519 全面分析",
-                symbols=["600519"],
             )
 
         shadow.assert_not_called()

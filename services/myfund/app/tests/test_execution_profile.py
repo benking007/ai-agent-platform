@@ -7,7 +7,12 @@ import unittest
 
 from pydantic import ValidationError
 
-from app.execution_profile import ExecutionProfileV1, resolve_execution_profile
+from app.execution_profile import (
+    RETIRED_EXECUTION_KINDS,
+    ExecutionProfileV1,
+    resolve_execution_profile,
+    resolve_retired_execution_kind,
+)
 from app.orchestration_core import (
     AdaptiveResearchDecision,
     ResearchDepth,
@@ -21,7 +26,7 @@ def _profile(kind: str, scope: str) -> dict:
             "execution_kind": kind,
             "subject_type": "asset",
             "subject_scope": scope,
-            "pipeline": "screen_list",
+            "pipeline": "aggregate",
             "requires_advice_safety": False,
             "analysis_topk": 10,
             "schema_version": 1,
@@ -32,9 +37,6 @@ def _profile(kind: str, scope: str) -> dict:
 class ExecutionProfileTests(unittest.TestCase):
     def test_contract_enums_split_subject_and_apply_defaults(self):
         for execution_kind in (
-            "screen_only",
-            "screen_then_analyze",
-            "screen_then_aggregate",
             "market_aggregate",
             "portfolio_diagnosis",
             "single_asset_research",
@@ -48,20 +50,20 @@ class ExecutionProfileTests(unittest.TestCase):
                 self.assertEqual(profile.analysis_topk, 10)
                 self.assertEqual(profile.schema_version, 1)
 
-        with self.assertRaises(ValidationError):
-            ExecutionProfileV1(
-                execution_kind="screen_only",
-                analysis_subject="legacy-mixed-field",
-            )
+        for execution_kind in RETIRED_EXECUTION_KINDS:
+            with self.subTest(execution_kind=execution_kind), self.assertRaises(
+                ValidationError
+            ):
+                ExecutionProfileV1(execution_kind=execution_kind)
 
     def test_resolution_priority_definition_revision_package(self):
         task = {
             "definition": _profile("single_asset_research", "single"),
             "_strategy_revision_definition": _profile(
-                "screen_then_analyze", "topk"
+                "portfolio_diagnosis", "watchlist"
             ),
         }
-        package = _profile("screen_only", "universe")
+        package = _profile("market_aggregate", "universe")
 
         self.assertEqual(
             resolve_execution_profile(
@@ -71,16 +73,46 @@ class ExecutionProfileTests(unittest.TestCase):
         )
         self.assertEqual(
             resolve_execution_profile(task)["execution_kind"],
-            "screen_then_analyze",
+            "portfolio_diagnosis",
         )
         self.assertEqual(
             resolve_execution_profile(task, package)["execution_kind"],
-            "screen_only",
+            "market_aggregate",
         )
 
         invalid_package = {"execution_profile": {"execution_kind": "invalid"}}
         self.assertEqual(
             resolve_execution_profile(task, invalid_package)["execution_kind"],
+            "portfolio_diagnosis",
+        )
+
+    def test_retired_kind_uses_profile_authority_without_becoming_valid(self):
+        task = {
+            "definition": _profile("single_asset_research", "single"),
+            "_strategy_revision_definition": _profile(
+                "screen_then_analyze", "topk"
+            ),
+        }
+        self.assertEqual(resolve_execution_profile(task), {})
+        self.assertEqual(
+            resolve_retired_execution_kind(task), "screen_then_analyze"
+        )
+
+        active_package = _profile("market_aggregate", "universe")
+        self.assertEqual(
+            resolve_execution_profile(task, active_package)["execution_kind"],
+            "market_aggregate",
+        )
+        self.assertIsNone(resolve_retired_execution_kind(task, active_package))
+
+        retired_package = _profile("screen_only", "universe")
+        self.assertEqual(resolve_execution_profile(task, retired_package), {})
+        self.assertEqual(
+            resolve_retired_execution_kind(task, retired_package), "screen_only"
+        )
+        incomplete_package = {"execution_profile": {"subject_type": "asset"}}
+        self.assertEqual(
+            resolve_retired_execution_kind(task, incomplete_package),
             "screen_then_analyze",
         )
 

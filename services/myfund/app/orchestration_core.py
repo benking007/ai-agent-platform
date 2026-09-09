@@ -1110,16 +1110,6 @@ def assignment_scope_hash(assignment: Mapping[str, Any]) -> str:
             normalize_string_list(assignment.get("target_gap_ids"), limit=16)
         ),
     }
-    # Stage metadata is additive: legacy assignments keep byte-identical hashes,
-    # while future D2 assignments cannot deduplicate across snapshot scopes.
-    from .assignment_contract import assignment_stage_value
-
-    stage_fields = assignment_stage_value(assignment)
-    normalized.update(
-        {key: value for key, value in stage_fields.items() if value is not None}
-    )
-    if "group_keys" in normalized:
-        normalized["group_keys"] = sorted(normalized["group_keys"])
     encoded = json.dumps(
         normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )

@@ -1220,19 +1220,20 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
     @patch("app.automation_runner._insert_run", return_value=79)
     @patch("app.automation_runner._load_task")
     @patch("app.scripts_runner.load_task_package", return_value=None)
-    def test_typed_screen_terminal_is_not_rewritten_as_contract_partial(
+    def test_retired_screen_kind_terminal_is_not_rewritten_as_contract_partial(
         self, _pkg, mock_task, mock_ins, _mock_notify
     ):
         mock_task.return_value = _task(tid=9012, task_type="W2_WATCH_REASON")
         terminal = {
             "ok": False,
             "answer": "",
-            "error": "offline",
-            "terminal_kind": "screen_unavailable",
-            "error_code": "screen_connection_failed",
-            "retryable": True,
+            "error": "screen_only retired",
+            "terminal_kind": "unsupported",
+            "error_code": "execution_kind_screen_retired",
+            "retryable": False,
+            "details": {"execution_kind": "screen_only"},
             "final_action": "fail",
-            "orchestration": {"state": "screen_terminal"},
+            "orchestration": {"state": "failed"},
         }
         with (
             patch(
@@ -1244,11 +1245,12 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
             out = run_automation_task(9012, "manual")
 
         self.assertEqual(out["status"], "failed")
-        self.assertEqual(out["terminal_kind"], "screen_unavailable")
-        self.assertEqual(out["error_code"], "screen_connection_failed")
-        self.assertTrue(out["retryable"])
+        self.assertEqual(out["terminal_kind"], "unsupported")
+        self.assertEqual(out["error_code"], "execution_kind_screen_retired")
+        self.assertFalse(out["retryable"])
+        self.assertEqual(out["details"]["execution_kind"], "screen_only")
         self.assertIsNone(out["output_path"])
-        self.assertIn("screen_connection_failed", out["error"])
+        self.assertIn("execution_kind_screen_retired", out["error"])
         invoke.assert_not_called()
         mock_ins.assert_called()
 

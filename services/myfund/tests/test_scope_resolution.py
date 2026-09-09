@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from app.agent_runtime import AgentResult
 from app.chat import _run_chat_agent_job
@@ -255,34 +255,13 @@ class ChatScopeBoundaryTests(_ScopeDatabaseMixin, unittest.IsolatedAsyncioTestCa
         self.assertIn('"code":"scope_empty"', prompt)
         self.assertIn("不得猜测标的", prompt)
 
-    async def test_screen_routing_does_not_resolve_or_inject_scope(self):
-        routing = {
-            "schema_version": 1,
-            "intent": "screen",
-            "primary_reason_code": "screen_template_c2_unsupported",
-            "terminal": {
-                "code": "screen_template_c2_unsupported",
-                "message": "该筛选模板数据未齐",
-            },
-        }
-        resolver = Mock(side_effect=AssertionError("screen must skip scope resolver"))
-        with patch("app.chat.resolve_scope_from_message", new=resolver):
-            outcome = await _run_chat_agent_job(
-                self._handle("screen-job"),
-                message="从我的自选股筛选现金奶牛",
-                symbols=None,
-                model="flash",
-                persona=None,
-                user_id=7,
-                image_paths=None,
-                routing_decision=routing,
-                shadow_request_text="从我的自选股筛选现金奶牛",
-            )
+    async def test_scope_injection_does_not_depend_on_screen_routing(self):
+        prompt = await self._capture_prompt("分析我的自选股风险", 7)
 
-        resolver.assert_not_called()
-        self.assertEqual(
-            outcome.payload["finish_reason"], "screen_template_c2_unsupported"
-        )
+        self.assertTrue(prompt.startswith("【用户范围（确定性解析）】"))
+        self.assertIn('"scope_type":"watchlist_stocks"', prompt)
+        self.assertIn("600519.SH", prompt)
+        self.assertIn("AAPL", prompt)
 
 
 if __name__ == "__main__":

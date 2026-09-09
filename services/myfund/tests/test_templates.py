@@ -163,13 +163,13 @@ class TemplateApiTests(unittest.TestCase):
             ],
         )
 
-    def test_card_config_execution_kind_validation_and_legacy_compatibility(self):
+    def test_execution_kind_retirement_and_legacy_read_compatibility(self):
         valid = self._body(key="VALID_EXECUTION_PROFILE")
         valid["card_config"] = {
-            "execution_kind": "screen_only",
+            "execution_kind": "single_asset_research",
             "subject_type": "asset",
-            "subject_scope": "universe",
-            "pipeline": "screen_list",
+            "subject_scope": "single",
+            "pipeline": "aggregate",
             "requires_advice_safety": False,
         }
         created = self.client.post(
@@ -177,7 +177,8 @@ class TemplateApiTests(unittest.TestCase):
         )
         self.assertEqual(created.status_code, 201, created.text)
         self.assertEqual(
-            created.json()["card_config"]["execution_kind"], "screen_only"
+            created.json()["card_config"]["execution_kind"],
+            "single_asset_research",
         )
         instantiated = self.client.post(
             "/api/automations",
@@ -195,15 +196,22 @@ class TemplateApiTests(unittest.TestCase):
         self.assertEqual(
             instantiated.json()["definition"]["execution_profile"],
             {
-                "execution_kind": "screen_only",
+                "execution_kind": "single_asset_research",
                 "subject_type": "asset",
-                "subject_scope": "universe",
-                "pipeline": "screen_list",
+                "subject_scope": "single",
+                "pipeline": "aggregate",
                 "requires_advice_safety": False,
                 "analysis_topk": 10,
                 "schema_version": 1,
             },
         )
+
+        retired = self._body(key="RETIRED_EXECUTION_PROFILE")
+        retired["card_config"] = {"execution_kind": "screen_only"}
+        rejected = self.client.post(
+            "/api/templates", headers=self.admin_headers, json=retired
+        )
+        self.assertEqual(rejected.status_code, 422, rejected.text)
 
         invalid = self._body(key="INVALID_EXECUTION_PROFILE")
         invalid["card_config"] = {"execution_kind": "screen_sometimes"}
@@ -465,13 +473,7 @@ class TemplateApiTests(unittest.TestCase):
 
     def test_breakout_20d_card_config_backfill_validates(self):
         body = self._body(key="breakout_20d")
-        body["card_config"] = {
-            "execution_kind": "screen_only",
-            "subject_type": "asset",
-            "subject_scope": "universe",
-            "pipeline": "screen_list",
-            "requires_advice_safety": False,
-        }
+        body["card_config"] = {}
         created = self.client.post(
             "/api/templates", headers=self.admin_headers, json=body
         )
@@ -660,13 +662,7 @@ class TemplateApiTests(unittest.TestCase):
         }
         for template_key in declarations:
             body = self._body(key=template_key)
-            body["card_config"] = {
-                "execution_kind": "screen_only",
-                "subject_type": "asset",
-                "subject_scope": "universe",
-                "pipeline": "screen_list",
-                "requires_advice_safety": False,
-            }
+            body["card_config"] = {}
             created = self.client.post(
                 "/api/templates", headers=self.admin_headers, json=body
             )

@@ -54,12 +54,13 @@ class AskModelResolveTest(unittest.TestCase):
             "R1｜自选范围解析",
             "R3｜持仓不等于自选",
             "R4｜扫描筛选范围",
-            "R7｜不支持时坦白",
-            "R8｜给出替代问法",
         ):
             self.assertIn(marker, hard_rules)
             self.assertIn(marker, runtime_prompt)
             self.assertNotIn(marker, INVEST_SYSTEM_PROMPT)
+        for retired_marker in ("R7｜不支持时坦白", "R8｜给出替代问法"):
+            self.assertNotIn(retired_marker, hard_rules)
+            self.assertNotIn(retired_marker, runtime_prompt)
 
     def test_hard_rules_missing_or_empty_degrades_to_empty(self):
         with tempfile.TemporaryDirectory(prefix="hard-rules-missing-") as temp_dir:
