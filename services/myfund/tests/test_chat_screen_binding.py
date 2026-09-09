@@ -415,6 +415,14 @@ class FreeTextScreenRoutingTests(unittest.TestCase):
                 self.assertIsNotNone(actual)
                 self.assertEqual(actual.template_id, expected)
 
+    def test_watchlist_scope_phrasing_not_hijacked_as_stock_selection(self) -> None:
+        # "自选股" contains the substring 选股 but is a scope reference, not a
+        # screening action; it must not be captured as screen intent.
+        self.assertIsNone(match_free_text_screen("分析我的自选股里最近有哪些值得关注的风险"))
+        self.assertIsNone(match_free_text_screen("看看我的自选股走势"))
+        # Real stock-selection phrasings still establish screen intent.
+        self.assertIsNotNone(match_free_text_screen("自动选股"))
+
     def test_free_text_multi_ma_builds_authoritative_screen_request(self):
         prompt = (
             "扫描全市场（或自选池），执行‘均线多头开花’："

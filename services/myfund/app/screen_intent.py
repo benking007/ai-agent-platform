@@ -246,7 +246,7 @@ _SCREEN_ACTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             re.IGNORECASE,
         ),
     ),
-    ("stock_selection", re.compile(r"选股", re.IGNORECASE)),
+    ("stock_selection", re.compile(r"(?<!自)选股", re.IGNORECASE)),
 )
 _SCREEN_SCOPE_CONDITION_RE = re.compile(
     r"(?:全市场|自选池|自选股池|股票池|候选池).{0,20}"
