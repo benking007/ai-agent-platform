@@ -68,6 +68,15 @@ describe('share page structure', () => {
     assert.match(page, /t\('share\.thought'\)/);
     assert.match(page, /data-testid="share-think-body"/);
     assert.match(page, /shareApi\.publicGet\(token\)/);
+    assert.match(page, /function UserBubble/);
+    assert.match(page, /t\('share\.expand'\)/);
+    assert.match(page, /t\('share\.collapse'\)/);
+    assert.match(page, /useLayoutEffect/);
+    assert.doesNotMatch(page, /share-title/);
+    assert.match(css, /-webkit-line-clamp:\s*4/);
+    assert.match(css, /\.share-continue\s*\{[^}]*left:\s*50%/);
+    assert.match(css, /translateX\(-50%\)/);
+    assert.doesNotMatch(css, /\.share-title\s*\{/);
   });
 
   it('renders 404 fallback and a floating continue control', () => {
@@ -105,6 +114,8 @@ describe('share i18n', () => {
       'share.disclaimer',
       'share.thought',
       'share.continue',
+      'share.expand',
+      'share.collapse',
       'share.notFound',
       'share.backHome',
     ]);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -29,6 +29,41 @@ function ShareThinkBlock({ text }) {
       </button>
       {open ? (
         <div className="share-think-body" data-testid="share-think-body">{text}</div>
+      ) : null}
+    </div>
+  );
+}
+
+function UserBubble({ content }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  const textRef = useRef(null);
+
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (!el || expanded) return;
+    setOverflows(el.scrollHeight > el.clientHeight + 1);
+  }, [content, expanded]);
+
+  return (
+    <div className={`share-user-bubble${expanded ? ' is-expanded' : ''}`}>
+      <div
+        ref={textRef}
+        className={`share-user-bubble-text${expanded ? ' is-expanded' : ''}`}
+      >
+        {content}
+      </div>
+      {overflows ? (
+        <button
+          type="button"
+          className="share-user-expand"
+          data-testid="share-user-expand"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? t('share.collapse') : t('share.expand')}
+        </button>
       ) : null}
     </div>
   );
@@ -137,11 +172,10 @@ export default function SharePage() {
         <p className="share-disclaimer">{t('share.disclaimer')}</p>
       </header>
       <main className="share-body">
-        {share.title ? <h1 className="share-title">{share.title}</h1> : null}
         {messages.map((message, index) => (
           message.role === 'user' ? (
             <article key={`user-${index}`} className="share-msg share-msg-user" data-testid="share-msg-user">
-              <div className="share-user-bubble">{message.content}</div>
+              <UserBubble content={message.content} />
             </article>
           ) : (
             <article key={`assistant-${index}`} className="share-msg share-msg-assistant" data-testid="share-msg-assistant">

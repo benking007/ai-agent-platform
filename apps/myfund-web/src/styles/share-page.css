@@ -74,13 +74,6 @@
   color: var(--text-muted);
 }
 
-.share-title {
-  margin: 0 0 20px;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--text-strong);
-}
-
 .share-body {
   display: flex;
   flex-direction: column;
@@ -106,7 +99,43 @@
   color: var(--text-main);
   font-size: 15px;
   line-height: 1.7;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.share-user-bubble-text {
+  width: 100%;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+}
+
+.share-user-bubble-text.is-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  overflow: visible;
+}
+
+.share-user-expand {
+  margin-top: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.share-user-expand:hover {
+  color: var(--text-main);
 }
 
 .share-msg-assistant {
@@ -159,7 +188,7 @@
 
 .share-continue {
   position: fixed;
-  right: 24px;
+  left: 50%;
   bottom: 24px;
   z-index: 20;
   display: inline-flex;
@@ -174,12 +203,13 @@
   font-weight: 600;
   text-decoration: none;
   box-shadow: 0 8px 24px rgba(20, 20, 20, 0.16);
+  transform: translateX(-50%);
   transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
 
 .share-continue:hover {
   background: var(--primary-hover);
-  transform: translateY(-1px);
+  transform: translateX(-50%) translateY(-1px);
   box-shadow: 0 10px 28px rgba(20, 20, 20, 0.2);
 }
 
@@ -278,7 +308,7 @@
   }
 
   .share-continue {
-    right: 16px;
+    left: 50%;
     bottom: 16px;
     height: 40px;
     padding: 0 14px;
