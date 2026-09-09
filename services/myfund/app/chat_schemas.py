@@ -5,8 +5,9 @@ from __future__ import annotations
 
 from typing import List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .asset_identity import validate_symbols
 from .chat_auto_command import _normalize_auto_meta
 
 
@@ -56,6 +57,15 @@ class ChatIn(BaseModel):
             "universe、输出契约"
         ),
     )
+
+    @field_validator("symbols", mode="before")
+    @classmethod
+    def normalize_symbols(cls, value: object) -> object:
+        if value is None:
+            return None
+        if not isinstance(value, (list, tuple)) or len(value) > 32:
+            return value
+        return validate_symbols(value)
 
     @model_validator(mode="after")
     def _require_message_or_attachments(self):

@@ -947,6 +947,44 @@ class SnapshotReuseTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ChatJobScreenBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_non_screen_job_uses_one_normalized_symbol_list(self):
+        captured: dict = {}
+
+        async def fake_single(*args, **kwargs):
+            captured["prompt"] = args[1]
+            captured["symbols"] = kwargs.get("symbols")
+            return AgentResult(
+                answer="normalized-ok",
+                usage={"input_tokens": 1, "output_tokens": 1},
+                finish_reason="stop",
+            )
+
+        with tempfile.TemporaryDirectory(prefix="chat-symbol-boundary-") as temp_dir:
+            root = Path(temp_dir)
+            handle = JobHandle(
+                job_id="symbol-boundary-job",
+                log_path=root / "log.txt",
+                status_path=root / "status.json",
+            )
+            with (
+                self.assertLogs("app.asset_identity", level="WARNING"),
+                patch("app.agent_runtime.run_agent", side_effect=fake_single),
+            ):
+                outcome = await _run_chat_agent_job(
+                    handle,
+                    message="分析标的",
+                    symbols=[" 600519.sh ", "600519.SH", "bad symbol!", "aapl"],
+                    model="flash",
+                    persona=None,
+                    user_id=None,
+                    image_paths=None,
+                )
+
+        self.assertEqual(outcome.payload["answer"], "normalized-ok")
+        self.assertEqual(captured["symbols"], ["600519.SH", "AAPL"])
+        self.assertEqual(captured["prompt"].count("关联标的:"), 1)
+        self.assertIn("关联标的: 600519.SH, AAPL", captured["prompt"])
+
     async def test_unsupported_free_text_template_returns_deterministic_receipt(self):
         match = match_free_text_screen("扫描全市场现金奶牛，经营现金流与净利润连续三年")
         assert match is not None
@@ -1097,7 +1135,7 @@ class ChatJobScreenBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 outcome = await _run_chat_agent_job(
                     handle,
                     message="筛选后分析候选",
-                    symbols=["GLOBAL-LEAK"],
+                    symbols=[" 600519.sh ", "bad symbol!", "600519.SH"],
                     model="flash",
                     persona=None,
                     user_id=None,
@@ -1107,7 +1145,7 @@ class ChatJobScreenBoundaryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(outcome.payload["answer"], "candidate-bound-ok")
         self.assertIsNone(captured["symbols"])
-        self.assertNotIn("关联标的: GLOBAL-LEAK", captured["prompt"])
+        self.assertNotIn("关联标的:", captured["prompt"])
         self.assertEqual(captured["routing"]["execution_kind"], "screen_then_analyze")
 
 

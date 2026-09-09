@@ -4,7 +4,8 @@
 CREATOR / EXECUTOR / SUMMARIZE 为原脚本常量；JUDGE 原脚本无独立常量，
 按 scripts_runner 的 judge 契约补齐（只输出 {"hit","reason"} JSON）。
 
-硬约束双源：可运营文本见仓库根 HARD_RULES.md，本模块负责读取/回退/注入，不强制合并。
+R1/R3/R4/R7/R8 行为语义规则的单一文本来源是仓库根 HARD_RULES.md；
+本模块只负责逐次读取、安全回退与 prompt 装配。
 """
 from __future__ import annotations
 
@@ -65,13 +66,6 @@ _RE_HOST = re.compile(
 _RE_API_PATH = re.compile(r"(?:^|[\s（(：:])/api/v1?/[^\s，。、；)）】]*", re.M)
 _STRUCTURED_MARKERS = ('{"proposal"', '{"ask_user"')
 
-WATCHLIST_RESOLUTION_RULE = (
-    "用户提到「我的自选/我的基金/我的持仓/自选基金/自选股」时，"
-    "先使用运行时实际挂载的只读自选清单能力获取当前用户完整范围再分析；"
-    "消息附带的关联标的只能作为交叉核对线索，"
-    "不能替代用户明确指向的自选基金范围，也不要向用户索要已在自选里的清单。"
-)
-
 ANALYSIS_GUIDE_RULE = (
     "分析任务应服从运行时注入的 strategy revision 或 asset registry/guide；"
     "状态为 generic_fallback 时只执行用户原目标和显式契约，不自行补写资产策略。"
@@ -119,7 +113,6 @@ INVEST_SYSTEM_PROMPT = "\n".join(
         '{"proposal":{"name":"...","task_type":"任意非空分类标签（W1-W6 仅为建议）","schedule_type":"interval|cron|daily","schedule_value":"运行时调度值","description":"...","symbols":[],"timezone":"用户时区"}}',
         "5. 普通投资问答不要输出 proposal / ask_user，也不要调用这两个工具。",
         "时间、自选与跨会话事实只通过运行时实际挂载的相应能力读取或记录；只记用户授权的长期偏好与事实，不记密码密钥。",
-        WATCHLIST_RESOLUTION_RULE,
         "",
         "—— fin-data 真实数据（必须优先调用，禁止编造数字）——",
         "本环境已挂载 fin-data 只读工具；对用户只称「内部数据源」，不要写基址或路径。",

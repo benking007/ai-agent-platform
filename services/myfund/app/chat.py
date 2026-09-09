@@ -35,6 +35,7 @@ from .agent_harness import (
     execute_async_agent_run,
     subagent_runs_from_events,
 )
+from .asset_identity import validate_symbols
 from .auth import get_current_user
 from .automation import (
     _row_to_dict,
@@ -77,6 +78,7 @@ from .screen_intent import (
     match_free_text_screen,
 )
 from .session_store import default_store
+from .scope_resolution import inject_scope_material, resolve_scope_from_message
 from .templates import get_builtin_screen_declaration
 from .uploads import (
     apply_attachments,
@@ -483,6 +485,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         routing_decision,
         gate_snapshot=screen_binding_snapshot,
     )
+    symbols = validate_symbols(symbols) or None
     resume_state = dict(resume_state) if isinstance(resume_state, dict) else {}
     resume_observations = [
         dict(item)
@@ -500,6 +503,14 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     )
     prompt = message
     raw_request = shadow_request_text if shadow_request_text is not None else message
+    is_screen_request = (
+        isinstance(routing_decision, Mapping)
+        and routing_decision.get("intent") == "screen"
+    )
+    if screen_routing is None and not is_screen_request and user_id is not None:
+        resolved_scope = resolve_scope_from_message(int(user_id), str(raw_request or ""))
+        if resolved_scope is not None:
+            prompt = inject_scope_material(prompt, resolved_scope)
     factor_lookup_intent = is_explicit_factor_lookup(raw_request)
     if auto_task:
         prompt += f"\n\n{AUTO_TASK_HINT}"
@@ -1314,6 +1325,15 @@ def _default_session_name(message: str) -> str:
     return _clip_text(message) or "新会话"
 
 
+def _stored_session_symbols(raw: Any) -> list[str]:
+    if isinstance(raw, (list, tuple)):
+        return validate_symbols(raw)
+    text = str(raw or "").strip()
+    if not text:
+        return []
+    return validate_symbols(item for item in text.split(",") if item.strip())
+
+
 def _ensure_chat_session_columns(conn) -> None:
     """运行时兜底：会话管理列用 ALTER 补齐（有 chat_message 外键，不 DROP）。"""
     from .db import _migrate_chat_session_columns
@@ -1955,13 +1975,7 @@ def _screen_continuation_decision(
         _prefix, _separator, condition_text = text.rpartition("条件")
         subset_match = _SCREEN_SUBSET_CHANGE_RE.search(condition_text)
         if subset_match is not None:
-            decision["pending_subset_symbols"] = list(
-                dict.fromkeys(
-                    str(item or "").strip().upper()
-                    for item in subset_symbols or []
-                    if str(item or "").strip()
-                )
-            )
+            decision["pending_subset_symbols"] = validate_symbols(subset_symbols)
             condition_text = condition_text[: subset_match.start()]
             reason_codes.append("continuation_universe_narrowed")
         decision["pending_condition_text"] = condition_text.strip(" ：:，,。并")
@@ -2278,11 +2292,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
                 session_pk = int(row["id"])
                 session_uuid = _session_public_id(row)
                 try:
-                    prior_symbols = [
-                        item.strip()
-                        for item in str(row["symbols"] or "").split(",")
-                        if item.strip()
-                    ]
+                    prior_symbols = _stored_session_symbols(row["symbols"])
                 except (KeyError, IndexError, TypeError):
                     prior_symbols = []
                 history = _load_session_history(
@@ -2336,7 +2346,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
 
     explicit_subagents = parse_explicit_subagent_requests(
         stored_message,
-        symbols=[*(body.symbols or []), *prior_symbols],
+        symbols=validate_symbols([*(body.symbols or []), *prior_symbols]),
         history=history,
     )
 
@@ -2501,11 +2511,7 @@ async def resume_chat_job(
     model = str(job_row.get("model") or "auto")
     if not is_enabled_model(model):
         raise HTTPException(status_code=409, detail=f"原任务模型已禁用: {model}")
-    symbols = [
-        item.strip()
-        for item in str(session["symbols"] or "").split(",")
-        if item.strip()
-    ]
+    symbols = _stored_session_symbols(session["symbols"])
     session_uuid = _session_public_id(session)
     persona = _agent_persona_from_user(user) or None
     routing_decision = _routing_decision_from_payload(meta)

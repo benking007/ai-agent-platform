@@ -17,10 +17,7 @@ from . import config
 from .assignment_contract import assignment_stage_value
 from .candidate_snapshot import CandidateSnapshot, validate_candidate_snapshot
 from .agent_harness import read_agent_run_context
-from .agent_prompts import (
-    WATCHLIST_RESOLUTION_RULE,
-    is_watchlist_fund_portfolio_review,
-)
+from .agent_prompts import is_watchlist_fund_portfolio_review
 from .agent_runtime import (
     AgentEvent,
     AgentResult,
@@ -111,7 +108,6 @@ ORCHESTRATED_PLANNER_SYSTEM = (
     "规划器不得臆造或"
     "硬编码框架细节。未登记 guide 或显式 fallback 的对象 guide_type 写 null。"
     "不得输出 child 编号、文件路径、工作区信息或任何执行指令。"
-    + WATCHLIST_RESOLUTION_RULE
 )
 
 MAIN_AGENT_FAST_PATH_SYSTEM = (

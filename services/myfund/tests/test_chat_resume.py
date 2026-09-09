@@ -193,11 +193,11 @@ class ChatResumeTraceTests(unittest.IsolatedAsyncioTestCase):
 
 class ChatResumeApiStateTests(unittest.IsolatedAsyncioTestCase):
     @staticmethod
-    def _connection(job_status: str = "done"):
+    def _connection(job_status: str = "done", symbols: str = "600519.SH"):
         session = {
             "id": 12,
             "session_uuid": "6f0618c4-7921-41c5-80c1-259c38eb51f2",
-            "symbols": "600519.SH",
+            "symbols": symbols,
         }
 
         class Connection:
@@ -242,7 +242,9 @@ class ChatResumeApiStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 409)
 
     async def test_stopped_job_starts_new_trace_linked_to_source(self) -> None:
-        manager, job = self._connection("stopped")
+        manager, job = self._connection(
+            "stopped", " aapl ,AAPL,bad symbol!,600519.sh,600519.SH"
+        )
         state = {
             "source_job_id": job["job_id"],
             "source_trace_id": "trace-old",
@@ -283,6 +285,7 @@ class ChatResumeApiStateTests(unittest.IsolatedAsyncioTestCase):
             result = await resume_chat_job("job-resume-api-source", {"id": 7})
         self.assertEqual(result["trace_id"], "trace-new")
         self.assertEqual(result["resume"]["source_trace_id"], "trace-old")
+        self.assertEqual(start.call_args.args[1], ["AAPL", "600519.SH"])
         self.assertEqual(start.call_args.kwargs["resume_state"], state)
         insert.assert_called_once()
 

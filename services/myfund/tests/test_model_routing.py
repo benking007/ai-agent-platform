@@ -21,6 +21,7 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 sys.path.insert(0, str(ROOT))
 
 from app.agent_prompts import (  # noqa: E402
+    INVEST_SYSTEM_PROMPT,
     load_fin_data_index,
     load_hard_rules,
     resolve_ask_model,
@@ -45,6 +46,48 @@ def _resolve_prompt(role: str | None = None, persona: str | None = None) -> dict
 
 
 class AskModelResolveTest(unittest.TestCase):
+    def test_behavior_rules_come_from_hard_rules_only(self):
+        hard_rules = load_hard_rules()
+        runtime_prompt = resolve_system_prompt("invest")
+
+        for marker in (
+            "R1｜自选范围解析",
+            "R3｜持仓不等于自选",
+            "R4｜扫描筛选范围",
+            "R7｜不支持时坦白",
+            "R8｜给出替代问法",
+        ):
+            self.assertIn(marker, hard_rules)
+            self.assertIn(marker, runtime_prompt)
+            self.assertNotIn(marker, INVEST_SYSTEM_PROMPT)
+
+    def test_hard_rules_missing_or_empty_degrades_to_empty(self):
+        with tempfile.TemporaryDirectory(prefix="hard-rules-missing-") as temp_dir:
+            service_dir = Path(temp_dir)
+            with patch("app.agent_prompts.SERVICE_DIR", service_dir):
+                self.assertEqual(load_hard_rules(), "")
+                (service_dir / "HARD_RULES.md").write_text("\n", encoding="utf-8")
+                self.assertEqual(load_hard_rules(), "")
+
+    def test_hard_rules_are_prefixed_and_hot_reloaded(self):
+        with tempfile.TemporaryDirectory(prefix="hard-rules-reload-") as temp_dir:
+            service_dir = Path(temp_dir)
+            (service_dir / "AGENTS.invest.md").write_text(
+                "测试投资角色约束", encoding="utf-8"
+            )
+            rules_path = service_dir / "HARD_RULES.md"
+            rules_path.write_text("# 第一版规则", encoding="utf-8")
+
+            with patch("app.agent_prompts.SERVICE_DIR", service_dir):
+                first = resolve_system_prompt("invest", "测试人设")
+                self.assertTrue(first.startswith("# 第一版规则\n\n"))
+
+                rules_path.write_text("# 第二版规则", encoding="utf-8")
+                second = resolve_system_prompt("invest", "测试人设")
+
+            self.assertTrue(second.startswith("# 第二版规则\n\n"))
+            self.assertNotIn("# 第一版规则", second)
+
     def test_hard_rules_and_persona_scope(self):
         invest = _resolve_prompt("invest", "测试人设")
         self.assertIn("全局硬约束", invest["hard"])

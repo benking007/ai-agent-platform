@@ -4,10 +4,89 @@ from __future__ import annotations
 
 import unittest
 
-from app.asset_identity import get_asset_identity_resolver, resolve_asset_identity
+from app.asset_identity import (
+    get_asset_identity_resolver,
+    resolve_asset_identity,
+    validate_symbols,
+)
+from app.chat_schemas import ChatIn
 
 
 class AssetIdentityRuleTests(unittest.TestCase):
+    def test_validate_symbols_keeps_supported_formats_in_order(self) -> None:
+        symbols = validate_symbols(
+            [
+                " 600519 ",
+                "000001.sz",
+                "430047.BJ",
+                "000001.of",
+                "00700.HK",
+                "aapl",
+                "$brk.b",
+                "510300",
+                "000300.CSI",
+                "801010.si",
+                "sh688981",
+                "HK00700",
+            ]
+        )
+
+        self.assertEqual(
+            symbols,
+            [
+                "600519",
+                "000001.SZ",
+                "430047.BJ",
+                "000001.OF",
+                "00700.HK",
+                "AAPL",
+                "$BRK.B",
+                "510300",
+                "000300.CSI",
+                "801010.SI",
+                "SH688981",
+                "HK00700",
+            ],
+        )
+
+    def test_validate_symbols_drops_invalid_with_warning_and_deduplicates(self) -> None:
+        with self.assertLogs("app.asset_identity", level="WARNING") as captured:
+            symbols = validate_symbols(
+                [
+                    " aapl ",
+                    "AAPL",
+                    "600519.sh",
+                    "600519.SH",
+                    "bad symbol!",
+                    "600519.X",
+                    "代码：【600519】",
+                    "1234",
+                    "",
+                ]
+            )
+
+        self.assertEqual(symbols, ["AAPL", "600519.SH"])
+        self.assertEqual(len(captured.records), 5)
+        self.assertTrue(
+            all("invalid symbol dropped" in row.message for row in captured.records)
+        )
+
+    def test_chat_body_exposes_only_normalized_symbols(self) -> None:
+        with self.assertLogs("app.asset_identity", level="WARNING"):
+            body = ChatIn(
+                message="分析标的",
+                symbols=[
+                    " 600519.sh ",
+                    "600519.SH",
+                    "bad symbol!",
+                    "aapl",
+                    600519,
+                    None,
+                ],
+            )
+
+        self.assertEqual(body.symbols, ["600519.SH", "AAPL"])
+
     def test_a_share_exchange_segments(self) -> None:
         cases = {
             "569001": "XSHG",

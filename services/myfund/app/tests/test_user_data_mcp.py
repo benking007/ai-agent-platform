@@ -32,7 +32,7 @@ from app.agent_tools import (  # noqa: E402
     shutdown_ifund_mcp,
     shutdown_user_data_mcp,
 )
-from app.agent_prompts import INVEST_SYSTEM_PROMPT  # noqa: E402
+from app.agent_prompts import INVEST_SYSTEM_PROMPT, resolve_system_prompt
 
 PY = str(ROOT / ".venv" / "bin" / "python")
 if not Path(PY).is_file():
@@ -312,13 +312,16 @@ class TestUserDataMcpBridge(unittest.IsolatedAsyncioTestCase):
 
 
 class TestInvestPromptWatchlistRule(unittest.TestCase):
-    def test_prompt_mentions_watchlist_tools(self):
+    def test_watchlist_behavior_rule_has_one_runtime_source(self):
         self.assertNotIn("watchlist_funds", INVEST_SYSTEM_PROMPT)
         self.assertNotIn("watchlist_list", INVEST_SYSTEM_PROMPT)
         self.assertNotIn("watchlist_groups", INVEST_SYSTEM_PROMPT)
-        self.assertIn("我的自选", INVEST_SYSTEM_PROMPT)
-        self.assertIn("运行时实际挂载的只读自选清单能力", INVEST_SYSTEM_PROMPT)
-        self.assertIn("不要向用户索要已在自选里的清单", INVEST_SYSTEM_PROMPT)
+        self.assertNotIn("我的自选", INVEST_SYSTEM_PROMPT)
+
+        prompt = resolve_system_prompt("invest")
+        self.assertIn("R1｜自选范围解析", prompt)
+        self.assertIn("系统确定性注入的已解析范围", prompt)
+        self.assertIn("不要向用户索要已在清单里的标的", prompt)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ to an asset store.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import unicodedata
@@ -22,6 +23,8 @@ DEFAULT_IDENTITY_PATH = (
     Path(__file__).resolve().parent.parent / "asset_identity.v1.json"
 )
 IDENTITY_PATH_ENV = "MYFUND_ASSET_IDENTITY_PATH"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -678,3 +681,38 @@ def resolve_asset_identity(
         listing_type=listing_type,
         records=records,
     )
+
+
+def validate_symbols(symbols: Iterable[object] | None) -> list[str]:
+    """Return clean, unique symbols that match one complete identity rule.
+
+    Identity resolution deliberately supports extracting a code from prose. Chat
+    request fields are stricter: each list item itself must resolve, without that
+    extraction fallback. This is format validation only; it does not require a
+    catalog/database lookup and therefore keeps legacy symbols compatible.
+    """
+
+    if symbols is None:
+        return []
+    values: Iterable[object] = (symbols,) if isinstance(symbols, str) else symbols
+    resolver = get_asset_identity_resolver()
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        if not isinstance(raw, str):
+            logger.warning("invalid symbol dropped: %r", raw)
+            continue
+        symbol = unicodedata.normalize("NFKC", raw).strip().upper()
+        resolution = resolver.resolve(symbol)
+        if (
+            not symbol
+            or not resolution.resolved
+            or resolution.normalized_input.upper() != symbol
+        ):
+            logger.warning("invalid symbol dropped: %r", raw)
+            continue
+        if symbol in seen:
+            continue
+        seen.add(symbol)
+        normalized.append(symbol)
+    return normalized

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -30,7 +31,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app import config  # noqa: E402
 from app.agent_runtime import AgentEvent, AgentResult  # noqa: E402
 from app.chat import _extract_payload_from_log, _read_log_incremental  # noqa: E402
-from app.db import init_db  # noqa: E402
+from app.db import get_conn, init_db  # noqa: E402
 from app.main import app  # noqa: E402
 
 config.MYFUND_JOB_DATA_DIR = Path(_tmpdir)
@@ -89,6 +90,7 @@ class ChatP3ApiTest(unittest.TestCase):
                 json={"username": "p3_chat_user", "password": "pass1234"},
             )
         cls.headers = {"Authorization": f"Bearer {res.json()['token']}"}
+        cls.user_id = int(res.json()["id"])
 
     def _poll_done(self, job_id: str, timeout: float = 5.0) -> dict:
         deadline = time.time() + timeout
@@ -374,6 +376,85 @@ class ChatP3ApiTest(unittest.TestCase):
         self.assertEqual(available.status_code, 200, available.text)
         names = {item["name"] for item in available.json()["items"]}
         self.assertIn("data_fetcher", names)
+
+    def test_chat_normalizes_body_symbols_before_job_and_session_write(self):
+        captured = {}
+
+        def capture_start(_message, symbols, **_kwargs):
+            captured["symbols"] = symbols
+            return {
+                "job_id": f"myfund-dx-symbols-{time.time_ns()}",
+                "model": "flash",
+                "trace_id": "trace-symbols",
+            }
+
+        with (
+            self.assertLogs("app.asset_identity", level="WARNING"),
+            patch("app.chat.start_chat_job", side_effect=capture_start),
+        ):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={
+                    "message": "分析这些标的",
+                    "symbols": [
+                        " 600519.sh ",
+                        "600519.SH",
+                        "bad symbol!",
+                        "aapl",
+                    ],
+                },
+            )
+
+        self.assertEqual(created.status_code, 202, created.text)
+        self.assertEqual(captured["symbols"], ["600519.SH", "AAPL"])
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT symbols FROM chat_session WHERE session_uuid = ?",
+                (created.json()["session_id"],),
+            ).fetchone()
+        self.assertEqual(row["symbols"], "600519.SH,AAPL")
+
+    def test_continuation_normalizes_prior_symbols_for_explicit_dispatch(self):
+        session_uuid = str(uuid.uuid4())
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO chat_session "
+                "(user_id, session_uuid, job_id, message, symbols, status, name, "
+                "is_pinned, is_archived, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, datetime('now'))",
+                (
+                    self.user_id,
+                    session_uuid,
+                    None,
+                    "旧消息",
+                    " aapl ,AAPL,bad symbol!,600519.sh,600519.SH",
+                    "done",
+                    "旧会话",
+                ),
+            )
+
+        started = {
+            "job_id": f"myfund-dx-prior-{time.time_ns()}",
+            "model": "flash",
+            "trace_id": "trace-prior",
+        }
+        with (
+            self.assertLogs("app.asset_identity", level="WARNING"),
+            patch(
+                "app.subagent_dispatch.parse_explicit_subagent_requests",
+                return_value=[],
+            ) as parse,
+            patch("app.chat.start_chat_job", return_value=started),
+        ):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": "继续", "session_id": session_uuid},
+            )
+
+        self.assertEqual(created.status_code, 202, created.text)
+        self.assertEqual(parse.call_args.kwargs["symbols"], ["AAPL", "600519.SH"])
 
     def test_explicit_subagent_runs_before_main_agent_and_material_is_injected(self):
         order = []
