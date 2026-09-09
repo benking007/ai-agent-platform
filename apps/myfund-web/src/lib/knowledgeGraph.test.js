@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildKnowledgeGraphOption,
-  buildKnowledgeGraphSelectionActions,
+  buildKnowledgeGraphSelectionPatch,
   buildKnowledgeGraphVisualOption,
   filterGraphByQuery,
   filterKnowledgeGraphTypes,
@@ -254,20 +254,116 @@ describe('knowledge graph option', () => {
     assert.deepEqual(visualSeries.force, { friction: 0, layoutAnimation: false });
   });
 
-  it('builds light-weight selection actions instead of another option update', () => {
-    const nodes = [{ id: 10 }, { id: 20 }];
-    assert.deepEqual(buildKnowledgeGraphSelectionActions(nodes, 20), [
-      { type: 'downplay', seriesId: 'knowledge-graph', dataType: 'node' },
-      {
-        type: 'highlight',
-        seriesId: 'knowledge-graph',
-        dataType: 'node',
-        dataIndex: 1,
-      },
-    ]);
-    assert.deepEqual(buildKnowledgeGraphSelectionActions(nodes, null), [
-      { type: 'downplay', seriesId: 'knowledge-graph', dataType: 'node' },
-    ]);
+  it('highlights the selected node, direct neighbors, and incident links', () => {
+    const palette = readKnowledgeGraphPalette(fakeStyle());
+    const nodes = [
+      { id: 'a', name: 'Alpha', entity_type: 'stock' },
+      { id: 'b', name: 'Beta', entity_type: 'fund' },
+      { id: 'c', name: 'Gamma', entity_type: 'concept' },
+    ];
+    const links = [
+      { source_id: 'a', target_id: 'b', weight: 4 },
+      { source_id: 'b', target_id: 'c', weight: 2 },
+    ];
+    const series = buildKnowledgeGraphSelectionPatch({
+      nodes,
+      links,
+      selectedId: 'a',
+      palette,
+    }).series[0];
+
+    assert.deepEqual(series.data.map(({ id }) => id), ['a', 'b', 'c']);
+    assert.deepEqual(
+      series.links.map(({ source, target }) => [source, target]),
+      [['a', 'b'], ['b', 'c']],
+    );
+    assert.equal(series.data[0].itemStyle.opacity, 1);
+    assert.equal(series.data[1].itemStyle.opacity, 1);
+    assert.ok(series.data[2].itemStyle.opacity < 0.5);
+    assert.equal(series.data[0].itemStyle.borderColor, TOKENS['--primary']);
+    assert.equal(series.data[0].label.opacity, 1);
+    assert.ok(series.data[2].label.opacity < 0.5);
+    assert.equal(series.links[0].lineStyle.opacity, 1);
+    assert.ok(series.links[1].lineStyle.opacity < 0.5);
+    assert.equal(series.id, 'knowledge-graph');
+    assert.deepEqual(series.force, { friction: 0, layoutAnimation: false });
+    assert.equal(Object.hasOwn(series, 'layout'), false);
+    assert.equal(series.data.every(({ fixed }) => fixed === true), true);
+    assert.equal(series.data.some((node) => 'x' in node || 'y' in node), false);
+  });
+
+  it('restores every node, label, and link visual when selection is cleared', () => {
+    const palette = readKnowledgeGraphPalette(fakeStyle());
+    const series = buildKnowledgeGraphSelectionPatch({
+      nodes: [
+        { id: 'a', name: 'Alpha', entity_type: 'stock' },
+        { id: 'b', name: 'Beta', entity_type: 'fund', watchlisted: true },
+      ],
+      links: [{ source_id: 'a', target_id: 'b', weight: 4 }],
+      selectedId: null,
+      palette,
+    }).series[0];
+
+    assert.equal(series.data.every((node) => node.itemStyle.opacity === 1), true);
+    assert.equal(series.data.every((node) => node.label.show && node.label.opacity === 1), true);
+    assert.equal(series.data[0].itemStyle.borderColor, TOKENS['--card-bg']);
+    assert.equal(series.data[1].itemStyle.borderColor, TOKENS['--primary']);
+    assert.equal(series.links[0].lineStyle.color, TOKENS['--border']);
+    assert.equal(series.links[0].lineStyle.opacity, 0.7);
+  });
+
+  it('falls back to the unselected visual when selectedId is absent', () => {
+    const palette = readKnowledgeGraphPalette(fakeStyle());
+    const series = buildKnowledgeGraphSelectionPatch({
+      nodes: [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }],
+      links: [{ source_id: 'a', target_id: 'b' }],
+      selectedId: 'missing',
+      palette,
+    }).series[0];
+
+    assert.equal(series.data.every((node) => node.itemStyle.opacity === 1), true);
+    assert.equal(series.data.every((node) => node.label.opacity === 1), true);
+    assert.equal(series.links[0].lineStyle.opacity, 0.7);
+  });
+
+  it('handles an empty topology without retaining a selection', () => {
+    const palette = readKnowledgeGraphPalette(fakeStyle());
+    const series = buildKnowledgeGraphSelectionPatch({
+      nodes: [],
+      links: [],
+      selectedId: 'missing',
+      palette,
+    }).series[0];
+
+    assert.deepEqual(series.data, []);
+    assert.deepEqual(series.links, []);
+  });
+
+  it('resolves unique name endpoints and ignores endpoints that cannot be matched', () => {
+    const palette = readKnowledgeGraphPalette(fakeStyle());
+    const series = buildKnowledgeGraphSelectionPatch({
+      nodes: [
+        { id: 'a', name: 'Alpha' },
+        { id: 'b', name: 'Beta' },
+        { id: 'c', name: 'Gamma' },
+      ],
+      links: [
+        { source: 'Alpha', target: 'Beta' },
+        { source: 'missing', target: 'Gamma' },
+      ],
+      selectedId: 'a',
+      palette,
+    }).series[0];
+
+    assert.equal(series.data[0].itemStyle.opacity, 1);
+    assert.equal(series.data[1].itemStyle.opacity, 1);
+    assert.ok(series.data[2].itemStyle.opacity < 0.5);
+    assert.equal(series.links[0].lineStyle.opacity, 1);
+    assert.ok(series.links[1].lineStyle.opacity < 0.5);
+    assert.deepEqual(
+      series.links.map(({ source, target }) => [source, target]),
+      [['Alpha', 'Beta'], ['missing', 'Gamma']],
+    );
   });
 
   it('escapes node names in HTML tooltips', () => {

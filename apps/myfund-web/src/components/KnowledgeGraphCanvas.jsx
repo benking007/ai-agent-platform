@@ -5,7 +5,7 @@ import { TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import {
   buildKnowledgeGraphOption,
-  buildKnowledgeGraphSelectionActions,
+  buildKnowledgeGraphSelectionPatch,
   buildKnowledgeGraphVisualOption,
   KNOWLEDGE_GRAPH_SERIES_ID,
   readKnowledgeGraphPalette,
@@ -42,6 +42,7 @@ export default function KnowledgeGraphCanvas({
   const onSelectRef = useRef(onSelectNode);
   const selectedRef = useRef(selectedId);
   const visualContextRef = useRef(null);
+  const syncedSelectionRef = useRef(undefined);
   onSelectRef.current = onSelectNode;
   selectedRef.current = selectedId;
 
@@ -49,9 +50,20 @@ export default function KnowledgeGraphCanvas({
     getComputedStyle(document.documentElement),
   );
 
-  const syncSelection = (chart) => {
-    buildKnowledgeGraphSelectionActions(nodes, selectedRef.current)
-      .forEach((action) => chart.dispatchAction(action, { silent: true }));
+  const syncSelection = (chart, { force = false, palette } = {}) => {
+    const selectionKey = selectedRef.current == null
+      ? null
+      : String(selectedRef.current);
+    if (!force && syncedSelectionRef.current === selectionKey) return;
+    const selectionPalette = palette || readPalette();
+    preserveCurrentPositions(chart);
+    chart.setOption(buildKnowledgeGraphSelectionPatch({
+      nodes,
+      links,
+      selectedId: selectedRef.current,
+      palette: selectionPalette,
+    }), { notMerge: false, lazyUpdate: false });
+    syncedSelectionRef.current = selectionKey;
   };
 
   useEffect(() => {
@@ -123,7 +135,7 @@ export default function KnowledgeGraphCanvas({
       lazyUpdate: false,
     });
     visualContextRef.current = { t, theme };
-    syncSelection(chart);
+    syncSelection(chart, { force: true, palette });
   }, [links, nodes]);
 
   useEffect(() => {
@@ -137,7 +149,7 @@ export default function KnowledgeGraphCanvas({
       lazyUpdate: false,
     });
     visualContextRef.current = { t, theme };
-    syncSelection(chart);
+    syncSelection(chart, { force: true, palette });
   }, [t, theme]);
 
   useEffect(() => {

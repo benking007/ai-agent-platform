@@ -12,6 +12,10 @@ export const KNOWLEDGE_GRAPH_CATEGORIES = [
 
 export const KNOWLEDGE_GRAPH_SERIES_ID = 'knowledge-graph';
 
+const DEFAULT_LINK_OPACITY = 0.7;
+const MUTED_NODE_OPACITY = 0.18;
+const MUTED_LINK_OPACITY = 0.08;
+
 const CATEGORY_INDEX = new Map(
   KNOWLEDGE_GRAPH_CATEGORIES.map((type, index) => [type, index]),
 );
@@ -293,7 +297,7 @@ function buildGraphLinks(links) {
 
 function buildSeriesVisual(palette) {
   return {
-    lineStyle: { color: palette.border, opacity: 0.7 },
+    lineStyle: { color: palette.border, opacity: DEFAULT_LINK_OPACITY },
     emphasis: {
       focus: 'adjacency',
       blurScope: 'series',
@@ -334,27 +338,95 @@ export function buildKnowledgeGraphVisualOption({
   };
 }
 
-/** High/down actions update ECharts element states without running its layout pipeline. */
-export function buildKnowledgeGraphSelectionActions(nodes = [], selectedId = null) {
-  const actions = [{
-    type: 'downplay',
-    seriesId: KNOWLEDGE_GRAPH_SERIES_ID,
-    dataType: 'node',
-  }];
-  if (selectedId == null) return actions;
-  const selectedKey = String(selectedId);
-  const dataIndex = nodes.findIndex((node, index) => (
-    knowledgeNodeId(node, index) === selectedKey
-  ));
-  if (dataIndex >= 0) {
-    actions.push({
-      type: 'highlight',
-      seriesId: KNOWLEDGE_GRAPH_SERIES_ID,
-      dataType: 'node',
-      dataIndex,
-    });
-  }
-  return actions;
+function buildEndpointNodeResolver(graphNodes) {
+  const nodeIds = new Set(graphNodes.map(({ id }) => id));
+  const nodeIdByName = new Map();
+  graphNodes.forEach(({ id, name }) => {
+    if (!nodeIdByName.has(name)) {
+      nodeIdByName.set(name, id);
+    } else if (nodeIdByName.get(name) !== id) {
+      nodeIdByName.set(name, null);
+    }
+  });
+
+  return (endpoint) => {
+    const key = String(endpoint ?? '');
+    if (nodeIds.has(key)) return key;
+    return nodeIdByName.get(key) ?? null;
+  };
+}
+
+/**
+ * Build a deterministic selection visual patch without relying on ECharts'
+ * hover-only adjacency state. Data and links retain the rendered topology's
+ * exact order so the merge cannot remap graph elements.
+ */
+export function buildKnowledgeGraphSelectionPatch({
+  nodes = [],
+  links = [],
+  selectedId = null,
+  palette,
+}) {
+  const graphNodes = buildGraphNodes(asArray(nodes), palette, true);
+  const graphLinks = buildGraphLinks(asArray(links));
+  const selectedKey = selectedId == null ? null : String(selectedId);
+  const hasSelection = selectedKey != null
+    && graphNodes.some(({ id }) => id === selectedKey);
+  const highlightedNodeIds = new Set(hasSelection ? [selectedKey] : []);
+  const resolveEndpointNodeId = buildEndpointNodeResolver(graphNodes);
+  const highlightedLinks = graphLinks.map((link) => {
+    const sourceId = resolveEndpointNodeId(link.source);
+    const targetId = resolveEndpointNodeId(link.target);
+    const highlighted = hasSelection
+      && sourceId != null
+      && targetId != null
+      && (sourceId === selectedKey || targetId === selectedKey);
+    if (highlighted) {
+      highlightedNodeIds.add(sourceId);
+      highlightedNodeIds.add(targetId);
+    }
+    return highlighted;
+  });
+
+  return {
+    series: [{
+      id: KNOWLEDGE_GRAPH_SERIES_ID,
+      data: graphNodes.map((node) => {
+        const highlighted = !hasSelection || highlightedNodeIds.has(node.id);
+        const selected = hasSelection && node.id === selectedKey;
+        return {
+          ...node,
+          itemStyle: {
+            ...node.itemStyle,
+            borderColor: selected ? palette.primary : node.itemStyle.borderColor,
+            borderWidth: selected ? 4 : node.itemStyle.borderWidth,
+            opacity: highlighted ? 1 : MUTED_NODE_OPACITY,
+          },
+          label: {
+            ...node.label,
+            show: true,
+            opacity: highlighted ? 1 : MUTED_NODE_OPACITY,
+          },
+        };
+      }),
+      links: graphLinks.map((link, index) => ({
+        ...link,
+        lineStyle: {
+          ...link.lineStyle,
+          color: hasSelection && highlightedLinks[index]
+            ? palette.primary
+            : palette.border,
+          opacity: !hasSelection
+            ? DEFAULT_LINK_OPACITY
+            : (highlightedLinks[index] ? 1 : MUTED_LINK_OPACITY),
+        },
+      })),
+      force: { friction: 0, layoutAnimation: false },
+      animation: false,
+      animationDuration: 0,
+      animationDurationUpdate: 0,
+    }],
+  };
 }
 
 /** Pure ECharts option builder, kept DOM-free so node --test can exercise it. */
