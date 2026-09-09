@@ -84,6 +84,49 @@ export function collectMessageIds(turns, selectedIndexes) {
   return ids;
 }
 
+/** GET /chat/sessions/:id 的 messages；失败方应回退本地列表。 */
+export function sessionMessagesOf(payload) {
+  if (Array.isArray(payload)) {
+    return payload.filter((message) => message && typeof message === 'object');
+  }
+  if (!payload || typeof payload !== 'object') return [];
+  const list = payload.messages;
+  return Array.isArray(list) ? list.filter((message) => message && typeof message === 'object') : [];
+}
+
+/**
+ * 将本地已选轮次（index 从 1 起）按序号对齐到服务端轮次：freshTurns[index - 1]。
+ * 服务端轮数不足时 missing=true；对齐轮无 id 时 messageIds 为空。
+ */
+export function alignTurnsToServer(freshTurns, selectedIndexes) {
+  const seen = new Set();
+  const selected = [];
+  (Array.isArray(selectedIndexes) ? selectedIndexes : []).forEach((value) => {
+    const index = Number(value);
+    if (!Number.isInteger(index) || index < 1 || seen.has(index)) return;
+    seen.add(index);
+    selected.push(index);
+  });
+  const turns = Array.isArray(freshTurns) ? freshTurns : [];
+  const aligned = [];
+  let missing = false;
+  selected.forEach((index) => {
+    const turn = turns[index - 1];
+    if (!turn) {
+      missing = true;
+      return;
+    }
+    aligned.push(turn);
+  });
+  const messageIds = [];
+  aligned.forEach((turn) => {
+    (turn?.messageIds || []).forEach((id) => {
+      if (id && !messageIds.includes(id)) messageIds.push(id);
+    });
+  });
+  return { aligned, missing, messageIds };
+}
+
 export function buildShareUrl(token, origin = '') {
   const value = String(token || '').trim();
   if (!value) return '';

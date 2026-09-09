@@ -4,12 +4,14 @@ import { readFileSync } from 'node:fs';
 import { dictionaries } from './i18n.js';
 import {
   SHARE_SUMMARY_MAX,
+  alignTurnsToServer,
   buildShareUrl,
   collectMessageIds,
   copyTextToClipboard,
   groupMessagesIntoTurns,
   isShareActive,
   normalizeShareList,
+  sessionMessagesOf,
   shareUrlFromCreateResult,
   summarizeTurn,
 } from './shareLogic.js';
@@ -95,6 +97,58 @@ describe('summarizeTurn / collectMessageIds', () => {
   });
 });
 
+describe('alignTurnsToServer', () => {
+  it('maps selected local indexes onto server turns and collects ids', () => {
+    const localWithoutIds = groupMessagesIntoTurns([
+      { role: 'user', content: 'A' },
+      { role: 'assistant', content: 'a' },
+      { role: 'user', content: 'B' },
+      { role: 'assistant', content: 'b' },
+    ]);
+    assert.deepEqual(collectMessageIds(localWithoutIds, [1, 2]), []);
+
+    const serverTurns = groupMessagesIntoTurns([
+      { id: 'u1', role: 'user', content: 'A' },
+      { id: 'a1', role: 'assistant', content: 'a' },
+      { id: 'u2', role: 'user', content: 'B' },
+      { id: 'a2', role: 'assistant', content: 'b' },
+    ]);
+    const second = alignTurnsToServer(serverTurns, [2]);
+    assert.equal(second.missing, false);
+    assert.equal(second.aligned[0].index, 2);
+    assert.deepEqual(second.messageIds, ['u2', 'a2']);
+    assert.deepEqual(alignTurnsToServer(serverTurns, [1, 2]).messageIds, ['u1', 'a1', 'u2', 'a2']);
+  });
+
+  it('marks missing when the server has fewer turns than a selected index', () => {
+    const serverTurns = groupMessagesIntoTurns([
+      { id: 'u1', role: 'user', content: 'A' },
+      { id: 'a1', role: 'assistant', content: 'a' },
+    ]);
+    const aligned = alignTurnsToServer(serverTurns, [1, 2]);
+    assert.equal(aligned.missing, true);
+    assert.deepEqual(aligned.messageIds, ['u1', 'a1']);
+  });
+
+  it('returns empty ids when server turns exist but still lack ids', () => {
+    const serverTurns = groupMessagesIntoTurns([
+      { role: 'user', content: 'A' },
+      { role: 'assistant', content: 'a' },
+    ]);
+    const aligned = alignTurnsToServer(serverTurns, [1]);
+    assert.equal(aligned.missing, false);
+    assert.deepEqual(aligned.messageIds, []);
+  });
+
+  it('reads messages from a session payload and ignores empty/invalid ones', () => {
+    assert.deepEqual(sessionMessagesOf(null), []);
+    assert.deepEqual(sessionMessagesOf({ messages: null }), []);
+    assert.deepEqual(sessionMessagesOf({ messages: [{ id: 9, role: 'user', content: 'A' }, null] }), [
+      { id: 9, role: 'user', content: 'A' },
+    ]);
+  });
+});
+
 describe('share url and list helpers', () => {
   it('builds the public share url from token or backend path', () => {
     assert.equal(buildShareUrl('abc', 'https://myfund.example'), 'https://myfund.example/share/abc');
@@ -153,6 +207,10 @@ describe('share UI wiring', () => {
     assert.match(shareDialog, /step === 'confirm'/);
     assert.match(shareDialog, /step === 'done'/);
     assert.match(shareDialog, /sharesApi\.create/);
+    assert.match(shareDialog, /chatApi\.session/);
+    assert.match(shareDialog, /alignTurnsToServer/);
+    assert.match(dictionaries.zh['chat.share.missingIds'], /仍在同步/);
+    assert.match(dictionaries.en['chat.share.missingIds'], /still syncing/i);
     assert.match(settings, /settings.shares/);
     assert.match(settings, /<ConfirmDialog/);
     assert.match(settings, /sharesApi\.close/);

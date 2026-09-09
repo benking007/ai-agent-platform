@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { sharesApi } from '../api/client.js';
+import { chatApi, sharesApi } from '../api/client.js';
 import { formatUserTime, resolveUserTimezone } from '../lib/time.js';
 import { useTranslation } from '../lib/i18n.js';
 import {
-  collectMessageIds,
+  alignTurnsToServer,
   copyTextToClipboard,
   groupMessagesIntoTurns,
+  sessionMessagesOf,
   shareUrlFromCreateResult,
 } from '../lib/shareLogic.js';
 
@@ -67,18 +68,28 @@ export default function ShareDialog({
   };
 
   const createAndCopy = async () => {
-    const messageIds = collectMessageIds(turns, selected);
     if (!sessionId) {
       setError(t('chat.share.missingSession'));
-      return;
-    }
-    if (!messageIds.length) {
-      setError(t('chat.share.missingIds'));
       return;
     }
     setBusy(true);
     setError('');
     try {
+      let freshMessages = messages;
+      try {
+        const fresh = await chatApi.session(sessionId);
+        const fromServer = sessionMessagesOf(fresh);
+        if (fromServer.length) freshMessages = fromServer;
+      } catch {
+        // 会话拉取失败则回退本地消息
+      }
+      const freshTurns = groupMessagesIntoTurns(freshMessages);
+      const aligned = alignTurnsToServer(freshTurns, selected);
+      const messageIds = aligned.messageIds;
+      if (aligned.missing || !messageIds.length) {
+        setError(t('chat.share.missingIds'));
+        return;
+      }
       const result = await sharesApi.create({
         session_id: sessionId,
         message_ids: messageIds,
