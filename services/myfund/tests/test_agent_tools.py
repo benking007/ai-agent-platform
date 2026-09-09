@@ -77,13 +77,14 @@ EXPECTED_STATIC_TOOL_KEYS = (
     "read_skill",
     "data_index_search",
     "stock_screen",
+    "factor_screen",
     "fin_data_catalog",
     "fin_data_query",
     "web_search",
     "web_fetch",
 )
 EXPECTED_STATIC_CONTRACT_SHA256 = (
-    "edab6a8f7ec843d30e44808f0b04ec87b096b8aca3176c65ebfecf0414db7d36"
+    "75903cb6f8df849fd30211977c2edbab5ae6494d41eba1ae11eaca79b6fb8807"
 )
 
 

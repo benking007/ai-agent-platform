@@ -30,10 +30,22 @@ _BROAD_FACTOR_RESEARCH_RE = re.compile(
     r"行业|同业|持仓|组合|配置|技术面|压力测试|归因",
     re.IGNORECASE,
 )
+_BROAD_SCREENING_RE = re.compile(
+    r"筛选|扫描|选股|输出(?:列表|名单)|所有(?:企业|公司|股票|个股|标的)|"
+    r"全市场|符合条件(?:的)?(?:名单|列表|企业|公司|股票|个股|标的)|"
+    r"帮我(?:找出|筛出|选出)|(?:股票|个股|标的|候选|自选)池|组合",
+    re.IGNORECASE,
+)
 _ENGLISH_INTENT_KEYWORD_RE = re.compile(
     r"[a-z][a-z0-9]*(?:[._+-][a-z0-9]+)*", re.IGNORECASE | re.ASCII
 )
 _FACTOR_HINT_MARKERS = ("【#因子路由提示】", "【因子建议】")
+_INTENT_KEYWORD_OVERRIDES = {
+    # “支撑/阻力”在政策、业绩和一般技术分析语境中都很常见，不能单独等同 RSRS。
+    "rsrs": ("趋势强度",),
+    # 原始经营现金流数值不等同增速因子；保留明确的同比/增速问法。
+    "yoy_ocf": ("经营现金流增速", "现金流同比", "现金流增速"),
+}
 
 
 class FactorCatalogError(ValueError):
@@ -246,7 +258,11 @@ def detect_factor_intent(
     for catalog_index, item in enumerate(source_catalog):
         if not item.get("enabled"):
             continue
-        for raw_keyword in item.get("intent_keywords") or []:
+        factor_key = str(item.get("factor_key") or "").casefold()
+        intent_keywords = _INTENT_KEYWORD_OVERRIDES.get(
+            factor_key, item.get("intent_keywords") or []
+        )
+        for raw_keyword in intent_keywords:
             keyword = str(raw_keyword).strip()
             if not keyword:
                 continue
@@ -309,6 +325,8 @@ def inject_factor_tool_hint(
     if any(marker in str(message or "") for marker in _FACTOR_HINT_MARKERS):
         return message
     source_message = message if routing_message is None else routing_message
+    if _BROAD_SCREENING_RE.search(str(source_message or "")):
+        return message
     mentions = extract_factor_mentions(source_message)
     if not mentions:
         intents = detect_factor_intent(source_message)

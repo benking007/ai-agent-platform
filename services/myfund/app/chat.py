@@ -1906,7 +1906,9 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
             session_uuid,
             stored_message,
         )
-    prompt_message = inject_factor_tool_hint(prompt_message)
+    prompt_message = inject_factor_tool_hint(
+        prompt_message, routing_message=stored_message
+    )
     if mode_extra:
         prompt_message = f"{prompt_message}{mode_extra}"
     chat_model = resolve_effective_model(

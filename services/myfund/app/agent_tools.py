@@ -107,6 +107,7 @@ from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
 from .asset_registry import get_asset_registry
 from .db import get_conn
 from .factor_insight import build_factor_insight
+from .factor_screen_tool import build_factor_screen
 from .fin_data_catalog import (
     catalog_runtime_metadata as _fin_data_catalog_runtime_metadata,
 )
@@ -2191,6 +2192,10 @@ async def _h_stock_screen(args: dict) -> str:
     return "\n".join(lines)
 
 
+async def _h_factor_screen(args: dict) -> str:
+    return await build_factor_screen(args, fetcher=_fin_get)
+
+
 async def _h_web_search(args: dict) -> str:
     handler = resolve_facade_dependency(
         f"{__package__}.agent_tools",
@@ -2914,6 +2919,56 @@ _reg(
     ),
     _h_stock_screen,
     "🔎",
+)
+_reg(
+    "factor_screen",
+    "A 股本地数值因子全市场选股/排序（供 harness 调用，非独立入口）：factor_screen "
+    "按因子值或横截面分位排序，数据为 T+1，支持现金流、估值及 alpha 技术类因子；"
+    "stock_screen 则按形态、主题或 42 个预设策略走实时条件选股通道。全市场筛选可用 "
+    "factor_screen 按数值因子排序，或 stock_screen 按形态主题；不要用 watchlist 代替全市场。"
+    "结果只展示排序后的候选，不返回全市场长表。",
+    _schema(
+        {
+            "query": {
+                "type": "string",
+                "minLength": 1,
+                "description": "单因子选股意图，如 现金流增速前20名、现金流市值比最高的30只",
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "default": 30,
+                "description": "最多返回候选数，默认 30，上限 100",
+            },
+            "trade_date": {
+                "type": "string",
+                "pattern": "^[0-9]{8}$",
+                "description": "可选交易日 YYYYMMDD；缺省请求当日并由数据服务回退最近交易日",
+            },
+            "direction": {
+                "type": "string",
+                "enum": ["asc", "desc"],
+                "default": "desc",
+                "description": "按市场分位排序方向，默认 desc",
+            },
+            "pct_min": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "可选市场分位下限（含），0-1",
+            },
+            "pct_max": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "可选市场分位上限（含），0-1",
+            },
+        },
+        ["query"],
+    ),
+    _h_factor_screen,
+    "🧮",
 )
 _reg(
     "fin_data_catalog",

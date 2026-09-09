@@ -483,6 +483,43 @@ class FactorRoutingTests(unittest.IsolatedAsyncioTestCase):
             ["yoy_roe", "ocf_to_market"],
         )
 
+    def test_broad_screening_does_not_inject_single_target_factor_hint(self):
+        message = (
+            "筛选现金奶牛企业：最近3年OCF/净利润>0.8、净利润正增长、"
+            "季度现金流同比为正，利润有真金白银支撑，输出列表"
+        )
+        self.assertEqual(inject_factor_tool_hint(message), message)
+
+    def test_single_target_factor_requests_still_receive_hints(self):
+        rsrs_hint = inject_factor_tool_hint("#RSRS 现在什么信号")
+        self.assertIn("【#因子路由提示】", rsrs_hint)
+        self.assertIn("factor_insight", rsrs_hint)
+        self.assertIn("#RSRS→rsrs", rsrs_hint)
+
+        cashflow_hint = inject_factor_tool_hint("XX股 现金流增速")
+        self.assertIn("【因子建议】", cashflow_hint)
+        self.assertIn("#现金流增速→yoy_ocf", cashflow_hint)
+        self.assertIn("factor_insight", cashflow_hint)
+
+    def test_rsrs_implicit_intent_ignores_ambiguous_support_language(self):
+        for message in ("支撑位在哪", "政策支撑", "上方阻力在哪"):
+            with self.subTest(message=message):
+                self.assertEqual(detect_factor_intent(message), [])
+                self.assertEqual(inject_factor_tool_hint(message), message)
+        self.assertEqual(
+            [item["factor_key"] for item in detect_factor_intent("趋势强度怎么样")],
+            ["rsrs"],
+        )
+
+    def test_cashflow_growth_intent_requires_growth_or_yoy_semantics(self):
+        self.assertEqual(detect_factor_intent("XX股经营现金流是多少"), [])
+        for message in ("XX股经营现金流增速", "XX股现金流同比"):
+            with self.subTest(message=message):
+                self.assertEqual(
+                    [item["factor_key"] for item in detect_factor_intent(message)],
+                    ["yoy_ocf"],
+                )
+
     def test_hashtag_mentions_map_without_prefix_collision(self):
         mentions = extract_factor_mentions("分析茅台 #PEG5Y因子 #EP因子")
         self.assertEqual(
