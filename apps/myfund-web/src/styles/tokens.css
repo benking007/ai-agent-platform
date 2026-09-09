@@ -75,9 +75,11 @@
 
   /* 布局尺寸 */
   --sidebar-w: 288px;
+  --sidebar-rail-w: 64px; /* 桌面折叠窄条，与 SIDEBAR_RAIL_W 对齐 */
+  --sidebar-resize-w: 6px; /* .sidebar-resize 占位 */
   --gap: 16px;
   --page-max-width: 1200px; /* 主内容居中；AppShell/main 本身不设 max-width（chat 需撑满） */
-  --sheet-bottom-offset: 0px; /* 底部 sheet 与视口底边距，子类可覆盖 */
+  --sheet-bottom-offset: 0px; /* 历史变量；通用弹窗已垂直居中，child-result 用 --child-result-sheet-bottom-offset */
 
   /* 字体 */
   --font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
@@ -302,7 +304,8 @@ a:hover {
   margin-bottom: 6px;
 }
 
-/* 遮罩 + 底部 sheet 模态（与 .child-result-overlay / .child-result-modal 对齐） */
+/* 遮罩全屏 + 卡片垂直居中；水平居中于 .app-main（见下方 padding-left）
+   child-result 仍走底部 sheet，由 .child-result-* 专属规则隔离 */
 @keyframes modal-overlay-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -314,13 +317,25 @@ a:hover {
 }
 
 @keyframes modal-sheet-in {
-  from { transform: translateY(calc(100% + 2px)); }
-  to { transform: none; }
+  from {
+    opacity: 0;
+    transform: translateY(48px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 @keyframes modal-sheet-out {
-  from { transform: none; }
-  to { transform: translateY(calc(100% + 2px)); }
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(48px);
+  }
 }
 
 .modal-overlay {
@@ -328,21 +343,36 @@ a:hover {
   inset: 0;
   z-index: 120;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: center;
   overflow: hidden;
-  padding: 0 16px var(--sheet-bottom-offset, 0px);
+  padding: 16px;
   background: rgba(15, 23, 42, 0.24);
   -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   animation: modal-overlay-in 240ms ease-out both;
 }
 
+/* 桌面展开：遮罩仍铺满视口，content box 左移侧栏+手柄，flex 居中 = 右侧面板中心 */
+.app-shell:not(.is-sidebar-collapsed):not(.is-mobile) .modal-overlay:not(.child-result-overlay) {
+  padding-left: calc(var(--sidebar-w, 0px) + var(--sidebar-resize-w, 6px) + 16px);
+}
+
+/* 桌面折叠：窄条 64px 仍占位，--sidebar-w 仍是展开宽度，不能直接用 */
+.app-shell.is-sidebar-collapsed:not(.is-mobile) .modal-overlay:not(.child-result-overlay) {
+  padding-left: calc(var(--sidebar-rail-w, 64px) + 16px);
+}
+
+/* 移动端侧栏 display:none / fixed 抽屉，不占位；Account 等无 AppShell 页也不偏移 */
+.app-shell.is-mobile .modal-overlay:not(.child-result-overlay) {
+  padding-left: 16px;
+}
+
 .modal-card {
   background: var(--card-bg);
   border: 1px solid var(--border);
   border-radius: 20px;
-  box-shadow: 0 -18px 48px rgba(15, 23, 42, 0.2);
+  box-shadow: 0 16px 48px rgba(15, 23, 42, 0.18);
   width: min(880px, 100%);
   max-width: 100%;
   min-width: 0;
@@ -350,8 +380,8 @@ a:hover {
   padding: 40px 44px 36px;
   max-height: min(72%, 720px);
   overflow: auto;
-  transform: translateY(calc(100% + 2px));
-  animation: modal-sheet-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform: translateY(48px);
+  animation: modal-sheet-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* child-result 自管 is-ready / is-closing，避免基座入场动画抢跑 */
@@ -386,8 +416,9 @@ a:hover {
 }
 
 @media (max-width: 699px) {
-  .modal-overlay {
-    padding: 0 8px var(--sheet-bottom-offset, 0px);
+  .modal-overlay:not(.child-result-overlay),
+  .app-shell.is-mobile .modal-overlay:not(.child-result-overlay) {
+    padding: 8px;
   }
 
   .modal-card {

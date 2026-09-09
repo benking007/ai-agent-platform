@@ -3136,9 +3136,6 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   .chat-factor-command-menu {
     max-height: min(380px, 52vh);
   }
-  .factor-picker-overlay {
-    padding: 0 8px var(--sheet-bottom-offset, 0px);
-  }
   .factor-picker-modal {
     width: 100%;
     max-height: min(72%, 720px);
