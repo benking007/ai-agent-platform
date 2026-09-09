@@ -21,6 +21,8 @@ import ChildResultCards from './ChildResultCards.jsx';
 import SubagentStatusCards from './SubagentStatusCards.jsx';
 import CommandBar from './CommandBar.jsx';
 import ComposerMenus from './ComposerMenus.jsx';
+import ShareDialog from './ShareDialog.jsx';
+import { copyTextToClipboard } from '../lib/shareLogic.js';
 import { friendlyArtifactErrorKey } from '../lib/artifactsLayout.js';
 import { formatUserTime, resolveUserTimezone } from '../lib/time.js';
 import { translate, useTranslation } from '../lib/i18n.js';
@@ -658,6 +660,60 @@ function CopyIcon() {
   );
 }
 
+function ShareIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="12.2" cy="3.6" r="1.6" stroke="currentColor" strokeWidth="1.4" />
+      <circle cx="12.2" cy="12.4" r="1.6" stroke="currentColor" strokeWidth="1.4" />
+      <circle cx="3.8" cy="8" r="1.6" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M5.3 7.3l5.2-2.6M5.3 8.7l5.2 2.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M3.5 8.2l3 3.1 6-6.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function MessageShareActions({ content, onShare }) {
+  const { t } = useTranslation();
+  const [copied, setCopied] = useState(false);
+
+  const copy = async () => {
+    const ok = await copyTextToClipboard(content);
+    if (!ok) return;
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div className="msg-share-actions">
+      <button
+        type="button"
+        className="proposal-icon-btn"
+        onClick={copy}
+        title={copied ? t('chat.share.copiedDone') : t('chat.share.copy')}
+        aria-label={copied ? t('chat.copied') : t('chat.share.copy')}
+      >
+        {copied ? <CheckIcon /> : <CopyIcon />}
+      </button>
+      <button
+        type="button"
+        className="proposal-icon-btn"
+        onClick={onShare}
+        title={t('chat.share.share')}
+        aria-label={t('chat.share.share')}
+      >
+        <ShareIcon />
+      </button>
+    </div>
+  );
+}
+
 function CardGlyph() {
   return (
     <span className="proposal-card-glyph" aria-hidden="true">
@@ -1147,6 +1203,7 @@ export default function ChatStream({
   const userCardRefs = useRef(new Map());
   const [expandedUserIndex, setExpandedUserIndex] = useState(null);
   const [currentTurnPinned, setCurrentTurnPinned] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const currentUserIndex = getCurrentUserMessageIndex(messages);
 
   const updateAutoFollow = useCallback((list) => {
@@ -1287,6 +1344,12 @@ export default function ChatStream({
                     </ReactMarkdown>
                   </div>
                 )}
+                {m.content ? (
+                  <MessageShareActions
+                    content={m.content}
+                    onShare={() => setShareOpen(true)}
+                  />
+                ) : null}
                 {(() => {
                   const clar = extractAskUser(m);
                   const answered = isAskUserAnswered(m, messages.slice(i + 1));
@@ -1363,6 +1426,12 @@ export default function ChatStream({
           </div>
         </div>
       )}
+      <ShareDialog
+        open={shareOpen}
+        messages={messages}
+        sessionId={sessionId}
+        onClose={() => setShareOpen(false)}
+      />
     </div>
   );
 }

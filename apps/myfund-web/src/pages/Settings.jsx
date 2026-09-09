@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import AppShell from '../components/AppShell.jsx';
-import { channelsApi, readCachedUser, userApi } from '../api/client.js';
+import ConfirmDialog from '../components/ConfirmDialog.jsx';
+import { channelsApi, readCachedUser, sharesApi, userApi } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
+import { isShareActive, normalizeShareList } from '../lib/shareLogic.js';
+import { formatUserTime, resolveUserTimezone } from '../lib/time.js';
 import {
   FEISHU_OAUTH_HINT,
   QQ_CREDENTIAL_HINT,
@@ -43,6 +46,7 @@ import '../styles/notifications.css';
 const TABS = [
   { id: 'notifications', labelKey: 'settings.notifications' },
   { id: 'persona', labelKey: 'settings.persona' },
+  { id: 'shares', labelKey: 'settings.shares' },
 ];
 
 function personaFromUser(user) {
@@ -452,7 +456,7 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
 }
 
 export default function Settings() {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [tab, setTab] = useState('notifications');
   const [persona, setPersona] = useState(() => personaFromUser(readCachedUser()));
   const [personaLoading, setPersonaLoading] = useState(false);
@@ -473,6 +477,10 @@ export default function Settings() {
   const [bindState, setBindState] = useState({ status: '', qr_url: '', qr_data_url: '', session: '', error: '', channelId: null, displayName: '' });
   const [feishuQr, setFeishuQr] = useState({ authorize_url: '', qr_data_url: '', redirect_uri: '', status: '' });
   const [feishuPoll, setFeishuPoll] = useState({ channelId: null, status: '' });
+  const [shares, setShares] = useState([]);
+  const [sharesLoading, setSharesLoading] = useState(false);
+  const [sharesError, setSharesError] = useState('');
+  const [closingShare, setClosingShare] = useState(null);
 
   const showToast = (text) => {
     setToast(text);
@@ -496,6 +504,24 @@ export default function Settings() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const loadShares = useCallback(async () => {
+    setSharesLoading(true);
+    try {
+      const data = await sharesApi.list();
+      setShares(normalizeShareList(data));
+      setSharesError('');
+    } catch (err) {
+      setShares([]);
+      setSharesError(apiErrorText(err, t('settings.sharesLoadFailed')));
+    } finally {
+      setSharesLoading(false);
+    }
+  }, [t]);
+
+  useEffect(() => {
+    if (tab === 'shares') loadShares();
+  }, [tab, loadShares]);
 
   useEffect(() => {
     let cancelled = false;
@@ -732,6 +758,19 @@ export default function Settings() {
     }
   };
 
+  const closeShare = async () => {
+    const token = closingShare?.token;
+    if (!token) return;
+    try {
+      await sharesApi.close(token);
+      setShares((prev) => prev.map((row) => (
+        row.token === token ? { ...row, status: 'closed' } : row
+      )));
+    } catch (err) {
+      throw new Error(apiErrorText(err, t('settings.sharesCloseFailed')));
+    }
+  };
+
   const savePersona = async () => {
     setPersonaSaving(true);
     setPersonaError('');
@@ -842,7 +881,65 @@ export default function Settings() {
             </div>
           </section>
         )}
+        {tab === 'shares' && (
+          <section className="ntf-card settings-shares-card">
+            <div className="ntf-card-top">
+              <div>
+                <h2 className="ntf-card-title">{t('settings.sharesTitle')}</h2>
+                <p className="ntf-hint">{t('settings.sharesHint')}</p>
+              </div>
+            </div>
+            {sharesError && <div className="sample-note ntf-load-error">{sharesError}</div>}
+            {sharesLoading && <p className="page-sub ntf-load-error">{t('common.loading')}</p>}
+            {!sharesLoading && !shares.length && !sharesError && (
+              <p className="ntf-hint">{t('settings.sharesEmpty')}</p>
+            )}
+            {shares.length > 0 && (
+              <ul className="settings-shares-list">
+                {shares.map((row) => {
+                  const active = isShareActive(row.status);
+                  const created = formatUserTime(row.created_at, {
+                    language,
+                    timezone: resolveUserTimezone(readCachedUser()),
+                    style: 'compact',
+                  });
+                  return (
+                    <li key={row.token || row.title} className="settings-share-row">
+                      <div className="settings-share-copy">
+                        <div className="setting-name">{row.title || t('chat.share.untitledTurn')}</div>
+                        <div className="setting-desc">
+                          {t('settings.sharesCreated', { time: created || '—' })}
+                          {' · '}
+                          {active ? t('settings.sharesStatusActive') : t('settings.sharesStatusClosed')}
+                          {' · '}
+                          {t('settings.sharesMessageCount', { count: row.message_count })}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={!active}
+                        onClick={() => setClosingShare(row)}
+                      >
+                        {active ? t('settings.sharesClose') : t('settings.sharesClosed')}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        )}
       </div>
+      <ConfirmDialog
+        open={!!closingShare}
+        title={t('settings.sharesCloseConfirmTitle')}
+        message={t('settings.sharesCloseConfirm')}
+        confirmText={t('settings.sharesClose')}
+        danger
+        onClose={() => setClosingShare(null)}
+        onConfirm={closeShare}
+      />
       {toast && <div className="auto-toast">{toast}</div>}
     </AppShell>
   );

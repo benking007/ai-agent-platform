@@ -997,3 +997,9 @@ export const channelsApi = {
   unbind: (id, bindingId) =>
     api.post(`/channels/${encodeURIComponent(id)}/unbind`, { binding_id: bindingId }),
 };
+
+export const sharesApi = {
+  create: (payload) => api.post('/shares', payload),
+  list: (status) => api.get(status ? `/shares?status=${encodeURIComponent(status)}` : '/shares'),
+  close: (token) => api.post(`/shares/${encodeURIComponent(token)}/close`, {}),
+};

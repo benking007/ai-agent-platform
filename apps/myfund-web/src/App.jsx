@@ -32,6 +32,7 @@ const IndexAdmin = lazy(() => import('./pages/IndexAdmin.jsx'));
 const UsersAdmin = lazy(() => import('./pages/UsersAdmin.jsx'));
 const Settings = lazy(() => import('./pages/Settings.jsx'));
 const Account = lazy(() => import('./pages/Account.jsx'));
+const SharePage = lazy(() => import('./pages/SharePage.jsx'));
 
 function PageLoadingFallback() {
   const { t } = useTranslation();
@@ -84,6 +85,7 @@ export default function App() {
       <Route path="/forgot" element={<ForgotPassword />} />
       <Route path="/oauth/google/callback" element={<OAuthCallback />} />
       <Route path="/oauth/google/bind" element={<GoogleBind />} />
+      <Route path="/share/:token" element={<SharePage />} />
       <Route
         path="/"
         element={

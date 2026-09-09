@@ -99,6 +99,7 @@ function mapHistoryMessage(m, sid) {
     }
     : undefined;
   return {
+    id: m.id,
     role: m.role,
     content: m.content,
     events: evs,
@@ -108,6 +109,8 @@ function mapHistoryMessage(m, sid) {
     proposal_status: proposalEv?.status,
     ask_user: askUser,
     clarification: askUser,
+    created_at: m.created_at || m.timestamp,
+    timestamp: m.timestamp,
     session_id: m.session_id || sid || undefined,
   };
 }

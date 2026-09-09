@@ -4497,3 +4497,129 @@ body.sidebar-drawer-open {
     flex: 1;
   }
 }
+
+.msg-share-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 4px 0 2px;
+}
+
+.share-dialog {
+  width: min(420px, calc(100vw - 32px));
+  max-width: min(420px, 880px);
+  padding: 28px 28px 24px;
+}
+
+.share-dialog .modal-title {
+  font-size: 20px;
+}
+
+.share-turn-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(360px, 48vh);
+  overflow: auto;
+}
+
+.share-turn {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--content-bg);
+  cursor: pointer;
+}
+
+.share-turn.is-on {
+  border-color: var(--primary-lighter);
+  background: var(--primary-soft);
+}
+
+.share-turn input {
+  margin-top: 3px;
+}
+
+.share-turn-index {
+  flex-shrink: 0;
+  min-width: 1.2em;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.share-turn-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.share-turn-summary {
+  color: var(--text-main);
+  font-size: 14px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.share-turn-meta {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.share-dialog-footer {
+  margin-top: 16px;
+}
+
+.share-dialog-count {
+  color: var(--text-sub);
+  font-size: 13px;
+}
+
+.share-dialog-actions {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.share-url-input {
+  font-size: 13px;
+}
+
+.settings-shares-list {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-share-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-share-row:last-child {
+  border-bottom: none;
+}
+
+.settings-share-copy {
+  min-width: 0;
+}
+
+.settings-share-row .btn-secondary {
+  height: 34px;
+  padding: 0 14px;
+  font-size: 13px;
+  flex-shrink: 0;
+}
