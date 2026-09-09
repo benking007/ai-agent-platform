@@ -46,10 +46,11 @@ function IconClock() {
   );
 }
 
-function IconChat() {
+function IconSettings() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-      <path d="M2.5 4.2A1.7 1.7 0 014.2 2.5h7.6A1.7 1.7 0 0113.5 4.2v4.6a1.7 1.7 0 01-1.7 1.7H6.2L2.5 13.2V4.2z" strokeLinejoin="round" />
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="8" cy="8" r="1.9" />
+      <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" />
     </svg>
   );
 }
@@ -161,7 +162,7 @@ const NAV_ITEMS = [
   { to: '/admin/users', labelKey: 'nav.users', icon: <IconUsers />, adminOnly: true, section: 'admin' },
   { to: '/admin/badcases', labelKey: 'nav.badcases', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/settings', labelKey: 'nav.adminSettings', icon: <IconCpu />, adminOnly: true, section: 'admin' },
-  { to: '/settings', labelKey: 'nav.settings', icon: <IconChat />, section: 'notify' },
+  { to: '/settings', labelKey: 'nav.settings', icon: <IconSettings />, section: 'notify' },
 ];
 
 const BALANCE_POLL_MS = 30000;
