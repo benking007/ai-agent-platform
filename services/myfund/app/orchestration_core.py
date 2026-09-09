@@ -1453,22 +1453,6 @@ def evaluate_research_mode(
     return mode, score, reasons
 
 
-_ASSET_ANALYSIS_INTENT_RE = re.compile(
-    r"分析|研究|评估|诊断|比较|对比|筛选|配置|复盘|估值|基本面|"
-    r"持仓|组合|策略|建议|机会|风险|相关性|回撤|收益|完整报告|深度报告|"
-    r"收集|汇总|监测|跟踪|追踪|新闻|资讯|快讯|规则|指标|信号|触发|结论",
-    re.IGNORECASE,
-)
-_RESEARCH_ACTION_RE = re.compile(
-    r"分析|研究|评估|诊断|比较|对比|筛选|配置|复盘|策略|建议|"
-    r"判断|核验|计算|规则|信号|触发|结论|完整报告|深度报告",
-    re.IGNORECASE,
-)
-_COMPREHENSIVE_RESEARCH_RE = re.compile(
-    r"全面|深度|完整|详实|系统性|多维|多源|交叉|组合|持仓|配置|"
-    r"同业|产业链|上中下游|情景|压力测试|归因|筛选|排名|报告",
-    re.IGNORECASE,
-)
 _RULE_SCOPE_PREFIX_RE = re.compile(r"按(?:照)?|根据|基于")
 _RULE_CUE_RE = re.compile(r"按(?:照)?|根据|基于|规则|条件|信号|触发|判断|结论")
 _RULE_INDICATOR_RES = (
@@ -1650,6 +1634,8 @@ def extract_structured_rule_contract(request_text: str) -> dict[str, Any]:
         "signals": signals,
         "dimensions": dimensions,
     }
+
+
 _EXPLICIT_RESEARCH_DEPTH_PATTERNS: tuple[tuple[ResearchDepth, re.Pattern[str]], ...] = (
     (
         ResearchDepth.QUICK,
@@ -1672,36 +1658,18 @@ _EXPLICIT_RESEARCH_DEPTH_PATTERNS: tuple[tuple[ResearchDepth, re.Pattern[str]], 
         ),
     ),
 )
-_FINANCIAL_RESEARCH_CONTEXT_RE = re.compile(
-    r"投资价值|配置价值|投资机会|买入|卖出|加仓|减仓|股价|市值|"
-    r"市盈率|市净率|财报|盈利|分红|股息|净值|收益率|回撤|"
-    r"行业|板块|赛道|资产|证券",
-    re.IGNORECASE,
-)
+
+
 def detect_asset_types(
     request_text: str, symbols: Sequence[str] | None = None
 ) -> tuple[str, ...]:
     """Classify only types that materially affect a research goal contract."""
 
     text = " ".join(str(request_text or "").split())
-    detected = list(
-        resolve_asset_types(
-            text,
-            tuple(str(item) for item in symbols) if symbols is not None else None,
-        )
+    return resolve_asset_types(
+        text,
+        tuple(str(item) for item in symbols) if symbols is not None else None,
     )
-    if (
-        not detected
-        and _RESEARCH_ACTION_RE.search(text)
-        and _FINANCIAL_RESEARCH_CONTEXT_RE.search(text)
-    ):
-        # Named companies, sectors, or assets often arrive without a ticker or
-        # an explicit word such as “股票”. The planner may refine the guide
-        # type later; the Harness still needs to recognize the research goal.
-        fallback = get_asset_registry().fallback_type("financial_research")
-        if fallback:
-            detected.append(fallback)
-    return tuple(dict.fromkeys(detected))
 
 
 _REQUEST_FOCUS_SPLIT_RE = re.compile(
@@ -1967,21 +1935,14 @@ def decide_adaptive_research(
     recommended, score, base_reasons = evaluate_research_mode(text, symbols, context)
     asset_types = detect_asset_types(text, symbols)
     guide_statuses = asset_guide_status(asset_types)
-    analysis_intent = bool(_ASSET_ANALYSIS_INTENT_RE.search(text))
     task_creation = bool(
         context.get("task_creation") if isinstance(context, Mapping) else False
     )
     factor_lookup = bool(
         context.get("factor_lookup") if isinstance(context, Mapping) else False
     )
-    quick = factor_lookup or (
-        bool(_QUICK_LOOKUP_RE.search(text))
-        and not bool(_COMPREHENSIVE_RESEARCH_RE.search(text))
-        and not bool(_RESEARCH_ACTION_RE.search(text))
-    )
-    asset_research = bool(
-        asset_types and analysis_intent and not quick and not task_creation
-    )
+    quick = factor_lookup or bool(_QUICK_LOOKUP_RE.search(text))
+    asset_research = bool(asset_types and not quick and not task_creation)
     reasons = list(base_reasons)
     if task_creation:
         reasons.append("task_creation_guard:single")
@@ -2012,9 +1973,7 @@ def decide_adaptive_research(
         )
 
     comprehensive = bool(
-        recommended == ResearchMode.ORCHESTRATED.value
-        or _COMPREHENSIVE_RESEARCH_RE.search(text)
-        or target_count >= 2
+        recommended == ResearchMode.ORCHESTRATED.value or target_count >= 2
     )
     # The legacy evaluator deliberately treated terms such as ``估值`` as a
     # possible point lookup. Once the adaptive classifier establishes an

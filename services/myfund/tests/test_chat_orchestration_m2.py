@@ -401,7 +401,7 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_low_complexity_single_target_uses_main_agent_without_child(self):
-        prompt = "分析股票 600519 的估值和主要风险"
+        prompt = "分析股票 600519 的基本面和主要风险"
         decision = decide_adaptive_research(prompt, ["600519"])
         self.assertLessEqual(len(decision.required_dimensions), 8)
         calls: list[dict] = []
@@ -2135,7 +2135,7 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
             )
             goal_driven = await _run_chat_agent_job(
                 _handle("myfund-m2-auto"),
-                message="全面分析股票 600519 的基本面、估值和风险",
+                message="全面分析股票 600519 的基本面、盈利质量和风险",
                 symbols=None,
                 model="flash",
                 persona=None,

@@ -230,15 +230,19 @@ class ResearchShadowTests(unittest.TestCase):
 
     def test_adaptive_policy_scales_asset_research_without_a_user_switch(self) -> None:
         quick = decide_adaptive_research("查询 510300 最新净值")
-        focused = decide_adaptive_research("分析股票 600519 的估值和主要风险")
-        portfolio_prompt = "全面分析我的投资组合，穿透持仓并评估相关性、回撤和调整优先级"
-        comprehensive = decide_adaptive_research(portfolio_prompt)
+        focused_prompt = "分析股票 600519 的基本面和主要风险"
+        focused = decide_adaptive_research(focused_prompt)
+        portfolio_prompt = (
+            "全面分析我的投资组合，穿透持仓并评估相关性、回撤和调整优先级"
+        )
+        portfolio = decide_adaptive_research(portfolio_prompt)
         task_creation = decide_adaptive_research(
             "每天分析股票 600519 的估值和风险",
             context={"task_creation": True},
         )
         named_company = decide_adaptive_research("分析贵州茅台的投资价值和风险")
         cross_asset = decide_adaptive_research("比较黄金与美债的配置价值和风险")
+        asset_without_analysis_word = decide_adaptive_research("股票 600519")
 
         self.assertEqual(quick.effective_mode.value, "single")
         self.assertEqual(quick.initial_child_count, 0)
@@ -250,35 +254,35 @@ class ResearchShadowTests(unittest.TestCase):
             list(focused.required_dimensions),
             [
                 item["label"]
-                for item in guide_report_modules_for_request(
-                    "stock", "分析股票 600519 的估值和主要风险"
-                )
+                for item in guide_report_modules_for_request("stock", focused_prompt)
             ],
         )
         self.assertTrue(focused.required_dimensions)
         self.assertNotIn("quick_lookup_guard:single", focused.reasons)
-        self.assertEqual(comprehensive.depth.value, "comprehensive")
-        self.assertEqual(comprehensive.initial_child_count, 2)
-        self.assertEqual(comprehensive.max_waves, 3)
+        self.assertEqual(portfolio.depth.value, "focused")
+        self.assertEqual(portfolio.initial_child_count, 1)
+        self.assertEqual(portfolio.max_waves, 2)
         self.assertEqual(
-            comprehensive.required_dimensions,
+            portfolio.required_dimensions,
             extract_request_focus_dimensions(portfolio_prompt),
         )
 
-        self.assertEqual(comprehensive.guide_statuses[0]["status"], "generic_fallback")
+        self.assertEqual(portfolio.guide_statuses[0]["status"], "generic_fallback")
         self.assertTrue(
             any(
                 reason.startswith("guide_fallback:portfolio:")
-                for reason in comprehensive.reasons
+                for reason in portfolio.reasons
             )
         )
         self.assertEqual(task_creation.effective_mode.value, "single")
         self.assertIn("task_creation_guard:single", task_creation.reasons)
-        self.assertEqual(named_company.effective_mode.value, "orchestrated")
-        self.assertEqual(named_company.asset_types, ("market",))
+        self.assertEqual(named_company.effective_mode.value, "single")
+        self.assertEqual(named_company.asset_types, ())
         self.assertEqual(named_company.required_dimensions, ())
-        self.assertEqual(named_company.guide_statuses[0]["status"], "generic_fallback")
-        self.assertEqual(cross_asset.depth.value, "comprehensive")
+        self.assertEqual(named_company.guide_statuses, ())
+        self.assertEqual(cross_asset.depth.value, "focused")
+        self.assertTrue(asset_without_analysis_word.asset_research)
+        self.assertEqual(asset_without_analysis_word.depth.value, "focused")
         self.assertEqual(
             list(cross_asset.required_dimensions),
             list(
@@ -315,7 +319,7 @@ class ResearchShadowTests(unittest.TestCase):
             },
         }
         focused = decide_adaptive_research(
-            "分析股票 600519 的估值和风险",
+            "分析股票 600519 的基本面和风险",
             wave_profile=profile,
             child_cap=3,
         )
@@ -366,6 +370,34 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertGreaterEqual(score, 3)
         self.assertEqual(mode, "single")
         self.assertIn("single_source_guard:single", reasons)
+
+    def test_quick_lookup_is_not_suppressed_by_research_wording(self) -> None:
+        for prompt in (
+            "研究股票 600519 的最新公告",
+            "全面分析股票 600519 最新价格",
+        ):
+            with self.subTest(prompt=prompt):
+                decision = decide_adaptive_research(prompt)
+                self.assertFalse(decision.asset_research)
+                self.assertEqual(decision.depth.value, "quick")
+                self.assertEqual(decision.effective_mode.value, "single")
+
+    def test_comprehensive_depth_requires_score_or_multiple_targets(self) -> None:
+        wording_only = decide_adaptive_research("全面评估股票 600570 的风险")
+        score_driven = decide_adaptive_research(
+            "深度分析股票 600570 并用多源数据交叉验证"
+        )
+        multiple_targets = decide_adaptive_research("分析股票 600570 与 600588 的风险")
+
+        self.assertEqual(wording_only.depth.value, "focused")
+        self.assertEqual(score_driven.depth.value, "comprehensive")
+        self.assertEqual(multiple_targets.depth.value, "comprehensive")
+
+    def test_detect_asset_types_has_no_financial_research_fallback(self) -> None:
+        self.assertEqual(
+            detect_asset_types("分析贵州茅台的投资价值和风险"),
+            (),
+        )
 
     def test_cross_source_and_context_targets(self) -> None:
         mode, score, reasons = evaluate_research_mode(
@@ -562,13 +594,13 @@ class ResearchShadowTests(unittest.TestCase):
     def test_rule_contract_does_not_change_ordinary_or_multi_target_research(
         self,
     ) -> None:
-        ordinary = decide_adaptive_research("全面分析股票 600570 的基本面、估值和风险")
+        ordinary = decide_adaptive_research("分析股票 600570 的基本面和风险")
         comparison = decide_adaptive_research(
-            "全面对比股票 600570 与 600588 的 ALPHA(13)/BETA(47) 上穿规则"
+            "对比股票 600570 与 600588 的 ALPHA(13)/BETA(47) 上穿规则"
         )
 
         self.assertEqual(ordinary.effective_mode.value, "orchestrated")
-        self.assertEqual(ordinary.depth.value, "comprehensive")
+        self.assertEqual(ordinary.depth.value, "focused")
         self.assertEqual(comparison.effective_mode.value, "orchestrated")
         self.assertEqual(comparison.depth.value, "comprehensive")
         self.assertIn("structured_rule_contract:3", comparison.reasons)

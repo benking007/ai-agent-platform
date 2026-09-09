@@ -34,7 +34,7 @@ class SessionDepthResolutionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
-        ensure_chat_job_table(self.conn)
+        ensure_chat_job_table(self.conn, _force=True)
         self.session_id = "depth-session"
         self.job_number = 0
 
@@ -59,8 +59,10 @@ class SessionDepthResolutionTests(unittest.TestCase):
         )[2]
 
     def test_continue_inherits_comprehensive_focused_and_quick_depth(self) -> None:
-        focused = decide_adaptive_research("分析股票 600519 的估值和主要风险")
-        comprehensive = decide_adaptive_research("全面分析股票 600519 的投资价值和风险")
+        focused = decide_adaptive_research("分析股票 600519 的基本面和主要风险")
+        comprehensive = decide_adaptive_research(
+            "深度分析股票 600519，并用多源数据交叉验证基本面和风险"
+        )
         quick = retarget_research_decision(focused, ResearchDepth.QUICK, explicit=True)
         assert quick is not None
 
@@ -82,14 +84,16 @@ class SessionDepthResolutionTests(unittest.TestCase):
                 )
 
     def test_explicit_depth_overrides_prior_research(self) -> None:
-        focused = decide_adaptive_research("分析股票 600519 的估值和主要风险")
+        focused = decide_adaptive_research("分析股票 600519 的基本面和主要风险")
         self._store(focused)
         upgraded = self._resolve("深入分析")
         self.assertEqual(upgraded.depth, ResearchDepth.COMPREHENSIVE)
         self.assertEqual(upgraded.effective_mode.value, "orchestrated")
         self.assertIn("continuation_depth_override:comprehensive", upgraded.reasons)
 
-        comprehensive = decide_adaptive_research("全面分析股票 600519 的投资价值")
+        comprehensive = decide_adaptive_research(
+            "深度分析股票 600519，并用多源数据交叉验证基本面"
+        )
         self._store(comprehensive)
         downgraded = self._resolve("简单回答")
         self.assertEqual(downgraded.depth, ResearchDepth.QUICK)
@@ -98,7 +102,9 @@ class SessionDepthResolutionTests(unittest.TestCase):
         self.assertIn("continuation_depth_override:quick", downgraded.reasons)
 
     def test_explicit_subagent_turn_inherits_prior_research_depth(self) -> None:
-        prior = decide_adaptive_research("全面分析股票 600519 的投资价值和主要风险")
+        prior = decide_adaptive_research(
+            "深度分析股票 600519，并用多源数据交叉验证基本面和主要风险"
+        )
         self._store(prior)
 
         resolved = self._resolve(
@@ -117,7 +123,7 @@ class SessionDepthResolutionTests(unittest.TestCase):
             _mode, _extra, resolved = _resolve_session_mode(
                 self.conn,
                 None,
-                "分析股票 600519 的估值和主要风险",
+                "分析股票 600519 的基本面和主要风险",
                 symbols=["600519"],
             )
         classifier.assert_called_once()
@@ -148,7 +154,9 @@ class SessionDepthResolutionTests(unittest.TestCase):
         )
 
     def test_pre_migration_job_falls_back_to_status_metadata(self) -> None:
-        prior = decide_adaptive_research("全面分析股票 600519 的投资价值")
+        prior = decide_adaptive_research(
+            "深度分析股票 600519，并用多源数据交叉验证基本面"
+        )
         self.job_number += 1
         job_id = f"depth-job-{self.job_number}"
         insert_chat_job(
@@ -172,7 +180,9 @@ class SessionDepthResolutionTests(unittest.TestCase):
         self.assertIn("continuation_depth_inherited:comprehensive", resolved.reasons)
 
     def test_automation_dispatch_ignores_session_depth(self) -> None:
-        self._store(decide_adaptive_research("全面分析股票 600519 的投资价值"))
+        self._store(
+            decide_adaptive_research("深度分析股票 600519，并用多源数据交叉验证基本面")
+        )
 
         resolved = self._resolve("继续", auto_task=True)
 
@@ -192,8 +202,10 @@ class ChatHarnessDepthInheritanceTests(unittest.IsolatedAsyncioTestCase):
     async def test_comprehensive_continue_reaches_harness_unchanged(self) -> None:
         conn = sqlite3.connect(":memory:")
         conn.row_factory = sqlite3.Row
-        ensure_chat_job_table(conn)
-        prior = decide_adaptive_research("全面分析股票 600519 的投资价值和风险")
+        ensure_chat_job_table(conn, _force=True)
+        prior = decide_adaptive_research(
+            "深度分析股票 600519，并用多源数据交叉验证基本面和风险"
+        )
         insert_chat_job(
             conn,
             "harness-depth-session",
