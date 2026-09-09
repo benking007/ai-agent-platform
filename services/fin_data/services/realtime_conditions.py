@@ -245,6 +245,54 @@ def _normalize_q(q: str) -> str:
     return s
 
 
+_COMPOUND_Q_CONNECTOR_RE = re.compile(r"且|和|同时")
+_COMPOUND_Q_CONDITION_TERMS = (
+    "新高",
+    "新低",
+    "净利润增长率",
+    "市盈率",
+    "市净率",
+    "量比",
+    "振幅",
+    "换手率",
+    "流通市值",
+    "流通股本",
+    "筹码盈利比",
+    "净资产收益率",
+    "销售毛利率",
+    "营收增长率",
+    "资产负债率",
+    "涨跌幅",
+    "均线",
+    "BOLL",
+    "MACD",
+    "箱体",
+    "老鸭头",
+    "W底",
+    "双底",
+    "出水芙蓉",
+    "多方炮",
+    "量价",
+    "业绩",
+    "机构调研",
+    "AH股价格比",
+)
+
+
+def _is_compound_q(q: str) -> bool:
+    """判断 q 是否明显包含多个需由上游共同解析的选股条件。"""
+    qn = _normalize_q(q)
+    if not qn:
+        return False
+    if _COMPOUND_Q_CONNECTOR_RE.search(qn):
+        return True
+    qn_upper = qn.upper()
+    matched_terms = {
+        term for term in _COMPOUND_Q_CONDITION_TERMS if term.upper() in qn_upper
+    }
+    return len(matched_terms) >= 2
+
+
 def resolve_q_to_strategy(q: Optional[str]) -> Optional[str]:
     """
     根据自由文本 q 做匹配：先尝试 patterns（如 创历史新低n日内），再关键词最长匹配；
@@ -318,12 +366,16 @@ def fetch_realtime_conditions(
     if strategy and strategy in STRATEGY_QUERIES:
         query_text = STRATEGY_QUERIES[strategy]
     if not query_text and q:
-        # 未显式传 strategy 时，用关键词/正则配置做匹配，命中则用该 strategy
-        resolved = resolve_q_to_strategy(q)
-        if resolved and resolved in STRATEGY_QUERIES:
+        qn = _normalize_q(q)
+        is_compound_q = _is_compound_q(qn)
+        # 复合条件交给海通自然语言解析，避免单一预设覆盖并丢失其余条件。
+        resolved = None if is_compound_q else resolve_q_to_strategy(qn)
+        if is_compound_q:
+            strategy = None
+            query_text = qn
+        elif resolved and resolved in STRATEGY_QUERIES:
             strategy = resolved
             query_text = STRATEGY_QUERIES[strategy]
-            qn = _normalize_q(q or "")
             # new_low：上游必须带「n日内」，若 q 已含则用整句，否则默认「创历史新低5日内」
             if strategy == "new_low":
                 m = re.search(r"创历史新低\s*\d+\s*日内", qn)
@@ -508,4 +560,3 @@ def fetch_realtime_conditions(
 
 
 __all__ = ["fetch_realtime_conditions", "STRATEGY_QUERIES", "resolve_q_to_strategy"]
-

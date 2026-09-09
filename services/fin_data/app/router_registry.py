@@ -74,6 +74,10 @@ def register_routers(app: FastAPI) -> bool:
     _include_optional_router(app, "jobs_router", "routes.jobs_routes")
     _include_optional_router(app, "quality_router", "routes.quality_routes")
 
+    from routes.screen_badcase_routes import router as screen_badcase_router
+
+    app.include_router(screen_badcase_router)
+
     from routes.realtime_routes import router as realtime_router
 
     app.include_router(realtime_router)
