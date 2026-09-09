@@ -608,7 +608,6 @@ class HistoricalFacadeSymbolTests(unittest.TestCase):
             "ARTIFACT_TYPES": validation_contracts.ARTIFACT_TYPES,
             "AUTOMATION_FRESHNESS_DAYS": automation_policy.AUTOMATION_FRESHNESS_DAYS,
             "VERDICT_ACTIONS": orchestration_core.VERDICT_ACTIONS,
-            "decide_adaptive_research": orchestration_core.decide_adaptive_research,
         }
         for name, value in automation_exports.items():
             self.assertIs(getattr(automation_facade, name), value, name)

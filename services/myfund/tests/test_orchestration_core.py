@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import unittest
 
-from app.guides_files import guide_report_modules, guide_report_modules_for_request
 from app.orchestration_core import (
     TERMINAL_CHILD_STATUSES,
     VERDICT_ACTIONS,
@@ -16,18 +15,14 @@ from app.orchestration_core import (
     build_child_started_event,
     child_complete_events_enabled,
     collect_numeric_tokens,
-    decide_adaptive_research,
     decide_gap_handling,
     detect_asset_types,
     estimate_research_feasibility,
-    evaluate_research_mode,
     extract_key_findings,
-    extract_request_focus_dimensions,
     extract_structured_rule_contract,
     narrow_tool_scope,
     normalize_string_list,
     report_body_contains_internal_reference,
-    resolve_wave_policy,
     sanitize_report_body,
     summarize_child_card_events,
 )
@@ -195,7 +190,7 @@ class SharedContractTests(unittest.TestCase):
         )
 
 
-class ResearchShadowTests(unittest.TestCase):
+class ResearchContractTests(unittest.TestCase):
     def test_asset_keyword_vocabulary_covers_metals_bonds_and_macro(self) -> None:
         for keyword in (
             "金银",
@@ -212,250 +207,10 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertIn("bond", detect_asset_types("跟踪国开债久期与票息"))
         self.assertIn("macro", detect_asset_types("汇总非农、通胀和利率决议"))
 
-    def test_gold_news_is_asset_research_with_quote_and_news_dimensions(self) -> None:
-        decision = decide_adaptive_research("收集第一手关于金银的新闻")
-
-        self.assertTrue(decision.asset_research)
-        self.assertEqual(decision.asset_types, ("gold",))
-        self.assertEqual(
-            list(decision.required_dimensions),
-            [
-                item["label"]
-                for item in guide_report_modules_for_request(
-                    "gold", "收集第一手关于金银的新闻"
-                )
-            ],
-        )
-        self.assertEqual(decision.guide_statuses[0]["status"], "guide")
-
-    def test_adaptive_policy_scales_asset_research_without_a_user_switch(self) -> None:
-        quick = decide_adaptive_research("查询 510300 最新净值")
-        focused_prompt = "分析股票 600519 的基本面和主要风险"
-        focused = decide_adaptive_research(focused_prompt)
-        portfolio_prompt = (
-            "全面分析我的投资组合，穿透持仓并评估相关性、回撤和调整优先级"
-        )
-        portfolio = decide_adaptive_research(portfolio_prompt)
-        task_creation = decide_adaptive_research(
-            "每天分析股票 600519 的估值和风险",
-            context={"task_creation": True},
-        )
-        named_company = decide_adaptive_research("分析贵州茅台的投资价值和风险")
-        cross_asset = decide_adaptive_research("比较黄金与美债的配置价值和风险")
-        asset_without_analysis_word = decide_adaptive_research("股票 600519")
-
-        self.assertEqual(quick.effective_mode.value, "single")
-        self.assertEqual(quick.initial_child_count, 0)
-        self.assertEqual(focused.effective_mode.value, "orchestrated")
-        self.assertEqual(focused.depth.value, "focused")
-        self.assertEqual(focused.initial_child_count, 1)
-        self.assertEqual(focused.max_waves, 2)
-        self.assertEqual(
-            list(focused.required_dimensions),
-            [
-                item["label"]
-                for item in guide_report_modules_for_request("stock", focused_prompt)
-            ],
-        )
-        self.assertTrue(focused.required_dimensions)
-        self.assertNotIn("quick_lookup_guard:single", focused.reasons)
-        self.assertEqual(portfolio.depth.value, "focused")
-        self.assertEqual(portfolio.initial_child_count, 1)
-        self.assertEqual(portfolio.max_waves, 2)
-        self.assertEqual(
-            portfolio.required_dimensions,
-            extract_request_focus_dimensions(portfolio_prompt),
-        )
-
-        self.assertEqual(portfolio.guide_statuses[0]["status"], "generic_fallback")
-        self.assertTrue(
-            any(
-                reason.startswith("guide_fallback:portfolio:")
-                for reason in portfolio.reasons
-            )
-        )
-        self.assertEqual(task_creation.effective_mode.value, "single")
-        self.assertIn("task_creation_guard:single", task_creation.reasons)
-        self.assertEqual(named_company.effective_mode.value, "single")
-        self.assertEqual(named_company.asset_types, ())
-        self.assertEqual(named_company.required_dimensions, ())
-        self.assertEqual(named_company.guide_statuses, ())
-        self.assertEqual(cross_asset.depth.value, "focused")
-        self.assertTrue(asset_without_analysis_word.asset_research)
-        self.assertEqual(asset_without_analysis_word.depth.value, "focused")
-        self.assertEqual(
-            list(cross_asset.required_dimensions),
-            list(
-                dict.fromkeys(
-                    [
-                        *[
-                            item["label"]
-                            for item in guide_report_modules_for_request(
-                                "gold", "比较黄金与美债的配置价值和风险"
-                            )
-                        ],
-                        *[
-                            item["label"]
-                            for item in guide_report_modules_for_request(
-                                "bond", "比较黄金与美债的配置价值和风险"
-                            )
-                        ],
-                    ]
-                )
-            ),
-        )
-
-    def test_wave_profile_changes_adaptive_fanout_within_child_cap(self) -> None:
-        profile = {
-            "focused": {
-                "initial_child_count": 2,
-                "max_waves": 4,
-                "max_followup_children": 2,
-            },
-            "comprehensive": {
-                "initial_child_count": 4,
-                "max_waves": 5,
-                "max_followup_children": 3,
-            },
-        }
-        focused = decide_adaptive_research(
-            "分析股票 600519 的基本面和风险",
-            wave_profile=profile,
-            child_cap=3,
-        )
-        comprehensive_policy = resolve_wave_policy(
-            "comprehensive", profile, child_cap=3
-        )
-
-        self.assertEqual(focused.initial_child_count, 2)
-        self.assertEqual(focused.max_waves, 4)
-        self.assertEqual(focused.max_followup_children, 2)
-        self.assertEqual(comprehensive_policy["initial_child_count"], 3)
-        self.assertEqual(comprehensive_policy["max_waves"], 5)
-        self.assertEqual(comprehensive_policy["max_followup_children"], 3)
-
-    def test_session_267_focused_stock_keeps_full_asset_contract(self) -> None:
-        decision = decide_adaptive_research("分析个股 600570", ["600570"])
-
-        self.assertEqual(decision.depth.value, "focused")
-        self.assertEqual(decision.initial_child_count, 1)
-        self.assertEqual(
-            list(decision.required_dimensions),
-            [item["label"] for item in guide_report_modules("stock")],
-        )
-
-    def test_score_rules_and_threshold(self) -> None:
-        mode, score, reasons = evaluate_research_mode("请做完整分析报告", ["510300"])
-        self.assertEqual((mode, score), ("orchestrated", 3))
-        self.assertIn("depth_intent:+2", reasons)
-        self.assertIn("long_report:+1", reasons)
-
-        mode, score, _ = evaluate_research_mode("比较 510300 和 510050 的中期配置价值")
-        self.assertEqual((mode, score), ("orchestrated", 3))
-
-        mode, score, _ = evaluate_research_mode("深度分析基金 023350")
-        self.assertEqual((mode, score), ("single", 2))
-
-    def test_quick_lookup_and_single_source_never_false_upgrade(self) -> None:
-        mode, score, reasons = evaluate_research_mode(
-            "比较 510300 和 510050 现在的价格"
-        )
-        self.assertEqual(score, 3)
-        self.assertEqual(mode, "single")
-        self.assertIn("quick_lookup_guard:single", reasons)
-
-        mode, score, reasons = evaluate_research_mode(
-            "深度分析股票 600519，写完整报告，但只查公告"
-        )
-        self.assertGreaterEqual(score, 3)
-        self.assertEqual(mode, "single")
-        self.assertIn("single_source_guard:single", reasons)
-
-    def test_quick_lookup_is_not_suppressed_by_research_wording(self) -> None:
-        for prompt in (
-            "研究股票 600519 的最新公告",
-            "全面分析股票 600519 最新价格",
-        ):
-            with self.subTest(prompt=prompt):
-                decision = decide_adaptive_research(prompt)
-                self.assertFalse(decision.asset_research)
-                self.assertEqual(decision.depth.value, "quick")
-                self.assertEqual(decision.effective_mode.value, "single")
-
-    def test_comprehensive_depth_requires_score_or_multiple_targets(self) -> None:
-        wording_only = decide_adaptive_research("全面评估股票 600570 的风险")
-        score_driven = decide_adaptive_research(
-            "深度分析股票 600570 并用多源数据交叉验证"
-        )
-        multiple_targets = decide_adaptive_research("分析股票 600570 与 600588 的风险")
-
-        self.assertEqual(wording_only.depth.value, "focused")
-        self.assertEqual(score_driven.depth.value, "comprehensive")
-        self.assertEqual(multiple_targets.depth.value, "comprehensive")
-
     def test_detect_asset_types_has_no_financial_research_fallback(self) -> None:
         self.assertEqual(
             detect_asset_types("分析贵州茅台的投资价值和风险"),
             (),
-        )
-
-    def test_cross_source_and_context_targets(self) -> None:
-        mode, score, reasons = evaluate_research_mode(
-            "横向比较这些公司的行情、公告和资金", context={"asset_count": 3}
-        )
-        self.assertEqual(mode, "orchestrated")
-        self.assertEqual(score, 5)
-        self.assertIn("cross_source_verification:+2", reasons)
-
-    def test_unmentioned_payload_symbols_do_not_create_multiple_targets(self) -> None:
-        decision = decide_adaptive_research(
-            "分析恒生电子 600570 的均线信号和风险",
-            ["600519", "00700", "AAPL", "510300"],
-        )
-
-        self.assertEqual(decision.depth.value, "focused")
-        self.assertFalse(
-            any(reason.startswith("multiple_targets:") for reason in decision.reasons)
-        )
-
-    def test_only_named_targets_mentioned_in_comparison_are_counted(self) -> None:
-        mode, score, reasons = evaluate_research_mode(
-            "对比恒生电子和用友网络的投资价值",
-            ["恒生电子", "用友网络", "贵州茅台"],
-        )
-
-        self.assertEqual((mode, score), ("orchestrated", 3))
-        self.assertIn("multiple_targets:2:+2", reasons)
-
-    def test_primary_asset_type_follows_the_first_request_entity(self) -> None:
-        decision = decide_adaptive_research(
-            "分析恒生电子 600570 的均线信号和风险；关联标的：510300",
-            ["510300", "600570"],
-        )
-
-        self.assertEqual(decision.asset_types[:2], ("stock", "fund"))
-        self.assertEqual(
-            list(decision.required_dimensions),
-            list(
-                dict.fromkeys(
-                    [
-                        *[
-                            item["label"]
-                            for item in guide_report_modules_for_request(
-                                "stock",
-                                "分析恒生电子 600570 的均线信号和风险；关联标的：510300",
-                            )
-                        ],
-                        *[
-                            item["label"]
-                            for item in guide_report_modules_for_request(
-                                "fund",
-                                "分析恒生电子 600570 的均线信号和风险；关联标的：510300",
-                            )
-                        ],
-                    ]
-                )
-            ),
         )
 
     def test_feasibility_estimate_uses_rules_when_history_is_missing(self) -> None:
@@ -563,13 +318,9 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertEqual(estimate["delegated"]["basis"], "history_percentile")
         self.assertEqual(estimate["delegated"]["estimated_tokens"], 52_000)
 
-    def test_rule_contract_drives_dimensions_without_preset_indicators(self) -> None:
+    def test_rule_contract_extracts_dimensions_without_preset_indicators(self) -> None:
         prompt = "分析恒生电子 600570，按 ALPHA(13)/BETA(47) 上穿+偏多确认给结论"
         contract = extract_structured_rule_contract(prompt)
-        decision = decide_adaptive_research(
-            prompt,
-            ["600519", "00700", "AAPL", "510300"],
-        )
 
         self.assertEqual(
             [(item["name"], item["period"]) for item in contract["indicators"]],
@@ -581,29 +332,8 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertEqual(
             [item["raw"] for item in contract["signals"]], ["偏多确认"]
         )
-        self.assertEqual(decision.effective_mode.value, "orchestrated")
-        self.assertEqual(decision.depth.value, "focused")
-        self.assertTrue(decision.asset_research)
-        self.assertEqual(decision.asset_types[0], "stock")
-        self.assertEqual(decision.initial_child_count, 1)
-        self.assertEqual(
-            list(decision.required_dimensions), contract["dimensions"]
-        )
-        self.assertIn("structured_rule_contract:4", decision.reasons)
-
-    def test_rule_contract_does_not_change_ordinary_or_multi_target_research(
-        self,
-    ) -> None:
-        ordinary = decide_adaptive_research("分析股票 600570 的基本面和风险")
-        comparison = decide_adaptive_research(
-            "对比股票 600570 与 600588 的 ALPHA(13)/BETA(47) 上穿规则"
-        )
-
-        self.assertEqual(ordinary.effective_mode.value, "orchestrated")
-        self.assertEqual(ordinary.depth.value, "focused")
-        self.assertEqual(comparison.effective_mode.value, "orchestrated")
-        self.assertEqual(comparison.depth.value, "comprehensive")
-        self.assertIn("structured_rule_contract:3", comparison.reasons)
+        self.assertTrue(contract["applicable"])
+        self.assertEqual(len(contract["dimensions"]), 4)
 
 
 class ChildCardContractTests(unittest.TestCase):

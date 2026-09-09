@@ -8,7 +8,11 @@ import unittest
 from pydantic import ValidationError
 
 from app.execution_profile import ExecutionProfileV1, resolve_execution_profile
-from app.orchestration_core import decide_adaptive_research
+from app.orchestration_core import (
+    AdaptiveResearchDecision,
+    ResearchDepth,
+    ResearchMode,
+)
 
 
 def _profile(kind: str, scope: str) -> dict:
@@ -80,9 +84,24 @@ class ExecutionProfileTests(unittest.TestCase):
             "screen_then_analyze",
         )
 
-    def test_non_screen_adaptive_decision_canonical_json_is_unchanged(self):
+    def test_non_screen_single_decision_canonical_json_is_unchanged(self):
+        decision = AdaptiveResearchDecision(
+            effective_mode=ResearchMode.SINGLE,
+            depth=ResearchDepth.QUICK,
+            asset_research=False,
+            asset_types=(),
+            score=0,
+            reasons=(
+                "threshold:0/3:single",
+                "adaptive_goal:quick_or_non_asset_single",
+            ),
+            required_dimensions=(),
+            initial_child_count=0,
+            max_waves=1,
+            max_followup_children=0,
+        )
         actual = json.dumps(
-            decide_adaptive_research("你好，帮我写一句问候").as_dict(),
+            decision.as_dict(),
             ensure_ascii=False,
             separators=(",", ":"),
         )

@@ -34,9 +34,14 @@ from app.agent_runtime import AgentEvent, AgentResult
 from app.asset_registry import get_asset_registry
 from app.automation_policy import report_writer_tools_for
 from app.chat import ChatIn, _extract_payload_from_log, _run_chat_agent_job
-from app.guides_files import guide_report_modules
+from app.guides_files import guide_report_modules, guide_report_modules_for_request
 from app.jobs import JobHandle
-from app.orchestration_core import decide_adaptive_research
+from app.orchestration_core import (
+    AdaptiveResearchDecision,
+    ResearchDepth,
+    ResearchMode,
+    extract_structured_rule_contract,
+)
 from app.session_store import SessionStore
 from app.validation_contracts import dimension_contracts
 
@@ -73,6 +78,26 @@ def _task(label: str, objective: str, dimension: str, tools: list[str]) -> dict:
         "required_dimensions": [dimension],
         "suggested_tools": tools,
     }
+
+
+def _orchestrated_decision(
+    *,
+    asset_types: tuple[str, ...],
+    required_dimensions: tuple[str, ...],
+) -> AdaptiveResearchDecision:
+    return AdaptiveResearchDecision(
+        effective_mode=ResearchMode.ORCHESTRATED,
+        depth=ResearchDepth.FOCUSED,
+        asset_research=True,
+        asset_types=asset_types,
+        score=0,
+        reasons=("test_fixture:explicit_orchestration",),
+        required_dimensions=required_dimensions,
+        initial_child_count=1,
+        max_waves=2,
+        max_followup_children=1,
+        target_count=1,
+    )
 
 
 def _handle(name: str) -> JobHandle:
@@ -372,7 +397,11 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
 class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
     def test_rule_request_fast_path_depends_on_feasibility(self):
         prompt = "分析股票 600570，按 ALPHA(13)/BETA(47) 上穿给结论"
-        decision = decide_adaptive_research(prompt, ["600570"])
+        contract = extract_structured_rule_contract(prompt)
+        decision = _orchestrated_decision(
+            asset_types=("stock",),
+            required_dimensions=tuple(contract["dimensions"]),
+        )
         feasible = {
             "single": {"feasible": True},
             "decision": {"recommended_strategy": "single"},
@@ -402,7 +431,13 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_low_complexity_single_target_uses_main_agent_without_child(self):
         prompt = "分析股票 600519 的基本面和主要风险"
-        decision = decide_adaptive_research(prompt, ["600519"])
+        decision = _orchestrated_decision(
+            asset_types=("stock",),
+            required_dimensions=tuple(
+                item["label"]
+                for item in guide_report_modules_for_request("stock", prompt)
+            ),
+        )
         self.assertLessEqual(len(decision.required_dimensions), 8)
         calls: list[dict] = []
 
@@ -463,7 +498,12 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_session_267_p0_full_dimensions_dual_gate_and_readonly_writer(self):
         prompt = "分析个股 600570"
-        decision = decide_adaptive_research(prompt, ["600570"])
+        decision = _orchestrated_decision(
+            asset_types=("stock",),
+            required_dimensions=tuple(
+                item["label"] for item in guide_report_modules("stock")
+            ),
+        )
         dimensions = list(decision.required_dimensions)
         writer_allowlists: list[list[str]] = []
         report = "\n".join(
@@ -1518,7 +1558,21 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "帮我复盘一次自选基金持仓风险：集中度有没有变化、持仓两两之间的相关性"
             "有没有升高、有没有出现新的隐性重复暴露、以及哪些持仓需要调整。"
         )
-        decision = decide_adaptive_research(question)
+        decision = _orchestrated_decision(
+            asset_types=("portfolio", "fund"),
+            required_dimensions=(
+                "3.1 核心摘要与产品信息",
+                "3.2 费用与流动性",
+                "3.3 业绩与风险",
+                "3.4 组合与风格",
+                "3.5 持有人、容量与流动性风险",
+                "3.6 基金经理与管理人",
+                "集中度变化",
+                "持仓两两之间的相关性升高",
+                "出现新的隐性重复暴露",
+                "持仓调整",
+            ),
+        )
         dimensions = list(decision.required_dimensions)
 
         async def fake_chat(*_args, **_kwargs):

@@ -141,7 +141,6 @@ from .orchestration_core import (
     UsageAccumulator,
     VERDICT_ACTIONS,
     assess_coverage,
-    decide_adaptive_research,
     report_body_contains_internal_reference,
 )
 from .orchestration_core import (
