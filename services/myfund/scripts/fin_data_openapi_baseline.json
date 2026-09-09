@@ -4274,7 +4274,7 @@
       "tags": []
     },
     "/api/v1/realtime/conditions": {
-      "description": "实时条件选股：海通 mall.95579.com。上游 IO 走独立 _REALTIME_POOL。",
+      "description": "实时条件选股（第三方行情转发）。上游 IO 走独立 _REALTIME_POOL。",
       "methods": [
         "get"
       ],

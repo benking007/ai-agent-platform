@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 实时条件选股接口封装：
-- 通过海通证券选股平台 mall.95579.com 提供的条件接口获取实时选股结果。
+- 通过第三方行情服务的条件接口获取实时选股结果。
 - 不落库，仅作为 /api/v1/realtime/conditions 的上游调用封装。
 """
 
@@ -543,7 +543,7 @@ def fetch_realtime_conditions(
             items = _filter_pe_range(items, q)
 
         return {
-            "source": "mall.95579.com",
+            "source": "realtime_market",
             "strategy": strategy,
             "query": query_text,
             "limit": limit,

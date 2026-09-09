@@ -33,6 +33,7 @@ def fake_session(monkeypatch) -> _FakeSession:
 def _fetch(fake_session: _FakeSession, **kwargs):
     result = realtime_conditions.fetch_realtime_conditions(**kwargs)
     assert fake_session.posts[-1]["data"]["query"] == result["query"]
+    assert result["source"] == "realtime_market"
     return result
 
 

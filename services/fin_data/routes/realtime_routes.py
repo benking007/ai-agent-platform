@@ -1,7 +1,7 @@
 """/api/v1/realtime/* 端点 — 实时行情 / 条件选股 / 贵金属。
 
 设计要点：
-* 上游 IO（腾讯 qt / 海通 mall / 黄金价格网）都是阻塞同步调用，必须丢到独立
+* 上游 IO（实时行情 / 条件选股 / 贵金属）都是阻塞同步调用，必须丢到独立
   线程池。FastAPI 默认 threadpool（40 workers）跟 SQLite 查询共用，1Hz 轮询
   会把它打满，连累 db 查询排队。这里给 realtime 单独一池——被打满也只阻塞
   realtime 自己。
@@ -131,7 +131,7 @@ async def api_realtime_conditions(
     limit: int = Query(200, ge=1, le=500),
     add_index: int = Query(1, ge=0, le=1),
 ):
-    """实时条件选股：海通 mall.95579.com。上游 IO 走独立 _REALTIME_POOL。"""
+    """实时条件选股（第三方行情转发）。上游 IO 走独立 _REALTIME_POOL。"""
     if fetch_realtime_conditions is None:
         return JSONResponse(status_code=503, content={"error": "realtime_conditions_unavailable"})
     try:

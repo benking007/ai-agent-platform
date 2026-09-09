@@ -68,7 +68,8 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
             "/api/v1/realtime/conditions",
             {"q": "20日新高且量比大于1.5", "limit": 2},
         )
-        self.assertIn("选股结果（数据源：海通实时）", text)
+        self.assertIn("选股结果（数据源：实时行情）", text)
+        self.assertNotIn(payload["source"], text)
         self.assertIn("命中 3 只，展示 2 只（上限 2）", text)
         self.assertIn("数据日期：2026-09-09", text)
         self.assertIn(

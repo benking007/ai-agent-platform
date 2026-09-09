@@ -2105,10 +2105,10 @@ async def _h_stock_screen(args: dict) -> str:
             limit=limit,
             stage="upstream_reject",
             fail_code="upstream_reject",
-            reason="海通实时选股服务请求超时",
+            reason="实时条件选股服务请求超时",
             upstream_response={"error": type(exc).__name__, "message": str(exc)},
         )
-        return _err("选股失败：海通实时选股服务请求超时，请稍后重试。")
+        return _err("选股失败：实时条件选股服务请求超时，请稍后重试。")
     except HTTPException as exc:
         _record_stock_screen_badcase(
             args,
@@ -2116,14 +2116,14 @@ async def _h_stock_screen(args: dict) -> str:
             limit=limit,
             stage="upstream_reject",
             fail_code="upstream_reject",
-            reason=f"海通实时选股服务返回 HTTP {exc.status_code}",
+            reason=f"实时条件选股服务返回 HTTP {exc.status_code}",
             upstream_response={
                 "status_code": exc.status_code,
                 "detail": exc.detail,
             },
         )
         return _err(
-            "选股失败：海通实时选股服务返回错误"
+            "选股失败：实时条件选股服务返回错误"
             f"（HTTP {exc.status_code}）：{_exc_text(exc)}"
         )
     except Exception as exc:  # noqa: BLE001 - 工具层不得把上游异常冒泡给 runtime
@@ -2133,10 +2133,10 @@ async def _h_stock_screen(args: dict) -> str:
             limit=limit,
             stage="upstream_reject",
             fail_code="upstream_reject",
-            reason="海通实时选股服务暂不可用",
+            reason="实时条件选股服务暂不可用",
             upstream_response={"error": type(exc).__name__, "message": str(exc)},
         )
-        return _err("选股失败：海通实时选股服务暂不可用，请稍后重试。")
+        return _err("选股失败：实时条件选股服务暂不可用，请稍后重试。")
 
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         _record_stock_screen_badcase(
@@ -2145,10 +2145,10 @@ async def _h_stock_screen(args: dict) -> str:
             limit=limit,
             stage="upstream_reject",
             fail_code="upstream_reject",
-            reason="海通实时选股服务返回了无法识别的数据格式",
+            reason="实时条件选股服务返回了无法识别的数据格式",
             upstream_response=data,
         )
-        return _err("选股失败：海通实时选股服务返回了无法识别的数据格式，请稍后重试。")
+        return _err("选股失败：实时条件选股服务返回了无法识别的数据格式，请稍后重试。")
 
     items = [item for item in data["items"] if isinstance(item, dict)]
     selected = items[:limit]
@@ -2157,7 +2157,7 @@ async def _h_stock_screen(args: dict) -> str:
     fetched_date = date_match.group(0) if date_match else fetched_at
     effective_query = _stock_screen_field(data.get("query"), query)
     lines = [
-        "选股结果（数据源：海通实时）",
+        "选股结果（数据源：实时行情）",
         f"条件：{effective_query}",
         f"命中 {len(items)} 只，展示 {len(selected)} 只（上限 {limit}）",
         f"数据日期：{fetched_date}",
@@ -2890,10 +2890,10 @@ _reg(
 )
 _reg(
     "stock_screen",
-    "A 股实时条件选股（供 harness 调用，非独立入口）：通过 fin-data GET "
-    "/api/v1/realtime/conditions 使用海通实时选股。支持 42 个预设策略，包括箱体突破、"
+    "A 股实时条件选股（供 harness 调用，非独立入口）：通过 fin-data 条件选股接口调用"
+    "实时条件选股服务。支持 42 个预设策略，包括箱体突破、"
     "老鸭头、W底、创历史新高、低市净率低市盈率、量比、均线多头排列、MACD金叉、"
-    "储能、AI智能体等；也支持自然语言复合条件并原样交给海通解析。仅返回命中候选列表，"
+    "储能、AI智能体等；也支持自然语言复合条件并原样交由上游解析。仅返回命中候选列表，"
     "不返回全市场长表。",
     _schema(
         {
