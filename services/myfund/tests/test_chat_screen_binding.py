@@ -19,7 +19,7 @@ from app.agent_orchestrator import (
     run_orchestrated_chat,
 )
 from app.agent_runtime import AgentResult
-from app.candidate_snapshot import CandidateSnapshot, write_snapshot
+from app.candidate_snapshot import CandidateSnapshot, read_snapshot, write_snapshot
 from app.chat import (
     _active_screen_routing_decision,
     _resolve_session_mode,
@@ -619,6 +619,7 @@ class SnapshotReuseTests(unittest.IsolatedAsyncioTestCase):
         receipt = {
             "as_of": "2026-09-09",
             "coverage": {
+                "data_as_of": "2026-09-05",
                 "scanned": 5000,
                 "matched": 1,
                 "returned": 1,
@@ -657,9 +658,12 @@ class SnapshotReuseTests(unittest.IsolatedAsyncioTestCase):
                     "扫描全市场均线多头开花",
                     context=context,
                 )
+            frozen = read_snapshot(temp_dir)
 
         execute.assert_awaited_once()
         planner.assert_not_awaited()
+        self.assertIsNotNone(frozen)
+        self.assertEqual(frozen.coverage.data_as_of, "2026-09-05")
         compiled = execute.await_args.args[0].model_dump(mode="json")
         self.assertEqual(
             [item["field_id"] for item in compiled["predicates"]],

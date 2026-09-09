@@ -65,6 +65,7 @@ class CandidateSnapshotCoverage(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    data_as_of: str | None = None
     scanned: NonNegativeStrictInt
     matched: NonNegativeStrictInt
     truncated: StrictBool

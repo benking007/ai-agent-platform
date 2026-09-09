@@ -350,6 +350,10 @@ class AutomationStageBarrierTests(unittest.TestCase):
         self.assertIsNotNone(snapshot)
         self.assertEqual(snapshot.as_of, expected["snapshot_as_of"])
         self.assertEqual(
+            snapshot.coverage.data_as_of,
+            receipt["coverage"]["data_as_of"],
+        )
+        self.assertEqual(
             [candidate.subject_key for candidate in snapshot.candidates],
             expected["candidate_symbols"],
         )
@@ -604,6 +608,7 @@ class AutomationStageBarrierTests(unittest.TestCase):
         snapshot = read_snapshot(self.root)
         self.assertIsNotNone(snapshot)
         self.assertEqual(len(snapshot.candidates), 2)
+        self.assertIsNone(snapshot.coverage.data_as_of)
         execute.assert_called_once()
 
     def test_declared_sort_orders_mock_receipt_and_labels_candidate_rows(self):

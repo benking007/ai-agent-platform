@@ -63,6 +63,35 @@ class CandidateSnapshotTests(unittest.TestCase):
         self.assertEqual(decoded.candidates[0].subject_key, "600519.SH")
         self.assertIs(decoded.coverage.truncated, True)
         self.assertEqual(decoded.coverage.truncated_count, 2)
+        self.assertIsNone(decoded.coverage.data_as_of)
+
+    def test_coverage_data_as_of_is_optional_and_preserved(self):
+        value = _snapshot()
+        value["coverage"]["data_as_of"] = "2026-09-04"
+
+        snapshot = CandidateSnapshot.model_validate(value)
+        decoded = deserialize_candidate_snapshot(serialize_candidate_snapshot(snapshot))
+
+        self.assertEqual(snapshot.coverage.data_as_of, "2026-09-04")
+        self.assertEqual(decoded.coverage.data_as_of, "2026-09-04")
+
+    def test_unknown_coverage_field_remains_forbidden(self):
+        value = _snapshot()
+        value["coverage"]["unexpected"] = "not-allowed"
+
+        with self.assertRaises(ValidationError) as raised:
+            CandidateSnapshot.model_validate(value)
+
+        self.assertIn(
+            {
+                "type": "extra_forbidden",
+                "loc": ("coverage", "unexpected"),
+            },
+            [
+                {"type": item["type"], "loc": item["loc"]}
+                for item in raised.exception.errors()
+            ],
+        )
 
     def test_empty_candidates_require_an_explicit_reason(self):
         with self.assertRaisesRegex(ValidationError, "empty_reason"):

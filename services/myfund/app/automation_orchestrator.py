@@ -473,6 +473,7 @@ def _build_candidate_snapshot(
                 if isinstance(item, Mapping)
             ],
             "coverage": {
+                "data_as_of": coverage.get("data_as_of"),
                 "scanned": coverage.get("scanned"),
                 "matched": coverage.get("matched"),
                 "truncated": coverage.get("truncated"),
