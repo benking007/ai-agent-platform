@@ -21,8 +21,8 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
         self.assertEqual(parameters["properties"]["limit"]["default"], 50)
         self.assertEqual(parameters["properties"]["limit"]["minimum"], 1)
         self.assertEqual(parameters["properties"]["limit"]["maximum"], 100)
-        self.assertIn("42 个预设策略", spec.description)
-        self.assertIn("自然语言复合条件", spec.description)
+        self.assertIn("39 个预设策略", spec.description)
+        self.assertIn("自动翻译为海通", spec.description)
 
     async def test_formats_result_and_applies_limit(self):
         payload = {
