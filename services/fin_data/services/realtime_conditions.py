@@ -18,6 +18,8 @@ import ssl
 import requests
 from requests.adapters import HTTPAdapter
 
+from .htsc_nl import translate_dialect as _translate_htsc_dialect
+
 # 关键词配置文件路径（与当前脚本同目录）
 _SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONDITION_KEYWORDS_PATH = os.path.join(_SCRIPT_DIR, "config", "condition_keywords.json")
@@ -367,13 +369,10 @@ def fetch_realtime_conditions(
         query_text = STRATEGY_QUERIES[strategy]
     if not query_text and q:
         qn = _normalize_q(q)
-        is_compound_q = _is_compound_q(qn)
-        # 复合条件交给海通自然语言解析，避免单一预设覆盖并丢失其余条件。
-        resolved = None if is_compound_q else resolve_q_to_strategy(qn)
-        if is_compound_q:
-            strategy = None
-            query_text = qn
-        elif resolved and resolved in STRATEGY_QUERIES:
+        # NL→海通方言: 强等价预设优先(复合条件也尝试预设——预设语义更精确,
+        # 避免复杂长句透传上游返回空);未命中走方言改写,方言也没有且语义明确超出时拒绝透传。
+        resolved = resolve_q_to_strategy(qn)
+        if resolved and resolved in STRATEGY_QUERIES:
             strategy = resolved
             query_text = STRATEGY_QUERIES[strategy]
             # new_low：上游必须带「n日内」，若 q 已含则用整句，否则默认「创历史新低5日内」
@@ -510,6 +509,17 @@ def fetch_realtime_conditions(
                     query_text = m.group(0).strip().replace(" ", "")
                 else:
                     query_text = "MACD日线MACD金叉"
+        else:
+            # 预设未命中: 方言改写 → 明确拒绝 → 原样兜底
+            dialect_text, dialect_note = _translate_htsc_dialect(qn)
+            if dialect_text:
+                strategy = None
+                query_text = dialect_text
+            elif dialect_note:
+                raise ValueError(f"query_unsupported: {dialect_note}")
+            else:
+                strategy = None
+                query_text = qn
     if not query_text:
         query_text = (q or "").strip() or None
     if not query_text:

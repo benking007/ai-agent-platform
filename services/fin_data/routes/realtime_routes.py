@@ -149,6 +149,11 @@ async def api_realtime_conditions(
             return JSONResponse(status_code=400, content={
                 "error": "query_is_empty", "message": "strategy 与 q 不能同时为空",
             })
+        if msg.startswith("query_unsupported:"):
+            # NL 翻译层判定: 海通无对应概念且无可改写方言,明确拒绝而非透传空结果
+            return JSONResponse(status_code=400, content={
+                "error": "query_unsupported", "message": msg[len("query_unsupported:"):].strip()[:200],
+            })
         return JSONResponse(status_code=400, content={
             "error": "bad_request", "message": msg[:200],
         })
