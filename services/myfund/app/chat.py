@@ -64,9 +64,6 @@ from .orchestration_core import (
     AdaptiveResearchDecision,
     ResearchDepth,
     ResearchMode,
-    decide_adaptive_research,
-    detect_explicit_research_depth,
-    retarget_research_decision,
     summarize_child_card_events,
 )
 from .points import get_balance, normalize_usage
@@ -405,29 +402,21 @@ def _write_event_lines(log_path, ev) -> None:
     _append_log(log_path, f"[event] {payload}")
 
 
-def _record_routing_shadow_event(handle, trace_writer, run_identity, payload) -> None:
-    """Persist the hidden routing audit without putting it on the response path."""
+def _chat_single_research_decision() -> AdaptiveResearchDecision:
+    """Return the retired-adaptive compatibility envelope for normal chat."""
 
-    from .intent_classifier import run_isolated_shadow_step
-
-    def _record() -> None:
-        routing_event = {
-            "kind": "routing_shadow",
-            "routing_shadow": dict(payload),
-            "run_id": run_identity.run_id,
-            "trace_id": run_identity.trace_id,
-            "session_id": run_identity.session_id,
-            "ts": int(time.time() * 1000),
-        }
-        handle_events = getattr(handle, "events", None)
-        if not isinstance(handle_events, list):
-            handle_events = []
-            handle.events = handle_events
-        handle_events.append(routing_event)
-        _write_event_lines(handle.log_path, routing_event)
-        trace_writer.record_event(routing_event)
-
-    run_isolated_shadow_step("chat_telemetry", _record, log=logger)
+    return AdaptiveResearchDecision(
+        effective_mode=ResearchMode.SINGLE,
+        depth=ResearchDepth.QUICK,
+        asset_research=False,
+        asset_types=(),
+        score=0,
+        reasons=("adaptive_goal:chat_single_after_retirement",),
+        required_dimensions=(),
+        initial_child_count=0,
+        max_waves=1,
+        max_followup_children=0,
+    )
 
 
 async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
@@ -444,7 +433,6 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     auto_task: bool = False,
     auto_meta: Optional[dict] = None,
     shadow_request_text: Optional[str] = None,
-    routing_shadow: Optional[dict[str, Any]] = None,
     gate_config: ChatGateConfig | None = None,
     automation_config: dict[str, Any] | None = None,
     session_key: Optional[str] = None,
@@ -532,13 +520,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         AgentExecutionMode.ORCHESTRATED.value: AgentExecutionMode.ORCHESTRATED,
     }
     execution_mode = forced_modes.get(resolved_mode, AgentExecutionMode.ADAPTIVE)
-    route_decision = research_decision or decide_adaptive_research(
-        message,
-        symbols,
-        {"task_creation": auto_task, "factor_lookup": factor_lookup_intent},
-        wave_profile=automation_config.get("wave_profile"),
-        child_cap=int(automation_config.get("child_cap") or 3),
-    )
+    route_decision = research_decision or _chat_single_research_decision()
     if screen_routing is not None:
         route_decision = _screen_research_decision(
             route_decision,
@@ -626,39 +608,6 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         logger.exception(
             "chat agent identity status write failed job=%s", handle.job_id
         )
-    shadow_decision = decide_adaptive_research(
-        raw_request,
-        symbols,
-        {"task_creation": auto_task, "factor_lookup": factor_lookup_intent},
-        wave_profile=automation_config.get("wave_profile"),
-        child_cap=int(automation_config.get("child_cap") or 3),
-    )
-    research_shadow = {
-        "recommended_mode": shadow_decision.effective_mode.value,
-        "score": shadow_decision.score,
-        "reasons": list(shadow_decision.reasons),
-        "effective_mode": effective_mode,
-        "depth": route_decision.depth.value,
-        "asset_research": route_decision.asset_research,
-    }
-    shadow_event = {
-        "kind": "research_shadow",
-        "research_shadow": research_shadow,
-        "run_id": run_identity.run_id,
-        "trace_id": run_identity.trace_id,
-        "ts": int(time.time() * 1000),
-    }
-    # Intentionally omitted from ``streamed_events``: this is an audit event,
-    # not a user-visible trace item.  Job status still exposes the nested field.
-    handle_events = getattr(handle, "events", None)
-    if not isinstance(handle_events, list):
-        handle_events = []
-        setattr(handle, "events", handle_events)
-    handle_events.append(shadow_event)
-    _write_event_lines(handle.log_path, shadow_event)
-    trace_writer.record_event(shadow_event)
-    if isinstance(routing_shadow, dict):
-        _record_routing_shadow_event(handle, trace_writer, run_identity, routing_shadow)
     _append_log(handle.log_path, "[myfund] diagnosis queued")
     _append_log(handle.log_path, f"job: {handle.job_id}")
     _append_log(handle.log_path, f"[myfund] model: {runtime_key}")
@@ -1027,7 +976,6 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             "events": streamed_events,
             "tool_calls": attempted_tools,
             "finish_reason": finish_reason,
-            "research_shadow": research_shadow,
             "research_decision": research_decision_payload,
             "agent_run": {
                 **run_identity.as_dict(),
@@ -1065,7 +1013,6 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         "events": streamed_events or [e.as_dict() for e in result.events],
         "tool_calls": attempted_tools,
         "finish_reason": result.finish_reason,
-        "research_shadow": research_shadow,
         "research_decision": research_decision_payload,
         "trace_id": run_identity.trace_id,
         "agent_run": {
@@ -1121,7 +1068,6 @@ def start_chat_job(
     auto_meta: Optional[dict] = None,
     auto_task: bool = False,
     shadow_request_text: Optional[str] = None,
-    routing_shadow: Optional[dict[str, Any]] = None,
     research_decision: AdaptiveResearchDecision | None = None,
     routing_decision: dict[str, Any] | None = None,
     resume_state: dict[str, Any] | None = None,
@@ -1179,7 +1125,6 @@ def start_chat_job(
                     auto_task=auto_task,
                     auto_meta=auto_meta,
                     shadow_request_text=shadow_request_text,
-                    routing_shadow=routing_shadow,
                     gate_config=gate_config,
                     automation_config=automation_config,
                     session_key=session_key,
@@ -1202,13 +1147,19 @@ def start_chat_job(
                     "deep_research": AgentExecutionMode.DEEP_RESEARCH,
                     "orchestrated": AgentExecutionMode.ORCHESTRATED,
                 }.get(forced)
-                boundary_decision = research_decision or decide_adaptive_research(
-                    message,
-                    symbols,
-                    {"task_creation": auto_task},
-                    wave_profile=automation_config.get("wave_profile"),
-                    child_cap=int(automation_config.get("child_cap") or 3),
+                boundary_decision = (
+                    research_decision or _chat_single_research_decision()
                 )
+                boundary_screen_routing = _active_screen_routing_decision(
+                    routing_decision,
+                    gate_snapshot=screen_chat_binding_enabled_snapshot,
+                )
+                if boundary_screen_routing is not None:
+                    boundary_decision = _screen_research_decision(
+                        boundary_decision,
+                        boundary_screen_routing,
+                        child_cap=int(automation_config.get("child_cap") or 3),
+                    )
                 if boundary_mode is None:
                     boundary_mode = AgentExecutionMode(
                         boundary_decision.effective_mode.value
@@ -2111,18 +2062,13 @@ def _resolve_session_mode(
     session_uuid: Optional[str],
     user_message: str,
     *,
-    routing_message: Optional[str] = None,
     symbols: Optional[List[str]] = None,
     auto_task: bool = False,
-    explicit_subagents: bool = False,
-    user_id: int | None = None,
-    routing_symbols: Any = None,
-    routing_shadow_out: list[dict[str, Any]] | None = None,
     execution_profile: Mapping[str, Any] | None = None,
     screen_task: Mapping[str, Any] | None = None,
     routing_decision_out: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str, AdaptiveResearchDecision]:
-    """Keep continuation evidence and bind the adaptive decision for this turn."""
+    """Keep continuation evidence and bind the chat routing decision for this turn."""
 
     last = get_latest_chat_job(conn, session_uuid) if session_uuid else None
     is_continuation = _is_continue_message(user_message)
@@ -2138,56 +2084,12 @@ def _resolve_session_mode(
             extra += f"\n\n【上次事件摘要】\n{ev_text}"
     free_text_screen = None
     if not auto_task and execution_profile is None and screen_task is None:
-        # This authoritative classifier must run before adaptive research.  It
+        # This authoritative classifier must run before the single-route default. It
         # is intentionally limited to raw, non-auto free text; template-card
         # submissions continue through _new_screen_routing_decision unchanged.
         free_text_screen = match_free_text_screen(user_message)
     automation_config = get_automation_config()
-    current = decide_adaptive_research(
-        routing_message if routing_message is not None else user_message,
-        symbols,
-        {
-            "task_creation": auto_task,
-            "factor_lookup": is_explicit_factor_lookup(user_message),
-        },
-        wave_profile=automation_config.wave_profile,
-        child_cap=automation_config.child_cap,
-    )
-    if routing_shadow_out is not None:
-        # Stage B remains audit-only and can never replace ``current`` or
-        # ``inherited``.  The separate server-owned free-text template decision
-        # below may bind later, but no shadow payload participates in that path.
-        try:
-            from .intent_classifier import (
-                adaptive_existing_intent,
-                resolve_routing_entities,
-                run_routing_shadow,
-            )
-
-            existing_payload = current.as_dict()
-            run_routing_shadow(
-                user_message,
-                existing_decision=existing_payload,
-                existing_intent=adaptive_existing_intent(
-                    existing_payload, task_creation=auto_task
-                ),
-                task_creation=auto_task,
-                entity_adapter=lambda: resolve_routing_entities(
-                    user_message,
-                    symbols=(
-                        routing_symbols if routing_symbols is not None else symbols
-                    ),
-                    user_id=user_id,
-                ),
-                metadata={"session_id": session_uuid},
-                event_sink=routing_shadow_out.append,
-                log=logger,
-            )
-        except Exception as exc:  # noqa: BLE001 - shadow must never escape
-            logger.warning(
-                "routing shadow failed stage=chat_boundary error=%s",
-                str(exc)[:300] or exc.__class__.__name__,
-            )
+    current = _chat_single_research_decision()
     active_routing: dict[str, Any] | None = None
     if not auto_task:
         free_text_candidate = False
@@ -2236,23 +2138,7 @@ def _resolve_session_mode(
                 )
             if routing_decision_out is not None:
                 routing_decision_out.append(active_routing)
-    if auto_task or is_automation_intent(user_message) or last is None:
-        return AgentExecutionMode.ADAPTIVE.value, extra, current
-    explicit_depth = detect_explicit_research_depth(user_message)
-    if not is_continuation and explicit_depth is None and not explicit_subagents:
-        return AgentExecutionMode.ADAPTIVE.value, extra, current
-    previous = _load_previous_research_decision(last, session_uuid)
-    if previous is None:
-        return AgentExecutionMode.ADAPTIVE.value, extra, current
-    selected_depth = explicit_depth or previous.get("depth")
-    inherited = retarget_research_decision(
-        previous,
-        selected_depth,
-        explicit=explicit_depth is not None,
-        wave_profile=automation_config.wave_profile,
-        child_cap=automation_config.child_cap,
-    )
-    return AgentExecutionMode.ADAPTIVE.value, extra, inherited or current
+    return AgentExecutionMode.ADAPTIVE.value, extra, current
 
 
 def _load_session_history(
@@ -2456,7 +2342,6 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
 
     session_key = f"myfund-{session_uuid or session_pk}"
     prompt_message = _with_automations_context(user["id"], stored_message)
-    routing_shadow_records: list[dict[str, Any]] = []
     routing_decisions: list[dict[str, Any]] = []
     screen_task = body.auto_meta if isinstance(body.auto_meta, Mapping) else None
     execution_profile = (
@@ -2470,13 +2355,8 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
             conn,
             session_uuid,
             stored_message,
-            routing_message=prompt_message,
             symbols=body.symbols,
             auto_task=auto_task,
-            explicit_subagents=bool(explicit_subagents),
-            user_id=user["id"],
-            routing_symbols=[*(body.symbols or []), *prior_symbols],
-            routing_shadow_out=routing_shadow_records,
             execution_profile=execution_profile,
             screen_task=screen_task,
             routing_decision_out=routing_decisions,
@@ -2517,8 +2397,6 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     }
     if routing_decisions:
         diagnosis_kwargs["routing_decision"] = routing_decisions[0]
-    if routing_shadow_records:
-        diagnosis_kwargs["routing_shadow"] = routing_shadow_records[0]
     if body.auto_meta is not None:
         diagnosis_kwargs["auto_meta"] = body.auto_meta
     if persona:

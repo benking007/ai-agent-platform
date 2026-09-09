@@ -29,7 +29,6 @@ from app.chat import (
 )
 from app.chat_orchestration_planning import _normalize_chat_plan
 from app.jobs import JobHandle, JobOutcome
-from app.orchestration_core import decide_adaptive_research
 from app.screen_flags import ScreenGateSnapshot
 from app.screen_intent import (
     SCREEN_TEMPLATE_FINGERPRINTS,
@@ -257,8 +256,7 @@ class ChatScreenContinuationTests(unittest.TestCase):
     def _automation_config():
         return SimpleNamespace(wave_profile={}, child_cap=3)
 
-    def test_flag_off_preserves_legacy_resolution_and_emits_no_screen_state(self):
-        expected = decide_adaptive_research("全面分析股票 600519")
+    def test_flag_off_falls_back_to_single_and_emits_no_screen_state(self):
         routing_out: list[dict] = []
         with (
             patch.dict(os.environ, {"MYFUND_SCREEN_CHAT_BINDING_ENABLED": "0"}),
@@ -280,7 +278,10 @@ class ChatScreenContinuationTests(unittest.TestCase):
             )
         self.assertEqual(mode, "adaptive")
         self.assertEqual(extra, "")
-        self.assertEqual(actual.as_dict(), expected.as_dict())
+        self.assertEqual(actual.effective_mode.value, "single")
+        self.assertEqual(actual.depth.value, "quick")
+        self.assertFalse(actual.asset_research)
+        self.assertIn("adaptive_goal:chat_single_after_retirement", actual.reasons)
         self.assertEqual(routing_out, [])
 
     def test_job_flag_snapshot_is_stable_after_environment_changes(self):
@@ -465,7 +466,7 @@ class FreeTextScreenRoutingTests(unittest.TestCase):
             {"field_id": "ma5_vs_ma60", "direction": "asc"},
         )
 
-    def test_non_screen_messages_preserve_legacy_decision_byte_for_byte(self):
+    def test_non_screen_messages_use_retired_adaptive_single_decision(self):
         for prompt in (
             "600570 今天怎么样",
             "上证指数现在多少点",
@@ -476,7 +477,6 @@ class FreeTextScreenRoutingTests(unittest.TestCase):
             "扫描 600570 净利润增速提升原因",
         ):
             with self.subTest(prompt=prompt):
-                expected = decide_adaptive_research(prompt)
                 routing_out: list[dict] = []
                 with (
                     patch("app.chat.get_latest_chat_job", return_value=None),
@@ -495,7 +495,12 @@ class FreeTextScreenRoutingTests(unittest.TestCase):
                 self.assertEqual(mode, "adaptive")
                 self.assertEqual(extra, "")
                 self.assertEqual(routing_out, [])
-                self.assertEqual(actual.as_dict(), expected.as_dict())
+                self.assertEqual(actual.effective_mode.value, "single")
+                self.assertEqual(actual.depth.value, "quick")
+                self.assertFalse(actual.asset_research)
+                self.assertIn(
+                    "adaptive_goal:chat_single_after_retirement", actual.reasons
+                )
 
     def test_c2_incomplete_templates_are_typed_terminals_and_never_fall_back(self):
         cases = (

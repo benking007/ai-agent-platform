@@ -64,7 +64,6 @@ from app.automation_prompt_context import (
     render_execution_context,
     summarize_current_data,
 )
-from app.guides_files import guide_report_modules_for_request
 from app.points import aggregate_usage_by_model, billable_input_tokens
 from app.scripts_runner import _invoke_orchestrated_with_fallback
 from app.validation_contracts import dimension_contracts
@@ -578,7 +577,7 @@ class OrchestratorTests(unittest.TestCase):
             direct_instructions,
         )
 
-    def test_generic_asset_task_goal_is_expanded_before_automation_planning(self):
+    def test_generic_asset_task_goal_is_not_adaptively_expanded(self):
         prompt = json.dumps(
             {
                 "schema_version": 1,
@@ -597,12 +596,10 @@ class OrchestratorTests(unittest.TestCase):
         )
 
         required = _compile_required_dimensions({}, {}, prompt)
-        expected = [
-            item["label"] for item in guide_report_modules_for_request("stock", prompt)
-        ]
-
-        self.assertTrue(expected)
-        self.assertEqual(required, expected)
+        self.assertEqual(
+            required,
+            ["关于『分析股票 600519』，当前证据支持的核心结论是什么？"],
+        )
 
         named_asset_prompt = json.dumps(
             {
@@ -622,12 +619,7 @@ class OrchestratorTests(unittest.TestCase):
             ensure_ascii=False,
         )
         named_required = _compile_required_dimensions({}, {}, named_asset_prompt)
-        named_expected = [
-            item["label"]
-            for item in guide_report_modules_for_request("stock", named_asset_prompt)
-        ]
-        self.assertTrue(named_expected)
-        self.assertEqual(named_required, named_expected)
+        self.assertEqual(named_required, ["当前证据支持的核心结论是什么？"])
 
     def test_output_contract_custom_template_wins_and_default_is_shape_free(self):
         custom = {

@@ -471,22 +471,15 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parsed["research_shadow"], shadow)
         self.assertEqual(parsed["events"], [])
 
-    async def test_chat_job_adaptively_routes_asset_research_and_quick_lookup(self):
+    async def test_chat_job_adaptive_free_text_is_single_after_retirement(self):
         from app.chat import _run_chat_agent_job
         from app.jobs import JobHandle
 
         tmp = Path(tempfile.mkdtemp(prefix="h2-dispatch-"))
         routed: list[str] = []
 
-        async def fake_orchestrated(*_a, **kwargs):
-            routed.append("orchestrated")
-            kwargs["context"]["_orchestration_summary"] = {
-                "effective_mode": "orchestrated",
-                "partial": False,
-            }
-            return AgentResult(
-                answer="research-ok", usage=_usage(), finish_reason="orchestrated_stop"
-            )
+        async def unexpected_orchestrated(*_a, **_kwargs):
+            self.fail("adaptive chat free text must not enter orchestration")
 
         async def fake_agent(*_a, **_k):
             routed.append("single")
@@ -501,7 +494,7 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
         with (
             patch(
                 "app.agent_orchestrator.run_orchestrated_chat",
-                side_effect=fake_orchestrated,
+                side_effect=unexpected_orchestrated,
             ),
             patch("app.agent_runtime.run_agent", side_effect=fake_agent),
         ):
@@ -528,16 +521,24 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(code1.exit_code, 0)
         self.assertEqual(code2.exit_code, 0)
-        self.assertEqual(code1.payload["answer"], "research-ok")
+        self.assertEqual(code1.payload["answer"], "single-ok")
         self.assertEqual(code2.payload["answer"], "single-ok")
-        self.assertEqual(routed, ["orchestrated", "single"])
-        self.assertEqual(code1.payload["research_shadow"]["effective_mode"], "orchestrated")
-        self.assertEqual(code1.payload["research_shadow"]["recommended_mode"], "orchestrated")
-        self.assertEqual(code2.payload["research_shadow"]["effective_mode"], "single")
-        self.assertEqual(code2.payload["research_shadow"]["recommended_mode"], "single")
-        self.assertFalse(
-            any(event.get("kind") == "research_shadow" for event in code1.payload["events"])
-        )
+        self.assertEqual(routed, ["single", "single"])
+        for outcome in (code1, code2):
+            self.assertNotIn("research_shadow", outcome.payload)
+            self.assertEqual(
+                outcome.payload["research_decision"]["effective_mode"], "single"
+            )
+            self.assertIn(
+                "adaptive_goal:chat_single_after_retirement",
+                outcome.payload["research_decision"]["reasons"],
+            )
+            self.assertFalse(
+                any(
+                    event.get("kind") in {"research_shadow", "routing_shadow"}
+                    for event in outcome.payload["events"]
+                )
+            )
 
     async def test_chat_job_retries_transient_provider_error_only(self):
         from app.chat import _run_chat_agent_job

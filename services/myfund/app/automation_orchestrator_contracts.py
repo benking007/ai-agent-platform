@@ -18,9 +18,6 @@ from .orchestration_core import (
     assignment_scope_hash as task_scope_hash,
 )
 from .orchestration_core import (
-    decide_adaptive_research,
-)
-from .orchestration_core import (
     normalize_string_list as _string_list,
 )
 from .validation_contracts import ARTIFACT_TYPES, dimension_contracts
@@ -381,26 +378,9 @@ def _compile_required_dimensions(
             nested = _dimension_questions(contract.get("required_dimensions"))
             if nested:
                 required = nested
-    # Creator-generated legacy drafts often contain only one generic question,
-    # which lets an asset report technically pass while remaining shallow. Keep
-    # explicit task dimensions authoritative; enrich only an absent/generic goal.
-    generic_default = bool(
-        len(required) == 1
-        and re.search(r"当前证据支持的核心结论|核心结论是什么", required[0])
-    )
-    if not required or generic_default:
-        universe = (
-            draft.get("universe") if isinstance(draft.get("universe"), Mapping) else {}
-        )
-        symbols = _contract_texts(universe.get("symbols"), limit=32)
-        for source in (task, pkg):
-            symbols.extend(_contract_texts(source.get("symbols"), limit=32))
-        adaptive = decide_adaptive_research(
-            prompt,
-            list(dict.fromkeys(symbols)),
-        )
-        if adaptive.asset_research and adaptive.required_dimensions:
-            return list(adaptive.required_dimensions)
+    # Explicit task/package dimensions remain authoritative. Legacy drafts with
+    # only a generic conclusion question keep that declared dimension unchanged;
+    # adaptive research no longer supplements automation contracts.
     return required
 
 

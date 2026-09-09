@@ -2073,20 +2073,12 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
             sum('"kind": "child_complete"' in line for line in event_lines), 2
         )
 
-    async def test_goal_controls_routing_without_a_client_mode(self):
+    async def test_adaptive_chat_routes_free_text_research_to_single(self):
         routed: list[str] = []
         single_kwargs: list[dict] = []
 
-        async def fake_orchestrated(*_args, **kwargs):
-            routed.append("orchestrated")
-            kwargs["context"]["_orchestration_summary"] = {
-                "effective_mode": "orchestrated",
-                "child_total": 2,
-                "child_terminal_counts": {"success": 2},
-                "partial": False,
-                "usage": {},
-            }
-            return AgentResult(answer="orchestrated-ok", usage=_usage(1, 1))
+        async def unexpected_orchestrated(*_args, **_kwargs):
+            self.fail("adaptive chat research must not enter orchestration")
 
         async def fake_single(*_args, **kwargs):
             routed.append("single")
@@ -2096,7 +2088,7 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch(
                 "app.agent_orchestrator.run_orchestrated_chat",
-                side_effect=fake_orchestrated,
+                side_effect=unexpected_orchestrated,
             ),
             patch("app.agent_runtime.run_agent", side_effect=fake_single),
         ):
@@ -2124,26 +2116,26 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
                 user_id=None,
                 image_paths=None,
             )
-            rule_signal = await _run_chat_agent_job(
-                _handle("myfund-m2-rule-signal"),
-                message=("分析恒生电子 600570，按 ALPHA(13)/BETA(47) 上穿给结论"),
-                symbols=["600519", "00700", "AAPL", "510300"],
+            comprehensive = await _run_chat_agent_job(
+                _handle("myfund-m2-comprehensive-single"),
+                message="600519 全面分析",
+                symbols=["600519"],
                 model="flash",
                 persona=None,
                 user_id=None,
                 image_paths=None,
             )
-            goal_driven = await _run_chat_agent_job(
-                _handle("myfund-m2-auto"),
-                message="全面分析股票 600519 的基本面、盈利质量和风险",
-                symbols=None,
+            comparison = await _run_chat_agent_job(
+                _handle("myfund-m2-comparison-single"),
+                message="对比 600519 和 000858",
+                symbols=["600519", "000858"],
                 model="flash",
                 persona=None,
                 user_id=None,
                 image_paths=None,
             )
 
-        self.assertEqual(routed, ["single", "single", "orchestrated", "orchestrated"])
+        self.assertEqual(routed, ["single", "single", "single", "single"])
         self.assertEqual(quick_lookup.payload["answer"], "single-ok")
         self.assertNotIn("orchestration", quick_lookup.payload)
         self.assertEqual(quick_lookup.payload["agent_run"]["mode"], "single")
@@ -2154,18 +2146,58 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(single_kwargs[1]["tools_allowlist"], ["factor_insight"])
         self.assertLessEqual(single_kwargs[1]["max_iter"], 4)
         self.assertIn("仅调用 factor_insight", single_kwargs[1]["system_extra"])
-        self.assertEqual(rule_signal.payload["answer"], "orchestrated-ok")
-        self.assertIn("orchestration", rule_signal.payload)
-        self.assertIn(
-            "structured_rule_contract:3",
-            rule_signal.payload["research_decision"]["reasons"],
-        )
-        self.assertEqual(goal_driven.payload["answer"], "orchestrated-ok")
+        for outcome in (comprehensive, comparison):
+            self.assertEqual(outcome.payload["answer"], "single-ok")
+            self.assertNotIn("orchestration", outcome.payload)
+            self.assertEqual(outcome.payload["agent_run"]["mode"], "single")
+            self.assertEqual(outcome.payload["agent_run"]["requested_mode"], "adaptive")
+            self.assertEqual(
+                outcome.payload["research_decision"]["effective_mode"], "single"
+            )
+            self.assertIn(
+                "adaptive_goal:chat_single_after_retirement",
+                outcome.payload["research_decision"]["reasons"],
+            )
+
+    async def test_explicit_forced_orchestrated_mode_still_dispatches(self):
+        routed: list[str] = []
+
+        async def fake_orchestrated(*_args, **kwargs):
+            routed.append("orchestrated")
+            kwargs["context"]["_orchestration_summary"] = {
+                "effective_mode": "orchestrated",
+                "partial": False,
+            }
+            return AgentResult(answer="forced-ok", usage=_usage(1, 1))
+
+        async def unexpected_single(*_args, **_kwargs):
+            self.fail("explicit orchestrated mode was downgraded")
+
+        with (
+            patch(
+                "app.agent_orchestrator.run_orchestrated_chat",
+                side_effect=fake_orchestrated,
+            ),
+            patch("app.agent_runtime.run_agent", side_effect=unexpected_single),
+        ):
+            outcome = await _run_chat_agent_job(
+                _handle("myfund-m2-forced-orchestrated"),
+                message="600519 全面分析",
+                symbols=["600519"],
+                model="flash",
+                persona=None,
+                user_id=None,
+                image_paths=None,
+                mode="orchestrated",
+            )
+
+        self.assertEqual(routed, ["orchestrated"])
+        self.assertEqual(outcome.payload["answer"], "forced-ok")
+        self.assertEqual(outcome.payload["agent_run"]["mode"], "orchestrated")
         self.assertEqual(
-            goal_driven.payload["orchestration"]["effective_mode"], "orchestrated"
+            outcome.payload["agent_run"]["requested_mode"],
+            "internal:orchestrated",
         )
-        self.assertEqual(goal_driven.payload["agent_run"]["mode"], "orchestrated")
-        self.assertEqual(goal_driven.payload["agent_run"]["requested_mode"], "adaptive")
 
 
 if __name__ == "__main__":

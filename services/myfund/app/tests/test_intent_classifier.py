@@ -1,16 +1,13 @@
-"""Stage-B routing classifier and isolated shadow-path regressions."""
+"""Routing classifier regressions after chat-side shadow retirement."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import tempfile
 import time
 import unittest
-import uuid
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 with tempfile.NamedTemporaryFile(
@@ -22,12 +19,7 @@ os.environ["DB_PATH"] = _db_path
 os.environ["MYFUND_AGIM_ENABLED"] = "0"
 os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
-from app.chat import (
-    ChatIn,
-    _record_routing_shadow_event,
-    _resolve_session_mode,
-    chat,
-)
+from app.chat import _resolve_session_mode
 from app.db import get_conn, init_db
 from app.intent_classifier import (
     ROUTING_SHADOW_TIMEOUT_MS,
@@ -35,9 +27,9 @@ from app.intent_classifier import (
     _timeout_from_env,
     classify_routing_decision,
     resolve_routing_entities,
+    run_routing_shadow,
 )
 from app.knowledge import _clear_catalog_cache
-from app.orchestration_core import decide_adaptive_research
 from app.scripts_runner import _record_automation_routing_shadow
 
 
@@ -150,206 +142,86 @@ class RoutingClassifierTests(unittest.TestCase):
         self.assertIn("guard:resolved_asset_entity", decision.evidence_codes)
 
 
-class RoutingShadowIsolationTests(unittest.TestCase):
-    @staticmethod
-    def _existing_decision(text: str):
-        return decide_adaptive_research(text)
-
-    def _resolve_with_classifier(self, text: str, side_effect):
-        expected = self._existing_decision(text)
-        collected: list[dict] = []
-        config = SimpleNamespace(wave_profile={}, child_cap=3)
-        with (
-            patch("app.chat.get_automation_config", return_value=config),
-            patch("app.intent_classifier.resolve_routing_entities", return_value=()),
-            patch(
-                "app.intent_classifier.classify_routing_decision",
-                side_effect=side_effect,
-            ),
-        ):
-            mode, extra, actual = _resolve_session_mode(
+class ChatRoutingRetirementTests(unittest.TestCase):
+    def test_chat_resolution_never_calls_stage_b_shadow(self):
+        with patch("app.intent_classifier.run_routing_shadow") as shadow:
+            mode, extra, decision = _resolve_session_mode(
                 None,
                 None,
-                text,
-                routing_shadow_out=collected,
+                "600519 全面分析",
+                symbols=["600519"],
             )
-        self.assertEqual(actual.as_dict(), expected.as_dict())
+
+        shadow.assert_not_called()
         self.assertEqual(mode, "adaptive")
         self.assertEqual(extra, "")
-        self.assertEqual(collected, [])
+        self.assertEqual(decision.effective_mode.value, "single")
+        self.assertEqual(
+            decision.reasons, ("adaptive_goal:chat_single_after_retirement",)
+        )
 
-    @staticmethod
-    def _new_user() -> int:
-        with get_conn() as conn:
-            cur = conn.execute(
-                "INSERT INTO user (username, password_hash) VALUES (?, ?)",
-                (f"routing-shadow-{uuid.uuid4().hex}", "test"),
-            )
-            user_id = int(cur.lastrowid)
-            conn.execute(
-                "INSERT INTO user_point_account (user_id, balance) VALUES (?, 10)",
-                (user_id,),
-            )
-        return user_id
 
-    def _submit_with_classifier(self, side_effect):
-        captured: dict = {}
-
-        def _start(message, symbols=None, session_key=None, model="auto", **kwargs):
-            captured.update(
-                message=message,
-                symbols=symbols,
-                session_key=session_key,
-                model=model,
-                **kwargs,
-            )
-            return {
-                "job_id": f"shadow-job-{uuid.uuid4().hex}",
-                "model": model,
-                "trace_id": "trace-shadow-isolation",
-            }
-
+class RoutingShadowIsolationTests(unittest.TestCase):
+    def test_classifier_exception_remains_isolated_for_non_chat_callers(self):
+        events: list[dict] = []
         with (
-            patch("app.chat.start_chat_job", side_effect=_start),
-            patch(
-                "app.chat._with_automations_context", side_effect=lambda _id, msg: msg
-            ),
-            patch("app.chat.resolve_effective_model", return_value="flash"),
-            patch("app.chat.is_enabled_model", return_value=True),
-            patch("app.intent_classifier.resolve_routing_entities", return_value=()),
             patch(
                 "app.intent_classifier.classify_routing_decision",
-                side_effect=side_effect,
+                side_effect=RuntimeError("shadow classifier failed"),
             ),
+            self.assertLogs("app.intent_classifier", level="WARNING") as captured,
         ):
-            response = asyncio.run(
-                chat(
-                    ChatIn(message="扫描全市场20日突破"),
-                    {"id": self._new_user()},
-                )
+            result = run_routing_shadow(
+                "扫描全市场20日突破",
+                existing_decision={"effective_mode": "single"},
+                existing_intent="aggregate",
+                event_sink=events.append,
             )
-        return response, captured
 
-    def test_classifier_exception_keeps_existing_decision_unchanged(self):
-        with self.assertLogs("app.chat", level="WARNING") as captured:
-            self._resolve_with_classifier(
-                "扫描全市场20日突破", RuntimeError("shadow classifier failed")
-            )
+        self.assertIsNone(result)
+        self.assertEqual(events, [])
         self.assertTrue(
             any("routing shadow failed" in line for line in captured.output)
         )
 
-    def test_classifier_timeout_keeps_existing_decision_and_time_boundary(self):
-        def _slow_classifier(*_args, **_kwargs):
+    def test_classifier_timeout_remains_bounded_for_non_chat_callers(self):
+        def slow_entities():
             time.sleep(0.2)
-            return classify_routing_decision("扫描全市场20日突破")
+            return ()
 
         started = time.monotonic()
-        with (
-            patch("app.intent_classifier.ROUTING_SHADOW_TIMEOUT_MS", 5),
-            self.assertLogs("app.chat", level="WARNING") as captured,
-        ):
-            self._resolve_with_classifier("扫描全市场20日突破", _slow_classifier)
+        with self.assertLogs("app.intent_classifier", level="WARNING") as captured:
+            result = run_routing_shadow(
+                "扫描全市场20日突破",
+                existing_decision={"effective_mode": "single"},
+                existing_intent="aggregate",
+                entity_adapter=slow_entities,
+                timeout_ms=5,
+            )
+
+        self.assertIsNone(result)
         self.assertLess(time.monotonic() - started, 0.15)
         self.assertTrue(
             any("routing shadow timeout" in line for line in captured.output)
         )
 
-    def test_shadow_exception_and_timeout_do_not_change_chat_response(self):
-        def _slow_classifier(*_args, **_kwargs):
-            time.sleep(0.2)
-            return classify_routing_decision("扫描全市场20日突破")
-
-        cases = (
-            RuntimeError("shadow classifier failed"),
-            _slow_classifier,
-        )
-        for side_effect in cases:
-            with self.subTest(side_effect=side_effect):
-                with patch("app.intent_classifier.ROUTING_SHADOW_TIMEOUT_MS", 5):
-                    response, captured = self._submit_with_classifier(side_effect)
-                self.assertEqual(
-                    set(response), {"job_id", "session_id", "model", "trace_id"}
-                )
-                self.assertEqual(response["model"], "flash")
-                self.assertEqual(response["trace_id"], "trace-shadow-isolation")
-                self.assertEqual(captured["message"], "扫描全市场20日突破")
-                self.assertEqual(captured["mode"], "adaptive")
-                self.assertNotIn("routing_shadow", captured)
-
-    def test_chat_shadow_uses_original_text_not_context_enriched_prompt(self):
-        collected: list[dict] = []
-        config = SimpleNamespace(wave_profile={}, child_cap=3)
-        with (
-            patch("app.chat.get_automation_config", return_value=config),
-            patch("app.intent_classifier.run_routing_shadow") as shadow_call,
-        ):
-            _resolve_session_mode(
-                None,
-                None,
-                "扫描全市场20日突破",
-                routing_message="扫描全市场20日突破\n\n[自动化上下文]已有任务",
-                routing_shadow_out=collected,
-            )
-
-        self.assertEqual(shadow_call.call_args.args[0], "扫描全市场20日突破")
-
-    def test_free_text_shadow_builds_difference_against_existing_decision(self):
-        collected: list[dict] = []
-        config = SimpleNamespace(wave_profile={}, child_cap=3)
-        with (
-            patch("app.chat.get_automation_config", return_value=config),
-            patch("app.intent_classifier.resolve_routing_entities", return_value=()),
-        ):
-            _resolve_session_mode(
-                None,
-                None,
-                "扫描全市场20日突破",
-                routing_shadow_out=collected,
-            )
-
-        self.assertEqual(len(collected), 1)
-        self.assertEqual(collected[0]["routing_decision"]["intent"], "screen")
-        self.assertTrue(collected[0]["intent_differs"])
-        self.assertEqual(collected[0]["existing_decision"]["effective_mode"], "single")
-
-    def test_chat_shadow_difference_is_recorded_as_hidden_event(self):
-        path = Path(tempfile.mkdtemp(prefix="routing-shadow-")) / "job.log"
-        path.write_text("", encoding="utf-8")
-        handle = SimpleNamespace(job_id="run-1", log_path=path, events=[])
-        trace_events: list[dict] = []
-        trace_writer = SimpleNamespace(record_event=trace_events.append)
-        run_identity = SimpleNamespace(
-            run_id="run-1", trace_id="trace-1", session_id="session-1"
-        )
-        shadow = {
-            "routing_decision": {
-                "intent": "screen",
-                "primary_reason_code": "high_confidence_free_text_screen",
-                "evidence_codes": ["text_screen:scan_full_market"],
-                "resolved_entities": [],
-                "schema_version": 1,
-            },
-            "existing_decision": {"effective_mode": "single"},
-            "existing_intent": "aggregate",
-            "intent_differs": True,
-        }
-
-        _record_routing_shadow_event(handle, trace_writer, run_identity, shadow)
-
-        self.assertEqual(len(handle.events), 1)
-        event = handle.events[0]
-        self.assertEqual(event["kind"], "routing_shadow")
-        self.assertTrue(event["routing_shadow"]["intent_differs"])
-        self.assertEqual(event["run_id"], "run-1")
-        self.assertEqual(event["session_id"], "session-1")
-        self.assertEqual(trace_events, [event])
-        log_line = path.read_text(encoding="utf-8").strip()
-        self.assertTrue(log_line.startswith("[event] "))
-        self.assertEqual(
-            json.loads(log_line.removeprefix("[event] "))["kind"], "routing_shadow"
+    def test_comparison_payload_is_still_available_to_automation(self):
+        events: list[dict] = []
+        result = run_routing_shadow(
+            "扫描全市场20日突破",
+            existing_decision={"effective_mode": "single"},
+            existing_intent="aggregate",
+            event_sink=events.append,
         )
 
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result["routing_decision"]["intent"], "screen")
+        self.assertTrue(result["intent_differs"])
+        self.assertEqual(events, [result])
+
+
+class AutomationRoutingShadowTests(unittest.TestCase):
     def test_automation_shadow_difference_record_uses_structured_log(self):
         task = {
             "prompt": "执行突破模板",
