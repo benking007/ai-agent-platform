@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.auth import get_current_user
+from app.chat import router as chat_router
 from app.schema_sqlite import SCHEMA
 from app.session_store import SessionStore
 from app.share_routes import router
@@ -46,11 +47,16 @@ class ShareApiTests(unittest.TestCase):
         self.store_patch = patch(
             "app.share_routes.default_store", return_value=self.store
         )
+        self.chat_connection_patch = patch("app.chat.get_conn", return_value=self.conn)
+        self.chat_store_patch = patch("app.chat.default_store", return_value=self.store)
         self.connection_patch.start()
         self.store_patch.start()
+        self.chat_connection_patch.start()
+        self.chat_store_patch.start()
 
         self.current_user = {"id": 1, "role": "user"}
         self.app = FastAPI()
+        self.app.include_router(chat_router)
         self.app.include_router(router)
         self.app.dependency_overrides[get_current_user] = lambda: self.current_user
         self.client = TestClient(self.app)
@@ -58,6 +64,8 @@ class ShareApiTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.client.close()
         self.app.dependency_overrides.clear()
+        self.chat_store_patch.stop()
+        self.chat_connection_patch.stop()
         self.store_patch.stop()
         self.connection_patch.stop()
         self.conn.close()
@@ -81,6 +89,12 @@ class ShareApiTests(unittest.TestCase):
             ],
             user_id=owner_id,
         )
+        self.conn.execute(
+            "INSERT INTO chat_session (session_uuid, user_id, message, status) "
+            "VALUES (?, ?, ?, 'completed')",
+            (session_id, owner_id, user_message["content"]),
+        )
+        self.conn.commit()
         return session_id, user_message, assistant_message
 
     def _create(self, message_ids: list[str] | None = None):
@@ -126,6 +140,37 @@ class ShareApiTests(unittest.TestCase):
         self.assertNotIn("events", payload["messages"][1])
         self.assertNotIn("内部任务不应公开", json.dumps(payload, ensure_ascii=False))
         self.assertNotIn("owner@example.com", json.dumps(payload, ensure_ascii=False))
+
+    def test_chat_session_history_returns_jsonl_message_ids(self) -> None:
+        response = self.client.get(f"/api/chat/sessions/{self.session_id}")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            [message["id"] for message in response.json()["messages"]],
+            [self.user_message["id"], self.assistant_message["id"]],
+        )
+
+    def test_chat_session_history_returns_database_message_ids(self) -> None:
+        session_id = str(uuid.uuid4())
+        cursor = self.conn.execute(
+            "INSERT INTO chat_session (session_uuid, user_id, message, status) "
+            "VALUES (?, 1, '数据库旧会话', 'completed')",
+            (session_id,),
+        )
+        session_pk = cursor.lastrowid
+        message_ids = []
+        for role, content in (("user", "旧问题"), ("assistant", "旧回答")):
+            cursor = self.conn.execute(
+                "INSERT INTO chat_message (session_id, role, content) VALUES (?, ?, ?)",
+                (session_pk, role, content),
+            )
+            message_ids.append(str(cursor.lastrowid))
+        self.conn.commit()
+
+        response = self.client.get(f"/api/chat/sessions/{session_id}")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            [message["id"] for message in response.json()["messages"]], message_ids
+        )
 
     def test_create_requires_auth_and_session_owner(self) -> None:
         self.current_user = {"id": 2, "role": "user"}

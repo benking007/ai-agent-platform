@@ -2803,6 +2803,7 @@ def chat_session_history(
                 "job_id": job_id,
                 "messages": [
                     {
+                        "id": rec.get("id"),
                         "role": rec.get("role"),
                         "content": rec.get("content"),
                         "events": rec.get("events")
@@ -2820,7 +2821,7 @@ def chat_session_history(
             }
         _ensure_chat_message_table(conn)
         rows = conn.execute(
-            "SELECT role, content, events, created_at FROM chat_message "
+            "SELECT id, role, content, events, created_at FROM chat_message "
             "WHERE session_id = ? ORDER BY id ASC",
             (pk,),
         ).fetchall()
@@ -2834,6 +2835,7 @@ def chat_session_history(
                 ev = None
         messages.append(
             {
+                "id": str(m["id"]),
                 "role": m["role"],
                 "content": m["content"],
                 "events": ev or [],
