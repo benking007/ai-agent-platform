@@ -36,6 +36,7 @@ MYSQL_TABLES = [
     "chat_gate_config_audit",
     "chat_gate_config",
     "chat_job",
+    "chat_share",
     "chat_message",
     "chat_session",
     "notification_outbox",
@@ -692,6 +693,21 @@ CREATE TABLE IF NOT EXISTS chat_message (
     KEY idx_chat_message_session (session_id, id),
     CONSTRAINT fk_chat_message_session FOREIGN KEY (session_id)
         REFERENCES chat_session(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS chat_share (
+    id          BIGINT NOT NULL AUTO_INCREMENT,
+    token       CHAR(16) NOT NULL,
+    user_id     INT NOT NULL,
+    session_id  VARCHAR(64) NOT NULL,
+    title       VARCHAR(200) NULL,
+    message_ids JSON NOT NULL,
+    status      VARCHAR(16) NOT NULL DEFAULT 'active' CHECK (status IN ('active','closed')),
+    created_at  DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    closed_at   DATETIME(6) NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_chat_share_token (token),
+    KEY idx_chat_share_user_created (user_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 {CHAT_JOB_MYSQL_DDL};

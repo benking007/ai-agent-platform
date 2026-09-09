@@ -566,6 +566,20 @@ CREATE TABLE IF NOT EXISTS chat_message (
 );
 CREATE INDEX IF NOT EXISTS idx_chat_message_session ON chat_message(session_id, id);
 
+CREATE TABLE IF NOT EXISTS chat_share (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    token       TEXT NOT NULL UNIQUE,
+    user_id     INTEGER NOT NULL,
+    session_id  TEXT NOT NULL,
+    title       TEXT,
+    message_ids TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'closed')),
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+    closed_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_chat_share_user_created
+    ON chat_share(user_id, created_at);
+
 CREATE TABLE IF NOT EXISTS chat_job (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id   TEXT NOT NULL,

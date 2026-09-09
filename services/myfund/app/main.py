@@ -55,6 +55,7 @@ from .proxy import close_http_client
 from .proxy import router as proxy_router
 from .scheduler import scheduler_loop
 from .screen_badcase_admin import router as screen_badcase_admin_router
+from .share_routes import router as share_router
 from .strategy_platform import router as strategy_platform_router
 from .subagent_admin import router as subagent_admin_router
 from .templates import router as templates_router
@@ -441,6 +442,7 @@ app.include_router(channels_router)    # 旧 PUT /api/channels/{type}（message_
 app.include_router(notify_router)      # 新 GET/POST/PATCH /api/channels + test/unbind
 app.include_router(proxy_router)  # 路由内已含 /api 前缀
 app.include_router(chat_router)   # 路由内已含 /api 前缀
+app.include_router(share_router)  # 对话分享：鉴权管理 + token 公开只读
 app.include_router(chat_gate_admin_router)
 app.include_router(harness_admin_router)
 app.include_router(artifacts_router)  # 路由内已含 /api/artifacts 前缀

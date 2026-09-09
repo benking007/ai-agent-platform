@@ -1,0 +1,264 @@
+"""Conversation sharing API backed by JSONL session history."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import sqlite3
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from .auth import get_current_user
+from .db import get_conn
+from .session_store import default_store
+
+router = APIRouter(tags=["shares"])
+CurrentUser = Annotated[dict, Depends(get_current_user)]
+
+_TOKEN_BYTES = 12
+_TOKEN_LENGTH = 16
+_TOKEN_RETRIES = 8
+_DEFAULT_TITLE = "对话分享"
+
+
+class ShareCreate(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)
+    message_ids: list[str]
+
+
+def _share_not_found() -> HTTPException:
+    return HTTPException(status_code=404, detail="share_not_found_or_closed")
+
+
+def _read_session(
+    session_id: str,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]] | None]:
+    store = default_store()
+    try:
+        head = store.get_session_head(session_id)
+        messages = store.read_messages(session_id, limit=0, include_events=True)
+    except (OSError, TypeError, ValueError):
+        return None, None
+    return head, messages
+
+
+def _head_owner(head: dict[str, Any] | None) -> int | None:
+    if head is None:
+        return None
+    try:
+        return int(head.get("user_id"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _ordered_selection(
+    messages: list[dict[str, Any]], requested_ids: list[str]
+) -> tuple[list[str], list[dict[str, Any]]]:
+    normalized_ids = [str(message_id).strip() for message_id in requested_ids]
+    if any(not message_id for message_id in normalized_ids):
+        raise HTTPException(
+            status_code=400,
+            detail="message_ids_not_in_session",
+        )
+    wanted = set(normalized_ids)
+    selected = [
+        message
+        for message in messages
+        if str(message.get("id") or "") in wanted
+        and message.get("role") in {"user", "assistant"}
+    ]
+    selected_ids = [str(message["id"]) for message in selected]
+    if len(wanted) != len(set(selected_ids)):
+        raise HTTPException(
+            status_code=400,
+            detail="message_ids_not_in_session",
+        )
+    return selected_ids, selected
+
+
+def _share_title(messages: list[dict[str, Any]]) -> str:
+    for message in messages:
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return " ".join(content.split())[:40]
+    return _DEFAULT_TITLE
+
+
+def _new_token() -> str:
+    return secrets.token_urlsafe(_TOKEN_BYTES)[:_TOKEN_LENGTH]
+
+
+def _insert_share(
+    *, user_id: int, session_id: str, title: str, message_ids: list[str]
+) -> str:
+    encoded_ids = json.dumps(message_ids, ensure_ascii=False, separators=(",", ":"))
+    for _attempt in range(_TOKEN_RETRIES):
+        token = _new_token()
+        try:
+            with get_conn() as conn:
+                conn.execute(
+                    "INSERT INTO chat_share "
+                    "(token, user_id, session_id, title, message_ids) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (token, user_id, session_id, title, encoded_ids),
+                )
+            return token
+        except sqlite3.IntegrityError:
+            continue
+    raise HTTPException(status_code=503, detail="share_token_generation_failed")
+
+
+def _decode_message_ids(value: Any) -> list[str]:
+    if isinstance(value, list):
+        parsed = value
+    else:
+        try:
+            parsed = json.loads(value or "[]")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(item) for item in parsed if str(item).strip()]
+
+
+def _thinking_text(events: Any) -> str | None:
+    if not isinstance(events, list):
+        return None
+    parts: list[str] = []
+    for event in events:
+        if not isinstance(event, dict) or event.get("kind") != "thinking":
+            continue
+        text = event.get("text")
+        if isinstance(text, str) and text.strip():
+            parts.append(text.strip())
+    combined = "\n".join(parts).strip()
+    return combined[:200] or None
+
+
+def _public_message(message: dict[str, Any]) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "role": message["role"],
+        "content": message.get("content")
+        if isinstance(message.get("content"), str)
+        else "",
+        "timestamp": message.get("timestamp"),
+    }
+    if message["role"] == "assistant":
+        think = _thinking_text(message.get("events"))
+        if think:
+            item["think"] = think
+    return item
+
+
+@router.post("/api/shares")
+def create_share(body: ShareCreate, user: CurrentUser):
+    if not body.message_ids:
+        raise HTTPException(status_code=400, detail="message_ids_required")
+    session_id = body.session_id.strip()
+    head, messages = _read_session(session_id)
+    if head is None or messages is None or str(head.get("id") or "") != session_id:
+        raise HTTPException(status_code=404, detail="session_not_found")
+    user_id = int(user["id"])
+    if _head_owner(head) != user_id:
+        raise HTTPException(status_code=403, detail="session_forbidden")
+    selected_ids, selected = _ordered_selection(messages, body.message_ids)
+    token = _insert_share(
+        user_id=user_id,
+        session_id=session_id,
+        title=_share_title(selected),
+        message_ids=selected_ids,
+    )
+    return {"token": token, "url_path": f"/share/{token}"}
+
+
+@router.get("/api/public/share/{token}")
+def get_public_share(token: str):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT s.token, s.user_id, s.session_id, s.title, s.message_ids, "
+            "s.created_at, u.display_name "
+            "FROM chat_share s LEFT JOIN user u ON u.id = s.user_id "
+            "WHERE s.token = ? AND s.status = 'active'",
+            (token,),
+        ).fetchone()
+    if row is None:
+        raise _share_not_found()
+
+    session_id = str(row["session_id"])
+    head, session_messages = _read_session(session_id)
+    if (
+        head is None
+        or session_messages is None
+        or str(head.get("id") or "") != session_id
+        or _head_owner(head) != int(row["user_id"])
+    ):
+        raise _share_not_found()
+
+    selected_ids = set(_decode_message_ids(row["message_ids"]))
+    messages = [
+        _public_message(message)
+        for message in session_messages
+        if str(message.get("id") or "") in selected_ids
+        and message.get("role") in {"user", "assistant"}
+    ]
+    display_name = row["display_name"]
+    if not isinstance(display_name, str) or not display_name.strip():
+        display_name = "匿名用户"
+    return {
+        "token": row["token"],
+        "title": row["title"],
+        "created_at": row["created_at"],
+        "session_id": session_id,
+        "user": {"display_name": display_name},
+        "messages": messages,
+    }
+
+
+@router.get("/api/shares")
+def list_shares(
+    user: CurrentUser,
+    status: Annotated[Literal["active", "closed"] | None, Query()] = None,
+):
+    sql = (
+        "SELECT token, title, status, created_at, message_ids "
+        "FROM chat_share WHERE user_id = ?"
+    )
+    params: list[Any] = [int(user["id"])]
+    if status is not None:
+        sql += " AND status = ?"
+        params.append(status)
+    sql += " ORDER BY created_at DESC, id DESC"
+    with get_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [
+        {
+            "token": row["token"],
+            "title": row["title"],
+            "status": row["status"],
+            "created_at": row["created_at"],
+            "message_count": len(_decode_message_ids(row["message_ids"])),
+        }
+        for row in rows
+    ]
+
+
+@router.post("/api/shares/{token}/close")
+def close_share(token: str, user: CurrentUser):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT status FROM chat_share WHERE token = ? AND user_id = ?",
+            (token, int(user["id"])),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="share_not_found")
+        if row["status"] != "closed":
+            conn.execute(
+                "UPDATE chat_share SET status = 'closed', "
+                "closed_at = CURRENT_TIMESTAMP WHERE token = ? AND user_id = ?",
+                (token, int(user["id"])),
+            )
+    return {"ok": True, "status": "closed"}
