@@ -75,7 +75,12 @@ from .screen_flags import (
     screen_chat_binding_enabled,
     screen_chat_binding_snapshot,
 )
+from .screen_intent import (
+    build_free_text_screen_routing_decision,
+    match_free_text_screen,
+)
 from .session_store import default_store
+from .templates import get_builtin_screen_declaration
 from .uploads import (
     apply_attachments,
     attachments_have_image,
@@ -1702,8 +1707,20 @@ def _active_screen_routing_decision(
 ) -> dict[str, Any] | None:
     if not isinstance(value, Mapping):
         return None
+    if value.get("intent") != "screen":
+        return None
+    terminal = value.get("terminal")
+    if (
+        isinstance(terminal, Mapping)
+        and str(terminal.get("code") or "").strip()
+        and str(terminal.get("message") or "").strip()
+    ):
+        # Rejected free-text screen intent is an authoritative deterministic
+        # terminal, not an executor request.  It bypasses rollout gates only so
+        # the user gets the typed failure instead of a silent research fallback.
+        return value if isinstance(value, dict) else dict(value)
     execution_kind = str(value.get("execution_kind") or "").strip()
-    if value.get("intent") != "screen" or execution_kind not in _SCREEN_EXECUTION_KINDS:
+    if execution_kind not in _SCREEN_EXECUTION_KINDS:
         return None
     if enabled is not None:
         flag_enabled = bool(enabled)
@@ -1777,17 +1794,23 @@ def _decode_routing_decision(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, Mapping):
         return None
     decision = dict(value)
-    execution_kind = str(decision.get("execution_kind") or "").strip()
-    if (
-        decision.get("intent") != "screen"
-        or execution_kind not in _SCREEN_EXECUTION_KINDS
-    ):
+    if decision.get("intent") != "screen":
         return None
     try:
         schema_version = int(decision.get("schema_version") or 0)
     except (TypeError, ValueError, OverflowError):
         return None
     if schema_version != 1:
+        return None
+    terminal = decision.get("terminal")
+    if (
+        isinstance(terminal, Mapping)
+        and str(terminal.get("code") or "").strip()
+        and str(terminal.get("message") or "").strip()
+    ):
+        return decision
+    execution_kind = str(decision.get("execution_kind") or "").strip()
+    if execution_kind not in _SCREEN_EXECUTION_KINDS:
         return None
     return decision
 
@@ -1901,6 +1924,38 @@ def _new_screen_routing_decision(
         decision["task_type"] = task_type
     if template_id:
         decision["template_id"] = template_id
+    return decision
+
+
+def _screen_binding_rejection_decision(
+    value: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Turn a free-text rollout-gate miss into an auditable terminal decision."""
+
+    decision = dict(value)
+    template_id = str(decision.get("template_id") or "").strip()
+    reason_code = "screen_binding_gate_rejected"
+    reason_codes = [str(item) for item in decision.get("reason_codes") or []]
+    evidence_codes = [str(item) for item in decision.get("evidence_codes") or []]
+    decision.update(
+        {
+            "primary_reason_code": reason_code,
+            "reason_codes": list(dict.fromkeys((*reason_codes, reason_code))),
+            "evidence_codes": list(
+                dict.fromkeys((*evidence_codes, "screen_gate:not_enabled"))
+            ),
+            "routing_status": "rejected",
+            "terminal": {
+                "code": reason_code,
+                "reason": reason_code,
+                "message": (
+                    f"已匹配确定性筛选模板「{template_id or 'unknown'}」，"
+                    "但该模板未通过当前 chat 筛选绑定开关或 allowlist；"
+                    "本轮未执行，也未回落为逐只研究。"
+                ),
+            },
+        }
+    )
     return decision
 
 
@@ -2081,6 +2136,12 @@ def _resolve_session_mode(
         ev_text = _load_continue_events_text(session_uuid) if session_uuid else ""
         if ev_text:
             extra += f"\n\n【上次事件摘要】\n{ev_text}"
+    free_text_screen = None
+    if not auto_task and execution_profile is None and screen_task is None:
+        # This authoritative classifier must run before adaptive research.  It
+        # is intentionally limited to raw, non-auto free text; template-card
+        # submissions continue through _new_screen_routing_decision unchanged.
+        free_text_screen = match_free_text_screen(user_message)
     automation_config = get_automation_config()
     current = decide_adaptive_research(
         routing_message if routing_message is not None else user_message,
@@ -2093,9 +2154,9 @@ def _resolve_session_mode(
         child_cap=automation_config.child_cap,
     )
     if routing_shadow_out is not None:
-        # Stage B is audit-only.  The existing decision above is final for this
-        # turn; the shadow result is merely collected before continuation
-        # retargeting and can never replace ``current`` or ``inherited``.
+        # Stage B remains audit-only and can never replace ``current`` or
+        # ``inherited``.  The separate server-owned free-text template decision
+        # below may bind later, but no shadow payload participates in that path.
         try:
             from .intent_classifier import (
                 adaptive_existing_intent,
@@ -2129,10 +2190,26 @@ def _resolve_session_mode(
             )
     active_routing: dict[str, Any] | None = None
     if not auto_task:
+        free_text_candidate = False
         candidate_routing = _new_screen_routing_decision(
             execution_profile,
             screen_task,
         )
+        if (
+            candidate_routing is None
+            and free_text_screen is not None
+            and routing_decision_out is not None
+        ):
+            declaration = (
+                get_builtin_screen_declaration(free_text_screen.template_id or "")
+                if free_text_screen.executable
+                else None
+            )
+            candidate_routing = build_free_text_screen_routing_decision(
+                free_text_screen,
+                declaration,
+            )
+            free_text_candidate = True
         if candidate_routing is None and last is not None:
             previous_routing = _load_previous_routing_decision(last, session_uuid)
             if previous_routing is not None:
@@ -2142,12 +2219,21 @@ def _resolve_session_mode(
                     subset_symbols=symbols,
                 )
         active_routing = _active_screen_routing_decision(candidate_routing)
-        if active_routing is not None:
-            current = _screen_research_decision(
-                current,
-                active_routing,
-                child_cap=automation_config.child_cap,
+        if (
+            free_text_candidate
+            and candidate_routing is not None
+            and active_routing is None
+        ):
+            active_routing = _active_screen_routing_decision(
+                _screen_binding_rejection_decision(candidate_routing)
             )
+        if active_routing is not None:
+            if not isinstance(active_routing.get("terminal"), Mapping):
+                current = _screen_research_decision(
+                    current,
+                    active_routing,
+                    child_cap=automation_config.child_cap,
+                )
             if routing_decision_out is not None:
                 routing_decision_out.append(active_routing)
     if auto_task or is_automation_intent(user_message) or last is None:

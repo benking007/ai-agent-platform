@@ -237,8 +237,20 @@ def _active_chat_screen_routing(
     value = context.get("_routing_decision")
     if not isinstance(value, Mapping):
         return None
+    if value.get("intent") != "screen":
+        return None
+    terminal = value.get("terminal")
+    if (
+        isinstance(terminal, Mapping)
+        and str(terminal.get("code") or "").strip()
+        and str(terminal.get("message") or "").strip()
+    ):
+        # A server-created rejection is not an execution request.  Keep it on
+        # the deterministic candidate terminal path even when rollout gates
+        # reject the underlying template, so it cannot fall back to research.
+        return value if isinstance(value, dict) else dict(value)
     execution_kind = str(value.get("execution_kind") or "").strip()
-    if value.get("intent") != "screen" or execution_kind not in _SCREEN_EXECUTION_KINDS:
+    if execution_kind not in _SCREEN_EXECUTION_KINDS:
         return None
     gate_snapshot = context.get("_screen_chat_binding_snapshot")
     legacy_enabled = context.get("_screen_chat_binding_enabled")
@@ -572,6 +584,16 @@ async def _create_chat_candidate_snapshot(
             terminal_kind="screen_unavailable",
             retryable=exc.retryable,
         ) from exc
+    partial_failures = list(receipt.get("partial_failures") or [])
+    if (
+        routing.get("routing_source") == "free_text_template_fingerprint"
+        and partial_failures
+    ):
+        raise ChatScreenStageError(
+            "screen_receipt_partial",
+            "确定性筛选执行不完整，已停止返回候选；本轮未回落为逐只研究。",
+            details={"partial_failures": partial_failures},
+        )
 
     now = _screen_now(context)
     spec_payload = spec.model_dump(mode="json")
@@ -667,6 +689,21 @@ async def _create_chat_candidate_snapshot(
 async def _prepare_chat_screen_stage(
     context: dict[str, Any], routing: dict[str, Any]
 ) -> dict[str, Any]:
+    terminal = routing.get("terminal")
+    if isinstance(terminal, Mapping):
+        code = str(terminal.get("code") or "screen_intent_rejected").strip()
+        message = str(terminal.get("message") or "筛选请求无法确定性执行").strip()
+        raise ChatScreenStageError(
+            code,
+            message,
+            terminal_kind=str(terminal.get("terminal_kind") or "unsupported"),
+            retryable=bool(terminal.get("retryable")),
+            details={
+                "reason": str(terminal.get("reason") or code),
+                "routing_status": str(routing.get("routing_status") or "rejected"),
+                "template_id": str(routing.get("template_id") or ""),
+            },
+        )
     run_context = read_agent_run_context(context) or {}
     run_id = str(run_context.get("run_id") or context.get("run_id") or "").strip()
     if not run_id:

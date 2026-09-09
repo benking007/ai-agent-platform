@@ -31,6 +31,12 @@ from app.chat_orchestration_planning import _normalize_chat_plan
 from app.jobs import JobHandle, JobOutcome
 from app.orchestration_core import decide_adaptive_research
 from app.screen_flags import ScreenGateSnapshot
+from app.screen_intent import (
+    SCREEN_TEMPLATE_FINGERPRINTS,
+    build_free_text_screen_routing_decision,
+    match_free_text_screen,
+)
+from app.templates import get_builtin_screen_declaration
 
 _CHAT_SCREEN_ENV = {
     "MYFUND_SCREEN_CHAT_BINDING_ENABLED": "1",
@@ -376,7 +382,296 @@ class ChatScreenContinuationTests(unittest.TestCase):
         self.assertEqual(routing_out[0]["template_id"], "breakout_20d")
 
 
+class FreeTextScreenRoutingTests(unittest.TestCase):
+    @staticmethod
+    def _automation_config():
+        return SimpleNamespace(wave_profile={}, child_cap=3)
+
+    def test_fingerprints_cover_all_fifteen_templates(self):
+        samples = {
+            "breakout_20d": "筛选全市场20日新高股票",
+            "multi_ma_bullish": "筛选均线多头排列股票",
+            "growth_accelerator": "选出成长加速公司",
+            "hist_valuation_cheap": "筛选历史低分位估值股票",
+            "cash_cow_real": "选股现金奶牛",
+            "ma_quarter_break": "扫描放量突破季度线股票",
+            "weekly_turn_corner": "扫描周线拐点股票",
+            "ten_day_slash": "筛选10日跌幅超过15%且RSI低于30股票",
+            "big_money_flow": "筛选大资金流入行业",
+            "sudden_heavy_volume": "扫描突然放巨量股票",
+            "continuous_climbing": "筛选连续爬升股票",
+            "market_breadth": "扫描市场宽度与涨跌家数",
+            "high_low_alert": "筛选60日新高和新低股票",
+            "sector_traffic_light": "扫描板块红绿灯",
+            "ma_flat_lie": "筛选均线平躺股票",
+        }
+        self.assertEqual(
+            {item.template_id for item in SCREEN_TEMPLATE_FINGERPRINTS}, set(samples)
+        )
+        for expected, prompt in samples.items():
+            with self.subTest(template_id=expected):
+                actual = match_free_text_screen(prompt)
+                self.assertIsNotNone(actual)
+                self.assertEqual(actual.template_id, expected)
+
+    def test_free_text_multi_ma_builds_authoritative_screen_request(self):
+        prompt = (
+            "扫描全市场（或自选池），执行‘均线多头开花’："
+            "MA5>MA10>MA20>MA60，MA60 向上，股价站上 MA5；"
+            "按乖离率排序。"
+        )
+        routing_out: list[dict] = []
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "MYFUND_SCREEN_CHAT_BINDING_ENABLED": "1",
+                    "MYFUND_SCREEN_TASK_ALLOWLIST": (
+                        "breakout_20d,multi_ma_bullish,growth_accelerator"
+                    ),
+                    "MYFUND_SCREEN_KIND_ALLOWLIST": "screen_only",
+                },
+            ),
+            patch("app.chat.get_latest_chat_job", return_value=None),
+            patch(
+                "app.chat.get_automation_config",
+                side_effect=self._automation_config,
+            ),
+        ):
+            mode, extra, research = _resolve_session_mode(
+                object(),
+                None,
+                prompt,
+                routing_decision_out=routing_out,
+            )
+
+        self.assertEqual(mode, "adaptive")
+        self.assertEqual(extra, "")
+        self.assertEqual(research.effective_mode.value, "orchestrated")
+        self.assertEqual(len(routing_out), 1)
+        routing = routing_out[0]
+        self.assertEqual(routing["intent"], "screen")
+        self.assertEqual(routing["execution_kind"], "screen_only")
+        self.assertEqual(routing["task_type"], "multi_ma_bullish")
+        self.assertEqual(routing["template_id"], "multi_ma_bullish")
+        request = routing["screen_request"]
+        self.assertEqual(request["universe"], {"mode": "screening"})
+        self.assertEqual(
+            [item["field_id"] for item in request["conditions"]],
+            ["is_multi_ma_bullish", "ma_slope", "ma5_vs_ma60"],
+        )
+        self.assertEqual(
+            request["sort"],
+            {"field_id": "ma5_vs_ma60", "direction": "asc"},
+        )
+
+    def test_non_screen_messages_preserve_legacy_decision_byte_for_byte(self):
+        for prompt in (
+            "600570 今天怎么样",
+            "上证指数现在多少点",
+            "全市场行情怎么样",
+            "你好，帮我写一句问候",
+            "查询 510300 最新净值",
+            "找出净利润增速提升的原因",
+            "扫描 600570 净利润增速提升原因",
+        ):
+            with self.subTest(prompt=prompt):
+                expected = decide_adaptive_research(prompt)
+                routing_out: list[dict] = []
+                with (
+                    patch("app.chat.get_latest_chat_job", return_value=None),
+                    patch(
+                        "app.chat.get_automation_config",
+                        side_effect=self._automation_config,
+                    ),
+                ):
+                    mode, extra, actual = _resolve_session_mode(
+                        object(),
+                        None,
+                        prompt,
+                        routing_decision_out=routing_out,
+                    )
+
+                self.assertEqual(mode, "adaptive")
+                self.assertEqual(extra, "")
+                self.assertEqual(routing_out, [])
+                self.assertEqual(actual.as_dict(), expected.as_dict())
+
+    def test_c2_incomplete_templates_are_typed_terminals_and_never_fall_back(self):
+        cases = (
+            (
+                "扫描全市场现金奶牛，经营现金流与净利润连续三年",
+                "cash_cow_real",
+            ),
+            ("筛选全市场低估值、PE 历史低分位股票", "hist_valuation_cheap"),
+        )
+        for prompt, template_id in cases:
+            with self.subTest(template_id=template_id):
+                routing_out: list[dict] = []
+                with (
+                    patch("app.chat.get_latest_chat_job", return_value=None),
+                    patch(
+                        "app.chat.get_automation_config",
+                        side_effect=self._automation_config,
+                    ),
+                ):
+                    _resolve_session_mode(
+                        object(),
+                        None,
+                        prompt,
+                        routing_decision_out=routing_out,
+                    )
+
+                routing = routing_out[0]
+                self.assertEqual(routing["template_id"], template_id)
+                self.assertEqual(routing["routing_status"], "rejected")
+                self.assertEqual(
+                    routing["terminal"]["code"],
+                    "screen_template_c2_unsupported",
+                )
+                self.assertIn("数据未齐", routing["terminal"]["message"])
+                self.assertNotIn("screen_request", routing)
+
+    def test_unmatched_and_gate_rejected_screen_intents_are_explicit(self):
+        unmatched_match = match_free_text_screen("扫描全市场筛选强势股票")
+        assert unmatched_match is not None
+        unmatched = build_free_text_screen_routing_decision(unmatched_match)
+        self.assertEqual(unmatched["terminal"]["code"], "screen_template_unmatched")
+        self.assertIn(
+            "逐只研究处理会较慢且可能不完整", unmatched["terminal"]["message"]
+        )
+
+        routing_out: list[dict] = []
+        with (
+            patch.dict(
+                os.environ,
+                {"MYFUND_SCREEN_CHAT_BINDING_ENABLED": "0"},
+            ),
+            patch("app.chat.get_latest_chat_job", return_value=None),
+            patch(
+                "app.chat.get_automation_config",
+                side_effect=self._automation_config,
+            ),
+        ):
+            _resolve_session_mode(
+                object(),
+                None,
+                "扫描全市场均线多头排列股票",
+                routing_decision_out=routing_out,
+            )
+        self.assertEqual(
+            routing_out[0]["terminal"]["code"], "screen_binding_gate_rejected"
+        )
+
+    def test_ambiguous_or_missing_declaration_is_fail_closed(self):
+        ambiguous_match = match_free_text_screen("筛选均线多头且成长加速股票")
+        assert ambiguous_match is not None
+        ambiguous = build_free_text_screen_routing_decision(ambiguous_match)
+        self.assertEqual(ambiguous["terminal"]["code"], "screen_template_ambiguous")
+
+        matched = match_free_text_screen("筛选均线多头排列股票")
+        assert matched is not None
+        missing = build_free_text_screen_routing_decision(matched)
+        self.assertEqual(
+            missing["terminal"]["code"], "screen_template_declaration_missing"
+        )
+
+    def test_auto_meta_path_does_not_invoke_free_text_matcher(self):
+        routing_out: list[dict] = []
+        with (
+            patch.dict(os.environ, _CHAT_SCREEN_ENV),
+            patch("app.chat.get_latest_chat_job", return_value=None),
+            patch(
+                "app.chat.get_automation_config",
+                side_effect=self._automation_config,
+            ),
+            patch(
+                "app.chat.match_free_text_screen",
+                side_effect=AssertionError("auto_meta must bypass free-text matching"),
+            ),
+        ):
+            _resolve_session_mode(
+                object(),
+                None,
+                "扫描全市场均线多头排列股票",
+                execution_profile={"execution_kind": "screen_then_analyze"},
+                screen_task={
+                    "universe": {"mode": "screening", "asset_type": "stock"},
+                    "conditions": {"preset": "breakout_20d"},
+                },
+                routing_decision_out=routing_out,
+            )
+        self.assertEqual(
+            routing_out[0]["primary_reason_code"], "execution_profile_screen"
+        )
+
+
 class SnapshotReuseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_free_text_screen_only_uses_deterministic_executor_without_planner(
+        self,
+    ):
+        match = match_free_text_screen("扫描全市场均线多头开花，MA5>MA10>MA20>MA60")
+        assert match is not None
+        routing = build_free_text_screen_routing_decision(
+            match,
+            get_builtin_screen_declaration("multi_ma_bullish"),
+        )
+        receipt = {
+            "as_of": "2026-09-09",
+            "coverage": {
+                "scanned": 5000,
+                "matched": 1,
+                "returned": 1,
+                "truncated": False,
+                "truncated_count": 0,
+                "per_predicate": [],
+            },
+            "results": [
+                {
+                    "symbol": "600001.SH",
+                    "name": "候选一",
+                    "score": 1.0,
+                    "evidence": {"ma5_vs_ma60": 1.0},
+                }
+            ],
+        }
+        execute = AsyncMock(return_value=receipt)
+        planner = AsyncMock(side_effect=AssertionError("screen_only must not plan"))
+        with tempfile.TemporaryDirectory(prefix="chat-free-screen-only-") as temp_dir:
+            context = {
+                "run_id": "free-screen-only-job",
+                "_chat_run_dir": Path(temp_dir),
+                "_routing_decision": routing,
+                "_screen_chat_binding_enabled": True,
+                "_research_decision": {
+                    "depth": "comprehensive",
+                    "asset_research": True,
+                },
+            }
+            with (
+                patch("app.agent_orchestrator.execute_screen_spec", new=execute),
+                patch("app.agent_orchestrator._plan_orchestrated_chat", new=planner),
+            ):
+                result = await run_orchestrated_chat(
+                    "flash",
+                    "扫描全市场均线多头开花",
+                    context=context,
+                )
+
+        execute.assert_awaited_once()
+        planner.assert_not_awaited()
+        compiled = execute.await_args.args[0].model_dump(mode="json")
+        self.assertEqual(
+            [item["field_id"] for item in compiled["predicates"]],
+            ["is_multi_ma_bullish", "ma_slope", "ma5_vs_ma60"],
+        )
+        self.assertEqual(compiled["sort"]["field_id"], "ma5_vs_ma60")
+        self.assertEqual(result.finish_reason, "screen_only_stop")
+        self.assertEqual(
+            context["_orchestration_summary"]["finalization_method"],
+            "deterministic_screen_only",
+        )
+
     async def test_new_screen_stage_freezes_shared_snapshot_artifact(self):
         routing = {
             "schema_version": 1,
@@ -643,6 +938,54 @@ class SnapshotReuseTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ChatJobScreenBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unsupported_free_text_template_returns_deterministic_receipt(self):
+        match = match_free_text_screen("扫描全市场现金奶牛，经营现金流与净利润连续三年")
+        assert match is not None
+        routing = build_free_text_screen_routing_decision(match)
+        with tempfile.TemporaryDirectory(
+            prefix="chat-free-screen-terminal-"
+        ) as temp_dir:
+            root = Path(temp_dir)
+            handle = JobHandle(
+                job_id="free-screen-terminal-job",
+                log_path=root / "log.txt",
+                status_path=root / "status.json",
+            )
+            screen_execute = AsyncMock(
+                side_effect=AssertionError("unsupported template must not execute")
+            )
+            with (
+                patch.dict(
+                    os.environ,
+                    {"MYFUND_SCREEN_CHAT_BINDING_ENABLED": "0"},
+                ),
+                patch("app.agent_orchestrator.execute_screen_spec", new=screen_execute),
+            ):
+                outcome = await _run_chat_agent_job(
+                    handle,
+                    message="扫描全市场现金奶牛，经营现金流与净利润连续三年",
+                    symbols=None,
+                    model="flash",
+                    persona=None,
+                    user_id=None,
+                    image_paths=None,
+                    routing_decision=routing,
+                )
+
+        screen_execute.assert_not_awaited()
+        self.assertIn("该筛选模板数据未齐", outcome.payload["answer"])
+        self.assertEqual(
+            outcome.payload["finish_reason"], "screen_template_c2_unsupported"
+        )
+        orchestration = outcome.payload["orchestration"]
+        self.assertEqual(
+            orchestration["routing_decision"]["terminal"]["reason"],
+            "screen_template_c2_unsupported",
+        )
+        self.assertEqual(
+            orchestration["finalization_method"], "deterministic_candidate_terminal"
+        )
+
     async def test_start_chat_job_freezes_allowlist_snapshot(self):
         captured: dict = {}
         routing = {
