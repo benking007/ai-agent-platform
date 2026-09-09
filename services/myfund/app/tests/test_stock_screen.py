@@ -1,0 +1,126 @@
+"""stock_screen 工具契约与上游容错测试。"""
+
+from __future__ import annotations
+
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, patch
+
+import httpx
+from fastapi import HTTPException
+
+from app import agent_tools
+
+
+class StockScreenToolTests(IsolatedAsyncioTestCase):
+    def test_registry_contract(self):
+        spec = agent_tools.TOOL_REGISTRY["stock_screen"]
+        parameters = spec.schema["parameters"]
+
+        self.assertEqual(parameters["required"], ["query"])
+        self.assertFalse(parameters["additionalProperties"])
+        self.assertEqual(parameters["properties"]["limit"]["default"], 50)
+        self.assertEqual(parameters["properties"]["limit"]["minimum"], 1)
+        self.assertEqual(parameters["properties"]["limit"]["maximum"], 100)
+        self.assertIn("42 个预设策略", spec.description)
+        self.assertIn("自然语言复合条件", spec.description)
+
+    async def test_formats_result_and_applies_limit(self):
+        payload = {
+            "source": "mall.95579.com",
+            "query": "20日新高且量比大于1.5",
+            "fetched_at": "2026-09-09T10:20:30+08:00",
+            "items": [
+                {
+                    "symbol": "600519.SH",
+                    "code": "600519",
+                    "market": "SH",
+                    "name": "贵州茅台",
+                    "last": 1468.5,
+                    "change_percent": 1.236,
+                },
+                {
+                    "symbol": "000001.SZ",
+                    "code": "000001",
+                    "market": "SZ",
+                    "name": "平安银行",
+                    "last": 12,
+                    "change_percent": -0.5,
+                },
+                {
+                    "symbol": "300750.SZ",
+                    "code": "300750",
+                    "market": "SZ",
+                    "name": "宁德时代",
+                    "last": 250,
+                    "change_percent": 2,
+                },
+            ],
+        }
+        mocked = AsyncMock(return_value=payload)
+
+        with patch.object(agent_tools, "_fin_get", new=mocked):
+            text = await agent_tools.invoke_tool(
+                "stock_screen",
+                {"query": "20日新高且量比大于1.5", "limit": 2},
+            )
+
+        mocked.assert_awaited_once_with(
+            "/api/v1/realtime/conditions",
+            {"q": "20日新高且量比大于1.5", "limit": 2},
+        )
+        self.assertIn("选股结果（数据源：海通实时）", text)
+        self.assertIn("命中 3 只，展示 2 只（上限 2）", text)
+        self.assertIn("数据日期：2026-09-09", text)
+        self.assertIn(
+            "贵州茅台｜symbol=600519.SH｜code=600519｜market=SH"
+            "｜最新价=1468.50｜涨跌幅=+1.24%",
+            text,
+        )
+        self.assertIn("平安银行", text)
+        self.assertNotIn("宁德时代", text)
+
+    async def test_clamps_limit_to_one_hundred(self):
+        mocked = AsyncMock(
+            return_value={
+                "query": "箱体突破",
+                "fetched_at": "2026-09-09",
+                "items": [],
+            }
+        )
+
+        with patch.object(agent_tools, "_fin_get", new=mocked):
+            text = await agent_tools.invoke_tool(
+                "stock_screen", {"query": "箱体突破", "limit": 999}
+            )
+
+        mocked.assert_awaited_once_with(
+            "/api/v1/realtime/conditions", {"q": "箱体突破", "limit": 100}
+        )
+        self.assertIn("上限 100", text)
+
+    async def test_http_error_and_timeout_are_friendly_text(self):
+        failures = (
+            (
+                HTTPException(status_code=400, detail="bad condition"),
+                ("选股失败", "HTTP 400", "bad condition"),
+            ),
+            (httpx.ReadTimeout("slow upstream"), ("选股失败", "请求超时")),
+        )
+        for error, expected_parts in failures:
+            with self.subTest(error=type(error).__name__):
+                with patch.object(
+                    agent_tools,
+                    "_fin_get",
+                    new=AsyncMock(side_effect=error),
+                ):
+                    text = await agent_tools.invoke_tool(
+                        "stock_screen", {"query": "低市净率低市盈率"}
+                    )
+                for part in expected_parts:
+                    self.assertIn(part, text)
+
+
+if __name__ == "__main__":
+    import unittest
+
+    unittest.main()

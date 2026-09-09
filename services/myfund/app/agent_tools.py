@@ -2032,6 +2032,80 @@ async def _h_data_index_search(args: dict) -> str:
         )
 
 
+def _stock_screen_field(value: Any, default: str = "-") -> str:
+    text = str(value).strip() if value is not None else ""
+    return " ".join(text.split()) or default
+
+
+def _stock_screen_number(value: Any, *, percent: bool = False) -> str:
+    if value in (None, "") or isinstance(value, bool):
+        return "-"
+    try:
+        number = float(str(value).replace(",", ""))
+    except (TypeError, ValueError, OverflowError):
+        return _stock_screen_field(value)
+    if percent:
+        return f"{number:+.2f}%"
+    return f"{number:.2f}"
+
+
+async def _h_stock_screen(args: dict) -> str:
+    query = _str(args, "query")
+    if not query:
+        return _err("缺少 query：请用自然语言描述选股条件")
+    limit = _int(args, "limit", 50, 1, 100)
+    if isinstance(limit, str):
+        return _err(limit)
+
+    try:
+        data = await _fin_get(
+            "/api/v1/realtime/conditions",
+            {"q": query, "limit": limit},
+        )
+    except (asyncio.TimeoutError, httpx.TimeoutException):
+        return _err("选股失败：海通实时选股服务请求超时，请稍后重试。")
+    except HTTPException as exc:
+        return _err(
+            "选股失败：海通实时选股服务返回错误"
+            f"（HTTP {exc.status_code}）：{_exc_text(exc)}"
+        )
+    except Exception:  # noqa: BLE001 - 工具层不得把上游异常冒泡给 runtime
+        return _err("选股失败：海通实时选股服务暂不可用，请稍后重试。")
+
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return _err("选股失败：海通实时选股服务返回了无法识别的数据格式，请稍后重试。")
+
+    items = [item for item in data["items"] if isinstance(item, dict)]
+    selected = items[:limit]
+    fetched_at = _stock_screen_field(data.get("fetched_at"), "未知")
+    date_match = re.match(r"\d{4}-\d{2}-\d{2}", fetched_at)
+    fetched_date = date_match.group(0) if date_match else fetched_at
+    effective_query = _stock_screen_field(data.get("query"), query)
+    lines = [
+        "选股结果（数据源：海通实时）",
+        f"条件：{effective_query}",
+        f"命中 {len(items)} 只，展示 {len(selected)} 只（上限 {limit}）",
+        f"数据日期：{fetched_date}",
+    ]
+    if not selected:
+        lines.append("未找到符合条件的股票。")
+        return "\n".join(lines)
+
+    for index, item in enumerate(selected, 1):
+        code = _stock_screen_field(item.get("code"))
+        market = _stock_screen_field(item.get("market"))
+        symbol = _stock_screen_field(item.get("symbol"), "")
+        if not symbol:
+            symbol = f"{code}.{market}" if code != "-" and market != "-" else code
+        lines.append(
+            f"{index}. {_stock_screen_field(item.get('name'))}"
+            f"｜symbol={symbol}｜code={code}｜market={market}"
+            f"｜最新价={_stock_screen_number(item.get('last'))}"
+            f"｜涨跌幅={_stock_screen_number(item.get('change_percent'), percent=True)}"
+        )
+    return "\n".join(lines)
+
+
 async def _h_web_search(args: dict) -> str:
     handler = resolve_facade_dependency(
         f"{__package__}.agent_tools",
@@ -2728,6 +2802,33 @@ _reg(
     ),
     _h_data_index_search,
     "🧭",
+)
+_reg(
+    "stock_screen",
+    "A 股实时条件选股（供 harness 调用，非独立入口）：通过 fin-data GET "
+    "/api/v1/realtime/conditions 使用海通实时选股。支持 42 个预设策略，包括箱体突破、"
+    "老鸭头、W底、创历史新高、低市净率低市盈率、量比、均线多头排列、MACD金叉、"
+    "储能、AI智能体等；也支持自然语言复合条件并原样交给海通解析。仅返回命中候选列表，"
+    "不返回全市场长表。",
+    _schema(
+        {
+            "query": {
+                "type": "string",
+                "minLength": 1,
+                "description": "自然语言选股条件，如 20日新高且量比大于1.5且振幅小于10",
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "default": 50,
+                "description": "最多返回候选数，默认 50，上限 100",
+            },
+        },
+        ["query"],
+    ),
+    _h_stock_screen,
+    "🔎",
 )
 _reg(
     "fin_data_catalog",

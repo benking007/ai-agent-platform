@@ -138,6 +138,33 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         self.assertEqual(missing["matched"], 0)
         self.assertEqual(missing["items"], [])
 
+    def test_data_index_search_recalls_realtime_conditions_for_screening_terms(self):
+        conditions_path = "/api/v1/realtime/conditions"
+        queries = (
+            "扫描",
+            "新高",
+            "放量",
+            "量比",
+            "突破",
+            "选股器",
+            "全市场",
+            "筛选",
+            "扫描 新高 放量",
+            "全市场选股 20日新高 放量",
+            "选股器 全市场扫描",
+        )
+        for query in queries:
+            payload = data_index_search_payload(query)
+            items_by_path = {item["path"]: item for item in payload["items"]}
+            self.assertIn(conditions_path, items_by_path, query)
+            self.assertGreater(items_by_path[conditions_path]["score"], 0, query)
+
+        northbound = data_index_search_payload("北向资金")
+        self.assertIn(
+            "/api/v1/tushare/flow/hsgt/hold",
+            {item["path"] for item in northbound["items"]},
+        )
+
     def test_data_index_search_recalls_bond_domain_synonyms(self):
         expected = {
             "美债": {
@@ -426,16 +453,12 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("runtime-v9", tools["fin_data_catalog"]["description"])
         self.assertIn("31", tools["fin_data_catalog"]["description"])
         self.assertEqual(
-            tools["data_index_search"]["parameters"]["properties"]["limit"][
-                "maximum"
-            ],
+            tools["data_index_search"]["parameters"]["properties"]["limit"]["maximum"],
             7,
         )
         self.assertIn(
             "/api/v1/runtime/example",
-            tools["fin_data_query"]["parameters"]["properties"]["path"][
-                "description"
-            ],
+            tools["fin_data_query"]["parameters"]["properties"]["path"]["description"],
         )
 
     async def test_catalog_tool_is_registered(self):

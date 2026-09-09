@@ -76,13 +76,14 @@ EXPECTED_STATIC_TOOL_KEYS = (
     "list_skills",
     "read_skill",
     "data_index_search",
+    "stock_screen",
     "fin_data_catalog",
     "fin_data_query",
     "web_search",
     "web_fetch",
 )
 EXPECTED_STATIC_CONTRACT_SHA256 = (
-    "ae666ecc6ab75768c2428cc2c4a5c68fd4ef23cc4fdbc475c775a66959fea3a3"
+    "edab6a8f7ec843d30e44808f0b04ec87b096b8aca3176c65ebfecf0414db7d36"
 )
 
 
@@ -103,7 +104,10 @@ class TestRegistry(unittest.TestCase):
     def test_count_and_unique_names(self):
         names = list(TOOL_REGISTRY)
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual(names[:45], list(EXPECTED_STATIC_TOOL_KEYS))
+        self.assertEqual(
+            names[: len(EXPECTED_STATIC_TOOL_KEYS)],
+            list(EXPECTED_STATIC_TOOL_KEYS),
+        )
 
     def test_static_contract_hash_and_registry_singleton(self):
         from app import agent_tool_registry

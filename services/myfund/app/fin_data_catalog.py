@@ -50,6 +50,14 @@ _SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
     "股东数据": ("股东", "holder", "持有人"),
     "etf日线": ("ETF日线", "/etf/daily", "fund_daily"),
     "基金净值": ("fund nav", "基金净值", "/fund/nav"),
+    "新高": ("选股", "条件", "realtime/conditions", "策略"),
+    "放量": ("选股", "条件", "realtime/conditions", "策略"),
+    "量比": ("选股", "条件", "realtime/conditions", "策略"),
+    "突破": ("选股", "条件", "realtime/conditions", "策略"),
+    "扫描": ("选股", "条件", "realtime/conditions", "策略"),
+    "选股器": ("选股", "条件", "realtime/conditions", "策略"),
+    "全市场": ("选股", "条件", "realtime/conditions", "策略"),
+    "筛选": ("选股", "条件", "realtime/conditions", "策略"),
     "美债": (
         "美国国债",
         "美国利率",
@@ -220,8 +228,7 @@ def load_catalog(
             raise ValueError("FIN_DATA_CATALOG.json 覆盖计数与目录内容不一致")
         render_policy = payload.get("render_policy")
         if not isinstance(render_policy, dict) or any(
-            not isinstance(render_policy.get(key), int)
-            or int(render_policy[key]) <= 0
+            not isinstance(render_policy.get(key), int) or int(render_policy[key]) <= 0
             for key in (
                 "catalog_response_max_bytes",
                 "data_index_search_max_items",
@@ -247,9 +254,7 @@ def load_catalog(
         return payload
 
 
-def catalog_runtime_metadata(
-    *, catalog_path: Path | None = None
-) -> dict[str, Any]:
+def catalog_runtime_metadata(*, catalog_path: Path | None = None) -> dict[str, Any]:
     """Return prompt/tool metadata owned by the generated catalogue."""
 
     catalog = load_catalog(catalog_path=catalog_path)
@@ -404,20 +409,28 @@ def _route_matches_token(route: str, token: str) -> bool:
 
 
 def _matching_search_aliases(query: str) -> list[str]:
-    compact = _search_text(query).replace(" ", "")
-    return [
-        alias
-        for alias in _SEARCH_ALIASES
-        if _search_text(alias).replace(" ", "") in compact
-    ]
+    compact_query = _search_text(query).replace(" ", "")
+    if not compact_query:
+        return []
+    matches = []
+    for alias in _SEARCH_ALIASES:
+        compact_alias = _search_text(alias).replace(" ", "")
+        if compact_alias and compact_alias in compact_query:
+            matches.append(alias)
+    return matches
 
 
 def _search_terms(query: str) -> list[str]:
     normalized = _search_text(query)
     if not normalized:
         return []
-    terms = [normalized, *(part for part in normalized.split() if len(part) >= 2)]
-    for alias in _matching_search_aliases(query):
+    matching_aliases = _matching_search_aliases(query)
+    terms = [
+        normalized,
+        *(part for part in normalized.split() if len(part) >= 2),
+        *(_search_text(alias) for alias in matching_aliases),
+    ]
+    for alias in matching_aliases:
         terms.extend(_search_text(value) for value in _SEARCH_ALIASES[alias])
     return list(dict.fromkeys(term for term in terms if term))
 
