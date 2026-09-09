@@ -27,6 +27,7 @@ const SettingsAdmin = lazy(() => import('./pages/SettingsAdmin.jsx'));
 const AgentsFilesAdmin = lazy(() => import('./pages/AgentsFilesAdmin.jsx'));
 const GuidesAdmin = lazy(() => import('./pages/GuidesAdmin.jsx'));
 const HardRulesAdmin = lazy(() => import('./pages/HardRulesAdmin.jsx'));
+const BadcaseAdmin = lazy(() => import('./pages/BadcaseAdmin.jsx'));
 const IndexAdmin = lazy(() => import('./pages/IndexAdmin.jsx'));
 const UsersAdmin = lazy(() => import('./pages/UsersAdmin.jsx'));
 const Settings = lazy(() => import('./pages/Settings.jsx'));
@@ -224,6 +225,14 @@ export default function App() {
         element={
           <RequireAuth>
             <HardRulesAdmin />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/badcases"
+        element={
+          <RequireAuth>
+            <BadcaseAdmin />
           </RequireAuth>
         }
       />

@@ -111,6 +111,10 @@
   min-width: 940px;
 }
 
+.badcases-admin-table {
+  min-width: 1080px;
+}
+
 .admin-primary-cell {
   color: var(--text-strong);
   font-weight: 600;
@@ -720,6 +724,63 @@
   margin-left: auto;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.admin-badcase-toolbar {
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.admin-filter-field {
+  display: grid;
+  flex: 0 1 170px;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.admin-filter-field select,
+.admin-filter-field .input {
+  height: 38px;
+  min-width: 130px;
+  padding: 0 10px;
+  color: var(--text-main);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: 8px;
+}
+
+.admin-expand-text {
+  color: var(--text-sub);
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.admin-expand-toggle {
+  margin-left: 5px;
+  padding: 0;
+  color: var(--text-main);
+  background: transparent;
+  border: 0;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.admin-expand-toggle:hover,
+.admin-expand-toggle:focus-visible {
+  color: var(--text-strong);
+  text-decoration: underline;
+}
+
+.admin-review-note {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
 }
 
 .admin-modal-backdrop {

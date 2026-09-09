@@ -621,6 +621,26 @@ export const adminUsersApi = {
   points: (id, payload) => api.post(`/admin/users/${encodeURIComponent(id)}/points`, payload),
 };
 
+// 条件选股 badcase 复盘；列表与标记复盘均由后端校验 admin 权限。
+export const screenBadcasesApi = {
+  list: ({ reviewed, fail_code, from, to, limit, offset } = {}) => {
+    const params = new URLSearchParams();
+    if (reviewed === true || reviewed === false) params.set('reviewed', String(reviewed));
+    else if (reviewed === 'true' || reviewed === 'false') params.set('reviewed', reviewed);
+    if (fail_code) params.set('fail_code', String(fail_code));
+    if (from) params.set('from', String(from));
+    if (to) params.set('to', String(to));
+    if (limit != null) params.set('limit', String(limit));
+    if (offset != null) params.set('offset', String(offset));
+    const query = params.toString();
+    return api.get(`/admin/screen-badcases${query ? `?${query}` : ''}`);
+  },
+  review: (id, reviewNote) => api.post(
+    `/admin/screen-badcases/${encodeURIComponent(id)}/review`,
+    { review_note: reviewNote },
+  ),
+};
+
 export const searchLocalApi = {
   search: (q, limit = 10, type) => {
     const params = new URLSearchParams();

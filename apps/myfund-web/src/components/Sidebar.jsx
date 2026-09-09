@@ -159,6 +159,7 @@ const NAV_ITEMS = [
   { to: '/admin/index-files', labelKey: 'nav.indexFiles', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/guides', labelKey: 'nav.guides', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/users', labelKey: 'nav.users', icon: <IconUsers />, adminOnly: true, section: 'admin' },
+  { to: '/admin/badcases', labelKey: 'nav.badcases', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/settings', labelKey: 'nav.adminSettings', icon: <IconCpu />, adminOnly: true, section: 'admin' },
   { to: '/settings', labelKey: 'nav.settings', icon: <IconChat />, section: 'notify' },
 ];
