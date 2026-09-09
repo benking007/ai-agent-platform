@@ -1134,7 +1134,7 @@ html[data-theme='dark'] .logo-domain {
 }
 
 .chat-stream {
-  --chat-messages-max-width: 840px;
+  --chat-messages-max-width: 880px;
 
   flex: 1;
   min-height: 0;
@@ -1712,6 +1712,12 @@ html[data-theme='dark'] .logo-domain {
   font-size: 14px;
   line-height: 1.7;
   word-break: break-word;
+}
+
+/* Assistant 正文内容区：可视 773px（相对原 776 收窄 3px；气泡/输入框可视 816px）
+   容器 880 - 左右 padding 64 = 816；正文再内收 43 → 773 */
+.msg-assistant {
+  max-width: calc(var(--chat-messages-max-width) - 107px);
 }
 
 .msg-user {
