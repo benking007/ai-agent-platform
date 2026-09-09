@@ -768,6 +768,7 @@ CREATE TABLE IF NOT EXISTS knowledge_doc (
     status      VARCHAR(16) NOT NULL DEFAULT 'pending',
     error       TEXT NULL,
     entity_count INT NOT NULL DEFAULT 0,
+    relation_pending INT NOT NULL DEFAULT 0,
     created_at  {TS},
     updated_at  {TS_NULL},
     PRIMARY KEY (id),
@@ -805,6 +806,9 @@ CREATE TABLE IF NOT EXISTS knowledge_edge (
     rel_type    VARCHAR(24) NOT NULL,
     weight      INT NOT NULL DEFAULT 1,
     doc_ids     TEXT NULL,
+    relation_note TEXT NULL,
+    relation_type VARCHAR(32) NULL,
+    relation_checked INT NOT NULL DEFAULT 0,
     created_at  {TS},
     PRIMARY KEY (id),
     UNIQUE KEY uq_knowledge_edge_pair (

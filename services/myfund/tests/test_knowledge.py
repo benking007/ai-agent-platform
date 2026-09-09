@@ -6,6 +6,8 @@ import json
 import os
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -14,6 +16,7 @@ os.environ.setdefault("MYFUND_DB_NAME", "myfund_test_local")
 os.environ.setdefault("MYFUND_TEST_RESET", "1")
 os.environ.setdefault("MYFUND_ALLOW_DEV_SECRET", "1")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+os.environ["MYFUND_KG_RELATION_OFF"] = "1"
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -22,7 +25,12 @@ from app import config
 from app.artifacts import write_artifact
 from app.auth import get_current_user
 from app.db import get_conn, init_db, table_columns
-from app.knowledge import _clear_catalog_cache, ingest_markdown_doc
+from app.knowledge import (
+    _clear_catalog_cache,
+    _split_markdown_blocks,
+    build_co_occur_evidence,
+    ingest_markdown_doc,
+)
 from app.knowledge_routes import read_path_for, router
 from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
 
@@ -48,8 +56,22 @@ class KnowledgeGraphTests(unittest.TestCase):
                 ("knowledge_a", "knowledge_b"),
             )
             conn.execute(
-                "DELETE FROM security_catalog WHERE code IN (?, ?, ?, ?, ?)",
-                ("600570", "00700", "AAPL", "510300", "000001"),
+                "DELETE FROM security_catalog "
+                "WHERE code IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "600570",
+                    "00700",
+                    "AAPL",
+                    "510300",
+                    "000001",
+                    "AI",
+                    "ARR",
+                    "B",
+                    "NVDA",
+                    "TSLA",
+                    "AVGO",
+                    "AMD",
+                ),
             )
             conn.execute(
                 "INSERT OR IGNORE INTO user (username, password_hash) VALUES (?, ?)",
@@ -76,6 +98,13 @@ class KnowledgeGraphTests(unittest.TestCase):
                 ("510300", "沪深300ETF", "fund", "CN", "OF"),
                 ("000001", "平安银行", "stock", "CN", "XSHE"),
                 ("000001", "华夏成长混合", "fund", "CN", "OF"),
+                ("AI", "C3.ai", "us", "US", "NYSE"),
+                ("ARR", "ARMOUR Residential", "us", "US", "NYSE"),
+                ("B", "Barnes Group", "us", "US", "NYSE"),
+                ("NVDA", "英伟达", "us", "US", "NASDAQ"),
+                ("TSLA", "特斯拉", "us", "US", "NASDAQ"),
+                ("AVGO", "博通", "us", "US", "NASDAQ"),
+                ("AMD", "超威半导体", "us", "US", "NASDAQ"),
             )
             conn.executemany(
                 "INSERT INTO security_catalog "
@@ -121,6 +150,45 @@ class KnowledgeGraphTests(unittest.TestCase):
             (row["entity_type"], row["code"] or row["name"]): dict(row) for row in rows
         }
 
+    def _co_occurs(self) -> dict[frozenset[tuple[str, str]], dict]:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT edge.weight, edge.doc_ids, "
+                "source.entity_type AS source_type, source.code AS source_code, "
+                "source.name AS source_name, target.entity_type AS target_type, "
+                "target.code AS target_code, target.name AS target_name "
+                "FROM knowledge_edge edge "
+                "JOIN knowledge_entity source ON source.id = edge.source_id "
+                "AND source.user_id = edge.user_id "
+                "JOIN knowledge_entity target ON target.id = edge.target_id "
+                "AND target.user_id = edge.user_id "
+                "WHERE edge.user_id = ? AND edge.rel_type = 'co_occur'",
+                (self.user_a,),
+            ).fetchall()
+        return {
+            frozenset(
+                (
+                    (row["source_type"], row["source_code"] or row["source_name"]),
+                    (row["target_type"], row["target_code"] or row["target_name"]),
+                )
+            ): dict(row)
+            for row in rows
+        }
+
+    def _wait_for_reindex_status(
+        self, expected: str = "completed", timeout: float = 5
+    ) -> dict:
+        deadline = time.monotonic() + timeout
+        latest: dict = {}
+        while time.monotonic() < deadline:
+            response = self.client.get("/api/knowledge/reindex/status")
+            self.assertEqual(response.status_code, 200, response.text)
+            latest = response.json()
+            if latest["status"] == expected:
+                return latest
+            time.sleep(0.01)
+        self.fail(f"reindex did not reach {expected}: {latest}")
+
     def test_schema_registered_and_sqlite_tables_exist(self) -> None:
         self.assertTrue(
             {"knowledge_doc", "knowledge_entity", "knowledge_edge"}.issubset(
@@ -128,11 +196,21 @@ class KnowledgeGraphTests(unittest.TestCase):
             )
         )
         self.assertIn("CREATE TABLE IF NOT EXISTS knowledge_doc", MYSQL_SCHEMA)
+        self.assertIn("relation_pending INT NOT NULL DEFAULT 0", MYSQL_SCHEMA)
+        self.assertIn("relation_note TEXT NULL", MYSQL_SCHEMA)
+        self.assertIn("relation_type VARCHAR(32) NULL", MYSQL_SCHEMA)
+        self.assertIn("relation_checked INT NOT NULL DEFAULT 0", MYSQL_SCHEMA)
         with get_conn() as conn:
             for table in ("knowledge_doc", "knowledge_entity", "knowledge_edge"):
                 self.assertTrue(table_columns(conn, table))
+            self.assertIn("relation_pending", table_columns(conn, "knowledge_doc"))
+            self.assertTrue(
+                {"relation_note", "relation_type", "relation_checked"}.issubset(
+                    table_columns(conn, "knowledge_edge")
+                )
+            )
 
-    def test_extracts_all_supported_entity_classes_and_metadata(self) -> None:
+    def test_extracts_narrative_entities_and_metadata(self) -> None:
         rel_path, abs_path = self._copy_fixture("multi-market-2026-09-08.md")
         result = ingest_markdown_doc(self.user_a, rel_path, abs_path)
         self.assertEqual(result["status"], "done", result)
@@ -148,8 +226,10 @@ class KnowledgeGraphTests(unittest.TestCase):
         names = {(item["entity_type"], item["name"]) for item in entities.values()}
         self.assertIn(("concept", "人工智能概念"), names)
         self.assertIn(("concept", "黄金板块"), names)
-        self.assertIn(("industry", "半导体行业"), names)
-        self.assertIn(("date", "2026-09-08"), names)
+        self.assertNotIn(("industry", "半导体行业"), names)
+        # L1b extracts entities only from eligible narrative blocks; the date
+        # remains document metadata because it appears only in the heading.
+        self.assertNotIn(("date", "2026-09-08"), names)
         with get_conn() as conn:
             document = conn.execute(
                 "SELECT * FROM knowledge_doc WHERE user_id = ?", (self.user_a,)
@@ -167,6 +247,17 @@ class KnowledgeGraphTests(unittest.TestCase):
         self.assertIn("mentions", edge_types)
         self.assertIn("co_occur", edge_types)
 
+    def test_chinese_abbreviations_do_not_shadow_real_us_tickers(self) -> None:
+        rel_path, abs_path = self._copy_fixture("chinese-abbreviations.md")
+        result = ingest_markdown_doc(self.user_a, rel_path, abs_path)
+        self.assertEqual(result["status"], "done", result)
+
+        us_codes = {
+            code for entity_type, code in self._entities() if entity_type == "us"
+        }
+        self.assertTrue({"NVDA", "AAPL", "TSLA", "AVGO", "AMD"}.issubset(us_codes))
+        self.assertTrue({"AI", "ARR", "B"}.isdisjoint(us_codes))
+
     def test_ambiguous_000001_uses_fund_context(self) -> None:
         rel_path, abs_path = self._copy_fixture("fund-ambiguity.md")
         result = ingest_markdown_doc(self.user_a, rel_path, abs_path)
@@ -174,6 +265,126 @@ class KnowledgeGraphTests(unittest.TestCase):
         entities = self._entities()
         self.assertIn(("fund", "000001"), entities)
         self.assertNotIn(("stock", "000001.SZ"), entities)
+
+    def test_pure_table_creates_no_entities_or_edges(self) -> None:
+        rel_path, abs_path = self._copy_fixture("pure-table.md")
+        result = ingest_markdown_doc(self.user_a, rel_path, abs_path)
+        self.assertEqual(result["status"], "done", result)
+        self.assertEqual(result["entity_count"], 0)
+        self.assertEqual(self._entities(), {})
+        with get_conn() as conn:
+            edge_count = conn.execute(
+                "SELECT COUNT(*) AS n FROM knowledge_edge WHERE user_id = ?",
+                (self.user_a,),
+            ).fetchone()["n"]
+        self.assertEqual(edge_count, 0)
+        self.assertEqual(self._co_occurs(), {})
+
+    def test_narrative_co_occurs_only_within_same_paragraph(self) -> None:
+        rel_path, abs_path = self._copy_fixture("narrative-blocks.md")
+        result = ingest_markdown_doc(self.user_a, rel_path, abs_path)
+        self.assertEqual(result["status"], "done", result)
+
+        entities = self._entities()
+        self.assertEqual(
+            set(entities),
+            {
+                ("stock", "600570.SH"),
+                ("hk", "00700.HK"),
+                ("us", "AAPL"),
+            },
+        )
+        with get_conn() as conn:
+            mention_edges = conn.execute(
+                "SELECT COUNT(*) AS n FROM knowledge_edge "
+                "WHERE user_id = ? AND rel_type = 'mentions'",
+                (self.user_a,),
+            ).fetchone()["n"]
+        self.assertEqual(mention_edges, 3)
+        pairs = self._co_occurs()
+        expected_pair = frozenset((("stock", "600570.SH"), ("hk", "00700.HK")))
+        self.assertEqual(set(pairs), {expected_pair})
+        self.assertEqual(pairs[expected_pair]["weight"], 1)
+        self.assertEqual(
+            json.loads(pairs[expected_pair]["doc_ids"]), [result["doc_id"]]
+        )
+
+    def test_co_occur_evidence_is_bounded_to_one_block(self) -> None:
+        first_key = ("stock", "600570.SH")
+        second_key = ("hk", "00700.HK")
+        aliases = {
+            first_key: ("恒生电子",),
+            second_key: ("腾讯控股",),
+        }
+        same_block = "恒生电子与腾讯控股共同受益于金融科技投入增长。"
+        evidence = build_co_occur_evidence(same_block, aliases)
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0][:2], (second_key, first_key))
+        self.assertIn("恒生电子", evidence[0][2])
+        self.assertIn("腾讯控股", evidence[0][2])
+        self.assertLessEqual(len(evidence[0][2]), 200)
+
+        long_evidence = build_co_occur_evidence(
+            "恒生电子" + "中" * 300 + "腾讯控股",
+            aliases,
+        )
+        self.assertEqual(len(long_evidence), 1)
+        self.assertIn("恒生电子", long_evidence[0][2])
+        self.assertIn("腾讯控股", long_evidence[0][2])
+        self.assertLessEqual(len(long_evidence[0][2]), 200)
+
+        cross_block = "恒生电子在第一个段落单独讨论。\n\n腾讯控股在第二段单独讨论。"
+        cross_evidence = [
+            item
+            for block in _split_markdown_blocks(cross_block)
+            if block.co_occur_eligible
+            for item in build_co_occur_evidence(block.text, aliases)
+        ]
+        self.assertEqual(cross_evidence, [])
+
+    def test_mixed_table_only_links_entities_repeated_in_narrative(self) -> None:
+        rel_path, abs_path = self._copy_fixture("table-and-narrative.md")
+        result = ingest_markdown_doc(self.user_a, rel_path, abs_path)
+        self.assertEqual(result["status"], "done", result)
+
+        entities = self._entities()
+        self.assertEqual(
+            set(entities),
+            {("stock", "600570.SH"), ("us", "AAPL")},
+        )
+        self.assertNotIn(("hk", "00700.HK"), entities)
+        for entity in entities.values():
+            self.assertEqual(entity["doc_count"], 1)
+            self.assertEqual(entity["mention_total"], 3)
+        pairs = self._co_occurs()
+        expected_pair = frozenset((("stock", "600570.SH"), ("us", "AAPL")))
+        self.assertEqual(set(pairs), {expected_pair})
+        self.assertEqual(pairs[expected_pair]["weight"], 1)
+        self.assertEqual(
+            json.loads(pairs[expected_pair]["doc_ids"]), [result["doc_id"]]
+        )
+
+    def test_flat_list_creates_no_entities(self) -> None:
+        rel_path, abs_path = self._copy_fixture("flat-list.md")
+        result = ingest_markdown_doc(self.user_a, rel_path, abs_path)
+        self.assertEqual(result["status"], "done", result)
+        self.assertEqual(result["entity_count"], 0)
+        self.assertEqual(self._entities(), {})
+        self.assertEqual(self._co_occurs(), {})
+
+    def test_reextract_removes_previous_document_co_occurrence(self) -> None:
+        rel_path, abs_path = self._copy_fixture("narrative-blocks.md")
+        first = ingest_markdown_doc(self.user_a, rel_path, abs_path)
+        self.assertEqual(first["status"], "done", first)
+        self.assertEqual(len(self._co_occurs()), 1)
+
+        shutil.copyfile(FIXTURES / "pure-table.md", abs_path)
+        second = ingest_markdown_doc(self.user_a, rel_path, abs_path)
+        self.assertEqual(second["status"], "done", second)
+        self.assertFalse(second["created"])
+        self.assertEqual(second["entity_count"], 0)
+        self.assertEqual(self._co_occurs(), {})
+        self.assertEqual(self._entities(), {})
 
     def test_same_content_ingest_is_idempotent(self) -> None:
         rel_path, abs_path = self._copy_fixture("multi-market-2026-09-08.md")
@@ -290,6 +501,43 @@ class KnowledgeGraphTests(unittest.TestCase):
         hidden_doc = self.client.get(f"/api/knowledge/docs/{doc_id}")
         self.assertEqual(hidden_doc.status_code, 404, hidden_doc.text)
 
+    def test_edge_payloads_include_relation_metadata(self) -> None:
+        rel_path, abs_path = self._copy_fixture("narrative-blocks.md")
+        result = ingest_markdown_doc(self.user_a, rel_path, abs_path)
+        self.assertEqual(result["status"], "done", result)
+
+        graph = self.client.get("/api/knowledge/graph", params={"include_docs": 1})
+        self.assertEqual(graph.status_code, 200, graph.text)
+        links = graph.json()["links"]
+        self.assertTrue(links)
+        relation_fields = {
+            "relation_note",
+            "relation_type",
+            "relation_checked",
+        }
+        self.assertTrue(all(relation_fields.issubset(link) for link in links))
+
+        stock_id = next(
+            node["id"]
+            for node in graph.json()["nodes"]
+            if node.get("code") == "600570.SH"
+        )
+        entity_detail = self.client.get(f"/api/knowledge/entities/{stock_id}")
+        self.assertEqual(entity_detail.status_code, 200, entity_detail.text)
+        self.assertTrue(entity_detail.json()["related_entities"])
+        self.assertTrue(
+            relation_fields.issubset(entity_detail.json()["related_entities"][0])
+        )
+        self.assertTrue(entity_detail.json()["documents"][0]["edges"])
+        self.assertTrue(
+            relation_fields.issubset(entity_detail.json()["documents"][0]["edges"][0])
+        )
+
+        document_detail = self.client.get(f"/api/knowledge/docs/{result['doc_id']}")
+        self.assertEqual(document_detail.status_code, 200, document_detail.text)
+        self.assertTrue(document_detail.json()["entities"])
+        self.assertTrue(relation_fields.issubset(document_detail.json()["entities"][0]))
+
     def test_all_routes_require_authentication(self) -> None:
         unauthenticated_api = FastAPI()
         unauthenticated_api.include_router(router)
@@ -301,6 +549,7 @@ class KnowledgeGraphTests(unittest.TestCase):
                 ("get", "/api/knowledge/docs"),
                 ("get", "/api/knowledge/docs/1"),
                 ("post", "/api/knowledge/reindex"),
+                ("get", "/api/knowledge/reindex/status"),
                 ("post", "/api/knowledge/retry-failed"),
             ):
                 response = getattr(client, method)(path)
@@ -335,6 +584,82 @@ class KnowledgeGraphTests(unittest.TestCase):
             ).fetchone()
         self.assertIsNotNone(anchor)
         self.assertEqual(anchor["weight"], 10)
+        anchored = self._entities()[("us", "AAPL")]
+        self.assertEqual(anchored["doc_count"], 0)
+        self.assertEqual(anchored["mention_total"], 0)
+
+    def test_task_symbols_co_occur_only_when_present_in_narrative(self) -> None:
+        rel_path = f"{self.user_a}/artifacts/task-symbol-blocks.md"
+        abs_path = Path(config.ARTIFACTS_ROOT) / rel_path
+        abs_path.parent.mkdir(parents=True, exist_ok=True)
+        abs_path.write_text(
+            "# 任务锚点\n\n"
+            "| 代码 | 备注 |\n"
+            "| --- | --- |\n"
+            "| TSLA | 仅在表格 |\n\n"
+            "恒生电子与 MSFT 在自然语言段落中被同时讨论。\n",
+            encoding="utf-8",
+        )
+        with get_conn() as conn:
+            cursor = conn.execute(
+                "INSERT INTO automation_task "
+                "(user_id, name, description, task_type, schedule_type, "
+                "schedule_value, symbols, enabled, status, proposal, clarification, "
+                "timezone, rejected_reason, definition, source, definition_version) "
+                "VALUES (?, '任务锚点块', '', 'watch', 'daily', '09:00', ?, 1, "
+                "'active', '{}', '[]', 'Asia/Shanghai', '', '{}', 'custom', 0)",
+                (self.user_a, '["MSFT", "TSLA"]'),
+            )
+            task_id = int(cursor.lastrowid)
+
+        result = ingest_markdown_doc(self.user_a, rel_path, abs_path, task_id=task_id)
+        self.assertEqual(result["status"], "done", result)
+        pairs = self._co_occurs()
+        expected_pair = frozenset((("stock", "600570.SH"), ("us", "MSFT")))
+        self.assertEqual(set(pairs), {expected_pair})
+        entities = self._entities()
+        self.assertEqual(entities[("us", "MSFT")]["mention_total"], 0)
+        self.assertEqual(entities[("us", "TSLA")]["mention_total"], 0)
+
+    def test_task_symbol_only_entity_survives_reextract(self) -> None:
+        rel_path, abs_path = self._copy_fixture("pure-table.md")
+        with get_conn() as conn:
+            cursor = conn.execute(
+                "INSERT INTO automation_task "
+                "(user_id, name, description, task_type, schedule_type, "
+                "schedule_value, symbols, enabled, status, proposal, clarification, "
+                "timezone, rejected_reason, definition, source, definition_version) "
+                "VALUES (?, '仅锚点', '', 'watch', 'daily', '09:00', ?, 1, "
+                "'active', '{}', '[]', 'Asia/Shanghai', '', '{}', 'custom', 0)",
+                (self.user_a, '["AAPL"]'),
+            )
+            task_id = int(cursor.lastrowid)
+
+        first = ingest_markdown_doc(self.user_a, rel_path, abs_path, task_id=task_id)
+        self.assertEqual(first["status"], "done", first)
+        self.assertEqual(first["entity_count"], 1)
+        entity_before = self._entities()[("us", "AAPL")]
+        self.assertEqual(entity_before["doc_count"], 0)
+        self.assertEqual(entity_before["mention_total"], 0)
+
+        abs_path.write_text("# 重抽\n\n- 600570.SH\n", encoding="utf-8")
+        second = ingest_markdown_doc(self.user_a, rel_path, abs_path, task_id=task_id)
+        self.assertEqual(second["status"], "done", second)
+        self.assertFalse(second["created"])
+        self.assertEqual(second["entity_count"], 1)
+        entity_after = self._entities()[("us", "AAPL")]
+        self.assertEqual(entity_after["id"], entity_before["id"])
+        self.assertEqual(entity_after["doc_count"], 0)
+        self.assertEqual(entity_after["mention_total"], 0)
+        with get_conn() as conn:
+            edges = conn.execute(
+                "SELECT rel_type, weight FROM knowledge_edge "
+                "WHERE user_id = ? AND target_kind = 'entity' AND target_id = ?",
+                (self.user_a, entity_after["id"]),
+            ).fetchall()
+        self.assertEqual(
+            [(row["rel_type"], row["weight"]) for row in edges], [("task_symbol", 10)]
+        )
 
     def test_failed_document_can_be_retried(self) -> None:
         rel_path = f"{self.user_a}/artifacts/retry.md"
@@ -385,8 +710,11 @@ class KnowledgeGraphTests(unittest.TestCase):
             self._copy_fixture(name)
         first = self.client.post("/api/knowledge/reindex")
         self.assertEqual(first.status_code, 200, first.text)
-        self.assertEqual(first.json()["scanned"], 3)
-        self.assertEqual(first.json()["added"], 3)
+        self.assertTrue(first.json()["started"])
+        self.assertEqual(first.json()["status"], "running")
+        first_status = self._wait_for_reindex_status()
+        self.assertEqual(first_status["progress"]["scanned"], 3)
+        self.assertEqual(first_status["last_summary"]["added"], 3)
         with get_conn() as conn:
             counts_before = (
                 conn.execute(
@@ -404,9 +732,11 @@ class KnowledgeGraphTests(unittest.TestCase):
             )
         second = self.client.post("/api/knowledge/reindex")
         self.assertEqual(second.status_code, 200, second.text)
-        self.assertEqual(second.json()["scanned"], 3)
-        self.assertEqual(second.json()["added"], 0)
-        self.assertEqual(second.json()["skipped"], 3)
+        self.assertTrue(second.json()["started"])
+        second_status = self._wait_for_reindex_status()
+        self.assertEqual(second_status["progress"]["scanned"], 3)
+        self.assertEqual(second_status["last_summary"]["added"], 0)
+        self.assertEqual(second_status["last_summary"]["skipped"], 3)
         with get_conn() as conn:
             counts_after = (
                 conn.execute(
@@ -423,6 +753,82 @@ class KnowledgeGraphTests(unittest.TestCase):
                 ).fetchone()["n"],
             )
         self.assertEqual(counts_before, counts_after)
+
+    def test_reindex_status_prevents_duplicate_background_jobs(self) -> None:
+        entered = threading.Event()
+        both_users_entered = threading.Event()
+        release = threading.Event()
+        call_lock = threading.Lock()
+        call_count = 0
+        summary = {
+            "started": True,
+            "scanned": 1,
+            "added": 1,
+            "updated": 0,
+            "skipped": 0,
+            "failed": 0,
+        }
+
+        def blocked_reindex(_user_id, *, progress_callback=None):
+            nonlocal call_count
+            if progress_callback is not None:
+                progress_callback(
+                    {key: summary[key] for key in summary if key != "started"}
+                )
+            with call_lock:
+                call_count += 1
+                entered.set()
+                if call_count == 2:
+                    both_users_entered.set()
+            if not release.wait(timeout=3):
+                raise TimeoutError("test did not release reindex worker")
+            return summary
+
+        try:
+            with patch(
+                "app.knowledge.reindex_user_documents",
+                side_effect=blocked_reindex,
+            ) as reindex:
+                first = self.client.post("/api/knowledge/reindex")
+                self.assertEqual(first.status_code, 200, first.text)
+                self.assertTrue(first.json()["started"])
+                self.assertEqual(first.json()["status"], "running")
+                self.assertTrue(entered.wait(timeout=1))
+
+                running = self.client.get("/api/knowledge/reindex/status")
+                self.assertEqual(running.status_code, 200, running.text)
+                self.assertTrue(running.json()["running"])
+                self.assertTrue(running.json()["busy"])
+                self.assertEqual(running.json()["progress"]["scanned"], 1)
+
+                duplicate = self.client.post("/api/knowledge/reindex")
+                self.assertEqual(duplicate.status_code, 200, duplicate.text)
+                self.assertFalse(duplicate.json()["started"])
+                self.assertEqual(duplicate.json()["status"], "running")
+                self.assertEqual(reindex.call_count, 1)
+
+                self.current_user = {"id": self.user_b, "role": "user"}
+                other_user = self.client.post("/api/knowledge/reindex")
+                self.assertEqual(other_user.status_code, 200, other_user.text)
+                self.assertTrue(other_user.json()["started"])
+                self.assertEqual(other_user.json()["status"], "running")
+                self.assertTrue(both_users_entered.wait(timeout=1))
+                self.assertEqual(reindex.call_count, 2)
+
+                release.set()
+                self.current_user = {"id": self.user_a, "role": "user"}
+                completed = self._wait_for_reindex_status()
+                self.assertFalse(completed["running"])
+                self.assertFalse(completed["busy"])
+                self.assertIsNotNone(completed["started_at"])
+                self.assertIsNotNone(completed["finished_at"])
+                self.assertEqual(completed["last_summary"], summary)
+                self.current_user = {"id": self.user_b, "role": "user"}
+                other_completed = self._wait_for_reindex_status()
+                self.assertEqual(other_completed["last_summary"], summary)
+        finally:
+            release.set()
+            self.current_user = {"id": self.user_a, "role": "user"}
 
 
 if __name__ == "__main__":

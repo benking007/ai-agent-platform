@@ -173,6 +173,31 @@ def _migrate_model_columns(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE model ADD COLUMN {col} {decl}")
 
 
+def _migrate_knowledge_relation_columns(conn: sqlite3.Connection) -> None:
+    """为旧 SQLite 知识图谱表补齐 L3 关系判定列。"""
+    extras = {
+        "knowledge_doc": {
+            "relation_pending": "INTEGER NOT NULL DEFAULT 0",
+        },
+        "knowledge_edge": {
+            "relation_note": "TEXT",
+            "relation_type": "VARCHAR(32)",
+            "relation_checked": "INTEGER NOT NULL DEFAULT 0",
+        },
+    }
+    for table, columns in extras.items():
+        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+        if not rows:
+            continue
+        actual = {row[1] for row in rows}
+        for name, declaration in columns.items():
+            if name not in actual:
+                conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"
+                )
+                actual.add(name)
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     """三期迁移：旧版占位表（config_json/status/channel 等列）与新 schema 不符，
     无生产数据，直接 DROP 后由 SCHEMA 重建。已符合新 schema 的表保留数据。"""
@@ -184,6 +209,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         if not expected.issubset(actual):
             conn.execute(f"DROP TABLE IF EXISTS {table}")
     _migrate_chat_session_columns(conn)
+    _migrate_knowledge_relation_columns(conn)
 
 
 def _watchlist_item_needs_rebuild(conn: sqlite3.Connection) -> bool:
@@ -569,6 +595,14 @@ def _migrate_mysql(conn) -> None:
         },
         "chat_job": {
             "user_id": "BIGINT NULL",
+        },
+        "knowledge_doc": {
+            "relation_pending": "INT NOT NULL DEFAULT 0",
+        },
+        "knowledge_edge": {
+            "relation_note": "TEXT NULL",
+            "relation_type": "VARCHAR(32) NULL",
+            "relation_checked": "INT NOT NULL DEFAULT 0",
         },
     }
     for table, cols in extras.items():

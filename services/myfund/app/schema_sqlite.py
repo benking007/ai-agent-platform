@@ -639,6 +639,7 @@ CREATE TABLE IF NOT EXISTS knowledge_doc (
     status       TEXT NOT NULL DEFAULT 'pending',
     error        TEXT,
     entity_count INTEGER NOT NULL DEFAULT 0,
+    relation_pending INTEGER NOT NULL DEFAULT 0,
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at   TEXT,
     UNIQUE (user_id, rel_path)
@@ -677,6 +678,9 @@ CREATE TABLE IF NOT EXISTS knowledge_edge (
     rel_type    TEXT NOT NULL,
     weight      INTEGER NOT NULL DEFAULT 1,
     doc_ids     TEXT,
+    relation_note TEXT,
+    relation_type VARCHAR(32),
+    relation_checked INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (user_id, source_kind, source_id, target_kind, target_id, rel_type)
 );

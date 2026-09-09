@@ -11,7 +11,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .auth import get_current_user
 from .db import get_conn
-from .knowledge import reindex_user_documents, retry_failed_documents
+from .knowledge import (
+    get_reindex_status,
+    retry_failed_documents,
+    start_reindex_user_documents,
+)
 
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
@@ -22,7 +26,7 @@ CurrentUser = Annotated[dict, Depends(get_current_user)]
 
 def read_path_for(user_id: int, rel_path: str) -> str:
     prefix = f"{user_id}/artifacts/"
-    return rel_path[len(prefix) :] if rel_path.startswith(prefix) else rel_path
+    return rel_path.removeprefix(prefix)
 
 
 def _json_dict(value: Any) -> dict:
@@ -82,7 +86,8 @@ def knowledge_graph(
         entities = entities[:limit]
         selected_ids = {int(item["id"]) for item in entities}
         edge_rows = conn.execute(
-            "SELECT source_id, target_id, rel_type, weight FROM knowledge_edge "
+            "SELECT source_id, target_id, rel_type, weight, relation_note, "
+            "relation_type, relation_checked FROM knowledge_edge "
             "WHERE user_id = ? AND source_kind = 'entity' AND target_kind = 'entity' "
             "AND rel_type IN ('co_occur', 'watchlist') "
             "ORDER BY weight DESC, id",
@@ -97,7 +102,8 @@ def knowledge_graph(
                 (user_id,),
             ).fetchall()
             direct_rows = conn.execute(
-                "SELECT source_id, target_id, rel_type, weight FROM knowledge_edge "
+                "SELECT source_id, target_id, rel_type, weight, relation_note, "
+                "relation_type, relation_checked FROM knowledge_edge "
                 "WHERE user_id = ? AND source_kind = 'doc' AND target_kind = 'entity' "
                 "AND rel_type IN ('mentions', 'task_symbol') ORDER BY weight DESC, id",
                 (user_id,),
@@ -131,6 +137,9 @@ def knowledge_graph(
             "target_id": int(row["target_id"]),
             "rel_type": row["rel_type"],
             "weight": int(row["weight"] or 0),
+            "relation_note": row["relation_note"],
+            "relation_type": row["relation_type"],
+            "relation_checked": int(row["relation_checked"] or 0),
         }
         for row in edge_rows
         if int(row["source_id"]) in selected_ids
@@ -165,6 +174,9 @@ def knowledge_graph(
                 "target_id": int(row["target_id"]),
                 "rel_type": row["rel_type"],
                 "weight": int(row["weight"] or 0),
+                "relation_note": row["relation_note"],
+                "relation_type": row["relation_type"],
+                "relation_checked": int(row["relation_checked"] or 0),
             }
             for row in direct_rows
             if int(row["source_id"]) in document_ids
@@ -218,18 +230,27 @@ def knowledge_entity_detail(entity_id: int, user: CurrentUser):
             raise HTTPException(status_code=404, detail="实体不存在")
 
         direct_edges = conn.execute(
-            "SELECT source_id, rel_type, weight FROM knowledge_edge "
+            "SELECT source_id, target_id, rel_type, weight, relation_note, "
+            "relation_type, relation_checked FROM knowledge_edge "
             "WHERE user_id = ? AND source_kind = 'doc' AND target_kind = 'entity' "
             "AND target_id = ? AND rel_type IN ('mentions', 'task_symbol')",
             (user_id, entity_id),
         ).fetchall()
-        doc_edges: dict[int, dict[str, int]] = {}
+        doc_edges: dict[int, list[dict[str, Any]]] = {}
         for edge in direct_edges:
-            doc_edges.setdefault(int(edge["source_id"]), {})[edge["rel_type"]] = int(
-                edge["weight"] or 0
+            doc_edges.setdefault(int(edge["source_id"]), []).append(
+                {
+                    "source_id": int(edge["source_id"]),
+                    "target_id": int(edge["target_id"]),
+                    "rel_type": edge["rel_type"],
+                    "weight": int(edge["weight"] or 0),
+                    "relation_note": edge["relation_note"],
+                    "relation_type": edge["relation_type"],
+                    "relation_checked": int(edge["relation_checked"] or 0),
+                }
             )
         documents: list[dict] = []
-        for doc_id, relations in doc_edges.items():
+        for doc_id, edges in doc_edges.items():
             row = conn.execute(
                 "SELECT * FROM knowledge_doc WHERE id = ? AND user_id = ?",
                 (doc_id, user_id),
@@ -237,14 +258,16 @@ def knowledge_entity_detail(entity_id: int, user: CurrentUser):
             if row is not None:
                 item = _row_dict(row)
                 item["read_path"] = read_path_for(user_id, item["rel_path"])
-                item["relations"] = relations
+                item["relations"] = {edge["rel_type"]: edge["weight"] for edge in edges}
+                item["edges"] = edges
                 documents.append(item)
         documents.sort(
             key=lambda item: (item.get("updated_at") or "", item["id"]), reverse=True
         )
 
         related_edges = conn.execute(
-            "SELECT source_id, target_id, weight, doc_ids FROM knowledge_edge "
+            "SELECT source_id, target_id, weight, doc_ids, relation_note, "
+            "relation_type, relation_checked FROM knowledge_edge "
             "WHERE user_id = ? AND source_kind = 'entity' AND target_kind = 'entity' "
             "AND rel_type = 'co_occur' AND (source_id = ? OR target_id = ?) "
             "ORDER BY weight DESC, id LIMIT 100",
@@ -266,6 +289,9 @@ def knowledge_entity_detail(entity_id: int, user: CurrentUser):
                 continue
             item = _entity_dict(row)
             item["weight"] = int(edge["weight"] or 0)
+            item["relation_note"] = edge["relation_note"]
+            item["relation_type"] = edge["relation_type"]
+            item["relation_checked"] = int(edge["relation_checked"] or 0)
             try:
                 item["doc_ids"] = json.loads(edge["doc_ids"] or "[]")
             except (TypeError, ValueError, json.JSONDecodeError):
@@ -321,7 +347,8 @@ def knowledge_document_detail(doc_id: int, user: CurrentUser):
         if document is None:
             raise HTTPException(status_code=404, detail="文档不存在")
         rows = conn.execute(
-            "SELECT e.*, k.weight AS mention_count FROM knowledge_edge k "
+            "SELECT e.*, k.weight AS mention_count, k.relation_note, "
+            "k.relation_type, k.relation_checked FROM knowledge_edge k "
             "JOIN knowledge_entity e ON e.id = k.target_id AND e.user_id = k.user_id "
             "WHERE k.user_id = ? AND k.source_kind = 'doc' AND k.source_id = ? "
             "AND k.target_kind = 'entity' AND k.rel_type = 'mentions' "
@@ -332,6 +359,9 @@ def knowledge_document_detail(doc_id: int, user: CurrentUser):
     for row in rows:
         item = _entity_dict(row)
         item["mention_count"] = int(row["mention_count"] or 0)
+        item["relation_note"] = row["relation_note"]
+        item["relation_type"] = row["relation_type"]
+        item["relation_checked"] = int(row["relation_checked"] or 0)
         entities.append(item)
     payload = _row_dict(document)
     payload["read_path"] = read_path_for(user_id, payload["rel_path"])
@@ -341,7 +371,13 @@ def knowledge_document_detail(doc_id: int, user: CurrentUser):
 
 @router.post("/reindex")
 def knowledge_reindex(user: CurrentUser):
-    return reindex_user_documents(int(user["id"]))
+    started, state = start_reindex_user_documents(int(user["id"]))
+    return {**state, "started": started}
+
+
+@router.get("/reindex/status")
+def knowledge_reindex_status(user: CurrentUser):
+    return get_reindex_status(int(user["id"]))
 
 
 @router.post("/retry-failed")
