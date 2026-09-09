@@ -105,6 +105,144 @@ class ChatP3ApiTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"job {job_id} 未在 {timeout}s 内结束: {last}")
 
+    def _create_terminal_job(
+        self,
+        job_id: str,
+        *,
+        status: str,
+        status_extra: dict,
+        log_lines: list[str],
+    ) -> str:
+        from app.db import finish_chat_job, insert_chat_job
+
+        session_uuid = str(uuid.uuid4())
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO chat_session "
+                "(user_id, session_uuid, job_id, message, symbols, status, name, "
+                "is_pinned, is_archived, updated_at) "
+                "VALUES (?, ?, NULL, ?, NULL, ?, ?, 0, 0, CURRENT_TIMESTAMP)",
+                (self.user_id, session_uuid, "terminal recovery", status, "recovery"),
+            )
+            self.assertIsNotNone(cur.lastrowid)
+            insert_chat_job(
+                conn,
+                session_uuid,
+                job_id,
+                "terminal recovery",
+                "flash",
+                "single",
+                user_id=self.user_id,
+            )
+            finish_chat_job(
+                conn,
+                job_id,
+                status,
+                result=status_extra.get("answer"),
+                error=status_extra.get("error"),
+            )
+
+        job_dir = Path(_tmpdir) / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        log_path = job_dir / "log.txt"
+        log_path.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+        status_payload = {
+            "status": status,
+            "exit_code": 0 if status == "done" else -1,
+            "log_path": str(log_path),
+            **status_extra,
+        }
+        (job_dir / "status.json").write_text(
+            json.dumps(status_payload, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        return session_uuid
+
+    def test_terminal_error_recovers_answer_events_from_log_and_persists(self):
+        from app.session_store import default_store
+
+        job_id = f"myfund-dx-log-recovery-{time.time_ns()}"
+        recovered_events = [
+            {"seq": 1, "kind": "thinking", "text": "先核对行情与时间范围。"},
+            {"seq": 2, "kind": "tool", "text": "查询 600519.SH 日线"},
+            {"seq": 3, "kind": "thinking", "text": "已有数据足够形成阶段结论。"},
+        ]
+        terminal = {
+            "ok": True,
+            "partial": True,
+            "answer": "已恢复的超时阶段结论。",
+            "events": recovered_events,
+            "finish_reason": "timeout_partial",
+            "model": "flash",
+            # 真实终态会内嵌完整 events，单行可能超过日志 8K 尾窗。
+            "diagnostic_padding": "x" * 8_500,
+        }
+        session_uuid = self._create_terminal_job(
+            job_id,
+            status="failed",
+            status_extra={"error": "执行被服务重启中断", "events": []},
+            log_lines=[
+                *(
+                    "[event] " + json.dumps(event, ensure_ascii=False)
+                    for event in recovered_events
+                ),
+                json.dumps(
+                    {
+                        "ok": True,
+                        "partial": True,
+                        "answer": "较早的阶段结论。",
+                        "events": recovered_events[:2],
+                        "finish_reason": "degraded_partial",
+                    },
+                    ensure_ascii=False,
+                ),
+                json.dumps(terminal, ensure_ascii=False),
+            ],
+        )
+
+        response = self.client.get(f"/api/chat/jobs/{job_id}", headers=self.headers)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual(body["answer"], "已恢复的超时阶段结论。")
+        self.assertEqual(body["events"], recovered_events)
+        self.assertEqual(body["finish_reason"], "timeout_partial")
+        self.assertTrue(body["partial"])
+        self.assertEqual(body["error"], "执行被服务重启中断")
+
+        stored = default_store().read_messages(session_uuid, include_events=True)
+        self.assertIsNotNone(stored)
+        assert stored is not None
+        assistants = [row for row in stored if row.get("role") == "assistant"]
+        self.assertEqual(len(assistants), 1)
+        self.assertEqual(assistants[0]["content"], "已恢复的超时阶段结论。")
+        self.assertEqual(assistants[0]["events"], recovered_events)
+
+    def test_complete_terminal_status_does_not_replay_log(self):
+        job_id = f"myfund-dx-complete-status-{time.time_ns()}"
+        status_events = [
+            {"seq": 1, "kind": "thinking", "text": "完整终态事件已在状态文件。"}
+        ]
+        self._create_terminal_job(
+            job_id,
+            status="done",
+            status_extra={"answer": "状态文件中的完整回答。", "events": status_events},
+            log_lines=["this log must not be replayed"],
+        )
+
+        with patch(
+            "app.chat._recover_terminal_payload_from_log",
+            side_effect=AssertionError("complete terminal status must not replay log"),
+        ):
+            response = self.client.get(f"/api/chat/jobs/{job_id}", headers=self.headers)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["status"], "done")
+        self.assertEqual(body["answer"], "状态文件中的完整回答。")
+        self.assertEqual(body["events"], status_events)
+
     def test_chat_creates_job_and_status_reads_jobs(self):
         with patch("app.agent_runtime.run_agent", side_effect=_fake_run_agent):
             created = self.client.post(

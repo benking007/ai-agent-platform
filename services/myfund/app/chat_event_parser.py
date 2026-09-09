@@ -260,6 +260,7 @@ def _extract_payload_from_log(log_text: str) -> dict:
     orchestration = None
     specialist_dispatch = None
     agent_run = None
+    partial = False
     for line in (log_text or "").splitlines():
         raw = line.strip()
         if raw.startswith("[event] "):
@@ -277,6 +278,7 @@ def _extract_payload_from_log(log_text: str) -> dict:
         except ValueError:
             continue
         if isinstance(obj, dict) and isinstance(obj.get("ok"), bool):
+            partial = obj.get("partial") is True
             if isinstance(obj.get("answer"), str):
                 answer = obj["answer"]
             if isinstance(obj.get("error"), str):
@@ -315,6 +317,7 @@ def _extract_payload_from_log(log_text: str) -> dict:
         "orchestration": orchestration,
         "specialist_dispatch": specialist_dispatch,
         "agent_run": agent_run,
+        "partial": partial,
     }
 
 

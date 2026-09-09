@@ -354,6 +354,51 @@ def _read_log_incremental(job_id: str, log_path: str) -> tuple[str, list[dict]]:
         )
 
 
+def _merge_recovered_events(*sources) -> list:
+    """按日志顺序合并事件源，并稳定去除 status/payload 中的重复事件。"""
+    merged: list = []
+    for source in sources:
+        for event in source if isinstance(source, list) else []:
+            if event not in merged:
+                merged.append(event)
+    return _compact_activity_events(merged)
+
+
+def _read_latest_terminal_log_text(log_path: str) -> str:
+    """流式保留最后一个终态 JSON 与最近模型行，不受日志尾窗长度限制。"""
+    model_line = ""
+    terminal_line = ""
+    with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            raw = line.strip()
+            if _MODEL_LOG_RE.search(raw):
+                model_line = raw
+            if not raw.startswith("{"):
+                continue
+            try:
+                candidate = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(candidate, dict) and isinstance(candidate.get("ok"), bool):
+                terminal_line = raw
+    return "\n".join(line for line in (model_line, terminal_line) if line)
+
+
+def _recover_terminal_payload_from_log(job_id: str, log_path: str) -> dict:
+    """从日志事件行和最近终态载荷恢复完整的终态业务数据。"""
+    full_log, buffered_events = _read_log_incremental(job_id, log_path)
+    terminal_log = _read_latest_terminal_log_text(log_path)
+    parsed = _extract_payload_from_log(terminal_log or full_log)
+    parsed["events"] = _merge_recovered_events(
+        buffered_events,
+        parsed.get("events"),
+    )
+    parsed["model"] = parsed.get("model") or _extract_model_from_log(full_log)
+    if parsed.get("research_shadow") is None:
+        parsed["research_shadow"] = _research_shadow_from_events(parsed["events"])
+    return parsed
+
+
 # ---------------------------------------------------------------------------
 # 自建 runtime 后台执行
 # ---------------------------------------------------------------------------
@@ -2133,13 +2178,6 @@ async def chat_job_status(
                     "UPDATE chat_session SET status = ? WHERE id = ?",
                     (status, row["id"]),
                 )
-    first_done = bool(
-        status == "done"
-        and session_status != "done"
-        and job_id not in _charged_jobs
-        and not terminal_partial
-    )
-
     log_path = meta.get("log_path") or _resolve_log_path(job_id)
     log_tail = job_tail(job_id, n=20) or None
     answer = None
@@ -2212,17 +2250,37 @@ async def chat_job_status(
         )
         if research_shadow is None:
             research_shadow = _research_shadow_from_events(meta.get("events"))
+        needs_log_recovery = bool(terminal_error) or not events or not answer
+        if needs_log_recovery and log_path and os.path.isfile(log_path):
+            try:
+                recovered = _recover_terminal_payload_from_log(job_id, log_path)
+                recovered_answer = recovered.get("answer")
+                if isinstance(recovered_answer, str) and recovered_answer.strip():
+                    answer = recovered_answer
+                events = _merge_recovered_events(recovered.get("events"), events)
+                job_model = recovered.get("model") or job_model
+                usage = recovered.get("usage") or usage
+                terminal_error = terminal_error or recovered.get("error")
+                finish_reason = recovered.get("finish_reason") or finish_reason
+                tool_calls = recovered.get("tool_calls") or tool_calls
+                research_shadow = recovered.get("research_shadow") or research_shadow
+                research_decision = (
+                    recovered.get("research_decision") or research_decision
+                )
+                orchestration = recovered.get("orchestration") or orchestration
+                specialist_dispatch = (
+                    recovered.get("specialist_dispatch") or specialist_dispatch
+                )
+                agent_run = recovered.get("agent_run") or agent_run
+                terminal_partial = terminal_partial or bool(recovered.get("partial"))
+            except OSError:
+                pass
     elif log_path and os.path.isfile(log_path):
         try:
-            full_log, buffered_events = _read_log_incremental(job_id, log_path)
-            parsed = _extract_payload_from_log(full_log)
+            parsed = _recover_terminal_payload_from_log(job_id, log_path)
             answer = parsed.get("answer")
-            events = (
-                _compact_activity_events(buffered_events)
-                if buffered_events
-                else parsed.get("events") or []
-            )
-            job_model = parsed.get("model") or _extract_model_from_log(full_log)
+            events = parsed.get("events") or []
+            job_model = parsed.get("model")
             usage = parsed.get("usage")
             terminal_error = parsed.get("error")
             finish_reason = parsed.get("finish_reason")
@@ -2232,9 +2290,16 @@ async def chat_job_status(
             orchestration = parsed.get("orchestration")
             specialist_dispatch = parsed.get("specialist_dispatch")
             agent_run = parsed.get("agent_run")
+            terminal_partial = terminal_partial or bool(parsed.get("partial"))
         except OSError:
             pass
 
+    first_done = bool(
+        status == "done"
+        and session_status != "done"
+        and job_id not in _charged_jobs
+        and not terminal_partial
+    )
     if first_done and answer:
         from .automation_runner import charge_llm_result
 
