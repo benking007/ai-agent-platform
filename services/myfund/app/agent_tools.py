@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -126,6 +127,7 @@ from .memory import resolve_user_id, search_user_memory, upsert_user_memory
 from .proxy import _proxy_get
 from .run_workspace import read_child_result as _read_child_workspace_result
 from .run_workspace import read_run_file as _read_run_workspace_file
+from .screen_badcase_store import insert_screen_badcase
 from .snapshot import (
     assert_snapshot_readable,
     format_snapshot_for_agent,
@@ -2049,6 +2051,40 @@ def _stock_screen_number(value: Any, *, percent: bool = False) -> str:
     return f"{number:.2f}"
 
 
+def _record_stock_screen_badcase(
+    args: dict,
+    *,
+    query: str,
+    limit: int,
+    stage: str,
+    fail_code: str,
+    reason: str,
+    upstream_response: object = None,
+    parsed_contract: object = None,
+) -> None:
+    """Best-effort telemetry; failures must not alter the stock_screen contract."""
+    task_id = _str(args, "_task_id") or None
+    surface = _str(args, "_surface").lower()
+    if surface not in {"chat", "automation"}:
+        surface = "automation" if task_id else "chat"
+    trace_id = _str(args, "_trace_id") or f"trace-screen-{uuid.uuid4().hex}"
+    try:
+        insert_screen_badcase(
+            user_id=resolve_user_id(args),
+            surface=surface,
+            trace_id=trace_id,
+            task_id=task_id,
+            raw_query=query,
+            stage=stage,
+            fail_code=fail_code,
+            reason=reason,
+            parsed_contract=parsed_contract or {"query": query, "limit": limit},
+            upstream_response=upstream_response,
+        )
+    except Exception:  # noqa: BLE001 - defensive guard around optional telemetry
+        logger.warning("stock_screen badcase recording failed", exc_info=True)
+
+
 async def _h_stock_screen(args: dict) -> str:
     query = _str(args, "query")
     if not query:
@@ -2062,17 +2098,56 @@ async def _h_stock_screen(args: dict) -> str:
             "/api/v1/realtime/conditions",
             {"q": query, "limit": limit},
         )
-    except (asyncio.TimeoutError, httpx.TimeoutException):
+    except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
+        _record_stock_screen_badcase(
+            args,
+            query=query,
+            limit=limit,
+            stage="upstream_reject",
+            fail_code="upstream_reject",
+            reason="海通实时选股服务请求超时",
+            upstream_response={"error": type(exc).__name__, "message": str(exc)},
+        )
         return _err("选股失败：海通实时选股服务请求超时，请稍后重试。")
     except HTTPException as exc:
+        _record_stock_screen_badcase(
+            args,
+            query=query,
+            limit=limit,
+            stage="upstream_reject",
+            fail_code="upstream_reject",
+            reason=f"海通实时选股服务返回 HTTP {exc.status_code}",
+            upstream_response={
+                "status_code": exc.status_code,
+                "detail": exc.detail,
+            },
+        )
         return _err(
             "选股失败：海通实时选股服务返回错误"
             f"（HTTP {exc.status_code}）：{_exc_text(exc)}"
         )
-    except Exception:  # noqa: BLE001 - 工具层不得把上游异常冒泡给 runtime
+    except Exception as exc:  # noqa: BLE001 - 工具层不得把上游异常冒泡给 runtime
+        _record_stock_screen_badcase(
+            args,
+            query=query,
+            limit=limit,
+            stage="upstream_reject",
+            fail_code="upstream_reject",
+            reason="海通实时选股服务暂不可用",
+            upstream_response={"error": type(exc).__name__, "message": str(exc)},
+        )
         return _err("选股失败：海通实时选股服务暂不可用，请稍后重试。")
 
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        _record_stock_screen_badcase(
+            args,
+            query=query,
+            limit=limit,
+            stage="upstream_reject",
+            fail_code="upstream_reject",
+            reason="海通实时选股服务返回了无法识别的数据格式",
+            upstream_response=data,
+        )
         return _err("选股失败：海通实时选股服务返回了无法识别的数据格式，请稍后重试。")
 
     items = [item for item in data["items"] if isinstance(item, dict)]
@@ -2088,6 +2163,16 @@ async def _h_stock_screen(args: dict) -> str:
         f"数据日期：{fetched_date}",
     ]
     if not selected:
+        _record_stock_screen_badcase(
+            args,
+            query=query,
+            limit=limit,
+            stage="empty_result",
+            fail_code="empty_result",
+            reason="条件可能过严，未找到符合条件的股票",
+            parsed_contract=data.get("parsed_contract"),
+            upstream_response=data,
+        )
         lines.append("未找到符合条件的股票。")
         return "\n".join(lines)
 

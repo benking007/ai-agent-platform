@@ -206,6 +206,12 @@ def bind_tool_context_args(
         args["_task_id"] = ctx["task_id"]
     if ctx.get("run_id") is not None:
         args["_run_id"] = ctx["run_id"]
+    agent_run = ctx.get("_agent_run")
+    if isinstance(agent_run, dict):
+        if agent_run.get("trace_id"):
+            args["_trace_id"] = agent_run["trace_id"]
+        if agent_run.get("surface"):
+            args["_surface"] = agent_run["surface"]
     if ctx.get("_run_workspace"):
         args["_run_workspace"] = ctx["_run_workspace"]
     if ctx.get("_orchestration_context"):

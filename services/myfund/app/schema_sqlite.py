@@ -407,6 +407,33 @@ CREATE TABLE IF NOT EXISTS automation_task_feedback (
 CREATE INDEX IF NOT EXISTS idx_automation_task_feedback_task
     ON automation_task_feedback(user_id, task_id, id);
 
+CREATE TABLE IF NOT EXISTS screen_badcase (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+    user_id           INTEGER,
+    surface           TEXT NOT NULL CHECK (surface IN ('chat', 'automation')),
+    trace_id          TEXT,
+    task_id           INTEGER,
+    raw_query         TEXT NOT NULL,
+    stage             TEXT NOT NULL CHECK (stage IN (
+                          'intent_parse', 'executor_route', 'upstream_reject', 'empty_result'
+                      )),
+    fail_code         TEXT NOT NULL CHECK (fail_code IN (
+                          'intent_unknown', 'field_unsupported', 'value_out_of_range',
+                          'composite_untranslatable', 'upstream_reject', 'empty_result',
+                          'policy_blocked'
+                      )),
+    reason            TEXT NOT NULL,
+    parsed_contract   TEXT,
+    upstream_response TEXT,
+    reviewed          INTEGER NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1)),
+    review_note       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_screen_badcase_fail_code
+    ON screen_badcase(fail_code);
+CREATE INDEX IF NOT EXISTS idx_screen_badcase_reviewed_created
+    ON screen_badcase(reviewed, created_at);
+
 CREATE TABLE IF NOT EXISTS strategy_evaluation (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id              INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,

@@ -88,7 +88,10 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
             }
         )
 
-        with patch.object(agent_tools, "_fin_get", new=mocked):
+        with (
+            patch.object(agent_tools, "_fin_get", new=mocked),
+            patch.object(agent_tools, "insert_screen_badcase") as record_badcase,
+        ):
             text = await agent_tools.invoke_tool(
                 "stock_screen", {"query": "箱体突破", "limit": 999}
             )
@@ -97,6 +100,9 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
             "/api/v1/realtime/conditions", {"q": "箱体突破", "limit": 100}
         )
         self.assertIn("上限 100", text)
+        record_badcase.assert_called_once()
+        self.assertEqual(record_badcase.call_args.kwargs["stage"], "empty_result")
+        self.assertEqual(record_badcase.call_args.kwargs["fail_code"], "empty_result")
 
     async def test_http_error_and_timeout_are_friendly_text(self):
         failures = (
@@ -108,16 +114,67 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
         )
         for error, expected_parts in failures:
             with self.subTest(error=type(error).__name__):
-                with patch.object(
-                    agent_tools,
-                    "_fin_get",
-                    new=AsyncMock(side_effect=error),
+                with (
+                    patch.object(
+                        agent_tools,
+                        "_fin_get",
+                        new=AsyncMock(side_effect=error),
+                    ),
+                    patch.object(
+                        agent_tools, "insert_screen_badcase"
+                    ) as record_badcase,
                 ):
                     text = await agent_tools.invoke_tool(
-                        "stock_screen", {"query": "低市净率低市盈率"}
+                        "stock_screen",
+                        {"query": "低市净率低市盈率"},
+                        context={
+                            "user_id": 7,
+                            "task_id": 42,
+                            "run_id": 99,
+                            "_agent_run": {
+                                "surface": "automation",
+                                "trace_id": "trace-stock-screen-test",
+                            },
+                        },
                     )
                 for part in expected_parts:
                     self.assertIn(part, text)
+                record_badcase.assert_called_once()
+                recorded = record_badcase.call_args.kwargs
+                self.assertEqual(recorded["user_id"], 7)
+                self.assertEqual(recorded["surface"], "automation")
+                self.assertEqual(recorded["trace_id"], "trace-stock-screen-test")
+                self.assertEqual(recorded["task_id"], "42")
+                self.assertEqual(recorded["stage"], "upstream_reject")
+                self.assertEqual(recorded["fail_code"], "upstream_reject")
+
+    async def test_badcase_persistence_failure_does_not_change_error_text(self):
+        with (
+            self.assertLogs("app.agent_tools", level="WARNING"),
+            patch.object(
+                agent_tools,
+                "_fin_get",
+                new=AsyncMock(side_effect=httpx.ReadTimeout("slow upstream")),
+            ),
+            patch.object(
+                agent_tools,
+                "insert_screen_badcase",
+                side_effect=RuntimeError("telemetry db down"),
+            ),
+        ):
+            text = await agent_tools.invoke_tool(
+                "stock_screen", {"query": "低市净率低市盈率"}
+            )
+
+        self.assertIn("选股失败", text)
+        self.assertIn("请求超时", text)
+
+    async def test_missing_query_is_not_recorded(self):
+        with patch.object(agent_tools, "insert_screen_badcase") as record_badcase:
+            text = await agent_tools.invoke_tool("stock_screen", {"query": ""})
+
+        self.assertIn("缺少 query", text)
+        record_badcase.assert_not_called()
 
 
 if __name__ == "__main__":
