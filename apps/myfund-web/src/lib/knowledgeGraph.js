@@ -10,6 +10,8 @@ export const KNOWLEDGE_GRAPH_CATEGORIES = [
   'doc',
 ];
 
+export const KNOWLEDGE_GRAPH_SERIES_ID = 'knowledge-graph';
+
 const CATEGORY_INDEX = new Map(
   KNOWLEDGE_GRAPH_CATEGORIES.map((type, index) => [type, index]),
 );
@@ -178,37 +180,68 @@ function translated(t, key, values, fallback) {
   return value === key ? fallback : value;
 }
 
-/** Pure ECharts option builder, kept DOM-free so node --test can exercise it. */
-export function buildKnowledgeGraphOption({
-  nodes = [],
-  links = [],
-  palette,
-  selectedId = null,
-  t = (key) => key,
-}) {
-  const preparedNodes = nodes.map((node, index) => {
-    const id = knowledgeNodeId(node, index);
-    const type = knowledgeNodeType(node);
-    return { node, id, type };
-  });
-  const selectedKey = selectedId == null ? null : String(selectedId);
-  const selectedInGraph = selectedKey != null
-    && preparedNodes.some(({ id }) => id === selectedKey);
-  const relatedIds = new Set(selectedInGraph ? [selectedKey] : []);
-  if (selectedInGraph) {
-    links.forEach((link) => {
-      const source = linkEndpoint(link, 'source');
-      const target = linkEndpoint(link, 'target');
-      if (source === selectedKey || target === selectedKey) {
-        relatedIds.add(source);
-        relatedIds.add(target);
-      }
-    });
+export function formatKnowledgeGraphTooltip(params, t = (key) => key) {
+  const raw = params?.data?.__raw || {};
+  if (params?.dataType === 'node') {
+    const type = knowledgeNodeType(raw);
+    const typeKey = `knowledgeGraph.type.${type}`;
+    const typeLabel = translated(t, typeKey, undefined, type);
+    const name = raw.name || raw.title || raw.code || params?.name || '';
+    const documents = finiteCount(raw.doc_count, raw.document_count, raw.documents);
+    const mentions = finiteCount(raw.mention_total, raw.mentions, raw.mention_count);
+    return [
+      `<strong>${escapeHtml(name)}</strong>`,
+      escapeHtml(typeLabel),
+      escapeHtml(t('knowledgeGraph.appearsInDocuments', { count: documents })),
+      escapeHtml(t('knowledgeGraph.mentionedTimes', { count: mentions })),
+    ].join('<br/>');
   }
 
-  const data = preparedNodes.map(({ node, id, type }) => {
-    const selected = id === selectedKey;
-    const related = !selectedInGraph || relatedIds.has(id);
+  const relation = String(raw.rel_type || raw.relation || raw.type || '');
+  const relationKey = `knowledgeGraph.relation.${relation}`;
+  const relationLabel = translated(t, relationKey, undefined, relation);
+  const weight = Math.max(1, finiteCount(raw.weight, raw.value, raw.doc_count));
+  const lines = [
+    escapeHtml(relationLabel),
+    escapeHtml(t('knowledgeGraph.edgeSupportedBy', { count: weight })),
+  ];
+  const relationChecked = raw.relation_checked === true
+    || Number(raw.relation_checked) === 1;
+  const relationType = String(raw.relation_type || '').trim();
+  const relationNote = String(raw.relation_note || '').trim();
+  if (relationChecked && relationType && relationNote) {
+    const typeKey = `knowledgeGraph.relationType.${relationType}`;
+    const typeLabel = translated(t, typeKey, undefined, relationType);
+    lines.unshift(
+      `<strong>${escapeHtml(t('knowledgeGraph.relationTypeLabel', { type: typeLabel }))}</strong>`,
+      escapeHtml(relationNote),
+    );
+  }
+  return lines.join('<br/>');
+}
+
+function buildTooltipOption(palette, t) {
+  return {
+    trigger: 'item',
+    confine: true,
+    backgroundColor: palette.cardBg,
+    borderColor: palette.border,
+    textStyle: { color: palette.textMain, fontSize: 12 },
+    formatter: (params) => formatKnowledgeGraphTooltip(params, t),
+  };
+}
+
+function buildCategories(palette, t) {
+  return KNOWLEDGE_GRAPH_CATEGORIES.map((type) => ({
+    name: translated(t, `knowledgeGraph.type.${type}`, undefined, type),
+    itemStyle: { color: palette.categories[type] },
+  }));
+}
+
+function buildGraphNodes(nodes, palette, fixed) {
+  return nodes.map((node, index) => {
+    const id = knowledgeNodeId(node, index);
+    const type = knowledgeNodeType(node);
     const watchlisted = Boolean(node?.watchlisted ?? node?.meta?.watchlisted);
     return {
       id,
@@ -216,36 +249,33 @@ export function buildKnowledgeGraphOption({
       value: finiteCount(node?.mention_total, node?.mentions, node?.doc_count),
       category: CATEGORY_INDEX.get(type),
       symbolSize: nodeSize(node),
+      fixed,
       __raw: node,
       itemStyle: {
         color: palette.categories[type],
-        borderColor: selected || watchlisted ? palette.primary : palette.cardBg,
-        borderWidth: selected ? 4 : (watchlisted ? 3 : 1),
-        opacity: related ? 1 : 0.28,
+        borderColor: watchlisted ? palette.primary : palette.cardBg,
+        borderWidth: watchlisted ? 3 : 1,
+        opacity: 1,
       },
       label: {
         show: true,
         color: palette.textMain,
         fontSize: 11,
-        fontWeight: selected ? 700 : 500,
+        fontWeight: 500,
         position: 'right',
         distance: 5,
       },
-      emphasis: {
-        focus: 'adjacency',
-        itemStyle: { borderColor: palette.primary, borderWidth: 4, opacity: 1 },
-        label: { color: palette.textMain, fontWeight: 700 },
-      },
     };
   });
+}
 
-  const graphLinks = links
+function buildGraphLinks(links) {
+  return links
     .map((link) => {
       const source = linkEndpoint(link, 'source');
       const target = linkEndpoint(link, 'target');
       if (!source || !target) return null;
       const weight = Math.max(1, finiteCount(link?.weight, link?.value, link?.doc_count));
-      const related = !selectedInGraph || source === selectedKey || target === selectedKey;
       return {
         source,
         target,
@@ -253,74 +283,113 @@ export function buildKnowledgeGraphOption({
         rel_type: link?.rel_type || link?.relation || link?.type || '',
         __raw: link,
         lineStyle: {
-          color: palette.border,
           width: clamp(0.8 + Math.sqrt(weight) * 0.45, 1, 5),
-          opacity: related ? 0.7 : 0.1,
           curveness: 0.08,
-        },
-        emphasis: {
-          lineStyle: { color: palette.primary, opacity: 1, width: 2.5 },
         },
       };
     })
     .filter(Boolean);
+}
 
+function buildSeriesVisual(palette) {
+  return {
+    lineStyle: { color: palette.border, opacity: 0.7 },
+    emphasis: {
+      focus: 'adjacency',
+      blurScope: 'series',
+      itemStyle: { borderColor: palette.primary, borderWidth: 4, opacity: 1 },
+      label: { color: palette.textMain, fontWeight: 700, opacity: 1 },
+      lineStyle: { color: palette.primary, opacity: 1, width: 2.5 },
+    },
+    blur: {
+      itemStyle: { opacity: 0.28 },
+      label: { opacity: 0.28 },
+      lineStyle: { opacity: 0.1 },
+    },
+  };
+}
+
+/**
+ * Build a merge-only visual patch. ECharts runs graphForceLayout after every
+ * setOption, even a style-only merge, so existing nodes are fixed and friction
+ * is zeroed to turn that unavoidable pass into a zero-displacement update.
+ */
+export function buildKnowledgeGraphVisualOption({
+  nodes = [],
+  palette,
+  t = (key) => key,
+}) {
   return {
     backgroundColor: palette.cardBg,
-    tooltip: {
-      trigger: 'item',
-      confine: true,
-      backgroundColor: palette.cardBg,
-      borderColor: palette.border,
-      textStyle: { color: palette.textMain, fontSize: 12 },
-      formatter: (params) => {
-        const raw = params?.data?.__raw || {};
-        if (params?.dataType === 'node') {
-          const type = knowledgeNodeType(raw);
-          const typeKey = `knowledgeGraph.type.${type}`;
-          const typeLabel = translated(t, typeKey, undefined, type);
-          const name = raw.name || raw.title || raw.code || params?.name || '';
-          const documents = finiteCount(raw.doc_count, raw.document_count, raw.documents);
-          const mentions = finiteCount(raw.mention_total, raw.mentions, raw.mention_count);
-          return [
-            `<strong>${escapeHtml(name)}</strong>`,
-            escapeHtml(typeLabel),
-            escapeHtml(t('knowledgeGraph.appearsInDocuments', { count: documents })),
-            escapeHtml(t('knowledgeGraph.mentionedTimes', { count: mentions })),
-          ].join('<br/>');
-        }
-        const relation = String(raw.rel_type || raw.relation || raw.type || '');
-        const relationKey = `knowledgeGraph.relation.${relation}`;
-        const relationLabel = translated(t, relationKey, undefined, relation);
-        const weight = Math.max(1, finiteCount(raw.weight, raw.value, raw.doc_count));
-        return [
-          escapeHtml(relationLabel),
-          escapeHtml(t('knowledgeGraph.edgeSupportedBy', { count: weight })),
-        ].join('<br/>');
-      },
-    },
+    tooltip: buildTooltipOption(palette, t),
     series: [{
+      id: KNOWLEDGE_GRAPH_SERIES_ID,
+      data: buildGraphNodes(nodes, palette, true),
+      categories: buildCategories(palette, t),
+      force: { friction: 0, layoutAnimation: false },
+      animation: false,
+      animationDurationUpdate: 0,
+      ...buildSeriesVisual(palette),
+    }],
+  };
+}
+
+/** High/down actions update ECharts element states without running its layout pipeline. */
+export function buildKnowledgeGraphSelectionActions(nodes = [], selectedId = null) {
+  const actions = [{
+    type: 'downplay',
+    seriesId: KNOWLEDGE_GRAPH_SERIES_ID,
+    dataType: 'node',
+  }];
+  if (selectedId == null) return actions;
+  const selectedKey = String(selectedId);
+  const dataIndex = nodes.findIndex((node, index) => (
+    knowledgeNodeId(node, index) === selectedKey
+  ));
+  if (dataIndex >= 0) {
+    actions.push({
+      type: 'highlight',
+      seriesId: KNOWLEDGE_GRAPH_SERIES_ID,
+      dataType: 'node',
+      dataIndex,
+    });
+  }
+  return actions;
+}
+
+/** Pure ECharts option builder, kept DOM-free so node --test can exercise it. */
+export function buildKnowledgeGraphOption({
+  nodes = [],
+  links = [],
+  palette,
+  t = (key) => key,
+}) {
+  return {
+    animation: false,
+    backgroundColor: palette.cardBg,
+    tooltip: buildTooltipOption(palette, t),
+    series: [{
+      id: KNOWLEDGE_GRAPH_SERIES_ID,
       type: 'graph',
       layout: 'force',
       roam: true,
       draggable: true,
       scaleLimit: { min: 0.25, max: 4 },
       force: {
+        initLayout: 'circular',
         repulsion: 150,
         gravity: 0.08,
         edgeLength: [70, 150],
         friction: 0.55,
+        layoutAnimation: false,
       },
-      categories: KNOWLEDGE_GRAPH_CATEGORIES.map((type) => ({
-        name: translated(t, `knowledgeGraph.type.${type}`, undefined, type),
-        itemStyle: { color: palette.categories[type] },
-      })),
-      data,
-      links: graphLinks,
-      lineStyle: { color: palette.border, opacity: 0.7 },
-      emphasis: { focus: 'adjacency' },
-      animationDuration: 450,
-      animationDurationUpdate: 280,
+      categories: buildCategories(palette, t),
+      data: buildGraphNodes(nodes, palette, false),
+      links: buildGraphLinks(links),
+      animation: false,
+      animationDuration: 0,
+      animationDurationUpdate: 0,
+      ...buildSeriesVisual(palette),
     }],
   };
 }

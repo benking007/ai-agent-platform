@@ -2,8 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildKnowledgeGraphOption,
+  buildKnowledgeGraphSelectionActions,
+  buildKnowledgeGraphVisualOption,
   filterGraphByQuery,
   filterKnowledgeGraphTypes,
+  formatKnowledgeGraphTooltip,
   knowledgeDocumentReadPath,
   knowledgeNodeType,
   normalizeKnowledgeGraph,
@@ -34,7 +37,11 @@ function translate(key, values = {}) {
   if (key === 'knowledgeGraph.appearsInDocuments') return `documents:${values.count}`;
   if (key === 'knowledgeGraph.mentionedTimes') return `mentions:${values.count}`;
   if (key === 'knowledgeGraph.edgeSupportedBy') return `supported:${values.count}`;
-  return key.replace('knowledgeGraph.type.', '').replace('knowledgeGraph.relation.', '');
+  if (key === 'knowledgeGraph.relationTypeLabel') return `relationship:${values.type}`;
+  return key
+    .replace('knowledgeGraph.type.', '')
+    .replace('knowledgeGraph.relation.', '')
+    .replace('knowledgeGraph.relationType.', '');
 }
 
 describe('knowledge graph palette', () => {
@@ -60,6 +67,8 @@ describe('knowledge graph translations', () => {
     keys.forEach((key) => assert.equal(typeof dictionaries.en[key], 'string', key));
     assert.equal(dictionaries.zh['nav.knowledgeGraph'], '知识图谱');
     assert.equal(dictionaries.en['nav.knowledgeGraph'], 'Knowledge graph');
+    assert.equal(dictionaries.zh['knowledgeGraph.relationType.peer'], '同业可比');
+    assert.equal(dictionaries.en['knowledgeGraph.relationType.peer'], 'Industry peers');
   });
 });
 
@@ -72,6 +81,23 @@ describe('knowledge graph response normalization', () => {
       nodes: [{ id: 1 }],
       links: [{ source_id: 1, target_id: 2 }],
     });
+  });
+
+  it('preserves relation judgment metadata on normalized links', () => {
+    const edge = {
+      source_id: 1,
+      target_id: 2,
+      rel_type: 'co_occur',
+      relation_type: 'peer',
+      relation_note: '两家公司属于同业可比公司。',
+      relation_checked: 1,
+    };
+    const normalized = normalizeKnowledgeGraph({ graph: { nodes: [], edges: [edge] } });
+
+    assert.equal(normalized.links[0], edge);
+    assert.equal(normalized.links[0].relation_type, 'peer');
+    assert.equal(normalized.links[0].relation_note, '两家公司属于同业可比公司。');
+    assert.equal(normalized.links[0].relation_checked, 1);
   });
 
   it('accepts common stats field aliases', () => {
@@ -173,7 +199,6 @@ describe('knowledge graph option', () => {
     const palette = readKnowledgeGraphPalette(fakeStyle());
     const option = buildKnowledgeGraphOption({
       palette,
-      selectedId: 1,
       t: translate,
       nodes: [
         { id: 1, entity_type: 'stock', name: '<Stock>', watchlisted: true, size: 30, doc_count: 3, mention_total: 8 },
@@ -183,18 +208,66 @@ describe('knowledge graph option', () => {
       links: [{ source_id: 1, target_id: 2, rel_type: 'co_occur', weight: 4 }],
     });
     const series = option.series[0];
+    assert.equal(option.animation, false);
+    assert.equal(series.id, 'knowledge-graph');
     assert.equal(series.type, 'graph');
     assert.equal(series.layout, 'force');
+    assert.equal(series.force.initLayout, 'circular');
+    assert.equal(series.force.layoutAnimation, false);
+    assert.equal(series.animation, false);
     assert.equal(series.roam, true);
     assert.equal(series.data[0].id, '1');
     assert.equal(series.data[0].itemStyle.color, TOKENS['--up']);
     assert.equal(series.data[0].itemStyle.borderColor, TOKENS['--primary']);
     assert.equal(series.data[1].itemStyle.color, TOKENS['--gold']);
-    assert.equal(series.data[2].itemStyle.opacity, 0.28);
+    assert.equal(series.blur.itemStyle.opacity, 0.28);
+    assert.equal(series.blur.lineStyle.opacity, 0.1);
     assert.equal(series.links[0].source, '1');
     assert.equal(series.links[0].target, '2');
-    assert.equal(series.links[0].lineStyle.color, TOKENS['--border']);
+    assert.equal(series.lineStyle.color, TOKENS['--border']);
     assert.equal(option.backgroundColor, TOKENS['--card-bg']);
+  });
+
+  it('builds a zero-displacement visual merge without replacing links or node ids', () => {
+    const palette = readKnowledgeGraphPalette(fakeStyle());
+    const nodes = [
+      { id: 1, entity_type: 'stock', name: 'Stock' },
+      { id: 2, entity_type: 'fund', name: 'Fund' },
+    ];
+    const full = buildKnowledgeGraphOption({
+      palette,
+      t: translate,
+      nodes,
+      links: [{ source_id: 1, target_id: 2 }],
+    });
+    const visual = buildKnowledgeGraphVisualOption({ nodes, palette, t: translate });
+    const visualSeries = visual.series[0];
+
+    assert.equal(Object.hasOwn(visualSeries, 'links'), false);
+    assert.equal(Object.hasOwn(visualSeries, 'layout'), false);
+    assert.deepEqual(
+      visualSeries.data.map(({ id }) => id),
+      full.series[0].data.map(({ id }) => id),
+    );
+    assert.equal(visualSeries.data.every(({ fixed }) => fixed === true), true);
+    assert.equal(visualSeries.data.some((node) => 'x' in node || 'y' in node), false);
+    assert.deepEqual(visualSeries.force, { friction: 0, layoutAnimation: false });
+  });
+
+  it('builds light-weight selection actions instead of another option update', () => {
+    const nodes = [{ id: 10 }, { id: 20 }];
+    assert.deepEqual(buildKnowledgeGraphSelectionActions(nodes, 20), [
+      { type: 'downplay', seriesId: 'knowledge-graph', dataType: 'node' },
+      {
+        type: 'highlight',
+        seriesId: 'knowledge-graph',
+        dataType: 'node',
+        dataIndex: 1,
+      },
+    ]);
+    assert.deepEqual(buildKnowledgeGraphSelectionActions(nodes, null), [
+      { type: 'downplay', seriesId: 'knowledge-graph', dataType: 'node' },
+    ]);
   });
 
   it('escapes node names in HTML tooltips', () => {
@@ -207,6 +280,57 @@ describe('knowledge graph option', () => {
     const tooltip = option.tooltip.formatter({ dataType: 'node', data: option.series[0].data[0] });
     assert.equal(tooltip.includes('<img onerror=x>'), false);
     assert.equal(tooltip.includes('&lt;img onerror=x&gt;'), true);
+  });
+
+  it('formats checked relation metadata in edge tooltips', () => {
+    const tooltip = formatKnowledgeGraphTooltip({
+      dataType: 'edge',
+      data: {
+        __raw: {
+          rel_type: 'co_occur',
+          weight: 2,
+          relation_type: 'peer',
+          relation_note: '两家公司共同服务金融机构数字化转型。',
+          relation_checked: 1,
+        },
+      },
+    }, translate);
+
+    assert.equal(tooltip.includes('<strong>relationship:peer</strong>'), true);
+    assert.equal(tooltip.includes('两家公司共同服务金融机构数字化转型。'), true);
+    assert.equal(tooltip.includes('supported:2'), true);
+  });
+
+  it('omits relation judgment rows for unchecked or incomplete legacy edges', () => {
+    const unchecked = formatKnowledgeGraphTooltip({
+      dataType: 'edge',
+      data: {
+        __raw: {
+          rel_type: 'co_occur',
+          weight: 2,
+          relation_type: 'peer',
+          relation_note: '不应展示的理由。',
+          relation_checked: 0,
+        },
+      },
+    }, translate);
+    const missingNote = formatKnowledgeGraphTooltip({
+      dataType: 'edge',
+      data: {
+        __raw: {
+          rel_type: 'co_occur',
+          weight: 2,
+          relation_type: 'peer',
+          relation_checked: 1,
+        },
+      },
+    }, translate);
+
+    assert.equal(unchecked.includes('relationship:'), false);
+    assert.equal(unchecked.includes('不应展示的理由。'), false);
+    assert.equal(missingNote.includes('relationship:'), false);
+    assert.equal(unchecked, 'co_occur<br/>supported:2');
+    assert.equal(missingNote, 'co_occur<br/>supported:2');
   });
 
   it('recognizes document node variants', () => {

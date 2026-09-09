@@ -5,11 +5,30 @@ import { TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import {
   buildKnowledgeGraphOption,
+  buildKnowledgeGraphSelectionActions,
+  buildKnowledgeGraphVisualOption,
+  KNOWLEDGE_GRAPH_SERIES_ID,
   readKnowledgeGraphPalette,
 } from '../lib/knowledgeGraph.js';
 import { useTranslation } from '../lib/i18n.js';
 
 echarts.use([GraphChart, TooltipComponent, CanvasRenderer]);
+
+function preserveCurrentPositions(chart) {
+  const series = chart.getModel()?.getSeriesByIndex(0);
+  if (!series || series.id !== KNOWLEDGE_GRAPH_SERIES_ID) return;
+  const data = series.getData();
+  const points = { ...(series.preservedPoints || {}) };
+  data.each((dataIndex) => {
+    const point = data.getItemLayout(dataIndex);
+    if (point && Number.isFinite(point[0]) && Number.isFinite(point[1])) {
+      points[data.getId(dataIndex)] = point.slice();
+    }
+  });
+  // ECharts graphForceLayout reads this id-keyed cache before creating a new
+  // force instance. Syncing it also preserves positions changed by dragging.
+  series.preservedPoints = points;
+}
 
 export default function KnowledgeGraphCanvas({
   nodes,
@@ -22,8 +41,18 @@ export default function KnowledgeGraphCanvas({
   const chartRef = useRef(null);
   const onSelectRef = useRef(onSelectNode);
   const selectedRef = useRef(selectedId);
+  const visualContextRef = useRef(null);
   onSelectRef.current = onSelectNode;
   selectedRef.current = selectedId;
+
+  const readPalette = () => readKnowledgeGraphPalette(
+    getComputedStyle(document.documentElement),
+  );
+
+  const syncSelection = (chart) => {
+    buildKnowledgeGraphSelectionActions(nodes, selectedRef.current)
+      .forEach((action) => chart.dispatchAction(action, { silent: true }));
+  };
 
   useEffect(() => {
     const container = containerRef.current;
@@ -56,7 +85,10 @@ export default function KnowledgeGraphCanvas({
     let resizeTimer;
     const resize = () => {
       window.clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(() => chart.resize(), 80);
+      resizeTimer = window.setTimeout(() => {
+        preserveCurrentPositions(chart);
+        chart.resize();
+      }, 80);
     };
     let observer;
     if (typeof ResizeObserver !== 'undefined') {
@@ -78,17 +110,40 @@ export default function KnowledgeGraphCanvas({
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    const palette = readKnowledgeGraphPalette(
-      getComputedStyle(document.documentElement),
-    );
+    const palette = readPalette();
+    preserveCurrentPositions(chart);
     chart.setOption(buildKnowledgeGraphOption({
       nodes,
       links,
       palette,
-      selectedId,
       t,
-    }), { notMerge: true, lazyUpdate: true });
-  }, [links, nodes, selectedId, t, theme]);
+    }), { notMerge: false, lazyUpdate: false });
+    chart.setOption(buildKnowledgeGraphVisualOption({ nodes, palette, t }), {
+      notMerge: false,
+      lazyUpdate: false,
+    });
+    visualContextRef.current = { t, theme };
+    syncSelection(chart);
+  }, [links, nodes]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const previous = visualContextRef.current;
+    if (!chart || !previous || (previous.t === t && previous.theme === theme)) return;
+    const palette = readPalette();
+    preserveCurrentPositions(chart);
+    chart.setOption(buildKnowledgeGraphVisualOption({ nodes, palette, t }), {
+      notMerge: false,
+      lazyUpdate: false,
+    });
+    visualContextRef.current = { t, theme };
+    syncSelection(chart);
+  }, [t, theme]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (chart) syncSelection(chart);
+  }, [nodes, selectedId]);
 
   return (
     <div
