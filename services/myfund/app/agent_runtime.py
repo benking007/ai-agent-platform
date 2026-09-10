@@ -247,6 +247,9 @@ TOOL_TIMEOUT_NOTICE = (
     "[工具超时] {name} 未在 {timeout:g} 秒内返回；"
     "请跳过该数据源，基于已有信息作答并明确说明数据缺口。"
 )
+# MCP stdio handshake/spawn 需数秒；剩余主执行预算不足时跳过预热，
+# 避免把墙钟花在注定失败的注册上（否则 10–300ms 单测预算会被吃光）。
+_MCP_REGISTER_MIN_BUDGET_SEC = 1.0
 TOOL_FAILURE_STREAK_LIMIT = 5
 TOOL_SKIPPED_NOTICE = (
     "[工具跳过] {name} 已连续失败/超时/返回空结果 {limit} 次，"
@@ -1371,13 +1374,28 @@ def _tool_phase_timeout(context: dict | None, cap: float) -> float:
 
 
 def _tool_timeout_cap(context: dict | None, name: str) -> float:
-    """所有工具（含规划）读取同一个 120s 外层上限。"""
+    """读取 context 注入的统一工具上限；显式值按原样生效（含亚秒单测超时）。
+
+    生产 chat.py 注入前已做 0.1s 下限。这里不再二次抬升，否则
+    ``_tool_timeout_sec=0.01`` 会被静默改成 0.1s，工具超时与 MCP
+    预热都会多等 100ms，进而把 tight 墙钟预算耗尽。
+    """
     _ = name
     fallback = 120.0
     try:
-        return max(0.1, float((context or {}).get("_tool_timeout_sec", fallback)))
+        return max(0.0, float((context or {}).get("_tool_timeout_sec", fallback)))
     except (TypeError, ValueError, OverflowError):
         return fallback
+
+
+def _mcp_setup_timeout(context: dict | None) -> float:
+    """MCP 预热超时：受墙钟约束；不足以完成握手则返回 0（调用方应跳过）。"""
+    timeout = _tool_phase_timeout(
+        context, _tool_timeout_cap(context, "mcp_registration")
+    )
+    if timeout < _MCP_REGISTER_MIN_BUDGET_SEC:
+        return 0.0
+    return timeout
 
 
 def _main_phase_expired(context: dict | None) -> bool:
@@ -1790,23 +1808,23 @@ async def run_agent(
         tools_allowlist = []
     else:
         try:
-            await _await_registered(
-                register_user_data_mcp(),
-                timeout=_tool_phase_timeout(
-                    context, _tool_timeout_cap(context, "mcp_registration")
-                ),
-                context=context,
-            )
+            mcp_timeout = _mcp_setup_timeout(context)
+            if mcp_timeout > 0:
+                await _await_registered(
+                    register_user_data_mcp(),
+                    timeout=mcp_timeout,
+                    context=context,
+                )
         except (asyncio.TimeoutError, Exception):
             logger.debug("user-data MCP register skipped", exc_info=True)
         try:
-            await _await_registered(
-                register_ifund_mcp(),
-                timeout=_tool_phase_timeout(
-                    context, _tool_timeout_cap(context, "mcp_registration")
-                ),
-                context=context,
-            )
+            mcp_timeout = _mcp_setup_timeout(context)
+            if mcp_timeout > 0:
+                await _await_registered(
+                    register_ifund_mcp(),
+                    timeout=mcp_timeout,
+                    context=context,
+                )
         except (asyncio.TimeoutError, Exception):
             logger.debug("ifund MCP register skipped", exc_info=True)
         tools = _tools_payload(tools_allowlist, role=role_key)

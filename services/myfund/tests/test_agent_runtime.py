@@ -692,13 +692,17 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
             return queue.pop(0)
 
         async def handler(*_args, **_kwargs):
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.15)
             return "可用材料", None
 
         started = time.monotonic()
+        # 0.01s hard / 0.02s tool 在冷启动下不够：_build_system_prompt 实测
+        # ~15ms，加上路由/工具 schema 后总 setup ~19ms，主循环开始前墙钟已耗尽，
+        # 独立收尾会误吃掉 queue[0] 的 tool_calls。hard 需覆盖 setup，且工具
+        # 睡眠须长于剩余主执行预算，才能在工具期间过期并走 _finish_invest。
         context = {
-            "_hard_deadline_monotonic": started + 0.01,
-            "_final_deadline_monotonic": started + 0.5,
+            "_hard_deadline_monotonic": started + 0.08,
+            "_final_deadline_monotonic": started + 0.6,
             "_tool_timeout_sec": 120,
         }
         with (
