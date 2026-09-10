@@ -297,6 +297,80 @@ class TestProxyGet(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_queue_full_and_timeout_keep_502_and_map_user_text(self):
+        queue_full = _upstream_http_payload(
+            503,
+            {
+                "error": "realtime_conditions_busy",
+                "error_code": "queue_full",
+                "retryable": True,
+                "message": "条件选股在途请求已满，请稍后重试",
+            },
+        )
+        self.assertEqual(queue_full["error_code"], "queue_full")
+        self.assertEqual(queue_full["upstream_status"], 503)
+        self.assertTrue(queue_full["retryable"])
+        self.assertEqual(queue_full["message"], "上游服务繁忙，请稍后重试。")
+        self.assertNotIn("HTTP 503", queue_full["message"])
+        self.assertNotIn("在途", queue_full["message"])
+
+        timeout = _upstream_http_payload(
+            504,
+            {
+                "error": "realtime_upstream_timeout",
+                "error_code": "upstream_timeout",
+                "retryable": True,
+                "message": "条件选股请求总时限已到",
+            },
+        )
+        self.assertEqual(timeout["error_code"], "upstream_timeout")
+        self.assertEqual(timeout["upstream_status"], 504)
+        self.assertTrue(timeout["retryable"])
+        self.assertEqual(timeout["message"], "上游请求超时，请稍后重试。")
+        self.assertNotIn("HTTP 504", timeout["message"])
+
+        generic_503 = _upstream_http_detail(503, "unavailable")
+        self.assertIn("上游故障（可重试）", generic_503)
+        self.assertIn("HTTP 503", generic_503)
+        self.assertNotEqual(generic_503, "上游服务暂时故障，请稍后重试。")
+
+        async def run(status, body):
+            mock_resp = self._make_resp(status, body, text=str(body.get("message")))
+            with patch("app.proxy._client") as mock_client:
+                client_inst = AsyncMock()
+                client_inst.get.return_value = mock_resp
+                mock_client.return_value = client_inst
+                with self.assertRaises(HTTPException) as ctx:
+                    await _proxy_get("/api/v1/realtime/conditions", {})
+                self.assertEqual(ctx.exception.status_code, 502)
+                blob = ctx.exception.detail
+                self.assertEqual(blob["error_code"], body["error_code"])
+                self.assertEqual(blob["upstream_status"], status)
+                self.assertTrue(blob["retryable"])
+
+        asyncio.run(
+            run(
+                503,
+                {
+                    "error": "realtime_conditions_busy",
+                    "error_code": "queue_full",
+                    "retryable": True,
+                    "message": "条件选股在途请求已满，请稍后重试",
+                },
+            )
+        )
+        asyncio.run(
+            run(
+                504,
+                {
+                    "error": "realtime_upstream_timeout",
+                    "error_code": "upstream_timeout",
+                    "retryable": True,
+                    "message": "条件选股请求总时限已到",
+                },
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

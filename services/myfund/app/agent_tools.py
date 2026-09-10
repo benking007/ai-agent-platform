@@ -9,10 +9,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import threading
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -128,7 +130,11 @@ from .fin_data_catalog import (
 )
 from .guides_files import GUIDES_DIR
 from .memory import resolve_user_id, search_user_memory, upsert_user_memory
-from .proxy import _proxy_get
+from .proxy import (
+    _proxy_get,
+    canonical_upstream_error_code,
+    public_message_for_upstream_code,
+)
 from .run_workspace import read_child_result as _read_child_workspace_result
 from .run_workspace import read_run_file as _read_run_workspace_file
 from .screen_badcase_store import insert_screen_badcase, record_harness_badcase
@@ -422,7 +428,45 @@ def _is_upstream_client_reject(detail: str) -> bool:
     return status is not None and 400 <= status < 500
 
 
+_PROXY_FAIL_CODE_BY_UPSTREAM = {
+    "queue_full": "upstream_http_error",
+    "upstream_error": "upstream_http_error",
+    "upstream_fault": "upstream_http_error",
+    "upstream_http_error": "upstream_http_error",
+    "upstream_timeout": "upstream_timeout",
+    "upstream_reject": "upstream_reject",
+    "upstream_unreachable": "upstream_unreachable",
+}
+
+
+def _http_exc_error_code(exc: HTTPException) -> str:
+    detail = exc.detail
+    if isinstance(detail, Mapping):
+        return canonical_upstream_error_code(
+            detail.get("error_code") or detail.get("error") or detail.get("code") or ""
+        )
+    return ""
+
+
+def _http_exc_user_text(exc: HTTPException) -> str:
+    """Readable tool text; prefer mapped codes over dumping internal JSON."""
+    detail = exc.detail
+    if isinstance(detail, Mapping):
+        mapped = public_message_for_upstream_code(_http_exc_error_code(exc))
+        if mapped:
+            return mapped
+        message = str(detail.get("message") or "").strip()
+        if message:
+            return message
+    return _exc_text(exc)
+
+
 def _fail_code_for_proxy_http(exc: HTTPException) -> str:
+    mapped = _PROXY_FAIL_CODE_BY_UPSTREAM.get(_http_exc_error_code(exc))
+    if mapped:
+        return mapped
+    if int(exc.status_code or 0) == 504:
+        return "upstream_timeout"
     detail = _exc_text(exc)
     if "不可达" in detail:
         return "upstream_unreachable"
@@ -532,7 +576,7 @@ async def _fin_text(
     try:
         data = await _fin_get(path, params)
     except HTTPException as exc:
-        text = _exc_text(exc)
+        text = _http_exc_user_text(exc)
         if _is_upstream_client_reject(text):
             text = _with_fix_params_hint(text)
         return _err(text)
@@ -2184,16 +2228,104 @@ def _stock_screen_fetched_at(value: Any) -> str:
     return parsed.isoformat()
 
 
-def _stock_screen_number(value: Any, *, percent: bool = False) -> str:
+_TRADING_SESSION_LABELS = {
+    "non_trading_day": "非交易日",
+    "pre_open": "盘前",
+    "call_auction": "集合竞价",
+    "morning": "早盘",
+    "lunch": "午休",
+    "afternoon": "午盘",
+    "after_close": "盘后",
+}
+
+
+def _stock_screen_session_line(data: Mapping[str, Any]) -> str:
+    """One short session line; old payloads without the new fields stay empty."""
+    note = _stock_screen_field(data.get("session_note"), "")
+    if note:
+        return f"数据时段：{note}"
+    session = str(data.get("trading_session") or "").strip()
+    label = _TRADING_SESSION_LABELS.get(session)
+    if label:
+        return f"数据时段：{label}"
+    if data.get("realtime") is False:
+        return "数据时段：非实时"
+    return ""
+
+
+def _stock_screen_value_reasons(item: Mapping[str, Any]) -> Mapping[str, Any]:
+    reasons = item.get("value_reason")
+    return reasons if isinstance(reasons, Mapping) else {}
+
+
+def _stock_screen_field_missing(item: Mapping[str, Any], field: str) -> bool:
+    if _stock_screen_value_reasons(item).get(field):
+        return True
+    return _stock_screen_numeric_missing(item.get(field))
+
+
+def _stock_screen_numeric_missing(value: Any) -> bool:
     if value in (None, "") or isinstance(value, bool):
-        return "-"
+        return True
     try:
         number = float(str(value).replace(",", ""))
     except (TypeError, ValueError, OverflowError):
-        return _stock_screen_field(value)
+        return True
+    return not math.isfinite(number)
+
+
+def _stock_screen_number(
+    value: Any, *, percent: bool = False, missing: bool = False
+) -> str:
+    """Format price / change. Null or tagged-missing → 缺失; real zero stays 0.00."""
+    if missing or _stock_screen_numeric_missing(value):
+        return "缺失"
+    number = float(str(value).replace(",", ""))
     if percent:
         return f"{number:+.2f}%"
     return f"{number:.2f}"
+
+
+def _stock_screen_raw_summary(item: Mapping[str, Any]) -> str:
+    """Compact original-field digest so missing quotes remain diagnosable."""
+    parts: list[str] = []
+    raw = item.get("raw")
+    if isinstance(raw, Mapping):
+        for key in ("最新价", "最新涨跌幅"):
+            if key not in raw:
+                continue
+            value = raw.get(key)
+            shown = "空" if value in (None, "") else str(value).strip() or "空"
+            parts.append(f"{key}={shown}")
+    if not parts:
+        for key, reason in _stock_screen_value_reasons(item).items():
+            if reason in (None, ""):
+                continue
+            parts.append(f"{key}={reason}")
+    return "原始：" + ",".join(parts) if parts else ""
+
+
+def _stock_screen_http_error_text(exc: HTTPException) -> str:
+    code = _http_exc_error_code(exc)
+    if code == "queue_full":
+        return "选股失败：实时条件选股服务繁忙，请稍后重试。"
+    if code == "upstream_timeout":
+        return "选股失败：实时条件选股服务请求超时，请稍后重试。"
+    if code in {
+        "upstream_error",
+        "upstream_http_error",
+        "upstream_fault",
+        "upstream_unreachable",
+    }:
+        return "选股失败：实时条件选股服务暂不可用，请稍后重试。"
+    if isinstance(exc.detail, Mapping):
+        message = str(exc.detail.get("message") or "").strip()
+        if message:
+            return f"选股失败：{message}"
+    return (
+        "选股失败：实时条件选股服务返回错误"
+        f"（HTTP {exc.status_code}）：{_exc_text(exc)}"
+    )
 
 
 def _record_stock_screen_badcase(
@@ -2287,10 +2419,7 @@ async def _h_stock_screen(args: dict) -> str:
             },
             fail_category="upstream",
         )
-        return _err(
-            "选股失败：实时条件选股服务返回错误"
-            f"（HTTP {exc.status_code}）：{_exc_text(exc)}"
-        )
+        return _err(_stock_screen_http_error_text(exc))
     except Exception as exc:  # noqa: BLE001 - 工具层不得把上游异常冒泡给 runtime
         _record_stock_screen_badcase(
             args,
@@ -2327,6 +2456,9 @@ async def _h_stock_screen(args: dict) -> str:
         f"命中 {len(items)} 只，展示 {len(selected)} 只（上限 {limit}）",
         f"抓取时间：{fetched_at}",
     ]
+    session_line = _stock_screen_session_line(data)
+    if session_line:
+        lines.append(session_line)
     if not selected:
         _record_stock_screen_badcase(
             args,
@@ -2348,12 +2480,22 @@ async def _h_stock_screen(args: dict) -> str:
         symbol = _stock_screen_field(item.get("symbol"), "")
         if not symbol:
             symbol = f"{code}.{market}" if code != "-" and market != "-" else code
-        lines.append(
+        last_missing = _stock_screen_field_missing(item, "last")
+        change_missing = _stock_screen_field_missing(item, "change_percent")
+        last_text = _stock_screen_number(item.get("last"), missing=last_missing)
+        change_text = _stock_screen_number(
+            item.get("change_percent"), percent=True, missing=change_missing
+        )
+        line = (
             f"{index}. {_stock_screen_field(item.get('name'))}"
             f"｜symbol={symbol}｜code={code}｜market={market}"
-            f"｜最新价={_stock_screen_number(item.get('last'))}"
-            f"｜涨跌幅={_stock_screen_number(item.get('change_percent'), percent=True)}"
+            f"｜最新价={last_text}｜涨跌幅={change_text}"
         )
+        if last_missing or change_missing:
+            raw_summary = _stock_screen_raw_summary(item)
+            if raw_summary:
+                line = f"{line}｜{raw_summary}"
+        lines.append(line)
     return "\n".join(lines)
 
 

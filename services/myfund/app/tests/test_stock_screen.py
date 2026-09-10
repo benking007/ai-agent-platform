@@ -208,6 +208,150 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(agent_tools._stock_screen_fetched_at("2026-09-09"), "2026-09-09")
 
+    def test_number_keeps_real_zero_and_marks_missing(self):
+        self.assertEqual(agent_tools._stock_screen_number(0), "0.00")
+        self.assertEqual(agent_tools._stock_screen_number(0, percent=True), "+0.00%")
+        self.assertEqual(agent_tools._stock_screen_number(None), "缺失")
+        self.assertEqual(agent_tools._stock_screen_number("", percent=True), "缺失")
+        self.assertEqual(agent_tools._stock_screen_number("nan"), "缺失")
+        self.assertEqual(
+            agent_tools._stock_screen_number(0, missing=True, percent=True), "缺失"
+        )
+
+    async def test_null_quotes_show_missing_and_keep_raw_summary(self):
+        payload = {
+            "query": "20日新高",
+            "fetched_at": "2026-09-09T15:10:00+08:00",
+            "items": [
+                {
+                    "symbol": "600519.SH",
+                    "code": "600519",
+                    "market": "SH",
+                    "name": "贵州茅台",
+                    "last": None,
+                    "change_percent": None,
+                    "missing": True,
+                    "value_reason": {"last": "missing", "change_percent": "invalid"},
+                    "raw": {"最新价": None, "最新涨跌幅": ""},
+                },
+                {
+                    "symbol": "000001.SZ",
+                    "code": "000001",
+                    "market": "SZ",
+                    "name": "平安银行",
+                    "last": 0,
+                    "change_percent": 0,
+                },
+            ],
+        }
+        with patch.object(agent_tools, "_fin_get", new=AsyncMock(return_value=payload)):
+            text = await agent_tools.invoke_tool(
+                "stock_screen", {"query": "20日新高", "limit": 10}
+            )
+
+        self.assertIn("最新价=缺失｜涨跌幅=缺失｜原始：最新价=空,最新涨跌幅=空", text)
+        self.assertNotIn("最新价=0.00｜涨跌幅=+0.00%", text.split("平安银行")[0])
+        self.assertIn(
+            "平安银行｜symbol=000001.SZ｜code=000001｜market=SZ"
+            "｜最新价=0.00｜涨跌幅=+0.00%",
+            text,
+        )
+        self.assertNotIn("数据时段：", text)
+
+    async def test_session_note_sits_beside_fetched_at(self):
+        payload = {
+            "query": "箱体突破",
+            "fetched_at": "2026-09-09T15:30:01+08:00",
+            "trading_session": "after_close",
+            "realtime": False,
+            "session_note": "盘后（数据为当日收盘）",
+            "data_time": None,
+            "items": [
+                {
+                    "symbol": "600519.SH",
+                    "code": "600519",
+                    "market": "SH",
+                    "name": "贵州茅台",
+                    "last": 1468.5,
+                    "change_percent": 1.2,
+                }
+            ],
+        }
+        with patch.object(agent_tools, "_fin_get", new=AsyncMock(return_value=payload)):
+            text = await agent_tools.invoke_tool(
+                "stock_screen", {"query": "箱体突破"}
+            )
+
+        self.assertIn("抓取时间：2026-09-09T15:30:01+08:00", text)
+        self.assertIn("数据时段：盘后（数据为当日收盘）", text)
+        self.assertNotIn("数据时段：盘后\n", text + "\n")
+        self.assertNotIn("after_close", text)
+
+    async def test_trading_session_fallback_when_note_absent(self):
+        payload = {
+            "query": "低市净率低市盈率",
+            "fetched_at": "2026-09-09T10:20:30+08:00",
+            "trading_session": "morning",
+            "realtime": True,
+            "items": [],
+        }
+        with patch.object(agent_tools, "_fin_get", new=AsyncMock(return_value=payload)):
+            text = await agent_tools.invoke_tool(
+                "stock_screen", {"query": "低市净率低市盈率"}
+            )
+        self.assertIn("抓取时间：2026-09-09T10:20:30+08:00", text)
+        self.assertIn("数据时段：早盘", text)
+
+    async def test_queue_full_and_timeout_codes_are_friendly(self):
+        cases = (
+            (
+                HTTPException(
+                    status_code=502,
+                    detail={
+                        "error_code": "queue_full",
+                        "upstream_status": 503,
+                        "retryable": True,
+                        "detail": "条件选股在途请求已满，请稍后重试",
+                        "message": "上游服务繁忙，请稍后重试。",
+                    },
+                ),
+                ("选股失败", "繁忙", "稍后重试"),
+                "upstream_http_error",
+            ),
+            (
+                HTTPException(
+                    status_code=502,
+                    detail={
+                        "error_code": "upstream_timeout",
+                        "upstream_status": 504,
+                        "retryable": True,
+                        "detail": "条件选股请求总时限已到",
+                        "message": "上游请求超时，请稍后重试。",
+                    },
+                ),
+                ("选股失败", "超时", "稍后重试"),
+                "upstream_timeout",
+            ),
+        )
+        for error, expected_parts, expected_code in cases:
+            with self.subTest(code=expected_code):
+                with (
+                    patch.object(
+                        agent_tools, "_fin_get", new=AsyncMock(side_effect=error)
+                    ),
+                    patch.object(agent_tools, "insert_screen_badcase") as record_badcase,
+                ):
+                    text = await agent_tools.invoke_tool(
+                        "stock_screen", {"query": "箱体突破"}
+                    )
+                for part in expected_parts:
+                    self.assertIn(part, text)
+                self.assertNotIn("queue_full", text)
+                self.assertNotIn("error_code", text)
+                self.assertEqual(
+                    record_badcase.call_args.kwargs["fail_code"], expected_code
+                )
+
 
 if __name__ == "__main__":
     import unittest

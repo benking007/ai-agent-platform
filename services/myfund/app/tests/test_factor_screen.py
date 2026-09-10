@@ -7,6 +7,8 @@ import re
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
+from fastapi import HTTPException
+
 from app import agent_tools
 from app.factor_screen_tool import build_factor_screen, resolve_factor_screen_query
 
@@ -650,6 +652,48 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         self.assertIn("39 个", tools["fin_data_query"])
         self.assertIn("不要自造策略名", tools["fin_data_query"])
         self.assertIn("q=自然语言条件", tools["fin_data_query"])
+
+    async def test_queue_full_and_timeout_are_not_generic_unavailable(self):
+        cases = (
+            (
+                "queue_full",
+                HTTPException(
+                    status_code=502,
+                    detail={
+                        "error": "realtime_conditions_busy",
+                        "error_code": "queue_full",
+                        "retryable": True,
+                        "message": "条件选股在途请求已满，请稍后重试",
+                    },
+                ),
+                "上游服务繁忙，请稍后重试。",
+            ),
+            (
+                "upstream_timeout",
+                HTTPException(
+                    status_code=502,
+                    detail={
+                        "error": "realtime_upstream_timeout",
+                        "error_code": "upstream_timeout",
+                        "retryable": True,
+                        "message": "条件选股请求总时限已到",
+                    },
+                ),
+                "上游请求超时，请稍后重试。",
+            ),
+        )
+        for error_code, exc, message in cases:
+            with self.subTest(error_code=error_code):
+                payload = json.loads(
+                    await build_factor_screen(
+                        {"query": "现金流增速", "trade_date": "20260908"},
+                        fetcher=AsyncMock(side_effect=exc),
+                    )
+                )
+                self.assertEqual(payload["error"], error_code)
+                self.assertEqual(payload["message"], message)
+                self.assertNotEqual(payload["error"], "factor_data_unavailable")
+                self.assertNotIn("在途", payload["message"])
 
 
 if __name__ == "__main__":

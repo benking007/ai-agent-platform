@@ -20,6 +20,7 @@ from .factor_insight import (
     format_data_date_display,
     resolve_factor_value_dates,
 )
+from .proxy import canonical_upstream_error_code, public_message_for_upstream_code
 
 FactorFetcher = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
@@ -347,6 +348,20 @@ def _market_count(payload: Mapping[str, Any], rows: list[Mapping[str, Any]]) -> 
     return max(0, value)
 
 
+def _upstream_tool_error(exc: BaseException) -> dict[str, str] | None:
+    """Map fin-data queue_full / timeout / upstream_* onto a public tool error."""
+    detail = getattr(exc, "detail", None)
+    if not isinstance(detail, Mapping):
+        return None
+    code = canonical_upstream_error_code(
+        detail.get("error_code") or detail.get("error") or detail.get("code") or ""
+    )
+    message = public_message_for_upstream_code(code)
+    if not code or not message:
+        return None
+    return {"error": code, "message": message}
+
+
 async def build_factor_screen(
     args: Mapping[str, Any],
     *,
@@ -417,6 +432,16 @@ async def build_factor_screen(
                     "ok": False,
                     "error": explicit["code"],
                     "message": explicit["message"],
+                    "factor_name": factor_name,
+                }
+            )
+        mapped = _upstream_tool_error(exc)
+        if mapped:
+            return _compact_json(
+                {
+                    "ok": False,
+                    "error": mapped["error"],
+                    "message": mapped["message"],
                     "factor_name": factor_name,
                 }
             )

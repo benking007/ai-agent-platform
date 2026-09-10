@@ -57,20 +57,46 @@ async def close_http_client() -> None:
     await _pool.close()
 
 
+# fin-data conditions 等接口可能同时给 error=realtime_* 与 error_code=语义码。
+_UPSTREAM_CODE_ALIASES = {
+    "realtime_conditions_busy": "queue_full",
+    "realtime_upstream_timeout": "upstream_timeout",
+    "realtime_conditions_upstream_error": "upstream_error",
+}
+_UPSTREAM_USER_MESSAGES = {
+    "queue_full": "上游服务繁忙，请稍后重试。",
+    "upstream_timeout": "上游请求超时，请稍后重试。",
+    "upstream_error": "上游服务暂时故障，请稍后重试。",
+    "upstream_http_error": "上游服务返回错误，请稍后重试。",
+    "upstream_unreachable": "上游服务不可达，请稍后重试。",
+    "upstream_fault": "上游服务暂时故障，请稍后重试。",
+}
+
+
+def canonical_upstream_error_code(code: object) -> str:
+    """Prefer the semantic error_code (queue_full / upstream_timeout) over aliases."""
+    raw = str(code or "").strip()
+    return _UPSTREAM_CODE_ALIASES.get(raw, raw)
+
+
+def public_message_for_upstream_code(code: object) -> str | None:
+    """User-facing text for known upstream codes; None if the caller should keep a generic line."""
+    mapped = canonical_upstream_error_code(code)
+    return _UPSTREAM_USER_MESSAGES.get(mapped)
+
+
+def _mapping_error_code(payload: Mapping[str, Any]) -> str:
+    return canonical_upstream_error_code(
+        payload.get("error_code") or payload.get("error") or payload.get("code") or ""
+    )
+
+
 def _unpack_upstream_detail(detail: object) -> tuple[str, str]:
     """Return (error_code, detail_text). Unpack Mapping before stringify."""
     if isinstance(detail, Mapping):
         nested = detail.get("detail")
         if isinstance(nested, Mapping):
-            code = str(
-                detail.get("error")
-                or detail.get("code")
-                or detail.get("error_code")
-                or nested.get("error")
-                or nested.get("code")
-                or nested.get("error_code")
-                or ""
-            ).strip()
+            code = _mapping_error_code(detail) or _mapping_error_code(nested)
             text = str(
                 detail.get("message")
                 or nested.get("message")
@@ -78,9 +104,7 @@ def _unpack_upstream_detail(detail: object) -> tuple[str, str]:
                 or ""
             ).strip()
             return code, text
-        code = str(
-            detail.get("error") or detail.get("code") or detail.get("error_code") or ""
-        ).strip()
+        code = _mapping_error_code(detail)
         if nested not in (None, ""):
             text = str(nested).strip()
         else:
@@ -89,9 +113,22 @@ def _unpack_upstream_detail(detail: object) -> tuple[str, str]:
     return "", "" if detail is None else str(detail)
 
 
+def _retryable_from_detail(detail: object, status_code: int) -> bool:
+    """4xx stay non-retryable; otherwise honor an explicit upstream retryable flag."""
+    if 400 <= status_code < 500:
+        return False
+    if isinstance(detail, Mapping):
+        if isinstance(detail.get("retryable"), bool):
+            return bool(detail["retryable"])
+        nested = detail.get("detail")
+        if isinstance(nested, Mapping) and isinstance(nested.get("retryable"), bool):
+            return bool(nested["retryable"])
+    return True
+
+
 def _upstream_http_payload(status_code: int, detail: object) -> dict[str, Any]:
     error_code, detail_text = _unpack_upstream_detail(detail)
-    retryable = not (400 <= status_code < 500)
+    retryable = _retryable_from_detail(detail, status_code)
     if 400 <= status_code < 500:
         if not error_code:
             error_code = "upstream_reject"
@@ -100,9 +137,12 @@ def _upstream_http_payload(status_code: int, detail: object) -> dict[str, Any]:
             f"HTTP {status_code} {detail_text}"
         )
     else:
+        mapped = public_message_for_upstream_code(error_code) if error_code else None
         if not error_code:
             error_code = "upstream_fault"
-        message = f"fin-data 上游故障（可重试）(HTTP {status_code}): {detail_text}"
+        message = mapped or (
+            f"fin-data 上游故障（可重试）(HTTP {status_code}): {detail_text}"
+        )
     return {
         "error_code": error_code,
         "upstream_status": status_code,
@@ -123,10 +163,17 @@ def _upstream_error_body(status_code: int, data: object, text: str) -> dict[str,
         if "detail" in data:
             raw_detail = data["detail"]
             if not isinstance(raw_detail, Mapping) and (
-                data.get("error") or data.get("code") or data.get("error_code")
+                data.get("error_code")
+                or data.get("error")
+                or data.get("code")
             ):
                 raw_detail = data
-        elif data.get("error") or data.get("code") or data.get("message"):
+        elif (
+            data.get("error_code")
+            or data.get("error")
+            or data.get("code")
+            or data.get("message")
+        ):
             raw_detail = data
         else:
             raw_detail = (text or "")[:500]
