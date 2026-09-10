@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+import json
 import logging
 import time
 from datetime import datetime, timezone
@@ -9,14 +11,17 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
 from . import config
 from .auth import get_current_user
 from .db import get_conn
 from .fund_nav import _fund_code, fetch_live_nav_snapshots
+from .llm import chat_completion
+from .model_routing import resolve_model_route
 from .quotes import fetch_realtime_map, to_quote_symbol
+from .uploads import classify_upload, resolve_upload_path, save_bytes
 
 router = APIRouter(prefix="/holdings", tags=["holdings"])
 
@@ -30,6 +35,22 @@ _FX_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
 _GOLD_QUOTE_TTL_SECONDS = 60
 _SGE_QUOTE_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
 _AUTD_QUOTE_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
+_OCR_FAIL_DETAIL = "识别失败，请手工录入"
+_OCR_CURRENCIES = {"CNY", "USD", "HKD"}
+_OCR_SYSTEM_PROMPT = (
+    "你是持仓截图识别器。只输出 JSON 数组，不要 Markdown、解释或额外字段。"
+    "每个元素字段只能是："
+    "asset_type（stock/hk/us/fund/gold）、"
+    "gold_sub_type（accumulated/physical，仅 gold）、"
+    "symbol（代码，看不清就留空，禁止编造）、"
+    "name、quantity（数字字符串，可空）、"
+    "cost_price（可空）、market_value（可空）、profit（可空）、"
+    "currency（CNY/USD/HKD，默认 CNY）、"
+    "bank_code（积存金银行代码，可空）。"
+    "无法识别时输出 []。"
+)
+_OCR_USER_PROMPT = "请识别这张持仓截图中的持仓行，只输出 JSON 数组。"
+
 _GOLD_BANKS = (
     {"code": "ICBC", "name": "工商银行"},
     {"code": "CCB", "name": "建设银行"},
@@ -622,6 +643,141 @@ async def get_gold_price(
         "ts": ts or None,
         "source": source or None,
     }
+
+
+def _extract_ocr_json_array(content: str) -> str:
+    """去掉 ```json fence，再截取第一个 JSON 数组（与 knowledge_relations 同策略）。"""
+    cleaned = str(content or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned[3:].lstrip()
+        if cleaned[:4].lower() == "json":
+            cleaned = cleaned[4:].lstrip()
+        if cleaned.endswith("```"):
+            cleaned = cleaned[:-3].rstrip()
+
+    array_start = cleaned.find("[")
+    array_end = cleaned.rfind("]")
+    if array_start >= 0 and array_end >= array_start:
+        return cleaned[array_start : array_end + 1]
+    return cleaned
+
+
+def _normalize_ocr_item(raw: Any) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    asset_type = (_text(raw.get("asset_type"), default="") or "").lower()
+    if asset_type not in _ASSET_TYPES:
+        return None
+    gold_sub_type = _text(raw.get("gold_sub_type"))
+    if gold_sub_type is not None:
+        gold_sub_type = gold_sub_type.lower()
+        if gold_sub_type not in _GOLD_SUB_TYPES:
+            gold_sub_type = None
+    if asset_type != "gold":
+        gold_sub_type = None
+    currency = (_text(raw.get("currency"), default="CNY") or "CNY").upper()
+    if currency not in _OCR_CURRENCIES:
+        currency = "CNY"
+    return {
+        "asset_type": asset_type,
+        "gold_sub_type": gold_sub_type,
+        "symbol": _text(raw.get("symbol"), default="") or "",
+        "name": _text(raw.get("name"), default="") or "",
+        "quantity": _number_string(raw.get("quantity")),
+        "cost_price": _number_string(raw.get("cost_price")),
+        "market_value": _number_string(raw.get("market_value")),
+        "profit": _number_string(raw.get("profit")),
+        "currency": currency,
+        "bank_code": _text(raw.get("bank_code")),
+    }
+
+
+def _parse_ocr_items(raw: Any) -> list[dict]:
+    """解析 vision 原文为 items；非 JSON / 非数组 → 422。"""
+    if isinstance(raw, list):
+        payload = raw
+    else:
+        try:
+            payload = json.loads(_extract_ocr_json_array(raw))
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=422, detail=_OCR_FAIL_DETAIL) from exc
+    if not isinstance(payload, list):
+        raise HTTPException(status_code=422, detail=_OCR_FAIL_DETAIL)
+    items: list[dict] = []
+    for row in payload:
+        item = _normalize_ocr_item(row)
+        if item is not None:
+            items.append(item)
+    return items
+
+
+async def _vision_parse_holding_image(image_path: str) -> str:
+    """把本地截图交给 vision 模型，返回原文。测试可 monkeypatch。
+
+    传图方式与 chat.py 一致：本地路径 → agent_runtime._user_message_content
+    编成 openai image_url（data:...;base64,...），模型 key 走
+    resolve_model_route(has_vision=True) 的 vision_model_key。
+    """
+    from .agent_runtime import _user_message_content
+
+    route = resolve_model_route("auto", has_vision=True)
+    user_content = _user_message_content(_OCR_USER_PROMPT, [str(image_path)])
+    result = await chat_completion(
+        route.key,
+        [
+            {"role": "system", "content": _OCR_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+        stream=False,
+        temperature=0,
+    )
+    if not isinstance(result, dict):
+        raise ValueError("vision 响应不是对象")
+    return str(result.get("content") or "")
+
+
+@router.post("/ocr")
+async def ocr_holdings(
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),  # noqa: B008
+):
+    """截图识图预填：uploads 落盘 → vision → {items}；不落库。"""
+    chunks: list[bytes] = []
+    total = 0
+    limit = int(config.UPLOAD_MAX_BYTES)
+    while True:
+        piece = await file.read(1024 * 1024)
+        if not piece:
+            break
+        total += len(piece)
+        if total > limit:
+            raise HTTPException(status_code=413, detail="文件超过 20MB 上限")
+        chunks.append(piece)
+    data = b"".join(chunks)
+    kind, _ext = classify_upload(file.filename, file.content_type, data)
+    if kind != "image":
+        raise HTTPException(status_code=400, detail="不支持的文件类型")
+    saved = save_bytes(data, file.filename, file.content_type, user["id"])
+    path = resolve_upload_path(saved["id"], user["id"])
+    # OCR 只预填、不落库；识别完成后删除临时图，避免 uploads 堆积敏感截图。
+    try:
+        if path is None:
+            raise HTTPException(status_code=422, detail=_OCR_FAIL_DETAIL)
+        raw = _vision_parse_holding_image(str(path))
+        if inspect.isawaitable(raw):
+            raw = await raw
+        return {"items": _parse_ocr_items(raw)}
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - vision/解析失败统一降级手工录入
+        logger.info("holding ocr failed: %s", exc)
+        raise HTTPException(status_code=422, detail=_OCR_FAIL_DETAIL) from exc
+    finally:
+        if path is not None:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.info("ocr temp image cleanup skipped: %s", exc)
 
 
 @router.post("", status_code=201)

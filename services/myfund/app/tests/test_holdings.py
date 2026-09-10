@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -33,9 +35,16 @@ def tearDownModule():
 
 from fastapi.testclient import TestClient
 
+from app import config as app_config
 from app import holdings as holdings_module
 from app.db import get_conn, init_db
 from app.main import app
+
+PNG_1X1 = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc``\x00\x00"
+    b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+)
 
 
 class HoldingsTests(unittest.TestCase):
@@ -918,6 +927,101 @@ class HoldingsTests(unittest.TestCase):
             accumulated.json(),
             {"price": None, "ts": None, "source": None},
         )
+
+    def _ocr(self, filename: str, data: bytes, content_type: str, vision=None):
+        upload_root = Path(tempfile.mkdtemp(prefix="holdings-ocr-"))
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(app_config, "UPLOAD_DIR", upload_root))
+            if vision is not None:
+                stack.enter_context(
+                    patch.object(
+                        holdings_module, "_vision_parse_holding_image", new=vision
+                    )
+                )
+            return self.client.post(
+                "/api/holdings/ocr",
+                files={"file": (filename, data, content_type)},
+                headers=self.headers,
+            )
+
+    def test_ocr_recognizes_multiple_rows_including_gold(self):
+        rows = [
+            {
+                "asset_type": "stock",
+                "symbol": "600519",
+                "name": "贵州茅台",
+                "quantity": "2",
+                "cost_price": "1000",
+                "market_value": "3000",
+                "profit": "1000",
+                "currency": "CNY",
+            },
+            {
+                "asset_type": "gold",
+                "gold_sub_type": "accumulated",
+                "symbol": "ICBC",
+                "name": "工商银行积存金",
+                "quantity": "8.123",
+                "market_value": "6400",
+                "profit": "120",
+                "currency": "CNY",
+                "bank_code": "ICBC",
+            },
+        ]
+
+        def fake_vision(image_path):
+            self.assertTrue(str(image_path))
+            return json.dumps(rows)
+
+        response = self._ocr("shot.png", PNG_1X1, "image/png", vision=fake_vision)
+        self.assertEqual(response.status_code, 200, response.text)
+        items = response.json()["items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["asset_type"], "stock")
+        self.assertEqual(items[0]["symbol"], "600519")
+        self.assertEqual(items[0]["quantity"], "2")
+        self.assertEqual(items[1]["asset_type"], "gold")
+        self.assertEqual(items[1]["gold_sub_type"], "accumulated")
+        self.assertEqual(items[1]["bank_code"], "ICBC")
+        listed = self.client.get("/api/holdings", headers=self.headers)
+        self.assertEqual(listed.json(), {"items": []})
+
+    def test_ocr_empty_array(self):
+        def fake_vision(image_path):
+            return "[]"
+
+        response = self._ocr("empty.png", PNG_1X1, "image/png", vision=fake_vision)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"items": []})
+
+    def test_ocr_strips_json_fence(self):
+        def fake_vision(image_path):
+            return (
+                "```json\n"
+                '[{"asset_type":"fund","symbol":"000001","name":"华夏成长",'
+                '"quantity":"100","market_value":"120","profit":"10","currency":"CNY"}]\n'
+                "```"
+            )
+
+        response = self._ocr("fence.png", PNG_1X1, "image/png", vision=fake_vision)
+        self.assertEqual(response.status_code, 200, response.text)
+        items = response.json()["items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["asset_type"], "fund")
+        self.assertEqual(items[0]["symbol"], "000001")
+        self.assertEqual(items[0]["name"], "华夏成长")
+
+    def test_ocr_non_json_is_422(self):
+        def fake_vision(image_path):
+            return "这不是 JSON，是一段说明文字。"
+
+        response = self._ocr("bad.png", PNG_1X1, "image/png", vision=fake_vision)
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["detail"], "识别失败，请手工录入")
+
+    def test_ocr_rejects_illegal_file_type(self):
+        response = self._ocr("note.txt", b"hello holdings", "text/plain")
+        self.assertEqual(response.status_code, 400, response.text)
 
 
 if __name__ == "__main__":

@@ -118,6 +118,33 @@ function emptyForm(assetType = 'stock') {
   };
 }
 
+function ocrItemToForm(item, index) {
+  const assetType = String(item?.asset_type || 'stock').toLowerCase();
+  const defaults = defaultsForAssetType(assetType);
+  const isGold = assetType === 'gold';
+  const goldSubType = String(item?.gold_sub_type || 'accumulated').toLowerCase();
+  const symbol = String(item?.symbol || '').trim();
+  return {
+    id: `ocr-${index}-${symbol || 'row'}`,
+    assetType,
+    goldSubType: goldSubType === 'physical' ? 'physical' : 'accumulated',
+    bankCode: item?.bank_code || (isGold && goldSubType !== 'physical' ? symbol : ''),
+    query: symbol,
+    symbol,
+    name: item?.name || '',
+    market: defaults.market,
+    currency: item?.currency || defaults.currency,
+    marketValue: item?.market_value != null && item?.market_value !== '' ? String(item.market_value) : '',
+    profit: item?.profit != null && item?.profit !== '' ? String(item.profit) : (isGold ? '0' : ''),
+    quantity: item?.quantity != null && item?.quantity !== '' ? String(item.quantity) : '',
+    costPrice: item?.cost_price != null && item?.cost_price !== '' ? String(item.cost_price) : '',
+    buyDate: '',
+    account: '',
+    fee: '',
+    note: '',
+  };
+}
+
 function bankLabel(code, t, fallback = '') {
   const key = `positions.bank${code}`;
   const label = t(key);
@@ -143,6 +170,11 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
   const [banks, setBanks] = useState([]);
   const [goldQuote, setGoldQuote] = useState({ price: null, ts: null, source: null, status: 'idle' });
   const goldMvTouchedRef = useRef(false);
+  const [ocrStatus, setOcrStatus] = useState('idle');
+  const [ocrRows, setOcrRows] = useState([]);
+  const [ocrSaving, setOcrSaving] = useState(false);
+  const [ocrDrag, setOcrDrag] = useState(false);
+  const fileInputRef = useRef(null);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -189,6 +221,10 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
     setError('');
     setSearchError('');
     setSubmitting(false);
+    setOcrStatus('idle');
+    setOcrRows([]);
+    setOcrSaving(false);
+    setOcrDrag(false);
     return undefined;
     // quote 只在打开时用于预填市值/收益，不随 1s 行情重置表单。
   }, [open, mode, holding, initialAssetType]);
@@ -202,9 +238,11 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
+  const ocrNeedsBanks = ocrRows.some((row) => row.assetType === 'gold');
+
   useEffect(() => {
     if (!open) return undefined;
-    if (form.assetType !== 'gold') return undefined;
+    if (form.assetType !== 'gold' && !ocrNeedsBanks) return undefined;
     let cancelled = false;
     (async () => {
       try {
@@ -217,7 +255,7 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
     return () => {
       cancelled = true;
     };
-  }, [open, form.assetType]);
+  }, [open, form.assetType, ocrNeedsBanks]);
 
   useEffect(() => {
     if (!open || form.assetType !== 'gold') {
@@ -335,9 +373,78 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
     }
   };
 
+  const handleOcrFile = async (file) => {
+    if (!file || ocrStatus === 'recognizing' || ocrSaving) return;
+    setError('');
+    setOcrStatus('recognizing');
+    try {
+      const data = await positionsApi.ocr(file);
+      const items = Array.isArray(data?.items) ? data.items : [];
+      if (!items.length) {
+        setError(t('positions.ocrFailed'));
+        setOcrRows([]);
+        setOcrStatus('idle');
+        return;
+      }
+      setOcrRows(items.map((item, index) => ocrItemToForm(item, index)));
+      setOcrStatus('confirm');
+    } catch (err) {
+      setError(err.message || t('positions.ocrFailed'));
+      setOcrRows([]);
+      setOcrStatus('idle');
+    }
+  };
+
+  const updateOcrRow = (index, patch) => {
+    setOcrRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  };
+
+  const handleOcrSaveAll = async () => {
+    if (!ocrRows.length || ocrSaving) return;
+    setError('');
+    setOcrSaving(true);
+    const remaining = [];
+    const messages = [];
+    for (const row of ocrRows) {
+      const isGoldRow = row.assetType === 'gold';
+      const result = deriveSavePayload({
+        ...row,
+        symbol: row.symbol || row.query,
+        name: row.name,
+        market: row.market || defaultsForAssetType(row.assetType).market,
+        currency: row.currency || defaultsForAssetType(row.assetType).currency,
+        marketValue: row.marketValue,
+        profit: isGoldRow && (row.profit === '' || row.profit == null) ? '0' : row.profit,
+      });
+      if (!result.ok) {
+        remaining.push(row);
+        messages.push(`${row.symbol || row.name || '?'}: ${t(result.errorKey)}`);
+        continue;
+      }
+      try {
+        await onSaved(result.payload);
+      } catch (err) {
+        remaining.push(row);
+        messages.push(`${row.symbol || row.name || '?'}: ${err.message || t('positions.saveFailed')}`);
+      }
+    }
+    setOcrRows(remaining);
+    setOcrSaving(false);
+    if (messages.length) {
+      setError(`${t('positions.ocrPartialFail')} ${messages.join('；')}`);
+      return;
+    }
+    onClose();
+  };
+
+  const showOcrChannel = mode === 'add';
+
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-card positions-modal" onClick={(event) => event.stopPropagation()}>
+      <div
+        className={`modal-card positions-modal${ocrRows.length ? ' is-ocr-wide' : ''}`}
+        onClick={(event) => event.stopPropagation()}
+      >
         <div className="modal-header">
           <h2 className="modal-title">
             {mode === 'edit'
@@ -354,6 +461,199 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
         </div>
 
         {error && <div className="auth-error">{error}</div>}
+
+        {showOcrChannel && (
+          <div className="positions-ocr">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif"
+              className="positions-ocr-file"
+              disabled={ocrStatus === 'recognizing' || ocrSaving}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) handleOcrFile(file);
+              }}
+            />
+            <button
+              type="button"
+              className={`positions-ocr-zone${ocrDrag ? ' is-drag' : ''}${ocrStatus === 'recognizing' ? ' is-busy' : ''}`}
+              disabled={ocrStatus === 'recognizing' || ocrSaving}
+              onClick={() => fileInputRef.current?.click()}
+              onDragOver={(event) => {
+                event.preventDefault();
+                setOcrDrag(true);
+              }}
+              onDragLeave={() => setOcrDrag(false)}
+              onDrop={(event) => {
+                event.preventDefault();
+                setOcrDrag(false);
+                const file = event.dataTransfer?.files?.[0];
+                if (file) handleOcrFile(file);
+              }}
+            >
+              {ocrStatus === 'recognizing' ? t('positions.ocrRecognizing') : t('positions.ocrUploadHint')}
+            </button>
+
+            {ocrStatus === 'confirm' && ocrRows.length > 0 && (
+              <div className="positions-ocr-confirm">
+                <h3 className="positions-ocr-confirm-title">{t('positions.ocrConfirmTitle')}</h3>
+                {ocrRows.map((row, index) => {
+                  const rowGold = row.assetType === 'gold';
+                  const rowPhysical = rowGold && row.goldSubType === 'physical';
+                  return (
+                    <div key={row.id} className="positions-ocr-row">
+                      <div className="positions-ocr-row-grid">
+                        <label className="field-label">
+                          {t('positions.assetType')}
+                          <select
+                            className="input"
+                            value={row.assetType}
+                            disabled={ocrSaving}
+                            onChange={(event) => {
+                              const nextType = event.target.value;
+                              const defaults = defaultsForAssetType(nextType);
+                              updateOcrRow(index, {
+                                assetType: nextType,
+                                market: defaults.market,
+                                currency: defaults.currency,
+                                goldSubType: nextType === 'gold' ? (row.goldSubType || 'accumulated') : row.goldSubType,
+                                profit: nextType === 'gold' && (row.profit === '' || row.profit == null) ? '0' : row.profit,
+                              });
+                            }}
+                          >
+                            {FORM_ASSET_TYPES.map((option) => (
+                              <option key={option.id} value={option.id}>{t(option.labelKey)}</option>
+                            ))}
+                          </select>
+                        </label>
+                        {rowGold && (
+                          <label className="field-label">
+                            {t('positions.goldSubType')}
+                            <select
+                              className="input"
+                              value={row.goldSubType}
+                              disabled={ocrSaving}
+                              onChange={(event) => updateOcrRow(index, { goldSubType: event.target.value })}
+                            >
+                              {GOLD_SUB_TYPE_OPTIONS.map((option) => (
+                                <option key={option.id} value={option.id}>{t(option.labelKey)}</option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+                        <label className="field-label">
+                          {t('positions.symbol')}
+                          <input
+                            className="input"
+                            value={rowPhysical ? 'AU9999' : row.symbol}
+                            disabled={ocrSaving || rowPhysical}
+                            onChange={(event) => updateOcrRow(index, { symbol: event.target.value, query: event.target.value })}
+                          />
+                        </label>
+                        <label className="field-label">
+                          {rowGold ? t('positions.colProduct') : t('positions.colName')}
+                          <input
+                            className="input"
+                            value={rowPhysical ? (row.name || t('positions.physicalGoldName')) : row.name}
+                            disabled={ocrSaving || rowPhysical}
+                            onChange={(event) => updateOcrRow(index, { name: event.target.value })}
+                          />
+                        </label>
+                        <label className="field-label">
+                          {rowGold ? t('positions.grams') : t('positions.quantity')}
+                          <input
+                            className="input"
+                            inputMode="decimal"
+                            value={row.quantity}
+                            disabled={ocrSaving}
+                            onChange={(event) => updateOcrRow(index, { quantity: event.target.value })}
+                          />
+                        </label>
+                        <label className="field-label">
+                          {t('positions.marketValue')}
+                          <input
+                            className="input"
+                            inputMode="decimal"
+                            value={row.marketValue}
+                            disabled={ocrSaving}
+                            onChange={(event) => updateOcrRow(index, { marketValue: event.target.value })}
+                          />
+                        </label>
+                        <label className="field-label">
+                          {t('positions.pnl')}
+                          <input
+                            className="input"
+                            inputMode="decimal"
+                            value={row.profit}
+                            disabled={ocrSaving}
+                            onChange={(event) => updateOcrRow(index, { profit: event.target.value })}
+                          />
+                        </label>
+                        <label className="field-label">
+                          {t('positions.currency')}
+                          <select
+                            className="input"
+                            value={row.currency || 'CNY'}
+                            disabled={ocrSaving || rowGold}
+                            onChange={(event) => updateOcrRow(index, { currency: event.target.value })}
+                          >
+                            <option value="CNY">{t('positions.currencyCNY')}</option>
+                            <option value="USD">{t('positions.currencyUSD')}</option>
+                            <option value="HKD">{t('positions.currencyHKD')}</option>
+                          </select>
+                        </label>
+                        {rowGold && !rowPhysical && (
+                          <label className="field-label">
+                            {t('positions.bank')}
+                            <select
+                              className="input"
+                              value={row.bankCode}
+                              disabled={ocrSaving}
+                              onChange={(event) => updateOcrRow(index, {
+                                bankCode: event.target.value,
+                                symbol: event.target.value,
+                                query: event.target.value,
+                              })}
+                            >
+                              <option value="">{t('positions.bank')}</option>
+                              {banks.map((bank) => (
+                                <option key={bank.code} value={bank.code}>
+                                  {bankLabel(bank.code, t, bank.name)}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary positions-ocr-delete"
+                        disabled={ocrSaving}
+                        onClick={() => setOcrRows((prev) => prev.filter((_, i) => i !== index))}
+                      >
+                        {t('positions.ocrDeleteRow')}
+                      </button>
+                    </div>
+                  );
+                })}
+                <div className="positions-ocr-actions">
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={ocrSaving || !ocrRows.length}
+                    onClick={handleOcrSaveAll}
+                  >
+                    {ocrSaving ? t('common.saving') : t('positions.ocrSaveAll')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <p className="positions-ocr-manual-title">{t('positions.ocrManualTitle')}</p>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit}>
           <label className="field-label" htmlFor="positions-asset-type">

@@ -461,6 +461,11 @@ export const positionsApi = {
   fx: () => api.get('/holdings/fx'),
   goldBanks: () => api.get('/holdings/gold-banks'),
   goldPrice: (sub) => api.get(`/holdings/gold-price?sub=${encodeURIComponent(sub || '')}`),
+  ocr: (file) => {
+    const body = new FormData();
+    body.append('file', file);
+    return api.post('/holdings/ocr', body, { timeoutMs: 90_000 });
+  },
   add: (payload) => api.post('/holdings', payload),
   update: (id, payload) => api.put(`/holdings/${id}`, payload),
   remove: (id) => api.del(`/holdings/${id}`),
