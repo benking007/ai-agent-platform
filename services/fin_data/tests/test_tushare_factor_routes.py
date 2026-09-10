@@ -496,7 +496,7 @@ def test_list_q_matches_name_type_and_chinese_desc(tmp_path):
     by_type = client.get("/api/v1/tushare/factor/list", params={"q": "value"})
     by_type_names = [item["factor_name"] for item in by_type.json()["items"]]
     assert "pegh5" in by_type_names
-    # 本地条目 desc 含「本端点 /value 不提供」，q=value 也会命中。
+    # 本地条目 desc 含「同 /factor/value」，q=value 也会命中。
     assert LOCAL_FACTOR_NAMES.issubset(set(by_type_names))
 
     by_momentum = client.get("/api/v1/tushare/factor/list", params={"q": "动量"})
@@ -547,11 +547,11 @@ def test_value_openapi_documents_four_constraints(tmp_path):
     assert "/list" in factor_name
     assert "ma_250" in factor_name
     assert "不要猜测 moneyflow_net" not in factor_name
-    assert "local_factor_not_served" in factor_name
+    assert "local_factor_not_served" not in factor_name
     assert "factor_type=Local" in factor_name
     assert "moneyflow_net" in factor_name
-    assert "factor_screen" in factor_name
-    assert "factor_insight" in factor_name
+    assert "直接计算" in factor_name
+    assert "with_pct" in factor_name
     assert "至少提供一个" in params["ts_code"]["description"]
     assert "互斥" in params["trade_date"]["description"]
     assert "全市场快照" in params["with_pct"]["description"]
@@ -560,8 +560,9 @@ def test_value_openapi_documents_four_constraints(tmp_path):
     list_desc = list_spec.get("description") or list_spec.get("summary") or ""
     assert "factor_type=Local" in list_desc
     assert "moneyflow_net" in list_desc
-    assert "/factor/value 不提供" in list_desc
-    assert "myfund" in list_desc
+    assert "/factor/value 不提供" not in list_desc
+    assert "直接计算" in list_desc
+    assert "同 /factor/value" in list_desc
 
 
 def _make_production_merge_client(tmp_path: Path) -> TestClient:
@@ -590,7 +591,7 @@ def test_list_merges_local_catalog_count_232_to_238(tmp_path):
         item for item in payload["items"] if item.get("factor_type") == "Local"
     ]
     assert {item["factor_name"] for item in local_items} == LOCAL_FACTOR_NAMES
-    assert all(item.get("serving") == "myfund-local" for item in local_items)
+    assert all(item.get("serving") == "fin-data" for item in local_items)
 
 
 def test_list_q_moneyflow_hits_local_moneyflow_net(tmp_path):
@@ -629,7 +630,69 @@ def test_list_factor_type_local_exact_filter(tmp_path):
     assert all(item["factor_type"] == "Local" for item in payload["items"])
 
 
-def test_value_rejects_local_factor_not_served(tmp_path):
+def test_value_serves_local_factor_via_compute(tmp_path):
+    calls: list[tuple[str, dict]] = []
+
+    def fake_call(api_name, **kwargs):
+        calls.append((api_name, kwargs))
+        if api_name == "moneyflow":
+            return [
+                {
+                    "ts_code": "600519.SH",
+                    "trade_date": "20260909",
+                    "net_mf_amount": 500,
+                },
+                {
+                    "ts_code": "000001.SZ",
+                    "trade_date": "20260909",
+                    "net_mf_amount": 120,
+                },
+                {
+                    "ts_code": "510050.SH",
+                    "trade_date": "20260909",
+                    "net_mf_amount": 9999,
+                },
+            ]
+        raise AssertionError((api_name, kwargs))
+
+    client, _, _ = _make_client(tmp_path, fake_call)
+    response = client.get(
+        "/api/v1/tushare/factor/value",
+        params={"factor_name": "moneyflow_net", "trade_date": "20260909"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["count"] == 2
+    assert {item["ts_code"] for item in body["items"]} == {"000001.SZ", "600519.SH"}
+    assert all(item["factor_name"] == "moneyflow_net" for item in body["items"])
+    assert all("factor_value" in item for item in body["items"])
+    assert "直接计算" in body["note"]
+    assert calls and calls[0][0] == "moneyflow"
+
+    folded = client.get(
+        "/api/v1/tushare/factor/value",
+        params={"factor_name": "MoneyFlow_Net", "trade_date": "20260909"},
+    )
+    assert folded.status_code == 200
+    assert folded.json()["cached"] is True
+    assert folded.json()["items"][0]["factor_name"] == "moneyflow_net"
+
+
+def test_value_local_factor_rejects_with_pct(tmp_path):
+    client, _, _ = _make_client(tmp_path, lambda *_args, **_kwargs: [])
+    response = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "moneyflow_net",
+            "trade_date": "20260909",
+            "with_pct": True,
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "local_factor_pct_unsupported"
+
+
+def test_value_local_chip_market_is_explicitly_unsupported(tmp_path):
     calls = []
 
     def fake_call(*args, **kwargs):
@@ -639,17 +702,9 @@ def test_value_rejects_local_factor_not_served(tmp_path):
     client, _, _ = _make_client(tmp_path, fake_call)
     response = client.get(
         "/api/v1/tushare/factor/value",
-        params={"factor_name": "moneyflow_net", "trade_date": "20260909"},
+        params={"factor_name": "chip_winner_rate", "trade_date": "20260909"},
     )
     assert response.status_code == 400
-    body = response.json()
-    assert body["code"] == "local_factor_not_served"
-    assert "myfund" in body["message"]
+    assert response.json()["code"] == "local_factor_market_unsupported"
+    assert "ts_code" in response.json()["message"]
     assert calls == []
-
-    folded = client.get(
-        "/api/v1/tushare/factor/value",
-        params={"factor_name": "MoneyFlow_Net", "trade_date": "20260909"},
-    )
-    assert folded.status_code == 400
-    assert folded.json()["code"] == "local_factor_not_served"

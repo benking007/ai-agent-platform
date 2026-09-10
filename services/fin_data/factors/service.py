@@ -24,10 +24,6 @@ FACTOR_CATALOG_PATH = Path(__file__).resolve().parent / "tushare_factor_catalog.
 LOCAL_FACTOR_CATALOG_PATH = (
     Path(__file__).resolve().parent / "local_factor_catalog.json"
 )
-LOCAL_FACTOR_NOT_SERVED_MESSAGE = (
-    "该因子为本地计算因子（myfund 侧计算），/factor/value 不提供数值；"
-    "请通过 myfund 的 factor_screen / factor_insight 工具使用。"
-)
 CATALOG_MAX_AGE_SECONDS = 7 * 24 * 3600
 TUSHARE_MAX_ROWS = 6000
 TUSHARE_TS_CODE_BATCH = 2000
@@ -137,9 +133,7 @@ def lookup_local_factor(factor_name: str) -> dict[str, Any] | None:
 
 
 def _is_local_catalog_item(item: dict[str, Any]) -> bool:
-    if item.get("serving") == "myfund-local":
-        return True
-    return item.get("factor_type", "").casefold() == "local"
+    return str(item.get("factor_type") or "").casefold() == "local"
 
 
 def _records(value: Any) -> list[dict[str, Any]]:
@@ -332,12 +326,15 @@ class FactorCatalog:
 
     def resolve_factor_name(self, factor_name: str) -> str:
         wanted = factor_name.strip()
-        if wanted and lookup_local_factor(wanted) is not None:
-            raise FactorError(
-                "local_factor_not_served",
-                LOCAL_FACTOR_NOT_SERVED_MESSAGE,
-                status_code=400,
-            )
+        local = lookup_local_factor(wanted) if wanted else None
+        if local is not None:
+            if not local.get("enabled", True):
+                raise FactorError(
+                    "factor_disabled",
+                    f"因子已停用：{local['factor_name']}",
+                    status_code=400,
+                )
+            return str(local["factor_name"])
         snapshot = self.read_local()
         exact = {item["factor_name"]: item for item in snapshot.items}
         item = exact.get(wanted)
@@ -888,6 +885,13 @@ class TushareFactorService:
         canonical_factor = None
         if factor_name and factor_name.strip():
             canonical_factor = self.catalog.resolve_factor_name(factor_name)
+        is_local = bool(canonical_factor and lookup_local_factor(canonical_factor))
+        if with_pct and is_local:
+            raise FactorError(
+                "local_factor_pct_unsupported",
+                "本地计算因子无横截面分位，不支持 with_pct；口径仅提供原始值",
+                status_code=400,
+            )
         if with_pct and (codes or not canonical_factor or not trade_date):
             raise FactorError(
                 "pct_requires_market_snapshot",
@@ -912,14 +916,27 @@ class TushareFactorService:
             rows = entry.rows
             as_of = entry.as_of
         else:
-            rows = self._fetch_rows(query)
+            if is_local:
+                from factors.local_factors import compute_local_values
+
+                rows = compute_local_values(
+                    canonical_factor or "",
+                    call_fn=self._call,
+                    ts_codes=codes,
+                    trade_date=trade_date,
+                    start_date=start_date,
+                    end_date=end_date,
+                    now=now,
+                )
+            else:
+                rows = self._fetch_rows(query)
             as_of = max((row["trade_date"] for row in rows), default=trade_date)
             is_today = trade_date == now.strftime("%Y%m%d")
             # 当前交易日空响应不能成为永久负缓存；更新完成前持续允许回源。
             if not rows and is_today:
                 as_of = None
             is_today_before_cutoff = is_today and now.time() < dt_time(19, 0)
-            if not rows and is_today_before_cutoff:
+            if not rows and is_today_before_cutoff and not is_local:
                 for fallback_date in self._fallback_trade_dates(trade_date):
                     fallback_query = dict(query, trade_date=fallback_date)
                     rows = self._fetch_rows(fallback_query)
@@ -937,7 +954,12 @@ class TushareFactorService:
             "as_of": as_of,
             "count": len(output_rows),
             "items": output_rows,
-            "note": "Tushare 因子值日更、非实时；每日约 18:30-19:30 更新",
+            "note": (
+                "由 fin-data 直接计算提供（同 /factor/value）；"
+                "本地计算因子无横截面分位，仅原始值"
+                if is_local
+                else "Tushare 因子值日更、非实时；每日约 18:30-19:30 更新"
+            ),
         }
         if trade_date and as_of and as_of != trade_date:
             payload["requested_trade_date"] = trade_date
