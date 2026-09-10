@@ -3127,6 +3127,11 @@ async def run_agent(
                                     "tool": name,
                                     "preview": result_text[:1600],
                                     "failed": tool_failed,
+                                    # Trusted tool arguments, not model facts or
+                                    # paths embedded in untrusted file content.
+                                    "reused_path": str(call["_args"].get("path") or "")
+                                    if name == "read_run_file" and not tool_failed
+                                    else "",
                                 }
                             )
                         if len(result_text) > _tool_result_file_threshold(context):

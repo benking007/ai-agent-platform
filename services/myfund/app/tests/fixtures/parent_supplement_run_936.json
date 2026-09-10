@@ -1,0 +1,352 @@
+{
+  "source_run": "data/workspaces/15/automation/76/936",
+  "evaluation_time": "2026-09-10T13:22:30+00:00",
+  "original_diagnostic": {
+    "remaining_seconds": 751.2213221900165,
+    "final_seconds": 90.0,
+    "seconds": 45.0,
+    "blocking_count": 6,
+    "dimensions": [
+      "D 定价因子与历史参照",
+      "G 异动解释",
+      "L 产品与买入决策"
+    ],
+    "allowance": {
+      "input_tokens": 34888,
+      "output_tokens": 4096
+    },
+    "input_limit": 34888,
+    "output_limit": 4096,
+    "tool_count": 1,
+    "invoked": true,
+    "response_has_answer": true,
+    "response_has_error": false,
+    "budget_before": {
+      "limit": {
+        "input_tokens": 400000,
+        "output_tokens": 24000
+      },
+      "actual": {
+        "input_tokens": 285112,
+        "output_tokens": 9664
+      },
+      "reported_actual": {
+        "input_tokens": 481208,
+        "cached_input_tokens": 392192,
+        "output_tokens": 9664
+      },
+      "cache_discount_percent": 50,
+      "last_cache_hit_ratio": 0.0,
+      "reserved": {
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      "final_reserve": {
+        "input_tokens": 60000,
+        "output_tokens": 6144
+      },
+      "fallback_reserve": {
+        "input_tokens": 20000,
+        "output_tokens": 4096
+      },
+      "work_cap": {
+        "input_tokens": 320000,
+        "output_tokens": 13760
+      },
+      "overrun": false,
+      "reservation_misses": 1
+    },
+    "facts_recovery_reason": "supplement_budget_facts_only",
+    "proposed_fact_count": 10,
+    "candidate_fact_count": 12,
+    "rejected_fact_count": 10,
+    "outcome": "facts_unverified",
+    "evidence_count": 14,
+    "verified_fact_count": 0,
+    "has_section": true
+  },
+  "facts": [
+    {
+      "dimension": "D 定价因子与历史参照",
+      "fact": "COMEX黄金期货（GC=F，Gold Dec 26）最新价4390.4美元，较前收盘4460.7下跌70.3美元，跌幅1.576%",
+      "value": "4390.4",
+      "unit": "USD/盎司",
+      "as_of": "1789045884",
+      "source": "yahoo_finance",
+      "evidence_path": "derived/tool_outputs/1789046524711202749_read_run_file.json",
+      "evidence_locator": "/price"
+    },
+    {
+      "dimension": "D 定价因子与历史参照",
+      "fact": "COMEX黄金期货52周高点5586.2美元、52周低点3618.4美元",
+      "value": "5586.2/3618.4",
+      "unit": "USD/盎司",
+      "as_of": "1789045884",
+      "source": "yahoo_finance",
+      "evidence_path": "derived/tool_outputs/1789046524711202749_read_run_file.json",
+      "evidence_locator": "/week52_high"
+    },
+    {
+      "dimension": "D 定价因子与历史参照",
+      "fact": "COMEX白银期货（SI=F，Silver Dec 26）最新价65.09美元，较前收盘68.646下跌3.556美元，跌幅5.18%",
+      "value": "65.09",
+      "unit": "USD/盎司",
+      "as_of": "1789045888",
+      "source": "yahoo_finance",
+      "evidence_path": "derived/tool_outputs/1789046524723382659_read_run_file.json",
+      "evidence_locator": "/price"
+    },
+    {
+      "dimension": "D 定价因子与历史参照",
+      "fact": "COMEX白银期货52周高点121.3美元、52周低点41.35美元",
+      "value": "121.3/41.35",
+      "unit": "USD/盎司",
+      "as_of": "1789045888",
+      "source": "yahoo_finance",
+      "evidence_path": "derived/tool_outputs/1789046524723382659_read_run_file.json",
+      "evidence_locator": "/week52_high"
+    },
+    {
+      "dimension": "D 定价因子与历史参照",
+      "fact": "美元指数（DX-Y.NYB）最新价99.101，较前收盘98.817上涨0.284，涨幅0.287%",
+      "value": "99.101",
+      "unit": "指数点",
+      "as_of": "1789045891",
+      "source": "yahoo_finance",
+      "evidence_path": "derived/tool_outputs/1789046524732965175_read_run_file.json",
+      "evidence_locator": "/price"
+    },
+    {
+      "dimension": "D 定价因子与历史参照",
+      "fact": "美元指数52周高点101.8、52周低点95.55",
+      "value": "101.8/95.55",
+      "unit": "指数点",
+      "as_of": "1789045891",
+      "source": "yahoo_finance",
+      "evidence_path": "derived/tool_outputs/1789046524732965175_read_run_file.json",
+      "evidence_locator": "/week52_high"
+    },
+    {
+      "dimension": "D 定价因子与历史参照",
+      "fact": "美国10年期国债收益率指数（^TNX）最新价4.91，较前收盘4.837上涨0.073，涨幅1.509%",
+      "value": "4.91",
+      "unit": "%",
+      "as_of": "1789045584",
+      "source": "yahoo_finance",
+      "evidence_path": "derived/tool_outputs/1789046524741592524_read_run_file.json",
+      "evidence_locator": "/price"
+    },
+    {
+      "dimension": "D 定价因子与历史参照",
+      "fact": "美国10年期国债收益率指数52周高点4.92、52周低点3.947",
+      "value": "4.92/3.947",
+      "unit": "%",
+      "as_of": "1789045584",
+      "source": "yahoo_finance",
+      "evidence_path": "derived/tool_outputs/1789046524741592524_read_run_file.json",
+      "evidence_locator": "/week52_high"
+    },
+    {
+      "dimension": "G 异动解释",
+      "fact": "黄金期货当日振幅区间4365.4-4479.9美元，白银期货当日振幅区间64.455-68.585美元，白银跌幅（-5.18%）显著大于黄金（-1.576%）",
+      "value": "GC 4365.4-4479.9; SI 64.455-68.585",
+      "unit": "USD/盎司",
+      "as_of": "1789045884/1789045888",
+      "source": "yahoo_finance",
+      "evidence_path": "derived/tool_outputs/1789046524711202749_read_run_file.json",
+      "evidence_locator": "/day_low"
+    },
+    {
+      "dimension": "G 异动解释",
+      "fact": "同期美元指数上涨0.287%、10年期美债收益率上涨1.509%，与贵金属下跌方向相反",
+      "value": "DXY +0.287%; TNX +1.509%",
+      "unit": "%",
+      "as_of": "1789045891/1789045584",
+      "source": "yahoo_finance",
+      "evidence_path": "derived/tool_outputs/1789046524732965175_read_run_file.json",
+      "evidence_locator": "/change_pct"
+    }
+  ],
+  "fact_candidates": [
+    {
+      "dimension": "D 定价因子与历史参照",
+      "fact": "黄金期货成交量107271手、白银期货成交量36995手",
+      "value": "107271/36995",
+      "unit": "手",
+      "as_of": "1789045884/1789045888",
+      "source": "yahoo_finance",
+      "evidence_path": "derived/tool_outputs/1789046524711202749_read_run_file.json",
+      "evidence_locator": "/_raw_meta/regularMarketVolume",
+      "reason": "成交量单位未在材料中明确标注，且无历史成交量基准，无法核验",
+      "verification_reason": "材料为行情快照，缺少历史价格序列、成交量基准、产品条款及买入决策依据；时点以regularMarketTime（Unix秒）记录，未提供人类可读日期，故as_of保留原始时间戳；成交量单位未标注，列入fact_candidates。"
+    },
+    {
+      "dimension": "L 产品与买入决策",
+      "fact": "材料仅含行情报价数据，未包含任何产品条款、费率、持仓或买入建议信息",
+      "value": null,
+      "unit": null,
+      "as_of": null,
+      "source": null,
+      "evidence_path": "derived/tool_outputs/1789046524711202749_read_run_file.json",
+      "evidence_locator": "",
+      "reason": "材料中无产品与买入决策相关字段，无法形成结论",
+      "verification_reason": "材料为行情快照，缺少历史价格序列、成交量基准、产品条款及买入决策依据；时点以regularMarketTime（Unix秒）记录，未提供人类可读日期，故as_of保留原始时间戳；成交量单位未标注，列入fact_candidates。"
+    }
+  ],
+  "gaps": [
+    {
+      "gap_id": "initial:D 定价因子与历史参照",
+      "description": "子 Agent 收尾未产出合法 result.json",
+      "severity": "blocking",
+      "retryable": true,
+      "dimension": "D 定价因子与历史参照",
+      "dimension_id": "dim:1c7df55ffb4a801f",
+      "binding": "dimension_id",
+      "unbound_gap": false,
+      "required": false
+    },
+    {
+      "gap_id": "initial:D 定价因子与历史参照:2",
+      "description": "子 Agent 收尾未产出合法 result.json",
+      "severity": "blocking",
+      "retryable": true,
+      "dimension": "G 异动解释",
+      "dimension_id": "dim:ded3e86175508c17",
+      "binding": "dimension_id",
+      "unbound_gap": false,
+      "required": false
+    },
+    {
+      "gap_id": "gap:067d84c8424d",
+      "description": "子 Agent 收尾未产出合法 result.json",
+      "severity": "blocking",
+      "retryable": true,
+      "required": true,
+      "dimension": "D 定价因子与历史参照",
+      "dimension_id": "dim:1c7df55ffb4a801f",
+      "binding": "dimension_id"
+    },
+    {
+      "gap_id": "gap:b58f40ef14ca",
+      "description": "子 Agent 收尾未产出合法 result.json",
+      "severity": "blocking",
+      "retryable": true,
+      "required": true,
+      "dimension": "G 异动解释",
+      "dimension_id": "dim:ded3e86175508c17",
+      "binding": "dimension_id"
+    },
+    {
+      "gap_id": "initial:L 产品与买入决策",
+      "description": "子 Agent 收尾未产出合法 result.json",
+      "severity": "blocking",
+      "retryable": true,
+      "dimension": "L 产品与买入决策",
+      "dimension_id": "dim:b6fb2c37578befb4",
+      "binding": "dimension_id",
+      "unbound_gap": false,
+      "required": false
+    },
+    {
+      "gap_id": "gap:74dd5f1853d5",
+      "description": "子 Agent 收尾未产出合法 result.json",
+      "severity": "blocking",
+      "retryable": true,
+      "required": true,
+      "dimension": "L 产品与买入决策",
+      "dimension_id": "dim:b6fb2c37578befb4",
+      "binding": "dimension_id"
+    }
+  ],
+  "conflicts": [],
+  "evidence": [
+    {
+      "path": "derived/tool_outputs/1789046524711202749_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524723382659_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524732965175_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524741592524_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524750367251_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524759253301_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524768198605_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524778117476_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524787542458_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524796747782_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524806258490_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524816015461_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524826754813_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    },
+    {
+      "path": "derived/tool_outputs/1789046524836327255_read_run_file.json",
+      "tool": "read_run_file",
+      "failed": false
+    }
+  ],
+  "files": {
+    "derived/tool_outputs/1789046524711202749_read_run_file.json": {
+      "sha256": "593e254a7c3367df178f361d3a7680fb794501d21513b6f59c4d4f4097a8dfe0",
+      "content": "{\n  \"source_path\": \"/api/v1/web/quote\",\n  \"success\": true,\n  \"symbol\": \"GC=F\",\n  \"source\": \"yahoo_finance\",\n  \"currency\": \"USD\",\n  \"longname\": \"Gold Dec 26\",\n  \"price\": 4390.4,\n  \"change_abs\": -70.3,\n  \"change_pct\": -1.576,\n  \"previous_close\": 4460.7,\n  \"prev_close\": 4460.7,\n  \"day_high\": 4479.9,\n  \"day_low\": 4365.4,\n  \"week52_high\": 5586.2,\n  \"week52_low\": 3618.4,\n  \"market_cap\": null,\n  \"trailing_pe\": null,\n  \"forward_pe\": null,\n  \"trailing_eps\": null,\n  \"eps_forward\": null,\n  \"target_mean\": null,\n  \"target_low\": null,\n  \"target_high\": null,\n  \"n_analysts\": null,\n  \"dividend_yield\": null,\n  \"beta\": null,\n  \"recommendation\": null,\n  \"quote_type\": \"FUTURE\",\n  \"_raw_meta\": {\n    \"currency\": \"USD\",\n    \"symbol\": \"GC=F\",\n    \"exchangeName\": \"CMX\",\n    \"fullExchangeName\": \"COMEX\",\n    \"instrumentType\": \"FUTURE\",\n    \"firstTradeDate\": 967608000,\n    \"regularMarketTime\": 1789045884,\n    \"hasPrePostMarketData\": false,\n    \"gmtoffset\": -14400,\n    \"timezone\": \"EDT\",\n    \"exchangeTimezoneName\": \"America/New_York\",\n    \"regularMarketPrice\": 4390.4,\n    \"regularMarketChangePercent\": -1.576,\n    \"fulldayPrice\": 4390.4,\n    \"fulldayChange\": -70.3,\n    \"fulldayChangePercent\": -1.576,\n    \"fiftyTwoWeekHigh\": 5586.2,\n    \"fiftyTwoWeekLow\": 3618.4,\n    \"regularMarketDayHigh\": 4479.9,\n    \"regularMarketDayLow\": 4365.4,\n    \"regularMarketVolume\": 107271,\n    \"shortName\": \"Gold Dec 26\",\n    \"chartPreviousClose\": 4460.7,\n    \"priceHint\": 2,\n    \"currentTradingPeriod\": {\n      \"pre\": {\n        \"timezone\": \"EDT\",\n        \"start\": 1789012800,\n        \"end\": 1789012800,\n        \"gmtoffset\": -14400\n      },\n      \"regular\": {\n        \"timezone\": \"EDT\",\n        \"start\": 1789012800,\n        \"end\": 1789099140,\n        \"gmtoffset\": -14400\n      },\n      \"post\": {\n        \"timezone\": \"EDT\",\n        \"start\": 1789099140,\n        \"end\": 1789099140,\n        \"gmtoffset\": -14400\n      }\n    },\n    \"dataGranularity\": \"1d\",\n    \"range\": \"1d\",\n    \"validRanges\": [\n      \"1d\",\n      \"5d\",\n      \"1mo\",\n      \"3mo\",\n      \"6mo\",\n      \"1y\",\n      \"2y\",\n      \"5y\",\n      \"10y\",\n      \"ytd\",\n      \"max\"\n    ]\n  },\n  \"requested_symbol\": \"GC=F\",\n  \"_fetched_at\": \"2026-09-10T21:21:27+08:00\",\n  \"_cached\": false,\n  \"_cache_age_s\": 0.0,\n  \"_stale\": false,\n  \"_strategy\": \"yahoo_fallback\",\n  \"_fallback_from\": \"google_sparse_or_failed\",\n  \"_yf_rate\": {\n    \"limited\": false,\n    \"retry_after\": 0,\n    \"strikes\": 1\n  }\n}\n"
+    },
+    "derived/tool_outputs/1789046524723382659_read_run_file.json": {
+      "sha256": "f537b4fbb7b6f457ce27a17ed01dc5082254d32b7d6eaedc0a23741e3b62ec27",
+      "content": "{\n  \"source_path\": \"/api/v1/web/quote\",\n  \"success\": true,\n  \"symbol\": \"SI=F\",\n  \"source\": \"yahoo_finance\",\n  \"currency\": \"USD\",\n  \"longname\": \"Silver Dec 26\",\n  \"price\": 65.09,\n  \"change_abs\": -3.556,\n  \"change_pct\": -5.18,\n  \"previous_close\": 68.646,\n  \"prev_close\": 68.646,\n  \"day_high\": 68.585,\n  \"day_low\": 64.455,\n  \"week52_high\": 121.3,\n  \"week52_low\": 41.35,\n  \"market_cap\": null,\n  \"trailing_pe\": null,\n  \"forward_pe\": null,\n  \"trailing_eps\": null,\n  \"eps_forward\": null,\n  \"target_mean\": null,\n  \"target_low\": null,\n  \"target_high\": null,\n  \"n_analysts\": null,\n  \"dividend_yield\": null,\n  \"beta\": null,\n  \"recommendation\": null,\n  \"quote_type\": \"FUTURE\",\n  \"_raw_meta\": {\n    \"currency\": \"USD\",\n    \"symbol\": \"SI=F\",\n    \"exchangeName\": \"CMX\",\n    \"fullExchangeName\": \"COMEX\",\n    \"instrumentType\": \"FUTURE\",\n    \"firstTradeDate\": 967608000,\n    \"regularMarketTime\": 1789045888,\n    \"hasPrePostMarketData\": false,\n    \"gmtoffset\": -14400,\n    \"timezone\": \"EDT\",\n    \"exchangeTimezoneName\": \"America/New_York\",\n    \"regularMarketPrice\": 65.09,\n    \"regularMarketChangePercent\": -5.18,\n    \"fulldayPrice\": 65.09,\n    \"fulldayChange\": -3.556,\n    \"fulldayChangePercent\": -5.18,\n    \"fiftyTwoWeekHigh\": 121.3,\n    \"fiftyTwoWeekLow\": 41.35,\n    \"regularMarketDayHigh\": 68.585,\n    \"regularMarketDayLow\": 64.455,\n    \"regularMarketVolume\": 36995,\n    \"shortName\": \"Silver Dec 26\",\n    \"chartPreviousClose\": 68.646,\n    \"priceHint\": 2,\n    \"currentTradingPeriod\": {\n      \"pre\": {\n        \"timezone\": \"EDT\",\n        \"end\": 1789012800,\n        \"start\": 1789012800,\n        \"gmtoffset\": -14400\n      },\n      \"regular\": {\n        \"timezone\": \"EDT\",\n        \"end\": 1789099140,\n        \"start\": 1789012800,\n        \"gmtoffset\": -14400\n      },\n      \"post\": {\n        \"timezone\": \"EDT\",\n        \"end\": 1789099140,\n        \"start\": 1789099140,\n        \"gmtoffset\": -14400\n      }\n    },\n    \"dataGranularity\": \"1d\",\n    \"range\": \"1d\",\n    \"validRanges\": [\n      \"1d\",\n      \"5d\",\n      \"1mo\",\n      \"3mo\",\n      \"6mo\",\n      \"1y\",\n      \"2y\",\n      \"5y\",\n      \"10y\",\n      \"ytd\",\n      \"max\"\n    ]\n  },\n  \"requested_symbol\": \"SI=F\",\n  \"_fetched_at\": \"2026-09-10T21:21:29+08:00\",\n  \"_cached\": false,\n  \"_cache_age_s\": 0.0,\n  \"_stale\": false,\n  \"_strategy\": \"yahoo_fallback\",\n  \"_fallback_from\": \"google_sparse_or_failed\",\n  \"_yf_rate\": {\n    \"limited\": false,\n    \"retry_after\": 0,\n    \"strikes\": 1\n  }\n}\n"
+    },
+    "derived/tool_outputs/1789046524732965175_read_run_file.json": {
+      "sha256": "51ecc695916b65c1d5ee2c2c5450e1df71e382fc152050e0b8c4fcf75236273a",
+      "content": "{\n  \"source_path\": \"/api/v1/web/quote\",\n  \"success\": true,\n  \"symbol\": \"DX-Y.NYB\",\n  \"source\": \"yahoo_finance\",\n  \"currency\": \"USD\",\n  \"longname\": \"US Dollar Index\",\n  \"price\": 99.101,\n  \"change_abs\": 0.284,\n  \"change_pct\": 0.287,\n  \"previous_close\": 98.817,\n  \"prev_close\": 98.817,\n  \"day_high\": 99.199,\n  \"day_low\": 98.706,\n  \"week52_high\": 101.8,\n  \"week52_low\": 95.55,\n  \"market_cap\": null,\n  \"trailing_pe\": null,\n  \"forward_pe\": null,\n  \"trailing_eps\": null,\n  \"eps_forward\": null,\n  \"target_mean\": null,\n  \"target_low\": null,\n  \"target_high\": null,\n  \"n_analysts\": null,\n  \"dividend_yield\": null,\n  \"beta\": null,\n  \"recommendation\": null,\n  \"quote_type\": \"INDEX\",\n  \"_raw_meta\": {\n    \"currency\": \"USD\",\n    \"symbol\": \"DX-Y.NYB\",\n    \"exchangeName\": \"NYB\",\n    \"fullExchangeName\": \"ICE Futures\",\n    \"instrumentType\": \"INDEX\",\n    \"firstTradeDate\": 31813200,\n    \"regularMarketTime\": 1789045891,\n    \"hasPrePostMarketData\": false,\n    \"gmtoffset\": -14400,\n    \"timezone\": \"EDT\",\n    \"exchangeTimezoneName\": \"America/New_York\",\n    \"regularMarketPrice\": 99.101,\n    \"regularMarketChangePercent\": 0.287,\n    \"fulldayPrice\": 99.101,\n    \"fulldayChange\": 0.284,\n    \"fulldayChangePercent\": 0.287,\n    \"fiftyTwoWeekHigh\": 101.8,\n    \"fiftyTwoWeekLow\": 95.55,\n    \"regularMarketDayHigh\": 99.199,\n    \"regularMarketDayLow\": 98.706,\n    \"longName\": \"US Dollar Index\",\n    \"shortName\": \"ICE US Dollar Index - Index - C\",\n    \"chartPreviousClose\": 98.817,\n    \"priceHint\": 2,\n    \"currentTradingPeriod\": {\n      \"pre\": {\n        \"timezone\": \"EDT\",\n        \"start\": 1789012800,\n        \"end\": 1789012800,\n        \"gmtoffset\": -14400\n      },\n      \"regular\": {\n        \"timezone\": \"EDT\",\n        \"start\": 1789012800,\n        \"end\": 1789099140,\n        \"gmtoffset\": -14400\n      },\n      \"post\": {\n        \"timezone\": \"EDT\",\n        \"start\": 1789099140,\n        \"end\": 1789099140,\n        \"gmtoffset\": -14400\n      }\n    },\n    \"dataGranularity\": \"1d\",\n    \"range\": \"1d\",\n    \"validRanges\": [\n      \"1d\",\n      \"5d\",\n      \"1mo\",\n      \"3mo\",\n      \"6mo\",\n      \"1y\",\n      \"2y\",\n      \"5y\",\n      \"10y\",\n      \"ytd\",\n      \"max\"\n    ]\n  },\n  \"requested_symbol\": \"DX-Y.NYB\",\n  \"_fetched_at\": \"2026-09-10T21:21:33+08:00\",\n  \"_cached\": false,\n  \"_cache_age_s\": 0.0,\n  \"_stale\": false,\n  \"_strategy\": \"yahoo_fallback\",\n  \"_fallback_from\": \"google_sparse_or_failed\",\n  \"_yf_rate\": {\n    \"limited\": false,\n    \"retry_after\": 0,\n    \"strikes\": 1\n  }\n}\n"
+    },
+    "derived/tool_outputs/1789046524741592524_read_run_file.json": {
+      "sha256": "1accb158dc969137eee20abd7e48115127669ce03398921ac81bf939c46ac005",
+      "content": "{\n  \"source_path\": \"/api/v1/web/quote\",\n  \"success\": true,\n  \"symbol\": \"^TNX\",\n  \"source\": \"yahoo_finance\",\n  \"currency\": \"USD\",\n  \"longname\": \"CBOE Interest Rate 10 Year T No\",\n  \"price\": 4.91,\n  \"change_abs\": 0.073,\n  \"change_pct\": 1.509,\n  \"previous_close\": 4.837,\n  \"prev_close\": 4.837,\n  \"day_high\": 4.92,\n  \"day_low\": 4.879,\n  \"week52_high\": 4.92,\n  \"week52_low\": 3.947,\n  \"market_cap\": null,\n  \"trailing_pe\": null,\n  \"forward_pe\": null,\n  \"trailing_eps\": null,\n  \"eps_forward\": null,\n  \"target_mean\": null,\n  \"target_low\": null,\n  \"target_high\": null,\n  \"n_analysts\": null,\n  \"dividend_yield\": null,\n  \"beta\": null,\n  \"recommendation\": null,\n  \"quote_type\": \"INDEX\",\n  \"_raw_meta\": {\n    \"currency\": \"USD\",\n    \"symbol\": \"^TNX\",\n    \"exchangeName\": \"CGI\",\n    \"fullExchangeName\": \"Cboe Indices\",\n    \"instrumentType\": \"INDEX\",\n    \"firstTradeDate\": -252326400,\n    \"regularMarketTime\": 1789045584,\n    \"hasPrePostMarketData\": false,\n    \"gmtoffset\": -18000,\n    \"timezone\": \"CDT\",\n    \"exchangeTimezoneName\": \"America/Chicago\",\n    \"regularMarketPrice\": 4.91,\n    \"regularMarketChangePercent\": 1.509,\n    \"fulldayPrice\": 4.91,\n    \"fulldayChange\": 0.073,\n    \"fulldayChangePercent\": 1.509,\n    \"fiftyTwoWeekHigh\": 4.92,\n    \"fiftyTwoWeekLow\": 3.947,\n    \"regularMarketDayHigh\": 4.92,\n    \"regularMarketDayLow\": 4.879,\n    \"regularMarketVolume\": 0,\n    \"longName\": \"CBOE Interest Rate 10 Year T No\",\n    \"shortName\": \"CBOE Interest Rate 10 Year T No\",\n    \"chartPreviousClose\": 4.837,\n    \"priceHint\": 4,\n    \"currentTradingPeriod\": {\n      \"pre\": {\n        \"timezone\": \"CDT\",\n        \"start\": 1789042800,\n        \"end\": 1789042800,\n        \"gmtoffset\": -18000\n      },\n      \"regular\": {\n        \"timezone\": \"CDT\",\n        \"start\": 1789042800,\n        \"end\": 1789066800,\n        \"gmtoffset\": -18000\n      },\n      \"post\": {\n        \"timezone\": \"CDT\",\n        \"start\": 1789066800,\n        \"end\": 1789066800,\n        \"gmtoffset\": -18000\n      }\n    },\n    \"dataGranularity\": \"1d\",\n    \"range\": \"1d\",\n    \"validRanges\": [\n      \"1d\",\n      \"5d\",\n      \"1mo\",\n      \"3mo\",\n      \"6mo\",\n      \"1y\",\n      \"2y\",\n      \"5y\",\n      \"10y\",\n      \"ytd\",\n      \"max\"\n    ]\n  },\n  \"requested_symbol\": \"^TNX\",\n  \"_fetched_at\": \"2026-09-10T21:21:35+08:00\",\n  \"_cached\": false,\n  \"_cache_age_s\": 0.0,\n  \"_stale\": false,\n  \"_strategy\": \"yahoo_fallback\",\n  \"_fallback_from\": \"google_sparse_or_failed\",\n  \"_yf_rate\": {\n    \"limited\": false,\n    \"retry_after\": 0,\n    \"strikes\": 1\n  }\n}\n"
+    }
+  }
+}

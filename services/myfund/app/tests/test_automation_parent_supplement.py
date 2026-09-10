@@ -115,6 +115,7 @@ class ParentSupplementTests(unittest.TestCase):
                                 "as_of": datetime.now(timezone.utc).isoformat(),
                                 "evidence_path": evidence[-1]["path"],
                                 "evidence_locator": "/value",
+                                "coverage_complete": True,
                             }
                         ]
                     }
@@ -341,10 +342,11 @@ class ParentSupplementTests(unittest.TestCase):
             extra={"source_path": "/api/v1/web/quote"},
         )
         self.assertEqual(result["tool_names"], ["read_run_file", "web_quote"])
-        self.assertEqual(len(result["evidence"]), 2)
+        self.assertEqual(len(result["evidence"]), 3)
+        self.assertIn("inputs/price.json", [e["path"] for e in result["evidence"]])
         self.assertEqual(result["facts"][0]["value"], 42)
         self.assertIn("42 元", result["section"])
-        self.assertNotIn("40", result["section"])
+        self.assertNotIn("：40 元", result["section"])
         self.assertIn("40", result["evidence"][0]["preview"])
 
     def test_timeout_cancel_and_exception_after_tools_keep_evidence(self):
@@ -840,7 +842,7 @@ class ParentSupplementTests(unittest.TestCase):
         self.assertTrue(result["fact_candidates"])
         self.assertTrue(
             all(
-                c["verification_reason"] == "outside_freshness_window"
+                c["verification_reason"] == "stale_beyond_freshness"
                 for c in result["fact_candidates"]
             )
         )
