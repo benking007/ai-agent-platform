@@ -155,6 +155,7 @@ function IconMore() {
 const NAV_ITEMS = [
   { to: '/', labelKey: 'nav.newTask', icon: <IconPen />, end: true, section: 'business' },
   { to: '/watchlist', labelKey: 'nav.watchlist', icon: <IconList />, section: 'business' },
+  { to: '/positions', labelKey: 'nav.positions', icon: <IconPositions />, section: 'business' },
   { to: '/automations', labelKey: 'nav.automations', icon: <IconClock />, section: 'business' },
   { to: '/artifacts', labelKey: 'nav.artifacts', icon: <IconLibrary />, section: 'business' },
   { to: '/knowledge-graph', labelKey: 'nav.knowledgeGraph', icon: <IconGraph />, section: 'business' },
@@ -748,15 +749,6 @@ export default function Sidebar({
       </nav>
 
       <div className="sidebar-user" ref={profileRef}>
-        <Link
-          to="/positions"
-          className={`sidebar-item${location.pathname === '/positions' ? ' active' : ''}`}
-          aria-label={t('positions.title')}
-          title={t('positions.title')}
-          onClick={onRequestClose}
-        >
-          <span className="sidebar-item-icon"><IconPositions /></span>
-        </Link>
         <button
           type="button"
           className="sidebar-user-trigger"

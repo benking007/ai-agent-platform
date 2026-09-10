@@ -122,8 +122,8 @@
 }
 
 .positions-fund-banner {
-  margin: 0 0 12px;
-  padding: 10px 16px;
+  margin: var(--gap) var(--gap) 12px;
+  padding: 10px var(--gap);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--input-bg);
@@ -138,6 +138,11 @@
 
 .positions-gold-group-head {
   margin: 0 0 12px;
+  padding: 0 var(--gap);
+}
+
+.positions-gold-group:first-child .positions-gold-group-head {
+  padding-top: var(--gap);
 }
 
 .positions-gold-group-head strong {
@@ -154,7 +159,7 @@
 }
 
 .positions-gold-group + .positions-fund-banner {
-  margin-top: 16px;
+  margin-top: var(--gap);
 }
 
 .positions-table-wrap {
