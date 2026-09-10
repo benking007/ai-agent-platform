@@ -447,20 +447,28 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         factor_name = next(
             item for item in factor["key_parameters"] if item["name"] == "factor_name"
         )
+        factor_ts = next(
+            item for item in factor["key_parameters"] if item["name"] == "ts_code"
+        )
         self.assertIn("/list", factor_name["description"])
         self.assertEqual(
             factor_name["description"].count("/api/v1/tushare/factor/list"), 1
         )
         self.assertEqual(factor_name["description"].count("建议先调 /list"), 1)
         self.assertIn("unknown_factor", factor_name["description"])
-        self.assertIn("至少提供一个", factor_name["description"])
+        self.assertIn("ma_250", factor_name["description"])
+        self.assertIn("local_factor_not_served", factor_name["description"])
+        self.assertIn("factor_screen", factor_name["description"])
+        self.assertIn("moneyflow_net", factor_name["description"])
+        self.assertNotIn("不要猜测 moneyflow_net", factor_name["description"])
+        self.assertIn("至少提供一个", factor_ts["description"])
         self.assertIn("至少一个", factor["purpose"])
-        self.assertNotIn("factor_screen", factor_name["description"])
 
         factor_list = by_path["/api/v1/tushare/factor/list"]
         self.assertIn("/api/v1/tushare/factor/list", PARAM_CONSTRAINT_OVERRIDES)
         self.assertIn("合法因子名", factor_list["purpose"])
         self.assertIn("factor/value", factor_list["purpose"])
+        self.assertIn("本地计算因子", factor_list["purpose"])
         by_name = {item["name"]: item for item in factor_list["key_parameters"]}
         self.assertIn("q", by_name)
         self.assertIn("brief", by_name)
