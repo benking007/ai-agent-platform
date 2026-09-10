@@ -41,6 +41,19 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         self.assertEqual(intent["factor_key"], "yoy_ocf")
         self.assertEqual(intent_matches, [])
 
+    def test_resolves_pro_technical_chinese_intents(self):
+        cases = (
+            ("MACD 金叉", "pro_macd_dif"),
+            ("布林上轨", "pro_boll_upper"),
+            ("站上20日线", "pro_ma_20"),
+        )
+        for query, factor_key in cases:
+            with self.subTest(query=query):
+                factor, matches = resolve_factor_screen_query(query)
+                self.assertIsNotNone(factor)
+                self.assertEqual(factor["factor_key"], factor_key)
+                self.assertEqual(matches, [])
+
     async def test_sorts_filters_truncates_and_formats(self):
         payload = {
             "count": 3703,

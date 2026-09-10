@@ -454,12 +454,13 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         self.assertEqual(
             factor_name["description"].count("/api/v1/tushare/factor/list"), 1
         )
-        self.assertEqual(factor_name["description"].count("建议先调 /list"), 1)
         self.assertIn("unknown_factor", factor_name["description"])
         self.assertIn("ma_250", factor_name["description"])
         self.assertIn("由 fin-data 直接计算提供", factor_name["description"])
         self.assertIn("with_pct", factor_name["description"])
         self.assertIn("moneyflow_net", factor_name["description"])
+        self.assertIn("Technical", factor_name["description"])
+        self.assertIn("pro_*", factor_name["description"])
         self.assertNotIn("local_factor_not_served", factor_name["description"])
         self.assertNotIn("/value 不提供", factor_name["description"])
         self.assertNotIn("数值由 myfund", factor_name["description"])
@@ -474,6 +475,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         self.assertIn("factor/value", factor_list["purpose"])
         self.assertIn("本地计算因子", factor_list["purpose"])
         self.assertIn("由 fin-data 直接计算提供", factor_list["purpose"])
+        self.assertIn("Technical 技术指标（pro_*）", factor_list["purpose"])
         self.assertNotIn("/value 不提供", factor_list["purpose"])
         self.assertNotIn("数值由 myfund", factor_list["purpose"])
         by_name = {item["name"]: item for item in factor_list["key_parameters"]}

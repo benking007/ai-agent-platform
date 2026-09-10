@@ -1,5 +1,5 @@
 [
-  {
+{
     "display_name": "#EP因子",
     "factor_key": "earnings_to_price",
     "intent_keywords": ["市盈", "pe", "估值"],
@@ -19,7 +19,7 @@
       "note": "daily_basic 的 PE 倒数；PE<=0 或缺值时不计算。与官方归母净利TTM/市值口径可能不同，禁止混比。"
     }
   },
-  {
+{
     "display_name": "#PEG5Y因子",
     "factor_key": "pegh5",
     "intent_keywords": ["peg5y", "五年peg", "成长性价比"],
@@ -39,7 +39,7 @@
       "note": "本地未维护5年EPS复合增长序列，需 Tushare；不得用单期同比PEG替代，禁止混比。"
     }
   },
-  {
+{
     "display_name": "#PEG因子",
     "factor_key": "peg_252d",
     "intent_keywords": ["peg", "成长估值", "估值匹配"],
@@ -59,7 +59,7 @@
       "note": "daily_basic.pe ÷ fina_indicator.netprofit_yoy 的近似PEG；与官方 peg_252d 的EPS 252日增长口径不同，禁止混比。"
     }
   },
-  {
+{
     "display_name": "#净利增速",
     "factor_key": "yoy_net_profit",
     "intent_keywords": ["净利增速", "利润同比", "净利同比"],
@@ -79,7 +79,7 @@
       "note": "fina_indicator.netprofit_yoy（百分数、按报告期）；与官方252日同比小数口径不同，禁止混比。"
     }
   },
-  {
+{
     "display_name": "#60日动量",
     "factor_key": "return_63d",
     "intent_keywords": ["动量", "60日涨跌", "63日涨跌"],
@@ -99,7 +99,7 @@
       "note": "前复权 close_qfq 的63个交易日累计收益；停牌日不计，缺样本标 DATA_GAP，不填充。"
     }
   },
-  {
+{
     "display_name": "#年动量",
     "factor_key": "return_252d",
     "intent_keywords": ["动量", "年涨跌", "252日涨跌"],
@@ -119,7 +119,7 @@
       "note": "前复权 close_qfq 的252个交易日累计收益；停牌日不计，缺样本标 DATA_GAP，不填充。"
     }
   },
-  {
+{
     "display_name": "#RSRS",
     "factor_key": "rsrs",
     "intent_keywords": ["支撑", "阻力", "趋势强度"],
@@ -139,7 +139,7 @@
       "note": "仅在 stk_factor 返回同口径 rsrs 字段时直读；当前本地未接18/200回归计算，通常需 Tushare。"
     }
   },
-  {
+{
     "display_name": "#RSI",
     "factor_key": "rsi",
     "intent_keywords": ["rsi", "超买", "超卖"],
@@ -159,7 +159,7 @@
       "note": "仅在 stk_factor 返回 rsi_14/rsi 同口径字段时直读；rsi_6/12/24 不替代14日口径，否则需 Tushare。"
     }
   },
-  {
+{
     "display_name": "#波动率",
     "factor_key": "return_std_21d",
     "intent_keywords": ["波动", "风险"],
@@ -179,7 +179,7 @@
       "note": "前复权 close_qfq 日收益的21日样本标准差（不年化）；停牌日不计，缺样本标 DATA_GAP。"
     }
   },
-  {
+{
     "display_name": "#Beta",
     "factor_key": "beta_250d_000300",
     "intent_keywords": ["beta", "贝塔"],
@@ -199,7 +199,7 @@
       "note": "个股前复权收益与沪深300日收益按交易日对齐，250日协方差/方差；缺样本标 DATA_GAP。"
     }
   },
-  {
+{
     "display_name": "#夏普",
     "factor_key": "sharpe_60d",
     "intent_keywords": ["夏普"],
@@ -219,7 +219,7 @@
       "note": "前复权日收益60日均值/样本标准差，不年化且不扣无风险利率；停牌日不计，缺样本标 DATA_GAP。"
     }
   },
-  {
+{
     "display_name": "#换手率",
     "factor_key": "avg_turnover_21d",
     "intent_keywords": ["换手"],
@@ -239,7 +239,7 @@
       "note": "daily_basic.turnover_rate 的21个交易日算术均值（百分数）；停牌日不计，缺样本标 DATA_GAP。"
     }
   },
-  {
+{
     "display_name": "#BP因子",
     "factor_key": "book_to_market",
     "intent_keywords": ["市净", "pb"],
@@ -259,7 +259,7 @@
       "note": "本次仅接 Tushare book_to_market；本地未接同口径计算，缺值时不替代。"
     }
   },
-  {
+{
     "display_name": "#股息率因子",
     "factor_key": "dividend_yield_3y_avg",
     "intent_keywords": ["股息", "分红率"],
@@ -279,7 +279,7 @@
       "note": "本次仅接 Tushare dividend_yield_3y_avg；不以本地 TTM 股息率替代，避免混用口径。"
     }
   },
-  {
+{
     "display_name": "#ROE因子",
     "factor_key": "roe_ttm",
     "intent_keywords": ["roe", "净资产收益率", "净资产回报"],
@@ -299,7 +299,7 @@
       "note": "本次仅接 Tushare roe_ttm；本地财务指标不作为同口径兜底。"
     }
   },
-  {
+{
     "display_name": "#毛利率因子",
     "factor_key": "gpm_ttm",
     "intent_keywords": ["毛利率"],
@@ -319,7 +319,7 @@
       "note": "本次仅接 Tushare gpm_ttm；本地财务指标不作为同口径兜底。"
     }
   },
-  {
+{
     "display_name": "#净利率因子",
     "factor_key": "npm_ttm",
     "intent_keywords": ["净利率"],
@@ -339,7 +339,7 @@
       "note": "本次仅接 Tushare npm_ttm；本地财务指标不作为同口径兜底。"
     }
   },
-  {
+{
     "display_name": "#ROE改善",
     "factor_key": "delta_roe",
     "intent_keywords": ["roe改善", "roe变化", "盈利效率改善"],
@@ -359,7 +359,7 @@
       "note": "本次仅接 Tushare delta_roe；本地未接同口径同比变化计算。"
     }
   },
-  {
+{
     "display_name": "#营收增速",
     "factor_key": "yoy_revenue",
     "intent_keywords": ["营收增速", "收入同比"],
@@ -379,7 +379,7 @@
       "note": "本次仅接 Tushare yoy_revenue；本地财报同比不作为同口径兜底。"
     }
   },
-  {
+{
     "display_name": "#20日动量",
     "factor_key": "return_21d",
     "intent_keywords": ["动量", "20日涨跌", "21日涨跌"],
@@ -399,7 +399,7 @@
       "note": "本次仅接 Tushare return_21d；缺值时不临时自算，避免口径漂移。"
     }
   },
-  {
+{
     "display_name": "#振幅",
     "factor_key": "high_low_21d",
     "intent_keywords": ["振幅", "价格区间", "高低幅度"],
@@ -419,7 +419,7 @@
       "note": "本次仅接 Tushare high_low_21d；缺值时不临时自算，避免口径漂移。"
     }
   },
-  {
+{
     "display_name": "#主力净流入",
     "factor_key": "moneyflow_net",
     "intent_keywords": ["主力", "资金流向", "净流入"],
@@ -437,7 +437,7 @@
       "note": "fin-data moneyflow.net_mf_amount，单位万元；按交易日取最新及近10期，仅A股；无横截面分位。数值由 fin-data /factor/value 提供。"
     }
   },
-  {
+{
     "display_name": "#融资余额",
     "factor_key": "margin_balance",
     "intent_keywords": ["融资", "杠杆资金"],
@@ -455,7 +455,7 @@
       "note": "fin-data margin_detail.rzye，单位元；按交易日取最新及近10期，仅A股；无横截面分位。数值由 fin-data /factor/value 提供。"
     }
   },
-  {
+{
     "display_name": "#获利比例",
     "factor_key": "chip_winner_rate",
     "intent_keywords": ["获利盘", "套牢"],
@@ -473,7 +473,7 @@
       "note": "fin-data cyq_perf.winner_rate，单位%；按交易日取最新及近10期，仅A股；无横截面分位。数值由 fin-data /factor/value 提供。"
     }
   },
-  {
+{
     "display_name": "#股东户数",
     "factor_key": "holder_number",
     "intent_keywords": ["股东户数", "筹码集中"],
@@ -491,7 +491,7 @@
       "note": "fin-data stk_holdernumber.holder_num，单位户；以 ann_date 作为可用日期取近10期，仅A股；无横截面分位。数值由 fin-data /factor/value 提供。"
     }
   },
-  {
+{
     "display_name": "#一致预期",
     "factor_key": "analyst_consensus",
     "intent_keywords": ["一致预期", "机构预测"],
@@ -509,7 +509,7 @@
       "note": "fin-data report_rc.np，单位万元；当前自然年度Q4、每机构保留最新预测后取中位数，按研报日生成近10期，仅A股；无横截面分位。数值由 fin-data /factor/value 提供。"
     }
   },
-  {
+{
     "display_name": "#质押比例",
     "factor_key": "pledge_ratio",
     "intent_keywords": ["质押"],
@@ -527,7 +527,7 @@
       "note": "fin-data pledge_stat.pledge_ratio，单位%；按 end_date 取最新及近10期，仅A股；无横截面分位。数值由 fin-data /factor/value 提供。"
     }
   },
-  {
+{
     "display_name": "#MACD",
     "factor_key": "MACD",
     "intent_keywords": ["macd", "金叉", "死叉"],
@@ -547,7 +547,7 @@
       "note": "本次仅接 Tushare MACD；缺值时不临时自算，避免口径漂移。"
     }
   },
-  {
+{
     "display_name": "#20日均线",
     "factor_key": "ma_20d",
     "intent_keywords": ["20日均线", "二十日线"],
@@ -567,7 +567,7 @@
       "note": "本次仅接 Tushare ma_20d；缺值时不临时自算，避免口径漂移。"
     }
   },
-  {
+{
     "display_name": "#5日动量",
     "factor_key": "return_5d",
     "intent_keywords": ["5日", "五日涨跌", "短线"],
@@ -587,7 +587,7 @@
       "note": "本次仅接 Tushare return_5d；缺值时不临时自算，避免口径漂移。"
     }
   },
-  {
+{
     "display_name": "#现金流增速",
     "factor_key": "yoy_ocf",
     "intent_keywords": ["经营现金流", "现金流同比"],
@@ -607,7 +607,7 @@
       "note": "本次仅接 Tushare yoy_ocf；本地财报同比不作为同口径兜底。"
     }
   },
-  {
+{
     "display_name": "#现金流市值比",
     "factor_key": "ocf_to_market",
     "intent_keywords": ["现金流市值", "ocf市值"],
@@ -627,7 +627,7 @@
       "note": "本次仅接 Tushare ocf_to_market；本地未接经营现金流TTM/总市值的同口径截面排名。"
     }
   },
-  {
+{
     "display_name": "#5年盈利市值比",
     "factor_key": "etp5",
     "intent_keywords": ["5年盈利", "五年盈利", "长期盈利"],
@@ -647,7 +647,7 @@
       "note": "本次仅接 Tushare etp5；本地未维护1260交易日净利润与市值滚动均值的同口径计算。"
     }
   },
-  {
+{
     "display_name": "#ROE同比",
     "factor_key": "yoy_roe",
     "intent_keywords": ["roe同比", "净资产收益率同比", "roe增速"],
@@ -667,7 +667,7 @@
       "note": "本次仅接 Tushare yoy_roe；本地财务指标同比不作为同口径截面排名兜底。"
     }
   },
-  {
+{
     "display_name": "#ROA同比",
     "factor_key": "yoy_roa",
     "intent_keywords": ["roa同比", "总资产收益率同比", "roa增速"],
@@ -687,7 +687,7 @@
       "note": "本次仅接 Tushare yoy_roa；本地财务指标同比不作为同口径截面排名兜底。"
     }
   },
-  {
+{
     "display_name": "#42日动量",
     "factor_key": "return_42d",
     "intent_keywords": ["42日", "两月涨跌", "短线"],
@@ -707,7 +707,7 @@
       "note": "本次仅接 Tushare return_42d；缺值时不临时自算，避免口径漂移。"
     }
   },
-  {
+{
     "display_name": "#250日超额",
     "factor_key": "alpha_250d_000300",
     "intent_keywords": ["超额收益", "跑赢", "alpha"],
@@ -727,7 +727,7 @@
       "note": "本次仅接 Tushare alpha_250d_000300；本地未接相对沪深300的250日日频滚动回归。"
     }
   },
-  {
+{
     "display_name": "#资产负债率",
     "factor_key": "debt_asset_ratio",
     "intent_keywords": ["资产负债率", "负债"],
@@ -747,7 +747,7 @@
       "note": "本次仅接 Tushare debt_asset_ratio 预计算字段；本地财务指标不作为同口径兜底。"
     }
   },
-  {
+{
     "display_name": "#流动比率",
     "factor_key": "current_ratio",
     "intent_keywords": ["流动比率", "短期偿债"],
@@ -767,7 +767,7 @@
       "note": "本次仅接 Tushare current_ratio 预计算字段；本地财务指标不作为同口径兜底。"
     }
   },
-  {
+{
     "display_name": "#资产周转率",
     "factor_key": "asset_turnover",
     "intent_keywords": ["周转", "资产效率"],
@@ -787,7 +787,7 @@
       "note": "本次仅接 Tushare asset_turnover；本地未接营业收入TTM/总资产的同口径截面排名。"
     }
   },
-  {
+{
     "display_name": "#市值因子",
     "factor_key": "size",
     "intent_keywords": ["市值", "大盘股", "小盘股"],
@@ -805,6 +805,654 @@
       "supported": false,
       "calc_type": "unavailable",
       "note": "本次仅接 Tushare size；本地总市值不替代负对数后的官方因子值，避免混用口径。"
+    }
+  },
+{
+    "display_name": "#MACD DIF",
+    "factor_key": "pro_macd_dif",
+    "intent_keywords": ["MACD金叉", "MACD 金叉", "DIF快线"],
+    "description": "前复权 MACD 快线 DIF（stk_factor_pro.macd_dif_qfq）；金叉时常看 DIF 上穿 DEA。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#MACD金叉", "MACD 金叉", "MACD金叉", "DIF"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_macd_dif ← macd_dif_qfq；不要用目录 MACD 柱或 DEA 替代快线。"
+    }
+  },
+{
+    "display_name": "#MACD DEA",
+    "factor_key": "pro_macd_dea",
+    "intent_keywords": ["DEA信号线", "MACD信号线", "DEA慢线"],
+    "description": "前复权 MACD 慢线/信号线 DEA（stk_factor_pro.macd_dea_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#DEA", "DEA", "信号线"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_macd_dea ← macd_dea_qfq；不要用 DIF 或 MACD 柱替代信号线。"
+    }
+  },
+{
+    "display_name": "#MACD柱",
+    "factor_key": "pro_macd",
+    "intent_keywords": ["MACD柱", "红绿柱", "MACD柱状"],
+    "description": "前复权 MACD 柱=2×(DIF−DEA)（stk_factor_pro.macd_qfq），红绿柱表示动能。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#红绿柱", "MACD柱", "红绿柱"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_macd ← macd_qfq；与目录 Tushare MACD 字段口径不同，禁止混比。"
+    }
+  },
+{
+    "display_name": "#KDJ K",
+    "factor_key": "pro_kdj_k",
+    "intent_keywords": ["KDJ", "随机指标", "KDJ的K"],
+    "description": "前复权 KDJ 的 K 值（stk_factor_pro.kdj_k_qfq）；随机指标主线，常用于超买超卖。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#随机指标", "KDJ", "KDJ K值"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_kdj_k ← kdj_k_qfq；K/D/J 分列，不要互相替代。"
+    }
+  },
+{
+    "display_name": "#KDJ D",
+    "factor_key": "pro_kdj_d",
+    "intent_keywords": ["KDJ的D", "KDJ D值", "随机指标D"],
+    "description": "前复权 KDJ 的 D 值（stk_factor_pro.kdj_d_qfq），慢速确认线。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#KDJ D", "KDJ D值"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_kdj_d ← kdj_d_qfq；不要用 K 或 J 替代 D。"
+    }
+  },
+{
+    "display_name": "#KDJ J",
+    "factor_key": "pro_kdj",
+    "intent_keywords": ["KDJ的J", "KDJ J值", "随机指标J"],
+    "description": "前复权 KDJ 的 J 值（stk_factor_pro.kdj_qfq），更敏感的超买超卖摆动。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#KDJ J", "J值"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_kdj ← kdj_qfq（J 值）；不要用 K/D 替代。"
+    }
+  },
+{
+    "display_name": "#RSI6",
+    "factor_key": "pro_rsi_6",
+    "intent_keywords": ["RSI6", "6日RSI", "短期相对强弱"],
+    "description": "前复权 6 日 RSI（stk_factor_pro.rsi_qfq_6），短周期相对强弱。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#6日RSI", "RSI6"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_rsi_6 ← rsi_qfq_6；不替代目录 14 日 rsi，也不与 RSI12/24 混比。"
+    }
+  },
+{
+    "display_name": "#RSI12",
+    "factor_key": "pro_rsi_12",
+    "intent_keywords": ["RSI12", "12日RSI", "相对强弱"],
+    "description": "前复权 12 日 RSI（stk_factor_pro.rsi_qfq_12），常用相对强弱口径。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#12日RSI", "RSI12"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_rsi_12 ← rsi_qfq_12；不替代目录 14 日 rsi。"
+    }
+  },
+{
+    "display_name": "#RSI24",
+    "factor_key": "pro_rsi_24",
+    "intent_keywords": ["RSI24", "24日RSI", "长期相对强弱"],
+    "description": "前复权 24 日 RSI（stk_factor_pro.rsi_qfq_24），较长周期相对强弱。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#24日RSI", "RSI24"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_rsi_24 ← rsi_qfq_24；不替代目录 14 日 rsi。"
+    }
+  },
+{
+    "display_name": "#布林上轨",
+    "factor_key": "pro_boll_upper",
+    "intent_keywords": ["布林上轨", "上轨", "布林带上轨"],
+    "description": "前复权布林带上轨（stk_factor_pro.boll_upper_qfq），价格接近/突破上轨常视为超买或强势。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#布林带上轨", "布林上轨"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_boll_upper ← boll_upper_qfq；上/中/下轨分列。"
+    }
+  },
+{
+    "display_name": "#布林中轨",
+    "factor_key": "pro_boll_mid",
+    "intent_keywords": ["布林中轨", "中轨", "布林带"],
+    "description": "前复权布林带中轨（stk_factor_pro.boll_mid_qfq），一般为中轨均线。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#布林带", "布林中轨", "布林"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_boll_mid ← boll_mid_qfq；「布林/布林带」默认落到中轨。"
+    }
+  },
+{
+    "display_name": "#布林下轨",
+    "factor_key": "pro_boll_lower",
+    "intent_keywords": ["布林下轨", "下轨", "布林带下轨"],
+    "description": "前复权布林带下轨（stk_factor_pro.boll_lower_qfq），价格接近/跌破下轨常视为超卖或走弱。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#布林带下轨", "布林下轨"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_boll_lower ← boll_lower_qfq；上/中/下轨分列。"
+    }
+  },
+{
+    "display_name": "#5日前复权均线",
+    "factor_key": "pro_ma_5",
+    "intent_keywords": ["5日线", "五日线", "站上5日线"],
+    "description": "前复权 5 日简单移动平均（stk_factor_pro.ma_qfq_5）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#5日线", "5日线", "五日线"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_ma_5 ← ma_qfq_5；与 Tushare 收益动量 return_5d 不是同一口径。"
+    }
+  },
+{
+    "display_name": "#10日前复权均线",
+    "factor_key": "pro_ma_10",
+    "intent_keywords": ["10日线", "十日线", "站上10日线"],
+    "description": "前复权 10 日简单移动平均（stk_factor_pro.ma_qfq_10）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#10日线", "10日线"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_ma_10 ← ma_qfq_10。"
+    }
+  },
+{
+    "display_name": "#20日前复权均线",
+    "factor_key": "pro_ma_20",
+    "intent_keywords": ["站上20日线", "20日线", "跌破20日线", "站上均线"],
+    "description": "前复权 20 日简单移动平均（stk_factor_pro.ma_qfq_20）；「站上/跌破20日线」落到本因子。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#20日线", "站上20日线", "20日线"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_ma_20 ← ma_qfq_20；与目录 ma_20d 前复权口径不同，禁止混比。"
+    }
+  },
+{
+    "display_name": "#30日前复权均线",
+    "factor_key": "pro_ma_30",
+    "intent_keywords": ["月线", "30日线", "站上月线"],
+    "description": "前复权 30 日简单移动平均（stk_factor_pro.ma_qfq_30），口语常称月线。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#月线", "30日线", "月线"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_ma_30 ← ma_qfq_30。"
+    }
+  },
+{
+    "display_name": "#60日前复权均线",
+    "factor_key": "pro_ma_60",
+    "intent_keywords": ["60日线", "季线", "站上60日线"],
+    "description": "前复权 60 日简单移动平均（stk_factor_pro.ma_qfq_60）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#60日线", "60日线", "季线"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_ma_60 ← ma_qfq_60。"
+    }
+  },
+{
+    "display_name": "#250日前复权均线",
+    "factor_key": "pro_ma_250",
+    "intent_keywords": ["年线", "250日线", "站上年线"],
+    "description": "前复权 250 日简单移动平均（stk_factor_pro.ma_qfq_250），口语常称年线。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#年线", "年线", "250日线"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_ma_250 ← ma_qfq_250。"
+    }
+  },
+{
+    "display_name": "#CCI",
+    "factor_key": "pro_cci",
+    "intent_keywords": ["CCI", "顺势指标", "CCI指标"],
+    "description": "前复权顺势指标 CCI（stk_factor_pro.cci_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#顺势指标", "CCI"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_cci ← cci_qfq。"
+    }
+  },
+{
+    "display_name": "#威廉指标",
+    "factor_key": "pro_wr",
+    "intent_keywords": ["威廉指标", "WR指标", "威廉超买"],
+    "description": "前复权威廉指标 WR（stk_factor_pro.wr_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#WR", "威廉指标"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_wr ← wr_qfq；不要用目录 rsi 的超买超卖口径替代。"
+    }
+  },
+{
+    "display_name": "#BIAS1",
+    "factor_key": "pro_bias1",
+    "intent_keywords": ["乖离率", "BIAS1", "6日乖离"],
+    "description": "前复权 BIAS 乖离率 1（stk_factor_pro.bias1_qfq），短周期乖离。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#乖离率", "乖离率", "BIAS1"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_bias1 ← bias1_qfq；口语「乖离率」默认本因子。"
+    }
+  },
+{
+    "display_name": "#BIAS2",
+    "factor_key": "pro_bias2",
+    "intent_keywords": ["BIAS2", "12日乖离", "中期乖离率"],
+    "description": "前复权 BIAS 乖离率 2（stk_factor_pro.bias2_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#12日乖离", "BIAS2"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_bias2 ← bias2_qfq。"
+    }
+  },
+{
+    "display_name": "#BIAS3",
+    "factor_key": "pro_bias3",
+    "intent_keywords": ["BIAS3", "24日乖离", "长期乖离率"],
+    "description": "前复权 BIAS 乖离率 3（stk_factor_pro.bias3_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#24日乖离", "BIAS3"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_bias3 ← bias3_qfq。"
+    }
+  },
+{
+    "display_name": "#ATR",
+    "factor_key": "pro_atr",
+    "intent_keywords": ["真实波幅", "ATR", "ATR波幅"],
+    "description": "前复权真实波幅 ATR（stk_factor_pro.atr_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#真实波幅", "真实波幅"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_atr ← atr_qfq；与目录收益波动率 return_std_21d 口径不同。"
+    }
+  },
+{
+    "display_name": "#OBV",
+    "factor_key": "pro_obv",
+    "intent_keywords": ["能量潮", "OBV", "OBV能量潮"],
+    "description": "前复权能量潮 OBV（stk_factor_pro.obv_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#能量潮", "能量潮"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_obv ← obv_qfq。"
+    }
+  },
+{
+    "display_name": "#MFI",
+    "factor_key": "pro_mfi",
+    "intent_keywords": ["资金流量", "MFI", "资金流量指标"],
+    "description": "前复权资金流量指标 MFI（stk_factor_pro.mfi_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#资金流量", "MFI"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_mfi ← mfi_qfq；不是主力净流入 moneyflow_net。"
+    }
+  },
+{
+    "display_name": "#VR",
+    "factor_key": "pro_vr",
+    "intent_keywords": ["量比指标", "成交量比率", "VR指标"],
+    "description": "前复权容量比率/成交量比率 VR（stk_factor_pro.vr_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#量比指标", "成交量比率"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_vr ← vr_qfq；口语「量比」选股器请走 realtime/conditions。"
+    }
+  },
+{
+    "display_name": "#ADX",
+    "factor_key": "pro_dmi_adx",
+    "intent_keywords": ["趋向指标", "ADX", "DMI"],
+    "description": "前复权 DMI 趋向指标 ADX（stk_factor_pro.dmi_adx_qfq），衡量趋势强度。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#趋向指标", "ADX", "DMI"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_dmi_adx ← dmi_adx_qfq。"
+    }
+  },
+{
+    "display_name": "#PSY",
+    "factor_key": "pro_psy",
+    "intent_keywords": ["心理线", "PSY", "PSY心理线"],
+    "description": "前复权心理线 PSY（stk_factor_pro.psy_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#心理线", "心理线"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_psy ← psy_qfq。"
+    }
+  },
+{
+    "display_name": "#MTM",
+    "factor_key": "pro_mtm",
+    "intent_keywords": ["MTM动量", "动量指标", "MTM指标"],
+    "description": "前复权动量指标 MTM（stk_factor_pro.mtm_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#动量指标", "MTM"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_mtm ← mtm_qfq；裸「动量」仍指向收益动量因子族，避免抢词。"
+    }
+  },
+{
+    "display_name": "#ROC",
+    "factor_key": "pro_roc",
+    "intent_keywords": ["变动率", "ROC指标", "ROC变动率"],
+    "description": "前复权变动率 ROC（stk_factor_pro.roc_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#变动率", "变动率"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_roc ← roc_qfq。"
+    }
+  },
+{
+    "display_name": "#TRIX",
+    "factor_key": "pro_trix",
+    "intent_keywords": ["三重指数平滑", "TRIX", "TRIX指标"],
+    "description": "前复权三重指数平滑平均线 TRIX（stk_factor_pro.trix_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#三重指数平滑", "TRIX"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_trix ← trix_qfq。"
+    }
+  },
+{
+    "display_name": "#BBI",
+    "factor_key": "pro_bbi",
+    "intent_keywords": ["多空指数", "BBI", "BBI多空"],
+    "description": "前复权 BBI 多空指标（stk_factor_pro.bbi_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#多空指数", "多空指数"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_bbi ← bbi_qfq。"
+    }
+  },
+{
+    "display_name": "#AR人气",
+    "factor_key": "pro_brar_ar",
+    "intent_keywords": ["人气指标", "AR指标", "BRAR"],
+    "description": "前复权 BRAR 人气指标 AR（stk_factor_pro.brar_ar_qfq）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#人气指标", "人气指标"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_brar_ar ← brar_ar_qfq。"
+    }
+  },
+{
+    "display_name": "#连涨天数",
+    "factor_key": "pro_updays",
+    "intent_keywords": ["连涨天数", "连续上涨", "连涨"],
+    "description": "连涨天数（stk_factor_pro.updays，无复权变体）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#连涨", "连涨天数"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_updays ← updays（无 qfq 变体）。"
+    }
+  },
+{
+    "display_name": "#连跌天数",
+    "factor_key": "pro_downdays",
+    "intent_keywords": ["连跌天数", "连续下跌", "连跌"],
+    "description": "连跌天数（stk_factor_pro.downdays，无复权变体）。",
+    "source": "pro",
+    "sources": ["pro"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#连跌", "连跌天数"],
+    "as_of_note": "stk_factor_pro 前复权日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data pro_downdays ← downdays（无 qfq 变体）。"
     }
   }
 ]
