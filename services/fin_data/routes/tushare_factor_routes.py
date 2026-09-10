@@ -45,7 +45,7 @@ def factor_list(
         ),
     ),
 ):
-    """读取七天本地目录缓存；缺失/陈旧时全量刷新 factor_list。目录含 6 个本地计算因子（factor_type=Local，如 moneyflow_net 资金流），由 fin-data 直接计算提供（同 /factor/value）。含 Technical 技术指标（pro_*）。"""
+    """读取七天本地目录缓存；缺失/陈旧时全量刷新 factor_list。目录含 6 个本地计算因子（factor_type=Local，如 moneyflow_net 资金流），由 fin-data 直接计算提供（同 /factor/value）。含 Technical 技术指标（pro_*）。含 Event/Holder/Flow/Heat 事件因子（evt_*/act_*/flow_*/heat_*），由 fin-data 直接计算提供（同 /factor/value）。"""
     try:
         return _service.list_catalog(factor_type=factor_type, q=q, brief=bool(brief))
     except FactorError as exc:
@@ -69,6 +69,8 @@ def factor_value(
             "已收录且 factor_type=Local 的本地计算因子（如 moneyflow_net）"
             "由 fin-data 直接计算提供（同 /factor/value）；with_pct 对本地因子不支持。"
             "已收录且 factor_type=Technical 的 pro_* 技术指标来自 stk_factor_pro 前复权；"
+            "已收录且 factor_type 为 Event/Holder/Flow/Heat 的 evt_*/act_*/flow_*/heat_* "
+            "由 fin-data 直接计算提供（同 /factor/value）；"
             "全市场快照支持 with_pct。"
             "建议先调 /list?q=关键词&brief=1 查询合法名。"
             "与 ts_code 至少提供一个，否则 400 invalid_parameters。"

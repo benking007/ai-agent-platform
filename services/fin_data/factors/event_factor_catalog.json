@@ -1,0 +1,170 @@
+[
+  {
+    "factor_name": "evt_forecast_type",
+    "factor_type": "Event",
+    "factor_desc": "最新业绩预告类型编码。源 forecast.type；窗口=截至查询日最新一条公告；编码：预增2/略增1/续盈0.5/扭亏1.5/减亏0.75/略减-1/预减-2/增亏-2.5/首亏-3/续亏-4；无量纲。全市场=该公告日当日预告。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "evt_forecast_np_chg",
+    "factor_type": "Event",
+    "factor_desc": "最新业绩预告净利润变动幅度中值。源 forecast (p_change_min+p_change_max)/2；窗口=截至查询日最新一条；单位%。全市场=该公告日当日预告。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "evt_express_np_yoy",
+    "factor_type": "Event",
+    "factor_desc": "最新业绩快报净利润同比。源 express n_income/yoy_net_profit-1；窗口=截至查询日最新一条；单位%。全市场不可用（express 要求 ts_code）。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "act_holder_net_ratio_90d",
+    "factor_type": "Holder",
+    "factor_desc": "近90日股东净增持占流通比例。源 stk_holdertrade；IN 计正、DE 计负，对 change_ratio 求和；窗口=公告日近90自然日；单位%。无事件记0。全市场=同窗口扫描。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "act_repurchase_amt_90d",
+    "factor_type": "Holder",
+    "factor_desc": "近90日回购金额合计。源 repurchase.amount；窗口=公告日近90自然日；单位元。无事件记0。接口无 ts_code，按窗口拉取后过滤。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "act_repurchase_ratio_90d",
+    "factor_type": "Holder",
+    "factor_desc": "近90日回购金额/最新流通市值。源 repurchase.amount 与 daily_basic.circ_mv（万元）；窗口=90自然日；单位%。circ_mv 缺失则空。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "act_float_ratio_90d",
+    "factor_type": "Holder",
+    "factor_desc": "未来90日限售解禁比例合计。源 share_float.float_ratio；窗口=查询日起未来90自然日；单位%。无解禁记0。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "act_div_cash",
+    "factor_type": "Holder",
+    "factor_desc": "最新已实施每股税前分红。源 dividend.cash_div_tax，优先 div_proc=实施；窗口=截至查询日最新一条；单位元。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "act_div_yield",
+    "factor_type": "Holder",
+    "factor_desc": "股息率 TTM。源 daily_basic.dv_ttm；按交易日；单位%。全市场按日快照。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "flow_hk_ratio",
+    "factor_type": "Flow",
+    "factor_desc": "北向持股比例。源 hk_hold.ratio（exchange=SH/SZ）；港交所现为季频（非日频）；窗口=截至查询日最近季末；单位%。全市场=最近季末 SH+SZ 截面。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "flow_hk_ratio_chg_q",
+    "factor_type": "Flow",
+    "factor_desc": "北向持股比例较上季变化。源 hk_hold.ratio 本季减上季；单位百分点。5日变化因北向持股日频停更已改为季变化。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "flow_chip_conc",
+    "factor_type": "Flow",
+    "factor_desc": "筹码集中度 HHI。源 cyq_chips.percent，HHI=sum(percent^2)/100；窗口=查询日（回退至有数据）；0-100，越大越集中。全市场不可用（cyq_chips 要求 ts_code）。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "flow_mf_dc_net",
+    "factor_type": "Flow",
+    "factor_desc": "主力净额（东财 DC）。源 moneyflow_dc.net_amount；按交易日；单位万元。全市场按日快照（上游单次约6000条上限）。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "flow_mf_dc_net_rate",
+    "factor_type": "Flow",
+    "factor_desc": "主力净额占比（东财 DC）。源 moneyflow_dc.net_amount_rate；按交易日；单位%。全市场按日快照（上游单次约6000条上限）。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "flow_mf_ths_net",
+    "factor_type": "Flow",
+    "factor_desc": "主力净额（同花顺）。源 moneyflow_ths.net_amount；按交易日；单位万元。全市场按日快照。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "flow_mf_ths_d5",
+    "factor_type": "Flow",
+    "factor_desc": "近5日主力净额（同花顺）。源 moneyflow_ths.net_d5_amount；按交易日；单位万元。全市场按日快照。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "flow_block_amt_20d",
+    "factor_type": "Flow",
+    "factor_desc": "近20日大宗成交额合计。源 block_trade.amount；窗口=近20自然日；单位元。无成交记0。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "flow_top_net",
+    "factor_type": "Flow",
+    "factor_desc": "当日龙虎榜净买入额。源 top_list.net_amount；未上榜记0；单位元。全市场=该日上榜股票。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "heat_surv_cnt_90d",
+    "factor_type": "Heat",
+    "factor_desc": "近90天机构调研次数。源 stk_surv，按 surv_date 去重计数；窗口=近90自然日。全市场不可用（单次约100-400条，90日全市场扫描覆盖不全）。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "heat_ths_rank",
+    "factor_type": "Heat",
+    "factor_desc": "同花顺热股排名。源 ths_hot.rank，market=热股；窗口=查询日（未更新则回退）；未上榜为空。全市场=当日热股榜（约100只）。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "heat_ths_hot",
+    "factor_type": "Heat",
+    "factor_desc": "同花顺热度值。源 ths_hot.hot，market=热股；窗口=查询日（未更新则回退）；未上榜为空。全市场=当日热股榜（约100只）。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "heat_limit_up_cnt_20d",
+    "factor_type": "Heat",
+    "factor_desc": "近20日涨停次数。源 limit_list_d，limit=U 计数；窗口=近20自然日。无涨停记0。全市场=同窗口。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "heat_auction_amt",
+    "factor_type": "Heat",
+    "factor_desc": "开盘集合竞价成交额。源 stk_auction.amount；按交易日；单位元。全市场按日快照。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "heat_auction_prem",
+    "factor_type": "Heat",
+    "factor_desc": "开盘集合竞价溢价。源 stk_auction (price/pre_close-1)*100；按交易日；单位%。全市场按日快照。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  }
+]

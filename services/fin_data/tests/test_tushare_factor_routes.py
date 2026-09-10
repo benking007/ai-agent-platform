@@ -17,11 +17,13 @@ from factors.service import (
     FactorCacheStore,
     FactorCatalog,
     TushareFactorService,
+    load_event_factor_catalog,
     load_pro_factor_catalog,
 )
 from routes import tushare_factor_routes
 
 PRO_COUNT = len(load_pro_factor_catalog())
+EVENT_COUNT = len(load_event_factor_catalog())
 
 LOCAL_FACTOR_NAMES = {
     "moneyflow_net",
@@ -469,9 +471,10 @@ def test_list_default_keeps_full_items(tmp_path):
     response = client.get("/api/v1/tushare/factor/list")
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 9 + PRO_COUNT
+    assert payload["count"] == 9 + PRO_COUNT + EVENT_COUNT
     assert payload["local_count"] == 6
     assert payload["pro_count"] == PRO_COUNT
+    assert payload["event_count"] == EVENT_COUNT
     assert {item["factor_name"] for item in payload["items"]} >= {
         "pegh5",
         "MACD",
@@ -486,9 +489,10 @@ def test_list_brief_omits_factor_desc(tmp_path):
     response = client.get("/api/v1/tushare/factor/list", params={"brief": 1})
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 9 + PRO_COUNT
+    assert payload["count"] == 9 + PRO_COUNT + EVENT_COUNT
     assert payload["local_count"] == 6
     assert payload["pro_count"] == PRO_COUNT
+    assert payload["event_count"] == EVENT_COUNT
     assert LOCAL_FACTOR_NAMES.issubset(
         {item["factor_name"] for item in payload["items"]}
     )
@@ -564,6 +568,8 @@ def test_value_openapi_documents_four_constraints(tmp_path):
     assert "factor_type=Local" in factor_name
     assert "moneyflow_net" in factor_name
     assert "直接计算" in factor_name
+    assert "Event" in factor_name
+    assert "evt_" in factor_name
     assert "with_pct" in factor_name
     assert "至少提供一个" in params["ts_code"]["description"]
     assert "互斥" in params["trade_date"]["description"]
@@ -578,6 +584,8 @@ def test_value_openapi_documents_four_constraints(tmp_path):
     assert "同 /factor/value" in list_desc
     assert "Technical" in list_desc
     assert "pro_*" in list_desc
+    assert "Event" in list_desc
+    assert "evt_*" in list_desc
 
 
 def _make_production_merge_client(tmp_path: Path) -> TestClient:
@@ -600,9 +608,10 @@ def test_list_merges_local_catalog_count_232_to_238(tmp_path):
     response = client.get("/api/v1/tushare/factor/list")
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 238 + PRO_COUNT
+    assert payload["count"] == 238 + PRO_COUNT + EVENT_COUNT
     assert payload["local_count"] == 6
     assert payload["pro_count"] == PRO_COUNT
+    assert payload["event_count"] == EVENT_COUNT
     local_items = [
         item for item in payload["items"] if item.get("factor_type") == "Local"
     ]
@@ -625,9 +634,10 @@ def test_list_brief_includes_local_entries(tmp_path):
     response = client.get("/api/v1/tushare/factor/list", params={"brief": 1})
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 238 + PRO_COUNT
+    assert payload["count"] == 238 + PRO_COUNT + EVENT_COUNT
     assert payload["local_count"] == 6
     assert payload["pro_count"] == PRO_COUNT
+    assert payload["event_count"] == EVENT_COUNT
     names = {item["factor_name"] for item in payload["items"]}
     assert LOCAL_FACTOR_NAMES.issubset(names)
     for item in payload["items"]:
