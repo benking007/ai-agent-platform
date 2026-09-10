@@ -1,0 +1,44 @@
+[
+  {
+    "factor_name": "moneyflow_net",
+    "factor_type": "Local",
+    "factor_desc": "主力净流入（资金流）。fin-data moneyflow.net_mf_amount，单位万元；按交易日取最新及近10期，仅A股；无横截面分位。本地计算因子（myfund 侧计算）：数值请通过 myfund 的 factor_screen / factor_insight 工具获取，本端点 /value 不提供",
+    "enabled": true,
+    "serving": "myfund-local"
+  },
+  {
+    "factor_name": "margin_balance",
+    "factor_type": "Local",
+    "factor_desc": "融资余额。fin-data margin_detail.rzye，单位元；按交易日取最新及近10期，仅A股；无横截面分位。本地计算因子（myfund 侧计算）：数值请通过 myfund 的 factor_screen / factor_insight 工具获取，本端点 /value 不提供",
+    "enabled": true,
+    "serving": "myfund-local"
+  },
+  {
+    "factor_name": "chip_winner_rate",
+    "factor_type": "Local",
+    "factor_desc": "获利比例。fin-data cyq_perf.winner_rate，单位%；按交易日取最新及近10期，仅A股；无横截面分位。本地计算因子（myfund 侧计算）：数值请通过 myfund 的 factor_screen / factor_insight 工具获取，本端点 /value 不提供",
+    "enabled": true,
+    "serving": "myfund-local"
+  },
+  {
+    "factor_name": "holder_number",
+    "factor_type": "Local",
+    "factor_desc": "股东户数。fin-data stk_holdernumber.holder_num，单位户；以 ann_date 作为可用日期取近10期，仅A股；无横截面分位。本地计算因子（myfund 侧计算）：数值请通过 myfund 的 factor_screen / factor_insight 工具获取，本端点 /value 不提供",
+    "enabled": true,
+    "serving": "myfund-local"
+  },
+  {
+    "factor_name": "analyst_consensus",
+    "factor_type": "Local",
+    "factor_desc": "一致预期。fin-data report_rc.np，单位万元；当前自然年度Q4、每机构保留最新预测后取中位数，按研报日生成近10期，仅A股；无横截面分位。本地计算因子（myfund 侧计算）：数值请通过 myfund 的 factor_screen / factor_insight 工具获取，本端点 /value 不提供",
+    "enabled": true,
+    "serving": "myfund-local"
+  },
+  {
+    "factor_name": "pledge_ratio",
+    "factor_type": "Local",
+    "factor_desc": "质押比例。fin-data pledge_stat.pledge_ratio，单位%；按 end_date 取最新及近10期，仅A股；无横截面分位。本地计算因子（myfund 侧计算）：数值请通过 myfund 的 factor_screen / factor_insight 工具获取，本端点 /value 不提供",
+    "enabled": true,
+    "serving": "myfund-local"
+  }
+]

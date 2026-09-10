@@ -16,6 +16,18 @@ from core.db_connection import get_connection
 from factors.service import FactorCacheStore, FactorCatalog, TushareFactorService
 from routes import tushare_factor_routes
 
+LOCAL_FACTOR_NAMES = {
+    "moneyflow_net",
+    "margin_balance",
+    "chip_winner_rate",
+    "holder_number",
+    "analyst_consensus",
+    "pledge_ratio",
+}
+PRODUCTION_TUSHARE_CATALOG = (
+    Path(__file__).resolve().parents[1] / "factors" / "tushare_factor_catalog.json"
+)
+
 CATALOG_ITEMS = [
     {
         "factor_name": "pegh5",
@@ -450,11 +462,13 @@ def test_list_default_keeps_full_items(tmp_path):
     response = client.get("/api/v1/tushare/factor/list")
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 3
+    assert payload["count"] == 9
+    assert payload["local_count"] == 6
     assert {item["factor_name"] for item in payload["items"]} == {
         "pegh5",
         "MACD",
         "vol_20d",
+        *LOCAL_FACTOR_NAMES,
     }
     assert all("factor_desc" in item for item in payload["items"])
 
@@ -464,7 +478,11 @@ def test_list_brief_omits_factor_desc(tmp_path):
     response = client.get("/api/v1/tushare/factor/list", params={"brief": 1})
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 3
+    assert payload["count"] == 9
+    assert payload["local_count"] == 6
+    assert LOCAL_FACTOR_NAMES.issubset(
+        {item["factor_name"] for item in payload["items"]}
+    )
     for item in payload["items"]:
         assert set(item) == {"factor_name", "factor_type", "enabled"}
 
@@ -476,7 +494,10 @@ def test_list_q_matches_name_type_and_chinese_desc(tmp_path):
     assert [item["factor_name"] for item in by_name.json()["items"]] == ["MACD"]
 
     by_type = client.get("/api/v1/tushare/factor/list", params={"q": "value"})
-    assert [item["factor_name"] for item in by_type.json()["items"]] == ["pegh5"]
+    by_type_names = [item["factor_name"] for item in by_type.json()["items"]]
+    assert "pegh5" in by_type_names
+    # 本地条目 desc 含「本端点 /value 不提供」，q=value 也会命中。
+    assert LOCAL_FACTOR_NAMES.issubset(set(by_type_names))
 
     by_momentum = client.get("/api/v1/tushare/factor/list", params={"q": "动量"})
     assert [item["factor_name"] for item in by_momentum.json()["items"]] == ["MACD"]
@@ -524,6 +545,111 @@ def test_value_openapi_documents_four_constraints(tmp_path):
     factor_name = params["factor_name"]["description"]
     assert "unknown_factor" in factor_name
     assert "/list" in factor_name
+    assert "ma_250" in factor_name
+    assert "不要猜测 moneyflow_net" not in factor_name
+    assert "local_factor_not_served" in factor_name
+    assert "factor_type=Local" in factor_name
+    assert "moneyflow_net" in factor_name
+    assert "factor_screen" in factor_name
+    assert "factor_insight" in factor_name
     assert "至少提供一个" in params["ts_code"]["description"]
     assert "互斥" in params["trade_date"]["description"]
     assert "全市场快照" in params["with_pct"]["description"]
+
+    list_spec = spec["paths"]["/api/v1/tushare/factor/list"]["get"]
+    list_desc = list_spec.get("description") or list_spec.get("summary") or ""
+    assert "factor_type=Local" in list_desc
+    assert "moneyflow_net" in list_desc
+    assert "/factor/value 不提供" in list_desc
+    assert "myfund" in list_desc
+
+
+def _make_production_merge_client(tmp_path: Path) -> TestClient:
+    catalog_path = tmp_path / "catalog.json"
+    catalog_path.write_bytes(PRODUCTION_TUSHARE_CATALOG.read_bytes())
+    service = TushareFactorService(
+        FactorCatalog(catalog_path, call_fn=lambda *_args, **_kwargs: []),
+        FactorCacheStore(str(tmp_path / "factor-cache.db")),
+        call_fn=lambda *_args, **_kwargs: [],
+        sleep_fn=lambda _seconds: None,
+    )
+    tushare_factor_routes._service = service
+    app = FastAPI()
+    app.include_router(tushare_factor_routes.router)
+    return TestClient(app)
+
+
+def test_list_merges_local_catalog_count_232_to_238(tmp_path):
+    client = _make_production_merge_client(tmp_path)
+    response = client.get("/api/v1/tushare/factor/list")
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["count"] == 238
+    assert payload["local_count"] == 6
+    local_items = [
+        item for item in payload["items"] if item.get("factor_type") == "Local"
+    ]
+    assert {item["factor_name"] for item in local_items} == LOCAL_FACTOR_NAMES
+    assert all(item.get("serving") == "myfund-local" for item in local_items)
+
+
+def test_list_q_moneyflow_hits_local_moneyflow_net(tmp_path):
+    client = _make_production_merge_client(tmp_path)
+    response = client.get("/api/v1/tushare/factor/list", params={"q": "资金流"})
+    payload = response.json()
+    assert response.status_code == 200
+    names = [item["factor_name"] for item in payload["items"]]
+    assert "moneyflow_net" in names
+    assert payload["local_count"] >= 1
+
+
+def test_list_brief_includes_local_entries(tmp_path):
+    client = _make_production_merge_client(tmp_path)
+    response = client.get("/api/v1/tushare/factor/list", params={"brief": 1})
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["count"] == 238
+    assert payload["local_count"] == 6
+    names = {item["factor_name"] for item in payload["items"]}
+    assert LOCAL_FACTOR_NAMES.issubset(names)
+    for item in payload["items"]:
+        assert set(item) == {"factor_name", "factor_type", "enabled"}
+
+
+def test_list_factor_type_local_exact_filter(tmp_path):
+    client = _make_production_merge_client(tmp_path)
+    response = client.get(
+        "/api/v1/tushare/factor/list", params={"factor_type": "Local"}
+    )
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["count"] == 6
+    assert payload["local_count"] == 6
+    assert {item["factor_name"] for item in payload["items"]} == LOCAL_FACTOR_NAMES
+    assert all(item["factor_type"] == "Local" for item in payload["items"])
+
+
+def test_value_rejects_local_factor_not_served(tmp_path):
+    calls = []
+
+    def fake_call(*args, **kwargs):
+        calls.append((args, kwargs))
+        return []
+
+    client, _, _ = _make_client(tmp_path, fake_call)
+    response = client.get(
+        "/api/v1/tushare/factor/value",
+        params={"factor_name": "moneyflow_net", "trade_date": "20260909"},
+    )
+    assert response.status_code == 400
+    body = response.json()
+    assert body["code"] == "local_factor_not_served"
+    assert "myfund" in body["message"]
+    assert calls == []
+
+    folded = client.get(
+        "/api/v1/tushare/factor/value",
+        params={"factor_name": "MoneyFlow_Net", "trade_date": "20260909"},
+    )
+    assert folded.status_code == 400
+    assert folded.json()["code"] == "local_factor_not_served"

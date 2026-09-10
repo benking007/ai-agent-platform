@@ -45,7 +45,7 @@ def factor_list(
         ),
     ),
 ):
-    """读取七天本地目录缓存；缺失/陈旧时全量刷新 factor_list。"""
+    """读取七天本地目录缓存；缺失/陈旧时全量刷新 factor_list。目录含 6 个本地计算因子（factor_type=Local，如 moneyflow_net 资金流），其数值由 myfund 工具提供，/factor/value 不提供。"""
     try:
         return _service.list_catalog(factor_type=factor_type, q=q, brief=bool(brief))
     except FactorError as exc:
@@ -65,7 +65,9 @@ def factor_value(
         None,
         description=(
             "因子名，必须来自 GET /api/v1/tushare/factor/list 目录（大小写不敏感）。"
-            "未收录返回 404 unknown_factor（不要猜测 moneyflow_net / ma_250 等未收录名）。"
+            "未收录返回 404 unknown_factor（不要猜测 ma_250 等未收录名）。"
+            "已收录但 factor_type=Local 的本地计算因子（如 moneyflow_net）"
+            "返回 400 local_factor_not_served，数值请用 myfund 的 factor_screen / factor_insight 工具。"
             "建议先调 /list?q=关键词&brief=1 查询合法名。"
             "与 ts_code 至少提供一个，否则 400 invalid_parameters。"
         ),

@@ -21,10 +21,20 @@ from core.db_config import is_mysql
 from core.db_connection import get_connection
 
 FACTOR_CATALOG_PATH = Path(__file__).resolve().parent / "tushare_factor_catalog.json"
+LOCAL_FACTOR_CATALOG_PATH = (
+    Path(__file__).resolve().parent / "local_factor_catalog.json"
+)
+LOCAL_FACTOR_NOT_SERVED_MESSAGE = (
+    "该因子为本地计算因子（myfund 侧计算），/factor/value 不提供数值；"
+    "请通过 myfund 的 factor_screen / factor_insight 工具使用。"
+)
 CATALOG_MAX_AGE_SECONDS = 7 * 24 * 3600
 TUSHARE_MAX_ROWS = 6000
 TUSHARE_TS_CODE_BATCH = 2000
 MAX_RATE_LIMIT_RETRIES = 3
+
+_local_catalog_lock = threading.Lock()
+_local_catalog_cache: tuple[float, list[dict[str, Any]]] | None = None
 
 _FACTOR_COLUMNS = ("factor_name", "ts_code", "trade_date", "factor_value")
 _RATE_LIMIT_MARKERS = (
@@ -58,6 +68,78 @@ class TushareRateLimitError(FactorError):
 def _is_rate_limit_error(exc: BaseException) -> bool:
     message = str(exc).lower()
     return any(marker in message for marker in _RATE_LIMIT_MARKERS)
+
+
+def _normalise_local_catalog_item(raw: dict[str, Any]) -> dict[str, Any] | None:
+    name = str(raw.get("factor_name") or "").strip()
+    if not name:
+        return None
+    item: dict[str, Any] = {
+        "factor_name": name,
+        "factor_type": str(raw.get("factor_type") or "").strip(),
+        "factor_desc": str(raw.get("factor_desc") or ""),
+        "enabled": bool(raw.get("enabled", True)),
+    }
+    serving = raw.get("serving")
+    if serving is not None and str(serving).strip():
+        item["serving"] = str(serving).strip()
+    return item
+
+
+def load_local_factor_catalog(
+    path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """读取本地计算因子目录；文件缺失或格式错误时返回空列表，不抛错。"""
+    catalog_path = Path(path) if path is not None else LOCAL_FACTOR_CATALOG_PATH
+    try:
+        mtime = catalog_path.stat().st_mtime
+    except OSError:
+        return []
+
+    global _local_catalog_cache
+    use_cache = path is None
+    with _local_catalog_lock:
+        if use_cache and _local_catalog_cache is not None:
+            cached_mtime, cached_items = _local_catalog_cache
+            if cached_mtime == mtime:
+                return [dict(item) for item in cached_items]
+        try:
+            payload = json.loads(catalog_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            items: list[dict[str, Any]] = []
+        else:
+            if not isinstance(payload, list):
+                items = []
+            else:
+                items = []
+                for raw in payload:
+                    if not isinstance(raw, dict):
+                        continue
+                    item = _normalise_local_catalog_item(raw)
+                    if item is not None:
+                        items.append(item)
+        if use_cache:
+            _local_catalog_cache = (mtime, items)
+        return [dict(item) for item in items]
+
+
+def lookup_local_factor(factor_name: str) -> dict[str, Any] | None:
+    wanted = factor_name.strip()
+    if not wanted:
+        return None
+    items = load_local_factor_catalog()
+    exact = {item["factor_name"]: item for item in items}
+    item = exact.get(wanted)
+    if item is not None:
+        return item
+    folded = {item["factor_name"].casefold(): item for item in items}
+    return folded.get(wanted.casefold())
+
+
+def _is_local_catalog_item(item: dict[str, Any]) -> bool:
+    if item.get("serving") == "myfund-local":
+        return True
+    return item.get("factor_type", "").casefold() == "local"
 
 
 def _records(value: Any) -> list[dict[str, Any]]:
@@ -250,6 +332,12 @@ class FactorCatalog:
 
     def resolve_factor_name(self, factor_name: str) -> str:
         wanted = factor_name.strip()
+        if wanted and lookup_local_factor(wanted) is not None:
+            raise FactorError(
+                "local_factor_not_served",
+                LOCAL_FACTOR_NOT_SERVED_MESSAGE,
+                status_code=400,
+            )
         snapshot = self.read_local()
         exact = {item["factor_name"]: item for item in snapshot.items}
         item = exact.get(wanted)
@@ -595,8 +683,13 @@ class TushareFactorService:
         q: str | None = None,
         brief: bool = False,
     ) -> dict[str, Any]:
-        snapshot = self.catalog.load(factor_type=factor_type)
-        items = snapshot.items
+        snapshot = self.catalog.load()
+        items = [*snapshot.items, *load_local_factor_catalog()]
+        if factor_type:
+            wanted_type = factor_type.casefold()
+            items = [
+                item for item in items if item["factor_type"].casefold() == wanted_type
+            ]
         needle = (q or "").strip().casefold()
         if needle:
             items = [
@@ -606,6 +699,7 @@ class TushareFactorService:
                 or needle in item["factor_type"].casefold()
                 or needle in item["factor_desc"].casefold()
             ]
+        local_count = sum(1 for item in items if _is_local_catalog_item(item))
         if brief:
             items = [
                 {
@@ -620,6 +714,7 @@ class TushareFactorService:
             "cached": not snapshot.refreshed,
             "as_of": snapshot.synced_at,
             "count": len(items),
+            "local_count": local_count,
             "items": items,
         }
 
