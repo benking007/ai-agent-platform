@@ -79,7 +79,7 @@ curl -s -o /dev/null -w "%{http_code}" https://myfund.work/
 
 ## 8. 存储引擎：MySQL 生产 / SQLite 回滚
 
-生产默认 `DB_ENGINE=mysql`，库名 `myfund`（阿里云 RDS MySQL 8.0.28）。**生产 DB 凭据不在 `.env`**：已移入 `/etc/myfund-prod.env`（`chmod 600`，仅 root 可读），由 systemd `EnvironmentFile` 注入（在 `.env` 之后覆盖同名键）。服务账号为 `myfund@%`（仅 SELECT/INSERT/UPDATE/DELETE/CREATE，**无 DROP/ALTER/TRUNCATE**）。凭据禁止写入源码 / 日志 / 报告 / 文档。双引擎设计与本地测试方案见 `docs/myfund-architecture.md` §4 / §7；上线切换记录见 `docs/myfund-mysql-migration.md`。
+生产默认 `DB_ENGINE=mysql`，库名 `myfund`（腾讯云 TDSQL MySQL 8.0.30 @192.168.0.9；2026-08-31 自阿里云 RDS 迁移）。**生产 DB 凭据不在 `.env`**：已移入 `/etc/myfund-prod.env`（`chmod 600`，仅 root 可读），由 systemd `EnvironmentFile` 注入（在 `.env` 之后覆盖同名键）。服务账号为 `myfund@%`（2026-09-10 实测授予 SELECT/INSERT/UPDATE/DELETE/CREATE/ALTER/INDEX/REFERENCES/CREATE VIEW，**无 DROP/TRUNCATE**；`init_db` 的新列自愈因此可实际生效，但生产 schema 变更仍按下方流程走 DBA 通道并留存记录）。凭据禁止写入源码 / 日志 / 报告 / 文档。双引擎设计与本地测试方案见 `docs/myfund-architecture.md` §4 / §7；上线切换记录见 `docs/myfund-mysql-migration.md`。
 
 8010 由 **systemd** `myfund.service` 托管（`Restart=always`）。代码改动后 `systemctl restart myfund.service`。不要 `kill`，不要用 bgjob / nohup 再拉起第二个 uvicorn，否则会和 systemd 抢端口。
 
@@ -128,8 +128,8 @@ DB_ENGINE=sqlite DB_PATH=/tmp/myfund-rollback-smoke.db MYFUND_ALLOW_DEV_SECRET=1
 
 - **新表**：代码在 `app/schema_mysql.py`（MySQL DDL）与 `app/db.py`（SQLite DDL）各加一段
   `CREATE TABLE IF NOT EXISTS ...`，并加入 `MYSQL_TABLES` 清单。生产库的新表由
-  **`scripts/migrate_schema.py` 以 DBA（root）账号**建，服务启动的 `init_db` 在
-  myfund 权限下建不动（会日志告警但不崩，见下）。
+  **`scripts/migrate_schema.py` 以 DBA（root）账号**建（留存操作记录），服务启动的 `init_db` 在
+  myfund 现有权限下通常可自愈生效（2026-09-10 实测），被拒时只日志告警不崩（见下）。
 - **新列 / 改列**：在 `app/db.py` 的 `_migrate_mysql` 的 `extras` 字典补条目
   （与现有列声明风格一致），然后执行迁移脚本补列。
 - **数据迁移**（非纯 DDL）：沿用 `scripts/migrate_*.py` 惯例写专用脚本，用 DBA 账号跑。

@@ -1,6 +1,8 @@
 -- Close the screen_badcase review loop: category, owner, fix version,
 -- regression sample, verified state, and call_id for _fin_get/handler dedupe.
 -- MySQL 8 / MariaDB compatible. Skip any ADD COLUMN that already exists (1060).
+-- 执行记录（2026-09-10）：ADD COLUMN 段无需再执行——6 列已入生产库（myfund 重启自愈，
+-- 列定义与本文件一致）；CHECK 约束段已由 DBA(root) 通道执行并验证（新枚举可插入、非法值被拒）。
 
 ALTER TABLE screen_badcase
     ADD COLUMN fail_category VARCHAR(32) NOT NULL DEFAULT 'upstream';
