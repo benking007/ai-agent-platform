@@ -104,7 +104,7 @@ class AutomationConfigTests(unittest.TestCase):
         self.assertEqual(defaults.token_budget_input, 400_000)
         self.assertEqual(defaults.child_timeout_soft, 150)
         self.assertEqual(defaults.child_timeout_hard, 180)
-        self.assertEqual(defaults.child_max_rounds, 12)
+        self.assertEqual(defaults.child_max_rounds, 18)
         self.assertEqual(defaults.cache_discount_percent, 50)
         self.assertEqual(defaults.compress_threshold_chars, 80_000)
         self.assertEqual(defaults.tool_result_file_threshold_chars, 2_000)

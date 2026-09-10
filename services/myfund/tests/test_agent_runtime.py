@@ -1426,7 +1426,7 @@ class TestAgentEventShape(unittest.TestCase):
         try:
             with (
                 patch.object(llm, "_load_model", return_value=row),
-                patch.object(llm, "_new_client", side_effect=lambda: TransportClient()),
+                patch.object(llm._pool, "_factory", side_effect=lambda: TransportClient()),
             ):
                 first = run_agent_sync(
                     "flash", "第一次", role="executor", tools_allowlist=[]
@@ -1496,7 +1496,7 @@ class TestAgentEventShape(unittest.TestCase):
         try:
             with (
                 patch.object(llm, "_load_model", return_value=row),
-                patch.object(llm, "_new_client", side_effect=lambda: TransportClient()),
+                patch.object(llm._pool, "_factory", side_effect=lambda: TransportClient()),
             ):
                 t = threading.Thread(target=worker)
                 t.start()

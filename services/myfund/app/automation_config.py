@@ -193,7 +193,7 @@ class AutomationEngineConfig:
             child_timeout_hard=180.0,
             final_reserve_sec=90.0,
             child_count=2,
-            child_max_rounds=12,
+            child_max_rounds=18,
             llm_timeout_fallback_sec=max(
                 1.0, float(config.AUTOMATION_LLM_TIMEOUT_FALLBACK_SEC)
             ),

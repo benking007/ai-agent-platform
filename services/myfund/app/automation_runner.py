@@ -833,6 +833,8 @@ def invoke_agent(
     elif role_key == "automation_parent":
         iter_limit = max(1, min(6, int(max_iter or 3)))
     retry_attempts = max(1, int(engine_config.retry_attempts))
+    if (context or {}).get("_parent_supplement_token_budget"):
+        retry_attempts = 1
     allowlist = tools_allowlist
     if allowlist is None and role_key == "executor":
         allowlist = [*AUTOMATION_PROMPT_FETCH_TOOLS, "dispatch_subagent"]

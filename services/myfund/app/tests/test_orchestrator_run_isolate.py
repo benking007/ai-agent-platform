@@ -292,6 +292,33 @@ class RunIsolationTests(unittest.TestCase):
 
 
 class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_max_iter_without_evidence_keeps_zero_coverage(self):
+        response = {"content": "继续核验", "finish_reason": "max_iter", "tool_calls": None,
+                    "usage": {"input_tokens": 1, "output_tokens": 1}}
+        with patch("app.agent_runtime.chat_completion", new=AsyncMock(return_value=response)), patch(
+            "app.points.get_balance", return_value=100
+        ):
+            result = await run_agent("flash", "核验价格", role="automation_child", max_iter=4,
+                                     tools_allowlist=[], context={
+                                         "_run_workspace": str(self.child),
+                                         "_automation_assignment": _assignment(),
+                                     })
+        payload = json.loads(result.answer)
+        self.assertEqual(payload["coverage"]["score"], 0)
+        self.assertEqual(payload["coverage"]["missing_dimensions"], ["price"])
+        self.assertIn("child_max_rounds=4", payload["errors"][0]["message"])
+
+    async def test_invalid_result_json_retains_contract_error_message(self):
+        response = {"content": "{invalid-json", "finish_reason": "stop", "tool_calls": None,
+                    "usage": {"input_tokens": 1, "output_tokens": 1}}
+        with patch("app.agent_runtime.chat_completion", new=AsyncMock(return_value=response)), patch(
+            "app.points.get_balance", return_value=100
+        ):
+            result = await run_agent("flash", "核验价格", role="automation_child", max_iter=4,
+                                     tools_allowlist=[], context={"_run_workspace": str(self.child)})
+        self.assertEqual(result.finish_reason, "child_json_contract")
+        self.assertIn("未产出合法 result.json", result.error)
+
     async def asyncSetUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.root_patch = patch.object(config, "ARTIFACTS_ROOT", Path(self.temp.name))
@@ -459,7 +486,7 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
             "_soft_deadline_monotonic": time.monotonic() + 5,
             "_hard_deadline_monotonic": time.monotonic() + 10,
             "_automation_assignment": _assignment(),
-            "_automation_config": {"child_max_rounds": 12},
+            "_automation_config": {"child_max_rounds": 18},
             "_child_token_budget": {
                 "input_tokens": 100,
                 "output_tokens": 50,
@@ -494,6 +521,8 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(result.answer)
         self.assertEqual(payload["status"], "partial")
         self.assertEqual(payload["errors"][-1]["code"], "CHILD_TOKEN_BUDGET_REACHED")
+        self.assertLessEqual(result.usage["input_tokens"], 100)
+        self.assertLessEqual(result.usage["output_tokens"], 50)
 
     async def test_configured_evidence_budget_returns_nonempty_retryable_result(self):
         calls = {"value": 0}
@@ -544,6 +573,9 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(result.answer)
         self.assertEqual(payload["status"], "partial")
         self.assertGreater(len(payload["facts"]), 0)
+        self.assertIn("child_max_rounds=4", payload["errors"][0]["message"])
+        self.assertIn("已用 4 轮", payload["errors"][0]["message"])
+        self.assertNotIn("未产出合法 result.json", payload["errors"][0]["message"])
         self.assertTrue(payload["gaps"][0]["retryable"])
         self.assertIn("已保留现有工具材料", payload["summary"])
         checkpoint = json.loads(
@@ -564,6 +596,7 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
         large_tool_result = json.dumps(
             {
                 "source": "/api/v1/test/kline",
+                "dimension": "price",
                 "symbol": "300308",
                 "count": 180,
                 "items": [
@@ -664,6 +697,12 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
             {"price", "news"},
         )
         self.assertEqual(persisted["errors"][0]["code"], "MAX_ITER_INCOMPLETE")
+        self.assertGreater(persisted["coverage"]["score"], 0)
+        self.assertEqual(persisted["coverage"]["covered_dimensions"], ["price"])
+        self.assertEqual(persisted["coverage"]["missing_dimensions"], ["news"])
+        for gap in persisted["gaps"]:
+            self.assertNotIn("未产出合法 result.json", gap["description"])
+            self.assertIn("child_max_rounds=4", gap["description"])
 
     async def test_child_evidence_budget_scales_with_child_max_rounds(self):
         calls = {"value": 0}

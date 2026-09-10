@@ -108,6 +108,12 @@ def _handle(name: str) -> JobHandle:
 
 
 class OrchestratedAnalysisGuideTests(unittest.TestCase):
+    def test_child_prompt_states_actual_round_budget_and_final_reserve(self):
+        prompt = _child_research_prompt("核验价格", {"required_dimensions": ["价格"]}, max_rounds=7)
+        self.assertIn("最多 7 轮工具调用", prompt)
+        self.assertIn("预留至少 2 轮", prompt)
+        self.assertIn("FINAL 正文 + 合法 result.json", prompt)
+
     def test_child_loop_budget_scales_with_research_depth(self):
         assignment = {"required_dimensions": ["价格", "基本面", "估值", "风险"]}
 

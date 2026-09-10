@@ -1273,6 +1273,7 @@ def record_child_checkpoint(
             "tool": str(item.get("tool") or "unknown")[:128],
             "path": str(item.get("path") or "")[:500],
             "preview": str(item.get("preview") or "")[:500],
+            "dimensions": [str(value)[:240] for value in item.get("dimensions", [])[:64]],
         }
         for index, item in enumerate(evidence[-32:], 1)
         if isinstance(item, dict) and str(item.get("path") or "").strip()

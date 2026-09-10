@@ -339,7 +339,11 @@ def _child_research_prompt(
             "acknowledgement": "无需复述任务；直接执行，并在最终消息返回完整合法 JSON。",
         },
         legacy_prompt=legacy_prompt,
-        fixed_contract=runtime_assignment + result_contract,
+        fixed_contract=runtime_assignment + result_contract + (
+            f"\n最多 {max_rounds} 轮工具调用，请预留至少 2 轮用于收尾："
+            "FINAL 正文 + 合法 result.json。若证据已足够应尽早收尾，"
+            "不要在轮次耗尽时才发现。"
+        ),
     )
 
 

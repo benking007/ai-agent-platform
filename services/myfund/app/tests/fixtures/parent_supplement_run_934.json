@@ -1,0 +1,145 @@
+{
+  "source": "run 934 / task 76; manifest.json, round_01_gate.json, finalization.json",
+  "config": {
+    "token_budget_input": 400000,
+    "token_budget_output": 24000,
+    "final_reserve_sec": 90.0,
+    "wall_timeout_sec": 800.0,
+    "orchestrator_rounds": 1,
+    "child_count": 2,
+    "cache_discount_percent": 50
+  },
+  "started_at": "2026-09-10T12:44:15+00:00",
+  "gate_checked_at": "2026-09-10T12:45:01+00:00",
+  "deadline_at": "2026-09-10T12:57:35+00:00",
+  "budget": {
+    "limit": {
+      "input_tokens": 400000,
+      "output_tokens": 24000
+    },
+    "actual": {
+      "input_tokens": 314684,
+      "output_tokens": 15575
+    },
+    "reported_actual": {
+      "input_tokens": 538684,
+      "cached_input_tokens": 448000,
+      "output_tokens": 15575
+    },
+    "cache_discount_percent": 50,
+    "last_cache_hit_ratio": 0.22429087723140947,
+    "reserved": {
+      "input_tokens": 0,
+      "output_tokens": 0
+    },
+    "final_reserve": {
+      "input_tokens": 60000,
+      "output_tokens": 6144
+    },
+    "fallback_reserve": {
+      "input_tokens": 20000,
+      "output_tokens": 4096
+    },
+    "work_cap": {
+      "input_tokens": 320000,
+      "output_tokens": 13760
+    },
+    "overrun": false,
+    "reservation_misses": 1
+  },
+  "plan_usage": {
+    "input_tokens": 2288,
+    "output_tokens": 662,
+    "cached_input_tokens": 256,
+    "prompt_cache_miss_tokens": 0,
+    "calls": 1
+  },
+  "child_usage": {
+    "child_01": {
+      "input_tokens": 202213,
+      "output_tokens": 6549,
+      "cached_input_tokens": 161280,
+      "prompt_cache_miss_tokens": 0,
+      "calls": 1
+    },
+    "child_02": {
+      "input_tokens": 185048,
+      "output_tokens": 6549,
+      "cached_input_tokens": 147584,
+      "prompt_cache_miss_tokens": 0,
+      "calls": 1
+    }
+  },
+  "terminal_counts": {
+    "cancelled": 0,
+    "failed": 0,
+    "partial": 2,
+    "success": 0,
+    "timeout": 0
+  },
+  "gaps": [
+    {
+      "gap_id": "initial:D 定价因子与历史参照",
+      "description": "子代理达到迭代上限(child_max_rounds=12)仍未完成，已用 12 轮（工具调用 11 轮）；已触及维度：无；缺失维度：D 定价因子与历史参照, G 异动解释",
+      "severity": "blocking",
+      "retryable": true,
+      "dimension": "D 定价因子与历史参照",
+      "dimension_id": "dim:1c7df55ffb4a801f",
+      "binding": "dimension_id",
+      "unbound_gap": false,
+      "required": false
+    },
+    {
+      "gap_id": "initial:D 定价因子与历史参照:2",
+      "description": "子代理达到迭代上限(child_max_rounds=12)仍未完成，已用 12 轮（工具调用 11 轮）；已触及维度：无；缺失维度：D 定价因子与历史参照, G 异动解释",
+      "severity": "blocking",
+      "retryable": true,
+      "dimension": "G 异动解释",
+      "dimension_id": "dim:ded3e86175508c17",
+      "binding": "dimension_id",
+      "unbound_gap": false,
+      "required": false
+    },
+    {
+      "gap_id": "gap:067d84c8424d",
+      "description": "子代理达到迭代上限(child_max_rounds=12)仍未完成，已用 12 轮（工具调用 11 轮）；已触及维度：无；缺失维度：D 定价因子与历史参照, G 异动解释",
+      "severity": "blocking",
+      "retryable": true,
+      "required": true,
+      "dimension": "D 定价因子与历史参照",
+      "dimension_id": "dim:1c7df55ffb4a801f",
+      "binding": "dimension_id"
+    },
+    {
+      "gap_id": "gap:b58f40ef14ca",
+      "description": "子代理达到迭代上限(child_max_rounds=12)仍未完成，已用 12 轮（工具调用 11 轮）；已触及维度：无；缺失维度：D 定价因子与历史参照, G 异动解释",
+      "severity": "blocking",
+      "retryable": true,
+      "required": true,
+      "dimension": "G 异动解释",
+      "dimension_id": "dim:ded3e86175508c17",
+      "binding": "dimension_id"
+    },
+    {
+      "gap_id": "initial:L 产品与买入决策",
+      "description": "子代理达到迭代上限(child_max_rounds=12)仍未完成，已用 12 轮（工具调用 11 轮）；已触及维度：无；缺失维度：L 产品与买入决策",
+      "severity": "blocking",
+      "retryable": true,
+      "dimension": "L 产品与买入决策",
+      "dimension_id": "dim:b6fb2c37578befb4",
+      "binding": "dimension_id",
+      "unbound_gap": false,
+      "required": false
+    },
+    {
+      "gap_id": "gap:74dd5f1853d5",
+      "description": "子代理达到迭代上限(child_max_rounds=12)仍未完成，已用 12 轮（工具调用 11 轮）；已触及维度：无；缺失维度：L 产品与买入决策",
+      "severity": "blocking",
+      "retryable": true,
+      "required": true,
+      "dimension": "L 产品与买入决策",
+      "dimension_id": "dim:b6fb2c37578befb4",
+      "binding": "dimension_id"
+    }
+  ]
+}

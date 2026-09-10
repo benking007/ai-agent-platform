@@ -1284,6 +1284,9 @@ async def run_child(
             )
             runtime_contract = (
                 "你是自动化研究子 Agent。只能完成下列 assignment；兄弟目录不可见。"
+                f"最多 {int(config.child_max_rounds)} 轮工具调用，请预留至少 2 轮用于收尾："
+                "FINAL 正文 + 合法 result.json。若证据已足够应尽早收尾，"
+                "不要在轮次耗尽时才发现。"
                 "请输出 orchestrator-design.md §5.1 的 result.json 单个 JSON 对象。"
                 "所有数字 fact 必须带 as_of、evidence_path、evidence_locator；缺数据写 gaps，禁止编造。\n\n"
                 "assignment：\n"
@@ -1814,6 +1817,9 @@ async def orchestrate_async(
         fallback_output_reserve=FALLBACK_OUTPUT_RESERVE_TOKENS,
         cache_discount_percent=int(config.cache_discount_percent),
     )
+    from .automation_parent_supplement import reserve_parent_capacity
+
+    parent_capacity = reserve_parent_capacity(budget)
     from .subagent_dispatch import bind_subagent_dispatch_state
 
     bind_subagent_dispatch_state(ctx, budget=budget, usage_ledger=usage)
@@ -2233,6 +2239,10 @@ async def orchestrate_async(
             usable_results.extend(recovered_gate.get("usable_results") or [])
             unresolved_gaps.extend(recovered_gate.get("unresolved_gaps") or [])
             conflicts.extend(recovered_gate.get("conflicts") or [])
+    # Release the regular recovery hold only once all planning/children/verdict
+    # work has settled. This is not usage and never borrows report reserves.
+    if parent_capacity is not None:
+        budget.commit(parent_capacity, {})
     # An explicit run cancellation remains a master terminal condition. Child
     # failure/empty output is not: after all rounds it falls through to the
     # deterministic partial-report finalizer, even with zero accepted facts.
@@ -2330,6 +2340,12 @@ async def orchestrate_async(
         budget=budget,
     )
     report = str(finalized.get("report") or "")
+    parent_supplement = finalized.get("parent_supplement") or {}
+    if parent_supplement.get("resolved_dimensions"):
+        unresolved_gaps = list(finalized.get("unresolved_gaps") or [])
+        if not unresolved_gaps and not conflicts:
+            final_action = "accept"
+            final_reason = "主代理已补充核验阻断缺口"
     from .subagent_dispatch import subagent_dispatch_snapshot
 
     specialist_dispatch = subagent_dispatch_snapshot(ctx)
@@ -2370,13 +2386,24 @@ async def orchestrate_async(
                 }
             )
     try:
+        quality_results = list(usable_results)
+        parent_facts = (finalized.get("parent_supplement") or {}).get("facts") or []
+        if parent_facts:
+            quality_results.append(
+                {
+                    "origin": "automation_parent",
+                    "status": "partial",
+                    "facts": parent_facts,
+                    "_child_root": str(root),
+                }
+            )
         quality = _record_advisory_report_quality(
             root=root,
             report=report,
             task_goal=str(prompt),
             required_dimensions=required_dimensions,
             output_contract=output_contract,
-            usable_results=usable_results,
+            usable_results=quality_results,
             unresolved_gaps=unresolved_gaps,
             finalization_method=finalized.get("method"),
             quality_config=config,
@@ -2412,6 +2439,8 @@ async def orchestrate_async(
             "action": final_action,
             "method": finalized.get("method"),
             "supplement_tools": finalized.get("supplement_tools") or [],
+            "report_tools": finalized.get("report_tools") or [],
+            "parent_supplement": parent_supplement,
             "warning": warning,
             "errors": finalized.get("errors") or [],
             "unresolved_gaps": unresolved_gaps,
@@ -2438,6 +2467,7 @@ async def orchestrate_async(
                 "usage_by_model": usage_snapshot["by_model"],
                 "final_action": final_action if report else "fail",
                 "finalization_path": "derived/orchestration/finalization.json",
+                "supplement_tools": finalized.get("supplement_tools") or [],
                 "cancel": {
                     "requested": bool(run_cancel.is_set() or stop_dispatch.is_set()),
                     "reason": final_reason

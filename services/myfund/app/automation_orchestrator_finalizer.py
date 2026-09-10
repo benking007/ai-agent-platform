@@ -94,6 +94,7 @@ def _report_harness_materials(
                 "child_id",
                 "subtask_id",
                 "objective",
+                "origin",
                 "status",
                 "coverage",
                 "facts",
@@ -1217,6 +1218,100 @@ async def force_finalize(
         final_validation_policy["report_quality"]["dimension_limit"]
     )
     artifact_type = str((output_contract or {}).get("artifact_type") or "report")
+    from .automation_parent_supplement import supplement_parent
+
+    report_tools = [
+        tool
+        for tool in automation_parent_tools_for(automation_config.get("tool_groups"))
+        if tool != "dispatch_subagent"
+    ]
+    supplement = await supplement_parent(
+        invoke=invoke,
+        invoke_agent=invoke_agent,
+        context=context,
+        tools=report_tools,
+        gaps=unresolved_gaps,
+        conflicts=conflicts,
+        goal=original_task_goal,
+        deadline=deadline_monotonic,
+        budget=budget,
+        usage=usage,
+        user_id=user_id,
+        run_files=_trusted_fallback_file_entries(run_root),
+    )
+    resolved = set(supplement["resolved_dimensions"])
+    unresolved_gaps = [gap for gap in unresolved_gaps if gap.get("dimension") not in resolved]
+    if supplement["facts"]:
+        usable_results = [
+            *usable_results,
+            {
+                "status": "partial" if unresolved_gaps else "success",
+                "objective": "主代理补充核验",
+                "origin": "automation_parent",
+                "facts": supplement["facts"],
+                "coverage": {"covered_dimensions": sorted(resolved)},
+                "_child_root": str(context.get("_run_workspace") or ""),
+            },
+        ]
+    supplement_tools = list(supplement["tool_names"])
+    report_tools_used: list[str] = []
+
+    def append_supplement(report: str) -> str:
+        section = supplement["section"]
+        if not section or not report:
+            return report
+        if section in report:
+            return report
+        if artifact_type == "structured":
+            try:
+                payload = json.loads(report)
+                if not isinstance(payload, dict):
+                    return report
+                payload["parent_supplement"] = section
+                return json.dumps(payload, ensure_ascii=False)
+            except ValueError:
+                return report
+        if artifact_type == "table":
+            return (
+                report
+                + "\n主代理补充证据 | "
+                + section.replace("|", "｜").replace("\n", " ")
+            )
+        if artifact_type == "rule_output":
+            return report + "；" + section.replace("\n", " ")
+        # A distiller may already have rendered some facts. Do not append them
+        # a second time; keep the complete audit in finalization.json.
+        new_lines = [
+            line
+            for line in section.splitlines()
+            if line.startswith("- ") and line not in report
+        ]
+        return (
+            report + "\n\n## 主代理补充证据\n\n" + "\n".join(new_lines)
+            if new_lines
+            else report
+        )
+
+    def with_supplement(report: str) -> str:
+        combined = append_supplement(report)
+        # Optional evidence presentation cannot invalidate an otherwise valid
+        # artifact and force a later emergency path. Full facts stay in audit.
+        if publishable(report) and not publishable(combined):
+            supplement["diagnostic"]["section_omitted_reason"] = "artifact_validation"
+            return report
+        return combined
+
+    def finish(report: str, method: str, errors: list[str]) -> dict:
+        return {
+            "report": report,
+            "method": method,
+            "errors": errors,
+            "supplement_tools": supplement_tools,
+            "report_tools": report_tools_used,
+            "parent_supplement": supplement,
+            "unresolved_gaps": list(unresolved_gaps),
+        }
+
     accepted_materials, evidence_dictionary = report_harness_materials(
         usable_results,
         run_root=run_root,
@@ -1235,6 +1330,7 @@ async def force_finalize(
                 ),
                 limit=dimension_limit,
             )
+            if dimension not in resolved
         }
     )[:dimension_limit]
     safe_report_instructions = _string_list(
@@ -1267,6 +1363,11 @@ async def force_finalize(
         "required_dimensions": required_dimension_values[:dimension_limit],
         "required_dimensions_truncation": required_dimension_truncation,
         "accepted_child_materials": accepted_materials,
+        "parent_supplement": {
+            "facts": supplement["facts"],
+            "section": supplement["section"],
+            "skip_reason": supplement["skip_reason"],
+        },
         "evidence_dictionary": evidence_dictionary,
         "run_file_dictionary": run_file_dictionary,
         "missing_dimensions": missing_dimensions,
@@ -1304,12 +1405,6 @@ async def force_finalize(
             stage="finalize",
             fixed_prefix=AUTOMATION_PARENT_SYNTHESIS_PROMPT,
         )
-    report_tools = automation_parent_tools_for(
-        context.get("_automation_config", {}).get("tool_groups")
-        if isinstance(context.get("_automation_config"), Mapping)
-        else None
-    )
-
     def publishable(value: str) -> bool:
         return _is_valid_report(
             value,
@@ -1326,14 +1421,11 @@ async def force_finalize(
         }
         if run_root:
             kwargs["run_root"] = run_root
-        return emergency_report(
-            usable_results,
-            unresolved_gaps,
-            conflicts,
-            **kwargs,
+        return with_supplement(
+            emergency_report(usable_results, unresolved_gaps, conflicts, **kwargs)
         )
 
-    errors: list[str] = []
+    errors: list[str] = list(supplement["errors"])
     if invoke is not None and time.monotonic() < deadline_monotonic:
         call_context = dict(context)
         call_context["_parent_run_workspace"] = str(context.get("_run_workspace") or "")
@@ -1363,6 +1455,11 @@ async def force_finalize(
             usage.add(
                 response.get("usage"), stage="synthesis", model=response.get("model")
             )
+            report_tools_used[:] = list(
+                dict.fromkeys(
+                    report_tools_used + _string_list(response.get("tool_names"), limit=64)
+                )
+            )
             if budget is not None:
                 budget.commit(reservation, response.get("usage"))
                 committed = True
@@ -1371,15 +1468,9 @@ async def force_finalize(
                 output_contract=output_contract,
                 validation_policy=artifact_validation_policy,
             )
+            answer = with_supplement(answer)
             if response.get("ok") and publishable(answer):
-                return {
-                    "report": answer,
-                    "method": "harness_llm",
-                    "errors": errors,
-                    "supplement_tools": _string_list(
-                        response.get("tool_names"), limit=64
-                    ),
-                }
+                return finish(answer, "harness_llm", errors)
             errors.append(str(response.get("error") or "invalid harness report")[:500])
         except Exception as exc:  # noqa: BLE001 - continue to distill/emergency
             if budget is not None and reservation is not None and not committed:
@@ -1425,13 +1516,9 @@ async def force_finalize(
                     output_contract=output_contract,
                     validation_policy=artifact_validation_policy,
                 )
+                answer = with_supplement(answer)
                 if response.get("ok") and publishable(answer):
-                    return {
-                        "report": answer,
-                        "method": "distill",
-                        "errors": errors,
-                        "supplement_tools": [],
-                    }
+                    return finish(answer, "distill", errors)
                 errors.append(
                     str(response.get("error") or "invalid distill report")[:500]
                 )
@@ -1445,17 +1532,8 @@ async def force_finalize(
         output_contract=output_contract,
         validation_policy=artifact_validation_policy,
     ):
-        return {
-            "report": emergency,
-            "method": "emergency",
-            "errors": errors,
-            "supplement_tools": [],
-        }
-    return {
-        "report": "",
-        "method": "failed",
-        "errors": errors + ["emergency report failed final gate"],
-    }
+        return finish(emergency, "emergency", errors)
+    return finish("", "failed", errors + ["emergency report failed final gate"])
 
 
 def _record_advisory_report_quality(
