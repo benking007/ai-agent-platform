@@ -123,6 +123,9 @@ from .fin_data_catalog import (
     data_index_search_text as _data_index_search_text,
 )
 from .fin_data_catalog import (
+    endpoint_key_parameters as _fin_data_endpoint_key_parameters,
+)
+from .fin_data_catalog import (
     endpoint_policy_error as _fin_data_endpoint_policy_error,
 )
 from .fin_data_catalog import (
@@ -2105,6 +2108,60 @@ async def _h_read_skill(args: dict) -> str:
     return content[: SKILL_BODY_MAX_CHARS - len(note)] + note
 
 
+def _fin_data_param_contract_error(
+    path: str, params: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Local required-parameter check against catalog declarations; no rewrite."""
+    declared = _fin_data_endpoint_key_parameters(path)
+    if not declared:
+        return None
+    given = set(params)
+    missing = [
+        str(item.get("name"))
+        for item in declared
+        if isinstance(item, Mapping)
+        and item.get("required") is True
+        and item.get("name")
+        and str(item.get("name")) not in given
+    ]
+    if not missing:
+        return None
+    labels = []
+    for item in declared:
+        if not isinstance(item, Mapping):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        labels.append(f"{name}(必填)" if item.get("required") is True else name)
+    missing_text = "、".join(missing)
+    declared_text = "/".join(labels)
+    aliases: list[str] = []
+    missing_set = set(missing)
+    if "ts_code" in missing_set and ("symbol" in given or "code" in given):
+        aliases.append(
+            "该端点（tushare 系）用 ts_code，带市场后缀"
+            "（如 600150.SH / 002155.SZ / 00700.HK / 001302.OF）"
+        )
+    if "symbols" in missing_set and ("symbol" in given or "codes" in given):
+        aliases.append("本端点用 symbols（复数，如 sh000001,sz000426）")
+    if "code" in missing_set and "ts_code" in given:
+        aliases.append("本端点用 code（纯裸码，如 600519）")
+    hint_prefix = " ".join(aliases)
+    hint = (
+        f"{hint_prefix} 请修正参数，不要原样重试。"
+        if hint_prefix
+        else "请修正参数，不要原样重试。"
+    )
+    return {
+        "ok": False,
+        "error": "fin_data_param_contract",
+        "status": 400,
+        "message": f"端点 {path} 缺少必填参数 {missing_text}；端点参数：{declared_text}",
+        "hint": hint,
+    }
+
+
 async def _h_fin_data_query(args: dict) -> str:
     path = _str(args, "path")
     if not path:
@@ -2132,6 +2189,9 @@ async def _h_fin_data_query(args: dict) -> str:
     )
     if policy_error:
         return _fin_data_structured_error_text(policy_error)
+    contract = _fin_data_param_contract_error(path, parsed)
+    if contract is not None:
+        return _fin_data_structured_error_text(contract)
     try:
         data = await _fin_get(path, parsed)
     except HTTPException as exc:

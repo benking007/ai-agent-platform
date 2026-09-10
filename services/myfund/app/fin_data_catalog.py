@@ -770,6 +770,25 @@ def endpoint_record(
     return None
 
 
+def endpoint_key_parameters(
+    path: str, *, catalog_path: Path | None = None
+) -> list[dict[str, Any]] | None:
+    """Return declared key_parameters for an exact catalog path, or None."""
+    if "{" in path:
+        return None
+    catalog = load_catalog(catalog_path=catalog_path)
+    for entry in catalog.get("query_endpoints") or []:
+        if not isinstance(entry, Mapping) or entry.get("path") != path:
+            continue
+        declared = entry.get("key_parameters")
+        if not isinstance(declared, list) or not declared:
+            return None
+        return [
+            dict(item) for item in declared if isinstance(item, Mapping)
+        ] or None
+    return None
+
+
 def _invalid_template_parameter(path: str, catalog: Mapping[str, Any]) -> bool:
     for template in catalog.get("paths") or {}:
         if "{" not in template:

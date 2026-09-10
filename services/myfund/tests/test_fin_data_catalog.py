@@ -29,6 +29,7 @@ from app.fin_data_catalog import (
     catalog_runtime_metadata,
     catalog_text,
     data_index_search_payload,
+    endpoint_key_parameters,
     endpoint_policy_error,
     endpoint_record,
     load_catalog,
@@ -799,6 +800,51 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         }
 
         self.assertIsNone(at._compact_kline_response("/api/v1/macro/query", fake, {}))
+
+    async def test_fina_indicator_symbol_is_local_param_contract_error(self):
+        path = "/api/v1/tushare/fina/indicator"
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            text = await invoke_tool(
+                "fin_data_query",
+                {"path": path, "params": {"symbol": "600150"}},
+            )
+        mocked.assert_not_awaited()
+        payload = json.loads(text)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"], "fin_data_param_contract")
+        self.assertEqual(payload["status"], 400)
+        self.assertIn("ts_code", payload["hint"])
+
+    async def test_fina_indicator_ts_code_is_proxied(self):
+        path = "/api/v1/tushare/fina/indicator"
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            text = await invoke_tool(
+                "fin_data_query",
+                {"path": path, "params": {"ts_code": "600150.SH"}},
+            )
+        mocked.assert_awaited_once()
+        self.assertTrue(json.loads(text)["ok"])
+
+    async def test_empty_key_parameters_skips_contract_and_proxies(self):
+        path = "/api/v1/tushare/raw/st"
+        self.assertIsNone(endpoint_key_parameters(path))
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            text = await invoke_tool("fin_data_query", {"path": path})
+        mocked.assert_awaited_once()
+        self.assertTrue(json.loads(text)["ok"])
+
+    async def test_fina_indicator_empty_params_mentions_ts_code(self):
+        path = "/api/v1/tushare/fina/indicator"
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            text = await invoke_tool("fin_data_query", {"path": path, "params": {}})
+        mocked.assert_not_awaited()
+        payload = json.loads(text)
+        self.assertEqual(payload["error"], "fin_data_param_contract")
+        self.assertIn("ts_code", payload["message"])
 
 
 if __name__ == "__main__":
