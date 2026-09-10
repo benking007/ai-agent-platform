@@ -912,19 +912,45 @@ class TokenBudget:
         self._actual_output = 0
         self._overrun = False
         self._reservation_misses = 0
+        self._hard_limits = False
+        self._accounted_input = 0
+        self._accounted_output = 0
+        self._borrowed = [0, 0]
+        self._supplement_draws: dict[int, tuple[int, int]] = {}
+
+    def enable_hard_limits(self) -> None:
+        """Isolate each reservation; retain provider overruns in actual usage."""
+        with self._lock:
+            self._hard_limits = True
+
+    def supplement_allowance(self) -> dict[str, int]:
+        """Recovery may use regular plus at most half of fallback, never final."""
+        with self._lock:
+            cap = self._caps("supplement")
+            used = (self._accounted_input, self._accounted_output)
+            return {
+                key: max(
+                    0, cap[i] - used[i] - sum(r[i] for r in self._reserved.values())
+                )
+                for i, key in enumerate(("input_tokens", "output_tokens"))
+            }
 
     def _caps(self, tier: str) -> tuple[int, int]:
+        if tier == "supplement":
+            regular = self._caps("regular")
+            return (
+                regular[0] + self.fallback_input_reserve // 2,
+                regular[1] + self.fallback_output_reserve // 2,
+            )
         if tier == "fallback":
             return self.input_limit, self.output_limit
         if tier == "final":
             return (
-                self.input_limit - self.fallback_input_reserve,
-                self.output_limit - self.fallback_output_reserve,
+                self.input_limit - self.fallback_input_reserve + self._borrowed[0],
+                self.output_limit - self.fallback_output_reserve + self._borrowed[1],
             )
         return (
-            self.input_limit
-            - self.final_input_reserve
-            - self.fallback_input_reserve,
+            self.input_limit - self.final_input_reserve - self.fallback_input_reserve,
             self.output_limit
             - self.final_output_reserve
             - self.fallback_output_reserve,
@@ -937,16 +963,27 @@ class TokenBudget:
         *,
         final: bool = False,
         fallback: bool = False,
+        supplement: bool = False,
     ) -> int | None:
         """Reserve one budget layer.
 
         Regular work cannot borrow from either finalization layer.  Final
-        synthesis may use its own layer but not the fallback layer, while the
-        fallback distill call may use any remaining total capacity.
+        synthesis may use its own layer but not unborrowed fallback. Recovery
+        can borrow half of fallback; distill can use remaining total capacity.
+        Hard mode admits uncached input bounds and isolates settlement excess;
+        actual/reporting counters always retain all provider-reported usage.
         """
         input_need = max(0, int(input_tokens))
         output_need = max(0, int(output_tokens))
-        tier = "fallback" if fallback else "final" if final else "regular"
+        tier = (
+            "supplement"
+            if supplement
+            else "fallback"
+            if fallback
+            else "final"
+            if final
+            else "regular"
+        )
         with self._lock:
             reserved_input = sum(item[0] for item in self._reserved.values())
             reserved_output = sum(item[1] for item in self._reserved.values())
@@ -962,15 +999,45 @@ class TokenBudget:
                     / 100
                 )
             )
-            if self._actual_input + reserved_input + effective_need > input_cap:
+            if self._hard_limits or supplement:
+                effective_need = input_need
+            if self._accounted_input + reserved_input + effective_need > input_cap:
                 return None
-            if self._actual_output + reserved_output + output_need > output_cap:
+            if self._accounted_output + reserved_output + output_need > output_cap:
                 return None
             reservation = self._next_id
             self._next_id += 1
             # Keep in-flight reservations raw; commit releases them and bills
             # measured usage once. Never re-discount concurrent reservations.
             self._reserved[reservation] = (input_need, output_need, tier)
+            if supplement:
+                regular = self._caps("regular")
+                draw = (
+                    max(
+                        0,
+                        input_need
+                        - max(
+                            0,
+                            regular[0]
+                            - self._accounted_input
+                            - reserved_input
+                            + self._borrowed[0],
+                        ),
+                    ),
+                    max(
+                        0,
+                        output_need
+                        - max(
+                            0,
+                            regular[1]
+                            - self._accounted_output
+                            - reserved_output
+                            + self._borrowed[1],
+                        ),
+                    ),
+                )
+                self._supplement_draws[reservation] = draw
+                self._borrowed = [self._borrowed[i] + draw[i] for i in range(2)]
             return reservation
 
     def allocate_children(self, requested_children: int) -> dict[str, int]:
@@ -982,11 +1049,11 @@ class TokenBudget:
             input_cap, output_cap = self._caps("regular")
             return {
                 "input_tokens": max(
-                    0, input_cap - self._actual_input - reserved_input
+                    0, input_cap - self._accounted_input - reserved_input
                 )
                 // count,
                 "output_tokens": max(
-                    0, output_cap - self._actual_output - reserved_output
+                    0, output_cap - self._accounted_output - reserved_output
                 )
                 // count,
             }
@@ -1019,6 +1086,18 @@ class TokenBudget:
             self._reported_cached_input += cached_input
             self._actual_input += actual_input
             self._actual_output += actual_output
+            isolated = self._hard_limits or expected[2] == "supplement"
+            charged = (
+                min(actual_input, expected[0]) if isolated else actual_input,
+                min(actual_output, expected[1]) if isolated else actual_output,
+            )
+            self._accounted_input += charged[0]
+            self._accounted_output += charged[1]
+            draw = self._supplement_draws.pop(reservation, (0, 0))
+            for i in range(2):
+                if draw[i]:
+                    actual_draw = max(0, charged[i] - (expected[i] - draw[i]))
+                    self._borrowed[i] -= draw[i] - actual_draw
             if actual_input > expected[0] or actual_output > expected[1]:
                 self._reservation_misses += 1
             input_cap, output_cap = self._caps(expected[2])
@@ -1035,6 +1114,19 @@ class TokenBudget:
                 "actual": {
                     "input_tokens": self._actual_input,
                     "output_tokens": self._actual_output,
+                },
+                "hard_limits": self._hard_limits,
+                "accounted": {
+                    "input_tokens": self._accounted_input,
+                    "output_tokens": self._accounted_output,
+                },
+                "isolated_overrun": {
+                    "input_tokens": self._actual_input - self._accounted_input,
+                    "output_tokens": self._actual_output - self._accounted_output,
+                },
+                "supplement_fallback_borrowed": {
+                    "input_tokens": self._borrowed[0],
+                    "output_tokens": self._borrowed[1],
                 },
                 "reported_actual": {
                     "input_tokens": self._reported_input,

@@ -203,6 +203,7 @@ def render_supplement_section(facts, evidence):
 
 def reserve_parent_capacity(budget):
     """Protect regular recovery capacity before planning/children can spend it."""
+    budget.enable_hard_limits()
     allowance = budget.allocate_children(1)
     # Leave at least the same input and 4096 output for planning/children.
     if allowance["input_tokens"] < 60_000 or allowance["output_tokens"] < 8192:
@@ -225,7 +226,7 @@ async def supplement_parent(
     user_id,
     run_files=(),
 ):
-    """Use regular capacity only; never dispatch another child or research round."""
+    """Recover within regular or half-fallback capacity, without another child round."""
     result = {
         "tool_names": [],
         "evidence": [],
@@ -267,6 +268,19 @@ async def supplement_parent(
             "output_tokens": 4096,
         }
     )
+    regular_allowance = dict(allowance)
+    borrow_fallback = False
+    if budget and (
+        allowance["input_tokens"] < 20_000 or allowance["output_tokens"] < 1024
+    ):
+        recovery = budget.supplement_allowance()
+        if (
+            recovery != allowance
+            and recovery["input_tokens"] >= 6000
+            and recovery["output_tokens"] >= 1024
+        ):
+            allowance = recovery
+            borrow_fallback = True
     input_limit = min(80_000, allowance["input_tokens"])
     output_limit = min(4096, allowance["output_tokens"])
     diagnostic = result["diagnostic"]
@@ -277,6 +291,12 @@ async def supplement_parent(
         blocking_count=len(blocking),
         dimensions=list(dict.fromkeys(str(g.get("dimension") or "") for g in blocking)),
         allowance=dict(allowance),
+        regular_allowance=regular_allowance,
+        budget_tier="supplement" if borrow_fallback else "regular",
+        fallback_borrow_limit={
+            "input_tokens": budget.fallback_input_reserve // 2 if budget else 0,
+            "output_tokens": budget.fallback_output_reserve // 2 if budget else 0,
+        },
         input_limit=input_limit,
         output_limit=output_limit,
         tool_count=len(tools),
@@ -307,11 +327,15 @@ async def supplement_parent(
         return finish("deadline_too_close")
     if not tools:
         return finish("no_tools")
-    if input_limit < 20_000 or output_limit < 1024:
+    if input_limit < (6000 if borrow_fallback else 20_000) or output_limit < 1024:
         return finish("insufficient_regular_budget")
     if context.get("_cancel_event") and context["_cancel_event"].is_set():
         return finish("cancelled")
-    reservation = budget.reserve(input_limit, output_limit) if budget else 1
+    reservation = (
+        budget.reserve(input_limit, output_limit, supplement=borrow_fallback)
+        if budget
+        else 1
+    )
     if reservation is None:
         return finish("reservation_denied")
     stop_at = time.monotonic() + seconds

@@ -1559,6 +1559,11 @@ async def _call_parent(
     )
     if reservation is None:
         raise OrchestrationError(f"token budget exhausted before {stage}")
+    if budget:
+        call_context["_regular_token_budget"] = {
+            "input_tokens": max(20_000, len(prompt) // 4),
+            "output_tokens": output_reservation,
+        }
     try:
         response = await _invoke(
             invoke,

@@ -264,14 +264,16 @@ class ParentSupplementTests(unittest.TestCase):
         result = self.supplement(
             budget=original, gaps=fixture["gaps"], deadline=time.monotonic() + remaining
         )
-        self.assertEqual(result["skip_reason"], "insufficient_regular_budget")
+        self.assertTrue(result["diagnostic"]["invoked"])
+        self.assertEqual(result["diagnostic"]["budget_tier"], "supplement")
         self.assertEqual(
-            result["diagnostic"]["allowance"],
+            result["diagnostic"]["regular_allowance"],
             {"input_tokens": 85011, "output_tokens": 0},
         )
         self.assertEqual(result["diagnostic"]["seconds"], 45)
         self.assertEqual(result["diagnostic"]["blocking_count"], 6)
-        self.handler.assert_not_awaited()
+        self.handler.assert_awaited_once()
+        self.handler.reset_mock()
 
         repaired = new_budget()
         hold = reserve_parent_capacity(repaired)
@@ -459,7 +461,7 @@ class ParentSupplementTests(unittest.TestCase):
         )
         self.assertFalse(self.budget.snapshot()["overrun"])
 
-    def test_parent_skips_when_only_final_and_fallback_budget_remain(self):
+    def test_parent_borrows_half_fallback_when_regular_is_empty(self):
         self.budget = TokenBudget(
             40_000,
             8192,
@@ -469,8 +471,12 @@ class ParentSupplementTests(unittest.TestCase):
             fallback_output_reserve=4096,
         )
         result = self.finalize()
-        self.handler.assert_not_awaited()
-        self.assertEqual(result["supplement_tools"], [])
+        self.handler.assert_awaited_once()
+        self.assertEqual(result["supplement_tools"], ["agim_now"])
+        self.assertTrue(result["parent_supplement"]["diagnostic"]["invoked"])
+        self.assertEqual(
+            result["parent_supplement"]["diagnostic"]["input_limit"], 10_000
+        )
         self.assertFalse(self.budget.snapshot()["overrun"])
 
     def test_synthesis_and_distill_both_keep_parent_evidence_and_tool_audit(self):
@@ -603,14 +609,17 @@ class ParentSupplementTests(unittest.TestCase):
 
         async def child(assignment, round_no, child_no, **kwargs):
             children.append((round_no, child_no))
-            # Consume the entire child output allowance, as run 934 did.
+            # Exhaust both child allowances and report an in-flight overrun.
             allowance = kwargs["child_budget"]
             budget = kwargs["budget"]
             reservation = budget.reserve(**allowance)
             self.assertIsNotNone(reservation)
             budget.commit(
                 reservation,
-                {"input_tokens": 100, "output_tokens": allowance["output_tokens"]},
+                {
+                    "input_tokens": allowance["input_tokens"] + 1000,
+                    "output_tokens": allowance["output_tokens"] + 100,
+                },
             )
             dimension = assignment["required_dimensions"][0]
             result = self.fixture._result(

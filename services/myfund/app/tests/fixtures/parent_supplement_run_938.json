@@ -1,0 +1,345 @@
+{
+  "source_run": "/root/workspace/ai-agent-platform/services/myfund/data/workspaces/15/automation/76/938",
+  "config": {
+    "max_rounds": 100,
+    "wall_timeout_sec": 800.0,
+    "token_budget_input": 400000,
+    "token_budget_output": 24000,
+    "orchestrator_rounds": 1,
+    "child_timeout_soft": 150.0,
+    "child_timeout_hard": 180.0,
+    "final_reserve_sec": 90.0,
+    "child_count": 2,
+    "child_max_rounds": 18,
+    "llm_timeout_fallback_sec": 300.0,
+    "context_input_budget_chars": 300000,
+    "context_output_reserve_chars": 64000,
+    "context_hard_limit_chars": 1000000,
+    "compress_threshold_chars": 80000,
+    "tool_result_file_threshold_chars": 2000,
+    "cache_discount_percent": 50,
+    "retry_attempts": 3,
+    "stall_similarity": 0.9,
+    "feasibility_history_percentile": 0.75,
+    "feasibility_single_tokens_per_unit": 7500,
+    "feasibility_single_duration_ms_per_unit": 9000,
+    "feasibility_delegated_tokens_per_unit": 9000,
+    "feasibility_delegated_duration_ms_per_unit": 10000,
+    "feasibility_delegated_base_tokens": 12000,
+    "feasibility_delegated_base_duration_ms": 18000,
+    "feasibility_max_single_units": 8,
+    "quality_warn_below": 55,
+    "quality_observe_below": 65,
+    "quality_to_outcome": true,
+    "child_cap": 2,
+    "concurrency_cap": 2,
+    "wave_profile": {
+      "focused": {
+        "initial_child_count": 1,
+        "max_waves": 2,
+        "max_followup_children": 1
+      },
+      "comprehensive": {
+        "initial_child_count": 2,
+        "max_waves": 3,
+        "max_followup_children": 1
+      }
+    },
+    "news_request_stale_days": 0,
+    "default_model_alias": null,
+    "tool_groups": {
+      "run_workspace": true,
+      "skills_guides": true,
+      "general_data_web": true,
+      "market_quotes": true,
+      "financials": true,
+      "capital_flows": true,
+      "research_news": true,
+      "funds_etf": true,
+      "catalog_watchlist": true
+    },
+    "validation_contract": {
+      "schema_version": 1,
+      "child_result_limits": {
+        "facts": 128,
+        "calculations": 64,
+        "gaps": 64,
+        "errors": 32,
+        "target_gap_ids": 16,
+        "required_dimensions": 32,
+        "summary_chars": 1000
+      },
+      "numeric_tolerances": {
+        "evidence": {
+          "absolute": 0.0001,
+          "relative": 0.0001
+        },
+        "conflict": {
+          "absolute": 0.0,
+          "relative": 0.0
+        },
+        "by_metric_unit": {}
+      },
+      "report_quality": {
+        "dimension_limit": 32,
+        "keyword_coverage_threshold": 0.5
+      },
+      "artifact_validation": {
+        "report_min_chars_without_heading": 200,
+        "analysis_min_chars": 12
+      }
+    },
+    "notify": {
+      "max_attempts": 3,
+      "backoff_seconds": 30.0,
+      "cross_channel_fallback": false,
+      "retry_poll_interval_sec": 15.0
+    },
+    "backend": "flash",
+    "max_iter": 100,
+    "single_llm_timeout_sec": 300.0,
+    "context_char_limit": 1000000,
+    "input_budget_chars": 300000,
+    "output_reserve_chars": 64000
+  },
+  "budget_before": {
+    "limit": {
+      "input_tokens": 400000,
+      "output_tokens": 24000
+    },
+    "actual": {
+      "input_tokens": 310418,
+      "output_tokens": 9664
+    },
+    "reported_actual": {
+      "input_tokens": 539794,
+      "cached_input_tokens": 458752,
+      "output_tokens": 9664
+    },
+    "cache_discount_percent": 50,
+    "last_cache_hit_ratio": 0.0,
+    "reserved": {
+      "input_tokens": 0,
+      "output_tokens": 0
+    },
+    "final_reserve": {
+      "input_tokens": 60000,
+      "output_tokens": 6144
+    },
+    "fallback_reserve": {
+      "input_tokens": 20000,
+      "output_tokens": 4096
+    },
+    "work_cap": {
+      "input_tokens": 320000,
+      "output_tokens": 13760
+    },
+    "overrun": false,
+    "reservation_misses": 2
+  },
+  "diagnostic": {
+    "remaining_seconds": 739.0040827438934,
+    "final_seconds": 90.0,
+    "seconds": 45.0,
+    "blocking_count": 6,
+    "dimensions": [
+      "D 定价因子与历史参照",
+      "G 异动解释",
+      "L 产品与买入决策"
+    ],
+    "allowance": {
+      "input_tokens": 9582,
+      "output_tokens": 4096
+    },
+    "input_limit": 9582,
+    "output_limit": 4096,
+    "tool_count": 1,
+    "invoked": false,
+    "response_has_answer": false,
+    "response_has_error": false,
+    "rejected_details": [],
+    "rejected_reason_counts": {},
+    "rejected_details_omitted": 0,
+    "budget_before": {
+      "limit": {
+        "input_tokens": 400000,
+        "output_tokens": 24000
+      },
+      "actual": {
+        "input_tokens": 310418,
+        "output_tokens": 9664
+      },
+      "reported_actual": {
+        "input_tokens": 539794,
+        "cached_input_tokens": 458752,
+        "output_tokens": 9664
+      },
+      "cache_discount_percent": 50,
+      "last_cache_hit_ratio": 0.0,
+      "reserved": {
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      "final_reserve": {
+        "input_tokens": 60000,
+        "output_tokens": 6144
+      },
+      "fallback_reserve": {
+        "input_tokens": 20000,
+        "output_tokens": 4096
+      },
+      "work_cap": {
+        "input_tokens": 320000,
+        "output_tokens": 13760
+      },
+      "overrun": false,
+      "reservation_misses": 2
+    },
+    "outcome": "insufficient_regular_budget",
+    "evidence_count": 0,
+    "verified_fact_count": 0,
+    "has_section": false
+  },
+  "usage": {
+    "total": {
+      "input_tokens": 676937,
+      "output_tokens": 11868,
+      "cached_input_tokens": 580864,
+      "prompt_cache_miss_tokens": 0,
+      "calls": 5
+    },
+    "by_stage": {
+      "plan": {
+        "input_tokens": 2288,
+        "output_tokens": 786,
+        "cached_input_tokens": 256,
+        "prompt_cache_miss_tokens": 0,
+        "calls": 1
+      },
+      "child": {
+        "input_tokens": 537506,
+        "output_tokens": 8878,
+        "cached_input_tokens": 458496,
+        "prompt_cache_miss_tokens": 0,
+        "calls": 2
+      },
+      "synthesis": {
+        "input_tokens": 128170,
+        "output_tokens": 1108,
+        "cached_input_tokens": 120064,
+        "prompt_cache_miss_tokens": 0,
+        "calls": 1
+      },
+      "distill": {
+        "input_tokens": 8973,
+        "output_tokens": 1096,
+        "cached_input_tokens": 2048,
+        "prompt_cache_miss_tokens": 0,
+        "calls": 1
+      }
+    },
+    "by_round": {
+      "1": {
+        "input_tokens": 537506,
+        "output_tokens": 8878,
+        "cached_input_tokens": 458496,
+        "prompt_cache_miss_tokens": 0,
+        "calls": 2
+      }
+    },
+    "by_child": {
+      "child_01": {
+        "input_tokens": 274184,
+        "output_tokens": 4439,
+        "cached_input_tokens": 233856,
+        "prompt_cache_miss_tokens": 0,
+        "calls": 1
+      },
+      "child_02": {
+        "input_tokens": 263322,
+        "output_tokens": 4439,
+        "cached_input_tokens": 224640,
+        "prompt_cache_miss_tokens": 0,
+        "calls": 1
+      }
+    },
+    "by_model": {
+      "flash": {
+        "input_tokens": 676937,
+        "output_tokens": 11868,
+        "cached_input_tokens": 580864,
+        "prompt_cache_miss_tokens": 0,
+        "calls": 5
+      }
+    }
+  },
+  "gaps": [
+    {
+      "gap_id": "initial:D 定价因子与历史参照",
+      "description": "子 Agent 收尾未产出合法 result.json",
+      "severity": "blocking",
+      "retryable": true,
+      "dimension": "D 定价因子与历史参照",
+      "dimension_id": "dim:1c7df55ffb4a801f",
+      "binding": "dimension_id",
+      "unbound_gap": false,
+      "required": false
+    },
+    {
+      "gap_id": "initial:D 定价因子与历史参照:2",
+      "description": "子 Agent 收尾未产出合法 result.json",
+      "severity": "blocking",
+      "retryable": true,
+      "dimension": "G 异动解释",
+      "dimension_id": "dim:ded3e86175508c17",
+      "binding": "dimension_id",
+      "unbound_gap": false,
+      "required": false
+    },
+    {
+      "gap_id": "gap:067d84c8424d",
+      "description": "子 Agent 收尾未产出合法 result.json",
+      "severity": "blocking",
+      "retryable": true,
+      "required": true,
+      "dimension": "D 定价因子与历史参照",
+      "dimension_id": "dim:1c7df55ffb4a801f",
+      "binding": "dimension_id"
+    },
+    {
+      "gap_id": "gap:b58f40ef14ca",
+      "description": "子 Agent 收尾未产出合法 result.json",
+      "severity": "blocking",
+      "retryable": true,
+      "required": true,
+      "dimension": "G 异动解释",
+      "dimension_id": "dim:ded3e86175508c17",
+      "binding": "dimension_id"
+    },
+    {
+      "gap_id": "initial:L 产品与买入决策",
+      "description": "子 Agent 收尾未产出合法 result.json",
+      "severity": "blocking",
+      "retryable": true,
+      "dimension": "L 产品与买入决策",
+      "dimension_id": "dim:b6fb2c37578befb4",
+      "binding": "dimension_id",
+      "unbound_gap": false,
+      "required": false
+    },
+    {
+      "gap_id": "gap:74dd5f1853d5",
+      "description": "子 Agent 收尾未产出合法 result.json",
+      "severity": "blocking",
+      "retryable": true,
+      "required": true,
+      "dimension": "L 产品与买入决策",
+      "dimension_id": "dim:b6fb2c37578befb4",
+      "binding": "dimension_id"
+    }
+  ],
+  "evidence_path": "children/round_01/child_02/derived/tool_outputs/0005_web_quote.json",
+  "evidence_text": "{\n  \"source_path\": \"/api/v1/web/quote\",\n  \"beta\": null,\n  \"price\": 4390.4,\n  \"source\": \"yahoo_finance\",\n  \"symbol\": \"GC=F\",\n  \"day_low\": 4365.4,\n  \"success\": true,\n  \"currency\": \"USD\",\n  \"day_high\": 4479.9,\n  \"longname\": \"Gold Dec 26\",\n  \"_raw_meta\": {\n    \"range\": \"1d\",\n    \"symbol\": \"GC=F\",\n    \"currency\": \"USD\",\n    \"timezone\": \"EDT\",\n    \"gmtoffset\": -14400,\n    \"priceHint\": 2,\n    \"shortName\": \"Gold Dec 26\",\n    \"validRanges\": [\n      \"1d\",\n      \"5d\",\n      \"1mo\",\n      \"3mo\",\n      \"6mo\",\n      \"1y\",\n      \"2y\",\n      \"5y\",\n      \"10y\",\n      \"ytd\",\n      \"max\"\n    ],\n    \"exchangeName\": \"CMX\",\n    \"fulldayPrice\": 4390.4,\n    \"fulldayChange\": -70.3,\n    \"firstTradeDate\": 967608000,\n    \"instrumentType\": \"FUTURE\",\n    \"dataGranularity\": \"1d\",\n    \"fiftyTwoWeekLow\": 3618.4,\n    \"fiftyTwoWeekHigh\": 5586.2,\n    \"fullExchangeName\": \"COMEX\",\n    \"regularMarketTime\": 1789045884,\n    \"chartPreviousClose\": 4460.7,\n    \"regularMarketPrice\": 4390.4,\n    \"regularMarketDayLow\": 4365.4,\n    \"regularMarketVolume\": 107271,\n    \"currentTradingPeriod\": {\n      \"pre\": {\n        \"end\": 1789012800,\n        \"start\": 1789012800,\n        \"timezone\": \"EDT\",\n        \"gmtoffset\": -14400\n      },\n      \"post\": {\n        \"end\": 1789099140,\n        \"start\": 1789099140,\n        \"timezone\": \"EDT\",\n        \"gmtoffset\": -14400\n      },\n      \"regular\": {\n        \"end\": 1789099140,\n        \"start\": 1789012800,\n        \"timezone\": \"EDT\",\n        \"gmtoffset\": -14400\n      }\n    },\n    \"exchangeTimezoneName\": \"America/New_York\",\n    \"fulldayChangePercent\": -1.576,\n    \"hasPrePostMarketData\": false,\n    \"regularMarketDayHigh\": 4479.9,\n    \"regularMarketChangePercent\": -1.576\n  },\n  \"change_abs\": -70.3,\n  \"change_pct\": -1.576,\n  \"forward_pe\": null,\n  \"market_cap\": null,\n  \"n_analysts\": null,\n  \"prev_close\": 4460.7,\n  \"quote_type\": \"FUTURE\",\n  \"target_low\": null,\n  \"week52_low\": 3618.4,\n  \"_fetched_at\": \"2026-09-10T21:21:27+08:00\",\n  \"eps_forward\": null,\n  \"target_high\": null,\n  \"target_mean\": null,\n  \"trailing_pe\": null,\n  \"week52_high\": 5586.2,\n  \"trailing_eps\": null,\n  \"dividend_yield\": null,\n  \"previous_close\": 4460.7,\n  \"recommendation\": null,\n  \"requested_symbol\": \"GC=F\",\n  \"_cached\": true,\n  \"_cache_age_s\": 910.05,\n  \"_stale\": true,\n  \"_cache_source\": \"mysql\",\n  \"_note\": \"upstream failed (http_429_after_429), returning cached yahoo_finance quote\",\n  \"_strategy\": \"yahoo_fallback\",\n  \"_fallback_from\": \"google_sparse_or_failed\",\n  \"_yf_rate\": {\n    \"limited\": false,\n    \"retry_after\": 0,\n    \"strikes\": 0\n  }\n}\n",
+  "evidence_sha256": "11d8f100960d01e7738ae32481a86fa03d77cb8cf259413c798da8955ee4c1e1",
+  "evaluation_time": "2026-09-10T13:40:00+00:00"
+}

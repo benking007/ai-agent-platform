@@ -833,7 +833,15 @@ def invoke_agent(
     elif role_key == "automation_parent":
         iter_limit = max(1, min(6, int(max_iter or 3)))
     retry_attempts = max(1, int(engine_config.retry_attempts))
-    if (context or {}).get("_parent_supplement_token_budget"):
+    if any(
+        (context or {}).get(key)
+        for key in (
+            "_parent_supplement_token_budget",
+            "_child_token_budget",
+            "_regular_token_budget",
+        )
+    ):
+        # A fresh runtime resets counters, so retries cannot share a hard allowance.
         retry_attempts = 1
     allowlist = tools_allowlist
     if allowlist is None and role_key == "executor":

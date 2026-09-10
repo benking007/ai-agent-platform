@@ -472,7 +472,7 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
             if len(captured) == 1:
                 response = _tool_response()
                 response["usage"] = {
-                    "input_tokens": 80,
+                    "input_tokens": 80_000,
                     "cached_input_tokens": 0,
                     "output_tokens": 40,
                 }
@@ -488,9 +488,9 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
             "_automation_assignment": _assignment(),
             "_automation_config": {"child_max_rounds": 18},
             "_child_token_budget": {
-                "input_tokens": 100,
+                "input_tokens": 100_000,
                 "output_tokens": 50,
-                "final_input_reserve": 20,
+                "final_input_reserve": 20_000,
                 "final_output_reserve": 10,
                 "cache_discount_percent": 50,
             },
@@ -521,7 +521,7 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(result.answer)
         self.assertEqual(payload["status"], "partial")
         self.assertEqual(payload["errors"][-1]["code"], "CHILD_TOKEN_BUDGET_REACHED")
-        self.assertLessEqual(result.usage["input_tokens"], 100)
+        self.assertLessEqual(result.usage["input_tokens"], 100_000)
         self.assertLessEqual(result.usage["output_tokens"], 50)
 
     async def test_configured_evidence_budget_returns_nonempty_retryable_result(self):

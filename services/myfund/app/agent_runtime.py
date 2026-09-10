@@ -429,19 +429,37 @@ def _child_token_budget_state(
         "final_output_reserve": final_output,
         "used_input": used_input,
         "used_output": used_output,
-        "evidence_input_remaining": max(
-            0, input_limit - final_input - used_input
-        ),
-        "evidence_output_remaining": max(
-            0, output_limit - final_output - used_output
-        ),
+        "evidence_input_remaining": max(0, input_limit - final_input - used_input),
+        "evidence_output_remaining": max(0, output_limit - final_output - used_output),
         "final_output_remaining": max(0, output_limit - used_output),
     }
 
 
-def _child_token_budget_exhausted(
-    context: dict | None, usage: dict[str, int]
-) -> bool:
+def _request_input_bound(messages, tools_payload=None) -> int:
+    """Conservative uncached request bound, including schema and protocol margin."""
+    return (
+        len(
+            json.dumps(
+                [messages, tools_payload], ensure_ascii=False, default=str
+            ).encode("utf-8")
+        )
+        + 1024
+    )
+
+
+def _child_request_fits(context, usage, messages, tools_payload=None, *, final=False):
+    state = _child_token_budget_state(context, usage)
+    if state is None:
+        return True
+    remaining = (
+        state["input_limit"] - state["used_input"]
+        if final
+        else state["evidence_input_remaining"]
+    )
+    return _request_input_bound(messages, tools_payload) <= remaining
+
+
+def _child_token_budget_exhausted(context: dict | None, usage: dict[str, int]) -> bool:
     state = _child_token_budget_state(context, usage)
     if state is None:
         return False
@@ -1982,6 +2000,22 @@ async def run_agent(
 
         nonlocal answer_stream_generation, active_answer_stream_id
         request_messages = messages
+        regular_budget = (context or {}).get("_regular_token_budget")
+        if isinstance(regular_budget, dict):
+            input_left = regular_budget["input_tokens"] - int(
+                usage.get("input_tokens") or 0
+            )
+            output_left = regular_budget["output_tokens"] - int(
+                usage.get("output_tokens") or 0
+            )
+            if (
+                _request_input_bound(messages, tools_payload) > input_left
+                or output_left <= 0
+            ):
+                raise LLMError(
+                    "parent regular token allowance exhausted before request"
+                )
+            max_tokens_value = min(max_tokens_value, output_left)
         supplement_budget = (context or {}).get("_parent_supplement_token_budget")
         if isinstance(supplement_budget, dict):
             # UTF-8 bytes conservatively bound the next request, including tools.
@@ -2354,6 +2388,13 @@ async def run_agent(
             return PROTOCOL_ERROR, "", "hard_timeout", "收尾阶段已到独立截止"
         final_max_tokens = max_tokens
         if _bounded_child_runtime(role_key, context):
+            if not _child_request_fits(context, usage, messages, final=True):
+                return (
+                    PROTOCOL_ERROR,
+                    "",
+                    "child_token_budget",
+                    "child input allowance cannot fit final request",
+                )
             child_budget_state = _child_token_budget_state(context, usage)
             if child_budget_state is not None:
                 final_max_tokens = min(
@@ -2594,6 +2635,8 @@ async def run_agent(
                 )
             round_max_tokens = max_tokens
             if _bounded_child_runtime(role_key, context):
+                if not _child_request_fits(context, usage, messages, tools or None):
+                    return await _finish_gracefully("child_token_budget")
                 child_budget_state = _child_token_budget_state(context, usage)
                 if child_budget_state is not None:
                     round_max_tokens = min(
