@@ -200,9 +200,9 @@ def _runtime_config_value(config_value: Any, name: str, legacy_default: Any) -> 
 
 
 def _automation_fanout_policy(config_value: Any) -> dict[str, int]:
-    child_cap = max(
-        1, int(_runtime_config_value(config_value, "child_cap", 3))
-    )
+    # Automation has a fixed one-wave/two-child ceiling, including persisted
+    # configs from before this policy. Shared chat wave settings stay intact.
+    child_cap = min(2, max(1, int(_runtime_config_value(config_value, "child_cap", 2))))
     concurrency_cap = max(
         1, int(_runtime_config_value(config_value, "concurrency_cap", 2))
     )
@@ -210,7 +210,7 @@ def _automation_fanout_policy(config_value: Any) -> dict[str, int]:
         1, int(_runtime_config_value(config_value, "child_count", 2))
     )
     configured_rounds = max(
-        1, int(_runtime_config_value(config_value, "orchestrator_rounds", 3))
+        1, int(_runtime_config_value(config_value, "orchestrator_rounds", 1))
     )
     wave_profile = _runtime_config_value(config_value, "wave_profile", {})
     comprehensive = (
@@ -227,12 +227,12 @@ def _automation_fanout_policy(config_value: Any) -> dict[str, int]:
                 "invalid automation wave_profile.comprehensive.max_waves; "
                 "using legacy default 3"
             )
-    children = min(4, child_cap, configured_children)
+    children = min(2, child_cap, configured_children)
     return {
         "child_cap": child_cap,
         "child_count": children,
         "concurrency": min(children, concurrency_cap),
-        "max_rounds": min(configured_rounds, wave_cap),
+        "max_rounds": min(1, configured_rounds, wave_cap),
     }
 
 
@@ -1276,22 +1276,11 @@ async def run_child(
             assignment_json = json.dumps(dict(assignment), ensure_ascii=False)
             available_files_json = json.dumps(available_files, ensure_ascii=False)
             domain_directives = _child_assignment_directives(assignment, config)
+            # The builder appends runtime_contract for both the DB-template and
+            # legacy paths. Keep assignment/files/domain guidance there once.
             legacy_child_prompt = (
-                "你是自动化研究子 Agent。只能完成下列 assignment；兄弟目录不可见。"
-                "请输出 orchestrator-design.md §5.1 的 result.json 单个 JSON 对象。"
-                "所有数字 fact 必须带 as_of、evidence_path、evidence_locator；缺数据写 gaps，禁止编造。\n\n"
                 "父任务原始目标仅作为研究背景；执行范围仍以下列 assignment 为准：\n"
                 + parent_task_prompt
-                + "\n\nassignment：\n"
-                + assignment_json
-                + "\n\n以下 path 均为当前 child 内可直接传给 read_run_file 的相对路径：\n"
-                + available_files_json
-                + "\n若存在 inputs/retry_context.json，先读取其中 prior_attempts；"
-                "carried_path 是上一轮已固化并复制到本 child 的证据，避免重复取证并据失败"
-                "原因更换策略。"
-                + domain_directives
-                + "\n每次工具响应都会给出可引用的 derived/tool_outputs 路径。"
-                "一旦足以覆盖 required_dimensions 就立即停止调用工具并输出最终 JSON。"
             )
             runtime_contract = (
                 "你是自动化研究子 Agent。只能完成下列 assignment；兄弟目录不可见。"
@@ -1301,7 +1290,8 @@ async def run_child(
                 + assignment_json
                 + "\n\n当前 child 可读取的相对路径：\n"
                 + available_files_json
-                + "\n若存在 inputs/retry_context.json，先读取 prior_attempts 和已固化证据。"
+                + "\n若存在 inputs/retry_context.json，先读取 prior_attempts；"
+                "carried_path 是已复制到本 child 的上一轮证据，先复用并据失败原因更换策略。"
                 + domain_directives
                 + "\n每次工具响应都会给出可引用的 derived/tool_outputs 路径。"
                 "一旦足以覆盖 required_dimensions 就立即停止调用工具并输出最终 JSON。"
@@ -1322,7 +1312,7 @@ async def run_child(
                     ),
                     "data_sources": "\n".join(source_rows),
                     "tool_allowlist": child_tools,
-                    "endpoint_notes": domain_directives.strip(),
+                    "endpoint_notes": "见下方不可覆盖的运行契约中的领域端点说明。",
                     "scope": [
                         *(
                             f"必须覆盖：{item}"

@@ -116,7 +116,7 @@ class OrchestratorTests(unittest.TestCase):
             index,
         )
 
-    def test_automation_fanout_uses_shared_caps_and_wave_profile(self):
+    def test_automation_fanout_caps_legacy_config_at_one_round_two_children(self):
         profile = AutomationEngineConfig.defaults().wave_profile
         profile = {
             **profile,
@@ -135,10 +135,10 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(
             policy,
             {
-                "child_cap": 3,
-                "child_count": 3,
+                "child_cap": 2,
+                "child_count": 2,
                 "concurrency": 1,
-                "max_rounds": 2,
+                "max_rounds": 1,
             },
         )
 
@@ -724,6 +724,106 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIn("**该观察还是介入？**：尚不确定", report)
         self.assertIn("缺少可验证的风险收益阈值 → 因此该项结论不能确认", report)
 
+    def test_emergency_report_persists_partial_evidence_and_blocking_gaps(self):
+        from app.run_workspace import write_run_report
+
+        result = self._result(
+            round_no=1,
+            child_no=1,
+            status="partial",
+            fact=False,
+            required=["第一手快讯"],
+            covered=[],
+            gaps=[
+                {
+                    "id": "first_hand",
+                    "dimension": "第一手快讯",
+                    "description": "缺少发布机构原文与发布时间",
+                    "severity": "blocking",
+                    "retryable": True,
+                }
+            ],
+        )
+        result["summary"] = "已取得交易所关于贵金属保证金调整的通知标题，原文仍待核验。"
+        child_root = Path(result["_child_root"])
+        _write_child_result(child_root, result)
+        (child_root / "derived/research_partial.md").write_text(
+            "伦敦金银市场协会公布了清算统计；统计期为八月，尚缺当天白银快讯。",
+            encoding="utf-8",
+        )
+        other = create_child_workspace(self.root, 2, 2, self._assignment(2, 2))
+        manifest = json.loads((other / "manifest.json").read_text())
+        manifest["summary"] = "已取得白银库存周报标题，尚未核对数值。"
+        (other / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False))
+
+        async def unavailable(*_args, **_kwargs):
+            return {"ok": False, "answer": "", "error": "model unavailable"}
+
+        out = asyncio.run(
+            orchestrate_async(
+                {"id": 1},
+                {},
+                self.root,
+                "第一手关于金银的快讯",
+                1,
+                {
+                    "run_id": "run-1",
+                    "task_id": "task-1",
+                    "_automation_deadline_monotonic": time.monotonic() + 100,
+                },
+                config=self._config(),
+                invoke=unavailable,
+            )
+        )
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["final_action"], "finalize_partial")
+        self.assertEqual(out["orchestration"]["finalization_method"], "emergency")
+        # The existing runner writer remains responsible for final/report.md.
+        report_path = write_run_report(self.root, out["answer"])
+        self.assertEqual(report_path, self.root / "final/report.md")
+        report = report_path.read_text()
+        self.assertIn("## 已取得的子代理证据（待核验）", report)
+        self.assertIn("贵金属保证金调整", report)
+        self.assertIn("伦敦金银市场协会公布了清算统计", report)
+        self.assertIn("白银库存周报", report)
+        self.assertIn("第 1 轮／子代理 01", report)
+        self.assertIn("第 2 轮／子代理 02", report)
+        self.assertIn("缺少发布机构原文与发布时间", report)
+        self.assertIn("尚未全部通过确定性校验", report)
+        manifest = json.loads((self.root / "manifest.json").read_text())
+        self.assertTrue(manifest["final"]["quality"]["advisory_only"])
+        self.assertTrue(
+            (self.root / "derived/orchestration/report_quality.json").is_file()
+        )
+
+    def test_emergency_evidence_is_bounded_and_rejects_child_path_escape(self):
+        from app.automation_orchestrator_finalizer import (
+            _EMERGENCY_EVIDENCE_MAX_CHARS,
+            _EMERGENCY_EVIDENCE_MAX_ITEMS,
+            _existing_child_evidence,
+        )
+
+        child = create_child_workspace(self.root, 1, 1, self._assignment(1, 1))
+        secret = self.root / "private.txt"
+        secret.write_text("不可读取的父目录内容")
+        (child / "derived/escape_partial.txt").symlink_to(secret)
+        (child / "derived/bad_partial.json").write_text('{"facts": [')
+        entries = [{"path": "../../../private.txt"}]
+        for index in range(40):
+            path = child / f"derived/material_{index}.txt"
+            path.write_text(f"已取得第 {index} 项公告：" + "通知正文" * 20_000)
+            entries.append({"path": str(path.relative_to(child))})
+        manifest = json.loads((child / "manifest.json").read_text())
+        manifest["files"]["derived"] = entries
+        (child / "manifest.json").write_text(json.dumps(manifest))
+        lines = _existing_child_evidence(self.root)
+        self.assertTrue(lines)
+        self.assertLessEqual(len(lines), _EMERGENCY_EVIDENCE_MAX_ITEMS)
+        self.assertLessEqual(sum(map(len, lines)), _EMERGENCY_EVIDENCE_MAX_CHARS)
+        self.assertNotIn("不可读取的父目录内容", "".join(lines))
+        self.assertNotIn('{"facts": [', "".join(lines))
+        self.assertTrue(all(len(line) < 1600 for line in lines))
+
     def test_partial_child_emergency_uses_trusted_disk_market_material(self):
         dimension = "D 行情、技术与交易特征的结论是什么？"
         result = self._result(
@@ -1112,7 +1212,10 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(defaults.wall_timeout_sec, 800)
         self.assertEqual(defaults.token_budget_input, 400_000)
         self.assertEqual(defaults.token_budget_output, 24_000)
-        self.assertEqual(defaults.orchestrator_rounds, 3)
+        self.assertEqual(defaults.orchestrator_rounds, 1)
+        self.assertEqual(defaults.child_cap, 2)
+        self.assertEqual(_automation_fanout_policy({})["max_rounds"], 1)
+        self.assertEqual(_automation_fanout_policy({})["child_cap"], 2)
         self.assertEqual(defaults.child_timeout_soft, 150)
         self.assertEqual(defaults.child_timeout_hard, 180)
         self.assertEqual(defaults.final_reserve_sec, 90)
@@ -1746,10 +1849,9 @@ class OrchestratorTests(unittest.TestCase):
                 self.assertIsInstance(verdict["accepted_child_ids"], list)
                 self.assertIsInstance(verdict["report_instructions"], list)
 
-    def test_repeated_conclusion_stops_within_two_rounds(self):
+    def test_unmet_gate_finalizes_after_one_round_even_when_parent_requests_retry(self):
         config = self._config(
             wall_timeout_sec=800,
-            orchestrator_rounds=3,
             child_count=2,
             child_timeout_soft=0.5,
             child_timeout_hard=1.0,
@@ -1844,23 +1946,25 @@ class OrchestratorTests(unittest.TestCase):
 
         self.assertTrue(out["ok"])
         self.assertEqual(out["final_action"], "finalize_partial")
-        self.assertEqual(len(out["orchestration"]["rounds"]), 2)
+        self.assertEqual(len(out["orchestration"]["rounds"]), 1)
         self.assertEqual(verdict_calls["count"], 1)
-        second_gate = json.loads(
-            (
-                self.root
-                / "derived"
-                / "orchestration"
-                / "round_02_gate.json"
-            ).read_text(encoding="utf-8")
+        first_gate = json.loads(
+            (self.root / "derived" / "orchestration" / "round_01_gate.json").read_text(
+                encoding="utf-8"
+            )
         )
-        self.assertTrue(second_gate["progress"]["should_finalize_partial"])
-        self.assertEqual(second_gate["recommended_action"], "finalize_partial")
+        self.assertTrue(first_gate["unresolved_gaps"])
+        self.assertFalse((self.root / "children" / "round_02").exists())
+        verdict = json.loads(
+            (self.root / "derived/orchestration/round_01_verdict.json").read_text()
+        )
+        self.assertEqual(verdict["action"], "finalize_partial")
+        self.assertEqual(verdict["retry_tasks"], [])
         self.assertIn("gap_need", out["warning"])
         self.assertIn("## 本次可核验信息", out["answer"])
         self.assertNotIn("# 自动化分析报告", out["answer"])
 
-    def test_all_failed_children_stop_after_repeated_second_round(self):
+    def test_all_failed_children_finalize_after_one_round_with_legacy_config(self):
         config = self._config(
             wall_timeout_sec=800,
             orchestrator_rounds=3,
@@ -1972,8 +2076,8 @@ class OrchestratorTests(unittest.TestCase):
             )
         )
 
-        self.assertEqual(child_rounds, [1, 2])
-        self.assertEqual(len(retry_contexts), 1)
+        self.assertEqual(child_rounds, [1])
+        self.assertEqual(len(retry_contexts), 0)
         self.assertTrue(out["ok"])
         self.assertEqual(out["final_action"], "finalize_partial")
         self.assertIn("当前没有可验证证据", out["answer"])
@@ -2284,6 +2388,95 @@ class OrchestratorTests(unittest.TestCase):
         self.assertFalse(invoked["value"])
         self.assertEqual(result["runtime"]["usage"]["input_tokens"], 0)
         self.assertEqual(usage.snapshot()["total"]["input_tokens"], 0)
+
+    def test_child_prompt_dedup_preserves_contract_and_reduces_fixed_fixture(self):
+        import hashlib
+
+        fixture = json.loads(
+            (
+                Path(__file__).resolve().parents[2]
+                / "tests/fixtures/automation_child_prompt.json"
+            ).read_text()
+        )
+        for mode in ("template", "legacy"):
+            with self.subTest(mode=mode):
+                captured = []
+
+                async def fake_invoke(prompt, _captured=captured, **_kwargs):
+                    _captured.append(prompt)
+                    return {"ok": False, "answer": "", "usage": {}}
+
+                with patch(
+                    "app.agent_prompt_templates.get_agent_prompt_template",
+                    return_value={"template_body": DEFAULT_ANALYSIS_TEMPLATE}
+                    if mode == "template"
+                    else None,
+                ):
+                    asyncio.run(
+                        run_child(
+                            fixture["assignment"],
+                            1,
+                            1,
+                            run_root=self.root,
+                            run_id="run-1",
+                            user_id=1,
+                            context={
+                                "task_id": "task-1",
+                                "_automation_task_prompt": json.dumps(
+                                    {"task_definition": fixture["task_definition"]},
+                                    ensure_ascii=False,
+                                ),
+                            },
+                            config=self._config(),
+                            invoke=fake_invoke,
+                        )
+                    )
+                prompt = captured[0]
+                self.assertLess(len(prompt), fixture["before"][mode]["chars"])
+                self.assertEqual(len(prompt), fixture["after"][mode]["chars"])
+                self.assertEqual(
+                    hashlib.sha256(prompt.encode()).hexdigest(),
+                    fixture["after"][mode]["sha256"],
+                )
+                for field in (
+                    "completion_criteria",
+                    "output_contract",
+                    "required_dimensions",
+                    "thresholds",
+                    "min_sources",
+                    "max_age_hours",
+                    "min_confidence",
+                ):
+                    self.assertIn(field, prompt)
+                self.assertIn('"min_confidence": 0.8', prompt)
+                self.assertIn('"max_age_hours": 24', prompt)
+                self.assertEqual(
+                    prompt.count(json.dumps(fixture["assignment"], ensure_ascii=False)),
+                    1,
+                )
+                self.assertEqual(prompt.count("全部只读金融数据访问权"), 1)
+                self.assertIn("carried_path", prompt)
+                self.assertIn("本次实际轮次预算", prompt)
+
+    def test_manifest_config_snapshot_records_effective_single_round_policy(self):
+        from app.automation_runner import automation_config_snapshot
+
+        with (
+            patch(
+                "app.automation_config.get_automation_config",
+                return_value=self._config(
+                    orchestrator_rounds=3, child_count=4, child_cap=3
+                ),
+            ),
+            patch(
+                "app.automation_runner.resolve_automation_backend", return_value="auto"
+            ),
+            patch("app.llm.resolve_model_timeout_sec", return_value=60),
+        ):
+            snapshot = automation_config_snapshot()
+        self.assertEqual(snapshot["orchestrator_rounds"], 1)
+        self.assertEqual(snapshot["child_count"], 2)
+        self.assertEqual(snapshot["child_cap"], 2)
 
     def test_child_prompt_only_injects_domain_hints_selected_by_assignment(self):
         captured: list[str] = []

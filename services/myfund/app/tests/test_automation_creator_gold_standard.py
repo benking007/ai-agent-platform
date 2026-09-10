@@ -185,7 +185,7 @@ class Run864Task76GoldStandardTests(unittest.TestCase):
         self.assertIsNotNone(package)
         return built, package
 
-    def test_task76_build_stalled_run_and_truthful_terminal_state(self):
+    def test_task76_single_round_stalled_run_and_truthful_terminal_state(self):
         task, package = self._build_clone()
 
         # 1/2 — real build output, including the Lane 1 contract improvements.
@@ -408,17 +408,17 @@ class Run864Task76GoldStandardTests(unittest.TestCase):
             )
         )
 
-        # 3/5 — stalled evidence terminates in two rounds and produces an honest report.
+        # 3/5 — even legacy configs finalize after one round with truthful gaps.
         self.assertTrue(result["ok"], result.get("error"))
-        self.assertEqual(len(result["orchestration"]["rounds"]), 2)
+        self.assertEqual(len(result["orchestration"]["rounds"]), 1)
         self.assertEqual(
             call_counts,
             {
                 "plan": 1,
-                "child": 2,
-                "verdict": 2,
+                "child": 1,
+                "verdict": 1,
                 "synthesis": 1,
-                "web_search": 2,
+                "web_search": 1,
             },
         )
         self.assertEqual(result["final_action"], "finalize_partial")
@@ -429,20 +429,21 @@ class Run864Task76GoldStandardTests(unittest.TestCase):
             self.assertIn(marker, result["answer"])
         self.assertNotIn("2026-08", result["answer"])
         reported_input = int(result["usage"]["input_tokens"])
-        self.assertEqual(reported_input, 125_000)
+        self.assertEqual(reported_input, 75_000)
         self.assertLessEqual(reported_input, int(RUN_864_REPORTED_INPUT_TOKENS * 0.60))
-        second_gate = json.loads(
-            (run_root / "derived/orchestration/round_02_gate.json").read_text(
+        first_gate = json.loads(
+            (run_root / "derived/orchestration/round_01_gate.json").read_text(
                 encoding="utf-8"
             )
         )
-        self.assertTrue(second_gate["pass"])
-        self.assertEqual(second_gate["recommended_action"], "accept")
-        self.assertFalse(
-            any(gap["retryable"] for gap in second_gate["unresolved_gaps"])
+        self.assertTrue(first_gate["unresolved_gaps"])
+        verdict = json.loads(
+            (run_root / "derived/orchestration/round_01_verdict.json").read_text()
         )
+        self.assertEqual(verdict["action"], "finalize_partial")
+        self.assertEqual(verdict["retry_tasks"], [])
         self.assertFalse(
-            (run_root / "derived/orchestration/round_03_gate.json").exists()
+            (run_root / "derived/orchestration/round_02_gate.json").exists()
         )
         finalization = json.loads(
             (run_root / "derived/orchestration/finalization.json").read_text(

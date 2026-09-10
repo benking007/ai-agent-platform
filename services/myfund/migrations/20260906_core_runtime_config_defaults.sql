@@ -35,7 +35,7 @@ SET payload = JSON_MERGE_PATCH(
         'quality_warn_below', 55,
         'quality_observe_below', 65,
         'quality_to_outcome', CAST('true' AS JSON),
-        'child_cap', 3,
+        'child_cap', 2,
         'concurrency_cap', 2,
         'wave_profile', JSON_OBJECT(
             'focused', JSON_OBJECT(

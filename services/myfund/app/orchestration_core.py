@@ -908,6 +908,7 @@ class TokenBudget:
         self._actual_input = 0
         self._reported_input = 0
         self._reported_cached_input = 0
+        self._last_cache_hit_ratio = 0.0
         self._actual_output = 0
         self._overrun = False
         self._reservation_misses = 0
@@ -950,12 +951,25 @@ class TokenBudget:
             reserved_input = sum(item[0] for item in self._reserved.values())
             reserved_output = sum(item[1] for item in self._reserved.values())
             input_cap, output_cap = self._caps(tier)
-            if self._actual_input + reserved_input + input_need > input_cap:
+            # The discount is the cached-token *price* (50 means half price),
+            # matching billable_input_tokens(), including non-50 settings.
+            effective_need = math.ceil(
+                input_need
+                * (
+                    1
+                    - self._last_cache_hit_ratio
+                    * (100 - self.cache_discount_percent)
+                    / 100
+                )
+            )
+            if self._actual_input + reserved_input + effective_need > input_cap:
                 return None
             if self._actual_output + reserved_output + output_need > output_cap:
                 return None
             reservation = self._next_id
             self._next_id += 1
+            # Keep in-flight reservations raw; commit releases them and bills
+            # measured usage once. Never re-discount concurrent reservations.
             self._reserved[reservation] = (input_need, output_need, tier)
             return reservation
 
@@ -989,6 +1003,9 @@ class TokenBudget:
             cached_input = min(
                 reported_input,
                 max(0, int(normalized.get("cached_input_tokens") or 0)),
+            )
+            self._last_cache_hit_ratio = (
+                cached_input / reported_input if reported_input else 0.0
             )
             actual_input = math.ceil(
                 billable_input_tokens(
@@ -1025,6 +1042,7 @@ class TokenBudget:
                     "output_tokens": self._actual_output,
                 },
                 "cache_discount_percent": self.cache_discount_percent,
+                "last_cache_hit_ratio": self._last_cache_hit_ratio,
                 "reserved": {
                     "input_tokens": sum(item[0] for item in self._reserved.values()),
                     "output_tokens": sum(item[1] for item in self._reserved.values()),

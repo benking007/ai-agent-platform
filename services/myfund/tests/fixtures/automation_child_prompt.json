@@ -1,0 +1,111 @@
+{
+  "assignment": {
+    "objective": "核验金银第一手快讯与价格，不生成总报告",
+    "required_dimensions": [
+      "第一手快讯",
+      "价格时点"
+    ],
+    "target_gap_ids": [
+      "initial:news"
+    ],
+    "suggested_tools": [
+      "news",
+      "web_search",
+      "kline_a_daily"
+    ],
+    "completion_criteria": {
+      "min_sources": 2,
+      "max_age_hours": 24
+    },
+    "output_contract": {
+      "artifact_type": "structured",
+      "required_fields": [
+        "facts",
+        "gaps"
+      ]
+    },
+    "thresholds": {
+      "min_confidence": 0.8
+    }
+  },
+  "task_definition": {
+    "name": "第一手关于金银的快讯",
+    "objective": "核验金银第一手快讯",
+    "completion_criteria": {
+      "min_sources": 2,
+      "max_age_hours": 24
+    },
+    "output_contract": {
+      "artifact_type": "report",
+      "language": "zh-CN"
+    },
+    "required_dimensions": [
+      "第一手快讯",
+      "价格时点"
+    ],
+    "thresholds": {
+      "min_confidence": 0.8
+    },
+    "scope": [
+      "黄金",
+      "白银"
+    ],
+    "non_goals": [
+      "投资操作"
+    ],
+    "timezone": "Asia/Shanghai",
+    "schedule": "once",
+    "source_requirements": [
+      "第一手来源"
+    ],
+    "audience": "用户",
+    "format": "markdown",
+    "freshness": "24h",
+    "priority": "evidence",
+    "fallback": "disclose_gaps",
+    "output_path": "final/report.md",
+    "language": "zh-CN",
+    "constraints": [
+      "不得编造"
+    ],
+    "data_requirements": [
+      "news"
+    ],
+    "symbols": [
+      "XAU",
+      "XAG"
+    ],
+    "task_type": "research",
+    "execution_mode": "orchestrated",
+    "risk_policy": "disclose",
+    "retention": "run",
+    "version": 1,
+    "enabled": true,
+    "description": "关注一手来源",
+    "acceptance": "证据不足标注缺口"
+  },
+  "before": {
+    "template": {
+      "chars": 4095,
+      "estimated_tokens": 1023,
+      "sha256": "352e064ef87a3970ffe429627201652dcb4cd41e208aeb264069abdc4012a7ca"
+    },
+    "legacy": {
+      "chars": 3331,
+      "estimated_tokens": 832,
+      "sha256": "e784e18dba37aaca4a058d9c6ee2dcc4a9900a059529a7e49c1db60e55622638"
+    }
+  },
+  "after": {
+    "template": {
+      "chars": 3825,
+      "estimated_tokens": 956,
+      "sha256": "842293d50130a42107022f5d2370b38e749d9480ff4b378b3f805842c713ca26"
+    },
+    "legacy": {
+      "chars": 2249,
+      "estimated_tokens": 562,
+      "sha256": "26106ef04999391eeaed2970b8c6a3e7242b5baa75dfa1ee342897b9bd4a4e2c"
+    }
+  }
+}

@@ -386,10 +386,13 @@ def effective_agent_wall_timeout(
 def automation_config_snapshot(backend: str | None = None) -> dict:
     """当次解析后的 Agent 配置，供 run manifest / observability 留痕。"""
     from .automation_config import get_automation_config
+    from .automation_orchestrator import _automation_fanout_policy
+    from .llm import resolve_model_timeout_sec
 
     engine_config = get_automation_config()
     resolved = resolve_automation_backend(backend, engine_config)
-    from .llm import resolve_model_timeout_sec
+
+    fanout = _automation_fanout_policy(engine_config)
 
     return {
         **engine_config.to_dict(),
@@ -400,11 +403,13 @@ def automation_config_snapshot(backend: str | None = None) -> dict:
         ),
         "token_budget_input": int(engine_config.token_budget_input),
         "token_budget_output": int(engine_config.token_budget_output),
-        "orchestrator_rounds": int(engine_config.orchestrator_rounds),
+        "orchestrator_rounds": fanout["max_rounds"],
         "child_timeout_soft": float(engine_config.child_timeout_soft),
         "child_timeout_hard": float(engine_config.child_timeout_hard),
         "final_reserve_sec": float(engine_config.final_reserve_sec),
-        "child_count": int(engine_config.child_count),
+        "child_count": fanout["child_count"],
+        "child_cap": fanout["child_cap"],
+        "concurrency_cap": fanout["concurrency"],
         "single_llm_timeout_sec": resolve_model_timeout_sec(
             resolved, fallback=float(engine_config.llm_timeout_fallback_sec)
         ),

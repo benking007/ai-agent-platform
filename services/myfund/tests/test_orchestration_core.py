@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 import unittest
 
 from app.orchestration_core import (
     TERMINAL_CHILD_STATUSES,
     VERDICT_ACTIONS,
+    TokenBudget,
     allocate_child_budget,
     assess_coverage,
     assignment_scope_hash,
@@ -26,6 +28,98 @@ from app.orchestration_core import (
     sanitize_report_body,
     summarize_child_card_events,
 )
+
+
+class TokenBudgetCacheTests(unittest.TestCase):
+    @staticmethod
+    def budget(**kwargs):
+        return TokenBudget(
+            400_000,
+            24_000,
+            final_input_reserve=40_000,
+            fallback_input_reserve=20_000,
+            final_output_reserve=4_000,
+            fallback_output_reserve=2_000,
+            **kwargs,
+        )
+
+    def test_high_cache_hit_reservation_uses_billable_estimate(self):
+        budget = self.budget()
+        first = budget.reserve(260_000, 1_000)
+        self.assertIsNotNone(first)
+        budget.commit(first, {"input_tokens": 260_000, "cached_input_tokens": 189_800})
+        self.assertEqual(budget.snapshot()["actual"]["input_tokens"], 165_100)
+        second = budget.reserve(260_000, 1_000)
+        self.assertIsNotNone(second)
+        self.assertEqual(budget.snapshot()["reserved"]["input_tokens"], 260_000)
+        # In-flight estimates remain raw and cannot be discounted a second time.
+        self.assertIsNone(budget.reserve(1, 0))
+        budget.commit(second, {"input_tokens": 260_000, "cached_input_tokens": 189_800})
+        self.assertEqual(budget.snapshot()["actual"]["input_tokens"], 330_200)
+        self.assertEqual(budget.snapshot()["reserved"]["input_tokens"], 0)
+        self.assertFalse(budget.snapshot()["overrun"])
+
+    def test_no_cache_history_reserves_conservatively(self):
+        budget = self.budget()
+        self.assertEqual(budget.snapshot()["last_cache_hit_ratio"], 0)
+        self.assertIsNone(budget.reserve(340_001, 0))
+        self.assertIsNotNone(budget.reserve(340_000, 0))
+
+    def test_true_over_budget_is_rejected_even_with_cache_history(self):
+        budget = self.budget()
+        budget.commit(
+            budget.reserve(100, 0), {"input_tokens": 100, "cached_input_tokens": 73}
+        )
+        self.assertIsNone(budget.reserve(1_000_000, 0, fallback=True))
+        self.assertIsNone(budget.reserve(0, 24_001, fallback=True))
+
+    def test_discounted_reservations_preserve_all_tier_caps(self):
+        for tier, cap in (
+            ({}, 340_000),
+            ({"final": True}, 380_000),
+            ({"fallback": True}, 400_000),
+        ):
+            with self.subTest(tier=tier):
+                budget = self.budget()
+                budget.commit(
+                    budget.reserve(100, 0),
+                    {"input_tokens": 100, "cached_input_tokens": 100},
+                )
+                self.assertIsNone(budget.reserve((cap - 50) * 2 + 1, 0, **tier))
+                self.assertIsNotNone(budget.reserve((cap - 50) * 2, 0, **tier))
+
+    def test_latest_commit_updates_ratio_and_keeps_billing_semantics(self):
+        for price in (0, 25, 50, 75, 100):
+            with self.subTest(price=price):
+                budget = self.budget(cache_discount_percent=price)
+                budget.commit(
+                    budget.reserve(100, 0),
+                    {"input_tokens": 100, "cached_input_tokens": 73},
+                )
+                expected = math.ceil(100 * (1 - 0.73 * (100 - price) / 100))
+                self.assertEqual(budget.snapshot()["actual"]["input_tokens"], expected)
+                # A boundary budget distinguishes cached price from discount reduction.
+                boundary = TokenBudget(
+                    expected * 2, 0, final_input_reserve=0, cache_discount_percent=price
+                )
+                boundary.commit(None, {"input_tokens": 100, "cached_input_tokens": 73})
+                self.assertIsNotNone(boundary.reserve(100, 0))
+                budget.commit(None, {"input_tokens": 1, "cached_input_tokens": 0})
+                self.assertEqual(budget.snapshot()["last_cache_hit_ratio"], 0)
+                budget.commit(None, {})
+                self.assertEqual(budget.snapshot()["last_cache_hit_ratio"], 0)
+
+    def test_cache_miss_after_reservation_records_real_overrun(self):
+        budget = self.budget()
+        budget.commit(
+            budget.reserve(260_000, 0),
+            {"input_tokens": 260_000, "cached_input_tokens": 189_800},
+        )
+        second = budget.reserve(260_000, 0)
+        self.assertIsNotNone(second)
+        budget.commit(second, {"input_tokens": 260_000})
+        self.assertTrue(budget.snapshot()["overrun"])
+        self.assertIsNone(budget.reserve(1, 0, fallback=True))
 
 
 class SharedContractTests(unittest.TestCase):

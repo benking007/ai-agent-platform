@@ -9,6 +9,7 @@ import math
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from .orchestration_core import (
     UsageAccumulator,
     normalize_string_list as _string_list,
     report_body_contains_internal_reference,
+    sanitize_report_body,
 )
 from .report_quality import (
     apply_warning_policy,
@@ -727,6 +729,165 @@ def _conclusion_only_summary(value: Any, *, limit: int) -> str:
 _ORIGINAL_CONCLUSION_ONLY_SUMMARY = _conclusion_only_summary
 
 
+_EMERGENCY_EVIDENCE_MAX_CHARS = 12_000
+_EMERGENCY_EVIDENCE_MAX_BYTES = 256 * 1024
+_EMERGENCY_EVIDENCE_FILE_BYTES = 32 * 1024
+_EMERGENCY_EVIDENCE_MAX_ITEMS = 24
+
+
+def _existing_child_evidence(run_root: str | Path | None) -> list[str]:
+    """Recover bounded excerpts, never promote ungated partials to verified facts.
+
+    Read only child-local result/partial files and manifest-registered outputs.
+    Provenance is rendered in reader-facing form to preserve the publish gate.
+    """
+    if not run_root:
+        return []
+    root = Path(run_root).resolve()
+    remaining_bytes = _EMERGENCY_EVIDENCE_MAX_BYTES
+    remaining_chars = _EMERGENCY_EVIDENCE_MAX_CHARS
+    lines: list[str] = []
+    seen: set[tuple[str, str]] = set()
+
+    def read(path: Path, child_root: Path) -> str:
+        nonlocal remaining_bytes
+        try:
+            path.resolve().relative_to(child_root)
+            if not path.is_file() or remaining_bytes <= 0:
+                return ""
+            with path.open("rb") as handle:
+                raw = handle.read(min(remaining_bytes, _EMERGENCY_EVIDENCE_FILE_BYTES))
+            remaining_bytes -= len(raw)
+            return raw.decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            return ""
+
+    def clean(value: Any, depth: int = 0) -> Any:
+        if depth > 5:
+            return None
+        if isinstance(value, Mapping):
+            # Audit metadata is available on disk, not part of evidence prose.
+            excluded = {
+                "id",
+                "schema_version",
+                "runtime",
+                "usage",
+                "coverage",
+                "budget",
+                "errors",
+                "gaps",
+                "status",
+                "path",
+                "evidence_path",
+                "evidence_paths",
+                "evidence_locator",
+                "child_id",
+                "run_id",
+                "round",
+                "subtask_id",
+                "scope_hash",
+                "target_gap_ids",
+                "objective",
+                "files",
+                "assignment",
+            }
+            return {
+                str(key): cleaned
+                for key, item in islice(value.items(), 64)
+                if key not in excluded
+                and not str(key).startswith("_")
+                and (cleaned := clean(item, depth + 1)) not in (None, "", [], {})
+            }
+        if isinstance(value, list):
+            return [clean(item, depth + 1) for item in value[:12]]
+        if isinstance(value, str):
+            return sanitize_report_body(_conclusion_only_summary(value, limit=1500))
+        return value
+
+    for child in islice(sorted((root / "children").glob("round_*/child_*")), 32):
+        if not re.fullmatch(r"round_\d+", child.parent.name) or not re.fullmatch(
+            r"child_\d+", child.name
+        ):
+            continue
+        child_root = child.resolve()
+        if (
+            not child_root.is_relative_to(root)
+            or child.is_symlink()
+            or child.parent.is_symlink()
+        ):
+            continue
+        provenance = f"第 {int(child.parent.name[6:])} 轮／子代理 {child.name[6:]}"
+        manifest_text = read(child / "manifest.json", child_root)
+        try:
+            manifest = json.loads(manifest_text)
+        except (ValueError, TypeError):
+            manifest = {}
+        candidates = [child / "derived/result.json", child / "result.json"]
+        files = manifest.get("files", {}) if isinstance(manifest, Mapping) else {}
+        if isinstance(files, Mapping):
+            for bucket in ("derived", "final"):
+                entries = files.get(bucket) or []
+                if not isinstance(entries, list):
+                    continue
+                for entry in entries[:64]:
+                    if isinstance(entry, Mapping) and isinstance(
+                        entry.get("path"), str
+                    ):
+                        candidates.append(child / entry["path"])
+        # A crash may leave a partial before manifest registration completes.
+        for directory in (child, child / "derived", child / "final"):
+            candidates.extend(islice(sorted(directory.glob("*partial*")), 8))
+        payloads: list[tuple[Path, str]] = [(child / "manifest.json", manifest_text)]
+        visited: set[Path] = set()
+        for candidate in candidates[:64]:
+            if remaining_bytes <= 0:
+                break
+            if (
+                candidate.suffix.lower() not in {".json", ".md", ".txt"}
+                or candidate.resolve() in visited
+            ):
+                continue
+            visited.add(candidate.resolve())
+            payloads.append((candidate, read(candidate, child_root)))
+        for candidate, text in payloads:
+            if not text.strip():
+                continue
+            if candidate.suffix.lower() == ".json":
+                try:
+                    value = json.loads(text)
+                except ValueError:
+                    continue  # Truncated/malformed JSON is not an evidence claim.
+                if candidate.name == "manifest.json" and isinstance(value, Mapping):
+                    value = {
+                        key: value[key]
+                        for key in ("summary", "facts", "findings", "partial", "result")
+                        if key in value
+                    }
+                value = clean(value)
+                if not value:
+                    continue
+                excerpt = json.dumps(value, ensure_ascii=False)
+            else:
+                excerpt = str(clean(text) or "")
+            excerpt = " ".join(excerpt.split())[:1500]
+            if (
+                not excerpt
+                or (provenance, excerpt) in seen
+                or report_body_contains_internal_reference(excerpt)
+            ):
+                continue
+            seen.add((provenance, excerpt))
+            prefix = f"- {provenance}（已取得，待核验）："
+            line = prefix + excerpt
+            if len(line) > remaining_chars:
+                return lines
+            lines.append(line)
+            remaining_chars -= len(line)
+            if len(lines) >= _EMERGENCY_EVIDENCE_MAX_ITEMS:
+                return lines
+    return lines
+
+
 def _emergency_report(
     usable_results: Sequence[Mapping[str, Any]],
     unresolved_gaps: Sequence[Mapping[str, Any]],
@@ -870,6 +1031,7 @@ def _emergency_report(
     if not fact_lines and not usable_results:
         gap_lines.append("- 缺少可通过确定性校验的事实 → 因此任务结论不能确认。")
     footer = f"下一步：补齐上述证据后重估。最终化原因：{reason}。"
+    recovered_evidence = _existing_child_evidence(run_root)
 
     contract = dict(output_contract) if isinstance(output_contract, Mapping) else {}
     artifact_type = str(contract.get("artifact_type") or "report").strip().lower()
@@ -884,12 +1046,11 @@ def _emergency_report(
         return json.dumps(
             {
                 "schema_version": 1,
-                "status": (
-                    "partial" if unresolved_gaps or conflicts else "complete"
-                ),
+                "status": ("partial" if unresolved_gaps or conflicts else "complete"),
                 "conclusion": conclusion,
                 "required_answers": required_lines,
                 "facts": fact_lines,
+                "collected_evidence_pending_verification": recovered_evidence,
                 "gaps": gap_lines,
                 "reason": str(reason)[:500],
             },
@@ -900,6 +1061,10 @@ def _emergency_report(
             ("结论", conclusion),
             *(("必答", line.removeprefix("- ")) for line in required_lines),
             *(("事实", line.removeprefix("- ")) for line in fact_lines),
+            *(
+                ("已取得证据（待核验）", line.removeprefix("- "))
+                for line in recovered_evidence
+            ),
             *(("缺口", line.removeprefix("- ")) for line in gap_lines),
         ]
         return "\n".join(
@@ -979,6 +1144,16 @@ def _emergency_report(
         if gap_lines:
             lines.extend(["", "## 尚待确认", "", *gap_lines])
         lines.extend(["", footer])
+    if recovered_evidence:
+        lines.extend(
+            [
+                "",
+                "## 已取得的子代理证据（待核验）",
+                "",
+                "以下为已落盘材料摘录，尚未全部通过确定性校验；时间与口径仍须核验，不能填平上述缺口。",
+                *recovered_evidence,
+            ]
+        )
     return "\n".join(lines)
 
 
@@ -1043,10 +1218,6 @@ async def force_finalize(
     )
     artifact_type = str((output_contract or {}).get("artifact_type") or "report")
     accepted_materials, evidence_dictionary = report_harness_materials(
-        usable_results,
-        run_root=run_root,
-    )
-    disk_fallback_enabled = _needs_trusted_disk_fallback(
         usable_results,
         run_root=run_root,
     )
@@ -1153,7 +1324,7 @@ async def force_finalize(
             "required_dimensions": required_dimensions,
             "output_contract": output_contract,
         }
-        if disk_fallback_enabled:
+        if run_root:
             kwargs["run_root"] = run_root
         return emergency_report(
             usable_results,
