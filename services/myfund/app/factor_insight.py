@@ -22,6 +22,46 @@ _TZ_SH = timezone(timedelta(hours=8))
 _FACTOR_VALUE_PATH = "/api/v1/tushare/factor/value"
 _SERIES_LIMIT = 10
 _SUMMARY_GROUP = {"动量": "趋势"}
+_LOCAL_UNAVAILABLE_PREFIX = "该因子本地计算暂不可用："
+_A_SHARE_TS_RE = re.compile(
+    r"^(?:(?:60|68)\d{4}\.SH|(?:00|30)\d{4}\.SZ|[48]\d{5}\.BJ)$",
+    re.IGNORECASE,
+)
+_LOCAL_MARKET_SPECS: dict[str, dict[str, Any]] = {
+    "moneyflow_net": {
+        "path": "/api/v1/tushare/raw/moneyflow",
+        "value_keys": ("net_mf_amount", "net_amount"),
+        "date_keys": ("trade_date",),
+        "date_param": "trade_date",
+        "limit": None,
+        "rollback_days": 10,
+    },
+    "margin_balance": {
+        "path": "/api/v1/tushare/flow/margin-detail",
+        "value_keys": ("rzye",),
+        "date_keys": ("trade_date",),
+        "date_param": "trade_date",
+        "limit": 5000,
+        "rollback_days": 10,
+    },
+    "pledge_ratio": {
+        "path": "/api/v1/tushare/fina/pledge-stat",
+        "value_keys": ("pledge_ratio",),
+        "date_keys": ("end_date",),
+        "date_param": "end_date",
+        "limit": 5000,
+        "rollback_fridays": 3,
+    },
+    "chip_winner_rate": {
+        "unavailable": "cyq_perf 要求 ts_code，无法做全市场横截面排序",
+    },
+    "holder_number": {
+        "unavailable": "stk_holdernumber 要求 ts_code，无法做全市场横截面排序",
+    },
+    "analyst_consensus": {
+        "unavailable": "report_rc 需按个股计算当年Q4预测中位数，无法做全市场横截面排序",
+    },
+}
 
 DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "percentile": {"low": 0.20, "high": 0.80},
@@ -104,6 +144,39 @@ def _payload_error(payload: Any) -> str:
     if not error:
         return ""
     return f"{error}: {payload.get('message') or payload.get('detail') or ''}".strip()
+
+
+def local_unavailable_message(reason: str) -> str:
+    text = " ".join(str(reason or "").split()) or "未取到有效样本"
+    if text.startswith(_LOCAL_UNAVAILABLE_PREFIX):
+        return text
+    return f"{_LOCAL_UNAVAILABLE_PREFIX}{text}"
+
+
+class LocalFactorUnavailable(RuntimeError):
+    """A local factor cannot be computed from the available fin-data tables."""
+
+    def __init__(self, reason: str) -> None:
+        message = local_unavailable_message(reason)
+        super().__init__(message)
+        self.reason = message
+
+
+def _is_a_share_ts_code(value: Any) -> bool:
+    return bool(_A_SHARE_TS_RE.fullmatch(str(value or "").strip().upper()))
+
+
+def _local_unavailable_result(
+    note: str, reason: str, *, flags: list[str] | None = None
+) -> dict[str, Any]:
+    return {
+        "current": None,
+        "series": [],
+        "as_of": None,
+        "note": note,
+        "flags": list(flags or ["LOCAL_SOURCE_FAILED"]),
+        "local_error": local_unavailable_message(reason),
+    }
 
 
 def _row_date(row: Mapping[str, Any]) -> str:
@@ -359,6 +432,17 @@ class _RequestCache:
         return await task
 
 
+async def _cached_local_payload(
+    cache: _RequestCache, path: str, params: dict[str, Any]
+) -> tuple[Any, str]:
+    try:
+        payload = await cache.get(path, params)
+    except Exception as exc:  # noqa: BLE001 - local path must stay explicit
+        return None, str(exc) or type(exc).__name__
+    error = _payload_error(payload)
+    return (None, error) if error else (payload, "")
+
+
 def _computed_series(values: list[tuple[str, float]]) -> list[dict[str, Any]]:
     return [
         {"trade_date": _iso_date(date_value), "value": _round(value)}
@@ -530,7 +614,9 @@ async def _local_fallback(
         }
         if factor_key != "moneyflow_net":
             params["limit"] = _SERIES_LIMIT
-        payload = await cache.get(endpoint, params)
+        payload, error = await _cached_local_payload(cache, endpoint, params)
+        if error:
+            return _local_unavailable_result(note, error)
         values = _local_values(
             payload,
             ts_code,
@@ -538,9 +624,12 @@ async def _local_fallback(
             date_keys=("trade_date",),
             max_date=trade_date,
         )
-        return _local_result(values, note, flags=[] if values else ["DATA_GAP"])
+        if not values:
+            return _local_unavailable_result(note, "未取到有效样本", flags=["DATA_GAP"])
+        return _local_result(values, note)
     if factor_key == "holder_number":
-        payload = await cache.get(
+        payload, error = await _cached_local_payload(
+            cache,
             "/api/v1/tushare/fina/holdernumber",
             {
                 "ts_code": ts_code,
@@ -549,6 +638,8 @@ async def _local_fallback(
                 "limit": _SERIES_LIMIT,
             },
         )
+        if error:
+            return _local_unavailable_result(note, error)
         values = _local_values(
             payload,
             ts_code,
@@ -556,9 +647,12 @@ async def _local_fallback(
             date_keys=("ann_date", "end_date"),
             max_date=trade_date,
         )
-        return _local_result(values, note, flags=[] if values else ["DATA_GAP"])
+        if not values:
+            return _local_unavailable_result(note, "未取到有效样本", flags=["DATA_GAP"])
+        return _local_result(values, note)
     if factor_key == "analyst_consensus":
-        payload = await cache.get(
+        payload, error = await _cached_local_payload(
+            cache,
             "/api/v1/tushare/raw/report_rc",
             {
                 "ts_code": ts_code,
@@ -566,13 +660,20 @@ async def _local_fallback(
                 "end_date": trade_date,
             },
         )
+        if error:
+            return _local_unavailable_result(note, error)
         values = _consensus_net_profit_values(payload, ts_code, trade_date)
-        return _local_result(values, note, flags=[] if values else ["DATA_GAP"])
+        if not values:
+            return _local_unavailable_result(note, "未取到有效样本", flags=["DATA_GAP"])
+        return _local_result(values, note)
     if factor_key == "pledge_ratio":
-        payload = await cache.get(
+        payload, error = await _cached_local_payload(
+            cache,
             "/api/v1/tushare/fina/pledge-stat",
             {"ts_code": ts_code, "limit": _SERIES_LIMIT},
         )
+        if error:
+            return _local_unavailable_result(note, error)
         values = _local_values(
             payload,
             ts_code,
@@ -580,7 +681,9 @@ async def _local_fallback(
             date_keys=("end_date",),
             max_date=trade_date,
         )
-        return _local_result(values, note, flags=[] if values else ["DATA_GAP"])
+        if not values:
+            return _local_unavailable_result(note, "未取到有效样本", flags=["DATA_GAP"])
+        return _local_result(values, note)
     if factor_key in {"earnings_to_price", "avg_turnover_21d"}:
         limit = 40 if factor_key == "avg_turnover_21d" else 12
         payload = await cache.get(
@@ -695,6 +798,94 @@ async def _local_fallback(
     return _local_result(
         [], f"本地未接，需 Tushare；{note}", flags=["LOCAL_NOT_CONNECTED"]
     )
+
+
+def _candidate_as_of_dates(trade_date: str, spec: Mapping[str, Any]) -> list[str]:
+    end = datetime.strptime(trade_date, "%Y%m%d").replace(tzinfo=_TZ_SH).date()
+    if spec.get("rollback_fridays"):
+        dates = [end.strftime("%Y%m%d")]
+        days_since_friday = (end.weekday() - 4) % 7
+        friday = end - timedelta(days=days_since_friday)
+        if friday.strftime("%Y%m%d") != dates[0]:
+            dates.append(friday.strftime("%Y%m%d"))
+        for week in range(1, int(spec["rollback_fridays"])):
+            dates.append((friday - timedelta(days=7 * week)).strftime("%Y%m%d"))
+        return dates
+    rollback = max(1, int(spec.get("rollback_days") or 1))
+    return [
+        (end - timedelta(days=offset)).strftime("%Y%m%d") for offset in range(rollback)
+    ]
+
+
+def _market_rows_from_payload(
+    payload: Any,
+    factor_key: str,
+    spec: Mapping[str, Any],
+    as_of: str,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for row in _payload_items(payload):
+        ts_code = str(row.get("ts_code") or "").strip().upper()
+        if not _is_a_share_ts_code(ts_code):
+            continue
+        number = _value(row, *tuple(spec["value_keys"]))
+        date_value = ""
+        for key in spec.get("date_keys") or ("trade_date",):
+            date_value = _compact_date(row.get(key))
+            if date_value:
+                break
+        if number is None or not date_value:
+            continue
+        rows.append(
+            {
+                "factor_name": factor_key,
+                "ts_code": ts_code,
+                "name": row.get("name") or row.get("stock_name") or "",
+                "trade_date": date_value,
+                "factor_value": number,
+                "as_of": as_of,
+            }
+        )
+    return rows
+
+
+async def fetch_local_factor_market(
+    factor_key: str,
+    trade_date: str,
+    fetcher: FactorFetcher,
+) -> dict[str, Any]:
+    """Build a market-wide local factor snapshot; never calls factor/value."""
+
+    spec = _LOCAL_MARKET_SPECS.get(factor_key)
+    if spec is None:
+        raise LocalFactorUnavailable(f"未配置本地计算路径（{factor_key}）")
+    if spec.get("unavailable"):
+        raise LocalFactorUnavailable(str(spec["unavailable"]))
+
+    last_error = ""
+    for as_of in _candidate_as_of_dates(trade_date, spec):
+        params: dict[str, Any] = {str(spec["date_param"]): as_of}
+        if spec.get("limit"):
+            params["limit"] = spec["limit"]
+        try:
+            payload = await fetcher(str(spec["path"]), params)
+        except Exception as exc:  # noqa: BLE001 - surface the upstream reason
+            last_error = str(exc) or type(exc).__name__
+            continue
+        error = _payload_error(payload)
+        if error:
+            last_error = error
+            continue
+        rows = _market_rows_from_payload(payload, factor_key, spec, as_of)
+        if rows:
+            return {
+                "items": rows,
+                "count": len(rows),
+                "as_of": as_of,
+                "note": f"本地计算自 {spec['path']}；无横截面分位",
+            }
+        last_error = f"{as_of} 无有效样本"
+    raise LocalFactorUnavailable(last_error or "未取到有效样本")
 
 
 async def _safe_fetch(
@@ -842,7 +1033,9 @@ async def _build_one(
                 "as_of": None,
                 "note": str((item.get("local_fallback") or {}).get("note") or ""),
                 "flags": ["LOCAL_SOURCE_FAILED"],
-                "local_error": str(exc) or type(exc).__name__,
+                "local_error": local_unavailable_message(
+                    str(exc) or type(exc).__name__
+                ),
             }
         source = "local" if evidence.get("current") is not None else "unavailable"
         source_status = "primary" if source == "local" else "gap"
@@ -1000,6 +1193,9 @@ async def build_factor_insight(
 
 __all__ = [
     "DEFAULT_THRESHOLDS",
+    "LocalFactorUnavailable",
     "build_factor_insight",
+    "fetch_local_factor_market",
     "interpret_signal",
+    "local_unavailable_message",
 ]

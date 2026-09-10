@@ -422,6 +422,42 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(insights["pledge_ratio"]["current"], 0.04)
         self.assertNotIn("MUST_NOT_LEAK", json.dumps(result, ensure_ascii=False))
 
+    async def test_local_factor_endpoint_error_is_explicit(self):
+        async def fetch(path, _params):
+            if path.endswith("/raw/moneyflow"):
+                return {"error": "upstream_unavailable", "message": "限频"}
+            raise AssertionError(path)
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["moneyflow_net"],
+            fetcher=fetch,
+            trade_date="20260908",
+        )
+        insight = result["insights"][0]
+        self.assertEqual(insight["source"], "unavailable")
+        self.assertIn("该因子本地计算暂不可用", insight["local_error"])
+        self.assertIn("限频", insight["local_error"])
+        self.assertIn("该因子本地计算暂不可用", result["gaps"][0]["reason"])
+        self.assertNotIn("/api/v1/tushare/factor/value", insight.get("note") or "")
+
+    async def test_local_factor_empty_sample_is_explicit(self):
+        async def fetch(path, _params):
+            if path.endswith("/stock/cyq/perf"):
+                return {"items": []}
+            raise AssertionError(path)
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["chip_winner_rate"],
+            fetcher=fetch,
+            trade_date="20260908",
+        )
+        insight = result["insights"][0]
+        self.assertEqual(insight["source"], "unavailable")
+        self.assertIn("DATA_GAP", insight["flags"])
+        self.assertIn("该因子本地计算暂不可用：未取到有效样本", insight["local_error"])
+
     async def test_unknown_factor_and_six_factor_limit_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "未知"):
             await build_factor_insight("600519", ["not-real"], fetcher=AsyncMock())
