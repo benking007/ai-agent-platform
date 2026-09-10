@@ -37,6 +37,10 @@ _GOLD_BANKS = (
     {"code": "BOC", "name": "中国银行"},
     {"code": "CMB", "name": "招商银行"},
     {"code": "BOCOM", "name": "交通银行"},
+    {"code": "CGB", "name": "广发银行"},
+    {"code": "CZB", "name": "浙商银行"},
+    {"code": "CNCB", "name": "中信银行"},
+    {"code": "CIB", "name": "兴业银行"},
 )
 
 logger = logging.getLogger(__name__)
