@@ -5,15 +5,18 @@ from __future__ import annotations
 import json
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from core._timeutil import BJ_TZ
 from core.db_connection import get_connection
 from factors.service import (
+    FACTOR_CACHE_TTL_SECONDS,
+    CacheEntry,
     FactorCacheStore,
     FactorCatalog,
     TushareFactorService,
@@ -735,3 +738,113 @@ def test_value_local_chip_market_is_explicitly_unsupported(tmp_path):
     assert response.json()["code"] == "local_factor_market_unsupported"
     assert "ts_code" in response.json()["message"]
     assert calls == []
+
+
+@pytest.mark.parametrize("trade_date", [None, "20260909", "20260910"])
+@pytest.mark.parametrize(
+    "age,expected", [(0, True), (1799, True), (1800, False), (3600, False), (-1, False)]
+)
+def test_open_and_today_cache_freshness(trade_date, age, expected):
+    now = datetime(2026, 9, 10, 20, tzinfo=BJ_TZ)
+    service = TushareFactorService()
+    query = {"trade_date": trade_date} if trade_date else {}
+    entry = CacheEntry([], trade_date or "20260910", now - timedelta(seconds=age))
+    assert service._can_use_cache(query, entry, now) is expected
+
+
+@pytest.mark.parametrize("trade_date", [None, "20260910"])
+def test_publication_window_invalidates_recent_prepublication_snapshot(trade_date):
+    fetched_at = datetime(2026, 9, 10, 18, 59, tzinfo=BJ_TZ)
+    entry = CacheEntry([], "20260910", fetched_at)
+    query = {"trade_date": trade_date} if trade_date else {}
+    service = TushareFactorService()
+    assert service._can_use_cache(query, entry, fetched_at)
+    assert not service._can_use_cache(query, entry, fetched_at + timedelta(minutes=1))
+
+
+def test_old_open_snapshot_and_missing_timestamp_are_invalid():
+    service = TushareFactorService()
+    now = datetime(2026, 9, 10, 20, tzinfo=BJ_TZ)
+    assert not service._can_use_cache({}, CacheEntry([], "20260901"), now)
+    assert not service._can_use_cache(
+        {"trade_date": "20260910"}, CacheEntry([], "20260910"), now
+    )
+    assert not service._can_use_cache(
+        {}, CacheEntry([], "20260901", now - timedelta(days=9)), now
+    )
+    # 日期匹配不能豁免年龄约束，旧历史记录同样要补齐可信抓取时间。
+    assert not service._can_use_cache(
+        {"trade_date": "20260901"}, CacheEntry([], "20260901"), now
+    )
+    assert service._can_use_cache(
+        {"trade_date": "20260901"}, CacheEntry([], "20260901", now), now
+    )
+
+
+@pytest.mark.parametrize("as_of", [None, "20260909"])
+def test_today_empty_or_fallback_rechecked_after_publication(as_of):
+    service = TushareFactorService()
+    before = datetime(2026, 9, 10, 18, 59, tzinfo=BJ_TZ)
+    after = before + timedelta(minutes=2)
+    query = {"trade_date": "20260910"}
+    assert service._can_use_cache(query, CacheEntry([], as_of, before), before)
+    assert not service._can_use_cache(query, CacheEntry([], as_of, after), after)
+
+
+@pytest.mark.parametrize("trade_date", [None, "20260910"])
+def test_persistent_cache_hit_then_expiry_refetches(tmp_path, trade_date):
+    calls = []
+    now = [datetime(2026, 9, 10, 20, tzinfo=BJ_TZ)]
+
+    def fake_call(api_name, **kwargs):
+        calls.append(api_name)
+        assert api_name == "factor_value"
+        return [
+            {
+                "factor_name": "pegh5",
+                "ts_code": "600519.SH",
+                "trade_date": "20260910",
+                "factor_value": float(len(calls)),
+            }
+        ]
+
+    _, service, db_path = _make_client(tmp_path, fake_call, now=now[0])
+    service.now_fn = lambda: now[0]
+    params = {"factor_name": "pegh5", "trade_date": trade_date}
+    assert service.query_values(**params)["cached"] is False
+    # 新 store 对象模拟进程重建，验证 fetched_at 来自数据库而非内存。
+    service.cache = FactorCacheStore(db_path)
+    assert service.query_values(**params)["cached"] is True
+    assert calls == ["factor_value"]
+    now[0] += timedelta(seconds=FACTOR_CACHE_TTL_SECONDS)
+    result = service.query_values(**params)
+    assert result["cached"] is False
+    assert result["items"][0]["factor_value"] == 2.0
+    assert service.query_values(**params)["cached"] is True
+    assert calls == ["factor_value", "factor_value"]
+
+
+@pytest.mark.parametrize(
+    "raw_timestamp",
+    ["2026-09-10 19:59:00.000000", "2026-09-10T11:59:00+00:00", "bad-date"],
+)
+def test_cache_load_timestamp_parsing(tmp_path, raw_timestamp):
+    store = FactorCacheStore(str(tmp_path / "cache.db"))
+    query = {"factor_name": "pegh5"}
+    store.store(query, [], as_of=None)
+    conn = store._connect()
+    try:
+        conn.execute(
+            "UPDATE factor_cache_requests SET fetched_at = %s", (raw_timestamp,)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    entry = store.load(query)
+    assert entry is not None
+    now = datetime(2026, 9, 10, 20, tzinfo=BJ_TZ)
+    assert TushareFactorService()._can_use_cache(query, entry, now) is (
+        raw_timestamp != "bad-date"
+    )
+    if raw_timestamp != "bad-date":
+        assert entry.fetched_at == datetime(2026, 9, 10, 11, 59, tzinfo=timezone.utc)

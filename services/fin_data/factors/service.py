@@ -29,6 +29,9 @@ EVENT_FACTOR_CATALOG_PATH = (
     Path(__file__).resolve().parent / "event_factor_catalog.json"
 )
 CATALOG_MAX_AGE_SECONDS = 7 * 24 * 3600
+# 开放日期/匹配日期快照按抓取时间失效；19:00 为现有日更发布边界（北京时间）。
+FACTOR_CACHE_TTL_SECONDS = 30 * 60
+FACTOR_PUBLICATION_TIME = dt_time(19, 0)
 TUSHARE_MAX_ROWS = 6000
 TUSHARE_TS_CODE_BATCH = 2000
 MAX_RATE_LIMIT_RETRIES = 3
@@ -492,6 +495,7 @@ CREATE TABLE IF NOT EXISTS factor_cache_requests (
 class CacheEntry:
     rows: list[dict[str, Any]]
     as_of: str | None
+    fetched_at: datetime | None = None
 
 
 def _normalise_factor_value(value: Any) -> float | None:
@@ -516,6 +520,8 @@ def _normalise_query(query: dict[str, str | None]) -> dict[str, str]:
 
 
 def _query_key(query: dict[str, str | None]) -> tuple[str, str]:
+    # TODO(CR-03): 公式/复权版本尚未纳入 key；历史修订与覆盖标记的快照版本绑定
+    # 需要另行迁移，当前 TTL 只限制抓取年龄，不保证公式/复权版本一致。
     payload = json.dumps(
         _normalise_query(query),
         ensure_ascii=False,
@@ -597,7 +603,7 @@ class FactorCacheStore:
         try:
             cur = conn.cursor()
             cur.execute(
-                "SELECT as_of, row_count FROM factor_cache_requests WHERE query_key = %s",
+                "SELECT as_of, row_count, fetched_at FROM factor_cache_requests WHERE query_key = %s",
                 (key,),
             )
             marker = cur.fetchone()
@@ -619,7 +625,21 @@ class FactorCacheStore:
             # 重叠查询可能让值表多出行；覆盖标记不再完整时强制回源。
             if len(rows) != row_count:
                 return None
-            return CacheEntry(rows, as_of)
+            raw_fetched_at = marker["fetched_at"]
+            try:
+                fetched_at = (
+                    raw_fetched_at
+                    if isinstance(raw_fetched_at, datetime)
+                    else datetime.fromisoformat(str(raw_fetched_at))
+                )
+                fetched_at = (
+                    fetched_at.replace(tzinfo=BJ_TZ)
+                    if fetched_at.tzinfo is None
+                    else fetched_at.astimezone(BJ_TZ)
+                )
+            except (ValueError, TypeError):
+                fetched_at = None
+            return CacheEntry(rows, as_of, fetched_at)
         except Exception as exc:
             raise FactorError(
                 "factor_cache_unavailable", f"因子缓存读取失败：{exc}"
@@ -633,10 +653,14 @@ class FactorCacheStore:
         rows: Iterable[dict[str, Any]],
         *,
         as_of: str | None,
+        fetched_at: datetime | None = None,
     ) -> None:
         key, payload = _query_key(query)
         materialised = list(rows)
-        fetched_at = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S.%f")
+        fetched_at = fetched_at or datetime.now(BJ_TZ)
+        if fetched_at.tzinfo is None:
+            fetched_at = fetched_at.replace(tzinfo=BJ_TZ)
+        fetched_at = fetched_at.astimezone(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S.%f")
         values = [
             (
                 str(row["trade_date"]),
@@ -965,11 +989,38 @@ class TushareFactorService:
     def _can_use_cache(
         self, query: dict[str, str], entry: CacheEntry, now: datetime
     ) -> bool:
+        now = now.replace(tzinfo=BJ_TZ) if now.tzinfo is None else now.astimezone(BJ_TZ)
         requested = query.get("trade_date")
-        if not requested or entry.as_of == requested:
-            return True
-        # 当日空值/回退标记只在 19:00 前有效，避免把昨日 as_of 永久缓存。
-        return requested == now.strftime("%Y%m%d") and now.time() < dt_time(19, 0)
+        today = now.strftime("%Y%m%d")
+        if requested and requested > today:
+            return False
+        if requested and requested != today and entry.as_of != requested:
+            return False
+        # 保留当日空值/昨日回退在晚间持续回源的行为，即使刚刚抓取也不能复用。
+        if (
+            requested == today
+            and entry.as_of != requested
+            and now.time() >= FACTOR_PUBLICATION_TIME
+        ):
+            return False
+        if entry.fetched_at is None:
+            return False
+        fetched_at = entry.fetched_at
+        fetched_at = (
+            fetched_at.replace(tzinfo=BJ_TZ)
+            if fetched_at.tzinfo is None
+            else fetched_at.astimezone(BJ_TZ)
+        )
+        age = (now - fetched_at).total_seconds()
+        if not 0 <= age < FACTOR_CACHE_TTL_SECONDS:
+            return False
+        # 18:59 抓取的非空快照不能在 19:00 发布后继续当作完整数据。
+        publication = datetime.combine(
+            now.date(), FACTOR_PUBLICATION_TIME, tzinfo=BJ_TZ
+        )
+        if not requested or requested == today:
+            return not (fetched_at < publication <= now)
+        return True
 
     def query_values(
         self,
@@ -1096,7 +1147,7 @@ class TushareFactorService:
                         break
                 if not rows:
                     as_of = None
-            self.cache.store(query, rows, as_of=as_of)
+            self.cache.store(query, rows, as_of=as_of, fetched_at=self.now_fn())
 
         if is_local:
             note = (
