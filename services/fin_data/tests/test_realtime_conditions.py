@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 import pytest
 import requests
@@ -39,6 +40,157 @@ def _fetch(fake_session: _FakeSession, **kwargs):
     assert fake_session.posts[-1]["data"]["query"] == result["query"]
     assert result["source"] == "realtime_market"
     return result
+
+
+def _freeze_conditions_time(monkeypatch, instant: str) -> None:
+    frozen = datetime.fromisoformat(instant)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen.astimezone(tz)
+
+    monkeypatch.setattr(realtime_conditions, "datetime", FrozenDateTime)
+
+
+@pytest.mark.parametrize(
+    "instant, session, note",
+    [
+        ("2026-09-10T09:14:00+08:00", "pre_open", "盘前（通常为上一交易日数据）"),
+        (
+            "2026-09-10T09:14:59.999999+08:00",
+            "pre_open",
+            "盘前（通常为上一交易日数据）",
+        ),
+        ("2026-09-10T09:15:00+08:00", "call_auction", "集合竞价（尚未进入连续交易）"),
+        (
+            "2026-09-10T09:24:59.999999+08:00",
+            "call_auction",
+            "集合竞价（尚未进入连续交易）",
+        ),
+        ("2026-09-10T09:25:00+08:00", "pre_open", "集合竞价结束，等待开盘"),
+        ("2026-09-10T09:29:59.999999+08:00", "pre_open", "集合竞价结束，等待开盘"),
+        ("2026-09-10T09:30:00+08:00", "morning", "盘中实时"),
+        ("2026-09-10T11:29:59.999999+08:00", "morning", "盘中实时"),
+        ("2026-09-10T11:30:00+08:00", "lunch", "午间休市（通常为上午收盘数据）"),
+        ("2026-09-10T12:59:59.999999+08:00", "lunch", "午间休市（通常为上午收盘数据）"),
+        ("2026-09-10T13:00:00+08:00", "afternoon", "盘中实时"),
+        ("2026-09-10T14:59:59.999999+08:00", "afternoon", "盘中实时"),
+        ("2026-09-10T15:00:00+08:00", "after_close", "盘后（通常为当日收盘数据）"),
+        ("2026-09-10T23:59:59+08:00", "after_close", "盘后（通常为当日收盘数据）"),
+        (
+            "2026-09-12T10:00:00+08:00",
+            "non_trading_day",
+            "非交易日（通常为上一交易日数据）",
+        ),
+        (
+            "2026-09-13T14:00:00+08:00",
+            "non_trading_day",
+            "非交易日（通常为上一交易日数据）",
+        ),
+        # 上海日期优先，不能按输入时区或服务器本地日期判断周末。
+        (
+            "2026-09-11T16:00:00+00:00",
+            "non_trading_day",
+            "非交易日（通常为上一交易日数据）",
+        ),
+        ("2026-09-13T16:00:00+00:00", "pre_open", "盘前（通常为上一交易日数据）"),
+        ("2026-09-10T01:30:00+00:00", "morning", "盘中实时"),
+        # 契约明确不接交易日历：工作日节假日仍按工作日近似。
+        ("2026-10-01T10:00:00+08:00", "morning", "盘中实时"),
+    ],
+)
+def test_session_boundaries_in_response(
+    conditions_client, fake_session, monkeypatch, instant, session, note
+):
+    _freeze_conditions_time(monkeypatch, instant)
+    response = conditions_client.get(
+        "/api/v1/realtime/conditions", params={"q": "储能"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["trading_session"] == session
+    assert body["realtime"] is (session in {"morning", "afternoon"})
+    assert body["session_note"] == note
+    assert ("实时" in note) is body["realtime"]
+    assert body["data_time"] is None
+    # 剔除纯新增字段后，旧成功响应（包括空结果）逐字段不变。
+    legacy = {
+        key: value
+        for key, value in body.items()
+        if key not in {"trading_session", "realtime", "session_note", "data_time"}
+    }
+    assert legacy == {
+        "source": "realtime_market",
+        "strategy": "storage",
+        "query": "储能",
+        "limit": 200,
+        "add_index": 1,
+        "upstream_status": 200,
+        "fetched_at": datetime.fromisoformat(instant)
+        .astimezone(realtime_conditions.BEIJING_TZ)
+        .isoformat(),
+        "upstream_raw": None,
+        "items": [],
+        "returned_count": 0,
+        "total_matched": None,
+        "constraints": [{"clause": "储能", "status": "executed"}],
+        "warnings": [],
+    }
+
+
+def test_session_is_recomputed_when_reusing_http_session(
+    conditions_client, fake_session, monkeypatch
+):
+    for instant, expected in [
+        ("2026-09-10T11:29:59+08:00", "morning"),
+        ("2026-09-10T11:30:00+08:00", "lunch"),
+        ("2026-09-10T13:00:00+08:00", "afternoon"),
+        ("2026-09-10T15:00:00+08:00", "after_close"),
+    ]:
+        _freeze_conditions_time(monkeypatch, instant)
+        body = conditions_client.get(
+            "/api/v1/realtime/conditions", params={"q": "储能"}
+        ).json()
+        assert body["trading_session"] == expected
+        assert body["realtime"] is (expected in {"morning", "afternoon"})
+    assert len(fake_session.posts) == 4
+
+
+def test_session_metadata_is_outside_upstream_result_cache(monkeypatch):
+    upstream_result = {
+        "fetched_at": "2026-09-10T11:29:59+08:00",
+        "items": [],
+        "trading_session": "morning",
+        "realtime": True,
+        "session_note": "盘中实时",
+    }
+    monkeypatch.setattr(
+        realtime_conditions, "_fetch_conditions", lambda *args: upstream_result
+    )
+    _freeze_conditions_time(monkeypatch, "2026-09-10T11:30:00+08:00")
+    body = realtime_conditions.fetch_realtime_conditions(q="储能")
+    assert body["trading_session"] == "lunch"
+    assert body["realtime"] is False
+    assert body["session_note"] == "午间休市（通常为上午收盘数据）"
+    assert body["data_time"] is None
+    assert body["fetched_at"] == upstream_result["fetched_at"]
+    assert upstream_result["trading_session"] == "morning"
+
+
+@pytest.mark.parametrize(
+    "hour, session, live", [(10, "morning", True), (16, "after_close", False)]
+)
+def test_not_executed_response_has_session_metadata(
+    fake_session, monkeypatch, hour, session, live
+):
+    _freeze_conditions_time(monkeypatch, f"2026-09-10T{hour}:00:00+08:00")
+    body = realtime_conditions.fetch_realtime_conditions(q="放量滞涨且振幅小于10%")
+    assert body["execution_status"] == "not_executed"
+    assert body["trading_session"] == session
+    assert body["realtime"] is live
+    assert body["data_time"] is None
+    assert fake_session.posts == []
 
 
 @pytest.mark.parametrize("q", [None, "箱体突破", "今日成交额放大", "放量滞涨"])
@@ -408,6 +560,7 @@ def test_valid_zero_results_is_success(
 def test_valid_nonempty_results_preserve_existing_fields(
     conditions_client, fake_session, monkeypatch
 ):
+    _freeze_conditions_time(monkeypatch, "2026-09-10T16:00:00+08:00")
     row = {
         "股票代码": "600519.SH",
         "股票简称": "贵州茅台",
@@ -421,6 +574,9 @@ def test_valid_nonempty_results_preserve_existing_fields(
         "/api/v1/realtime/conditions", params={"q": "储能"}
     )
     assert response.status_code == 200
+    assert response.json()["data_time"] is None
+    assert response.json()["realtime"] is False
+    assert response.json()["fetched_at"] == "2026-09-10T16:00:00+08:00"
     item = response.json()["items"][0]
     assert item == {
         "symbol": "600519.SH",
@@ -524,6 +680,16 @@ def test_not_executed_counts_and_debug(fake_session, debug):
 
 def test_openapi_describes_strategy_rejection_and_debug(conditions_client):
     schema = conditions_client.get("/openapi.json").json()
+    description = schema["paths"]["/api/v1/realtime/conditions"]["get"]["description"]
+    assert "实时条件选股" not in description
+    for field in (
+        "realtime",
+        "trading_session",
+        "session_note",
+        "data_time",
+        "fetched_at",
+    ):
+        assert field in description
     params = {
         p["name"]: p
         for p in schema["paths"]["/api/v1/realtime/conditions"]["get"]["parameters"]

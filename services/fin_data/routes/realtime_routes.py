@@ -168,7 +168,14 @@ async def api_realtime_conditions(
     add_index: int = Query(1, ge=0, le=1),
     debug: bool = Query(False, description="启用时返回 upstream_raw 原始上游载荷。"),
 ):
-    """实时条件选股；专用 4 worker、零等待队列，满载返回可重试的 503。"""
+    """条件选股；专用 4 worker、零等待队列，满载返回可重试的 503。
+
+    realtime 仅在 Asia/Shanghai 的 morning / afternoon 时段为 true；
+    trading_session / session_note 按每次返回时刻计算，交易日按工作日近似。
+    09:25–09:30 归 pre_open（集合竞价结束，等待开盘）。
+    fetched_at 是抓取时间；上游未提供行情时间，data_time 为 null，无法确认陈旧度。
+    source=realtime_market 是兼容的来源标识，实时性请以 realtime 为准。
+    """
     if fetch_realtime_conditions is None:
         return JSONResponse(
             status_code=503, content={"error": "realtime_conditions_unavailable"}

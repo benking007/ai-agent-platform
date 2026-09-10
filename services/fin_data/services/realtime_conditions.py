@@ -1,6 +1,6 @@
 """
-实时条件选股接口封装：
-- 通过第三方行情服务的条件接口获取实时选股结果。
+条件选股接口封装：
+- 通过第三方行情服务获取选股结果，实时性由 realtime / trading_session 表达。
 - 不落库，仅作为 /api/v1/realtime/conditions 的上游调用封装。
 """
 
@@ -13,9 +13,10 @@ import os
 import re
 import ssl
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time
 from time import monotonic
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import requests
 from fastapi.responses import JSONResponse
@@ -27,11 +28,41 @@ from .htsc_nl import translate_dialect as _translate_htsc_dialect
 _SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONDITION_KEYWORDS_PATH = os.path.join(_SCRIPT_DIR, "config", "condition_keywords.json")
 
-BEIJING_TZ = timezone(timedelta(hours=8))
+BEIJING_TZ = ZoneInfo("Asia/Shanghai")
 
 CONDITION_URL = "https://mall.95579.com/pcmall/condition/1400006.do"
 _LOGGER = logging.getLogger(__name__)
 _UPSTREAM_TIMEOUT = 8.0
+
+
+def _trading_session_metadata(now: datetime) -> dict[str, Any]:
+    """时段近似，不证明源行情的新鲜度；上游无行情时间戳，data_time 保留 null。"""
+    local = now.astimezone(BEIJING_TZ)
+    clock = local.time()
+    # 无交易日历依赖：仅周六日算非交易日，工作日节假日仍按普通工作日近似。
+    # 时段采用左闭右开；09:25–09:30 无独立契约枚举，归 pre_open 并说明等待开盘。
+    if local.weekday() >= 5:
+        session, note = "non_trading_day", "非交易日（通常为上一交易日数据）"
+    elif clock < time(9, 15):
+        session, note = "pre_open", "盘前（通常为上一交易日数据）"
+    elif clock < time(9, 25):
+        session, note = "call_auction", "集合竞价（尚未进入连续交易）"
+    elif clock < time(9, 30):
+        session, note = "pre_open", "集合竞价结束，等待开盘"
+    elif clock < time(11, 30):
+        session, note = "morning", "盘中实时"
+    elif clock < time(13):
+        session, note = "lunch", "午间休市（通常为上午收盘数据）"
+    elif clock < time(15):
+        session, note = "afternoon", "盘中实时"
+    else:
+        session, note = "after_close", "盘后（通常为当日收盘数据）"
+    return {
+        "trading_session": session,
+        "realtime": session in {"morning", "afternoon"},
+        "session_note": note,
+        "data_time": None,
+    }
 
 
 @contextmanager
@@ -833,9 +864,15 @@ def fetch_realtime_conditions(
     )
     timings = {"translation_ms": 0.0, "upstream_ms": 0.0, "parse_ms": 0.0}
     try:
-        return _fetch_conditions(
+        result = _fetch_conditions(
             strategy, q, limit, add_index, debug, deadline, timings
         )
+        if isinstance(result, dict):
+            # 当前只复用 HTTP Session，不缓存结果。时段在每次调用返回前现算，
+            # 不从 fetched_at 推导，也不放进未来可能增加的上游结果缓存。
+            # source=realtime_market 是兼容旧客户端的来源标识，不表示此刻 live。
+            result = {**result, **_trading_session_metadata(datetime.now(BEIJING_TZ))}
+        return result
     finally:
         _LOGGER.info(
             "realtime_conditions timings translation_ms=%.3f upstream_ms=%.3f "
