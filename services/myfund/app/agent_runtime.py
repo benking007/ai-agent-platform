@@ -227,6 +227,21 @@ TRUNCATED_OUTPUT_INSTRUCTION = (
     "不要再调用任何工具，也不要描述计划或过程。"
 )
 CANCELLED_NOTICE = "[已取消] 墙钟超时，本轮剩余工具未执行。"
+CANCEL_REASON_WALL_TIMEOUT = "wall_timeout"
+CANCEL_REASON_SERVICE_SHUTDOWN = "service_shutdown"
+CANCEL_REASON_SERVICE_RESTART = "service_restart"
+CANCELLED_MESSAGE_WALL_TIMEOUT = "执行已取消（墙钟超时）"
+CANCELLED_MESSAGE_SERVICE_SHUTDOWN = "执行被服务关闭中断"
+CANCELLED_MESSAGE_SERVICE_RESTART = "执行被服务重启中断"
+CANCELLED_NOTICE_SERVICE_SHUTDOWN = "[已取消] 执行被服务关闭中断，本轮剩余工具未执行。"
+CANCELLED_NOTICE_SERVICE_RESTART = "[已取消] 执行被服务重启中断，本轮剩余工具未执行。"
+_KNOWN_CANCEL_REASONS = frozenset(
+    {
+        CANCEL_REASON_WALL_TIMEOUT,
+        CANCEL_REASON_SERVICE_SHUTDOWN,
+        CANCEL_REASON_SERVICE_RESTART,
+    }
+)
 GRACEFUL_STOP_NOTICE = "[停止派发] 已收到收尾信号，本轮不再执行新工具。"
 TOOL_TIMEOUT_NOTICE = (
     "[工具超时] {name} 未在 {timeout:g} 秒内返回；"
@@ -1263,6 +1278,57 @@ def _deadline_remaining(context: dict | None, key: str) -> float | None:
         return None
 
 
+def _mark_cancel_reason(context: dict | None, reason: str) -> None:
+    """Record the first cancel source; later writers must not overwrite it."""
+    if not isinstance(context, dict):
+        return
+    value = str(reason or "").strip()
+    if value not in _KNOWN_CANCEL_REASONS:
+        return
+    existing = str(context.get("_cancel_reason") or "").strip()
+    if existing in _KNOWN_CANCEL_REASONS:
+        return
+    context["_cancel_reason"] = value
+
+
+def _resolve_cancel_reason(context: dict | None) -> str:
+    """Prefer an explicit context mark; otherwise infer from remaining budget.
+
+    Chat shutdown cancels the asyncio Task while the main/final deadline is
+    still in the future. A true wall-clock timeout has no remaining budget
+    (or never installed a deadline, which keeps the historical default).
+    """
+    raw = str((context or {}).get("_cancel_reason") or "").strip()
+    if raw in _KNOWN_CANCEL_REASONS:
+        return raw
+    remaining = _deadline_remaining(context, "_final_deadline_monotonic")
+    if remaining is None:
+        remaining = _deadline_remaining(context, "_hard_deadline_monotonic")
+    if remaining is not None and remaining > 0:
+        return CANCEL_REASON_SERVICE_SHUTDOWN
+    return CANCEL_REASON_WALL_TIMEOUT
+
+
+def _cancelled_message(context: dict | None) -> str:
+    reason = _resolve_cancel_reason(context)
+    _mark_cancel_reason(context, reason)
+    if reason == CANCEL_REASON_SERVICE_SHUTDOWN:
+        return CANCELLED_MESSAGE_SERVICE_SHUTDOWN
+    if reason == CANCEL_REASON_SERVICE_RESTART:
+        return CANCELLED_MESSAGE_SERVICE_RESTART
+    return CANCELLED_MESSAGE_WALL_TIMEOUT
+
+
+def _cancelled_notice(context: dict | None) -> str:
+    reason = _resolve_cancel_reason(context)
+    _mark_cancel_reason(context, reason)
+    if reason == CANCEL_REASON_SERVICE_SHUTDOWN:
+        return CANCELLED_NOTICE_SERVICE_SHUTDOWN
+    if reason == CANCEL_REASON_SERVICE_RESTART:
+        return CANCELLED_NOTICE_SERVICE_RESTART
+    return CANCELLED_NOTICE
+
+
 def _graceful_stop_requested(context: dict | None) -> bool:
     if _event_requested(
         context,
@@ -2113,7 +2179,7 @@ async def run_agent(
                 )
             )
         if _cancel_requested(context) and not _bounded_child_runtime(role_key, context):
-            return PROTOCOL_ERROR, "", "cancelled", "执行已取消（墙钟超时）"
+            return PROTOCOL_ERROR, "", "cancelled", _cancelled_message(context)
         uid = (context or {}).get("user_id")
         if uid is not None:
             from .points import get_balance
@@ -2336,7 +2402,7 @@ async def run_agent(
             if role_key == "automation_child" and _graceful_stop_requested(context):
                 return await _finish_gracefully("external_or_soft_stop")
             if _cancel_requested(context):
-                return _fail("执行已取消（墙钟超时）", "cancelled")
+                return _fail(_cancelled_message(context), "cancelled")
             uid = (context or {}).get("user_id")
             if uid is not None:
                 from .points import get_balance
@@ -2580,7 +2646,7 @@ async def run_agent(
                     continue
                 cancelled = _cancel_requested(context)
                 if cancelled:
-                    result_text = CANCELLED_NOTICE
+                    result_text = _cancelled_notice(context)
                     _trace_tool_call(
                         context,
                         name=name,
@@ -3003,7 +3069,13 @@ async def run_agent(
             return _pack_result(answer, "max_iter_partial")
         return _fail("轮次耗尽且未产出有效报告", "max_iter")
     except asyncio.CancelledError:
-        logger.warning("agent task cancelled role=%s (wall-clock timeout)", role_key)
+        reason = _resolve_cancel_reason(context)
+        _mark_cancel_reason(context, reason)
+        logger.warning(
+            "agent task cancelled role=%s reason=%s",
+            role_key,
+            reason,
+        )
         hard_remaining = _deadline_remaining(context, "_hard_deadline_monotonic")
         if (
             _bounded_child_runtime(role_key, context)
@@ -3011,7 +3083,7 @@ async def run_agent(
             and hard_remaining <= 0
         ):
             return _fail("子 Agent 已到硬截止", "hard_timeout")
-        return _fail("执行已取消（墙钟超时）", "cancelled")
+        return _fail(_cancelled_message(context), "cancelled")
     except LLMError as exc:
         logger.warning("agent llm error: %s", exc)
         return _fail(str(exc), "error")

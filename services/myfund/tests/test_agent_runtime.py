@@ -24,6 +24,10 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from app import config as app_config  # noqa: E402
 from app.agent_runtime import (  # noqa: E402
+    CANCELLED_MESSAGE_SERVICE_SHUTDOWN,
+    CANCELLED_MESSAGE_WALL_TIMEOUT,
+    CANCELLED_NOTICE,
+    CANCELLED_NOTICE_SERVICE_SHUTDOWN,
     CONTENT_FILTERED,
     EVENT_KINDS,
     FINAL,
@@ -34,6 +38,8 @@ from app.agent_runtime import (  # noqa: E402
     TRUNCATED,
     AgentEvent,
     _automation_child_result_limits,
+    _cancelled_message,
+    _cancelled_notice,
     _classify_termination,
     _emit,
     _emit_todo_step,
@@ -711,6 +717,78 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.error)
         self.assertIn("独立收尾", result.answer)
         self.assertTrue(result.finish_reason in {"stop", "wall_timeout_partial"})
+
+    def test_cancel_reason_selects_user_facing_copy(self):
+        shutdown_ctx = {"_cancel_reason": "service_shutdown"}
+        wall_ctx = {"_cancel_reason": "wall_timeout"}
+        self.assertEqual(
+            _cancelled_message(shutdown_ctx),
+            CANCELLED_MESSAGE_SERVICE_SHUTDOWN,
+        )
+        self.assertEqual(
+            _cancelled_message(wall_ctx),
+            CANCELLED_MESSAGE_WALL_TIMEOUT,
+        )
+        self.assertEqual(
+            _cancelled_notice(shutdown_ctx),
+            CANCELLED_NOTICE_SERVICE_SHUTDOWN,
+        )
+        self.assertEqual(_cancelled_notice(wall_ctx), CANCELLED_NOTICE)
+        self.assertEqual(CANCELLED_MESSAGE_WALL_TIMEOUT, "执行已取消（墙钟超时）")
+        self.assertEqual(CANCELLED_MESSAGE_SERVICE_SHUTDOWN, "执行被服务关闭中断")
+
+    async def test_cancel_event_service_shutdown_copy(self):
+        ev = threading.Event()
+        ev.set()
+        context = {
+            "_cancel_event": ev,
+            "_cancel_reason": "service_shutdown",
+            "_hard_deadline_monotonic": time.monotonic() + 900,
+        }
+        result = await run_agent(
+            "pro",
+            "现在几点",
+            role="executor",
+            tools_allowlist=[],
+            context=context,
+        )
+        self.assertEqual(result.error, CANCELLED_MESSAGE_SERVICE_SHUTDOWN)
+        self.assertEqual(result.finish_reason, "cancelled")
+
+    async def test_cancel_event_keeps_wall_timeout_copy(self):
+        ev = threading.Event()
+        ev.set()
+        context = {
+            "_cancel_event": ev,
+            "_cancel_reason": "wall_timeout",
+        }
+        result = await run_agent(
+            "pro",
+            "现在几点",
+            role="executor",
+            tools_allowlist=[],
+            context=context,
+        )
+        self.assertEqual(result.error, CANCELLED_MESSAGE_WALL_TIMEOUT)
+        self.assertEqual(result.finish_reason, "cancelled")
+
+    async def test_cancel_event_infers_shutdown_when_deadline_remains(self):
+        ev = threading.Event()
+        ev.set()
+        context = {
+            "_cancel_event": ev,
+            "_hard_deadline_monotonic": time.monotonic() + 900,
+            "_final_deadline_monotonic": time.monotonic() + 1000,
+        }
+        result = await run_agent(
+            "pro",
+            "现在几点",
+            role="executor",
+            tools_allowlist=[],
+            context=context,
+        )
+        self.assertEqual(result.error, CANCELLED_MESSAGE_SERVICE_SHUTDOWN)
+        self.assertEqual(context.get("_cancel_reason"), "service_shutdown")
 
     async def test_all_tools_fail_with_zero_data_still_gets_deterministic_summary(self):
         calls = 0
