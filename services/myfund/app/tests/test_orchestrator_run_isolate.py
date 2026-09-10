@@ -486,7 +486,7 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
             "_soft_deadline_monotonic": time.monotonic() + 5,
             "_hard_deadline_monotonic": time.monotonic() + 10,
             "_automation_assignment": _assignment(),
-            "_automation_config": {"child_max_rounds": 18},
+            "_automation_config": {"child_max_rounds": 14},
             "_child_token_budget": {
                 "input_tokens": 100_000,
                 "output_tokens": 50,

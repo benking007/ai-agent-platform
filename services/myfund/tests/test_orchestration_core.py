@@ -34,7 +34,7 @@ class TokenBudgetCacheTests(unittest.TestCase):
     @staticmethod
     def budget(**kwargs):
         return TokenBudget(
-            400_000,
+            450_000,
             24_000,
             final_input_reserve=40_000,
             fallback_input_reserve=20_000,
@@ -62,8 +62,8 @@ class TokenBudgetCacheTests(unittest.TestCase):
     def test_no_cache_history_reserves_conservatively(self):
         budget = self.budget()
         self.assertEqual(budget.snapshot()["last_cache_hit_ratio"], 0)
-        self.assertIsNone(budget.reserve(340_001, 0))
-        self.assertIsNotNone(budget.reserve(340_000, 0))
+        self.assertIsNone(budget.reserve(390_001, 0))
+        self.assertIsNotNone(budget.reserve(390_000, 0))
 
     def test_true_over_budget_is_rejected_even_with_cache_history(self):
         budget = self.budget()
@@ -75,9 +75,9 @@ class TokenBudgetCacheTests(unittest.TestCase):
 
     def test_discounted_reservations_preserve_all_tier_caps(self):
         for tier, cap in (
-            ({}, 340_000),
-            ({"final": True}, 380_000),
-            ({"fallback": True}, 400_000),
+            ({}, 390_000),
+            ({"final": True}, 430_000),
+            ({"fallback": True}, 450_000),
         ):
             with self.subTest(tier=tier):
                 budget = self.budget()
@@ -115,9 +115,9 @@ class TokenBudgetCacheTests(unittest.TestCase):
             budget.reserve(260_000, 0),
             {"input_tokens": 260_000, "cached_input_tokens": 189_800},
         )
-        second = budget.reserve(260_000, 0)
+        second = budget.reserve(310_000, 0)
         self.assertIsNotNone(second)
-        budget.commit(second, {"input_tokens": 260_000})
+        budget.commit(second, {"input_tokens": 310_000})
         self.assertTrue(budget.snapshot()["overrun"])
         self.assertIsNone(budget.reserve(1, 0, fallback=True))
 

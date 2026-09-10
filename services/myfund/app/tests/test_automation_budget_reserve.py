@@ -282,7 +282,7 @@ class HardReserveTests(unittest.TestCase):
                     "flash",
                     "核验数据",
                     role="automation_child",
-                    max_iter=18,
+                    max_iter=14,
                     tools_allowlist=["agim_now"],
                     context=context,
                 )

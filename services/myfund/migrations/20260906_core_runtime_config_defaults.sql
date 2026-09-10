@@ -1,6 +1,7 @@
 -- Core hard-coded parameterization uses the existing JSON singleton documents.
 -- No ALTER TABLE or new table is required. This optional, idempotent backfill
--- makes the legacy defaults explicit for installations that already have row 1.
+-- makes defaults explicit for installations that already have row 1.
+-- Existing payload values take precedence; only missing keys are backfilled.
 
 UPDATE chat_gate_config
 SET payload = JSON_MERGE_PATCH(
@@ -23,6 +24,11 @@ WHERE id = 1;
 UPDATE automation_config
 SET payload = JSON_MERGE_PATCH(
     JSON_OBJECT(
+        'child_max_rounds', 14,
+        'token_budget_input', 450000,
+        'token_budget_output', 24000,
+        'orchestrator_rounds', 1,
+        'child_count', 2,
         'stall_similarity', 0.9,
         'feasibility_history_percentile', 0.75,
         'feasibility_single_tokens_per_unit', 7500,

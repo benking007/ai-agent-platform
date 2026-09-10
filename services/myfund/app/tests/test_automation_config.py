@@ -99,12 +99,61 @@ class AutomationConfigTests(unittest.TestCase):
         self.assertIn("research", filtered)
         self.assertIn("fin_data_query", filtered)
 
+    def test_missing_row_uses_budget_defaults_without_persisting(self):
+        document = get_automation_config_document(force=True)
+
+        self.assertEqual(document.source, "defaults")
+        self.assertEqual(document.config.child_max_rounds, 14)
+        self.assertEqual(document.config.token_budget_input, 450_000)
+        with get_conn() as conn:
+            self.assertIsNone(
+                conn.execute("SELECT id FROM automation_config WHERE id = 1").fetchone()
+            )
+
+    def test_budget_defaults_preserve_stored_values_and_fill_missing_fields(self):
+        for overrides, expected in (
+            ({}, (14, 450_000)),
+            ({"child_max_rounds": 18, "token_budget_input": 400_000}, (18, 400_000)),
+            ({"child_max_rounds": 14, "token_budget_input": 450_000}, (14, 450_000)),
+        ):
+            with self.subTest(overrides=overrides):
+                payload = self._payload()
+                payload.pop("child_max_rounds")
+                payload.pop("token_budget_input")
+                payload.update(overrides)
+                encoded = json.dumps(payload)
+                with get_conn() as conn:
+                    conn.execute("DELETE FROM automation_config")
+                    conn.execute(
+                        "INSERT INTO automation_config "
+                        "(id, payload, updated_by, updated_at) VALUES (1, ?, 9, ?)",
+                        (encoded, "2026-09-06 12:00:00"),
+                    )
+
+                document = get_automation_config_document(force=True)
+
+                self.assertEqual(document.source, "db")
+                self.assertEqual(
+                    (document.config.child_max_rounds, document.config.token_budget_input),
+                    expected,
+                )
+                with get_conn() as conn:
+                    stored = conn.execute(
+                        "SELECT payload FROM automation_config WHERE id = 1"
+                    ).fetchone()
+                self.assertEqual(stored["payload"], encoded)
+
     def test_cost_governance_defaults_and_validation(self):
         defaults = AutomationEngineConfig.defaults()
-        self.assertEqual(defaults.token_budget_input, 400_000)
+        self.assertEqual(defaults.token_budget_input, 450_000)
+        self.assertEqual(defaults.token_budget_output, 24_000)
+        self.assertEqual(defaults.orchestrator_rounds, 1)
+        self.assertEqual(defaults.child_count, 2)
+        self.assertEqual(defaults.child_cap, 2)
         self.assertEqual(defaults.child_timeout_soft, 150)
         self.assertEqual(defaults.child_timeout_hard, 180)
-        self.assertEqual(defaults.child_max_rounds, 18)
+        self.assertEqual(defaults.child_max_rounds, 14)
+        self.assertEqual(AutomationEngineConfig.from_payload(defaults.to_dict()), defaults)
         self.assertEqual(defaults.cache_discount_percent, 50)
         self.assertEqual(defaults.compress_threshold_chars, 80_000)
         self.assertEqual(defaults.tool_result_file_threshold_chars, 2_000)
@@ -245,7 +294,8 @@ class AutomationConfigTests(unittest.TestCase):
             document = get_automation_config_document(force=True)
 
         self.assertFalse(document.storage_available)
-        self.assertEqual(document.config.token_budget_input, 400_000)
+        self.assertEqual(document.config.token_budget_input, 450_000)
+        self.assertEqual(document.config.child_max_rounds, 14)
         self.assertEqual(document.config.child_timeout_soft, 150)
         self.assertEqual(document.config.child_timeout_hard, 180)
         self.assertIn("production-aligned safe defaults", "\n".join(captured.output))

@@ -209,15 +209,15 @@ class OrchestratorTests(unittest.TestCase):
         return _write_child_result(child_root, result)
 
     def test_parent_gap_preserves_iteration_limit_details(self):
-        message = "子代理达到迭代上限(child_max_rounds=18)仍未完成，已用 18 轮"
+        message = "子代理达到迭代上限(child_max_rounds=14)仍未完成，已用 14 轮"
         result = self._result(round_no=1, child_no=1, status="partial", fact=False, gaps=[{
             "id": "initial:metric", "dimension": "metric", "description": message,
             "severity": "blocking", "retryable": True, "attempted_request_hashes": [],
         }])
         gate = deterministic_gate([result], run_root=self.root)
         descriptions = " ".join(str(item.get("description")) for item in gate["unresolved_gaps"])
-        self.assertIn("child_max_rounds=18", descriptions)
-        self.assertIn("已用 18 轮", descriptions)
+        self.assertIn("child_max_rounds=14", descriptions)
+        self.assertIn("已用 14 轮", descriptions)
         self.assertNotIn("未产出合法 result.json", descriptions)
 
     def test_all_settled_gate_counts_five_terminal_states(self):
@@ -1222,7 +1222,7 @@ class OrchestratorTests(unittest.TestCase):
     def test_defaults_validation_and_stored_600_compatibility(self):
         defaults = AutomationEngineConfig.defaults()
         self.assertEqual(defaults.wall_timeout_sec, 800)
-        self.assertEqual(defaults.token_budget_input, 400_000)
+        self.assertEqual(defaults.token_budget_input, 450_000)
         self.assertEqual(defaults.token_budget_output, 24_000)
         self.assertEqual(defaults.orchestrator_rounds, 1)
         self.assertEqual(defaults.child_cap, 2)
@@ -1232,7 +1232,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(defaults.child_timeout_hard, 180)
         self.assertEqual(defaults.final_reserve_sec, 90)
         self.assertEqual(defaults.child_count, 2)
-        self.assertEqual(defaults.child_max_rounds, 18)
+        self.assertEqual(defaults.child_max_rounds, 14)
         self.assertEqual(
             AutomationEngineConfig.from_payload(
                 {"wall_timeout_sec": 600}
@@ -2306,7 +2306,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertFalse(snapshot["overrun"])
 
     def test_output_reserve_allows_two_small_followup_dispatches(self):
-        budget = TokenBudget(400_000, 24_000, cache_discount_percent=50)
+        budget = TokenBudget(450_000, 24_000, cache_discount_percent=50)
         initial = budget.reserve(20_000, 1024)
         self.assertIsNotNone(initial)
         budget.commit(
@@ -2443,7 +2443,7 @@ class OrchestratorTests(unittest.TestCase):
                         )
                     )
                 prompt = captured[0]
-                self.assertIn("最多 18 轮工具调用", prompt)
+                self.assertIn("最多 14 轮工具调用", prompt)
                 self.assertIn("预留至少 2 轮", prompt)
                 self.assertIn("FINAL 正文 + 合法 result.json", prompt)
                 self.assertLess(len(prompt), fixture["before"][mode]["chars"])

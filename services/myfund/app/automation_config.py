@@ -186,14 +186,14 @@ class AutomationEngineConfig:
             # missing row starts with the orchestrator's shared 800s wall clock while
             # an already persisted ``wall_timeout_sec=600`` remains untouched.
             wall_timeout_sec=800.0,
-            token_budget_input=400_000,
+            token_budget_input=450_000,
             token_budget_output=24_000,
             orchestrator_rounds=1,
             child_timeout_soft=150.0,
             child_timeout_hard=180.0,
             final_reserve_sec=90.0,
             child_count=2,
-            child_max_rounds=18,
+            child_max_rounds=14,
             llm_timeout_fallback_sec=max(
                 1.0, float(config.AUTOMATION_LLM_TIMEOUT_FALLBACK_SEC)
             ),
