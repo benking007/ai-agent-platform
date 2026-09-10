@@ -741,22 +741,38 @@ def _validate_upstream(upstream: Any) -> str | None:
     return None
 
 
+def _total_matched(upstream: dict[str, Any]) -> int | None:
+    """仅使用上游显式总数字段，不把 datas 页长度或 count 当成全量命中数。"""
+    for container in (upstream["results"], upstream):
+        for key in ("total", "totalCount", "total_count", "totalNum"):
+            value = container.get(key)
+            if type(value) is int and value >= 0:
+                return value
+            if isinstance(value, str) and value.isascii() and value.isdecimal():
+                return int(value)
+    return None
+
+
 def fetch_realtime_conditions(
     strategy: str | None = None,
     q: str | None = None,
     limit: int = 200,
     add_index: int = 1,
     timeout: float = 15.0,
+    debug: bool = False,
 ) -> dict[str, Any] | JSONResponse:
     """
-    调用 mall.95579 条件选股接口，返回统一 JSON 结构（包含上游原始 JSON）。
+    调用 mall.95579 条件选股接口，返回统一 JSON 结构（debug 可启用原始 JSON）。
     错误返回 JSONResponse，使现有路由直接保留 HTTP 状态与结构化字段。
 
     :param strategy: 预设策略 ID（如 box_breakout / laoya_head 等）
-    :param q: 自由文本条件（当 strategy 未提供或未映射成功时使用）
-    :param limit: 最大返回条数，映射到上游的 limit
+    :param q: 自由文本条件（strategy 未提供或为空时使用；未知 strategy 拒绝）
+    :param limit: 最大返回条数，转给上游并在本地过滤后硬裁剪
     :param add_index: 是否附加指数，映射到上游的 add_index（通常为 1）
+    :param debug: 是否返回 upstream_raw；默认保留字段但值为 null
     """
+    if not 1 <= limit <= 500:
+        raise ValueError("limit must be between 1 and 500")
     strategy, query_text, constraints = _plan_conditions(strategy, q)
     warnings = [
         f"条件「{item['clause']}」未被执行：{item['reason']}"
@@ -774,6 +790,8 @@ def fetch_realtime_conditions(
             "fetched_at": datetime.now(BEIJING_TZ).isoformat(),
             "upstream_raw": None,
             "items": [],
+            "returned_count": 0,
+            "total_matched": None,
             "constraints": constraints,
             "warnings": warnings,
             "execution_status": "not_executed",
@@ -813,6 +831,7 @@ def fetch_realtime_conditions(
         # 只过滤实际执行的查询，避免显式 strategy 下又偷偷应用被忽略的 q。
         if "市盈率" in query_text:
             items = _filter_pe_range(items, query_text)
+        items = items[:limit]
 
         return {
             "source": "realtime_market",
@@ -824,8 +843,10 @@ def fetch_realtime_conditions(
             "add_index": add_index,
             "upstream_status": status,
             "fetched_at": fetched_at,
-            "upstream_raw": upstream,
+            "upstream_raw": upstream if debug else None,
             "items": items,
+            "returned_count": len(items),
+            "total_matched": _total_matched(upstream),
         }
     except requests.Timeout:
         return _upstream_error("条件选股上游请求超时", timeout=True)

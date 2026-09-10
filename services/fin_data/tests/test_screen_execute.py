@@ -1177,7 +1177,13 @@ def test_existing_get_realtime_conditions_contract_is_unchanged(monkeypatch) -> 
     assert response.status_code == 200
     assert response.json() == {"source": "fake", "items": []}
     assert calls == [
-        {"strategy": "box_breakout", "q": None, "limit": 3, "add_index": 0}
+        {
+            "strategy": "box_breakout",
+            "q": None,
+            "limit": 3,
+            "add_index": 0,
+            "debug": False,
+        }
     ]
 
 

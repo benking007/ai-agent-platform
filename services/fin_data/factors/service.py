@@ -1131,19 +1131,29 @@ class TushareFactorService:
             # 当前交易日空响应不能成为永久负缓存；更新完成前持续允许回源。
             if not rows and is_today:
                 as_of = None
-            is_today_before_cutoff = is_today and now.time() < dt_time(19, 0)
+            # 发布时点因来源而异；以该来源的实际非空截面确定最近数据日。
+            # local/event 已在各自计算器中按事件日期及回溯窗口取值。
             if (
                 not rows
-                and is_today_before_cutoff
+                and trade_date
+                and trade_date <= now.strftime("%Y%m%d")
                 and not is_local
-                and not is_pro
                 and not is_event
             ):
                 for fallback_date in self._fallback_trade_dates(trade_date):
-                    fallback_query = dict(query, trade_date=fallback_date)
-                    rows = self._fetch_rows(fallback_query)
+                    if is_pro:
+                        rows = compute_pro_values(
+                            canonical_factor or "",
+                            call_fn=self._call,
+                            ts_codes=codes,
+                            trade_date=fallback_date,
+                            now=now,
+                        )
+                    else:
+                        fallback_query = dict(query, trade_date=fallback_date)
+                        rows = self._fetch_rows(fallback_query)
                     if rows:
-                        as_of = fallback_date
+                        as_of = max(row["trade_date"] for row in rows)
                         break
                 if not rows:
                     as_of = None
@@ -1171,6 +1181,8 @@ class TushareFactorService:
             "source": "TS",
             "cached": cache_hit,
             "as_of": as_of,
+            "requested_date": trade_date,
+            "data_date": max((row["trade_date"] for row in rows), default=None),
             "count": len(output_rows),
             "items": output_rows,
             "note": note,

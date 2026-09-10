@@ -122,14 +122,15 @@ async def api_realtime_quotes(
 async def api_realtime_conditions(
     strategy: str | None = Query(
         None,
-        description="预设策略 ID（如 box_breakout/laoya_head 等），优先于 q 使用。",
+        description="预设策略 ID（如 box_breakout/laoya_head 等），优先于 q 使用；未知 strategy 返回 400，即使提供 q 也不回退。",
     ),
     q: str | None = Query(
         None,
-        description="自由文本条件，当 strategy 未提供或未匹配成功时使用。",
+        description="自由文本条件，当 strategy 未提供或为空时使用；未知 strategy 返回 400，不回退 q。",
     ),
     limit: int = Query(200, ge=1, le=500),
     add_index: int = Query(1, ge=0, le=1),
+    debug: bool = Query(False, description="启用时返回 upstream_raw 原始上游载荷。"),
 ):
     """实时条件选股（第三方行情转发）。上游 IO 走独立 _REALTIME_POOL。"""
     if fetch_realtime_conditions is None:
@@ -137,7 +138,7 @@ async def api_realtime_conditions(
     try:
         return await _run_realtime(
             fetch_realtime_conditions,
-            strategy=strategy, q=q, limit=limit, add_index=add_index,
+            strategy=strategy, q=q, limit=limit, add_index=add_index, debug=debug,
         )
     except _asyncio.TimeoutError:
         return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})

@@ -7,6 +7,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from concurrent.futures import Future
 from datetime import datetime
 from typing import Any, NoReturn
 
@@ -103,7 +104,8 @@ PRO_DATASET_CACHE_MAX = 8
 QFQ_DESC_SUFFIX = "stk_factor_pro 前复权（qfq）"
 NO_ADJ_DESC_SUFFIX = "stk_factor_pro（无复权变体）"
 
-_dataset_lock = threading.Lock()
+_dataset_lock = threading.RLock()
+_dataset_inflight: dict[tuple[Any, ...], Future] = {}
 _dataset_cache: OrderedDict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = (
     OrderedDict()
 )
@@ -219,20 +221,38 @@ def _fetch_dataset(
     end_date: str | None,
 ) -> list[dict[str, Any]]:
     key = _dataset_key(ts_codes, trade_date, start_date, end_date)
-    cached = _load_dataset(key)
-    if cached is not None:
-        return cached
-    payload = _call_stk_factor_pro(
-        call_fn,
-        ts_code=",".join(ts_codes) if ts_codes else None,
-        trade_date=trade_date,
-        start_date=start_date,
-        end_date=end_date,
-        fields=PRO_FETCH_FIELDS,
-    )
-    rows = _records(payload)
-    _store_dataset(key, rows)
-    return rows
+    with _dataset_lock:
+        cached = _load_dataset(key)
+        if cached is not None:
+            return cached
+        flight = _dataset_inflight.get(key)
+        owner = flight is None
+        if owner:
+            flight = _dataset_inflight[key] = Future()
+    assert flight is not None
+    if not owner:
+        return flight.result()
+    try:
+        payload = _call_stk_factor_pro(
+            call_fn,
+            ts_code=",".join(ts_codes) if ts_codes else None,
+            trade_date=trade_date,
+            start_date=start_date,
+            end_date=end_date,
+            fields=PRO_FETCH_FIELDS,
+        )
+        rows = _records(payload)
+        with _dataset_lock:
+            _store_dataset(key, rows)
+            flight.set_result(rows)
+            del _dataset_inflight[key]
+        return rows
+    except BaseException as exc:
+        # 包括取消：唤醒全部等待者，失败不缓存，后续请求可重试。
+        with _dataset_lock:
+            flight.set_exception(exc)
+            del _dataset_inflight[key]
+        raise
 
 
 def compute_pro_values(

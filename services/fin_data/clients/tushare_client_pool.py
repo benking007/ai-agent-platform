@@ -30,6 +30,7 @@ import os
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, Optional
 
@@ -139,6 +140,7 @@ class _TushareClientPool:
         self._client_lock = threading.Lock()
         self._cache: "OrderedDict[tuple[str, tuple], tuple[float, Any]]" = OrderedDict()
         self._cache_lock = threading.Lock()
+        self._inflight: dict[tuple[str, tuple], Future] = {}
         self._cache_cap = cache_capacity
         rate = rate_per_min if rate_per_min is not None else int(os.getenv("TUSHARE_RATE_PER_MIN", "100"))
         self._bucket = _TokenBucket(rate)
@@ -184,21 +186,44 @@ class _TushareClientPool:
         """
         ttl_s = ttl if ttl is not None else _TTL_BY_API.get(api_name, DEFAULT_TTL_S)
 
-        now = time.monotonic()
-        cache_key = None
-        if ttl_s > 0:
-            cache_key = (api_name, tuple(sorted(kwargs.items())))
-            # Cache hit short-circuits both rate-limit and the RPC.
+        if ttl_s <= 0:
+            # Mutations must execute independently, even when concurrent.
+            return self._call_upstream(api_name, **kwargs)
+        cache_key = (api_name, tuple(sorted(kwargs.items())))
+        # Check cache and elect one owner atomically; wait without holding locks.
+        with self._cache_lock:
+            hit = self._cache.get(cache_key)
+            if hit is not None:
+                expire_ts, value = hit
+                if expire_ts > time.monotonic():
+                    self._cache.move_to_end(cache_key)
+                    return value
+                del self._cache[cache_key]
+            flight = self._inflight.get(cache_key)
+            owner = flight is None
+            if owner:
+                flight = self._inflight[cache_key] = Future()
+        assert flight is not None
+        if not owner:
+            return flight.result()
+        try:
+            result = self._call_upstream(api_name, **kwargs)
             with self._cache_lock:
-                hit = self._cache.get(cache_key)
-                if hit is not None:
-                    expire_ts, value = hit
-                    if expire_ts > now:
-                        self._cache.move_to_end(cache_key)
-                        return value
-                    # Expired — drop and fall through to refresh.
-                    del self._cache[cache_key]
+                self._cache[cache_key] = (time.monotonic() + ttl_s, result)
+                self._cache.move_to_end(cache_key)
+                while len(self._cache) > self._cache_cap:
+                    self._cache.popitem(last=False)
+                flight.set_result(result)
+                del self._inflight[cache_key]
+            return result
+        except BaseException as exc:
+            # Publish cancellations and failures from init/rate-limit/RPC alike.
+            with self._cache_lock:
+                flight.set_exception(exc)
+                del self._inflight[cache_key]
+            raise
 
+    def _call_upstream(self, api_name: str, **kwargs) -> Any:
         # Rate-limit guard. Failure is fast: don't queue, let the caller retry.
         if not self._bucket.take():
             raise TushareSkillUnavailable(
@@ -227,12 +252,6 @@ class _TushareClientPool:
                 f"tushare call failed: {api_name}: {msg}"
             ) from e
 
-        if cache_key is not None:
-            with self._cache_lock:
-                self._cache[cache_key] = (now + ttl_s, result)
-                self._cache.move_to_end(cache_key)
-                while len(self._cache) > self._cache_cap:
-                    self._cache.popitem(last=False)
         return result
 
     def health(self) -> dict:

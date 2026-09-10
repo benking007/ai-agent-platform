@@ -450,3 +450,85 @@ def test_explicit_strategy_does_not_silently_apply_ignored_pe_filter(
     result = _fetch(fake_session, strategy="box_breakout", q="市盈率10-20")
     assert len(result["items"]) == 1
     assert result["constraints"][1]["status"] == "dropped"
+
+
+@pytest.mark.parametrize("debug", [None, "0", "1"])
+@pytest.mark.parametrize(
+    "query", [{"strategy": "volume_ratio_range"}, {"q": "量比大于2"}]
+)
+def test_hard_limit_counts_and_debug(
+    conditions_client, fake_session, monkeypatch, debug, query
+):
+    rows = [{"股票代码": f"{600000 + index}.SH"} for index in range(50)]
+    upstream = {"results": {"datas": rows, "total": 120}}
+    monkeypatch.setattr(_FakeResponse, "text", json.dumps(upstream))
+    params = {**query, "limit": 5}
+    if debug is not None:
+        params["debug"] = debug
+    response = conditions_client.get("/api/v1/realtime/conditions", params=params)
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["items"]) == body["returned_count"] == 5
+    assert body["total_matched"] == 120
+    assert body["items"][0]["raw"] == rows[0]
+    assert body["upstream_raw"] == (upstream if debug == "1" else None)
+
+
+@pytest.mark.parametrize(
+    "metadata,expected",
+    [
+        ({}, None),
+        ({"count": 50}, None),
+        ({"total": 0}, 0),
+        ({"totalCount": "123"}, 123),
+        ({"total_count": 123}, 123),
+        ({"totalNum": 123}, 123),
+        ({"total": -1}, None),
+        ({"total": True}, None),
+        ({"total": 2.5}, None),
+        ({"total": "unknown"}, None),
+    ],
+)
+def test_total_matched_requires_explicit_valid_total(
+    fake_session, monkeypatch, metadata, expected
+):
+    upstream = {"results": {"datas": [], **metadata}}
+    monkeypatch.setattr(_FakeResponse, "text", json.dumps(upstream))
+    body = _fetch(fake_session, q="储能", limit=5)
+    assert body["returned_count"] == 0
+    assert body["total_matched"] == expected
+
+
+def test_limit_applied_after_local_filter(fake_session, monkeypatch):
+    rows = [
+        {"股票代码": f"{600000 + index}.SH", "市盈率": 50 if index < 5 else 15}
+        for index in range(10)
+    ]
+    monkeypatch.setattr(_FakeResponse, "text", json.dumps({"results": {"datas": rows}}))
+    body = _fetch(fake_session, q="市盈率10-20", limit=5)
+    assert body["returned_count"] == len(body["items"]) == 5
+    assert body["items"][0]["symbol"] == "600005.SH"
+    assert body["total_matched"] is None
+
+
+@pytest.mark.parametrize("debug", [False, True])
+def test_not_executed_counts_and_debug(fake_session, debug):
+    body = realtime_conditions.fetch_realtime_conditions(
+        q="放量滞涨且振幅小于10%", debug=debug
+    )
+    assert body["returned_count"] == 0
+    assert body["total_matched"] is None
+    assert body["upstream_raw"] is None
+    assert fake_session.posts == []
+
+
+def test_openapi_describes_strategy_rejection_and_debug(conditions_client):
+    schema = conditions_client.get("/openapi.json").json()
+    params = {
+        p["name"]: p
+        for p in schema["paths"]["/api/v1/realtime/conditions"]["get"]["parameters"]
+    }
+    for name in ("strategy", "q"):
+        assert "400" in params[name]["description"]
+        assert "不回退" in params[name]["description"]
+    assert params["debug"]["schema"]["default"] is False

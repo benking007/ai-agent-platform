@@ -346,6 +346,8 @@ def test_today_empty_after_1900_is_not_permanently_cached(tmp_path):
 
     def fake_call(api_name, **_kwargs):
         nonlocal attempts
+        if api_name == "trade_cal":
+            return []
         assert api_name == "factor_value"
         attempts += 1
         return []
