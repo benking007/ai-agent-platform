@@ -1682,6 +1682,8 @@ export default function Positions() {
                       <th>{t('positions.costNav')}</th>
                       <th>{t('positions.lastNav')}</th>
                       <th>{t('positions.navDate')}</th>
+                      <th>{t('positions.estimateNav')}</th>
+                      <th>{t('positions.estimatePnl')}</th>
                       <th>{t('positions.marketValue')}</th>
                       <th>{t('positions.pnl')}</th>
                       <th>{t('positions.pnlRate')}</th>
@@ -1710,6 +1712,23 @@ export default function Positions() {
                               : formatMoney(metrics.price, language, 4)}
                           </td>
                           <td>{metrics.navDate || '--'}</td>
+                          <td>
+                            {metrics.estimateNav == null
+                              ? '--'
+                              : (
+                                <>
+                                  {formatMoney(metrics.estimateNav, language, 4)}
+                                  <span className="positions-est-tag">{t('positions.estimateTag')}</span>
+                                </>
+                              )}
+                          </td>
+                          <td>
+                            <span className={pillClass(metrics.estimatePnl) || undefined}>
+                              {metrics.estimatePnl == null
+                                ? '--'
+                                : formatSigned(metrics.estimatePnl, language)}
+                            </span>
+                          </td>
                           <td>
                             {metrics.marketValue == null
                               ? '--'

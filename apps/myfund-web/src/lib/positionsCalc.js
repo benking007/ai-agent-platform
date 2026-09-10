@@ -1,7 +1,8 @@
 /**
  * 持仓计算（文档 §9）。
  * - 股票：市值/收益按行情；今日收益建仓当日用成本价、过夜后用昨收。
- * - 基金：按最新净值计入总资产与总持仓收益；今日收益/今日收益率不计入（M2 无盘中估算）。
+ * - 基金：按最新净值计入总资产与总持仓收益；今日收益/今日收益率不计入总览。
+ *   列表估算收益 = 份额 × (estimate_nav − prev_close)；缺任一端则为 null。
  * - 黄金：AU9999 / AU(T+D) 参考价计入总资产与今日收益（建仓日口径同股票）；prev_close 缺失则今日收益为 null。
  * 录入口径：股票/基金 市值+收益 → cost_amount；无数量 → 不反推成本价（列表展示 --）。
  * 黄金：克重×实时金价自动填入市值（可改）；成本金价优先则传 quantity+cost_price，
@@ -106,12 +107,15 @@ export function computeHoldingMetrics(holding, quote) {
       pnlRate: null,
       todayPnl: null,
       todayPnlRate: null,
+      estimateNav: null,
+      estimatePnl: null,
       currency,
     };
   }
 
   const price = toNumber(quote?.price);
   const prevClose = toNumber(quote?.prev_close);
+  const estimateNav = isFund ? toNumber(quote?.estimate_nav) : null;
   let changePct = toNumber(quote?.change_pct);
   if (!isFund && changePct == null && price != null && prevClose) {
     changePct = ((price - prevClose) / prevClose) * 100;
@@ -119,7 +123,7 @@ export function computeHoldingMetrics(holding, quote) {
   const marketValue = quantity != null && price != null ? quantity * price : null;
   const pnl = marketValue != null && costAmount != null ? marketValue - costAmount : null;
   const pnlRate = pnl != null && costAmount ? pnl / costAmount : null;
-  // 基金今日涨跌/今日收益固定不估（M2）。
+  // 基金今日涨跌/今日收益固定不估；估算收益仅用于列表，不进总览今日收益。
   // 股票今日收益/今日收益率：建仓当日基准=成本价，过夜基准=昨收；今日涨跌仍用昨收。
   let todayPnl = null;
   let todayPnlRate = null;
@@ -130,6 +134,11 @@ export function computeHoldingMetrics(holding, quote) {
       todayPnlRate = baseline !== 0 ? (price - baseline) / baseline : null;
     }
   }
+  const estimatePnl = (
+    isFund && quantity != null && estimateNav != null && prevClose != null
+      ? quantity * (estimateNav - prevClose)
+      : null
+  );
   return {
     quoted: true,
     quantity,
@@ -144,6 +153,8 @@ export function computeHoldingMetrics(holding, quote) {
     pnlRate,
     todayPnl,
     todayPnlRate,
+    estimateNav,
+    estimatePnl,
     currency,
   };
 }

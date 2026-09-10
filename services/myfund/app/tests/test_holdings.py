@@ -302,10 +302,15 @@ class HoldingsTests(unittest.TestCase):
         async def empty_fund_snaps(codes):
             return {}
 
+        async def empty_estimates(codes):
+            return {}
+
         with patch.object(
             holdings_module, "fetch_realtime_map", new=fake_fetch
         ), patch.object(
             holdings_module, "fetch_live_nav_snapshots", new=empty_fund_snaps
+        ), patch.object(
+            holdings_module, "_fetch_fund_estimates", new=empty_estimates
         ):
             response = self.client.get(
                 "/api/holdings/quotes", headers=self.headers
@@ -349,6 +354,8 @@ class HoldingsTests(unittest.TestCase):
             holdings_module, "fetch_realtime_map", new=fake_fetch
         ), patch.object(
             holdings_module, "fetch_live_nav_snapshots", new=fake_fund_snaps
+        ), patch.object(
+            holdings_module, "_fetch_fund_estimates", new=empty_estimates
         ):
             with_funds = self.client.get(
                 "/api/holdings/quotes", headers=self.headers
@@ -369,6 +376,9 @@ class HoldingsTests(unittest.TestCase):
                 "change_pct": "0.41",
                 "quote_time": "2026-09-09",
                 "source": "ifund",
+                "estimate_nav": None,
+                "estimate_change_pct": None,
+                "estimate_time": None,
             },
         )
         self.assertEqual(set(stocks_only.json()["items"]), {"600519", "00700"})
@@ -499,10 +509,15 @@ class HoldingsTests(unittest.TestCase):
                     }
             return out
 
+        async def empty_estimates(codes):
+            return {}
+
         with patch.object(
             holdings_module, "fetch_realtime_map", new=fake_fetch
         ), patch.object(
             holdings_module, "fetch_live_nav_snapshots", new=fake_fund_snaps
+        ), patch.object(
+            holdings_module, "_fetch_fund_estimates", new=empty_estimates
         ):
             response = self.client.get("/api/holdings/quotes", headers=self.headers)
 
@@ -512,6 +527,7 @@ class HoldingsTests(unittest.TestCase):
         self.assertEqual(body["000001"]["price"], "1.1")
         self.assertEqual(body["000001"]["nav_date"], "2026-09-08")
         self.assertIsNone(body["000001"]["prev_close"])
+        self.assertIsNone(body["000001"]["estimate_nav"])
         self.assertNotIn("BADFUND", body)
 
         async def boom_funds(codes):
@@ -521,11 +537,104 @@ class HoldingsTests(unittest.TestCase):
             holdings_module, "fetch_realtime_map", new=fake_fetch
         ), patch.object(
             holdings_module, "fetch_live_nav_snapshots", new=boom_funds
+        ), patch.object(
+            holdings_module, "_fetch_fund_estimates", new=empty_estimates
         ):
             degraded = self.client.get("/api/holdings/quotes", headers=self.headers)
         self.assertEqual(degraded.status_code, 200, degraded.text)
         self.assertIn("600519", degraded.json()["items"])
         self.assertNotIn("000001", degraded.json()["items"])
+
+    def test_quotes_fund_estimate_fields_are_injected(self):
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "stock",
+                    "symbol": "600519",
+                    "quantity": "1",
+                    "cost_price": "1000",
+                }
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "fund",
+                    "symbol": "000001",
+                    "quantity": "10",
+                    "cost_price": "1",
+                }
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "fund",
+                    "symbol": "000002",
+                    "quantity": "8",
+                    "cost_price": "1",
+                }
+            ).status_code,
+            201,
+        )
+
+        async def fake_fetch(symbols):
+            return {"sh600519": {"last": 1500, "prev_close": 1490}}
+
+        async def fake_fund_snaps(codes):
+            return {
+                "000001": {
+                    "nav": 1.2,
+                    "unit_nav": 1.2,
+                    "nav_date": "2026-09-09",
+                    "previous_nav": 1.18,
+                    "nav_source": "ifund",
+                },
+                "000002": {
+                    "nav": 2.0,
+                    "unit_nav": 2.0,
+                    "nav_date": "2026-09-09",
+                    "previous_nav": 1.99,
+                    "nav_source": "ifund",
+                },
+            }
+
+        async def fake_estimates(codes):
+            return {
+                "000001": {
+                    "est_nav": "1.21",
+                    "est_change_pct": "0.85",
+                    "est_time": "2026-09-10T10:00:00+08:00",
+                },
+                "000002": {
+                    "est_nav": None,
+                    "est_change_pct": None,
+                    "est_time": None,
+                },
+            }
+
+        with patch.object(
+            holdings_module, "fetch_realtime_map", new=fake_fetch
+        ), patch.object(
+            holdings_module, "fetch_live_nav_snapshots", new=fake_fund_snaps
+        ), patch.object(
+            holdings_module, "_fetch_fund_estimates", new=fake_estimates
+        ):
+            response = self.client.get("/api/holdings/quotes", headers=self.headers)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()["items"]
+        self.assertEqual(body["000001"]["estimate_nav"], "1.21")
+        self.assertEqual(body["000001"]["estimate_change_pct"], "0.85")
+        self.assertEqual(body["000001"]["estimate_time"], "2026-09-10T10:00:00+08:00")
+        self.assertIsNone(body["000002"]["estimate_nav"])
+        self.assertIsNone(body["000002"]["estimate_change_pct"])
+        self.assertIsNone(body["000002"]["estimate_time"])
+        self.assertNotIn("estimate_nav", body["600519"])
+        self.assertNotIn("estimate_change_pct", body["600519"])
+        self.assertNotIn("estimate_time", body["600519"])
 
     def test_fx_success_is_stringified_and_cached(self):
         calls = 0

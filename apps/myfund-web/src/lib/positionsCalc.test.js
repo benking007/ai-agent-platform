@@ -48,6 +48,36 @@ describe('positionsCalc §9', () => {
     assert.equal(metrics.todayPnl, null);
     assert.equal(metrics.changePct, null);
     assert.equal(metrics.navDate, '2026-09-09');
+    assert.equal(metrics.estimatePnl, null);
+    assert.equal(metrics.estimateNav, null);
+  });
+
+  it('computes fund estimate pnl from estimate_nav and prev_close', () => {
+    const metrics = computeHoldingMetrics(
+      { asset_type: 'fund', quantity: '10', cost_amount: '10', currency: 'CNY' },
+      { price: '1.2', nav_date: '2026-09-09', prev_close: '1.18', estimate_nav: '1.21' },
+    );
+    assert.equal(metrics.estimateNav, 1.21);
+    assert.ok(Math.abs(metrics.estimatePnl - 10 * (1.21 - 1.18)) < 1e-10);
+    assert.equal(metrics.todayPnl, null);
+  });
+
+  it('returns null fund estimate pnl when estimate_nav is missing', () => {
+    const metrics = computeHoldingMetrics(
+      { asset_type: 'fund', quantity: '10', cost_amount: '10', currency: 'CNY' },
+      { price: '1.2', nav_date: '2026-09-09', prev_close: '1.18' },
+    );
+    assert.equal(metrics.estimateNav, null);
+    assert.equal(metrics.estimatePnl, null);
+  });
+
+  it('returns null fund estimate pnl when prev_close is missing', () => {
+    const metrics = computeHoldingMetrics(
+      { asset_type: 'fund', quantity: '10', cost_amount: '10', currency: 'CNY' },
+      { price: '1.2', nav_date: '2026-09-09', estimate_nav: '1.21' },
+    );
+    assert.equal(metrics.estimateNav, 1.21);
+    assert.equal(metrics.estimatePnl, null);
   });
 
   it('values gold like stocks and uses open-date today pnl', () => {

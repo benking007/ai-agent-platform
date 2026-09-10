@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from . import config
 from .auth import get_current_user
 from .db import get_conn
+from .fund_estimate import bare_code, estimate, read_estimate_cache_many
 from .fund_nav import _fund_code, fetch_live_nav_snapshots
 from .llm import chat_completion
 from .model_routing import resolve_model_route
@@ -405,6 +406,53 @@ def _fund_quote_item(snapshot: dict) -> dict | None:
     }
 
 
+def _pack_fund_estimate(row: dict | None) -> dict:
+    if not isinstance(row, dict):
+        return {"est_nav": None, "est_change_pct": None, "est_time": None}
+    est_time = row.get("est_time")
+    est_time_str = str(est_time).strip() if est_time not in (None, "") else None
+    return {
+        "est_nav": _number_string(row.get("est_nav")),
+        "est_change_pct": _number_string(row.get("est_change_pct")),
+        "est_time": est_time_str or None,
+    }
+
+
+async def _fetch_fund_estimates(codes: list[str]) -> dict[str, dict]:
+    """先读估算缓存，缺失的 code 串行 estimate；单只失败 est_nav=None 不抛。"""
+    out: dict[str, dict] = {}
+    cleaned = [str(code or "").strip() for code in codes if str(code or "").strip()]
+    if not cleaned:
+        return out
+    try:
+        cached = read_estimate_cache_many(cleaned)
+    except Exception as exc:  # noqa: BLE001 - 缓存失败退回逐只估算
+        logger.info("holding fund estimate cache unavailable: %s", exc)
+        cached = {}
+    if not isinstance(cached, dict):
+        cached = {}
+
+    def _cached_row(code: str) -> dict | None:
+        for key in (code, bare_code(code), _fund_code(code)):
+            if not key:
+                continue
+            row = cached.get(key)
+            if isinstance(row, dict):
+                return row
+        return None
+
+    for code in cleaned:
+        row = _cached_row(code)
+        if row is None:
+            try:
+                row = await estimate(code)
+            except Exception as exc:  # noqa: BLE001 - 单基金失败不挂整批
+                logger.info("holding fund estimate %s unavailable: %s", code, exc)
+                row = None
+        out[code] = _pack_fund_estimate(row if isinstance(row, dict) else None)
+    return out
+
+
 def _holding_dict(row) -> dict:
     return dict(row)
 
@@ -524,6 +572,18 @@ async def list_holding_quotes(
             snap_map = {}
         if not isinstance(snap_map, dict):
             snap_map = {}
+        estimate_map: dict[str, dict] = {}
+        fund_codes = [
+            str(row.get("symbol") or "").strip()
+            for row in fund_holdings
+            if str(row.get("symbol") or "").strip()
+        ]
+        try:
+            fetched_est = await _fetch_fund_estimates(fund_codes)
+            if isinstance(fetched_est, dict):
+                estimate_map = fetched_est
+        except Exception as exc:  # noqa: BLE001 - 估算失败不挂 quotes
+            logger.info("holding fund estimates unavailable: %s", exc)
         for holding in fund_holdings:
             symbol = str(holding.get("symbol") or "").strip()
             if not symbol:
@@ -537,6 +597,14 @@ async def list_holding_quotes(
                 item = _fund_quote_item(snap)
                 if item is None:
                     continue
+                est = estimate_map.get(symbol)
+                if not isinstance(est, dict):
+                    est = estimate_map.get(_fund_code(symbol))
+                if not isinstance(est, dict):
+                    est = {}
+                item["estimate_nav"] = est.get("est_nav")
+                item["estimate_change_pct"] = est.get("est_change_pct")
+                item["estimate_time"] = est.get("est_time")
                 items[symbol] = item
             except Exception as exc:  # noqa: BLE001 - 单基金失败缺省
                 logger.info("holding fund quote %s unavailable: %s", symbol, exc)
