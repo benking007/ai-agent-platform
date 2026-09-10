@@ -1,0 +1,123 @@
+/* 我的持仓 M0 空壳；颜色全部来自 tokens.css。 */
+
+.positions-page {
+  padding-bottom: 48px;
+}
+
+.positions-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 24px 0 20px;
+  overflow: hidden;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+}
+
+.positions-summary-item {
+  min-width: 0;
+  padding: 20px 22px;
+}
+
+.positions-summary-item + .positions-summary-item {
+  border-left: 1px solid var(--border);
+}
+
+.positions-summary-item span {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.positions-summary-item strong {
+  color: var(--text-strong);
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+.positions-summary-item strong.is-up {
+  color: var(--up);
+}
+
+.positions-summary-item strong.is-down {
+  color: var(--down);
+}
+
+.positions-page .tabs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.positions-tab {
+  padding: 8px 18px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--input-bg);
+  color: var(--text-sub);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.positions-tab:hover {
+  background: var(--border);
+  color: var(--text-main);
+}
+
+.positions-tab.is-active {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.positions-list {
+  min-height: 280px;
+}
+
+.positions-list .empty-state p {
+  margin: 0;
+}
+
+.positions-add-button {
+  position: fixed;
+  right: 28px;
+  bottom: 28px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: var(--shadow-modal);
+  color: var(--on-primary);
+  cursor: pointer;
+  font-size: 28px;
+  line-height: 1;
+}
+
+.positions-add-button:hover {
+  background: var(--primary-hover);
+}
+
+@media (max-width: 767px) {
+  .positions-summary {
+    grid-template-columns: 1fr;
+  }
+
+  .positions-summary-item + .positions-summary-item {
+    border-top: 1px solid var(--border);
+    border-left: none;
+  }
+
+  .positions-add-button {
+    right: 18px;
+    bottom: 18px;
+  }
+}

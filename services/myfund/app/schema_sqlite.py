@@ -22,6 +22,41 @@ CREATE TABLE IF NOT EXISTS user (
 -- 邮箱唯一索引：老数据 email 多为 NULL，部分唯一索引允许多个 NULL 不冲突。
 CREATE UNIQUE INDEX IF NOT EXISTS idx_user_email ON user(email) WHERE email IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS holdings (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    asset_type    TEXT NOT NULL CHECK (asset_type IN ('stock','hk','us','fund','gold')),
+    gold_sub_type TEXT CHECK (gold_sub_type IN ('accumulated','physical')),
+    symbol        TEXT NOT NULL,
+    name          TEXT NOT NULL DEFAULT '',
+    market        TEXT NOT NULL DEFAULT 'CN',
+    currency      TEXT NOT NULL DEFAULT 'CNY',
+    quantity      TEXT NOT NULL,
+    cost_price    TEXT,
+    cost_amount   TEXT,
+    bank_code     TEXT,
+    buy_date      TEXT,
+    account       TEXT,
+    note          TEXT,
+    status        TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','archived')),
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_holdings_user ON holdings(user_id, asset_type);
+
+CREATE TABLE IF NOT EXISTS holding_transactions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    holding_id INTEGER NOT NULL REFERENCES holdings(id) ON DELETE CASCADE,
+    trade_date TEXT NOT NULL,
+    type       TEXT NOT NULL CHECK (type IN ('buy','sell','dividend','split','fee')),
+    quantity   TEXT,
+    price      TEXT,
+    fee        TEXT NOT NULL DEFAULT '0',
+    note       TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_txn_holding ON holding_transactions(holding_id);
+
 CREATE TABLE IF NOT EXISTS watchlist_group (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id    INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,

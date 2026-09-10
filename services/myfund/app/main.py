@@ -43,6 +43,7 @@ from .fund_strategy_admin import router as fund_strategy_admin_router
 from .guides_files import router as guides_files_router
 from .hard_rules import router as hard_rules_router
 from .harness_admin import router as harness_admin_router
+from .holdings import router as holdings_router
 from .index_files import router as index_files_router
 from .knowledge_routes import router as knowledge_router
 from .maintenance import is_maintenance_mode
@@ -428,6 +429,7 @@ app.include_router(auth_router, prefix="/api")
 app.include_router(user_router, prefix="/api")
 app.include_router(watchlist_router, prefix="/api")
 app.include_router(watchlist_search_router, prefix="/api")
+app.include_router(holdings_router, prefix="/api")
 app.include_router(fund_nav_router, prefix="/api")
 app.include_router(
     automation_member_router

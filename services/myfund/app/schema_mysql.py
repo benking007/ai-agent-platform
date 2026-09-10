@@ -43,6 +43,8 @@ MYSQL_TABLES = [
     "notification_binding",
     "notification_channel",
     "subscription",
+    "holding_transactions",
+    "holdings",
     "watchlist_item",
     "watchlist_group",
     "user_point_transaction",
@@ -96,6 +98,45 @@ CREATE TABLE IF NOT EXISTS `user` (
     UNIQUE KEY uq_user_username (username),
     UNIQUE KEY uq_user_google_sub (google_sub),
     UNIQUE KEY idx_user_email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS holdings (
+    id            BIGINT NOT NULL AUTO_INCREMENT,
+    user_id       BIGINT NOT NULL,
+    asset_type    VARCHAR(16) NOT NULL CHECK (asset_type IN ('stock','hk','us','fund','gold')),
+    gold_sub_type VARCHAR(16) NULL CHECK (gold_sub_type IN ('accumulated','physical')),
+    symbol        VARCHAR(64) NOT NULL,
+    name          VARCHAR(512) NOT NULL DEFAULT '',
+    market        VARCHAR(8) NOT NULL DEFAULT 'CN',
+    currency      VARCHAR(8) NOT NULL DEFAULT 'CNY',
+    quantity      VARCHAR(80) NOT NULL,
+    cost_price    VARCHAR(80) NULL,
+    cost_amount   VARCHAR(80) NULL,
+    bank_code     VARCHAR(32) NULL,
+    buy_date      VARCHAR(10) NULL,
+    account       VARCHAR(128) NULL,
+    note          VARCHAR(512) NULL,
+    status        VARCHAR(16) NOT NULL DEFAULT 'active' CHECK (status IN ('active','archived')),
+    created_at    {TS},
+    updated_at    {TS},
+    PRIMARY KEY (id),
+    KEY idx_holdings_user (user_id, asset_type),
+    CONSTRAINT fk_holdings_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS holding_transactions (
+    id         BIGINT NOT NULL AUTO_INCREMENT,
+    holding_id BIGINT NOT NULL,
+    trade_date VARCHAR(10) NOT NULL,
+    type       VARCHAR(16) NOT NULL CHECK (type IN ('buy','sell','dividend','split','fee')),
+    quantity   VARCHAR(80) NULL,
+    price      VARCHAR(80) NULL,
+    fee        VARCHAR(80) NOT NULL DEFAULT '0',
+    note       VARCHAR(512) NULL,
+    created_at {TS},
+    PRIMARY KEY (id),
+    KEY idx_txn_holding (holding_id),
+    CONSTRAINT fk_txn_holding FOREIGN KEY (holding_id) REFERENCES holdings(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS watchlist_group (

@@ -37,6 +37,15 @@ function IconList() {
   );
 }
 
+function IconPositions() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M2.5 5.2h11v7.3h-11z" strokeLinejoin="round" />
+      <path d="M5.5 5.2V3.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3v1.4M2.5 8.2h11" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function IconClock() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
@@ -739,6 +748,15 @@ export default function Sidebar({
       </nav>
 
       <div className="sidebar-user" ref={profileRef}>
+        <Link
+          to="/positions"
+          className={`sidebar-item${location.pathname === '/positions' ? ' active' : ''}`}
+          aria-label={t('positions.title')}
+          title={t('positions.title')}
+          onClick={onRequestClose}
+        >
+          <span className="sidebar-item-icon"><IconPositions /></span>
+        </Link>
         <button
           type="button"
           className="sidebar-user-trigger"

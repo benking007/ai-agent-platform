@@ -11,6 +11,7 @@ const GoogleBind = lazy(() => import('./pages/GoogleBind.jsx'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword.jsx'));
 const NewTask = lazy(() => import('./pages/NewTask.jsx'));
 const Watchlist = lazy(() => import('./pages/Watchlist.jsx'));
+const Positions = lazy(() => import('./pages/Positions.jsx'));
 const Chat = lazy(() => import('./pages/Chat.jsx'));
 const Automations = lazy(() => import('./pages/Automations.jsx'));
 const Artifacts = lazy(() => import('./pages/Artifacts.jsx'));
@@ -275,6 +276,14 @@ export default function App() {
         element={
           <RequireAuth>
             <Account />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/positions"
+        element={
+          <RequireAuth>
+            <Positions />
           </RequireAuth>
         }
       />

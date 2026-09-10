@@ -450,6 +450,13 @@ export const watchlistApi = {
   remove: (id) => api.del(`/watchlist/${id}`),
 };
 
+export const positionsApi = {
+  list: () => api.get('/holdings'),
+  add: (payload) => api.post('/holdings', payload),
+  update: (id, payload) => api.put(`/holdings/${id}`, payload),
+  remove: (id) => api.del(`/holdings/${id}`),
+};
+
 export const watchlistGroupApi = {
   list: () => api.get('/watchlist/groups'),
   create: (name) => api.post('/watchlist/groups', { name }),
