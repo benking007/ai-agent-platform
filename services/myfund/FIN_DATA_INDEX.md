@@ -1,6 +1,6 @@
 # myfund harness 金融数据轻量索引（自动生成）
 
-> 请勿手改；版本 `28684e65f36c`，生成时间 2026-09-07T00:00:00+08:00（Asia/Shanghai）。
+> 请勿手改；版本 `6fd073d10157`，生成时间 2026-09-07T00:00:00+08:00（Asia/Shanghai）。
 > 数据源：仓库内 OpenAPI 基线 + fin-data 当前代码路由 + 经核验的 243 调用名清单；只注入顶层能力，不注入全量 schema。
 
 ## 使用规则
@@ -38,7 +38,7 @@
 
 - `fin_data_query` 白名单共 417 个真实可查询 GET 成员，其中 11 个路径模板支持安全的具体值替换。
 - 语义索引覆盖 417 个可查询成员；每项包含作用、关键参数、返回结构要点、示例调用和典型用途标签，OpenAPI 缺失项使用带来源标记的通用回退。
-- 已排除 82 条：非 `/api/v1/` 5 条、非 GET 28 条、admin/任务/执行/配置类 29 条、deprecated 20 条。
+- 已排除 85 条：非 `/api/v1/` 5 条、非 GET 30 条、admin/任务/执行/配置类 30 条、deprecated 20 条。
 - 每个成员均显式映射到 `market_quotes`、`financials`、`capital_flows`、`research_news`、`funds_etf`、`catalog_watchlist` 六类开关之一或多个；`general_data_web` 仅控制通用查询工具本身。
 
 ## iFund 与自动化

@@ -2,7 +2,7 @@
   "schema_version": 3,
   "generated_at": "2026-09-07T00:00:00+08:00",
   "inventory_verified_at": "2026-09-07",
-  "inventory_hash": "28684e65f36c",
+  "inventory_hash": "6fd073d10157",
   "render_policy": {
     "catalog_response_max_bytes": 2048,
     "data_index_search_max_items": 20
@@ -23,15 +23,15 @@
     "runtime_tushare_paths": 249,
     "runtime_raw_paths": 90,
     "query_validation_paths": 417,
-    "query_source_paths": 499,
+    "query_source_paths": 502,
     "queryable_get_paths": 417,
     "queryable_template_paths": 11,
     "semantic_paths": 417,
     "semantic_generic_paths": 0,
-    "query_excluded_paths": 82,
+    "query_excluded_paths": 85,
     "query_excluded_non_v1": 5,
-    "query_excluded_non_get": 28,
-    "query_excluded_operational": 29,
+    "query_excluded_non_get": 30,
+    "query_excluded_operational": 30,
     "query_excluded_deprecated": 20
   },
   "diagnostic_paths": [
@@ -11666,7 +11666,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "柜台债券TS代码；注意参数名是 ts_code；trade_date / start_date / end_date / ts_code 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -11742,7 +11742,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "柜台债券TS代码；注意参数名是 ts_code；trade_date / start_date / end_date / ts_code / bank 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -11805,7 +11805,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "回购合约TS代码（如 204001.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -11850,7 +11850,7 @@
       "example": {
         "path": "/api/v1/tushare/bond/repo",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "204001.SH",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -12033,7 +12033,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "可转债TS代码（如 113008.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -12078,7 +12078,7 @@
       "example": {
         "path": "/api/v1/tushare/cb/daily",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "113008.SH",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -12109,7 +12109,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "可转债TS代码（如 113008.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -12154,7 +12154,7 @@
       "example": {
         "path": "/api/v1/tushare/cb/factor",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "113008.SH",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -12185,7 +12185,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "可转债TS代码（如 113008.SH）；注意参数名是 ts_code；ts_code / ann_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -12230,7 +12230,7 @@
       "example": {
         "path": "/api/v1/tushare/cb/issue",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "113008.SH",
           "start_date": "20250101",
           "end_date": "20250131"
         }
@@ -13000,31 +13000,40 @@
       "is_raw": false,
       "is_template": false,
       "name": "因子列表",
-      "purpose": "读取七天本地目录缓存；缺失或陈旧时全量刷新 Tushare factor_list。",
+      "purpose": "读取七天本地目录缓存；缺失/陈旧时全量刷新 factor_list。 用于查询合法因子名；调 /api/v1/tushare/factor/value 前先查本目录。",
       "use_cases": [
         "量化因子库",
         "tushare-factor"
       ],
       "key_parameters": [
         {
-          "description": "因子类型过滤",
+          "description": "按目录内部类型名精确过滤（大小写不敏感）。合法值来自本接口返回的 factor_type，例如 Alpha101 / Momentum / Value；口语别名如 moneyflow 不会匹配。可与 q 叠加。",
           "in": "query",
           "name": "factor_type",
           "required": false,
           "type": "string"
+        },
+        {
+          "description": "大小写不敏感模糊匹配 factor_name / factor_type / factor_desc，支持中文关键词（如「动量」「波动」）。可与 factor_type 叠加。",
+          "in": "query",
+          "name": "q",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": 0,
+          "description": "1 时 items 仅返回 {factor_name, factor_type, enabled}，去掉长 factor_desc，便于拉取全量合法名；默认 0 保持完整目录。",
+          "in": "query",
+          "name": "brief",
+          "required": false,
+          "type": "integer"
         }
       ],
       "returns": {
-        "description": "返回动态因子目录、实际数量、缓存状态与目录同步时间。",
-        "fields": [
-          "source",
-          "cached",
-          "as_of",
-          "count",
-          "items"
-        ],
+        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
+        "fields": [],
         "shape": "json",
-        "source": "fin-data OpenAPI"
+        "source": "fin-data OpenAPI（通用回退）"
       },
       "example": {
         "path": "/api/v1/tushare/factor/list",
@@ -13048,42 +13057,42 @@
       "is_raw": false,
       "is_template": false,
       "name": "因子数据",
-      "purpose": "查询长表因子值，含目录白名单、持久缓存、6000行分页、频限退避、交易日回退与可选市场分位。 ts_code 与 factor_name 至少提供一个，否则 400 invalid_parameters。",
+      "purpose": "查询长表因子值，含目录白名单、持久缓存、分页、退避与日更回退。 约束：① ts_code 与 factor_name 至少一个，否则 400； ② trade_date 与 start_date/end_date 互斥，同时传 400； ③ with_pct=true 仅支持 trade_date+factor_name 全市场快照； ④ factor_name 不在 /list 目录 → 404 unknown_factor。",
       "use_cases": [
         "量化因子库",
         "tushare-factor"
       ],
       "key_parameters": [
         {
-          "description": "A股TS代码；可逗号分隔",
+          "description": "股票代码，可逗号分隔多只。与 factor_name 至少提供一个，否则 400 invalid_parameters。",
           "in": "query",
           "name": "ts_code",
           "required": false,
           "type": "string"
         },
         {
-          "description": "动态目录中的 factor_name 必须来自 fin-data 因子目录（约 232 个：alpha101_* 系列 + 财务/动量/换手类如 roe_ttm / return_63d / avg_turnover_21d / earnings_to_price）；未收录名字会 404 unknown_factor；不确定时先用 factor_screen / factor_insight 工具解析（内置目录白名单）。ts_code 与 factor_name 至少提供一个，否则 400 invalid_parameters。",
+          "description": "因子名，必须来自 GET /api/v1/tushare/factor/list 目录（大小写不敏感）。未收录返回 404 unknown_factor（不要猜测 moneyflow_net / ma_250 等未收录名）。建议先调 /list?q=关键词&brief=1 查询合法名。与 ts_code 至少提供一个，否则 400 invalid_parameters。",
           "in": "query",
           "name": "factor_name",
           "required": false,
           "type": "string"
         },
         {
-          "description": "交易日 YYYYMMDD",
+          "description": "单日 YYYYMMDD。与 start_date/end_date 互斥，同时传返回 400 invalid_parameters。",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期 YYYYMMDD",
+          "description": "区间起始 YYYYMMDD。与 trade_date 互斥，同时传返回 400 invalid_parameters。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期 YYYYMMDD",
+          "description": "区间结束 YYYYMMDD。与 trade_date 互斥，同时传返回 400 invalid_parameters。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -13091,7 +13100,7 @@
         },
         {
           "default": false,
-          "description": "按单因子单日全市场快照计算市场分位",
+          "description": "是否附加横截面分位 pct_rank。仅支持 trade_date + factor_name 的全市场快照；带 ts_code 或日期区间时返回 400 pct_requires_market_snapshot。",
           "in": "query",
           "name": "with_pct",
           "required": false,
@@ -13099,23 +13108,15 @@
         }
       ],
       "returns": {
-        "description": "返回因子长表、实际 as_of、缓存/回退标记；with_pct 时每行增加 pct_rank。",
-        "fields": [
-          "source",
-          "cached",
-          "as_of",
-          "count",
-          "items",
-          "note"
-        ],
+        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
+        "fields": [],
         "shape": "json",
-        "source": "fin-data OpenAPI"
+        "source": "fin-data OpenAPI（通用回退）"
       },
       "example": {
         "path": "/api/v1/tushare/factor/value",
         "params": {
           "ts_code": "600519.SH",
-          "factor_name": "roe_ttm",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -13530,7 +13531,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / ann_date / record_date / ex_date / imp_ann_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -13582,7 +13583,7 @@
       "example": {
         "path": "/api/v1/tushare/fina/dividend",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "limit": 500
         }
       },
@@ -13696,7 +13697,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code 与 ann_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -13755,7 +13756,7 @@
       "example": {
         "path": "/api/v1/tushare/fina/forecast",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "start_date": "20250101",
           "end_date": "20250131"
         }
@@ -14212,7 +14213,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14243,7 +14244,7 @@
       "example": {
         "path": "/api/v1/tushare/fina/pledge-stat",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "end_date": "20250131",
           "limit": 500
         }
@@ -14343,7 +14344,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / ann_date / float_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14395,7 +14396,7 @@
       "example": {
         "path": "/api/v1/tushare/fina/share-float",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "start_date": "20250101",
           "end_date": "20250131"
         }
@@ -14425,7 +14426,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14470,7 +14471,7 @@
       "example": {
         "path": "/api/v1/tushare/flow/block-trade",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -14501,7 +14502,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / hk_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14553,7 +14554,7 @@
       "example": {
         "path": "/api/v1/tushare/flow/ccass/detail",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "00700.HK",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -14584,7 +14585,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / hk_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14636,7 +14637,7 @@
       "example": {
         "path": "/api/v1/tushare/flow/ccass/stat",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "00700.HK",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -14666,7 +14667,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / hm_name / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14718,7 +14719,7 @@
       "example": {
         "path": "/api/v1/tushare/flow/hm-detail",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -14754,7 +14755,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股或港股TS代码（如 000001.SZ / 00700.HK）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date / code 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14813,7 +14814,7 @@
       "example": {
         "path": "/api/v1/tushare/flow/hsgt/hold",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -14852,7 +14853,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "A股或港股TS代码（如 000001.SZ / 00700.HK）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14898,7 +14899,7 @@
         "path": "/api/v1/tushare/flow/hsgt/list",
         "params": {
           "type": "示例值",
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -14930,7 +14931,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code 与 trade_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14982,7 +14983,7 @@
       "example": {
         "path": "/api/v1/tushare/flow/hsgt/top10",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -15089,7 +15090,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -15134,7 +15135,7 @@
       "example": {
         "path": "/api/v1/tushare/flow/margin-detail",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -15165,7 +15166,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / exchange / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -15217,7 +15218,7 @@
       "example": {
         "path": "/api/v1/tushare/flow/margin-secs",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -15325,7 +15326,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -15350,7 +15351,7 @@
         "path": "/api/v1/tushare/flow/top-inst",
         "params": {
           "trade_date": "20250102",
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "limit": 500
         }
       },
@@ -15387,7 +15388,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -15412,7 +15413,7 @@
         "path": "/api/v1/tushare/flow/top-list",
         "params": {
           "trade_date": "20250102",
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "limit": 500
         }
       },
@@ -15571,7 +15572,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "基金TS代码（如 510300.SH）；注意参数名是 ts_code；ts_code / ann_date / ex_date / pay_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -16425,7 +16426,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date / cont / exchange 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -16484,7 +16485,7 @@
       "example": {
         "path": "/api/v1/tushare/fut/limit",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "CU2606.SHF",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -16514,7 +16515,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -16559,7 +16560,7 @@
       "example": {
         "path": "/api/v1/tushare/fut/mapping",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "CU2606.SHF",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -16596,7 +16597,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code；trade_date 与 ts_code 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -16642,7 +16643,7 @@
         "path": "/api/v1/tushare/fut/settle",
         "params": {
           "trade_date": "20250102",
-          "ts_code": "600519.SH",
+          "ts_code": "CU2606.SHF",
           "start_date": "20250101"
         }
       },
@@ -16758,7 +16759,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -16811,7 +16812,7 @@
         "path": "/api/v1/tushare/fut/weekly-monthly",
         "params": {
           "freq": "D",
-          "ts_code": "600519.SH",
+          "ts_code": "CU2606.SHF",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -17621,7 +17622,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code 与 trade_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -17703,7 +17704,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -17779,7 +17780,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -17855,7 +17856,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -18315,7 +18316,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -18346,7 +18347,7 @@
       "example": {
         "path": "/api/v1/tushare/index/member/ci",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "limit": 500
         }
       },
@@ -18459,7 +18460,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -18504,7 +18505,7 @@
       "example": {
         "path": "/api/v1/tushare/index/quote/daily",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000300.SH",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -18535,7 +18536,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -18580,7 +18581,7 @@
       "example": {
         "path": "/api/v1/tushare/index/quote/factor",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000300.SH",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -18687,7 +18688,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -18732,7 +18733,7 @@
       "example": {
         "path": "/api/v1/tushare/index/quote/monthly",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000300.SH",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -18819,7 +18820,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -18864,7 +18865,7 @@
       "example": {
         "path": "/api/v1/tushare/index/quote/weekly",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000300.SH",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -19664,7 +19665,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "期权TS代码（如 10007976.SH）；注意参数名是 ts_code；ts_code 与 trade_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -19716,7 +19717,7 @@
       "example": {
         "path": "/api/v1/tushare/opt/daily",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "10007976.SH",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -23987,7 +23988,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / ann_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -24032,7 +24033,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/anns",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "start_date": "20250101",
           "end_date": "20250131"
         }
@@ -24062,7 +24063,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -24107,7 +24108,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/auction/close",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -24137,7 +24138,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -24182,7 +24183,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/auction/open",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -24307,7 +24308,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -24345,7 +24346,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/company",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "limit": 500
         }
       },
@@ -24519,7 +24520,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "每日指标",
-      "purpose": "个股每日指标（daily_basic）：PE/PB/换手/总市值等。 本端点接入 data_mirror 读穿透：单 ts_code + 无 fields 投影 + (start/end_date 或 limit) 模式优先查本地镜像表 mirror_a_daily_basic，缺失部分自动补齐并落库。 fields= 非空时（用户要投影）走直透避免镜像列不全。 ts_code / trade_date / start_date+end_date 至少提供一个，否则 400。",
+      "purpose": "个股每日指标（daily_basic）：PE/PB/换手/总市值等。 本端点接入 data_mirror 读穿透：单 ts_code + 无 fields 投影 + (start/end_date 或 limit) 模式优先查本地镜像表 mirror_a_daily_basic，缺失部分自动补齐并落库。 fields= 非空时（用户要投影）走直透避免镜像列不全。",
       "use_cases": [
         "股票数据 / 行情数据",
         "日线行情",
@@ -24527,7 +24528,7 @@
       ],
       "key_parameters": [
         {
-          "description": "A股TS代码（如 300308.SZ）；注意本端点参数名是 ts_code，不是 symbol。ts_code / trade_date / start_date+end_date 至少提供一个，否则 400。",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -24579,10 +24580,9 @@
       "example": {
         "path": "/api/v1/tushare/stock/daily-basic",
         "params": {
-          "ts_code": "300308.SZ",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
-          "start_date": "20250101",
-          "end_date": "20250131"
+          "start_date": "20250101"
         }
       },
       "semantic_source": "fin-data OpenAPI description"
@@ -24603,7 +24603,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "大盘指数每日指标",
-      "purpose": "大盘指数每日指标（index_dailybasic）。需 400 积分。 ts_code / trade_date / start_date+end_date 至少提供一个，否则 400。",
+      "purpose": "大盘指数每日指标（index_dailybasic）。需 400 积分。",
       "use_cases": [
         "指数专题",
         "指数数据",
@@ -24612,7 +24612,7 @@
       ],
       "key_parameters": [
         {
-          "description": "指数代码 e.g. 000001.SH 指数TS代码（如 000001.SH）；注意本端点参数名是 ts_code，不是 symbol。ts_code / trade_date / start_date+end_date 至少提供一个，否则 400。",
+          "description": "指数代码 e.g. 000001.SH",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -24666,8 +24666,7 @@
         "params": {
           "ts_code": "000001.SH",
           "trade_date": "20250102",
-          "start_date": "20250101",
-          "end_date": "20250131"
+          "start_date": "20250101"
         }
       },
       "semantic_source": "fin-data OpenAPI description"
@@ -24770,7 +24769,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -24829,7 +24828,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/limit/list",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -24859,7 +24858,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -24904,7 +24903,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/limit/price",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -24934,7 +24933,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -24986,7 +24985,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/limit/step",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -25016,7 +25015,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -25075,7 +25074,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/limit/ths",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -25180,7 +25179,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -25218,7 +25217,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/namechange",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "start_date": "20250101",
           "end_date": "20250131"
         }
@@ -25241,14 +25240,14 @@
       "is_raw": false,
       "is_template": false,
       "name": "每日股本（盘前）",
-      "purpose": "每日股本（stk_premarket，盘前更新，需单独权限）。 ts_code / trade_date / start_date+end_date 至少提供一个，否则 400。",
+      "purpose": "每日股本（stk_premarket，盘前更新，需单独权限）。",
       "use_cases": [
         "股票数据 / 基础数据",
         "tushare-stock-aux"
       ],
       "key_parameters": [
         {
-          "description": "A股TS代码（如 300308.SZ）；注意本端点参数名是 ts_code，不是 symbol。ts_code / trade_date / start_date+end_date 至少提供一个，否则 400。",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -25293,10 +25292,9 @@
       "example": {
         "path": "/api/v1/tushare/stock/premarket",
         "params": {
-          "ts_code": "300308.SZ",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
-          "start_date": "20250101",
-          "end_date": "20250131"
+          "start_date": "20250101"
         }
       },
       "semantic_source": "fin-data OpenAPI description"
@@ -25324,7 +25322,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -25369,7 +25367,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/quote/adj-factor",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -25475,7 +25473,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -25520,7 +25518,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/quote/factor",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -25550,7 +25548,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -25595,7 +25593,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/quote/factor-pro",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -25625,7 +25623,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -25670,7 +25668,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/quote/monthly",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -25700,7 +25698,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -25745,7 +25743,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/quote/monthly-adj",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -25775,7 +25773,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -25820,7 +25818,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/quote/weekly",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -25850,7 +25848,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -25895,7 +25893,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/quote/weekly-adj",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -25925,7 +25923,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -25970,7 +25968,7 @@
       "example": {
         "path": "/api/v1/tushare/stock/st-list",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "000001.SZ",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -25993,14 +25991,14 @@
       "is_raw": false,
       "is_template": false,
       "name": "每日停复牌信息",
-      "purpose": "每日停复牌信息（suspend_d）。 ts_code / trade_date / start_date+end_date 至少提供一个，否则 400。",
+      "purpose": "每日停复牌信息（suspend_d）。",
       "use_cases": [
         "股票数据 / 行情数据",
         "tushare-stock-aux"
       ],
       "key_parameters": [
         {
-          "description": "支持多个，逗号分隔 A股TS代码（如 300308.SZ）；注意本端点参数名是 ts_code，不是 symbol。ts_code / trade_date / start_date+end_date 至少提供一个，否则 400。",
+          "description": "支持多个，逗号分隔",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -26052,10 +26050,9 @@
       "example": {
         "path": "/api/v1/tushare/stock/suspend",
         "params": {
-          "ts_code": "300308.SZ",
+          "ts_code": "600519.SH",
           "trade_date": "20250102",
-          "start_date": "20250101",
-          "end_date": "20250131"
+          "start_date": "20250101"
         }
       },
       "semantic_source": "fin-data OpenAPI description"
@@ -26590,7 +26587,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "美股TS代码（如 AAPL）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -26635,7 +26632,7 @@
       "example": {
         "path": "/api/v1/tushare/us/quote/adj-factor",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "AAPL",
           "trade_date": "20250102",
           "start_date": "20250101"
         }
@@ -26742,7 +26739,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "美股TS代码（如 AAPL）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date / exchange 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -26808,7 +26805,7 @@
       "example": {
         "path": "/api/v1/tushare/us/quote/daily-adj",
         "params": {
-          "ts_code": "600519.SH",
+          "ts_code": "AAPL",
           "trade_date": "20250102",
           "start_date": "20250101"
         }

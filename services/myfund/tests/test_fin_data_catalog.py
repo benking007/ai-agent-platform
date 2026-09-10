@@ -60,10 +60,10 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         self.assertEqual(counts["raw_paths"], 90)
         self.assertEqual(counts["raw_get_paths"], 88)
         self.assertEqual(counts["raw_post_paths"], 2)
-        self.assertEqual(counts["query_source_paths"], 499)
+        self.assertEqual(counts["query_source_paths"], 502)
         self.assertEqual(counts["queryable_get_paths"], 417)
         self.assertEqual(counts["queryable_template_paths"], 11)
-        self.assertEqual(counts["query_excluded_paths"], 82)
+        self.assertEqual(counts["query_excluded_paths"], 85)
         self.assertEqual(counts["query_excluded_deprecated"], 20)
         self.assertEqual(len({item["call_name"] for item in catalog["endpoints"]}), 243)
         self.assertEqual(len(catalog["paths"]), counts["queryable_get_paths"])
@@ -272,7 +272,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
                 generated_index.read_bytes(), (ROOT / "FIN_DATA_INDEX.md").read_bytes()
             )
 
-    def test_inventory_hash_changes_when_498_members_become_499(self):
+    def test_inventory_hash_changes_when_501_members_become_502(self):
         entries, verified = parse_manifest(DEFAULT_MANIFEST)
         baseline, _captured_at = load_openapi_baseline(DEFAULT_OPENAPI)
         code_paths = scan_tushare_routes(FIN_DATA_DIR)
@@ -293,8 +293,8 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             baseline,
             generated_at="2026-09-03T00:00:00+08:00",
         )
-        self.assertEqual(old["counts"]["query_source_paths"], 498)
-        self.assertEqual(new["counts"]["query_source_paths"], 499)
+        self.assertEqual(old["counts"]["query_source_paths"], 501)
+        self.assertEqual(new["counts"]["query_source_paths"], 502)
         self.assertEqual(
             new["counts"]["queryable_get_paths"],
             old["counts"]["queryable_get_paths"] + 1,
@@ -415,36 +415,55 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             PARAM_CONSTRAINT_OVERRIDES,
         )
 
-    def test_daily_basic_family_and_factor_value_constraint_overrides(self):
+    def test_daily_basic_family_and_factor_value_use_fin_data_descriptions(self):
         catalog = load_catalog(force=True)
-        daily_family = (
+        withdrawn = (
             "/api/v1/tushare/stock/daily-basic",
             "/api/v1/tushare/stock/index-daily-basic",
             "/api/v1/tushare/stock/premarket",
             "/api/v1/tushare/stock/suspend",
+            "/api/v1/tushare/factor/value",
         )
+        for path in withdrawn:
+            self.assertNotIn(path, PARAM_CONSTRAINT_OVERRIDES)
         by_path = {item["path"]: item for item in catalog["query_endpoints"]}
-        for path in daily_family:
-            self.assertIn(path, PARAM_CONSTRAINT_OVERRIDES)
-            entry = by_path[path]
-            ts_code = next(
-                item for item in entry["key_parameters"] if item["name"] == "ts_code"
-            )
-            self.assertIn("不是 symbol", ts_code["description"], path)
-            self.assertIn("至少提供一个", ts_code["description"], path)
-            self.assertIn("至少提供一个", entry["purpose"], path)
-            self.assertNotIn("query_is_empty", entry["purpose"], path)
+
+        daily = by_path["/api/v1/tushare/stock/daily-basic"]
+        daily_ts = next(
+            item for item in daily["key_parameters"] if item["name"] == "ts_code"
+        )
+        self.assertEqual(daily_ts["description"].count("不是 symbol"), 1)
+        self.assertIn("至少提供一个", daily_ts["description"])
+        self.assertNotIn("query_is_empty", daily["purpose"])
+
+        premarket = by_path["/api/v1/tushare/stock/premarket"]
+        premarket_ts = next(
+            item for item in premarket["key_parameters"] if item["name"] == "ts_code"
+        )
+        self.assertEqual(premarket_ts["description"].count("不是 symbol"), 1)
+        self.assertIn("至少提供一个", premarket_ts["description"])
 
         factor = by_path["/api/v1/tushare/factor/value"]
         factor_name = next(
             item for item in factor["key_parameters"] if item["name"] == "factor_name"
         )
-        self.assertIn("因子目录", factor_name["description"])
+        self.assertIn("/list", factor_name["description"])
+        self.assertEqual(
+            factor_name["description"].count("/api/v1/tushare/factor/list"), 1
+        )
+        self.assertEqual(factor_name["description"].count("建议先调 /list"), 1)
         self.assertIn("unknown_factor", factor_name["description"])
-        self.assertIn("factor_screen", factor_name["description"])
         self.assertIn("至少提供一个", factor_name["description"])
-        self.assertIn("至少提供一个", factor["purpose"])
-        self.assertIn("factor_name", factor["example"]["params"])
+        self.assertIn("至少一个", factor["purpose"])
+        self.assertNotIn("factor_screen", factor_name["description"])
+
+        factor_list = by_path["/api/v1/tushare/factor/list"]
+        self.assertIn("/api/v1/tushare/factor/list", PARAM_CONSTRAINT_OVERRIDES)
+        self.assertIn("合法因子名", factor_list["purpose"])
+        self.assertIn("factor/value", factor_list["purpose"])
+        by_name = {item["name"]: item for item in factor_list["key_parameters"]}
+        self.assertIn("q", by_name)
+        self.assertIn("brief", by_name)
 
     def test_ast_scan_finds_decorator_deprecated_true(self):
         found = scan_deprecated_routes(FIN_DATA_DIR)

@@ -75,17 +75,7 @@ QUERY_DENIED_PATHS = frozenset(
 
 # Manual supplements for constraints that OpenAPI/Query() cannot express
 # (e.g. "at least one of these params"). Merged into key_parameters.description
-# and, when needed, purpose.
-_TS_CODE_NOT_SYMBOL = "注意本端点参数名是 ts_code，不是 symbol"
-_DAILY_BASIC_AT_LEAST = (
-    "ts_code / trade_date / start_date+end_date 至少提供一个，否则 400。"
-)
-_DAILY_BASIC_TS_CODE_A = (
-    f"A股TS代码（如 300308.SZ）；{_TS_CODE_NOT_SYMBOL}。{_DAILY_BASIC_AT_LEAST}"
-)
-_DAILY_BASIC_TS_CODE_INDEX = (
-    f"指数TS代码（如 000001.SH）；{_TS_CODE_NOT_SYMBOL}。{_DAILY_BASIC_AT_LEAST}"
-)
+# and, when needed, purpose. Keys starting with "_" are purpose-only notes.
 PARAM_CONSTRAINT_OVERRIDES: dict[str, dict[str, str]] = {
     "/api/v1/realtime/conditions": {
         "strategy": (
@@ -93,28 +83,9 @@ PARAM_CONSTRAINT_OVERRIDES: dict[str, dict[str, str]] = {
         ),
         "q": ("与 strategy 至少提供一个，否则 400 query_is_empty；优先使用 strategy。"),
     },
-    # daily-basic 家族：OpenAPI 对 ts_code 等 description 为空，模型易幻觉成 symbol。
-    "/api/v1/tushare/stock/daily-basic": {
-        "ts_code": _DAILY_BASIC_TS_CODE_A,
-    },
-    "/api/v1/tushare/stock/index-daily-basic": {
-        "ts_code": _DAILY_BASIC_TS_CODE_INDEX,
-    },
-    "/api/v1/tushare/stock/premarket": {
-        "ts_code": _DAILY_BASIC_TS_CODE_A,
-    },
-    "/api/v1/tushare/stock/suspend": {
-        "ts_code": _DAILY_BASIC_TS_CODE_A,
-    },
-    # factor/value：目录白名单 + ts_code/factor_name 至少其一（见 fin-data factors/service.py）。
-    "/api/v1/tushare/factor/value": {
-        "factor_name": (
-            "必须来自 fin-data 因子目录（约 232 个：alpha101_* 系列 + 财务/动量/换手类如 "
-            "roe_ttm / return_63d / avg_turnover_21d / earnings_to_price）；"
-            "未收录名字会 404 unknown_factor；不确定时先用 factor_screen / "
-            "factor_insight 工具解析（内置目录白名单）。"
-            "ts_code 与 factor_name 至少提供一个，否则 400 invalid_parameters。"
-        ),
+    # OpenAPI 只说缓存刷新，未说明「查合法名 / 调 value 前先查目录」。
+    "/api/v1/tushare/factor/list": {
+        "_purpose": "用于查询合法因子名；调 /api/v1/tushare/factor/value 前先查本目录。",
     },
 }
 

@@ -8,6 +8,22 @@
       "summary": "Root Status",
       "tags": []
     },
+    "/api/v1/admin/screen-badcases": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Get Screen Badcases",
+      "tags": [
+        "admin-screen-badcases"
+      ]
+    },
+    "/api/v1/admin/screen-badcases/{id}/review": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
     "/api/v1/admin/stats/reset": {
       "methods": [
         "post"
@@ -538,34 +554,20 @@
       ]
     },
     "/api/v1/composite/a-share-ai-sentiment-cycle": {
-      "description": "情绪周期：温度计 / 估值分位 / 宽度 / 拐点信号。",
+      "deprecated": true,
       "methods": [
         "get"
       ],
-      "parameters_normalized": [],
-      "response": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
       "summary": "A Share Ai Sentiment Cycle",
       "tags": [
         "composite"
       ]
     },
     "/api/v1/composite/a-share-dragon-tiger": {
-      "description": "龙虎榜聚合 + 机构净买 + 游资席位 + 近 5 日机构趋势。",
+      "deprecated": true,
       "methods": [
         "get"
       ],
-      "parameters_normalized": [],
-      "response": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
       "summary": "A Share Dragon Tiger",
       "tags": [
         "composite"
@@ -780,17 +782,10 @@
       ]
     },
     "/api/v1/composite/a-share-sentiment": {
-      "description": "涨跌停 / 连板天梯 / 宽度新高新低 / 温度计因子。",
+      "deprecated": true,
       "methods": [
         "get"
       ],
-      "parameters_normalized": [],
-      "response": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
       "summary": "A Share Sentiment",
       "tags": [
         "composite"
@@ -814,17 +809,10 @@
       ]
     },
     "/api/v1/composite/a-share-valuation-risk": {
-      "description": "破净/低价 + 行业估值热力图 + 指数 PE 分位 + 股债性价比。",
+      "deprecated": true,
       "methods": [
         "get"
       ],
-      "parameters_normalized": [],
-      "response": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
       "summary": "A Share Valuation Risk",
       "tags": [
         "composite"
@@ -3230,6 +3218,7 @@
       ]
     },
     "/api/v1/decision/run": {
+      "deprecated": true,
       "methods": [
         "get"
       ],
@@ -3239,49 +3228,20 @@
       ]
     },
     "/api/v1/decision/score/{stock_code}": {
-      "description": "对单只股票进行五维评分。",
+      "deprecated": true,
       "methods": [
         "get"
       ],
-      "parameters_normalized": [
-        {
-          "description": "",
-          "in": "path",
-          "name": "stock_code",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "日期 YYYY-MM-DD，默认今天",
-          "in": "query",
-          "name": "date",
-          "required": false,
-          "type": "string"
-        }
-      ],
-      "response": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
       "summary": "Api Score Stock",
       "tags": [
         "decision_model"
       ]
     },
     "/api/v1/decision/strategies": {
-      "description": "列出模型内置的策略组合。",
+      "deprecated": true,
       "methods": [
         "get"
       ],
-      "parameters_normalized": [],
-      "response": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
       "summary": "Api List Strategies",
       "tags": [
         "decision_model"
@@ -4572,6 +4532,13 @@
         "redk-short-wave"
       ]
     },
+    "/api/v1/screen/execute": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
     "/api/v1/sentiment/advice": {
       "description": "📌 操作建议（轻量结论 + 报告渲染字段） 保留 action/direction 等轻量字段，同时附带 factors/factor_scores， 供 HTML 报告生成器直接复用同一份 P0 结构。",
       "methods": [
@@ -4707,156 +4674,40 @@
       ]
     },
     "/api/v1/sources/tushare_finance/financial-indicator": {
-      "description": "",
+      "deprecated": true,
       "methods": [
         "get"
       ],
-      "parameters_normalized": [
-        {
-          "description": "股票代码，如 000001.SZ",
-          "in": "query",
-          "name": "ts_code",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "开始日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "start_date",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "结束日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "end_date",
-          "required": true,
-          "type": "string"
-        }
-      ],
-      "response": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
       "summary": "Api Tushare Financial Indicator",
       "tags": [
         "sources"
       ]
     },
     "/api/v1/sources/tushare_finance/income": {
-      "description": "",
+      "deprecated": true,
       "methods": [
         "get"
       ],
-      "parameters_normalized": [
-        {
-          "description": "股票代码，如 000001.SZ",
-          "in": "query",
-          "name": "ts_code",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "开始日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "start_date",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "结束日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "end_date",
-          "required": true,
-          "type": "string"
-        }
-      ],
-      "response": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
       "summary": "Api Tushare Income",
       "tags": [
         "sources"
       ]
     },
     "/api/v1/sources/tushare_finance/index-daily": {
-      "description": "",
+      "deprecated": true,
       "methods": [
         "get"
       ],
-      "parameters_normalized": [
-        {
-          "description": "指数代码，如 000300.SH",
-          "in": "query",
-          "name": "ts_code",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "开始日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "start_date",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "结束日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "end_date",
-          "required": true,
-          "type": "string"
-        }
-      ],
-      "response": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
       "summary": "Api Tushare Index Daily",
       "tags": [
         "sources"
       ]
     },
     "/api/v1/sources/tushare_finance/stock-daily": {
-      "description": "",
+      "deprecated": true,
       "methods": [
         "get"
       ],
-      "parameters_normalized": [
-        {
-          "description": "股票代码，如 000001.SZ",
-          "in": "query",
-          "name": "ts_code",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "开始日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "start_date",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "结束日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "end_date",
-          "required": true,
-          "type": "string"
-        }
-      ],
-      "response": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
       "summary": "Api Tushare Stock Daily",
       "tags": [
         "sources"
@@ -5489,7 +5340,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "柜台债券TS代码；注意参数名是 ts_code；trade_date / start_date / end_date / ts_code 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -5543,7 +5394,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "柜台债券TS代码；注意参数名是 ts_code；trade_date / start_date / end_date / ts_code / bank 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -5583,7 +5434,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "回购合约TS代码（如 204001.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -5745,7 +5596,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "可转债TS代码（如 113008.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -5799,7 +5650,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "可转债TS代码（如 113008.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -5853,7 +5704,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "可转债TS代码（如 113008.SH）；注意参数名是 ts_code；ts_code / ann_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -6144,17 +5995,10 @@
       ]
     },
     "/api/v1/tushare/etf/cache-stats": {
-      "description": "",
+      "deprecated": true,
       "methods": [
         "get"
       ],
-      "parameters_normalized": [],
-      "response": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
       "summary": "Cache Stats",
       "tags": [
         "tushare-etf"
@@ -6222,17 +6066,10 @@
       ]
     },
     "/api/v1/tushare/etf/health": {
-      "description": "探活：token 是否在 + stock_basic 能否回。",
+      "deprecated": true,
       "methods": [
         "get"
       ],
-      "parameters_normalized": [],
-      "response": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
       "summary": "Health",
       "tags": [
         "tushare-etf"
@@ -6456,30 +6293,39 @@
       ]
     },
     "/api/v1/tushare/factor/list": {
-      "description": "读取七天本地目录缓存；缺失或陈旧时全量刷新 Tushare factor_list。",
+      "description": "读取七天本地目录缓存；缺失/陈旧时全量刷新 factor_list。",
       "methods": [
         "get"
       ],
       "parameters_normalized": [
         {
-          "description": "因子类型过滤",
+          "description": "按目录内部类型名精确过滤（大小写不敏感）。合法值来自本接口返回的 factor_type，例如 Alpha101 / Momentum / Value；口语别名如 moneyflow 不会匹配。可与 q 叠加。",
           "in": "query",
           "name": "factor_type",
           "required": false,
           "type": "string"
+        },
+        {
+          "description": "大小写不敏感模糊匹配 factor_name / factor_type / factor_desc，支持中文关键词（如「动量」「波动」）。可与 factor_type 叠加。",
+          "in": "query",
+          "name": "q",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": 0,
+          "description": "1 时 items 仅返回 {factor_name, factor_type, enabled}，去掉长 factor_desc，便于拉取全量合法名；默认 0 保持完整目录。",
+          "in": "query",
+          "name": "brief",
+          "required": false,
+          "type": "integer"
         }
       ],
       "response": {
-        "description": "返回动态因子目录、实际数量、缓存状态与目录同步时间。",
-        "fields": [
-          "source",
-          "cached",
-          "as_of",
-          "count",
-          "items"
-        ],
+        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
+        "fields": [],
         "shape": "json",
-        "source": "fin-data OpenAPI"
+        "source": "fin-data OpenAPI（通用回退）"
       },
       "summary": "Factor List",
       "tags": [
@@ -6487,41 +6333,41 @@
       ]
     },
     "/api/v1/tushare/factor/value": {
-      "description": "查询长表因子值，含目录白名单、持久缓存、6000行分页、频限退避、交易日回退与可选市场分位。",
+      "description": "查询长表因子值，含目录白名单、持久缓存、分页、退避与日更回退。 约束：① ts_code 与 factor_name 至少一个，否则 400； ② trade_date 与 start_date/end_date 互斥，同时传 400； ③ with_pct=true 仅支持 trade_date+factor_name 全市场快照； ④ factor_name 不在 /list 目录 → 404 unknown_factor。",
       "methods": [
         "get"
       ],
       "parameters_normalized": [
         {
-          "description": "A股TS代码；可逗号分隔",
+          "description": "股票代码，可逗号分隔多只。与 factor_name 至少提供一个，否则 400 invalid_parameters。",
           "in": "query",
           "name": "ts_code",
           "required": false,
           "type": "string"
         },
         {
-          "description": "动态目录中的 factor_name",
+          "description": "因子名，必须来自 GET /api/v1/tushare/factor/list 目录（大小写不敏感）。未收录返回 404 unknown_factor（不要猜测 moneyflow_net / ma_250 等未收录名）。建议先调 /list?q=关键词&brief=1 查询合法名。与 ts_code 至少提供一个，否则 400 invalid_parameters。",
           "in": "query",
           "name": "factor_name",
           "required": false,
           "type": "string"
         },
         {
-          "description": "交易日 YYYYMMDD",
+          "description": "单日 YYYYMMDD。与 start_date/end_date 互斥，同时传返回 400 invalid_parameters。",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期 YYYYMMDD",
+          "description": "区间起始 YYYYMMDD。与 trade_date 互斥，同时传返回 400 invalid_parameters。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期 YYYYMMDD",
+          "description": "区间结束 YYYYMMDD。与 trade_date 互斥，同时传返回 400 invalid_parameters。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -6529,7 +6375,7 @@
         },
         {
           "default": false,
-          "description": "按单因子单日全市场快照计算市场分位",
+          "description": "是否附加横截面分位 pct_rank。仅支持 trade_date + factor_name 的全市场快照；带 ts_code 或日期区间时返回 400 pct_requires_market_snapshot。",
           "in": "query",
           "name": "with_pct",
           "required": false,
@@ -6537,17 +6383,10 @@
         }
       ],
       "response": {
-        "description": "返回因子长表、实际 as_of、缓存/回退标记；with_pct 时每行增加 pct_rank。",
-        "fields": [
-          "source",
-          "cached",
-          "as_of",
-          "count",
-          "items",
-          "note"
-        ],
+        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
+        "fields": [],
         "shape": "json",
-        "source": "fin-data OpenAPI"
+        "source": "fin-data OpenAPI（通用回退）"
       },
       "summary": "Factor Value",
       "tags": [
@@ -6854,7 +6693,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / ann_date / record_date / ex_date / imp_ann_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -6976,7 +6815,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code 与 ann_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -7356,7 +7195,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -7443,7 +7282,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / ann_date / float_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -7504,7 +7343,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -7558,7 +7397,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / hk_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -7619,7 +7458,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / hk_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -7680,7 +7519,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / hm_name / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -7741,7 +7580,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股或港股TS代码（如 000001.SZ / 00700.HK）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date / code 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -7816,7 +7655,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "A股或港股TS代码（如 000001.SZ / 00700.HK）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -7870,7 +7709,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code 与 trade_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -7985,7 +7824,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -8039,7 +7878,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / exchange / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -8154,7 +7993,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -8194,7 +8033,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -8315,7 +8154,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "基金TS代码（如 510300.SH）；注意参数名是 ts_code；ts_code / ann_date / ex_date / pay_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -8937,7 +8776,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date / cont / exchange 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -9005,7 +8844,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -9066,7 +8905,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code；trade_date 与 ts_code 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -9188,7 +9027,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -9803,7 +9642,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code 与 trade_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -9864,7 +9703,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -9918,7 +9757,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -9972,7 +9811,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -10303,7 +10142,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -10404,7 +10243,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -10458,7 +10297,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -10566,7 +10405,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -10653,7 +10492,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -11261,7 +11100,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "期权TS代码（如 10007976.SH）；注意参数名是 ts_code；ts_code 与 trade_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -13654,7 +13493,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / ann_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -13708,7 +13547,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -13762,7 +13601,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -13891,7 +13730,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14046,7 +13885,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14222,7 +14061,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14290,7 +14129,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14344,7 +14183,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14405,7 +14244,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14527,7 +14366,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14574,7 +14413,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14628,7 +14467,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14736,7 +14575,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14790,7 +14629,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14844,7 +14683,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14898,7 +14737,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -14952,7 +14791,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -15006,7 +14845,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -15060,7 +14899,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -15548,7 +15387,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "美股TS代码（如 AAPL）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -15656,7 +15495,7 @@
       ],
       "parameters_normalized": [
         {
-          "description": "",
+          "description": "美股TS代码（如 AAPL）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date / exchange 至少提供一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -16291,6 +16130,7 @@
       ]
     },
     "/flash": {
+      "deprecated": true,
       "methods": [
         "get"
       ],
@@ -16300,6 +16140,7 @@
       ]
     },
     "/flash/latest": {
+      "deprecated": true,
       "methods": [
         "get"
       ],
@@ -16309,6 +16150,7 @@
       ]
     },
     "/flash/meta/count": {
+      "deprecated": true,
       "methods": [
         "get"
       ],
@@ -16318,6 +16160,7 @@
       ]
     },
     "/flash/meta/dates": {
+      "deprecated": true,
       "methods": [
         "get"
       ],
@@ -16327,6 +16170,7 @@
       ]
     },
     "/flash/premarket": {
+      "deprecated": true,
       "methods": [
         "get"
       ],
@@ -16336,6 +16180,7 @@
       ]
     },
     "/flash/search": {
+      "deprecated": true,
       "methods": [
         "get"
       ],
@@ -16345,6 +16190,7 @@
       ]
     },
     "/flash/{flash_id}": {
+      "deprecated": true,
       "methods": [
         "get"
       ],
