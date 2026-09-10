@@ -604,6 +604,14 @@ def _migrate_mysql(conn) -> None:
             "relation_type": "VARCHAR(32) NULL",
             "relation_checked": "INT NOT NULL DEFAULT 0",
         },
+        "screen_badcase": {
+            "fail_category": "VARCHAR(32) NOT NULL DEFAULT 'upstream'",
+            "call_id": "VARCHAR(64) NULL",
+            "owner": "VARCHAR(64) NULL",
+            "fix_version": "VARCHAR(128) NULL",
+            "regression_sample": "TEXT NULL",
+            "verified": "TINYINT(1) NOT NULL DEFAULT 0",
+        },
     }
     for table, cols in extras.items():
         if not table_columns(conn, table):

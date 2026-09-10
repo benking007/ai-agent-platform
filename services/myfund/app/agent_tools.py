@@ -16,6 +16,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import HTTPException
@@ -427,6 +428,8 @@ def _fail_code_for_proxy_http(exc: HTTPException) -> str:
         return "upstream_unreachable"
     if _is_upstream_client_reject(detail):
         return "upstream_reject"
+    if 400 <= int(exc.status_code or 0) < 500:
+        return "upstream_reject"
     return "upstream_http_error"
 
 
@@ -496,7 +499,9 @@ def _record_fin_get_badcase(
                 "error": type(exc).__name__,
                 "message": str(exc),
             }
-        record_harness_badcase(
+        call_id = str(context.get("call_id") or "").strip() or f"call-{uuid.uuid4().hex[:16]}"
+        context["call_id"] = call_id
+        recorded = record_harness_badcase(
             str(context["tool"]),
             "upstream_io",
             fail_code,
@@ -507,7 +512,12 @@ def _record_fin_get_badcase(
             user_id=context.get("user_id"),
             tool_input={"path": path, "params": params},
             upstream_response=upstream_response,
+            call_id=call_id,
+            fail_category="upstream",
         )
+        if recorded is not None:
+            context["_upstream_recorded"] = True
+            context["_upstream_call_id"] = call_id
     except Exception:  # noqa: BLE001 - telemetry cannot alter upstream behavior
         logger.warning("fin-data upstream badcase recording failed", exc_info=True)
 
@@ -2155,6 +2165,25 @@ def _stock_screen_field(value: Any, default: str = "-") -> str:
     return " ".join(text.split()) or default
 
 
+def _stock_screen_fetched_at(value: Any) -> str:
+    """Keep an exact timezone-aware timestamp; never truncate to a calendar date."""
+
+    if value is None:
+        return "未知"
+    text = str(value).strip()
+    if not text:
+        return "未知"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return text
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return _stock_screen_field(text, "未知")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+    return parsed.isoformat()
+
+
 def _stock_screen_number(value: Any, *, percent: bool = False) -> str:
     if value in (None, "") or isinstance(value, bool):
         return "-"
@@ -2177,6 +2206,7 @@ def _record_stock_screen_badcase(
     reason: str,
     upstream_response: object = None,
     parsed_contract: object = None,
+    fail_category: str | None = None,
 ) -> None:
     """Best-effort telemetry; failures must not alter the stock_screen contract."""
     task_id = _str(args, "_task_id") or None
@@ -2184,6 +2214,20 @@ def _record_stock_screen_badcase(
     if surface not in {"chat", "automation"}:
         surface = "automation" if task_id else "chat"
     trace_id = _str(args, "_trace_id") or f"trace-screen-{uuid.uuid4().hex}"
+    call_id = None
+    try:
+        from .agent_runtime import HARNESS_BADCASE_CONTEXT
+
+        context = HARNESS_BADCASE_CONTEXT.get()
+        if isinstance(context, dict):
+            if context.get("_upstream_recorded"):
+                return
+            call_id = str(context.get("call_id") or "").strip() or None
+            if not call_id:
+                call_id = f"call-{uuid.uuid4().hex[:16]}"
+                context["call_id"] = call_id
+    except Exception:  # noqa: BLE001 - telemetry cannot change the tool contract
+        logger.warning("stock_screen badcase context lookup failed", exc_info=True)
     try:
         insert_screen_badcase(
             tool="stock_screen",
@@ -2197,6 +2241,8 @@ def _record_stock_screen_badcase(
             reason=reason,
             parsed_contract=parsed_contract or {"query": query, "limit": limit},
             upstream_response=upstream_response,
+            fail_category=fail_category,
+            call_id=call_id,
         )
     except Exception:  # noqa: BLE001 - defensive guard around optional telemetry
         logger.warning("stock_screen badcase recording failed", exc_info=True)
@@ -2221,9 +2267,10 @@ async def _h_stock_screen(args: dict) -> str:
             query=query,
             limit=limit,
             stage="upstream_reject",
-            fail_code="upstream_reject",
+            fail_code="upstream_timeout",
             reason="实时条件选股服务请求超时",
             upstream_response={"error": type(exc).__name__, "message": str(exc)},
+            fail_category="upstream",
         )
         return _err("选股失败：实时条件选股服务请求超时，请稍后重试。")
     except HTTPException as exc:
@@ -2232,12 +2279,13 @@ async def _h_stock_screen(args: dict) -> str:
             query=query,
             limit=limit,
             stage="upstream_reject",
-            fail_code="upstream_reject",
+            fail_code=_fail_code_for_proxy_http(exc),
             reason=f"实时条件选股服务返回 HTTP {exc.status_code}",
             upstream_response={
                 "status_code": exc.status_code,
                 "detail": exc.detail,
             },
+            fail_category="upstream",
         )
         return _err(
             "选股失败：实时条件选股服务返回错误"
@@ -2252,6 +2300,7 @@ async def _h_stock_screen(args: dict) -> str:
             fail_code="upstream_reject",
             reason="实时条件选股服务暂不可用",
             upstream_response={"error": type(exc).__name__, "message": str(exc)},
+            fail_category="upstream",
         )
         return _err("选股失败：实时条件选股服务暂不可用，请稍后重试。")
 
@@ -2261,23 +2310,22 @@ async def _h_stock_screen(args: dict) -> str:
             query=query,
             limit=limit,
             stage="upstream_reject",
-            fail_code="upstream_reject",
+            fail_code="translation",
             reason="实时条件选股服务返回了无法识别的数据格式",
             upstream_response=data,
+            fail_category="translation",
         )
         return _err("选股失败：实时条件选股服务返回了无法识别的数据格式，请稍后重试。")
 
     items = [item for item in data["items"] if isinstance(item, dict)]
     selected = items[:limit]
-    fetched_at = _stock_screen_field(data.get("fetched_at"), "未知")
-    date_match = re.match(r"\d{4}-\d{2}-\d{2}", fetched_at)
-    fetched_date = date_match.group(0) if date_match else fetched_at
+    fetched_at = _stock_screen_fetched_at(data.get("fetched_at"))
     effective_query = _stock_screen_field(data.get("query"), query)
     lines = [
         "选股结果（数据源：实时行情）",
         f"条件：{effective_query}",
         f"命中 {len(items)} 只，展示 {len(selected)} 只（上限 {limit}）",
-        f"数据日期：{fetched_date}",
+        f"抓取时间：{fetched_at}",
     ]
     if not selected:
         _record_stock_screen_badcase(
@@ -2289,6 +2337,7 @@ async def _h_stock_screen(args: dict) -> str:
             reason="条件可能过严，未找到符合条件的股票",
             parsed_contract=data.get("parsed_contract"),
             upstream_response=data,
+            fail_category="semantic_mismatch",
         )
         lines.append("未找到符合条件的股票。")
         return "\n".join(lines)

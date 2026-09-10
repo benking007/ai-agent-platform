@@ -18,9 +18,11 @@ from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
 from app.schema_sqlite import SCHEMA
 from app.screen_badcase_admin import router
 from app.screen_badcase_store import (
+    infer_fail_category,
     insert_screen_badcase,
     list_screen_badcases,
     mark_reviewed,
+    mark_verified,
     record_harness_badcase,
 )
 
@@ -67,6 +69,7 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
         self.assertIn("tool              VARCHAR(64) NULL", MYSQL_SCHEMA)
         self.assertIn("'tool_call','upstream_io'", MYSQL_SCHEMA)
         self.assertIn("'upstream_timeout','upstream_http_error'", MYSQL_SCHEMA)
+        self.assertIn("'validation','translation','semantic_mismatch'", MYSQL_SCHEMA)
         self.assertIn("idx_screen_badcase_tool_created", MYSQL_SCHEMA)
         columns = {
             row["name"]
@@ -90,6 +93,12 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
                 "upstream_response",
                 "reviewed",
                 "review_note",
+                "fail_category",
+                "call_id",
+                "owner",
+                "fix_version",
+                "regression_sample",
+                "verified",
             },
         )
 
@@ -149,6 +158,87 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
         self.assertEqual(reviewed, repeated)
         self.assertTrue(reviewed["reviewed"])
         self.assertEqual(reviewed["review_note"], "已复盘：补充字段映射")
+        self.assertEqual(reviewed["verified_status"], "pending")
+        self.assertFalse(reviewed["verified"])
+        self.assertIsNone(reviewed["owner"])
+        self.assertIsNone(reviewed["fix_version"])
+        self.assertIsNone(reviewed["regression_sample"])
+        self.assertEqual(reviewed["fail_category"], "semantic_mismatch")
+
+    def test_new_fields_default_pending_and_can_mark_verified(self) -> None:
+        badcase_id = self._insert()
+        listed = list_screen_badcases()["items"][0]
+        self.assertEqual(listed["id"], badcase_id)
+        self.assertEqual(listed["verified_status"], "pending")
+        self.assertFalse(listed["verified"])
+        self.assertEqual(listed["fail_category"], infer_fail_category("empty_result"))
+        self.assertIsNone(listed["owner"])
+        self.assertIsNone(listed["fix_version"])
+        self.assertIsNone(listed["regression_sample"])
+
+        updated = mark_verified(
+            badcase_id,
+            note="回归通过",
+            owner="factor-oncall",
+            fix_version="abc1234",
+            regression_sample="q=量比大于2",
+        )
+        self.assertIsNotNone(updated)
+        self.assertTrue(updated["verified"])
+        self.assertEqual(updated["verified_status"], "verified")
+        self.assertEqual(updated["owner"], "factor-oncall")
+        self.assertEqual(updated["fix_version"], "abc1234")
+        self.assertEqual(updated["regression_sample"], "q=量比大于2")
+        self.assertEqual(updated["review_note"], "回归通过")
+
+        pending = list_screen_badcases(verified=False)
+        self.assertEqual(pending["total"], 0)
+        closed = list_screen_badcases(verified=True)
+        self.assertEqual(closed["total"], 1)
+
+    def test_trace_and_call_id_deduplicates_fin_get_and_handler(self) -> None:
+        first = insert_screen_badcase(
+            user_id=7,
+            tool="stock_screen",
+            surface="chat",
+            trace_id="trace-dup",
+            task_id=None,
+            raw_query="量比大于2",
+            stage="upstream_io",
+            fail_code="upstream_timeout",
+            reason="timeout",
+            call_id="call-shared",
+        )
+        duplicate = insert_screen_badcase(
+            user_id=7,
+            tool="stock_screen",
+            surface="chat",
+            trace_id="trace-dup",
+            task_id=None,
+            raw_query="量比大于2",
+            stage="upstream_reject",
+            fail_code="upstream_reject",
+            reason="handler saw the same timeout",
+            call_id="call-shared",
+        )
+        other = insert_screen_badcase(
+            user_id=7,
+            tool="stock_screen",
+            surface="chat",
+            trace_id="trace-dup",
+            task_id=None,
+            raw_query="量比大于2",
+            stage="empty_result",
+            fail_code="empty_result",
+            reason="different event",
+            call_id="call-other",
+        )
+        self.assertIsNotNone(first)
+        self.assertIsNone(duplicate)
+        self.assertIsNotNone(other)
+        rows = self.conn.execute("SELECT id, call_id FROM screen_badcase").fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row["call_id"] for row in rows}, {"call-shared", "call-other"})
 
     def test_list_filters_by_tool(self) -> None:
         stock_screen_id = self._insert(tool="stock_screen")
@@ -456,6 +546,33 @@ class ScreenBadcaseAdminTests(unittest.TestCase):
             "/api/admin/screen-badcases/999/review", json={"review_note": None}
         )
         self.assertEqual(missing.status_code, 404)
+
+        verified = self.client.post(
+            f"/api/admin/screen-badcases/{badcase_id}/verify",
+            json={
+                "verified": True,
+                "review_note": "已回归",
+                "owner": "screen-oncall",
+                "fix_version": "rel-2026-09-10",
+                "regression_sample": "query=低估值",
+            },
+        )
+        self.assertEqual(verified.status_code, 200, verified.text)
+        item = verified.json()["item"]
+        self.assertTrue(item["verified"])
+        self.assertEqual(item["verified_status"], "verified")
+        self.assertEqual(item["owner"], "screen-oncall")
+        self.assertEqual(item["fix_version"], "rel-2026-09-10")
+        self.assertEqual(item["regression_sample"], "query=低估值")
+        listed = self.client.get(
+            "/api/admin/screen-badcases", params={"verified": "true"}
+        )
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual(listed.json()["total"], 1)
+        missing_verify = self.client.post(
+            "/api/admin/screen-badcases/999/verify", json={"verified": True}
+        )
+        self.assertEqual(missing_verify.status_code, 404)
 
 
 if __name__ == "__main__":

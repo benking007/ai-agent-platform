@@ -3,35 +3,53 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from .factor_catalog import FactorCatalogError, factor_lookup, load_factor_catalog
+from .factor_catalog import (
+    FACTOR_CATALOG_PATH,
+    USAGE_PLAIN_PATH,
+    FactorCatalogError,
+    factor_file_fingerprint,
+    factor_lookup,
+    load_factor_catalog,
+    log_factor_catalog_governance,
+)
 from .templates import get_admin_user
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/admin/factors", tags=["factors-files"])
 AdminUser = Annotated[dict, Depends(get_admin_user)]
-USAGE_PLAIN_PATH = (
-    Path(__file__).resolve().parent.parent / "data" / "factors" / "usage_plain.json"
-)
+_GOVERNANCE_LOGGED = False
 
 
 def _load_usage_plain(path: str | Path = USAGE_PLAIN_PATH) -> dict[str, str]:
-    """Load optional plain-language usage notes without blocking the catalogue."""
+    """Load optional plain-language usage notes without blocking the catalogue.
 
+    Corrupt or unreadable files fall back to ``{}`` but always emit a warning
+    so operators can see the failure.
+    """
+
+    resolved = Path(path)
     try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError:
+        text = resolved.read_text(encoding="utf-8")
+    except OSError as exc:
+        logger.warning("usage_plain 无法读取，回退空字典：%s", exc)
         return {}
     if not text.strip():
+        logger.warning("usage_plain 为空，回退空字典：%s", resolved)
         return {}
     try:
         raw = json.loads(text)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
+        logger.warning("usage_plain JSON 损坏，回退空字典：%s", exc)
         return {}
     if not isinstance(raw, dict):
+        logger.warning("usage_plain 根节点不是对象，回退空字典：%s", resolved)
         return {}
     return {
         str(key): str(value).strip() if value is not None else ""
@@ -39,11 +57,28 @@ def _load_usage_plain(path: str | Path = USAGE_PLAIN_PATH) -> dict[str, str]:
     }
 
 
+def factor_governance_fingerprints(
+    *,
+    catalog_path: str | Path = FACTOR_CATALOG_PATH,
+    usage_path: str | Path = USAGE_PLAIN_PATH,
+) -> dict[str, dict]:
+    """Content hashes for the language overlay files so edits are traceable."""
+
+    return {
+        "catalog": factor_file_fingerprint(catalog_path),
+        "usage_plain": factor_file_fingerprint(usage_path),
+    }
+
+
 def _catalog_or_500() -> list[dict]:
+    global _GOVERNANCE_LOGGED
     try:
         catalog = load_factor_catalog()
     except FactorCatalogError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if not _GOVERNANCE_LOGGED:
+        _GOVERNANCE_LOGGED = True
+        log_factor_catalog_governance()
     usage_plain = _load_usage_plain()
     return [
         {
@@ -85,7 +120,11 @@ def list_factors(
         ]
     if enabled is not None:
         items = [item for item in items if bool(item.get("enabled")) is enabled]
-    return {"count": len(items), "items": items}
+    return {
+        "count": len(items),
+        "items": items,
+        "fingerprints": factor_governance_fingerprints(),
+    }
 
 
 @router.get("/{factor_key}")

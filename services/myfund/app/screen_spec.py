@@ -12,8 +12,9 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import (
     BaseModel,
@@ -74,6 +75,24 @@ MAX_SCREEN_PREDICATES = 32
 MAX_SCREEN_LIMIT = 5_000
 MAX_SCREEN_OUTPUT_LABELS = 16
 MAX_SCREEN_OUTPUT_LABEL_LENGTH = 64
+CN_TRADING_TZ = ZoneInfo("Asia/Shanghai")
+
+
+def china_trading_as_of(now: datetime | None = None) -> date:
+    """Return the current China trading calendar date (Asia/Shanghai).
+
+    Naive timestamps are interpreted as Shanghai local time. Aware timestamps
+    are converted to Shanghai before taking the date, so 16:30 UTC on the
+    previous civil day still maps to the next Shanghai trading date after
+    midnight.
+    """
+
+    current = datetime.now(CN_TRADING_TZ) if now is None else now
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=CN_TRADING_TZ)
+    else:
+        current = current.astimezone(CN_TRADING_TZ)
+    return current.date()
 
 
 @dataclass(frozen=True)
@@ -724,12 +743,15 @@ def compile_screen_spec(
     sort: ScreenSortV1 | Mapping[str, Any] | None = None,
     limit: int = 100,
     scope: Literal["A"] = "A",
+    now: datetime | None = None,
 ) -> ScreenSpecV1:
     """Compile every supported legacy ``conditions`` shape, fail-closed.
 
     No mutation is performed on either input and the result is not persisted.
-    ``as_of`` defaults to the caller's current local date; execution-time trade
-    calendar normalization remains the responsibility of the future C2 endpoint.
+    ``as_of`` defaults to the current China trading date (Asia/Shanghai),
+    including the midnight boundary: 00:00–00:59 still belongs to that
+    Shanghai calendar day. Execution-time trade calendar normalization
+    remains the responsibility of the future C2 endpoint.
     """
 
     source_universe = (
@@ -750,7 +772,7 @@ def compile_screen_spec(
             "stage": "screen",
             "kind": kind,
             "universe": source_universe,
-            "as_of": as_of or datetime.now(timezone.utc).date(),
+            "as_of": as_of or china_trading_as_of(now),
             "logic": logic,
             "predicates": predicates,
             "sort": resolved_sort,
@@ -769,11 +791,13 @@ def validate_screen_spec(value: ScreenSpecV1 | Mapping[str, Any]) -> ScreenSpecV
 
 
 __all__ = [
+    "CN_TRADING_TZ",
     "LEGACY_PRESET_REGISTRY",
     "MAX_SCREEN_LIMIT",
     "MAX_SCREEN_OUTPUT_LABELS",
     "MAX_SCREEN_PREDICATES",
     "PREDICATE_FIELD_REGISTRY",
+    "china_trading_as_of",
     "PredicateFieldRegistration",
     "ScreenPredicateV1",
     "ScreenSortV1",

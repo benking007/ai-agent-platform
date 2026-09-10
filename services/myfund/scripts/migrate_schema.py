@@ -290,6 +290,10 @@ def main() -> int:
         "notification_channel": ["is_default"],
         "fund_estimate_cache": ["bias", "bias_n"],
         "watchlist_item": ["group_id", "exchange"],
+        "screen_badcase": [
+            "fail_category", "call_id", "owner", "fix_version",
+            "regression_sample", "verified",
+        ],
     }
     added_any = False
     for table, cols in expected.items():
@@ -352,6 +356,12 @@ def main() -> int:
                 "group_id": "BIGINT NULL",
                 "exchange": "VARCHAR(32) NULL",
                 "session_uuid": "VARCHAR(64) NULL",
+                "fail_category": "VARCHAR(32) NOT NULL DEFAULT 'upstream'",
+                "call_id": "VARCHAR(64) NULL",
+                "owner": "VARCHAR(64) NULL",
+                "fix_version": "VARCHAR(128) NULL",
+                "regression_sample": "TEXT NULL",
+                "verified": "TINYINT(1) NOT NULL DEFAULT 0",
             }[col]
             sql = f"ALTER TABLE `{table}` ADD COLUMN `{col}` {decl}"
             if args.dry_run:

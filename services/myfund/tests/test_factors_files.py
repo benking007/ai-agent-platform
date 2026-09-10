@@ -27,10 +27,17 @@ from fastapi.testclient import TestClient
 
 from app.db import get_conn, init_db
 from app.factor_catalog import (
+    CATALOG_SOURCES,
     P0_FACTOR_COUNT,
+    USAGE_PLAIN_PATH,
+    diff_factor_catalogs,
+    factor_file_fingerprint,
+    file_content_sha256,
     load_factor_catalog,
+    load_fin_data_factor_catalogs,
     validate_upstream_factor_keys,
 )
+from app.factors_files import _load_usage_plain
 from app.main import app
 
 
@@ -98,17 +105,106 @@ class FactorCatalogTests(unittest.TestCase):
             {"Event", "Holder", "Flow", "Heat"},
         )
 
-        upstream_path = (
-            REPO_ROOT
-            / "services"
-            / "fin_data"
-            / "factors"
-            / "tushare_factor_catalog.json"
-        )
-        upstream_items = json.loads(upstream_path.read_text(encoding="utf-8"))
+        factors_dir = REPO_ROOT / "services" / "fin_data" / "factors"
+        upstream_by_source = load_fin_data_factor_catalogs(factors_dir)
+        self.assertEqual(set(upstream_by_source), set(CATALOG_SOURCES))
+        merged_upstream = [
+            item
+            for source_items in upstream_by_source.values()
+            for item in source_items
+        ]
         # The response is treated as a dynamic fin-data payload: no total count is fixed.
-        mocked_response = {"count": len(upstream_items), "items": upstream_items}
-        self.assertFalse(validate_upstream_factor_keys(mocked_response["items"]))
+        mocked_response = {"count": len(merged_upstream), "items": merged_upstream}
+        self.assertFalse(
+            validate_upstream_factor_keys(
+                mocked_response["items"], sources=CATALOG_SOURCES
+            )
+        )
+        report = diff_factor_catalogs(
+            catalog=items, upstream_by_source=upstream_by_source, factors_dir=factors_dir
+        )
+        self.assertEqual(report["severity"], "ok")
+        self.assertFalse(report["blocking"])
+        self.assertFalse(report["missing_enabled"])
+        self.assertFalse(report["enabled_mismatches"])
+        for source in CATALOG_SOURCES:
+            self.assertIn(source, report["by_source"])
+            self.assertGreater(report["by_source"][source]["fin_data_count"], 0)
+        catalog_fp = factor_file_fingerprint(
+            ROOT / "data" / "factors" / "factor_catalog.json"
+        )
+        usage_fp = factor_file_fingerprint(USAGE_PLAIN_PATH)
+        self.assertEqual(catalog_fp["sha256"], file_content_sha256(catalog_fp["path"]))
+        self.assertEqual(usage_fp["sha256"], file_content_sha256(usage_fp["path"]))
+        self.assertEqual(
+            report["fingerprints"]["catalog"]["sha256"], catalog_fp["sha256"]
+        )
+        self.assertEqual(
+            report["fingerprints"]["usage_plain"]["sha256"], usage_fp["sha256"]
+        )
+
+    def test_all_sources_report_catalog_only_and_fin_data_only(self):
+        catalog = [
+            {
+                "factor_key": "only_in_catalog",
+                "source": "event",
+                "enabled": True,
+            },
+            {
+                "factor_key": "shared_local",
+                "source": "local",
+                "enabled": True,
+            },
+            {
+                "factor_key": "disabled_missing",
+                "source": "pro",
+                "enabled": False,
+            },
+        ]
+        upstream = {
+            "tushare": [{"factor_name": "alpha101_1", "enabled": True}],
+            "local": [{"factor_name": "shared_local", "enabled": False}],
+            "pro": [{"factor_name": "pro_ma_5", "enabled": True}],
+            "event": [{"factor_name": "evt_forecast_type", "enabled": True}],
+        }
+        missing = validate_upstream_factor_keys(
+            [item for items in upstream.values() for item in items],
+            catalog=catalog,
+        )
+        self.assertEqual(missing, ["only_in_catalog"])
+        report = diff_factor_catalogs(catalog=catalog, upstream_by_source=upstream)
+        self.assertEqual(report["severity"], "error")
+        self.assertFalse(report["blocking"])
+        self.assertEqual(
+            report["missing_enabled"],
+            [{"factor_key": "only_in_catalog", "source": "event"}],
+        )
+        self.assertEqual(
+            report["enabled_mismatches"],
+            [
+                {
+                    "factor_key": "shared_local",
+                    "source": "local",
+                    "catalog_enabled": True,
+                    "fin_data_enabled": False,
+                }
+            ],
+        )
+        self.assertIn("pro_ma_5", report["by_source"]["pro"]["fin_data_only"])
+        self.assertIn("disabled_missing", report["by_source"]["pro"]["catalog_only"])
+
+    def test_usage_plain_corruption_is_observable_and_falls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            broken = Path(tmp) / "usage_plain.json"
+            broken.write_text("{not-json", encoding="utf-8")
+            with self.assertLogs("app.factors_files", level="WARNING") as captured:
+                loaded = _load_usage_plain(broken)
+            self.assertEqual(loaded, {})
+            self.assertTrue(any("损坏" in line for line in captured.output))
+            first = factor_file_fingerprint(broken)
+            second = factor_file_fingerprint(broken)
+            self.assertEqual(first["sha256"], second["sha256"])
+            self.assertEqual(first["sha256"], file_content_sha256(broken))
 
 
 class FactorsAdminApiTests(unittest.TestCase):

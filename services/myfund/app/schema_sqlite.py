@@ -459,13 +459,22 @@ CREATE TABLE IF NOT EXISTS screen_badcase (
                           'intent_unknown', 'field_unsupported', 'value_out_of_range',
                           'composite_untranslatable', 'upstream_reject', 'empty_result',
                           'policy_blocked', 'tool_exception', 'upstream_unreachable',
-                          'upstream_timeout', 'upstream_http_error'
+                          'upstream_timeout', 'upstream_http_error',
+                          'validation', 'translation', 'semantic_mismatch'
                       )),
     reason            TEXT NOT NULL,
     parsed_contract   TEXT,
     upstream_response TEXT,
     reviewed          INTEGER NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1)),
-    review_note       TEXT
+    review_note       TEXT,
+    fail_category     TEXT NOT NULL DEFAULT 'upstream' CHECK (fail_category IN (
+                          'validation', 'translation', 'upstream', 'semantic_mismatch'
+                      )),
+    call_id           TEXT,
+    owner             TEXT,
+    fix_version       TEXT,
+    regression_sample TEXT,
+    verified          INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1))
 );
 CREATE INDEX IF NOT EXISTS idx_screen_badcase_fail_code
     ON screen_badcase(fail_code);

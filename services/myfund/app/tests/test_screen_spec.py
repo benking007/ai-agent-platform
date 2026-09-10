@@ -7,6 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 from pydantic import ValidationError
 
 with tempfile.NamedTemporaryFile(
@@ -19,8 +22,10 @@ os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
 from app.automation import TaskDraftSemantics, TaskUniverse
 from app.screen_spec import (
+    CN_TRADING_TZ,
     PREDICATE_FIELD_REGISTRY,
     ScreenSpecCompileError,
+    china_trading_as_of,
     compile_screen_spec,
     predicate_source,
     project_template_screen_fields,
@@ -72,6 +77,39 @@ class ScreenSpecCompilerTests(unittest.TestCase):
         self.assertEqual(
             validate_screen_spec(payload).universe.mode, spec.universe.mode
         )
+
+    def test_default_as_of_uses_china_trading_date_across_midnight(self):
+        shanghai_after_midnight = datetime(
+            2026, 9, 10, 0, 15, tzinfo=ZoneInfo("Asia/Shanghai")
+        )
+        utc_still_previous_civil_day = datetime(
+            2026, 9, 9, 16, 30, tzinfo=ZoneInfo("UTC")
+        )
+        naive_shanghai = datetime(2026, 9, 10, 0, 5)
+
+        self.assertEqual(china_trading_as_of(shanghai_after_midnight).isoformat(), "2026-09-10")
+        self.assertEqual(
+            china_trading_as_of(utc_still_previous_civil_day).isoformat(), "2026-09-10"
+        )
+        self.assertEqual(china_trading_as_of(naive_shanghai).isoformat(), "2026-09-10")
+        self.assertEqual(utc_still_previous_civil_day.date().isoformat(), "2026-09-09")
+        self.assertEqual(CN_TRADING_TZ.key, "Asia/Shanghai")
+
+        spec = compile_screen_spec(
+            UNIVERSE,
+            [
+                {
+                    "field_id": "volume_ratio",
+                    "op": "gt",
+                    "window": "20d",
+                    "unit": "ratio",
+                    "value": 1.5,
+                    "missing": "flag",
+                }
+            ],
+            now=utc_still_previous_civil_day,
+        )
+        self.assertEqual(spec.as_of.isoformat(), "2026-09-10")
 
     def test_amplitude_5d_compiles_with_registered_capabilities(self):
         spec = compile_screen_spec(

@@ -78,7 +78,8 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
         self.assertIn("选股结果（数据源：实时行情）", text)
         self.assertNotIn(payload["source"], text)
         self.assertIn("命中 3 只，展示 2 只（上限 2）", text)
-        self.assertIn("数据日期：2026-09-09", text)
+        self.assertIn("抓取时间：2026-09-09T10:20:30+08:00", text)
+        self.assertNotIn("数据日期：2026-09-09\n", text + "\n")
         self.assertIn(
             "贵州茅台｜symbol=600519.SH｜code=600519｜market=SH"
             "｜最新价=1468.50｜涨跌幅=+1.24%",
@@ -117,10 +118,15 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
             (
                 HTTPException(status_code=400, detail="bad condition"),
                 ("选股失败", "HTTP 400", "bad condition"),
+                "upstream_reject",
             ),
-            (httpx.ReadTimeout("slow upstream"), ("选股失败", "请求超时")),
+            (
+                httpx.ReadTimeout("slow upstream"),
+                ("选股失败", "请求超时"),
+                "upstream_timeout",
+            ),
         )
-        for error, expected_parts in failures:
+        for error, expected_parts, expected_code in failures:
             with self.subTest(error=type(error).__name__):
                 with (
                     patch.object(
@@ -155,7 +161,8 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
                 self.assertEqual(recorded["task_id"], "42")
                 self.assertEqual(recorded["tool"], "stock_screen")
                 self.assertEqual(recorded["stage"], "upstream_reject")
-                self.assertEqual(recorded["fail_code"], "upstream_reject")
+                self.assertEqual(recorded["fail_code"], expected_code)
+                self.assertEqual(recorded["fail_category"], "upstream")
 
     async def test_badcase_persistence_failure_does_not_change_error_text(self):
         with (
@@ -184,6 +191,22 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
 
         self.assertIn("缺少 query", text)
         record_badcase.assert_not_called()
+
+    def test_fetched_at_keeps_timezone_and_does_not_truncate(self):
+        self.assertEqual(
+            agent_tools._stock_screen_fetched_at("2026-09-09T10:20:30+08:00"),
+            "2026-09-09T10:20:30+08:00",
+        )
+        self.assertEqual(
+            agent_tools._stock_screen_fetched_at("2026-09-09T02:20:30Z"),
+            "2026-09-09T02:20:30+00:00",
+        )
+        self.assertTrue(
+            agent_tools._stock_screen_fetched_at("2026-09-09T10:20:30").endswith(
+                "+08:00"
+            )
+        )
+        self.assertEqual(agent_tools._stock_screen_fetched_at("2026-09-09"), "2026-09-09")
 
 
 if __name__ == "__main__":

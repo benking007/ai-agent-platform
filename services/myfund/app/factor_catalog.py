@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+logger = logging.getLogger(__name__)
+
 FACTOR_CATALOG_PATH = (
     Path(__file__).resolve().parent.parent / "data" / "factors" / "factor_catalog.json"
 )
+USAGE_PLAIN_PATH = FACTOR_CATALOG_PATH.with_name("usage_plain.json")
+CATALOG_SOURCES = ("tushare", "local", "pro", "event")
+FIN_DATA_CATALOG_FILES = {
+    "tushare": "tushare_factor_catalog.json",
+    "local": "local_factor_catalog.json",
+    "pro": "pro_factor_catalog.json",
+    "event": "event_factor_catalog.json",
+}
 P0_FACTOR_COUNT = 12
 MAX_FACTORS_PER_INSIGHT = 6
 _REQUIRED_FIELDS = {
@@ -152,25 +164,269 @@ def load_factor_catalog(path: str | Path | None = None) -> list[dict[str, Any]]:
     return [dict(item) for item in _load_cached(str(resolved), mtime_ns)]
 
 
+def file_content_sha256(path: str | Path) -> str:
+    """Stable content fingerprint; same bytes always yield the same hex digest."""
+
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def factor_file_fingerprint(path: str | Path) -> dict[str, Any]:
+    """Return a comparable sha256/size fingerprint for a catalogue or usage file."""
+
+    resolved = Path(path)
+    try:
+        raw = resolved.read_bytes()
+    except OSError as exc:
+        return {
+            "path": str(resolved),
+            "sha256": None,
+            "size": None,
+            "error": str(exc),
+        }
+    return {
+        "path": str(resolved),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "size": len(raw),
+    }
+
+
+def default_fin_data_factors_dir() -> Path:
+    """Resolve sibling ``services/fin_data/factors`` without importing fin-data."""
+
+    return Path(__file__).resolve().parents[2] / "fin_data" / "factors"
+
+
+def _factor_item_key(item: Mapping[str, Any] | dict[str, Any]) -> str:
+    return str(item.get("factor_name") or item.get("factor_key") or "").strip()
+
+
+def _load_json_object_list(path: Path) -> list[dict[str, Any]]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, list):
+        raise FactorCatalogError(f"因子目录根节点必须是 JSON 数组：{path}")
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def load_fin_data_factor_catalogs(
+    factors_dir: str | Path | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Load the four fin-data source catalogues as a source→items map."""
+
+    root = Path(factors_dir) if factors_dir is not None else default_fin_data_factors_dir()
+    loaded: dict[str, list[dict[str, Any]]] = {}
+    for source, filename in FIN_DATA_CATALOG_FILES.items():
+        path = root / filename
+        if not path.is_file():
+            loaded[source] = []
+            continue
+        loaded[source] = _load_json_object_list(path)
+    return loaded
+
+
 def validate_upstream_factor_keys(
     upstream_items: Iterable[dict[str, Any]],
     *,
     catalog: Iterable[dict[str, Any]] | None = None,
+    sources: Iterable[str] | None = None,
 ) -> list[str]:
-    """Return missing enabled Tushare keys without assuming catalogue size."""
+    """Return missing enabled keys for every requested source.
 
+    ``sources`` defaults to tushare/local/pro/event. Callers that only have a
+    single-source upstream payload should pass ``sources`` explicitly.
+    """
+
+    wanted_sources = {
+        str(source).strip().casefold()
+        for source in (sources if sources is not None else CATALOG_SOURCES)
+        if str(source).strip()
+    }
     available = {
-        str(item.get("factor_name") or item.get("factor_key") or "").strip().casefold()
+        _factor_item_key(item).casefold()
         for item in upstream_items
-        if isinstance(item, dict)
+        if isinstance(item, dict) and _factor_item_key(item)
     }
     return [
         str(item["factor_key"])
         for item in (catalog or load_factor_catalog())
         if item.get("enabled")
-        and str(item.get("source") or "").casefold() == "tushare"
+        and str(item.get("source") or "").casefold() in wanted_sources
         and str(item["factor_key"]).casefold() not in available
     ]
+
+
+def diff_factor_catalogs(
+    *,
+    catalog: Iterable[dict[str, Any]] | None = None,
+    upstream_by_source: Mapping[str, Iterable[dict[str, Any]]] | None = None,
+    factors_dir: str | Path | None = None,
+    usage_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Compare myfund language overlays with all fin-data source catalogues.
+
+    Strategy: never block the request path. Enabled keys that exist in the
+    local catalogue but are absent from fin-data are ``error``-severity (the
+    mapped factor cannot be served). fin-data-only keys are informational —
+    101 vs 340 is an intentional overlay, not a sync failure. enabled-flag
+    disagreements are warnings.
+    """
+
+    local_items = list(catalog or load_factor_catalog())
+    try:
+        source_map = (
+            {key: list(value) for key, value in upstream_by_source.items()}
+            if upstream_by_source is not None
+            else load_fin_data_factor_catalogs(factors_dir)
+        )
+    except (OSError, json.JSONDecodeError, FactorCatalogError) as exc:
+        logger.warning("fin-data 因子目录无法读取，跳过跨库校验：%s", exc)
+        source_map = {source: [] for source in CATALOG_SOURCES}
+
+    catalog_path = FACTOR_CATALOG_PATH
+    usage_resolved = Path(usage_path or USAGE_PLAIN_PATH)
+    fingerprints = {
+        "catalog": factor_file_fingerprint(catalog_path),
+        "usage_plain": factor_file_fingerprint(usage_resolved),
+        "fin_data": {
+            source: factor_file_fingerprint(
+                (Path(factors_dir) if factors_dir is not None else default_fin_data_factors_dir())
+                / filename
+            )
+            for source, filename in FIN_DATA_CATALOG_FILES.items()
+        },
+    }
+
+    by_source: dict[str, dict[str, Any]] = {}
+    missing_enabled: list[dict[str, str]] = []
+    enabled_mismatches: list[dict[str, Any]] = []
+    source_mismatches: list[dict[str, str]] = []
+    all_upstream: dict[str, tuple[str, dict[str, Any]]] = {}
+    for source, items in source_map.items():
+        for item in items:
+            key = _factor_item_key(item).casefold()
+            if key:
+                all_upstream[key] = (source, item)
+
+    local_by_source: dict[str, dict[str, dict[str, Any]]] = {
+        source: {} for source in CATALOG_SOURCES
+    }
+    for item in local_items:
+        source = str(item.get("source") or "").casefold()
+        key = str(item.get("factor_key") or "").strip()
+        if source in local_by_source and key:
+            local_by_source[source][key.casefold()] = item
+
+    for source in CATALOG_SOURCES:
+        upstream_items = {
+            _factor_item_key(item).casefold(): item
+            for item in source_map.get(source, [])
+            if _factor_item_key(item)
+        }
+        local_items_for_source = local_by_source.get(source, {})
+        catalog_only = sorted(
+            local_items_for_source[key]["factor_key"]
+            for key in local_items_for_source.keys() - upstream_items.keys()
+        )
+        upstream_only = sorted(
+            _factor_item_key(upstream_items[key])
+            for key in upstream_items.keys() - local_items_for_source.keys()
+        )
+        for key, local_item in local_items_for_source.items():
+            if key not in upstream_items:
+                elsewhere = all_upstream.get(key)
+                if elsewhere is not None:
+                    source_mismatches.append(
+                        {
+                            "factor_key": str(local_item["factor_key"]),
+                            "catalog_source": source,
+                            "fin_data_source": elsewhere[0],
+                        }
+                    )
+                elif local_item.get("enabled"):
+                    missing_enabled.append(
+                        {
+                            "factor_key": str(local_item["factor_key"]),
+                            "source": source,
+                        }
+                    )
+                continue
+            upstream_item = upstream_items[key]
+            local_enabled = bool(local_item.get("enabled"))
+            upstream_enabled = bool(upstream_item.get("enabled", True))
+            if local_enabled != upstream_enabled:
+                enabled_mismatches.append(
+                    {
+                        "factor_key": str(local_item["factor_key"]),
+                        "source": source,
+                        "catalog_enabled": local_enabled,
+                        "fin_data_enabled": upstream_enabled,
+                    }
+                )
+        by_source[source] = {
+            "catalog_count": len(local_items_for_source),
+            "fin_data_count": len(upstream_items),
+            "catalog_only": catalog_only,
+            "fin_data_only": upstream_only,
+        }
+
+    if missing_enabled:
+        severity = "error"
+    elif enabled_mismatches or source_mismatches:
+        severity = "warning"
+    else:
+        severity = "ok"
+    return {
+        "severity": severity,
+        "blocking": False,
+        "fingerprints": fingerprints,
+        "by_source": by_source,
+        "missing_enabled": missing_enabled,
+        "enabled_mismatches": enabled_mismatches,
+        "source_mismatches": source_mismatches,
+        "notes": [
+            "101 对 340 是语言覆写子集，fin_data_only 不视为同步失败",
+            "仅 enabled 目录键缺失或严重来源错配记为 error，默认不阻断主流程",
+        ],
+    }
+
+
+def log_factor_catalog_governance(report: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Emit a diagnostic governance report; never raises into the request path."""
+
+    try:
+        payload = dict(report or diff_factor_catalogs())
+    except Exception:  # noqa: BLE001 - governance must stay fail-open
+        logger.warning("factor catalog governance report failed", exc_info=True)
+        return {"severity": "warning", "blocking": False, "error": "report_failed"}
+    severity = str(payload.get("severity") or "ok")
+    missing = payload.get("missing_enabled") or []
+    message = (
+        "factor catalog governance severity=%s catalog_only_enabled=%s "
+        "enabled_mismatches=%s source_mismatches=%s catalog_sha256=%s "
+        "usage_sha256=%s"
+    )
+    fingerprints = payload.get("fingerprints") or {}
+    args = (
+        severity,
+        len(missing),
+        len(payload.get("enabled_mismatches") or []),
+        len(payload.get("source_mismatches") or []),
+        (fingerprints.get("catalog") or {}).get("sha256"),
+        (fingerprints.get("usage_plain") or {}).get("sha256"),
+    )
+    if severity == "error":
+        logger.error(message, *args)
+    elif severity == "warning":
+        logger.warning(message, *args)
+    else:
+        logger.info(message, *args)
+    if missing:
+        logger.error(
+            "factor catalog enabled keys missing from fin-data: %s",
+            ",".join(
+                f"{item.get('source')}:{item.get('factor_key')}" for item in missing
+            ),
+        )
+    return payload
 
 
 def factor_lookup(

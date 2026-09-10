@@ -564,6 +564,12 @@ CREATE TABLE IF NOT EXISTS screen_badcase (
     upstream_response TEXT NULL,
     reviewed          TINYINT(1) NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1)),
     review_note       VARCHAR(1024) NULL,
+    fail_category     VARCHAR(32) NOT NULL DEFAULT 'upstream',
+    call_id           VARCHAR(64) NULL,
+    owner             VARCHAR(64) NULL,
+    fix_version       VARCHAR(128) NULL,
+    regression_sample TEXT NULL,
+    verified          TINYINT(1) NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
     PRIMARY KEY (id),
     CONSTRAINT chk_screen_badcase_stage CHECK (stage IN (
         'intent_parse','executor_route','upstream_reject','empty_result',
@@ -573,7 +579,11 @@ CREATE TABLE IF NOT EXISTS screen_badcase (
         'intent_unknown','field_unsupported','value_out_of_range',
         'composite_untranslatable','upstream_reject','empty_result',
         'policy_blocked','tool_exception','upstream_unreachable',
-        'upstream_timeout','upstream_http_error'
+        'upstream_timeout','upstream_http_error',
+        'validation','translation','semantic_mismatch'
+    )),
+    CONSTRAINT chk_screen_badcase_fail_category CHECK (fail_category IN (
+        'validation','translation','upstream','semantic_mismatch'
     )),
     KEY idx_screen_badcase_fail_code (fail_code),
     KEY idx_screen_badcase_reviewed_created (reviewed, created_at),
