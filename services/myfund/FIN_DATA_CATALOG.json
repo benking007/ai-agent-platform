@@ -2,7 +2,7 @@
   "schema_version": 3,
   "generated_at": "2026-09-07T00:00:00+08:00",
   "inventory_verified_at": "2026-09-07",
-  "inventory_hash": "b2e394854bee",
+  "inventory_hash": "3f2f1ff72ec5",
   "render_policy": {
     "catalog_response_max_bytes": 2048,
     "data_index_search_max_items": 20
@@ -22,21 +22,205 @@
     "raw_post_paths": 2,
     "runtime_tushare_paths": 249,
     "runtime_raw_paths": 90,
-    "query_validation_paths": 429,
+    "query_validation_paths": 417,
     "query_source_paths": 499,
-    "queryable_get_paths": 429,
-    "queryable_template_paths": 12,
-    "semantic_paths": 429,
+    "queryable_get_paths": 417,
+    "queryable_template_paths": 11,
+    "semantic_paths": 417,
     "semantic_generic_paths": 0,
-    "query_excluded_paths": 70,
-    "query_excluded_non_v1": 12,
+    "query_excluded_paths": 82,
+    "query_excluded_non_v1": 5,
     "query_excluded_non_get": 28,
-    "query_excluded_operational": 30
+    "query_excluded_operational": 29,
+    "query_excluded_deprecated": 20
   },
   "diagnostic_paths": [
     "/api/v1/tushare/etf/cache-stats",
     "/api/v1/tushare/etf/health"
   ],
+  "deprecated_endpoints": [
+    {
+      "path": "/api/v1/composite/a-share-ai-sentiment-cycle",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/composite_routes/a_share_market_dashboard.py",
+      "title": "A Share Ai Sentiment Cycle",
+      "stripped_from_query": true
+    },
+    {
+      "path": "/api/v1/composite/a-share-dragon-tiger",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/composite_routes/a_share_market_dashboard.py",
+      "title": "A Share Dragon Tiger",
+      "stripped_from_query": true
+    },
+    {
+      "path": "/api/v1/composite/a-share-sentiment",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/composite_routes/a_share_market_dashboard.py",
+      "title": "A Share Sentiment",
+      "stripped_from_query": true
+    },
+    {
+      "path": "/api/v1/composite/a-share-valuation-risk",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/composite_routes/a_share_market_dashboard.py",
+      "title": "A Share Valuation Risk",
+      "stripped_from_query": true
+    },
+    {
+      "path": "/api/v1/decision/run",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/decision_routes.py",
+      "title": "Api Run Decision Model",
+      "stripped_from_query": false
+    },
+    {
+      "path": "/api/v1/decision/score/{stock_code}",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/decision_routes.py",
+      "title": "Api Score Stock",
+      "stripped_from_query": true
+    },
+    {
+      "path": "/api/v1/decision/strategies",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/decision_routes.py",
+      "title": "Api List Strategies",
+      "stripped_from_query": true
+    },
+    {
+      "path": "/api/v1/sources/tushare_finance/financial-indicator",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/api_routes.py",
+      "title": "Api Tushare Financial Indicator",
+      "stripped_from_query": true
+    },
+    {
+      "path": "/api/v1/sources/tushare_finance/income",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/api_routes.py",
+      "title": "Api Tushare Income",
+      "stripped_from_query": true
+    },
+    {
+      "path": "/api/v1/sources/tushare_finance/index-daily",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/api_routes.py",
+      "title": "Api Tushare Index Daily",
+      "stripped_from_query": true
+    },
+    {
+      "path": "/api/v1/sources/tushare_finance/stock-daily",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/api_routes.py",
+      "title": "Api Tushare Stock Daily",
+      "stripped_from_query": true
+    },
+    {
+      "path": "/api/v1/tushare/etf/cache-stats",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/tushare_etf_routes.py",
+      "title": "Cache Stats",
+      "stripped_from_query": true
+    },
+    {
+      "path": "/api/v1/tushare/etf/health",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/tushare_etf_routes.py",
+      "title": "Health",
+      "stripped_from_query": true
+    },
+    {
+      "path": "/flash",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/flash_routes.py",
+      "title": "Api List By Date",
+      "stripped_from_query": false
+    },
+    {
+      "path": "/flash/latest",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/flash_routes.py",
+      "title": "Api Latest",
+      "stripped_from_query": false
+    },
+    {
+      "path": "/flash/meta/count",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/flash_routes.py",
+      "title": "Api Count By Date",
+      "stripped_from_query": false
+    },
+    {
+      "path": "/flash/meta/dates",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/flash_routes.py",
+      "title": "Api Dates",
+      "stripped_from_query": false
+    },
+    {
+      "path": "/flash/premarket",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/flash_routes.py",
+      "title": "Api Premarket",
+      "stripped_from_query": false
+    },
+    {
+      "path": "/flash/search",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/flash_routes.py",
+      "title": "Api Search",
+      "stripped_from_query": false
+    },
+    {
+      "path": "/flash/{flash_id}",
+      "methods": [
+        "get"
+      ],
+      "source": "services/fin_data/routes/flash_routes.py",
+      "title": "Api Get By Id",
+      "stripped_from_query": false
+    }
+  ],
+  "deprecated_capability_gaps": [],
   "categories": [
     {
       "name": "股票数据",
@@ -4862,70 +5046,6 @@
       "semantic_source": "fin-data OpenAPI description"
     },
     {
-      "path": "/api/v1/composite/a-share-ai-sentiment-cycle",
-      "method": "get",
-      "title": "A Share Ai Sentiment Cycle",
-      "category": "市场行情",
-      "category_root": "市场行情",
-      "call_names": [],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false,
-      "name": "A Share Ai Sentiment Cycle",
-      "purpose": "情绪周期：温度计 / 估值分位 / 宽度 / 拐点信号。",
-      "use_cases": [
-        "市场行情",
-        "composite"
-      ],
-      "key_parameters": [],
-      "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
-      "example": {
-        "path": "/api/v1/composite/a-share-ai-sentiment-cycle",
-        "params": {}
-      },
-      "semantic_source": "fin-data OpenAPI description"
-    },
-    {
-      "path": "/api/v1/composite/a-share-dragon-tiger",
-      "method": "get",
-      "title": "A Share Dragon Tiger",
-      "category": "市场行情",
-      "category_root": "市场行情",
-      "call_names": [],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false,
-      "name": "A Share Dragon Tiger",
-      "purpose": "龙虎榜聚合 + 机构净买 + 游资席位 + 近 5 日机构趋势。",
-      "use_cases": [
-        "市场行情",
-        "composite"
-      ],
-      "key_parameters": [],
-      "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
-      "example": {
-        "path": "/api/v1/composite/a-share-dragon-tiger",
-        "params": {}
-      },
-      "semantic_source": "fin-data OpenAPI description"
-    },
-    {
       "path": "/api/v1/composite/a-share-flows",
       "method": "get",
       "title": "A Share Flows",
@@ -5249,38 +5369,6 @@
       "semantic_source": "fin-data OpenAPI description"
     },
     {
-      "path": "/api/v1/composite/a-share-sentiment",
-      "method": "get",
-      "title": "A Share Sentiment",
-      "category": "市场行情",
-      "category_root": "市场行情",
-      "call_names": [],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false,
-      "name": "A Share Sentiment",
-      "purpose": "涨跌停 / 连板天梯 / 宽度新高新低 / 温度计因子。",
-      "use_cases": [
-        "市场行情",
-        "composite"
-      ],
-      "key_parameters": [],
-      "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
-      "example": {
-        "path": "/api/v1/composite/a-share-sentiment",
-        "params": {}
-      },
-      "semantic_source": "fin-data OpenAPI description"
-    },
-    {
       "path": "/api/v1/composite/a-share-supply-demand",
       "method": "get",
       "title": "A Share Supply Demand",
@@ -5308,39 +5396,6 @@
       },
       "example": {
         "path": "/api/v1/composite/a-share-supply-demand",
-        "params": {}
-      },
-      "semantic_source": "fin-data OpenAPI description"
-    },
-    {
-      "path": "/api/v1/composite/a-share-valuation-risk",
-      "method": "get",
-      "title": "A Share Valuation Risk",
-      "category": "市场行情",
-      "category_root": "市场行情",
-      "call_names": [],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false,
-      "name": "A Share Valuation Risk",
-      "purpose": "破净/低价 + 行业估值热力图 + 指数 PE 分位 + 股债性价比。",
-      "use_cases": [
-        "市场行情",
-        "指数数据",
-        "composite"
-      ],
-      "key_parameters": [],
-      "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
-      "example": {
-        "path": "/api/v1/composite/a-share-valuation-risk",
         "params": {}
       },
       "semantic_source": "fin-data OpenAPI description"
@@ -9039,85 +9094,6 @@
       "semantic_source": "fin-data OpenAPI description"
     },
     {
-      "path": "/api/v1/decision/score/{stock_code}",
-      "method": "get",
-      "title": "Api Score Stock",
-      "category": "市场行情",
-      "category_root": "市场行情",
-      "call_names": [],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": true,
-      "name": "Api Score Stock",
-      "purpose": "对单只股票进行五维评分。",
-      "use_cases": [
-        "市场行情",
-        "decision_model"
-      ],
-      "key_parameters": [
-        {
-          "description": "",
-          "in": "path",
-          "name": "stock_code",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "日期 YYYY-MM-DD，默认今天",
-          "in": "query",
-          "name": "date",
-          "required": false,
-          "type": "string"
-        }
-      ],
-      "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
-      "example": {
-        "path": "/api/v1/decision/score/600519",
-        "params": {}
-      },
-      "semantic_source": "fin-data OpenAPI description"
-    },
-    {
-      "path": "/api/v1/decision/strategies",
-      "method": "get",
-      "title": "Api List Strategies",
-      "category": "市场行情",
-      "category_root": "市场行情",
-      "call_names": [],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false,
-      "name": "Api List Strategies",
-      "purpose": "列出模型内置的策略组合。",
-      "use_cases": [
-        "市场行情",
-        "decision_model"
-      ],
-      "key_parameters": [],
-      "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
-      "example": {
-        "path": "/api/v1/decision/strategies",
-        "params": {}
-      },
-      "semantic_source": "fin-data OpenAPI description"
-    },
-    {
       "path": "/api/v1/finnhub/financials",
       "method": "get",
       "title": "Finnhub Financials",
@@ -10142,7 +10118,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Api Realtime Conditions",
-      "purpose": "实时条件选股（第三方行情转发）。上游 IO 走独立 _REALTIME_POOL。",
+      "purpose": "实时条件选股（第三方行情转发）。上游 IO 走独立 _REALTIME_POOL。 strategy 与 q 至少提供一个，否则 400 query_is_empty（优先于 q 使用 strategy）。",
       "use_cases": [
         "市场行情",
         "实时行情",
@@ -10150,14 +10126,14 @@
       ],
       "key_parameters": [
         {
-          "description": "预设策略 ID（如 box_breakout/laoya_head 等），优先于 q 使用。",
+          "description": "预设策略 ID（如 box_breakout/laoya_head 等），优先于 q 使用。 与 q 至少提供一个，否则 400 query_is_empty；优先于 q 使用 strategy。",
           "in": "query",
           "name": "strategy",
           "required": false,
           "type": "string"
         },
         {
-          "description": "自由文本条件，当 strategy 未提供或未匹配成功时使用。",
+          "description": "自由文本条件，当 strategy 未提供或未匹配成功时使用。 与 strategy 至少提供一个，否则 400 query_is_empty；优先使用 strategy。",
           "in": "query",
           "name": "q",
           "required": false,
@@ -10189,6 +10165,7 @@
       "example": {
         "path": "/api/v1/realtime/conditions",
         "params": {
+          "strategy": "box_breakout",
           "limit": 200
         }
       },
@@ -10794,241 +10771,6 @@
         "params": {}
       },
       "semantic_source": "fin-data OpenAPI description"
-    },
-    {
-      "path": "/api/v1/sources/tushare_finance/financial-indicator",
-      "method": "get",
-      "title": "Api Tushare Financial Indicator",
-      "category": "财务数据",
-      "category_root": "财务数据",
-      "call_names": [],
-      "automation_groups": [
-        "financials"
-      ],
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false,
-      "name": "Api Tushare Financial Indicator",
-      "purpose": "查询Api Tushare Financial Indicator；归属财务数据，具体字段以 fin-data 响应为准。",
-      "use_cases": [
-        "财务数据",
-        "sources"
-      ],
-      "key_parameters": [
-        {
-          "description": "股票代码，如 000001.SZ",
-          "in": "query",
-          "name": "ts_code",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "开始日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "start_date",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "结束日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "end_date",
-          "required": true,
-          "type": "string"
-        }
-      ],
-      "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
-      "example": {
-        "path": "/api/v1/sources/tushare_finance/financial-indicator",
-        "params": {
-          "ts_code": "000001.SZ",
-          "start_date": "20250101",
-          "end_date": "20250131"
-        }
-      },
-      "semantic_source": "catalog + route inference"
-    },
-    {
-      "path": "/api/v1/sources/tushare_finance/income",
-      "method": "get",
-      "title": "Api Tushare Income",
-      "category": "市场行情",
-      "category_root": "市场行情",
-      "call_names": [],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false,
-      "name": "Api Tushare Income",
-      "purpose": "查询Api Tushare Income；归属市场行情，具体字段以 fin-data 响应为准。",
-      "use_cases": [
-        "市场行情",
-        "sources"
-      ],
-      "key_parameters": [
-        {
-          "description": "股票代码，如 000001.SZ",
-          "in": "query",
-          "name": "ts_code",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "开始日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "start_date",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "结束日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "end_date",
-          "required": true,
-          "type": "string"
-        }
-      ],
-      "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
-      "example": {
-        "path": "/api/v1/sources/tushare_finance/income",
-        "params": {
-          "ts_code": "000001.SZ",
-          "start_date": "20250101",
-          "end_date": "20250131"
-        }
-      },
-      "semantic_source": "catalog + route inference"
-    },
-    {
-      "path": "/api/v1/sources/tushare_finance/index-daily",
-      "method": "get",
-      "title": "Api Tushare Index Daily",
-      "category": "市场行情",
-      "category_root": "市场行情",
-      "call_names": [],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false,
-      "name": "Api Tushare Index Daily",
-      "purpose": "查询Api Tushare Index Daily；归属市场行情，具体字段以 fin-data 响应为准。",
-      "use_cases": [
-        "市场行情",
-        "指数数据",
-        "日线行情",
-        "sources"
-      ],
-      "key_parameters": [
-        {
-          "description": "指数代码，如 000300.SH",
-          "in": "query",
-          "name": "ts_code",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "开始日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "start_date",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "结束日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "end_date",
-          "required": true,
-          "type": "string"
-        }
-      ],
-      "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
-      "example": {
-        "path": "/api/v1/sources/tushare_finance/index-daily",
-        "params": {
-          "ts_code": "000300.SH",
-          "start_date": "20250101",
-          "end_date": "20250131"
-        }
-      },
-      "semantic_source": "catalog + route inference"
-    },
-    {
-      "path": "/api/v1/sources/tushare_finance/stock-daily",
-      "method": "get",
-      "title": "Api Tushare Stock Daily",
-      "category": "市场行情",
-      "category_root": "市场行情",
-      "call_names": [],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false,
-      "name": "Api Tushare Stock Daily",
-      "purpose": "查询Api Tushare Stock Daily；归属市场行情，具体字段以 fin-data 响应为准。",
-      "use_cases": [
-        "市场行情",
-        "日线行情",
-        "sources"
-      ],
-      "key_parameters": [
-        {
-          "description": "股票代码，如 000001.SZ",
-          "in": "query",
-          "name": "ts_code",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "开始日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "start_date",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "description": "结束日期 YYYY-MM-DD 或 YYYYMMDD",
-          "in": "query",
-          "name": "end_date",
-          "required": true,
-          "type": "string"
-        }
-      ],
-      "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
-      "example": {
-        "path": "/api/v1/sources/tushare_finance/stock-daily",
-        "params": {
-          "ts_code": "000001.SZ",
-          "start_date": "20250101",
-          "end_date": "20250131"
-        }
-      },
-      "semantic_source": "catalog + route inference"
     },
     {
       "path": "/api/v1/sources/tushare_finance/stock-info",
@@ -12850,40 +12592,6 @@
       "semantic_source": "fin-data OpenAPI description"
     },
     {
-      "path": "/api/v1/tushare/etf/cache-stats",
-      "method": "get",
-      "title": "Cache Stats",
-      "category": "基金ETF",
-      "category_root": "基金ETF",
-      "call_names": [],
-      "automation_groups": [
-        "funds_etf"
-      ],
-      "is_tushare": true,
-      "is_raw": false,
-      "is_template": false,
-      "name": "Cache Stats",
-      "purpose": "查询Cache Stats；归属基金ETF，具体字段以 fin-data 响应为准。",
-      "use_cases": [
-        "基金ETF",
-        "ETF",
-        "基金数据",
-        "tushare-etf"
-      ],
-      "key_parameters": [],
-      "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
-      "example": {
-        "path": "/api/v1/tushare/etf/cache-stats",
-        "params": {}
-      },
-      "semantic_source": "catalog + route inference"
-    },
-    {
       "path": "/api/v1/tushare/etf/daily",
       "method": "get",
       "title": "ETF日线行情",
@@ -12966,40 +12674,6 @@
           "trade_date": "20250102",
           "start_date": "20250101"
         }
-      },
-      "semantic_source": "fin-data OpenAPI description"
-    },
-    {
-      "path": "/api/v1/tushare/etf/health",
-      "method": "get",
-      "title": "Health",
-      "category": "基金ETF",
-      "category_root": "基金ETF",
-      "call_names": [],
-      "automation_groups": [
-        "funds_etf"
-      ],
-      "is_tushare": true,
-      "is_raw": false,
-      "is_template": false,
-      "name": "Health",
-      "purpose": "探活：token 是否在 + stock_basic 能否回。",
-      "use_cases": [
-        "基金ETF",
-        "ETF",
-        "基金数据",
-        "tushare-etf"
-      ],
-      "key_parameters": [],
-      "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
-        "fields": [],
-        "shape": "json",
-        "source": "fin-data OpenAPI（通用回退）"
-      },
-      "example": {
-        "path": "/api/v1/tushare/etf/health",
-        "params": {}
       },
       "semantic_source": "fin-data OpenAPI description"
     },
@@ -28225,40 +27899,6 @@
       "is_raw": false,
       "is_template": false
     },
-    "/api/v1/composite/a-share-ai-sentiment-cycle": {
-      "methods": [
-        "get"
-      ],
-      "source_methods": [
-        "get"
-      ],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "call_names": [],
-      "categories": [],
-      "title": "A Share Ai Sentiment Cycle",
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false
-    },
-    "/api/v1/composite/a-share-dragon-tiger": {
-      "methods": [
-        "get"
-      ],
-      "source_methods": [
-        "get"
-      ],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "call_names": [],
-      "categories": [],
-      "title": "A Share Dragon Tiger",
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false
-    },
     "/api/v1/composite/a-share-flows": {
       "methods": [
         "get"
@@ -28378,23 +28018,6 @@
       "is_raw": false,
       "is_template": false
     },
-    "/api/v1/composite/a-share-sentiment": {
-      "methods": [
-        "get"
-      ],
-      "source_methods": [
-        "get"
-      ],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "call_names": [],
-      "categories": [],
-      "title": "A Share Sentiment",
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false
-    },
     "/api/v1/composite/a-share-supply-demand": {
       "methods": [
         "get"
@@ -28408,23 +28031,6 @@
       "call_names": [],
       "categories": [],
       "title": "A Share Supply Demand",
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false
-    },
-    "/api/v1/composite/a-share-valuation-risk": {
-      "methods": [
-        "get"
-      ],
-      "source_methods": [
-        "get"
-      ],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "call_names": [],
-      "categories": [],
-      "title": "A Share Valuation Risk",
       "is_tushare": false,
       "is_raw": false,
       "is_template": false
@@ -29861,40 +29467,6 @@
       "is_raw": false,
       "is_template": false
     },
-    "/api/v1/decision/score/{stock_code}": {
-      "methods": [
-        "get"
-      ],
-      "source_methods": [
-        "get"
-      ],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "call_names": [],
-      "categories": [],
-      "title": "Api Score Stock",
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": true
-    },
-    "/api/v1/decision/strategies": {
-      "methods": [
-        "get"
-      ],
-      "source_methods": [
-        "get"
-      ],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "call_names": [],
-      "categories": [],
-      "title": "Api List Strategies",
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false
-    },
     "/api/v1/finnhub/financials": {
       "methods": [
         "get"
@@ -30509,74 +30081,6 @@
       "is_raw": false,
       "is_template": false
     },
-    "/api/v1/sources/tushare_finance/financial-indicator": {
-      "methods": [
-        "get"
-      ],
-      "source_methods": [
-        "get"
-      ],
-      "automation_groups": [
-        "financials"
-      ],
-      "call_names": [],
-      "categories": [],
-      "title": "Api Tushare Financial Indicator",
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false
-    },
-    "/api/v1/sources/tushare_finance/income": {
-      "methods": [
-        "get"
-      ],
-      "source_methods": [
-        "get"
-      ],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "call_names": [],
-      "categories": [],
-      "title": "Api Tushare Income",
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false
-    },
-    "/api/v1/sources/tushare_finance/index-daily": {
-      "methods": [
-        "get"
-      ],
-      "source_methods": [
-        "get"
-      ],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "call_names": [],
-      "categories": [],
-      "title": "Api Tushare Index Daily",
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false
-    },
-    "/api/v1/sources/tushare_finance/stock-daily": {
-      "methods": [
-        "get"
-      ],
-      "source_methods": [
-        "get"
-      ],
-      "automation_groups": [
-        "market_quotes"
-      ],
-      "call_names": [],
-      "categories": [],
-      "title": "Api Tushare Stock Daily",
-      "is_tushare": false,
-      "is_raw": false,
-      "is_template": false
-    },
     "/api/v1/sources/tushare_finance/stock-info": {
       "methods": [
         "get"
@@ -31105,23 +30609,6 @@
       "is_raw": false,
       "is_template": false
     },
-    "/api/v1/tushare/etf/cache-stats": {
-      "methods": [
-        "get"
-      ],
-      "source_methods": [
-        "get"
-      ],
-      "automation_groups": [
-        "funds_etf"
-      ],
-      "call_names": [],
-      "categories": [],
-      "title": "Cache Stats",
-      "is_tushare": true,
-      "is_raw": false,
-      "is_template": false
-    },
     "/api/v1/tushare/etf/daily": {
       "methods": [
         "get"
@@ -31139,23 +30626,6 @@
         "ETF专题"
       ],
       "title": "ETF日线行情",
-      "is_tushare": true,
-      "is_raw": false,
-      "is_template": false
-    },
-    "/api/v1/tushare/etf/health": {
-      "methods": [
-        "get"
-      ],
-      "source_methods": [
-        "get"
-      ],
-      "automation_groups": [
-        "funds_etf"
-      ],
-      "call_names": [],
-      "categories": [],
-      "title": "Health",
       "is_tushare": true,
       "is_raw": false,
       "is_template": false

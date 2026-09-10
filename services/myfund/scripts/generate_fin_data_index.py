@@ -73,6 +73,38 @@ QUERY_DENIED_PATHS = frozenset(
     }
 )
 
+# Manual supplements for constraints that OpenAPI/Query() cannot express
+# (e.g. "at least one of these params"). Merged into key_parameters.description
+# and, when needed, purpose.
+PARAM_CONSTRAINT_OVERRIDES: dict[str, dict[str, str]] = {
+    "/api/v1/realtime/conditions": {
+        "strategy": (
+            "与 q 至少提供一个，否则 400 query_is_empty；优先于 q 使用 strategy。"
+        ),
+        "q": ("与 strategy 至少提供一个，否则 400 query_is_empty；优先使用 strategy。"),
+    },
+}
+
+_GENERIC_USE_CASES = frozenset(
+    {
+        "市场行情",
+        "财务数据",
+        "资金流",
+        "研报资讯",
+        "基金ETF",
+        "目录自选",
+        "realtime",
+        "sources",
+        "composite",
+        "tushare-etf",
+        "decision_model",
+    }
+)
+_PATH_CONVERTER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*):[^}]+\}")
+_SKIP_SOURCE_PARTS = frozenset(
+    {"tests", "__pycache__", ".venv", "venv", "node_modules"}
+)
+
 _ROW_RE = re.compile(r"^\|\s*(\d+)\s*\|")
 _CALL_RE = re.compile(r"`pro\.([A-Za-z0-9_]+)")
 _PATH_RE = re.compile(r"`?(GET|POST)\s+(/api/v1/[^`<\s]+)", re.IGNORECASE)
@@ -152,6 +184,66 @@ def _literal(node: ast.AST | None, default: Any = None) -> Any:
         return ast.literal_eval(node)
     except (TypeError, ValueError):
         return default
+
+
+def _normalize_route_path(path: str) -> str:
+    """Strip FastAPI path converters so `{id:int}` matches OpenAPI `{id}`."""
+    return _PATH_CONVERTER_RE.sub(r"{\1}", path)
+
+
+def _join_route(prefix: str, route: str) -> str:
+    full = f"{prefix.rstrip('/')}/{route.lstrip('/')}" if route else prefix
+    if not full.startswith("/"):
+        full = f"/{full}"
+    return _normalize_route_path(full)
+
+
+def _iter_python_sources(root: Path) -> list[Path]:
+    files: list[Path] = []
+    for path in sorted(root.rglob("*.py")):
+        if _SKIP_SOURCE_PARTS.intersection(path.parts):
+            continue
+        if path.name.startswith("test_"):
+            continue
+        files.append(path)
+    return files
+
+
+def _imported_modules(tree: ast.AST, file: Path) -> dict[str, Path]:
+    """Map imported aliases to sibling/package module files."""
+    mapping: dict[str, Path] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or not node.level:
+            continue
+        base = file.parent
+        for _ in range(node.level - 1):
+            base = base.parent
+        for alias in node.names:
+            name = alias.asname or alias.name
+            if node.module:
+                target = base.joinpath(*node.module.split("."))
+            else:
+                target = base / alias.name
+            if target.with_suffix(".py").is_file():
+                mapping[name] = target.with_suffix(".py")
+            elif (target / "__init__.py").is_file():
+                mapping[name] = target / "__init__.py"
+    return mapping
+
+
+def _router_ref(node: ast.AST) -> tuple[str | None, str | None]:
+    if isinstance(node, ast.Name):
+        return None, node.id
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        return node.value.id, node.attr
+    return None, None
+
+
+def _decorator_deprecated(call: ast.Call) -> bool:
+    for keyword in call.keywords:
+        if keyword.arg == "deprecated" and _literal(keyword.value) is True:
+            return True
+    return False
 
 
 def parse_manifest(path: Path) -> tuple[list[dict[str, Any]], str]:
@@ -329,6 +421,125 @@ def scan_tushare_routes(root: Path) -> dict[str, dict[str, Any]]:
     return dict(sorted(paths.items()))
 
 
+def scan_deprecated_routes(root: Path) -> dict[str, dict[str, Any]]:
+    """AST-scan fin-data sources for route decorators with ``deprecated=True``.
+
+    Resolves local ``APIRouter(prefix=...)`` plus same-package
+    ``include_router`` so composite children inherit the parent prefix.
+    """
+    files = _iter_python_sources(root)
+    routers_by_file: dict[Path, dict[str, tuple[str, list[str]]]] = {}
+    imports_by_file: dict[Path, dict[str, Path]] = {}
+    includes: list[tuple[Path, str, Path, str, str]] = []
+    local_routes: list[tuple[Path, str, str, str]] = []
+
+    for source in files:
+        try:
+            tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+        except (OSError, SyntaxError):
+            continue
+        routers_by_file[source] = _router_metadata(tree)
+        imports_by_file[source] = _imported_modules(tree, source)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "include_router"
+                and isinstance(node.func.value, ast.Name)
+                and node.args
+            ):
+                alias, child_name = _router_ref(node.args[0])
+                if not child_name:
+                    continue
+                extra = ""
+                for keyword in node.keywords:
+                    if keyword.arg == "prefix":
+                        extra = str(_literal(keyword.value, "") or "")
+                parent_name = node.func.value.id
+                if alias is None:
+                    child_file = source
+                else:
+                    child_file = imports_by_file[source].get(alias)
+                    if child_file is None:
+                        continue
+                includes.append((source, parent_name, child_file, child_name, extra))
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for decorator in node.decorator_list:
+                if not isinstance(decorator, ast.Call) or not isinstance(
+                    decorator.func, ast.Attribute
+                ):
+                    continue
+                method = decorator.func.attr.lower()
+                owner = decorator.func.value
+                if (
+                    method not in HTTP_METHODS
+                    or not isinstance(owner, ast.Name)
+                    or not decorator.args
+                    or not _decorator_deprecated(decorator)
+                ):
+                    continue
+                route = _literal(decorator.args[0])
+                if isinstance(route, str):
+                    local_routes.append((source, owner.id, method, route))
+
+    effective: dict[tuple[Path, str], set[str]] = {}
+
+    def _prefixes(
+        file: Path, name: str, stack: frozenset[tuple[Path, str]]
+    ) -> set[str]:
+        key = (file, name)
+        if key in effective:
+            return effective[key]
+        if key in stack:
+            return {routers_by_file.get(file, {}).get(name, ("", []))[0]}
+        local = routers_by_file.get(file, {}).get(name, ("", []))[0]
+        parents = [
+            (parent_file, parent_name, extra)
+            for parent_file, parent_name, child_file, child_name, extra in includes
+            if child_file == file and child_name == name
+        ]
+        if not parents:
+            result = {local}
+        else:
+            result = set()
+            next_stack = stack | {key}
+            for parent_file, parent_name, extra in parents:
+                for parent_prefix in _prefixes(parent_file, parent_name, next_stack):
+                    composed = parent_prefix
+                    if extra:
+                        composed = _join_route(composed, extra)
+                    if local:
+                        composed = _join_route(composed, local)
+                    if composed and not composed.startswith("/"):
+                        composed = f"/{composed}"
+                    result.add(composed)
+        effective[key] = result
+        return result
+
+    paths: dict[str, dict[str, Any]] = {}
+    for source, router_name, method, route in local_routes:
+        prefixes = _prefixes(source, router_name, frozenset())
+        if not prefixes:
+            prefixes = {routers_by_file.get(source, {}).get(router_name, ("", []))[0]}
+        rel = (
+            str(source.relative_to(REPO_ROOT))
+            if source.is_relative_to(REPO_ROOT)
+            else str(source)
+        )
+        for prefix in prefixes:
+            full = _join_route(prefix, route)
+            record = paths.setdefault(
+                full,
+                {"methods": [], "source": rel, "deprecated": True},
+            )
+            if method not in record["methods"]:
+                record["methods"].append(method)
+    for record in paths.values():
+        record["methods"].sort()
+    return dict(sorted(paths.items()))
+
+
 def _schema_type(schema: dict[str, Any]) -> str:
     raw_type = str(schema.get("type") or "").strip()
     if raw_type and raw_type != "null":
@@ -500,6 +711,7 @@ def load_openapi_baseline(
             description = str(
                 item.get("description") or get_operation.get("description") or ""
             ).strip()
+            deprecated = bool(item.get("deprecated") or get_operation.get("deprecated"))
             raw_parameters: list[Any] = []
             if isinstance(item.get("parameters"), list):
                 raw_parameters.extend(item["parameters"])
@@ -525,6 +737,7 @@ def load_openapi_baseline(
                 "tags": tags,
                 "parameters": parameters,
                 "response": response,
+                "deprecated": deprecated,
                 "source": "openapi-baseline",
             }
     return dict(sorted(paths.items())), captured_at
@@ -536,6 +749,8 @@ def _frozen_openapi_record(route: str, record: dict[str, Any]) -> dict[str, Any]
         "summary": str(record.get("summary") or ""),
         "tags": sorted(set(record.get("tags") or [])),
     }
+    if record.get("deprecated"):
+        frozen["deprecated"] = True
     if query_exclusion_reason(route, record) is not None:
         return frozen
     frozen.update(
@@ -573,6 +788,8 @@ def write_openapi_baseline(
 
 def query_exclusion_reason(route: str, record: dict[str, Any]) -> str | None:
     """Return why a route cannot be exposed through generic read-only query."""
+    if record.get("deprecated"):
+        return "deprecated"
     if not route.startswith("/api/v1/"):
         return "non_v1"
     if "get" not in {str(method).lower() for method in record.get("methods") or []}:
@@ -658,21 +875,36 @@ def _query_category(linked: list[dict[str, Any]], groups: list[str]) -> tuple[st
     return category, category
 
 
+def _purpose_constraint_note(route: str) -> str:
+    overrides = PARAM_CONSTRAINT_OVERRIDES.get(route) or {}
+    notes = [str(value).strip() for value in overrides.values() if str(value).strip()]
+    if not notes:
+        return ""
+    if any("至少提供一个" in note for note in notes):
+        return "strategy 与 q 至少提供一个，否则 400 query_is_empty（优先于 q 使用 strategy）。"
+    return notes[0]
+
+
 def _semantic_purpose(
     route: str, title: str, category: str, record: dict[str, Any]
 ) -> tuple[str, str]:
     description = re.sub(r"\s+", " ", str(record.get("description") or "")).strip()
     if description:
-        return description[:300], "fin-data OpenAPI description"
-    if title and title != route:
-        return (
+        purpose, source = description[:300], "fin-data OpenAPI description"
+    elif title and title != route:
+        purpose, source = (
             f"查询{title}；归属{category}，具体字段以 fin-data 响应为准。",
             "catalog + route inference",
         )
-    return (
-        f"{category}只读查询；OpenAPI 未提供详细说明，具体字段以 fin-data 响应为准。",
-        "catalog + route inference（通用回退）",
-    )
+    else:
+        purpose, source = (
+            f"{category}只读查询；OpenAPI 未提供详细说明，具体字段以 fin-data 响应为准。",
+            "catalog + route inference（通用回退）",
+        )
+    extra = _purpose_constraint_note(route)
+    if extra and extra not in purpose:
+        purpose = f"{purpose} {extra}".strip()[:400]
+    return purpose, source
 
 
 def _semantic_tags(
@@ -747,9 +979,17 @@ def _example_call(route: str, parameters: list[dict[str, Any]]) -> dict[str, Any
             "end_date",
             "limit",
         }
-        if parameter.get("required") or (is_key_optional and optional_added < 3):
+        overrides = PARAM_CONSTRAINT_OVERRIDES.get(route) or {}
+        is_preferred_constraint = name in overrides and not any(
+            key in params for key in overrides
+        )
+        if (
+            parameter.get("required")
+            or is_preferred_constraint
+            or (is_key_optional and optional_added < 3)
+        ):
             params[name] = value
-            if not parameter.get("required"):
+            if not parameter.get("required") and not is_preferred_constraint:
                 optional_added += 1
         if len(params) >= 5:
             break
@@ -768,6 +1008,18 @@ def _semantic_metadata(
         for value in record.get("parameters") or []
         if isinstance(value, dict)
     ][:16]
+    overrides = PARAM_CONSTRAINT_OVERRIDES.get(route) or {}
+    if overrides:
+        updated: list[dict[str, Any]] = []
+        for item in parameters:
+            param = dict(item)
+            extra = overrides.get(str(param.get("name") or ""))
+            if extra:
+                desc = str(param.get("description") or "").strip()
+                merged_desc = f"{desc} {extra}".strip() if desc else extra
+                param["description"] = re.sub(r"\s+", " ", merged_desc)[:360]
+            updated.append(param)
+        parameters = updated
     purpose, source = _semantic_purpose(route, title, category, record)
     source_tags = [str(value) for value in record.get("tags") or []]
     returns = record.get("response")
@@ -798,6 +1050,32 @@ def _semantic_metadata(
     }
 
 
+def _capability_gaps(
+    stripped: list[dict[str, Any]], remaining: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Report important use_cases now covered only by stripped deprecated routes."""
+    remaining_cases: set[str] = set()
+    for item in remaining:
+        remaining_cases.update(str(value) for value in item.get("use_cases") or [])
+    gaps: list[dict[str, Any]] = []
+    for item in stripped:
+        unique = [
+            str(value)
+            for value in item.get("use_cases") or []
+            if str(value) not in remaining_cases
+            and str(value) not in _GENERIC_USE_CASES
+        ]
+        if unique:
+            gaps.append(
+                {
+                    "path": item["path"],
+                    "title": item.get("title") or item["path"],
+                    "use_cases": unique,
+                }
+            )
+    return gaps
+
+
 def build_catalog(
     entries: list[dict[str, Any]],
     verified: str,
@@ -807,6 +1085,7 @@ def build_catalog(
     generated_at: str,
     manifest_source: str = "scripts/fin_data_manifest.md",
     openapi_source: str = "scripts/fin_data_openapi_baseline.json",
+    deprecated_paths: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     manifest_paths = {
         endpoint["path"] for entry in entries for endpoint in entry["endpoints"]
@@ -835,10 +1114,69 @@ def build_catalog(
         # Code scanning is authoritative for method membership, while the frozen
         # OpenAPI snapshot remains the semantic source for descriptions/params.
         merged[route] = {**merged.get(route, {}), **record}
+    ast_deprecated = (
+        deprecated_paths
+        if deprecated_paths is not None
+        else scan_deprecated_routes(FIN_DATA_DIR)
+    )
+    for route, record in list(merged.items()):
+        ast_hit = ast_deprecated.get(route)
+        if ast_hit or record.get("deprecated"):
+            record["deprecated"] = True
+            if ast_hit:
+                record["deprecated_source"] = ast_hit.get("source", "ast")
+            elif not record.get("deprecated_source"):
+                record["deprecated_source"] = "openapi"
     path_records: dict[str, dict[str, Any]] = {}
     query_endpoints: list[dict[str, Any]] = []
     excluded = Counter()
+    stripped_deprecated: list[dict[str, Any]] = []
+    deprecated_would_query: list[dict[str, Any]] = []
     for route, record in sorted(merged.items()):
+        if record.get("deprecated"):
+            probe = dict(record)
+            probe["deprecated"] = False
+            would_query = query_exclusion_reason(route, probe) is None
+            linked = by_path.get(route, [])
+            titles = [entry["title"] for entry in linked]
+            category, _category_root = _query_category(
+                linked,
+                automation_groups_for(
+                    route,
+                    call_name=" ".join(entry["call_name"] for entry in linked),
+                    title=" ".join(titles),
+                    category=" ".join(entry["category"] for entry in linked),
+                )
+                if would_query
+                else ["market_quotes"],
+            )
+            title = " / ".join(titles) or str(record.get("summary") or route)
+            semantics = (
+                _semantic_metadata(route, title=title, category=category, record=record)
+                if would_query
+                else {}
+            )
+            stripped_deprecated.append(
+                {
+                    "path": route,
+                    "methods": sorted(set(record.get("methods") or [])),
+                    "source": str(
+                        record.get("deprecated_source")
+                        or (ast_deprecated.get(route) or {}).get("source")
+                        or "ast"
+                    ),
+                    "title": title,
+                    "stripped_from_query": would_query,
+                }
+            )
+            if would_query:
+                deprecated_would_query.append(
+                    {
+                        "path": route,
+                        "title": title,
+                        "use_cases": semantics.get("use_cases") or [],
+                    }
+                )
         exclusion = query_exclusion_reason(route, record)
         if exclusion:
             excluded[exclusion] += 1
@@ -891,10 +1229,27 @@ def build_catalog(
             }
         )
 
+    seen_deprecated = {item["path"] for item in stripped_deprecated}
+    for route, record in sorted(ast_deprecated.items()):
+        if route in seen_deprecated:
+            continue
+        stripped_deprecated.append(
+            {
+                "path": route,
+                "methods": sorted(set(record.get("methods") or [])),
+                "source": str(record.get("source") or "ast"),
+                "title": route,
+                "stripped_from_query": False,
+            }
+        )
+    stripped_deprecated.sort(key=lambda item: item["path"])
+    capability_gaps = _capability_gaps(deprecated_would_query, query_endpoints)
+
     normalized = json.dumps(
         {
             "entries": entries,
             "query_endpoints": query_endpoints,
+            "deprecated_endpoints": stripped_deprecated,
             "paths": path_records,
             "runtime_paths": {
                 route: {
@@ -962,8 +1317,11 @@ def build_catalog(
             "query_excluded_non_v1": excluded["non_v1"],
             "query_excluded_non_get": excluded["non_get"],
             "query_excluded_operational": excluded["operational"],
+            "query_excluded_deprecated": excluded["deprecated"],
         },
         "diagnostic_paths": diagnostic_paths,
+        "deprecated_endpoints": stripped_deprecated,
+        "deprecated_capability_gaps": capability_gaps,
         "categories": [
             {"name": name, "count": count, "samples": samples[name]}
             for name, count in categories.most_common()
@@ -992,6 +1350,42 @@ _CAPABILITIES = {
     "自选组合": "组合只读查询（写操作禁用）",
     "现有补充": "资金通道、基金与港股通补充",
 }
+
+
+def render_deprecated_section(catalog: dict[str, Any]) -> str:
+    items = list(catalog.get("deprecated_endpoints") or [])
+    gaps = list(catalog.get("deprecated_capability_gaps") or [])
+    if not items:
+        return ""
+    rows = "\n".join(
+        f"| `{item['path']}` | {item.get('source') or 'ast'} |" for item in items
+    )
+    if gaps:
+        gap_lines = "\n".join(
+            f"- `{item['path']}`（{item.get('title') or item['path']}）仅覆盖："
+            + "、".join(item.get("use_cases") or [])
+            for item in gaps
+        )
+        gap_block = (
+            "能力缺口检查：以下重要 use_case 目前只出现在被剔除的 deprecated 端点上"
+            "（未改查询逻辑，仅提示）：\n\n"
+            f"{gap_lines}\n"
+        )
+    else:
+        gap_block = (
+            "能力缺口检查：未发现仅由被剔除端点覆盖的重要 use_case；"
+            "日线 / 财务 / 龙虎榜 / 情绪等仍由现行 Tushare 或 composite 成员覆盖。\n"
+        )
+    return f"""## 已剔除的 deprecated 端点
+
+agent 可见 catalog 已剔除以下 {len(items)} 个 `deprecated=True` 端点（管理可见，勿对普通对话推荐）：
+
+| 路径 | 来源 |
+|---|---|
+{rows}
+
+{gap_block}
+"""
 
 
 def render_index(catalog: dict[str, Any]) -> str:
@@ -1046,7 +1440,7 @@ def render_index(catalog: dict[str, Any]) -> str:
 
 - `fin_data_query` 白名单共 {counts["queryable_get_paths"]} 个真实可查询 GET 成员，其中 {counts["queryable_template_paths"]} 个路径模板支持安全的具体值替换。
 - 语义索引覆盖 {counts["semantic_paths"]} 个可查询成员；每项包含作用、关键参数、返回结构要点、示例调用和典型用途标签，OpenAPI 缺失项使用带来源标记的通用回退。
-- 已排除 {counts["query_excluded_paths"]} 条：非 `/api/v1/` {counts["query_excluded_non_v1"]} 条、非 GET {counts["query_excluded_non_get"]} 条、admin/任务/执行/配置类 {counts["query_excluded_operational"]} 条。
+- 已排除 {counts["query_excluded_paths"]} 条：非 `/api/v1/` {counts["query_excluded_non_v1"]} 条、非 GET {counts["query_excluded_non_get"]} 条、admin/任务/执行/配置类 {counts["query_excluded_operational"]} 条、deprecated {counts["query_excluded_deprecated"]} 条。
 - 每个成员均显式映射到 `market_quotes`、`financials`、`capital_flows`、`research_news`、`funds_etf`、`catalog_watchlist` 六类开关之一或多个；`general_data_web` 仅控制通用查询工具本身。
 
 ## iFund 与自动化
@@ -1062,6 +1456,7 @@ def render_index(catalog: dict[str, Any]) -> str:
 {runtime_status}
 {deployment_status}
 
+{render_deprecated_section(catalog)}
 生成命令：`cd services/myfund && .venv/bin/python scripts/generate_fin_data_index.py`
 """
 
@@ -1109,6 +1504,7 @@ def main() -> int:
     args = parse_args()
     entries, verified = parse_manifest(args.manifest)
     code_paths = scan_tushare_routes(FIN_DATA_DIR)
+    deprecated_paths = scan_deprecated_routes(FIN_DATA_DIR)
     baseline_paths, captured_at = load_openapi_baseline(args.openapi)
     generated_at = args.generated_at.strip() or _stable_generated_at(
         verified, captured_at
@@ -1129,6 +1525,7 @@ def main() -> int:
         generated_at=generated_at,
         manifest_source=_source_label(args.manifest),
         openapi_source=_source_label(args.openapi),
+        deprecated_paths=deprecated_paths,
     )
     args.catalog_output.write_text(
         json.dumps(catalog, ensure_ascii=False, indent=2) + "\n",

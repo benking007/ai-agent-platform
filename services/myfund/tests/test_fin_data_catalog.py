@@ -39,10 +39,12 @@ from scripts.generate_fin_data_index import (
     DEFAULT_MANIFEST,
     DEFAULT_OPENAPI,
     FIN_DATA_DIR,
+    PARAM_CONSTRAINT_OVERRIDES,
     QUERY_AUTOMATION_GROUPS,
     build_catalog,
     load_openapi_baseline,
     parse_manifest,
+    scan_deprecated_routes,
     scan_tushare_routes,
 )
 
@@ -59,9 +61,10 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         self.assertEqual(counts["raw_get_paths"], 88)
         self.assertEqual(counts["raw_post_paths"], 2)
         self.assertEqual(counts["query_source_paths"], 499)
-        self.assertEqual(counts["queryable_get_paths"], 429)
-        self.assertEqual(counts["queryable_template_paths"], 12)
-        self.assertEqual(counts["query_excluded_paths"], 70)
+        self.assertEqual(counts["queryable_get_paths"], 417)
+        self.assertEqual(counts["queryable_template_paths"], 11)
+        self.assertEqual(counts["query_excluded_paths"], 82)
+        self.assertEqual(counts["query_excluded_deprecated"], 20)
         self.assertEqual(len({item["call_name"] for item in catalog["endpoints"]}), 243)
         self.assertEqual(len(catalog["paths"]), counts["queryable_get_paths"])
         self.assertEqual(len(catalog["query_endpoints"]), counts["queryable_get_paths"])
@@ -367,6 +370,64 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             self.assertGreaterEqual(detail["matched"], 1, path)
             self.assertTrue(any(path in line for line in detail["items"]), path)
 
+    def test_deprecated_source_paths_are_stripped_from_agent_catalog(self):
+        catalog = load_catalog(force=True)
+        stripped = {
+            "/api/v1/sources/tushare_finance/stock-daily",
+            "/api/v1/sources/tushare_finance/index-daily",
+            "/api/v1/sources/tushare_finance/financial-indicator",
+            "/api/v1/sources/tushare_finance/income",
+            "/api/v1/tushare/etf/health",
+            "/api/v1/tushare/etf/cache-stats",
+            "/api/v1/composite/a-share-sentiment",
+            "/api/v1/composite/a-share-dragon-tiger",
+            "/api/v1/composite/a-share-valuation-risk",
+            "/api/v1/composite/a-share-ai-sentiment-cycle",
+            "/api/v1/decision/score/{stock_code}",
+            "/api/v1/decision/strategies",
+        }
+        listed = {item["path"] for item in catalog["query_endpoints"]}
+        admin = {item["path"] for item in catalog["deprecated_endpoints"]}
+        for path in stripped:
+            self.assertNotIn(path, catalog["paths"], path)
+            self.assertNotIn(path, listed, path)
+            self.assertIn(path, admin, path)
+        self.assertNotIn(
+            "/api/v1/sources/tushare_finance/stock-daily",
+            json.dumps(catalog["query_endpoints"], ensure_ascii=False),
+        )
+
+    def test_conditions_constraint_override_mentions_at_least_one(self):
+        catalog = load_catalog(force=True)
+        conditions = next(
+            item
+            for item in catalog["query_endpoints"]
+            if item["path"] == "/api/v1/realtime/conditions"
+        )
+        self.assertIn("至少提供一个", conditions["purpose"])
+        by_name = {item["name"]: item for item in conditions["key_parameters"]}
+        self.assertIn("至少提供一个", by_name["strategy"]["description"])
+        self.assertIn("至少提供一个", by_name["q"]["description"])
+        self.assertIn("query_is_empty", by_name["strategy"]["description"])
+        self.assertIn("strategy", conditions["example"]["params"])
+        self.assertIn(
+            "/api/v1/realtime/conditions",
+            PARAM_CONSTRAINT_OVERRIDES,
+        )
+
+    def test_ast_scan_finds_decorator_deprecated_true(self):
+        found = scan_deprecated_routes(FIN_DATA_DIR)
+        self.assertIn("/api/v1/sources/tushare_finance/stock-daily", found)
+        self.assertIn("/api/v1/composite/a-share-sentiment", found)
+        self.assertIn("/flash/{flash_id}", found)
+        self.assertEqual(len(found), 20)
+
+    def test_index_lists_stripped_deprecated_endpoints(self):
+        text = (ROOT / "FIN_DATA_INDEX.md").read_text(encoding="utf-8")
+        self.assertIn("已剔除的 deprecated 端点", text)
+        self.assertIn("/api/v1/sources/tushare_finance/stock-daily", text)
+        self.assertIn("能力缺口检查", text)
+
     def test_non_v1_and_operational_paths_are_not_query_members(self):
         catalog = load_catalog(force=True)
         for path in (
@@ -393,7 +454,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         overview = json.loads(catalog_text())
         self.assertEqual(overview["coverage"]["tushare_calls"], 243)
         self.assertEqual(overview["coverage"]["paths"], 249)
-        self.assertEqual(overview["coverage"]["queryable_get"], 429)
+        self.assertEqual(overview["coverage"]["queryable_get"], 417)
         self.assertEqual(
             {item["name"] for item in overview["query_groups"]},
             QUERY_AUTOMATION_GROUPS,

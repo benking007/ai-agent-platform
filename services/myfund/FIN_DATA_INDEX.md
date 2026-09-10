@@ -1,6 +1,6 @@
 # myfund harness 金融数据轻量索引（自动生成）
 
-> 请勿手改；版本 `b2e394854bee`，生成时间 2026-09-07T00:00:00+08:00（Asia/Shanghai）。
+> 请勿手改；版本 `3f2f1ff72ec5`，生成时间 2026-09-07T00:00:00+08:00（Asia/Shanghai）。
 > 数据源：仓库内 OpenAPI 基线 + fin-data 当前代码路由 + 经核验的 243 调用名清单；只注入顶层能力，不注入全量 schema。
 
 ## 使用规则
@@ -36,9 +36,9 @@
 
 ## 通用查询安全口径
 
-- `fin_data_query` 白名单共 429 个真实可查询 GET 成员，其中 12 个路径模板支持安全的具体值替换。
-- 语义索引覆盖 429 个可查询成员；每项包含作用、关键参数、返回结构要点、示例调用和典型用途标签，OpenAPI 缺失项使用带来源标记的通用回退。
-- 已排除 70 条：非 `/api/v1/` 12 条、非 GET 28 条、admin/任务/执行/配置类 30 条。
+- `fin_data_query` 白名单共 417 个真实可查询 GET 成员，其中 11 个路径模板支持安全的具体值替换。
+- 语义索引覆盖 417 个可查询成员；每项包含作用、关键参数、返回结构要点、示例调用和典型用途标签，OpenAPI 缺失项使用带来源标记的通用回退。
+- 已排除 82 条：非 `/api/v1/` 5 条、非 GET 28 条、admin/任务/执行/配置类 29 条、deprecated 20 条。
 - 每个成员均显式映射到 `market_quotes`、`financials`、`capital_flows`、`research_news`、`funds_etf`、`catalog_watchlist` 六类开关之一或多个；`general_data_web` 仅控制通用查询工具本身。
 
 ## iFund 与自动化
@@ -50,8 +50,38 @@
 
 ## 一致性状态
 
-- 代码侧：249 条 Tushare 路径（含 raw=90），catalog 已完整覆盖全部 429 个可查询成员。
+- 代码侧：249 条 Tushare 路径（含 raw=90），catalog 已完整覆盖全部 417 个可查询成员。
 - 当前 OpenAPI 快照：249 条 Tushare 路径（raw=90），已与代码侧一致。
 - 部署状态：fin-data 已加载完整 Tushare 路由，无待部署端点。
+
+## 已剔除的 deprecated 端点
+
+agent 可见 catalog 已剔除以下 20 个 `deprecated=True` 端点（管理可见，勿对普通对话推荐）：
+
+| 路径 | 来源 |
+|---|---|
+| `/api/v1/composite/a-share-ai-sentiment-cycle` | services/fin_data/composite_routes/a_share_market_dashboard.py |
+| `/api/v1/composite/a-share-dragon-tiger` | services/fin_data/composite_routes/a_share_market_dashboard.py |
+| `/api/v1/composite/a-share-sentiment` | services/fin_data/composite_routes/a_share_market_dashboard.py |
+| `/api/v1/composite/a-share-valuation-risk` | services/fin_data/composite_routes/a_share_market_dashboard.py |
+| `/api/v1/decision/run` | services/fin_data/routes/decision_routes.py |
+| `/api/v1/decision/score/{stock_code}` | services/fin_data/routes/decision_routes.py |
+| `/api/v1/decision/strategies` | services/fin_data/routes/decision_routes.py |
+| `/api/v1/sources/tushare_finance/financial-indicator` | services/fin_data/routes/api_routes.py |
+| `/api/v1/sources/tushare_finance/income` | services/fin_data/routes/api_routes.py |
+| `/api/v1/sources/tushare_finance/index-daily` | services/fin_data/routes/api_routes.py |
+| `/api/v1/sources/tushare_finance/stock-daily` | services/fin_data/routes/api_routes.py |
+| `/api/v1/tushare/etf/cache-stats` | services/fin_data/routes/tushare_etf_routes.py |
+| `/api/v1/tushare/etf/health` | services/fin_data/routes/tushare_etf_routes.py |
+| `/flash` | services/fin_data/routes/flash_routes.py |
+| `/flash/latest` | services/fin_data/routes/flash_routes.py |
+| `/flash/meta/count` | services/fin_data/routes/flash_routes.py |
+| `/flash/meta/dates` | services/fin_data/routes/flash_routes.py |
+| `/flash/premarket` | services/fin_data/routes/flash_routes.py |
+| `/flash/search` | services/fin_data/routes/flash_routes.py |
+| `/flash/{flash_id}` | services/fin_data/routes/flash_routes.py |
+
+能力缺口检查：未发现仅由被剔除端点覆盖的重要 use_case；日线 / 财务 / 龙虎榜 / 情绪等仍由现行 Tushare 或 composite 成员覆盖。
+
 
 生成命令：`cd services/myfund && .venv/bin/python scripts/generate_fin_data_index.py`
