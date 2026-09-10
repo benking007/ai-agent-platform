@@ -7,10 +7,14 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import re
 import ssl
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from typing import Any
 
 import requests
@@ -26,6 +30,17 @@ CONDITION_KEYWORDS_PATH = os.path.join(_SCRIPT_DIR, "config", "condition_keyword
 BEIJING_TZ = timezone(timedelta(hours=8))
 
 CONDITION_URL = "https://mall.95579.com/pcmall/condition/1400006.do"
+_LOGGER = logging.getLogger(__name__)
+_UPSTREAM_TIMEOUT = 8.0
+
+
+@contextmanager
+def _timed_stage(timings: dict[str, float], stage: str):
+    started = monotonic()
+    try:
+        yield
+    finally:
+        timings[stage] += (monotonic() - started) * 1000
 
 
 def _make_legacy_ssl_session() -> requests.Session:
@@ -91,11 +106,35 @@ DEFAULT_HEADERS: dict[str, str] = {
 ENV_COOKIE_VAR = "HT_MALL_COOKIE"
 
 
-def _safe_float(v: Any) -> float:
+def _number_with_reason(v: Any) -> tuple[float | None, str | None]:
+    if v is None:
+        return None, "missing"
+    if isinstance(v, str) and not v.strip():
+        return None, "empty"
+    if isinstance(v, bool):
+        return None, "invalid"
     try:
-        return float(v)
+        value = float(v)
     except (TypeError, ValueError, OverflowError):
-        return 0.0
+        return None, "invalid"
+    if not math.isfinite(value):
+        return None, "non_finite"
+    return value, None
+
+
+def _safe_float(v: Any) -> float | None:
+    return _number_with_reason(v)[0]
+
+
+def _json_safe(value: Any) -> Any:
+    """原始调试字段也不能携带 NaN/Infinity，否则 JSONResponse 序列化失败。"""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    return value
 
 
 def _parse_items_from_upstream(upstream: Any) -> list[dict[str, Any]]:
@@ -105,8 +144,9 @@ def _parse_items_from_upstream(upstream: Any) -> list[dict[str, Any]]:
     - code: 纯代码（600016）
     - market: 市场后缀（SH/SZ/BJ 等）
     - name: 股票简称
-    - last: 最新价（float）
-    - change_percent: 最新涨跌幅（float，百分比数值，如 0.5 表示 0.5%）
+    - last: 最新价（float | null）
+    - change_percent: 最新涨跌幅（float | null，百分比数值，如 0.5 表示 0.5%）
+    - missing / value_reason: 存在缺失值时返回 true 和逐字段原因
     """
     items: list[dict[str, Any]] = []
     if not isinstance(upstream, dict):
@@ -139,8 +179,16 @@ def _parse_items_from_upstream(upstream: Any) -> list[dict[str, Any]]:
         else:
             base, suffix = code_full, ""
         name = str(row.get("股票简称") or "").strip()
-        last = _safe_float(row.get("最新价"))
-        change_pct = _safe_float(row.get("最新涨跌幅"))
+        last, last_reason = _number_with_reason(row.get("最新价"))
+        change_pct, change_reason = _number_with_reason(row.get("最新涨跌幅"))
+        reasons = {
+            field: reason
+            for field, reason in (
+                ("last", last_reason),
+                ("change_percent", change_reason),
+            )
+            if reason is not None
+        }
         items.append(
             {
                 "symbol": code_full,
@@ -149,7 +197,8 @@ def _parse_items_from_upstream(upstream: Any) -> list[dict[str, Any]]:
                 "name": name,
                 "last": last,
                 "change_percent": change_pct,
-                "raw": row,
+                "raw": _json_safe(row),
+                **({"missing": True, "value_reason": reasons} if reasons else {}),
             }
         )
     return items
@@ -758,8 +807,9 @@ def fetch_realtime_conditions(
     q: str | None = None,
     limit: int = 200,
     add_index: int = 1,
-    timeout: float = 15.0,
+    timeout: float = _UPSTREAM_TIMEOUT,
     debug: bool = False,
+    deadline: float | None = None,
 ) -> dict[str, Any] | JSONResponse:
     """
     调用 mall.95579 条件选股接口，返回统一 JSON 结构（debug 可启用原始 JSON）。
@@ -770,10 +820,38 @@ def fetch_realtime_conditions(
     :param limit: 最大返回条数，转给上游并在本地过滤后硬裁剪
     :param add_index: 是否附加指数，映射到上游的 add_index（通常为 1）
     :param debug: 是否返回 upstream_raw；默认保留字段但值为 null
+    :param timeout: 上游预算上限（默认 8 秒），包含翻译耗时
+    :param deadline: 调用方传入的单调时钟绝对上游截止时间
     """
+    started = monotonic()
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be finite and positive")
+    if deadline is not None and not math.isfinite(deadline):
+        raise ValueError("deadline must be finite")
+    deadline = (
+        min(started + timeout, deadline) if deadline is not None else started + timeout
+    )
+    timings = {"translation_ms": 0.0, "upstream_ms": 0.0, "parse_ms": 0.0}
+    try:
+        return _fetch_conditions(
+            strategy, q, limit, add_index, debug, deadline, timings
+        )
+    finally:
+        _LOGGER.info(
+            "realtime_conditions timings translation_ms=%.3f upstream_ms=%.3f "
+            "parse_ms=%.3f total_ms=%.3f",
+            timings["translation_ms"],
+            timings["upstream_ms"],
+            timings["parse_ms"],
+            (monotonic() - started) * 1000,
+        )
+
+
+def _fetch_conditions(strategy, q, limit, add_index, debug, deadline, timings):
     if not 1 <= limit <= 500:
         raise ValueError("limit must be between 1 and 500")
-    strategy, query_text, constraints = _plan_conditions(strategy, q)
+    with _timed_stage(timings, "translation_ms"):
+        strategy, query_text, constraints = _plan_conditions(strategy, q)
     warnings = [
         f"条件「{item['clause']}」未被执行：{item['reason']}"
         for item in constraints
@@ -799,55 +877,67 @@ def fetch_realtime_conditions(
 
     # 使用 requests + legacy SSL 连接海通（避免子进程 curl 在部分环境下 SSL 35 / legacy renegotiation 错误）
     try:
-        session = _get_condition_session()
-        resp = session.post(
-            CONDITION_URL,
-            data={"query": query_text, "limit": limit, "add_index": add_index},
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            },
-            timeout=timeout,
-        )
-        status = resp.status_code
-        if not 200 <= status < 300:
-            return _upstream_error(
-                "条件选股上游 HTTP 请求失败",
-                upstream_status=status,
-                retryable=status in {408, 425, 429} or status >= 500,
-                timeout=status in {408, 504},
+        with _timed_stage(timings, "upstream_ms"):
+            session = _get_condition_session()
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return _upstream_error("条件选股上游预算已耗尽", timeout=True)
+            # requests 标量 timeout 会分别用于连接/读取；拆分后两者合计才是剩余预算。
+            connect_timeout = min(2.0, remaining * 0.25)
+            resp = session.post(
+                CONDITION_URL,
+                data={"query": query_text, "limit": limit, "add_index": add_index},
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                },
+                timeout=(connect_timeout, remaining - connect_timeout),
+                allow_redirects=False,
             )
-        try:
-            upstream = json.loads(resp.text)
-        except (ValueError, TypeError):
-            return _upstream_error("条件选股上游返回无效 JSON", upstream_status=status)
-        error = _validate_upstream(upstream)
-        if error:
-            return _upstream_error(error, upstream_status=status)
+        with _timed_stage(timings, "parse_ms"):
+            if monotonic() >= deadline:
+                return _upstream_error("条件选股上游请求超时", timeout=True)
+            status = resp.status_code
+            if not 200 <= status < 300:
+                return _upstream_error(
+                    "条件选股上游 HTTP 请求失败",
+                    upstream_status=status,
+                    retryable=status in {408, 425, 429} or status >= 500,
+                    timeout=status in {408, 504},
+                )
+            try:
+                upstream = json.loads(resp.text)
+            except (ValueError, TypeError):
+                return _upstream_error(
+                    "条件选股上游返回无效 JSON", upstream_status=status
+                )
+            error = _validate_upstream(upstream)
+            if error:
+                return _upstream_error(error, upstream_status=status)
 
-        fetched_at = datetime.now(BEIJING_TZ).isoformat()
-        items = _parse_items_from_upstream(upstream)
+            fetched_at = datetime.now(BEIJING_TZ).isoformat()
+            items = _parse_items_from_upstream(upstream)
 
-        # 只过滤实际执行的查询，避免显式 strategy 下又偷偷应用被忽略的 q。
-        if "市盈率" in query_text:
-            items = _filter_pe_range(items, query_text)
-        items = items[:limit]
+            # 只过滤实际执行的查询，避免显式 strategy 下又偷偷应用被忽略的 q。
+            if "市盈率" in query_text:
+                items = _filter_pe_range(items, query_text)
+            items = items[:limit]
 
-        return {
-            "source": "realtime_market",
-            "constraints": constraints,
-            "warnings": warnings,
-            "strategy": strategy,
-            "query": query_text,
-            "limit": limit,
-            "add_index": add_index,
-            "upstream_status": status,
-            "fetched_at": fetched_at,
-            "upstream_raw": upstream if debug else None,
-            "items": items,
-            "returned_count": len(items),
-            "total_matched": _total_matched(upstream),
-        }
+            return {
+                "source": "realtime_market",
+                "constraints": constraints,
+                "warnings": warnings,
+                "strategy": strategy,
+                "query": query_text,
+                "limit": limit,
+                "add_index": add_index,
+                "upstream_status": status,
+                "fetched_at": fetched_at,
+                "upstream_raw": _json_safe(upstream) if debug else None,
+                "items": items,
+                "returned_count": len(items),
+                "total_matched": _total_matched(upstream),
+            }
     except requests.Timeout:
         return _upstream_error("条件选股上游请求超时", timeout=True)
     except requests.RequestException:

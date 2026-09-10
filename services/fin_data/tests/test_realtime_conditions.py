@@ -532,3 +532,314 @@ def test_openapi_describes_strategy_rejection_and_debug(conditions_client):
         assert "400" in params[name]["description"]
         assert "不回退" in params[name]["description"]
     assert params["debug"]["schema"]["default"] is False
+
+
+@pytest.mark.parametrize(
+    "value,reason",
+    [
+        (None, "missing"),
+        ("", "empty"),
+        ("  ", "empty"),
+        ("bad", "invalid"),
+        (True, "invalid"),
+        ([], "invalid"),
+        ("NaN", "non_finite"),
+        ("inf", "non_finite"),
+        (float("nan"), "non_finite"),
+        (float("inf"), "non_finite"),
+        (-float("inf"), "non_finite"),
+    ],
+)
+@pytest.mark.parametrize("debug", [False, True])
+def test_missing_numbers_are_json_null_with_field_reasons(
+    conditions_client, fake_session, monkeypatch, value, reason, debug
+):
+    row = {"股票代码": "600001.SH", "最新价": value, "最新涨跌幅": value}
+    monkeypatch.setattr(
+        _FakeResponse, "text", json.dumps({"results": {"datas": [row]}})
+    )
+    response = conditions_client.get(
+        "/api/v1/realtime/conditions", params={"q": "储能", "debug": debug}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    item = body["items"][0]
+    assert item["last"] is None
+    assert item["change_percent"] is None
+    assert item["missing"] is True
+    assert item["value_reason"] == {"last": reason, "change_percent": reason}
+    json.dumps(body, allow_nan=False)
+
+
+@pytest.mark.parametrize("value", [0, 0.0, -1.5, 12.34, "0", "12.34", "-1.5", "1e2"])
+def test_valid_numbers_including_real_zero_are_unchanged(value):
+    item = realtime_conditions._parse_items_from_upstream(
+        {
+            "results": {
+                "datas": [
+                    {"股票代码": "600001.SH", "最新价": value, "最新涨跌幅": value}
+                ]
+            }
+        }
+    )[0]
+    assert item["last"] == float(value)
+    assert item["change_percent"] == float(value)
+    assert "missing" not in item
+    assert "value_reason" not in item
+
+
+def test_absent_field_does_not_mark_valid_zero_as_missing():
+    item = realtime_conditions._parse_items_from_upstream(
+        {"results": {"datas": [{"股票代码": "600001.SH", "最新涨跌幅": 0}]}}
+    )[0]
+    assert item["last"] is None
+    assert item["change_percent"] == 0.0
+    assert item["value_reason"] == {"last": "missing"}
+
+
+@pytest.mark.parametrize("outer_timeout", [0.5, 10.0, 30.0])
+def test_upstream_budget_is_below_outer_deadline(
+    conditions_client, fake_session, monkeypatch, outer_timeout
+):
+    monkeypatch.setattr(realtime_routes, "_REALTIME_TIMEOUT", outer_timeout)
+    response = conditions_client.get(
+        "/api/v1/realtime/conditions", params={"q": "储能"}
+    )
+    assert response.status_code == 200
+    post = fake_session.posts[0]
+    connect, read = post["timeout"]
+    assert 0 < connect <= 2
+    assert 0 < read <= 6
+    assert connect + read <= min(8, outer_timeout * 0.8)
+    assert connect + read < outer_timeout
+    assert post["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("elapsed", [3.0, 9.0])
+def test_translation_spends_same_deadline(fake_session, monkeypatch, elapsed):
+    now = [100.0]
+    monkeypatch.setattr(realtime_conditions, "monotonic", lambda: now[0])
+    original = realtime_conditions._plan_conditions
+
+    def translate(*args):
+        now[0] += elapsed
+        return original(*args)
+
+    monkeypatch.setattr(realtime_conditions, "_plan_conditions", translate)
+    result = realtime_conditions.fetch_realtime_conditions(q="储能")
+    if elapsed > 8:
+        assert result.status_code == 504
+        assert json.loads(result.body)["error_code"] == "upstream_timeout"
+        assert fake_session.posts == []
+    else:
+        assert sum(fake_session.posts[0]["timeout"]) == 8 - elapsed
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_stage_timing_logs_include_success_and_timeout(
+    fake_session, monkeypatch, caplog, fail
+):
+    now = [100.0]
+    monkeypatch.setattr(realtime_conditions, "monotonic", lambda: now[0])
+    original_plan = realtime_conditions._plan_conditions
+    original_parse = realtime_conditions._parse_items_from_upstream
+
+    def plan(*args):
+        now[0] += 0.1
+        return original_plan(*args)
+
+    def post(*args, **kwargs):
+        now[0] += 0.2
+        if fail:
+            raise requests.Timeout()
+        return _FakeResponse()
+
+    def parse(*args):
+        now[0] += 0.3
+        return original_parse(*args)
+
+    monkeypatch.setattr(realtime_conditions, "_plan_conditions", plan)
+    monkeypatch.setattr(fake_session, "post", post)
+    monkeypatch.setattr(realtime_conditions, "_parse_items_from_upstream", parse)
+    with caplog.at_level("INFO", logger=realtime_conditions.__name__):
+        realtime_conditions.fetch_realtime_conditions(q="储能")
+    message = caplog.records[-1].getMessage()
+    assert "translation_ms=100.000" in message
+    assert "upstream_ms=200.000" in message
+    assert f"parse_ms={0 if fail else 300:.3f}" in message
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_blocked_workers_keep_slots_until_done_and_other_routes_work(
+    monkeypatch, cancel
+):
+    import asyncio
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    pool = ThreadPoolExecutor(max_workers=2)
+    slots = threading.BoundedSemaphore(2)
+    release = threading.Event()
+    entered = [threading.Event(), threading.Event()]
+    monkeypatch.setattr(realtime_routes, "_CONDITIONS_POOL", pool)
+    monkeypatch.setattr(realtime_routes, "_CONDITIONS_SLOTS", slots)
+
+    def blocked(index, **kwargs):
+        entered[index].set()
+        assert release.wait(3), "test worker was not released"
+        return {"items": []}
+
+    async def scenario():
+        tasks = [
+            asyncio.create_task(
+                realtime_routes._run_realtime(
+                    blocked, i, name="conditions", timeout=0.05 if not cancel else 2
+                )
+            )
+            for i in range(2)
+        ]
+        try:
+            async with asyncio.timeout(1):
+                while not all(event.is_set() for event in entered):
+                    await asyncio.sleep(0.001)
+            if cancel:
+                for task in tasks:
+                    task.cancel()
+            results = await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True), 0.5
+            )
+            expected = asyncio.CancelledError if cancel else TimeoutError
+            assert all(isinstance(result, expected) for result in results)
+            started = time.monotonic()
+            for _ in range(10):
+                response = await realtime_routes._run_realtime(
+                    lambda **kwargs: pytest.fail("full queue must not submit work"),
+                    name="conditions",
+                )
+                assert response.status_code == 503
+                assert json.loads(response.body)["error_code"] == "queue_full"
+            assert time.monotonic() - started < 0.2
+            assert (
+                await realtime_routes._run_realtime(lambda: "quotes ok", timeout=0.5)
+                == "quotes ok"
+            )
+        finally:
+            release.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        release.set()
+        pool.shutdown(wait=True)
+    assert slots.acquire(blocking=False)
+    assert slots.acquire(blocking=False)
+    assert not slots.acquire(blocking=False)
+
+
+def test_outer_timeout_and_full_queue_http_contract(conditions_client, monkeypatch):
+    import threading
+
+    slots = threading.BoundedSemaphore(1)
+    release = threading.Event()
+    finished = threading.Event()
+    monkeypatch.setattr(realtime_routes, "_CONDITIONS_SLOTS", slots)
+    monkeypatch.setattr(realtime_routes, "_REALTIME_TIMEOUT", 0.05)
+
+    def blocked(**kwargs):
+        try:
+            assert release.wait(3)
+            return {}
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(realtime_routes, "fetch_realtime_conditions", blocked)
+    try:
+        response = conditions_client.get(
+            "/api/v1/realtime/conditions", params={"q": "储能"}
+        )
+        assert response.status_code == 504
+        assert response.json()["error_code"] == "upstream_timeout"
+        response = conditions_client.get(
+            "/api/v1/realtime/conditions", params={"q": "储能"}
+        )
+        assert response.status_code == 503
+        assert response.json()["error_code"] == "queue_full"
+        assert response.json()["retryable"] is True
+    finally:
+        release.set()
+        assert finished.wait(1)
+
+
+def test_submission_failure_releases_admission_slot(monkeypatch):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    pool.shutdown()
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(realtime_routes, "_CONDITIONS_POOL", pool)
+    monkeypatch.setattr(realtime_routes, "_CONDITIONS_SLOTS", slots)
+    with pytest.raises(RuntimeError):
+        asyncio.run(
+            realtime_routes._run_realtime(lambda **kwargs: None, name="conditions")
+        )
+    assert slots.acquire(blocking=False)
+
+
+def test_real_http_read_timeout_returns_without_hanging(monkeypatch):
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    release = threading.Event()
+    entered = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            entered.set()
+            release.wait(2)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}
+    )
+    thread.start()
+    session = requests.Session()
+    session.trust_env = False
+    monkeypatch.setattr(realtime_conditions, "_get_condition_session", lambda: session)
+    monkeypatch.setattr(
+        realtime_conditions, "CONDITION_URL", f"http://127.0.0.1:{server.server_port}"
+    )
+    try:
+        started = time.monotonic()
+        result = realtime_conditions.fetch_realtime_conditions(q="储能", timeout=0.1)
+        assert time.monotonic() - started < 0.5
+        assert entered.is_set()
+        assert result.status_code == 504
+        assert json.loads(result.body)["error_code"] == "upstream_timeout"
+    finally:
+        release.set()
+        session.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=1)
+
+
+def test_late_upstream_success_is_rejected(fake_session, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(realtime_conditions, "monotonic", lambda: now[0])
+
+    def late_post(*args, **kwargs):
+        now[0] += 9.0
+        return _FakeResponse()
+
+    monkeypatch.setattr(fake_session, "post", late_post)
+    result = realtime_conditions.fetch_realtime_conditions(q="储能")
+    assert result.status_code == 504
+    assert json.loads(result.body)["error_code"] == "upstream_timeout"

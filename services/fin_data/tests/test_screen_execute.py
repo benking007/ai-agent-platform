@@ -1176,6 +1176,8 @@ def test_existing_get_realtime_conditions_contract_is_unchanged(monkeypatch) -> 
 
     assert response.status_code == 200
     assert response.json() == {"source": "fake", "items": []}
+    # 路由内部传递单调时钟 deadline，不改变公开 GET 参数和响应。
+    assert isinstance(calls[0].pop("deadline"), float)
     assert calls == [
         {
             "strategy": "box_breakout",

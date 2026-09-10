@@ -4,7 +4,7 @@
 * 上游 IO（实时行情 / 条件选股 / 贵金属）都是阻塞同步调用，必须丢到独立
   线程池。FastAPI 默认 threadpool（40 workers）跟 SQLite 查询共用，1Hz 轮询
   会把它打满，连累 db 查询排队。这里给 realtime 单独一池——被打满也只阻塞
-  realtime 自己。
+  realtime 自己。conditions 另用有在途限额的专用池，避免慢海通请求占满行情池。
 * 每路上游可能不可用（依赖第三方网站结构）。三个 fetch_realtime_* 用 try/
   except None fallback，运行时为 None 时端点返回 503。
 """
@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio as _asyncio
 import os
 from concurrent.futures import ThreadPoolExecutor as _TPE
+from threading import BoundedSemaphore
+from time import monotonic
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
@@ -22,6 +24,12 @@ from core._error_utils import safe_error
 
 # ─── 独立线程池：仅服务于 /api/v1/realtime/* ─────────────────
 _REALTIME_POOL = _TPE(max_workers=8, thread_name_prefix="realtime")
+# Conditions 的同步 HTTP 单独隔离；零等待队列，防止超时后积压工作。
+_CONDITIONS_WORKERS = 4
+_CONDITIONS_POOL = _TPE(
+    max_workers=_CONDITIONS_WORKERS, thread_name_prefix="conditions"
+)
+_CONDITIONS_SLOTS = BoundedSemaphore(_CONDITIONS_WORKERS)
 _REALTIME_TIMEOUT = float(os.getenv("FIN_DATA_REALTIME_TIMEOUT", "10"))
 _REALTIME_TIMEOUTS: dict[str, float] = {
     "market-breadth": 45.0,
@@ -35,11 +43,39 @@ def _timeout_for(name: str | None) -> float:
     return float(_REALTIME_TIMEOUT)
 
 
-async def _run_realtime(fn, *args, name: str | None = None, timeout: float | None = None, **kwargs):
+async def _run_realtime(
+    fn, *args, name: str | None = None, timeout: float | None = None, **kwargs
+):
     """把同步上游调用 schedule 到独立池 + 按端点名取超时。"""
     loop = _asyncio.get_running_loop()
-    fut = loop.run_in_executor(_REALTIME_POOL, lambda: fn(*args, **kwargs))
     limit = float(timeout) if timeout is not None else _timeout_for(name)
+    if name == "conditions":
+        started = monotonic()
+        slots = _CONDITIONS_SLOTS
+        if not slots.acquire(blocking=False):
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "realtime_conditions_busy",
+                    "error_code": "queue_full",
+                    "retryable": True,
+                    "message": "条件选股在途请求已满，请稍后重试",
+                },
+            )
+        # 同一单调时钟 deadline；给响应解析/返回预留 20%，上游另有 8s 上限。
+        kwargs["deadline"] = started + limit * 0.8
+        try:
+            worker = _CONDITIONS_POOL.submit(fn, *args, **kwargs)
+        except BaseException:
+            slots.release()
+            raise
+        # 只能在真实工作完成（或排队任务被成功取消）后释放，不能在 wait_for 超时释放。
+        worker.add_done_callback(lambda _: slots.release())
+        fut = _asyncio.wrap_future(worker, loop=loop)
+        return await _asyncio.wait_for(
+            fut, timeout=max(0, started + limit - monotonic())
+        )
+    fut = loop.run_in_executor(_REALTIME_POOL, lambda: fn(*args, **kwargs))
     return await _asyncio.wait_for(fut, timeout=limit)
 
 
@@ -132,39 +168,70 @@ async def api_realtime_conditions(
     add_index: int = Query(1, ge=0, le=1),
     debug: bool = Query(False, description="启用时返回 upstream_raw 原始上游载荷。"),
 ):
-    """实时条件选股（第三方行情转发）。上游 IO 走独立 _REALTIME_POOL。"""
+    """实时条件选股；专用 4 worker、零等待队列，满载返回可重试的 503。"""
     if fetch_realtime_conditions is None:
-        return JSONResponse(status_code=503, content={"error": "realtime_conditions_unavailable"})
+        return JSONResponse(
+            status_code=503, content={"error": "realtime_conditions_unavailable"}
+        )
     try:
         return await _run_realtime(
             fetch_realtime_conditions,
-            strategy=strategy, q=q, limit=limit, add_index=add_index, debug=debug,
+            name="conditions",
+            strategy=strategy,
+            q=q,
+            limit=limit,
+            add_index=add_index,
+            debug=debug,
         )
     except _asyncio.TimeoutError:
-        return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
+        return JSONResponse(
+            status_code=504,
+            content={
+                "error": "realtime_upstream_timeout",
+                "error_code": "upstream_timeout",
+                "upstream_status": None,
+                "retryable": True,
+                "message": "条件选股请求总时限已到",
+            },
+        )
     except ValueError as ve:
         # ValueError 大都来自参数校验失败（query_is_empty / bad strategy 等）—
         # 这是用户可纠正的错误，给短消息保留可用性，不走 trace_id。
         msg = str(ve)
         if msg.startswith("unknown_strategy:"):
-            strategy_name = msg[len("unknown_strategy:"):].strip()
-            return JSONResponse(status_code=400, content={
-                "error": "unknown_strategy",
-                "message": f"未知策略 {strategy_name}；请改用 ?q=<自然语言条件>（会自动翻译为海通条件），"
-                "或使用 fin-data 预设策略 key（见 services/fin_data/docs/htsc-conditions-nl-map.md 与 STRATEGY_QUERIES）",
-            })
+            strategy_name = msg[len("unknown_strategy:") :].strip()
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": "unknown_strategy",
+                    "message": f"未知策略 {strategy_name}；请改用 ?q=<自然语言条件>（会自动翻译为海通条件），"
+                    "或使用 fin-data 预设策略 key（见 services/fin_data/docs/htsc-conditions-nl-map.md 与 STRATEGY_QUERIES）",
+                },
+            )
         if msg == "query_is_empty":
-            return JSONResponse(status_code=400, content={
-                "error": "query_is_empty", "message": "strategy 与 q 不能同时为空",
-            })
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": "query_is_empty",
+                    "message": "strategy 与 q 不能同时为空",
+                },
+            )
         if msg.startswith("query_unsupported:"):
             # NL 翻译层判定: 海通无对应概念且无可改写方言,明确拒绝而非透传空结果
-            return JSONResponse(status_code=400, content={
-                "error": "query_unsupported", "message": msg[len("query_unsupported:"):].strip()[:200],
-            })
-        return JSONResponse(status_code=400, content={
-            "error": "bad_request", "message": msg[:200],
-        })
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": "query_unsupported",
+                    "message": msg[len("query_unsupported:") :].strip()[:200],
+                },
+            )
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": "bad_request",
+                "message": msg[:200],
+            },
+        )
     except Exception as e:  # noqa: B902
         return safe_error("realtime_conditions_upstream_error", e, status=502)
 
