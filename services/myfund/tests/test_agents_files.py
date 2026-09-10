@@ -146,3 +146,39 @@ class AgentsFilesApiTests(unittest.TestCase):
             json={"content": "越权"},
         )
         self.assert_status(denied_update, 403)
+
+    def test_04_automation_read_write_and_prompt_hot_reload(self):
+        from app import agent_prompts
+
+        url = "/api/admin/agents-files/automation"
+        fetched = self.client.get(url, headers=self.admin_headers)
+        self.assert_status(fetched, 200)
+        self.assertEqual(fetched.json()["file"], "AGENTS.automation.md")
+        for content in (
+            "# 自动化\n禁止内部细节。\n",
+            "# 自动化\n直接陈述，保留时点。\n",
+        ):
+            updated = self.client.put(
+                url, headers=self.admin_headers, json={"content": content}
+            )
+            self.assert_status(updated, 200)
+            self.assertEqual(
+                self.client.get(url, headers=self.admin_headers).json()["content"],
+                content,
+            )
+            with patch.object(agent_prompts, "SERVICE_DIR", self.agents_dir):
+                for stage in ("plan", "verdict", "synthesis"):
+                    self.assertTrue(
+                        agent_prompts.automation_parent_prompt(stage).startswith(
+                            content.strip()
+                        )
+                    )
+                self.assertTrue(
+                    agent_prompts.resolve_system_prompt(
+                        "summarize", mode="automation_notification"
+                    ).startswith(content.strip())
+                )
+        denied = self.client.put(
+            url, headers=self.user_headers, json={"content": "越权"}
+        )
+        self.assert_status(denied, 403)

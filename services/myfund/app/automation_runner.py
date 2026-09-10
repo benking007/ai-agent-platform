@@ -2108,7 +2108,9 @@ def _summarize_for_push(
 
     不再硬性截断——以完整传达结论为准（模型侧约束 ≤400 字）；仅剔除疑似 JSON 漏出。
     """
-    text = (content or "").strip()
+    from .automation_public_text import business_text
+
+    text = business_text(content)
     if not text:
         return ""
     try:
@@ -2116,6 +2118,7 @@ def _summarize_for_push(
         res = invoke_agent(
             summary_prompt,
             role="summarize",
+            mode="automation_notification",
             user_id=user_id,
         )
         if res.get("ok") and res.get("answer"):
@@ -2133,7 +2136,7 @@ def _summarize_for_push(
                         user_id,
                         run_id,
                     )
-            txt = re.sub(r"\s+", " ", str(res["answer"])).strip()
+            txt = re.sub(r"\s+", " ", business_text(res["answer"])).strip()
             if txt and '{"ask_user"' not in txt and '{"proposal"' not in txt:
                 return txt
     except Exception:
@@ -2174,6 +2177,7 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
 
     status=success 且 warning 非空时走预警分支：标题【预警】，正文为摘要+预警说明。
     """
+    from .automation_public_text import business_text
     from .notify import send_notification
 
     if status in ("waiting_proposal", SILENT_STATUS, "running"):
@@ -2181,33 +2185,27 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
     task_name = (task.get("name") or "").strip() or "任务"
     label = _STATUS_LABEL.get(status, "通知")
     title = f"【{label}】{task_name}"
-    warn = (warning or "").strip()
+    warn = business_text(warning, "部分数据当日未能取得" if warning else "")
     outcome = str(outcome_status or "").strip().lower()
     if status == "failed":
         from .automation_policy import format_failed_notify
 
-        body = format_failed_notify(error)[:300]
+        body = business_text(
+            format_failed_notify(error), "本次未能形成结论，相关数据尚待补充。"
+        )[:300]
     elif status == "waiting_user":
         q = str(pending_question or "").strip()
         body = f"任务需要你确认：{q[:80]}" if q else "任务需要你确认，请在产物页查看"
     elif status in {"success", "partial"} and outcome in {"partial", "emergency"}:
-        outcome_label = "紧急成稿" if outcome == "emergency" else "部分完成"
+        outcome_label = "数据待补" if outcome == "emergency" else "部分完成"
         title = f"【{outcome_label}】{task_name}"
         content = _read_output_content(int(task["user_id"]), output_path, output_name)
         summary = (
             _summarize_for_push(content, int(task["user_id"]), run_id)
-            or "任务已降级完成，详见产物"
+            or "部分数据尚待补充，详见报告"
         )
-        quality = ""
-        if report_quality_band:
-            score = (
-                f"/{report_quality_score:g}"
-                if isinstance(report_quality_score, (int, float))
-                else ""
-            )
-            quality = f"；质量 {report_quality_band}{score}"
-        note = warn[:300] if warn else "存在未满足的完成条件"
-        body = f"{summary}\n{outcome_label}{quality}：{note}"
+        note = warn[:300] if warn else "相关结论尚不能确认"
+        body = f"{summary}\n{outcome_label}：{note}"
     elif status == "success" and warn:
         # 预警流：脚本失败但 executor 仍产出报告，标题改【预警】
         title = f"【预警】{task_name}"

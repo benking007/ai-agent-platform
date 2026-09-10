@@ -375,15 +375,15 @@ class Run864Task76GoldStandardTests(unittest.TestCase):
                     "ok": True,
                     "answer": (
                         "# 金银当日新闻核验\n\n"
-                        "## 核心结论\n\n内部新闻源停滞，但外部公开新闻显示贵金属市场"
-                        "仍在关注当日避险需求，不能用历史报道替代运行日结论。\n\n"
-                        "## 双源搜索依据\n\n"
+                        "## 核心结论\n\n部分新闻数据当日未能取得。公开新闻显示贵金属市场"
+                        "仍在关注当日避险需求，不能用历史报道替代当日结论。\n\n"
+                        "## 新闻依据\n\n"
                         "- 搜索关键词：金、银、黄金、白银、贵金属\n"
-                        "- 内部来源：ths_flash / aspd 7×24（索引停滞）\n"
+                        "- 资料来源：同花顺财经资讯、全球财经快讯（当日数据未能取得）\n"
                         "- 外部新闻来源：Reuters，2026-09-06，"
                         "https://www.reuters.com/markets/commodities/\n"
                         "- 时间窗：2026-09-06 00:00 至 18:00（Asia/Shanghai）\n\n"
-                        "内部源为空时仅以 web_search 的当日公开结果陈述事实。"
+                        "上述判断限于当日公开新闻，其他来源的信息尚待补充。"
                     ),
                     "usage": {"input_tokens": 15_000, "output_tokens": 1_500},
                     "model": "gold-mock",
@@ -425,8 +425,9 @@ class Run864Task76GoldStandardTests(unittest.TestCase):
         self.assertEqual(result["orchestration"]["finalization_method"], "harness_llm")
         self.assertGreaterEqual(call_counts["web_search"], 1)
         self.assertIn("Reuters", result["answer"])
-        for marker in ("搜索关键词", "内部来源", "外部新闻来源", "时间窗"):
+        for marker in ("搜索关键词", "资料来源", "外部新闻来源", "时间窗"):
             self.assertIn(marker, result["answer"])
+        self.assertNotRegex(result["answer"], r"主代理|子代理|编排|轮次|web_search|ths_flash")
         self.assertNotIn("2026-08", result["answer"])
         reported_input = int(result["usage"]["input_tokens"])
         self.assertEqual(reported_input, 75_000)

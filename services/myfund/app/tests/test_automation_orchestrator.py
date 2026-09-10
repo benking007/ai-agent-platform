@@ -732,9 +732,9 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(finalized["method"], "emergency")
         report = finalized["report"]
         self.assertIn("## 任务问题", report)
-        self.assertIn("**最近五日方向如何？**：已覆盖", report)
+        self.assertIn("**最近五日方向如何？**：最近五日累计上涨", report)
         self.assertIn("**该观察还是介入？**：尚不确定", report)
-        self.assertIn("缺少可验证的风险收益阈值 → 因此该项结论不能确认", report)
+        self.assertIn("缺少可验证的风险收益阈值，暂不能确认该项结论", report)
 
     def test_emergency_report_persists_partial_evidence_and_blocking_gaps(self):
         from app.run_workspace import write_run_report
@@ -794,14 +794,14 @@ class OrchestratorTests(unittest.TestCase):
         report_path = write_run_report(self.root, out["answer"])
         self.assertEqual(report_path, self.root / "final/report.md")
         report = report_path.read_text()
-        self.assertIn("## 已取得的子代理证据（待核验）", report)
+        self.assertIn("## 补充资料（尚待确认）", report)
         self.assertIn("贵金属保证金调整", report)
         self.assertIn("伦敦金银市场协会公布了清算统计", report)
         self.assertIn("白银库存周报", report)
-        self.assertIn("第 1 轮／子代理 01", report)
-        self.assertIn("第 2 轮／子代理 02", report)
+        self.assertNotIn("第 1 轮／子代理 01", report)
+        self.assertNotIn("第 2 轮／子代理 02", report)
         self.assertIn("缺少发布机构原文与发布时间", report)
-        self.assertIn("尚未全部通过确定性校验", report)
+        self.assertIn("时间与口径尚待确认", report)
         manifest = json.loads((self.root / "manifest.json").read_text())
         self.assertTrue(manifest["final"]["quality"]["advisory_only"])
         self.assertTrue(
@@ -922,7 +922,7 @@ class OrchestratorTests(unittest.TestCase):
 
         self.assertEqual(finalized["method"], "emergency")
         report = finalized["report"]
-        self.assertIn(f"**{dimension}**：部分可核验（受信磁盘补充）", report)
+        self.assertIn(f"**{dimension}**：已取得部分行情数据", report)
         self.assertNotIn(f"**{dimension}**：尚不确定", report)
         self.assertIn("最新收盘价 898.46", report)
         self.assertIn("当日涨跌幅 10.3759%", report)
@@ -1162,7 +1162,7 @@ class OrchestratorTests(unittest.TestCase):
             )
         )
 
-        self.assertEqual(modes, ["synthesis", "distill"])
+        self.assertEqual(modes, ["synthesis", "automation_finalization"])
         self.assertEqual(finalized["method"], "distill")
         self.assertNotIn("child_01", finalized["report"])
         self.assertNotIn("result.json", finalized["report"])
@@ -1213,7 +1213,7 @@ class OrchestratorTests(unittest.TestCase):
             )
         )
 
-        self.assertEqual(modes, ["synthesis", "distill"])
+        self.assertEqual(modes, ["synthesis", "automation_finalization"])
         self.assertEqual(finalized["method"], "distill")
         self.assertFalse(
             any("token reserve unavailable" in item for item in finalized["errors"])

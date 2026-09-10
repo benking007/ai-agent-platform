@@ -1816,7 +1816,8 @@ class HumanizedNotificationTests(unittest.TestCase):
         payload = mock_send.call_args[0][2]
         self.assertEqual(payload["title"], "【预警】兴业银锡买点监控")
         self.assertIn("不建议现价追入", payload["body"])
-        self.assertIn("脚本超时", payload["body"])
+        self.assertNotIn("脚本超时", payload["body"])
+        self.assertIn("部分数据当日未能取得", payload["body"])
         self.assertIn("预警：", payload["body"])
 
     @patch("app.automation_runner.invoke_agent", return_value={"ok": True, "answer": "现价40.69元，未触及任何买点档位；距理想买点36.0-37.0元尚有约9%空间，距突破买点43.0元尚有5.7%。" + "补充说明：即便内容较长，也应完整输出不截断。" * 10, "error": ""})
@@ -1829,6 +1830,7 @@ class HumanizedNotificationTests(unittest.TestCase):
         self.assertGreater(len(out), 200)  # 不硬截断
         mock_invoke.assert_called_once()
         self.assertEqual(mock_invoke.call_args.kwargs.get("role"), "summarize")
+        self.assertEqual(mock_invoke.call_args.kwargs.get("mode"), "automation_notification")
 
     @patch("app.automation_runner.invoke_agent", return_value={"ok": False, "answer": "", "error": "boom"})
     def test_summarize_for_push_fallback_on_failure(self, mock_invoke):

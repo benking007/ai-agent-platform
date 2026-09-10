@@ -61,7 +61,7 @@ describe('Fund strategy policy field metadata', () => {
       payload.fund_strategy_policy.strategies.enhanced.theta,
       0.42,
     );
-    assert.equal(payload.benchmark_proxy_registry.aliases.length, 16);
+    assert.equal(payload.benchmark_proxy_registry.aliases.length, 18);
     assert.equal(payload.classification_rules.keywords.gold[0], '黄金');
 
     const invalid = setValueAtPath(

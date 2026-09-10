@@ -1216,8 +1216,8 @@ class AutomationApiTests(unittest.TestCase):
         )
 
         payload = send.call_args.args[2]
-        self.assertEqual(payload["title"], "【紧急成稿】金银新闻")
-        self.assertIn("质量 warn/42", payload["body"])
+        self.assertEqual(payload["title"], "【数据待补】金银新闻")
+        self.assertNotIn("质量 warn/42", payload["body"])
         self.assertEqual(payload["outcome_status"], "emergency")
 
     def test_run_409_when_already_running(self):

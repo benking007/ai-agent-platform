@@ -20,6 +20,7 @@ from .automation_parent_verification import (
     observed_evidence,
     rejection_detail,
 )
+from .automation_public_text import business_text
 from .orchestration_core import sanitize_report_body
 
 
@@ -165,14 +166,16 @@ def render_supplement_section(facts, evidence):
     """Keep audit payloads on disk; publish at most six distinct short entries."""
 
     def inline(value, limit):
-        return " ".join(str(value).split())[:limit]
+        return " ".join(business_text(value).split())[:limit]
 
     lines = []
     for fact in facts:
+        # A diagnostic used as a label must not erase the numeric observation.
+        label = inline(fact["fact"], 60) or "补充数据"
         line = sanitize_report_body(
-            f"{inline(fact['fact'], 60)}：{inline(fact['value'], 40)} {inline(fact['unit'], 16)}"
-            f"（来源：{inline(fact['source'], 32)}；时点：{inline(fact['as_of'], 32)}；"
-            f"口径：{inline(fact.get('scope') or '原始值', 60)}）。"
+            f"{label}：{inline(fact['value'], 40)} {inline(fact['unit'], 16)}"
+            f"（来源：{inline(fact['source'], 32) or '未标明'}；时点：{inline(fact['as_of'], 32) or '未标明'}；"
+            f"口径：{inline(fact.get('scope') or '原始值', 60) or '未标明'}）。"
         )
         line = "- " + line if line else ""
         if line and line not in lines:
@@ -181,24 +184,26 @@ def render_supplement_section(facts, evidence):
             break
     if not facts:
         labels = {
-            "read_run_file": "本次已保存材料",
-            "web_quote": "行情查询材料",
-            "news": "新闻查询材料",
-            "web_search": "网页检索材料",
+            "read_run_file": "补充材料",
+            "web_quote": "行情材料",
+            "news": "新闻材料",
+            "web_search": "公开资料",
         }
         for entry in evidence:
             if entry.get("failed"):
                 continue
             line = (
                 "- "
-                + labels.get(entry.get("tool"), "只读查询材料")
-                + "（待核验，原缺口保留）。"
+                + business_text(
+                    entry.get("source"), labels.get(entry.get("tool"), "补充材料")
+                )
+                + "（内容尚待确认，暂不能据此作出判断）。"
             )
             if line not in lines:
                 lines.append(line[:120])
             if len(lines) == 6:
                 break
-    return "## 主代理补充证据\n\n" + "\n".join(lines) if lines else ""
+    return "## 补充核实数据\n\n" + "\n".join(lines) if lines else ""
 
 
 def reserve_parent_capacity(budget):

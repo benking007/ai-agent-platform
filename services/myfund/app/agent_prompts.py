@@ -316,12 +316,15 @@ AUTOMATION_PARENT_SYNTHESIS_PROMPT = "\n".join(
 
 
 def automation_parent_prompt(stage: Optional[str]) -> str:
+    constraints = load_automation_constraints()
     key = str(stage or "plan").strip().lower()
     if key in {"verdict", "evaluate", "evaluation"}:
-        return AUTOMATION_PARENT_VERDICT_PROMPT
-    if key in {"synthesis", "synthesize", "summary", "finalize"}:
-        return AUTOMATION_PARENT_SYNTHESIS_PROMPT
-    return AUTOMATION_PARENT_PLAN_PROMPT
+        prompt = AUTOMATION_PARENT_VERDICT_PROMPT
+    elif key in {"synthesis", "synthesize", "summary", "finalize"}:
+        prompt = AUTOMATION_PARENT_SYNTHESIS_PROMPT
+    else:
+        prompt = AUTOMATION_PARENT_PLAN_PROMPT
+    return f"{constraints}\n\n{prompt}"
 
 
 class UnknownAgentRoleError(ValueError):
@@ -349,6 +352,15 @@ def load_agents_constraints(role: Optional[str]) -> str:
     """读取 AGENTS.{role}.md 全文；文件缺失必须失败。"""
     agents_role = canonicalize_role(role)
     file_name = f"AGENTS.{agents_role}.md"
+    return _read_agents_constraints(file_name)
+
+
+def load_automation_constraints() -> str:
+    """Read the editable automation policy on every invocation, fail closed."""
+    return _read_agents_constraints("AGENTS.automation.md")
+
+
+def _read_agents_constraints(file_name: str) -> str:
     path = SERVICE_DIR / file_name
     try:
         return path.read_text(encoding="utf-8").strip()
@@ -404,6 +416,8 @@ def resolve_system_prompt(
     """creator / executor / summarize / judge / 缺省（投资问询）。"""
     r = canonicalize_role(role)
     if r == "summarize":
+        if mode == "automation_notification":
+            return f"{load_automation_constraints()}\n\n{SUMMARIZE_SYSTEM_PROMPT}"
         return SUMMARIZE_SYSTEM_PROMPT
     if r == "judge":
         return JUDGE_SYSTEM_PROMPT
@@ -431,8 +445,13 @@ def resolve_system_prompt(
             f"{index_prefix}{EXECUTOR_SYSTEM_PROMPT}{research_prompt}"
         )
     if r == "distill":
+        automation_prefix = (
+            f"{load_automation_constraints()}\n\n"
+            if mode == "automation_finalization"
+            else ""
+        )
         return (
-            f"{hard_rules_prefix}{load_agents_constraints('distill')}\n\n"
+            f"{automation_prefix}{hard_rules_prefix}{load_agents_constraints('distill')}\n\n"
             f"{index_prefix}{DISTILL_SYSTEM_PROMPT}"
         )
     is_invest = r == "invest"

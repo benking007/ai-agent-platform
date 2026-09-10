@@ -19,6 +19,7 @@ FILES = {
     "invest": "AGENTS.invest.md",
     "creator": "AGENTS.creator.md",
     "executor": "AGENTS.executor.md",
+    "automation": "AGENTS.automation.md",
     "summarize": "AGENTS.summarize.md",
 }
 

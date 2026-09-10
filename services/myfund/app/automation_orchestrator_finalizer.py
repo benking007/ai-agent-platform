@@ -13,6 +13,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
+from .agent_prompts import AUTOMATION_PARENT_SYNTHESIS_PROMPT
 from .automation_orchestrator_compat import facade_dependency
 from .automation_orchestrator_contracts import (
     _contract_texts,
@@ -27,13 +28,14 @@ from .automation_prompt_context import (
     append_bounded_execution_context,
     enrich_execution_context,
 )
-from .agent_prompts import AUTOMATION_PARENT_SYNTHESIS_PROMPT
+from .automation_public_text import INTERNAL_MECHANISM_RE, business_text
 from .orchestration_core import (
     TokenBudget,
     UsageAccumulator,
-    normalize_string_list as _string_list,
     report_body_contains_internal_reference,
-    sanitize_report_body,
+)
+from .orchestration_core import (
+    normalize_string_list as _string_list,
 )
 from .report_quality import (
     apply_warning_policy,
@@ -563,7 +565,7 @@ def _trusted_disk_dimension_material(
     if aggregate["pct_chg"] is not None:
         market_parts.append(f"当日涨跌幅 {_display_number(aggregate['pct_chg'])}%")
     if aggregate["row_count"]:
-        market_parts.append(f"已落盘日 K 数据最多 {aggregate['row_count']} 条")
+        market_parts.append(f"日 K 数据最多 {aggregate['row_count']} 条")
     moving_averages = aggregate["moving_averages"]
     if moving_averages:
         ordered = sorted(moving_averages, key=lambda key: int(key[2:]))
@@ -583,17 +585,14 @@ def _trusted_disk_dimension_material(
                 )
             )
     market_summary = "；".join(market_parts) + "。"
-    baseline_summary = (
-        f"受信运行材料的数据时点为 {as_of}"
-        + (
-            f"，日 K 覆盖最多 {aggregate['row_count']} 条。"
-            if aggregate["row_count"]
-            else "。"
-        )
+    baseline_summary = f"行情数据时点为 {as_of}" + (
+        f"，日 K 覆盖最多 {aggregate['row_count']} 条。"
+        if aggregate["row_count"]
+        else "。"
     )
     coverage_summary = (
         baseline_summary
-        + "已确定字段包括"
+        + "现有数据包括"
         + "、".join(
             label
             for present, label in (
@@ -603,7 +602,7 @@ def _trusted_disk_dimension_material(
             )
             if present
         )
-        + "；未列出的字段仍按缺口处理。"
+        + "；其他数据尚未取得。"
     )
     answers: dict[str, str] = {}
     for dimension in _string_list(required_dimensions, limit=32):
@@ -660,6 +659,7 @@ def _required_dimension_answers(
     )
     disk_answers = dict(trusted_answers or {})
     for dimension in required:
+        label = business_text(dimension, "相关分析")
         matched: Mapping[str, Any] | None = None
         covered = False
         for result in ranked:
@@ -679,14 +679,11 @@ def _required_dimension_answers(
             break
         if matched is not None and covered:
             summary = conclusion_only_summary(matched.get("summary"), limit=1_200)
-            lines.append(
-                f"- **{dimension}**：已覆盖；{summary or '可验证依据见下文关键依据。'}"
-            )
+            lines.append(f"- **{label}**：{summary or '依据见下文数据。'}")
             continue
         if disk_answers.get(dimension):
             lines.append(
-                f"- **{dimension}**：部分可核验（受信磁盘补充）；"
-                f"{disk_answers[dimension]}"
+                f"- **{label}**：已取得部分行情数据；{disk_answers[dimension]}"
             )
             continue
         gap_detail = ""
@@ -694,15 +691,13 @@ def _required_dimension_answers(
             gap_dimension = str(gap.get("dimension") or "").strip()
             description = str(gap.get("description") or "").strip()
             if gap_dimension == dimension or dimension in description:
-                gap_detail = description[:1_000]
+                gap_detail = business_text(description)[:1_000]
                 break
         if not gap_detail and matched is not None:
-            gap_detail = conclusion_only_summary(
-                matched.get("summary"), limit=1_000
-            )
+            gap_detail = conclusion_only_summary(matched.get("summary"), limit=1_000)
         lines.append(
-            f"- **{dimension}**：尚不确定；"
-            f"{gap_detail or '现有已校验材料未覆盖该维度'} → 因此该项结论不能确认。"
+            f"- **{label}**：尚不确定；"
+            f"{gap_detail or '部分数据当日未能取得'}，暂不能确认该项结论。"
         )
     return lines
 
@@ -721,10 +716,9 @@ def _conclusion_only_summary(value: Any, *, limit: int) -> str:
     kept = [
         paragraph.strip()
         for paragraph in paragraphs
-        if paragraph.strip()
-        and not process_preamble(paragraph)
+        if paragraph.strip() and not process_preamble(paragraph)
     ]
-    return "\n\n".join(kept)[: max(0, int(limit))]
+    return business_text("\n\n".join(kept))[: max(0, int(limit))]
 
 
 _ORIGINAL_CONCLUSION_ONLY_SUMMARY = _conclusion_only_summary
@@ -763,47 +757,51 @@ def _existing_child_evidence(run_root: str | Path | None) -> list[str]:
         except (OSError, ValueError):
             return ""
 
-    def clean(value: Any, depth: int = 0) -> Any:
+    def clean(value: Any, depth: int = 0) -> str:
         if depth > 5:
-            return None
+            return ""
         if isinstance(value, Mapping):
-            # Audit metadata is available on disk, not part of evidence prose.
-            excluded = {
-                "id",
-                "schema_version",
-                "runtime",
-                "usage",
-                "coverage",
-                "budget",
-                "errors",
-                "gaps",
-                "status",
-                "path",
-                "evidence_path",
-                "evidence_paths",
-                "evidence_locator",
-                "child_id",
-                "run_id",
-                "round",
-                "subtask_id",
-                "scope_hash",
-                "target_gap_ids",
-                "objective",
-                "files",
-                "assignment",
+            # Only business fields cross the report boundary. Unknown metadata
+            # remains in the original files, including diagnostics/error codes.
+            labels = {
+                "summary": "",
+                "facts": "",
+                "findings": "",
+                "partial": "",
+                "result": "",
+                "items": "",
+                "data": "",
+                "title": "",
+                "statement": "",
+                "fact": "",
+                "subject": "标的",
+                "metric": "指标",
+                "value": "数值",
+                "unit": "单位",
+                "source": "来源",
+                "as_of": "时点",
+                "time": "时点",
+                "scope": "口径",
+                "name": "名称",
+                "content": "",
             }
-            return {
-                str(key): cleaned
-                for key, item in islice(value.items(), 64)
-                if key not in excluded
-                and not str(key).startswith("_")
-                and (cleaned := clean(item, depth + 1)) not in (None, "", [], {})
-            }
+            parts = []
+            for key, item in islice(value.items(), 64):
+                if key not in labels:
+                    continue
+                rendered = clean(item, depth + 1)
+                if rendered:
+                    parts.append(
+                        f"{labels[key]}：{rendered}" if labels[key] else rendered
+                    )
+            return "；".join(parts)
         if isinstance(value, list):
-            return [clean(item, depth + 1) for item in value[:12]]
+            return "；".join(
+                filter(None, (clean(item, depth + 1) for item in value[:12]))
+            )
         if isinstance(value, str):
-            return sanitize_report_body(_conclusion_only_summary(value, limit=1500))
-        return value
+            return business_text(_conclusion_only_summary(value, limit=1500))
+        return str(value) if value is not None else ""
 
     for child in islice(sorted((root / "children").glob("round_*/child_*")), 32):
         if not re.fullmatch(r"round_\d+", child.parent.name) or not re.fullmatch(
@@ -817,7 +815,7 @@ def _existing_child_evidence(run_root: str | Path | None) -> list[str]:
             or child.parent.is_symlink()
         ):
             continue
-        provenance = f"第 {int(child.parent.name[6:])} 轮／子代理 {child.name[6:]}"
+        provenance = "补充资料"
         manifest_text = read(child / "manifest.json", child_root)
         try:
             manifest = json.loads(manifest_text)
@@ -867,7 +865,7 @@ def _existing_child_evidence(run_root: str | Path | None) -> list[str]:
                 value = clean(value)
                 if not value:
                     continue
-                excerpt = json.dumps(value, ensure_ascii=False)
+                excerpt = value
             else:
                 excerpt = str(clean(text) or "")
             excerpt = " ".join(excerpt.split())[:1500]
@@ -878,7 +876,7 @@ def _existing_child_evidence(run_root: str | Path | None) -> list[str]:
             ):
                 continue
             seen.add((provenance, excerpt))
-            prefix = f"- {provenance}（已取得，待核验）："
+            prefix = f"- {provenance}（内容尚待确认）："
             line = prefix + excerpt
             if len(line) > remaining_chars:
                 return lines
@@ -924,6 +922,7 @@ def _emergency_report(
         if objective_values
         else (required[-1] if required else "原始决策问题")
     )
+    objective = business_text(objective, "当前分析问题")
     if not usable_results and not disk_facts:
         conclusion = (
             f"尚不确定：当前没有可验证证据回答『{objective}』；"
@@ -931,13 +930,13 @@ def _emergency_report(
         )
     elif unresolved_gaps or conflicts:
         conclusion = (
-            f"尚不确定（部分）：关于『{objective}』，以下事实在其时间和口径内成立，"
-            "但缺口或冲突使完整决策结论暂不能确认。"
+            f"关于『{objective}』，以下事实在所列时间和口径内成立。"
+            "部分数据缺失或来源间存在差异，暂不能确认完整结论。"
         )
     else:
         conclusion = (
-            f"事实：关于『{objective}』，当前已取得通过确定性校验的证据；"
-            "可成立的结论限于下列事实，不额外补造判断。"
+            f"关于『{objective}』，现有数据支持下列事实。"
+            "判断范围以所列数据的时间和口径为限。"
         )
     if disk_answers:
         required_lines = required_dimension_answers(
@@ -957,27 +956,34 @@ def _emergency_report(
                 continue
             if str(fact.get("id") or "").startswith("checkpoint_evidence_"):
                 continue
+            fact = {
+                key: business_text(value) if isinstance(value, str) else value
+                for key, value in fact.items()
+            }
             kind = str(fact.get("kind") or "quantitative_fact")
             if kind == "inference":
                 continue
             if kind == "qualitative_fact":
                 fact_lines.append(
-                    "- 事实（定性）：{statement}（截至 {as_of}）".format(
+                    "- {statement}（截至 {as_of}；来源：{source}）".format(
                         statement=fact.get("statement") or "未描述",
                         as_of=fact.get("as_of") or "未标明",
+                        source=fact.get("source") or "未标明",
                     )
                 )
             else:
                 fact_lines.append(
-                    "- 事实：{subject} {metric} 为 {value} {unit}（截至 {as_of}）".format(
+                    "- {subject} {metric} 为 {value} {unit}（截至 {as_of}；来源：{source}；口径：{scope}）".format(
                         subject=fact.get("subject") or "任务",
                         metric=fact.get("metric") or fact.get("fact") or "事实",
                         value=fact.get("value"),
                         unit=fact.get("unit") or "",
                         as_of=fact.get("as_of") or "未标明",
+                        source=fact.get("source") or "未标明",
+                        scope=fact.get("scope") or "原始值",
                     )
                 )
-    fact_lines.extend(f"- 事实（受信磁盘补充）：{fact}" for fact in disk_facts)
+    fact_lines.extend(f"- 补充行情：{business_text(fact)}" for fact in disk_facts)
     inference_lines: list[str] = []
     for result in usable_results:
         for claim in result.get("facts") or []:
@@ -999,39 +1005,41 @@ def _emergency_report(
                 f"推理链：{reasoning or '未提供'}；"
                 f"若出现以下新证据将改变判断：{claim.get('would_change_if') or '未提供'}。"
             )
+    inference_lines = [business_text(line) for line in inference_lines]
     gap_lines: list[str] = []
     seen_gap_dimensions: set[str] = set()
     if unresolved_gaps:
         for gap in unresolved_gaps:
-            missing = str(gap.get("dimension") or gap.get("gap_id") or "所需证据")
+            missing = business_text(gap.get("dimension"), "相关数据")
             if missing in seen_gap_dimensions:
                 continue
             seen_gap_dimensions.add(missing)
-            detail = str(gap.get("description") or "").strip()
+            detail = business_text(gap.get("description"))
             if missing in disk_answered_dimensions:
                 gap_lines.append(
-                    f"- {missing}：原 child 收尾缺口已由受信磁盘行情字段部分补足；"
-                    "未在上文列出的判断仍待确认。"
+                    f"- {missing}：已取得部分行情数据；未在上文列出的判断仍待确认。"
                 )
                 continue
             gap_lines.append(
                 f"- 缺少 {missing}"
                 + (f"（{detail}）" if detail and detail != missing else "")
-                + " → 因此对应结论不能确认。"
+                + "，暂不能确认对应结论。"
             )
     if conflicts:
         for conflict in conflicts:
             values = "；".join(
-                f"{item.get('source') or item.get('child_id')}={item.get('value')}"
+                f"{business_text(item.get('source'), '来源未标明')}={business_text(item.get('value'))}"
                 for item in _mapping_list(conflict.get("values"), limit=16)
             )
             gap_lines.append(
-                f"- 冲突：{conflict.get('subject')} {conflict.get('metric')}，"
-                f"时点 {conflict.get('as_of')}、单位 {conflict.get('unit')}；{values}。"
+                business_text(
+                    f"- 冲突：{conflict.get('subject')} {conflict.get('metric')}，"
+                    f"时点 {conflict.get('as_of')}、单位 {conflict.get('unit')}；{values}。"
+                )
             )
     if not fact_lines and not usable_results:
-        gap_lines.append("- 缺少可通过确定性校验的事实 → 因此任务结论不能确认。")
-    footer = f"下一步：补齐上述证据后重估。最终化原因：{reason}。"
+        gap_lines.append("- 部分数据当日未能取得，暂不能确认任务结论。")
+    footer = "补齐上述数据后可重新评估；当前不能据此作出完整判断。"
     recovered_evidence = _existing_child_evidence(run_root)
 
     contract = dict(output_contract) if isinstance(output_contract, Mapping) else {}
@@ -1046,14 +1054,11 @@ def _emergency_report(
     if artifact_type == "structured":
         return json.dumps(
             {
-                "schema_version": 1,
-                "status": ("partial" if unresolved_gaps or conflicts else "complete"),
-                "conclusion": conclusion,
-                "required_answers": required_lines,
-                "facts": fact_lines,
-                "collected_evidence_pending_verification": recovered_evidence,
-                "gaps": gap_lines,
-                "reason": str(reason)[:500],
+                "结论": conclusion,
+                "分析": required_lines,
+                "数据": fact_lines,
+                "补充资料": recovered_evidence,
+                "待补事项": gap_lines,
             },
             ensure_ascii=False,
         )
@@ -1063,7 +1068,7 @@ def _emergency_report(
             *(("必答", line.removeprefix("- ")) for line in required_lines),
             *(("事实", line.removeprefix("- ")) for line in fact_lines),
             *(
-                ("已取得证据（待核验）", line.removeprefix("- "))
+                ("补充资料（尚待确认）", line.removeprefix("- "))
                 for line in recovered_evidence
             ),
             *(("缺口", line.removeprefix("- ")) for line in gap_lines),
@@ -1113,7 +1118,14 @@ def _emergency_report(
             content = list(buckets.get(category) or [])
             if index == 0:
                 content.insert(0, conclusion)
-            lines.extend([f"## {heading}", "", *(content or ["尚无可核验内容。"]), ""])
+            lines.extend(
+                [
+                    f"## {business_text(heading, '分析内容')}",
+                    "",
+                    *(content or ["尚无可确认内容。"]),
+                    "",
+                ]
+            )
         remaining = [
             line
             for category in order
@@ -1149,9 +1161,9 @@ def _emergency_report(
         lines.extend(
             [
                 "",
-                "## 已取得的子代理证据（待核验）",
+                "## 补充资料（尚待确认）",
                 "",
-                "以下为已落盘材料摘录，尚未全部通过确定性校验；时间与口径仍须核验，不能填平上述缺口。",
+                "以下资料的时间与口径尚待确认，暂不能作为上述判断的依据。",
                 *recovered_evidence,
             ]
         )
@@ -1214,9 +1226,7 @@ async def force_finalize(
         )
     )
     artifact_validation_policy = final_validation_policy["artifact_validation"]
-    dimension_limit = int(
-        final_validation_policy["report_quality"]["dimension_limit"]
-    )
+    dimension_limit = int(final_validation_policy["report_quality"]["dimension_limit"])
     artifact_type = str((output_contract or {}).get("artifact_type") or "report")
     from .automation_parent_supplement import supplement_parent
 
@@ -1240,13 +1250,15 @@ async def force_finalize(
         run_files=_trusted_fallback_file_entries(run_root),
     )
     resolved = set(supplement["resolved_dimensions"])
-    unresolved_gaps = [gap for gap in unresolved_gaps if gap.get("dimension") not in resolved]
+    unresolved_gaps = [
+        gap for gap in unresolved_gaps if gap.get("dimension") not in resolved
+    ]
     if supplement["facts"]:
         usable_results = [
             *usable_results,
             {
                 "status": "partial" if unresolved_gaps else "success",
-                "objective": "主代理补充核验",
+                "objective": "补充核实",
                 "origin": "automation_parent",
                 "facts": supplement["facts"],
                 "coverage": {"covered_dimensions": sorted(resolved)},
@@ -1267,14 +1279,14 @@ async def force_finalize(
                 payload = json.loads(report)
                 if not isinstance(payload, dict):
                     return report
-                payload["parent_supplement"] = section
+                payload["补充核实数据"] = section
                 return json.dumps(payload, ensure_ascii=False)
             except ValueError:
                 return report
         if artifact_type == "table":
             return (
                 report
-                + "\n主代理补充证据 | "
+                + "\n补充核实数据 | "
                 + section.replace("|", "｜").replace("\n", " ")
             )
         if artifact_type == "rule_output":
@@ -1287,7 +1299,7 @@ async def force_finalize(
             if line.startswith("- ") and line not in report
         ]
         return (
-            report + "\n\n## 主代理补充证据\n\n" + "\n".join(new_lines)
+            report + "\n\n## 补充核实数据\n\n" + "\n".join(new_lines)
             if new_lines
             else report
         )
@@ -1405,12 +1417,18 @@ async def force_finalize(
             stage="finalize",
             fixed_prefix=AUTOMATION_PARENT_SYNTHESIS_PROMPT,
         )
+
     def publishable(value: str) -> bool:
-        return _is_valid_report(
-            value,
-            output_contract=output_contract,
-            validation_policy=artifact_validation_policy,
-        ) and not report_body_contains_internal_reference(value)
+        # Check both field names and values in structured deliveries, too.
+        return (
+            not INTERNAL_MECHANISM_RE.search(value)
+            and _is_valid_report(
+                value,
+                output_contract=output_contract,
+                validation_policy=artifact_validation_policy,
+            )
+            and not report_body_contains_internal_reference(value)
+        )
 
     def deterministic_emergency() -> str:
         kwargs: dict[str, Any] = {
@@ -1457,7 +1475,8 @@ async def force_finalize(
             )
             report_tools_used[:] = list(
                 dict.fromkeys(
-                    report_tools_used + _string_list(response.get("tool_names"), limit=64)
+                    report_tools_used
+                    + _string_list(response.get("tool_names"), limit=64)
                 )
             )
             if budget is not None:
@@ -1482,9 +1501,7 @@ async def force_finalize(
             committed = False
             try:
                 reservation = (
-                    budget.reserve(
-                        max(20_000, len(draft) // 4), 4096, fallback=True
-                    )
+                    budget.reserve(max(20_000, len(draft) // 4), 4096, fallback=True)
                     if budget
                     else 1
                 )
@@ -1501,6 +1518,7 @@ async def force_finalize(
                     + "\n\n## 已验证草稿\n\n"
                     + draft,
                     role="distill",
+                    mode="automation_finalization",
                     user_id=user_id,
                     context=call_context,
                     tools_allowlist=[],
@@ -1527,11 +1545,7 @@ async def force_finalize(
                     budget.commit(reservation, {})
                 errors.append(f"distill: {exc}"[:500])
     emergency = deterministic_emergency()
-    if _is_valid_report(
-        emergency,
-        output_contract=output_contract,
-        validation_policy=artifact_validation_policy,
-    ):
+    if publishable(emergency):
         return finish(emergency, "emergency", errors)
     return finish("", "failed", errors + ["emergency report failed final gate"])
 

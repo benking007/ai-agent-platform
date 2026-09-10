@@ -8,27 +8,17 @@ import {
   userApi,
 } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
+import {
+  FILE_ROLES,
+  normalizeItems,
+  roleDescKey,
+  roleLabelKey,
+} from '../lib/agentsFilesAdmin.js';
 import '../styles/admin.css';
-
-const FILE_ROLES = ['invest', 'creator', 'executor', 'summarize'];
 
 function readStoredRole() {
   const user = readCachedUser();
   return user.role === 'admin' || user.role === 'user' ? user.role : null;
-}
-
-function normalizeItems(payload) {
-  if (!Array.isArray(payload?.items)) throw new Error('Agent 约束文件列表响应格式无效');
-  const byRole = new Map(payload.items.map((item) => [item.role, item]));
-  return FILE_ROLES.map((role) => {
-    const item = byRole.get(role) || {};
-    return {
-      role,
-      file: String(item.file || `AGENTS.${role}.md`),
-      exists: Boolean(item.exists),
-      content: typeof item.content === 'string' ? item.content : null,
-    };
-  });
 }
 
 function FileStatus({ exists }) {
@@ -193,18 +183,23 @@ export default function AgentsFilesAdmin() {
                   <div className="admin-state">{t('admin.agentsFilesLoading')}</div>
                 ) : (
                   <div className="agents-files-list">
-                    {items.map((item) => (
-                      <button
-                        type="button"
-                        key={item.role}
-                        className={`agents-file-card${item.role === selectedRole ? ' is-active' : ''}`}
-                        onClick={() => selectFile(item.role)}
-                      >
-                        <span className="agents-file-card-title">{item.role}</span>
-                        <code>{item.file}</code>
-                        <FileStatus exists={item.exists} />
-                      </button>
-                    ))}
+                    {items.map((item) => {
+                      const labelKey = roleLabelKey(item.role);
+                      return (
+                        <button
+                          type="button"
+                          key={item.role}
+                          className={`agents-file-card${item.role === selectedRole ? ' is-active' : ''}`}
+                          onClick={() => selectFile(item.role)}
+                        >
+                          <span className="agents-file-card-title">
+                            {labelKey ? t(labelKey) : item.role}
+                          </span>
+                          <code>{item.file}</code>
+                          <FileStatus exists={item.exists} />
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </section>
@@ -216,6 +211,9 @@ export default function AgentsFilesAdmin() {
                       <div>
                         <p className="admin-kicker">{selected.file}</p>
                         <h2>{t('admin.editAgentFile')}</h2>
+                        {roleDescKey(selected.role) && (
+                          <p className="page-sub">{t(roleDescKey(selected.role))}</p>
+                        )}
                       </div>
                       <div className="agents-editor-meta">
                         <FileStatus exists={selected.exists} />

@@ -454,7 +454,7 @@ class ParentSupplementTests(unittest.TestCase):
         self.handler.assert_awaited_once()
         self.assertEqual(result["supplement_tools"], ["agim_now"])
         self.assertEqual(result["method"], "emergency")
-        self.assertIn("主代理补充证据", result["report"])
+        self.assertIn("补充核实数据", result["report"])
         self.assertIn("42 元", result["report"])
         self.assertEqual(
             [gap["dimension"] for gap in result["unresolved_gaps"]], ["news"]
@@ -496,7 +496,7 @@ class ParentSupplementTests(unittest.TestCase):
                 result = self.finalize(invoke=invoke)
                 self.assertEqual(result["method"], method)
                 self.assertEqual(result["supplement_tools"], ["agim_now"])
-                self.assertIn("主代理补充证据", result["report"])
+                self.assertIn("补充核实数据", result["report"])
                 self.assertIn("42 元", result["report"])
 
     def test_parent_skips_when_final_time_reserve_would_be_borrowed(self):
@@ -507,7 +507,7 @@ class ParentSupplementTests(unittest.TestCase):
     def test_parent_conflicts_remain_blocking(self):
         result = self.finalize(conflicts=[{"subject": "price", "metric": "price"}])
         self.assertEqual(len(result["unresolved_gaps"]), 2)
-        self.assertIn("主代理补充证据", result["report"])
+        self.assertIn("补充核实数据", result["report"])
 
     def test_unverified_parent_claim_keeps_gaps_and_audits_raw_evidence(self):
         self.fact_value = 999
@@ -519,7 +519,7 @@ class ParentSupplementTests(unittest.TestCase):
             result["parent_supplement"]["diagnostic"]["rejected_fact_count"], 1
         )
         self.assertIn("42", result["parent_supplement"]["evidence"][0]["preview"])
-        self.assertIn("待核验", result["report"])
+        self.assertIn("尚待确认", result["report"])
         self.assertNotIn("999", result["report"])
 
     def test_parent_runtime_exhausted_allowance_returns_candidates_with_reason(self):
@@ -688,7 +688,7 @@ class ParentSupplementTests(unittest.TestCase):
         self.assertEqual(len(result["orchestration"]["rounds"]), 1)
         self.handler.assert_awaited_once()
         self.assertIn("42 元", result["answer"])
-        self.assertIn("主代理补充证据", result["answer"])
+        self.assertIn("补充核实数据", result["answer"])
         self.assertEqual(
             result["orchestration"]["finalization_supplement_tools"], ["read_run_file"]
         )
@@ -928,7 +928,7 @@ class ParentSupplementTests(unittest.TestCase):
         ):
             result = self.finalize(invoke=invoke)
         self.assertEqual(result["method"], "distill")
-        self.assertEqual(result["report"].count("## 主代理补充证据"), 1)
+        self.assertEqual(result["report"].count("## 补充核实数据"), 1)
         self.assertNotIn(fixture["old_section"], calls[0][1])
         args = fixture["quality_args"]
         before = evaluate_report_quality(baseline, **args)
