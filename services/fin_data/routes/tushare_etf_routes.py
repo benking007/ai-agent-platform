@@ -105,6 +105,52 @@ def _local_etf_basic(
             conn.close()
 
 
+def _query_etf_daily_mirror(
+    ts_code: str | None,
+    trade_date: str | None,
+    start_date: str | None,
+    end_date: str | None,
+    selected: list[str],
+    limit: int,
+) -> list[dict] | None:
+    """Read the legacy ``etf_daily`` table via the route-level connection.
+
+    ``read_local_rows`` uses ``core.db_connection.get_connection`` (and may
+    target canonical tables). Tests and some runtimes patch *this* module's
+    ``get_connection``; a miss/error on the unified reader must still honor
+    the local mirror before falling through to Tushare.
+    """
+    where: list[str] = []
+    params: list[object] = []
+    if ts_code:
+        where.append("ts_code = %s")
+        params.append(ts_code)
+    if trade_date:
+        where.append("trade_date = %s")
+        params.append(trade_date)
+    if start_date:
+        where.append("trade_date >= %s")
+        params.append(start_date)
+    if end_date:
+        where.append("trade_date <= %s")
+        params.append(end_date)
+    where_sql = " AND ".join(where) if where else "1=1"
+    sql = (
+        f"SELECT {', '.join(selected)} FROM etf_daily WHERE {where_sql} "
+        "ORDER BY trade_date DESC, ts_code LIMIT %s"
+    )
+    conn = None
+    try:
+        conn = get_connection()
+        rows = conn.execute(sql, params + [limit]).fetchall()
+        return _df_to_records([dict(row) for row in rows])
+    except Exception:  # noqa: BLE001 - missing mirror table must fall through
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def _local_etf_daily(
     ts_code: str | None,
     trade_date: str | None,
@@ -120,9 +166,10 @@ def _local_etf_daily(
     if selected is None:
         return None
 
-    from data_mirror._read_source import read_local_rows
-
+    rows: list[dict] | None = None
     try:
+        from data_mirror._read_source import read_local_rows
+
         rows = read_local_rows(
             "etf_daily",
             path="routes.tushare.etf.daily",
@@ -132,8 +179,17 @@ def _local_etf_daily(
             limit=limit,
             descending=True,
         )
-    except Exception:  # noqa: BLE001 - missing table must fall through
-        return None
+    except Exception:  # noqa: BLE001 - missing table / wrong connection
+        rows = None
+    if not rows:
+        rows = _query_etf_daily_mirror(
+            ts_code,
+            trade_date,
+            start_date,
+            end_date,
+            selected,
+            limit,
+        )
     if not rows:
         return rows
     if selected == list(_LOCAL_ETF_DAILY_COLUMNS):
