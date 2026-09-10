@@ -167,9 +167,6 @@ export default function ShareDialog({
                 <button type="button" className="btn-ghost" onClick={allSelected ? clearSelection : selectAll}>
                   {allSelected ? t('chat.share.clearSelection') : t('chat.share.selectAll')}
                 </button>
-                <button type="button" className="btn-ghost" onClick={clearSelection}>
-                  {t('chat.share.clearSelection')}
-                </button>
                 <button
                   type="button"
                   className="btn-primary"

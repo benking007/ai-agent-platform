@@ -6,10 +6,12 @@ import { dictionaries } from './i18n.js';
 import {
   FAIL_CODES,
   FAIL_CODE_LABELS,
+  TOOL_SUGGESTIONS,
   buildBadcaseListQuery,
   failCodeLabel,
   normalizeBadcases,
   rawQueryPreview,
+  stageLabel,
 } from './badcaseAdmin.js';
 
 describe('badcase admin helpers', () => {
@@ -22,6 +24,10 @@ describe('badcase admin helpers', () => {
       'upstream_reject',
       'empty_result',
       'policy_blocked',
+      'tool_exception',
+      'upstream_unreachable',
+      'upstream_timeout',
+      'upstream_http_error',
     ]);
     assert.equal(failCodeLabel('intent_unknown'), '意图不明');
     assert.equal(failCodeLabel('field_unsupported'), '字段不支持');
@@ -30,9 +36,22 @@ describe('badcase admin helpers', () => {
     assert.equal(failCodeLabel('upstream_reject'), '上游拒绝');
     assert.equal(failCodeLabel('empty_result'), '空结果');
     assert.equal(failCodeLabel('policy_blocked'), '策略拦截');
+    assert.equal(failCodeLabel('tool_exception'), '工具异常');
+    assert.equal(failCodeLabel('upstream_unreachable'), '上游不可达');
+    assert.equal(failCodeLabel('upstream_timeout'), '上游超时');
+    assert.equal(failCodeLabel('upstream_http_error'), '上游 HTTP 错误');
     assert.equal(failCodeLabel('unknown_code'), 'unknown_code');
     assert.equal(failCodeLabel(''), '—');
     FAIL_CODES.forEach((code) => assert.equal(typeof FAIL_CODE_LABELS[code], 'string'));
+  });
+
+  it('maps extended stages and keeps tool suggestions available', () => {
+    assert.equal(stageLabel('tool_call'), '工具调用');
+    assert.equal(stageLabel('upstream_io'), '上游 I/O');
+    assert.equal(stageLabel('translate'), 'translate');
+    assert.equal(stageLabel(''), '—');
+    assert.ok(TOOL_SUGGESTIONS.includes('stock_screen'));
+    assert.ok(TOOL_SUGGESTIONS.length >= 1);
   });
 
   it('builds list query params without empty filters', () => {
@@ -49,6 +68,7 @@ describe('badcase admin helpers', () => {
       'reviewed=false&fail_code=empty_result&from=2026-09-01&to=2026-09-09&limit=20&offset=40',
     );
     assert.equal(buildBadcaseListQuery({ reviewed: 'true', limit: 20, offset: 0 }), 'reviewed=true&limit=20&offset=0');
+    assert.equal(buildBadcaseListQuery({ tool: 'stock_screen' }), 'tool=stock_screen');
   });
 
   it('normalizes list payload and Unicode-safe query preview', () => {
@@ -58,10 +78,11 @@ describe('badcase admin helpers', () => {
         created_at: '2026-09-09T12:00:00+08:00',
         user_id: 3,
         surface: 'chat',
+        tool: 'stock_screen',
         raw_query: '找出市值小于50亿且连续涨停的股票',
-        stage: 'translate',
-        fail_code: 'composite_untranslatable',
-        reason: '无法转译',
+        stage: 'tool_call',
+        fail_code: 'tool_exception',
+        reason: '工具调用失败',
         reviewed: 0,
         review_note: '',
       }],
@@ -69,7 +90,14 @@ describe('badcase admin helpers', () => {
     });
     assert.equal(parsed.total, 12);
     assert.equal(parsed.items[0].reviewed, false);
-    assert.equal(parsed.items[0].fail_code, 'composite_untranslatable');
+    assert.equal(parsed.items[0].fail_code, 'tool_exception');
+    assert.equal(parsed.items[0].tool, 'stock_screen');
+    assert.equal(parsed.items[0].stage, 'tool_call');
+    const noTool = normalizeBadcases({
+      items: [{ id: 8, created_at: '2026-09-09T12:00:00+08:00', tool: null }],
+      total: 1,
+    });
+    assert.equal(noTool.items[0].tool, null);
     assert.throws(
       () => normalizeBadcases({}, (key) => `translated:${key}`),
       /translated:admin\.badcasesResponseInvalid/,
@@ -96,6 +124,7 @@ describe('badcase admin API and page wiring', () => {
       await screenBadcasesApi.list({
         reviewed: false,
         fail_code: 'policy_blocked',
+        tool: 'stock_screen',
         from: '2026-09-01',
         to: '2026-09-09',
         limit: 20,
@@ -108,7 +137,7 @@ describe('badcase admin API and page wiring', () => {
     }
     assert.equal(
       requests[0].url,
-      '/api/admin/screen-badcases?reviewed=false&fail_code=policy_blocked&from=2026-09-01&to=2026-09-09&limit=20&offset=20',
+      '/api/admin/screen-badcases?reviewed=false&fail_code=policy_blocked&tool=stock_screen&from=2026-09-01&to=2026-09-09&limit=20&offset=20',
     );
     assert.equal(requests[0].options.headers.Authorization, 'Bearer admin-token');
     assert.equal(requests[1].url, '/api/admin/screen-badcases/id%2F12/review');
@@ -131,6 +160,7 @@ describe('badcase admin API and page wiring', () => {
       'admin.badcasesTime',
       'admin.badcasesSurface',
       'admin.badcasesStage',
+      'admin.badcasesTool',
       'admin.badcasesFailCode',
       'admin.badcasesQuery',
       'admin.badcasesReason',
@@ -138,12 +168,17 @@ describe('badcase admin API and page wiring', () => {
       'admin.badcasesMarkReview',
     ]) assert.match(page, new RegExp(key.replace('.', '\\.')));
     assert.match(page, /admin\.badcasesReviewedAll/);
+    assert.match(page, /admin\.badcasesToolPlaceholder/);
     assert.match(page, /admin\.badcasesFrom/);
     assert.match(page, /admin\.badcasesTo/);
     assert.match(page, /admin\.badcasesPrev/);
     assert.match(page, /admin\.badcasesNext/);
     assert.match(page, /rawQueryPreview/);
     assert.match(page, /FAIL_CODES\.map/);
+    assert.match(page, /TOOL_SUGGESTIONS\.map/);
+    assert.match(page, /list="badcase-tool-options"/);
+    assert.match(page, /item\.tool/);
+    assert.match(page, /stageLabel\(/);
   });
 
   it('keeps screening-review copy paired in Chinese and English', () => {

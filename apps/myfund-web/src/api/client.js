@@ -623,11 +623,12 @@ export const adminUsersApi = {
 
 // 条件选股 badcase 复盘；列表与标记复盘均由后端校验 admin 权限。
 export const screenBadcasesApi = {
-  list: ({ reviewed, fail_code, from, to, limit, offset } = {}) => {
+  list: ({ reviewed, fail_code, from, to, tool, limit, offset } = {}) => {
     const params = new URLSearchParams();
     if (reviewed === true || reviewed === false) params.set('reviewed', String(reviewed));
     else if (reviewed === 'true' || reviewed === 'false') params.set('reviewed', reviewed);
     if (fail_code) params.set('fail_code', String(fail_code));
+    if (tool) params.set('tool', String(tool));
     if (from) params.set('from', String(from));
     if (to) params.set('to', String(to));
     if (limit != null) params.set('limit', String(limit));

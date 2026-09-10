@@ -24,6 +24,7 @@ def get_screen_badcases(
     _admin: AdminUser,
     reviewed: Annotated[bool | None, Query()] = None,
     fail_code: Annotated[str | None, Query(max_length=48)] = None,
+    tool: Annotated[str | None, Query(max_length=64)] = None,
     from_dt: Annotated[datetime | None, Query(alias="from")] = None,
     to_dt: Annotated[datetime | None, Query(alias="to")] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 50,
@@ -32,6 +33,7 @@ def get_screen_badcases(
     return list_screen_badcases(
         reviewed=reviewed,
         fail_code=fail_code,
+        tool=tool,
         from_dt=from_dt,
         to_dt=to_dt,
         limit=limit,

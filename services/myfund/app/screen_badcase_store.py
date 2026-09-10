@@ -1,9 +1,11 @@
-"""Persistence helpers for condition-screening bad cases."""
+"""Persistence helpers for screening and harness bad cases."""
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 from datetime import datetime, timezone
 
 from .db import get_conn
@@ -12,6 +14,9 @@ logger = logging.getLogger(__name__)
 
 _SURFACES = frozenset({"chat", "automation"})
 _MAX_LIST_LIMIT = 500
+_HARNESS_DEDUP_SECONDS = 60.0
+_HARNESS_DEDUP_LOCK = threading.Lock()
+_HARNESS_DEDUP_SEEN: dict[tuple[str, str, str], float] = {}
 
 
 def _payload_text(value: object) -> str | None:
@@ -41,6 +46,7 @@ def _row_dict(row) -> dict:
     return {
         "id": int(row["id"]),
         "created_at": str(row["created_at"] or ""),
+        "tool": None if row["tool"] is None else str(row["tool"]),
         "user_id": None if row["user_id"] is None else int(row["user_id"]),
         "surface": str(row["surface"] or ""),
         "trace_id": str(row["trace_id"] or ""),
@@ -68,6 +74,7 @@ def insert_screen_badcase(
     reason: str,
     parsed_contract: object = None,
     upstream_response: object = None,
+    tool: str | None = None,
 ) -> int | None:
     """Insert a bad case, degrading silently when persistence is unavailable."""
     try:
@@ -77,10 +84,11 @@ def insert_screen_badcase(
         with get_conn() as conn:
             cursor = conn.execute(
                 "INSERT INTO screen_badcase "
-                "(user_id, surface, trace_id, task_id, raw_query, stage, fail_code, "
-                "reason, parsed_contract, upstream_response) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "(tool, user_id, surface, trace_id, task_id, raw_query, stage, "
+                "fail_code, reason, parsed_contract, upstream_response) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
+                    str(tool or "").strip()[:64] or None,
                     _optional_int(user_id),
                     normalized_surface,
                     str(trace_id or "").strip()[:64] or None,
@@ -99,10 +107,64 @@ def insert_screen_badcase(
         return None
 
 
+def record_harness_badcase(
+    tool: str,
+    stage: str,
+    fail_code: str,
+    reason: str,
+    *,
+    surface: str | None = None,
+    trace_id: str | None = None,
+    task_id: int | str | None = None,
+    user_id: int | str | None = None,
+    tool_input: object = None,
+    upstream_response: object = None,
+) -> int | None:
+    """Best-effort harness telemetry with a 60-second trace/tool/code dedupe."""
+    try:
+        normalized_tool = str(tool or "").strip()[:64]
+        normalized_trace = str(trace_id or "").strip()[:64]
+        normalized_fail_code = str(fail_code or "").strip()[:48]
+        dedupe_key = (normalized_trace, normalized_tool, normalized_fail_code)
+        now = time.monotonic()
+        with _HARNESS_DEDUP_LOCK:
+            stale_before = now - _HARNESS_DEDUP_SECONDS
+            stale_keys = [
+                key for key, recorded_at in _HARNESS_DEDUP_SEEN.items()
+                if recorded_at <= stale_before
+            ]
+            for key in stale_keys:
+                _HARNESS_DEDUP_SEEN.pop(key, None)
+            if dedupe_key in _HARNESS_DEDUP_SEEN:
+                return None
+
+            tool_input_text = _payload_text(tool_input) or ""
+            badcase_id = insert_screen_badcase(
+                tool=normalized_tool or None,
+                user_id=user_id,
+                surface=str(surface or ""),
+                trace_id=normalized_trace or None,
+                task_id=task_id,
+                raw_query=tool_input_text,
+                stage=stage,
+                fail_code=normalized_fail_code,
+                reason=reason,
+                parsed_contract=tool_input,
+                upstream_response=upstream_response,
+            )
+            if badcase_id is not None:
+                _HARNESS_DEDUP_SEEN[dedupe_key] = now
+            return badcase_id
+    except Exception:  # telemetry must never break the agent path
+        logger.warning("harness badcase recording failed", exc_info=True)
+        return None
+
+
 def list_screen_badcases(
     *,
     reviewed: bool | None = None,
     fail_code: str | None = None,
+    tool: str | None = None,
     from_dt: datetime | str | None = None,
     to_dt: datetime | str | None = None,
     limit: int = 50,
@@ -118,6 +180,10 @@ def list_screen_badcases(
     if normalized_fail_code:
         where.append("fail_code = ?")
         params.append(normalized_fail_code)
+    normalized_tool = str(tool or "").strip()
+    if normalized_tool:
+        where.append("tool = ?")
+        params.append(normalized_tool)
     if from_dt is not None:
         where.append("created_at >= ?")
         params.append(_normalize_datetime(from_dt))

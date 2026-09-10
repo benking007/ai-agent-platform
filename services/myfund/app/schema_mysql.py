@@ -510,27 +510,33 @@ CREATE TABLE IF NOT EXISTS automation_task_feedback (
 CREATE TABLE IF NOT EXISTS screen_badcase (
     id                BIGINT NOT NULL AUTO_INCREMENT,
     created_at        DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    tool              VARCHAR(64) NULL,
     user_id           INT NULL,
     surface           VARCHAR(32) NOT NULL CHECK (surface IN ('chat', 'automation')),
     trace_id          VARCHAR(64) NULL,
     task_id           BIGINT NULL,
     raw_query         TEXT NOT NULL,
-    stage             VARCHAR(32) NOT NULL CHECK (stage IN (
-                          'intent_parse','executor_route','upstream_reject','empty_result'
-                      )),
-    fail_code         VARCHAR(48) NOT NULL CHECK (fail_code IN (
-                          'intent_unknown','field_unsupported','value_out_of_range',
-                          'composite_untranslatable','upstream_reject','empty_result',
-                          'policy_blocked'
-                      )),
+    stage             VARCHAR(32) NOT NULL,
+    fail_code         VARCHAR(48) NOT NULL,
     reason            VARCHAR(512) NOT NULL,
     parsed_contract   TEXT NULL,
     upstream_response TEXT NULL,
     reviewed          TINYINT(1) NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1)),
     review_note       VARCHAR(1024) NULL,
     PRIMARY KEY (id),
+    CONSTRAINT chk_screen_badcase_stage CHECK (stage IN (
+        'intent_parse','executor_route','upstream_reject','empty_result',
+        'tool_call','upstream_io'
+    )),
+    CONSTRAINT chk_screen_badcase_fail_code CHECK (fail_code IN (
+        'intent_unknown','field_unsupported','value_out_of_range',
+        'composite_untranslatable','upstream_reject','empty_result',
+        'policy_blocked','tool_exception','upstream_unreachable',
+        'upstream_timeout','upstream_http_error'
+    )),
     KEY idx_screen_badcase_fail_code (fail_code),
-    KEY idx_screen_badcase_reviewed_created (reviewed, created_at)
+    KEY idx_screen_badcase_reviewed_created (reviewed, created_at),
+    KEY idx_screen_badcase_tool_created (tool, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS strategy_evaluation (

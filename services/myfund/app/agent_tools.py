@@ -128,7 +128,7 @@ from .memory import resolve_user_id, search_user_memory, upsert_user_memory
 from .proxy import _proxy_get
 from .run_workspace import read_child_result as _read_child_workspace_result
 from .run_workspace import read_run_file as _read_run_workspace_file
-from .screen_badcase_store import insert_screen_badcase
+from .screen_badcase_store import insert_screen_badcase, record_harness_badcase
 from .snapshot import (
     assert_snapshot_readable,
     format_snapshot_for_agent,
@@ -405,7 +405,77 @@ def _exc_text(exc: BaseException) -> str:
 async def _fin_get(path: str, params: dict) -> Any:
     cleaned = {k: v for k, v in params.items() if v is not None and v != ""}
     # Agent runtime / invoke_tool 统一在外层执行 120s 超时；此处禁用 httpx 内层超时。
-    return await _proxy_get(path, cleaned, timeout=None)
+    try:
+        return await _proxy_get(path, cleaned, timeout=None)
+    except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
+        _record_fin_get_badcase(
+            path,
+            cleaned,
+            exc,
+            fail_code="upstream_timeout",
+        )
+        raise
+    except HTTPException as exc:
+        detail = _exc_text(exc)
+        fail_code = (
+            "upstream_unreachable" if "不可达" in detail else "upstream_http_error"
+        )
+        _record_fin_get_badcase(path, cleaned, exc, fail_code=fail_code)
+        raise
+    except httpx.HTTPError as exc:
+        fail_code = (
+            "upstream_http_error"
+            if isinstance(exc, httpx.HTTPStatusError)
+            else "upstream_unreachable"
+        )
+        _record_fin_get_badcase(path, cleaned, exc, fail_code=fail_code)
+        raise
+
+
+def _record_fin_get_badcase(
+    path: str,
+    params: dict,
+    exc: BaseException,
+    *,
+    fail_code: str,
+) -> None:
+    """Record one upstream I/O failure without altering the raised exception."""
+    try:
+        # Imported lazily to avoid agent_runtime -> agent_tools import recursion.
+        from .agent_runtime import HARNESS_BADCASE_CONTEXT
+
+        context = HARNESS_BADCASE_CONTEXT.get()
+        if not isinstance(context, dict) or not context.get("tool"):
+            return
+        if isinstance(exc, HTTPException):
+            upstream_response: object = {
+                "status_code": exc.status_code,
+                "detail": exc.detail,
+            }
+        elif isinstance(exc, httpx.HTTPStatusError):
+            upstream_response = {
+                "status_code": exc.response.status_code,
+                "body": exc.response.text[:500],
+            }
+        else:
+            upstream_response = {
+                "error": type(exc).__name__,
+                "message": str(exc),
+            }
+        record_harness_badcase(
+            str(context["tool"]),
+            "upstream_io",
+            fail_code,
+            _exc_text(exc),
+            surface=context.get("surface"),
+            trace_id=context.get("trace_id"),
+            task_id=context.get("task_id"),
+            user_id=context.get("user_id"),
+            tool_input={"path": path, "params": params},
+            upstream_response=upstream_response,
+        )
+    except Exception:  # noqa: BLE001 - telemetry cannot alter upstream behavior
+        logger.warning("fin-data upstream badcase recording failed", exc_info=True)
 
 
 async def _fin_text(
@@ -2071,6 +2141,7 @@ def _record_stock_screen_badcase(
     trace_id = _str(args, "_trace_id") or f"trace-screen-{uuid.uuid4().hex}"
     try:
         insert_screen_badcase(
+            tool="stock_screen",
             user_id=resolve_user_id(args),
             surface=surface,
             trace_id=trace_id,

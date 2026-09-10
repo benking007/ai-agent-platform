@@ -146,6 +146,7 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
                 self.assertEqual(recorded["surface"], "automation")
                 self.assertEqual(recorded["trace_id"], "trace-stock-screen-test")
                 self.assertEqual(recorded["task_id"], "42")
+                self.assertEqual(recorded["tool"], "stock_screen")
                 self.assertEqual(recorded["stage"], "upstream_reject")
                 self.assertEqual(recorded["fail_code"], "upstream_reject")
 

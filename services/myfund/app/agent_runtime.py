@@ -12,6 +12,7 @@ import re
 import threading
 import time
 from collections.abc import Iterable, Mapping
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ from .automation_policy import (
 from .llm import LLMError, chat_completion
 from .model_routing import resolve_model_route
 from .orchestration_core import billable_input_tokens, strip_unparsed_tool_call_xml
+from .screen_badcase_store import record_harness_badcase
 from .validation_contracts import (
     validate_validation_contract,
     validation_contract_defaults,
@@ -131,6 +133,11 @@ from .agent_runtime_context import (  # noqa: F401
 )
 
 logger = logging.getLogger(__name__)
+
+HARNESS_BADCASE_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
+    "harness_badcase_context",
+    default=None,
+)
 
 TOOL_RESULT_FILE_THRESHOLD_CHARS = 2_000
 TOOL_RESULT_FILE_PREVIEW_CHARS = 300
@@ -861,11 +868,40 @@ async def _run_handler(
         ):
             return f"工具授权拒绝: readonly specialist boundary ({name})", None
     call_args = bind_tool_context_args(name, arguments, context)
+    runtime_context = context if isinstance(context, dict) else {}
+    agent_run = runtime_context.get("_agent_run")
+    agent_run = agent_run if isinstance(agent_run, Mapping) else {}
+    badcase_context = {
+        "tool": name,
+        "user_id": runtime_context.get("user_id"),
+        "surface": agent_run.get("surface") or runtime_context.get("surface"),
+        "task_id": runtime_context.get("task_id"),
+        "trace_id": agent_run.get("trace_id") or runtime_context.get("trace_id"),
+    }
+    context_token = HARNESS_BADCASE_CONTEXT.set(badcase_context)
     try:
-        result = await spec.handler(call_args)
-        return ("" if result is None else str(result)), (spec.icon or None)
-    except Exception as exc:  # noqa: BLE001 - 工具异常不得打断循环
-        return f"工具执行失败: {exc}", (spec.icon or None)
+        try:
+            result = await spec.handler(call_args)
+            return ("" if result is None else str(result)), (spec.icon or None)
+        except Exception as exc:  # noqa: BLE001 - 工具异常不得打断循环
+            record_harness_badcase(
+                name,
+                "tool_call",
+                "tool_exception",
+                str(exc) or type(exc).__name__,
+                surface=badcase_context["surface"],
+                trace_id=badcase_context["trace_id"],
+                task_id=badcase_context["task_id"],
+                user_id=badcase_context["user_id"],
+                tool_input=arguments,
+                upstream_response={
+                    "error": type(exc).__name__,
+                    "message": str(exc),
+                },
+            )
+            return f"工具执行失败: {exc}", (spec.icon or None)
+    finally:
+        HARNESS_BADCASE_CONTEXT.reset(context_token)
 
 
 def extract_image_paths(

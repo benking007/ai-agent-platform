@@ -8,6 +8,10 @@ export const FAIL_CODES = [
   'upstream_reject',
   'empty_result',
   'policy_blocked',
+  'tool_exception',
+  'upstream_unreachable',
+  'upstream_timeout',
+  'upstream_http_error',
 ];
 
 export const FAIL_CODE_LABELS = {
@@ -18,7 +22,23 @@ export const FAIL_CODE_LABELS = {
   upstream_reject: '上游拒绝',
   empty_result: '空结果',
   policy_blocked: '策略拦截',
+  tool_exception: '工具异常',
+  upstream_unreachable: '上游不可达',
+  upstream_timeout: '上游超时',
+  upstream_http_error: '上游 HTTP 错误',
 };
+
+export const STAGE_LABELS = {
+  tool_call: '工具调用',
+  upstream_io: '上游 I/O',
+};
+
+// 工具筛选候选值：仅作 datalist 建议，用户可自由输入其它工具名。
+export const TOOL_SUGGESTIONS = [
+  'stock_screen',
+  'web_search',
+  'web_fetch',
+];
 
 export const DEFAULT_BADCASE_PAGE_SIZE = 20;
 
@@ -32,8 +52,19 @@ export function failCodeLabel(code) {
   return FAIL_CODE_LABELS[key] || key;
 }
 
+export function stageLabel(stage) {
+  const key = stringValue(stage).trim();
+  if (!key) return '—';
+  return STAGE_LABELS[key] || key;
+}
+
 export function isReviewedValue(value) {
   return value === true || value === 1 || value === '1' || value === 'true';
+}
+
+function normalizeTool(value) {
+  const text = stringValue(value).trim();
+  return text ? text : null;
 }
 
 export function normalizeBadcase(item = {}) {
@@ -42,6 +73,7 @@ export function normalizeBadcase(item = {}) {
     created_at: item.created_at ?? '',
     user_id: item.user_id ?? '',
     surface: stringValue(item.surface).trim(),
+    tool: normalizeTool(item.tool),
     raw_query: stringValue(item.raw_query),
     stage: stringValue(item.stage).trim(),
     fail_code: stringValue(item.fail_code).trim(),
@@ -65,7 +97,7 @@ export function normalizeBadcases(payload, translateLabel) {
     throw new Error(
       translateLabel
         ? translateLabel('admin.badcasesResponseInvalid')
-        : '选股复盘列表响应格式无效',
+        : '执行错误复盘列表响应格式无效',
     );
   }
   const rows = items.map(normalizeBadcase);
@@ -81,6 +113,7 @@ export function rawQueryPreview(value, maxChars = QUERY_PREVIEW_CHARS) {
 export function buildBadcaseListQuery({
   reviewed,
   fail_code: failCode,
+  tool,
   from,
   to,
   limit,
@@ -90,6 +123,7 @@ export function buildBadcaseListQuery({
   if (reviewed === true || reviewed === false) params.set('reviewed', String(reviewed));
   else if (reviewed === 'true' || reviewed === 'false') params.set('reviewed', reviewed);
   if (failCode) params.set('fail_code', String(failCode));
+  if (tool) params.set('tool', String(tool));
   if (from) params.set('from', String(from));
   if (to) params.set('to', String(to));
   if (limit != null && limit !== '') params.set('limit', String(limit));

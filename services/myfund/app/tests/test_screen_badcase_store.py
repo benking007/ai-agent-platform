@@ -1,15 +1,18 @@
-"""Condition-screening badcase schema, store, and admin API tests."""
+"""Screening and harness badcase schema, store, and admin API tests."""
 
 from __future__ import annotations
 
 import json
 import sqlite3
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
-from fastapi import FastAPI
+import httpx
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from app import agent_runtime, agent_tools
+from app.agent_tool_registry import ToolSpec
 from app.auth import get_current_user
 from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
 from app.schema_sqlite import SCHEMA
@@ -18,6 +21,7 @@ from app.screen_badcase_store import (
     insert_screen_badcase,
     list_screen_badcases,
     mark_reviewed,
+    record_harness_badcase,
 )
 
 
@@ -38,6 +42,7 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
     def _insert(self, **overrides) -> int:
         values = {
             "user_id": 7,
+            "tool": "stock_screen",
             "surface": "automation",
             "trace_id": "trace-test",
             "task_id": 42,
@@ -59,6 +64,10 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
         self.assertIn("DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)", MYSQL_SCHEMA)
         self.assertIn("idx_screen_badcase_fail_code", MYSQL_SCHEMA)
         self.assertIn("idx_screen_badcase_reviewed_created", MYSQL_SCHEMA)
+        self.assertIn("tool              VARCHAR(64) NULL", MYSQL_SCHEMA)
+        self.assertIn("'tool_call','upstream_io'", MYSQL_SCHEMA)
+        self.assertIn("'upstream_timeout','upstream_http_error'", MYSQL_SCHEMA)
+        self.assertIn("idx_screen_badcase_tool_created", MYSQL_SCHEMA)
         columns = {
             row["name"]
             for row in self.conn.execute("PRAGMA table_info(screen_badcase)").fetchall()
@@ -68,6 +77,7 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
             {
                 "id",
                 "created_at",
+                "tool",
                 "user_id",
                 "surface",
                 "trace_id",
@@ -98,6 +108,7 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
         first_id = self._insert()
         second_id = self._insert(
             user_id=None,
+            tool="fin_data_query",
             surface="chat",
             trace_id="trace-chat",
             task_id=None,
@@ -139,6 +150,64 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
         self.assertTrue(reviewed["reviewed"])
         self.assertEqual(reviewed["review_note"], "已复盘：补充字段映射")
 
+    def test_list_filters_by_tool(self) -> None:
+        stock_screen_id = self._insert(tool="stock_screen")
+        self._insert(
+            tool="fin_data_query",
+            trace_id="trace-fin-data-query",
+            stage="tool_call",
+            fail_code="tool_exception",
+        )
+
+        filtered = list_screen_badcases(tool="stock_screen")
+
+        self.assertEqual(filtered["total"], 1)
+        self.assertEqual(filtered["items"][0]["id"], stock_screen_id)
+        self.assertEqual(filtered["items"][0]["tool"], "stock_screen")
+
+    def test_record_harness_badcase_deduplicates_for_sixty_seconds(self) -> None:
+        values = {
+            "tool": "fin_data_query",
+            "stage": "upstream_io",
+            "fail_code": "upstream_timeout",
+            "reason": "read timed out",
+            "surface": "automation",
+            "trace_id": "trace-harness-dedupe",
+            "task_id": 42,
+            "user_id": 7,
+            "tool_input": {"path": "/api/v1/test", "params": {"code": "1"}},
+            "upstream_response": {"error": "ReadTimeout"},
+        }
+
+        first_id = record_harness_badcase(**values)
+        duplicate_id = record_harness_badcase(**values)
+
+        self.assertIsNotNone(first_id)
+        self.assertIsNone(duplicate_id)
+        rows = self.conn.execute("SELECT * FROM screen_badcase").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["tool"], "fin_data_query")
+        self.assertEqual(json.loads(rows[0]["raw_query"]), values["tool_input"])
+        self.assertEqual(json.loads(rows[0]["parsed_contract"]), values["tool_input"])
+
+    def test_record_harness_badcase_is_fail_open(self) -> None:
+        with (
+            self.assertLogs("app.screen_badcase_store", level="WARNING"),
+            patch(
+                "app.screen_badcase_store.insert_screen_badcase",
+                side_effect=RuntimeError("telemetry db down"),
+            ),
+        ):
+            result = record_harness_badcase(
+                "fin_data_query",
+                "tool_call",
+                "tool_exception",
+                "handler exploded",
+                trace_id="trace-fail-open",
+            )
+
+        self.assertIsNone(result)
+
     def test_insert_failure_is_silent(self) -> None:
         with (
             self.assertLogs("app.screen_badcase_store", level="WARNING"),
@@ -158,6 +227,125 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
                 reason="没有命中",
             )
         self.assertIsNone(result)
+
+
+class HarnessBadcaseInstrumentationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fin_get_records_upstream_failures_and_reraises_original(self) -> None:
+        request = httpx.Request("GET", "http://fin-data.test/api/v1/test")
+        failures = (
+            (
+                HTTPException(
+                    status_code=502,
+                    detail="fin-data 上游不可达: connection refused",
+                ),
+                "upstream_unreachable",
+            ),
+            (httpx.ReadTimeout("read timed out", request=request), "upstream_timeout"),
+            (
+                HTTPException(
+                    status_code=502,
+                    detail="fin-data 上游错误 (HTTP 503): unavailable",
+                ),
+                "upstream_http_error",
+            ),
+        )
+        for error, expected_code in failures:
+            with self.subTest(expected_code=expected_code):
+                token = agent_runtime.HARNESS_BADCASE_CONTEXT.set(
+                    {
+                        "tool": "fin_data_query",
+                        "user_id": 7,
+                        "surface": "automation",
+                        "task_id": 42,
+                        "trace_id": f"trace-{expected_code}",
+                    }
+                )
+                try:
+                    with (
+                        patch.object(
+                            agent_tools,
+                            "_proxy_get",
+                            new=AsyncMock(side_effect=error),
+                        ),
+                        patch.object(
+                            agent_tools, "record_harness_badcase"
+                        ) as record_badcase,
+                        self.assertRaises(type(error)) as raised,
+                    ):
+                        await agent_tools._fin_get(
+                            "/api/v1/test",
+                            {"code": "000001", "empty": "", "none": None},
+                        )
+                finally:
+                    agent_runtime.HARNESS_BADCASE_CONTEXT.reset(token)
+
+                self.assertIs(raised.exception, error)
+                record_badcase.assert_called_once()
+                recorded = record_badcase.call_args
+                self.assertEqual(
+                    recorded.args[:3],
+                    ("fin_data_query", "upstream_io", expected_code),
+                )
+                self.assertEqual(recorded.kwargs["trace_id"], f"trace-{expected_code}")
+                self.assertEqual(
+                    recorded.kwargs["tool_input"],
+                    {"path": "/api/v1/test", "params": {"code": "000001"}},
+                )
+
+    async def test_run_handler_records_tool_exception_and_preserves_text(self) -> None:
+        tool_name = "test_harness_exception"
+        seen_context: dict = {}
+        error = RuntimeError("handler exploded")
+
+        async def failing_handler(_args: dict) -> str:
+            seen_context.update(agent_runtime.HARNESS_BADCASE_CONTEXT.get() or {})
+            raise error
+
+        spec = ToolSpec(
+            name=tool_name,
+            description="test-only failing tool",
+            schema={"type": "function", "parameters": {"type": "object"}},
+            handler=failing_handler,
+            icon="🧪",
+        )
+        context = {
+            "user_id": 7,
+            "task_id": 42,
+            "_agent_run": {
+                "surface": "automation",
+                "trace_id": "trace-tool-exception",
+            },
+        }
+        with (
+            patch.dict(agent_runtime.TOOL_REGISTRY, {tool_name: spec}),
+            patch.object(agent_runtime, "record_harness_badcase") as record_badcase,
+        ):
+            result = await agent_runtime._run_handler(
+                tool_name,
+                {"query": "boom"},
+                None,
+                context,
+            )
+
+        self.assertEqual(result, ("工具执行失败: handler exploded", "🧪"))
+        self.assertEqual(
+            seen_context,
+            {
+                "tool": tool_name,
+                "user_id": 7,
+                "surface": "automation",
+                "task_id": 42,
+                "trace_id": "trace-tool-exception",
+            },
+        )
+        self.assertIsNone(agent_runtime.HARNESS_BADCASE_CONTEXT.get())
+        record_badcase.assert_called_once()
+        recorded = record_badcase.call_args
+        self.assertEqual(
+            recorded.args[:3],
+            (tool_name, "tool_call", "tool_exception"),
+        )
+        self.assertEqual(recorded.kwargs["tool_input"], {"query": "boom"})
 
 
 class ScreenBadcaseAdminTests(unittest.TestCase):
@@ -193,6 +381,7 @@ class ScreenBadcaseAdminTests(unittest.TestCase):
         self._use_role("admin")
         badcase_id = insert_screen_badcase(
             user_id=8,
+            tool="stock_screen",
             surface="chat",
             trace_id="trace-api",
             task_id=None,
@@ -203,10 +392,15 @@ class ScreenBadcaseAdminTests(unittest.TestCase):
         )
         response = self.client.get(
             "/api/admin/screen-badcases",
-            params={"reviewed": "false", "fail_code": "empty_result"},
+            params={
+                "reviewed": "false",
+                "fail_code": "empty_result",
+                "tool": "stock_screen",
+            },
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["total"], 1)
+        self.assertEqual(response.json()["items"][0]["tool"], "stock_screen")
 
         reviewed = self.client.post(
             f"/api/admin/screen-badcases/{badcase_id}/review",

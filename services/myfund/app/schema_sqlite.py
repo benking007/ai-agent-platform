@@ -410,18 +410,21 @@ CREATE INDEX IF NOT EXISTS idx_automation_task_feedback_task
 CREATE TABLE IF NOT EXISTS screen_badcase (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+    tool              TEXT NULL,
     user_id           INTEGER,
     surface           TEXT NOT NULL CHECK (surface IN ('chat', 'automation')),
     trace_id          TEXT,
     task_id           INTEGER,
     raw_query         TEXT NOT NULL,
     stage             TEXT NOT NULL CHECK (stage IN (
-                          'intent_parse', 'executor_route', 'upstream_reject', 'empty_result'
+                          'intent_parse', 'executor_route', 'upstream_reject', 'empty_result',
+                          'tool_call', 'upstream_io'
                       )),
     fail_code         TEXT NOT NULL CHECK (fail_code IN (
                           'intent_unknown', 'field_unsupported', 'value_out_of_range',
                           'composite_untranslatable', 'upstream_reject', 'empty_result',
-                          'policy_blocked'
+                          'policy_blocked', 'tool_exception', 'upstream_unreachable',
+                          'upstream_timeout', 'upstream_http_error'
                       )),
     reason            TEXT NOT NULL,
     parsed_contract   TEXT,
@@ -433,6 +436,8 @@ CREATE INDEX IF NOT EXISTS idx_screen_badcase_fail_code
     ON screen_badcase(fail_code);
 CREATE INDEX IF NOT EXISTS idx_screen_badcase_reviewed_created
     ON screen_badcase(reviewed, created_at);
+CREATE INDEX IF NOT EXISTS idx_screen_badcase_tool_created
+    ON screen_badcase(tool, created_at);
 
 CREATE TABLE IF NOT EXISTS strategy_evaluation (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,

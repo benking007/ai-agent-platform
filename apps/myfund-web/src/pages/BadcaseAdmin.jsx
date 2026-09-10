@@ -4,9 +4,11 @@ import { readCachedUser, screenBadcasesApi, userApi } from '../api/client.js';
 import {
   DEFAULT_BADCASE_PAGE_SIZE,
   FAIL_CODES,
+  TOOL_SUGGESTIONS,
   failCodeLabel,
   normalizeBadcases,
   rawQueryPreview,
+  stageLabel,
 } from '../lib/badcaseAdmin.js';
 import { useTranslation } from '../lib/i18n.js';
 import { formatUserTime, resolveUserTimezone } from '../lib/time.js';
@@ -111,7 +113,8 @@ function BadcaseRow({ item, language, busy, onReview }) {
     <tr>
       <td className="admin-date-cell">{formatDate(item.created_at, language)}</td>
       <td><span className="admin-code">{item.surface || '—'}</span></td>
-      <td>{item.stage || '—'}</td>
+      <td>{stageLabel(item.stage)}</td>
+      <td>{item.tool || '—'}</td>
       <td>
         <span className="admin-badge is-muted" title={item.fail_code}>
           {failCodeLabel(item.fail_code)}
@@ -157,6 +160,7 @@ export default function BadcaseAdmin() {
   const [notice, setNotice] = useState('');
   const [reviewed, setReviewed] = useState('');
   const [failCode, setFailCode] = useState('');
+  const [tool, setTool] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [offset, setOffset] = useState(0);
@@ -172,6 +176,7 @@ export default function BadcaseAdmin() {
       const parsed = normalizeBadcases(await screenBadcasesApi.list({
         reviewed: reviewed === '' ? undefined : reviewed,
         fail_code: failCode || undefined,
+        tool: tool || undefined,
         from: from || undefined,
         to: to || undefined,
         limit: DEFAULT_BADCASE_PAGE_SIZE,
@@ -186,7 +191,7 @@ export default function BadcaseAdmin() {
     } finally {
       setLoading(false);
     }
-  }, [failCode, from, offset, reviewed, t, to]);
+  }, [failCode, from, offset, reviewed, t, to, tool]);
 
   useEffect(() => {
     let cancelled = false;
@@ -305,6 +310,21 @@ export default function BadcaseAdmin() {
                 </select>
               </label>
               <label className="admin-filter-field">
+                <span>{t('admin.badcasesTool')}</span>
+                <input
+                  className="input"
+                  list="badcase-tool-options"
+                  value={tool}
+                  placeholder={t('admin.badcasesToolPlaceholder')}
+                  onChange={changeFilter(setTool)}
+                />
+                <datalist id="badcase-tool-options">
+                  {TOOL_SUGGESTIONS.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              </label>
+              <label className="admin-filter-field">
                 <span>{t('admin.badcasesFrom')}</span>
                 <input type="date" className="input" value={from} onChange={changeFilter(setFrom)} />
               </label>
@@ -336,6 +356,7 @@ export default function BadcaseAdmin() {
                         <th>{t('admin.badcasesTime')}</th>
                         <th>{t('admin.badcasesSurface')}</th>
                         <th>{t('admin.badcasesStage')}</th>
+                        <th>{t('admin.badcasesTool')}</th>
                         <th>{t('admin.badcasesFailCode')}</th>
                         <th>{t('admin.badcasesQuery')}</th>
                         <th>{t('admin.badcasesReason')}</th>
