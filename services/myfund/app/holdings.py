@@ -524,16 +524,21 @@ def list_holdings(user: dict = Depends(get_current_user)):  # noqa: B008
 async def list_holding_quotes(
     include_funds: bool = Query(default=True),
     generate_estimates: bool = Query(default=True),
+    only_funds: bool = Query(default=False),
     user: dict = Depends(get_current_user),  # noqa: B008
 ):
     """返回当前用户 active 股票/基金/黄金行情。单只失败不挂整体。
 
+    only_funds=true 时只查/返回 fund，跳过股票行情与黄金；优先于 include_funds。
     generate_estimates=0 时只读 fund_estimate_cache，不调用 estimate()。
     """
-    wanted = list(_QUOTE_ASSET_TYPES)
-    if include_funds:
-        wanted.append("fund")
-    wanted.append("gold")
+    if only_funds:
+        wanted = ["fund"]
+    else:
+        wanted = list(_QUOTE_ASSET_TYPES)
+        if include_funds:
+            wanted.append("fund")
+        wanted.append("gold")
     placeholders = ", ".join("?" for _ in wanted)
     with get_conn() as conn:
         rows = conn.execute(
@@ -545,10 +550,14 @@ async def list_holding_quotes(
         holdings = [dict(row) for row in rows]
 
     equity_holdings = [
-        row for row in holdings if row.get("asset_type") in _QUOTE_ASSET_TYPES
+        row
+        for row in holdings
+        if (not only_funds) and row.get("asset_type") in _QUOTE_ASSET_TYPES
     ]
     fund_holdings = [
-        row for row in holdings if include_funds and row.get("asset_type") == "fund"
+        row
+        for row in holdings
+        if (only_funds or include_funds) and row.get("asset_type") == "fund"
     ]
 
     quote_key_by_holding: list[tuple[dict, str]] = []
@@ -657,7 +666,11 @@ async def list_holding_quotes(
             except Exception as exc:  # noqa: BLE001 - 单基金失败缺省
                 logger.info("holding fund quote %s unavailable: %s", symbol, exc)
 
-    gold_holdings = [row for row in holdings if row.get("asset_type") == "gold"]
+    gold_holdings = (
+        []
+        if only_funds
+        else [row for row in holdings if row.get("asset_type") == "gold"]
+    )
     need_sge = any(
         str(row.get("gold_sub_type") or "").lower() == "physical"
         for row in gold_holdings

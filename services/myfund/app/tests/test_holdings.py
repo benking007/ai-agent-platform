@@ -793,6 +793,197 @@ class HoldingsTests(unittest.TestCase):
         self.assertEqual(explicit_body["000001"]["estimate_nav"], "1.33")
         self.assertEqual(explicit_body["000001"]["estimate_change_pct"], "1.2")
 
+    def test_quotes_only_funds_skips_equity_and_gold(self):
+        for payload in (
+            {
+                "asset_type": "stock",
+                "symbol": "600519",
+                "quantity": "1",
+                "cost_price": "1000",
+            },
+            {
+                "asset_type": "fund",
+                "symbol": "000001",
+                "quantity": "10",
+                "cost_price": "1",
+            },
+            {
+                "asset_type": "gold",
+                "gold_sub_type": "physical",
+                "symbol": "AU9999",
+                "quantity": "1",
+                "cost_amount": "800",
+            },
+            {
+                "asset_type": "gold",
+                "gold_sub_type": "accumulated",
+                "symbol": "ICBC",
+                "bank_code": "ICBC",
+                "quantity": "2",
+                "cost_amount": "1600",
+            },
+        ):
+            self.assertEqual(self._create(payload).status_code, 201)
+
+        realtime_calls = []
+        sge_calls = []
+        autd_calls = []
+
+        async def boom_fetch(symbols):
+            realtime_calls.append(list(symbols))
+            raise AssertionError("only_funds 不应调用 fetch_realtime_map")
+
+        async def boom_sge():
+            sge_calls.append(1)
+            raise AssertionError("only_funds 不应调用 _fetch_sge_quote")
+
+        async def boom_autd():
+            autd_calls.append(1)
+            raise AssertionError("only_funds 不应调用 _fetch_autd_quote")
+
+        async def fake_fund_snaps(codes):
+            return {
+                "000001": {
+                    "nav": 1.2,
+                    "unit_nav": 1.2,
+                    "nav_date": "2026-09-09",
+                    "previous_nav": 1.18,
+                    "nav_source": "ifund",
+                }
+            }
+
+        async def empty_estimates(codes, generate=True):
+            return {}
+
+        with patch.object(
+            holdings_module, "fetch_realtime_map", new=boom_fetch
+        ), patch.object(
+            holdings_module, "_fetch_sge_quote", new=boom_sge
+        ), patch.object(
+            holdings_module, "_fetch_autd_quote", new=boom_autd
+        ), patch.object(
+            holdings_module, "fetch_live_nav_snapshots", new=fake_fund_snaps
+        ), patch.object(
+            holdings_module, "_fetch_fund_estimates", new=empty_estimates
+        ):
+            response = self.client.get(
+                "/api/holdings/quotes?only_funds=true",
+                headers=self.headers,
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(set(response.json()["items"]), {"000001"})
+        self.assertEqual(realtime_calls, [])
+        self.assertEqual(sge_calls, [])
+        self.assertEqual(autd_calls, [])
+
+        async def fake_fetch(symbols):
+            realtime_calls.append(list(symbols))
+            return {"sh600519": {"last": 1500, "prev_close": 1490}}
+
+        async def fake_sge():
+            sge_calls.append(1)
+            return {
+                "price": "801",
+                "prev_close": "800",
+                "change_pct": "0.12",
+                "quote_time": "2026-09-10 10:00:05",
+                "source": "sge",
+            }
+
+        async def fake_autd():
+            autd_calls.append(1)
+            return {
+                "price": "790",
+                "prev_close": "788",
+                "change_pct": "0.25",
+                "quote_time": "2026-09-10 10:00:06",
+                "source": "autd",
+            }
+
+        with patch.object(
+            holdings_module, "fetch_realtime_map", new=fake_fetch
+        ), patch.object(
+            holdings_module, "_fetch_sge_quote", new=fake_sge
+        ), patch.object(
+            holdings_module, "_fetch_autd_quote", new=fake_autd
+        ), patch.object(
+            holdings_module, "fetch_live_nav_snapshots", new=fake_fund_snaps
+        ), patch.object(
+            holdings_module, "_fetch_fund_estimates", new=empty_estimates
+        ):
+            default = self.client.get("/api/holdings/quotes", headers=self.headers)
+
+        self.assertEqual(default.status_code, 200, default.text)
+        self.assertEqual(
+            set(default.json()["items"]),
+            {"600519", "000001", "AU9999", "ICBC"},
+        )
+        self.assertTrue(realtime_calls)
+        self.assertTrue(sge_calls)
+        self.assertTrue(autd_calls)
+
+    def test_quotes_only_funds_overrides_include_funds_false(self):
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "stock",
+                    "symbol": "600519",
+                    "quantity": "1",
+                    "cost_price": "1000",
+                }
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "fund",
+                    "symbol": "000001",
+                    "quantity": "10",
+                    "cost_price": "1",
+                }
+            ).status_code,
+            201,
+        )
+
+        realtime_calls = []
+
+        async def boom_fetch(symbols):
+            realtime_calls.append(list(symbols))
+            raise AssertionError("only_funds 优先时不应调用 fetch_realtime_map")
+
+        async def fake_fund_snaps(codes):
+            return {
+                "000001": {
+                    "nav": 1.2,
+                    "unit_nav": 1.2,
+                    "nav_date": "2026-09-09",
+                    "previous_nav": 1.18,
+                    "nav_source": "ifund",
+                }
+            }
+
+        async def empty_estimates(codes, generate=True):
+            return {}
+
+        with patch.object(
+            holdings_module, "fetch_realtime_map", new=boom_fetch
+        ), patch.object(
+            holdings_module, "fetch_live_nav_snapshots", new=fake_fund_snaps
+        ), patch.object(
+            holdings_module, "_fetch_fund_estimates", new=empty_estimates
+        ):
+            response = self.client.get(
+                "/api/holdings/quotes?only_funds=true&include_funds=0",
+                headers=self.headers,
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(set(response.json()["items"]), {"000001"})
+        self.assertNotIn("600519", response.json()["items"])
+        self.assertEqual(realtime_calls, [])
+
     def test_fx_success_is_stringified_and_cached(self):
         calls = 0
 

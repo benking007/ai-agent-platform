@@ -1182,7 +1182,7 @@ export default function Positions() {
   }, [applyQuotes, hasEquity, hasGold]);
 
   useEffect(() => {
-    // 3s 只拉基金估值缓存（include_funds=1&generate_estimates=0），不触发 estimate() 重算。
+    // 3s 只拉基金估值缓存（only_funds=1&generate_estimates=0），不触发 estimate() 重算，也不拉股票/黄金。
     if (!hasFund) return undefined;
     let cancelled = false;
     const poll = async () => {
@@ -1191,7 +1191,7 @@ export default function Positions() {
       fundQuotesInFlightRef.current = true;
       try {
         const data = await positionsApi.quotes({
-          includeFunds: true,
+          onlyFunds: true,
           generateEstimates: false,
         });
         if (!cancelled) applyQuotes(data, { merge: true });
