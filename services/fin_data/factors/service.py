@@ -24,6 +24,7 @@ FACTOR_CATALOG_PATH = Path(__file__).resolve().parent / "tushare_factor_catalog.
 LOCAL_FACTOR_CATALOG_PATH = (
     Path(__file__).resolve().parent / "local_factor_catalog.json"
 )
+PRO_FACTOR_CATALOG_PATH = Path(__file__).resolve().parent / "pro_factor_catalog.json"
 CATALOG_MAX_AGE_SECONDS = 7 * 24 * 3600
 TUSHARE_MAX_ROWS = 6000
 TUSHARE_TS_CODE_BATCH = 2000
@@ -31,6 +32,8 @@ MAX_RATE_LIMIT_RETRIES = 3
 
 _local_catalog_lock = threading.Lock()
 _local_catalog_cache: tuple[float, list[dict[str, Any]]] | None = None
+_pro_catalog_lock = threading.Lock()
+_pro_catalog_cache: tuple[float, list[dict[str, Any]]] | None = None
 
 _FACTOR_COLUMNS = ("factor_name", "ts_code", "trade_date", "factor_value")
 _RATE_LIMIT_MARKERS = (
@@ -66,7 +69,7 @@ def _is_rate_limit_error(exc: BaseException) -> bool:
     return any(marker in message for marker in _RATE_LIMIT_MARKERS)
 
 
-def _normalise_local_catalog_item(raw: dict[str, Any]) -> dict[str, Any] | None:
+def _normalise_sidecar_catalog_item(raw: dict[str, Any]) -> dict[str, Any] | None:
     name = str(raw.get("factor_name") or "").strip()
     if not name:
         return None
@@ -82,21 +85,25 @@ def _normalise_local_catalog_item(raw: dict[str, Any]) -> dict[str, Any] | None:
     return item
 
 
-def load_local_factor_catalog(
-    path: str | Path | None = None,
+def _normalise_local_catalog_item(raw: dict[str, Any]) -> dict[str, Any] | None:
+    return _normalise_sidecar_catalog_item(raw)
+
+
+def _load_sidecar_catalog(
+    catalog_path: Path,
+    cache_holder: list[tuple[float, list[dict[str, Any]]] | None],
+    lock: threading.Lock,
+    *,
+    use_cache: bool,
 ) -> list[dict[str, Any]]:
-    """读取本地计算因子目录；文件缺失或格式错误时返回空列表，不抛错。"""
-    catalog_path = Path(path) if path is not None else LOCAL_FACTOR_CATALOG_PATH
     try:
         mtime = catalog_path.stat().st_mtime
     except OSError:
         return []
-
-    global _local_catalog_cache
-    use_cache = path is None
-    with _local_catalog_lock:
-        if use_cache and _local_catalog_cache is not None:
-            cached_mtime, cached_items = _local_catalog_cache
+    with lock:
+        cached = cache_holder[0]
+        if use_cache and cached is not None:
+            cached_mtime, cached_items = cached
             if cached_mtime == mtime:
                 return [dict(item) for item in cached_items]
         try:
@@ -111,19 +118,56 @@ def load_local_factor_catalog(
                 for raw in payload:
                     if not isinstance(raw, dict):
                         continue
-                    item = _normalise_local_catalog_item(raw)
+                    item = _normalise_sidecar_catalog_item(raw)
                     if item is not None:
                         items.append(item)
         if use_cache:
-            _local_catalog_cache = (mtime, items)
+            cache_holder[0] = (mtime, items)
         return [dict(item) for item in items]
 
 
-def lookup_local_factor(factor_name: str) -> dict[str, Any] | None:
+_local_catalog_holder: list[tuple[float, list[dict[str, Any]]] | None] = [None]
+_pro_catalog_holder: list[tuple[float, list[dict[str, Any]]] | None] = [None]
+
+
+def load_local_factor_catalog(
+    path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """读取本地计算因子目录；文件缺失或格式错误时返回空列表，不抛错。"""
+    catalog_path = Path(path) if path is not None else LOCAL_FACTOR_CATALOG_PATH
+    items = _load_sidecar_catalog(
+        catalog_path,
+        _local_catalog_holder,
+        _local_catalog_lock,
+        use_cache=path is None,
+    )
+    global _local_catalog_cache
+    _local_catalog_cache = _local_catalog_holder[0]
+    return items
+
+
+def load_pro_factor_catalog(
+    path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """读取 stk_factor_pro 技术因子目录；文件缺失或格式错误时返回空列表。"""
+    catalog_path = Path(path) if path is not None else PRO_FACTOR_CATALOG_PATH
+    items = _load_sidecar_catalog(
+        catalog_path,
+        _pro_catalog_holder,
+        _pro_catalog_lock,
+        use_cache=path is None,
+    )
+    global _pro_catalog_cache
+    _pro_catalog_cache = _pro_catalog_holder[0]
+    return items
+
+
+def _lookup_sidecar(
+    factor_name: str, items: list[dict[str, Any]]
+) -> dict[str, Any] | None:
     wanted = factor_name.strip()
     if not wanted:
         return None
-    items = load_local_factor_catalog()
     exact = {item["factor_name"]: item for item in items}
     item = exact.get(wanted)
     if item is not None:
@@ -132,8 +176,22 @@ def lookup_local_factor(factor_name: str) -> dict[str, Any] | None:
     return folded.get(wanted.casefold())
 
 
+def lookup_local_factor(factor_name: str) -> dict[str, Any] | None:
+    return _lookup_sidecar(factor_name, load_local_factor_catalog())
+
+
+def lookup_pro_factor(factor_name: str) -> dict[str, Any] | None:
+    return _lookup_sidecar(factor_name, load_pro_factor_catalog())
+
+
 def _is_local_catalog_item(item: dict[str, Any]) -> bool:
     return str(item.get("factor_type") or "").casefold() == "local"
+
+
+def _is_pro_catalog_item(item: dict[str, Any]) -> bool:
+    name = str(item.get("factor_name") or "")
+    ftype = str(item.get("factor_type") or "").casefold()
+    return name.startswith("pro_") and ftype == "technical"
 
 
 def _records(value: Any) -> list[dict[str, Any]]:
@@ -154,11 +212,12 @@ def _call_with_retry(
     max_retries: int = MAX_RATE_LIMIT_RETRIES,
     **kwargs: Any,
 ) -> Any:
-    """绕过进程 TTL 缓存调用 Tushare，并仅对频限类错误退避重试。"""
+    """调用 Tushare；默认 ttl=0 绕过进程缓存，仅对频限类错误退避重试。"""
+    ttl = kwargs.pop("ttl", 0)
     for retry_index in range(max_retries + 1):
         try:
             caller = call_fn or _pool.call
-            return caller(api_name, ttl=0, **kwargs)
+            return caller(api_name, ttl=ttl, **kwargs)
         except Exception as exc:
             if not _is_rate_limit_error(exc):
                 raise FactorError(
@@ -335,6 +394,15 @@ class FactorCatalog:
                     status_code=400,
                 )
             return str(local["factor_name"])
+        pro = lookup_pro_factor(wanted) if wanted else None
+        if pro is not None:
+            if not pro.get("enabled", True):
+                raise FactorError(
+                    "factor_disabled",
+                    f"因子已停用：{pro['factor_name']}",
+                    status_code=400,
+                )
+            return str(pro["factor_name"])
         snapshot = self.read_local()
         exact = {item["factor_name"]: item for item in snapshot.items}
         item = exact.get(wanted)
@@ -681,7 +749,11 @@ class TushareFactorService:
         brief: bool = False,
     ) -> dict[str, Any]:
         snapshot = self.catalog.load()
-        items = [*snapshot.items, *load_local_factor_catalog()]
+        items = [
+            *snapshot.items,
+            *load_local_factor_catalog(),
+            *load_pro_factor_catalog(),
+        ]
         if factor_type:
             wanted_type = factor_type.casefold()
             items = [
@@ -697,6 +769,7 @@ class TushareFactorService:
                 or needle in item["factor_desc"].casefold()
             ]
         local_count = sum(1 for item in items if _is_local_catalog_item(item))
+        pro_count = sum(1 for item in items if _is_pro_catalog_item(item))
         if brief:
             items = [
                 {
@@ -712,10 +785,13 @@ class TushareFactorService:
             "as_of": snapshot.synced_at,
             "count": len(items),
             "local_count": local_count,
+            "pro_count": pro_count,
             "items": items,
         }
 
     def _call(self, api_name: str, **kwargs: Any) -> Any:
+        if api_name == "stk_factor_pro":
+            kwargs.setdefault("ttl", 30 * 60)
         return _call_with_retry(
             api_name,
             call_fn=self.call_fn,
@@ -886,6 +962,7 @@ class TushareFactorService:
         if factor_name and factor_name.strip():
             canonical_factor = self.catalog.resolve_factor_name(factor_name)
         is_local = bool(canonical_factor and lookup_local_factor(canonical_factor))
+        is_pro = bool(canonical_factor and lookup_pro_factor(canonical_factor))
         if with_pct and is_local:
             raise FactorError(
                 "local_factor_pct_unsupported",
@@ -928,6 +1005,18 @@ class TushareFactorService:
                     end_date=end_date,
                     now=now,
                 )
+            elif is_pro:
+                from factors.pro_tech_factors import compute_pro_values
+
+                rows = compute_pro_values(
+                    canonical_factor or "",
+                    call_fn=self._call,
+                    ts_codes=codes,
+                    trade_date=trade_date,
+                    start_date=start_date,
+                    end_date=end_date,
+                    now=now,
+                )
             else:
                 rows = self._fetch_rows(query)
             as_of = max((row["trade_date"] for row in rows), default=trade_date)
@@ -936,7 +1025,7 @@ class TushareFactorService:
             if not rows and is_today:
                 as_of = None
             is_today_before_cutoff = is_today and now.time() < dt_time(19, 0)
-            if not rows and is_today_before_cutoff and not is_local:
+            if not rows and is_today_before_cutoff and not is_local and not is_pro:
                 for fallback_date in self._fallback_trade_dates(trade_date):
                     fallback_query = dict(query, trade_date=fallback_date)
                     rows = self._fetch_rows(fallback_query)
@@ -947,6 +1036,18 @@ class TushareFactorService:
                     as_of = None
             self.cache.store(query, rows, as_of=as_of)
 
+        if is_local:
+            note = (
+                "由 fin-data 直接计算提供（同 /factor/value）；"
+                "本地计算因子无横截面分位，仅原始值"
+            )
+        elif is_pro:
+            note = (
+                "stk_factor_pro 前复权（qfq）；"
+                "Tushare 技术因子日更、非实时；每日约 18:30-19:30 更新"
+            )
+        else:
+            note = "Tushare 因子值日更、非实时；每日约 18:30-19:30 更新"
         output_rows = _percent_rank(rows) if with_pct else rows
         payload: dict[str, Any] = {
             "source": "TS",
@@ -954,12 +1055,7 @@ class TushareFactorService:
             "as_of": as_of,
             "count": len(output_rows),
             "items": output_rows,
-            "note": (
-                "由 fin-data 直接计算提供（同 /factor/value）；"
-                "本地计算因子无横截面分位，仅原始值"
-                if is_local
-                else "Tushare 因子值日更、非实时；每日约 18:30-19:30 更新"
-            ),
+            "note": note,
         }
         if trade_date and as_of and as_of != trade_date:
             payload["requested_trade_date"] = trade_date

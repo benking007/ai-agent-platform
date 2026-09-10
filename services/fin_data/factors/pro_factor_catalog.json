@@ -1,0 +1,548 @@
+[
+  {
+    "factor_name": "pro_ma_5",
+    "factor_type": "Technical",
+    "factor_desc": "5日简单移动平均。类别：趋势；源字段 ma_qfq_5；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ma_10",
+    "factor_type": "Technical",
+    "factor_desc": "10日简单移动平均。类别：趋势；源字段 ma_qfq_10；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ma_20",
+    "factor_type": "Technical",
+    "factor_desc": "20日简单移动平均。类别：趋势；源字段 ma_qfq_20；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ma_30",
+    "factor_type": "Technical",
+    "factor_desc": "30日简单移动平均。类别：趋势；源字段 ma_qfq_30；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ma_60",
+    "factor_type": "Technical",
+    "factor_desc": "60日简单移动平均。类别：趋势；源字段 ma_qfq_60；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ma_90",
+    "factor_type": "Technical",
+    "factor_desc": "90日简单移动平均。类别：趋势；源字段 ma_qfq_90；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ma_250",
+    "factor_type": "Technical",
+    "factor_desc": "250日简单移动平均。类别：趋势；源字段 ma_qfq_250；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ema_5",
+    "factor_type": "Technical",
+    "factor_desc": "5日指数移动平均。类别：趋势；源字段 ema_qfq_5；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ema_10",
+    "factor_type": "Technical",
+    "factor_desc": "10日指数移动平均。类别：趋势；源字段 ema_qfq_10；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ema_20",
+    "factor_type": "Technical",
+    "factor_desc": "20日指数移动平均。类别：趋势；源字段 ema_qfq_20；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ema_30",
+    "factor_type": "Technical",
+    "factor_desc": "30日指数移动平均。类别：趋势；源字段 ema_qfq_30；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ema_60",
+    "factor_type": "Technical",
+    "factor_desc": "60日指数移动平均。类别：趋势；源字段 ema_qfq_60；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ema_90",
+    "factor_type": "Technical",
+    "factor_desc": "90日指数移动平均。类别：趋势；源字段 ema_qfq_90；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ema_250",
+    "factor_type": "Technical",
+    "factor_desc": "250日指数移动平均。类别：趋势；源字段 ema_qfq_250；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_expma_12",
+    "factor_type": "Technical",
+    "factor_desc": "EXPMA指数平均数(12)。类别：趋势；源字段 expma_12_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_expma_50",
+    "factor_type": "Technical",
+    "factor_desc": "EXPMA指数平均数(50)。类别：趋势；源字段 expma_50_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_bbi",
+    "factor_type": "Technical",
+    "factor_desc": "BBI多空指标。类别：趋势；源字段 bbi_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_macd_dif",
+    "factor_type": "Technical",
+    "factor_desc": "MACD DIF快线。类别：趋势；源字段 macd_dif_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_macd_dea",
+    "factor_type": "Technical",
+    "factor_desc": "MACD DEA慢线。类别：趋势；源字段 macd_dea_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_macd",
+    "factor_type": "Technical",
+    "factor_desc": "MACD柱。类别：趋势；源字段 macd_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_kdj_k",
+    "factor_type": "Technical",
+    "factor_desc": "KDJ的K值。类别：震荡；源字段 kdj_k_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_kdj_d",
+    "factor_type": "Technical",
+    "factor_desc": "KDJ的D值。类别：震荡；源字段 kdj_d_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_kdj",
+    "factor_type": "Technical",
+    "factor_desc": "KDJ的J值（stk_factor_pro 字段 kdj_qfq）。类别：震荡；源字段 kdj_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_rsi_6",
+    "factor_type": "Technical",
+    "factor_desc": "6日相对强弱指标RSI。类别：震荡；源字段 rsi_qfq_6；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_rsi_12",
+    "factor_type": "Technical",
+    "factor_desc": "12日相对强弱指标RSI。类别：震荡；源字段 rsi_qfq_12；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_rsi_24",
+    "factor_type": "Technical",
+    "factor_desc": "24日相对强弱指标RSI。类别：震荡；源字段 rsi_qfq_24；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_boll_upper",
+    "factor_type": "Technical",
+    "factor_desc": "布林上轨。类别：震荡；源字段 boll_upper_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_boll_mid",
+    "factor_type": "Technical",
+    "factor_desc": "布林中轨。类别：震荡；源字段 boll_mid_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_boll_lower",
+    "factor_type": "Technical",
+    "factor_desc": "布林下轨。类别：震荡；源字段 boll_lower_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_cci",
+    "factor_type": "Technical",
+    "factor_desc": "顺势指标CCI。类别：震荡；源字段 cci_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_wr",
+    "factor_type": "Technical",
+    "factor_desc": "威廉指标WR。类别：震荡；源字段 wr_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_wr1",
+    "factor_type": "Technical",
+    "factor_desc": "威廉指标WR1。类别：震荡；源字段 wr1_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_bias1",
+    "factor_type": "Technical",
+    "factor_desc": "BIAS乖离率1。类别：震荡；源字段 bias1_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_bias2",
+    "factor_type": "Technical",
+    "factor_desc": "BIAS乖离率2。类别：震荡；源字段 bias2_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_bias3",
+    "factor_type": "Technical",
+    "factor_desc": "BIAS乖离率3。类别：震荡；源字段 bias3_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_atr",
+    "factor_type": "Technical",
+    "factor_desc": "真实波幅ATR。类别：波动；源字段 atr_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_obv",
+    "factor_type": "Technical",
+    "factor_desc": "能量潮OBV。类别：量能；源字段 obv_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_mfi",
+    "factor_type": "Technical",
+    "factor_desc": "资金流量指标MFI。类别：量能；源字段 mfi_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_vr",
+    "factor_type": "Technical",
+    "factor_desc": "容量比率VR。类别：量能；源字段 vr_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_dmi_adx",
+    "factor_type": "Technical",
+    "factor_desc": "DMI动向指标ADX。类别：趋势；源字段 dmi_adx_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_dmi_adxr",
+    "factor_type": "Technical",
+    "factor_desc": "DMI动向指标ADXR。类别：趋势；源字段 dmi_adxr_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_dmi_mdi",
+    "factor_type": "Technical",
+    "factor_desc": "DMI动向指标MDI。类别：趋势；源字段 dmi_mdi_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_dmi_pdi",
+    "factor_type": "Technical",
+    "factor_desc": "DMI动向指标PDI。类别：趋势；源字段 dmi_pdi_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_cr",
+    "factor_type": "Technical",
+    "factor_desc": "CR价格动量指标。类别：趋势；源字段 cr_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_brar_ar",
+    "factor_type": "Technical",
+    "factor_desc": "BRAR人气指标AR。类别：量能；源字段 brar_ar_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_brar_br",
+    "factor_type": "Technical",
+    "factor_desc": "BRAR意愿指标BR。类别：量能；源字段 brar_br_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_psy",
+    "factor_type": "Technical",
+    "factor_desc": "心理线PSY。类别：震荡；源字段 psy_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_psyma",
+    "factor_type": "Technical",
+    "factor_desc": "心理线PSYMA。类别：震荡；源字段 psyma_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_mtm",
+    "factor_type": "Technical",
+    "factor_desc": "动量指标MTM。类别：震荡；源字段 mtm_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_mtmma",
+    "factor_type": "Technical",
+    "factor_desc": "动量指标MTMMA。类别：震荡；源字段 mtmma_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_roc",
+    "factor_type": "Technical",
+    "factor_desc": "变动率指标ROC。类别：震荡；源字段 roc_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_maroc",
+    "factor_type": "Technical",
+    "factor_desc": "变动率指标MAROC。类别：震荡；源字段 maroc_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_trix",
+    "factor_type": "Technical",
+    "factor_desc": "三重指数平滑平均线TRIX。类别：趋势；源字段 trix_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_trma",
+    "factor_type": "Technical",
+    "factor_desc": "三重指数平滑平均线TRMA。类别：趋势；源字段 trma_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_dpo",
+    "factor_type": "Technical",
+    "factor_desc": "区间震荡线DPO。类别：趋势；源字段 dpo_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_madpo",
+    "factor_type": "Technical",
+    "factor_desc": "区间震荡线MADPO。类别：趋势；源字段 madpo_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_dfma_dif",
+    "factor_type": "Technical",
+    "factor_desc": "平行线差指标DFMA DIF。类别：趋势；源字段 dfma_dif_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_dfma_difma",
+    "factor_type": "Technical",
+    "factor_desc": "平行线差指标DFMA DIFMA。类别：趋势；源字段 dfma_difma_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_mass",
+    "factor_type": "Technical",
+    "factor_desc": "梅斯线MASS。类别：波动；源字段 mass_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ma_mass",
+    "factor_type": "Technical",
+    "factor_desc": "梅斯线MASS均线。类别：波动；源字段 ma_mass_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_emv",
+    "factor_type": "Technical",
+    "factor_desc": "简易波动指标EMV。类别：波动；源字段 emv_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_maemv",
+    "factor_type": "Technical",
+    "factor_desc": "简易波动指标MAEMV。类别：波动；源字段 maemv_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_asi",
+    "factor_type": "Technical",
+    "factor_desc": "振动升降指标ASI。类别：量能；源字段 asi_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_asit",
+    "factor_type": "Technical",
+    "factor_desc": "振动升降指标ASIT。类别：量能；源字段 asit_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ktn_upper",
+    "factor_type": "Technical",
+    "factor_desc": "肯特纳通道上轨。类别：趋势；源字段 ktn_upper_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ktn_mid",
+    "factor_type": "Technical",
+    "factor_desc": "肯特纳通道中轨。类别：趋势；源字段 ktn_mid_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_ktn_down",
+    "factor_type": "Technical",
+    "factor_desc": "肯特纳通道下轨。类别：趋势；源字段 ktn_down_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_taq_up",
+    "factor_type": "Technical",
+    "factor_desc": "唐安奇通道上轨。类别：趋势；源字段 taq_up_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_taq_mid",
+    "factor_type": "Technical",
+    "factor_desc": "唐安奇通道中轨。类别：趋势；源字段 taq_mid_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_taq_down",
+    "factor_type": "Technical",
+    "factor_desc": "唐安奇通道下轨。类别：趋势；源字段 taq_down_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_xsii_td1",
+    "factor_type": "Technical",
+    "factor_desc": "薛斯通道II TD1。类别：趋势；源字段 xsii_td1_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_xsii_td2",
+    "factor_type": "Technical",
+    "factor_desc": "薛斯通道II TD2。类别：趋势；源字段 xsii_td2_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_xsii_td3",
+    "factor_type": "Technical",
+    "factor_desc": "薛斯通道II TD3。类别：趋势；源字段 xsii_td3_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_xsii_td4",
+    "factor_type": "Technical",
+    "factor_desc": "薛斯通道II TD4。类别：趋势；源字段 xsii_td4_qfq；stk_factor_pro 前复权（qfq）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_updays",
+    "factor_type": "Technical",
+    "factor_desc": "连涨天数。类别：其他；源字段 updays；stk_factor_pro（无复权变体）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_downdays",
+    "factor_type": "Technical",
+    "factor_desc": "连跌天数。类别：其他；源字段 downdays；stk_factor_pro（无复权变体）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_topdays",
+    "factor_type": "Technical",
+    "factor_desc": "新高持续天数。类别：其他；源字段 topdays；stk_factor_pro（无复权变体）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "pro_lowdays",
+    "factor_type": "Technical",
+    "factor_desc": "新低持续天数。类别：其他；源字段 lowdays；stk_factor_pro（无复权变体）",
+    "enabled": true,
+    "serving": "fin-data"
+  }
+]

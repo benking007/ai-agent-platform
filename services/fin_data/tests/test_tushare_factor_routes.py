@@ -13,8 +13,15 @@ from fastapi.testclient import TestClient
 
 from core._timeutil import BJ_TZ
 from core.db_connection import get_connection
-from factors.service import FactorCacheStore, FactorCatalog, TushareFactorService
+from factors.service import (
+    FactorCacheStore,
+    FactorCatalog,
+    TushareFactorService,
+    load_pro_factor_catalog,
+)
 from routes import tushare_factor_routes
+
+PRO_COUNT = len(load_pro_factor_catalog())
 
 LOCAL_FACTOR_NAMES = {
     "moneyflow_net",
@@ -462,9 +469,10 @@ def test_list_default_keeps_full_items(tmp_path):
     response = client.get("/api/v1/tushare/factor/list")
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 9
+    assert payload["count"] == 9 + PRO_COUNT
     assert payload["local_count"] == 6
-    assert {item["factor_name"] for item in payload["items"]} == {
+    assert payload["pro_count"] == PRO_COUNT
+    assert {item["factor_name"] for item in payload["items"]} >= {
         "pegh5",
         "MACD",
         "vol_20d",
@@ -478,8 +486,9 @@ def test_list_brief_omits_factor_desc(tmp_path):
     response = client.get("/api/v1/tushare/factor/list", params={"brief": 1})
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 9
+    assert payload["count"] == 9 + PRO_COUNT
     assert payload["local_count"] == 6
+    assert payload["pro_count"] == PRO_COUNT
     assert LOCAL_FACTOR_NAMES.issubset(
         {item["factor_name"] for item in payload["items"]}
     )
@@ -491,7 +500,9 @@ def test_list_q_matches_name_type_and_chinese_desc(tmp_path):
     client = _make_search_client(tmp_path)
 
     by_name = client.get("/api/v1/tushare/factor/list", params={"q": "macd"})
-    assert [item["factor_name"] for item in by_name.json()["items"]] == ["MACD"]
+    by_name_names = {item["factor_name"] for item in by_name.json()["items"]}
+    assert "MACD" in by_name_names
+    assert "pro_macd_dif" in by_name_names
 
     by_type = client.get("/api/v1/tushare/factor/list", params={"q": "value"})
     by_type_names = [item["factor_name"] for item in by_type.json()["items"]]
@@ -500,10 +511,12 @@ def test_list_q_matches_name_type_and_chinese_desc(tmp_path):
     assert LOCAL_FACTOR_NAMES.issubset(set(by_type_names))
 
     by_momentum = client.get("/api/v1/tushare/factor/list", params={"q": "动量"})
-    assert [item["factor_name"] for item in by_momentum.json()["items"]] == ["MACD"]
+    by_momentum_names = {item["factor_name"] for item in by_momentum.json()["items"]}
+    assert "MACD" in by_momentum_names
 
     by_vol = client.get("/api/v1/tushare/factor/list", params={"q": "波动"})
-    assert [item["factor_name"] for item in by_vol.json()["items"]] == ["vol_20d"]
+    by_vol_names = {item["factor_name"] for item in by_vol.json()["items"]}
+    assert "vol_20d" in by_vol_names
 
 
 def test_list_factor_type_exact_and_stackable_with_q(tmp_path):
@@ -563,6 +576,8 @@ def test_value_openapi_documents_four_constraints(tmp_path):
     assert "/factor/value 不提供" not in list_desc
     assert "直接计算" in list_desc
     assert "同 /factor/value" in list_desc
+    assert "Technical" in list_desc
+    assert "pro_*" in list_desc
 
 
 def _make_production_merge_client(tmp_path: Path) -> TestClient:
@@ -585,8 +600,9 @@ def test_list_merges_local_catalog_count_232_to_238(tmp_path):
     response = client.get("/api/v1/tushare/factor/list")
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 238
+    assert payload["count"] == 238 + PRO_COUNT
     assert payload["local_count"] == 6
+    assert payload["pro_count"] == PRO_COUNT
     local_items = [
         item for item in payload["items"] if item.get("factor_type") == "Local"
     ]
@@ -609,8 +625,9 @@ def test_list_brief_includes_local_entries(tmp_path):
     response = client.get("/api/v1/tushare/factor/list", params={"brief": 1})
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 238
+    assert payload["count"] == 238 + PRO_COUNT
     assert payload["local_count"] == 6
+    assert payload["pro_count"] == PRO_COUNT
     names = {item["factor_name"] for item in payload["items"]}
     assert LOCAL_FACTOR_NAMES.issubset(names)
     for item in payload["items"]:
