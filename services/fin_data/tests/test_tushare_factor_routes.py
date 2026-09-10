@@ -406,3 +406,124 @@ def test_catalog_fresh_hit_filter_and_stale_refresh(tmp_path):
     assert (
         json.loads(path.read_text(encoding="utf-8"))[0]["factor_desc"] == "完整算法逻辑"
     )
+
+
+SEARCH_CATALOG_ITEMS = [
+    {
+        "factor_name": "pegh5",
+        "factor_type": "Value",
+        "factor_desc": "PEGH5 估值类官方算法全文",
+        "enabled": True,
+    },
+    {
+        "factor_name": "MACD",
+        "factor_type": "Momentum",
+        "factor_desc": "MACD 动量指标官方算法全文",
+        "enabled": True,
+    },
+    {
+        "factor_name": "vol_20d",
+        "factor_type": "Volatility",
+        "factor_desc": "20 日波动率",
+        "enabled": True,
+    },
+]
+
+
+def _make_search_client(tmp_path: Path) -> TestClient:
+    catalog_path = tmp_path / "catalog.json"
+    _write_catalog(catalog_path, SEARCH_CATALOG_ITEMS)
+    service = TushareFactorService(
+        FactorCatalog(catalog_path, call_fn=lambda *_args, **_kwargs: []),
+        FactorCacheStore(str(tmp_path / "factor-cache.db")),
+        call_fn=lambda *_args, **_kwargs: [],
+        sleep_fn=lambda _seconds: None,
+    )
+    tushare_factor_routes._service = service
+    app = FastAPI()
+    app.include_router(tushare_factor_routes.router)
+    return TestClient(app)
+
+
+def test_list_default_keeps_full_items(tmp_path):
+    client = _make_search_client(tmp_path)
+    response = client.get("/api/v1/tushare/factor/list")
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["count"] == 3
+    assert {item["factor_name"] for item in payload["items"]} == {
+        "pegh5",
+        "MACD",
+        "vol_20d",
+    }
+    assert all("factor_desc" in item for item in payload["items"])
+
+
+def test_list_brief_omits_factor_desc(tmp_path):
+    client = _make_search_client(tmp_path)
+    response = client.get("/api/v1/tushare/factor/list", params={"brief": 1})
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["count"] == 3
+    for item in payload["items"]:
+        assert set(item) == {"factor_name", "factor_type", "enabled"}
+
+
+def test_list_q_matches_name_type_and_chinese_desc(tmp_path):
+    client = _make_search_client(tmp_path)
+
+    by_name = client.get("/api/v1/tushare/factor/list", params={"q": "macd"})
+    assert [item["factor_name"] for item in by_name.json()["items"]] == ["MACD"]
+
+    by_type = client.get("/api/v1/tushare/factor/list", params={"q": "value"})
+    assert [item["factor_name"] for item in by_type.json()["items"]] == ["pegh5"]
+
+    by_momentum = client.get("/api/v1/tushare/factor/list", params={"q": "动量"})
+    assert [item["factor_name"] for item in by_momentum.json()["items"]] == ["MACD"]
+
+    by_vol = client.get("/api/v1/tushare/factor/list", params={"q": "波动"})
+    assert [item["factor_name"] for item in by_vol.json()["items"]] == ["vol_20d"]
+
+
+def test_list_factor_type_exact_and_stackable_with_q(tmp_path):
+    client = _make_search_client(tmp_path)
+
+    exact = client.get(
+        "/api/v1/tushare/factor/list", params={"factor_type": "Momentum"}
+    )
+    assert [item["factor_name"] for item in exact.json()["items"]] == ["MACD"]
+
+    unknown_type = client.get(
+        "/api/v1/tushare/factor/list", params={"factor_type": "moneyflow"}
+    )
+    assert unknown_type.json()["count"] == 0
+    assert unknown_type.json()["items"] == []
+
+    stacked = client.get(
+        "/api/v1/tushare/factor/list",
+        params={"factor_type": "Momentum", "q": "动量", "brief": 1},
+    )
+    items = stacked.json()["items"]
+    assert [item["factor_name"] for item in items] == ["MACD"]
+    assert set(items[0]) == {"factor_name", "factor_type", "enabled"}
+
+    stacked_miss = client.get(
+        "/api/v1/tushare/factor/list",
+        params={"factor_type": "Momentum", "q": "波动"},
+    )
+    assert stacked_miss.json()["count"] == 0
+
+
+def test_value_openapi_documents_four_constraints(tmp_path):
+    client, _, _ = _make_client(tmp_path, lambda *_args, **_kwargs: [])
+    spec = client.app.openapi()
+    params = {
+        item["name"]: item
+        for item in spec["paths"]["/api/v1/tushare/factor/value"]["get"]["parameters"]
+    }
+    factor_name = params["factor_name"]["description"]
+    assert "unknown_factor" in factor_name
+    assert "/list" in factor_name
+    assert "至少提供一个" in params["ts_code"]["description"]
+    assert "互斥" in params["trade_date"]["description"]
+    assert "全市场快照" in params["with_pct"]["description"]

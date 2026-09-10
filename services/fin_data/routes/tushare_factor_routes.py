@@ -19,24 +19,92 @@ def _error(exc: FactorError) -> JSONResponse:
 
 
 @router.get("/list")
-def factor_list(factor_type: str | None = Query(None)):
+def factor_list(
+    factor_type: str | None = Query(
+        None,
+        description=(
+            "按目录内部类型名精确过滤（大小写不敏感）。"
+            "合法值来自本接口返回的 factor_type，例如 Alpha101 / Momentum / Value；"
+            "口语别名如 moneyflow 不会匹配。可与 q 叠加。"
+        ),
+    ),
+    q: str | None = Query(
+        None,
+        description=(
+            "大小写不敏感模糊匹配 factor_name / factor_type / factor_desc，"
+            "支持中文关键词（如「动量」「波动」）。可与 factor_type 叠加。"
+        ),
+    ),
+    brief: int = Query(
+        0,
+        ge=0,
+        le=1,
+        description=(
+            "1 时 items 仅返回 {factor_name, factor_type, enabled}，去掉长 factor_desc，"
+            "便于拉取全量合法名；默认 0 保持完整目录。"
+        ),
+    ),
+):
     """读取七天本地目录缓存；缺失/陈旧时全量刷新 factor_list。"""
     try:
-        return _service.list_catalog(factor_type=factor_type)
+        return _service.list_catalog(factor_type=factor_type, q=q, brief=bool(brief))
     except FactorError as exc:
         return _error(exc)
 
 
 @router.get("/value")
 def factor_value(
-    ts_code: str | None = Query(None),
-    factor_name: str | None = Query(None),
-    trade_date: str | None = Query(None),
-    start_date: str | None = Query(None),
-    end_date: str | None = Query(None),
-    with_pct: bool = Query(False),
+    ts_code: str | None = Query(
+        None,
+        description=(
+            "股票代码，可逗号分隔多只。"
+            "与 factor_name 至少提供一个，否则 400 invalid_parameters。"
+        ),
+    ),
+    factor_name: str | None = Query(
+        None,
+        description=(
+            "因子名，必须来自 GET /api/v1/tushare/factor/list 目录（大小写不敏感）。"
+            "未收录返回 404 unknown_factor（不要猜测 moneyflow_net / ma_250 等未收录名）。"
+            "建议先调 /list?q=关键词&brief=1 查询合法名。"
+            "与 ts_code 至少提供一个，否则 400 invalid_parameters。"
+        ),
+    ),
+    trade_date: str | None = Query(
+        None,
+        description=(
+            "单日 YYYYMMDD。"
+            "与 start_date/end_date 互斥，同时传返回 400 invalid_parameters。"
+        ),
+    ),
+    start_date: str | None = Query(
+        None,
+        description=(
+            "区间起始 YYYYMMDD。与 trade_date 互斥，同时传返回 400 invalid_parameters。"
+        ),
+    ),
+    end_date: str | None = Query(
+        None,
+        description=(
+            "区间结束 YYYYMMDD。与 trade_date 互斥，同时传返回 400 invalid_parameters。"
+        ),
+    ),
+    with_pct: bool = Query(
+        False,
+        description=(
+            "是否附加横截面分位 pct_rank。"
+            "仅支持 trade_date + factor_name 的全市场快照；"
+            "带 ts_code 或日期区间时返回 400 pct_requires_market_snapshot。"
+        ),
+    ),
 ):
-    """查询长表因子值，含目录白名单、持久缓存、分页、退避与日更回退。"""
+    """查询长表因子值，含目录白名单、持久缓存、分页、退避与日更回退。
+
+    约束：① ts_code 与 factor_name 至少一个，否则 400；
+    ② trade_date 与 start_date/end_date 互斥，同时传 400；
+    ③ with_pct=true 仅支持 trade_date+factor_name 全市场快照；
+    ④ factor_name 不在 /list 目录 → 404 unknown_factor。
+    """
     try:
         return _service.query_values(
             ts_code=ts_code,

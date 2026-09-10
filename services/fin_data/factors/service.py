@@ -589,14 +589,38 @@ class TushareFactorService:
         self.sleep_fn = sleep_fn
         self.now_fn = now_fn or (lambda: datetime.now(BJ_TZ))
 
-    def list_catalog(self, factor_type: str | None = None) -> dict[str, Any]:
+    def list_catalog(
+        self,
+        factor_type: str | None = None,
+        q: str | None = None,
+        brief: bool = False,
+    ) -> dict[str, Any]:
         snapshot = self.catalog.load(factor_type=factor_type)
+        items = snapshot.items
+        needle = (q or "").strip().casefold()
+        if needle:
+            items = [
+                item
+                for item in items
+                if needle in item["factor_name"].casefold()
+                or needle in item["factor_type"].casefold()
+                or needle in item["factor_desc"].casefold()
+            ]
+        if brief:
+            items = [
+                {
+                    "factor_name": item["factor_name"],
+                    "factor_type": item["factor_type"],
+                    "enabled": item["enabled"],
+                }
+                for item in items
+            ]
         return {
             "source": "TS",
             "cached": not snapshot.refreshed,
             "as_of": snapshot.synced_at,
-            "count": len(snapshot.items),
-            "items": snapshot.items,
+            "count": len(items),
+            "items": items,
         }
 
     def _call(self, api_name: str, **kwargs: Any) -> Any:
