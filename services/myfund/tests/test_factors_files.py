@@ -46,8 +46,10 @@ class FactorCatalogTests(unittest.TestCase):
     def test_p0_seed_is_complete_and_matches_dynamic_fin_data_catalog(self):
         items = load_factor_catalog()
         pro_tech = [item for item in items if item["source"] == "pro"]
+        event_items = [item for item in items if item["source"] == "event"]
         self.assertEqual(len(pro_tech), 36)
-        self.assertEqual(len(items), P0_FACTOR_COUNT + 29 + 36)
+        self.assertEqual(len(event_items), 24)
+        self.assertEqual(len(items), P0_FACTOR_COUNT + 29 + 36 + 24)
         self.assertEqual(
             len([item for item in items if item["tier"] == "P0"]), P0_FACTOR_COUNT
         )
@@ -84,6 +86,16 @@ class FactorCatalogTests(unittest.TestCase):
         self.assertTrue(all(item["factor_type"] == "Technical" for item in pro_tech))
         self.assertTrue(
             all(str(item["factor_key"]).startswith("pro_") for item in pro_tech)
+        )
+        self.assertTrue(
+            all(
+                str(item["factor_key"]).startswith(("evt_", "act_", "flow_", "heat_"))
+                for item in event_items
+            )
+        )
+        self.assertEqual(
+            {item["factor_type"] for item in event_items},
+            {"Event", "Holder", "Flow", "Heat"},
         )
 
         upstream_path = (
@@ -123,7 +135,7 @@ class FactorsAdminApiTests(unittest.TestCase):
     def test_admin_list_filters_and_detail(self):
         response = self.client.get("/api/admin/factors", headers=self.admin_headers)
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["count"], P0_FACTOR_COUNT + 29 + 36)
+        self.assertEqual(response.json()["count"], P0_FACTOR_COUNT + 29 + 36 + 24)
 
         risk = self.client.get(
             "/api/admin/factors",

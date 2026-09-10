@@ -1454,5 +1454,437 @@
       "serving": "fin-data",
       "note": "fin-data pro_downdays ← downdays（无 qfq 变体）。"
     }
+  },
+{
+    "display_name": "#业绩预告类型",
+    "factor_key": "evt_forecast_type",
+    "intent_keywords": ["业绩预告", "预告类型", "预增预减"],
+    "description": "最新业绩预告类型编码。源 forecast.type；窗口=截至查询日最新一条公告；编码：预增2/略增1/续盈0.5/扭亏1.5/减亏0.75/略减-1/预减-2/增亏-2.5/首亏-3/续亏-4；无量纲。全市场=该公告日当日预告。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Event",
+    "category": "事件",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#预告类型", "业绩预告类型"],
+    "as_of_note": "事件因子按公告日窗口、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data evt_forecast_type ← forecast.type；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#预告净利变动",
+    "factor_key": "evt_forecast_np_chg",
+    "intent_keywords": ["预告净利", "预告变动", "净利变动中值"],
+    "description": "最新业绩预告净利润变动幅度中值。源 forecast (p_change_min+p_change_max)/2；窗口=截至查询日最新一条；单位%。全市场=该公告日当日预告。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Event",
+    "category": "事件",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#预告净利中值", "预告净利变动"],
+    "as_of_note": "事件因子按公告日窗口、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data evt_forecast_np_chg ← forecast 变动中值%；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#快报净利同比",
+    "factor_key": "evt_express_np_yoy",
+    "intent_keywords": ["业绩快报", "快报净利", "快报同比"],
+    "description": "最新业绩快报净利润同比。源 express n_income/yoy_net_profit-1；窗口=截至查询日最新一条；单位%。仅单票（express 要求 ts_code，全市场不可用）。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Event",
+    "category": "事件",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#业绩快报", "快报净利同比"],
+    "as_of_note": "事件因子按公告日窗口、非实时；仅单票",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data evt_express_np_yoy ← express 净利同比%；仅单票，由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#净增持比例",
+    "factor_key": "act_holder_net_ratio_90d",
+    "intent_keywords": ["净增持", "增持比例", "增持", "减持"],
+    "description": "近90日股东净增持占流通比例。源 stk_holdertrade；IN 计正、DE 计负，对 change_ratio 求和；窗口=公告日近90自然日；单位%。无事件记0。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Holder",
+    "category": "股东",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#股东增持", "净增持比例"],
+    "as_of_note": "股东事件近90自然日窗口、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data act_holder_net_ratio_90d ← stk_holdertrade 净增持%；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#回购金额",
+    "factor_key": "act_repurchase_amt_90d",
+    "intent_keywords": ["回购金额", "股票回购", "回购"],
+    "description": "近90日回购金额合计。源 repurchase.amount；窗口=公告日近90自然日；单位元。无事件记0。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Holder",
+    "category": "股东",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#近90日回购", "回购金额"],
+    "as_of_note": "股东事件近90自然日窗口、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data act_repurchase_amt_90d ← repurchase.amount 元；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#回购比例",
+    "factor_key": "act_repurchase_ratio_90d",
+    "intent_keywords": ["回购比例", "回购占比"],
+    "description": "近90日回购金额/最新流通市值。源 repurchase.amount 与 daily_basic.circ_mv（万元）；窗口=90自然日；单位%。circ_mv 缺失则空。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Holder",
+    "category": "股东",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#回购占比", "回购比例"],
+    "as_of_note": "股东事件近90自然日窗口、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data act_repurchase_ratio_90d ← 回购金额/流通市值%；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#解禁比例",
+    "factor_key": "act_float_ratio_90d",
+    "intent_keywords": ["解禁比例", "解禁", "限售解禁"],
+    "description": "未来90日限售解禁比例合计。源 share_float.float_ratio；窗口=查询日起未来90自然日；单位%。无解禁记0。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Holder",
+    "category": "股东",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#限售解禁", "解禁比例"],
+    "as_of_note": "解禁窗口为未来90自然日、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data act_float_ratio_90d ← share_float.float_ratio%；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#每股分红",
+    "factor_key": "act_div_cash",
+    "intent_keywords": ["每股分红", "现金分红", "税前分红"],
+    "description": "最新已实施每股税前分红。源 dividend.cash_div_tax，优先 div_proc=实施；窗口=截至查询日最新一条；单位元。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Holder",
+    "category": "股东",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#现金分红", "每股分红"],
+    "as_of_note": "分红按最新已实施公告、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data act_div_cash ← dividend.cash_div_tax 元；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#股息率TTM",
+    "factor_key": "act_div_yield",
+    "intent_keywords": ["股息率TTM", "TTM股息", "股息率"],
+    "description": "股息率 TTM。源 daily_basic.dv_ttm；按交易日；单位%。全市场按日快照。与目录三年均派股息率口径不同，禁止混比。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Holder",
+    "category": "股东",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#TTM股息率", "股息率TTM"],
+    "as_of_note": "按交易日日更、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data act_div_yield ← daily_basic.dv_ttm%；不要与 dividend_yield_3y_avg 混比。"
+    }
+  },
+{
+    "display_name": "#北向持股",
+    "factor_key": "flow_hk_ratio",
+    "intent_keywords": ["北向持股", "北向持股比例", "北向"],
+    "description": "北向持股比例。源 hk_hold.ratio（exchange=SH/SZ）；港交所现为季频（非日频）；窗口=截至查询日最近季末；单位%。全市场=最近季末 SH+SZ 截面。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Flow",
+    "category": "资金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#北向持股比例", "北向持股"],
+    "as_of_note": "北向持股季频、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data flow_hk_ratio ← hk_hold.ratio%；季频，由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#北向季度变化",
+    "factor_key": "flow_hk_ratio_chg_q",
+    "intent_keywords": ["北向季度变化", "北向变化", "持股变化"],
+    "description": "北向持股比例较上季变化。源 hk_hold.ratio 本季减上季；单位百分点。仅单票（全市场无上季对比，市场快照省略）。5日变化因北向持股日频停更已改为季变化。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Flow",
+    "category": "资金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#北向季变化", "北向季度变化"],
+    "as_of_note": "北向持股季频、非实时；仅单票",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data flow_hk_ratio_chg_q ← 北向持股季变化 pp；仅单票，由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#筹码集中度",
+    "factor_key": "flow_chip_conc",
+    "intent_keywords": ["筹码集中度", "HHI", "集中度HHI"],
+    "description": "筹码集中度 HHI。源 cyq_chips.percent，HHI=sum(percent^2)/100；窗口=查询日（回退至有数据）；0-100，越大越集中。仅单票（cyq_chips 要求 ts_code，全市场不可用）。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Flow",
+    "category": "资金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#筹码HHI", "筹码集中度"],
+    "as_of_note": "筹码分布按查询日回退、非实时；仅单票",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data flow_chip_conc ← cyq_chips HHI；仅单票，由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#主力净额DC",
+    "factor_key": "flow_mf_dc_net",
+    "intent_keywords": ["主力净额", "东财主力", "DC净额"],
+    "description": "主力净额（东财 DC）。源 moneyflow_dc.net_amount；按交易日；单位万元。全市场按日快照（上游单次约6000条上限）。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Flow",
+    "category": "资金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#东财主力净额", "主力净额"],
+    "as_of_note": "资金流按交易日、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data flow_mf_dc_net ← moneyflow_dc.net_amount 万元；不要与 moneyflow_net 混比。"
+    }
+  },
+{
+    "display_name": "#主力净占比",
+    "factor_key": "flow_mf_dc_net_rate",
+    "intent_keywords": ["主力净占比", "净额占比", "DC占比"],
+    "description": "主力净额占比（东财 DC）。源 moneyflow_dc.net_amount_rate；按交易日；单位%。全市场按日快照（上游单次约6000条上限）。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Flow",
+    "category": "资金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#主力净额占比", "主力净占比"],
+    "as_of_note": "资金流按交易日、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data flow_mf_dc_net_rate ← moneyflow_dc.net_amount_rate%；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#同花顺净额",
+    "factor_key": "flow_mf_ths_net",
+    "intent_keywords": ["同花顺净额", "THS净额"],
+    "description": "主力净额（同花顺）。源 moneyflow_ths.net_amount；按交易日；单位万元。全市场按日快照。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Flow",
+    "category": "资金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#THS主力净额", "同花顺净额"],
+    "as_of_note": "资金流按交易日、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data flow_mf_ths_net ← moneyflow_ths.net_amount 万元；不要与 DC 口径混比。"
+    }
+  },
+{
+    "display_name": "#五日净额",
+    "factor_key": "flow_mf_ths_d5",
+    "intent_keywords": ["5日净额", "五日净额"],
+    "description": "近5日主力净额（同花顺）。源 moneyflow_ths.net_d5_amount；按交易日；单位万元。全市场按日快照。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Flow",
+    "category": "资金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#5日净额", "五日净额"],
+    "as_of_note": "资金流按交易日、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data flow_mf_ths_d5 ← moneyflow_ths.net_d5_amount 万元；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#大宗交易额",
+    "factor_key": "flow_block_amt_20d",
+    "intent_keywords": ["大宗交易", "大宗交易额", "大宗"],
+    "description": "近20日大宗成交额合计。源 block_trade.amount；窗口=近20自然日；单位元。无成交记0。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Flow",
+    "category": "资金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#近20日大宗", "大宗交易额"],
+    "as_of_note": "大宗近20自然日窗口、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data flow_block_amt_20d ← block_trade.amount 元；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#龙虎榜净买入",
+    "factor_key": "flow_top_net",
+    "intent_keywords": ["龙虎榜", "龙虎榜净买入", "净买入额"],
+    "description": "当日龙虎榜净买入额。源 top_list.net_amount；未上榜记0；单位元。全市场=该日上榜股票。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Flow",
+    "category": "资金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#龙虎榜净额", "龙虎榜净买入"],
+    "as_of_note": "龙虎榜按交易日、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data flow_top_net ← top_list.net_amount 元；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#机构调研",
+    "factor_key": "heat_surv_cnt_90d",
+    "intent_keywords": ["机构调研", "调研次数", "调研"],
+    "description": "近90天机构调研次数。源 stk_surv，按 surv_date 去重计数；窗口=近90自然日。仅单票（单次约100-400条，90日全市场扫描覆盖不全）。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Heat",
+    "category": "热度",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#调研次数", "机构调研"],
+    "as_of_note": "调研近90自然日窗口、非实时；仅单票",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data heat_surv_cnt_90d ← stk_surv 去重次数；仅单票，由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#热股排名",
+    "factor_key": "heat_ths_rank",
+    "intent_keywords": ["人气榜", "热股排名", "同花顺热股"],
+    "description": "同花顺热股排名。源 ths_hot.rank，market=热股；窗口=查询日（未更新则回退）；未上榜为空。全市场=当日热股榜（约100只）。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Heat",
+    "category": "热度",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#人气榜", "热股排名"],
+    "as_of_note": "热股榜按查询日回退、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data heat_ths_rank ← ths_hot.rank；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#热度值",
+    "factor_key": "heat_ths_hot",
+    "intent_keywords": ["热度值", "热度", "热股热度"],
+    "description": "同花顺热度值。源 ths_hot.hot，market=热股；窗口=查询日（未更新则回退）；未上榜为空。全市场=当日热股榜（约100只）。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Heat",
+    "category": "热度",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#同花顺热度", "热度值"],
+    "as_of_note": "热股榜按查询日回退、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data heat_ths_hot ← ths_hot.hot；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#涨停次数",
+    "factor_key": "heat_limit_up_cnt_20d",
+    "intent_keywords": ["连续涨停", "涨停次数", "涨停"],
+    "description": "近20日涨停次数。源 limit_list_d，limit=U 计数；窗口=近20自然日。无涨停记0。全市场=同窗口。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Heat",
+    "category": "热度",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#近20日涨停", "涨停次数"],
+    "as_of_note": "涨停近20自然日窗口、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data heat_limit_up_cnt_20d ← limit_list_d 涨停次数；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#竞价成交额",
+    "factor_key": "heat_auction_amt",
+    "intent_keywords": ["竞价成交额", "集合竞价", "竞价"],
+    "description": "开盘集合竞价成交额。源 stk_auction.amount；按交易日；单位元。全市场按日快照。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Heat",
+    "category": "热度",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#集合竞价额", "竞价成交额"],
+    "as_of_note": "集合竞价按交易日、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data heat_auction_amt ← stk_auction.amount 元；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
+  },
+{
+    "display_name": "#竞价溢价",
+    "factor_key": "heat_auction_prem",
+    "intent_keywords": ["竞价溢价", "竞价溢价率"],
+    "description": "开盘集合竞价溢价。源 stk_auction (price/pre_close-1)*100；按交易日；单位%。全市场按日快照。",
+    "source": "event",
+    "sources": ["event"],
+    "factor_type": "Heat",
+    "category": "热度",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#竞价溢价率", "竞价溢价"],
+    "as_of_note": "集合竞价按交易日、非实时",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "fin-data heat_auction_prem ← stk_auction 溢价%；由 fin-data 直接计算提供（同 /factor/value）。"
+    }
   }
 ]

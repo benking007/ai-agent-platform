@@ -476,6 +476,8 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         self.assertIn("本地计算因子", factor_list["purpose"])
         self.assertIn("由 fin-data 直接计算提供", factor_list["purpose"])
         self.assertIn("Technical 技术指标（pro_*）", factor_list["purpose"])
+        self.assertIn("Event/Holder/Flow/Heat", factor_list["purpose"])
+        self.assertIn("evt_*/act_*/flow_*/heat_*", factor_list["purpose"])
         self.assertNotIn("/value 不提供", factor_list["purpose"])
         self.assertNotIn("数值由 myfund", factor_list["purpose"])
         by_name = {item["name"]: item for item in factor_list["key_parameters"]}

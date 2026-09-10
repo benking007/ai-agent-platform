@@ -54,6 +54,27 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
                 self.assertEqual(factor["factor_key"], factor_key)
                 self.assertEqual(matches, [])
 
+    def test_resolves_event_flow_heat_chinese_intents(self):
+        cases = (
+            ("回购金额", "act_repurchase_amt_90d"),
+            ("北向持股", "flow_hk_ratio"),
+            ("连续涨停", "heat_limit_up_cnt_20d"),
+            ("机构调研", "heat_surv_cnt_90d"),
+            ("业绩预告", "evt_forecast_type"),
+            ("业绩快报", "evt_express_np_yoy"),
+            ("解禁比例", "act_float_ratio_90d"),
+            ("筹码集中度", "flow_chip_conc"),
+            ("龙虎榜净买入", "flow_top_net"),
+            ("人气榜", "heat_ths_rank"),
+            ("竞价溢价", "heat_auction_prem"),
+        )
+        for query, factor_key in cases:
+            with self.subTest(query=query):
+                factor, matches = resolve_factor_screen_query(query)
+                self.assertIsNotNone(factor)
+                self.assertEqual(factor["factor_key"], factor_key)
+                self.assertEqual(matches, [])
+
     async def test_sorts_filters_truncates_and_formats(self):
         payload = {
             "count": 3703,

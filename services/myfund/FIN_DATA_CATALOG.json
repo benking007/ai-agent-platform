@@ -2,7 +2,7 @@
   "schema_version": 3,
   "generated_at": "2026-09-07T00:00:00+08:00",
   "inventory_verified_at": "2026-09-07",
-  "inventory_hash": "407ad9f2ac34",
+  "inventory_hash": "7489173f2967",
   "render_policy": {
     "catalog_response_max_bytes": 2048,
     "data_index_search_max_items": 20
@@ -13000,10 +13000,11 @@
       "is_raw": false,
       "is_template": false,
       "name": "因子列表",
-      "purpose": "读取七天本地目录缓存；缺失/陈旧时全量刷新 factor_list。目录含 6 个本地计算因子（factor_type=Local，如 moneyflow_net 资金流），由 fin-data 直接计算提供（同 /factor/value）。含 Technical 技术指标（pro_*）。 用于查询合法因子名；调 /api/v1/tushare/factor/value 前先查本目录。",
+      "purpose": "读取七天本地目录缓存；缺失/陈旧时全量刷新 factor_list。目录含 6 个本地计算因子（factor_type=Local，如 moneyflow_net 资金流），由 fin-data 直接计算提供（同 /factor/value）。含 Technical 技术指标（pro_*）。含 Event/Holder/Flow/Heat 事件因子（evt_*/act_*/flow_*/heat_*），由 fin-data 直接计算提供（同 /factor/value）。 用于查询合法因子名；调 /api/v1/tushare/factor/value 前先查本目录。",
       "use_cases": [
         "量化因子库",
         "资金流",
+        "股东数据",
         "tushare-factor"
       ],
       "key_parameters": [
