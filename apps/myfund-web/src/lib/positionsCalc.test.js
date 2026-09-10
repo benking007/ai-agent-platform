@@ -406,4 +406,43 @@ describe('positionsCalc §9', () => {
       profit: '0',
     }).errorKey, 'positions.errorGrams');
   });
+
+  it('prefers gold cost_price over cost_amount when cost gold price is filled', () => {
+    const onlyProfit = deriveSavePayload({
+      assetType: 'gold',
+      goldSubType: 'physical',
+      marketValue: '8000',
+      profit: '200',
+      quantity: '10',
+    });
+    assert.equal(onlyProfit.ok, true);
+    assert.equal(onlyProfit.payload.quantity, '10');
+    assert.equal(onlyProfit.payload.cost_amount, '7800');
+    assert.equal(onlyProfit.payload.cost_price, undefined);
+
+    const onlyCostPrice = deriveSavePayload({
+      assetType: 'gold',
+      goldSubType: 'physical',
+      quantity: '10',
+      costPrice: '750',
+    });
+    assert.equal(onlyCostPrice.ok, true);
+    assert.equal(onlyCostPrice.payload.quantity, '10');
+    assert.equal(onlyCostPrice.payload.cost_price, '750');
+    assert.equal(onlyCostPrice.payload.cost_amount, undefined);
+
+    const bothFilled = deriveSavePayload({
+      assetType: 'gold',
+      goldSubType: 'accumulated',
+      bankCode: 'ICBC',
+      marketValue: '8000',
+      profit: '200',
+      quantity: '10',
+      costPrice: '750',
+    });
+    assert.equal(bothFilled.ok, true);
+    assert.equal(bothFilled.payload.quantity, '10');
+    assert.equal(bothFilled.payload.cost_price, '750');
+    assert.equal(bothFilled.payload.cost_amount, undefined);
+  });
 });

@@ -142,6 +142,7 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
   const [detailsOpen, setDetailsOpen] = useState(mode === 'edit');
   const [banks, setBanks] = useState([]);
   const [goldQuote, setGoldQuote] = useState({ price: null, ts: null, source: null, status: 'idle' });
+  const goldMvTouchedRef = useRef(false);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -177,10 +178,12 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
       });
       setPicked({ code: holding.symbol, name: holding.name, market: holding.market });
       setDetailsOpen(true);
+      goldMvTouchedRef.current = holding.asset_type === 'gold';
     } else {
       setForm(emptyForm(initialAssetType));
       setPicked(null);
       setDetailsOpen(false);
+      goldMvTouchedRef.current = false;
     }
     setResults([]);
     setError('');
@@ -247,6 +250,14 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
   }, [open, form.assetType, form.goldSubType]);
 
   useEffect(() => {
+    if (!open || form.assetType !== 'gold') return;
+    if (goldMvTouchedRef.current) return;
+    const estimated = estimatedGoldMarketValue(form.quantity, goldQuote.price);
+    const next = estimated == null ? '' : String(Number(estimated.toFixed(2)));
+    setForm((prev) => (prev.marketValue === next ? prev : { ...prev, marketValue: next }));
+  }, [open, form.assetType, form.quantity, goldQuote.price]);
+
+  useEffect(() => {
     if (!open || mode === 'edit' || form.assetType === 'gold') return undefined;
     const q = form.query.trim();
     if (!q) {
@@ -286,12 +297,8 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
   const isFund = form.assetType === 'fund';
   const isGold = form.assetType === 'gold';
   const isPhysicalGold = isGold && form.goldSubType === 'physical';
-  const goldEstimatedMv = isGold
-    ? estimatedGoldMarketValue(form.quantity, goldQuote.price)
-    : null;
-  const goldProfit = isGold ? (toNumber(form.profit) ?? 0) : toNumber(form.profit);
   const derivedCost = isGold
-    ? impliedCostPrice(goldEstimatedMv, goldProfit, form.quantity)
+    ? null
     : impliedCostPrice(form.marketValue, form.profit, form.quantity);
   const echoedCost = derivedCost == null ? '' : String(Number(derivedCost.toFixed(4)));
   const costDisplay = form.quantity.trim()
@@ -307,9 +314,7 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
       name: picked?.name || form.name,
       market: picked?.market || form.market,
       currency: form.currency || defaultsForAssetType(form.assetType).currency,
-      marketValue: isGold
-        ? (goldEstimatedMv == null ? '' : String(goldEstimatedMv))
-        : form.marketValue,
+      marketValue: form.marketValue,
       profit: isGold && (form.profit === '' || form.profit == null) ? '0' : form.profit,
     });
     if (!result.ok) {
@@ -363,6 +368,7 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
               const next = event.target.value;
               const defaults = defaultsForAssetType(next);
               setPicked(null);
+              goldMvTouchedRef.current = false;
               setForm((prev) => ({
                 ...emptyForm(next),
                 ...(next === 'gold'
@@ -424,7 +430,10 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
                 value={form.quantity}
                 disabled={submitting}
                 required
-                onChange={(event) => setField('quantity', event.target.value)}
+                onChange={(event) => {
+                  goldMvTouchedRef.current = false;
+                  setField('quantity', event.target.value);
+                }}
               />
             </>
           )}
@@ -554,20 +563,43 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
               <input
                 id="positions-market-value"
                 className="input"
-                readOnly
-                value={goldEstimatedMv == null ? '' : formatMoney(goldEstimatedMv, language)}
+                inputMode="decimal"
+                value={form.marketValue}
                 placeholder="--"
-                disabled
+                disabled={submitting}
+                onChange={(event) => {
+                  goldMvTouchedRef.current = true;
+                  setField('marketValue', event.target.value);
+                }}
               />
               <p className="positions-help">
                 {goldQuote.status === 'error'
                   ? `${t('positions.goldMarketValueAuto')} · ${t('positions.goldPriceUnavailable')}`
-                  : `${t('positions.goldMarketValueAuto')} · ${
-                    isPhysicalGold
-                      ? t('positions.goldMarketValueHintPhysical')
-                      : t('positions.goldMarketValueHintAutd')
-                  }`}
+                  : goldQuote.price == null
+                    ? t('positions.goldMarketValueAuto')
+                    : `${t('positions.goldMarketValueAuto')} · ${
+                      t(
+                        isPhysicalGold
+                          ? 'positions.goldMarketValueHintPhysical'
+                          : 'positions.goldMarketValueHintAutd',
+                        { price: formatMoney(goldQuote.price, language) },
+                      )
+                    }`}
               </p>
+
+              <label className="field-label" htmlFor="positions-cost-price">
+                {t('positions.costPerGram')}
+                {' '}
+                ({t('common.optional')})
+              </label>
+              <input
+                id="positions-cost-price"
+                className="input"
+                inputMode="decimal"
+                value={form.costPrice}
+                disabled={submitting}
+                onChange={(event) => setField('costPrice', event.target.value)}
+              />
 
               <label className="field-label" htmlFor="positions-profit">
                 {t('positions.pnl')}
@@ -639,23 +671,22 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
                 </>
               )}
 
-              <label className="field-label" htmlFor="positions-cost-price">
-                {isGold
-                  ? t('positions.costPerGram')
-                  : isFund
-                    ? t('positions.costNav')
-                    : t('positions.costPrice')}
-              </label>
-              <input
-                id="positions-cost-price"
-                className="input"
-                inputMode="decimal"
-                value={form.quantity.trim() ? (form.costPrice || echoedCost) : ''}
-                placeholder={costDisplay}
-                disabled={submitting || !form.quantity.trim() || isGold}
-                readOnly={isGold}
-                onChange={(event) => setField('costPrice', event.target.value)}
-              />
+              {!isGold && (
+                <>
+                  <label className="field-label" htmlFor="positions-cost-price">
+                    {isFund ? t('positions.costNav') : t('positions.costPrice')}
+                  </label>
+                  <input
+                    id="positions-cost-price"
+                    className="input"
+                    inputMode="decimal"
+                    value={form.quantity.trim() ? (form.costPrice || echoedCost) : ''}
+                    placeholder={costDisplay}
+                    disabled={submitting || !form.quantity.trim()}
+                    onChange={(event) => setField('costPrice', event.target.value)}
+                  />
+                </>
+              )}
 
               <label className="field-label" htmlFor="positions-buy-date">{t('positions.buyDate')}</label>
               <input

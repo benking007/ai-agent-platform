@@ -4,7 +4,8 @@
  * - 基金：按最新净值计入总资产与总持仓收益；今日收益/今日收益率不计入（M2 无盘中估算）。
  * - 黄金：AU9999 / AU(T+D) 参考价计入总资产与今日收益（建仓日口径同股票）；prev_close 缺失则今日收益为 null。
  * 录入口径：股票/基金 市值+收益 → cost_amount；无数量 → 不反推成本价（列表展示 --）。
- * 黄金：克重×实时金价 → 市值；收益选填默认 0；只传 quantity + cost_amount，不传 cost_price。
+ * 黄金：克重×实时金价自动填入市值（可改）；成本金价优先则传 quantity+cost_price，
+ * 否则传 quantity+cost_amount=市值−收益（收益空按 0）。
  */
 
 export const QUOTE_ASSET_TYPES = new Set(['stock', 'hk', 'us']);
@@ -265,12 +266,17 @@ export function deriveSavePayload(form) {
     if (quantity == null || quantity <= 0) {
       return { ok: false, errorKey: 'positions.errorGrams' };
     }
+    payload.quantity = String(quantity);
+    // 成本金价已填 → quantity + cost_price（后端补全 cost_amount=克重×成本金价）。
+    if (costPrice != null) {
+      payload.cost_price = String(costPrice);
+      return { ok: true, payload };
+    }
     if (marketValue == null) {
       return { ok: false, errorKey: 'positions.errorMarketValue' };
     }
-    // 收益选填，空按 0；成本金额=市值−收益；不传 cost_price，后端按 cost_amount/克重反推。
+    // 成本金价空 → quantity + cost_amount=市值−收益（收益空按 0）。
     const profitOrZero = profit == null ? 0 : profit;
-    payload.quantity = String(quantity);
     payload.cost_amount = String(marketValue - profitOrZero);
     return { ok: true, payload };
   }
