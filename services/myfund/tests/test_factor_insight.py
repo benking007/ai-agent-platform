@@ -263,124 +263,79 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(len(item["series"]) <= 10 for item in result["insights"]))
         self.assertNotIn("DATA_GAP", result["insights"][0]["flags"])
 
-    async def test_local_primary_factors_use_fin_data_endpoints_without_percentiles(
-        self,
-    ):
+    async def test_local_primary_factors_use_factor_value(self):
         first_date = date(2026, 8, 20)
         calls = []
+        latest = {
+            "moneyflow_net": 500.0,
+            "margin_balance": 17_034_742_324.0,
+            "chip_winner_rate": 43.12,
+            "holder_number": 296_404.0,
+            "analyst_consensus": 9_500_000.0,
+            "pledge_ratio": 0.04,
+        }
+        as_of = {
+            "moneyflow_net": "20260904",
+            "margin_balance": "20260904",
+            "chip_winner_rate": "20260904",
+            "holder_number": "20260815",
+            "analyst_consensus": "20260903",
+            "pledge_ratio": "20260904",
+        }
+        market_unsupported = {
+            "chip_winner_rate",
+            "holder_number",
+            "analyst_consensus",
+        }
 
         async def fetch(path, params):
+            self.assertEqual(path, "/api/v1/tushare/factor/value")
             calls.append((path, dict(params)))
-            if path.endswith("/raw/moneyflow"):
-                return {
-                    "items": [
+            factor = params["factor_name"]
+            if params.get("ts_code"):
+                start = first_date
+                items = []
+                for index in range(16):
+                    trade_date = (start + timedelta(days=index)).strftime("%Y%m%d")
+                    if factor == "moneyflow_net":
+                        value = -1000 + index * 100
+                    elif factor == "holder_number":
+                        trade_date = "20260425" if index == 0 else "20260815"
+                        value = 243_159 if index == 0 else 296_404
+                    elif factor == "analyst_consensus":
+                        trade_date = "20260901" if index < 8 else "20260903"
+                        value = 8_000_000 if index < 8 else 9_500_000
+                    else:
+                        value = latest[factor]
+                        trade_date = as_of[factor] if index == 15 else "20260903"
+                    items.append(
                         {
+                            "factor_name": factor,
                             "ts_code": "600519.SH",
-                            "trade_date": (first_date + timedelta(days=index)).strftime(
-                                "%Y%m%d"
-                            ),
-                            "net_mf_amount": -1000 + index * 100,
+                            "trade_date": trade_date,
+                            "factor_value": value,
                             "raw_secret": "MUST_NOT_LEAK",
                         }
-                        for index in range(16)
-                    ]
-                }
-            if path.endswith("/flow/margin-detail"):
+                    )
+                return {"count": len(items), "items": items}
+            if factor in market_unsupported:
                 return {
-                    "items": [
-                        {
-                            "ts_code": "600519.SH",
-                            "trade_date": "20260903",
-                            "rzye": 17_302_398_388,
-                        },
-                        {
-                            "ts_code": "600519.SH",
-                            "trade_date": "20260904",
-                            "rzye": 17_034_742_324,
-                        },
-                    ]
+                    "error": "local_factor_market_unsupported",
+                    "code": "local_factor_market_unsupported",
+                    "message": "cyq_perf 要求 ts_code，无法做全市场查询",
                 }
-            if path.endswith("/stock/cyq/perf"):
-                return {
-                    "items": [
-                        {
-                            "ts_code": "600519.SH",
-                            "trade_date": "20260903",
-                            "winner_rate": 35.69,
-                        },
-                        {
-                            "ts_code": "600519.SH",
-                            "trade_date": "20260904",
-                            "winner_rate": 43.12,
-                        },
-                    ]
-                }
-            if path.endswith("/fina/holdernumber"):
-                return {
-                    "items": [
-                        {
-                            "ts_code": "600519.SH",
-                            "ann_date": "20260425",
-                            "end_date": "20260331",
-                            "holder_num": 243_159,
-                        },
-                        {
-                            "ts_code": "600519.SH",
-                            "ann_date": "20260815",
-                            "end_date": "20260630",
-                            "holder_num": 296_404,
-                        },
-                    ]
-                }
-            if path.endswith("/raw/report_rc"):
-                return {
-                    "items": [
-                        {
-                            "ts_code": "600519.SH",
-                            "report_date": "20260901",
-                            "org_name": "机构A",
-                            "quarter": "2026Q4",
-                            "np": 8_000_000,
-                        },
-                        {
-                            "ts_code": "600519.SH",
-                            "report_date": "20260901",
-                            "org_name": "机构B",
-                            "quarter": "2026Q4",
-                            "np": 10_000_000,
-                        },
-                        {
-                            "ts_code": "600519.SH",
-                            "report_date": "20260903",
-                            "org_name": "机构A",
-                            "quarter": "2026Q4",
-                            "np": 9_000_000,
-                        },
-                        {
-                            "ts_code": "600519.SH",
-                            "report_date": "20260903",
-                            "org_name": "机构A",
-                            "quarter": "2027Q4",
-                            "np": 11_000_000,
-                        },
-                    ]
-                }
-            if path.endswith("/fina/pledge-stat"):
-                return {
-                    "items": [
-                        {
-                            "ts_code": "600519.SH",
-                            "end_date": "20260828",
-                            "pledge_ratio": 0.03,
-                        },
-                        {
-                            "ts_code": "600519.SH",
-                            "end_date": "20260904",
-                            "pledge_ratio": 0.04,
-                        },
-                    ]
-                }
-            raise AssertionError((path, params))
+            return {
+                "count": 2,
+                "as_of": as_of[factor],
+                "items": [
+                    {
+                        "factor_name": factor,
+                        "ts_code": "600519.SH",
+                        "trade_date": as_of[factor],
+                        "factor_value": latest[factor],
+                    }
+                ],
+            }
 
         result = await build_factor_insight(
             "600519.SH",
@@ -397,10 +352,12 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         )
 
         insights = {item["factor_key"]: item for item in result["insights"]}
-        self.assertFalse(
-            any(path == "/api/v1/tushare/factor/value" for path, _params in calls)
+        self.assertTrue(calls)
+        self.assertTrue(
+            all(path == "/api/v1/tushare/factor/value" for path, _params in calls)
         )
-        self.assertTrue(all(item["source"] == "local" for item in insights.values()))
+        self.assertTrue(all("with_pct" not in params for _path, params in calls))
+        self.assertTrue(all(item["source"] == "tushare" for item in insights.values()))
         self.assertTrue(all(not item["degraded"] for item in insights.values()))
         self.assertTrue(all(len(item["series"]) <= 10 for item in insights.values()))
         self.assertTrue(
@@ -408,7 +365,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(
             all(
-                "仅展示原始值" in item["pct_rank_market_note"]
+                "仅展示原始值" in (item.get("pct_rank_market_note") or "")
                 for item in insights.values()
             )
         )
@@ -422,11 +379,38 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(insights["pledge_ratio"]["current"], 0.04)
         self.assertNotIn("MUST_NOT_LEAK", json.dumps(result, ensure_ascii=False))
 
-    async def test_local_factor_endpoint_error_is_explicit(self):
+    async def test_local_factor_market_unsupported_is_passed_through(self):
         async def fetch(path, _params):
-            if path.endswith("/raw/moneyflow"):
-                return {"error": "upstream_unavailable", "message": "限频"}
-            raise AssertionError(path)
+            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            return {
+                "error": "local_factor_market_unsupported",
+                "code": "local_factor_market_unsupported",
+                "message": "cyq_perf 要求 ts_code，无法做全市场查询",
+            }
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["chip_winner_rate"],
+            fetcher=fetch,
+            trade_date="20260908",
+        )
+        insight = result["insights"][0]
+        self.assertEqual(insight["source"], "unavailable")
+        self.assertEqual(
+            insight["local_error"], "cyq_perf 要求 ts_code，无法做全市场查询"
+        )
+        self.assertIn("LOCAL_FACTOR_UNSUPPORTED", insight["flags"])
+        self.assertEqual(result["gaps"][0]["reason"], insight["local_error"])
+        self.assertNotIn("该因子本地计算暂不可用", insight["local_error"])
+
+    async def test_local_factor_pct_unsupported_is_passed_through(self):
+        async def fetch(path, _params):
+            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            return {
+                "error": "local_factor_pct_unsupported",
+                "code": "local_factor_pct_unsupported",
+                "message": "本地计算因子无横截面分位，不支持 with_pct；口径仅提供原始值",
+            }
 
         result = await build_factor_insight(
             "600519.SH",
@@ -436,16 +420,17 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         )
         insight = result["insights"][0]
         self.assertEqual(insight["source"], "unavailable")
-        self.assertIn("该因子本地计算暂不可用", insight["local_error"])
-        self.assertIn("限频", insight["local_error"])
-        self.assertIn("该因子本地计算暂不可用", result["gaps"][0]["reason"])
-        self.assertNotIn("/api/v1/tushare/factor/value", insight.get("note") or "")
+        self.assertEqual(
+            insight["local_error"],
+            "本地计算因子无横截面分位，不支持 with_pct；口径仅提供原始值",
+        )
+        self.assertIn("LOCAL_FACTOR_UNSUPPORTED", insight["flags"])
+        self.assertEqual(result["gaps"][0]["reason"], insight["local_error"])
 
     async def test_local_factor_empty_sample_is_explicit(self):
         async def fetch(path, _params):
-            if path.endswith("/stock/cyq/perf"):
-                return {"items": []}
-            raise AssertionError(path)
+            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            return {"items": []}
 
         result = await build_factor_insight(
             "600519.SH",
@@ -456,7 +441,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         insight = result["insights"][0]
         self.assertEqual(insight["source"], "unavailable")
         self.assertIn("DATA_GAP", insight["flags"])
-        self.assertIn("该因子本地计算暂不可用：未取到有效样本", insight["local_error"])
+        self.assertIn("缺值", insight["local_error"])
 
     async def test_unknown_factor_and_six_factor_limit_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "未知"):

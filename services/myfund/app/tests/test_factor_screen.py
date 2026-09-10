@@ -276,29 +276,30 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         self.assertNotIn("MUST_NOT_LEAK", text)
         self.assertNotIn("股票0｜", text)
 
-    async def test_local_moneyflow_ranks_without_hitting_factor_value(self):
+    async def test_local_moneyflow_ranks_via_factor_value(self):
         calls: list[tuple[str, dict]] = []
 
         async def fetch(path, params):
             calls.append((path, dict(params)))
             return {
+                "count": 2,
+                "as_of": "20260908",
                 "items": [
                     {
+                        "factor_name": "moneyflow_net",
                         "ts_code": "600519.SH",
+                        "name": "贵州茅台",
                         "trade_date": "20260908",
-                        "net_mf_amount": 100,
+                        "factor_value": 100,
                     },
                     {
+                        "factor_name": "moneyflow_net",
                         "ts_code": "000001.SZ",
+                        "name": "平安银行",
                         "trade_date": "20260908",
-                        "net_mf_amount": 500,
+                        "factor_value": 500,
                     },
-                    {
-                        "ts_code": "510050.SH",
-                        "trade_date": "20260908",
-                        "net_mf_amount": 9999,
-                    },
-                ]
+                ],
             }
 
         text = await build_factor_screen(
@@ -307,26 +308,45 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(
-            [path for path, _params in calls], ["/api/v1/tushare/raw/moneyflow"]
+            [path for path, _params in calls], ["/api/v1/tushare/factor/value"]
         )
-        self.assertEqual(calls[0][1], {"trade_date": "20260908"})
+        self.assertEqual(
+            calls[0][1],
+            {
+                "factor_name": "moneyflow_net",
+                "trade_date": "20260908",
+                "limit": 10,
+            },
+        )
+        self.assertNotIn("with_pct", calls[0][1])
         self.assertIn("因子选股：#主力净流入（moneyflow_net）", text)
-        self.assertIn("口径：本地计算，无横截面分位", text)
         self.assertIn("排序：因子值降序", text)
         self.assertLess(text.index("000001.SZ"), text.index("600519.SH"))
-        self.assertNotIn("510050.SH", text)
         self.assertIn("市场分位=-", text)
 
-    async def test_local_margin_ranks_without_hitting_factor_value(self):
+    async def test_local_margin_ranks_via_factor_value(self):
         calls: list[tuple[str, dict]] = []
 
         async def fetch(path, params):
             calls.append((path, dict(params)))
             return {
+                "count": 2,
                 "items": [
-                    {"ts_code": "600519.SH", "trade_date": "20260909", "rzye": 100},
-                    {"ts_code": "000001.SZ", "trade_date": "20260909", "rzye": 300},
-                ]
+                    {
+                        "factor_name": "margin_balance",
+                        "ts_code": "600519.SH",
+                        "name": "贵州茅台",
+                        "trade_date": "20260909",
+                        "factor_value": 100,
+                    },
+                    {
+                        "factor_name": "margin_balance",
+                        "ts_code": "000001.SZ",
+                        "name": "平安银行",
+                        "trade_date": "20260909",
+                        "factor_value": 300,
+                    },
+                ],
             }
 
         text = await build_factor_screen(
@@ -335,32 +355,44 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             [path for path, _params in calls],
-            ["/api/v1/tushare/flow/margin-detail"],
+            ["/api/v1/tushare/factor/value"],
         )
-        self.assertEqual(calls[0][1], {"trade_date": "20260909", "limit": 5000})
+        self.assertEqual(
+            calls[0][1],
+            {
+                "factor_name": "margin_balance",
+                "trade_date": "20260909",
+                "limit": 5,
+            },
+        )
         self.assertIn("#融资余额（margin_balance）", text)
         self.assertLess(text.index("000001.SZ"), text.index("600519.SH"))
 
-    async def test_local_pledge_rolls_back_to_friday_snapshot(self):
+    async def test_local_pledge_uses_factor_value_as_of(self):
         calls: list[tuple[str, dict]] = []
 
         async def fetch(path, params):
             calls.append((path, dict(params)))
-            if params.get("end_date") == "20260908":
-                return {"items": []}
             return {
+                "count": 2,
+                "as_of": "20260904",
+                "note": "请求日回退最近可用日 20260904",
                 "items": [
                     {
+                        "factor_name": "pledge_ratio",
                         "ts_code": "000001.SZ",
-                        "end_date": "20260904",
-                        "pledge_ratio": 0.2,
+                        "name": "平安银行",
+                        "trade_date": "20260904",
+                        "factor_value": 0.2,
                     },
                     {
+                        "factor_name": "pledge_ratio",
                         "ts_code": "600519.SH",
-                        "end_date": "20260904",
-                        "pledge_ratio": 0.04,
+                        "name": "贵州茅台",
+                        "trade_date": "20260904",
+                        "factor_value": 0.04,
                     },
-                ]
+                ],
             }
 
         text = await build_factor_screen(
@@ -373,17 +405,31 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
             fetcher=fetch,
         )
 
-        self.assertTrue(all(path.endswith("/pledge-stat") for path, _params in calls))
-        self.assertFalse(
-            any(path == "/api/v1/tushare/factor/value" for path, _params in calls)
+        self.assertEqual(
+            [path for path, _params in calls], ["/api/v1/tushare/factor/value"]
         )
-        self.assertEqual(calls[0][1], {"end_date": "20260908", "limit": 5000})
-        self.assertEqual(calls[1][1], {"end_date": "20260904", "limit": 5000})
+        self.assertEqual(
+            calls[0][1],
+            {
+                "factor_name": "pledge_ratio",
+                "trade_date": "20260908",
+                "limit": 2,
+            },
+        )
         self.assertIn("数据日期：20260904", text)
         self.assertLess(text.index("000001.SZ"), text.index("600519.SH"))
 
-    async def test_local_factors_without_market_cross_section_are_explicit(self):
-        mocked = AsyncMock()
+    async def test_local_factor_market_unsupported_is_passed_through(self):
+        calls: list[tuple[str, dict]] = []
+
+        async def fetch(path, params):
+            calls.append((path, dict(params)))
+            return {
+                "error": "local_factor_market_unsupported",
+                "code": "local_factor_market_unsupported",
+                "message": "cyq_perf 要求 ts_code，无法做全市场查询",
+            }
+
         for factor_key in (
             "chip_winner_rate",
             "holder_number",
@@ -393,15 +439,31 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
                 payload = json.loads(
                     await build_factor_screen(
                         {"query": factor_key, "trade_date": "20260908"},
-                        fetcher=mocked,
+                        fetcher=fetch,
                     )
                 )
-                self.assertEqual(payload["error"], "local_factor_unavailable")
-                self.assertIn("该因子本地计算暂不可用", payload["message"])
-        mocked.assert_not_awaited()
+                self.assertEqual(payload["error"], "local_factor_market_unsupported")
+                self.assertEqual(
+                    payload["message"], "cyq_perf 要求 ts_code，无法做全市场查询"
+                )
+                self.assertEqual(payload["factor_name"], factor_key)
+        self.assertTrue(calls)
+        self.assertTrue(
+            all(path == "/api/v1/tushare/factor/value" for path, _params in calls)
+        )
+        self.assertTrue(all("with_pct" not in params for _path, params in calls))
 
-    async def test_local_factor_rejects_percentile_filters(self):
-        mocked = AsyncMock()
+    async def test_local_factor_pct_unsupported_is_passed_through(self):
+        calls: list[tuple[str, dict]] = []
+
+        async def fetch(path, params):
+            calls.append((path, dict(params)))
+            return {
+                "error": "local_factor_pct_unsupported",
+                "code": "local_factor_pct_unsupported",
+                "message": "本地计算因子无横截面分位，不支持 with_pct；口径仅提供原始值",
+            }
+
         payload = json.loads(
             await build_factor_screen(
                 {
@@ -409,12 +471,19 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
                     "trade_date": "20260908",
                     "pct_min": 0.8,
                 },
-                fetcher=mocked,
+                fetcher=fetch,
             )
         )
-        self.assertEqual(payload["error"], "local_factor_unavailable")
-        self.assertIn("pct_min/pct_max", payload["message"])
-        mocked.assert_not_awaited()
+        self.assertEqual(
+            [path for path, _params in calls], ["/api/v1/tushare/factor/value"]
+        )
+        self.assertEqual(calls[0][1]["with_pct"], True)
+        self.assertEqual(payload["error"], "local_factor_pct_unsupported")
+        self.assertEqual(
+            payload["message"],
+            "本地计算因子无横截面分位，不支持 with_pct；口径仅提供原始值",
+        )
+        self.assertNotIn("该因子本地计算暂不可用", payload["message"])
 
 
 if __name__ == "__main__":

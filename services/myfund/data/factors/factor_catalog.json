@@ -433,9 +433,8 @@
     "aliases": ["#主力资金", "主力净流入"],
     "as_of_note": "交易日更新；仅展示原始值，无市场分位",
     "local_fallback": {
-      "supported": true,
-      "calc_type": "direct",
-      "note": "fin-data moneyflow.net_mf_amount，单位万元；按交易日取最新及近10期，仅A股；无横截面分位。"
+      "serving": "fin-data",
+      "note": "fin-data moneyflow.net_mf_amount，单位万元；按交易日取最新及近10期，仅A股；无横截面分位。数值由 fin-data /factor/value 提供。"
     }
   },
   {
@@ -452,9 +451,8 @@
     "aliases": ["#两融余额", "融资余额"],
     "as_of_note": "交易日更新；仅展示原始值，无市场分位",
     "local_fallback": {
-      "supported": true,
-      "calc_type": "direct",
-      "note": "fin-data margin_detail.rzye，单位元；按交易日取最新及近10期，仅A股；无横截面分位。"
+      "serving": "fin-data",
+      "note": "fin-data margin_detail.rzye，单位元；按交易日取最新及近10期，仅A股；无横截面分位。数值由 fin-data /factor/value 提供。"
     }
   },
   {
@@ -471,9 +469,8 @@
     "aliases": ["#筹码胜率", "获利比例"],
     "as_of_note": "交易日更新；仅展示原始值，无市场分位",
     "local_fallback": {
-      "supported": true,
-      "calc_type": "direct",
-      "note": "fin-data cyq_perf.winner_rate，单位%；按交易日取最新及近10期，仅A股；无横截面分位。"
+      "serving": "fin-data",
+      "note": "fin-data cyq_perf.winner_rate，单位%；按交易日取最新及近10期，仅A股；无横截面分位。数值由 fin-data /factor/value 提供。"
     }
   },
   {
@@ -490,9 +487,8 @@
     "aliases": ["#持有人数", "股东户数"],
     "as_of_note": "随公告披露更新；仅展示原始值，无市场分位",
     "local_fallback": {
-      "supported": true,
-      "calc_type": "direct",
-      "note": "fin-data stk_holdernumber.holder_num，单位户；以 ann_date 作为可用日期取近10期，仅A股；无横截面分位。"
+      "serving": "fin-data",
+      "note": "fin-data stk_holdernumber.holder_num，单位户；以 ann_date 作为可用日期取近10期，仅A股；无横截面分位。数值由 fin-data /factor/value 提供。"
     }
   },
   {
@@ -509,9 +505,8 @@
     "aliases": ["#机构一致预期", "一致预期"],
     "as_of_note": "随研报发布更新；仅展示原始值，无市场分位",
     "local_fallback": {
-      "supported": true,
-      "calc_type": "calc",
-      "note": "fin-data report_rc.np，单位万元；当前自然年度Q4、每机构保留最新预测后取中位数，按研报日生成近10期，仅A股；无横截面分位。"
+      "serving": "fin-data",
+      "note": "fin-data report_rc.np，单位万元；当前自然年度Q4、每机构保留最新预测后取中位数，按研报日生成近10期，仅A股；无横截面分位。数值由 fin-data /factor/value 提供。"
     }
   },
   {
@@ -528,9 +523,8 @@
     "aliases": ["#股权质押", "质押比例"],
     "as_of_note": "按统计截止日更新；仅展示原始值，无市场分位",
     "local_fallback": {
-      "supported": true,
-      "calc_type": "direct",
-      "note": "fin-data pledge_stat.pledge_ratio，单位%；按 end_date 取最新及近10期，仅A股；无横截面分位。"
+      "serving": "fin-data",
+      "note": "fin-data pledge_stat.pledge_ratio，单位%；按 end_date 取最新及近10期，仅A股；无横截面分位。数值由 fin-data /factor/value 提供。"
     }
   },
   {

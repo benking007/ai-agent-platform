@@ -22,46 +22,11 @@ _TZ_SH = timezone(timedelta(hours=8))
 _FACTOR_VALUE_PATH = "/api/v1/tushare/factor/value"
 _SERIES_LIMIT = 10
 _SUMMARY_GROUP = {"动量": "趋势"}
-_LOCAL_UNAVAILABLE_PREFIX = "该因子本地计算暂不可用："
-_A_SHARE_TS_RE = re.compile(
-    r"^(?:(?:60|68)\d{4}\.SH|(?:00|30)\d{4}\.SZ|[48]\d{5}\.BJ)$",
-    re.IGNORECASE,
+LOCAL_FACTOR_ERROR_CODES = (
+    "local_factor_market_unsupported",
+    "local_factor_pct_unsupported",
+    "local_factor_not_served",
 )
-_LOCAL_MARKET_SPECS: dict[str, dict[str, Any]] = {
-    "moneyflow_net": {
-        "path": "/api/v1/tushare/raw/moneyflow",
-        "value_keys": ("net_mf_amount", "net_amount"),
-        "date_keys": ("trade_date",),
-        "date_param": "trade_date",
-        "limit": None,
-        "rollback_days": 10,
-    },
-    "margin_balance": {
-        "path": "/api/v1/tushare/flow/margin-detail",
-        "value_keys": ("rzye",),
-        "date_keys": ("trade_date",),
-        "date_param": "trade_date",
-        "limit": 5000,
-        "rollback_days": 10,
-    },
-    "pledge_ratio": {
-        "path": "/api/v1/tushare/fina/pledge-stat",
-        "value_keys": ("pledge_ratio",),
-        "date_keys": ("end_date",),
-        "date_param": "end_date",
-        "limit": 5000,
-        "rollback_fridays": 3,
-    },
-    "chip_winner_rate": {
-        "unavailable": "cyq_perf 要求 ts_code，无法做全市场横截面排序",
-    },
-    "holder_number": {
-        "unavailable": "stk_holdernumber 要求 ts_code，无法做全市场横截面排序",
-    },
-    "analyst_consensus": {
-        "unavailable": "report_rc 需按个股计算当年Q4预测中位数，无法做全市场横截面排序",
-    },
-}
 
 DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "percentile": {"low": 0.20, "high": 0.80},
@@ -137,46 +102,46 @@ def _payload_items(payload: Any) -> list[dict[str, Any]]:
     return [dict(row) for row in (rows or []) if isinstance(row, dict)]
 
 
+def _payload_error_fields(payload: Any) -> tuple[str, str]:
+    if not isinstance(payload, Mapping):
+        return "", ""
+    code = str(payload.get("error") or payload.get("code") or "").strip()
+    message = str(payload.get("message") or payload.get("detail") or "").strip()
+    if isinstance(payload.get("detail"), Mapping) and not message:
+        nested = payload["detail"]
+        code = code or str(nested.get("error") or nested.get("code") or "").strip()
+        message = str(nested.get("message") or nested.get("detail") or "").strip()
+    return code, message
+
+
 def _payload_error(payload: Any) -> str:
-    if not isinstance(payload, dict):
+    code, message = _payload_error_fields(payload)
+    if not code:
         return ""
-    error = payload.get("error") or payload.get("code")
-    if not error:
-        return ""
-    return f"{error}: {payload.get('message') or payload.get('detail') or ''}".strip()
+    return f"{code}: {message}".strip()
 
 
-def local_unavailable_message(reason: str) -> str:
-    text = " ".join(str(reason or "").split()) or "未取到有效样本"
-    if text.startswith(_LOCAL_UNAVAILABLE_PREFIX):
-        return text
-    return f"{_LOCAL_UNAVAILABLE_PREFIX}{text}"
+def explicit_local_factor_error(value: Any) -> dict[str, str] | None:
+    """Map fin-data Local-factor 400s to `{code, message}` without retrying."""
 
-
-class LocalFactorUnavailable(RuntimeError):
-    """A local factor cannot be computed from the available fin-data tables."""
-
-    def __init__(self, reason: str) -> None:
-        message = local_unavailable_message(reason)
-        super().__init__(message)
-        self.reason = message
-
-
-def _is_a_share_ts_code(value: Any) -> bool:
-    return bool(_A_SHARE_TS_RE.fullmatch(str(value or "").strip().upper()))
-
-
-def _local_unavailable_result(
-    note: str, reason: str, *, flags: list[str] | None = None
-) -> dict[str, Any]:
-    return {
-        "current": None,
-        "series": [],
-        "as_of": None,
-        "note": note,
-        "flags": list(flags or ["LOCAL_SOURCE_FAILED"]),
-        "local_error": local_unavailable_message(reason),
-    }
+    code, message = _payload_error_fields(value)
+    if code in LOCAL_FACTOR_ERROR_CODES:
+        return {"code": code, "message": message or code}
+    detail = getattr(value, "detail", None)
+    if detail is not None and detail is not value:
+        mapped = explicit_local_factor_error(detail)
+        if mapped:
+            return mapped
+    text = " ".join(str(value or "").split())
+    for item in LOCAL_FACTOR_ERROR_CODES:
+        if item not in text:
+            continue
+        remainder = text
+        prefix = f"{item}:"
+        if prefix in text:
+            remainder = text.split(prefix, 1)[1].strip()
+        return {"code": item, "message": remainder or item}
+    return None
 
 
 def _row_date(row: Mapping[str, Any]) -> str:
@@ -432,17 +397,6 @@ class _RequestCache:
         return await task
 
 
-async def _cached_local_payload(
-    cache: _RequestCache, path: str, params: dict[str, Any]
-) -> tuple[Any, str]:
-    try:
-        payload = await cache.get(path, params)
-    except Exception as exc:  # noqa: BLE001 - local path must stay explicit
-        return None, str(exc) or type(exc).__name__
-    error = _payload_error(payload)
-    return (None, error) if error else (payload, "")
-
-
 def _computed_series(values: list[tuple[str, float]]) -> list[dict[str, Any]]:
     return [
         {"trade_date": _iso_date(date_value), "value": _round(value)}
@@ -527,163 +481,12 @@ def _local_result(
     }
 
 
-def _local_values(
-    payload: Any,
-    ts_code: str,
-    value_keys: tuple[str, ...],
-    *,
-    date_keys: tuple[str, ...] = ("trade_date", "end_date", "report_date", "ann_date"),
-    max_date: str,
-) -> list[tuple[str, float]]:
-    by_date: dict[str, float] = {}
-    for row in _payload_items(payload):
-        row_code = str(row.get("ts_code") or "").upper()
-        if row_code and row_code != ts_code:
-            continue
-        date_value = ""
-        for key in date_keys:
-            date_value = _compact_date(row.get(key))
-            if date_value:
-                break
-        number = _value(row, *value_keys)
-        if date_value and date_value <= max_date and number is not None:
-            by_date[date_value] = number
-    return sorted(by_date.items())
-
-
-def _consensus_net_profit_values(
-    payload: Any, ts_code: str, trade_date: str
-) -> list[tuple[str, float]]:
-    target_quarter = f"{trade_date[:4]}Q4"
-    rows_by_date: dict[str, list[dict[str, Any]]] = {}
-    for row in _payload_items(payload):
-        row_code = str(row.get("ts_code") or "").upper()
-        report_date = _compact_date(row.get("report_date"))
-        if (
-            row_code == ts_code
-            and report_date
-            and report_date <= trade_date
-            and str(row.get("quarter") or "").upper() == target_quarter
-            and _value(row, "np", "net_profit") is not None
-        ):
-            rows_by_date.setdefault(report_date, []).append(row)
-    latest_by_org: dict[str, float] = {}
-    values: list[tuple[str, float]] = []
-    for report_date in sorted(rows_by_date):
-        for index, row in enumerate(rows_by_date[report_date]):
-            org = str(
-                row.get("org_name")
-                or row.get("author_name")
-                or f"{report_date}:{index}"
-            )
-            number = _value(row, "np", "net_profit")
-            if number is not None:
-                latest_by_org[org] = number
-        if latest_by_org:
-            values.append((report_date, statistics.median(latest_by_org.values())))
-    return values
-
-
 async def _local_fallback(
     item: dict[str, Any], ts_code: str, trade_date: str, cache: _RequestCache
 ) -> dict[str, Any]:
     factor_key = str(item["factor_key"])
     fallback = dict(item.get("local_fallback") or {})
     note = str(fallback.get("note") or "本地兜底口径未声明")
-    end = datetime.strptime(trade_date, "%Y%m%d").replace(tzinfo=_TZ_SH).date()
-    recent_start = (end - timedelta(days=60)).strftime("%Y%m%d")
-    if factor_key in {"moneyflow_net", "margin_balance", "chip_winner_rate"}:
-        endpoint, value_keys = {
-            "moneyflow_net": (
-                "/api/v1/tushare/raw/moneyflow",
-                ("net_mf_amount", "net_amount"),
-            ),
-            "margin_balance": (
-                "/api/v1/tushare/flow/margin-detail",
-                ("rzye",),
-            ),
-            "chip_winner_rate": (
-                "/api/v1/tushare/stock/cyq/perf",
-                ("winner_rate",),
-            ),
-        }[factor_key]
-        params: dict[str, Any] = {
-            "ts_code": ts_code,
-            "start_date": recent_start,
-            "end_date": trade_date,
-        }
-        if factor_key != "moneyflow_net":
-            params["limit"] = _SERIES_LIMIT
-        payload, error = await _cached_local_payload(cache, endpoint, params)
-        if error:
-            return _local_unavailable_result(note, error)
-        values = _local_values(
-            payload,
-            ts_code,
-            value_keys,
-            date_keys=("trade_date",),
-            max_date=trade_date,
-        )
-        if not values:
-            return _local_unavailable_result(note, "未取到有效样本", flags=["DATA_GAP"])
-        return _local_result(values, note)
-    if factor_key == "holder_number":
-        payload, error = await _cached_local_payload(
-            cache,
-            "/api/v1/tushare/fina/holdernumber",
-            {
-                "ts_code": ts_code,
-                "start_date": (end - timedelta(days=1500)).strftime("%Y%m%d"),
-                "end_date": trade_date,
-                "limit": _SERIES_LIMIT,
-            },
-        )
-        if error:
-            return _local_unavailable_result(note, error)
-        values = _local_values(
-            payload,
-            ts_code,
-            ("holder_num",),
-            date_keys=("ann_date", "end_date"),
-            max_date=trade_date,
-        )
-        if not values:
-            return _local_unavailable_result(note, "未取到有效样本", flags=["DATA_GAP"])
-        return _local_result(values, note)
-    if factor_key == "analyst_consensus":
-        payload, error = await _cached_local_payload(
-            cache,
-            "/api/v1/tushare/raw/report_rc",
-            {
-                "ts_code": ts_code,
-                "start_date": f"{trade_date[:4]}0101",
-                "end_date": trade_date,
-            },
-        )
-        if error:
-            return _local_unavailable_result(note, error)
-        values = _consensus_net_profit_values(payload, ts_code, trade_date)
-        if not values:
-            return _local_unavailable_result(note, "未取到有效样本", flags=["DATA_GAP"])
-        return _local_result(values, note)
-    if factor_key == "pledge_ratio":
-        payload, error = await _cached_local_payload(
-            cache,
-            "/api/v1/tushare/fina/pledge-stat",
-            {"ts_code": ts_code, "limit": _SERIES_LIMIT},
-        )
-        if error:
-            return _local_unavailable_result(note, error)
-        values = _local_values(
-            payload,
-            ts_code,
-            ("pledge_ratio",),
-            date_keys=("end_date",),
-            max_date=trade_date,
-        )
-        if not values:
-            return _local_unavailable_result(note, "未取到有效样本", flags=["DATA_GAP"])
-        return _local_result(values, note)
     if factor_key in {"earnings_to_price", "avg_turnover_21d"}:
         limit = 40 if factor_key == "avg_turnover_21d" else 12
         payload = await cache.get(
@@ -800,100 +603,15 @@ async def _local_fallback(
     )
 
 
-def _candidate_as_of_dates(trade_date: str, spec: Mapping[str, Any]) -> list[str]:
-    end = datetime.strptime(trade_date, "%Y%m%d").replace(tzinfo=_TZ_SH).date()
-    if spec.get("rollback_fridays"):
-        dates = [end.strftime("%Y%m%d")]
-        days_since_friday = (end.weekday() - 4) % 7
-        friday = end - timedelta(days=days_since_friday)
-        if friday.strftime("%Y%m%d") != dates[0]:
-            dates.append(friday.strftime("%Y%m%d"))
-        for week in range(1, int(spec["rollback_fridays"])):
-            dates.append((friday - timedelta(days=7 * week)).strftime("%Y%m%d"))
-        return dates
-    rollback = max(1, int(spec.get("rollback_days") or 1))
-    return [
-        (end - timedelta(days=offset)).strftime("%Y%m%d") for offset in range(rollback)
-    ]
-
-
-def _market_rows_from_payload(
-    payload: Any,
-    factor_key: str,
-    spec: Mapping[str, Any],
-    as_of: str,
-) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for row in _payload_items(payload):
-        ts_code = str(row.get("ts_code") or "").strip().upper()
-        if not _is_a_share_ts_code(ts_code):
-            continue
-        number = _value(row, *tuple(spec["value_keys"]))
-        date_value = ""
-        for key in spec.get("date_keys") or ("trade_date",):
-            date_value = _compact_date(row.get(key))
-            if date_value:
-                break
-        if number is None or not date_value:
-            continue
-        rows.append(
-            {
-                "factor_name": factor_key,
-                "ts_code": ts_code,
-                "name": row.get("name") or row.get("stock_name") or "",
-                "trade_date": date_value,
-                "factor_value": number,
-                "as_of": as_of,
-            }
-        )
-    return rows
-
-
-async def fetch_local_factor_market(
-    factor_key: str,
-    trade_date: str,
-    fetcher: FactorFetcher,
-) -> dict[str, Any]:
-    """Build a market-wide local factor snapshot; never calls factor/value."""
-
-    spec = _LOCAL_MARKET_SPECS.get(factor_key)
-    if spec is None:
-        raise LocalFactorUnavailable(f"未配置本地计算路径（{factor_key}）")
-    if spec.get("unavailable"):
-        raise LocalFactorUnavailable(str(spec["unavailable"]))
-
-    last_error = ""
-    for as_of in _candidate_as_of_dates(trade_date, spec):
-        params: dict[str, Any] = {str(spec["date_param"]): as_of}
-        if spec.get("limit"):
-            params["limit"] = spec["limit"]
-        try:
-            payload = await fetcher(str(spec["path"]), params)
-        except Exception as exc:  # noqa: BLE001 - surface the upstream reason
-            last_error = str(exc) or type(exc).__name__
-            continue
-        error = _payload_error(payload)
-        if error:
-            last_error = error
-            continue
-        rows = _market_rows_from_payload(payload, factor_key, spec, as_of)
-        if rows:
-            return {
-                "items": rows,
-                "count": len(rows),
-                "as_of": as_of,
-                "note": f"本地计算自 {spec['path']}；无横截面分位",
-            }
-        last_error = f"{as_of} 无有效样本"
-    raise LocalFactorUnavailable(last_error or "未取到有效样本")
-
-
 async def _safe_fetch(
     fetcher: FactorFetcher, path: str, params: dict[str, Any]
 ) -> tuple[Any, str]:
     try:
         payload = await fetcher(path, params)
     except Exception as exc:  # noqa: BLE001 - fallback needs stable failure semantics
+        explicit = explicit_local_factor_error(exc)
+        if explicit:
+            return None, f"{explicit['code']}: {explicit['message']}"
         return None, str(exc) or type(exc).__name__
     error = _payload_error(payload)
     return (None, error) if error else (payload, "")
@@ -914,13 +632,16 @@ async def _primary_factor(
     item: dict[str, Any], ts_code: str, trade_date: str, fetcher: FactorFetcher
 ) -> tuple[dict[str, Any] | None, str]:
     factor_key = str(item["factor_key"])
+    is_local = str(item.get("source") or "").casefold() == "local"
     end = datetime.strptime(trade_date, "%Y%m%d").replace(tzinfo=_TZ_SH).date()
     start = (end - timedelta(days=80)).strftime("%Y%m%d")
-    snapshot_call = _safe_fetch(
-        fetcher,
-        _FACTOR_VALUE_PATH,
-        {"factor_name": factor_key, "trade_date": trade_date, "with_pct": True},
-    )
+    snapshot_params: dict[str, Any] = {
+        "factor_name": factor_key,
+        "trade_date": trade_date,
+    }
+    if not is_local:
+        snapshot_params["with_pct"] = True
+    snapshot_call = _safe_fetch(fetcher, _FACTOR_VALUE_PATH, snapshot_params)
     history_call = _safe_fetch(
         fetcher,
         _FACTOR_VALUE_PATH,
@@ -937,7 +658,7 @@ async def _primary_factor(
     history_rows = _target_factor_rows(history, factor_key, ts_code) if history else []
     history_rows.sort(key=_row_date)
     target_rows = _target_factor_rows(snapshot, factor_key, ts_code) if snapshot else []
-    if not target_rows and history_rows:
+    if not target_rows and history_rows and not is_local:
         latest_date = _row_date(history_rows[-1])
         if latest_date and latest_date != trade_date:
             snapshot, retry_error = await _safe_fetch(
@@ -954,39 +675,52 @@ async def _primary_factor(
             )
             snapshot_error = retry_error or snapshot_error
     row = max(target_rows, key=_row_date) if target_rows else None
+    if row is None and history_rows:
+        row = history_rows[-1]
     current = _value(row or {}, "factor_value")
     if row is None or current is None:
-        reason = snapshot_error or "全市场快照中目标股票缺值"
-        return None, reason
+        if history_error:
+            return None, history_error
+        if snapshot_error and explicit_local_factor_error(snapshot_error) is None:
+            return None, snapshot_error
+        return None, "全市场快照中目标股票缺值"
     series = _series_tail(history_rows)
     if not series:
         series = _series_tail([row])
     pct = _value(row, "pct_rank_market", "pct_rank")
-    sample_size = (
-        int(snapshot.get("count") or len(_payload_items(snapshot)))
-        if isinstance(snapshot, dict)
-        else len(_payload_items(snapshot))
-    )
+    if isinstance(snapshot, dict):
+        sample_size: int | None = int(
+            snapshot.get("count") or len(_payload_items(snapshot))
+        )
+    elif snapshot is not None:
+        sample_size = len(_payload_items(snapshot))
+    else:
+        sample_size = None
     as_of = _iso_date(
         (snapshot.get("as_of") if isinstance(snapshot, dict) else None)
         or _row_date(row)
     )
-    return (
-        {
-            "current": _round(current),
-            "pct_rank_market": _round(pct),
-            "pct_rank_industry": None,
-            "pct_rank_industry_note": "fin-data L1 当前仅返回市场分位",
-            "series": series[-_SERIES_LIMIT:],
-            "as_of": as_of,
-            "market_sample_size": sample_size,
-            "note": str(item.get("description") or ""),
-            "flags": ["HISTORY_UNAVAILABLE"]
-            if history_error and len(series) <= 1
-            else [],
-        },
-        "",
-    )
+    evidence = {
+        "current": _round(current),
+        "pct_rank_market": _round(pct),
+        "pct_rank_industry": None,
+        "pct_rank_industry_note": (
+            "fin-data 本地计算因子无横截面分位；仅展示原始值"
+            if is_local
+            else "fin-data L1 当前仅返回市场分位"
+        ),
+        "series": series[-_SERIES_LIMIT:],
+        "as_of": as_of,
+        "note": str(item.get("description") or ""),
+        "flags": ["HISTORY_UNAVAILABLE"] if history_error and len(series) <= 1 else [],
+    }
+    if sample_size is not None:
+        evidence["market_sample_size"] = sample_size
+    if is_local:
+        evidence["pct_rank_market_note"] = (
+            "fin-data 本地计算因子无横截面分位；仅展示原始值"
+        )
+    return evidence, ""
 
 
 def _format_number(value: float | None) -> str:
@@ -1021,64 +755,57 @@ async def _build_one(
     threshold_overrides: Mapping[str, Mapping[str, float]] | None,
 ) -> dict[str, Any]:
     declared_source = str(item.get("source") or "").casefold()
-    primary_error = ""
+    primary, primary_error = await _primary_factor(item, ts_code, trade_date, fetcher)
     degraded = False
-    if declared_source == "local":
+    if primary is not None:
+        evidence = primary
+        source = "tushare"
+        source_status = "primary"
+    elif declared_source == "local":
+        explicit = explicit_local_factor_error(primary_error)
+        message = (
+            explicit["message"] if explicit else primary_error
+        ) or "因子数据暂不可用"
+        evidence = {
+            "current": None,
+            "series": [],
+            "as_of": None,
+            "note": str(
+                item.get("description")
+                or (item.get("local_fallback") or {}).get("note")
+                or ""
+            ),
+            "flags": ["LOCAL_FACTOR_UNSUPPORTED"] if explicit else ["DATA_GAP"],
+            "local_error": message,
+            "pct_rank_market": None,
+            "pct_rank_industry": None,
+        }
+        source = "unavailable"
+        source_status = "gap"
+    else:
+        degraded = True
         try:
             evidence = await _local_fallback(item, ts_code, trade_date, local_cache)
-        except Exception as exc:  # noqa: BLE001 - one failed factor must not hide peers
+        except Exception as exc:  # noqa: BLE001 - stable per-factor failure
             evidence = {
                 "current": None,
                 "series": [],
                 "as_of": None,
                 "note": str((item.get("local_fallback") or {}).get("note") or ""),
-                "flags": ["LOCAL_SOURCE_FAILED"],
-                "local_error": local_unavailable_message(
-                    str(exc) or type(exc).__name__
-                ),
+                "flags": ["LOCAL_FALLBACK_FAILED"],
+                "local_error": str(exc) or type(exc).__name__,
             }
         source = "local" if evidence.get("current") is not None else "unavailable"
-        source_status = "primary" if source == "local" else "gap"
+        source_status = "fallback" if source == "local" else "gap"
         evidence.update(
             {
                 "pct_rank_market": None,
-                "pct_rank_market_note": "fin-data 本地端点未返回横截面分位；仅展示原始值",
+                "pct_rank_market_note": "本地兜底未计算横截面分位；仅展示原始值",
                 "pct_rank_industry": None,
-                "pct_rank_industry_note": "fin-data 本地端点未返回行业分位；仅展示原始值",
+                "pct_rank_industry_note": "本地兜底未计算行业分位；仅展示原始值",
+                "primary_error": primary_error,
             }
         )
-    else:
-        primary, primary_error = await _primary_factor(
-            item, ts_code, trade_date, fetcher
-        )
-        degraded = primary is None
-        if primary is not None:
-            evidence = primary
-            source = "tushare"
-            source_status = "primary"
-        else:
-            try:
-                evidence = await _local_fallback(item, ts_code, trade_date, local_cache)
-            except Exception as exc:  # noqa: BLE001 - stable per-factor failure
-                evidence = {
-                    "current": None,
-                    "series": [],
-                    "as_of": None,
-                    "note": str((item.get("local_fallback") or {}).get("note") or ""),
-                    "flags": ["LOCAL_FALLBACK_FAILED"],
-                    "local_error": str(exc) or type(exc).__name__,
-                }
-            source = "local" if evidence.get("current") is not None else "unavailable"
-            source_status = "fallback" if source == "local" else "gap"
-            evidence.update(
-                {
-                    "pct_rank_market": None,
-                    "pct_rank_market_note": "本地兜底未计算横截面分位；仅展示原始值",
-                    "pct_rank_industry": None,
-                    "pct_rank_industry_note": "本地兜底未计算行业分位；仅展示原始值",
-                    "primary_error": primary_error,
-                }
-            )
     current = _finite(evidence.get("current"))
     percentile = _finite(evidence.get("pct_rank_market"))
     signal, conclusion = interpret_signal(
@@ -1193,9 +920,8 @@ async def build_factor_insight(
 
 __all__ = [
     "DEFAULT_THRESHOLDS",
-    "LocalFactorUnavailable",
+    "LOCAL_FACTOR_ERROR_CODES",
     "build_factor_insight",
-    "fetch_local_factor_market",
+    "explicit_local_factor_error",
     "interpret_signal",
-    "local_unavailable_message",
 ]

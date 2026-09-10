@@ -10,11 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .factor_catalog import detect_factor_intent, factor_lookup, load_factor_catalog
-from .factor_insight import (
-    LocalFactorUnavailable,
-    fetch_local_factor_market,
-    local_unavailable_message,
-)
+from .factor_insight import explicit_local_factor_error
 
 FactorFetcher = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
@@ -361,54 +357,42 @@ async def build_factor_screen(
 
     factor_name = str(factor["factor_key"])
     assert limit is not None and trade_date is not None
-    local_source = str(factor.get("source") or "").casefold() == "local"
-    if local_source and (pct_min is not None or pct_max is not None):
-        return _compact_json(
-            {
-                "ok": False,
-                "error": "local_factor_unavailable",
-                "message": local_unavailable_message(
-                    "无横截面分位，不支持 pct_min/pct_max"
-                ),
-                "factor_name": factor_name,
-            }
-        )
+    params: dict[str, Any] = {
+        "factor_name": factor_name,
+        "trade_date": trade_date,
+        "limit": limit,
+    }
+    wants_percentile = pct_min is not None or pct_max is not None
+    if wants_percentile or str(factor.get("source") or "").casefold() != "local":
+        params["with_pct"] = True
     try:
-        if local_source:
-            payload = await fetch_local_factor_market(factor_name, trade_date, fetcher)
-        else:
-            payload = await fetcher(
-                _FACTOR_VALUE_PATH,
+        payload = await fetcher(_FACTOR_VALUE_PATH, params)
+    except Exception as exc:  # noqa: BLE001 - keep the harness tool contract stable
+        explicit = explicit_local_factor_error(exc)
+        if explicit:
+            return _compact_json(
                 {
+                    "ok": False,
+                    "error": explicit["code"],
+                    "message": explicit["message"],
                     "factor_name": factor_name,
-                    "trade_date": trade_date,
-                    "with_pct": True,
-                    "limit": limit,
-                },
+                }
             )
-    except LocalFactorUnavailable as exc:
         return _compact_json(
             {
                 "ok": False,
-                "error": "local_factor_unavailable",
-                "message": str(exc),
+                "error": "factor_data_unavailable",
+                "message": "因子数据暂不可用，请稍后重试。",
                 "factor_name": factor_name,
             }
         )
-    except Exception:  # noqa: BLE001 - keep the harness tool contract stable
+    explicit = explicit_local_factor_error(payload)
+    if explicit:
         return _compact_json(
             {
                 "ok": False,
-                "error": (
-                    "local_factor_unavailable"
-                    if local_source
-                    else "factor_data_unavailable"
-                ),
-                "message": (
-                    local_unavailable_message("上游取数失败")
-                    if local_source
-                    else "因子数据暂不可用，请稍后重试。"
-                ),
+                "error": explicit["code"],
+                "message": explicit["message"],
                 "factor_name": factor_name,
             }
         )
@@ -469,8 +453,6 @@ async def build_factor_screen(
         f"市场覆盖：{market_count} 只；过滤后：{len(filtered)} 只；展示：{len(selected)} 只",
         f"排序：{'市场分位' if sort_by_percentile else '因子值'}{'降序' if descending else '升序'}",
     ]
-    if local_source:
-        lines.append("口径：本地计算，无横截面分位")
     if pct_min is not None or pct_max is not None:
         lines.append(
             "分位区间："
