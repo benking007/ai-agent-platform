@@ -71,6 +71,7 @@ from app.fund_estimate import (  # noqa: E402
     load_estimate_error_stats,
     load_nav_history,
     merge_full_holdings,
+    parse_index_symbol,
     read_estimate_cache,
     read_gold_close_cache,
     regress_fund_beta,
@@ -1691,6 +1692,20 @@ class FundStrategyPolicyTests(unittest.TestCase):
         priority.remove("passive_index")
         priority.insert(0, "passive_index")
         self.assertEqual(classify_strategy(name="黄金指数", policy=override), "passive")
+
+    def test_parse_index_symbol_maps_csi_oil_gas_industry_to_etf_proxy(self):
+        self.assertEqual(
+            parse_index_symbol("中证油气产业指数收益率*95%+银行活期存款利率(税后)*5%"),
+            "sh561360",
+        )
+
+    def test_parse_index_symbol_maps_csi_hsg_gold_industry_to_etf_proxy(self):
+        self.assertEqual(
+            parse_index_symbol(
+                "中证沪深港黄金产业股票指数收益率×95%+银行活期存款利率(税后)×5%"
+            ),
+            "sz159562",
+        )
 
     def test_benchmark_override_changes_estimate_and_unmatched_is_gap(self):
         missing = apply_strategy(

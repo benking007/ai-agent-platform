@@ -147,7 +147,9 @@
       {"keywords": ["纳斯达克", "nasdaq"], "symbol": "usNDX"},
       {"keywords": ["标普500", "s&p 500", "spx"], "symbol": "usSPX"},
       {"keywords": ["国债指数", "上证国债"], "symbol": "sh000012"},
-      {"keywords": ["企债指数"], "symbol": "sh000013"}
+      {"keywords": ["企债指数"], "symbol": "sh000013"},
+      {"keywords": ["中证油气产业", "油气产业指数"], "symbol": "sh561360"},
+      {"keywords": ["中证沪深港黄金产业", "沪深港黄金产业"], "symbol": "sz159562"}
     ],
     "industry_proxies": {
       "农林牧渔": "801010.SI", "基础化工": "801030.SI", "钢铁": "801040.SI", "有色金属": "801050.SI",
