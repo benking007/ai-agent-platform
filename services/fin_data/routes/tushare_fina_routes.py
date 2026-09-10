@@ -622,7 +622,7 @@ def fina_disclosure_date(
 
 @router.get("/forecast")
 def fina_forecast(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code 与 ann_date 至少提供一个"),
     ann_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -654,7 +654,7 @@ def fina_forecast(
 
 @router.get("/dividend")
 def fina_dividend(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / ann_date / record_date / ex_date / imp_ann_date 至少提供一个"),
     ann_date: Optional[str] = Query(None, description="公告日"),
     record_date: Optional[str] = Query(None, description="股权登记日"),
     ex_date: Optional[str] = Query(None, description="除权除息日"),
@@ -694,7 +694,7 @@ def fina_dividend(
 
 @router.get("/share-float")
 def fina_share_float(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / ann_date / float_date / start_date / end_date 至少提供一个"),
     ann_date: Optional[str] = Query(None),
     float_date: Optional[str] = Query(None, description="解禁日期"),
     start_date: Optional[str] = Query(None),
@@ -775,7 +775,7 @@ def fina_pledge_detail(
 
 @router.get("/pledge-stat")
 def fina_pledge_stat(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol"),
     end_date: Optional[str] = Query(None, description="截止日 YYYYMMDD"),
     limit: int = Query(500, ge=1, le=5000),
 ):

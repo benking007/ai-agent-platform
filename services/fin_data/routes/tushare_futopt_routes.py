@@ -108,7 +108,7 @@ def fut_daily(
 @fut_router.get("/weekly-monthly")
 def fut_weekly_monthly(
     freq: str = Query(..., description="频率（必填）：week / month"),
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -134,7 +134,7 @@ def fut_weekly_monthly(
 
 @fut_router.get("/limit")
 def fut_limit(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date / cont / exchange 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -164,7 +164,7 @@ def fut_limit(
 
 @fut_router.get("/mapping")
 def fut_mapping(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -242,7 +242,7 @@ def fut_holding(
 @fut_router.get("/settle")
 def fut_settle(
     trade_date: Optional[str] = Query(None),
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code；trade_date 与 ts_code 至少提供一个"),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
     exchange: Optional[str] = Query(None),
@@ -329,7 +329,7 @@ def opt_basic(
 
 @opt_router.get("/daily")
 def opt_daily(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="期权TS代码（如 10007976.SH）；注意参数名是 ts_code；ts_code 与 trade_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),

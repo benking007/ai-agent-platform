@@ -104,7 +104,7 @@ def index_classify(
 
 @router.get("/quote/daily")
 def index_quote_daily(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -130,7 +130,7 @@ def index_quote_daily(
 
 @router.get("/quote/weekly")
 def index_quote_weekly(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -156,7 +156,7 @@ def index_quote_weekly(
 
 @router.get("/quote/monthly")
 def index_quote_monthly(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -198,7 +198,7 @@ def index_quote_realtime(
 
 @router.get("/quote/factor")
 def index_quote_factor(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -307,7 +307,7 @@ def index_member_ci(
     l1_code: Optional[str] = Query(None),
     l2_code: Optional[str] = Query(None),
     l3_code: Optional[str] = Query(None),
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol"),
     is_new: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=10000),
 ):

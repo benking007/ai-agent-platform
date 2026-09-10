@@ -63,7 +63,7 @@ def cb_basic(
 
 @cb_router.get("/issue")
 def cb_issue(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="可转债TS代码（如 113008.SH）；注意参数名是 ts_code；ts_code / ann_date / start_date / end_date 至少提供一个"),
     ann_date: Optional[str] = Query(None, description="发行公告日"),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -164,7 +164,7 @@ def cb_rate(
 
 @cb_router.get("/daily")
 def cb_daily(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="可转债TS代码（如 113008.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -190,7 +190,7 @@ def cb_daily(
 
 @cb_router.get("/factor")
 def cb_factor(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="可转债TS代码（如 113008.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -220,7 +220,7 @@ def cb_factor(
 
 @bond_router.get("/repo")
 def bond_repo(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="回购合约TS代码（如 204001.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -249,7 +249,7 @@ def bond_otc_quote(
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="柜台债券TS代码；注意参数名是 ts_code；trade_date / start_date / end_date / ts_code / bank 至少提供一个"),
     bank: Optional[str] = Query(None, description="报价机构"),
     limit: int = Query(500, ge=1, le=6000),
 ):
@@ -277,7 +277,7 @@ def bond_otc_best_quote(
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="柜台债券TS代码；注意参数名是 ts_code；trade_date / start_date / end_date / ts_code 至少提供一个"),
     limit: int = Query(500, ge=1, le=6000),
 ):
     """柜台流通式债券最优报价（**bc_bestotcqt**，注意非 bond_otc_quote_best）。"""

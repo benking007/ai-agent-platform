@@ -130,7 +130,7 @@ def us_quote_daily(
 
 @router.get("/quote/daily-adj")
 def us_quote_daily_adj(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="美股TS代码（如 AAPL）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date / exchange 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -167,7 +167,7 @@ def us_quote_daily_adj(
 
 @router.get("/quote/adj-factor")
 def us_quote_adj_factor(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="美股TS代码（如 AAPL）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),

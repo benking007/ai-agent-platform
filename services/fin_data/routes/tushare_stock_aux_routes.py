@@ -62,7 +62,7 @@ def _need_one(ts_code, trade_date, start_date, end_date):
 
 @router.get("/daily-basic")
 def stock_daily_basic(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -131,7 +131,7 @@ def stock_index_daily_basic(
 
 @router.get("/premarket")
 def stock_premarket(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -185,7 +185,7 @@ def stock_suspend(
 
 @router.get("/limit/price")
 def stock_limit_price(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -209,7 +209,7 @@ def stock_limit_price(
 
 @router.get("/limit/list")
 def stock_limit_list(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -242,7 +242,7 @@ def stock_limit_list(
 
 @router.get("/limit/step")
 def stock_limit_step(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -294,7 +294,7 @@ def stock_limit_cpt(
 
 @router.get("/limit/ths")
 def stock_limit_ths(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -331,7 +331,7 @@ def stock_limit_ths(
 
 @router.get("/auction/open")
 def stock_auction_open(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -355,7 +355,7 @@ def stock_auction_open(
 
 @router.get("/auction/close")
 def stock_auction_close(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -425,7 +425,7 @@ def stock_cyq_perf(
 
 @router.get("/quote/factor")
 def stock_quote_factor(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -449,7 +449,7 @@ def stock_quote_factor(
 
 @router.get("/quote/factor-pro")
 def stock_quote_factor_pro(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),

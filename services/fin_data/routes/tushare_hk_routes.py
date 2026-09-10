@@ -213,7 +213,7 @@ def _hsgt_local_response(
 
 @router.get("/quote/daily")
 def hk_quote_daily(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -258,7 +258,7 @@ def hk_quote_daily(
 
 @router.get("/quote/daily-adj")
 def hk_quote_daily_adj(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -284,7 +284,7 @@ def hk_quote_daily_adj(
 
 @router.get("/quote/adj-factor")
 def hk_quote_adj_factor(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -487,7 +487,7 @@ def hk_cashflow(
 
 @router.get("/ggt/top10")
 def hk_ggt_top10(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code 与 trade_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),

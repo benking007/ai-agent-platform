@@ -95,7 +95,7 @@ def _block_trade_local_response(
 
 @router.get("/block-trade")
 def flow_block_trade(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -136,7 +136,7 @@ def flow_block_trade(
 @router.get("/top-list")
 def flow_top_list(
     trade_date: str = Query(..., description="交易日 YYYYMMDD（必填）"),
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol"),
     limit: int = Query(500, ge=1, le=6000),
 ):
     """龙虎榜每日统计（top_list）。"""
@@ -151,7 +151,7 @@ def flow_top_list(
 @router.get("/top-inst")
 def flow_top_inst(
     trade_date: str = Query(..., description="交易日 YYYYMMDD（必填）"),
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol"),
     limit: int = Query(500, ge=1, le=6000),
 ):
     """龙虎榜机构席位明细（top_inst）。"""
@@ -165,7 +165,7 @@ def flow_top_inst(
 
 @router.get("/hm-detail")
 def flow_hm_detail(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / hm_name / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     hm_name: Optional[str] = Query(None, description="游资名称"),
     start_date: Optional[str] = Query(None),
@@ -226,7 +226,7 @@ def flow_margin(
 
 @router.get("/margin-detail")
 def flow_margin_detail(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -252,7 +252,7 @@ def flow_margin_detail(
 
 @router.get("/margin-secs")
 def flow_margin_secs(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / exchange / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     exchange: Optional[str] = Query(
         None,
@@ -319,7 +319,7 @@ def flow_hsgt_list(
             "（HK_SH / SH_HK / SZ_HK / HK_SZ）才是真正的方向。"
         ),
     ),
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股或港股TS代码（如 000001.SZ / 00700.HK）；注意参数名是 ts_code，不是 symbol"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -355,7 +355,7 @@ def flow_hsgt_list(
 
 @router.get("/hsgt/top10")
 def flow_hsgt_top10(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code 与 trade_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -383,7 +383,7 @@ def flow_hsgt_top10(
 
 @router.get("/hsgt/hold")
 def flow_hsgt_hold(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股或港股TS代码（如 000001.SZ / 00700.HK）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date / code 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -415,7 +415,7 @@ def flow_hsgt_hold(
 
 @router.get("/ccass/detail")
 def flow_ccass_detail(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / hk_code / trade_date / start_date / end_date 至少提供一个"),
     hk_code: Optional[str] = Query(None, description="港交所代码"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
@@ -443,7 +443,7 @@ def flow_ccass_detail(
 
 @router.get("/ccass/stat")
 def flow_ccass_stat(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / hk_code / trade_date / start_date / end_date 至少提供一个"),
     hk_code: Optional[str] = Query(None),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),

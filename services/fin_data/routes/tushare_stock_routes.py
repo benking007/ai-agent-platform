@@ -68,7 +68,7 @@ def stock_basic(
 
 @router.get("/namechange")
 def stock_namechange(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol"),
     start_date: Optional[str] = Query(None, description="公告开始日 YYYYMMDD"),
     end_date: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=5000),
@@ -87,7 +87,7 @@ def stock_namechange(
 
 @router.get("/st-list")
 def stock_st_list(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None, description="交易日 YYYYMMDD"),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -141,7 +141,7 @@ def stock_trade_cal(
 
 @router.get("/company")
 def stock_company(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol"),
     exchange: Optional[str] = Query(None, description="SSE/SZSE/BSE"),
     fields: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=15000),
@@ -181,7 +181,7 @@ def stock_managers(
 
 @router.get("/anns")
 def stock_anns(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / ann_date / start_date / end_date 至少提供一个"),
     ann_date: Optional[str] = Query(None, description="公告日 YYYYMMDD"),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -285,7 +285,7 @@ def _weekly_monthly(
 
 @router.get("/quote/weekly")
 def stock_quote_weekly(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None, description="周最后一个交易日 YYYYMMDD"),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -301,7 +301,7 @@ def stock_quote_weekly(
 
 @router.get("/quote/monthly")
 def stock_quote_monthly(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None, description="月最后一个交易日"),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -317,7 +317,7 @@ def stock_quote_monthly(
 
 @router.get("/quote/weekly-adj")
 def stock_quote_weekly_adj(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -333,7 +333,7 @@ def stock_quote_weekly_adj(
 
 @router.get("/quote/monthly-adj")
 def stock_quote_monthly_adj(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
@@ -349,7 +349,7 @@ def stock_quote_monthly_adj(
 
 @router.get("/quote/adj-factor")
 def stock_quote_adj_factor(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),

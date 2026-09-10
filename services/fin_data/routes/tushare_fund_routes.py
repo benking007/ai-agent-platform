@@ -451,7 +451,7 @@ def fund_nav(
 
 @router.get("/div")
 def fund_div(
-    ts_code: Optional[str] = Query(None),
+    ts_code: Optional[str] = Query(None, description="基金TS代码（如 510300.SH）；注意参数名是 ts_code；ts_code / ann_date / ex_date / pay_date 至少提供一个"),
     ann_date: Optional[str] = Query(None, description="公告日"),
     ex_date: Optional[str] = Query(None, description="除息日"),
     pay_date: Optional[str] = Query(None, description="派息日"),
