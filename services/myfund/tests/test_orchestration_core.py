@@ -261,6 +261,43 @@ class SharedContractTests(unittest.TestCase):
         self.assertEqual(budget_limited["action"], "disclose_gap")
         self.assertEqual(budget_limited["reason"], "token_budget_overrun")
 
+    def test_factor_injection_markers_are_internal_references(self) -> None:
+        for marker in ("【因子建议】", "【#因子路由提示】", "【全市场筛选提示】"):
+            with self.subTest(marker=marker):
+                self.assertTrue(
+                    report_body_contains_internal_reference(
+                        f"{marker}检测到你可能在问…"
+                    )
+                )
+
+    def test_factor_table_echo_fragment_is_internal_reference(self) -> None:
+        self.assertTrue(
+            report_body_contains_internal_reference("信号 禁止请求 回显全市场因子长表")
+        )
+
+    def test_sanitize_report_body_removes_factor_hint_line(self) -> None:
+        for leak in (
+            "【因子建议】检测到你可能在问…",
+            "【#因子路由提示】检测到因子。",
+            "【全市场筛选提示】检测到筛选意图。",
+            "信号 禁止请求 回显全市场因子长表",
+        ):
+            with self.subTest(leak=leak):
+                report = f"# 结论\n正常分析。\n{leak}\n继续观察。"
+                self.assertEqual(
+                    sanitize_report_body(report), "# 结论\n正常分析。\n继续观察。"
+                )
+
+    def test_normal_factor_prose_is_not_internal_reference(self) -> None:
+        for report in (
+            "结合动量与估值因子建议分开评估",
+            "该因子回显在图表中",
+            "全市场筛选提示估值偏低",
+        ):
+            with self.subTest(report=report):
+                self.assertFalse(report_body_contains_internal_reference(report))
+                self.assertEqual(sanitize_report_body(report), report)
+
     def test_harness_body_gate_and_numeric_collection(self) -> None:
         self.assertTrue(
             report_body_contains_internal_reference(

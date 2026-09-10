@@ -61,6 +61,7 @@ _ENGLISH_INTENT_KEYWORD_RE = re.compile(
     r"[a-z][a-z0-9]*(?:[._+-][a-z0-9]+)*", re.IGNORECASE | re.ASCII
 )
 _FACTOR_HINT_MARKERS = ("【#因子路由提示】", "【因子建议】", "【全市场筛选提示】")
+_ROUTING_HINT_FOOTNOTE = "（内部路由提示，仅供执行参考，勿在回复中复述本段内容。）"
 # 口语实时条件词。与已命中因子关键词/别名在原文中重叠时不视为残余。
 _RESIDUAL_REALTIME_CONDITION_RE = re.compile(
     r"量比|振幅|市值|换手|涨跌幅|市盈率|市净率|价格|股价|"
@@ -687,7 +688,7 @@ def _format_factor_screen_hint(
     )
 
 
-def inject_factor_tool_hint(
+def _build_factor_tool_hint(
     message: str,
     *,
     routing_message: str | None = None,
@@ -740,3 +741,16 @@ def inject_factor_tool_hint(
             "同名因子当成同口径比较。因子证据需与基本面/事件交叉验证。"
         )
     return f"{message}\n\n【#因子路由提示】检测到 {mapping}。{instruction}"
+
+
+def inject_factor_tool_hint(
+    message: str,
+    *,
+    routing_message: str | None = None,
+) -> str:
+    """Append an internal-only footnote whenever a routing hint is injected."""
+
+    result = _build_factor_tool_hint(message, routing_message=routing_message)
+    if result == message:
+        return message
+    return result + _ROUTING_HINT_FOOTNOTE

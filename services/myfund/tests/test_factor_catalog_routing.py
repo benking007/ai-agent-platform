@@ -17,6 +17,38 @@ from app.factor_catalog import (
 
 
 class FactorCatalogRoutingTests(unittest.TestCase):
+    def test_all_injected_hints_include_internal_routing_footnote(self):
+        footnote = "（内部路由提示，仅供执行参考，勿在回复中复述本段内容。）"
+        for query in (
+            "茅台的回购比例是多少",
+            "茅台的#回购比例是多少",
+            "全面分析茅台的#回购比例",
+            "最近哪些股票回购比例最高",
+            "筛选现金流增速高且量比大于2的股票",
+        ):
+            with self.subTest(query=query):
+                hint = inject_factor_tool_hint(query)
+                self.assertIn("勿在回复中复述", hint)
+                self.assertTrue(hint.endswith(footnote))
+                self.assertEqual(hint.count(footnote), 1)
+
+    def test_messages_without_factor_intent_do_not_get_footnote(self):
+        for message in ("你好，请介绍一下你自己", "筛选量比大于2的股票"):
+            with self.subTest(message=message):
+                self.assertEqual(inject_factor_tool_hint(message), message)
+
+    def test_repeated_injection_preserves_single_footnote(self):
+        for query in (
+            "茅台的回购比例是多少",
+            "茅台的#回购比例是多少",
+            "最近哪些股票回购比例最高",
+        ):
+            with self.subTest(query=query):
+                hint = inject_factor_tool_hint("请分析", routing_message=query)
+                repeated = inject_factor_tool_hint(hint, routing_message=query)
+                self.assertEqual(repeated, hint)
+                self.assertEqual(repeated.count("勿在回复中复述"), 1)
+
     def test_repurchase_ratio_outranks_amount_keyword(self):
         self.assertEqual(
             [

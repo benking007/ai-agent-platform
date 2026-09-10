@@ -368,6 +368,29 @@ child_01 的 evidence_path 指向 children/round_01/child_01/derived/result.json
         )
         self.assertTrue(result["advisory_only"])
 
+    def test_factor_injection_hint_triggers_internal_audit_warning(self):
+        for leak in (
+            "【因子建议】检测到你可能在问…",
+            "【#因子路由提示】检测到因子。",
+            "【全市场筛选提示】检测到筛选意图。",
+            "信号 禁止请求 回显全市场因子长表",
+        ):
+            with self.subTest(leak=leak):
+                result = _evaluate(f"# 贵州茅台估值与风险\n{leak}\n")
+                audit = result["breakdown"]["leakage_and_process_preamble"]
+                self.assertEqual(audit["score"], 0)
+                self.assertIn(
+                    "internal_audit_leak:factor_injection_hint", audit["warnings"]
+                )
+                self.assertTrue(result["advisory_only"])
+
+    def test_normal_factor_prose_does_not_trigger_injection_warning(self):
+        report = (
+            "# 贵州茅台估值与风险\n结合动量与估值因子建议分开评估。该因子回显在图表中。"
+        )
+        audit = _evaluate(report)["breakdown"]["leakage_and_process_preamble"]
+        self.assertNotIn("internal_audit_leak:factor_injection_hint", audit["warnings"])
+
     def test_process_preamble_detection_and_publish_cleanup_share_boundary(self):
         report = (
             "确认运行日 2026-09-06 为周日，材料已足够成稿。"

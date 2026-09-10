@@ -1251,7 +1251,8 @@ REPORT_BODY_INTERNAL_REFERENCE_RE = re.compile(
     r"(?:\bchild(?:ren)?(?:_[0-9]+)?\b|\bevidence(?:_path|_locator)?\b|"
     r"\bderived(?:/|\b)|result\.json|accepted_child_materials|"
     r"维度核对|结论边界|成稿降级原因|必答维度|分项材料|"
-    r"已有分项材料支持|未覆盖该维度|审计字段|成稿机制)",
+    r"已有分项材料支持|未覆盖该维度|审计字段|成稿机制|"
+    r"【(?:#因子路由提示|因子建议|全市场筛选提示)】|回显全市场因子长表)",
     re.IGNORECASE,
 )
 

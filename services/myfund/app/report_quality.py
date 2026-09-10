@@ -82,6 +82,10 @@ _LEAK_PATTERNS = (
         "tool_output",
         re.compile(r"\btool_outputs?/|accepted_child_materials", re.IGNORECASE),
     ),
+    (
+        "factor_injection_hint",
+        re.compile(r"【(?:#因子路由提示|因子建议|全市场筛选提示)】|回显全市场因子长表"),
+    ),
 )
 _INTENT_WORDS_RE = re.compile(
     r"请|帮我|需要|目标|任务|生成|输出|撰写|制作|给出|分析|研究|查询|核对|核验|"
