@@ -216,18 +216,24 @@ export function computeSummary(metricsList, fx) {
   };
 }
 
-/** Tab 内持仓聚合：市值合计、收益合计、收益合计/成本合计（统一折人民币）。 */
+/** Tab 内持仓聚合：市值合计、收益合计、收益合计/成本合计（统一折人民币）。
+ *  todayEstimatePnlCny = 各行估算收益之和（份额×(估算净值−昨净值)）；缺项按 0。
+ */
 export function computeTabSummary(metricsList, fx) {
   let marketValueCny = 0;
   let pnlCny = 0;
   let costCny = 0;
+  let todayEstimatePnlCny = 0;
   let fxMissing = false;
   let hasQuoted = false;
 
   for (const metrics of metricsList || []) {
+    const rate = fxRate(fx, normalizeCurrency(metrics?.currency));
+    if (metrics?.estimatePnl != null && rate != null) {
+      todayEstimatePnlCny += metrics.estimatePnl * rate;
+    }
     if (!metrics?.quoted || metrics.marketValue == null) continue;
     hasQuoted = true;
-    const rate = fxRate(fx, normalizeCurrency(metrics.currency));
     if (rate == null) {
       fxMissing = true;
       continue;
@@ -242,6 +248,7 @@ export function computeTabSummary(metricsList, fx) {
       marketValueCny: null,
       pnlCny: null,
       pnlRate: null,
+      todayEstimatePnlCny,
       fxMissing,
     };
   }
@@ -250,6 +257,7 @@ export function computeTabSummary(metricsList, fx) {
     marketValueCny,
     pnlCny,
     pnlRate: costCny ? pnlCny / costCny : null,
+    todayEstimatePnlCny,
     fxMissing: false,
   };
 }

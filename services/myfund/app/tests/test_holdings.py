@@ -302,7 +302,7 @@ class HoldingsTests(unittest.TestCase):
         async def empty_fund_snaps(codes):
             return {}
 
-        async def empty_estimates(codes):
+        async def empty_estimates(codes, generate=True):
             return {}
 
         with patch.object(
@@ -509,7 +509,7 @@ class HoldingsTests(unittest.TestCase):
                     }
             return out
 
-        async def empty_estimates(codes):
+        async def empty_estimates(codes, generate=True):
             return {}
 
         with patch.object(
@@ -601,7 +601,7 @@ class HoldingsTests(unittest.TestCase):
                 },
             }
 
-        async def fake_estimates(codes):
+        async def fake_estimates(codes, generate=True):
             return {
                 "000001": {
                     "est_nav": "1.21",
@@ -635,6 +635,155 @@ class HoldingsTests(unittest.TestCase):
         self.assertNotIn("estimate_nav", body["600519"])
         self.assertNotIn("estimate_change_pct", body["600519"])
         self.assertNotIn("estimate_time", body["600519"])
+
+    def test_quotes_generate_estimates_zero_does_not_call_estimate(self):
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "fund",
+                    "symbol": "000001",
+                    "quantity": "10",
+                    "cost_price": "1",
+                }
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "fund",
+                    "symbol": "000002",
+                    "quantity": "8",
+                    "cost_price": "1",
+                }
+            ).status_code,
+            201,
+        )
+        estimate_calls = []
+
+        async def fake_fetch(symbols):
+            return {}
+
+        async def fake_fund_snaps(codes):
+            return {
+                "000001": {
+                    "nav": 1.2,
+                    "unit_nav": 1.2,
+                    "nav_date": "2026-09-09",
+                    "previous_nav": 1.18,
+                    "nav_source": "ifund",
+                },
+                "000002": {
+                    "nav": 2.0,
+                    "unit_nav": 2.0,
+                    "nav_date": "2026-09-09",
+                    "previous_nav": 1.99,
+                    "nav_source": "ifund",
+                },
+            }
+
+        def fake_cache(codes):
+            return {
+                "000001": {
+                    "est_nav": 1.21,
+                    "est_change_pct": 0.85,
+                    "est_time": "2026-09-10T10:00:00+08:00",
+                }
+            }
+
+        async def boom_estimate(code):
+            estimate_calls.append(code)
+            raise AssertionError("estimate() should not run when generate_estimates=0")
+
+        with patch.object(
+            holdings_module, "fetch_realtime_map", new=fake_fetch
+        ), patch.object(
+            holdings_module, "fetch_live_nav_snapshots", new=fake_fund_snaps
+        ), patch.object(
+            holdings_module, "read_estimate_cache_many", new=fake_cache
+        ), patch.object(
+            holdings_module, "estimate", new=boom_estimate
+        ):
+            response = self.client.get(
+                "/api/holdings/quotes?generate_estimates=0",
+                headers=self.headers,
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(estimate_calls, [])
+        body = response.json()["items"]
+        self.assertEqual(body["000001"]["estimate_nav"], "1.21")
+        self.assertEqual(body["000001"]["estimate_change_pct"], "0.85")
+        self.assertEqual(body["000001"]["estimate_time"], "2026-09-10T10:00:00+08:00")
+        self.assertIsNone(body["000002"]["estimate_nav"])
+        self.assertIsNone(body["000002"]["estimate_change_pct"])
+        self.assertIsNone(body["000002"]["estimate_time"])
+
+    def test_quotes_generate_estimates_default_calls_estimate_on_cache_miss(self):
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "fund",
+                    "symbol": "000001",
+                    "quantity": "10",
+                    "cost_price": "1",
+                }
+            ).status_code,
+            201,
+        )
+        estimate_calls = []
+
+        async def fake_fetch(symbols):
+            return {}
+
+        async def fake_fund_snaps(codes):
+            return {
+                "000001": {
+                    "nav": 1.2,
+                    "unit_nav": 1.2,
+                    "nav_date": "2026-09-09",
+                    "previous_nav": 1.18,
+                    "nav_source": "ifund",
+                }
+            }
+
+        def empty_cache(codes):
+            return {}
+
+        async def fake_estimate(code):
+            estimate_calls.append(code)
+            return {
+                "est_nav": 1.33,
+                "est_change_pct": 1.2,
+                "est_time": "2026-09-10T10:01:00+08:00",
+            }
+
+        with patch.object(
+            holdings_module, "fetch_realtime_map", new=fake_fetch
+        ), patch.object(
+            holdings_module, "fetch_live_nav_snapshots", new=fake_fund_snaps
+        ), patch.object(
+            holdings_module, "read_estimate_cache_many", new=empty_cache
+        ), patch.object(
+            holdings_module, "estimate", new=fake_estimate
+        ):
+            default_resp = self.client.get(
+                "/api/holdings/quotes", headers=self.headers
+            )
+            explicit_resp = self.client.get(
+                "/api/holdings/quotes?generate_estimates=1",
+                headers=self.headers,
+            )
+
+        self.assertEqual(default_resp.status_code, 200, default_resp.text)
+        self.assertEqual(explicit_resp.status_code, 200, explicit_resp.text)
+        self.assertEqual(estimate_calls, ["000001", "000001"])
+        default_body = default_resp.json()["items"]
+        explicit_body = explicit_resp.json()["items"]
+        self.assertEqual(default_body["000001"]["estimate_nav"], "1.33")
+        self.assertEqual(default_body["000001"]["estimate_change_pct"], "1.2")
+        self.assertEqual(explicit_body["000001"]["estimate_nav"], "1.33")
+        self.assertEqual(explicit_body["000001"]["estimate_change_pct"], "1.2")
 
     def test_fx_success_is_stringified_and_cached(self):
         calls = 0

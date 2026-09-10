@@ -81,6 +81,11 @@ function toneClass(value) {
   return Number(value) > 0 ? 'is-up' : 'is-down';
 }
 
+function signedClass(value) {
+  if (value == null || Number(value) === 0) return undefined;
+  return Number(value) > 0 ? 'up' : 'down';
+}
+
 function pillClass(value) {
   if (value == null || Number(value) === 0) return '';
   return Number(value) > 0 ? 'pill-up' : 'pill-down';
@@ -104,7 +109,7 @@ function formatNavDate(value) {
   return text;
 }
 
-function TabSummaryBar({ marketValueLabel, summary, language, t }) {
+function TabSummaryBar({ marketValueLabel, summary, language, t, showTodayEstimate = false }) {
   return (
     <div className="positions-tab-summary">
       <div className="positions-tab-summary-item">
@@ -127,6 +132,16 @@ function TabSummaryBar({ marketValueLabel, summary, language, t }) {
             : formatSigned(summary.pnlRate * 100, language, 2, '%')}
         </strong>
       </div>
+      {showTodayEstimate ? (
+        <div className="positions-tab-summary-item">
+          <span>{t('positions.todayEstimatePnl')}</span>
+          <strong className={toneClass(summary.todayEstimatePnlCny)}>
+            {summary.todayEstimatePnlCny == null
+              ? '--'
+              : formatSigned(summary.todayEstimatePnlCny, language)}
+          </strong>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1082,6 +1097,7 @@ export default function Positions() {
   const [editing, setEditing] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const quotesInFlightRef = useRef(false);
+  const fundQuotesInFlightRef = useRef(false);
 
   const loadHoldings = useCallback(async () => {
     const data = await positionsApi.list();
@@ -1164,6 +1180,38 @@ export default function Positions() {
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [applyQuotes, hasEquity, hasGold]);
+
+  useEffect(() => {
+    // 3s 只拉基金估值缓存（include_funds=1&generate_estimates=0），不触发 estimate() 重算。
+    if (!hasFund) return undefined;
+    let cancelled = false;
+    const poll = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (fundQuotesInFlightRef.current) return;
+      fundQuotesInFlightRef.current = true;
+      try {
+        const data = await positionsApi.quotes({
+          includeFunds: true,
+          generateEstimates: false,
+        });
+        if (!cancelled) applyQuotes(data, { merge: true });
+      } catch {
+        // 估值轮询失败时保留上一轮
+      } finally {
+        fundQuotesInFlightRef.current = false;
+      }
+    };
+    const timer = window.setInterval(poll, 3000);
+    const onVis = () => {
+      if (!document.hidden) poll();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [applyQuotes, hasFund]);
 
   useEffect(() => {
     // 60s 兜底拉全量（含基金净值）；仅基金/黄金持仓时也走这一路。
@@ -1734,6 +1782,7 @@ export default function Positions() {
                 summary={fundSummary}
                 language={language}
                 t={t}
+                showTodayEstimate
               />
               <p className="positions-fund-banner">{t('positions.fundNavBanner')}</p>
               <div className="positions-table-wrap">
@@ -1774,7 +1823,7 @@ export default function Positions() {
                                   {formatMoney(metrics.price, language, 4)}
                                   {metrics.navDate ? ` / ${formatNavDate(metrics.navDate)}` : ''}
                                   {metrics.changePct != null && (
-                                    <span className={toneClass(metrics.changePct)}>
+                                    <span className={signedClass(metrics.changePct)}>
                                       {` ${formatSigned(metrics.changePct, language, 2, '%')}`}
                                     </span>
                                   )}
@@ -1796,7 +1845,7 @@ export default function Positions() {
                                   {formatMoney(metrics.estimateNav, language, 4)}
                                   <span className="positions-est-tag">{t('positions.estimateTag')}</span>
                                   {metrics.estimateChangePct != null && (
-                                    <span className={toneClass(metrics.estimateChangePct)}>
+                                    <span className={signedClass(metrics.estimateChangePct)}>
                                       {` ${formatSigned(metrics.estimateChangePct, language, 2, '%')}`}
                                     </span>
                                   )}

@@ -418,15 +418,17 @@ def _pack_fund_estimate(row: dict | None) -> dict:
     }
 
 
-async def _fetch_fund_estimates(codes: list[str]) -> dict[str, dict]:
-    """先读估算缓存，缺失的 code 串行 estimate；单只失败 est_nav=None 不抛。"""
+async def _fetch_fund_estimates(
+    codes: list[str], generate: bool = True
+) -> dict[str, dict]:
+    """先读估算缓存；generate=True 时 miss 才串行 estimate，否则 miss 返回 null。"""
     out: dict[str, dict] = {}
     cleaned = [str(code or "").strip() for code in codes if str(code or "").strip()]
     if not cleaned:
         return out
     try:
         cached = read_estimate_cache_many(cleaned)
-    except Exception as exc:  # noqa: BLE001 - 缓存失败退回逐只估算
+    except Exception as exc:  # noqa: BLE001 - 缓存失败：generate 时退回逐只估算
         logger.info("holding fund estimate cache unavailable: %s", exc)
         cached = {}
     if not isinstance(cached, dict):
@@ -443,7 +445,7 @@ async def _fetch_fund_estimates(codes: list[str]) -> dict[str, dict]:
 
     for code in cleaned:
         row = _cached_row(code)
-        if row is None:
+        if row is None and generate:
             try:
                 row = await estimate(code)
             except Exception as exc:  # noqa: BLE001 - 单基金失败不挂整批
@@ -481,9 +483,13 @@ def list_holdings(user: dict = Depends(get_current_user)):  # noqa: B008
 @router.get("/quotes")
 async def list_holding_quotes(
     include_funds: bool = Query(default=True),
+    generate_estimates: bool = Query(default=True),
     user: dict = Depends(get_current_user),  # noqa: B008
 ):
-    """返回当前用户 active 股票/基金/黄金行情。单只失败不挂整体。"""
+    """返回当前用户 active 股票/基金/黄金行情。单只失败不挂整体。
+
+    generate_estimates=0 时只读 fund_estimate_cache，不调用 estimate()。
+    """
     wanted = list(_QUOTE_ASSET_TYPES)
     if include_funds:
         wanted.append("fund")
@@ -579,7 +585,9 @@ async def list_holding_quotes(
             if str(row.get("symbol") or "").strip()
         ]
         try:
-            fetched_est = await _fetch_fund_estimates(fund_codes)
+            fetched_est = await _fetch_fund_estimates(
+                fund_codes, generate=generate_estimates
+            )
             if isinstance(fetched_est, dict):
                 estimate_map = fetched_est
         except Exception as exc:  # noqa: BLE001 - 估算失败不挂 quotes

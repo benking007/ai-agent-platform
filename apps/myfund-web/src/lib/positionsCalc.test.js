@@ -438,12 +438,73 @@ describe('positionsCalc §9', () => {
     assert.equal(summary.marketValueCny, 12 + 210);
     assert.equal(summary.pnlCny, 2 + 70);
     assert.ok(Math.abs(summary.pnlRate - 72 / 150) < 1e-10);
+    assert.equal(summary.todayEstimatePnlCny, 0);
     assert.equal(summary.fxMissing, false);
 
     const missing = computeTabSummary(rows, { USDCNY: null, HKDCNY: null });
     assert.equal(missing.fxMissing, true);
     assert.equal(missing.marketValueCny, null);
     assert.equal(missing.pnlCny, null);
+    assert.equal(missing.todayEstimatePnlCny, 0);
+  });
+
+  it('sums fund estimate pnl in tab summary when all rows have estimates', () => {
+    const rows = [
+      computeHoldingMetrics(
+        { asset_type: 'fund', quantity: '10', cost_amount: '10', currency: 'CNY' },
+        {
+          price: '1.2',
+          prev_close: '1.18',
+          estimate_nav: '1.21',
+          estimate_change_pct: '0.85',
+        },
+      ),
+      computeHoldingMetrics(
+        { asset_type: 'fund', quantity: '8', cost_amount: '16', currency: 'CNY' },
+        {
+          price: '2.0',
+          prev_close: '2.00',
+          estimate_nav: '2.05',
+          estimate_change_pct: '2.5',
+        },
+      ),
+    ];
+    const summary = computeTabSummary(rows, { USDCNY: '7', HKDCNY: '0.9' });
+    assert.ok(Math.abs(summary.todayEstimatePnlCny - (10 * (1.21 - 1.18) + 8 * (2.05 - 2.00))) < 1e-10);
+  });
+
+  it('treats missing fund estimates as zero in tab summary', () => {
+    const rows = [
+      computeHoldingMetrics(
+        { asset_type: 'fund', quantity: '10', cost_amount: '10', currency: 'CNY' },
+        { price: '1.2', prev_close: '1.18', nav_date: '2026-09-09' },
+      ),
+      computeHoldingMetrics(
+        { asset_type: 'fund', quantity: '8', cost_amount: '16', currency: 'CNY' },
+        { price: '2.0', prev_close: '1.99' },
+      ),
+    ];
+    const summary = computeTabSummary(rows, { USDCNY: '7', HKDCNY: '0.9' });
+    assert.equal(summary.todayEstimatePnlCny, 0);
+  });
+
+  it('skips partial missing fund estimates when summing tab estimate pnl', () => {
+    const rows = [
+      computeHoldingMetrics(
+        { asset_type: 'fund', quantity: '10', cost_amount: '10', currency: 'CNY' },
+        {
+          price: '1.2',
+          prev_close: '1.18',
+          estimate_nav: '1.21',
+        },
+      ),
+      computeHoldingMetrics(
+        { asset_type: 'fund', quantity: '8', cost_amount: '16', currency: 'CNY' },
+        { price: '2.0', prev_close: '1.99' },
+      ),
+    ];
+    const summary = computeTabSummary(rows, { USDCNY: '7', HKDCNY: '0.9' });
+    assert.ok(Math.abs(summary.todayEstimatePnlCny - 10 * (1.21 - 1.18)) < 1e-10);
   });
 
   it('derives gold payload with subtype and bank code', () => {

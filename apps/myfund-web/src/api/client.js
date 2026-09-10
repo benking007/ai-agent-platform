@@ -455,6 +455,8 @@ export const positionsApi = {
   quotes: (opts) => {
     const params = new URLSearchParams();
     if (opts && opts.includeFunds === false) params.set('include_funds', '0');
+    if (opts && opts.includeFunds === true) params.set('include_funds', '1');
+    if (opts && opts.generateEstimates === false) params.set('generate_estimates', '0');
     const qs = params.toString();
     return api.get(qs ? `/holdings/quotes?${qs}` : '/holdings/quotes');
   },
