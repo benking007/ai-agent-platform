@@ -161,7 +161,7 @@ POST /api/chat → job（status running）→ AgentHarness(AgentRun/v1)
 > **2026-09-01 环境隔离**：生产 DB 凭据**不在** `services/myfund/.env`——已移入
 > `/etc/myfund-prod.env`（`chmod 600`，仅 root 可读），systemd `EnvironmentFile` 注入
 > （在 `.env` 之后覆盖同名键）。`.env` 仅保留 `JWT_SECRET` 等非 DB 键 + `MYFUND_TEST_LOCAL_*`
-> 测试键。服务账号 `root@%` → `myfund@%`（最小权限，无 DROP/ALTER/TRUNCATE）。
+> 测试键。服务账号 `myfund@%`（2026-09-10 实测含 CREATE/ALTER/INDEX，无 DROP/TRUNCATE；root 已收回，生产仅 myfund 账号可连）。
 > 禁止写入源码 / 文档 / 日志。
 
 | 键 | 说明 |
@@ -174,7 +174,7 @@ POST /api/chat → job（status running）→ AgentHarness(AgentRun/v1)
 | `MYFUND_TEST_REMOTE=1` | `./run_tests.sh` 切远程 RDS `myfund_test` |
 
 建库：生产 / 测试库由运维预建；应用 `init_db()` 幂等 `CREATE TABLE IF NOT EXISTS`，不 DROP。
-**生产 schema 变更（新表/新列）走 `scripts/migrate_schema.py` DBA 通道**（2026-09-10 实测 myfund 具备 CREATE/ALTER、无 DROP/TRUNCATE；
+**生产 schema 变更（新表/新列）走 `scripts/migrate_schema.py`（myfund 账号）**（2026-09-10 实测 myfund 具备 CREATE/ALTER、无 DROP/TRUNCATE；
 服务启动自动补列/建表通常可自愈，被拒时只告警不崩）。备份与回滚：每日备份 cron 见 `myfund-ops.md` §8
 （`backup/scripts/myfund_daily_backup.sh`，02:30）；回滚：`data/myfund.db.bak` + `.env` 改
 `DB_ENGINE=sqlite` + `systemctl restart myfund.service`（步骤见 `myfund-ops.md` §8）。

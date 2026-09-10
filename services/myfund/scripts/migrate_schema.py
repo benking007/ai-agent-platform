@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""生产 schema 迁移统一入口（DBA 通道）。
+"""生产 schema 迁移统一入口（myfund 账号执行）。
 
-权限隔离后（2026-08-31）：服务账号 myfund@% 无 ALTER/DROP/CREATE 权限，
-服务启动时 init_db 对缺失列/新表的自动补建会被 DB 引擎拒绝（日志告警但不崩溃）。
-本脚本以 **DBA 账号**（root 或 MYFUND_DBA_* 配置）对生产库执行完整 DDL：
+2026-09-10 起 root 已收回，生产库仅 myfund 账号可连；该账号实际具备
+CREATE/ALTER/INDEX/REFERENCES（无 DROP/TRUNCATE，详见 docs/myfund-ops.md §8）。
+服务启动时 init_db 的自动补列/建表通常可自愈，被拒时只日志告警不崩溃。
+本脚本以 **myfund 账号**（MYFUND_DBA_* 配置，等价 /etc/myfund-prod.env 凭据）执行完整 DDL：
   - 建缺失表（CREATE TABLE IF NOT EXISTS，幂等）
   - 补缺失列（information_schema 判断后 ADD COLUMN，幂等）
   - 可指定 --table 只迁移单表；默认全量。
 
 用法:
-  # 用 /etc/myfund-prod.env 的同库，但账号切 root（交互提示密码）：
-  .venv/bin/python scripts/migrate_schema.py
-  # 指定 DBA 凭据（推荐：不写进脚本/历史）：
-  MYFUND_DBA_HOST=192.168.0.9 MYFUND_DBA_USER=root MYFUND_DBA_PASSWORD=xxx \
+  # 用 myfund 账号（生产仅此账号可连；凭据在 /etc/myfund-prod.env）：
+  set -a; . /etc/myfund-prod.env; set +a
+  MYFUND_ALLOW_PROD_DB_NAME=1 \
+  MYFUND_DBA_HOST=$MYFUND_DB_HOST MYFUND_DBA_USER=$MYFUND_DB_USER MYFUND_DBA_PASSWORD=$MYFUND_DB_PASSWORD \
     .venv/bin/python scripts/migrate_schema.py
   # 只迁移单表：
-  .venv/bin/python scripts/migrate_schema.py --table fund_nav_return
+  MYFUND_ALLOW_PROD_DB_NAME=1 MYFUND_DBA_HOST=$MYFUND_DB_HOST MYFUND_DBA_USER=$MYFUND_DB_USER \
+  MYFUND_DBA_PASSWORD=$MYFUND_DB_PASSWORD .venv/bin/python scripts/migrate_schema.py --table fund_nav_return
 
 安全边界（硬编码）：
   - 目标库名必须含 _test / test_ 或显式 MYFUND_ALLOW_PROD_DB_NAME=1，否则拒绝
@@ -34,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-# DBA 运维通道：本脚本以 DBA 账号操作生产库，属于显式运维放行。
+# 生产运维通道：本脚本以生产账号（myfund，见 /etc/myfund-prod.env）操作生产库，属于显式运维放行。
 # app.config 的 import 期硬闸会拦「远程+生产库名」，这里在 import app 前显式声明，
 # 避免误伤。真正的安全由下方 _guard_db_name 二次校验兜底（非测试库且未放行→拒绝）。
 _PROD_DB_ACKNOWLEDGED = os.getenv("MYFUND_ALLOW_PROD_DB_NAME") == "1"
@@ -65,7 +67,7 @@ def _guard_db_name(host: str, name: str) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="myfund schema 迁移（DBA 通道）")
+    ap = argparse.ArgumentParser(description="myfund schema 迁移（myfund 账号执行）")
     ap.add_argument("--table", default=None, help="只迁移单表（默认全量）")
     ap.add_argument("--dry-run", action="store_true", help="只打印将执行的 DDL，不执行")
     ap.add_argument(
@@ -76,7 +78,7 @@ def main() -> int:
     args = ap.parse_args()
 
     host = _dba_env("MYFUND_DBA_HOST")
-    user = _dba_env("MYFUND_DBA_USER") or "root"
+    user = _dba_env("MYFUND_DBA_USER") or config.MYFUND_DB_USER or "myfund"
     pwd = _dba_env("MYFUND_DBA_PASSWORD")
     name = _dba_env("MYFUND_DBA_NAME") or config.MYFUND_DB_NAME or "myfund"
     # 先做目标库守卫（fail-closed）：未配置 DBA 主机或目标非测试库且未放行 → 直接退出，
