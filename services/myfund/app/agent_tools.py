@@ -3105,7 +3105,9 @@ _reg(
 )
 _reg(
     "fin_data_query",
-    "fin-data 通用只读查询。具体 path/params 示例在工具挂载时从当前目录渲染。",
+    "fin-data 通用只读查询。具体 path/params 示例在工具挂载时从当前目录渲染。"
+    "调用 /api/v1/realtime/conditions 时 strategy 必须是 fin-data 预设策略 key（39 个，如 volume_ratio_range），"
+    "不确定时不要自造策略名，改用 q=自然语言条件（fin-data 会自动翻译为海通条件并对方言外语义明确拒绝）。",
     _schema(
         {
             "path": {

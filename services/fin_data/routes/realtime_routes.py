@@ -145,6 +145,13 @@ async def api_realtime_conditions(
         # ValueError 大都来自参数校验失败（query_is_empty / bad strategy 等）—
         # 这是用户可纠正的错误，给短消息保留可用性，不走 trace_id。
         msg = str(ve)
+        if msg.startswith("unknown_strategy:"):
+            strategy_name = msg[len("unknown_strategy:"):].strip()
+            return JSONResponse(status_code=400, content={
+                "error": "unknown_strategy",
+                "message": f"未知策略 {strategy_name}；请改用 ?q=<自然语言条件>（会自动翻译为海通条件），"
+                "或使用 fin-data 预设策略 key（见 services/fin_data/docs/htsc-conditions-nl-map.md 与 STRATEGY_QUERIES）",
+            })
         if msg == "query_is_empty":
             return JSONResponse(status_code=400, content={
                 "error": "query_is_empty", "message": "strategy 与 q 不能同时为空",

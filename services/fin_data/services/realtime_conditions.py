@@ -364,6 +364,8 @@ def fetch_realtime_conditions(
     :param add_index: 是否附加指数，映射到上游的 add_index（通常为 1）
     """
     strategy = (strategy or "").strip() or None
+    if strategy and strategy not in STRATEGY_QUERIES:
+        raise ValueError(f"unknown_strategy: {strategy}")
     query_text: Optional[str] = None
     if strategy and strategy in STRATEGY_QUERIES:
         query_text = STRATEGY_QUERIES[strategy]
