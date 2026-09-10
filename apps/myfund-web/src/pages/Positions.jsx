@@ -1,6 +1,21 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AppShell from '../components/AppShell.jsx';
+import ConfirmDialog from '../components/ConfirmDialog.jsx';
+import { typeBadge } from '../components/AddSymbolModal.jsx';
+import { positionsApi, searchLocalApi } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
+import {
+  QUOTE_ASSET_TYPES,
+  computeHoldingMetrics,
+  computeSummary,
+  defaultsForAssetType,
+  deriveSavePayload,
+  impliedCostPrice,
+  latestQuoteTime,
+  matchSearchItem,
+  toNumber,
+  toUpdateBody,
+} from '../lib/positionsCalc.js';
 import '../styles/positions.css';
 
 const TABS = [
@@ -9,15 +24,619 @@ const TABS = [
   { id: 'gold', labelKey: 'positions.tabGold' },
 ];
 
-const SUMMARY_ITEMS = [
-  { id: 'assets', labelKey: 'positions.totalAssets' },
-  { id: 'profit', labelKey: 'positions.totalProfit' },
-  { id: 'today', labelKey: 'positions.todayProfit' },
+const STOCK_ASSET_TYPES = [
+  { id: 'stock', labelKey: 'positions.typeStock' },
+  { id: 'hk', labelKey: 'positions.typeHk' },
+  { id: 'us', labelKey: 'positions.typeUs' },
 ];
 
-export default function Positions() {
+const FORM_ASSET_TYPES = [
+  ...STOCK_ASSET_TYPES,
+  { id: 'fund', labelKey: 'positions.typeFund' },
+];
+
+const STOCK_TAB_TYPES = new Set(['stock', 'hk', 'us']);
+
+function SearchIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="11" cy="11" r="6.5" stroke="currentColor" strokeWidth="1.6" />
+      <path d="M16 16.5L21 21" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function formatMoney(value, language, digits = 2) {
+  if (value == null || Number.isNaN(Number(value))) return '--';
+  return Number(value).toLocaleString(language === 'en' ? 'en-US' : 'zh-CN', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
+
+function formatSigned(value, language, digits = 2, suffix = '') {
+  if (value == null || Number.isNaN(Number(value))) return '--';
+  const n = Number(value);
+  const sign = n > 0 ? '+' : '';
+  return `${sign}${formatMoney(n, language, digits)}${suffix}`;
+}
+
+function currencyPrefix(currency) {
+  if (currency === 'USD') return '$';
+  if (currency === 'HKD') return 'HK$';
+  return '¥';
+}
+
+function toneClass(value) {
+  if (value == null || Number(value) === 0) return '';
+  return Number(value) > 0 ? 'is-up' : 'is-down';
+}
+
+function pillClass(value) {
+  if (value == null || Number(value) === 0) return '';
+  return Number(value) > 0 ? 'pill-up' : 'pill-down';
+}
+
+function formatQuoteClock(value) {
+  if (!value) return '';
+  const text = String(value);
+  const match = text.match(/(\d{2}:\d{2}:\d{2})/);
+  if (match) return match[1];
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) return text;
+  return date.toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+function emptyForm(assetType = 'stock') {
+  const defaults = defaultsForAssetType(assetType);
+  return {
+    assetType,
+    query: '',
+    symbol: '',
+    name: '',
+    market: defaults.market,
+    currency: defaults.currency,
+    marketValue: '',
+    profit: '',
+    quantity: '',
+    costPrice: '',
+    buyDate: '',
+    account: '',
+    note: '',
+  };
+}
+
+function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stock', onClose, onSaved }) {
   const { t } = useTranslation();
+  const [form, setForm] = useState(() => emptyForm());
+  const [picked, setPicked] = useState(null);
+  const [results, setResults] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState('');
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(mode === 'edit');
+
+  useEffect(() => {
+    if (!open) return undefined;
+    if (mode === 'edit' && holding) {
+      const metrics = computeHoldingMetrics(holding, quote);
+      const marketValue = metrics.marketValue ?? (
+        toNumber(holding.quantity) != null && toNumber(holding.cost_price) != null
+          ? toNumber(holding.quantity) * toNumber(holding.cost_price)
+          : toNumber(holding.cost_amount)
+      );
+      const profit = metrics.pnl ?? (
+        marketValue != null && toNumber(holding.cost_amount) != null
+          ? marketValue - toNumber(holding.cost_amount)
+          : ''
+      );
+      setForm({
+        assetType: holding.asset_type || 'stock',
+        query: holding.symbol || '',
+        symbol: holding.symbol || '',
+        name: holding.name || '',
+        market: holding.market || defaultsForAssetType(holding.asset_type).market,
+        currency: holding.currency || defaultsForAssetType(holding.asset_type).currency,
+        marketValue: marketValue == null ? '' : String(marketValue),
+        profit: profit === '' || profit == null ? '' : String(profit),
+        quantity: holding.quantity || '',
+        costPrice: holding.cost_price || '',
+        buyDate: holding.buy_date || '',
+        account: holding.account || '',
+        note: holding.note || '',
+      });
+      setPicked({ code: holding.symbol, name: holding.name, market: holding.market });
+      setDetailsOpen(true);
+    } else {
+      setForm(emptyForm(initialAssetType));
+      setPicked(null);
+      setDetailsOpen(false);
+    }
+    setResults([]);
+    setError('');
+    setSearchError('');
+    setSubmitting(false);
+    return undefined;
+    // quote 只在打开时用于预填市值/收益，不随 1s 行情重置表单。
+  }, [open, mode, holding, initialAssetType]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (event) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open || mode === 'edit') return undefined;
+    const q = form.query.trim();
+    if (!q) {
+      setResults([]);
+      setSearching(false);
+      setSearchError('');
+      return undefined;
+    }
+    setSearching(true);
+    setSearchError('');
+    const timer = setTimeout(async () => {
+      try {
+        const data = await searchLocalApi.search(q, 10, form.assetType);
+        const items = (Array.isArray(data?.items) ? data.items : [])
+          .filter((item) => matchSearchItem(item, form.assetType));
+        setResults(items);
+        setSearchError('');
+      } catch (err) {
+        setResults([]);
+        const status = err?.status;
+        if (status === 401) setSearchError(err.message || t('auth.sessionExpired'));
+        else if (status === 0) setSearchError(err.message || t('common.networkError'));
+        else setSearchError(err.message || t('positions.searchFailed'));
+      } finally {
+        setSearching(false);
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [form.query, form.assetType, open, mode, t]);
+
+  if (!open) return null;
+
+  const setField = (key, value) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const isFund = form.assetType === 'fund';
+  const derivedCost = impliedCostPrice(form.marketValue, form.profit, form.quantity);
+  const echoedCost = derivedCost == null ? '' : String(Number(derivedCost.toFixed(4)));
+  const costDisplay = form.quantity.trim()
+    ? (form.costPrice || echoedCost || '--')
+    : '--';
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    setError('');
+    const result = deriveSavePayload({
+      ...form,
+      symbol: picked?.code || form.symbol || form.query,
+      name: picked?.name || form.name,
+      market: picked?.market || form.market,
+      currency: form.currency || defaultsForAssetType(form.assetType).currency,
+    });
+    if (!result.ok) {
+      setError(t(result.errorKey));
+      return;
+    }
+    setSubmitting(true);
+    try {
+      if (mode === 'edit') {
+        await onSaved(toUpdateBody(result.payload));
+      } else {
+        await onSaved(result.payload);
+      }
+      onClose();
+    } catch (err) {
+      setError(err.message || t('positions.saveFailed'));
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-card positions-modal" onClick={(event) => event.stopPropagation()}>
+        <div className="modal-header">
+          <h2 className="modal-title">
+            {mode === 'edit'
+              ? t('positions.editTitle')
+              : isFund
+                ? t('positions.addFundTitle')
+                : t('positions.addTitle')}
+          </h2>
+          <button type="button" className="wl-close-circle" onClick={onClose} aria-label={t('common.close')}>
+            ×
+          </button>
+        </div>
+
+        {error && <div className="auth-error">{error}</div>}
+
+        <form onSubmit={handleSubmit}>
+          <label className="field-label" htmlFor="positions-asset-type">
+            {t('positions.assetType')}
+          </label>
+          <select
+            id="positions-asset-type"
+            className="input"
+            value={form.assetType}
+            disabled={mode === 'edit' || submitting}
+            onChange={(event) => {
+              const next = event.target.value;
+              const defaults = defaultsForAssetType(next);
+              setPicked(null);
+              setForm((prev) => ({
+                ...emptyForm(next),
+                marketValue: prev.marketValue,
+                profit: prev.profit,
+                market: defaults.market,
+                currency: defaults.currency,
+              }));
+            }}
+          >
+            {FORM_ASSET_TYPES.map((item) => (
+              <option key={item.id} value={item.id}>{t(item.labelKey)}</option>
+            ))}
+          </select>
+
+          <label className="field-label" htmlFor="positions-symbol-input">
+            {t('positions.symbol')}
+          </label>
+          <div className="positions-search-wrap">
+            <input
+              id="positions-symbol-input"
+              className="input positions-search-input"
+              placeholder={t('positions.symbolSearchPlaceholder')}
+              value={form.query}
+              disabled={mode === 'edit' || submitting}
+              onChange={(event) => {
+                setPicked(null);
+                setForm((prev) => ({
+                  ...prev,
+                  query: event.target.value,
+                  symbol: event.target.value,
+                }));
+              }}
+              autoFocus={mode !== 'edit'}
+            />
+            <span className="positions-search-icon"><SearchIcon /></span>
+          </div>
+
+          {mode !== 'edit' && form.query.trim() && (
+            <ul className="positions-suggest">
+              {searching && results.length === 0 && !searchError && (
+                <li className="positions-suggest-empty">{t('common.loading')}</li>
+              )}
+              {!searching && searchError && (
+                <li className="positions-suggest-empty">{searchError}</li>
+              )}
+              {!searching && !searchError && results.length === 0 && (
+                <li className="positions-suggest-empty">{t('positions.noMatches')}</li>
+              )}
+              {results.map((item) => {
+                const on = picked?.code === item.code && picked?.exchange === item.exchange;
+                return (
+                  <li key={`${item.code}-${item.exchange || item.market || ''}`}>
+                    <button
+                      type="button"
+                      className={`positions-suggest-row${on ? ' on' : ''}`}
+                      onClick={() => {
+                        const defaults = defaultsForAssetType(form.assetType);
+                        setPicked(item);
+                        setForm((prev) => ({
+                          ...prev,
+                          query: item.code || prev.query,
+                          symbol: item.code || prev.symbol,
+                          name: item.name || '',
+                          market: item.market || defaults.market,
+                          currency: prev.currency || defaults.currency,
+                        }));
+                      }}
+                    >
+                      <div className="positions-suggest-top">
+                        <strong>{item.code}</strong>
+                        <span className="positions-type-badge">{typeBadge(item.type, item.market, t)}</span>
+                        <span className="positions-exch">{item.exchange || item.market || ''}</span>
+                      </div>
+                      <div className="positions-suggest-name">{item.name || '—'}</div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          <label className="field-label" htmlFor="positions-market-value">
+            {t('positions.marketValue')}
+          </label>
+          <input
+            id="positions-market-value"
+            className="input"
+            inputMode="decimal"
+            value={form.marketValue}
+            disabled={submitting}
+            onChange={(event) => setField('marketValue', event.target.value)}
+          />
+
+          <label className="field-label" htmlFor="positions-profit">
+            {t('positions.pnl')}
+          </label>
+          <input
+            id="positions-profit"
+            className="input"
+            inputMode="decimal"
+            value={form.profit}
+            disabled={submitting}
+            onChange={(event) => setField('profit', event.target.value)}
+          />
+
+          <button
+            type="button"
+            className="positions-details-toggle"
+            onClick={() => setDetailsOpen((openNow) => !openNow)}
+          >
+            {detailsOpen ? t('positions.hideDetails') : t('positions.moreDetails')}
+          </button>
+
+          {detailsOpen && (
+            <div className="positions-details">
+              <label className="field-label" htmlFor="positions-quantity">
+                {isFund ? t('positions.shares') : t('positions.quantity')}
+              </label>
+              <input
+                id="positions-quantity"
+                className="input"
+                inputMode="decimal"
+                value={form.quantity}
+                disabled={submitting}
+                onChange={(event) => setField('quantity', event.target.value)}
+              />
+              <p className="positions-help">{t('positions.quantityHint')}</p>
+
+              <label className="field-label" htmlFor="positions-cost-price">
+                {isFund ? t('positions.costNav') : t('positions.costPrice')}
+              </label>
+              <input
+                id="positions-cost-price"
+                className="input"
+                inputMode="decimal"
+                value={form.quantity.trim() ? (form.costPrice || echoedCost) : ''}
+                placeholder={costDisplay}
+                disabled={submitting || !form.quantity.trim()}
+                onChange={(event) => setField('costPrice', event.target.value)}
+              />
+
+              <label className="field-label" htmlFor="positions-buy-date">{t('positions.buyDate')}</label>
+              <input
+                id="positions-buy-date"
+                className="input"
+                type="date"
+                value={form.buyDate}
+                disabled={submitting}
+                onChange={(event) => setField('buyDate', event.target.value)}
+              />
+
+              <label className="field-label" htmlFor="positions-account">{t('positions.account')}</label>
+              <input
+                id="positions-account"
+                className="input"
+                value={form.account}
+                disabled={submitting}
+                onChange={(event) => setField('account', event.target.value)}
+              />
+
+              <label className="field-label" htmlFor="positions-note">{t('positions.note')}</label>
+              <input
+                id="positions-note"
+                className="input"
+                value={form.note}
+                disabled={submitting}
+                onChange={(event) => setField('note', event.target.value)}
+              />
+            </div>
+          )}
+
+          <div className="modal-actions">
+            <button type="button" className="btn-secondary" onClick={onClose} disabled={submitting}>
+              {t('common.cancel')}
+            </button>
+            <button type="submit" className="btn-primary" disabled={submitting}>
+              {submitting ? t('common.saving') : t('common.save')}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export default function Positions() {
+  const { t, language } = useTranslation();
   const [activeTab, setActiveTab] = useState('stock');
+  const [holdings, setHoldings] = useState([]);
+  const [quotes, setQuotes] = useState({});
+  const [fx, setFx] = useState({ USDCNY: null, HKDCNY: null, ts: '', source: '' });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [deleting, setDeleting] = useState(null);
+  const quotesInFlightRef = useRef(false);
+
+  const loadHoldings = useCallback(async () => {
+    const data = await positionsApi.list();
+    setHoldings(Array.isArray(data?.items) ? data.items : []);
+  }, []);
+
+  const applyQuotes = useCallback((data, { merge = false } = {}) => {
+    if (data?.items && typeof data.items === 'object') {
+      setQuotes((prev) => (merge ? { ...prev, ...data.items } : data.items));
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      setError('');
+      try {
+        const [list, quoteData] = await Promise.all([
+          positionsApi.list(),
+          positionsApi.quotes().catch(() => ({ items: {} })),
+        ]);
+        if (cancelled) return;
+        setHoldings(Array.isArray(list?.items) ? list.items : []);
+        applyQuotes(quoteData);
+      } catch (err) {
+        if (!cancelled) setError(err.message || t('positions.loadFailed'));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyQuotes, t]);
+
+  const hasEquity = useMemo(
+    () => holdings.some((row) => QUOTE_ASSET_TYPES.has(String(row.asset_type || '').toLowerCase())
+      && String(row.status || 'active') === 'active'),
+    [holdings],
+  );
+
+  const hasFund = useMemo(
+    () => holdings.some((row) => String(row.asset_type || '').toLowerCase() === 'fund'
+      && String(row.status || 'active') === 'active'),
+    [holdings],
+  );
+
+  useEffect(() => {
+    // 1s 批价只拉股票；fund 不进 1s 请求，避免打净值源。
+    if (!hasEquity) return undefined;
+    let cancelled = false;
+    const poll = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (quotesInFlightRef.current) return;
+      quotesInFlightRef.current = true;
+      try {
+        const data = await positionsApi.quotes({ includeFunds: false });
+        if (!cancelled) applyQuotes(data, { merge: true });
+      } catch {
+        // 实时轮询失败时保留上一轮行情
+      } finally {
+        quotesInFlightRef.current = false;
+      }
+    };
+    const timer = window.setInterval(poll, 1000);
+    const onVis = () => {
+      if (!document.hidden) poll();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [applyQuotes, hasEquity]);
+
+  useEffect(() => {
+    // 60s 兜底拉全量（含基金净值）；仅基金持仓时也走这一路。
+    if (!hasEquity && !hasFund) return undefined;
+    const timer = window.setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      try {
+        const data = await positionsApi.quotes();
+        applyQuotes(data);
+      } catch {
+        // 60s 兜底失败不打断页面
+      }
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, [applyQuotes, hasEquity, hasFund]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadFx = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      try {
+        const data = await positionsApi.fx();
+        if (!cancelled && data) setFx(data);
+      } catch {
+        if (!cancelled) {
+          setFx((prev) => prev.source ? prev : {
+            USDCNY: null,
+            HKDCNY: null,
+            ts: '',
+            source: 'unavailable',
+          });
+        }
+      }
+    };
+    loadFx();
+    const timer = window.setInterval(loadFx, 60000);
+    const onVis = () => {
+      if (!document.hidden) loadFx();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+
+  const rows = useMemo(
+    () => holdings.map((holding) => ({
+      holding,
+      metrics: computeHoldingMetrics(holding, quotes[holding.symbol]),
+    })),
+    [holdings, quotes],
+  );
+
+  const stockRows = useMemo(
+    () => rows.filter((row) => STOCK_TAB_TYPES.has(String(row.holding.asset_type || '').toLowerCase())),
+    [rows],
+  );
+
+  const fundRows = useMemo(
+    () => rows.filter((row) => String(row.holding.asset_type || '').toLowerCase() === 'fund'),
+    [rows],
+  );
+
+  const summary = useMemo(
+    () => computeSummary(rows.map((row) => row.metrics), fx),
+    [rows, fx],
+  );
+
+  const quoteClock = formatQuoteClock(latestQuoteTime(quotes));
+
+  const saveHolding = async (payload) => {
+    if (editing) {
+      await positionsApi.update(editing.id, payload);
+    } else {
+      await positionsApi.add(payload);
+    }
+    await loadHoldings();
+    try {
+      applyQuotes(await positionsApi.quotes());
+    } catch {
+      // 保存后行情失败保留上轮
+    }
+  };
+
+  const emptyCopy = activeTab === 'fund'
+    ? { title: t('positions.emptyFundTitle'), hint: t('positions.emptyFundHint') }
+    : activeTab === 'gold'
+      ? { title: t('positions.emptyGoldTitle'), hint: t('positions.emptyGoldHint') }
+      : { title: t('positions.emptyTitle'), hint: t('positions.emptyHint') };
 
   return (
     <AppShell>
@@ -29,13 +648,68 @@ export default function Positions() {
           </div>
         </div>
 
+        {error && <div className="auth-error">{error}</div>}
+
         <section className="positions-summary" aria-label={t('positions.totalAssets')}>
-          {SUMMARY_ITEMS.map((item) => (
-            <div className="positions-summary-item" key={item.id}>
-              <span>{t(item.labelKey)}</span>
-              <strong>--</strong>
+          <div className="positions-ccy-grid">
+            <div className="positions-summary-item">
+              <span>{t('positions.currencyCNY')}</span>
+              <strong>¥{formatMoney(summary.byCurrency.CNY, language)}</strong>
             </div>
-          ))}
+            <div className="positions-summary-item">
+              <span>{t('positions.currencyUSD')}</span>
+              <strong>${formatMoney(summary.byCurrency.USD, language)}</strong>
+            </div>
+            <div className="positions-summary-item">
+              <span>{t('positions.currencyHKD')}</span>
+              <strong>HK${formatMoney(summary.byCurrency.HKD, language)}</strong>
+            </div>
+          </div>
+          <div className="positions-summary-total">
+            <div>
+              <span>{t('positions.totalCny')}</span>
+              <strong>
+                {summary.totalCny == null ? '--' : `¥${formatMoney(summary.totalCny, language)}`}
+              </strong>
+            </div>
+            {summary.fxMissing && (
+              <em className="positions-fx-warn">{t('positions.fxUnavailable')}</em>
+            )}
+          </div>
+          <div className="positions-metrics">
+            <div className="positions-summary-item">
+              <span>{t('positions.totalAssets')}</span>
+              <strong>
+                {summary.totalCny == null ? '--' : `¥${formatMoney(summary.totalCny, language)}`}
+              </strong>
+            </div>
+            <div className="positions-summary-item">
+              <span>{t('positions.totalProfit')}</span>
+              <strong className={toneClass(summary.totalPnlCny)}>
+                {summary.totalPnlCny == null ? '--' : formatSigned(summary.totalPnlCny, language)}
+              </strong>
+            </div>
+            <div className="positions-summary-item">
+              <span>{t('positions.totalReturnRate')}</span>
+              <strong className={toneClass(summary.totalReturnRate)}>
+                {summary.totalReturnRate == null
+                  ? '--'
+                  : formatSigned(summary.totalReturnRate * 100, language, 2, '%')}
+              </strong>
+            </div>
+            <div className="positions-summary-item">
+              <span>{t('positions.todayProfit')}</span>
+              <strong className={toneClass(summary.todayPnlCny)}>
+                {summary.todayPnlCny == null ? '--' : formatSigned(summary.todayPnlCny, language)}
+              </strong>
+            </div>
+          </div>
+          <p className="positions-quote-time">
+            {quoteClock ? t('positions.quoteUpdatedAt', { time: quoteClock }) : t('positions.quotePending')}
+            {fx.source && fx.source !== 'unavailable' && fx.ts
+              ? ` · ${t('positions.fxUpdatedAt', { time: formatQuoteClock(fx.ts) })}`
+              : ''}
+          </p>
         </section>
 
         <div className="tabs" role="tablist" aria-label={t('positions.title')}>
@@ -54,10 +728,227 @@ export default function Positions() {
         </div>
 
         <section className="positions-list list-card">
-          <div className="empty-state">
-            <div className="empty-title">{t('positions.emptyTitle')}</div>
-            <p>{t('positions.emptyHint')}</p>
-          </div>
+          {activeTab === 'gold' && (
+            <div className="empty-state">
+              <div className="empty-title">{emptyCopy.title}</div>
+              <p>{emptyCopy.hint}</p>
+            </div>
+          )}
+
+          {activeTab === 'stock' && loading && stockRows.length === 0 && (
+            <div className="empty-state">
+              <div className="empty-title">{t('common.loading')}</div>
+            </div>
+          )}
+
+          {activeTab === 'stock' && !loading && stockRows.length === 0 && (
+            <div className="empty-state">
+              <div className="empty-title">{emptyCopy.title}</div>
+              <p>{emptyCopy.hint}</p>
+            </div>
+          )}
+
+          {activeTab === 'stock' && stockRows.length > 0 && (
+            <div className="positions-table-wrap">
+              <table className="positions-table">
+                <thead>
+                  <tr>
+                    <th>{t('positions.colName')}</th>
+                    <th>{t('positions.quantity')}</th>
+                    <th>{t('positions.costPrice')}</th>
+                    <th>{t('positions.lastPrice')}</th>
+                    <th>{t('positions.marketValue')}</th>
+                    <th>{t('positions.pnl')}</th>
+                    <th>{t('positions.pnlRate')}</th>
+                    <th>{t('positions.todayChange')}</th>
+                    <th>{t('positions.todayPnl')}</th>
+                    <th>{t('common.actions')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {stockRows.map(({ holding, metrics }) => {
+                    const prefix = currencyPrefix(metrics.currency);
+                    return (
+                      <tr key={holding.id}>
+                        <td>
+                          <div className="positions-code">{holding.name || holding.symbol}</div>
+                          <div className="positions-name">{holding.symbol}</div>
+                        </td>
+                        <td>{holding.quantity || '--'}</td>
+                        <td>
+                          {holding.quantity == null || holding.quantity === '' || metrics.costPrice == null
+                            ? '--'
+                            : `${prefix}${formatMoney(metrics.costPrice, language)}`}
+                        </td>
+                        <td>
+                          {metrics.price == null
+                            ? '--'
+                            : `${prefix}${formatMoney(metrics.price, language)}`}
+                        </td>
+                        <td>
+                          {metrics.marketValue == null
+                            ? '--'
+                            : `${prefix}${formatMoney(metrics.marketValue, language)}`}
+                        </td>
+                        <td>
+                          <span className={pillClass(metrics.pnl) || undefined}>
+                            {metrics.pnl == null
+                              ? '--'
+                              : formatSigned(metrics.pnl, language)}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={pillClass(metrics.pnlRate) || undefined}>
+                            {metrics.pnlRate == null
+                              ? '--'
+                              : formatSigned(metrics.pnlRate * 100, language, 2, '%')}
+                          </span>
+                        </td>
+                        <td className="positions-col-change">
+                          <span className={pillClass(metrics.changePct) || undefined}>
+                            {metrics.changePct == null
+                              ? '--'
+                              : formatSigned(metrics.changePct, language, 2, '%')}
+                          </span>
+                        </td>
+                        <td className="positions-col-today">
+                          <span className={pillClass(metrics.todayPnl) || undefined}>
+                            {metrics.todayPnl == null
+                              ? '--'
+                              : formatSigned(metrics.todayPnl, language)}
+                          </span>
+                        </td>
+                        <td>
+                          <div className="positions-row-actions">
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => {
+                                setEditing(holding);
+                                setFormOpen(true);
+                              }}
+                            >
+                              {t('common.edit')}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-danger-outline"
+                              onClick={() => setDeleting(holding)}
+                            >
+                              {t('common.delete')}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {activeTab === 'fund' && loading && fundRows.length === 0 && (
+            <div className="empty-state">
+              <div className="empty-title">{t('common.loading')}</div>
+            </div>
+          )}
+
+          {activeTab === 'fund' && !loading && fundRows.length === 0 && (
+            <div className="empty-state">
+              <div className="empty-title">{emptyCopy.title}</div>
+              <p>{emptyCopy.hint}</p>
+            </div>
+          )}
+
+          {activeTab === 'fund' && fundRows.length > 0 && (
+            <>
+              <p className="positions-fund-banner">{t('positions.fundNavBanner')}</p>
+              <div className="positions-table-wrap">
+                <table className="positions-table">
+                  <thead>
+                    <tr>
+                      <th>{t('positions.colName')}</th>
+                      <th>{t('positions.shares')}</th>
+                      <th>{t('positions.costNav')}</th>
+                      <th>{t('positions.lastNav')}</th>
+                      <th>{t('positions.navDate')}</th>
+                      <th>{t('positions.marketValue')}</th>
+                      <th>{t('positions.pnl')}</th>
+                      <th>{t('positions.pnlRate')}</th>
+                      <th>{t('positions.todayChange')}</th>
+                      <th>{t('common.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fundRows.map(({ holding, metrics }) => {
+                      const prefix = currencyPrefix(metrics.currency);
+                      return (
+                        <tr key={holding.id}>
+                          <td>
+                            <div className="positions-code">{holding.name || holding.symbol}</div>
+                            <div className="positions-name">{holding.symbol}</div>
+                          </td>
+                          <td>{holding.quantity || '--'}</td>
+                          <td>
+                            {holding.quantity == null || holding.quantity === '' || metrics.costPrice == null
+                              ? '--'
+                              : formatMoney(metrics.costPrice, language, 4)}
+                          </td>
+                          <td>
+                            {metrics.price == null
+                              ? '--'
+                              : formatMoney(metrics.price, language, 4)}
+                          </td>
+                          <td>{metrics.navDate || '--'}</td>
+                          <td>
+                            {metrics.marketValue == null
+                              ? '--'
+                              : `${prefix}${formatMoney(metrics.marketValue, language)}`}
+                          </td>
+                          <td>
+                            <span className={pillClass(metrics.pnl) || undefined}>
+                              {metrics.pnl == null
+                                ? '--'
+                                : formatSigned(metrics.pnl, language)}
+                            </span>
+                          </td>
+                          <td>
+                            <span className={pillClass(metrics.pnlRate) || undefined}>
+                              {metrics.pnlRate == null
+                                ? '--'
+                                : formatSigned(metrics.pnlRate * 100, language, 2, '%')}
+                            </span>
+                          </td>
+                          <td className="positions-col-change">--</td>
+                          <td>
+                            <div className="positions-row-actions">
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={() => {
+                                  setEditing(holding);
+                                  setFormOpen(true);
+                                }}
+                              >
+                                {t('common.edit')}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-danger-outline"
+                                onClick={() => setDeleting(holding)}
+                              >
+                                {t('common.delete')}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </section>
 
         <button
@@ -65,9 +956,43 @@ export default function Positions() {
           className="positions-add-button"
           aria-label={t('positions.add')}
           title={t('positions.add')}
+          onClick={() => {
+            setEditing(null);
+            setFormOpen(true);
+          }}
         >
           +
         </button>
+
+        <HoldingFormModal
+          open={formOpen}
+          mode={editing ? 'edit' : 'add'}
+          holding={editing}
+          quote={editing ? quotes[editing.symbol] : null}
+          initialAssetType={activeTab === 'fund' ? 'fund' : 'stock'}
+          onClose={() => {
+            setFormOpen(false);
+            setEditing(null);
+          }}
+          onSaved={saveHolding}
+        />
+
+        <ConfirmDialog
+          open={!!deleting}
+          danger
+          title={t('positions.deleteTitle')}
+          message={t('positions.deleteConfirm', {
+            name: deleting?.name || '',
+            symbol: deleting?.symbol || '',
+          })}
+          confirmText={t('common.delete')}
+          onClose={() => setDeleting(null)}
+          onConfirm={async () => {
+            if (!deleting) return;
+            await positionsApi.remove(deleting.id);
+            await loadHoldings();
+          }}
+        />
       </div>
     </AppShell>
   );

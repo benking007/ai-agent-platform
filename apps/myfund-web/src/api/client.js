@@ -452,6 +452,13 @@ export const watchlistApi = {
 
 export const positionsApi = {
   list: () => api.get('/holdings'),
+  quotes: (opts) => {
+    const params = new URLSearchParams();
+    if (opts && opts.includeFunds === false) params.set('include_funds', '0');
+    const qs = params.toString();
+    return api.get(qs ? `/holdings/quotes?${qs}` : '/holdings/quotes');
+  },
+  fx: () => api.get('/holdings/fx'),
   add: (payload) => api.post('/holdings', payload),
   update: (id, payload) => api.put(`/holdings/${id}`, payload),
   remove: (id) => api.del(`/holdings/${id}`),

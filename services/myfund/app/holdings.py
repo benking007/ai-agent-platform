@@ -1,20 +1,34 @@
-"""用户持仓 CRUD。行情、汇率、OCR 与交易流水留待后续里程碑。"""
+"""用户持仓 CRUD，以及股票行情、基金净值与汇率快照。"""
 
 from __future__ import annotations
 
+import logging
+import time
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+from . import config
 from .auth import get_current_user
 from .db import get_conn
+from .fund_nav import _fund_code, fetch_live_nav_snapshots
+from .quotes import fetch_realtime_map, to_quote_symbol
 
 router = APIRouter(prefix="/holdings", tags=["holdings"])
 
 _ASSET_TYPES = {"stock", "hk", "us", "fund", "gold"}
 _GOLD_SUB_TYPES = {"accumulated", "physical"}
+_QUOTE_ASSET_TYPES = ("stock", "hk", "us")
+_QUOTE_BATCH_SIZE = 100
+_FX_TTL_SECONDS = 60
+_FX_SYMBOLS = ("whUSDCNY", "whHKDCNY")
+_FX_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
+
+logger = logging.getLogger(__name__)
 
 
 class HoldingCreate(BaseModel):
@@ -66,6 +80,70 @@ def _decimal_string(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
+def _number_string(value: Any) -> str | None:
+    """把上游数值安全转成 JSON 字符串；无效或缺失字段按 null 返回。"""
+    if value is None or value == "":
+        return None
+    try:
+        number = Decimal(str(value).strip())
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if not number.is_finite():
+        return None
+    return _decimal_string(number)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def _fetch_fx_payload() -> dict:
+    """调用 fin-data 外汇短报价端点；独立函数便于测试注入。"""
+    url = f"{config.FIN_DATA_BASE_URL}/api/v1/realtime/quotes"
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        response = await client.get(url, params={"symbols": ",".join(_FX_SYMBOLS)})
+        response.raise_for_status()
+        payload = response.json()
+    if not isinstance(payload, dict):
+        raise ValueError("fin-data 外汇响应不是对象")
+    return payload
+
+
+def _parse_fx_payload(payload: dict) -> dict:
+    rows = payload.get("items")
+    if not isinstance(rows, list):
+        rows = []
+    indexed = {
+        str(row.get("symbol") or row.get("code") or "").strip().lower(): row
+        for row in rows
+        if isinstance(row, dict)
+    }
+    usd_row = indexed.get("whusdcny") or indexed.get("usdcny") or {}
+    hkd_row = indexed.get("whhkdcny") or indexed.get("hkdcny") or {}
+    usd = _number_string(usd_row.get("last", usd_row.get("price")))
+    hkd = _number_string(hkd_row.get("last", hkd_row.get("price")))
+    if usd is None and hkd is None:
+        return {
+            "USDCNY": None,
+            "HKDCNY": None,
+            "ts": _utc_now_iso(),
+            "source": "unavailable",
+        }
+    quote_times = [
+        str(row.get("time") or row.get("quote_time") or "").strip()
+        for row in (usd_row, hkd_row)
+    ]
+    quote_times = [value for value in quote_times if value]
+    return {
+        "USDCNY": usd,
+        "HKDCNY": hkd,
+        "ts": max(quote_times)
+        if quote_times
+        else str(payload.get("fetched_at") or _utc_now_iso()),
+        "source": str(payload.get("source") or "qt.gtimg.cn"),
+    }
+
+
 def _quantity(value: Any) -> Decimal:
     quantity = _decimal(value, field_name="quantity")
     if quantity <= 0:
@@ -73,21 +151,40 @@ def _quantity(value: Any) -> Decimal:
     return quantity
 
 
+def _optional_quantity(value: Any) -> Decimal | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    return _quantity(value)
+
+
+def _optional_decimal(value: Any, *, field_name: str) -> Decimal | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    return _decimal(value, field_name=field_name)
+
+
+def _quantity_db(value: Decimal | None) -> str | None:
+    return _decimal_string(value) if value is not None else None
+
+
 def _costs(
-    quantity: Decimal,
+    quantity: Decimal | None,
     cost_price_raw: Any,
     cost_amount_raw: Any,
-) -> tuple[str, str]:
-    cost_price = (
-        _decimal(cost_price_raw, field_name="cost_price")
-        if cost_price_raw is not None
-        else None
-    )
-    cost_amount = (
-        _decimal(cost_amount_raw, field_name="cost_amount")
-        if cost_amount_raw is not None
-        else None
-    )
+) -> tuple[str | None, str]:
+    cost_price = _optional_decimal(cost_price_raw, field_name="cost_price")
+    cost_amount = _optional_decimal(cost_amount_raw, field_name="cost_amount")
+    if quantity is None:
+        # 数量未填：只落手工「市值−收益」的 cost_amount，不反推成本价。
+        if cost_amount is None:
+            raise HTTPException(
+                status_code=400, detail="quantity 为空时必须填写 cost_amount"
+            )
+        return None, _decimal_string(cost_amount)
     if cost_price is None and cost_amount is None:
         raise HTTPException(
             status_code=400, detail="cost_price 与 cost_amount 至少填写一个"
@@ -97,6 +194,26 @@ def _costs(
     elif cost_price is None:
         cost_price = cost_amount / quantity
     return _decimal_string(cost_price), _decimal_string(cost_amount)
+
+
+def _fund_quote_item(snapshot: dict) -> dict | None:
+    price = _number_string(snapshot.get("unit_nav"))
+    if price is None:
+        price = _number_string(snapshot.get("nav"))
+    if price is None:
+        return None
+    nav_date = snapshot.get("nav_date")
+    nav_date_str = str(nav_date).strip() if nav_date else None
+    if nav_date_str == "":
+        nav_date_str = None
+    return {
+        "price": price,
+        "prev_close": _number_string(snapshot.get("previous_nav")),
+        "nav_date": nav_date_str,
+        "change_pct": _number_string(snapshot.get("change_pct")),
+        "quote_time": nav_date_str or _utc_now_iso(),
+        "source": str(snapshot.get("nav_source") or "ifund"),
+    }
 
 
 def _holding_dict(row) -> dict:
@@ -122,6 +239,142 @@ def list_holdings(user: dict = Depends(get_current_user)):  # noqa: B008
             (user["id"],),
         ).fetchall()
     return {"items": [_holding_dict(row) for row in rows]}
+
+
+@router.get("/quotes")
+async def list_holding_quotes(
+    include_funds: bool = Query(default=True),
+    user: dict = Depends(get_current_user),  # noqa: B008
+):
+    """返回当前用户 active 股票行情；基金走净值快照。单只基金失败不挂整体。"""
+    wanted = list(_QUOTE_ASSET_TYPES)
+    if include_funds:
+        wanted.append("fund")
+    placeholders = ", ".join("?" for _ in wanted)
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT symbol, asset_type, market FROM holdings "
+            f"WHERE user_id = ? AND status = 'active' "
+            f"AND asset_type IN ({placeholders}) ORDER BY id",
+            (user["id"], *wanted),
+        ).fetchall()
+        holdings = [dict(row) for row in rows]
+
+    equity_holdings = [
+        row for row in holdings if row.get("asset_type") in _QUOTE_ASSET_TYPES
+    ]
+    fund_holdings = [
+        row for row in holdings if include_funds and row.get("asset_type") == "fund"
+    ]
+
+    quote_key_by_holding: list[tuple[dict, str]] = []
+    quote_keys: list[str] = []
+    seen_keys: set[str] = set()
+    for holding in equity_holdings:
+        key = to_quote_symbol(
+            holding["symbol"],
+            holding["asset_type"],
+            holding.get("market"),
+        )
+        normalized_key = key.strip().lower()
+        if not normalized_key:
+            continue
+        quote_key_by_holding.append((holding, normalized_key))
+        if normalized_key not in seen_keys:
+            quote_keys.append(key)
+            seen_keys.add(normalized_key)
+
+    quote_map: dict[str, dict] = {}
+    for start in range(0, len(quote_keys), _QUOTE_BATCH_SIZE):
+        batch = quote_keys[start : start + _QUOTE_BATCH_SIZE]
+        try:
+            fetched = await fetch_realtime_map(batch)
+        except Exception as exc:  # noqa: BLE001 - 单批失败不阻断其余行情
+            logger.info("holding quotes batch unavailable: %s", exc)
+            continue
+        if isinstance(fetched, dict):
+            quote_map.update(
+                {
+                    str(key).strip().lower(): value
+                    for key, value in fetched.items()
+                    if isinstance(value, dict)
+                }
+            )
+
+    items: dict[str, dict] = {}
+    for holding, quote_key in quote_key_by_holding:
+        quote = quote_map.get(quote_key)
+        if quote is None:
+            continue
+        quote_time = quote.get("time") or quote.get("quote_time") or None
+        items[holding["symbol"]] = {
+            "price": _number_string(
+                quote.get("last")
+                if quote.get("last") is not None
+                else quote.get("price")
+            ),
+            "prev_close": _number_string(quote.get("prev_close")),
+            "change_pct": _number_string(
+                quote.get("change_percent")
+                if quote.get("change_percent") is not None
+                else quote.get("change_pct")
+            ),
+            "quote_time": str(quote_time) if quote_time else None,
+            "source": str(quote.get("source") or "qt.gtimg.cn"),
+        }
+
+    if fund_holdings:
+        snap_map: dict[str, dict] = {}
+        try:
+            snap_map = await fetch_live_nav_snapshots(
+                [str(row.get("symbol") or "") for row in fund_holdings]
+            )
+        except Exception as exc:  # noqa: BLE001 - 整批净值失败不影响股票
+            logger.info("holding fund quotes unavailable: %s", exc)
+            snap_map = {}
+        if not isinstance(snap_map, dict):
+            snap_map = {}
+        for holding in fund_holdings:
+            symbol = str(holding.get("symbol") or "").strip()
+            if not symbol:
+                continue
+            try:
+                snap = snap_map.get(symbol)
+                if snap is None:
+                    snap = snap_map.get(_fund_code(symbol))
+                if not isinstance(snap, dict):
+                    continue
+                item = _fund_quote_item(snap)
+                if item is None:
+                    continue
+                items[symbol] = item
+            except Exception as exc:  # noqa: BLE001 - 单基金失败缺省
+                logger.info("holding fund quote %s unavailable: %s", symbol, exc)
+    return {"items": items}
+
+
+@router.get("/fx")
+async def get_holding_fx(
+    user: dict = Depends(get_current_user),  # noqa: ARG001, B008
+):
+    """返回美元/港币兑人民币；上游不可用时保持 200 并显式降级。"""
+    now = time.monotonic()
+    cached = _FX_CACHE.get("value")
+    if cached is not None and now < float(_FX_CACHE.get("expires_at") or 0):
+        return cached
+    try:
+        value = _parse_fx_payload(await _fetch_fx_payload())
+    except Exception as exc:  # noqa: BLE001 - 汇率不可用不能拖垮持仓页
+        logger.info("holding fx unavailable: %s", exc)
+        value = {
+            "USDCNY": None,
+            "HKDCNY": None,
+            "ts": _utc_now_iso(),
+            "source": "unavailable",
+        }
+    _FX_CACHE["value"] = value
+    _FX_CACHE["expires_at"] = now + _FX_TTL_SECONDS
+    return value
 
 
 @router.post("", status_code=201)
@@ -152,7 +405,7 @@ def create_holding(
     symbol = _text(body.symbol, default="") or ""
     if not symbol:
         raise HTTPException(status_code=400, detail="symbol 不能为空")
-    quantity = _quantity(body.quantity)
+    quantity = _optional_quantity(body.quantity)
     cost_price, cost_amount = _costs(quantity, body.cost_price, body.cost_amount)
 
     values = (
@@ -163,7 +416,7 @@ def create_holding(
         _text(body.name, default="") or "",
         _text(body.market, default="CN") or "CN",
         _text(body.currency, default="CNY") or "CNY",
-        _decimal_string(quantity),
+        _quantity_db(quantity),
         cost_price,
         cost_amount,
         _text(body.bank_code),
@@ -208,11 +461,13 @@ def update_holding(
 
         quantity_changed = "quantity" in fields_set
         quantity = (
-            _quantity(body.quantity) if quantity_changed else _quantity(row["quantity"])
+            _optional_quantity(body.quantity)
+            if quantity_changed
+            else _optional_quantity(row["quantity"])
         )
         if quantity_changed:
             assignments.append("quantity = ?")
-            params.append(_decimal_string(quantity))
+            params.append(_quantity_db(quantity))
 
         price_changed = "cost_price" in fields_set
         amount_changed = "cost_amount" in fields_set

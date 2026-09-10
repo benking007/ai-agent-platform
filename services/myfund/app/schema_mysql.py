@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS holdings (
     name          VARCHAR(512) NOT NULL DEFAULT '',
     market        VARCHAR(8) NOT NULL DEFAULT 'CN',
     currency      VARCHAR(8) NOT NULL DEFAULT 'CNY',
-    quantity      VARCHAR(80) NOT NULL,
+    quantity      VARCHAR(80) NULL,
     cost_price    VARCHAR(80) NULL,
     cost_amount   VARCHAR(80) NULL,
     bank_code     VARCHAR(32) NULL,

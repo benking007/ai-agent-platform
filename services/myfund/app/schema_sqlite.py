@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS holdings (
     name          TEXT NOT NULL DEFAULT '',
     market        TEXT NOT NULL DEFAULT 'CN',
     currency      TEXT NOT NULL DEFAULT 'CNY',
-    quantity      TEXT NOT NULL,
+    quantity      TEXT,
     cost_price    TEXT,
     cost_amount   TEXT,
     bank_code     TEXT,
