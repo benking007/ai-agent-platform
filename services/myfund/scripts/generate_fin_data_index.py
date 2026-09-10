@@ -76,12 +76,45 @@ QUERY_DENIED_PATHS = frozenset(
 # Manual supplements for constraints that OpenAPI/Query() cannot express
 # (e.g. "at least one of these params"). Merged into key_parameters.description
 # and, when needed, purpose.
+_TS_CODE_NOT_SYMBOL = "注意本端点参数名是 ts_code，不是 symbol"
+_DAILY_BASIC_AT_LEAST = (
+    "ts_code / trade_date / start_date+end_date 至少提供一个，否则 400。"
+)
+_DAILY_BASIC_TS_CODE_A = (
+    f"A股TS代码（如 300308.SZ）；{_TS_CODE_NOT_SYMBOL}。{_DAILY_BASIC_AT_LEAST}"
+)
+_DAILY_BASIC_TS_CODE_INDEX = (
+    f"指数TS代码（如 000001.SH）；{_TS_CODE_NOT_SYMBOL}。{_DAILY_BASIC_AT_LEAST}"
+)
 PARAM_CONSTRAINT_OVERRIDES: dict[str, dict[str, str]] = {
     "/api/v1/realtime/conditions": {
         "strategy": (
             "与 q 至少提供一个，否则 400 query_is_empty；优先于 q 使用 strategy。"
         ),
         "q": ("与 strategy 至少提供一个，否则 400 query_is_empty；优先使用 strategy。"),
+    },
+    # daily-basic 家族：OpenAPI 对 ts_code 等 description 为空，模型易幻觉成 symbol。
+    "/api/v1/tushare/stock/daily-basic": {
+        "ts_code": _DAILY_BASIC_TS_CODE_A,
+    },
+    "/api/v1/tushare/stock/index-daily-basic": {
+        "ts_code": _DAILY_BASIC_TS_CODE_INDEX,
+    },
+    "/api/v1/tushare/stock/premarket": {
+        "ts_code": _DAILY_BASIC_TS_CODE_A,
+    },
+    "/api/v1/tushare/stock/suspend": {
+        "ts_code": _DAILY_BASIC_TS_CODE_A,
+    },
+    # factor/value：目录白名单 + ts_code/factor_name 至少其一（见 fin-data factors/service.py）。
+    "/api/v1/tushare/factor/value": {
+        "factor_name": (
+            "必须来自 fin-data 因子目录（约 232 个：alpha101_* 系列 + 财务/动量/换手类如 "
+            "roe_ttm / return_63d / avg_turnover_21d / earnings_to_price）；"
+            "未收录名字会 404 unknown_factor；不确定时先用 factor_screen / "
+            "factor_insight 工具解析（内置目录白名单）。"
+            "ts_code 与 factor_name 至少提供一个，否则 400 invalid_parameters。"
+        ),
     },
 }
 
@@ -880,8 +913,18 @@ def _purpose_constraint_note(route: str) -> str:
     notes = [str(value).strip() for value in overrides.values() if str(value).strip()]
     if not notes:
         return ""
-    if any("至少提供一个" in note for note in notes):
+    # Keep the existing conditions purpose wording; other routes extract the
+    # compact "至少提供一个" sentence so long param glosses do not leak into
+    # purpose (and so conditions text is not applied to unrelated endpoints).
+    if route == "/api/v1/realtime/conditions":
         return "strategy 与 q 至少提供一个，否则 400 query_is_empty（优先于 q 使用 strategy）。"
+    for note in notes:
+        if "至少提供一个" not in note:
+            continue
+        for part in re.split(r"[。；]", note):
+            sentence = part.strip()
+            if "至少提供一个" in sentence:
+                return sentence if sentence.endswith("。") else f"{sentence}。"
     return notes[0]
 
 

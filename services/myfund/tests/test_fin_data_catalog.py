@@ -415,6 +415,37 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             PARAM_CONSTRAINT_OVERRIDES,
         )
 
+    def test_daily_basic_family_and_factor_value_constraint_overrides(self):
+        catalog = load_catalog(force=True)
+        daily_family = (
+            "/api/v1/tushare/stock/daily-basic",
+            "/api/v1/tushare/stock/index-daily-basic",
+            "/api/v1/tushare/stock/premarket",
+            "/api/v1/tushare/stock/suspend",
+        )
+        by_path = {item["path"]: item for item in catalog["query_endpoints"]}
+        for path in daily_family:
+            self.assertIn(path, PARAM_CONSTRAINT_OVERRIDES)
+            entry = by_path[path]
+            ts_code = next(
+                item for item in entry["key_parameters"] if item["name"] == "ts_code"
+            )
+            self.assertIn("不是 symbol", ts_code["description"], path)
+            self.assertIn("至少提供一个", ts_code["description"], path)
+            self.assertIn("至少提供一个", entry["purpose"], path)
+            self.assertNotIn("query_is_empty", entry["purpose"], path)
+
+        factor = by_path["/api/v1/tushare/factor/value"]
+        factor_name = next(
+            item for item in factor["key_parameters"] if item["name"] == "factor_name"
+        )
+        self.assertIn("因子目录", factor_name["description"])
+        self.assertIn("unknown_factor", factor_name["description"])
+        self.assertIn("factor_screen", factor_name["description"])
+        self.assertIn("至少提供一个", factor_name["description"])
+        self.assertIn("至少提供一个", factor["purpose"])
+        self.assertIn("factor_name", factor["example"]["params"])
+
     def test_ast_scan_finds_decorator_deprecated_true(self):
         found = scan_deprecated_routes(FIN_DATA_DIR)
         self.assertIn("/api/v1/sources/tushare_finance/stock-daily", found)
