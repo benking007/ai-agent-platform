@@ -22,7 +22,14 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
         self.assertEqual(parameters["properties"]["limit"]["minimum"], 1)
         self.assertEqual(parameters["properties"]["limit"]["maximum"], 100)
         self.assertIn("39 个预设策略", spec.description)
+        self.assertNotIn("42 个预设策略", spec.description)
         self.assertIn("自动翻译为海通", spec.description)
+        visible = next(
+            item["function"]["description"]
+            for item in agent_tools.openai_tools()
+            if item["function"]["name"] == "stock_screen"
+        )
+        self.assertIn("39 个预设策略", visible)
 
     async def test_formats_result_and_applies_limit(self):
         payload = {

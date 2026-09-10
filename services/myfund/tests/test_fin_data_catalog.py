@@ -590,6 +590,12 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "/api/v1/runtime/example",
             tools["fin_data_query"]["parameters"]["properties"]["path"]["description"],
         )
+        self.assertIn(
+            "strategy 必须是 fin-data 预设策略 key",
+            tools["fin_data_query"]["description"],
+        )
+        self.assertIn("39 个", tools["fin_data_query"]["description"])
+        self.assertIn("不要自造策略名", tools["fin_data_query"]["description"])
 
     async def test_catalog_tool_is_registered(self):
         self.assertIn("fin_data_catalog", TOOL_REGISTRY)

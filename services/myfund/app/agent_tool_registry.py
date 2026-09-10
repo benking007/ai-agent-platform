@@ -34,6 +34,15 @@ class ToolSpec:
 
 TOOL_REGISTRY: dict[str, ToolSpec] = {}
 
+# Verified 2026-09-10 against fin-data STRATEGY_QUERIES (39 keys).
+FIN_DATA_PRESET_STRATEGY_COUNT = 39
+FIN_DATA_QUERY_CONDITIONS_NOTE = (
+    "调用 /api/v1/realtime/conditions 时 strategy 必须是 fin-data 预设策略 key"
+    f"（{FIN_DATA_PRESET_STRATEGY_COUNT} 个，如 volume_ratio_range），"
+    "不确定时不要自造策略名，改用 q=自然语言条件"
+    "（fin-data 会自动翻译为海通条件并对方言外语义明确拒绝）。"
+)
+
 # Capability metadata is part of the registration contract.  Unlisted tools
 # are read-only by default; every state-changing or credentialed surface must
 # opt in here or in its dynamic MCP registration call.
@@ -106,6 +115,7 @@ def _runtime_catalog_tool_contract(spec: ToolSpec) -> tuple[str, dict]:
         description = (
             "fin-data 通用只读查询；仅接受当前目录/OpenAPI 成员中的 GET。"
             "先用专用工具，覆盖不到时先检索目录并照目录返回的 path/params 调用。"
+            + FIN_DATA_QUERY_CONDITIONS_NOTE
         )
     return description, schema
 

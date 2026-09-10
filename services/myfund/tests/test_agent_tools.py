@@ -84,7 +84,7 @@ EXPECTED_STATIC_TOOL_KEYS = (
     "web_fetch",
 )
 EXPECTED_STATIC_CONTRACT_SHA256 = (
-    "d6c6e280fe4538b49d3947291bbffabd9768b310137da33c41a0222558c6426e"
+    "14ecbcca68c74055c96b6f9bbd847c90c17a5b19f8a32bbca07f3bbef56372bc"
 )
 
 
@@ -185,6 +185,26 @@ class TestRegistry(unittest.TestCase):
         self.assertEqual(first["type"], "function")
         self.assertIn("name", first["function"])
         self.assertIn("parameters", first["function"])
+
+    def test_model_visible_descriptions_keep_strategy_limits(self):
+        from app.agent_tool_registry import (
+            FIN_DATA_PRESET_STRATEGY_COUNT,
+            FIN_DATA_QUERY_CONDITIONS_NOTE,
+        )
+
+        tools = {
+            item["function"]["name"]: item["function"]["description"]
+            for item in openai_tools()
+        }
+        count_text = f"{FIN_DATA_PRESET_STRATEGY_COUNT} 个"
+        self.assertEqual(FIN_DATA_PRESET_STRATEGY_COUNT, 39)
+        self.assertIn(f"{count_text}预设策略", tools["stock_screen"])
+        self.assertIn(f"{count_text}预设策略", tools["factor_screen"])
+        self.assertNotIn("42 个预设策略", tools["factor_screen"])
+        self.assertIn("默认最近已发布交易日", tools["factor_screen"])
+        self.assertIn("响应会告知实际数据日期", tools["factor_insight"])
+        self.assertIn("strategy 必须是 fin-data 预设策略 key", tools["fin_data_query"])
+        self.assertIn(FIN_DATA_QUERY_CONDITIONS_NOTE, tools["fin_data_query"])
 
 
 class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):

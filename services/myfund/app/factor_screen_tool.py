@@ -15,7 +15,11 @@ from .factor_catalog import (
     factor_lookup,
     load_factor_catalog,
 )
-from .factor_insight import explicit_local_factor_error
+from .factor_insight import (
+    explicit_local_factor_error,
+    format_data_date_display,
+    resolve_factor_value_dates,
+)
 
 FactorFetcher = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
@@ -25,7 +29,6 @@ _DEFAULT_LIMIT = 30
 _MAX_LIMIT = 100
 _TZ_SH = timezone(timedelta(hours=8))
 _ASCII_NAME_RE = re.compile(r"[a-z][a-z0-9_]*(?:[.+-][a-z0-9_]+)*", re.IGNORECASE)
-_DATE_RE = re.compile(r"(?<!\d)(20\d{2})[-/]?(\d{2})[-/]?(\d{2})(?!\d)")
 _FACTOR_KEY_TOKEN_RE = re.compile(
     r"(?<![a-z0-9_])([a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?![a-z0-9_])",
     re.IGNORECASE | re.ASCII,
@@ -333,18 +336,6 @@ def _row_metric(item: Mapping[str, Any]) -> float | None:
     )
 
 
-def _data_date(
-    payload: Mapping[str, Any], rows: Iterable[Mapping[str, Any]], requested: str
-) -> str:
-    candidates = [payload.get("as_of"), payload.get("note")]
-    candidates.extend(row.get("trade_date") for row in rows)
-    for candidate in candidates:
-        matches = list(_DATE_RE.finditer(str(candidate or "")))
-        if matches:
-            return "".join(matches[-1].groups())
-    return requested
-
-
 def _market_count(payload: Mapping[str, Any], rows: list[Mapping[str, Any]]) -> int:
     raw = payload.get("count")
     if isinstance(raw, bool):
@@ -496,11 +487,13 @@ async def build_factor_screen(
     ranked = sorted(filtered, key=ranking_key)
     selected = ranked[:limit]
     display_name = str(factor.get("display_name") or factor_name)
-    data_date = _data_date(payload, rows, trade_date)
+    data_date, requested_date = resolve_factor_value_dates(
+        payload, requested_fallback=trade_date, rows=rows
+    )
     market_count = _market_count(payload, rows)
     lines = [
         f"因子选股：{display_name}（{factor_name}）",
-        f"数据日期：{data_date}",
+        format_data_date_display(data_date, requested_date),
         f"市场覆盖：{market_count} 只；过滤后：{len(filtered)} 只；展示：{len(selected)} 只",
         f"排序：{'市场分位' if sort_by_percentile else '因子值'}{'降序' if descending else '升序'}",
     ]

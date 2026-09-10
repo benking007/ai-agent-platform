@@ -11,7 +11,7 @@ import asyncio
 import math
 import re
 import statistics
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -46,6 +46,7 @@ _NON_RETRYABLE_CODE_RE = re.compile(
     r"invalid_parameters|invalid_date_range|invalid_date|unknown_factor|"
     r"pct_requires_market_snapshot)"
 )
+_PAYLOAD_DATE_RE = re.compile(r"(?<!\d)(20\d{2})[-/]?(\d{2})[-/]?(\d{2})(?!\d)")
 
 DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "percentile": {"low": 0.20, "high": 0.80},
@@ -91,6 +92,52 @@ def _iso_date(value: Any) -> str | None:
     if not compact:
         return None
     return f"{compact[:4]}-{compact[4:6]}-{compact[6:8]}"
+
+
+def _last_compact_date(value: Any) -> str:
+    matches = list(_PAYLOAD_DATE_RE.finditer(str(value or "")))
+    if matches:
+        return "".join(matches[-1].groups())
+    return _compact_date(value)
+
+
+def resolve_factor_value_dates(
+    payload: Mapping[str, Any] | None,
+    *,
+    requested_fallback: str = "",
+    rows: Iterable[Mapping[str, Any]] | None = None,
+) -> tuple[str, str]:
+    """Return ``(data_date, requested_date)`` as YYYYMMDD.
+
+    Prefer fin-data ``data_date`` / ``requested_date`` when present; otherwise
+    keep the legacy as_of / note / row.trade_date / caller fallback path.
+    """
+
+    source = payload if isinstance(payload, Mapping) else {}
+    requested = _compact_date(source.get("requested_date")) or _compact_date(
+        requested_fallback
+    )
+    explicit = _compact_date(source.get("data_date"))
+    if explicit:
+        return explicit, requested
+    candidates: list[Any] = [source.get("as_of"), source.get("note")]
+    if rows is not None:
+        candidates.extend(row.get("trade_date") for row in rows)
+    for candidate in candidates:
+        found = _last_compact_date(candidate)
+        if found:
+            return found, requested
+    return requested, requested
+
+
+def format_data_date_display(data_date: str, requested_date: str) -> str:
+    """Human-readable data-date line; mention fallback when dates diverge."""
+
+    shown = data_date or "未知"
+    text = f"数据日期：{shown}"
+    if data_date and requested_date and data_date != requested_date:
+        return f"{text}（已从请求日 {requested_date} 回退）"
+    return text
 
 
 def _normalise_ts_code(value: Any) -> str:
@@ -749,7 +796,12 @@ async def _primary_factor(
         sample_size = len(_payload_items(snapshot))
     else:
         sample_size = None
-    as_of = _iso_date(
+    data_date, requested_date = resolve_factor_value_dates(
+        snapshot if isinstance(snapshot, dict) else None,
+        requested_fallback=trade_date,
+        rows=[row] if row else None,
+    )
+    as_of = _iso_date(data_date) or _iso_date(
         (snapshot.get("as_of") if isinstance(snapshot, dict) else None)
         or _row_date(row)
     )
@@ -764,6 +816,8 @@ async def _primary_factor(
         ),
         "series": series[-_SERIES_LIMIT:],
         "as_of": as_of,
+        "data_date": data_date or None,
+        "requested_date": requested_date or None,
         "note": str(item.get("description") or ""),
         "flags": ["HISTORY_UNAVAILABLE"] if history_error and len(series) <= 1 else [],
     }
@@ -790,12 +844,17 @@ def _material_line(insight: Mapping[str, Any]) -> str:
         else "缺失"
     )
     note = str(insight.get("note") or "").replace("\n", " ")[:140]
+    date_note = insight.get("date_note") or format_data_date_display(
+        _compact_date(insight.get("data_date") or insight.get("as_of")),
+        _compact_date(insight.get("requested_date")),
+    )
     return (
         f"{insight['display_name']} {insight['ts_code']} "
         f"{_format_number(_finite(insight.get('current')))} | 市场分位 {pct_text} | "
         f"近{len(insight.get('series') or [])}期{insight.get('trend')} | "
         f"信号: {insight.get('signal')} | 结论: {insight.get('conclusion')} | "
-        f"口径: {note} | source={insight.get('source')} as_of={insight.get('as_of') or 'N/A'}"
+        f"口径: {note} | source={insight.get('source')} {date_note} "
+        f"as_of={insight.get('as_of') or 'N/A'}"
     )
 
 
@@ -870,6 +929,9 @@ async def _build_one(
     )
     basis = f"值={_format_number(current)}；市场分位="
     basis += f"{percentile * 100:.0f}%" if percentile is not None else "缺失"
+    data_date = _compact_date(evidence.get("data_date") or evidence.get("as_of"))
+    requested_date = _compact_date(evidence.get("requested_date") or trade_date)
+    date_note = format_data_date_display(data_date, requested_date)
     result = {
         "factor_key": str(item["factor_key"]),
         "display_name": str(item["display_name"]),
@@ -890,6 +952,9 @@ async def _build_one(
         "source_status": source_status,
         "degraded": degraded,
         "as_of": evidence.get("as_of"),
+        "data_date": data_date or None,
+        "requested_date": requested_date or None,
+        "date_note": date_note or None,
         "note": evidence.get("note"),
         "flags": list(evidence.get("flags") or []),
     }
@@ -976,5 +1041,7 @@ __all__ = [
     "LOCAL_FACTOR_ERROR_CODES",
     "build_factor_insight",
     "explicit_local_factor_error",
+    "format_data_date_display",
     "interpret_signal",
+    "resolve_factor_value_dates",
 ]

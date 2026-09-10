@@ -31,7 +31,9 @@ from app.factor_insight import (
     _payload_error_fields,
     build_factor_insight,
     explicit_local_factor_error,
+    format_data_date_display,
     interpret_signal,
+    resolve_factor_value_dates,
 )
 
 
@@ -188,6 +190,12 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         insight = result["insights"][0]
         self.assertEqual(insight["source"], "tushare")
         self.assertEqual(insight["as_of"], "2026-09-04")
+        self.assertEqual(insight["data_date"], "20260904")
+        self.assertEqual(insight["requested_date"], "20260907")
+        self.assertIn("数据日期：20260904", insight["date_note"])
+        self.assertIn("已从请求日 20260907 回退", insight["date_note"])
+        self.assertIn("数据日期：20260904", result["material_text"])
+        self.assertIn("已从请求日 20260907 回退", result["material_text"])
         self.assertTrue(any(call.get("trade_date") == "20260904" for call in calls))
 
     async def test_local_peg_fallback_is_marked_and_method_difference_is_explicit(self):
@@ -608,10 +616,101 @@ class FactorRoutingTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
+    def test_contract_dates_prefer_payload_fields_and_legacy_fallback(self):
+        data_date, requested = resolve_factor_value_dates(
+            {
+                "data_date": "2026-09-08",
+                "requested_date": "20260910",
+                "as_of": "20260901",
+            },
+            requested_fallback="20260910",
+        )
+        self.assertEqual((data_date, requested), ("20260908", "20260910"))
+        self.assertIn(
+            "已从请求日 20260910 回退", format_data_date_display(data_date, requested)
+        )
+
+        legacy_date, legacy_requested = resolve_factor_value_dates(
+            {"as_of": "20260908", "note": "请求日休市，已回退最近交易日 20260908"},
+            requested_fallback="20260909",
+            rows=[{"trade_date": "20260901"}],
+        )
+        self.assertEqual((legacy_date, legacy_requested), ("20260908", "20260909"))
+        self.assertEqual(
+            format_data_date_display("20260908", "20260908"),
+            "数据日期：20260908",
+        )
+
+    async def test_contract_dates_surface_fallback_in_note_and_material(self):
+        async def fetch(_path, params):
+            if params.get("ts_code"):
+                return {
+                    "requested_date": "20260910",
+                    "data_date": "20260908",
+                    "items": [
+                        {
+                            "factor_name": "return_252d",
+                            "ts_code": "600519.SH",
+                            "trade_date": "20260908",
+                            "factor_value": 0.12,
+                        }
+                    ],
+                }
+            return {
+                "count": 1,
+                "requested_date": "20260910",
+                "data_date": "20260908",
+                "items": [
+                    {
+                        "factor_name": "return_252d",
+                        "ts_code": "600519.SH",
+                        "trade_date": "20260908",
+                        "factor_value": 0.12,
+                        "pct_rank": 0.7,
+                    }
+                ],
+            }
+
+        result = await build_factor_insight(
+            "600519.SH", ["return_252d"], fetcher=fetch, trade_date="20260910"
+        )
+        insight = result["insights"][0]
+        self.assertEqual(insight["data_date"], "20260908")
+        self.assertEqual(insight["requested_date"], "20260910")
+        self.assertEqual(insight["as_of"], "2026-09-08")
+        self.assertIn("数据日期：20260908", insight["date_note"])
+        self.assertIn("已从请求日 20260910 回退", result["material_text"])
+
+    async def test_legacy_factor_value_payload_without_contract_dates(self):
+        async def fetch(_path, params):
+            row = {
+                "factor_name": "return_252d",
+                "ts_code": "600519.SH",
+                "trade_date": "20260908",
+                "factor_value": 0.12,
+            }
+            if params.get("with_pct"):
+                row["pct_rank"] = 0.7
+                return {"count": 1, "as_of": "20260908", "items": [row]}
+            return {"items": [row]}
+
+        result = await build_factor_insight(
+            "600519.SH", ["return_252d"], fetcher=fetch, trade_date="20260908"
+        )
+        insight = result["insights"][0]
+        self.assertEqual(insight["data_date"], "20260908")
+        self.assertEqual(insight["requested_date"], "20260908")
+        self.assertEqual(insight["as_of"], "2026-09-08")
+        self.assertEqual(insight["date_note"], "数据日期：20260908")
+        self.assertIn("数据日期：20260908", result["material_text"])
+        self.assertNotIn("回退", result["material_text"])
+
     async def test_agent_tool_is_read_only_and_returns_structured_material(self):
         self.assertIn("factor_insight", agent_tools.TOOL_REGISTRY)
         spec = agent_tools.TOOL_REGISTRY["factor_insight"]
         self.assertEqual(spec.access, "read")
+        self.assertIn("默认最近已发布交易日", spec.description)
+        self.assertIn("响应会告知实际数据日期", spec.description)
         self.assertEqual(
             spec.schema["parameters"]["properties"]["factors"]["maxItems"], 6
         )

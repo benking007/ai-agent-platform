@@ -25,7 +25,11 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         self.assertEqual(properties["direction"]["default"], "desc")
         self.assertEqual(properties["pct_min"]["minimum"], 0)
         self.assertEqual(properties["pct_max"]["maximum"], 1)
-        self.assertIn("T+1", spec.description)
+        self.assertIn("默认最近已发布交易日", spec.description)
+        self.assertIn("响应会告知实际数据日期", spec.description)
+        self.assertNotIn("T+1", spec.description)
+        self.assertIn("39 个预设策略", spec.description)
+        self.assertNotIn("42 个预设策略", spec.description)
         self.assertIn("stock_screen", spec.description)
         self.assertIn("不要用 watchlist", spec.description)
         self.assertNotIn("海通", spec.description)
@@ -140,6 +144,7 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         )
         self.assertIn("因子选股：#现金流市值比（ocf_to_market）", text)
         self.assertIn("数据日期：20260908", text)
+        self.assertIn("已从请求日 20260909 回退", text)
         self.assertIn("市场覆盖：3703 只；过滤后：2 只；展示：2 只", text)
         self.assertLess(text.index("贵州茅台"), text.index("平安银行"))
         self.assertIn("市场分位=80.00%", text)
@@ -580,6 +585,71 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         )
         self.assertNotIn("稍后重试", payload["message"])
         self.assertNotEqual(payload["error"], "factor_data_unavailable")
+
+    async def test_contract_dates_show_fallback_when_data_date_differs(self):
+        async def fetch(_path, _params):
+            return {
+                "count": 1,
+                "requested_date": "20260910",
+                "data_date": "20260908",
+                "items": [
+                    {
+                        "factor_name": "yoy_ocf",
+                        "ts_code": "600519.SH",
+                        "name": "贵州茅台",
+                        "trade_date": "20260910",
+                        "factor_value": 0.2,
+                    }
+                ],
+            }
+
+        text = await build_factor_screen(
+            {"query": "现金流增速", "trade_date": "20260910"},
+            fetcher=fetch,
+        )
+        self.assertIn("数据日期：20260908", text)
+        self.assertIn("已从请求日 20260910 回退", text)
+
+    async def test_legacy_payload_without_contract_dates_still_renders(self):
+        async def fetch(_path, _params):
+            return {
+                "count": 1,
+                "as_of": "20260908",
+                "items": [
+                    {
+                        "factor_name": "yoy_ocf",
+                        "ts_code": "600519.SH",
+                        "name": "贵州茅台",
+                        "trade_date": "20260908",
+                        "factor_value": 0.2,
+                    }
+                ],
+            }
+
+        text = await build_factor_screen(
+            {"query": "现金流增速", "trade_date": "20260908"},
+            fetcher=fetch,
+        )
+        self.assertIn("数据日期：20260908", text)
+        self.assertNotIn("回退", text)
+        self.assertIn("贵州茅台", text)
+
+    def test_model_visible_tool_descriptions_use_unified_strategy_count(self):
+        tools = {
+            item["function"]["name"]: item["function"]["description"]
+            for item in agent_tools.openai_tools()
+        }
+        for name in ("stock_screen", "factor_screen"):
+            self.assertIn("39 个预设策略", tools[name], name)
+            self.assertNotIn("42 个预设策略", tools[name], name)
+        self.assertIn("默认最近已发布交易日", tools["factor_screen"])
+        self.assertIn("响应会告知实际数据日期", tools["factor_screen"])
+        self.assertIn("默认最近已发布交易日", tools["factor_insight"])
+        self.assertIn("响应会告知实际数据日期", tools["factor_insight"])
+        self.assertIn("strategy 必须是 fin-data 预设策略 key", tools["fin_data_query"])
+        self.assertIn("39 个", tools["fin_data_query"])
+        self.assertIn("不要自造策略名", tools["fin_data_query"])
+        self.assertIn("q=自然语言条件", tools["fin_data_query"])
 
 
 if __name__ == "__main__":

@@ -35,6 +35,8 @@ from .agent_tool_helpers import (
     compact_json,
 )
 from .agent_tool_registry import (
+    FIN_DATA_PRESET_STRATEGY_COUNT,
+    FIN_DATA_QUERY_CONDITIONS_NOTE,
     TOOL_REGISTRY,
     ToolSpec,
     _reg,
@@ -2627,6 +2629,7 @@ _reg(
 _reg(
     "factor_insight",
     "A 股 #因子 程序化解译：一次接收1-6个目录因子，优先取Tushare因子库，失败按明确口径降级本地；"
+    "默认最近已发布交易日，响应会告知实际数据日期。"
     "只返回目标股票、最多10期趋势、分位、规则信号与价值/成长/动量/风险/流动性分组摘要，绝不回显全市场长表。"
     "#因子请求先用本工具；因子只是 STOCK_ANALYSIS_GUIDE 的量化证据，须与基本面/事件交叉。",
     _schema(
@@ -3010,7 +3013,7 @@ _reg(
 _reg(
     "stock_screen",
     "A 股实时条件选股（供 harness 调用，非独立入口）：通过 fin-data 条件选股接口调用"
-    "实时条件选股服务。支持 39 个预设策略，包括箱体突破、"
+    f"实时条件选股服务。支持 {FIN_DATA_PRESET_STRATEGY_COUNT} 个预设策略，包括箱体突破、"
     "老鸭头、W底、创历史新高、低市净率低市盈率、量比、均线多头排列、MACD金叉、"
     "储能、AI智能体等；自然语言会自动翻译为海通可执行的条件，部分语义"
     "（滞涨/振幅/历史分位等）无对应概念时会明确拒绝并说明原因，不会空手而归或臆造结果。"
@@ -3038,10 +3041,11 @@ _reg(
 _reg(
     "factor_screen",
     "A 股本地数值因子全市场选股/排序（供 harness 调用，非独立入口）：factor_screen "
-    "按因子值或横截面分位排序，数据为 T+1，支持现金流、估值及 alpha 技术类因子；"
-    "stock_screen 则按形态、主题或 42 个预设策略走实时条件选股通道。全市场筛选可用 "
-    "factor_screen 按数值因子排序，或 stock_screen 按形态主题；不要用 watchlist 代替全市场。"
-    "结果只展示排序后的候选，不返回全市场长表。",
+    "按因子值或横截面分位排序，默认最近已发布交易日，响应会告知实际数据日期；"
+    "支持现金流、估值及 alpha 技术类因子；"
+    f"stock_screen 则按形态、主题或 {FIN_DATA_PRESET_STRATEGY_COUNT} 个预设策略走实时条件选股通道。"
+    "全市场筛选可用 factor_screen 按数值因子排序，或 stock_screen 按形态主题；"
+    "不要用 watchlist 代替全市场。结果只展示排序后的候选，不返回全市场长表。",
     _schema(
         {
             "query": {
@@ -3059,7 +3063,7 @@ _reg(
             "trade_date": {
                 "type": "string",
                 "pattern": "^[0-9]{8}$",
-                "description": "可选交易日 YYYYMMDD；缺省请求当日并由数据服务回退最近交易日",
+                "description": "可选交易日 YYYYMMDD；缺省默认最近已发布交易日，响应会告知实际数据日期",
             },
             "direction": {
                 "type": "string",
@@ -3106,8 +3110,7 @@ _reg(
 _reg(
     "fin_data_query",
     "fin-data 通用只读查询。具体 path/params 示例在工具挂载时从当前目录渲染。"
-    "调用 /api/v1/realtime/conditions 时 strategy 必须是 fin-data 预设策略 key（39 个，如 volume_ratio_range），"
-    "不确定时不要自造策略名，改用 q=自然语言条件（fin-data 会自动翻译为海通条件并对方言外语义明确拒绝）。",
+    + FIN_DATA_QUERY_CONDITIONS_NOTE,
     _schema(
         {
             "path": {
