@@ -244,7 +244,44 @@ class HarnessBadcaseInstrumentationTests(unittest.IsolatedAsyncioTestCase):
             (
                 HTTPException(
                     status_code=502,
+                    detail="fin-data 上游故障（可重试）(HTTP 503): unavailable",
+                ),
+                "upstream_http_error",
+            ),
+            (
+                HTTPException(
+                    status_code=502,
                     detail="fin-data 上游错误 (HTTP 503): unavailable",
+                ),
+                "upstream_http_error",
+            ),
+            (
+                HTTPException(
+                    status_code=502,
+                    detail="上游拒绝该请求（参数/路径不合法，请修正后重试，勿原样重复）：HTTP 422 field required",
+                ),
+                "upstream_reject",
+            ),
+            (
+                HTTPException(
+                    status_code=502,
+                    detail="fin-data 上游错误 (HTTP 400): query_is_empty",
+                ),
+                "upstream_reject",
+            ),
+            (
+                httpx.HTTPStatusError(
+                    "unprocessable",
+                    request=request,
+                    response=httpx.Response(422, text="field required", request=request),
+                ),
+                "upstream_reject",
+            ),
+            (
+                httpx.HTTPStatusError(
+                    "unavailable",
+                    request=request,
+                    response=httpx.Response(503, text="unavailable", request=request),
                 ),
                 "upstream_http_error",
             ),

@@ -341,6 +341,48 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             text = await invoke_tool("web_quote", {"symbol": "AAPL", "market": "US"})
         self.assertIn("上游", text)
 
+    async def test_fin_data_4xx_tells_model_not_to_retry_as_is(self):
+        from fastapi import HTTPException
+
+        reject = HTTPException(
+            status_code=502,
+            detail="上游拒绝该请求（参数/路径不合法，请修正后重试，勿原样重复）：HTTP 422 field required",
+        )
+        with patch.object(at, "_proxy_get", new=AsyncMock(side_effect=reject)):
+            query_text = await invoke_tool(
+                "fin_data_query",
+                {"path": "/api/v1/tushare/stock/quote/daily"},
+            )
+            quote_text = await invoke_tool(
+                "web_quote", {"symbol": "AAPL", "market": "US"}
+            )
+        query_payload = json.loads(query_text)
+        self.assertEqual(query_payload["error"], "fin_data_upstream_http_error")
+        self.assertIn("请修正参数，不要原样重试", query_payload["hint"])
+        self.assertIn("请修正参数，不要原样重试", query_payload["message"])
+        self.assertIn("请修正参数，不要原样重试", quote_text)
+
+    async def test_fin_data_5xx_keeps_retryable_hint(self):
+        from fastapi import HTTPException
+
+        fault = HTTPException(
+            status_code=502,
+            detail="fin-data 上游故障（可重试）(HTTP 503): unavailable",
+        )
+        with patch.object(at, "_proxy_get", new=AsyncMock(side_effect=fault)):
+            query_text = await invoke_tool(
+                "fin_data_query",
+                {"path": "/api/v1/tushare/stock/quote/daily"},
+            )
+            quote_text = await invoke_tool(
+                "web_quote", {"symbol": "AAPL", "market": "US"}
+            )
+        query_payload = json.loads(query_text)
+        self.assertIn("上游故障（可重试）", query_payload["message"])
+        self.assertNotEqual(query_payload["hint"], "请修正参数，不要原样重试")
+        self.assertIn("上游故障（可重试）", quote_text)
+        self.assertNotIn("请修正参数，不要原样重试", quote_text)
+
     async def test_stalled_flash_news_declares_and_switches_to_global(self):
         today = date.today()
         stale = (today - timedelta(days=1)).isoformat()

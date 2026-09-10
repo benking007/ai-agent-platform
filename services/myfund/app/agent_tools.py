@@ -393,6 +393,10 @@ def _compact_kline_response(path: str, data: Any, params: dict[str, Any]) -> str
     return None
 
 
+_UPSTREAM_HTTP_RE = re.compile(r"HTTP\s+(\d{3})")
+_MODEL_FIX_PARAMS_HINT = "请修正参数，不要原样重试"
+
+
 def _exc_text(exc: BaseException) -> str:
     if isinstance(exc, HTTPException):
         detail = exc.detail
@@ -400,6 +404,34 @@ def _exc_text(exc: BaseException) -> str:
             return compact_json(detail, max_rows=8)
         return str(detail or exc)
     return str(exc) or type(exc).__name__
+
+
+def _upstream_status_from_detail(detail: str) -> int | None:
+    match = _UPSTREAM_HTTP_RE.search(detail)
+    return int(match.group(1)) if match else None
+
+
+def _is_upstream_client_reject(detail: str) -> bool:
+    """True when fin-data 4xx (参数/路径不合法) — not retryable as-is."""
+    if "上游拒绝" in detail:
+        return True
+    status = _upstream_status_from_detail(detail)
+    return status is not None and 400 <= status < 500
+
+
+def _fail_code_for_proxy_http(exc: HTTPException) -> str:
+    detail = _exc_text(exc)
+    if "不可达" in detail:
+        return "upstream_unreachable"
+    if _is_upstream_client_reject(detail):
+        return "upstream_reject"
+    return "upstream_http_error"
+
+
+def _with_fix_params_hint(text: str) -> str:
+    if _MODEL_FIX_PARAMS_HINT in text:
+        return text
+    return f"{text} {_MODEL_FIX_PARAMS_HINT}。"
 
 
 async def _fin_get(path: str, params: dict) -> Any:
@@ -416,18 +448,18 @@ async def _fin_get(path: str, params: dict) -> Any:
         )
         raise
     except HTTPException as exc:
-        detail = _exc_text(exc)
-        fail_code = (
-            "upstream_unreachable" if "不可达" in detail else "upstream_http_error"
+        _record_fin_get_badcase(
+            path, cleaned, exc, fail_code=_fail_code_for_proxy_http(exc)
         )
-        _record_fin_get_badcase(path, cleaned, exc, fail_code=fail_code)
         raise
     except httpx.HTTPError as exc:
-        fail_code = (
-            "upstream_http_error"
-            if isinstance(exc, httpx.HTTPStatusError)
-            else "upstream_unreachable"
-        )
+        if isinstance(exc, httpx.HTTPStatusError):
+            status = exc.response.status_code
+            fail_code = (
+                "upstream_reject" if 400 <= status < 500 else "upstream_http_error"
+            )
+        else:
+            fail_code = "upstream_unreachable"
         _record_fin_get_badcase(path, cleaned, exc, fail_code=fail_code)
         raise
 
@@ -488,7 +520,10 @@ async def _fin_text(
     try:
         data = await _fin_get(path, params)
     except HTTPException as exc:
-        return _err(_exc_text(exc))
+        text = _exc_text(exc)
+        if _is_upstream_client_reject(text):
+            text = _with_fix_params_hint(text)
+        return _err(text)
     except Exception as exc:  # noqa: BLE001
         return _err(f"查询失败: {exc}")
     if extra and isinstance(data, dict):
@@ -2044,13 +2079,21 @@ async def _h_fin_data_query(args: dict) -> str:
     try:
         data = await _fin_get(path, parsed)
     except HTTPException as exc:
+        message = _exc_text(exc)
+        reject = _is_upstream_client_reject(message)
+        if reject:
+            message = _with_fix_params_hint(message)
         return _fin_data_structured_error_text(
             {
                 "ok": False,
                 "error": "fin_data_upstream_http_error",
                 "status": int(exc.status_code),
-                "message": _exc_text(exc),
-                "hint": "路径已通过本地 OpenAPI 校验；请检查参数或上游可用性，不要改路径循环重试。",
+                "message": message,
+                "hint": (
+                    _MODEL_FIX_PARAMS_HINT
+                    if reject
+                    else "路径已通过本地 OpenAPI 校验；请检查参数或上游可用性，不要改路径循环重试。"
+                ),
             }
         )
     except Exception as exc:  # noqa: BLE001

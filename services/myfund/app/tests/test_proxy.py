@@ -28,6 +28,7 @@ from app.proxy import (  # noqa: E402
     _map_etf_items,
     _proxy_get,
     _reset_clients_for_tests,
+    _upstream_http_detail,
 )
 
 
@@ -119,6 +120,19 @@ class TestProxyGet(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_upstream_http_detail_separates_4xx_and_5xx(self):
+        reject_400 = _upstream_http_detail(400, "query_is_empty")
+        reject_422 = _upstream_http_detail(422, "missing required param")
+        fault_503 = _upstream_http_detail(503, "unavailable")
+        self.assertIn("上游拒绝该请求", reject_400)
+        self.assertIn("勿原样重复", reject_400)
+        self.assertIn("HTTP 400", reject_400)
+        self.assertIn("上游拒绝该请求", reject_422)
+        self.assertIn("HTTP 422", reject_422)
+        self.assertIn("上游故障（可重试）", fault_503)
+        self.assertIn("HTTP 503", fault_503)
+        self.assertNotIn("勿原样重复", fault_503)
+
     def test_upstream_4xx_raises_502(self):
         mock_resp = self._make_resp(404, {"detail": "not found"}, text="not found")
 
@@ -131,8 +145,34 @@ class TestProxyGet(unittest.TestCase):
                     await _proxy_get("/api/v1/test", {})
                 self.assertEqual(ctx.exception.status_code, 502)
                 self.assertIn("HTTP 404", ctx.exception.detail)
+                self.assertIn("上游拒绝该请求", ctx.exception.detail)
+                self.assertIn("勿原样重复", ctx.exception.detail)
 
         asyncio.run(run())
+
+    def test_upstream_400_and_422_are_client_rejects(self):
+        cases = (
+            (400, "query_is_empty"),
+            (422, "field required"),
+        )
+
+        async def run(status, body):
+            mock_resp = self._make_resp(status, {"detail": body}, text=body)
+            with patch("app.proxy._client") as mock_client:
+                client_inst = AsyncMock()
+                client_inst.get.return_value = mock_resp
+                mock_client.return_value = client_inst
+                with self.assertRaises(HTTPException) as ctx:
+                    await _proxy_get("/api/v1/test", {})
+                self.assertEqual(ctx.exception.status_code, 502)
+                self.assertIn("上游拒绝该请求", ctx.exception.detail)
+                self.assertIn(f"HTTP {status}", ctx.exception.detail)
+                self.assertIn(body, ctx.exception.detail)
+                self.assertNotIn("上游故障（可重试）", ctx.exception.detail)
+
+        for status, body in cases:
+            with self.subTest(status=status):
+                asyncio.run(run(status, body))
 
     def test_upstream_5xx_raises_502(self):
         mock_resp = self._make_resp(500, {"detail": "server error"}, text="server error")
@@ -145,6 +185,9 @@ class TestProxyGet(unittest.TestCase):
                 with self.assertRaises(HTTPException) as ctx:
                     await _proxy_get("/api/v1/test", {})
                 self.assertEqual(ctx.exception.status_code, 502)
+                self.assertIn("上游故障（可重试）", ctx.exception.detail)
+                self.assertIn("HTTP 500", ctx.exception.detail)
+                self.assertNotIn("上游拒绝该请求", ctx.exception.detail)
 
         asyncio.run(run())
 
@@ -158,6 +201,7 @@ class TestProxyGet(unittest.TestCase):
                     await _proxy_get("/api/v1/test", {}, timeout=1.0)
                 self.assertEqual(ctx.exception.status_code, 502)
                 self.assertIn("上游不可达", ctx.exception.detail)
+                self.assertIn("可重试", ctx.exception.detail)
 
         asyncio.run(run())
 

@@ -2,7 +2,8 @@
 """fin-data 代理：金融 API 由 fin-data 端点直接提供，本服务仅做透传 / 组合。
 
 基址取环境变量 FIN_DATA_BASE_URL（默认 http://127.0.0.1:8000），普通透传 httpx 超时 5s，
-上游不可达或返回错误时统一 502 + 上游错误信息。
+上游不可达或返回错误时统一 502（避免破坏调用方），但 4xx 与 5xx 文案语义分开：
+4xx 为「上游拒绝 / 参数不合法，勿原样重复」；5xx / 超时为「上游故障，可重试」。
 
 stock dossier 走三层可用性策略（上游聚合端点内部子查询慢，直连验证为 fin-data 上游问题）：
 1) 主路径：composite/stock-dossier 超时从 15s 放宽到 25s，允许部分成功
@@ -54,15 +55,28 @@ async def close_http_client() -> None:
     await _pool.close()
 
 
+def _upstream_http_detail(status_code: int, detail: object) -> str:
+    """Format upstream HTTP error text. FastAPI status stays 502; semantics differ."""
+    if 400 <= status_code < 500:
+        return (
+            "上游拒绝该请求（参数/路径不合法，请修正后重试，勿原样重复）："
+            f"HTTP {status_code} {detail}"
+        )
+    return f"fin-data 上游故障（可重试）(HTTP {status_code}): {detail}"
+
+
 async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict:
-    """请求 fin-data 上游；网络失败或上游非 2xx 一律 502 + 错误信息。"""
+    """请求 fin-data 上游；网络失败或上游非 2xx 一律 502，4xx/5xx 文案语义分开。"""
     url = f"{config.FIN_DATA_BASE_URL}{path}"
     try:
         resp = await _client().get(url, params=params, timeout=timeout)
     except httpx.HTTPError as exc:
         # 部分 httpx 异常 str 为空（如 ReadTimeout），补可读原因
         reason = str(exc) or f"{type(exc).__name__}（超时 {timeout}s）"
-        raise HTTPException(status_code=502, detail=f"fin-data 上游不可达: {reason}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"fin-data 上游不可达（上游故障，可重试）: {reason}",
+        )
     try:
         data = resp.json()
     except ValueError:
@@ -73,7 +87,7 @@ async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict
             detail = (resp.text or "")[:500]
         raise HTTPException(
             status_code=502,
-            detail=f"fin-data 上游错误 (HTTP {resp.status_code}): {detail}",
+            detail=_upstream_http_detail(resp.status_code, detail),
         )
     return data
 
