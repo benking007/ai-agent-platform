@@ -9,7 +9,12 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .factor_catalog import detect_factor_intent, factor_lookup, load_factor_catalog
+from .factor_catalog import (
+    detect_factor_intent,
+    detect_residual_realtime_conditions,
+    factor_lookup,
+    load_factor_catalog,
+)
 from .factor_insight import explicit_local_factor_error
 
 FactorFetcher = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -187,6 +192,48 @@ async def _resolve_runtime_factor(
     return None
 
 
+def _factor_clues(
+    factor: Mapping[str, Any] | None, matches: Iterable[Mapping[str, Any]]
+) -> list[dict[str, str]]:
+    if factor is not None:
+        items: Iterable[Mapping[str, Any]] = (factor,)
+    else:
+        items = matches
+    clues: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in items:
+        key = str(item.get("factor_key") or "").strip()
+        if not key or key.casefold() in seen:
+            continue
+        seen.add(key.casefold())
+        clues.append(
+            {
+                "display_name": str(item.get("display_name") or key),
+                "factor_key": key,
+            }
+        )
+    return clues
+
+
+def _mixed_conditions_error(query: str, residual: Iterable[str]) -> str:
+    leftover = "、".join(str(item) for item in residual if str(item).strip())
+    return _compact_json(
+        {
+            "ok": False,
+            "error": "mixed_conditions_unsupported",
+            "message": (
+                "单因子排序不支持叠加实时条件，请分步（先 factor_screen 再用 "
+                "stock_screen）或改走 stock_screen。"
+                + (f" 未纳入的实时条件：{leftover}。" if leftover else "")
+            ),
+            "query": _clean_text(query),
+            "residual_conditions": [
+                str(item) for item in residual if str(item).strip()
+            ],
+        }
+    )
+
+
 def _resolution_error(
     query: str,
     catalog: Iterable[Mapping[str, Any]],
@@ -349,11 +396,15 @@ async def build_factor_screen(
                 "message": _clean_text(exc),
             }
         )
+    if factor is None and not matches:
+        factor = await _resolve_runtime_factor(query, fetcher)
+    clues = _factor_clues(factor, matches)
+    if clues:
+        residual = detect_residual_realtime_conditions(query, clues, catalog=catalog)
+        if residual:
+            return _mixed_conditions_error(query, residual)
     if factor is None:
-        if not matches:
-            factor = await _resolve_runtime_factor(query, fetcher)
-        if factor is None:
-            return _resolution_error(query, catalog, matches)
+        return _resolution_error(query, catalog, matches)
 
     factor_name = str(factor["factor_key"])
     assert limit is not None and trade_date is not None

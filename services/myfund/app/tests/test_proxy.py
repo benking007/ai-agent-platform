@@ -29,7 +29,14 @@ from app.proxy import (  # noqa: E402
     _proxy_get,
     _reset_clients_for_tests,
     _upstream_http_detail,
+    _upstream_http_payload,
 )
+
+
+def _detail_text(detail) -> str:
+    if isinstance(detail, dict):
+        return f"{detail.get('message', '')} {detail.get('detail', '')}"
+    return str(detail)
 
 
 class TestMapBasicItems(unittest.TestCase):
@@ -144,9 +151,13 @@ class TestProxyGet(unittest.TestCase):
                 with self.assertRaises(HTTPException) as ctx:
                     await _proxy_get("/api/v1/test", {})
                 self.assertEqual(ctx.exception.status_code, 502)
-                self.assertIn("HTTP 404", ctx.exception.detail)
-                self.assertIn("上游拒绝该请求", ctx.exception.detail)
-                self.assertIn("勿原样重复", ctx.exception.detail)
+                blob = ctx.exception.detail
+                self.assertIsInstance(blob, dict)
+                self.assertEqual(blob["upstream_status"], 404)
+                self.assertFalse(blob["retryable"])
+                self.assertIn("HTTP 404", _detail_text(blob))
+                self.assertIn("上游拒绝该请求", _detail_text(blob))
+                self.assertIn("勿原样重复", _detail_text(blob))
 
         asyncio.run(run())
 
@@ -165,10 +176,14 @@ class TestProxyGet(unittest.TestCase):
                 with self.assertRaises(HTTPException) as ctx:
                     await _proxy_get("/api/v1/test", {})
                 self.assertEqual(ctx.exception.status_code, 502)
-                self.assertIn("上游拒绝该请求", ctx.exception.detail)
-                self.assertIn(f"HTTP {status}", ctx.exception.detail)
-                self.assertIn(body, ctx.exception.detail)
-                self.assertNotIn("上游故障（可重试）", ctx.exception.detail)
+                blob = ctx.exception.detail
+                self.assertIsInstance(blob, dict)
+                self.assertEqual(blob["upstream_status"], status)
+                self.assertFalse(blob["retryable"])
+                self.assertIn("上游拒绝该请求", _detail_text(blob))
+                self.assertIn(f"HTTP {status}", _detail_text(blob))
+                self.assertIn(body, _detail_text(blob))
+                self.assertNotIn("上游故障（可重试）", _detail_text(blob))
 
         for status, body in cases:
             with self.subTest(status=status):
@@ -185,9 +200,13 @@ class TestProxyGet(unittest.TestCase):
                 with self.assertRaises(HTTPException) as ctx:
                     await _proxy_get("/api/v1/test", {})
                 self.assertEqual(ctx.exception.status_code, 502)
-                self.assertIn("上游故障（可重试）", ctx.exception.detail)
-                self.assertIn("HTTP 500", ctx.exception.detail)
-                self.assertNotIn("上游拒绝该请求", ctx.exception.detail)
+                blob = ctx.exception.detail
+                self.assertIsInstance(blob, dict)
+                self.assertEqual(blob["upstream_status"], 500)
+                self.assertTrue(blob["retryable"])
+                self.assertIn("上游故障（可重试）", _detail_text(blob))
+                self.assertIn("HTTP 500", _detail_text(blob))
+                self.assertNotIn("上游拒绝该请求", _detail_text(blob))
 
         asyncio.run(run())
 
@@ -200,8 +219,12 @@ class TestProxyGet(unittest.TestCase):
                 with self.assertRaises(HTTPException) as ctx:
                     await _proxy_get("/api/v1/test", {}, timeout=1.0)
                 self.assertEqual(ctx.exception.status_code, 502)
-                self.assertIn("上游不可达", ctx.exception.detail)
-                self.assertIn("可重试", ctx.exception.detail)
+                blob = ctx.exception.detail
+                self.assertIsInstance(blob, dict)
+                self.assertEqual(blob["error_code"], "upstream_unreachable")
+                self.assertTrue(blob["retryable"])
+                self.assertIn("上游不可达", _detail_text(blob))
+                self.assertIn("可重试", _detail_text(blob))
 
         asyncio.run(run())
 
@@ -228,7 +251,49 @@ class TestProxyGet(unittest.TestCase):
                 with self.assertRaises(HTTPException) as ctx:
                     await _proxy_get("/api/v1/test", {})
                 self.assertEqual(ctx.exception.status_code, 502)
-                self.assertIn("bad response body", ctx.exception.detail)
+                blob = ctx.exception.detail
+                self.assertIsInstance(blob, dict)
+                self.assertFalse(blob["retryable"])
+                self.assertIn("bad response body", _detail_text(blob))
+
+        asyncio.run(run())
+
+    def test_nested_detail_mapping_is_unpacked_and_4xx_not_retryable(self):
+        payload = _upstream_http_payload(
+            400,
+            {"detail": {"error": "invalid_parameters", "message": "缺参"}},
+        )
+        self.assertEqual(payload["error_code"], "invalid_parameters")
+        self.assertEqual(payload["upstream_status"], 400)
+        self.assertFalse(payload["retryable"])
+        self.assertEqual(payload["detail"], "缺参")
+        self.assertIn("HTTP 400", payload["message"])
+        self.assertIn("上游拒绝该请求", payload["message"])
+
+        mock_resp = self._make_resp(
+            400,
+            {
+                "error": "event_factor_market_unsupported",
+                "code": "event_factor_market_unsupported",
+                "message": "flow_chip_conc 要求 ts_code，无法做全市场查询",
+            },
+            text="event_factor_market_unsupported",
+        )
+
+        async def run():
+            with patch("app.proxy._client") as mock_client:
+                client_inst = AsyncMock()
+                client_inst.get.return_value = mock_resp
+                mock_client.return_value = client_inst
+                with self.assertRaises(HTTPException) as ctx:
+                    await _proxy_get("/api/v1/tushare/factor/value", {})
+                blob = ctx.exception.detail
+                self.assertEqual(ctx.exception.status_code, 502)
+                self.assertEqual(blob["error_code"], "event_factor_market_unsupported")
+                self.assertEqual(blob["upstream_status"], 400)
+                self.assertFalse(blob["retryable"])
+                self.assertIn("无法做全市场查询", blob["detail"])
+                self.assertNotIn("稍后重试", blob["detail"])
 
         asyncio.run(run())
 

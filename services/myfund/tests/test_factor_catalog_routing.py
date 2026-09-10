@@ -9,7 +9,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.factor_catalog import detect_factor_intent, inject_factor_tool_hint
+from app.factor_catalog import (
+    detect_factor_intent,
+    detect_residual_realtime_conditions,
+    inject_factor_tool_hint,
+)
 
 
 class FactorCatalogRoutingTests(unittest.TestCase):
@@ -65,6 +69,32 @@ class FactorCatalogRoutingTests(unittest.TestCase):
             message = f"最近哪些股票回购比例最高\n\n{marker}已注入"
             with self.subTest(marker=marker):
                 self.assertEqual(inject_factor_tool_hint(message), message)
+
+    def test_mixed_factor_and_realtime_condition_is_not_swallowed(self):
+        query = "筛选现金流增速高且量比大于2的股票"
+        clues = detect_factor_intent(query)
+        self.assertEqual([item["factor_key"] for item in clues], ["yoy_ocf"])
+        self.assertEqual(
+            detect_residual_realtime_conditions(query, clues),
+            ["量比"],
+        )
+        hint = inject_factor_tool_hint(query)
+        self.assertIn("【全市场筛选提示】", hint)
+        self.assertIn("混合请求需分步执行", hint)
+        self.assertIn("不支持叠加", hint)
+        self.assertIn("stock_screen", hint)
+        self.assertNotIn(f'factor_screen(query="{query}")', hint)
+        self.assertNotIn("按其数值/分位排序取候选", hint)
+
+    def test_pure_single_factor_screen_hint_is_unchanged(self):
+        query = "筛选现金流增速高的股票"
+        self.assertEqual(
+            detect_residual_realtime_conditions(query, detect_factor_intent(query)), []
+        )
+        hint = inject_factor_tool_hint(query)
+        self.assertIn("【全市场筛选提示】", hint)
+        self.assertIn(f'factor_screen(query="{query}")', hint)
+        self.assertNotIn("混合请求需分步执行", hint)
 
 
 if __name__ == "__main__":

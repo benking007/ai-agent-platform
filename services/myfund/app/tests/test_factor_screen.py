@@ -519,6 +519,68 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         )
         self.assertNotIn("该因子本地计算暂不可用", payload["message"])
 
+    async def test_mixed_realtime_condition_is_rejected_without_fetch(self):
+        mocked = AsyncMock()
+        with patch.object(agent_tools, "_fin_get", new=mocked):
+            payload = json.loads(
+                await agent_tools.invoke_tool(
+                    "factor_screen",
+                    {"query": "筛选现金流增速高且量比大于2的股票"},
+                )
+            )
+
+        self.assertEqual(payload["error"], "mixed_conditions_unsupported")
+        self.assertIn("单因子排序不支持叠加实时条件", payload["message"])
+        self.assertIn("分步", payload["message"])
+        self.assertIn("stock_screen", payload["message"])
+        self.assertIn("量比", payload["message"])
+        self.assertEqual(payload["residual_conditions"], ["量比"])
+        mocked.assert_not_awaited()
+
+    async def test_pure_single_factor_query_still_fetches(self):
+        mocked = AsyncMock(
+            return_value={
+                "count": 1,
+                "items": [
+                    {
+                        "factor_name": "yoy_ocf",
+                        "ts_code": "600519.SH",
+                        "name": "贵州茅台",
+                        "trade_date": "20260908",
+                        "factor_value": 0.2,
+                    }
+                ],
+            }
+        )
+        with patch.object(agent_tools, "_fin_get", new=mocked):
+            text = await agent_tools.invoke_tool(
+                "factor_screen",
+                {"query": "筛选现金流增速高的股票", "trade_date": "20260908"},
+            )
+        self.assertIn("因子选股：#现金流增速（yoy_ocf）", text)
+        mocked.assert_awaited()
+
+    async def test_event_factor_market_unsupported_is_not_retryable(self):
+        async def fetch(_path, _params):
+            return {
+                "error": "event_factor_market_unsupported",
+                "code": "event_factor_market_unsupported",
+                "message": "flow_chip_conc 要求 ts_code，无法做全市场查询",
+            }
+
+        payload = json.loads(
+            await build_factor_screen(
+                {"query": "筹码集中度", "trade_date": "20260908"},
+                fetcher=fetch,
+            )
+        )
+        self.assertEqual(payload["error"], "event_factor_market_unsupported")
+        self.assertEqual(
+            payload["message"], "flow_chip_conc 要求 ts_code，无法做全市场查询"
+        )
+        self.assertNotIn("稍后重试", payload["message"])
+        self.assertNotEqual(payload["error"], "factor_data_unavailable")
+
 
 if __name__ == "__main__":
     import unittest

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Mapping
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -55,14 +57,82 @@ async def close_http_client() -> None:
     await _pool.close()
 
 
+def _unpack_upstream_detail(detail: object) -> tuple[str, str]:
+    """Return (error_code, detail_text). Unpack Mapping before stringify."""
+    if isinstance(detail, Mapping):
+        nested = detail.get("detail")
+        if isinstance(nested, Mapping):
+            code = str(
+                detail.get("error")
+                or detail.get("code")
+                or detail.get("error_code")
+                or nested.get("error")
+                or nested.get("code")
+                or nested.get("error_code")
+                or ""
+            ).strip()
+            text = str(
+                detail.get("message")
+                or nested.get("message")
+                or nested.get("detail")
+                or ""
+            ).strip()
+            return code, text
+        code = str(
+            detail.get("error") or detail.get("code") or detail.get("error_code") or ""
+        ).strip()
+        if nested not in (None, ""):
+            text = str(nested).strip()
+        else:
+            text = str(detail.get("message") or "").strip()
+        return code, text or code
+    return "", "" if detail is None else str(detail)
+
+
+def _upstream_http_payload(status_code: int, detail: object) -> dict[str, Any]:
+    error_code, detail_text = _unpack_upstream_detail(detail)
+    retryable = not (400 <= status_code < 500)
+    if 400 <= status_code < 500:
+        if not error_code:
+            error_code = "upstream_reject"
+        message = (
+            "上游拒绝该请求（参数/路径不合法，请修正后重试，勿原样重复）："
+            f"HTTP {status_code} {detail_text}"
+        )
+    else:
+        if not error_code:
+            error_code = "upstream_fault"
+        message = f"fin-data 上游故障（可重试）(HTTP {status_code}): {detail_text}"
+    return {
+        "error_code": error_code,
+        "upstream_status": status_code,
+        "retryable": retryable,
+        "detail": detail_text,
+        "message": message,
+    }
+
+
 def _upstream_http_detail(status_code: int, detail: object) -> str:
     """Format upstream HTTP error text. FastAPI status stays 502; semantics differ."""
-    if 400 <= status_code < 500:
-        return (
-            "上游拒绝该请求（参数/路径不合法，请修正后重试，勿原样重复）："
-            f"HTTP {status_code} {detail}"
-        )
-    return f"fin-data 上游故障（可重试）(HTTP {status_code}): {detail}"
+    return _upstream_http_payload(status_code, detail)["message"]
+
+
+def _upstream_error_body(status_code: int, data: object, text: str) -> dict[str, Any]:
+    raw_detail: object
+    if isinstance(data, Mapping):
+        if "detail" in data:
+            raw_detail = data["detail"]
+            if not isinstance(raw_detail, Mapping) and (
+                data.get("error") or data.get("code") or data.get("error_code")
+            ):
+                raw_detail = data
+        elif data.get("error") or data.get("code") or data.get("message"):
+            raw_detail = data
+        else:
+            raw_detail = (text or "")[:500]
+    else:
+        raw_detail = (text or "")[:500]
+    return _upstream_http_payload(status_code, raw_detail)
 
 
 async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict:
@@ -75,19 +145,22 @@ async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict
         reason = str(exc) or f"{type(exc).__name__}（超时 {timeout}s）"
         raise HTTPException(
             status_code=502,
-            detail=f"fin-data 上游不可达（上游故障，可重试）: {reason}",
+            detail={
+                "error_code": "upstream_unreachable",
+                "upstream_status": None,
+                "retryable": True,
+                "detail": reason,
+                "message": f"fin-data 上游不可达（上游故障，可重试）: {reason}",
+            },
         )
     try:
         data = resp.json()
     except ValueError:
         data = None
     if resp.status_code >= 400:
-        detail = data.get("detail") if isinstance(data, dict) else None
-        if not detail:
-            detail = (resp.text or "")[:500]
         raise HTTPException(
             status_code=502,
-            detail=_upstream_http_detail(resp.status_code, detail),
+            detail=_upstream_error_body(resp.status_code, data, resp.text or ""),
         )
     return data
 

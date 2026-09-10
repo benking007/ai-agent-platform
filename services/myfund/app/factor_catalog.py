@@ -49,6 +49,12 @@ _ENGLISH_INTENT_KEYWORD_RE = re.compile(
     r"[a-z][a-z0-9]*(?:[._+-][a-z0-9]+)*", re.IGNORECASE | re.ASCII
 )
 _FACTOR_HINT_MARKERS = ("【#因子路由提示】", "【因子建议】", "【全市场筛选提示】")
+# 口语实时条件词。与已命中因子关键词/别名在原文中重叠时不视为残余。
+_RESIDUAL_REALTIME_CONDITION_RE = re.compile(
+    r"量比|振幅|市值|换手|涨跌幅|市盈率|市净率|价格|股价|"
+    r"(?<![a-z0-9_*])(?:\*?st|pe|pb)(?![a-z0-9_])",
+    re.IGNORECASE,
+)
 _INTENT_KEYWORD_OVERRIDES = {
     # “支撑/阻力”在政策、业绩和一般技术分析语境中都很常见，不能单独等同 RSRS。
     "rsrs": ("趋势强度",),
@@ -332,6 +338,85 @@ def _is_broad_market_screen(message: str) -> bool:
     return bool(_BROAD_SCREENING_RE.search(text) or _MARKET_WIDE_RANK_RE.search(text))
 
 
+def _occupied_factor_spans(
+    text: str,
+    clues: list[dict[str, str]],
+    catalog: Iterable[dict[str, Any]] | None = None,
+) -> list[tuple[int, int]]:
+    source_catalog = list(catalog) if catalog is not None else load_factor_catalog()
+    by_key = {
+        str(item.get("factor_key") or "").casefold(): item for item in source_catalog
+    }
+    occupied: list[tuple[int, int]] = []
+    for clue in clues:
+        key = str(clue.get("factor_key") or "").casefold()
+        item = by_key.get(key) or {}
+        names = [
+            item.get("factor_key"),
+            item.get("display_name"),
+            *(item.get("aliases") or []),
+            *_INTENT_KEYWORD_OVERRIDES.get(key, item.get("intent_keywords") or []),
+            clue.get("display_name"),
+            clue.get("factor_key"),
+        ]
+        for raw_name in names:
+            name = str(raw_name or "").strip().lstrip("#")
+            if not name:
+                continue
+            escaped = re.escape(name)
+            flags = re.IGNORECASE
+            if _ENGLISH_INTENT_KEYWORD_RE.fullmatch(name):
+                escaped = rf"\b{escaped}\b"
+                flags |= re.ASCII
+            for match in re.finditer(escaped, text, flags):
+                occupied.append(match.span())
+    return occupied
+
+
+def detect_residual_realtime_conditions(
+    message: str,
+    clues: list[dict[str, str]],
+    *,
+    catalog: Iterable[dict[str, Any]] | None = None,
+) -> list[str]:
+    """Return leftover realtime-condition terms that do not overlap factor clues."""
+
+    if not clues:
+        return []
+    text = str(message or "")
+    occupied = _occupied_factor_spans(text, clues, catalog)
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in _RESIDUAL_REALTIME_CONDITION_RE.finditer(text):
+        start, end = match.span()
+        if any(
+            start < used_end and end > used_start for used_start, used_end in occupied
+        ):
+            continue
+        term = match.group(0)
+        folded = term.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        found.append(term)
+    return found
+
+
+def _format_mixed_screen_hint(
+    message: str,
+    clues: list[dict[str, str]],
+    residual: list[str],
+) -> str:
+    dimensions = "／".join(item["display_name"].lstrip("#") for item in clues)
+    leftover = "、".join(residual)
+    return (
+        f"{message}\n\n【全市场筛选提示】检测到「{dimensions}」因子与「{leftover}」等"
+        "实时条件的混合请求；单因子排序不支持叠加实时条件，混合请求需分步执行"
+        "（先 factor_screen 再用 stock_screen）或改走 stock_screen，"
+        "不要只用 factor_screen 吞掉全部条件。"
+    )
+
+
 def _format_factor_screen_hint(
     message: str, source_message: str, clues: list[dict[str, str]]
 ) -> str:
@@ -362,6 +447,9 @@ def inject_factor_tool_hint(
         )
         if not screen_clues:
             return message
+        residual = detect_residual_realtime_conditions(source_message, screen_clues)
+        if residual:
+            return _format_mixed_screen_hint(message, screen_clues, residual)
         return _format_factor_screen_hint(message, source_message, screen_clues)
     mentions = extract_factor_mentions(source_message)
     if not mentions:

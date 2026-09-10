@@ -27,6 +27,25 @@ LOCAL_FACTOR_ERROR_CODES = (
     "local_factor_pct_unsupported",
     "local_factor_not_served",
 )
+EVENT_FACTOR_ERROR_CODES = ("event_factor_market_unsupported",)
+PRO_PARAMETER_ERROR_CODES = (
+    "invalid_parameters",
+    "invalid_date",
+    "invalid_date_range",
+    "unknown_factor",
+    "pct_requires_market_snapshot",
+)
+_NON_RETRYABLE_CODE_PREFIXES = ("local_factor_", "event_factor_")
+_KNOWN_NON_RETRYABLE_CODES = (
+    *LOCAL_FACTOR_ERROR_CODES,
+    *EVENT_FACTOR_ERROR_CODES,
+    *PRO_PARAMETER_ERROR_CODES,
+)
+_NON_RETRYABLE_CODE_RE = re.compile(
+    r"(local_factor_[a-z0-9_]+|event_factor_[a-z0-9_]+|"
+    r"invalid_parameters|invalid_date_range|invalid_date|unknown_factor|"
+    r"pct_requires_market_snapshot)"
+)
 
 DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "percentile": {"low": 0.20, "high": 0.80},
@@ -102,16 +121,36 @@ def _payload_items(payload: Any) -> list[dict[str, Any]]:
     return [dict(row) for row in (rows or []) if isinstance(row, dict)]
 
 
+def _mapping_error_code(payload: Mapping[str, Any]) -> str:
+    return str(
+        payload.get("error") or payload.get("code") or payload.get("error_code") or ""
+    ).strip()
+
+
+def _mapping_error_message(payload: Mapping[str, Any]) -> str:
+    for key in ("message", "detail"):
+        value = payload.get(key)
+        if isinstance(value, Mapping) or value in (None, ""):
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return ""
+
+
 def _payload_error_fields(payload: Any) -> tuple[str, str]:
     if not isinstance(payload, Mapping):
         return "", ""
-    code = str(payload.get("error") or payload.get("code") or "").strip()
-    message = str(payload.get("message") or payload.get("detail") or "").strip()
-    if isinstance(payload.get("detail"), Mapping) and not message:
-        nested = payload["detail"]
-        code = code or str(nested.get("error") or nested.get("code") or "").strip()
-        message = str(nested.get("message") or nested.get("detail") or "").strip()
-    return code, message
+    detail = payload.get("detail")
+    if isinstance(detail, Mapping):
+        code = _mapping_error_code(payload) or _mapping_error_code(detail)
+        message = (
+            _mapping_error_message(payload)
+            or _mapping_error_message(detail)
+            or _mapping_error_code(detail)
+        )
+        return code, message
+    return _mapping_error_code(payload), _mapping_error_message(payload)
 
 
 def _payload_error(payload: Any) -> str:
@@ -121,11 +160,20 @@ def _payload_error(payload: Any) -> str:
     return f"{code}: {message}".strip()
 
 
+def _is_non_retryable_factor_code(code: str) -> bool:
+    folded = str(code or "").strip()
+    if not folded:
+        return False
+    if folded in _KNOWN_NON_RETRYABLE_CODES:
+        return True
+    return folded.startswith(_NON_RETRYABLE_CODE_PREFIXES)
+
+
 def explicit_local_factor_error(value: Any) -> dict[str, str] | None:
-    """Map fin-data Local-factor 400s to `{code, message}` without retrying."""
+    """Map fin-data Local/Event/Pro parameter errors to `{code, message}`."""
 
     code, message = _payload_error_fields(value)
-    if code in LOCAL_FACTOR_ERROR_CODES:
+    if _is_non_retryable_factor_code(code):
         return {"code": code, "message": message or code}
     detail = getattr(value, "detail", None)
     if detail is not None and detail is not value:
@@ -133,15 +181,17 @@ def explicit_local_factor_error(value: Any) -> dict[str, str] | None:
         if mapped:
             return mapped
     text = " ".join(str(value or "").split())
-    for item in LOCAL_FACTOR_ERROR_CODES:
-        if item not in text:
-            continue
-        remainder = text
-        prefix = f"{item}:"
-        if prefix in text:
-            remainder = text.split(prefix, 1)[1].strip()
-        return {"code": item, "message": remainder or item}
-    return None
+    match = _NON_RETRYABLE_CODE_RE.search(text)
+    if not match:
+        return None
+    item = match.group(1)
+    if not _is_non_retryable_factor_code(item):
+        return None
+    remainder = text
+    prefix = f"{item}:"
+    if prefix in text:
+        remainder = text.split(prefix, 1)[1].strip()
+    return {"code": item, "message": remainder or item}
 
 
 def _row_date(row: Mapping[str, Any]) -> str:
@@ -373,7 +423,10 @@ def interpret_signal(
         if current >= 30:
             return "质押风险偏高", "质押比例进入偏高区间，需跟踪变化。"
         return "质押风险较低", "质押比例未进入常用高风险区间。"
-    return "中性", "当前值未触发该因子的极端阈值。"
+    return (
+        "未配置解释",
+        f"仅提供数值，未配置解释规则（{factor_key}）。",
+    )
 
 
 class _RequestCache:

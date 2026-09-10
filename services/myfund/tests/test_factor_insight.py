@@ -27,7 +27,12 @@ from app.factor_catalog import (
     inject_factor_tool_hint,
     is_explicit_factor_lookup,
 )
-from app.factor_insight import build_factor_insight, interpret_signal
+from app.factor_insight import (
+    _payload_error_fields,
+    build_factor_insight,
+    explicit_local_factor_error,
+    interpret_signal,
+)
 
 
 class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
@@ -464,6 +469,38 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
             interpret_signal("pegh5", 1.24, 0.83, source="tushare")[0],
             "成长性价比偏低",
         )
+
+    def test_unconfigured_factor_does_not_pretend_neutral(self):
+        signal, conclusion = interpret_signal("pro_rsi_6", 90, None, source="tushare")
+        self.assertEqual(signal, "未配置解释")
+        self.assertIn("仅提供数值，未配置解释规则", conclusion)
+        self.assertIn("pro_rsi_6", conclusion)
+        self.assertNotEqual(signal, "中性")
+        self.assertNotIn("未触发该因子的极端阈值", conclusion)
+
+    def test_payload_error_fields_unpacks_nested_detail(self):
+        code, message = _payload_error_fields(
+            {
+                "detail": {
+                    "error": "local_factor_pct_unsupported",
+                    "message": "原始说明",
+                }
+            }
+        )
+        self.assertEqual(code, "local_factor_pct_unsupported")
+        self.assertEqual(message, "原始说明")
+
+    def test_event_factor_unsupported_is_non_retryable(self):
+        mapped = explicit_local_factor_error(
+            {
+                "error": "event_factor_market_unsupported",
+                "message": "flow_chip_conc 要求 ts_code，无法做全市场查询",
+            }
+        )
+        self.assertIsNotNone(mapped)
+        self.assertEqual(mapped["code"], "event_factor_market_unsupported")
+        self.assertIn("无法做全市场查询", mapped["message"])
+        self.assertNotIn("稍后重试", mapped["message"])
 
 
 class FactorRoutingTests(unittest.IsolatedAsyncioTestCase):
