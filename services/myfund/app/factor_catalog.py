@@ -36,15 +36,27 @@ _BROAD_SCREENING_RE = re.compile(
     r"帮我(?:找出|筛出|选出)|(?:股票|个股|标的|候选|自选)池|组合",
     re.IGNORECASE,
 )
+# 全市场排序/榜单问法。不含裸「最高/最低」，以免误伤「茅台回购比例最高吗」。
+_MARKET_WIDE_RANK_RE = re.compile(
+    r"哪些(?:股票|个股|公司|标的)|"
+    r"排行榜|排名|排行|榜单|"
+    r"前\s*\d+\s*(?:名|只|位)|"
+    r"\btop\s*\d+\b|"
+    r"(?:最高|最低)的(?:前|\d+)",
+    re.IGNORECASE,
+)
 _ENGLISH_INTENT_KEYWORD_RE = re.compile(
     r"[a-z][a-z0-9]*(?:[._+-][a-z0-9]+)*", re.IGNORECASE | re.ASCII
 )
-_FACTOR_HINT_MARKERS = ("【#因子路由提示】", "【因子建议】")
+_FACTOR_HINT_MARKERS = ("【#因子路由提示】", "【因子建议】", "【全市场筛选提示】")
 _INTENT_KEYWORD_OVERRIDES = {
     # “支撑/阻力”在政策、业绩和一般技术分析语境中都很常见，不能单独等同 RSRS。
     "rsrs": ("趋势强度",),
     # 原始经营现金流数值不等同增速因子；保留明确的同比/增速问法。
     "yoy_ocf": ("经营现金流增速", "现金流同比", "现金流增速"),
+    # 「股票回购」会在「哪些股票回购比例」中被切成等长更早子串，挤掉 ratio。
+    # 金额仍由「回购金额」与泛词「回购」覆盖；「回购比例/占比」走目录条目。
+    "act_repurchase_amt_90d": ("回购金额", "回购"),
 }
 
 
@@ -315,6 +327,25 @@ def is_explicit_factor_lookup(message: str) -> bool:
     )
 
 
+def _is_broad_market_screen(message: str) -> bool:
+    text = str(message or "")
+    return bool(_BROAD_SCREENING_RE.search(text) or _MARKET_WIDE_RANK_RE.search(text))
+
+
+def _format_factor_screen_hint(
+    message: str, source_message: str, clues: list[dict[str, str]]
+) -> str:
+    dimensions = "／".join(item["display_name"].lstrip("#") for item in clues)
+    mapping = "、".join(
+        f"{item['display_name']}→{item['factor_key']}" for item in clues
+    )
+    return (
+        f"{message}\n\n【全市场筛选提示】检测到「{dimensions}」相关全市场筛选意图，"
+        f'对应因子 {mapping}；请调用 factor_screen(query="{source_message}") '
+        "按其数值/分位排序取候选，不要用 factor_insight（仅个股）逐只查。"
+    )
+
+
 def inject_factor_tool_hint(
     message: str,
     *,
@@ -325,8 +356,13 @@ def inject_factor_tool_hint(
     if any(marker in str(message or "") for marker in _FACTOR_HINT_MARKERS):
         return message
     source_message = message if routing_message is None else routing_message
-    if _BROAD_SCREENING_RE.search(str(source_message or "")):
-        return message
+    if _is_broad_market_screen(source_message):
+        screen_clues = extract_factor_mentions(source_message) or detect_factor_intent(
+            source_message
+        )
+        if not screen_clues:
+            return message
+        return _format_factor_screen_hint(message, source_message, screen_clues)
     mentions = extract_factor_mentions(source_message)
     if not mentions:
         intents = detect_factor_intent(source_message)

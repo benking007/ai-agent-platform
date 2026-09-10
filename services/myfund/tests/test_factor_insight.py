@@ -509,7 +509,10 @@ class FactorRoutingTests(unittest.IsolatedAsyncioTestCase):
             "筛选现金奶牛企业：最近3年OCF/净利润>0.8、净利润正增长、"
             "季度现金流同比为正，利润有真金白银支撑，输出列表"
         )
-        self.assertEqual(inject_factor_tool_hint(message), message)
+        hint = inject_factor_tool_hint(message)
+        self.assertIn("【全市场筛选提示】", hint)
+        self.assertIn("factor_screen", hint)
+        self.assertNotIn("优先调用 factor_insight", hint)
 
     def test_single_target_factor_requests_still_receive_hints(self):
         rsrs_hint = inject_factor_tool_hint("#RSRS 现在什么信号")
