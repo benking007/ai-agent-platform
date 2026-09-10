@@ -5,6 +5,8 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import os
+import re
 import time
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -37,6 +39,9 @@ _SGE_QUOTE_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
 _AUTD_QUOTE_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
 _OCR_FAIL_DETAIL = "识别失败，请手工录入"
 _OCR_CURRENCIES = {"CNY", "USD", "HKD"}
+_IFUND_DEFAULT_BASE = "http://127.0.0.1:8003"
+# 去掉份额后缀：末尾 A/C/E，或带括号的份额如 (QDII)C / （QDII）A
+_FUND_SHARE_SUFFIX_RE = re.compile(r"(?:[\(（][^\)）]*[\)）])?[ACE]$", re.IGNORECASE)
 _OCR_SYSTEM_PROMPT = (
     "你是持仓截图识别器。只输出 JSON 数组，不要 Markdown、解释或额外字段。"
     "每个元素字段只能是："
@@ -692,6 +697,92 @@ def _normalize_ocr_item(raw: Any) -> dict | None:
     }
 
 
+def _ifund_base_url() -> str:
+    """与 agent_tools_ifund_mcp._ifund_mcp_env 一致：IFUND_BASE_URL 缺省本机 8003。"""
+    return (os.environ.get("IFUND_BASE_URL") or _IFUND_DEFAULT_BASE).rstrip("/")
+
+
+def _fund_search_keywords(name: str) -> list[str]:
+    query = name.strip()
+    if not query:
+        return []
+    keywords = [query]
+    stripped = _FUND_SHARE_SUFFIX_RE.sub("", query).strip()
+    if stripped and stripped != query:
+        keywords.append(stripped)
+    return keywords
+
+
+def _fund_rows_from_search_payload(payload: Any) -> list[dict]:
+    if isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, dict):
+        rows = payload.get("items") or payload.get("data") or payload.get("funds") or []
+    else:
+        rows = []
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _pick_fund_code(rows: list[dict], name: str) -> str | None:
+    for row in rows:
+        row_name = str(row.get("name") or row.get("fund_name") or "").strip()
+        if row_name == name:
+            code = str(row.get("code") or "").strip()
+            if code:
+                return code
+    if not rows:
+        return None
+    code = str(rows[0].get("code") or "").strip()
+    return code or None
+
+
+def _search_ifund_funds(keyword: str) -> list[dict]:
+    url = f"{_ifund_base_url()}/api/fund/search"
+    with httpx.Client(timeout=5.0) as client:
+        response = client.get(url, params={"keyword": keyword})
+        response.raise_for_status()
+        return _fund_rows_from_search_payload(response.json())
+
+
+def _resolve_symbol_from_catalog(name: str) -> str | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT code FROM security_catalog WHERE name = ? LIMIT 1",
+            (name,),
+        ).fetchone()
+        if row is None:
+            row = conn.execute(
+                "SELECT code FROM security_catalog WHERE name LIKE ? LIMIT 1",
+                (f"%{name}%",),
+            ).fetchone()
+    if row is None:
+        return None
+    code = str(row["code"] if "code" in row.keys() else row[0] or "").strip()
+    return code or None
+
+
+def _resolve_symbol_by_name(asset_type: str, name: str) -> str | None:
+    """名称反查代码；模块级可注入。失败/未命中一律 None，不抛。"""
+    kind = (asset_type or "").strip().lower()
+    query = (name or "").strip()
+    if not query:
+        return None
+    try:
+        if kind == "fund":
+            for keyword in _fund_search_keywords(query):
+                rows = _search_ifund_funds(keyword)
+                if not rows:
+                    continue
+                return _pick_fund_code(rows, query)
+            return None
+        if kind in {"stock", "hk", "us"}:
+            return _resolve_symbol_from_catalog(query)
+        return None
+    except Exception as exc:  # noqa: BLE001 - OCR 预填失败保持空码，不阻断识别
+        logger.info("ocr symbol resolve failed: %s", exc)
+        return None
+
+
 def _parse_ocr_items(raw: Any) -> list[dict]:
     """解析 vision 原文为 items；非 JSON / 非数组 → 422。"""
     if isinstance(raw, list):
@@ -706,8 +797,17 @@ def _parse_ocr_items(raw: Any) -> list[dict]:
     items: list[dict] = []
     for row in payload:
         item = _normalize_ocr_item(row)
-        if item is not None:
-            items.append(item)
+        if item is None:
+            continue
+        if not item["symbol"] and item["name"]:
+            try:
+                resolved = _resolve_symbol_by_name(item["asset_type"], item["name"])
+            except Exception as exc:  # noqa: BLE001 - 反查失败保持空，前端可手选
+                logger.info("ocr symbol resolve skipped: %s", exc)
+                resolved = None
+            if resolved:
+                item["symbol"] = resolved
+        items.append(item)
     return items
 
 

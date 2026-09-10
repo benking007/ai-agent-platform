@@ -1023,6 +1023,108 @@ class HoldingsTests(unittest.TestCase):
         response = self._ocr("note.txt", b"hello holdings", "text/plain")
         self.assertEqual(response.status_code, 400, response.text)
 
+    def test_ocr_fills_fund_symbol_from_name(self):
+        def fake_vision(_path):
+            return json.dumps(
+                [
+                    {
+                        "asset_type": "fund",
+                        "symbol": "",
+                        "name": "大成高鑫股票A",
+                        "quantity": "100",
+                        "currency": "CNY",
+                    }
+                ]
+            )
+
+        def fake_resolve(asset_type, name):
+            self.assertEqual(asset_type, "fund")
+            self.assertEqual(name, "大成高鑫股票A")
+            return "000628"
+
+        with patch.object(holdings_module, "_resolve_symbol_by_name", new=fake_resolve):
+            response = self._ocr("fund.png", PNG_1X1, "image/png", vision=fake_vision)
+        self.assertEqual(response.status_code, 200, response.text)
+        item = response.json()["items"][0]
+        self.assertEqual(item["symbol"], "000628")
+        self.assertEqual(item["name"], "大成高鑫股票A")
+
+    def test_ocr_keeps_empty_symbol_when_name_unresolved(self):
+        def fake_vision(_path):
+            return json.dumps(
+                [
+                    {
+                        "asset_type": "fund",
+                        "symbol": "",
+                        "name": "不存在的基金XYZ",
+                        "currency": "CNY",
+                    }
+                ]
+            )
+
+        def fake_resolve(asset_type, name):
+            self.assertEqual(asset_type, "fund")
+            self.assertEqual(name, "不存在的基金XYZ")
+            return None
+
+        with patch.object(holdings_module, "_resolve_symbol_by_name", new=fake_resolve):
+            response = self._ocr("miss.png", PNG_1X1, "image/png", vision=fake_vision)
+        self.assertEqual(response.status_code, 200, response.text)
+        item = response.json()["items"][0]
+        self.assertEqual(item["symbol"], "")
+        self.assertEqual(item["name"], "不存在的基金XYZ")
+
+    def test_ocr_fills_stock_symbol_from_name(self):
+        def fake_vision(_path):
+            return json.dumps(
+                [
+                    {
+                        "asset_type": "stock",
+                        "symbol": "",
+                        "name": "贵州茅台",
+                        "quantity": "2",
+                        "currency": "CNY",
+                    }
+                ]
+            )
+
+        def fake_resolve(asset_type, name):
+            self.assertEqual(asset_type, "stock")
+            self.assertEqual(name, "贵州茅台")
+            return "600519"
+
+        with patch.object(holdings_module, "_resolve_symbol_by_name", new=fake_resolve):
+            response = self._ocr("stock.png", PNG_1X1, "image/png", vision=fake_vision)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["items"][0]["symbol"], "600519")
+
+    def test_ocr_skips_name_lookup_when_symbol_present(self):
+        called: list[tuple[str, str]] = []
+
+        def fake_vision(_path):
+            return json.dumps(
+                [
+                    {
+                        "asset_type": "fund",
+                        "symbol": "000001",
+                        "name": "华夏成长",
+                        "currency": "CNY",
+                    }
+                ]
+            )
+
+        def fake_resolve(asset_type, name):
+            called.append((asset_type, name))
+            return "999999"
+
+        with patch.object(holdings_module, "_resolve_symbol_by_name", new=fake_resolve):
+            response = self._ocr(
+                "has-code.png", PNG_1X1, "image/png", vision=fake_vision
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(called, [])
+        self.assertEqual(response.json()["items"][0]["symbol"], "000001")
+
 
 if __name__ == "__main__":
     unittest.main()
