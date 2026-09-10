@@ -597,6 +597,33 @@ def list_gold_banks(
     return {"banks": [dict(row) for row in _GOLD_BANKS]}
 
 
+@router.get("/gold-price")
+async def get_gold_price(
+    sub: str | None = Query(default=None),
+    user: dict = Depends(get_current_user),  # noqa: ARG001, B008
+):
+    """录入弹窗取实时金价：physical=AU9999，accumulated=AU(T+D)。失败保持 200。"""
+    kind = (_text(sub) or "").lower()
+    if kind not in _GOLD_SUB_TYPES:
+        raise HTTPException(status_code=400, detail="sub 仅支持 accumulated|physical")
+    try:
+        fetched = await (
+            _fetch_sge_quote() if kind == "physical" else _fetch_autd_quote()
+        )
+    except Exception as exc:  # noqa: BLE001 - 取价失败给前端降级，不 500
+        logger.info("holding gold-price %s unavailable: %s", kind, exc)
+        fetched = None
+    if not isinstance(fetched, dict):
+        return {"price": None, "ts": None, "source": None}
+    ts = str(fetched.get("quote_time") or fetched.get("ts") or "").strip()
+    source = str(fetched.get("source") or "").strip()
+    return {
+        "price": _number_string(fetched.get("price")),
+        "ts": ts or None,
+        "source": source or None,
+    }
+
+
 @router.post("", status_code=201)
 def create_holding(
     body: HoldingCreate,

@@ -460,6 +460,7 @@ export const positionsApi = {
   },
   fx: () => api.get('/holdings/fx'),
   goldBanks: () => api.get('/holdings/gold-banks'),
+  goldPrice: (sub) => api.get(`/holdings/gold-price?sub=${encodeURIComponent(sub || '')}`),
   add: (payload) => api.post('/holdings', payload),
   update: (id, payload) => api.put(`/holdings/${id}`, payload),
   remove: (id) => api.del(`/holdings/${id}`),

@@ -4,6 +4,7 @@ import {
   computeHoldingMetrics,
   computeSummary,
   deriveSavePayload,
+  estimatedGoldMarketValue,
   impliedCostPrice,
   latestQuoteTime,
   localTodayYmd,
@@ -335,6 +336,7 @@ describe('positionsCalc §9', () => {
     assert.equal(physical.payload.name, '实物金条（AU9999）');
     assert.equal(physical.payload.quantity, '10');
     assert.equal(physical.payload.cost_amount, '7800');
+    assert.equal(physical.payload.cost_price, undefined);
 
     const accumulated = deriveSavePayload({
       assetType: 'gold',
@@ -355,5 +357,53 @@ describe('positionsCalc §9', () => {
       marketValue: '1',
       profit: '0',
     }).errorKey, 'positions.errorBank');
+  });
+
+  it('derives gold payload from grams and optional profit', () => {
+    assert.equal(estimatedGoldMarketValue('10', '800'), 8000);
+    assert.equal(estimatedGoldMarketValue('', '800'), null);
+    assert.equal(estimatedGoldMarketValue('10', null), null);
+
+    const zeroProfit = deriveSavePayload({
+      assetType: 'gold',
+      goldSubType: 'physical',
+      marketValue: '8000',
+      profit: '0',
+      quantity: '10',
+    });
+    assert.equal(zeroProfit.ok, true);
+    assert.equal(zeroProfit.payload.quantity, '10');
+    assert.equal(zeroProfit.payload.cost_amount, '8000');
+    assert.equal(zeroProfit.payload.cost_price, undefined);
+
+    const emptyProfit = deriveSavePayload({
+      assetType: 'gold',
+      goldSubType: 'physical',
+      marketValue: '8000',
+      profit: '',
+      quantity: '10',
+    });
+    assert.equal(emptyProfit.ok, true);
+    assert.equal(emptyProfit.payload.cost_amount, '8000');
+    assert.equal(emptyProfit.payload.cost_price, undefined);
+
+    const withProfit = deriveSavePayload({
+      assetType: 'gold',
+      goldSubType: 'accumulated',
+      bankCode: 'ICBC',
+      marketValue: '8000',
+      profit: '200',
+      quantity: '10',
+    });
+    assert.equal(withProfit.ok, true);
+    assert.equal(withProfit.payload.cost_amount, '7800');
+    assert.equal(withProfit.payload.cost_price, undefined);
+
+    assert.equal(deriveSavePayload({
+      assetType: 'gold',
+      goldSubType: 'physical',
+      marketValue: '8000',
+      profit: '0',
+    }).errorKey, 'positions.errorGrams');
   });
 });

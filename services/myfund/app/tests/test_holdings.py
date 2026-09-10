@@ -815,6 +815,110 @@ class HoldingsTests(unittest.TestCase):
         self.assertEqual(body["CMB"]["source"], "autd")
         self.assertEqual(set(stocks_only.json()["items"]), {"600519", "AU9999", "CMB"})
 
+    def test_gold_price_physical_uses_sge(self):
+        async def fake_sge():
+            return {
+                "price": "812.5",
+                "prev_close": "800",
+                "change_pct": "1.56",
+                "quote_time": "2026-09-10 10:00:01",
+                "source": "eastmoney",
+            }
+
+        async def boom_autd():
+            raise AssertionError("积存金取数不应被调用")
+
+        with patch.object(
+            holdings_module, "_fetch_sge_quote", new=fake_sge
+        ), patch.object(
+            holdings_module, "_fetch_autd_quote", new=boom_autd
+        ):
+            response = self.client.get(
+                "/api/holdings/gold-price?sub=physical",
+                headers=self.headers,
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json(),
+            {
+                "price": "812.5",
+                "ts": "2026-09-10 10:00:01",
+                "source": "eastmoney",
+            },
+        )
+
+    def test_gold_price_accumulated_uses_autd(self):
+        async def boom_sge():
+            raise AssertionError("实物金取数不应被调用")
+
+        async def fake_autd():
+            return {
+                "price": "780.12",
+                "prev_close": None,
+                "change_pct": "0.21",
+                "quote_time": "2026-09-10 10:00:03",
+                "source": "autd",
+            }
+
+        with patch.object(
+            holdings_module, "_fetch_sge_quote", new=boom_sge
+        ), patch.object(
+            holdings_module, "_fetch_autd_quote", new=fake_autd
+        ):
+            response = self.client.get(
+                "/api/holdings/gold-price?sub=accumulated",
+                headers=self.headers,
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json(),
+            {
+                "price": "780.12",
+                "ts": "2026-09-10 10:00:03",
+                "source": "autd",
+            },
+        )
+
+    def test_gold_price_invalid_sub_is_400(self):
+        missing = self.client.get("/api/holdings/gold-price", headers=self.headers)
+        self.assertEqual(missing.status_code, 400, missing.text)
+        bad = self.client.get(
+            "/api/holdings/gold-price?sub=future",
+            headers=self.headers,
+        )
+        self.assertEqual(bad.status_code, 400, bad.text)
+
+    def test_gold_price_failure_returns_nulls(self):
+        async def boom_sge():
+            raise RuntimeError("sge down")
+
+        async def empty_autd():
+            return None
+
+        with patch.object(holdings_module, "_fetch_sge_quote", new=boom_sge):
+            physical = self.client.get(
+                "/api/holdings/gold-price?sub=physical",
+                headers=self.headers,
+            )
+        with patch.object(holdings_module, "_fetch_autd_quote", new=empty_autd):
+            accumulated = self.client.get(
+                "/api/holdings/gold-price?sub=accumulated",
+                headers=self.headers,
+            )
+
+        self.assertEqual(physical.status_code, 200, physical.text)
+        self.assertEqual(
+            physical.json(),
+            {"price": None, "ts": None, "source": None},
+        )
+        self.assertEqual(accumulated.status_code, 200, accumulated.text)
+        self.assertEqual(
+            accumulated.json(),
+            {"price": None, "ts": None, "source": None},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

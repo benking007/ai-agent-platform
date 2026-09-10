@@ -3,7 +3,8 @@
  * - 股票：市值/收益按行情；今日收益建仓当日用成本价、过夜后用昨收。
  * - 基金：按最新净值计入总资产与总持仓收益；今日收益/今日收益率不计入（M2 无盘中估算）。
  * - 黄金：AU9999 / AU(T+D) 参考价计入总资产与今日收益（建仓日口径同股票）；prev_close 缺失则今日收益为 null。
- * 录入口径：市值+收益 → cost_amount；无数量 → 不反推成本价（列表展示 --）。
+ * 录入口径：股票/基金 市值+收益 → cost_amount；无数量 → 不反推成本价（列表展示 --）。
+ * 黄金：克重×实时金价 → 市值；收益选填默认 0；只传 quantity + cost_amount，不传 cost_price。
  */
 
 export const QUOTE_ASSET_TYPES = new Set(['stock', 'hk', 'us']);
@@ -206,6 +207,14 @@ export function latestQuoteTime(quotes) {
   return latest || null;
 }
 
+/** 黄金录入：市值 = 克重 × 实时金价；缺任一端则无法估算。 */
+export function estimatedGoldMarketValue(quantity, livePrice) {
+  const qty = toNumber(quantity);
+  const price = toNumber(livePrice);
+  if (qty == null || qty <= 0 || price == null) return null;
+  return qty * price;
+}
+
 export function deriveSavePayload(form) {
   const assetType = String(form?.assetType || '').toLowerCase();
   const isGold = assetType === 'gold';
@@ -235,14 +244,6 @@ export function deriveSavePayload(form) {
   }
   const marketValue = toNumber(form?.marketValue);
   const profit = toNumber(form?.profit);
-  if (marketValue == null) {
-    return { ok: false, errorKey: 'positions.errorMarketValue' };
-  }
-  if (profit == null) {
-    return { ok: false, errorKey: 'positions.errorProfit' };
-  }
-
-  const costAmount = marketValue - profit;
   const quantity = toNumber(form?.quantity);
   const costPrice = toNumber(form?.costPrice);
   const defaults = defaultsForAssetType(assetType);
@@ -261,7 +262,26 @@ export function deriveSavePayload(form) {
     if (goldSubType === 'accumulated') {
       payload.bank_code = bankCode;
     }
+    if (quantity == null || quantity <= 0) {
+      return { ok: false, errorKey: 'positions.errorGrams' };
+    }
+    if (marketValue == null) {
+      return { ok: false, errorKey: 'positions.errorMarketValue' };
+    }
+    // 收益选填，空按 0；成本金额=市值−收益；不传 cost_price，后端按 cost_amount/克重反推。
+    const profitOrZero = profit == null ? 0 : profit;
+    payload.quantity = String(quantity);
+    payload.cost_amount = String(marketValue - profitOrZero);
+    return { ok: true, payload };
   }
+  if (marketValue == null) {
+    return { ok: false, errorKey: 'positions.errorMarketValue' };
+  }
+  if (profit == null) {
+    return { ok: false, errorKey: 'positions.errorProfit' };
+  }
+
+  const costAmount = marketValue - profit;
 
   if (quantity != null && quantity > 0) {
     payload.quantity = String(quantity);
