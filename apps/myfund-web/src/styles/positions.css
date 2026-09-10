@@ -132,6 +132,31 @@
   line-height: 1.5;
 }
 
+.positions-gold-group + .positions-gold-group {
+  margin-top: 24px;
+}
+
+.positions-gold-group-head {
+  margin: 0 0 12px;
+}
+
+.positions-gold-group-head strong {
+  display: block;
+  color: var(--text-strong);
+  font-size: 15px;
+}
+
+.positions-gold-group-head p {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.positions-gold-group + .positions-fund-banner {
+  margin-top: 16px;
+}
+
 .positions-table-wrap {
   overflow-x: auto;
 }

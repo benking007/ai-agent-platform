@@ -6,9 +6,16 @@ import {
   deriveSavePayload,
   impliedCostPrice,
   latestQuoteTime,
+  localTodayYmd,
   matchSearchItem,
   toNumber,
 } from './positionsCalc.js';
+
+function ymdOffset(days) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return localTodayYmd(d);
+}
 
 describe('positionsCalc §9', () => {
   it('parses finite numbers and rejects junk', () => {
@@ -42,13 +49,51 @@ describe('positionsCalc §9', () => {
     assert.equal(metrics.navDate, '2026-09-09');
   });
 
-  it('skips gold from quoted metrics', () => {
-    const metrics = computeHoldingMetrics(
-      { asset_type: 'gold', quantity: '10', cost_amount: '10', currency: 'CNY' },
-      { price: '500' },
+  it('values gold like stocks and uses open-date today pnl', () => {
+    const openedToday = computeHoldingMetrics(
+      {
+        asset_type: 'gold',
+        gold_sub_type: 'physical',
+        quantity: '10',
+        cost_price: '500',
+        cost_amount: '5000',
+        currency: 'CNY',
+        buy_date: ymdOffset(0),
+      },
+      { price: '520', prev_close: '510' },
     );
-    assert.equal(metrics.quoted, false);
-    assert.equal(metrics.marketValue, null);
+    assert.equal(openedToday.quoted, true);
+    assert.equal(openedToday.marketValue, 5200);
+    assert.equal(openedToday.pnl, 200);
+    assert.equal(openedToday.todayPnl, 200);
+
+    const overnight = computeHoldingMetrics(
+      {
+        asset_type: 'gold',
+        gold_sub_type: 'accumulated',
+        quantity: '8',
+        cost_price: '480',
+        currency: 'CNY',
+        buy_date: ymdOffset(-1),
+      },
+      { price: '500', prev_close: '490' },
+    );
+    assert.equal(overnight.todayPnl, 80);
+
+    const missingPrev = computeHoldingMetrics(
+      {
+        asset_type: 'gold',
+        gold_sub_type: 'physical',
+        quantity: '2',
+        cost_price: '500',
+        currency: 'CNY',
+        buy_date: ymdOffset(-1),
+      },
+      { price: '520', prev_close: null },
+    );
+    assert.equal(missingPrev.quoted, true);
+    assert.equal(missingPrev.marketValue, 1040);
+    assert.equal(missingPrev.todayPnl, null);
   });
 
   it('converts USD/HKD into total CNY and flags missing fx', () => {
@@ -135,5 +180,180 @@ describe('positionsCalc §9', () => {
     assert.equal(matchSearchItem({ type: 'stock', market: 'CN' }, 'us'), false);
     assert.equal(matchSearchItem({ type: 'fund' }, 'fund'), true);
     assert.equal(matchSearchItem({ type: 'stock', market: 'CN' }, 'fund'), false);
+  });
+
+  it('uses cost price as today pnl baseline when buy_date is today', () => {
+    const metrics = computeHoldingMetrics(
+      {
+        asset_type: 'stock',
+        quantity: '120',
+        cost_price: '300.02',
+        cost_amount: '36002.4',
+        currency: 'CNY',
+        buy_date: ymdOffset(0),
+      },
+      { price: '300.40', prev_close: '320.6' },
+    );
+    assert.ok(Math.abs(metrics.todayPnl - 120 * (300.40 - 300.02)) < 1e-8);
+    assert.ok(Math.abs(metrics.todayPnlRate - (300.40 - 300.02) / 300.02) < 1e-10);
+    // 今日涨跌仍是行情属性，不受建仓日口径影响。
+    assert.ok(Math.abs(metrics.changePct - ((300.40 - 320.6) / 320.6) * 100) < 1e-8);
+  });
+
+  it('uses prev close as today pnl baseline when buy_date is yesterday', () => {
+    const metrics = computeHoldingMetrics(
+      {
+        asset_type: 'stock',
+        quantity: '120',
+        cost_price: '300.02',
+        currency: 'CNY',
+        buy_date: ymdOffset(-1),
+      },
+      { price: '300.40', prev_close: '320.6' },
+    );
+    assert.ok(Math.abs(metrics.todayPnl - 120 * (300.40 - 320.6)) < 1e-8);
+    assert.ok(Math.abs(metrics.todayPnlRate - (300.40 - 320.6) / 320.6) < 1e-10);
+  });
+
+  it('uses cost price when buy_date is empty and created_at is today', () => {
+    const metrics = computeHoldingMetrics(
+      {
+        asset_type: 'stock',
+        quantity: '2',
+        cost_price: '10',
+        currency: 'CNY',
+        created_at: `${ymdOffset(0)} 10:15:00`,
+      },
+      { price: '12', prev_close: '11' },
+    );
+    assert.equal(metrics.todayPnl, 4);
+    assert.equal(metrics.todayPnlRate, 0.2);
+  });
+
+  it('uses prev close when created_at is not today', () => {
+    const metrics = computeHoldingMetrics(
+      {
+        asset_type: 'stock',
+        quantity: '2',
+        cost_price: '10',
+        currency: 'CNY',
+        created_at: `${ymdOffset(-1)} 10:15:00`,
+      },
+      { price: '12', prev_close: '11' },
+    );
+    assert.equal(metrics.todayPnl, 2);
+    assert.equal(metrics.todayPnlRate, (12 - 11) / 11);
+  });
+
+  it('returns null today pnl when opened today without quantity and cost_price', () => {
+    const metrics = computeHoldingMetrics(
+      {
+        asset_type: 'stock',
+        cost_amount: '36002.4',
+        currency: 'CNY',
+        buy_date: ymdOffset(0),
+      },
+      { price: '300.40', prev_close: '320.6' },
+    );
+    assert.equal(metrics.todayPnl, null);
+    assert.equal(metrics.todayPnlRate, null);
+  });
+
+  it('derives today pnl baseline from cost_amount when cost_price is missing', () => {
+    const metrics = computeHoldingMetrics(
+      {
+        asset_type: 'stock',
+        quantity: '2',
+        cost_amount: '20',
+        currency: 'CNY',
+        buy_date: ymdOffset(0),
+      },
+      { price: '12', prev_close: '11' },
+    );
+    assert.equal(metrics.todayPnl, 4);
+    assert.equal(metrics.todayPnlRate, 0.2);
+  });
+
+  it('rolls opened-today cost baseline into summary today pnl', () => {
+    const rows = [
+      computeHoldingMetrics(
+        {
+          asset_type: 'stock',
+          quantity: '2',
+          cost_price: '10',
+          cost_amount: '20',
+          currency: 'CNY',
+          buy_date: ymdOffset(0),
+        },
+        { price: '12', prev_close: '11' },
+      ),
+      computeHoldingMetrics(
+        { asset_type: 'fund', quantity: '10', cost_amount: '10', currency: 'CNY' },
+        { price: '1.5', nav_date: '2026-09-09' },
+      ),
+    ];
+    const summary = computeSummary(rows, { USDCNY: '7', HKDCNY: '0.9' });
+    assert.equal(summary.todayPnlCny, 4);
+  });
+
+  it('includes gold today pnl in summary and still excludes funds', () => {
+    const rows = [
+      computeHoldingMetrics(
+        {
+          asset_type: 'gold',
+          quantity: '2',
+          cost_price: '500',
+          cost_amount: '1000',
+          currency: 'CNY',
+          buy_date: ymdOffset(-1),
+        },
+        { price: '520', prev_close: '510' },
+      ),
+      computeHoldingMetrics(
+        { asset_type: 'fund', quantity: '10', cost_amount: '10', currency: 'CNY' },
+        { price: '1.5', nav_date: '2026-09-09' },
+      ),
+    ];
+    const summary = computeSummary(rows, { USDCNY: '7', HKDCNY: '0.9' });
+    assert.equal(summary.byCurrency.CNY, 1040 + 15);
+    assert.equal(summary.todayPnlCny, 20);
+  });
+
+  it('derives gold payload with subtype and bank code', () => {
+    const physical = deriveSavePayload({
+      assetType: 'gold',
+      goldSubType: 'physical',
+      marketValue: '8000',
+      profit: '200',
+      quantity: '10',
+    });
+    assert.equal(physical.ok, true);
+    assert.equal(physical.payload.asset_type, 'gold');
+    assert.equal(physical.payload.gold_sub_type, 'physical');
+    assert.equal(physical.payload.symbol, 'AU9999');
+    assert.equal(physical.payload.currency, 'CNY');
+    assert.equal(physical.payload.name, '实物金条（AU9999）');
+    assert.equal(physical.payload.quantity, '10');
+    assert.equal(physical.payload.cost_amount, '7800');
+
+    const accumulated = deriveSavePayload({
+      assetType: 'gold',
+      goldSubType: 'accumulated',
+      bankCode: 'ICBC',
+      name: '工商银行积存金',
+      marketValue: '4000',
+      profit: '100',
+      quantity: '5.123',
+    });
+    assert.equal(accumulated.ok, true);
+    assert.equal(accumulated.payload.symbol, 'ICBC');
+    assert.equal(accumulated.payload.bank_code, 'ICBC');
+    assert.equal(accumulated.payload.gold_sub_type, 'accumulated');
+    assert.equal(deriveSavePayload({
+      assetType: 'gold',
+      goldSubType: 'accumulated',
+      marketValue: '1',
+      profit: '0',
+    }).errorKey, 'positions.errorBank');
   });
 });

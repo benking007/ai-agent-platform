@@ -5,6 +5,7 @@ import { typeBadge } from '../components/AddSymbolModal.jsx';
 import { positionsApi, searchLocalApi } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
 import {
+  PHYSICAL_GOLD_NAME,
   QUOTE_ASSET_TYPES,
   computeHoldingMetrics,
   computeSummary,
@@ -33,6 +34,12 @@ const STOCK_ASSET_TYPES = [
 const FORM_ASSET_TYPES = [
   ...STOCK_ASSET_TYPES,
   { id: 'fund', labelKey: 'positions.typeFund' },
+  { id: 'gold', labelKey: 'positions.typeGold' },
+];
+
+const GOLD_SUB_TYPE_OPTIONS = [
+  { id: 'accumulated', labelKey: 'positions.goldAccumulated' },
+  { id: 'physical', labelKey: 'positions.goldPhysical' },
 ];
 
 const STOCK_TAB_TYPES = new Set(['stock', 'hk', 'us']);
@@ -89,10 +96,13 @@ function formatQuoteClock(value) {
 
 function emptyForm(assetType = 'stock') {
   const defaults = defaultsForAssetType(assetType);
+  const isGold = assetType === 'gold';
   return {
     assetType,
+    goldSubType: 'accumulated',
+    bankCode: '',
     query: '',
-    symbol: '',
+    symbol: isGold ? '' : '',
     name: '',
     market: defaults.market,
     currency: defaults.currency,
@@ -102,8 +112,21 @@ function emptyForm(assetType = 'stock') {
     costPrice: '',
     buyDate: '',
     account: '',
+    fee: '',
     note: '',
   };
+}
+
+function bankLabel(code, t, fallback = '') {
+  const key = `positions.bank${code}`;
+  const label = t(key);
+  if (label && label !== key) return label;
+  return fallback || code || '';
+}
+
+function formatGrams(value, subType, language) {
+  const digits = String(subType || '').toLowerCase() === 'physical' ? 2 : 3;
+  return formatMoney(value, language, digits);
 }
 
 function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stock', onClose, onSaved }) {
@@ -116,6 +139,7 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(mode === 'edit');
+  const [banks, setBanks] = useState([]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -133,6 +157,8 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
       );
       setForm({
         assetType: holding.asset_type || 'stock',
+        goldSubType: holding.gold_sub_type || 'accumulated',
+        bankCode: holding.bank_code || (holding.gold_sub_type === 'accumulated' ? holding.symbol : ''),
         query: holding.symbol || '',
         symbol: holding.symbol || '',
         name: holding.name || '',
@@ -144,6 +170,7 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
         costPrice: holding.cost_price || '',
         buyDate: holding.buy_date || '',
         account: holding.account || '',
+        fee: holding.account || '',
         note: holding.note || '',
       });
       setPicked({ code: holding.symbol, name: holding.name, market: holding.market });
@@ -171,7 +198,24 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
   }, [open, onClose]);
 
   useEffect(() => {
-    if (!open || mode === 'edit') return undefined;
+    if (!open) return undefined;
+    if (form.assetType !== 'gold') return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await positionsApi.goldBanks();
+        if (!cancelled) setBanks(Array.isArray(data?.banks) ? data.banks : []);
+      } catch {
+        if (!cancelled) setBanks([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, form.assetType]);
+
+  useEffect(() => {
+    if (!open || mode === 'edit' || form.assetType === 'gold') return undefined;
     const q = form.query.trim();
     if (!q) {
       setResults([]);
@@ -208,6 +252,8 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
   };
 
   const isFund = form.assetType === 'fund';
+  const isGold = form.assetType === 'gold';
+  const isPhysicalGold = isGold && form.goldSubType === 'physical';
   const derivedCost = impliedCostPrice(form.marketValue, form.profit, form.quantity);
   const echoedCost = derivedCost == null ? '' : String(Number(derivedCost.toFixed(4)));
   const costDisplay = form.quantity.trim()
@@ -249,9 +295,11 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
           <h2 className="modal-title">
             {mode === 'edit'
               ? t('positions.editTitle')
-              : isFund
-                ? t('positions.addFundTitle')
-                : t('positions.addTitle')}
+              : isGold
+                ? t('positions.addGoldTitle')
+                : isFund
+                  ? t('positions.addFundTitle')
+                  : t('positions.addTitle')}
           </h2>
           <button type="button" className="wl-close-circle" onClick={onClose} aria-label={t('common.close')}>
             ×
@@ -287,9 +335,105 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
             ))}
           </select>
 
+          {isGold && (
+            <>
+              <label className="field-label" htmlFor="positions-gold-sub-type">
+                {t('positions.goldSubType')}
+              </label>
+              <select
+                id="positions-gold-sub-type"
+                className="input"
+                value={form.goldSubType}
+                disabled={mode === 'edit' || submitting}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    goldSubType: next,
+                    bankCode: next === 'accumulated' ? prev.bankCode : '',
+                    symbol: next === 'physical' ? 'AU9999' : prev.bankCode,
+                    name: next === 'physical'
+                      ? (prev.name || t('positions.physicalGoldName') || PHYSICAL_GOLD_NAME)
+                      : prev.name,
+                  }));
+                }}
+              >
+                {GOLD_SUB_TYPE_OPTIONS.map((item) => (
+                  <option key={item.id} value={item.id}>{t(item.labelKey)}</option>
+                ))}
+              </select>
+            </>
+          )}
+
+          {isGold && form.goldSubType === 'accumulated' && (
+            <>
+              <label className="field-label" htmlFor="positions-gold-bank">
+                {t('positions.bank')}
+              </label>
+              <select
+                id="positions-gold-bank"
+                className="input"
+                value={form.bankCode}
+                disabled={mode === 'edit' || submitting}
+                onChange={(event) => {
+                  const code = event.target.value;
+                  const row = banks.find((item) => item.code === code);
+                  setForm((prev) => ({
+                    ...prev,
+                    bankCode: code,
+                    symbol: code,
+                    name: row ? bankLabel(code, t, row.name) : bankLabel(code, t),
+                  }));
+                }}
+              >
+                <option value="">{t('positions.bank')}</option>
+                {banks.map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {bankLabel(item.code, t, item.name)}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+
+          {isGold && isPhysicalGold && (
+            <>
+              <label className="field-label" htmlFor="positions-gold-name">
+                {t('positions.colProduct')}
+              </label>
+              <input
+                id="positions-gold-name"
+                className="input"
+                value={form.name || t('positions.physicalGoldName')}
+                disabled={mode === 'edit' || submitting}
+                onChange={(event) => setField('name', event.target.value)}
+              />
+            </>
+          )}
+
+          {isGold && (
+            <>
+              <label className="field-label" htmlFor="positions-gold-grams">
+                {t('positions.grams')}
+              </label>
+              <input
+                id="positions-gold-grams"
+                className="input"
+                inputMode="decimal"
+                step={isPhysicalGold ? '0.01' : '0.001'}
+                value={form.quantity}
+                disabled={submitting}
+                onChange={(event) => setField('quantity', event.target.value)}
+              />
+            </>
+          )}
+
+          {!isGold && (
           <label className="field-label" htmlFor="positions-symbol-input">
             {t('positions.symbol')}
           </label>
+          )}
+          {!isGold && (
           <div className="positions-search-wrap">
             <input
               id="positions-symbol-input"
@@ -309,8 +453,9 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
             />
             <span className="positions-search-icon"><SearchIcon /></span>
           </div>
+          )}
 
-          {mode !== 'edit' && form.query.trim() && (
+          {!isGold && mode !== 'edit' && form.query.trim() && (
             <ul className="positions-suggest">
               {searching && results.length === 0 && !searchError && (
                 <li className="positions-suggest-empty">{t('common.loading')}</li>
@@ -388,21 +533,29 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
 
           {detailsOpen && (
             <div className="positions-details">
-              <label className="field-label" htmlFor="positions-quantity">
-                {isFund ? t('positions.shares') : t('positions.quantity')}
-              </label>
-              <input
-                id="positions-quantity"
-                className="input"
-                inputMode="decimal"
-                value={form.quantity}
-                disabled={submitting}
-                onChange={(event) => setField('quantity', event.target.value)}
-              />
-              <p className="positions-help">{t('positions.quantityHint')}</p>
+              {!isGold && (
+                <>
+                  <label className="field-label" htmlFor="positions-quantity">
+                    {isFund ? t('positions.shares') : t('positions.quantity')}
+                  </label>
+                  <input
+                    id="positions-quantity"
+                    className="input"
+                    inputMode="decimal"
+                    value={form.quantity}
+                    disabled={submitting}
+                    onChange={(event) => setField('quantity', event.target.value)}
+                  />
+                  <p className="positions-help">{t('positions.quantityHint')}</p>
+                </>
+              )}
 
               <label className="field-label" htmlFor="positions-cost-price">
-                {isFund ? t('positions.costNav') : t('positions.costPrice')}
+                {isGold
+                  ? t('positions.costPerGram')
+                  : isFund
+                    ? t('positions.costNav')
+                    : t('positions.costPrice')}
               </label>
               <input
                 id="positions-cost-price"
@@ -424,13 +577,15 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
                 onChange={(event) => setField('buyDate', event.target.value)}
               />
 
-              <label className="field-label" htmlFor="positions-account">{t('positions.account')}</label>
+              <label className="field-label" htmlFor={isGold ? 'positions-fee' : 'positions-account'}>
+                {isGold ? t('positions.feeSpread') : t('positions.account')}
+              </label>
               <input
-                id="positions-account"
+                id={isGold ? 'positions-fee' : 'positions-account'}
                 className="input"
-                value={form.account}
+                value={isGold ? form.fee : form.account}
                 disabled={submitting}
-                onChange={(event) => setField('account', event.target.value)}
+                onChange={(event) => setField(isGold ? 'fee' : 'account', event.target.value)}
               />
 
               <label className="field-label" htmlFor="positions-note">{t('positions.note')}</label>
@@ -518,9 +673,15 @@ export default function Positions() {
     [holdings],
   );
 
+  const hasGold = useMemo(
+    () => holdings.some((row) => String(row.asset_type || '').toLowerCase() === 'gold'
+      && String(row.status || 'active') === 'active'),
+    [holdings],
+  );
+
   useEffect(() => {
-    // 1s 批价只拉股票；fund 不进 1s 请求，避免打净值源。
-    if (!hasEquity) return undefined;
+    // 1s 批价拉股票+黄金；fund 不进 1s 请求，避免打净值源。includeFunds=false 不排除 gold。
+    if (!hasEquity && !hasGold) return undefined;
     let cancelled = false;
     const poll = async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -545,11 +706,11 @@ export default function Positions() {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [applyQuotes, hasEquity]);
+  }, [applyQuotes, hasEquity, hasGold]);
 
   useEffect(() => {
-    // 60s 兜底拉全量（含基金净值）；仅基金持仓时也走这一路。
-    if (!hasEquity && !hasFund) return undefined;
+    // 60s 兜底拉全量（含基金净值）；仅基金/黄金持仓时也走这一路。
+    if (!hasEquity && !hasFund && !hasGold) return undefined;
     const timer = window.setInterval(async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       try {
@@ -560,7 +721,7 @@ export default function Positions() {
       }
     }, 60000);
     return () => window.clearInterval(timer);
-  }, [applyQuotes, hasEquity, hasFund]);
+  }, [applyQuotes, hasEquity, hasFund, hasGold]);
 
   useEffect(() => {
     let cancelled = false;
@@ -609,6 +770,21 @@ export default function Positions() {
   const fundRows = useMemo(
     () => rows.filter((row) => String(row.holding.asset_type || '').toLowerCase() === 'fund'),
     [rows],
+  );
+
+  const goldRows = useMemo(
+    () => rows.filter((row) => String(row.holding.asset_type || '').toLowerCase() === 'gold'),
+    [rows],
+  );
+
+  const goldAccumulatedRows = useMemo(
+    () => goldRows.filter((row) => String(row.holding.gold_sub_type || '').toLowerCase() === 'accumulated'),
+    [goldRows],
+  );
+
+  const goldPhysicalRows = useMemo(
+    () => goldRows.filter((row) => String(row.holding.gold_sub_type || '').toLowerCase() === 'physical'),
+    [goldRows],
   );
 
   const summary = useMemo(
@@ -728,11 +904,224 @@ export default function Positions() {
         </div>
 
         <section className="positions-list list-card">
-          {activeTab === 'gold' && (
+          {activeTab === 'gold' && loading && goldRows.length === 0 && (
+            <div className="empty-state">
+              <div className="empty-title">{t('common.loading')}</div>
+            </div>
+          )}
+
+          {activeTab === 'gold' && !loading && goldRows.length === 0 && (
             <div className="empty-state">
               <div className="empty-title">{emptyCopy.title}</div>
               <p>{emptyCopy.hint}</p>
             </div>
+          )}
+
+          {activeTab === 'gold' && goldRows.length > 0 && (
+            <>
+              {goldAccumulatedRows.length > 0 && (
+                <div className="positions-gold-group">
+                  <div className="positions-gold-group-head">
+                    <strong>{t('positions.goldGroupAccumulated')}</strong>
+                    <p>{t('positions.goldAccumulatedHint')}</p>
+                  </div>
+                  <div className="positions-table-wrap">
+                    <table className="positions-table">
+                      <thead>
+                        <tr>
+                          <th>{t('positions.colProduct')}</th>
+                          <th>{t('positions.grams')}</th>
+                          <th>{t('positions.costPerGram')}</th>
+                          <th>{t('positions.refPrice')}</th>
+                          <th>{t('positions.refMarketValue')}</th>
+                          <th>{t('positions.pnl')}</th>
+                          <th>{t('positions.pnlRate')}</th>
+                          <th>{t('positions.todayPnl')}</th>
+                          <th>{t('common.actions')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {goldAccumulatedRows.map(({ holding, metrics }) => {
+                          const prefix = currencyPrefix(metrics.currency);
+                          return (
+                            <tr key={holding.id}>
+                              <td>
+                                <div className="positions-code">{holding.name || bankLabel(holding.bank_code || holding.symbol, t)}</div>
+                                <div className="positions-name">{bankLabel(holding.bank_code || holding.symbol, t, holding.symbol)}</div>
+                              </td>
+                              <td>
+                                {holding.quantity == null || holding.quantity === ''
+                                  ? '--'
+                                  : formatGrams(holding.quantity, 'accumulated', language)}
+                              </td>
+                              <td>
+                                {holding.quantity == null || holding.quantity === '' || metrics.costPrice == null
+                                  ? '--'
+                                  : `${prefix}${formatMoney(metrics.costPrice, language)}`}
+                              </td>
+                              <td>
+                                {metrics.price == null
+                                  ? '--'
+                                  : `${prefix}${formatMoney(metrics.price, language)}`}
+                              </td>
+                              <td>
+                                {metrics.marketValue == null
+                                  ? '--'
+                                  : `${prefix}${formatMoney(metrics.marketValue, language)}`}
+                              </td>
+                              <td>
+                                <span className={pillClass(metrics.pnl) || undefined}>
+                                  {metrics.pnl == null
+                                    ? '--'
+                                    : formatSigned(metrics.pnl, language)}
+                                </span>
+                              </td>
+                              <td>
+                                <span className={pillClass(metrics.pnlRate) || undefined}>
+                                  {metrics.pnlRate == null
+                                    ? '--'
+                                    : formatSigned(metrics.pnlRate * 100, language, 2, '%')}
+                                </span>
+                              </td>
+                              <td className="positions-col-today">
+                                <span className={pillClass(metrics.todayPnl) || undefined}>
+                                  {metrics.todayPnl == null
+                                    ? '--'
+                                    : formatSigned(metrics.todayPnl, language)}
+                                </span>
+                              </td>
+                              <td>
+                                <div className="positions-row-actions">
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    onClick={() => {
+                                      setEditing(holding);
+                                      setFormOpen(true);
+                                    }}
+                                  >
+                                    {t('common.edit')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-danger-outline"
+                                    onClick={() => setDeleting(holding)}
+                                  >
+                                    {t('common.delete')}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {goldPhysicalRows.length > 0 && (
+                <div className="positions-gold-group">
+                  <div className="positions-gold-group-head">
+                    <strong>{t('positions.goldGroupPhysical')}</strong>
+                    <p>{t('positions.goldPhysicalHint')}</p>
+                  </div>
+                  <div className="positions-table-wrap">
+                    <table className="positions-table">
+                      <thead>
+                        <tr>
+                          <th>{t('positions.colProduct')}</th>
+                          <th>{t('positions.grams')}</th>
+                          <th>{t('positions.costPerGram')}</th>
+                          <th>{t('positions.refPrice')}</th>
+                          <th>{t('positions.refMarketValue')}</th>
+                          <th>{t('positions.pnl')}</th>
+                          <th>{t('positions.pnlRate')}</th>
+                          <th>{t('positions.todayPnl')}</th>
+                          <th>{t('common.actions')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {goldPhysicalRows.map(({ holding, metrics }) => {
+                          const prefix = currencyPrefix(metrics.currency);
+                          return (
+                            <tr key={holding.id}>
+                              <td>
+                                <div className="positions-code">{holding.name || t('positions.physicalGoldName')}</div>
+                                <div className="positions-name">{holding.symbol || 'AU9999'}</div>
+                              </td>
+                              <td>
+                                {holding.quantity == null || holding.quantity === ''
+                                  ? '--'
+                                  : formatGrams(holding.quantity, 'physical', language)}
+                              </td>
+                              <td>
+                                {holding.quantity == null || holding.quantity === '' || metrics.costPrice == null
+                                  ? '--'
+                                  : `${prefix}${formatMoney(metrics.costPrice, language)}`}
+                              </td>
+                              <td>
+                                {metrics.price == null
+                                  ? '--'
+                                  : `${prefix}${formatMoney(metrics.price, language)}`}
+                              </td>
+                              <td>
+                                {metrics.marketValue == null
+                                  ? '--'
+                                  : `${prefix}${formatMoney(metrics.marketValue, language)}`}
+                              </td>
+                              <td>
+                                <span className={pillClass(metrics.pnl) || undefined}>
+                                  {metrics.pnl == null
+                                    ? '--'
+                                    : formatSigned(metrics.pnl, language)}
+                                </span>
+                              </td>
+                              <td>
+                                <span className={pillClass(metrics.pnlRate) || undefined}>
+                                  {metrics.pnlRate == null
+                                    ? '--'
+                                    : formatSigned(metrics.pnlRate * 100, language, 2, '%')}
+                                </span>
+                              </td>
+                              <td className="positions-col-today">
+                                <span className={pillClass(metrics.todayPnl) || undefined}>
+                                  {metrics.todayPnl == null
+                                    ? '--'
+                                    : formatSigned(metrics.todayPnl, language)}
+                                </span>
+                              </td>
+                              <td>
+                                <div className="positions-row-actions">
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    onClick={() => {
+                                      setEditing(holding);
+                                      setFormOpen(true);
+                                    }}
+                                  >
+                                    {t('common.edit')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-danger-outline"
+                                    onClick={() => setDeleting(holding)}
+                                  >
+                                    {t('common.delete')}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+              <p className="positions-fund-banner">{t('positions.goldAutdDisclaimer')}</p>
+            </>
           )}
 
           {activeTab === 'stock' && loading && stockRows.length === 0 && (
@@ -969,7 +1358,7 @@ export default function Positions() {
           mode={editing ? 'edit' : 'add'}
           holding={editing}
           quote={editing ? quotes[editing.symbol] : null}
-          initialAssetType={activeTab === 'fund' ? 'fund' : 'stock'}
+          initialAssetType={activeTab === 'fund' ? 'fund' : activeTab === 'gold' ? 'gold' : 'stock'}
           onClose={() => {
             setFormOpen(false);
             setEditing(null);

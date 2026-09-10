@@ -1,14 +1,17 @@
 /**
  * 持仓计算（文档 §9）。
- * - 股票：市值/收益/今日收益均按行情。
+ * - 股票：市值/收益按行情；今日收益建仓当日用成本价、过夜后用昨收。
  * - 基金：按最新净值计入总资产与总持仓收益；今日收益/今日收益率不计入（M2 无盘中估算）。
- * - 黄金：仍无行情，不参与汇总。
+ * - 黄金：AU9999 / AU(T+D) 参考价计入总资产与今日收益（建仓日口径同股票）；prev_close 缺失则今日收益为 null。
  * 录入口径：市值+收益 → cost_amount；无数量 → 不反推成本价（列表展示 --）。
  */
 
 export const QUOTE_ASSET_TYPES = new Set(['stock', 'hk', 'us']);
-export const VALUED_ASSET_TYPES = new Set(['stock', 'hk', 'us', 'fund']);
-export const HOLDING_ASSET_TYPES = new Set(['stock', 'hk', 'us', 'fund']);
+export const VALUED_ASSET_TYPES = new Set(['stock', 'hk', 'us', 'fund', 'gold']);
+export const HOLDING_ASSET_TYPES = new Set(['stock', 'hk', 'us', 'fund', 'gold']);
+export const GOLD_SUB_TYPES = new Set(['accumulated', 'physical']);
+export const PHYSICAL_GOLD_SYMBOL = 'AU9999';
+export const PHYSICAL_GOLD_NAME = '实物金条（AU9999）';
 
 export function toNumber(value) {
   if (value == null || value === '') return null;
@@ -16,11 +19,49 @@ export function toNumber(value) {
   return Number.isFinite(n) ? n : null;
 }
 
+/** 前端本地时区（部署为 Asia/Shanghai）的当天 YYYY-MM-DD。 */
+export function localTodayYmd(now = new Date()) {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** 建仓日：buy_date 优先，否则取 created_at 的日期部分。 */
+export function holdingOpenDate(holding) {
+  const buyDate = String(holding?.buy_date ?? '').trim();
+  if (buyDate) return buyDate.slice(0, 10);
+  const createdAt = String(holding?.created_at ?? '').trim();
+  if (createdAt) return createdAt.slice(0, 10);
+  return null;
+}
+
+function isOpenedToday(holding, now) {
+  const openDate = holdingOpenDate(holding);
+  return Boolean(openDate) && openDate === localTodayYmd(now);
+}
+
+/** 建仓当日用成本价（或 cost_amount/quantity）；过夜用昨收。成本不可得则 null。 */
+export function todayPnlBaseline(holding, prevClose, now = new Date()) {
+  if (isOpenedToday(holding, now)) {
+    const costPrice = toNumber(holding?.cost_price);
+    if (costPrice != null) return costPrice;
+    const quantity = toNumber(holding?.quantity);
+    const costAmount = toNumber(holding?.cost_amount);
+    if (quantity != null && quantity !== 0 && costAmount != null) {
+      return costAmount / quantity;
+    }
+    return null;
+  }
+  return toNumber(prevClose);
+}
+
 export function defaultsForAssetType(assetType) {
   const type = String(assetType || 'stock').toLowerCase();
   if (type === 'hk') return { market: 'HK', currency: 'HKD' };
   if (type === 'us') return { market: 'US', currency: 'USD' };
   if (type === 'fund') return { market: 'CN', currency: 'CNY' };
+  if (type === 'gold') return { market: 'SGE', currency: 'CNY' };
   return { market: 'CN', currency: 'CNY' };
 }
 
@@ -62,6 +103,7 @@ export function computeHoldingMetrics(holding, quote) {
       pnl: null,
       pnlRate: null,
       todayPnl: null,
+      todayPnlRate: null,
       currency,
     };
   }
@@ -75,10 +117,17 @@ export function computeHoldingMetrics(holding, quote) {
   const marketValue = quantity != null && price != null ? quantity * price : null;
   const pnl = marketValue != null && costAmount != null ? marketValue - costAmount : null;
   const pnlRate = pnl != null && costAmount ? pnl / costAmount : null;
-  // 基金今日涨跌/今日收益固定不估（M2）；仅股票用昨收算 todayPnl。
-  const todayPnl = !isFund && quantity != null && price != null && prevClose != null
-    ? quantity * (price - prevClose)
-    : null;
+  // 基金今日涨跌/今日收益固定不估（M2）。
+  // 股票今日收益/今日收益率：建仓当日基准=成本价，过夜基准=昨收；今日涨跌仍用昨收。
+  let todayPnl = null;
+  let todayPnlRate = null;
+  if (!isFund && quantity != null && price != null) {
+    const baseline = todayPnlBaseline(holding, prevClose);
+    if (baseline != null) {
+      todayPnl = quantity * (price - baseline);
+      todayPnlRate = baseline !== 0 ? (price - baseline) / baseline : null;
+    }
+  }
   return {
     quoted: true,
     quantity,
@@ -92,6 +141,7 @@ export function computeHoldingMetrics(holding, quote) {
     pnl,
     pnlRate,
     todayPnl,
+    todayPnlRate,
     currency,
   };
 }
@@ -111,7 +161,7 @@ export function computeSummary(metricsList, fx) {
   let hasQuoted = false;
   let fxMissing = false;
 
-  // 基金计入总资产/总持仓收益；todayPnl 对基金恒为 null，故今日收益只含股票。
+  // 基金计入总资产/总持仓收益；todayPnl 对基金恒为 null，故今日收益含股票与黄金。
   for (const metrics of metricsList || []) {
     if (!metrics?.quoted || metrics.marketValue == null) continue;
     hasQuoted = true;
@@ -158,9 +208,27 @@ export function latestQuoteTime(quotes) {
 
 export function deriveSavePayload(form) {
   const assetType = String(form?.assetType || '').toLowerCase();
-  const symbol = String(form?.symbol || '').trim();
+  const isGold = assetType === 'gold';
+  const goldSubType = String(form?.goldSubType || '').toLowerCase();
+  const bankCode = String(form?.bankCode || '').trim();
+  let symbol = String(form?.symbol || '').trim();
+  let name = String(form?.name || '').trim();
   if (!HOLDING_ASSET_TYPES.has(assetType)) {
     return { ok: false, errorKey: 'positions.errorAssetType' };
+  }
+  if (isGold) {
+    if (!GOLD_SUB_TYPES.has(goldSubType)) {
+      return { ok: false, errorKey: 'positions.errorGoldSubType' };
+    }
+    if (goldSubType === 'physical') {
+      symbol = PHYSICAL_GOLD_SYMBOL;
+      name = name || PHYSICAL_GOLD_NAME;
+    } else {
+      if (!bankCode) {
+        return { ok: false, errorKey: 'positions.errorBank' };
+      }
+      symbol = bankCode;
+    }
   }
   if (!symbol) {
     return { ok: false, errorKey: 'positions.errorSymbol' };
@@ -181,13 +249,19 @@ export function deriveSavePayload(form) {
   const payload = {
     asset_type: assetType,
     symbol,
-    name: String(form?.name || '').trim(),
+    name,
     market: form?.market || defaults.market,
-    currency: form?.currency || defaults.currency,
+    currency: isGold ? 'CNY' : (form?.currency || defaults.currency),
     buy_date: String(form?.buyDate || '').trim() || null,
-    account: String(form?.account || '').trim() || null,
+    account: String(form?.fee || form?.account || '').trim() || null,
     note: String(form?.note || '').trim() || null,
   };
+  if (isGold) {
+    payload.gold_sub_type = goldSubType;
+    if (goldSubType === 'accumulated') {
+      payload.bank_code = bankCode;
+    }
+  }
 
   if (quantity != null && quantity > 0) {
     payload.quantity = String(quantity);

@@ -459,6 +459,7 @@ export const positionsApi = {
     return api.get(qs ? `/holdings/quotes?${qs}` : '/holdings/quotes');
   },
   fx: () => api.get('/holdings/fx'),
+  goldBanks: () => api.get('/holdings/gold-banks'),
   add: (payload) => api.post('/holdings', payload),
   update: (id, payload) => api.put(`/holdings/${id}`, payload),
   remove: (id) => api.del(`/holdings/${id}`),

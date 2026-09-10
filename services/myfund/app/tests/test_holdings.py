@@ -63,6 +63,8 @@ class HoldingsTests(unittest.TestCase):
         with get_conn() as conn:
             conn.execute("DELETE FROM holdings")
         holdings_module._FX_CACHE.update({"expires_at": 0.0, "value": None})
+        holdings_module._SGE_QUOTE_CACHE.update({"expires_at": 0.0, "value": None})
+        holdings_module._AUTD_QUOTE_CACHE.update({"expires_at": 0.0, "value": None})
 
     def _create(self, payload: dict, headers: dict[str, str] | None = None):
         return self.client.post(
@@ -573,6 +575,245 @@ class HoldingsTests(unittest.TestCase):
         self.assertIsNone(body["HKDCNY"])
         self.assertIsInstance(body["ts"], str)
         self.assertEqual(body["source"], "unavailable")
+
+    def test_gold_banks_returns_mvp_list(self):
+        response = self.client.get("/api/holdings/gold-banks", headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        banks = response.json()["banks"]
+        self.assertTrue(banks)
+        codes = [row["code"] for row in banks]
+        names = [row["name"] for row in banks]
+        self.assertIn("ICBC", codes)
+        self.assertTrue(all(isinstance(name, str) and name for name in names))
+
+    def test_quotes_physical_gold_uses_sge(self):
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "gold",
+                    "gold_sub_type": "physical",
+                    "symbol": "AU9999",
+                    "name": "实物金条（AU9999）",
+                    "quantity": "10",
+                    "cost_amount": "5000",
+                }
+            ).status_code,
+            201,
+        )
+
+        async def fake_sge():
+            return {
+                "price": "812.5",
+                "prev_close": "800",
+                "change_pct": "1.56",
+                "quote_time": "2026-09-10 10:00:01",
+                "source": "eastmoney",
+            }
+
+        async def boom_autd():
+            raise AssertionError("积存金取数不应被调用")
+
+        with patch.object(
+            holdings_module, "_fetch_sge_quote", new=fake_sge
+        ), patch.object(
+            holdings_module, "_fetch_autd_quote", new=boom_autd
+        ):
+            response = self.client.get("/api/holdings/quotes", headers=self.headers)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json()["items"]["AU9999"],
+            {
+                "price": "812.5",
+                "prev_close": "800",
+                "change_pct": "1.56",
+                "quote_time": "2026-09-10 10:00:01",
+                "source": "eastmoney",
+            },
+        )
+
+    def test_quotes_accumulated_gold_uses_autd(self):
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "gold",
+                    "gold_sub_type": "accumulated",
+                    "symbol": "ICBC",
+                    "bank_code": "ICBC",
+                    "name": "工商银行积存金",
+                    "quantity": "8.123",
+                    "cost_amount": "4000",
+                }
+            ).status_code,
+            201,
+        )
+
+        async def boom_sge():
+            raise AssertionError("实物金取数不应被调用")
+
+        async def fake_autd():
+            return {
+                "price": "780.12",
+                "prev_close": None,
+                "change_pct": "0.21",
+                "quote_time": "2026-09-10 10:00:03",
+                "source": "autd",
+            }
+
+        with patch.object(
+            holdings_module, "_fetch_sge_quote", new=boom_sge
+        ), patch.object(
+            holdings_module, "_fetch_autd_quote", new=fake_autd
+        ):
+            response = self.client.get("/api/holdings/quotes", headers=self.headers)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()["items"]["ICBC"]
+        self.assertEqual(body["price"], "780.12")
+        self.assertIsNone(body["prev_close"])
+        self.assertEqual(body["source"], "autd")
+
+    def test_quotes_gold_single_failure_does_not_break_batch(self):
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "stock",
+                    "symbol": "600519",
+                    "quantity": "1",
+                    "cost_price": "1000",
+                }
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "gold",
+                    "gold_sub_type": "physical",
+                    "symbol": "AU9999",
+                    "quantity": "2",
+                    "cost_amount": "1000",
+                }
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self._create(
+                {
+                    "asset_type": "gold",
+                    "gold_sub_type": "accumulated",
+                    "symbol": "CCB",
+                    "bank_code": "CCB",
+                    "quantity": "3",
+                    "cost_amount": "1500",
+                }
+            ).status_code,
+            201,
+        )
+
+        async def fake_fetch(symbols):
+            return {"sh600519": {"last": 1500, "prev_close": 1490}}
+
+        async def boom_sge():
+            raise RuntimeError("sge down")
+
+        async def fake_autd():
+            return {
+                "price": "770",
+                "prev_close": "768",
+                "change_pct": "0.26",
+                "quote_time": "2026-09-10 10:00:04",
+                "source": "autd",
+            }
+
+        with patch.object(
+            holdings_module, "fetch_realtime_map", new=fake_fetch
+        ), patch.object(
+            holdings_module, "_fetch_sge_quote", new=boom_sge
+        ), patch.object(
+            holdings_module, "_fetch_autd_quote", new=fake_autd
+        ):
+            response = self.client.get("/api/holdings/quotes", headers=self.headers)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()["items"]
+        self.assertEqual(body["600519"]["price"], "1500")
+        self.assertEqual(body["CCB"]["price"], "770")
+        self.assertNotIn("AU9999", body)
+
+    def test_quotes_gold_and_stock_coexist(self):
+        for payload in (
+            {
+                "asset_type": "stock",
+                "symbol": "600519",
+                "quantity": "1",
+                "cost_price": "1000",
+            },
+            {
+                "asset_type": "gold",
+                "gold_sub_type": "physical",
+                "symbol": "AU9999",
+                "quantity": "1",
+                "cost_amount": "800",
+            },
+            {
+                "asset_type": "gold",
+                "gold_sub_type": "accumulated",
+                "symbol": "CMB",
+                "bank_code": "CMB",
+                "quantity": "2",
+                "cost_amount": "1600",
+            },
+        ):
+            self.assertEqual(self._create(payload).status_code, 201)
+
+        async def fake_fetch(symbols):
+            return {
+                "sh600519": {
+                    "last": 1500,
+                    "prev_close": 1490,
+                    "change_percent": 0.67,
+                    "time": "2026-09-10T10:00:01+08:00",
+                }
+            }
+
+        async def fake_sge():
+            return {
+                "price": "801",
+                "prev_close": "800",
+                "change_pct": "0.12",
+                "quote_time": "2026-09-10 10:00:05",
+                "source": "sge",
+            }
+
+        async def fake_autd():
+            return {
+                "price": "790",
+                "prev_close": "788",
+                "change_pct": "0.25",
+                "quote_time": "2026-09-10 10:00:06",
+                "source": "autd",
+            }
+
+        with patch.object(
+            holdings_module, "fetch_realtime_map", new=fake_fetch
+        ), patch.object(
+            holdings_module, "_fetch_sge_quote", new=fake_sge
+        ), patch.object(
+            holdings_module, "_fetch_autd_quote", new=fake_autd
+        ):
+            full = self.client.get("/api/holdings/quotes", headers=self.headers)
+            stocks_only = self.client.get(
+                "/api/holdings/quotes?include_funds=false",
+                headers=self.headers,
+            )
+
+        self.assertEqual(full.status_code, 200, full.text)
+        body = full.json()["items"]
+        self.assertEqual(set(body), {"600519", "AU9999", "CMB"})
+        self.assertEqual(body["AU9999"]["source"], "sge")
+        self.assertEqual(body["CMB"]["source"], "autd")
+        self.assertEqual(set(stocks_only.json()["items"]), {"600519", "AU9999", "CMB"})
 
 
 if __name__ == "__main__":
