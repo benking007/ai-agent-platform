@@ -9,6 +9,7 @@ import {
   QUOTE_ASSET_TYPES,
   computeHoldingMetrics,
   computeSummary,
+  computeTabSummary,
   defaultsForAssetType,
   deriveSavePayload,
   estimatedGoldMarketValue,
@@ -93,6 +94,41 @@ function formatQuoteClock(value) {
   const date = new Date(text);
   if (Number.isNaN(date.getTime())) return text;
   return date.toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+function formatNavDate(value) {
+  if (!value) return '';
+  const text = String(value);
+  const match = text.match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (match) return `${match[2]}-${match[3]}`;
+  return text;
+}
+
+function TabSummaryBar({ marketValueLabel, summary, language, t }) {
+  return (
+    <div className="positions-tab-summary">
+      <div className="positions-tab-summary-item">
+        <span>{marketValueLabel}</span>
+        <strong>
+          {summary.marketValueCny == null ? '--' : `¥${formatMoney(summary.marketValueCny, language)}`}
+        </strong>
+      </div>
+      <div className="positions-tab-summary-item">
+        <span>{t('positions.pnl')}</span>
+        <strong className={toneClass(summary.pnlCny)}>
+          {summary.pnlCny == null ? '--' : formatSigned(summary.pnlCny, language)}
+        </strong>
+      </div>
+      <div className="positions-tab-summary-item">
+        <span>{t('positions.holdingReturnRate')}</span>
+        <strong className={toneClass(summary.pnlRate)}>
+          {summary.pnlRate == null
+            ? '--'
+            : formatSigned(summary.pnlRate * 100, language, 2, '%')}
+        </strong>
+      </div>
+    </div>
+  );
 }
 
 function emptyForm(assetType = 'stock') {
@@ -1213,6 +1249,21 @@ export default function Positions() {
     [rows, fx],
   );
 
+  const stockSummary = useMemo(
+    () => computeTabSummary(stockRows.map((row) => row.metrics), fx),
+    [stockRows, fx],
+  );
+
+  const fundSummary = useMemo(
+    () => computeTabSummary(fundRows.map((row) => row.metrics), fx),
+    [fundRows, fx],
+  );
+
+  const goldSummary = useMemo(
+    () => computeTabSummary(goldRows.map((row) => row.metrics), fx),
+    [goldRows, fx],
+  );
+
   const quoteClock = formatQuoteClock(latestQuoteTime(quotes));
 
   const saveHolding = async (payload) => {
@@ -1248,31 +1299,6 @@ export default function Positions() {
         {error && <div className="auth-error">{error}</div>}
 
         <section className="positions-summary" aria-label={t('positions.totalAssets')}>
-          <div className="positions-ccy-grid">
-            <div className="positions-summary-item">
-              <span>{t('positions.currencyCNY')}</span>
-              <strong>¥{formatMoney(summary.byCurrency.CNY, language)}</strong>
-            </div>
-            <div className="positions-summary-item">
-              <span>{t('positions.currencyUSD')}</span>
-              <strong>${formatMoney(summary.byCurrency.USD, language)}</strong>
-            </div>
-            <div className="positions-summary-item">
-              <span>{t('positions.currencyHKD')}</span>
-              <strong>HK${formatMoney(summary.byCurrency.HKD, language)}</strong>
-            </div>
-          </div>
-          <div className="positions-summary-total">
-            <div>
-              <span>{t('positions.totalCny')}</span>
-              <strong>
-                {summary.totalCny == null ? '--' : `¥${formatMoney(summary.totalCny, language)}`}
-              </strong>
-            </div>
-            {summary.fxMissing && (
-              <em className="positions-fx-warn">{t('positions.fxUnavailable')}</em>
-            )}
-          </div>
           <div className="positions-metrics">
             <div className="positions-summary-item">
               <span>{t('positions.totalAssets')}</span>
@@ -1301,6 +1327,23 @@ export default function Positions() {
               </strong>
             </div>
           </div>
+          <div className="positions-ccy-grid">
+            <div className="positions-summary-item">
+              <span>{t('positions.currencyCNY')}</span>
+              <strong>¥{formatMoney(summary.byCurrency.CNY, language)}</strong>
+            </div>
+            <div className="positions-summary-item">
+              <span>{t('positions.currencyUSD')}</span>
+              <strong>${formatMoney(summary.byCurrency.USD, language)}</strong>
+            </div>
+            <div className="positions-summary-item">
+              <span>{t('positions.currencyHKD')}</span>
+              <strong>HK${formatMoney(summary.byCurrency.HKD, language)}</strong>
+            </div>
+          </div>
+          {summary.fxMissing && (
+            <em className="positions-fx-warn">{t('positions.fxUnavailable')}</em>
+          )}
           <p className="positions-quote-time">
             {quoteClock ? t('positions.quoteUpdatedAt', { time: quoteClock }) : t('positions.quotePending')}
             {fx.source && fx.source !== 'unavailable' && fx.ts
@@ -1340,6 +1383,12 @@ export default function Positions() {
 
           {activeTab === 'gold' && goldRows.length > 0 && (
             <>
+              <TabSummaryBar
+                marketValueLabel={t('positions.goldTotalMv')}
+                summary={goldSummary}
+                language={language}
+                t={t}
+              />
               {goldAccumulatedRows.length > 0 && (
                 <div className="positions-gold-group">
                   <div className="positions-gold-group-head">
@@ -1559,6 +1608,13 @@ export default function Positions() {
           )}
 
           {activeTab === 'stock' && stockRows.length > 0 && (
+            <>
+              <TabSummaryBar
+                marketValueLabel={t('positions.stockTotalMv')}
+                summary={stockSummary}
+                language={language}
+                t={t}
+              />
             <div className="positions-table-wrap">
               <table className="positions-table">
                 <thead>
@@ -1655,6 +1711,7 @@ export default function Positions() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
 
           {activeTab === 'fund' && loading && fundRows.length === 0 && (
@@ -1672,22 +1729,25 @@ export default function Positions() {
 
           {activeTab === 'fund' && fundRows.length > 0 && (
             <>
+              <TabSummaryBar
+                marketValueLabel={t('positions.fundTotalMv')}
+                summary={fundSummary}
+                language={language}
+                t={t}
+              />
               <p className="positions-fund-banner">{t('positions.fundNavBanner')}</p>
               <div className="positions-table-wrap">
-                <table className="positions-table">
+                <table className="positions-table positions-table-fund">
                   <thead>
                     <tr>
                       <th>{t('positions.colName')}</th>
-                      <th>{t('positions.shares')}</th>
-                      <th>{t('positions.costNav')}</th>
-                      <th>{t('positions.lastNav')}</th>
-                      <th>{t('positions.navDate')}</th>
-                      <th>{t('positions.estimateNav')}</th>
-                      <th>{t('positions.estimatePnl')}</th>
                       <th>{t('positions.marketValue')}</th>
+                      <th>{t('positions.shares')}</th>
+                      <th>{t('positions.lastNav')}</th>
+                      <th className="positions-col-today">{t('positions.dailyPnl')}</th>
+                      <th className="positions-col-estimate">{t('positions.estimateNav')}</th>
+                      <th className="positions-col-estimate">{t('positions.estimatePnl')}</th>
                       <th>{t('positions.pnl')}</th>
-                      <th>{t('positions.pnlRate')}</th>
-                      <th>{t('positions.todayChange')}</th>
                       <th>{t('common.actions')}</th>
                     </tr>
                   </thead>
@@ -1700,29 +1760,50 @@ export default function Positions() {
                             <div className="positions-code">{holding.name || holding.symbol}</div>
                             <div className="positions-name">{holding.symbol}</div>
                           </td>
-                          <td>{holding.quantity || '--'}</td>
                           <td>
-                            {holding.quantity == null || holding.quantity === '' || metrics.costPrice == null
+                            {metrics.marketValue == null
                               ? '--'
-                              : formatMoney(metrics.costPrice, language, 4)}
+                              : `${prefix}${formatMoney(metrics.marketValue, language)}`}
                           </td>
+                          <td>{holding.quantity || '--'}</td>
                           <td>
                             {metrics.price == null
                               ? '--'
-                              : formatMoney(metrics.price, language, 4)}
+                              : (
+                                <span className="positions-combo">
+                                  {formatMoney(metrics.price, language, 4)}
+                                  {metrics.navDate ? ` / ${formatNavDate(metrics.navDate)}` : ''}
+                                  {metrics.changePct != null && (
+                                    <span className={toneClass(metrics.changePct)}>
+                                      {` ${formatSigned(metrics.changePct, language, 2, '%')}`}
+                                    </span>
+                                  )}
+                                </span>
+                              )}
                           </td>
-                          <td>{metrics.navDate || '--'}</td>
-                          <td>
+                          <td className="positions-col-today">
+                            <span className={pillClass(metrics.todayPnl) || undefined}>
+                              {metrics.todayPnl == null
+                                ? '--'
+                                : formatSigned(metrics.todayPnl, language)}
+                            </span>
+                          </td>
+                          <td className="positions-col-estimate">
                             {metrics.estimateNav == null
                               ? '--'
                               : (
-                                <>
+                                <span className="positions-combo">
                                   {formatMoney(metrics.estimateNav, language, 4)}
                                   <span className="positions-est-tag">{t('positions.estimateTag')}</span>
-                                </>
+                                  {metrics.estimateChangePct != null && (
+                                    <span className={toneClass(metrics.estimateChangePct)}>
+                                      {` ${formatSigned(metrics.estimateChangePct, language, 2, '%')}`}
+                                    </span>
+                                  )}
+                                </span>
                               )}
                           </td>
-                          <td>
+                          <td className="positions-col-estimate">
                             <span className={pillClass(metrics.estimatePnl) || undefined}>
                               {metrics.estimatePnl == null
                                 ? '--'
@@ -1730,25 +1811,19 @@ export default function Positions() {
                             </span>
                           </td>
                           <td>
-                            {metrics.marketValue == null
-                              ? '--'
-                              : `${prefix}${formatMoney(metrics.marketValue, language)}`}
+                            <div className="positions-combo">
+                              <span className={pillClass(metrics.pnl) || undefined}>
+                                {metrics.pnl == null
+                                  ? '--'
+                                  : formatSigned(metrics.pnl, language)}
+                              </span>
+                              {metrics.pnlRate != null && (
+                                <span className={pillClass(metrics.pnlRate) || undefined}>
+                                  {formatSigned(metrics.pnlRate * 100, language, 2, '%')}
+                                </span>
+                              )}
+                            </div>
                           </td>
-                          <td>
-                            <span className={pillClass(metrics.pnl) || undefined}>
-                              {metrics.pnl == null
-                                ? '--'
-                                : formatSigned(metrics.pnl, language)}
-                            </span>
-                          </td>
-                          <td>
-                            <span className={pillClass(metrics.pnlRate) || undefined}>
-                              {metrics.pnlRate == null
-                                ? '--'
-                                : formatSigned(metrics.pnlRate * 100, language, 2, '%')}
-                            </span>
-                          </td>
-                          <td className="positions-col-change">--</td>
                           <td>
                             <div className="positions-row-actions">
                               <button

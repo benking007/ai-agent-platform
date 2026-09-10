@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   computeHoldingMetrics,
   computeSummary,
+  computeTabSummary,
   deriveSavePayload,
   estimatedGoldMarketValue,
   impliedCostPrice,
@@ -37,28 +38,82 @@ describe('positionsCalc §9', () => {
     assert.equal(metrics.todayPnl, 2);
   });
 
-  it('values funds by latest NAV and excludes today pnl', () => {
+  it('values funds by latest NAV and exposes list today pnl', () => {
     const metrics = computeHoldingMetrics(
       { asset_type: 'fund', quantity: '10', cost_amount: '10', currency: 'CNY' },
       { price: '1.2', nav_date: '2026-09-09', change_pct: '1.2', prev_close: '1.18' },
     );
     assert.equal(metrics.quoted, true);
+    assert.equal(metrics.assetType, 'fund');
     assert.equal(metrics.marketValue, 12);
     assert.equal(metrics.pnl, 2);
-    assert.equal(metrics.todayPnl, null);
-    assert.equal(metrics.changePct, null);
+    assert.ok(Math.abs(metrics.todayPnl - 10 * (1.2 - 1.18)) < 1e-10);
+    assert.equal(metrics.changePct, 1.2);
     assert.equal(metrics.navDate, '2026-09-09');
     assert.equal(metrics.estimatePnl, null);
     assert.equal(metrics.estimateNav, null);
+    assert.equal(metrics.estimateChangePct, null);
   });
 
   it('computes fund estimate pnl from estimate_nav and prev_close', () => {
     const metrics = computeHoldingMetrics(
       { asset_type: 'fund', quantity: '10', cost_amount: '10', currency: 'CNY' },
-      { price: '1.2', nav_date: '2026-09-09', prev_close: '1.18', estimate_nav: '1.21' },
+      {
+        price: '1.2',
+        nav_date: '2026-09-09',
+        prev_close: '1.18',
+        estimate_nav: '1.21',
+        estimate_change_pct: '0.85',
+      },
     );
     assert.equal(metrics.estimateNav, 1.21);
+    assert.equal(metrics.estimateChangePct, 0.85);
     assert.ok(Math.abs(metrics.estimatePnl - 10 * (1.21 - 1.18)) < 1e-10);
+    assert.ok(Math.abs(metrics.todayPnl - 10 * (1.2 - 1.18)) < 1e-10);
+  });
+
+  it('uses cost nav as fund today pnl baseline when buy_date is today', () => {
+    const metrics = computeHoldingMetrics(
+      {
+        asset_type: 'fund',
+        quantity: '10',
+        cost_price: '1.0',
+        cost_amount: '10',
+        currency: 'CNY',
+        buy_date: ymdOffset(0),
+      },
+      { price: '1.2', prev_close: '1.18', change_pct: '1.2' },
+    );
+    assert.ok(Math.abs(metrics.todayPnl - 2) < 1e-10);
+    assert.ok(Math.abs(metrics.todayPnlRate - 0.2) < 1e-10);
+  });
+
+  it('uses prev nav as fund today pnl baseline when buy_date is yesterday', () => {
+    const metrics = computeHoldingMetrics(
+      {
+        asset_type: 'fund',
+        quantity: '10',
+        cost_price: '1.0',
+        cost_amount: '10',
+        currency: 'CNY',
+        buy_date: ymdOffset(-1),
+      },
+      { price: '1.2', prev_close: '1.18' },
+    );
+    assert.ok(Math.abs(metrics.todayPnl - 10 * (1.2 - 1.18)) < 1e-10);
+  });
+
+  it('returns null fund today pnl overnight when prev nav is missing', () => {
+    const metrics = computeHoldingMetrics(
+      {
+        asset_type: 'fund',
+        quantity: '10',
+        cost_amount: '10',
+        currency: 'CNY',
+        buy_date: ymdOffset(-1),
+      },
+      { price: '1.2', nav_date: '2026-09-09' },
+    );
     assert.equal(metrics.todayPnl, null);
   });
 
@@ -348,6 +403,47 @@ describe('positionsCalc §9', () => {
     const summary = computeSummary(rows, { USDCNY: '7', HKDCNY: '0.9' });
     assert.equal(summary.byCurrency.CNY, 1040 + 15);
     assert.equal(summary.todayPnlCny, 20);
+  });
+
+  it('keeps fund today pnl out of summary even when list today pnl is present', () => {
+    const fund = computeHoldingMetrics(
+      {
+        asset_type: 'fund',
+        quantity: '10',
+        cost_price: '1.0',
+        cost_amount: '10',
+        currency: 'CNY',
+        buy_date: ymdOffset(-1),
+      },
+      { price: '1.2', prev_close: '1.18' },
+    );
+    assert.ok(fund.todayPnl != null);
+    const summary = computeSummary([fund], { USDCNY: '7', HKDCNY: '0.9' });
+    assert.equal(summary.totalCny, 12);
+    assert.equal(summary.todayPnlCny, 0);
+  });
+
+  it('aggregates tab market value and holding return in CNY', () => {
+    const rows = [
+      computeHoldingMetrics(
+        { asset_type: 'stock', quantity: '1', cost_amount: '10', currency: 'CNY' },
+        { price: '12', prev_close: '11' },
+      ),
+      computeHoldingMetrics(
+        { asset_type: 'us', quantity: '2', cost_amount: '20', currency: 'USD' },
+        { price: '15', prev_close: '14' },
+      ),
+    ];
+    const summary = computeTabSummary(rows, { USDCNY: '7', HKDCNY: '0.9' });
+    assert.equal(summary.marketValueCny, 12 + 210);
+    assert.equal(summary.pnlCny, 2 + 70);
+    assert.ok(Math.abs(summary.pnlRate - 72 / 150) < 1e-10);
+    assert.equal(summary.fxMissing, false);
+
+    const missing = computeTabSummary(rows, { USDCNY: null, HKDCNY: null });
+    assert.equal(missing.fxMissing, true);
+    assert.equal(missing.marketValueCny, null);
+    assert.equal(missing.pnlCny, null);
   });
 
   it('derives gold payload with subtype and bank code', () => {

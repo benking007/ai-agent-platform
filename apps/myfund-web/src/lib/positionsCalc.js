@@ -1,7 +1,8 @@
 /**
  * 持仓计算（文档 §9）。
  * - 股票：市值/收益按行情；今日收益建仓当日用成本价、过夜后用昨收。
- * - 基金：按最新净值计入总资产与总持仓收益；今日收益/今日收益率不计入总览。
+ * - 基金：按最新净值计入总资产与总持仓收益；列表日收益 = 份额 × (最新净值 − 基准)
+ *   （建仓日基准=成本净值，过夜基准=昨净值），不计入总览今日收益。
  *   列表估算收益 = 份额 × (estimate_nav − prev_close)；缺任一端则为 null。
  * - 黄金：AU9999 / AU(T+D) 参考价计入总资产与今日收益（建仓日口径同股票）；prev_close 缺失则今日收益为 null。
  * 录入口径：股票/基金 市值+收益 → cost_amount；无数量 → 不反推成本价（列表展示 --）。
@@ -94,6 +95,7 @@ export function computeHoldingMetrics(holding, quote) {
   const isFund = assetType === 'fund';
   if (!valued) {
     return {
+      assetType,
       quoted: false,
       quantity,
       costAmount,
@@ -108,6 +110,7 @@ export function computeHoldingMetrics(holding, quote) {
       todayPnl: null,
       todayPnlRate: null,
       estimateNav: null,
+      estimateChangePct: null,
       estimatePnl: null,
       currency,
     };
@@ -116,6 +119,7 @@ export function computeHoldingMetrics(holding, quote) {
   const price = toNumber(quote?.price);
   const prevClose = toNumber(quote?.prev_close);
   const estimateNav = isFund ? toNumber(quote?.estimate_nav) : null;
+  const estimateChangePct = isFund ? toNumber(quote?.estimate_change_pct) : null;
   let changePct = toNumber(quote?.change_pct);
   if (!isFund && changePct == null && price != null && prevClose) {
     changePct = ((price - prevClose) / prevClose) * 100;
@@ -123,11 +127,11 @@ export function computeHoldingMetrics(holding, quote) {
   const marketValue = quantity != null && price != null ? quantity * price : null;
   const pnl = marketValue != null && costAmount != null ? marketValue - costAmount : null;
   const pnlRate = pnl != null && costAmount ? pnl / costAmount : null;
-  // 基金今日涨跌/今日收益固定不估；估算收益仅用于列表，不进总览今日收益。
-  // 股票今日收益/今日收益率：建仓当日基准=成本价，过夜基准=昨收；今日涨跌仍用昨收。
+  // 股票/黄金/基金列表日收益：建仓当日基准=成本价（基金=成本净值），过夜基准=昨收/昨净值。
+  // 基金日收益仅用于列表，不进总览今日收益；估算收益同样只进列表。
   let todayPnl = null;
   let todayPnlRate = null;
-  if (!isFund && quantity != null && price != null) {
+  if (quantity != null && price != null) {
     const baseline = todayPnlBaseline(holding, prevClose);
     if (baseline != null) {
       todayPnl = quantity * (price - baseline);
@@ -140,13 +144,14 @@ export function computeHoldingMetrics(holding, quote) {
       : null
   );
   return {
+    assetType,
     quoted: true,
     quantity,
     costAmount,
     costPrice,
     price,
     prevClose,
-    changePct: isFund ? null : changePct,
+    changePct,
     navDate: quote?.nav_date || null,
     marketValue,
     pnl,
@@ -154,6 +159,7 @@ export function computeHoldingMetrics(holding, quote) {
     todayPnl,
     todayPnlRate,
     estimateNav,
+    estimateChangePct,
     estimatePnl,
     currency,
   };
@@ -174,7 +180,7 @@ export function computeSummary(metricsList, fx) {
   let hasQuoted = false;
   let fxMissing = false;
 
-  // 基金计入总资产/总持仓收益；todayPnl 对基金恒为 null，故今日收益含股票与黄金。
+  // 基金计入总资产/总持仓收益；基金 todayPnl 只进列表，总览今日收益仅含股票与黄金。
   for (const metrics of metricsList || []) {
     if (!metrics?.quoted || metrics.marketValue == null) continue;
     hasQuoted = true;
@@ -188,7 +194,7 @@ export function computeSummary(metricsList, fx) {
     }
     if (metrics.costAmount != null) costCny += metrics.costAmount * rate;
     if (metrics.pnl != null) pnlCny += metrics.pnl * rate;
-    if (metrics.todayPnl != null) todayCny += metrics.todayPnl * rate;
+    if (metrics.todayPnl != null && metrics.assetType !== 'fund') todayCny += metrics.todayPnl * rate;
   }
 
   const totalCny = fxMissing
@@ -207,6 +213,44 @@ export function computeSummary(metricsList, fx) {
     fxMissing,
     fxNeeded: hasCurrency.USD || hasCurrency.HKD,
     hasQuoted,
+  };
+}
+
+/** Tab 内持仓聚合：市值合计、收益合计、收益合计/成本合计（统一折人民币）。 */
+export function computeTabSummary(metricsList, fx) {
+  let marketValueCny = 0;
+  let pnlCny = 0;
+  let costCny = 0;
+  let fxMissing = false;
+  let hasQuoted = false;
+
+  for (const metrics of metricsList || []) {
+    if (!metrics?.quoted || metrics.marketValue == null) continue;
+    hasQuoted = true;
+    const rate = fxRate(fx, normalizeCurrency(metrics.currency));
+    if (rate == null) {
+      fxMissing = true;
+      continue;
+    }
+    marketValueCny += metrics.marketValue * rate;
+    if (metrics.pnl != null) pnlCny += metrics.pnl * rate;
+    if (metrics.costAmount != null) costCny += metrics.costAmount * rate;
+  }
+
+  if (!hasQuoted || fxMissing) {
+    return {
+      marketValueCny: null,
+      pnlCny: null,
+      pnlRate: null,
+      fxMissing,
+    };
+  }
+
+  return {
+    marketValueCny,
+    pnlCny,
+    pnlRate: costCny ? pnlCny / costCny : null,
+    fxMissing: false,
   };
 }
 

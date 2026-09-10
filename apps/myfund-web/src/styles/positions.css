@@ -21,6 +21,9 @@
 
 .positions-metrics {
   grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.positions-ccy-grid {
   border-top: 1px solid var(--border);
 }
 
@@ -41,8 +44,7 @@
   font-size: 13px;
 }
 
-.positions-summary-item strong,
-.positions-summary-total strong {
+.positions-summary-item strong {
   color: var(--text-strong);
   font-size: 24px;
   font-variant-numeric: tabular-nums;
@@ -56,23 +58,9 @@
   color: var(--down);
 }
 
-.positions-summary-total {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px 22px;
-  border-top: 1px solid var(--border);
-}
-
-.positions-summary-total span {
-  display: block;
-  margin-bottom: 8px;
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
 .positions-fx-warn {
+  display: block;
+  padding: 0 22px 8px;
   color: var(--text-muted);
   font-size: 12px;
   font-style: normal;
@@ -90,6 +78,35 @@
   align-items: center;
   gap: 10px;
   margin-bottom: 18px;
+  border-bottom: none;
+}
+
+.positions-tab-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 28px;
+  padding: 14px 16px 8px;
+}
+
+.positions-tab-summary-item span {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.positions-tab-summary-item strong {
+  margin-left: 8px;
+  color: var(--text-strong);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.positions-tab-summary-item strong.is-up {
+  color: var(--up);
+}
+
+.positions-tab-summary-item strong.is-down {
+  color: var(--down);
 }
 
 .positions-tab {
@@ -141,7 +158,8 @@
   padding: 0 var(--gap);
 }
 
-.positions-gold-group:first-child .positions-gold-group-head {
+.positions-gold-group:first-child .positions-gold-group-head,
+.positions-tab-summary + .positions-gold-group .positions-gold-group-head {
   padding-top: var(--gap);
 }
 
@@ -170,6 +188,18 @@
   width: 100%;
   min-width: 1080px;
   border-collapse: collapse;
+}
+
+.positions-table-fund {
+  min-width: 1120px;
+}
+
+.positions-combo {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 4px;
+  line-height: 1.4;
 }
 
 .positions-table th {
@@ -471,8 +501,14 @@
   }
 
   .positions-col-change,
-  .positions-col-today {
+  .positions-col-today,
+  .positions-col-estimate {
     display: none;
+  }
+
+  .positions-tab-summary {
+    gap: 10px 16px;
+    padding: 12px 16px 6px;
   }
 
   .positions-add-button {
