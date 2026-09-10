@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -18,8 +19,15 @@ from pydantic import BaseModel
 
 from . import config
 from .auth import get_current_user
+from .background_tasks import spawn_background_task
 from .db import get_conn
-from .fund_estimate import bare_code, estimate, read_estimate_cache_many
+from .fund_estimate import (
+    bare_code,
+    estimate,
+    is_est_stale,
+    read_estimate_cache_many,
+    refresh_fund_row,
+)
 from .fund_nav import _fund_code, fetch_live_nav_snapshots
 from .llm import chat_completion
 from .model_routing import resolve_model_route
@@ -38,6 +46,8 @@ _FX_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
 _GOLD_QUOTE_TTL_SECONDS = 60
 _SGE_QUOTE_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
 _AUTD_QUOTE_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
+_ESTIMATE_REFRESH_INFLIGHT: set[str] = set()
+_ESTIMATE_REFRESH_LOCK = threading.Lock()
 _OCR_FAIL_DETAIL = "识别失败，请手工录入"
 _OCR_CURRENCIES = {"CNY", "USD", "HKD"}
 _IFUND_DEFAULT_BASE = "http://127.0.0.1:8003"
@@ -418,10 +428,37 @@ def _pack_fund_estimate(row: dict | None) -> dict:
     }
 
 
+def _spawn_holding_estimate_refresh(code: str, name: str = "") -> None:
+    """过期缓存的后台刷新；同一 code 进程内防重入。"""
+    key = bare_code(code) or str(code or "").strip()
+    if not key:
+        return
+    with _ESTIMATE_REFRESH_LOCK:
+        if key in _ESTIMATE_REFRESH_INFLIGHT:
+            return
+        _ESTIMATE_REFRESH_INFLIGHT.add(key)
+
+    async def _refresh() -> None:
+        try:
+            await refresh_fund_row(code, name=name)
+        except Exception as exc:  # noqa: BLE001 - 后台失败不影响持仓响应
+            logger.info("holding fund estimate refresh %s unavailable: %s", code, exc)
+        finally:
+            with _ESTIMATE_REFRESH_LOCK:
+                _ESTIMATE_REFRESH_INFLIGHT.discard(key)
+
+    try:
+        spawn_background_task(_refresh(), name=f"holding-estimate-refresh-{key}")
+    except Exception as exc:  # noqa: BLE001 - spawn 失败释放 in-flight
+        with _ESTIMATE_REFRESH_LOCK:
+            _ESTIMATE_REFRESH_INFLIGHT.discard(key)
+        logger.info("holding fund estimate refresh spawn %s skipped: %s", code, exc)
+
+
 async def _fetch_fund_estimates(
     codes: list[str], generate: bool = True
 ) -> dict[str, dict]:
-    """先读估算缓存；generate=True 时 miss 才串行 estimate，否则 miss 返回 null。"""
+    """SWR：新鲜缓存直接用；过期返回旧值并后台刷新；miss 同步估算并写缓存。"""
     out: dict[str, dict] = {}
     cleaned = [str(code or "").strip() for code in codes if str(code or "").strip()]
     if not cleaned:
@@ -445,12 +482,15 @@ async def _fetch_fund_estimates(
 
     for code in cleaned:
         row = _cached_row(code)
-        if row is None and generate:
-            try:
-                row = await estimate(code)
-            except Exception as exc:  # noqa: BLE001 - 单基金失败不挂整批
-                logger.info("holding fund estimate %s unavailable: %s", code, exc)
-                row = None
+        if row is None:
+            if generate:
+                try:
+                    row = await estimate(code, write_cache=True)
+                except Exception as exc:  # noqa: BLE001 - 单基金失败不挂整批
+                    logger.info("holding fund estimate %s unavailable: %s", code, exc)
+                    row = None
+        elif generate and is_est_stale(row.get("updated_at")):
+            _spawn_holding_estimate_refresh(code, name=str(row.get("name") or ""))
         out[code] = _pack_fund_estimate(row if isinstance(row, dict) else None)
     return out
 

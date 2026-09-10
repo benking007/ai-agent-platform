@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
@@ -74,6 +75,7 @@ class HoldingsTests(unittest.TestCase):
         holdings_module._FX_CACHE.update({"expires_at": 0.0, "value": None})
         holdings_module._SGE_QUOTE_CACHE.update({"expires_at": 0.0, "value": None})
         holdings_module._AUTD_QUOTE_CACHE.update({"expires_at": 0.0, "value": None})
+        holdings_module._ESTIMATE_REFRESH_INFLIGHT.clear()
 
     def _create(self, payload: dict, headers: dict[str, str] | None = None):
         return self.client.post(
@@ -691,8 +693,8 @@ class HoldingsTests(unittest.TestCase):
                 }
             }
 
-        async def boom_estimate(code):
-            estimate_calls.append(code)
+        async def boom_estimate(code, write_cache=False, **_kwargs):
+            estimate_calls.append({"code": code, "write_cache": write_cache})
             raise AssertionError("estimate() should not run when generate_estimates=0")
 
         with patch.object(
@@ -750,8 +752,8 @@ class HoldingsTests(unittest.TestCase):
         def empty_cache(codes):
             return {}
 
-        async def fake_estimate(code):
-            estimate_calls.append(code)
+        async def fake_estimate(code, write_cache=False, **_kwargs):
+            estimate_calls.append({"code": code, "write_cache": write_cache})
             return {
                 "est_nav": 1.33,
                 "est_change_pct": 1.2,
@@ -777,7 +779,13 @@ class HoldingsTests(unittest.TestCase):
 
         self.assertEqual(default_resp.status_code, 200, default_resp.text)
         self.assertEqual(explicit_resp.status_code, 200, explicit_resp.text)
-        self.assertEqual(estimate_calls, ["000001", "000001"])
+        self.assertEqual(
+            estimate_calls,
+            [
+                {"code": "000001", "write_cache": True},
+                {"code": "000001", "write_cache": True},
+            ],
+        )
         default_body = default_resp.json()["items"]
         explicit_body = explicit_resp.json()["items"]
         self.assertEqual(default_body["000001"]["estimate_nav"], "1.33")
@@ -1382,6 +1390,174 @@ class HoldingsTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(called, [])
         self.assertEqual(response.json()["items"][0]["symbol"], "000001")
+
+
+class HoldingEstimateSWRTests(unittest.TestCase):
+    def setUp(self):
+        holdings_module._ESTIMATE_REFRESH_INFLIGHT.clear()
+
+    def tearDown(self):
+        holdings_module._ESTIMATE_REFRESH_INFLIGHT.clear()
+
+    def test_miss_calls_estimate_with_write_cache(self):
+        estimate_calls = []
+
+        def empty_cache(codes):
+            return {}
+
+        async def fake_estimate(code, write_cache=False, **_kwargs):
+            estimate_calls.append({"code": code, "write_cache": write_cache})
+            return {
+                "est_nav": 1.11,
+                "est_change_pct": 0.5,
+                "est_time": "2026-09-10T10:00:00+08:00",
+            }
+
+        spawn_calls = []
+
+        def boom_spawn(*_args, **_kwargs):
+            spawn_calls.append(True)
+            raise AssertionError("miss path should not spawn background refresh")
+
+        with patch.object(
+            holdings_module, "read_estimate_cache_many", new=empty_cache
+        ), patch.object(
+            holdings_module, "estimate", new=fake_estimate
+        ), patch.object(
+            holdings_module, "_spawn_holding_estimate_refresh", new=boom_spawn
+        ):
+            result = asyncio.run(holdings_module._fetch_fund_estimates(["020406"]))
+
+        self.assertEqual(estimate_calls, [{"code": "020406", "write_cache": True}])
+        self.assertEqual(spawn_calls, [])
+        self.assertEqual(result["020406"]["est_nav"], "1.11")
+        self.assertEqual(result["020406"]["est_change_pct"], "0.5")
+
+    def test_stale_cache_returns_old_value_and_spawns_refresh(self):
+        spawn_calls = []
+        estimate_calls = []
+
+        def stale_cache(codes):
+            return {
+                "021363": {
+                    "est_nav": 2.22,
+                    "est_change_pct": -0.3,
+                    "est_time": "2026-09-09T10:00:00+08:00",
+                    "updated_at": "2020-01-01T00:00:00+00:00",
+                    "name": "过期基金",
+                }
+            }
+
+        async def boom_estimate(*_args, **_kwargs):
+            estimate_calls.append(True)
+            raise AssertionError("stale cache should not call estimate synchronously")
+
+        def fake_spawn(code, name=""):
+            spawn_calls.append({"code": code, "name": name})
+
+        with patch.object(
+            holdings_module, "read_estimate_cache_many", new=stale_cache
+        ), patch.object(
+            holdings_module, "estimate", new=boom_estimate
+        ), patch.object(
+            holdings_module, "_spawn_holding_estimate_refresh", new=fake_spawn
+        ):
+            result = asyncio.run(holdings_module._fetch_fund_estimates(["021363"]))
+
+        self.assertEqual(estimate_calls, [])
+        self.assertEqual(spawn_calls, [{"code": "021363", "name": "过期基金"}])
+        self.assertEqual(result["021363"]["est_nav"], "2.22")
+        self.assertEqual(result["021363"]["est_change_pct"], "-0.3")
+        self.assertEqual(result["021363"]["est_time"], "2026-09-09T10:00:00+08:00")
+
+    def test_fresh_cache_skips_refresh_and_estimate(self):
+        spawn_calls = []
+        estimate_calls = []
+
+        def fresh_cache(codes):
+            return {
+                "020406": {
+                    "est_nav": 3.33,
+                    "est_change_pct": 1.5,
+                    "est_time": "2026-09-10T10:05:00+08:00",
+                    "updated_at": "2099-01-01T00:00:00+00:00",
+                    "name": "新鲜基金",
+                }
+            }
+
+        async def boom_estimate(*_args, **_kwargs):
+            estimate_calls.append(True)
+            raise AssertionError("fresh cache should not call estimate")
+
+        def boom_spawn(*_args, **_kwargs):
+            spawn_calls.append(True)
+            raise AssertionError("fresh cache should not spawn refresh")
+
+        with patch.object(
+            holdings_module, "read_estimate_cache_many", new=fresh_cache
+        ), patch.object(
+            holdings_module, "estimate", new=boom_estimate
+        ), patch.object(
+            holdings_module, "_spawn_holding_estimate_refresh", new=boom_spawn
+        ):
+            result = asyncio.run(holdings_module._fetch_fund_estimates(["020406"]))
+
+        self.assertEqual(estimate_calls, [])
+        self.assertEqual(spawn_calls, [])
+        self.assertEqual(result["020406"]["est_nav"], "3.33")
+        self.assertEqual(result["020406"]["est_change_pct"], "1.5")
+        self.assertEqual(result["020406"]["est_time"], "2026-09-10T10:05:00+08:00")
+
+    def test_generate_false_returns_cache_without_refresh(self):
+        spawn_calls = []
+        estimate_calls = []
+
+        def stale_cache(codes):
+            return {
+                "020406": {
+                    "est_nav": 1.01,
+                    "est_change_pct": 0.1,
+                    "est_time": "2026-09-09T09:00:00+08:00",
+                    "updated_at": "2020-01-01T00:00:00+00:00",
+                }
+            }
+
+        async def boom_estimate(*_args, **_kwargs):
+            estimate_calls.append(True)
+            raise AssertionError("generate=False should not call estimate")
+
+        def boom_spawn(*_args, **_kwargs):
+            spawn_calls.append(True)
+            raise AssertionError("generate=False should not spawn refresh")
+
+        with patch.object(
+            holdings_module, "read_estimate_cache_many", new=stale_cache
+        ), patch.object(
+            holdings_module, "estimate", new=boom_estimate
+        ), patch.object(
+            holdings_module, "_spawn_holding_estimate_refresh", new=boom_spawn
+        ):
+            result = asyncio.run(
+                holdings_module._fetch_fund_estimates(["020406"], generate=False)
+            )
+
+        self.assertEqual(estimate_calls, [])
+        self.assertEqual(spawn_calls, [])
+        self.assertEqual(result["020406"]["est_nav"], "1.01")
+
+    def test_spawn_refresh_dedups_same_code(self):
+        spawned = []
+
+        def fake_spawn(coro, *, name):
+            spawned.append(name)
+            coro.close()
+
+        with patch.object(holdings_module, "spawn_background_task", new=fake_spawn):
+            holdings_module._spawn_holding_estimate_refresh("020406", name="a")
+            holdings_module._spawn_holding_estimate_refresh("020406", name="b")
+
+        self.assertEqual(spawned, ["holding-estimate-refresh-020406"])
+        self.assertIn("020406", holdings_module._ESTIMATE_REFRESH_INFLIGHT)
 
 
 if __name__ == "__main__":
