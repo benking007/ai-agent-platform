@@ -25,7 +25,7 @@
       "label": "金银综合分析",
       "guide": {
         "status": "guide",
-        "file": "GOLD_SILVER_ANALYSIS_GUIDE.md"
+        "file": "skills/gold-silver-analysis/SKILL.md"
       },
       "recognition": {
         "keywords": [

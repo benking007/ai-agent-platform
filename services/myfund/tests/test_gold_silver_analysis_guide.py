@@ -9,7 +9,7 @@ from app.asset_registry import AssetRegistry, get_asset_registry
 from app.guides_files import GUIDES_DIR, guide_report_contract, guide_report_modules
 
 ROOT = Path(__file__).resolve().parents[1]
-GUIDE_FILE = "GOLD_SILVER_ANALYSIS_GUIDE.md"
+GUIDE_FILE = "skills/gold-silver-analysis/SKILL.md"
 GUIDE_TYPE = "gold_silver_analysis"
 EXPECTED_MODULES = (
     ("A", "因子快照"),
@@ -73,6 +73,7 @@ class GoldSilverAnalysisGuideTests(unittest.TestCase):
     def test_guide_file_declares_fetch_list_and_placeholder_examples(self) -> None:
         text = _guide_text()
 
+        self.assertIn("name: gold-silver-analysis", text)
         self.assertIn("金银综合分析", text)
         self.assertIn("/api/v1/composite/gold-factors", text)
         self.assertIn("/api/v1/composite/silver-factors", text)

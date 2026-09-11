@@ -6,20 +6,20 @@
 
 ## 落地形态与理由
 
-独立 `asset_type=gold_silver_analysis`，guide 文件 `GOLD_SILVER_ANALYSIS_GUIDE.md`。
+独立 `asset_type=gold_silver_analysis`，单一事实源 `skills/gold-silver-analysis/SKILL.md`（技能目录可扫描 + 分析框架 `guide.file` 共用）。
 
 **为何独立类型而不是改 `gold`：**  
 registry 是「一资产类型一 guide」。`gold` 已绑定 `GOLD_ANALYSIS_GUIDE.md`（更完整的贵金属多模块研究）。本框架覆盖金银相对价值对冲 + 黄金/白银单边买卖视角 + 近 7 日边际补充；相对价值阈值与 `gold` 框架不同。改挂或写入 gold guide 会改变现有黄金问法行为。单边视角只用本清单已有数据，不另造阈值。
 
-**未走独立 agim SKILL.md：**  
-skill-creator 面向 `~/.agim/skills/` 包；本需求要求进入 myfund 的 asset registry + `guides_files` 解析链，才能被 `resolve_types` / `load_analysis_guide` 命中。
+**单一文件双通道：**  
+正文落在 `skills/gold-silver-analysis/SKILL.md`：技能管理页可扫描编辑，`asset_registry.guide.file` 指向同一文件，`load_analysis_guide` / `list_skills` / `read_skill` 共用。
 
 **触发词尽量专指：**  
 未把裸「金银比」「金银」登记为本类型关键词，避免抢走 gold 框架。裸「GSR」已去掉——它与 stock 美股代码规则 `\b[A-Z][A-Z0-9.-]{0,14}\b` 交叉，会误带 `stock`。显式短语「GSR收敛」「GSR对冲」「GSR-Convergence」仍命中本类型。「现在金价多少」「金银比现在多少」仍只命中 `gold`。含「金银」的专词（如「金银综合分析」「金银比收敛」）会同时命中 `gold`，本类型排在 gold 之前，故 `resolve_types` 首项为本 guide。
 
 ## Guide 路径与章节
 
-路径：`/root/workspace/ai-agent-platform/services/myfund/GOLD_SILVER_ANALYSIS_GUIDE.md`
+路径：`/root/workspace/ai-agent-platform/services/myfund/skills/gold-silver-analysis/SKILL.md`
 
 | 章节 | 作用 |
 |---|---|
@@ -49,7 +49,7 @@ Contract 模块：`A 因子快照` / `B 结论` / `C 操作框架` / `D 风险�
 
 ## 文件清单
 
-- `GOLD_SILVER_ANALYSIS_GUIDE.md`
+- `skills/gold-silver-analysis/SKILL.md`
 - `asset_registry.v1.json`（key/label/file/触发词同步）
 - `tests/test_asset_registry.py`
 - `tests/test_gold_silver_analysis_guide.py`

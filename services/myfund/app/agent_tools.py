@@ -137,7 +137,7 @@ from .fin_data_openapi import (
 from .fin_data_openapi import (
     load_openapi_spec as _fin_data_load_openapi_spec,
 )
-from .guides_files import GUIDES_DIR
+from .guides_files import resolve_guide_path
 from .memory import resolve_user_id, search_user_memory, upsert_user_memory
 from .proxy import (
     _proxy_get,
@@ -154,8 +154,8 @@ from .snapshot import (
     resolve_snapshot_path,
 )
 
-GUIDE_MAX_CHARS = 25000
-SKILL_BODY_MAX_CHARS = 20000
+GUIDE_MAX_CHARS = 40000
+SKILL_BODY_MAX_CHARS = 40000
 SKILL_LIST_CACHE_TTL = 300.0
 SKILL_DESC_CATALOG_MAX = 360
 # skills/ 为 /root/workspace/skills/fin-data-* 的副本（脱耦，不读工作区别目录）。
@@ -1951,16 +1951,15 @@ async def _h_hk_ggt(args: dict) -> str:
 
 
 async def _h_load_analysis_guide(args: dict) -> str:
-    """读分析框架全文。不受 compact_json 4000 上限约束，单独封顶 25000。"""
+    """读分析框架全文。不受 compact_json 4000 上限约束，单独封顶 40000。"""
     guide = _str(args, "guide").lower()
     registry = get_asset_registry()
     filename = registry.guide_registration(guide).get("file")
     if filename is None:
         allowed = "|".join(registry.guide_types)
         return _err(f"guide 必须是 {allowed}")
-    base = GUIDES_DIR.resolve()
-    path = (GUIDES_DIR / filename).resolve()
-    if path.parent != base or path.name != filename:
+    path = resolve_guide_path(filename)
+    if path is None:
         return _err("分析框架指南路径无效")
     try:
         content = path.read_text(encoding="utf-8")

@@ -303,6 +303,36 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         missing = await invoke_tool("load_analysis_guide", {})
         self.assertIn("guide 必须是", missing)
 
+    async def test_list_and_read_gold_silver_analysis_skill(self):
+        at.invalidate_skill_cache()
+        catalog = at.list_skill_catalog()
+        match = next(
+            (item for item in catalog if item["name"] == "gold-silver-analysis"),
+            None,
+        )
+        self.assertIsNotNone(match)
+        self.assertTrue(str(match["description"]).strip())
+        listed = json.loads(await invoke_tool("list_skills", {}))
+        listed_match = next(
+            (
+                item
+                for item in listed["skills"]
+                if item["name"] == "gold-silver-analysis"
+            ),
+            None,
+        )
+        self.assertIsNotNone(listed_match)
+        self.assertTrue(str(listed_match["description"]).strip())
+
+        text = await invoke_tool("read_skill", {"name": "gold-silver-analysis"})
+        expected = (ROOT / "skills" / "gold-silver-analysis" / "SKILL.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertTrue(text.startswith(expected[:80]))
+        self.assertIn("金银综合分析", text)
+        self.assertIn("## 2.5 表达规范", text)
+        self.assertLessEqual(len(text), at.SKILL_BODY_MAX_CHARS)
+
     async def test_bad_statement_type(self):
         text = await invoke_tool("fina_statement", {"symbol": "600519", "statement": "foo"})
         self.assertIn("参数错误", text)

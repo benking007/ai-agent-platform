@@ -21,9 +21,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from .analysis_guidance import resolve_analysis_guidance
 from .asset_registry import get_asset_registry
 from .guides_files import (
-    GUIDES_DIR,
     guide_report_contract_from_content,
     guide_report_modules_for_request_from_content,
+    resolve_guide_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -179,9 +179,8 @@ def _guide_path(guide_type: str) -> tuple[Path, str]:
     filename = registration.get("file")
     if filename is None:
         raise FileNotFoundError(f"guide type 未配置: {guide_type}")
-    base = GUIDES_DIR.resolve()
-    path = (GUIDES_DIR / filename).resolve()
-    if path.parent != base or path.name != filename:
+    path = resolve_guide_path(filename)
+    if path is None:
         raise OSError("分析框架指南路径无效")
     return path, str(filename)
 

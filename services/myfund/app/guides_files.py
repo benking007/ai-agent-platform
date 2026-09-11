@@ -33,7 +33,48 @@ _REQUEST_FOCUS_NOISE_RE = re.compile(
     re.IGNORECASE,
 )
 _REQUEST_FOCUS_SPLIT_RE = re.compile(r"[\s,，。；;、/|与和及的]+")
-GUIDE_CONTRACT_MAX_CHARS = 25_000
+GUIDE_CONTRACT_MAX_CHARS = 40_000
+
+
+def resolve_guide_path(filename: str) -> Path | None:
+    """Resolve a registry ``guide.file`` against ``GUIDES_DIR``.
+
+    Allowed shapes:
+    1. A single file directly under ``GUIDES_DIR`` (legacy root guides).
+    2. ``skills/<dir>/<file>`` that contains no ``..``, resolves inside
+       ``GUIDES_DIR/skills``, and exists as a regular file.
+    """
+
+    raw = str(filename or "").strip().replace("\\", "/")
+    if not raw:
+        return None
+    if raw.startswith(("/", "~")) or Path(raw).is_absolute():
+        return None
+    parts = raw.split("/")
+    if any(not part or part in {".", ".."} or ".." in part for part in parts):
+        return None
+    try:
+        base = GUIDES_DIR.resolve()
+        path = (GUIDES_DIR / raw).resolve()
+    except OSError:
+        return None
+    if not path.is_relative_to(base):
+        return None
+    if len(parts) == 1:
+        if path.parent != base or path.name != parts[0]:
+            return None
+        return path
+    if len(parts) == 3 and parts[0] == "skills":
+        try:
+            skills_root = (base / "skills").resolve()
+        except OSError:
+            return None
+        if not path.is_relative_to(skills_root):
+            return None
+        if not path.is_file():
+            return None
+        return path
+    return None
 
 
 def guide_report_contract(name: str) -> dict[str, object]:
@@ -56,9 +97,8 @@ def guide_report_contract(name: str) -> dict[str, object]:
             "reason": registration.get("reason") or "guide_type_not_configured",
             "modules": [],
         }
-    base = GUIDES_DIR.resolve()
-    path = (GUIDES_DIR / filename).resolve()
-    if path.parent != base or path.name != filename:
+    path = resolve_guide_path(filename)
+    if path is None:
         return {
             "guide_type": guide_type,
             "status": "generic_fallback",
@@ -237,10 +277,11 @@ def guide_report_modules_for_request(
     filename = get_asset_registry().guide_registration(name).get("file")
     if not filename:
         return modules
+    path = resolve_guide_path(filename)
+    if path is None:
+        return modules
     try:
-        content = (GUIDES_DIR / filename).read_text(encoding="utf-8")[
-            :GUIDE_CONTRACT_MAX_CHARS
-        ]
+        content = path.read_text(encoding="utf-8")[:GUIDE_CONTRACT_MAX_CHARS]
     except OSError:
         return modules
     return guide_report_modules_for_request_from_content(name, request_text, content)
@@ -257,9 +298,8 @@ def _path_for_name(name: str) -> Path:
     filename = get_asset_registry().guide_registration(name).get("file")
     if filename is None:
         raise HTTPException(status_code=404, detail="不支持的分析框架指南")
-    base = GUIDES_DIR.resolve()
-    path = (GUIDES_DIR / filename).resolve()
-    if path.parent != base or path.name != filename:
+    path = resolve_guide_path(filename)
+    if path is None:
         raise HTTPException(status_code=404, detail="分析框架指南路径无效")
     return path
 
@@ -315,16 +355,20 @@ def list_guides_files(_admin: AdminUser):
     return {"items": items}
 
 
+def _registry_filename(name: str, path: Path) -> str:
+    return get_asset_registry().guide_registration(name).get("file") or path.name
+
+
 @router.get("/{name}")
 def get_guides_file(name: str, _admin: AdminUser):
     path = _path_for_name(name)
-    filename = path.name
+    filename = _registry_filename(name, path)
     return {"name": name, "file": filename, "content": _read_content(path, filename)}
 
 
 @router.put("/{name}")
 def update_guides_file(name: str, body: GuideFileUpdate, _admin: AdminUser):
     path = _path_for_name(name)
-    filename = path.name
+    filename = _registry_filename(name, path)
     _write_file_atomically(path, body.content)
     return {"name": name, "file": filename, "content": body.content}

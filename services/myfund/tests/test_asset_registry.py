@@ -109,7 +109,7 @@ class AssetRegistryTests(unittest.TestCase):
                 "asset_type": "gold_silver_analysis",
                 "status": "guide",
                 "reason": "",
-                "file": "GOLD_SILVER_ANALYSIS_GUIDE.md",
+                "file": "skills/gold-silver-analysis/SKILL.md",
             },
         )
         self.assertEqual(

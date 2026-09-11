@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 
 from app.asset_registry import configured_guides
 from app.db import get_conn, init_db
+from app.guides_files import GUIDES_DIR, resolve_guide_path
 from app.main import app
 
 
@@ -54,7 +55,9 @@ class GuidesFilesApiTests(unittest.TestCase):
         for name, filename in configured_guides().items():
             content = f"# {name}\n\n核心结论：{name} 指南\n"
             cls.initial[name] = content
-            (cls.guides_dir / filename).write_text(content, encoding="utf-8")
+            dest = cls.guides_dir / filename
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
         cls.dir_patch = patch.object(guides_files, "GUIDES_DIR", cls.guides_dir)
         cls.dir_patch.start()
         cls.client = TestClient(app)
@@ -109,6 +112,20 @@ class GuidesFilesApiTests(unittest.TestCase):
         )
         self.assertEqual(invalid.status_code, 404)
 
+        nested = next(item for item in items if item["name"] == "gold_silver_analysis")
+        self.assertEqual(nested["file"], "skills/gold-silver-analysis/SKILL.md")
+        fetched_nested = self.client.get(
+            "/api/admin/guides-files/gold_silver_analysis",
+            headers=self.admin_headers,
+        )
+        self.assertEqual(fetched_nested.status_code, 200, fetched_nested.text)
+        self.assertEqual(
+            fetched_nested.json()["file"], "skills/gold-silver-analysis/SKILL.md"
+        )
+        self.assertEqual(
+            fetched_nested.json()["content"], self.initial["gold_silver_analysis"]
+        )
+
     def test_put_is_atomic_utf8_and_can_restore(self):
         updated = "# 更新后的基金框架\n\n核心结论：只测试原子写。\n"
         saved = self.client.put(
@@ -139,6 +156,38 @@ class GuidesFilesApiTests(unittest.TestCase):
         )
         self.assertEqual(invalid.status_code, 404)
         self.assertIn("指南", invalid.json()["detail"])
+
+
+class GuidePathWhitelistTests(unittest.TestCase):
+    def test_root_file_and_nested_skills_file_are_allowed(self):
+        root = resolve_guide_path("GOLD_ANALYSIS_GUIDE.md")
+        self.assertIsNotNone(root)
+        self.assertEqual(root, (GUIDES_DIR / "GOLD_ANALYSIS_GUIDE.md").resolve())
+        self.assertTrue(root.is_file())
+
+        nested = resolve_guide_path("skills/gold-silver-analysis/SKILL.md")
+        self.assertIsNotNone(nested)
+        self.assertEqual(
+            nested,
+            (GUIDES_DIR / "skills" / "gold-silver-analysis" / "SKILL.md").resolve(),
+        )
+        self.assertTrue(nested.is_file())
+        self.assertTrue(nested.is_relative_to((GUIDES_DIR / "skills").resolve()))
+
+    def test_nested_path_rejects_escape_and_unknown_shapes(self):
+        for filename in (
+            "skills/../GOLD_ANALYSIS_GUIDE.md",
+            "skills/foo/../../GOLD_ANALYSIS_GUIDE.md",
+            "skills/gold-silver-analysis/../../../etc/passwd",
+            "../GOLD_ANALYSIS_GUIDE.md",
+            "/etc/passwd",
+            "docs/gold-silver-analysis.md",
+            "skills/gold-silver-analysis/extra/SKILL.md",
+            "skills/does-not-exist/SKILL.md",
+            "skills/gold-silver-analysis",
+        ):
+            with self.subTest(filename=filename):
+                self.assertIsNone(resolve_guide_path(filename), filename)
 
 
 if __name__ == "__main__":
