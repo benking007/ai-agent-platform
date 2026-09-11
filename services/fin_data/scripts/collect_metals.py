@@ -29,15 +29,14 @@ from clients.tushare_client_pool import call
 from scripts.metals_store import (
     INSTRUMENTS,
     as_day,
+    build_warehouse_rows,
     connect,
-    digest,
     flow_rows,
     metadata,
     positions,
     spread_rows,
     store_holdings,
     upsert,
-    warehouse_flags,
 )
 from scripts.probe_global_metals_etf import (
     ISHARES,
@@ -200,33 +199,7 @@ class Collector:
 
     def warehouse(self, metal, start, end):
         raw = self.fetch("fut_wsr", start, end, 1000, symbol=metal, exchange="SHFE")
-        canonical = {
-            (r["trade_date"], r.get("vol"))
-            for r in raw
-            if r.get("warehouse") == "上期所指定交割金库"
-        }
-        rows = []
-        for r in raw:
-            name = r.get("warehouse")
-            if not name:
-                raise ValueError("Warehouse identity missing")
-            row = {
-                "source": "tushare.fut_wsr",
-                "trade_date": date.fromisoformat(r["trade_date"]),
-                "metal": metal,
-                "warehouse_id": digest(name),
-                "warehouse_name": name,
-                "metric": "warehouse_receipts",
-                "quantity": r.get("vol"),
-                "change_qty": r.get("vol_chg"),
-                "unit": "kg" if r.get("unit") == "千克" else r.get("unit"),
-            }
-            alias = (
-                metal == "AU"
-                and name == "上期所交割库"
-                and (r["trade_date"], r.get("vol")) in canonical
-            )
-            rows.append(metadata(row, r, warehouse_flags(name, duplicate_alias=alias)))
+        rows = build_warehouse_rows(raw, metal)
         upsert("metal_warehouse_daily", rows)
         return len(rows)
 

@@ -54,6 +54,38 @@ def warehouse_flags(name, *, duplicate_alias=False):
     return flags
 
 
+def build_warehouse_rows(raw, metal):
+    """Map fut_wsr rows to metal_warehouse_daily. Missing vols stay NULL."""
+    canonical = {
+        (r["trade_date"], r.get("vol"))
+        for r in raw
+        if r.get("warehouse") == "上期所指定交割金库"
+    }
+    rows = []
+    for r in raw:
+        name = r.get("warehouse")
+        if not name:
+            raise ValueError("Warehouse identity missing")
+        row = {
+            "source": "tushare.fut_wsr",
+            "trade_date": date.fromisoformat(as_day(r["trade_date"])),
+            "metal": metal,
+            "warehouse_id": digest(name),
+            "warehouse_name": name,
+            "metric": "warehouse_receipts",
+            "quantity": r.get("vol"),
+            "change_qty": r.get("vol_chg"),
+            "unit": "kg" if r.get("unit") == "千克" else r.get("unit"),
+        }
+        alias = (
+            metal == "AU"
+            and name == "上期所交割库"
+            and (r["trade_date"], r.get("vol")) in canonical
+        )
+        rows.append(metadata(row, r, warehouse_flags(name, duplicate_alias=alias)))
+    return rows
+
+
 def digest(value):
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode()
@@ -219,6 +251,45 @@ def upsert(table, rows):
         for start in range(0, len(rows), 400):
             changed += conn.executemany(
                 sql, [tuple(r[c] for c in cols) for r in rows[start : start + 400]]
+            ).rowcount
+        conn.commit()
+        return changed
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def insert_missing(table, rows):
+    """INSERT only rows whose primary key is absent. Never UPDATE existing."""
+    keys = TABLE_KEYS[table]
+    if not rows:
+        return 0
+    cols = list(rows[0])
+    assert all(set(r) == set(cols) for r in rows)
+    conn = connect()
+    try:
+        metals = sorted({r["metal"] for r in rows})
+        days = [r["trade_date"] for r in rows]
+        placeholders = ",".join(["%s"] * len(metals))
+        existing = conn.execute(
+            f"SELECT {','.join(f'`{k}`' for k in keys)} FROM `{table}` "
+            f"WHERE metal IN ({placeholders}) AND trade_date BETWEEN %s AND %s",
+            (*metals, min(days), max(days)),
+        ).fetchall()
+        have = {tuple(r[k] for k in keys) for r in existing}
+        fresh = [r for r in rows if tuple(r[k] for k in keys) not in have]
+        if not fresh:
+            return 0
+        sql = (
+            f"INSERT INTO `{table}` ({','.join(f'`{c}`' for c in cols)}) "
+            f"VALUES ({','.join(['%s'] * len(cols))})"
+        )
+        changed = 0
+        for start in range(0, len(fresh), 400):
+            changed += conn.executemany(
+                sql, [tuple(r[c] for c in cols) for r in fresh[start : start + 400]]
             ).rowcount
         conn.commit()
         return changed

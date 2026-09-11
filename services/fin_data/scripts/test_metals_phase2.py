@@ -19,7 +19,9 @@ sys.path.insert(0, str(ROOT))
 from core import gold_pm_db
 from scripts.collect_metals import Collector, windows
 from scripts.metals_store import (
+    build_warehouse_rows,
     flow_rows,
+    insert_missing,
     metadata,
     positions,
     store_holdings,
@@ -41,6 +43,75 @@ class MetalsTests(unittest.TestCase):
         self.assertEqual(
             warehouse_flags("中工美供应链"), ["registered_receipts_not_inventory"]
         )
+
+    def test_warehouse_rows_keep_nulls_and_mark_aggregates(self):
+        raw = [
+            {
+                "trade_date": "20140611",
+                "warehouse": "中储吴淞",
+                "vol": 136152,
+                "vol_chg": 1777,
+                "unit": "千克",
+            },
+            {
+                "trade_date": "20140611",
+                "warehouse": "合计",
+                "vol": None,
+                "vol_chg": None,
+                "unit": "千克",
+            },
+        ]
+        rows = build_warehouse_rows(raw, "AG")
+        self.assertEqual(rows[0]["trade_date"], date(2014, 6, 11))
+        self.assertEqual(rows[0]["unit"], "kg")
+        self.assertEqual(rows[0]["quantity"], 136152)
+        self.assertIsNone(rows[1]["quantity"])
+        self.assertIsNone(rows[1]["change_qty"])
+        self.assertIn(
+            "aggregate_do_not_sum_with_details",
+            json.loads(rows[1]["quality_flags"]),
+        )
+        with self.assertRaises(ValueError):
+            build_warehouse_rows([{"trade_date": "20140611", "vol": 1}], "AG")
+
+    def test_insert_missing_skips_existing_primary_keys(self):
+        fresh = {
+            "source": "tushare.fut_wsr",
+            "trade_date": date(2014, 6, 11),
+            "metal": "AG",
+            "warehouse_id": "abc",
+            "metric": "warehouse_receipts",
+            "quantity": 1,
+        }
+        existed = {
+            "source": "tushare.fut_wsr",
+            "trade_date": date(2024, 9, 2),
+            "metal": "AG",
+            "warehouse_id": "old",
+            "metric": "warehouse_receipts",
+            "quantity": 9,
+        }
+        existing = [
+            {
+                "source": "tushare.fut_wsr",
+                "trade_date": date(2024, 9, 2),
+                "metal": "AG",
+                "warehouse_id": "old",
+                "metric": "warehouse_receipts",
+            }
+        ]
+        conn = MagicMock()
+        conn.execute.return_value.fetchall.return_value = existing
+        conn.executemany.return_value.rowcount = 1
+        with patch("scripts.metals_store.connect", return_value=conn):
+            self.assertEqual(
+                insert_missing("metal_warehouse_daily", [existed, fresh]), 1
+            )
+        written = conn.executemany.call_args[0][1]
+        self.assertEqual(len(written), 1)
+        self.assertEqual(written[0][2], "AG")
+        self.assertEqual(written[0][3], "abc")
+        conn.commit.assert_called_once()
 
     def test_capped_response_splits_and_single_day_cap_fails(self):
         def frame(rows):

@@ -1,0 +1,1289 @@
+{
+  "observed_at_utc": "2026-09-11 08:54:05.116437",
+  "tables": {
+    "metal_futures_daily": {
+      "fields": 16,
+      "columns": [
+        {
+          "COLUMN_NAME": "source",
+          "COLUMN_TYPE": "varchar(64)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "trade_date",
+          "COLUMN_TYPE": "date",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "ts_code",
+          "COLUMN_TYPE": "varchar(24)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "contract_code",
+          "COLUMN_TYPE": "varchar(24)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "metal",
+          "COLUMN_TYPE": "char(2)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "open",
+          "COLUMN_TYPE": "decimal(20,6)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "high",
+          "COLUMN_TYPE": "decimal(20,6)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "low",
+          "COLUMN_TYPE": "decimal(20,6)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "close",
+          "COLUMN_TYPE": "decimal(20,6)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "settle",
+          "COLUMN_TYPE": "decimal(20,6)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "vol",
+          "COLUMN_TYPE": "bigint",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "oi",
+          "COLUMN_TYPE": "bigint",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "price_unit",
+          "COLUMN_TYPE": "varchar(16)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "observed_at",
+          "COLUMN_TYPE": "datetime(6)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "quality_flags",
+          "COLUMN_TYPE": "json",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "raw_hash",
+          "COLUMN_TYPE": "char(64)",
+          "IS_NULLABLE": "NO"
+        }
+      ],
+      "count": 1473,
+      "coverage": [
+        {
+          "source": "tushare.fut_daily",
+          "metal": "AG",
+          "n": 491,
+          "dates": 491,
+          "first_date": "2024-09-02",
+          "last_date": "2026-09-10"
+        },
+        {
+          "source": "tushare.fut_daily",
+          "metal": "AU",
+          "n": 491,
+          "dates": 491,
+          "first_date": "2024-09-02",
+          "last_date": "2026-09-10"
+        },
+        {
+          "source": "tushare.fut_daily",
+          "metal": "CU",
+          "n": 491,
+          "dates": 491,
+          "first_date": "2024-09-02",
+          "last_date": "2026-09-10"
+        }
+      ],
+      "latest3": [
+        {
+          "source": "tushare.fut_daily",
+          "trade_date": "2026-09-10",
+          "ts_code": "CU.SHF",
+          "contract_code": "CU2610.SHF",
+          "metal": "CU",
+          "open": "111150.000000",
+          "high": "112330.000000",
+          "low": "111080.000000",
+          "close": "112200.000000",
+          "settle": "111730.000000",
+          "vol": 112125,
+          "oi": 234113,
+          "price_unit": "CNY/t",
+          "observed_at": "2026-09-11 06:34:28.749530",
+          "quality_flags": "[\"continuous_main_unadjusted\"]",
+          "raw_hash": "7fe44e99954bceb136058d62858d0c284d7c9587d7a9e4d4218ee6cf6941f94f"
+        },
+        {
+          "source": "tushare.fut_daily",
+          "trade_date": "2026-09-10",
+          "ts_code": "AU.SHF",
+          "contract_code": "AU2610.SHF",
+          "metal": "AU",
+          "open": "952.120000",
+          "high": "959.600000",
+          "low": "947.580000",
+          "close": "957.180000",
+          "settle": "954.980000",
+          "vol": 274626,
+          "oi": 146470,
+          "price_unit": "CNY/g",
+          "observed_at": "2026-09-11 06:34:23.854281",
+          "quality_flags": "[\"continuous_main_unadjusted\"]",
+          "raw_hash": "c1ea4fd6ec5bdb1f35737c3b391891fdb5884220397ca4cd5ac5e264a26df8df"
+        },
+        {
+          "source": "tushare.fut_daily",
+          "trade_date": "2026-09-10",
+          "ts_code": "AG.SHF",
+          "contract_code": "AG2610.SHF",
+          "metal": "AG",
+          "open": "16155.000000",
+          "high": "16628.000000",
+          "low": "16154.000000",
+          "close": "16418.000000",
+          "settle": "16425.000000",
+          "vol": 630856,
+          "oi": 189315,
+          "price_unit": "CNY/kg",
+          "observed_at": "2026-09-11 06:34:26.959472",
+          "quality_flags": "[\"continuous_main_unadjusted\"]",
+          "raw_hash": "4213a31c354cf67e1451dbe968b0c3b5eed0c4f547faf9bba6834e5bd23e884b"
+        }
+      ],
+      "metadata_missing": 0
+    },
+    "metal_member_position": {
+      "fields": 16,
+      "columns": [
+        {
+          "COLUMN_NAME": "source",
+          "COLUMN_TYPE": "varchar(64)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "trade_date",
+          "COLUMN_TYPE": "date",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "contract_code",
+          "COLUMN_TYPE": "varchar(24)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "metal",
+          "COLUMN_TYPE": "char(2)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "broker",
+          "COLUMN_TYPE": "varchar(128)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "vol",
+          "COLUMN_TYPE": "bigint",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "long_hld",
+          "COLUMN_TYPE": "bigint",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "short_hld",
+          "COLUMN_TYPE": "bigint",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "long_chg",
+          "COLUMN_TYPE": "bigint",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "short_chg",
+          "COLUMN_TYPE": "bigint",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "long_rank",
+          "COLUMN_TYPE": "smallint",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "short_rank",
+          "COLUMN_TYPE": "smallint",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "aggregation_level",
+          "COLUMN_TYPE": "varchar(16)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "observed_at",
+          "COLUMN_TYPE": "datetime(6)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "quality_flags",
+          "COLUMN_TYPE": "json",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "raw_hash",
+          "COLUMN_TYPE": "char(64)",
+          "IS_NULLABLE": "NO"
+        }
+      ],
+      "count": 51792,
+      "coverage": [
+        {
+          "source": "tushare.fut_holding",
+          "metal": "AG",
+          "n": 16618,
+          "dates": 491,
+          "first_date": "2024-09-02",
+          "last_date": "2026-09-10"
+        },
+        {
+          "source": "tushare.fut_holding",
+          "metal": "AU",
+          "n": 18082,
+          "dates": 491,
+          "first_date": "2024-09-02",
+          "last_date": "2026-09-10"
+        },
+        {
+          "source": "tushare.fut_holding",
+          "metal": "CU",
+          "n": 17092,
+          "dates": 491,
+          "first_date": "2024-09-02",
+          "last_date": "2026-09-10"
+        }
+      ],
+      "latest3": [
+        {
+          "source": "tushare.fut_holding",
+          "trade_date": "2026-09-10",
+          "contract_code": "CU2610.SHF",
+          "metal": "CU",
+          "broker": "银河期货",
+          "vol": 6319,
+          "long_hld": 11952,
+          "short_hld": 5330,
+          "long_chg": 954,
+          "short_chg": 333,
+          "long_rank": 4,
+          "short_rank": 10,
+          "aggregation_level": "contract",
+          "observed_at": "2026-09-11 06:34:36.677108",
+          "quality_flags": "[]",
+          "raw_hash": "653f2196da6ec56b23bab940b99fc455cbabf9ca4b5a6dda965fedbf36e0aee6"
+        },
+        {
+          "source": "tushare.fut_holding",
+          "trade_date": "2026-09-10",
+          "contract_code": "CU2610.SHF",
+          "metal": "CU",
+          "broker": "铜冠金源",
+          "vol": null,
+          "long_hld": null,
+          "short_hld": 4380,
+          "long_chg": null,
+          "short_chg": -245,
+          "long_rank": null,
+          "short_rank": 15,
+          "aggregation_level": "contract",
+          "observed_at": "2026-09-11 06:34:36.677093",
+          "quality_flags": "[\"long_not_on_leaderboard\"]",
+          "raw_hash": "3c5b4233cf35b7435d374909fffa48b900114c5aa2f037867e07e45dc02fa70c"
+        },
+        {
+          "source": "tushare.fut_holding",
+          "trade_date": "2026-09-10",
+          "contract_code": "CU2610.SHF",
+          "metal": "CU",
+          "broker": "金瑞期货",
+          "vol": 7301,
+          "long_hld": 7368,
+          "short_hld": 17105,
+          "long_chg": 1129,
+          "short_chg": 544,
+          "long_rank": 6,
+          "short_rank": 2,
+          "aggregation_level": "contract",
+          "observed_at": "2026-09-11 06:34:36.677076",
+          "quality_flags": "[]",
+          "raw_hash": "f16028171aebbd23dbdf53e0c65885c3520b643e0bbf2e3adaa91b3c4333d69b"
+        }
+      ],
+      "metadata_missing": 0
+    },
+    "metal_warehouse_daily": {
+      "fields": 12,
+      "columns": [
+        {
+          "COLUMN_NAME": "source",
+          "COLUMN_TYPE": "varchar(64)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "trade_date",
+          "COLUMN_TYPE": "date",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "metal",
+          "COLUMN_TYPE": "char(2)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "warehouse_id",
+          "COLUMN_TYPE": "varchar(64)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "warehouse_name",
+          "COLUMN_TYPE": "varchar(128)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "metric",
+          "COLUMN_TYPE": "varchar(32)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "quantity",
+          "COLUMN_TYPE": "decimal(22,6)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "change_qty",
+          "COLUMN_TYPE": "decimal(22,6)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "unit",
+          "COLUMN_TYPE": "varchar(16)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "observed_at",
+          "COLUMN_TYPE": "datetime(6)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "quality_flags",
+          "COLUMN_TYPE": "json",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "raw_hash",
+          "COLUMN_TYPE": "char(64)",
+          "IS_NULLABLE": "NO"
+        }
+      ],
+      "count": 13159,
+      "coverage": [
+        {
+          "source": "tushare.fut_wsr",
+          "metal": "AG",
+          "n": 10182,
+          "dates": 2996,
+          "first_date": "2014-05-19",
+          "last_date": "2026-09-10"
+        },
+        {
+          "source": "tushare.fut_wsr",
+          "metal": "AU",
+          "n": 2977,
+          "dates": 2976,
+          "first_date": "2014-05-19",
+          "last_date": "2026-09-10"
+        }
+      ],
+      "latest3": [
+        {
+          "source": "tushare.fut_wsr",
+          "trade_date": "2026-09-10",
+          "metal": "AU",
+          "warehouse_id": "191fa2511595fd42fcdc6a79195d8798b14f65c5c2b057e67c943876ca915148",
+          "warehouse_name": "上期所指定交割金库",
+          "metric": "warehouse_receipts",
+          "quantity": "114843.000000",
+          "change_qty": "0.000000",
+          "unit": "kg",
+          "observed_at": "2026-09-11 06:34:37.464538",
+          "quality_flags": "[\"registered_receipts_not_inventory\"]",
+          "raw_hash": "3ab8f02c3857a14fd34f1f5822832c10e1c73c3edecf784ebe39ac14e628f146"
+        },
+        {
+          "source": "tushare.fut_wsr",
+          "trade_date": "2026-09-10",
+          "metal": "AG",
+          "warehouse_id": "cf06a9ceb632a5075243f02e05d9a2f0e7c1baa2a1792696908129ef244252c9",
+          "warehouse_name": "中储吴淞",
+          "metric": "warehouse_receipts",
+          "quantity": "137546.000000",
+          "change_qty": "0.000000",
+          "unit": "kg",
+          "observed_at": "2026-09-11 06:34:38.483901",
+          "quality_flags": "[\"registered_receipts_not_inventory\"]",
+          "raw_hash": "0760f592968e1916be107fb9d1bfec39110faacbc70e77b0245d2db2b77e0b79"
+        },
+        {
+          "source": "tushare.fut_wsr",
+          "trade_date": "2026-09-10",
+          "metal": "AG",
+          "warehouse_id": "b042f1305c704e8635c289b8c7280aff560d5225267aa078b9accfd52af0c9d4",
+          "warehouse_name": "中工美供应链",
+          "metric": "warehouse_receipts",
+          "quantity": "815027.000000",
+          "change_qty": "-1842.000000",
+          "unit": "kg",
+          "observed_at": "2026-09-11 06:34:38.483770",
+          "quality_flags": "[\"registered_receipts_not_inventory\"]",
+          "raw_hash": "17a439c69c024b76c6bab0d909b7c8dc164496154a0d06d0db0d67d89ba886ae"
+        }
+      ],
+      "metadata_missing": 0
+    },
+    "global_metal_etp_holdings": {
+      "fields": 16,
+      "columns": [
+        {
+          "COLUMN_NAME": "source",
+          "COLUMN_TYPE": "varchar(64)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "instrument_id",
+          "COLUMN_TYPE": "bigint",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "ticker",
+          "COLUMN_TYPE": "varchar(24)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "metal",
+          "COLUMN_TYPE": "char(2)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "as_of",
+          "COLUMN_TYPE": "date",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "frequency",
+          "COLUMN_TYPE": "varchar(8)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "tons",
+          "COLUMN_TYPE": "decimal(24,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "ounces",
+          "COLUMN_TYPE": "decimal(24,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "shares",
+          "COLUMN_TYPE": "decimal(24,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "nav_usd",
+          "COLUMN_TYPE": "decimal(26,6)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "nav_per_share",
+          "COLUMN_TYPE": "decimal(20,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "metal_price_usd_oz",
+          "COLUMN_TYPE": "decimal(20,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "revision",
+          "COLUMN_TYPE": "int",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "observed_at",
+          "COLUMN_TYPE": "datetime(6)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "quality_flags",
+          "COLUMN_TYPE": "json",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "raw_hash",
+          "COLUMN_TYPE": "char(64)",
+          "IS_NULLABLE": "NO"
+        }
+      ],
+      "count": 18123,
+      "coverage": [
+        {
+          "source": "ishares.fund_download",
+          "ticker": "IAU",
+          "n": 5443,
+          "dates": 5443,
+          "first_date": "2005-01-21",
+          "last_date": "2026-09-10"
+        },
+        {
+          "source": "ishares.fund_download",
+          "ticker": "SLV",
+          "n": 5132,
+          "dates": 5132,
+          "first_date": "2006-04-21",
+          "last_date": "2026-09-10"
+        },
+        {
+          "source": "spdr.historical_archive",
+          "ticker": "GLD",
+          "n": 5485,
+          "dates": 5485,
+          "first_date": "2004-11-18",
+          "last_date": "2026-09-10"
+        },
+        {
+          "source": "spdr.historical_archive",
+          "ticker": "GLDM",
+          "n": 2063,
+          "dates": 2063,
+          "first_date": "2018-06-26",
+          "last_date": "2026-09-10"
+        }
+      ],
+      "latest3": [
+        {
+          "source": "spdr.historical_archive",
+          "instrument_id": 2,
+          "ticker": "GLDM",
+          "metal": "AU",
+          "as_of": "2026-09-10",
+          "frequency": "daily",
+          "tons": "227.68000000",
+          "ounces": "7320021.24000000",
+          "shares": null,
+          "nav_usd": "31954311289.330000",
+          "nav_per_share": "86.35133400",
+          "metal_price_usd_oz": null,
+          "revision": 1,
+          "observed_at": "2026-09-11 06:34:45.946772",
+          "quality_flags": "[\"fund_level_us_listing\"]",
+          "raw_hash": "0f98694850e871e1e2cf7f2542a3492a35466eeb12a0c0b288b41ada8116fb0e"
+        },
+        {
+          "source": "spdr.historical_archive",
+          "instrument_id": 1,
+          "ticker": "GLD",
+          "metal": "AU",
+          "as_of": "2026-09-10",
+          "frequency": "daily",
+          "tons": "1050.28000000",
+          "ounces": "33767456.92000000",
+          "shares": null,
+          "nav_usd": "147393848783.450000",
+          "nav_per_share": "400.30920400",
+          "metal_price_usd_oz": null,
+          "revision": 1,
+          "observed_at": "2026-09-11 06:34:44.540034",
+          "quality_flags": "[\"fund_level_us_listing\"]",
+          "raw_hash": "741a18ab19c021982907a4905bf5ce205d7d82c417d8bedce898eb6a7de3b3da"
+        },
+        {
+          "source": "ishares.fund_download",
+          "instrument_id": 4,
+          "ticker": "SLV",
+          "metal": "AG",
+          "as_of": "2026-09-10",
+          "frequency": "daily",
+          "tons": "15316.88000000",
+          "ounces": "492449233.80000000",
+          "shares": "545050000.00000000",
+          "nav_usd": "32354354665.000000",
+          "nav_per_share": "59.36034200",
+          "metal_price_usd_oz": null,
+          "revision": 1,
+          "observed_at": "2026-09-11 06:35:28.145681",
+          "quality_flags": "[\"fund_level_us_listing\", \"physical_snapshot_only\"]",
+          "raw_hash": "98178a461b5affd26c2a04608c3ee8c4f189c79aea7b52d8982262cfce2bc605"
+        }
+      ],
+      "metadata_missing": 0
+    },
+    "global_metal_etp_flow": {
+      "fields": 18,
+      "columns": [
+        {
+          "COLUMN_NAME": "source",
+          "COLUMN_TYPE": "varchar(64)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "instrument_id",
+          "COLUMN_TYPE": "bigint",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "ticker",
+          "COLUMN_TYPE": "varchar(24)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "as_of",
+          "COLUMN_TYPE": "date",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "previous_as_of",
+          "COLUMN_TYPE": "date",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "method",
+          "COLUMN_TYPE": "varchar(32)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "delta_tons",
+          "COLUMN_TYPE": "decimal(24,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "delta_shares",
+          "COLUMN_TYPE": "decimal(24,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "flow_usd",
+          "COLUMN_TYPE": "decimal(26,6)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "split_factor",
+          "COLUMN_TYPE": "decimal(20,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "metal_price_usd_oz",
+          "COLUMN_TYPE": "decimal(20,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "nav_per_share",
+          "COLUMN_TYPE": "decimal(20,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "holdings_revision",
+          "COLUMN_TYPE": "int",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "previous_revision",
+          "COLUMN_TYPE": "int",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "is_estimate",
+          "COLUMN_TYPE": "tinyint(1)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "observed_at",
+          "COLUMN_TYPE": "datetime(6)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "quality_flags",
+          "COLUMN_TYPE": "json",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "raw_hash",
+          "COLUMN_TYPE": "char(64)",
+          "IS_NULLABLE": "NO"
+        }
+      ],
+      "count": 36246,
+      "coverage": [
+        {
+          "source": "ishares.fund_download",
+          "ticker": "IAU",
+          "n": 10886,
+          "dates": 5443,
+          "first_date": "2005-01-21",
+          "last_date": "2026-09-10"
+        },
+        {
+          "source": "ishares.fund_download",
+          "ticker": "SLV",
+          "n": 10264,
+          "dates": 5132,
+          "first_date": "2006-04-21",
+          "last_date": "2026-09-10"
+        },
+        {
+          "source": "spdr.historical_archive",
+          "ticker": "GLD",
+          "n": 10970,
+          "dates": 5485,
+          "first_date": "2004-11-18",
+          "last_date": "2026-09-10"
+        },
+        {
+          "source": "spdr.historical_archive",
+          "ticker": "GLDM",
+          "n": 4126,
+          "dates": 2063,
+          "first_date": "2018-06-26",
+          "last_date": "2026-09-10"
+        }
+      ],
+      "latest3": [
+        {
+          "source": "spdr.historical_archive",
+          "instrument_id": 2,
+          "ticker": "GLDM",
+          "as_of": "2026-09-10",
+          "previous_as_of": "2026-09-09",
+          "method": "tonnage_price_proxy",
+          "delta_tons": "1.22000000",
+          "delta_shares": null,
+          "flow_usd": "169478281.604840",
+          "split_factor": null,
+          "metal_price_usd_oz": "4320.79000000",
+          "nav_per_share": null,
+          "holdings_revision": 1,
+          "previous_revision": 1,
+          "is_estimate": 1,
+          "observed_at": "2026-09-11 06:35:31.983383",
+          "quality_flags": "[\"estimate_not_official_cash_flow\", \"asynchronous_date_match\"]",
+          "raw_hash": "6fa04281efae9f14ff97673c057792afd6f3006b987774e4b9119c63a775e703"
+        },
+        {
+          "source": "spdr.historical_archive",
+          "instrument_id": 2,
+          "ticker": "GLDM",
+          "as_of": "2026-09-10",
+          "previous_as_of": "2026-09-09",
+          "method": "shares_nav_proxy",
+          "delta_tons": null,
+          "delta_shares": null,
+          "flow_usd": null,
+          "split_factor": null,
+          "metal_price_usd_oz": null,
+          "nav_per_share": "86.35133400",
+          "holdings_revision": 1,
+          "previous_revision": 1,
+          "is_estimate": 1,
+          "observed_at": "2026-09-11 06:35:31.983403",
+          "quality_flags": "[\"estimate_not_official_cash_flow\", \"asynchronous_date_match\", \"missing_shares_or_nav\"]",
+          "raw_hash": "74eac757f9cef5a7734c283f7b8a01d61d5941aba15b0f3dd226f81902b81dc7"
+        },
+        {
+          "source": "spdr.historical_archive",
+          "instrument_id": 1,
+          "ticker": "GLD",
+          "as_of": "2026-09-10",
+          "previous_as_of": "2026-09-09",
+          "method": "tonnage_price_proxy",
+          "delta_tons": "-0.35000000",
+          "delta_shares": null,
+          "flow_usd": "-48620818.493192",
+          "split_factor": null,
+          "metal_price_usd_oz": "4320.79000000",
+          "nav_per_share": null,
+          "holdings_revision": 1,
+          "previous_revision": 1,
+          "is_estimate": 1,
+          "observed_at": "2026-09-11 06:35:31.922981",
+          "quality_flags": "[\"estimate_not_official_cash_flow\", \"asynchronous_date_match\"]",
+          "raw_hash": "30aca7c4ef1808958f2940f54448951f3852b05add165c4e386080a2522587c6"
+        }
+      ],
+      "metadata_missing": 0
+    },
+    "metal_import_spread": {
+      "fields": 20,
+      "columns": [
+        {
+          "COLUMN_NAME": "source",
+          "COLUMN_TYPE": "varchar(64)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "valuation_date",
+          "COLUMN_TYPE": "date",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "metal",
+          "COLUMN_TYPE": "char(2)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "benchmark",
+          "COLUMN_TYPE": "varchar(32)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "domestic_price",
+          "COLUMN_TYPE": "decimal(22,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "foreign_usd_oz",
+          "COLUMN_TYPE": "decimal(22,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "usdcny",
+          "COLUMN_TYPE": "decimal(22,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "cost",
+          "COLUMN_TYPE": "decimal(22,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "profit",
+          "COLUMN_TYPE": "decimal(22,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "profit_rate",
+          "COLUMN_TYPE": "decimal(22,8)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "vat_rate",
+          "COLUMN_TYPE": "decimal(6,4)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "fee",
+          "COLUMN_TYPE": "decimal(12,4)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "domestic_at",
+          "COLUMN_TYPE": "datetime(6)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "foreign_at",
+          "COLUMN_TYPE": "datetime(6)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "fx_at",
+          "COLUMN_TYPE": "datetime(6)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "fx_pair",
+          "COLUMN_TYPE": "varchar(12)",
+          "IS_NULLABLE": "YES"
+        },
+        {
+          "COLUMN_NAME": "method",
+          "COLUMN_TYPE": "varchar(32)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "observed_at",
+          "COLUMN_TYPE": "datetime(6)",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "quality_flags",
+          "COLUMN_TYPE": "json",
+          "IS_NULLABLE": "NO"
+        },
+        {
+          "COLUMN_NAME": "raw_hash",
+          "COLUMN_TYPE": "char(64)",
+          "IS_NULLABLE": "NO"
+        }
+      ],
+      "count": 982,
+      "coverage": [
+        {
+          "source": "derived.import_spread",
+          "metal": "AG",
+          "n": 491,
+          "dates": 491,
+          "first_date": "2024-09-02",
+          "last_date": "2026-09-10"
+        },
+        {
+          "source": "derived.import_spread",
+          "metal": "AU",
+          "n": 491,
+          "dates": 491,
+          "first_date": "2024-09-02",
+          "last_date": "2026-09-10"
+        }
+      ],
+      "latest3": [
+        {
+          "source": "derived.import_spread",
+          "valuation_date": "2026-09-10",
+          "metal": "AU",
+          "benchmark": "XAUUSD.FXCM",
+          "domestic_price": "957.18000000",
+          "foreign_usd_oz": "4320.79000000",
+          "usdcny": "6.70800000",
+          "cost": "933.85271558",
+          "profit": "23.32728442",
+          "profit_rate": "2.49796183",
+          "vat_rate": "0.0000",
+          "fee": "2.0000",
+          "domestic_at": null,
+          "foreign_at": null,
+          "fx_at": "2026-09-10 08:46:03",
+          "fx_pair": "USDCNY",
+          "method": "bid_close_tax_inclusive",
+          "observed_at": "2026-09-11 07:15:14.699583",
+          "quality_flags": "[\"asynchronous_date_match\"]",
+          "raw_hash": "d87d28736c7281cd903ae3003981948815be83f16b56892a64bd086bb8899299"
+        },
+        {
+          "source": "derived.import_spread",
+          "valuation_date": "2026-09-10",
+          "metal": "AG",
+          "benchmark": "XAGUSD.FXCM",
+          "domestic_price": "16418.00000000",
+          "foreign_usd_oz": "63.34600000",
+          "usdcny": "6.70800000",
+          "cost": "15737.67010124",
+          "profit": "680.32989876",
+          "profit_rate": "4.32293913",
+          "vat_rate": "0.1300",
+          "fee": "300.0000",
+          "domestic_at": null,
+          "foreign_at": null,
+          "fx_at": "2026-09-10 08:46:03",
+          "fx_pair": "USDCNY",
+          "method": "bid_close_tax_inclusive",
+          "observed_at": "2026-09-11 07:15:14.686586",
+          "quality_flags": "[\"asynchronous_date_match\"]",
+          "raw_hash": "7480f3a8210724d49f9e53d05096be3c0b7cccf0bf961d6485c289ff9cd34b20"
+        },
+        {
+          "source": "derived.import_spread",
+          "valuation_date": "2026-09-09",
+          "metal": "AU",
+          "benchmark": "XAUUSD.FXCM",
+          "domestic_price": "952.22000000",
+          "foreign_usd_oz": "4316.88000000",
+          "usdcny": "6.71010000",
+          "cost": "933.30091772",
+          "profit": "18.91908228",
+          "profit_rate": "2.02711493",
+          "vat_rate": "0.0000",
+          "fee": "2.0000",
+          "domestic_at": null,
+          "foreign_at": null,
+          "fx_at": "2026-09-09 08:46:15",
+          "fx_pair": "USDCNY",
+          "method": "bid_close_tax_inclusive",
+          "observed_at": "2026-09-11 07:15:14.699553",
+          "quality_flags": "[\"asynchronous_date_match\"]",
+          "raw_hash": "0f0f3ffcbfeef8270a535c555435bcd271a75c77da11ef4a81680029327b9d06"
+        }
+      ],
+      "metadata_missing": 0
+    }
+  },
+  "member_levels": [
+    {
+      "metal": "AG",
+      "aggregation_level": "contract",
+      "n": 15636,
+      "dates": 491
+    },
+    {
+      "metal": "AG",
+      "aggregation_level": "product",
+      "n": 982,
+      "dates": 491
+    },
+    {
+      "metal": "AU",
+      "aggregation_level": "contract",
+      "n": 17100,
+      "dates": 491
+    },
+    {
+      "metal": "AU",
+      "aggregation_level": "product",
+      "n": 982,
+      "dates": 491
+    },
+    {
+      "metal": "CU",
+      "aggregation_level": "contract",
+      "n": 16110,
+      "dates": 491
+    },
+    {
+      "metal": "CU",
+      "aggregation_level": "product",
+      "n": 982,
+      "dates": 491
+    }
+  ],
+  "warehouse_nonadditive": [
+    {
+      "metal": "AG",
+      "warehouse_name": "合计",
+      "n": 1423
+    },
+    {
+      "metal": "AG",
+      "warehouse_name": "总计",
+      "n": 2
+    },
+    {
+      "metal": "AU",
+      "warehouse_name": "上期所交割库",
+      "n": 1
+    }
+  ],
+  "missing_member_dates": [],
+  "missing_warehouse_dates": [
+    {
+      "metal": "AU",
+      "trade_date": "2025-11-25"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2025-11-28"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2025-12-17"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2025-12-19"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-06"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-07"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-09"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-12"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-13"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-14"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-15"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-16"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-19"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-20"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-21"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-22"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-23"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-26"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-27"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-30"
+    },
+    {
+      "metal": "AG",
+      "trade_date": "2026-07-21"
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-07-21"
+    }
+  ],
+  "missing_mapping": 0,
+  "flow_coverage": [
+    {
+      "ticker": "GLD",
+      "method": "shares_nav_proxy",
+      "n": 5485,
+      "computed": "0",
+      "unavailable": "5485"
+    },
+    {
+      "ticker": "GLD",
+      "method": "tonnage_price_proxy",
+      "n": 5485,
+      "computed": "4595",
+      "unavailable": "890"
+    },
+    {
+      "ticker": "GLDM",
+      "method": "shares_nav_proxy",
+      "n": 2063,
+      "computed": "0",
+      "unavailable": "2063"
+    },
+    {
+      "ticker": "GLDM",
+      "method": "tonnage_price_proxy",
+      "n": 2063,
+      "computed": "1876",
+      "unavailable": "187"
+    },
+    {
+      "ticker": "IAU",
+      "method": "shares_nav_proxy",
+      "n": 5443,
+      "computed": "5439",
+      "unavailable": "4"
+    },
+    {
+      "ticker": "IAU",
+      "method": "tonnage_price_proxy",
+      "n": 5443,
+      "computed": "0",
+      "unavailable": "5443"
+    },
+    {
+      "ticker": "SLV",
+      "method": "shares_nav_proxy",
+      "n": 5132,
+      "computed": "5128",
+      "unavailable": "4"
+    },
+    {
+      "ticker": "SLV",
+      "method": "tonnage_price_proxy",
+      "n": 5132,
+      "computed": "0",
+      "unavailable": "5132"
+    }
+  ],
+  "split_quarantine": [],
+  "missing_gold_price_0904": [
+    {
+      "ticker": "GLD",
+      "as_of": "2026-09-04",
+      "delta_tons": "-1.42000000",
+      "metal_price_usd_oz": null,
+      "flow_usd": null,
+      "quality_flags": "[\"estimate_not_official_cash_flow\", \"asynchronous_date_match\", \"missing_metal_price\"]"
+    },
+    {
+      "ticker": "GLDM",
+      "as_of": "2026-09-04",
+      "delta_tons": "0.25000000",
+      "metal_price_usd_oz": null,
+      "flow_usd": null,
+      "quality_flags": "[\"estimate_not_official_cash_flow\", \"asynchronous_date_match\", \"missing_metal_price\"]"
+    }
+  ],
+  "legacy_slv_unchanged": [
+    {
+      "product": "SLV",
+      "trade_date": "2026-09-10",
+      "tons": "15339.36",
+      "change_tons": "0.00"
+    }
+  ],
+  "holdings_revisions": [
+    {
+      "ticker": "GLD",
+      "revision": 1,
+      "n": 5485
+    },
+    {
+      "ticker": "GLDM",
+      "revision": 1,
+      "n": 2063
+    },
+    {
+      "ticker": "IAU",
+      "revision": 1,
+      "n": 5443
+    },
+    {
+      "ticker": "SLV",
+      "revision": 1,
+      "n": 5132
+    }
+  ]
+}

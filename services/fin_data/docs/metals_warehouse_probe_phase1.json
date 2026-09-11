@@ -1,0 +1,1132 @@
+[
+  {
+    "label": "ctrl_AG_20240902",
+    "params": {
+      "trade_date": "20240902",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 5,
+    "elapsed_ms": 685,
+    "first_date": "20240902",
+    "last_date": "20240902",
+    "n_dates": 1,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "中工美供应链",
+      "合计",
+      "外运华东虹桥",
+      "深圳威豹"
+    ],
+    "n_warehouses": 5,
+    "sample": {
+      "trade_date": "20240902",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 122158,
+      "vol": 122158,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "ctrl_AU_20240902",
+    "params": {
+      "trade_date": "20240902",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 1,
+    "elapsed_ms": 341,
+    "first_date": "20240902",
+    "last_date": "20240902",
+    "n_dates": 1,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20240902",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 11781,
+      "vol": 11781,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "ctrl_ZN_20181113",
+    "params": {
+      "trade_date": "20181113",
+      "symbol": "ZN"
+    },
+    "ok": true,
+    "rows": 22,
+    "elapsed_ms": 132,
+    "first_date": "20181113",
+    "last_date": "20181113",
+    "n_dates": 1,
+    "symbols": [
+      "ZN"
+    ],
+    "warehouses": [
+      "上海裕强",
+      "上港物流",
+      "上港物流苏州",
+      "中储吴淞",
+      "中储大场",
+      "中储晟世",
+      "中金圣源",
+      "全胜物流",
+      "南储仓储",
+      "同盛松江",
+      "国储837处",
+      "国储天威"
+    ],
+    "n_warehouses": 22,
+    "sample": {
+      "trade_date": "20181113",
+      "symbol": "ZN",
+      "fut_name": "锌",
+      "warehouse": "上海裕强",
+      "pre_vol": 4960,
+      "vol": 4960,
+      "vol_chg": 0,
+      "unit": "吨"
+    }
+  },
+  {
+    "label": "AG_day_20140611_SHFE",
+    "params": {
+      "trade_date": "20140611",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 2,
+    "elapsed_ms": 1169,
+    "first_date": "20140611",
+    "last_date": "20140611",
+    "n_dates": 1,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "外运华东虹桥"
+    ],
+    "n_warehouses": 2,
+    "sample": {
+      "trade_date": "20140611",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 134375,
+      "vol": 136152,
+      "vol_chg": 1777,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_day_20160615_SHFE",
+    "params": {
+      "trade_date": "20160615",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 2,
+    "elapsed_ms": 181,
+    "first_date": "20160615",
+    "last_date": "20160615",
+    "n_dates": 1,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "外运华东虹桥"
+    ],
+    "n_warehouses": 2,
+    "sample": {
+      "trade_date": "20160615",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 875131,
+      "vol": 855138,
+      "vol_chg": -19993,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_day_20180613_SHFE",
+    "params": {
+      "trade_date": "20180613",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 2,
+    "elapsed_ms": 121,
+    "first_date": "20180613",
+    "last_date": "20180613",
+    "n_dates": 1,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "外运华东虹桥"
+    ],
+    "n_warehouses": 2,
+    "sample": {
+      "trade_date": "20180613",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 342902,
+      "vol": 341449,
+      "vol_chg": -1453,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_day_20181113_SHFE",
+    "params": {
+      "trade_date": "20181113",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 2,
+    "elapsed_ms": 379,
+    "first_date": "20181113",
+    "last_date": "20181113",
+    "n_dates": 1,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "外运华东虹桥"
+    ],
+    "n_warehouses": 2,
+    "sample": {
+      "trade_date": "20181113",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 303888,
+      "vol": 303616,
+      "vol_chg": -272,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_day_20200610_SHFE",
+    "params": {
+      "trade_date": "20200610",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 4,
+    "elapsed_ms": 135,
+    "first_date": "20200610",
+    "last_date": "20200610",
+    "n_dates": 1,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "合计",
+      "外运华东虹桥",
+      "深圳威豹"
+    ],
+    "n_warehouses": 4,
+    "sample": {
+      "trade_date": "20200610",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 887704.0,
+      "vol": 887704,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_day_20220615_SHFE",
+    "params": {
+      "trade_date": "20220615",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 5,
+    "elapsed_ms": 344,
+    "first_date": "20220615",
+    "last_date": "20220615",
+    "n_dates": 1,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "中工美供应链",
+      "合计",
+      "外运华东虹桥",
+      "深圳威豹"
+    ],
+    "n_warehouses": 5,
+    "sample": {
+      "trade_date": "20220615",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 453782.0,
+      "vol": 452757,
+      "vol_chg": -1025,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_day_20140611_SHFE",
+    "params": {
+      "trade_date": "20140611",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 1,
+    "elapsed_ms": 127,
+    "first_date": "20140611",
+    "last_date": "20140611",
+    "n_dates": 1,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20140611",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 1101,
+      "vol": 1101,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_day_20160615_SHFE",
+    "params": {
+      "trade_date": "20160615",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 1,
+    "elapsed_ms": 167,
+    "first_date": "20160615",
+    "last_date": "20160615",
+    "n_dates": 1,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20160615",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 2424,
+      "vol": 2424,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_day_20180613_SHFE",
+    "params": {
+      "trade_date": "20180613",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 1,
+    "elapsed_ms": 329,
+    "first_date": "20180613",
+    "last_date": "20180613",
+    "n_dates": 1,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20180613",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 2202,
+      "vol": 2208,
+      "vol_chg": 6,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_day_20181113_SHFE",
+    "params": {
+      "trade_date": "20181113",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 1,
+    "elapsed_ms": 118,
+    "first_date": "20181113",
+    "last_date": "20181113",
+    "n_dates": 1,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20181113",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 744,
+      "vol": 744,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_day_20200610_SHFE",
+    "params": {
+      "trade_date": "20200610",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 1,
+    "elapsed_ms": 335,
+    "first_date": "20200610",
+    "last_date": "20200610",
+    "n_dates": 1,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20200610",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 1995,
+      "vol": 1995,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_day_20220615_SHFE",
+    "params": {
+      "trade_date": "20220615",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 1,
+    "elapsed_ms": 118,
+    "first_date": "20220615",
+    "last_date": "20220615",
+    "n_dates": 1,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20220615",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 3579,
+      "vol": 3579,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_day_20140611_noex",
+    "params": {
+      "trade_date": "20140611",
+      "symbol": "AG"
+    },
+    "ok": true,
+    "rows": 2,
+    "elapsed_ms": 356,
+    "first_date": "20140611",
+    "last_date": "20140611",
+    "n_dates": 1,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "外运华东虹桥"
+    ],
+    "n_warehouses": 2,
+    "sample": {
+      "trade_date": "20140611",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 134375,
+      "vol": 136152,
+      "vol_chg": 1777,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_day_20160615_noex",
+    "params": {
+      "trade_date": "20160615",
+      "symbol": "AG"
+    },
+    "ok": true,
+    "rows": 2,
+    "elapsed_ms": 332,
+    "first_date": "20160615",
+    "last_date": "20160615",
+    "n_dates": 1,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "外运华东虹桥"
+    ],
+    "n_warehouses": 2,
+    "sample": {
+      "trade_date": "20160615",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 875131,
+      "vol": 855138,
+      "vol_chg": -19993,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_day_20180613_noex",
+    "params": {
+      "trade_date": "20180613",
+      "symbol": "AG"
+    },
+    "ok": true,
+    "rows": 2,
+    "elapsed_ms": 134,
+    "first_date": "20180613",
+    "last_date": "20180613",
+    "n_dates": 1,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "外运华东虹桥"
+    ],
+    "n_warehouses": 2,
+    "sample": {
+      "trade_date": "20180613",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 342902,
+      "vol": 341449,
+      "vol_chg": -1453,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_day_20200610_noex",
+    "params": {
+      "trade_date": "20200610",
+      "symbol": "AG"
+    },
+    "ok": true,
+    "rows": 4,
+    "elapsed_ms": 1195,
+    "first_date": "20200610",
+    "last_date": "20200610",
+    "n_dates": 1,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "合计",
+      "外运华东虹桥",
+      "深圳威豹"
+    ],
+    "n_warehouses": 4,
+    "sample": {
+      "trade_date": "20200610",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 887704.0,
+      "vol": 887704,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_day_20220615_noex",
+    "params": {
+      "trade_date": "20220615",
+      "symbol": "AG"
+    },
+    "ok": true,
+    "rows": 5,
+    "elapsed_ms": 131,
+    "first_date": "20220615",
+    "last_date": "20220615",
+    "n_dates": 1,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "中工美供应链",
+      "合计",
+      "外运华东虹桥",
+      "深圳威豹"
+    ],
+    "n_warehouses": 5,
+    "sample": {
+      "trade_date": "20220615",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 453782.0,
+      "vol": 452757,
+      "vol_chg": -1025,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_day_20140611_noex",
+    "params": {
+      "trade_date": "20140611",
+      "symbol": "AU"
+    },
+    "ok": true,
+    "rows": 1,
+    "elapsed_ms": 358,
+    "first_date": "20140611",
+    "last_date": "20140611",
+    "n_dates": 1,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20140611",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 1101,
+      "vol": 1101,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_day_20160615_noex",
+    "params": {
+      "trade_date": "20160615",
+      "symbol": "AU"
+    },
+    "ok": true,
+    "rows": 1,
+    "elapsed_ms": 1511,
+    "first_date": "20160615",
+    "last_date": "20160615",
+    "n_dates": 1,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20160615",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 2424,
+      "vol": 2424,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_day_20180613_noex",
+    "params": {
+      "trade_date": "20180613",
+      "symbol": "AU"
+    },
+    "ok": true,
+    "rows": 1,
+    "elapsed_ms": 122,
+    "first_date": "20180613",
+    "last_date": "20180613",
+    "n_dates": 1,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20180613",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 2202,
+      "vol": 2208,
+      "vol_chg": 6,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_day_20200610_noex",
+    "params": {
+      "trade_date": "20200610",
+      "symbol": "AU"
+    },
+    "ok": true,
+    "rows": 1,
+    "elapsed_ms": 137,
+    "first_date": "20200610",
+    "last_date": "20200610",
+    "n_dates": 1,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20200610",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 1995,
+      "vol": 1995,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_day_20220615_noex",
+    "params": {
+      "trade_date": "20220615",
+      "symbol": "AU"
+    },
+    "ok": true,
+    "rows": 1,
+    "elapsed_ms": 120,
+    "first_date": "20220615",
+    "last_date": "20220615",
+    "n_dates": 1,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20220615",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 3579,
+      "vol": 3579,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_win_2014_SHFE",
+    "params": {
+      "symbol": "AG",
+      "start_date": "20140609",
+      "end_date": "20140613",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 10,
+    "elapsed_ms": 135,
+    "first_date": "20140609",
+    "last_date": "20140613",
+    "n_dates": 5,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "外运华东虹桥"
+    ],
+    "n_warehouses": 2,
+    "sample": {
+      "trade_date": "20140613",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "外运华东虹桥",
+      "pre_vol": 91452,
+      "vol": 94834,
+      "vol_chg": 3382,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_win_2016_SHFE",
+    "params": {
+      "symbol": "AG",
+      "start_date": "20160613",
+      "end_date": "20160617",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 10,
+    "elapsed_ms": 363,
+    "first_date": "20160613",
+    "last_date": "20160617",
+    "n_dates": 5,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "外运华东虹桥"
+    ],
+    "n_warehouses": 2,
+    "sample": {
+      "trade_date": "20160617",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "外运华东虹桥",
+      "pre_vol": 1030189,
+      "vol": 1037183,
+      "vol_chg": 6994,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_win_2018_SHFE",
+    "params": {
+      "symbol": "AG",
+      "start_date": "20180611",
+      "end_date": "20180615",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 10,
+    "elapsed_ms": 335,
+    "first_date": "20180611",
+    "last_date": "20180615",
+    "n_dates": 5,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "外运华东虹桥"
+    ],
+    "n_warehouses": 2,
+    "sample": {
+      "trade_date": "20180615",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "外运华东虹桥",
+      "pre_vol": 1005798,
+      "vol": 1012332,
+      "vol_chg": 6534,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_win_2020_SHFE",
+    "params": {
+      "symbol": "AG",
+      "start_date": "20200608",
+      "end_date": "20200612",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 20,
+    "elapsed_ms": 132,
+    "first_date": "20200608",
+    "last_date": "20200612",
+    "n_dates": 5,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "合计",
+      "外运华东虹桥",
+      "深圳威豹"
+    ],
+    "n_warehouses": 4,
+    "sample": {
+      "trade_date": "20200612",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "深圳威豹",
+      "pre_vol": 2512.0,
+      "vol": 2512,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AG_win_2022_SHFE",
+    "params": {
+      "symbol": "AG",
+      "start_date": "20220613",
+      "end_date": "20220617",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 25,
+    "elapsed_ms": 591,
+    "first_date": "20220613",
+    "last_date": "20220617",
+    "n_dates": 5,
+    "symbols": [
+      "AG"
+    ],
+    "warehouses": [
+      "中储吴淞",
+      "中工美供应链",
+      "合计",
+      "外运华东虹桥",
+      "深圳威豹"
+    ],
+    "n_warehouses": 5,
+    "sample": {
+      "trade_date": "20220617",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "深圳威豹",
+      "pre_vol": 152770.0,
+      "vol": 152780,
+      "vol_chg": 10,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_win_2014_SHFE",
+    "params": {
+      "symbol": "AU",
+      "start_date": "20140609",
+      "end_date": "20140613",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 5,
+    "elapsed_ms": 355,
+    "first_date": "20140609",
+    "last_date": "20140613",
+    "n_dates": 5,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20140613",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 1476,
+      "vol": 2016,
+      "vol_chg": 540,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_win_2016_SHFE",
+    "params": {
+      "symbol": "AU",
+      "start_date": "20160613",
+      "end_date": "20160617",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 5,
+    "elapsed_ms": 138,
+    "first_date": "20160613",
+    "last_date": "20160617",
+    "n_dates": 5,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20160617",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 2424,
+      "vol": 2424,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_win_2018_SHFE",
+    "params": {
+      "symbol": "AU",
+      "start_date": "20180611",
+      "end_date": "20180615",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 5,
+    "elapsed_ms": 361,
+    "first_date": "20180611",
+    "last_date": "20180615",
+    "n_dates": 5,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20180615",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 2382,
+      "vol": 2382,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_win_2020_SHFE",
+    "params": {
+      "symbol": "AU",
+      "start_date": "20200608",
+      "end_date": "20200612",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 5,
+    "elapsed_ms": 356,
+    "first_date": "20200608",
+    "last_date": "20200612",
+    "n_dates": 5,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20200612",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 1995,
+      "vol": 1995,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "AU_win_2022_SHFE",
+    "params": {
+      "symbol": "AU",
+      "start_date": "20220613",
+      "end_date": "20220617",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 5,
+    "elapsed_ms": 167,
+    "first_date": "20220613",
+    "last_date": "20220617",
+    "n_dates": 5,
+    "symbols": [
+      "AU"
+    ],
+    "warehouses": [
+      "上期所交割库"
+    ],
+    "n_warehouses": 1,
+    "sample": {
+      "trade_date": "20220617",
+      "symbol": "AU",
+      "fut_name": "黄金",
+      "warehouse": "上期所交割库",
+      "pre_vol": 3579,
+      "vol": 3579,
+      "vol_chg": 0,
+      "unit": "千克"
+    }
+  }
+]

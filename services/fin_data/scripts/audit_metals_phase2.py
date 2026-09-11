@@ -24,7 +24,13 @@ def main():
         conn.execute("START TRANSACTION READ ONLY")
         for table in TABLE_KEYS:
             etf = table.startswith("global_")
-            day = "as_of" if etf else "trade_date"
+            day = (
+                "as_of"
+                if etf
+                else "valuation_date"
+                if table == "metal_import_spread"
+                else "trade_date"
+            )
             group = "ticker" if etf else "metal"
             columns = conn.execute(
                 "SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",

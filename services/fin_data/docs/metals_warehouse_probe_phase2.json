@@ -1,0 +1,471 @@
+[
+  {
+    "label": "AG_day_20120510",
+    "params": {
+      "trade_date": "20120510",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_day_20120615",
+    "params": {
+      "trade_date": "20120615",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_day_20130115",
+    "params": {
+      "trade_date": "20130115",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_day_20130612",
+    "params": {
+      "trade_date": "20130612",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_day_20131216",
+    "params": {
+      "trade_date": "20131216",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_day_20140102",
+    "params": {
+      "trade_date": "20140102",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_day_20140106",
+    "params": {
+      "trade_date": "20140106",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_day_20140303",
+    "params": {
+      "trade_date": "20140303",
+      "symbol": "AG",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_day_20120510",
+    "params": {
+      "trade_date": "20120510",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_day_20120615",
+    "params": {
+      "trade_date": "20120615",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_day_20130115",
+    "params": {
+      "trade_date": "20130115",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_day_20130612",
+    "params": {
+      "trade_date": "20130612",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_day_20131216",
+    "params": {
+      "trade_date": "20131216",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_day_20140102",
+    "params": {
+      "trade_date": "20140102",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_day_20140106",
+    "params": {
+      "trade_date": "20140106",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_day_20140303",
+    "params": {
+      "trade_date": "20140303",
+      "symbol": "AU",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_win_20120101_20120131",
+    "params": {
+      "symbol": "AG",
+      "start_date": "20120101",
+      "end_date": "20120131",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_win_20120501_20120531",
+    "params": {
+      "symbol": "AG",
+      "start_date": "20120501",
+      "end_date": "20120531",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_win_20120601_20120630",
+    "params": {
+      "symbol": "AG",
+      "start_date": "20120601",
+      "end_date": "20120630",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_win_20130101_20130131",
+    "params": {
+      "symbol": "AG",
+      "start_date": "20130101",
+      "end_date": "20130131",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_win_20130601_20130630",
+    "params": {
+      "symbol": "AG",
+      "start_date": "20130601",
+      "end_date": "20130630",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_win_20131201_20131231",
+    "params": {
+      "symbol": "AG",
+      "start_date": "20131201",
+      "end_date": "20131231",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_win_20140101_20140131",
+    "params": {
+      "symbol": "AG",
+      "start_date": "20140101",
+      "end_date": "20140131",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_win_20120101_20120131",
+    "params": {
+      "symbol": "AU",
+      "start_date": "20120101",
+      "end_date": "20120131",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_win_20120501_20120531",
+    "params": {
+      "symbol": "AU",
+      "start_date": "20120501",
+      "end_date": "20120531",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_win_20120601_20120630",
+    "params": {
+      "symbol": "AU",
+      "start_date": "20120601",
+      "end_date": "20120630",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_win_20130101_20130131",
+    "params": {
+      "symbol": "AU",
+      "start_date": "20130101",
+      "end_date": "20130131",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_win_20130601_20130630",
+    "params": {
+      "symbol": "AU",
+      "start_date": "20130601",
+      "end_date": "20130630",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_win_20131201_20131231",
+    "params": {
+      "symbol": "AU",
+      "start_date": "20131201",
+      "end_date": "20131231",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AU_win_20140101_20140131",
+    "params": {
+      "symbol": "AU",
+      "start_date": "20140101",
+      "end_date": "20140131",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_ex_SHF_20140611",
+    "params": {
+      "trade_date": "20140611",
+      "symbol": "AG",
+      "exchange": "SHF"
+    },
+    "ok": true,
+    "rows": 0
+  },
+  {
+    "label": "AG_lower_20140611",
+    "params": {
+      "trade_date": "20140611",
+      "symbol": "ag",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 2,
+    "first_date": "20140611",
+    "last_date": "20140611",
+    "n_dates": 1,
+    "warehouses": [
+      "中储吴淞",
+      "外运华东虹桥"
+    ],
+    "sample_keys": [
+      "fut_name",
+      "pre_vol",
+      "symbol",
+      "trade_date",
+      "unit",
+      "vol",
+      "vol_chg",
+      "warehouse"
+    ],
+    "sample": {
+      "trade_date": "20140611",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 134375,
+      "vol": 136152,
+      "vol_chg": 1777,
+      "unit": "千克"
+    }
+  },
+  {
+    "label": "nosym_20140611_SHFE",
+    "params": {
+      "trade_date": "20140611",
+      "exchange": "SHFE"
+    },
+    "ok": true,
+    "rows": 143,
+    "first_date": "20140611",
+    "last_date": "20140611",
+    "n_dates": 1,
+    "warehouses": [
+      "三峰石化",
+      "上期所交割库",
+      "上海裕强",
+      "上海长桥",
+      "上港物流",
+      "上港物流苏州",
+      "中储临港",
+      "中储临港(保税)",
+      "中储南京",
+      "中储南仓",
+      "中储吴淞",
+      "中储大场",
+      "中储无锡",
+      "中农吴泾",
+      "中化兴中",
+      "中化弘润",
+      "中油江苏",
+      "中油湛江",
+      "中油高富",
+      "中海沥青",
+      "中海泰州石化",
+      "中燃珠海",
+      "中远物流",
+      "中金圣源",
+      "云南储运",
+      "全程物流",
+      "八三O黄浦",
+      "南储仓储",
+      "南方南沙",
+      "南粤物流",
+      "同盛洋山(保税)",
+      "同盛芦潮",
+      "国储833处",
+      "国储837处",
+      "国储临港",
+      "国储外高桥",
+      "国储天威",
+      "外运华东张华浜",
+      "外运华东苏州",
+      "外运华东虹桥",
+      "天津全程",
+      "奥润特",
+      "宁波九龙仓",
+      "宝钢物流",
+      "富康石化",
+      "山东金石",
+      "广东晟世",
+      "广储830",
+      "康运宁波库",
+      "康运崇贤库",
+      "康运诸暨",
+      "恒泰沥青",
+      "惠龙港",
+      "新思科永桂",
+      "新越沥青",
+      "无锡国联",
+      "晟世小塘",
+      "晶通化轻",
+      "期晟万林",
+      "期晟公司",
+      "泰达保税仓",
+      "洋山石油",
+      "浙江康运",
+      "海口港",
+      "海洋仓储",
+      "爱思开宝盈",
+      "百联油库",
+      "碧辟南沙",
+      "裕强闵行",
+      "西基油库",
+      "金海宏业",
+      "金驹物流",
+      "青岛832",
+      "鱼珠物流"
+    ],
+    "sample_keys": [
+      "fut_name",
+      "pre_vol",
+      "symbol",
+      "trade_date",
+      "unit",
+      "vol",
+      "vol_chg",
+      "warehouse"
+    ],
+    "sample": {
+      "trade_date": "20140611",
+      "symbol": "AG",
+      "fut_name": "白银",
+      "warehouse": "中储吴淞",
+      "pre_vol": 134375,
+      "vol": 136152,
+      "vol_chg": 1777,
+      "unit": "千克"
+    }
+  }
+]
