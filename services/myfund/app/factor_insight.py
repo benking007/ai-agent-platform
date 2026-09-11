@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .factor_catalog import MAX_FACTORS_PER_INSIGHT, resolve_factor_requests
+from .factor_read_guide import attach_factor_read_guide
 
 FactorFetcher = Callable[[str, dict[str, Any]], Awaitable[Any]]
 _TZ_SH = timezone(timedelta(hours=8))
@@ -969,6 +970,7 @@ async def _build_one(
             "local_error": evidence.get("local_error"),
             "same_metric_not_same_method": True,
         }
+    attach_factor_read_guide(result, item, current=current, percentile=percentile)
     return result
 
 

@@ -86,6 +86,10 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ep["pct_rank_market"], 0.843852)
         self.assertEqual(ep["market_sample_size"], 5515)
         self.assertEqual(result["gaps"], [])
+        self.assertEqual(peg["readiness"], "active")
+        self.assertEqual(ep["readiness"], "active")
+        self.assertEqual(set(peg["read_guide"]), {"rule", "reading", "caveat"})
+        self.assertIn("分位", ep["read_guide"]["reading"])
 
     async def test_market_table_is_reduced_to_target_and_rules_are_applied(self):
         async def fetch(path, params):
@@ -240,6 +244,8 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(insight["source"], "unavailable")
         self.assertIn("LOCAL_NOT_CONNECTED", insight["flags"])
         self.assertIn("需 Tushare", result["gaps"][0]["reason"])
+        self.assertEqual(insight["readiness"], "unavailable")
+        self.assertIn("无法形成判读", insight["read_guide"]["reading"])
 
     async def test_local_kline_fallback_computes_factors_once_without_filling(self):
         factor_pro_calls = 0

@@ -727,6 +727,7 @@ def _partition_gold_clues(
 FACTOR_ONLY_REGULAR_SYSTEM_EXTRA = (
     "显式 #因子轻量查询：必须直接调用且仅调用 factor_insight；"
     "依据其结构化 current、pct_rank_market、as_of、note 和 signal 回答，"
+    "优先引用 readiness 与 read_guide，不得自行改写判读；"
     "不得改用 fin_data_query 拉取全市场长表，也不得扩展为深度研究。"
 )
 FACTOR_ONLY_GOLD_SYSTEM_EXTRA = (
@@ -734,11 +735,13 @@ FACTOR_ONLY_GOLD_SYSTEM_EXTRA = (
     f"查询 `{GOLD_FACTORS_PATH}`"
     '（可带 `params={"factor": "<key>"}`；也可不带参数取全量六因子），'
     "依据返回的 value/percentile/state/note/as_of 回答；"
+    "优先引用 readiness 与 read_guide，不得自行改写判读；"
     "不得编造 ts_code、不得走证券级点查工具、不得扩展为深度研究。"
 )
 FACTOR_ONLY_MIXED_SYSTEM_EXTRA = (
     "显式 #因子轻量查询：普通因子必须直接调用且仅对其调用 factor_insight；"
     "依据其结构化 current、pct_rank_market、as_of、note 和 signal 回答，"
+    "优先引用 readiness 与 read_guide，不得自行改写判读；"
     "不得用 fin_data_query 拉取全市场长表。"
     "显式 #因子轻量查询（市场级）：黄金因子必须直接调用且仅对其调用 "
     f"fin_data_query 查询 `{GOLD_FACTORS_PATH}`"
