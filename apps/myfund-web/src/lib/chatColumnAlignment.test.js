@@ -121,13 +121,14 @@ describe('chat column alignment contract', () => {
     assert.match(joined, /(?<!-webkit-)backdrop-filter:\s*blur\(10px\) saturate\(160%\)/);
   });
 
-  it('置顶悬浮容器 55% 毛玻璃', () => {
+  it('置顶悬浮容器不再叠加底色', () => {
     const blocks = declarationBlocks(desktop, '.msg-user.is-current');
     assert.ok(blocks.length >= 1, '.msg-user.is-current rule should exist');
     const joined = blocks.join('\n');
-    assert.match(joined, /color-mix\(in srgb, var\(--content-bg\) 55%, transparent\)/);
+    assert.match(joined, /background:\s*transparent/);
     assert.match(joined, /-webkit-backdrop-filter:\s*blur\(10px\) saturate\(160%\)/);
     assert.match(joined, /(?<!-webkit-)backdrop-filter:\s*blur\(10px\) saturate\(160%\)/);
+    assert.doesNotMatch(joined, /color-mix\(in srgb, var\(--content-bg\)/);
     assert.doesNotMatch(joined, /background:\s*var\(--content-bg\);/);
   });
 
@@ -138,6 +139,15 @@ describe('chat column alignment contract', () => {
     assert.ok(dockBg.length >= 1, '.command-bar-dock background should exist');
     assert.equal(cardBg.at(-1), dockBg.at(-1));
     assert.equal(cardBg.at(-1), 'color-mix(in srgb, var(--card-bg) 30%, transparent)');
+  });
+
+  // 容器已无底色，悬浮卡与输入卡均为单层 30% color-mix，等效不透明度 = 30%
+  it('悬浮卡与输入卡等效不透明度均为 30%', () => {
+    const cardBg = decls(desktop, '.msg-user-card', 'background');
+    const dockBg = decls(desktop, '.command-bar-dock', 'background');
+    assert.equal(cardBg.at(-1), dockBg.at(-1));
+    assert.equal(cardBg.at(-1), 'color-mix(in srgb, var(--card-bg) 30%, transparent)');
+    assert.equal(dockBg.at(-1), 'color-mix(in srgb, var(--card-bg) 30%, transparent)');
   });
 
   it('does not reintroduce a composer frost slab via ::before or ::after', () => {

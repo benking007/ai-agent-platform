@@ -1738,7 +1738,7 @@ html[data-theme='dark'] .logo-domain {
   position: sticky;
   top: var(--current-turn-sticky-top, 0);
   z-index: 5;
-  background: color-mix(in srgb, var(--content-bg) 55%, transparent);
+  background: transparent;
   -webkit-backdrop-filter: blur(10px) saturate(160%);
   backdrop-filter: blur(10px) saturate(160%);
   overflow-anchor: none;
