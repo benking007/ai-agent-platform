@@ -3,27 +3,13 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import AppShell from '../components/AppShell.jsx';
 import { guidesFilesApi, readCachedUser, userApi } from '../api/client.js';
+import { GUIDE_NAMES, normalizeItems } from '../lib/guidesAdmin.js';
 import { useTranslation } from '../lib/i18n.js';
 import '../styles/admin.css';
-
-const GUIDE_NAMES = ['fund', 'stock', 'gold', 'bond', 'macro'];
 
 function readStoredRole() {
   const user = readCachedUser();
   return user.role === 'admin' || user.role === 'user' ? user.role : null;
-}
-
-function normalizeItems(payload) {
-  if (!Array.isArray(payload?.items)) throw new Error('分析框架列表响应格式无效');
-  const byName = new Map(payload.items.map((item) => [item.name, item]));
-  return GUIDE_NAMES.map((name) => {
-    const item = byName.get(name) || {};
-    return {
-      name,
-      file: String(item.file || `${name.toUpperCase()}_ANALYSIS_GUIDE.md`),
-      bytes: Number(item.bytes) || 0,
-    };
-  });
 }
 
 function guideLabel(name, t) {
