@@ -108,7 +108,7 @@ describe('chat column alignment contract', () => {
     assert.ok(blocks.length >= 1, '.chat-composer::before rule should exist');
     const joined = blocks.join('\n');
     assert.match(joined, /width:\s*100vw/);
-    assert.match(joined, /color-mix\(in srgb, var\(--card-bg\) 58%, transparent\)/);
+    assert.match(joined, /color-mix\(in srgb, var\(--card-bg\) 45%, transparent\)/);
     assert.match(joined, /pointer-events:\s*none/);
     assert.match(joined, /-webkit-backdrop-filter:\s*blur\(22px\) saturate\(160%\)/);
     assert.match(joined, /(?<!-webkit-)backdrop-filter:\s*blur\(22px\) saturate\(160%\)/);

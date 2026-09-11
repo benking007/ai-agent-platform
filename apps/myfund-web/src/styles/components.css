@@ -1175,7 +1175,7 @@ html[data-theme='dark'] .logo-domain {
   transform: translateX(-50%);
   z-index: -1;
   pointer-events: none;
-  background: color-mix(in srgb, var(--card-bg) 58%, transparent);
+  background: color-mix(in srgb, var(--card-bg) 45%, transparent);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
   backdrop-filter: blur(22px) saturate(160%);
 }
