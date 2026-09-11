@@ -181,7 +181,7 @@ class FactorReadGuideTemplateTests(unittest.TestCase):
                 self.assertNotIn(
                     str(item["category"]),
                     CATEGORY_CLASS,
-                    "黄金类不应进入股票模板映射",
+                    "黄金/白银类不应进入股票模板映射",
                 )
                 continue
             category = str(item["category"])

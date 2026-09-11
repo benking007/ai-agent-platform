@@ -17,16 +17,20 @@ FACTOR_CATALOG_PATH = (
     Path(__file__).resolve().parent.parent / "data" / "factors" / "factor_catalog.json"
 )
 USAGE_PLAIN_PATH = FACTOR_CATALOG_PATH.with_name("usage_plain.json")
-CATALOG_SOURCES = ("tushare", "local", "pro", "event", "gold")
+CATALOG_SOURCES = ("tushare", "local", "pro", "event", "gold", "silver")
 FIN_DATA_CATALOG_FILES = {
     "tushare": "tushare_factor_catalog.json",
     "local": "local_factor_catalog.json",
     "pro": "pro_factor_catalog.json",
     "event": "event_factor_catalog.json",
     "gold": "gold_factor_catalog.json",
+    "silver": "silver_factor_catalog.json",
 }
 GOLD_CATALOG_SOURCE = "gold"
+SILVER_CATALOG_SOURCE = "silver"
+MARKET_CATALOG_SOURCES = (GOLD_CATALOG_SOURCE, SILVER_CATALOG_SOURCE)
 GOLD_FACTORS_PATH = "/api/v1/composite/gold-factors"
+SILVER_FACTORS_PATH = "/api/v1/composite/silver-factors"
 P0_FACTOR_COUNT = 12
 MAX_FACTORS_PER_INSIGHT = 6
 _REQUIRED_FIELDS = {
@@ -235,7 +239,7 @@ def validate_upstream_factor_keys(
 ) -> list[str]:
     """Return missing enabled keys for every requested source.
 
-    ``sources`` defaults to tushare/local/pro/event/gold. Callers that only have a
+    ``sources`` defaults to tushare/local/pro/event/gold/silver. Callers that only have a
     single-source upstream payload should pass ``sources`` explicitly.
     """
 
@@ -701,27 +705,49 @@ def _catalog_item_by_key(
     }
 
 
+def _clue_source(
+    clue: Mapping[str, Any],
+    *,
+    catalog: Iterable[dict[str, Any]] | None = None,
+    by_key: Mapping[str, dict[str, Any]] | None = None,
+) -> str:
+    lookup = by_key if by_key is not None else _catalog_item_by_key(catalog)
+    item = lookup.get(str(clue.get("factor_key") or "").casefold())
+    if item is None:
+        item = factor_lookup(
+            clue.get("factor_key") or clue.get("display_name"),
+            catalog=catalog,
+        )
+    return str((item or {}).get("source") or "").casefold()
+
+
+def _partition_market_clues(
+    clues: list[dict[str, str]],
+    *,
+    catalog: Iterable[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
+    by_key = _catalog_item_by_key(catalog)
+    gold: list[dict[str, str]] = []
+    silver: list[dict[str, str]] = []
+    regular: list[dict[str, str]] = []
+    for clue in clues:
+        source = _clue_source(clue, catalog=catalog, by_key=by_key)
+        if source == GOLD_CATALOG_SOURCE:
+            gold.append(clue)
+        elif source == SILVER_CATALOG_SOURCE:
+            silver.append(clue)
+        else:
+            regular.append(clue)
+    return gold, silver, regular
+
+
 def _partition_gold_clues(
     clues: list[dict[str, str]],
     *,
     catalog: Iterable[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-    by_key = _catalog_item_by_key(catalog)
-    gold: list[dict[str, str]] = []
-    regular: list[dict[str, str]] = []
-    for clue in clues:
-        item = by_key.get(str(clue.get("factor_key") or "").casefold())
-        if item is None:
-            item = factor_lookup(
-                clue.get("factor_key") or clue.get("display_name"),
-                catalog=catalog,
-            )
-        source = str((item or {}).get("source") or "").casefold()
-        if source == GOLD_CATALOG_SOURCE:
-            gold.append(clue)
-        else:
-            regular.append(clue)
-    return gold, regular
+    gold, silver, regular = _partition_market_clues(clues, catalog=catalog)
+    return gold, silver + regular
 
 
 FACTOR_ONLY_REGULAR_SYSTEM_EXTRA = (
@@ -750,6 +776,48 @@ FACTOR_ONLY_MIXED_SYSTEM_EXTRA = (
     "不得编造 ts_code、不得走证券级点查工具。"
     "以上均为轻量查询，不得扩展为深度研究。"
 )
+FACTOR_ONLY_SILVER_SYSTEM_EXTRA = (
+    "显式 #因子轻量查询（市场级）：必须直接调用且仅调用 fin_data_query "
+    f"查询 `{SILVER_FACTORS_PATH}`"
+    '（可带 `params={"factor": "<key>"}`；也可不带参数取全量银因子），'
+    "依据返回的 value/percentile/state/note/as_of 回答；"
+    "优先引用 readiness 与 read_guide，不得自行改写判读；"
+    "不得编造 ts_code、不得走证券级点查工具、不得扩展为深度研究。"
+)
+FACTOR_ONLY_MIXED_SILVER_SYSTEM_EXTRA = (
+    "显式 #因子轻量查询：普通因子必须直接调用且仅对其调用 factor_insight；"
+    "依据其结构化 current、pct_rank_market、as_of、note 和 signal 回答，"
+    "优先引用 readiness 与 read_guide，不得自行改写判读；"
+    "不得用 fin_data_query 拉取全市场长表。"
+    "显式 #因子轻量查询（市场级）：银因子必须直接调用且仅对其调用 "
+    f"fin_data_query 查询 `{SILVER_FACTORS_PATH}`"
+    '（可带 `params={"factor": "<key>"}`；也可不带参数取全量银因子），'
+    "依据返回的 value/percentile/state/note/as_of 回答；"
+    "不得编造 ts_code、不得走证券级点查工具。"
+    "以上均为轻量查询，不得扩展为深度研究。"
+)
+FACTOR_ONLY_MARKET_BOTH_SYSTEM_EXTRA = (
+    "显式 #因子轻量查询（市场级）：必须直接调用且仅调用 fin_data_query；"
+    f"黄金因子查询 `{GOLD_FACTORS_PATH}`，银因子查询 `{SILVER_FACTORS_PATH}`"
+    '（可带 `params={"factor": "<key>"}`），'
+    "依据返回的 value/percentile/state/note/as_of 回答；"
+    "优先引用 readiness 与 read_guide，不得自行改写判读；"
+    "不得编造 ts_code、不得走证券级点查工具、不得扩展为深度研究。"
+)
+FACTOR_ONLY_MIXED_BOTH_SYSTEM_EXTRA = (
+    "显式 #因子轻量查询：普通因子必须直接调用且仅对其调用 factor_insight；"
+    "依据其结构化 current、pct_rank_market、as_of、note 和 signal 回答，"
+    "优先引用 readiness 与 read_guide，不得自行改写判读；"
+    "不得用 fin_data_query 拉取全市场长表。"
+    "显式 #因子轻量查询（市场级）：黄金因子必须直接调用且仅对其调用 "
+    f"fin_data_query 查询 `{GOLD_FACTORS_PATH}`；"
+    "银因子必须直接调用且仅对其调用 "
+    f"fin_data_query 查询 `{SILVER_FACTORS_PATH}`"
+    '（可带 `params={"factor": "<key>"}`），'
+    "依据返回的 value/percentile/state/note/as_of 回答；"
+    "不得编造 ts_code、不得走证券级点查工具。"
+    "以上均为轻量查询，不得扩展为深度研究。"
+)
 
 
 def factor_only_plan(
@@ -761,9 +829,10 @@ def factor_only_plan(
 
     ``mentions`` is ``extract_factor_mentions()`` output (display_name / factor_key).
     Source classification uses the main catalogue (``factor_lookup`` / source field);
-    ``gold`` is market-level and cannot use security-level ``factor_insight``.
+    ``gold`` / ``silver`` are market-level and cannot use security-level
+    ``factor_insight``.
     """
-    gold_mentions, regular_mentions = _partition_gold_clues(
+    gold_mentions, silver_mentions, regular_mentions = _partition_market_clues(
         [
             {
                 "display_name": str(item.get("display_name") or ""),
@@ -774,15 +843,31 @@ def factor_only_plan(
         ],
         catalog=catalog,
     )
+    if gold_mentions and silver_mentions and regular_mentions:
+        return ["factor_insight", "fin_data_query"], FACTOR_ONLY_MIXED_BOTH_SYSTEM_EXTRA
     if gold_mentions and regular_mentions:
         return ["factor_insight", "fin_data_query"], FACTOR_ONLY_MIXED_SYSTEM_EXTRA
+    if silver_mentions and regular_mentions:
+        return (
+            ["factor_insight", "fin_data_query"],
+            FACTOR_ONLY_MIXED_SILVER_SYSTEM_EXTRA,
+        )
+    if gold_mentions and silver_mentions:
+        return ["fin_data_query"], FACTOR_ONLY_MARKET_BOTH_SYSTEM_EXTRA
     if gold_mentions:
         return ["fin_data_query"], FACTOR_ONLY_GOLD_SYSTEM_EXTRA
+    if silver_mentions:
+        return ["fin_data_query"], FACTOR_ONLY_SILVER_SYSTEM_EXTRA
     return ["factor_insight"], FACTOR_ONLY_REGULAR_SYSTEM_EXTRA
 
 
-def _format_gold_factor_hint(clues: list[dict[str, str]], *, explicit: bool) -> str:
-    """Market-level gold factors: never instruct factor_insight(ts_code, ...)."""
+def _format_market_factor_hint(
+    clues: list[dict[str, str]],
+    *,
+    explicit: bool,
+    path: str,
+) -> str:
+    """Market-level commodity factors: never instruct factor_insight(ts_code, ...)."""
 
     mapping = "、".join(
         f"{item['display_name']}→{item['factor_key']}" for item in clues
@@ -790,13 +875,11 @@ def _format_gold_factor_hint(clues: list[dict[str, str]], *, explicit: bool) -> 
     dimensions = "／".join(item["display_name"].lstrip("#") for item in clues)
     if len(clues) == 1:
         key = clues[0]["factor_key"]
-        query = (
-            f'fin_data_query(path="{GOLD_FACTORS_PATH}", params={{"factor":"{key}"}})'
-        )
+        query = f'fin_data_query(path="{path}", params={{"factor":"{key}"}})'
     else:
         keys = "、".join(item["factor_key"] for item in clues)
         query = (
-            f'fin_data_query(path="{GOLD_FACTORS_PATH}") 取全量，'
+            f'fin_data_query(path="{path}") 取全量，'
             f'或分别带 params={{"factor":"<key>"}} 单查（{keys}）'
         )
     if explicit:
@@ -811,6 +894,34 @@ def _format_gold_factor_hint(clues: list[dict[str, str]], *, explicit: bool) -> 
         f"禁止编造 ts_code，也不得走证券级点查工具。"
         f"请调用 {query} 取当前值/分位/状态。"
     )
+
+
+def _format_gold_factor_hint(clues: list[dict[str, str]], *, explicit: bool) -> str:
+    """Market-level gold factors: never instruct factor_insight(ts_code, ...)."""
+
+    return _format_market_factor_hint(clues, explicit=explicit, path=GOLD_FACTORS_PATH)
+
+
+def _format_silver_factor_hint(clues: list[dict[str, str]], *, explicit: bool) -> str:
+    """Market-level silver factors: never instruct factor_insight(ts_code, ...)."""
+
+    return _format_market_factor_hint(
+        clues, explicit=explicit, path=SILVER_FACTORS_PATH
+    )
+
+
+def _market_hint_parts(
+    gold_clues: list[dict[str, str]],
+    silver_clues: list[dict[str, str]],
+    *,
+    explicit: bool,
+) -> list[str]:
+    parts: list[str] = []
+    if gold_clues:
+        parts.append(_format_gold_factor_hint(gold_clues, explicit=explicit))
+    if silver_clues:
+        parts.append(_format_silver_factor_hint(silver_clues, explicit=explicit))
+    return parts
 
 
 def _format_regular_intent_hint(clues: list[dict[str, str]]) -> str:
@@ -869,35 +980,35 @@ def _build_factor_tool_hint(
         )
         if not screen_clues:
             return message
-        gold_clues, regular_clues = _partition_gold_clues(screen_clues)
+        gold_clues, silver_clues, regular_clues = _partition_market_clues(screen_clues)
         if not regular_clues:
             return _join_hint_parts(
-                message, [_format_gold_factor_hint(gold_clues, explicit=False)]
+                message,
+                _market_hint_parts(gold_clues, silver_clues, explicit=False),
             )
         residual = detect_residual_realtime_conditions(source_message, regular_clues)
         if residual:
             base = _format_mixed_screen_hint(message, regular_clues, residual)
         else:
             base = _format_factor_screen_hint(message, source_message, regular_clues)
-        if gold_clues:
-            return f"{base}\n{_format_gold_factor_hint(gold_clues, explicit=False)}"
+        market_parts = _market_hint_parts(gold_clues, silver_clues, explicit=False)
+        if market_parts:
+            return f"{base}\n" + "\n".join(market_parts)
         return base
     mentions = extract_factor_mentions(source_message)
     if mentions:
-        gold_clues, regular_clues = _partition_gold_clues(mentions)
+        gold_clues, silver_clues, regular_clues = _partition_market_clues(mentions)
         parts: list[str] = []
-        if gold_clues:
-            parts.append(_format_gold_factor_hint(gold_clues, explicit=True))
+        parts.extend(_market_hint_parts(gold_clues, silver_clues, explicit=True))
         if regular_clues:
             parts.append(_format_regular_mention_hint(source_message, regular_clues))
         return _join_hint_parts(message, parts)
     intents = detect_factor_intent(source_message)
     if not intents:
         return message
-    gold_clues, regular_clues = _partition_gold_clues(intents)
+    gold_clues, silver_clues, regular_clues = _partition_market_clues(intents)
     parts = []
-    if gold_clues:
-        parts.append(_format_gold_factor_hint(gold_clues, explicit=False))
+    parts.extend(_market_hint_parts(gold_clues, silver_clues, explicit=False))
     if regular_clues:
         parts.append(_format_regular_intent_hint(regular_clues))
     return _join_hint_parts(message, parts)

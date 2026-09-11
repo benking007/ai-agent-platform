@@ -1,7 +1,7 @@
 """Category-level readiness + read_guide for factor_insight (stock factors).
 
-Gold factors (source=gold) are served by fin-data and are skipped here.
-Unknown categories fall back to the generic template so every non-gold factor
+Gold / silver factors (source=gold|silver) are served by fin-data and skipped here.
+Unknown categories fall back to the generic template so every non-market factor
 gets a read_guide.
 """
 
@@ -16,6 +16,8 @@ READINESS_UNAVAILABLE = "unavailable"
 READ_GUIDE_KEYS = ("rule", "reading", "caveat")
 FIELD_MAX_CHARS = 60
 GOLD_SOURCE = "gold"
+SILVER_SOURCE = "silver"
+MARKET_SOURCES = frozenset({GOLD_SOURCE, SILVER_SOURCE})
 
 # Catalog category → template class (8 classes + generic fallback).
 CATEGORY_CLASS: dict[str, str] = {
@@ -108,7 +110,8 @@ def resolve_template_class(category: str) -> str:
 
 
 def is_gold_source(item: Mapping[str, Any] | None) -> bool:
-    return str((item or {}).get("source") or "").casefold() == GOLD_SOURCE
+    """True for market-level gold/silver factors served by fin-data."""
+    return str((item or {}).get("source") or "").casefold() in MARKET_SOURCES
 
 
 def is_event_factor(item: Mapping[str, Any] | None) -> bool:
@@ -230,7 +233,7 @@ def attach_factor_read_guide(
     current: float | None,
     percentile: float | None,
 ) -> dict[str, Any]:
-    """Mutate a factor_insight row. Gold source is skipped (fin-data owns it)."""
+    """Mutate a factor_insight row. Gold/silver sources are skipped (fin-data)."""
 
     if is_gold_source(item):
         return result

@@ -236,6 +236,90 @@ class FactorOnlyPlanTests(unittest.TestCase):
         self.assertIn("不得改用 fin_data_query 拉取全市场长表", extra)
         self.assertIn("不得扩展为深度研究", extra)
 
+    def test_all_silver_uses_fin_data_query(self):
+        mentions = extract_factor_mentions("#银因子 现在白银资金在进还是出？")
+        allowlist, extra = factor_only_plan(mentions)
+        self.assertEqual(
+            [item["factor_key"] for item in mentions], ["silver_etf_flow"]
+        )
+        self.assertEqual(allowlist, ["fin_data_query"])
+        self.assertIn("仅调用 fin_data_query", extra)
+        self.assertIn("/api/v1/composite/silver-factors", extra)
+        self.assertIn('params={"factor": "<key>"}', extra)
+        self.assertIn("value/percentile/state/note/as_of", extra)
+        self.assertIn("不得编造 ts_code", extra)
+        self.assertIn("不得走证券级点查工具", extra)
+        self.assertIn("不得扩展为深度研究", extra)
+        self.assertNotIn("factor_insight", extra)
+        self.assertNotIn("/api/v1/composite/gold-factors", extra)
+
+    def test_mixed_silver_and_regular_keeps_both_tools(self):
+        mentions = extract_factor_mentions("#银因子 #EP因子")
+        allowlist, extra = factor_only_plan(mentions)
+        self.assertEqual(
+            [item["factor_key"] for item in mentions],
+            ["silver_etf_flow", "earnings_to_price"],
+        )
+        self.assertEqual(allowlist, ["factor_insight", "fin_data_query"])
+        self.assertIn("普通因子必须直接调用且仅对其调用 factor_insight", extra)
+        self.assertIn("银因子必须直接调用且仅对其调用 fin_data_query", extra)
+        self.assertIn("/api/v1/composite/silver-factors", extra)
+        self.assertIn("轻量查询", extra)
+        self.assertIn("不得扩展为深度研究", extra)
+
+
+class SilverFactorHintTests(unittest.TestCase):
+    def test_silver_hashtag_is_market_level_not_factor_insight(self):
+        query = "#银因子"
+        self.assertEqual(
+            [item["factor_key"] for item in extract_factor_mentions(query)],
+            ["silver_etf_flow"],
+        )
+        hint = inject_factor_tool_hint(query)
+        self.assertIn("【#因子路由提示】", hint)
+        self.assertIn("市场级因子", hint)
+        self.assertIn("fin_data_query", hint)
+        self.assertIn("/api/v1/composite/silver-factors", hint)
+        self.assertIn('params={"factor":"silver_etf_flow"}', hint)
+        self.assertNotIn("factor_insight(ts_code", hint)
+        self.assertNotIn("/api/v1/composite/gold-factors", hint)
+
+    def test_silver_intent_is_market_level_not_factor_insight(self):
+        query = "SLV流量怎么样"
+        self.assertEqual(
+            [item["factor_key"] for item in detect_factor_intent(query)],
+            ["silver_etf_flow"],
+        )
+        hint = inject_factor_tool_hint(query)
+        self.assertIn("【因子建议】", hint)
+        self.assertIn("市场级因子", hint)
+        self.assertIn("silver_etf_flow", hint)
+        self.assertIn("fin_data_query", hint)
+        self.assertIn("/api/v1/composite/silver-factors", hint)
+        self.assertNotIn("factor_insight(ts_code", hint)
+
+    def test_mixed_silver_and_regular_factor_hints_coexist(self):
+        query = "#银因子 #EP因子 茅台怎么样"
+        mentions = extract_factor_mentions(query)
+        self.assertEqual(
+            [item["factor_key"] for item in mentions],
+            ["silver_etf_flow", "earnings_to_price"],
+        )
+        hint = inject_factor_tool_hint(query)
+        self.assertIn("市场级因子", hint)
+        self.assertIn("fin_data_query", hint)
+        self.assertIn("silver_etf_flow", hint)
+        self.assertIn("factor_insight(ts_code, factors=[earnings_to_price])", hint)
+
+    def test_silver_only_market_screen_does_not_use_factor_screen(self):
+        query = "哪些股票银因子最高"
+        hint = inject_factor_tool_hint(query)
+        self.assertIn("市场级因子", hint)
+        self.assertIn("fin_data_query", hint)
+        self.assertIn("/api/v1/composite/silver-factors", hint)
+        self.assertNotIn("factor_insight(ts_code", hint)
+        self.assertNotIn("factor_screen", hint)
+
 
 if __name__ == "__main__":
     unittest.main()

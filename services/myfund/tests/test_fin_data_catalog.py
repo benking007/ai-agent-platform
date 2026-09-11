@@ -61,8 +61,8 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         self.assertEqual(counts["raw_paths"], 90)
         self.assertEqual(counts["raw_get_paths"], 88)
         self.assertEqual(counts["raw_post_paths"], 2)
-        self.assertEqual(counts["query_source_paths"], 502)
-        self.assertEqual(counts["queryable_get_paths"], 417)
+        self.assertEqual(counts["query_source_paths"], 506)
+        self.assertEqual(counts["queryable_get_paths"], 421)
         self.assertEqual(counts["queryable_template_paths"], 11)
         self.assertEqual(counts["query_excluded_paths"], 85)
         self.assertEqual(counts["query_excluded_deprecated"], 20)
@@ -168,6 +168,20 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             "/api/v1/tushare/flow/hsgt/hold",
             {item["path"] for item in northbound["items"]},
         )
+
+    def test_data_index_search_recalls_metals_composite_endpoints(self):
+        expected = {
+            "金银铜期货": "/api/v1/composite/metals-futures",
+            "会员持仓 仓单": "/api/v1/composite/metals-futures",
+            "GLD 持仓": "/api/v1/composite/metals-etf-flow",
+            "GLDM IAU SLV": "/api/v1/composite/metals-etf-flow",
+            "内外盘含税价差": "/api/v1/composite/metals-import-spread",
+            "同日异步报价": "/api/v1/composite/metals-import-spread",
+        }
+        for query, path in expected.items():
+            payload = data_index_search_payload(query, limit=20)
+            self.assertTrue(payload["ok"], query)
+            self.assertIn(path, {item["path"] for item in payload["items"]}, query)
 
     def test_data_index_search_recalls_bond_domain_synonyms(self):
         expected = {
@@ -294,8 +308,8 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             baseline,
             generated_at="2026-09-03T00:00:00+08:00",
         )
-        self.assertEqual(old["counts"]["query_source_paths"], 501)
-        self.assertEqual(new["counts"]["query_source_paths"], 502)
+        self.assertEqual(old["counts"]["query_source_paths"], 505)
+        self.assertEqual(new["counts"]["query_source_paths"], 506)
         self.assertEqual(
             new["counts"]["queryable_get_paths"],
             old["counts"]["queryable_get_paths"] + 1,
@@ -524,7 +538,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         overview = json.loads(catalog_text())
         self.assertEqual(overview["coverage"]["tushare_calls"], 243)
         self.assertEqual(overview["coverage"]["paths"], 249)
-        self.assertEqual(overview["coverage"]["queryable_get"], 417)
+        self.assertEqual(overview["coverage"]["queryable_get"], 421)
         self.assertEqual(
             {item["name"] for item in overview["query_groups"]},
             QUERY_AUTOMATION_GROUPS,

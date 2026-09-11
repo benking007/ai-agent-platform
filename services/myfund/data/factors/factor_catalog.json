@@ -1994,5 +1994,23 @@
       "serving": "fin-data",
       "note": "由 fin-data /api/v1/composite/gold-factors 提供（?factor=<key> 单查）；市场级因子，无需证券代码。"
     }
+  },
+{
+    "display_name": "#银因子",
+    "factor_key": "silver_etf_flow",
+    "intent_keywords": ["银因子", "银ETF流量", "SLV流量", "白银流量"],
+    "description": "SLV 5日累计流量（份额×NAV 代理，T-1）及 250 日分位；分位>80偏高、<20偏低。伦敦银目标 5 日 IC=0.0511 t=3.42。吨数缺腿不填0。",
+    "source": "silver",
+    "sources": ["silver"],
+    "factor_type": "Commodity",
+    "category": "白银",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#银ETF流量", "银因子"],
+    "as_of_note": "18:16 metals 采集批次后可读（读时现算，不落表）",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "由 fin-data /api/v1/composite/silver-factors 提供（?factor=<key> 单查）；市场级因子，无需证券代码。"
+    }
   }
 ]

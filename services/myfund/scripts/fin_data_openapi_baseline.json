@@ -2667,6 +2667,126 @@
         "composite"
       ]
     },
+    "/api/v1/composite/metals-etf-flow": {
+      "description": "GLD/GLDM/IAU/SLV 持仓与 etf_flow 流量代理（吨数估值/份额×NAV，非官方净申购）。发行人 as_of 与金属价按名义日期对齐，同日异步报价。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "截止日期 YYYYMMDD / YYYY-MM-DD；默认最新",
+          "in": "query",
+          "name": "date",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": 60,
+          "description": "近 N 日流量，默认 60",
+          "in": "query",
+          "name": "days",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "description": "AU→GLD/GLDM/IAU，AG→SLV，CU 无对应 ETF；默认四只。metal=AU|AG|CU",
+          "in": "query",
+          "name": "metal",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "items[] 含 holdings/flow；alignment 标明同日异步报价，流量是估计代理不是官方净申购。",
+        "fields": [],
+        "shape": "json",
+        "source": "fin-data OpenAPI（通用回退）"
+      },
+      "summary": "Metals Etf Flow",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/metals-futures": {
+      "description": "金银铜期货主力日线+会员持仓+仓单；metal=AU|AG|CU。行情/持仓/仓单按各自来源日期，同日异步报价，不冒充同一时刻。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "截止日期 YYYYMMDD / YYYY-MM-DD；默认最新",
+          "in": "query",
+          "name": "date",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": 60,
+          "description": "近 N 个交易日，默认 60",
+          "in": "query",
+          "name": "days",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "description": "品种过滤 AU|AG|CU；默认三种",
+          "in": "query",
+          "name": "metal",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "items[] 含 daily/members/warehouse；alignment 标明行情/持仓/仓单不同步，同日异步报价。",
+        "fields": [],
+        "shape": "json",
+        "source": "fin-data OpenAPI（通用回退）"
+      },
+      "summary": "Metals Futures",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/metals-import-spread": {
+      "description": "金银内外盘含税进口价差（成本/盈亏/盈亏率）。同日异步报价：SHFE 收盘、FXCM GMT 日线、腾讯晨间 USD/CNY 只按名义日期对齐，非同步套利、不可直接无前视回测。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "截止日期 YYYYMMDD / YYYY-MM-DD；默认最新",
+          "in": "query",
+          "name": "date",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": 60,
+          "description": "近 N 日序列，默认 60",
+          "in": "query",
+          "name": "days",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "description": "品种过滤 AU|AG；CU 无进口价差。metal=AU|AG",
+          "in": "query",
+          "name": "metal",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "items[] 含 latest/series；alignment 为同日异步报价口径，不能当作同步可成交套利。",
+        "fields": [],
+        "shape": "json",
+        "source": "fin-data OpenAPI（通用回退）"
+      },
+      "summary": "Metals Import Spread",
+      "tags": [
+        "composite"
+      ]
+    },
     "/api/v1/composite/onepage": {
       "description": "Return the M1+M2 OnePage data contract for one A-share stock.",
       "methods": [
