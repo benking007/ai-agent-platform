@@ -288,6 +288,12 @@ async def fetch_52w(symbol: str, kind: str = "stock", *, rate_limit: bool = Fals
     return hi, lo
 
 
+_52W_DAILY_PATHS = {
+    "stock": "/api/v1/tushare/stock/quote/daily",
+    "hk": "/api/v1/tushare/hk/quote/daily",
+}
+
+
 async def _fetch_52w_uncached(symbol: str, kind: str) -> tuple[float | None, float | None]:
     end = date.today()
     start = end - timedelta(days=400)
@@ -315,30 +321,36 @@ async def _fetch_52w_uncached(symbol: str, kind: str) -> tuple[float | None, flo
         if not closes:
             return None, None
         return max(closes), min(closes)
+    if kind == "fund":
+        return await _fetch_52w_etf_daily(symbol, start, end)
+    path = _52W_DAILY_PATHS.get(kind)
+    if not path:
+        return None, None
+    market_hint = "HK" if kind == "hk" else "CN"
+    identity = resolve_asset_identity(symbol, market=market_hint, asset_kind="equity")
+    if not identity.resolved:
+        return None, None
+    ts_code = identity.output("ts_code")
+    if not ts_code:
+        return None, None
     try:
         data = await _proxy_get(
-            "/api/v1/xtick/kline-local",
+            path,
             {
-                "symbol": symbol,
-                "period": "1d",
-                "fq": 1,
-                "start_date": start.isoformat(),
-                "end_date": end.isoformat(),
+                "ts_code": ts_code,
+                "start_date": start.strftime("%Y%m%d"),
+                "end_date": end.strftime("%Y%m%d"),
                 "limit": 250,
             },
             timeout=15,
         )
     except Exception as exc:  # noqa: BLE001 - 上游失败不阻断实时价
-        logger.info("52w local daily skip %s: %s", symbol, exc)
-        data = {}
-    rows = data.get("rows") if isinstance(data, dict) else None
-    if isinstance(rows, list) and rows:
-        hi, lo = _extrema_hl(rows)
-        if hi is not None:
-            return hi, lo
-    if kind == "fund":
-        return await _fetch_52w_etf_daily(symbol, start, end)
-    return None, None
+        logger.info("52w tushare daily skip %s: %s", symbol, exc)
+        return None, None
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list) or not items:
+        return None, None
+    return _extrema_hl(items)
 
 
 def _row_from_quote(item: dict, quote: dict | None, high_52w, low_52w) -> dict:

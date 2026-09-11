@@ -100,10 +100,8 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
 
         quotes_mod._52W_CACHE.clear()
 
-    async def test_etf_daily_fallback_when_local_daily_empty(self):
+    async def test_fund_52w_uses_tushare_etf_daily(self):
         async def fake_get(path, params, timeout=15):
-            if path.endswith("/xtick/kline-local"):
-                return {"rows": []}
             if path.endswith("/tushare/etf/daily"):
                 self.assertEqual(params["ts_code"], "588200.SH")
                 return {
@@ -118,15 +116,35 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
             hi, lo = await fetch_52w("588200", "fund")
         self.assertEqual((hi, lo), (1.8, 1.0))
 
-    async def test_local_daily_rows_used_when_present(self):
+    async def test_stock_52w_uses_tushare_stock_daily(self):
         async def fake_get(path, params, timeout=15):
-            if path.endswith("/xtick/kline-local"):
-                return {"rows": [{"high": 2.0, "low": 1.5}]}
-            raise AssertionError("etf/daily should not be called")
+            if path.endswith("/tushare/stock/quote/daily"):
+                self.assertEqual(params["ts_code"], "600519.SH")
+                return {
+                    "items": [
+                        {"high": 2.0, "low": 1.5},
+                        {"high": 2.5, "low": 1.2},
+                    ]
+                }
+            raise AssertionError(path)
+
+        with patch("app.quotes._proxy_get", new=AsyncMock(side_effect=fake_get)) as mocked:
+            hi, lo = await fetch_52w("600519", "stock")
+        self.assertEqual((hi, lo), (2.5, 1.2))
+        self.assertTrue(mocked.await_args.args)
+        self.assertNotIn("xtick", mocked.await_args.args[0])
+        self.assertNotIn("kline-local", mocked.await_args.args[0])
+
+    async def test_hk_52w_uses_tushare_hk_daily(self):
+        async def fake_get(path, params, timeout=15):
+            if path.endswith("/tushare/hk/quote/daily"):
+                self.assertEqual(params["ts_code"], "00700.HK")
+                return {"items": [{"high": 300.0, "low": 250.0}]}
+            raise AssertionError(path)
 
         with patch("app.quotes._proxy_get", new=AsyncMock(side_effect=fake_get)):
-            hi, lo = await fetch_52w("588200", "fund")
-        self.assertEqual((hi, lo), (2.0, 1.5))
+            hi, lo = await fetch_52w("00700", "hk")
+        self.assertEqual((hi, lo), (300.0, 250.0))
 
     async def test_empty_52w_warns_and_is_not_cached(self):
         empty = AsyncMock(return_value=(None, None))

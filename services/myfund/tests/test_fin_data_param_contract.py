@@ -1,0 +1,376 @@
+# -*- coding: utf-8 -*-
+"""fin_data_query 三级参数预检 + 上游 4xx 透传 / badcase 分类。"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_db.close()
+os.environ["DB_PATH"] = _db.name
+os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
+os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+
+from fastapi import HTTPException  # noqa: E402
+
+from app import agent_tools as at  # noqa: E402
+from app import fin_data_openapi as fd_oa  # noqa: E402
+from app.agent_tools import invoke_tool  # noqa: E402
+
+
+def _oa_query(name: str, **schema) -> dict:
+    return {"name": name, "in": "query", "schema": schema}
+
+
+def _spec_for(path: str, parameters: list[dict]) -> dict:
+    return {"paths": {path: {"get": {"parameters": parameters}}}}
+
+
+GOLD_ETF = "/api/v1/composite/gold-etf-history"
+GOLD_EXTRA = "/api/v1/composite/gold-extra-history"
+DAILY_BASIC = "/api/v1/tushare/stock/daily-basic"
+EPS = "/api/v1/aspd/eps-forecast"
+REALTIME = "/api/v1/aspd/quote/realtime"
+INDUSTRY = "/api/v1/composite/industry-valuation"
+
+_BOUNDS_SPEC = {
+    "paths": {
+        GOLD_ETF: {
+            "get": {
+                "parameters": [
+                    _oa_query("product", type="string"),
+                    _oa_query("days", type="integer", maximum=500, minimum=1),
+                ]
+            }
+        },
+        GOLD_EXTRA: {
+            "get": {
+                "parameters": [
+                    _oa_query("metric", type="string"),
+                    _oa_query("days", type="integer", maximum=365, minimum=1),
+                ]
+            }
+        },
+        DAILY_BASIC: {
+            "get": {
+                "parameters": [
+                    _oa_query("ts_code", type="string"),
+                    _oa_query("trade_date", type="string"),
+                    _oa_query("start_date", type="string"),
+                    _oa_query("end_date", type="string"),
+                    _oa_query("fields", type="string"),
+                    _oa_query("limit", type="integer", maximum=6000),
+                ]
+            }
+        },
+        EPS: {
+            "get": {
+                "parameters": [
+                    _oa_query("code", type="string"),
+                    _oa_query("symbol", type="string"),
+                ]
+            }
+        },
+        REALTIME: {
+            "get": {
+                "parameters": [
+                    _oa_query("codes", type="string"),
+                    _oa_query("symbols", type="string"),
+                    _oa_query("ts_code", type="string"),
+                ]
+            }
+        },
+        INDUSTRY: {
+            "get": {
+                "parameters": [
+                    _oa_query("ind", type="string"),
+                    _oa_query("keyword", type="string"),
+                    _oa_query("date", type="string"),
+                    _oa_query("level", type="string"),
+                ]
+            }
+        },
+        "/api/v1/tushare/fina/indicator": {
+            "get": {
+                "parameters": [
+                    _oa_query("ts_code", type="string"),
+                    _oa_query("period", type="string"),
+                ]
+            }
+        },
+    }
+}
+
+
+class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        fd_oa._inject_spec_for_tests(_BOUNDS_SPEC)
+
+    def tearDown(self):
+        fd_oa._reset_for_tests()
+
+    async def _query(self, path: str, params: dict | None = None) -> dict:
+        text = await invoke_tool(
+            "fin_data_query",
+            {"path": path, "params": params or {}},
+        )
+        return json.loads(text)
+
+    async def test_level1_unknown_symbol_on_daily_basic(self):
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            payload = await self._query(DAILY_BASIC, {"symbol": "600519"})
+        mocked.assert_not_awaited()
+        self.assertEqual(payload["error"], "fin_data_param_contract")
+        self.assertEqual(payload["status"], 400)
+        self.assertIn("symbol", payload["message"])
+        self.assertIn("ts_code", payload["message"])
+        self.assertIn("ts_code", payload["hint"])
+        self.assertNotIn("openapi", payload["message"].lower())
+
+    async def test_level1_unknown_ts_code_on_eps_forecast(self):
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            payload = await self._query(EPS, {"ts_code": "300750.SZ"})
+        mocked.assert_not_awaited()
+        self.assertEqual(payload["status"], 400)
+        self.assertIn("ts_code", payload["message"])
+        self.assertIn("code", payload["hint"])
+        self.assertIn("300750", payload["hint"])
+
+    async def test_level1_unknown_code_on_quote_realtime(self):
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            payload = await self._query(REALTIME, {"code": "600519"})
+        mocked.assert_not_awaited()
+        self.assertEqual(payload["status"], 400)
+        self.assertIn("code", payload["message"])
+        self.assertIn("codes", payload["hint"])
+
+    async def test_level1_unknown_industry_on_valuation(self):
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            payload = await self._query(INDUSTRY, {"industry": "半导体"})
+        mocked.assert_not_awaited()
+        self.assertEqual(payload["status"], 400)
+        self.assertIn("industry", payload["message"])
+        self.assertIn("ind", payload["hint"])
+        self.assertIn("keyword", payload["hint"])
+
+    async def test_level2_gold_etf_days_over_max(self):
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            payload = await self._query(GOLD_ETF, {"days": 2000})
+        mocked.assert_not_awaited()
+        self.assertEqual(payload["status"], 400)
+        self.assertIn("500", payload["message"])
+        self.assertIn("days", payload["message"])
+
+    async def test_level2_gold_extra_days_over_max(self):
+        for days in (400, 500):
+            with self.subTest(days=days):
+                with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+                    payload = await self._query(GOLD_EXTRA, {"days": days})
+                mocked.assert_not_awaited()
+                self.assertEqual(payload["status"], 400)
+                self.assertIn("365", payload["message"])
+
+    async def test_level3_daily_basic_requires_any_of(self):
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            payload = await self._query(DAILY_BASIC, {"fields": "pe,pb"})
+        mocked.assert_not_awaited()
+        self.assertEqual(payload["status"], 400)
+        self.assertIn("至少提供", payload["message"])
+        self.assertIn("ts_code", payload["message"])
+
+    async def test_level3_industry_valuation_requires_one_of(self):
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            payload = await self._query(INDUSTRY, {"date": "20260901"})
+        mocked.assert_not_awaited()
+        self.assertEqual(payload["status"], 400)
+        self.assertIn("ind", payload["message"])
+        self.assertIn("keyword", payload["message"])
+
+    async def test_legal_calls_are_not_blocked(self):
+        cases = (
+            (GOLD_ETF, {"days": 90, "product": "GLD"}),
+            (GOLD_EXTRA, {"days": 365, "metric": "dxy"}),
+            (DAILY_BASIC, {"ts_code": "600519.SH"}),
+            (EPS, {"code": "300750"}),
+            (REALTIME, {"codes": "600519"}),
+            (INDUSTRY, {"keyword": "半导体"}),
+            (INDUSTRY, {"ind": "801080.SI"}),
+        )
+        for path, params in cases:
+            with self.subTest(path=path, params=params):
+                with patch.object(
+                    at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+                ) as mocked:
+                    payload = await self._query(path, params)
+                mocked.assert_awaited_once()
+                self.assertTrue(payload.get("ok"))
+
+    async def test_openapi_unavailable_falls_back_without_blocking_known_params(self):
+        fd_oa._inject_spec_for_tests(None)
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            payload = await self._query(GOLD_ETF, {"days": 2000})
+        mocked.assert_awaited_once()
+        self.assertTrue(payload.get("ok"))
+
+    async def test_openapi_unavailable_still_rejects_unknown_param_via_catalog(self):
+        fd_oa._inject_spec_for_tests(None)
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            payload = await self._query(DAILY_BASIC, {"symbol": "600519"})
+        mocked.assert_not_awaited()
+        self.assertEqual(payload["error"], "fin_data_param_contract")
+        self.assertEqual(payload["status"], 400)
+
+    async def test_upstream_400_status_passthrough_to_tool_payload(self):
+        reject = HTTPException(
+            status_code=400,
+            detail={
+                "error_code": "upstream_reject",
+                "message": "上游拒绝该请求（参数/路径不合法，请修正后重试，勿原样重复）：HTTP 400 无匹配行业",
+            },
+        )
+        with patch.object(at, "_proxy_get", new=AsyncMock(side_effect=reject)):
+            payload = await self._query(INDUSTRY, {"keyword": "电池"})
+        self.assertEqual(payload["status"], 400)
+        self.assertEqual(payload["error"], "fin_data_upstream_http_error")
+        self.assertIn("请修正参数，不要原样重试", payload["message"])
+
+    async def test_upstream_404_status_passthrough_to_tool_payload(self):
+        reject = HTTPException(
+            status_code=404,
+            detail={
+                "error_code": "upstream_reject",
+                "message": "上游拒绝该请求（参数/路径不合法，请修正后重试，勿原样重复）：HTTP 404 标的未收录",
+            },
+        )
+        with patch.object(at, "_proxy_get", new=AsyncMock(side_effect=reject)):
+            payload = await self._query(DAILY_BASIC, {"ts_code": "600519.SH"})
+        self.assertEqual(payload["status"], 404)
+        self.assertIn("请修正参数，不要原样重试", payload["hint"])
+
+    async def test_upstream_5xx_keeps_502_in_tool_payload(self):
+        fault = HTTPException(
+            status_code=502,
+            detail={
+                "error_code": "upstream_fault",
+                "message": "fin-data 上游故障（可重试）(HTTP 503): unavailable",
+            },
+        )
+        with patch.object(at, "_proxy_get", new=AsyncMock(side_effect=fault)):
+            payload = await self._query(DAILY_BASIC, {"ts_code": "600519.SH"})
+        self.assertEqual(payload["status"], 502)
+        self.assertNotEqual(payload["hint"], "请修正参数，不要原样重试")
+
+
+class TestUpstreamFailCodeClassification(unittest.IsolatedAsyncioTestCase):
+    def test_fail_code_maps_passthrough_and_faults(self):
+        cases = (
+            (
+                HTTPException(
+                    status_code=400,
+                    detail={"error_code": "upstream_reject", "message": "拒"},
+                ),
+                "upstream_reject",
+            ),
+            (
+                HTTPException(
+                    status_code=404,
+                    detail={"error_code": "upstream_reject", "message": "未收录"},
+                ),
+                "upstream_reject",
+            ),
+            (
+                HTTPException(
+                    status_code=502,
+                    detail={"error_code": "upstream_fault", "message": "故障"},
+                ),
+                "upstream_http_error",
+            ),
+            (
+                HTTPException(
+                    status_code=504,
+                    detail={"error_code": "upstream_timeout", "message": "超时"},
+                ),
+                "upstream_timeout",
+            ),
+            (
+                HTTPException(
+                    status_code=502,
+                    detail={"error_code": "upstream_unreachable", "message": "不可达"},
+                ),
+                "upstream_unreachable",
+            ),
+        )
+        for exc, expected in cases:
+            with self.subTest(status=exc.status_code, code=expected):
+                self.assertEqual(at._fail_code_for_proxy_http(exc), expected)
+
+    async def test_fin_get_records_fail_code_without_rewriting_status(self):
+        cases = (
+            (400, "upstream_reject", "upstream_reject"),
+            (404, "upstream_reject", "upstream_reject"),
+            (502, "upstream_fault", "upstream_http_error"),
+            (504, "upstream_timeout", "upstream_timeout"),
+            (502, "upstream_unreachable", "upstream_unreachable"),
+        )
+        for status, error_code, fail_code in cases:
+            with self.subTest(status=status, error_code=error_code):
+                exc = HTTPException(
+                    status_code=status,
+                    detail={"error_code": error_code, "message": error_code},
+                )
+                with (
+                    patch.object(at, "_proxy_get", new=AsyncMock(side_effect=exc)),
+                    patch.object(at, "_record_fin_get_badcase") as rec,
+                ):
+                    with self.assertRaises(HTTPException) as ctx:
+                        await at._fin_get("/api/v1/tushare/stock/daily-basic", {})
+                self.assertEqual(ctx.exception.status_code, status)
+                self.assertEqual(rec.call_args.kwargs["fail_code"], fail_code)
+
+
+class TestOpenApiCache(unittest.TestCase):
+    def tearDown(self):
+        fd_oa._reset_for_tests()
+
+    def test_ttl_reuses_cached_spec(self):
+        fd_oa._reset_for_tests()
+        spec = {"paths": {"/x": {"get": {"parameters": []}}}}
+        with patch.object(fd_oa, "_fetch_openapi_spec", return_value=spec) as fetch:
+            first = fd_oa.load_openapi_spec()
+            second = fd_oa.load_openapi_spec()
+        self.assertIs(first, spec)
+        self.assertIs(second, spec)
+        self.assertEqual(fetch.call_count, 1)
+
+    def test_failed_fetch_is_cached_and_returns_none(self):
+        fd_oa._reset_for_tests()
+        with patch.object(fd_oa, "_fetch_openapi_spec", return_value=None) as fetch:
+            self.assertIsNone(fd_oa.load_openapi_spec())
+            self.assertIsNone(fd_oa.load_openapi_spec())
+        self.assertEqual(fetch.call_count, 1)
+
+    def test_endpoint_query_parameters_reads_bounds(self):
+        spec = _spec_for(
+            GOLD_ETF,
+            [_oa_query("days", type="integer", maximum=500, minimum=1)],
+        )
+        info = fd_oa.endpoint_query_parameters(GOLD_ETF, spec)
+        self.assertEqual(info["days"]["maximum"], 500)
+        self.assertEqual(info["days"]["minimum"], 1)
+
+    def test_endpoint_query_parameters_missing_path_returns_none(self):
+        self.assertIsNone(fd_oa.endpoint_query_parameters("/no/such", {"paths": {}}))
+
+
+if __name__ == "__main__":
+    unittest.main()

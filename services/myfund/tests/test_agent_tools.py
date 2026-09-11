@@ -84,7 +84,7 @@ EXPECTED_STATIC_TOOL_KEYS = (
     "web_fetch",
 )
 EXPECTED_STATIC_CONTRACT_SHA256 = (
-    "14ecbcca68c74055c96b6f9bbd847c90c17a5b19f8a32bbca07f3bbef56372bc"
+    "3f8f3333878046ce2736bf36cd2a487d8c3fd261dc4e9adf4cf36b0fba3cb531"
 )
 
 
@@ -553,11 +553,11 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(mocked.await_args.kwargs["timeout"])
         self.assertEqual(json.loads(text)["source"], "google_finance")
 
-    async def test_kline_local_data_is_preferred(self):
-        rows = [{"trade_date": "2026-08-31", "close": 12.3}]
-        local_data = {"complete": True, "rows": rows}
+    async def test_kline_daily_uses_tushare_stock_daily(self):
+        rows = [{"trade_date": "20260831", "close": 12.3}]
+        data = {"count": 1, "items": rows}
         with patch.object(
-            at, "_fin_get", new=AsyncMock(return_value=local_data)
+            at, "_fin_get", new=AsyncMock(return_value=data)
         ) as mocked:
             text = await invoke_tool(
                 "kline_a_daily",
@@ -571,28 +571,58 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             )
 
         mocked.assert_awaited_once_with(
-            "/api/v1/xtick/kline-local",
+            "/api/v1/tushare/stock/quote/daily",
             {
-                "symbol": "002155",
-                "period": "1d",
-                "fq": 1,
-                "start_date": "2026-01-01",
-                "end_date": "2026-08-31",
+                "ts_code": "002155.SZ",
+                "start_date": "20260101",
+                "end_date": "20260831",
                 "limit": 120,
             },
         )
         payload = json.loads(text)
-        self.assertEqual(payload["source"], "market_daily_kline")
-        self.assertEqual(payload["compatibility_path"], "/api/v1/xtick/kline-local")
+        self.assertEqual(payload["source"], "tushare_stock_daily")
+        self.assertEqual(payload["source_path"], "/api/v1/tushare/stock/quote/daily")
+        self.assertEqual(payload["ts_code"], "002155.SZ")
         self.assertTrue(payload["available"])
-        self.assertTrue(payload["complete"])
         self.assertEqual(payload["requested_period"], "1d")
         self.assertEqual(payload["actual_period"], "1d")
         self.assertEqual(payload["requested_fq"], 2)
         self.assertFalse(payload["fq_applied"])
+        self.assertEqual(payload["data_as_of"], "20260831")
         self.assertEqual(payload["rows"], rows)
 
-    async def test_long_kline_local_data_uses_structured_compact(self):
+    async def test_kline_daily_index_uses_index_daily(self):
+        rows = [{"trade_date": "20260831", "close": 3500.0}]
+        with patch.object(
+            at, "_fin_get", new=AsyncMock(return_value={"count": 1, "items": rows})
+        ) as mocked:
+            text = await invoke_tool(
+                "kline_a_daily", {"symbol": "000001.SH", "period": "1d"}
+            )
+
+        args = mocked.await_args.args
+        self.assertEqual(args[0], "/api/v1/tushare/index/quote/daily")
+        self.assertEqual(args[1]["ts_code"], "000001.SH")
+        self.assertEqual(args[1]["limit"], 120)
+        payload = json.loads(text)
+        self.assertEqual(payload["source"], "tushare_index_daily")
+        self.assertEqual(payload["ts_code"], "000001.SH")
+        self.assertTrue(payload["available"])
+
+    async def test_kline_daily_unsupported_asset_returns_business_message(self):
+        with patch.object(at, "_fin_get", new=AsyncMock()) as mocked:
+            text = await invoke_tool(
+                "kline_a_daily", {"symbol": "AAPL", "period": "1d"}
+            )
+
+        mocked.assert_not_awaited()
+        payload = json.loads(text)
+        self.assertFalse(payload["available"])
+        self.assertTrue(payload["degraded"])
+        self.assertEqual(payload["reason"], "no_daily_source")
+        self.assertIn("无可用日线源", payload["note"])
+
+    async def test_long_kline_daily_uses_structured_compact(self):
         rows = [
             {
                 "trade_date": str(20260101 + index),
@@ -608,7 +638,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         with patch.object(
             at,
             "_fin_get",
-            new=AsyncMock(return_value={"complete": True, "rows": rows}),
+            new=AsyncMock(return_value={"count": 120, "items": rows}),
         ):
             text = await invoke_tool(
                 "kline_a_daily",
@@ -621,27 +651,28 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
 
         payload = json.loads(text)
         self.assertEqual(payload["schema"], "kline_compact/v1")
-        self.assertEqual(payload["symbol"], "600570")
+        self.assertEqual(payload["symbol"], "600570.SH")
         self.assertEqual(payload["source_row_count"], 120)
         self.assertEqual(payload["moving_averages"]["ma20"], 110.5)
         self.assertNotIn("已截断", text)
 
     async def test_coarse_kline_periods_return_explicit_daily_resolution(self):
-        rows = [{"trade_date": "2026-08-31", "close": 12.3}]
+        rows = [{"trade_date": "20260831", "close": 12.3}]
         for requested_period in ("1w", "1mon", "1q", "1y"):
             with self.subTest(period=requested_period):
                 with patch.object(
                     at,
                     "_fin_get",
-                    new=AsyncMock(return_value={"complete": True, "rows": rows}),
+                    new=AsyncMock(return_value={"count": 1, "items": rows}),
                 ) as mocked:
                     text = await invoke_tool(
                         "kline_a_daily",
                         {"symbol": "002155", "period": requested_period, "fq": 2},
                     )
 
-                self.assertEqual(mocked.await_args.args[1]["period"], "1d")
-                self.assertEqual(mocked.await_args.args[1]["fq"], 1)
+                self.assertEqual(
+                    mocked.await_args.args[0], "/api/v1/tushare/stock/quote/daily"
+                )
                 payload = json.loads(text)
                 self.assertEqual(payload["requested_period"], requested_period)
                 self.assertEqual(payload["actual_period"], "1d")
@@ -650,11 +681,11 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(payload["fq_applied"])
                 self.assertIn("without aggregation", payload["note"])
 
-    async def test_kline_local_empty_returns_structured_degradation(self):
+    async def test_kline_daily_empty_returns_structured_degradation(self):
         with patch.object(
             at,
             "_fin_get",
-            new=AsyncMock(return_value={"complete": True, "rows": []}),
+            new=AsyncMock(return_value={"count": 0, "items": []}),
         ) as mocked:
             text = await invoke_tool(
                 "kline_a_daily",
@@ -666,20 +697,22 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(mocked.await_count, 1)
-        self.assertEqual(mocked.await_args_list[0].args[0], "/api/v1/xtick/kline-local")
+        self.assertEqual(
+            mocked.await_args_list[0].args[0], "/api/v1/tushare/stock/quote/daily"
+        )
         payload = json.loads(text)
         self.assertFalse(payload["available"])
         self.assertTrue(payload["degraded"])
-        self.assertEqual(payload["reason"], "local_market_daily_kline_empty")
-        self.assertEqual(payload["source"], "market_daily_kline")
+        self.assertEqual(payload["reason"], "daily_source_empty")
+        self.assertEqual(payload["source"], "tushare_stock_daily")
         self.assertEqual(payload["rows"], [])
 
-    async def test_kline_local_error_returns_structured_degradation(self):
+    async def test_kline_daily_error_returns_structured_degradation(self):
         with (
             patch.object(
                 at,
                 "_fin_get",
-                new=AsyncMock(side_effect=RuntimeError("local unavailable")),
+                new=AsyncMock(side_effect=RuntimeError("upstream unavailable")),
             ) as mocked,
             patch.object(at.logger, "warning") as warning,
         ):
@@ -694,12 +727,12 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(mocked.await_count, 1)
         self.assertTrue(warning.called)
-        self.assertIn("market_daily_kline", str(warning.call_args))
+        self.assertIn("tushare daily failed", str(warning.call_args))
         payload = json.loads(text)
         self.assertFalse(payload["available"])
         self.assertTrue(payload["degraded"])
-        self.assertEqual(payload["reason"], "local_daily_unavailable")
-        self.assertEqual(payload["source"], "market_daily_kline")
+        self.assertEqual(payload["reason"], "daily_source_unavailable")
+        self.assertEqual(payload["source"], "tushare_stock_daily")
         self.assertEqual(payload["rows"], [])
 
     async def test_intraday_kline_degrades_without_calling_upstream(self):
@@ -714,32 +747,154 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["reason"], "intraday_kline_source_unavailable")
         self.assertEqual(payload["data_as_of"], "2026-09-04")
 
-    async def test_kline_local_derives_start_date_and_passes_limit(self):
+    async def test_kline_daily_derives_start_date_and_passes_limit(self):
         end_date = "2026-09-01"
         expected_start = (
             date.fromisoformat(end_date) - timedelta(days=240)
         ).isoformat()
-        local_data = {"complete": True, "rows": [{"trade_date": "2026-08-31"}]}
+        data = {"count": 1, "items": [{"trade_date": "20260831"}]}
         with patch.object(
-            at, "_fin_get", new=AsyncMock(return_value=local_data)
+            at, "_fin_get", new=AsyncMock(return_value=data)
         ) as mocked:
             await invoke_tool(
                 "kline_a_daily",
                 {"symbol": "002155", "limit": 200, "end_date": end_date},
             )
 
-        self.assertEqual(mocked.await_args.args[0], "/api/v1/xtick/kline-local")
+        self.assertEqual(
+            mocked.await_args.args[0], "/api/v1/tushare/stock/quote/daily"
+        )
         self.assertEqual(
             mocked.await_args.args[1],
             {
-                "symbol": "002155",
-                "period": "1d",
-                "fq": 1,
-                "start_date": expected_start,
-                "end_date": end_date,
+                "ts_code": "002155.SZ",
+                "start_date": expected_start.replace("-", ""),
+                "end_date": end_date.replace("-", ""),
                 "limit": 200,
             },
         )
+
+    async def test_kline_daily_sh000001_uses_index_daily_not_xtick(self):
+        rows = [{"trade_date": "20260831", "close": 3000.0}]
+        with patch.object(
+            at, "_fin_get", new=AsyncMock(return_value={"count": 1, "items": rows})
+        ) as mocked:
+            text = await invoke_tool(
+                "kline_a_daily", {"symbol": "sh000001", "period": "1d"}
+            )
+
+        self.assertEqual(mocked.await_args.args[0], "/api/v1/tushare/index/quote/daily")
+        self.assertEqual(mocked.await_args.args[1]["ts_code"], "000001.SH")
+        self.assertNotIn("xtick", mocked.await_args.args[0])
+        payload = json.loads(text)
+        self.assertEqual(payload["source"], "tushare_index_daily")
+        self.assertTrue(payload["available"])
+        self.assertIn("unadjusted", payload["note"])
+
+    async def test_kline_daily_etf_uses_etf_daily(self):
+        rows = [{"trade_date": "20260831", "close": 4.2}]
+        with patch.object(
+            at, "_fin_get", new=AsyncMock(return_value={"count": 1, "items": rows})
+        ) as mocked:
+            text = await invoke_tool(
+                "kline_a_daily", {"symbol": "510300", "period": "1d"}
+            )
+
+        self.assertEqual(mocked.await_args.args[0], "/api/v1/tushare/etf/daily")
+        self.assertEqual(mocked.await_args.args[1]["ts_code"], "510300.SH")
+        payload = json.loads(text)
+        self.assertEqual(payload["source"], "tushare_etf_daily")
+        self.assertTrue(payload["available"])
+
+    async def test_kline_daily_never_calls_xtick(self):
+        paths: list[str] = []
+
+        async def fake_get(path, params):
+            paths.append(path)
+            return {"count": 1, "items": [{"trade_date": "20260831", "close": 1}]}
+
+        with patch.object(at, "_fin_get", new=AsyncMock(side_effect=fake_get)):
+            await invoke_tool("kline_a_daily", {"symbol": "600519", "period": "1d"})
+            await invoke_tool("kline_a_daily", {"symbol": "000001.SH", "period": "1d"})
+            await invoke_tool("kline_hk_daily", {"symbol": "00700", "period": "1d"})
+        self.assertTrue(paths)
+        self.assertTrue(all("xtick" not in path for path in paths))
+        self.assertTrue(all("kline-local" not in path for path in paths))
+
+    async def test_kline_daily_descending_source_uses_latest_limit_and_data_as_of(
+        self,
+    ):
+        # Tushare daily 常见降序：尾切会丢掉最新交易日，data_as_of 也会记成最旧行。
+        desc_rows = [
+            {"trade_date": "20260910", "close": 3934.4},
+            {"trade_date": "20260909", "close": 3951.5},
+            {"trade_date": "20260908", "close": 3940.6},
+            {"trade_date": "20260907", "close": 3932.7},
+            {"trade_date": "20260904", "close": 3930.1},
+            {"trade_date": "20260903", "close": 3942.1},
+        ]
+        with patch.object(
+            at,
+            "_fin_get",
+            new=AsyncMock(return_value={"count": 6, "items": desc_rows}),
+        ) as mocked:
+            text = await invoke_tool(
+                "kline_a_daily",
+                {"symbol": "sh000001", "period": "1d", "limit": 5},
+            )
+
+        self.assertEqual(mocked.await_args.args[0], "/api/v1/tushare/index/quote/daily")
+        self.assertNotIn("xtick", mocked.await_args.args[0])
+        payload = json.loads(text)
+        dates = [row["trade_date"] for row in payload["rows"]]
+        self.assertEqual(payload["data_as_of"], "20260910")
+        self.assertEqual(payload["count"], 5)
+        self.assertEqual(dates, [
+            "20260910",
+            "20260909",
+            "20260908",
+            "20260907",
+            "20260904",
+        ])
+        self.assertNotIn("20260903", dates)
+        self.assertEqual(payload["data_as_of"], max(dates))
+
+    async def test_kline_daily_ascending_source_uses_latest_limit_and_data_as_of(
+        self,
+    ):
+        asc_rows = [
+            {"trade_date": "20260903", "close": 3942.1},
+            {"trade_date": "20260904", "close": 3930.1},
+            {"trade_date": "20260907", "close": 3932.7},
+            {"trade_date": "20260908", "close": 3940.6},
+            {"trade_date": "20260909", "close": 3951.5},
+            {"trade_date": "20260910", "close": 3934.4},
+        ]
+        with patch.object(
+            at,
+            "_fin_get",
+            new=AsyncMock(return_value={"count": 6, "items": asc_rows}),
+        ) as mocked:
+            text = await invoke_tool(
+                "kline_a_daily",
+                {"symbol": "sh000001", "period": "1d", "limit": 5},
+            )
+
+        self.assertEqual(mocked.await_args.args[0], "/api/v1/tushare/index/quote/daily")
+        self.assertNotIn("xtick", mocked.await_args.args[0])
+        payload = json.loads(text)
+        dates = [row["trade_date"] for row in payload["rows"]]
+        self.assertEqual(payload["data_as_of"], "20260910")
+        self.assertEqual(payload["count"], 5)
+        self.assertEqual(dates, [
+            "20260904",
+            "20260907",
+            "20260908",
+            "20260909",
+            "20260910",
+        ])
+        self.assertNotIn("20260903", dates)
+        self.assertEqual(payload["data_as_of"], max(dates))
 
 
 class TestCrossLoopWebThrottle(unittest.TestCase):

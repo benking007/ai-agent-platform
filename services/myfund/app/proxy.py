@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """fin-data 代理：金融 API 由 fin-data 端点直接提供，本服务仅做透传 / 组合。
 
-基址取环境变量 FIN_DATA_BASE_URL（默认 http://127.0.0.1:8000），普通透传 httpx 超时 5s，
-上游不可达或返回错误时统一 502（避免破坏调用方），但 4xx 与 5xx 文案语义分开：
-4xx 为「上游拒绝 / 参数不合法，勿原样重复」；5xx / 超时为「上游故障，可重试」。
+基址取环境变量 FIN_DATA_BASE_URL（默认 http://127.0.0.1:8000），普通透传 httpx 超时 5s。
+上游参数类 4xx（400/404/422）透传原状态码；其余 4xx（鉴权等）与 5xx 仍包装 502，
+超时包装 504，不可达包装 502。文案语义分开：4xx 为「上游拒绝 / 参数不合法，勿原样重复」；
+5xx / 超时 / 不可达为「上游故障，可重试」。
 
 stock dossier 走三层可用性策略（上游聚合端点内部子查询慢，直连验证为 fin-data 上游问题）：
 1) 主路径：composite/stock-dossier 超时从 15s 放宽到 25s，允许部分成功
@@ -36,6 +37,9 @@ _DOSSIER_TIMEOUT = config.HTTP_DOSSIER_TIMEOUT
 _STOCK_DOSSIER_TIMEOUT = config.HTTP_STOCK_DOSSIER_TIMEOUT
 _FALLBACK_TIMEOUT = config.HTTP_FALLBACK_TIMEOUT
 _FALLBACK_BUDGET = config.HTTP_FALLBACK_BUDGET
+
+# 上游参数类 4xx（参数/路径不合法）透传原状态码；其余 4xx（鉴权等）与 5xx 仍包装 502。
+_UPSTREAM_CLIENT_PASSTHROUGH = {400, 404, 422}
 
 _pool = LoopBoundPool(
     lambda: httpx.AsyncClient(
@@ -153,7 +157,7 @@ def _upstream_http_payload(status_code: int, detail: object) -> dict[str, Any]:
 
 
 def _upstream_http_detail(status_code: int, detail: object) -> str:
-    """Format upstream HTTP error text. FastAPI status stays 502; semantics differ."""
+    """Format upstream HTTP error text. 参数类 4xx 透传原码；5xx 仍 502。"""
     return _upstream_http_payload(status_code, detail)["message"]
 
 
@@ -183,13 +187,24 @@ def _upstream_error_body(status_code: int, data: object, text: str) -> dict[str,
 
 
 async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict:
-    """请求 fin-data 上游；网络失败或上游非 2xx 一律 502，4xx/5xx 文案语义分开。"""
+    """请求 fin-data 上游；参数类 4xx 透传原状态码，超时 504，其余非 2xx 一律 502。"""
     url = f"{config.FIN_DATA_BASE_URL}{path}"
     try:
         resp = await _client().get(url, params=params, timeout=timeout)
-    except httpx.HTTPError as exc:
-        # 部分 httpx 异常 str 为空（如 ReadTimeout），补可读原因
+    except httpx.TimeoutException as exc:
         reason = str(exc) or f"{type(exc).__name__}（超时 {timeout}s）"
+        raise HTTPException(
+            status_code=504,
+            detail={
+                "error_code": "upstream_timeout",
+                "upstream_status": None,
+                "retryable": True,
+                "detail": reason,
+                "message": f"fin-data 上游请求超时（可重试）: {reason}",
+            },
+        ) from exc
+    except httpx.HTTPError as exc:
+        reason = str(exc) or type(exc).__name__
         raise HTTPException(
             status_code=502,
             detail={
@@ -199,16 +214,16 @@ async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict
                 "detail": reason,
                 "message": f"fin-data 上游不可达（上游故障，可重试）: {reason}",
             },
-        )
+        ) from exc
     try:
         data = resp.json()
     except ValueError:
         data = None
     if resp.status_code >= 400:
-        raise HTTPException(
-            status_code=502,
-            detail=_upstream_error_body(resp.status_code, data, resp.text or ""),
-        )
+        body = _upstream_error_body(resp.status_code, data, resp.text or "")
+        if resp.status_code in _UPSTREAM_CLIENT_PASSTHROUGH:
+            raise HTTPException(status_code=resp.status_code, detail=body)
+        raise HTTPException(status_code=502, detail=body)
     return data
 
 

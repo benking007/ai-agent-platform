@@ -131,6 +131,12 @@ from .fin_data_catalog import (
 from .fin_data_catalog import (
     structured_error_text as _fin_data_structured_error_text,
 )
+from .fin_data_openapi import (
+    endpoint_query_parameters as _fin_data_endpoint_query_parameters,
+)
+from .fin_data_openapi import (
+    load_openapi_spec as _fin_data_load_openapi_spec,
+)
 from .guides_files import GUIDES_DIR
 from .memory import resolve_user_id, search_user_memory, upsert_user_memory
 from .proxy import (
@@ -255,6 +261,40 @@ def _kline_rows(value: Any, *, depth: int = 0) -> list[dict[str, Any]]:
 
 def _kline_value(row: dict[str, Any], keys: tuple[str, ...]) -> Any:
     return next((row.get(key) for key in keys if row.get(key) not in (None, "")), None)
+
+
+def _kline_date_sort_key(value: Any) -> str:
+    """Normalize trade_date / date / datetime for order-independent comparison."""
+    text = str(value).strip()
+    digits = "".join(ch for ch in text if ch.isdigit())
+    return digits or text
+
+
+def _select_latest_kline_rows(
+    rows: list[Any], limit: int
+) -> tuple[list[Any], str | None]:
+    """Keep the latest ``limit`` bars by date, preserving source-relative order.
+
+    Tushare daily endpoints commonly return descending trade_date. Taking
+    ``rows[-limit:]`` or ``rows[-1]`` then records the oldest bar as
+    ``data_as_of``. Date comparison must not depend on source order.
+    """
+    dated: list[tuple[int, str, str, Any]] = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, Mapping):
+            continue
+        date_value = _kline_value(row, _KLINE_DATE_KEYS)
+        if date_value in (None, ""):
+            continue
+        dated.append((index, _kline_date_sort_key(date_value), str(date_value), row))
+    if not dated:
+        selected = list(rows[-limit:] if limit else rows)
+        return selected, None
+    dated.sort(key=lambda item: (item[1], item[0]))
+    keep = dated[-limit:] if limit else dated
+    data_as_of = max(keep, key=lambda item: item[1])[2]
+    keep.sort(key=lambda item: item[0])
+    return [item[3] for item in keep], data_as_of
 
 
 def _kline_float(value: Any) -> float | None:
@@ -724,6 +764,18 @@ _KLINE_DAILY_COMPAT_PERIODS = {"1d", "1w", "1mon", "1q", "1y"}
 _KLINE_PERIODS = _KLINE_INTRADAY_PERIODS | _KLINE_DAILY_COMPAT_PERIODS
 
 
+def _to_ymd(value: str) -> str:
+    """把 'YYYY-MM-DD' 归一为 Tushare 需要的 'YYYYMMDD'；已是紧凑格式则原样返回。"""
+    text = str(value or "").strip()
+    compact = text.replace("-", "")
+    if len(compact) == 8 and compact.isdigit():
+        return compact
+    try:
+        return date.fromisoformat(text).strftime("%Y%m%d")
+    except ValueError:
+        return text
+
+
 async def _kline_daily(args: dict, *, market: str) -> str:
     symbol = _str(args, "symbol") or _str(args, "ts_code") or _str(args, "param")
     if not symbol:
@@ -760,6 +812,56 @@ async def _kline_daily(args: dict, *, market: str) -> str:
             start = (date.fromisoformat(end) - timedelta(days=240)).isoformat()
         except ValueError:
             start = default_start
+
+    market_hint = "CN" if market == "a" else "HK"
+    identity = resolve_asset_identity(symbol, market=market_hint)
+
+    def _no_source() -> str:
+        return compact_json(
+            {
+                "available": False,
+                "degraded": True,
+                "reason": "no_daily_source",
+                "market": market,
+                "symbol": symbol,
+                "period": period,
+                "data_as_of": None,
+                "note": (
+                    "无可用日线源：该标的类型不支持 Tushare 日线，"
+                    "建议改用其它工具（实时行情或快照）"
+                ),
+                "rows": [],
+            }
+        )
+
+    if not identity.resolved:
+        return _no_source()
+    ts_code = identity.output("ts_code")
+    if not ts_code:
+        return _no_source()
+    # 日线源对照（均为未复权日线；fq 参数只记录不执行）：
+    # A 股个股 → /api/v1/tushare/stock/quote/daily（Tushare daily，不复权）
+    # A 股指数 → /api/v1/tushare/index/quote/daily（Tushare index_daily）
+    # 港股个股 → /api/v1/tushare/hk/quote/daily
+    # 场内 ETF → /api/v1/tushare/etf/daily
+    # 依据：fin-data OpenAPI 对各端点的 description；不再消费已停采的 xtick/kline-local。
+    if identity.asset_kind == "index":
+        source_path = "/api/v1/tushare/index/quote/daily"
+        source_label = "tushare_index_daily"
+    elif identity.market == "HK":
+        source_path = "/api/v1/tushare/hk/quote/daily"
+        source_label = "tushare_hk_daily"
+    elif identity.asset_kind == "etf" or (
+        identity.asset_kind == "fund" and identity.listing_type == "on_exchange"
+    ):
+        source_path = "/api/v1/tushare/etf/daily"
+        source_label = "tushare_etf_daily"
+    elif identity.market == "CN" and identity.asset_kind == "equity":
+        source_path = "/api/v1/tushare/stock/quote/daily"
+        source_label = "tushare_stock_daily"
+    else:
+        return _no_source()
+
     lineage = {
         "period": "1d",
         "requested_period": period,
@@ -769,79 +871,79 @@ async def _kline_daily(args: dict, *, market: str) -> str:
         "requested_fq": fq_raw,
         "fq_applied": False,
         "note": (
-            "market_daily_kline returns unadjusted daily rows"
+            f"{source_label} returns unadjusted daily rows"
             if period == "1d"
             else f"requested {period}; returned unadjusted daily rows without aggregation"
         ),
     }
-    local_path = "/api/v1/xtick/kline-local"
+    start_ymd = _to_ymd(start)
+    end_ymd = _to_ymd(end)
     try:
-        local_data = await _fin_get(
-            local_path,
+        data = await _fin_get(
+            source_path,
             {
-                "symbol": symbol,
-                "period": "1d",
-                "fq": 1,
-                "start_date": start,
-                "end_date": end,
+                "ts_code": ts_code,
+                "start_date": start_ymd,
+                "end_date": end_ymd,
                 "limit": limit_raw,
             },
         )
-    except Exception as exc:  # noqa: BLE001 - local cache failure must not block fallbacks
+    except Exception as exc:  # noqa: BLE001 - upstream failure must not block
         reason = _exc_text(exc)
-        logger.warning("local market_daily_kline failed for %s: %s", symbol, reason)
+        logger.warning("tushare daily failed for %s: %s", symbol, reason)
         return compact_json(
             {
                 "available": False,
                 "degraded": True,
-                "reason": "local_daily_unavailable",
+                "reason": "daily_source_unavailable",
                 "detail": reason,
-                "source": "market_daily_kline",
+                "source": source_label,
                 "market": market,
                 "symbol": symbol,
+                "ts_code": ts_code,
                 **lineage,
                 "data_as_of": None,
                 "rows": [],
             }
         )
-    else:
-        local_rows = local_data.get("rows") if isinstance(local_data, dict) else None
-        if isinstance(local_rows, list) and local_rows:
-            local_rows = local_rows[-limit_raw:]
-            payload = {
-                "source": "market_daily_kline",
-                "compatibility_path": local_path,
-                "available": True,
-                "market": market,
-                "symbol": symbol,
-                **lineage,
-                "start_date": start,
-                "end_date": end,
-                "count": len(local_rows),
-                "rows": local_rows,
-            }
-            if isinstance(local_data, dict):
-                payload = {**local_data, **payload}
-            compact = _compact_kline_response(
-                local_path,
-                payload,
-                {"symbol": symbol, "start_date": start, "end_date": end},
-            )
-            if compact is not None:
-                return compact
-            return compact_json(payload, max_rows=limit_raw)
+    rows = data.get("items") if isinstance(data, dict) else None
+    if isinstance(rows, list) and rows:
+        rows, data_as_of = _select_latest_kline_rows(rows, limit_raw)
+        payload = {
+            "source": source_label,
+            "source_path": source_path,
+            "available": True,
+            "market": market,
+            "symbol": symbol,
+            "ts_code": ts_code,
+            **lineage,
+            "start_date": start,
+            "end_date": end,
+            "data_as_of": data_as_of,
+            "count": len(rows),
+            "rows": rows,
+        }
+        compact = _compact_kline_response(
+            source_path,
+            payload,
+            {"ts_code": ts_code, "start_date": start, "end_date": end},
+        )
+        if compact is not None:
+            return compact
+        return compact_json(payload, max_rows=limit_raw)
     return compact_json(
         {
             "available": False,
             "degraded": True,
-            "reason": "local_market_daily_kline_empty",
-            "source": "market_daily_kline",
+            "reason": "daily_source_empty",
+            "source": source_label,
             "market": market,
             "symbol": symbol,
+            "ts_code": ts_code,
             **lineage,
             "start_date": start,
             "end_date": end,
-            "data_as_of": local_data.get("data_as_of") if isinstance(local_data, dict) else None,
+            "data_as_of": None,
             "rows": [],
         },
         max_rows=limit_raw,
@@ -2108,14 +2210,172 @@ async def _h_read_skill(args: dict) -> str:
     return content[: SKILL_BODY_MAX_CHARS - len(note)] + note
 
 
+# 三级参数契约：openapi 表达不了的业务规则（至少一个 / 二选一）。
+_FIN_DATA_BUSINESS_RULES: dict[str, dict[str, Any]] = {
+    "/api/v1/tushare/stock/daily-basic": {
+        "any_of": ["ts_code", "trade_date", "start_date", "end_date"],
+    },
+    "/api/v1/composite/industry-valuation": {
+        "one_of": ["ind", "keyword"],
+    },
+}
+
+
+def _param_alias_hint(given_name: str, supported: set[str]) -> str | None:
+    """常见错误参数名 → 指向该端点实际支持参数的可执行提示。"""
+    if given_name in {"symbol", "symbols"} and "ts_code" in supported:
+        return (
+            "该端点（tushare 系）用 ts_code，带市场后缀"
+            "（如 600150.SH / 000001.SZ / 00700.HK）"
+        )
+    if given_name == "ts_code" and "code" in supported:
+        return "本端点用 code（纯裸码，如 600519 / 300750）"
+    if given_name == "code" and "codes" in supported:
+        return "本端点用 codes（复数，逗号分隔）"
+    if given_name in {"symbol", "code", "codes"} and "symbols" in supported:
+        return "本端点用 symbols（复数，如 sh000001,sz000426）"
+    if given_name in {"industry", "industry_name"} and (
+        "ind" in supported or "keyword" in supported
+    ):
+        return "本端点用 ind（申万代码，如 801080.SI）或 keyword（行业关键词，如 半导体）"
+    return None
+
+
+def _validate_param_value(
+    name: str, value: Any, info: Mapping[str, Any]
+) -> str | None:
+    """按 openapi 约束校验单个参数取值；越界/格式非法时返回可执行错误文案。"""
+    maximum = info.get("maximum")
+    minimum = info.get("minimum")
+    if maximum is not None or minimum is not None:
+        try:
+            num = float(str(value))
+        except (TypeError, ValueError):
+            num = None
+        if num is not None:
+            if maximum is not None and num > maximum:
+                return f"参数 {name}={value} 超出上限 {maximum}（请改到 ≤ {maximum}）"
+            if minimum is not None and num < minimum:
+                return f"参数 {name}={value} 低于下限 {minimum}（请改到 ≥ {minimum}）"
+    max_length = info.get("maxLength")
+    min_length = info.get("minLength")
+    text = str(value)
+    if max_length is not None and len(text) > max_length:
+        return f"参数 {name} 长度 {len(text)} 超出上限 {max_length}"
+    if min_length is not None and len(text) < min_length:
+        return f"参数 {name} 长度 {len(text)} 低于下限 {min_length}"
+    pattern = info.get("pattern")
+    if pattern and isinstance(value, str):
+        try:
+            if not re.fullmatch(pattern, value):
+                return f"参数 {name} 取值 {value!r} 不符合格式 {pattern}"
+        except re.error:
+            pass
+    enum = info.get("enum")
+    if enum is not None:
+        allowed = {str(item) for item in enum}
+        if str(value) not in allowed and value not in list(enum):
+            return f"参数 {name} 取值 {value!r} 不在允许范围 {list(enum)} 内"
+    return None
+
+
+def _business_rule_error(rule: Mapping[str, Any], given: set[str]) -> str | None:
+    """校验「至少一个 / 二选一」类业务规则，返回违规文案。"""
+    any_of = rule.get("any_of")
+    if any_of:
+        present = [name for name in any_of if name in given]
+        if not present:
+            return f"至少提供 {' / '.join(any_of)} 之一"
+    one_of = rule.get("one_of")
+    if one_of:
+        present = [name for name in one_of if name in given]
+        if len(present) != 1:
+            return f"必须且只能提供 {' / '.join(one_of)} 之一"
+    return None
+
+
 def _fin_data_param_contract_error(
     path: str, params: Mapping[str, Any]
 ) -> dict[str, Any] | None:
-    """Local required-parameter check against catalog declarations; no rewrite."""
+    """本地参数契约校验（三级），无声明时返回 None（放行）。
+
+    一级：未知参数名（覆盖「传错参数名」类 badcase）。
+    二级：取值越界 / 格式 / 枚举（maximum/minimum/pattern/maxLength/enum）。
+    三级：openapi 表达不了的业务规则（至少一个 / 二选一）。
+    最后兜底原有 required-only 校验。
+    声明源优先复用 catalog key_parameters；bounds 等来自 fin-data openapi.json
+    （TTL 缓存，失败回退 required-only，绝不阻断合法调用）。
+    """
     declared = _fin_data_endpoint_key_parameters(path)
+    spec = _fin_data_load_openapi_spec()
+    openapi_params = _fin_data_endpoint_query_parameters(path, spec)
+
+    catalog_names = {
+        str(item.get("name"))
+        for item in (declared or [])
+        if isinstance(item, Mapping) and item.get("name")
+    }
+    openapi_names = set(openapi_params) if openapi_params is not None else set()
+    if not catalog_names and not openapi_names:
+        return None
+    supported = openapi_names if openapi_names else catalog_names
+
+    given = set(params)
+
+    # 一级：未知参数名
+    unknown = sorted(name for name in given if name not in supported)
+    if unknown:
+        labels = "/".join(sorted(supported))
+        hints: list[str] = []
+        for name in unknown:
+            hint = _param_alias_hint(name, supported)
+            if hint:
+                hints.append(hint)
+        hint = (
+            " ".join(hints)
+            if hints
+            else "请对照支持的参数名修正，不要原样重试"
+        )
+        return {
+            "ok": False,
+            "error": "fin_data_param_contract",
+            "status": 400,
+            "message": f"端点 {path} 不支持参数 {', '.join(unknown)}；支持的参数：{labels}",
+            "hint": f"{hint} 请修正参数，不要原样重试。",
+        }
+
+    # 二级：取值越界 / 格式 / 枚举（仅 openapi 有这些约束）
+    if openapi_params is not None:
+        for name in sorted(given):
+            info = openapi_params.get(name)
+            if not info:
+                continue
+            value_error = _validate_param_value(name, params[name], info)
+            if value_error:
+                return {
+                    "ok": False,
+                    "error": "fin_data_param_contract",
+                    "status": 400,
+                    "message": value_error,
+                    "hint": "请按边界修正参数取值，不要原样重试。",
+                }
+
+    # 三级：业务规则（至少一个 / 二选一）
+    rule = _FIN_DATA_BUSINESS_RULES.get(path)
+    if rule:
+        rule_error = _business_rule_error(rule, given)
+        if rule_error:
+            return {
+                "ok": False,
+                "error": "fin_data_param_contract",
+                "status": 400,
+                "message": f"端点 {path} {rule_error}",
+                "hint": "请按提示补齐或去重参数，不要原样重试。",
+            }
+
+    # 兜底：required-only（既有行为）
     if not declared:
         return None
-    given = set(params)
     missing = [
         str(item.get("name"))
         for item in declared

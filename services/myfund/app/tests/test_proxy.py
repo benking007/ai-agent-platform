@@ -140,7 +140,7 @@ class TestProxyGet(unittest.TestCase):
         self.assertIn("HTTP 503", fault_503)
         self.assertNotIn("勿原样重复", fault_503)
 
-    def test_upstream_4xx_raises_502(self):
+    def test_upstream_404_passthrough_original_status(self):
         mock_resp = self._make_resp(404, {"detail": "not found"}, text="not found")
 
         async def run():
@@ -150,9 +150,10 @@ class TestProxyGet(unittest.TestCase):
                 mock_client.return_value = client_inst
                 with self.assertRaises(HTTPException) as ctx:
                     await _proxy_get("/api/v1/test", {})
-                self.assertEqual(ctx.exception.status_code, 502)
+                self.assertEqual(ctx.exception.status_code, 404)
                 blob = ctx.exception.detail
                 self.assertIsInstance(blob, dict)
+                self.assertEqual(blob["error_code"], "upstream_reject")
                 self.assertEqual(blob["upstream_status"], 404)
                 self.assertFalse(blob["retryable"])
                 self.assertIn("HTTP 404", _detail_text(blob))
@@ -161,7 +162,7 @@ class TestProxyGet(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_upstream_400_and_422_are_client_rejects(self):
+    def test_upstream_400_and_422_passthrough_original_status(self):
         cases = (
             (400, "query_is_empty"),
             (422, "field required"),
@@ -175,9 +176,10 @@ class TestProxyGet(unittest.TestCase):
                 mock_client.return_value = client_inst
                 with self.assertRaises(HTTPException) as ctx:
                     await _proxy_get("/api/v1/test", {})
-                self.assertEqual(ctx.exception.status_code, 502)
+                self.assertEqual(ctx.exception.status_code, status)
                 blob = ctx.exception.detail
                 self.assertIsInstance(blob, dict)
+                self.assertEqual(blob["error_code"], "upstream_reject")
                 self.assertEqual(blob["upstream_status"], status)
                 self.assertFalse(blob["retryable"])
                 self.assertIn("上游拒绝该请求", _detail_text(blob))
@@ -188,6 +190,24 @@ class TestProxyGet(unittest.TestCase):
         for status, body in cases:
             with self.subTest(status=status):
                 asyncio.run(run(status, body))
+
+    def test_upstream_401_still_wrapped_as_502(self):
+        mock_resp = self._make_resp(401, {"detail": "unauthorized"}, text="unauthorized")
+
+        async def run():
+            with patch("app.proxy._client") as mock_client:
+                client_inst = AsyncMock()
+                client_inst.get.return_value = mock_resp
+                mock_client.return_value = client_inst
+                with self.assertRaises(HTTPException) as ctx:
+                    await _proxy_get("/api/v1/test", {})
+                self.assertEqual(ctx.exception.status_code, 502)
+                blob = ctx.exception.detail
+                self.assertEqual(blob["upstream_status"], 401)
+                self.assertFalse(blob["retryable"])
+                self.assertIn("上游拒绝该请求", _detail_text(blob))
+
+        asyncio.run(run())
 
     def test_upstream_5xx_raises_502(self):
         mock_resp = self._make_resp(500, {"detail": "server error"}, text="server error")
@@ -210,7 +230,7 @@ class TestProxyGet(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_network_timeout_raises_502(self):
+    def test_network_timeout_raises_504(self):
         async def run():
             with patch("app.proxy._client") as mock_client:
                 client_inst = AsyncMock()
@@ -218,12 +238,12 @@ class TestProxyGet(unittest.TestCase):
                 mock_client.return_value = client_inst
                 with self.assertRaises(HTTPException) as ctx:
                     await _proxy_get("/api/v1/test", {}, timeout=1.0)
-                self.assertEqual(ctx.exception.status_code, 502)
+                self.assertEqual(ctx.exception.status_code, 504)
                 blob = ctx.exception.detail
                 self.assertIsInstance(blob, dict)
-                self.assertEqual(blob["error_code"], "upstream_unreachable")
+                self.assertEqual(blob["error_code"], "upstream_timeout")
                 self.assertTrue(blob["retryable"])
-                self.assertIn("上游不可达", _detail_text(blob))
+                self.assertIn("超时", _detail_text(blob))
                 self.assertIn("可重试", _detail_text(blob))
 
         asyncio.run(run())
@@ -250,7 +270,7 @@ class TestProxyGet(unittest.TestCase):
                 mock_client.return_value = client_inst
                 with self.assertRaises(HTTPException) as ctx:
                     await _proxy_get("/api/v1/test", {})
-                self.assertEqual(ctx.exception.status_code, 502)
+                self.assertEqual(ctx.exception.status_code, 400)
                 blob = ctx.exception.detail
                 self.assertIsInstance(blob, dict)
                 self.assertFalse(blob["retryable"])
@@ -288,7 +308,7 @@ class TestProxyGet(unittest.TestCase):
                 with self.assertRaises(HTTPException) as ctx:
                     await _proxy_get("/api/v1/tushare/factor/value", {})
                 blob = ctx.exception.detail
-                self.assertEqual(ctx.exception.status_code, 502)
+                self.assertEqual(ctx.exception.status_code, 400)
                 self.assertEqual(blob["error_code"], "event_factor_market_unsupported")
                 self.assertEqual(blob["upstream_status"], 400)
                 self.assertFalse(blob["retryable"])
