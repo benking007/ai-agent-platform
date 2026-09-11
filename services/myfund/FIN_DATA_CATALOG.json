@@ -2,7 +2,7 @@
   "schema_version": 3,
   "generated_at": "2026-09-07T00:00:00+08:00",
   "inventory_verified_at": "2026-09-07",
-  "inventory_hash": "487b35373ff6",
+  "inventory_hash": "91fd940a0ab7",
   "render_policy": {
     "catalog_response_max_bytes": 2048,
     "data_index_search_max_items": 20
@@ -22,11 +22,11 @@
     "raw_post_paths": 2,
     "runtime_tushare_paths": 249,
     "runtime_raw_paths": 90,
-    "query_validation_paths": 421,
-    "query_source_paths": 506,
-    "queryable_get_paths": 421,
+    "query_validation_paths": 422,
+    "query_source_paths": 507,
+    "queryable_get_paths": 422,
     "queryable_template_paths": 11,
-    "semantic_paths": 421,
+    "semantic_paths": 422,
     "semantic_generic_paths": 0,
     "query_excluded_paths": 85,
     "query_excluded_non_v1": 5,
@@ -8725,6 +8725,53 @@
           "code": "600519",
           "limit": 60
         }
+      },
+      "semantic_source": "fin-data OpenAPI description"
+    },
+    {
+      "path": "/api/v1/composite/silver-factors",
+      "method": "get",
+      "title": "Silver Factors",
+      "category": "市场行情",
+      "category_root": "市场行情",
+      "call_names": [],
+      "automation_groups": [
+        "market_quotes"
+      ],
+      "is_tushare": false,
+      "is_raw": false,
+      "is_template": false,
+      "name": "Silver Factors",
+      "purpose": "银因子：SLV 流量（5日累计份额×NAV，T-1）。响应带 readiness/read_guide。",
+      "use_cases": [
+        "市场行情",
+        "composite"
+      ],
+      "key_parameters": [
+        {
+          "description": "交易日 YYYYMMDD；默认最新有数据日",
+          "in": "query",
+          "name": "date",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "因子 key，如 silver_etf_flow",
+          "in": "query",
+          "name": "factor",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "returns": {
+        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。含 readiness/read_guide。",
+        "fields": [],
+        "shape": "json",
+        "source": "fin-data OpenAPI（通用回退）"
+      },
+      "example": {
+        "path": "/api/v1/composite/silver-factors",
+        "params": {}
       },
       "semantic_source": "fin-data OpenAPI description"
     },
@@ -29535,6 +29582,23 @@
       "call_names": [],
       "categories": [],
       "title": "Get Onepage Score History",
+      "is_tushare": false,
+      "is_raw": false,
+      "is_template": false
+    },
+    "/api/v1/composite/silver-factors": {
+      "methods": [
+        "get"
+      ],
+      "source_methods": [
+        "get"
+      ],
+      "automation_groups": [
+        "market_quotes"
+      ],
+      "call_names": [],
+      "categories": [],
+      "title": "Silver Factors",
       "is_tushare": false,
       "is_raw": false,
       "is_template": false

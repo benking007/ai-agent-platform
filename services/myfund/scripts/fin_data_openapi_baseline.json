@@ -2950,6 +2950,38 @@
         "onepage"
       ]
     },
+    "/api/v1/composite/silver-factors": {
+      "description": "银因子：SLV 流量（5日累计份额×NAV，T-1）。响应带 readiness/read_guide。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "交易日 YYYYMMDD；默认最新有数据日",
+          "in": "query",
+          "name": "date",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "因子 key，如 silver_etf_flow",
+          "in": "query",
+          "name": "factor",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。含 readiness/read_guide。",
+        "fields": [],
+        "shape": "json",
+        "source": "fin-data OpenAPI（通用回退）"
+      },
+      "summary": "Silver Factors",
+      "tags": [
+        "composite"
+      ]
+    },
     "/api/v1/composite/stock-dossier": {
       "description": "A 股个股综述（对标 mx_data 但走 fin-data 本地数据栈）。 用法： GET /api/v1/composite/stock-dossier?code=600519 # basic preset GET /api/v1/composite/stock-dossier?code=600519&preset=full # 全部 8 字段 GET /api/v1/composite/stock-dossier?code=600519&include=quote,research 返回：{ code, ts_code, ...fields..., _meta } 任一字段失败 → 该字段 {error, source, ...}，dossier 整体仍 200。",
       "methods": [
