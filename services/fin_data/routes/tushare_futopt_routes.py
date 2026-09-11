@@ -28,6 +28,18 @@ from typing import Optional
 
 from fastapi import APIRouter, Query
 
+from routes.param_desc import (
+    DESC_END_DATE,
+    DESC_END_WEEK,
+    DESC_EXCHANGE,
+    DESC_EXCHANGE_OPT,
+    DESC_FIELDS,
+    DESC_LIMIT,
+    DESC_START_DATE,
+    DESC_START_WEEK,
+    DESC_SYMBOL_FUT,
+    DESC_TRADE_DATE,
+)
 import clients.tushare_client_pool as _pool
 from routes.tushare.routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
 
@@ -37,10 +49,8 @@ opt_router = APIRouter(prefix="/api/v1/tushare/opt", tags=["tushare-opt"])
 _FUT_FREQS = {"week", "month"}
 _OPT_MIN_FREQS = {"1min", "5min", "15min", "30min", "60min"}
 
-
 def _need_one(*vals):
     return any(vals)
-
 
 # ---------------------------------------------------------------------------
 # fin-data-fut skill
@@ -62,8 +72,8 @@ def fut_basic(
         None, description='标准合约代码 e.g. "AG"（白银）/ "AP"（鲜苹果）'
     ),
     list_date: Optional[str] = Query(None, description="上市开始日 YYYYMMDD"),
-    fields: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=15000),
+    fields: Optional[str] = Query(None, description=DESC_FIELDS),
+    limit: int = Query(500, ge=1, le=15000, description=DESC_LIMIT),
 ):
     """期货合约基础信息（fut_basic）。"""
     try:
@@ -77,15 +87,14 @@ def fut_basic(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @fut_router.get("/daily")
 def fut_daily(
     ts_code: Optional[str] = Query(None, description="合约代码"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    exchange: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    exchange: Optional[str] = Query(None, description=DESC_EXCHANGE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """期货日线（fut_daily）。"""
     if not _need_one(ts_code, trade_date, start_date, end_date, exchange):
@@ -104,16 +113,15 @@ def fut_daily(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @fut_router.get("/weekly-monthly")
 def fut_weekly_monthly(
     freq: str = Query(..., description="频率（必填）：week / month"),
     ts_code: Optional[str] = Query(None, description="期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    exchange: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    exchange: Optional[str] = Query(None, description=DESC_EXCHANGE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """期货周/月线（fut_weekly_monthly）。"""
     freq = (freq or "").strip().lower()
@@ -131,16 +139,15 @@ def fut_weekly_monthly(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @fut_router.get("/limit")
 def fut_limit(
     ts_code: Optional[str] = Query(None, description="期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date / cont / exchange 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     cont: Optional[str] = Query(None, description='合约代码 e.g. "CU"'),
-    exchange: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    exchange: Optional[str] = Query(None, description=DESC_EXCHANGE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """期货合约涨跌停价格（**ft_limit**，注意非 fut_limit）。"""
     if not _need_one(ts_code, trade_date, start_date, end_date, cont, exchange):
@@ -161,14 +168,13 @@ def fut_limit(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @fut_router.get("/mapping")
 def fut_mapping(
     ts_code: Optional[str] = Query(None, description="期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """期货主力与连续合约（fut_mapping）。"""
     if not _need_one(ts_code, trade_date, start_date, end_date):
@@ -187,15 +193,14 @@ def fut_mapping(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @fut_router.get("/wsr")
 def fut_wsr(
-    trade_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
     symbol: Optional[str] = Query(None, description="产品代码"),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    exchange: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    exchange: Optional[str] = Query(None, description=DESC_EXCHANGE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """仓单日报（fut_wsr）。"""
     if not _need_one(trade_date, symbol, start_date, end_date, exchange):
@@ -214,15 +219,14 @@ def fut_wsr(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @fut_router.get("/holding")
 def fut_holding(
-    trade_date: Optional[str] = Query(None),
-    symbol: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    exchange: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    symbol: Optional[str] = Query(None, description=DESC_SYMBOL_FUT),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    exchange: Optional[str] = Query(None, description=DESC_EXCHANGE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """每日持仓排名（fut_holding）。trade_date / symbol 至少一个。"""
     if not trade_date and not symbol:
@@ -238,15 +242,14 @@ def fut_holding(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @fut_router.get("/settle")
 def fut_settle(
-    trade_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
     ts_code: Optional[str] = Query(None, description="期货合约TS代码（如 CU2606.SHF）；注意参数名是 ts_code；trade_date 与 ts_code 至少提供一个"),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    exchange: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    exchange: Optional[str] = Query(None, description=DESC_EXCHANGE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """每日结算参数（fut_settle）。trade_date / ts_code 至少一个。"""
     if not trade_date and not ts_code:
@@ -262,7 +265,6 @@ def fut_settle(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @fut_router.get("/weekly-detail")
 def fut_weekly_detail(
     week: Optional[str] = Query(
@@ -271,10 +273,10 @@ def fut_weekly_detail(
     prd: Optional[str] = Query(
         None, description="期货品种，多个用逗号 e.g. CU,AL,ZN"
     ),
-    start_week: Optional[str] = Query(None),
-    end_week: Optional[str] = Query(None),
-    fields: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    start_week: Optional[str] = Query(None, description=DESC_START_WEEK),
+    end_week: Optional[str] = Query(None, description=DESC_END_WEEK),
+    fields: Optional[str] = Query(None, description=DESC_FIELDS),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """期货主要品种交易周报（fut_weekly_detail）。**用 week 参数，非 trade_date**。"""
     if not any([week, prd, start_week, end_week]):
@@ -294,7 +296,6 @@ def fut_weekly_detail(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # fin-data-opt skill
 # ---------------------------------------------------------------------------
@@ -312,7 +313,7 @@ def opt_basic(
         None,
         description="SSE/SZSE/CFFEX/DCE/SHFE/CZCE",
     ),
-    limit: int = Query(500, ge=1, le=15000),
+    limit: int = Query(500, ge=1, le=15000, description=DESC_LIMIT),
 ):
     """期权合约信息（opt_basic）。"""
     try:
@@ -326,15 +327,14 @@ def opt_basic(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @opt_router.get("/daily")
 def opt_daily(
     ts_code: Optional[str] = Query(None, description="期权TS代码（如 10007976.SH）；注意参数名是 ts_code；ts_code 与 trade_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    exchange: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    exchange: Optional[str] = Query(None, description=DESC_EXCHANGE_OPT),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """期权日线（opt_daily）。ts_code 与 trade_date 至少一个。"""
     if not ts_code and not trade_date:
@@ -350,7 +350,6 @@ def opt_daily(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @opt_router.get("/mins")
 def opt_mins(
     ts_code: str = Query(..., description="期权代码（必填）e.g. 10007976.SH"),
@@ -363,7 +362,7 @@ def opt_mins(
     end_date: Optional[str] = Query(
         None, description='datetime 格式 "2026-04-30 19:00:00"'
     ),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """期权分钟（opt_mins）。datetime 格式带空格冒号。"""
     freq = (freq or "").strip().lower()

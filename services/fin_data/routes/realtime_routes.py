@@ -20,6 +20,7 @@ from time import monotonic
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from routes.param_desc import DESC_LIMIT
 from core._error_utils import safe_error
 
 # ─── 独立线程池：仅服务于 /api/v1/realtime/* ─────────────────
@@ -36,12 +37,10 @@ _REALTIME_TIMEOUTS: dict[str, float] = {
     "market-flow": 45.0,
 }
 
-
 def _timeout_for(name: str | None) -> float:
     if name and name in _REALTIME_TIMEOUTS:
         return float(_REALTIME_TIMEOUTS[name])
     return float(_REALTIME_TIMEOUT)
-
 
 async def _run_realtime(
     fn, *args, name: str | None = None, timeout: float | None = None, **kwargs
@@ -77,7 +76,6 @@ async def _run_realtime(
         )
     fut = loop.run_in_executor(_REALTIME_POOL, lambda: fn(*args, **kwargs))
     return await _asyncio.wait_for(fut, timeout=limit)
-
 
 # ─── 上游 fetcher：可选 import，缺失时端点返回 503 ───────────
 try:
@@ -118,9 +116,7 @@ try:
 except Exception:
     fetch_market_flow = None  # type: ignore[assignment]
 
-
 router = APIRouter(prefix="/api/v1/realtime", tags=["realtime"])
-
 
 @router.get("/quotes")
 async def api_realtime_quotes(
@@ -153,7 +149,6 @@ async def api_realtime_quotes(
     except Exception as e:  # noqa: B902
         return safe_error("realtime_upstream_error", e, status=502)
 
-
 @router.get("/conditions")
 async def api_realtime_conditions(
     strategy: str | None = Query(
@@ -164,7 +159,7 @@ async def api_realtime_conditions(
         None,
         description="自由文本条件，当 strategy 未提供或为空时使用；未知 strategy 返回 400，不回退 q。",
     ),
-    limit: int = Query(200, ge=1, le=500),
+    limit: int = Query(200, ge=1, le=500, description=DESC_LIMIT),
     add_index: int = Query(1, ge=0, le=1),
     debug: bool = Query(False, description="启用时返回 upstream_raw 原始上游载荷。"),
 ):
@@ -242,7 +237,6 @@ async def api_realtime_conditions(
     except Exception as e:  # noqa: B902
         return safe_error("realtime_conditions_upstream_error", e, status=502)
 
-
 @router.get("/precious-metals")
 async def api_realtime_precious_metals(
     products: str
@@ -268,7 +262,6 @@ async def api_realtime_precious_metals(
         return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
     except Exception as e:  # noqa: B902
         return safe_error("realtime_precious_metals_upstream_error", e, status=502)
-
 
 @router.get("/sge")
 async def api_realtime_sge(
@@ -301,7 +294,6 @@ async def api_realtime_sge(
     except Exception as e:  # noqa: B902
         return safe_error("realtime_sge_upstream_error", e, status=502)
 
-
 @router.get("/sge/products")
 async def api_realtime_sge_products():
     """返回 SGE 现货合约可选清单（ts_code + name + unit + secid）。"""
@@ -310,7 +302,6 @@ async def api_realtime_sge_products():
         for k, v in _SGE_PRODUCT_MAP.items()
     ]
     return {"total": len(items), "items": items}
-
 
 @router.get("/hsgt")
 async def api_realtime_hsgt(
@@ -333,7 +324,6 @@ async def api_realtime_hsgt(
     except Exception as e:  # noqa: B902
         return safe_error("realtime_hsgt_upstream_error", e, status=502)
 
-
 @router.get("/hsgt/history")
 async def api_realtime_hsgt_history(
     start_date: str = Query(..., description="YYYYMMDD 起始日"),
@@ -349,7 +339,6 @@ async def api_realtime_hsgt_history(
     except Exception as e:  # noqa: B902
         return safe_error("realtime_hsgt_upstream_error", e, status=502)
 
-
 @router.get("/hsgt/intraday")
 async def api_realtime_hsgt_intraday():
     """盘中实时北向/南向（4 方向额度+实时净买）。盘后 status=3 时数据归零，仅盘中可信。"""
@@ -362,7 +351,6 @@ async def api_realtime_hsgt_intraday():
     except Exception as e:  # noqa: B902
         return safe_error("realtime_hsgt_upstream_error", e, status=502)
 
-
 @router.get("/market-breadth")
 async def api_realtime_market_breadth():
     """全市场涨跌家数 + 两市成交额（腾讯批量实时，60s 缓存）。tushare 当日盘中不出数的补位源。"""
@@ -374,7 +362,6 @@ async def api_realtime_market_breadth():
         return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
     except Exception as e:  # noqa: B902
         return safe_error("realtime_market_breadth_upstream_error", e, status=502)
-
 
 @router.get("/market-flow")
 async def api_realtime_market_flow():

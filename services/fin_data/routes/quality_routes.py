@@ -9,6 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
+from routes.param_desc import DESC_LIMIT
 from routes.cron_routes import require_admin_password
 
 from quality.quality_runner import build_report, run_daily_check
@@ -16,30 +17,25 @@ from quality.quality_store import list_checks, list_results, seed_default_checks
 
 router = APIRouter(prefix="/api/v1/quality", tags=["quality"])
 
-
 def _err(status: int, msg: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": msg})
-
 
 @router.get("/checks")
 def quality_checks():
     seed_default_checks()
     return {"items": list_checks()}
 
-
 @router.get("/results")
 def quality_results(
     scope: Optional[str] = Query(None),
     date: Optional[str] = Query(None, alias="date"),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=500, description=DESC_LIMIT),
 ):
     return {"items": list_results(scope=scope, date_str=date, limit=limit)}
-
 
 @router.get("/report")
 def quality_report():
     return build_report()
-
 
 @router.post("/run", dependencies=[Depends(require_admin_password)])
 def quality_run(scope: Optional[str] = Query(None)):

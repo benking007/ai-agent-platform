@@ -25,8 +25,8 @@ from typing import Optional, Tuple
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 
+from routes.param_desc import DESC_LIMIT
 ADMIN_PASSWORD_ENV = "FIN_DATA_ADMIN_PASSWORD"
-
 
 def require_admin_password(
     x_admin_password: Optional[str] = Header(
@@ -60,7 +60,6 @@ def require_admin_password(
         raise HTTPException(status_code=401, detail="管理密码错误")
     return True
 
-
 def _build_stub_router(err_msg: str) -> APIRouter:
     """cron_store/scheduler 不可用时挂的最小 router：只暴露列表端点，
     返回 _unavailable 标志，前端可据此 hide 入口或显示提示。无管理密码
@@ -72,7 +71,6 @@ def _build_stub_router(err_msg: str) -> APIRouter:
         return {"tasks": [], "_unavailable": True, "error": err_msg}
 
     return stub
-
 
 def build_router() -> Tuple[APIRouter, bool]:
     """构造 /api/v1/cron/* router。返回 (router, available)。
@@ -170,7 +168,7 @@ def build_router() -> Tuple[APIRouter, bool]:
     @router.get("/tasks/{task_id:int}/logs")
     def _cron_task_logs(
         task_id: int,
-        limit: int = Query(50, ge=1, le=200),
+        limit: int = Query(50, ge=1, le=200, description=DESC_LIMIT),
         offset: int = Query(0, ge=0),
         status: str | None = Query(None),
     ):
@@ -179,7 +177,7 @@ def build_router() -> Tuple[APIRouter, bool]:
 
     @router.get("/logs")
     def _cron_logs_list(
-        limit: int = Query(50, ge=1, le=200),
+        limit: int = Query(50, ge=1, le=200, description=DESC_LIMIT),
         offset: int = Query(0, ge=0),
         task_id: int | None = Query(None),
         status: str | None = Query(None),

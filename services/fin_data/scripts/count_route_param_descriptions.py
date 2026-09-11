@@ -9,11 +9,25 @@ from __future__ import annotations
 
 import argparse
 import ast
+import sys
 from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PARAM_FUNCS = {"Query", "Path", "Header", "Cookie"}
+
+_DESC_CONSTS: dict[str, str] | None = None
+
+
+def _desc_consts() -> dict[str, str]:
+    global _DESC_CONSTS
+    if _DESC_CONSTS is None:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from routes.param_desc import NAME_TO_TEXT
+
+        _DESC_CONSTS = dict(NAME_TO_TEXT)
+    return _DESC_CONSTS
 
 
 def _const_str(node: ast.AST | None) -> str | None:
@@ -21,6 +35,10 @@ def _const_str(node: ast.AST | None) -> str | None:
         return None
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
+    if isinstance(node, ast.Name):
+        return _desc_consts().get(node.id)
+    if isinstance(node, ast.Attribute) and isinstance(node.attr, str):
+        return _desc_consts().get(node.attr)
     if isinstance(node, ast.JoinedStr):
         parts: list[str] = []
         for value in node.values:

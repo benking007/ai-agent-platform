@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from routes.param_desc import DESC_LIMIT
 from clients.sources import get_source_handlers, list_sources
 from clients.tushare_handler import TushareSkillUnavailable
 from core._error_utils import safe_error
@@ -22,7 +23,6 @@ from core.db_connection import DatabaseUnavailableError
 router = APIRouter(prefix="/api/v1/sources", tags=["sources"])
 BEIJING_TZ = timezone(timedelta(hours=8))
 NEWS_STALE_DAYS = max(1, int(os.getenv("FIN_DATA_NEWS_STALE_DAYS", "3")))
-
 
 def _news_date(value: Any) -> date | None:
     if isinstance(value, datetime):
@@ -44,7 +44,6 @@ def _news_date(value: Any) -> date | None:
         except ValueError:
             return None
     return None
-
 
 def _news_health(items: list[dict], *, today: date | None = None) -> dict[str, Any]:
     dates: list[date] = []
@@ -70,7 +69,6 @@ def _news_health(items: list[dict], *, today: date | None = None) -> dict[str, A
         "stale_after_days": NEWS_STALE_DAYS,
         "checked_date": current.isoformat(),
     }
-
 
 def _global_news_fallback(keyword: str, limit: int) -> dict[str, Any]:
     """Use fin-data's existing Eastmoney 7x24 endpoint as first fallback."""
@@ -100,7 +98,6 @@ def _global_news_fallback(keyword: str, limit: int) -> dict[str, Any]:
         "count": len(matched),
         "items": matched,
     }
-
 
 def _search_ths_flash_with_fallback(
     handlers: dict[str, Any], keyword: str, limit: int
@@ -175,7 +172,6 @@ def _search_ths_flash_with_fallback(
         },
     }
 
-
 def _source_not_found(source_id: str) -> JSONResponse:
     """统一 404 响应：只暴露请求的 source_id（客户端原本就知道），不外泄
     内部 KeyError 字符串。"""
@@ -184,12 +180,10 @@ def _source_not_found(source_id: str) -> JSONResponse:
         "source_id": source_id,
     })
 
-
 @router.get("")
 def api_list_sources():
     """列出所有可用数据源，供前端下拉与扩展展示。"""
     return {"sources": list_sources()}
-
 
 @router.get("/{source_id}/dates")
 def api_source_dates(source_id: str):
@@ -205,12 +199,11 @@ def api_source_dates(source_id: str):
     except Exception as e:
         return safe_error("query_failed", e)
 
-
 @router.get("/{source_id}/search")
 def api_source_search(
     source_id: str,
     q: str = Query(..., description="关键词"),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=500, description=DESC_LIMIT),
 ):
     """关键词检索。"""
     try:
@@ -225,7 +218,6 @@ def api_source_search(
         return _source_not_found(source_id)
     except Exception as e:
         return safe_error("query_failed", e)
-
 
 @router.get("/{source_id}/premarket")
 def api_source_premarket(
@@ -243,7 +235,6 @@ def api_source_premarket(
         return _source_not_found(source_id)
     except Exception as e:
         return safe_error("query_failed", e)
-
 
 @router.get("/{source_id}/list")
 def api_source_list(
@@ -287,11 +278,10 @@ def api_source_list(
     except Exception as e:
         return safe_error("query_failed", e)
 
-
 @router.get("/{source_id}/latest")
 def api_source_latest(
     source_id: str,
-    limit: int = Query(20, ge=1, le=200),
+    limit: int = Query(20, ge=1, le=200, description=DESC_LIMIT),
 ):
     """最新 N 条。"""
     try:
@@ -304,7 +294,6 @@ def api_source_latest(
         return _source_not_found(source_id)
     except Exception as e:
         return safe_error("query_failed", e)
-
 
 @router.get("/{source_id}/item/{item_id}")
 def api_source_item(source_id: str, item_id: int):
@@ -324,7 +313,6 @@ def api_source_item(source_id: str, item_id: int):
     except Exception as e:
         return safe_error("query_failed", e)
 
-
 @router.get("/tushare_finance/stock-info")
 def api_tushare_stock_info(
     ts_code: str = Query(..., description="股票代码，如 000001.SZ"),
@@ -337,7 +325,6 @@ def api_tushare_stock_info(
         return safe_error("tushare_unavailable", e, status=503)
     except Exception as e:
         return safe_error("query_failed", e)
-
 
 @router.get("/tushare_finance/stock-daily", deprecated=True)
 def api_tushare_stock_daily(
@@ -354,7 +341,6 @@ def api_tushare_stock_daily(
     except Exception as e:
         return safe_error("query_failed", e)
 
-
 @router.get("/tushare_finance/index-daily", deprecated=True)
 def api_tushare_index_daily(
     ts_code: str = Query(..., description="指数代码，如 000300.SH"),
@@ -369,7 +355,6 @@ def api_tushare_index_daily(
         return safe_error("tushare_unavailable", e, status=503)
     except Exception as e:
         return safe_error("query_failed", e)
-
 
 def _legacy_tushare_finance_payload(
     result,
@@ -388,7 +373,6 @@ def _legacy_tushare_finance_payload(
     payload.setdefault("end_date", end_date)
     payload["_proxy"] = endpoint
     return payload
-
 
 @router.get("/tushare_finance/financial-indicator", deprecated=True)
 def api_tushare_financial_indicator(
@@ -419,7 +403,6 @@ def api_tushare_financial_indicator(
         return safe_error("tushare_unavailable", e, status=503)
     except Exception as e:
         return safe_error("query_failed", e)
-
 
 @router.get("/tushare_finance/income", deprecated=True)
 def api_tushare_income(

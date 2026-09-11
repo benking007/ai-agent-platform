@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from routes.param_desc import DESC_LIMIT
 from core._error_utils import safe_error
 
 from services.paper_trade import (
@@ -26,11 +27,9 @@ _AUTH = [Depends(require_admin_password)]
 
 router = APIRouter(prefix="/api/v1/paper-trade", tags=["paper-trade"])
 
-
 @router.get("/overview")
 def api_paper_trade_overview(strategy_name: str | None = Query(None)):
     return get_overview_metrics(strategy_name=strategy_name)
-
 
 @router.get("/positions")
 def api_paper_trade_positions(
@@ -38,7 +37,7 @@ def api_paper_trade_positions(
     pool_type: str | None = Query(None),
     symbol: str | None = Query(None),
     strategy_name: str | None = Query(None),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=500, description=DESC_LIMIT),
     offset: int = Query(0, ge=0),
     refresh: bool = Query(False),
 ):
@@ -73,7 +72,6 @@ def api_paper_trade_positions(
     finally:
         conn.close()
 
-
 @router.get("/positions/{position_id}")
 def api_paper_trade_position_detail(position_id: int):
     conn = get_connection()
@@ -93,17 +91,15 @@ def api_paper_trade_position_detail(position_id: int):
     finally:
         conn.close()
 
-
 @router.post("/positions/refresh", dependencies=_AUTH)
 def api_paper_trade_refresh_positions(write_snapshot: bool = False):
     return refresh_open_positions(write_snapshot=write_snapshot)
-
 
 @router.get("/trades")
 def api_paper_trade_trades(
     symbol: str | None = Query(None),
     side: str | None = Query(None),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=500, description=DESC_LIMIT),
     offset: int = Query(0, ge=0),
 ):
     conn = get_connection()
@@ -129,11 +125,10 @@ def api_paper_trade_trades(
     finally:
         conn.close()
 
-
 @router.get("/runs")
 def api_paper_trade_runs(
     strategy_name: str | None = Query(None),
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(50, ge=1, le=200, description=DESC_LIMIT),
     offset: int = Query(0, ge=0),
 ):
     conn = get_connection()
@@ -157,7 +152,6 @@ def api_paper_trade_runs(
     finally:
         conn.close()
 
-
 @router.get("/runs/{run_id}")
 def api_paper_trade_run_detail(run_id: int):
     conn = get_connection()
@@ -170,7 +164,6 @@ def api_paper_trade_run_detail(run_id: int):
     finally:
         conn.close()
 
-
 @router.post("/runs/execute", dependencies=_AUTH)
 def api_paper_trade_execute_run(trade_date: str, dry_run: bool = False):
     try:
@@ -178,14 +171,12 @@ def api_paper_trade_execute_run(trade_date: str, dry_run: bool = False):
     except Exception as e:
         return safe_error("run_execute_failed", e)
 
-
 @router.post("/runs/close-due", dependencies=_AUTH)
 def api_paper_trade_close_due(trade_date: str):
     try:
         return close_due_positions(trade_date=trade_date)
     except Exception as e:
         return safe_error("close_due_failed", e)
-
 
 # ── External-strategy bridge endpoints ──────────────────────────────────
 # 让外部策略（stock-tracker / red-k-pick / garp …）把它们的实盘建仓 / 平仓
@@ -197,7 +188,6 @@ class ImportRunPayload(BaseModel):
     strategy_version: str = Field(..., description="如 v1.0")
     trade_date: str = Field(..., description="YYYY-MM-DD")
     summary: dict | None = Field(default=None, description="可选 raw_result_json 内容；用于复盘")
-
 
 class ImportPositionPayload(BaseModel):
     """喂入一笔外部策略的 buy 持仓。"""
@@ -215,14 +205,12 @@ class ImportPositionPayload(BaseModel):
     signal: dict | None = Field(default=None, description="raw signal payload，落 paper_position_signals.raw_signal_json")
     run_id: int | None = Field(None, description="可选：传 prior import_run 返回的 id；不传则按 (strategy, trade_date) 复用最近一条 run，或 fallback 创建占位 run")
 
-
 class ClosePositionPayload(BaseModel):
     """显式平仓（外部策略决定卖出时调用）。"""
     sell_price: float = Field(..., gt=0)
     sell_time: str | None = None
     close_reason: str = Field("external close", max_length=200)
     quantity: int | None = Field(None, gt=0, description="可选：只卖出指定股数；不传则整笔平仓")
-
 
 @router.post("/runs/import", dependencies=_AUTH)
 def api_paper_trade_import_run(payload: ImportRunPayload):
@@ -237,7 +225,6 @@ def api_paper_trade_import_run(payload: ImportRunPayload):
         return {"ok": True, "run_id": run_id}
     except Exception as e:
         return safe_error("import_run_failed", e)
-
 
 @router.post("/positions/import", dependencies=_AUTH)
 def api_paper_trade_import_position(payload: ImportPositionPayload):
@@ -264,7 +251,6 @@ def api_paper_trade_import_position(payload: ImportPositionPayload):
     except Exception as e:
         return safe_error("import_position_failed", e)
 
-
 @router.post("/positions/{position_id}/close", dependencies=_AUTH)
 def api_paper_trade_close_position(position_id: int, payload: ClosePositionPayload):
     """外部策略决定卖出时调用。仅对 status=open 行有效。"""
@@ -281,7 +267,6 @@ def api_paper_trade_close_position(position_id: int, payload: ClosePositionPaylo
         return {"ok": True, **result}
     except Exception as e:
         return safe_error("close_position_failed", e)
-
 
 @router.get("/calendar")
 def api_paper_trade_calendar(market: str = "ashare", year: str | None = None, month: str | None = None):

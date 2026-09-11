@@ -31,6 +31,16 @@ from typing import Optional
 import httpx
 from fastapi import APIRouter, Query
 
+from routes.param_desc import (
+    DESC_ANN_DATE,
+    DESC_END_DATE,
+    DESC_FIELDS,
+    DESC_LIMIT,
+    DESC_OFFSET,
+    DESC_START_DATE,
+    DESC_TRADE_DATE,
+    DESC_YEAR,
+)
 import clients.tushare_client_pool as _pool
 from clients.ifund_client import IfundClient, IfundError
 from routes.tushare.routes_util import call as _wrap
@@ -44,11 +54,9 @@ _ifund_client = IfundClient()
 _DATE_RE = re.compile(r"^(\d{4})[-/]?(\d{2})[-/]?(\d{2})$")
 _QUARTER_RE = re.compile(r"^(\d{4})\s*Q([1-4])$", re.IGNORECASE)
 
-
 async def _maybe_await(value):
     """Allow simple synchronous fakes in route tests as well as async clients."""
     return await value if inspect.isawaitable(value) else value
-
 
 def _first(row: dict, *keys: str):
     for key in keys:
@@ -58,7 +66,6 @@ def _first(row: dict, *keys: str):
             continue
         return row[key]
     return None
-
 
 def _payload_rows(payload, *keys: str) -> list[dict]:
     if isinstance(payload, list):
@@ -75,7 +82,6 @@ def _payload_rows(payload, *keys: str) -> list[dict]:
                 return nested
     return []
 
-
 def _tushare_date(value):
     if value is None:
         return None
@@ -84,7 +90,6 @@ def _tushare_date(value):
         return None
     match = _DATE_RE.fullmatch(text)
     return "".join(match.groups()) if match else text
-
 
 def _bare_code(value) -> str:
     text = str(value or "").strip().upper()
@@ -95,7 +100,6 @@ def _bare_code(value) -> str:
             text = text[len(prefix):]
             break
     return text
-
 
 def _as_ts_code(row: dict, fallback=None):
     value = _first(row, "ts_code", "code", "fund_code") or fallback
@@ -120,10 +124,8 @@ def _as_ts_code(row: dict, fallback=None):
         suffix = "OF"
     return f"{bare}.{suffix}"
 
-
 def _fund_code_matches(value, wanted: str) -> bool:
     return _bare_code(value) == _bare_code(wanted)
-
 
 def _map_ifund_basic(row: dict) -> dict:
     fund_type = _first(row, "fund_type")
@@ -153,7 +155,6 @@ def _map_ifund_basic(row: dict) -> dict:
         "redm_startdate": _tushare_date(_first(row, "redm_startdate")),
     }
 
-
 def _period_keys(value) -> set[str]:
     text = str(value or "").strip().upper()
     if not text:
@@ -173,7 +174,6 @@ def _period_keys(value) -> set[str]:
         out.add(f"{year}{month}{day}")
         out.add(f"{year}Q{(int(month) - 1) // 3 + 1}")
     return out
-
 
 def _filter_ifund_holdings(
     rows: list[dict],
@@ -232,7 +232,6 @@ def _filter_ifund_holdings(
         rows = comparable
     return rows
 
-
 def _map_ifund_holding(row: dict, fund_code: str, requested_period: str | None) -> dict:
     source_period = _first(row, "period", "quarter", "report_period")
     period = source_period if source_period is not None else requested_period
@@ -261,13 +260,11 @@ def _map_ifund_holding(row: dict, fund_code: str, requested_period: str | None) 
         "stk_float_ratio": _first(row, "stk_float_ratio", "float_ratio"),
     }
 
-
 def _source_response(rows: list[dict], source: str, *, cached: str | None = None) -> dict:
     result = {"count": len(rows), "items": rows, "meta": {"source": source}}
     if cached:
         result["_cached"] = cached
     return result
-
 
 def _fund_basic_tushare(ts_code, market, status, fields, limit):
     try:
@@ -275,7 +272,6 @@ def _fund_basic_tushare(ts_code, market, status, fields, limit):
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
     return _source_response(_df_to_records(df)[:limit], "tushare")
-
 
 def _fund_portfolio_tushare(
     ts_code,
@@ -294,7 +290,6 @@ def _fund_portfolio_tushare(
         return _err(str(e))
     return _source_response(rows, "tushare", cached="fund_portfolio_lru1h")
 
-
 async def _fund_basic_ifund(ts_code: str | None, limit: int) -> list[dict]:
     payload = await _maybe_await(
         _ifund_client.get_fund_list(ts_code=ts_code, limit=limit, page=1)
@@ -308,7 +303,6 @@ async def _fund_basic_ifund(ts_code: str | None, limit: int) -> list[dict]:
         ]
     return [_map_ifund_basic(row) for row in rows[:limit]]
 
-
 # ---------------------------------------------------------------------------
 # Reference data
 # ---------------------------------------------------------------------------
@@ -318,8 +312,8 @@ async def fund_basic(
     ts_code: Optional[str] = Query(None, description="基金代码"),
     market: Optional[str] = Query("E", description="E 场内 / O 场外（默认 E）"),
     status: Optional[str] = Query(None, description="存续状态：D 摘牌 / I 发行 / L 上市中"),
-    fields: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=15000),
+    fields: Optional[str] = Query(None, description=DESC_FIELDS),
+    limit: int = Query(500, ge=1, le=15000, description=DESC_LIMIT),
 ):
     """公募基金列表（fund_basic）。需 2000 积分。"""
     try:
@@ -336,11 +330,10 @@ async def fund_basic(
         _log.warning("iFund fund_basic adapter failed; falling back to Tushare: %s", exc)
         return _fund_basic_tushare(ts_code, market, status, fields, limit)
 
-
 @router.get("/company")
 def fund_company(
-    fields: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=20000),
+    fields: Optional[str] = Query(None, description=DESC_FIELDS),
+    limit: int = Query(500, ge=1, le=20000, description=DESC_LIMIT),
 ):
     """公募基金管理人列表（fund_company）。需 1500 积分。"""
     try:
@@ -350,9 +343,7 @@ def fund_company(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 from core.ttl_lru import ttl_lru_cache as _ttl_lru
-
 
 @_ttl_lru(ttl_seconds=3600, maxsize=2000)
 def _fund_manager_cached(ts_code, ann_date, name, offset, page_limit):
@@ -361,17 +352,16 @@ def _fund_manager_cached(ts_code, ann_date, name, offset, page_limit):
                offset=offset, limit=page_limit)
     return tuple(_df_to_records(df))
 
-
 @router.get("/manager")
 def fund_manager(
     ts_code: Optional[str] = Query(None, description="基金代码（多只用逗号）"),
     ann_date: Optional[str] = Query(None, description="公告日 YYYYMMDD"),
     name: Optional[str] = Query(None, description="基金经理姓名"),
-    offset: Optional[int] = Query(None, ge=0),
+    offset: Optional[int] = Query(None, ge=0, description=DESC_OFFSET),
     page_limit: Optional[int] = Query(None, ge=1, le=5000,
                                       alias="page_limit",
                                       description="Tushare 分页 limit"),
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """基金经理（fund_manager）。需 500 积分。内置 1 小时 TTL LRU cache。"""
     try:
@@ -380,15 +370,14 @@ def fund_manager(
         return _err(str(e))
     return {"count": len(rows), "items": rows, "_cached": "fund_manager_lru1h"}
 
-
 @router.get("/share")
 def fund_share(
     ts_code: Optional[str] = Query(None, description="基金代码（多只用逗号）"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     market: Optional[str] = Query(None, description="SH / SZ"),
-    limit: int = Query(500, ge=1, le=2000),
+    limit: int = Query(500, ge=1, le=2000, description=DESC_LIMIT),
 ):
     """基金份额（fund_share）。需 2000 积分。"""
     try:
@@ -402,7 +391,6 @@ def fund_share(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # NAV & 分红
 # ---------------------------------------------------------------------------
@@ -412,9 +400,9 @@ def fund_nav(
     ts_code: Optional[str] = Query(None, description="TS基金代码（与 nav_date 二选一）"),
     nav_date: Optional[str] = Query(None, description="净值日期（与 ts_code 二选一）"),
     market: Optional[str] = Query(None, description="E 场内 / O 场外"),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=10000),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=10000, description=DESC_LIMIT),
 ):
     """基金净值（fund_nav）。需 2000 积分。
 
@@ -448,14 +436,13 @@ def fund_nav(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/div")
 def fund_div(
     ts_code: Optional[str] = Query(None, description="基金TS代码（如 510300.SH）；注意参数名是 ts_code；ts_code / ann_date / ex_date / pay_date 至少提供一个"),
     ann_date: Optional[str] = Query(None, description="公告日"),
     ex_date: Optional[str] = Query(None, description="除息日"),
     pay_date: Optional[str] = Query(None, description="派息日"),
-    limit: int = Query(500, ge=1, le=10000),
+    limit: int = Query(500, ge=1, le=10000, description=DESC_LIMIT),
 ):
     """基金分红（fund_div）。需 400 积分。四个参数四选一。"""
     if not any([ts_code, ann_date, ex_date, pay_date]):
@@ -471,7 +458,6 @@ def fund_div(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # 持仓 & 因子
 # ---------------------------------------------------------------------------
@@ -480,11 +466,11 @@ def fund_div(
 async def fund_portfolio(
     ts_code: Optional[str] = Query(None, description="基金代码"),
     symbol: Optional[str] = Query(None, description="股票代码"),
-    ann_date: Optional[str] = Query(None),
+    ann_date: Optional[str] = Query(None, description=DESC_ANN_DATE),
     period: Optional[str] = Query(None, description="季度末日 e.g. 20251231"),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=10000),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=10000, description=DESC_LIMIT),
 ):
     """基金持仓（fund_portfolio，季度更新）。需 5000 积分。
     `ts_code`、`ann_date`、`period` 至少输入一个。内置 1 小时 TTL LRU cache。"""
@@ -522,7 +508,6 @@ async def fund_portfolio(
         ts_code, symbol, ann_date, period, start_date, end_date, limit
     )
 
-
 @_ttl_lru(ttl_seconds=3600, maxsize=2000)
 def _fund_portfolio_cached(ts_code, symbol, ann_date, period, start_date, end_date):
     df = _wrap("fund_portfolio",
@@ -530,14 +515,13 @@ def _fund_portfolio_cached(ts_code, symbol, ann_date, period, start_date, end_da
                period=period, start_date=start_date, end_date=end_date)
     return tuple(_df_to_records(df))
 
-
 @router.get("/factor")
 def fund_factor(
     ts_code: Optional[str] = Query(None, description="场内基金代码"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=8000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=8000, description=DESC_LIMIT),
 ):
     """场内基金技术面因子（fund_factor_pro，专业版）。需 5000 积分。"""
     if not any([ts_code, trade_date, start_date, end_date]):
@@ -553,7 +537,6 @@ def fund_factor(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # 销售保有规模
 # ---------------------------------------------------------------------------
@@ -561,7 +544,7 @@ def fund_factor(
 @router.get("/sales-ratio")
 def fund_sales_ratio(
     year: Optional[str] = Query(None, description="年份 YYYY"),
-    limit: int = Query(50, ge=1, le=100),
+    limit: int = Query(50, ge=1, le=100, description=DESC_LIMIT),
 ):
     """各渠道公募基金销售保有规模占比（fund_sales_ratio，年度）。"""
     try:
@@ -571,13 +554,12 @@ def fund_sales_ratio(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/sales-vol")
 def fund_sales_vol(
-    year: Optional[str] = Query(None),
+    year: Optional[str] = Query(None, description=DESC_YEAR),
     quarter: Optional[str] = Query(None, description="季度 1/2/3/4"),
     name: Optional[str] = Query(None, description="销售机构名"),
-    limit: int = Query(200, ge=1, le=500),
+    limit: int = Query(200, ge=1, le=500, description=DESC_LIMIT),
 ):
     """销售机构公募基金保有规模（fund_sales_vol，季度，2021 Q1 起）。"""
     try:

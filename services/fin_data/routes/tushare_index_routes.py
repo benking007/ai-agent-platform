@@ -35,15 +35,24 @@ from typing import Optional
 
 from fastapi import APIRouter, Query
 
+from routes.param_desc import (
+    DESC_END_DATE,
+    DESC_FIELDS,
+    DESC_IS_NEW,
+    DESC_L1_CODE,
+    DESC_L2_CODE,
+    DESC_L3_CODE,
+    DESC_LIMIT,
+    DESC_START_DATE,
+    DESC_TRADE_DATE,
+)
 import clients.tushare_client_pool as _pool
 from routes.tushare.routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
 
 router = APIRouter(prefix="/api/v1/tushare/index", tags=["tushare-index"])
 
-
 def _need_one(*vals):
     return any(vals)
-
 
 # ---------------------------------------------------------------------------
 # index-basic skill: 指数列表 + 申万行业分类树
@@ -56,8 +65,8 @@ def index_basic(
     market: Optional[str] = Query(None, description="交易所/服务商，默认 SSE"),
     publisher: Optional[str] = Query(None, description="发布商"),
     category: Optional[str] = Query(None, description="指数类别"),
-    fields: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=15000),
+    fields: Optional[str] = Query(None, description=DESC_FIELDS),
+    limit: int = Query(500, ge=1, le=15000, description=DESC_LIMIT),
 ):
     """指数基本信息（index_basic）。"""
     try:
@@ -71,7 +80,6 @@ def index_basic(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/classify")
 def index_classify(
     index_code: Optional[str] = Query(None, description="指数代码"),
@@ -83,7 +91,7 @@ def index_classify(
         None,
         description="指数来源：SW2014 申万 2014 版 / SW2021 申万 2021 版",
     ),
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """申万行业分类（index_classify）。"""
     try:
@@ -97,7 +105,6 @@ def index_classify(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # index-quote skill: 日 / 周 / 月 / 实时 / 因子 / 国际指数
 # ---------------------------------------------------------------------------
@@ -105,10 +112,10 @@ def index_classify(
 @router.get("/quote/daily")
 def index_quote_daily(
     ts_code: Optional[str] = Query(None, description="指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """指数日线（index_daily）。"""
     if not _need_one(ts_code, trade_date, start_date, end_date):
@@ -127,14 +134,13 @@ def index_quote_daily(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/quote/weekly")
 def index_quote_weekly(
     ts_code: Optional[str] = Query(None, description="指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """指数周线（index_weekly）。"""
     if not _need_one(ts_code, trade_date, start_date, end_date):
@@ -153,14 +159,13 @@ def index_quote_weekly(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/quote/monthly")
 def index_quote_monthly(
     ts_code: Optional[str] = Query(None, description="指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """指数月线（index_monthly）。"""
     if not _need_one(ts_code, trade_date, start_date, end_date):
@@ -179,13 +184,12 @@ def index_quote_monthly(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/quote/realtime")
 def index_quote_realtime(
     ts_code: str = Query(
         ..., description="指数代码，支持通配符 e.g. 0*.SH / 000001.SH（必填）"
     ),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """指数实时日 K（rt_idx_k）。"""
     try:
@@ -195,14 +199,13 @@ def index_quote_realtime(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/quote/factor")
 def index_quote_factor(
     ts_code: Optional[str] = Query(None, description="指数代码（如 000300.SH）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """指数技术面因子专业版（idx_factor_pro）。覆盖大盘 + 申万 + 中信指数。"""
     if not _need_one(ts_code, trade_date, start_date, end_date):
@@ -221,16 +224,15 @@ def index_quote_factor(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/quote/global")
 def index_quote_global(
     ts_code: Optional[str] = Query(
         None, description="国际指数代码 e.g. XIN9（富时中国）/ HSI / SPX / IXIC / DJI"
     ),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """国际主要指数（index_global）。"""
     if not _need_one(ts_code, trade_date, start_date, end_date):
@@ -249,7 +251,6 @@ def index_quote_global(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # index-component skill: 指数成分股权重 + 申万 / 中信成分
 # ---------------------------------------------------------------------------
@@ -257,10 +258,10 @@ def index_quote_global(
 @router.get("/weight")
 def index_weight(
     index_code: Optional[str] = Query(None, description="指数代码"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=10000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=10000, description=DESC_LIMIT),
 ):
     """指数成分和权重（index_weight）。沪深300 / 中证500 / 上证50 等。"""
     if not _need_one(index_code, trade_date, start_date, end_date):
@@ -279,7 +280,6 @@ def index_weight(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/member/sw")
 def index_member_sw(
     l1_code: Optional[str] = Query(None, description="一级行业代码"),
@@ -287,7 +287,7 @@ def index_member_sw(
     l3_code: Optional[str] = Query(None, description="三级行业代码"),
     ts_code: Optional[str] = Query(None, description="股票代码"),
     is_new: Optional[str] = Query(None, description='Y 是 / N 否（默认 Y 最新）'),
-    limit: int = Query(500, ge=1, le=10000),
+    limit: int = Query(500, ge=1, le=10000, description=DESC_LIMIT),
 ):
     """申万行业成分（index_member_all，分级）。"""
     try:
@@ -301,15 +301,14 @@ def index_member_sw(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/member/ci")
 def index_member_ci(
-    l1_code: Optional[str] = Query(None),
-    l2_code: Optional[str] = Query(None),
-    l3_code: Optional[str] = Query(None),
+    l1_code: Optional[str] = Query(None, description=DESC_L1_CODE),
+    l2_code: Optional[str] = Query(None, description=DESC_L2_CODE),
+    l3_code: Optional[str] = Query(None, description=DESC_L3_CODE),
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol"),
-    is_new: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=10000),
+    is_new: Optional[str] = Query(None, description=DESC_IS_NEW),
+    limit: int = Query(500, ge=1, le=10000, description=DESC_LIMIT),
 ):
     """中信行业成分（ci_index_member）。"""
     try:
@@ -322,7 +321,6 @@ def index_member_ci(
         return _err(str(e))
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
-
 
 # ---------------------------------------------------------------------------
 # index-sector skill: 行业指数 4 家（申万 / 中信 / 东财 / 同花顺）
@@ -346,15 +344,14 @@ def _sector_route(api_name: str, *, ts_code, trade_date, start_date, end_date,
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/sector/sw")
 def index_sector_sw(
     ts_code: Optional[str] = Query(None, description="申万行业代码"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     level: Optional[str] = Query(None, description="申万级别 L1/L2/L3（透传上游过滤）"),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """申万行业指数日行情（sw_daily）。
 
@@ -382,14 +379,13 @@ def index_sector_sw(
         limit=limit,
     )
 
-
 @router.get("/sector/ci")
 def index_sector_ci(
     ts_code: Optional[str] = Query(None, description="中信行业代码"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """中信行业指数日行情（ci_daily）。"""
     return _sector_route(
@@ -398,17 +394,16 @@ def index_sector_ci(
         start_date=start_date, end_date=end_date, limit=limit,
     )
 
-
 @router.get("/sector/dc")
 def index_sector_dc(
     ts_code: Optional[str] = Query(None, description="板块代码 xxxxx.DC"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     idx_type: Optional[str] = Query(
         None, description="概念板块 / 行业板块 / 地域板块（中文）"
     ),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """东财概念/行业/地域指数行情（dc_daily）。"""
     return _sector_route(
@@ -419,14 +414,13 @@ def index_sector_dc(
         limit=limit,
     )
 
-
 @router.get("/sector/ths")
 def index_sector_ths(
     ts_code: Optional[str] = Query(None, description="同花顺指数代码"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """同花顺概念/行业指数行情（ths_daily）。"""
     return _sector_route(

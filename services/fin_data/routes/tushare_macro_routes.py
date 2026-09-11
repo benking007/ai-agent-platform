@@ -21,25 +21,24 @@ from typing import Optional
 
 from fastapi import APIRouter, Query
 
+from routes.param_desc import DESC_END_M, DESC_END_Q, DESC_LIMIT, DESC_START_M, DESC_START_Q
 import clients.tushare_client_pool as _pool
 from routes.tushare.routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
 
 router = APIRouter(prefix="/api/v1/tushare/macro", tags=["tushare-macro"])
 
-
 def _need_one(*vals):
     return any(vals)
-
 
 @router.get("/gdp")
 def macro_gdp(
     q: Optional[str] = Query(None, description="季度 e.g. 2019Q1"),
-    start_q: Optional[str] = Query(None),
-    end_q: Optional[str] = Query(None),
+    start_q: Optional[str] = Query(None, description=DESC_START_Q),
+    end_q: Optional[str] = Query(None, description=DESC_END_Q),
     fields: Optional[str] = Query(
         None, description="指定字段 e.g. 'quarter,gdp,gdp_yoy'"
     ),
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """国内生产总值（cn_gdp，季度）。"""
     if not _need_one(q, start_q, end_q):
@@ -54,15 +53,14 @@ def macro_gdp(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/sf")
 def macro_sf(
     m: Optional[str] = Query(
         None, description="月份 YYYYMM，多个用逗号分隔"
     ),
-    start_m: Optional[str] = Query(None),
-    end_m: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=5000),
+    start_m: Optional[str] = Query(None, description=DESC_START_M),
+    end_m: Optional[str] = Query(None, description=DESC_END_M),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """社融增量（**sf_month**，月度。注意非 cn_sf）。"""
     if not _need_one(m, start_m, end_m):
@@ -77,18 +75,17 @@ def macro_sf(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/m")
 def macro_m(
     m: Optional[str] = Query(
         None, description="月度 YYYYMM e.g. 202604（2026 年 4 月）"
     ),
-    start_m: Optional[str] = Query(None),
-    end_m: Optional[str] = Query(None),
+    start_m: Optional[str] = Query(None, description=DESC_START_M),
+    end_m: Optional[str] = Query(None, description=DESC_END_M),
     fields: Optional[str] = Query(
         None, description="指定字段 e.g. 'month,m0,m1,m2'"
     ),
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """货币供应量（cn_m，月度）。M0/M1/M2 + 同比环比。"""
     if not _need_one(m, start_m, end_m):
@@ -103,17 +100,16 @@ def macro_m(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/pmi")
 def macro_pmi(
     m: Optional[str] = Query(None, description="月度 YYYYMM"),
-    start_m: Optional[str] = Query(None),
-    end_m: Optional[str] = Query(None),
+    start_m: Optional[str] = Query(None, description=DESC_START_M),
+    end_m: Optional[str] = Query(None, description=DESC_END_M),
     fields: Optional[str] = Query(
         None,
         description="指定字段 e.g. 'month,pmi010000,pmi010400'",
     ),
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """采购经理指数（cn_pmi，月度）。"""
     if not _need_one(m, start_m, end_m):

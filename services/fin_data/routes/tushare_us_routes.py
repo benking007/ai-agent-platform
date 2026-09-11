@@ -28,15 +28,22 @@ from typing import Optional
 
 from fastapi import APIRouter, Query
 
+from routes.param_desc import (
+    DESC_END_DATE,
+    DESC_IND_NAME,
+    DESC_LIMIT,
+    DESC_OFFSET,
+    DESC_PERIOD,
+    DESC_START_DATE,
+    DESC_TRADE_DATE,
+)
 import clients.tushare_client_pool as _pool
 from routes.tushare.routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
 
 router = APIRouter(prefix="/api/v1/tushare/us", tags=["tushare-us"])
 
-
 def _need_one(*vals):
     return any(vals)
-
 
 # ---------------------------------------------------------------------------
 # us-quote skill: 基础 / 日历 / 日线 / 复权 / 因子
@@ -46,11 +53,11 @@ def _need_one(*vals):
 def us_basic(
     ts_code: Optional[str] = Query(None, description="股票代码 e.g. AAPL"),
     classify: Optional[str] = Query(None, description="股票分类"),
-    offset: Optional[str] = Query(None),
+    offset: Optional[str] = Query(None, description=DESC_OFFSET),
     page_limit: Optional[str] = Query(
         None, alias="page_limit", description="Tushare 端分页 limit"
     ),
-    limit: int = Query(500, ge=1, le=15000),
+    limit: int = Query(500, ge=1, le=15000, description=DESC_LIMIT),
 ):
     """美股基础信息（us_basic）。"""
     try:
@@ -64,13 +71,12 @@ def us_basic(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/trade-cal")
 def us_tradecal(
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     is_open: Optional[str] = Query(None, description='"0" 休市 / "1" 交易'),
-    limit: int = Query(2000, ge=1, le=20000),
+    limit: int = Query(2000, ge=1, le=20000, description=DESC_LIMIT),
 ):
     """美股交易日历（us_tradecal）。"""
     try:
@@ -83,14 +89,13 @@ def us_tradecal(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/quote/daily")
 def us_quote_daily(
     ts_code: Optional[str] = Query(None, description="美股代码 e.g. AAPL"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """美股日线（us_daily，不复权）。
 
@@ -127,23 +132,22 @@ def us_quote_daily(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/quote/daily-adj")
 def us_quote_daily_adj(
     ts_code: Optional[str] = Query(None, description="美股TS代码（如 AAPL）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date / exchange 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     exchange: Optional[str] = Query(
         None,
         description="NAS 纳斯达克 / NYS 纽交所 / OTC 场外",
     ),
-    offset: Optional[int] = Query(None, ge=0),
+    offset: Optional[int] = Query(None, ge=0, description=DESC_OFFSET),
     page_limit: Optional[int] = Query(
         None, ge=1, le=10000, alias="page_limit",
         description="Tushare 端分页 limit"
     ),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """美股复权日线（us_daily_adj）。"""
     if not _need_one(ts_code, trade_date, start_date, end_date, exchange):
@@ -164,14 +168,13 @@ def us_quote_daily_adj(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/quote/adj-factor")
 def us_quote_adj_factor(
     ts_code: Optional[str] = Query(None, description="美股TS代码（如 AAPL）；注意参数名是 ts_code；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """美股复权因子（us_adjfactor）。"""
     if not _need_one(ts_code, trade_date, start_date, end_date):
@@ -190,7 +193,6 @@ def us_quote_adj_factor(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # us-fina skill: 财务指标 + 三表
 # ---------------------------------------------------------------------------
@@ -202,18 +204,17 @@ def _us_fina_call(api_name: str, **kwargs):
         return _err(str(e))
     return df
 
-
 @router.get("/fina/indicator")
 def us_fina_indicator(
     ts_code: str = Query(..., description="股票代码（必填）"),
-    period: Optional[str] = Query(None),
+    period: Optional[str] = Query(None, description=DESC_PERIOD),
     report_type: Optional[str] = Query(
         None,
         description="Q1 一季报 / Q2 半年报 / Q3 三季报 / Q4 年报",
     ),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=5000),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """美股财务指标（us_fina_indicator）。
 
@@ -243,7 +244,6 @@ def us_fina_indicator(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 def _us_statement_route(api_name: str, *, ts_code, period, ind_name,
                         report_type, start_date, end_date, limit):
     df = _us_fina_call(
@@ -257,18 +257,17 @@ def _us_statement_route(api_name: str, *, ts_code, period, ind_name,
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/fina/income")
 def us_income(
     ts_code: str = Query(..., description="股票代码（必填）"),
-    period: Optional[str] = Query(None),
+    period: Optional[str] = Query(None, description=DESC_PERIOD),
     ind_name: Optional[str] = Query(
         None, description="指标名 e.g. 净销售额 / 营业收入"
     ),
     report_type: Optional[str] = Query(None, description="Q1/Q2/Q3/Q4"),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=5000),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """美股利润表（us_income）。"""
     return _us_statement_route(
@@ -278,16 +277,15 @@ def us_income(
         start_date=start_date, end_date=end_date, limit=limit,
     )
 
-
 @router.get("/fina/balancesheet")
 def us_balancesheet(
     ts_code: str = Query(..., description="股票代码（必填）"),
-    period: Optional[str] = Query(None),
-    ind_name: Optional[str] = Query(None),
+    period: Optional[str] = Query(None, description=DESC_PERIOD),
+    ind_name: Optional[str] = Query(None, description=DESC_IND_NAME),
     report_type: Optional[str] = Query(None, description="Q1/Q2/Q3/Q4"),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=5000),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """美股资产负债表（us_balancesheet）。"""
     return _us_statement_route(
@@ -297,16 +295,15 @@ def us_balancesheet(
         start_date=start_date, end_date=end_date, limit=limit,
     )
 
-
 @router.get("/fina/cashflow")
 def us_cashflow(
     ts_code: str = Query(..., description="股票代码（必填）"),
-    period: Optional[str] = Query(None),
-    ind_name: Optional[str] = Query(None),
+    period: Optional[str] = Query(None, description=DESC_PERIOD),
+    ind_name: Optional[str] = Query(None, description=DESC_IND_NAME),
     report_type: Optional[str] = Query(None, description="Q1/Q2/Q3/Q4"),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=5000),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """美股现金流量表（us_cashflow）。"""
     return _us_statement_route(

@@ -6,10 +6,10 @@
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse  # noqa: F401  保留供未来手写非错误响应
 
+from routes.param_desc import DESC_LIMIT
 from core._error_utils import safe_error
 
 router = APIRouter(prefix="/api/v1/strategies", tags=["strategies"])
-
 
 @router.get("")
 def api_list_strategies():
@@ -19,7 +19,6 @@ def api_list_strategies():
         return {"strategies": list_strategies()}
     except Exception as e:
         return safe_error("strategy_failed", e)
-
 
 @router.get("/org_consensus")
 def api_org_consensus(
@@ -32,7 +31,6 @@ def api_org_consensus(
         return run_org_consensus(date, top_n=top)
     except Exception as e:
         return safe_error("strategy_failed", e)
-
 
 @router.get("/popular_org")
 def api_popular_org(
@@ -47,7 +45,6 @@ def api_popular_org(
     except Exception as e:
         return safe_error("strategy_failed", e)
 
-
 @router.get("/topic_leaders")
 def api_topic_leaders(
     date: str = Query(..., description="日期 YYYY-MM-DD"),
@@ -61,7 +58,6 @@ def api_topic_leaders(
     except Exception as e:
         return safe_error("strategy_failed", e)
 
-
 @router.get("/emo_strength")
 def api_emo_strength(
     date: str = Query(..., description="日期 YYYY-MM-DD"),
@@ -74,7 +70,6 @@ def api_emo_strength(
     except Exception as e:
         return safe_error("strategy_failed", e)
 
-
 @router.get("/industry_leader_consensus")
 def api_industry_leader_consensus(
     date: str = Query(..., description="日期 YYYY-MM-DD"),
@@ -82,7 +77,7 @@ def api_industry_leader_consensus(
     listing: str | None = Query(None, description="CN/HK，过滤上市地"),
     top_org: int = Query(100, ge=1, le=500),
     top_kline: int = Query(100, ge=1, le=500),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=500, description=DESC_LIMIT),
 ):
     """行业龙头多源共振：龙头池 + 机构净买 + 红K线 + 涨停池综合评分。"""
     try:
@@ -94,7 +89,6 @@ def api_industry_leader_consensus(
     except Exception as e:
         return safe_error("strategy_failed", e)
 
-
 def _latest_weekday() -> str:
     from datetime import datetime, timedelta
 
@@ -104,7 +98,6 @@ def _latest_weekday() -> str:
     while d.weekday() >= 5:
         d -= timedelta(days=1)
     return d.strftime("%Y-%m-%d")
-
 
 @router.get("/industry-leaders/backtest")
 def api_industry_leaders_backtest(
@@ -174,7 +167,6 @@ def api_industry_leaders_backtest(
         return out
     except Exception as e:
         return safe_error("strategy_backtest_failed", e)
-
 
 @router.get("/flash_driven")
 def api_flash_driven(

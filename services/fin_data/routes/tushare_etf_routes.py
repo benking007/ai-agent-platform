@@ -29,6 +29,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Query
 
+from routes.param_desc import DESC_LIMIT
 import clients.tushare_client_pool as _pool
 from core.db import get_connection
 from routes.tushare.routes_util import (
@@ -43,7 +44,6 @@ from routes.tushare.routes_util import (
 
 router = APIRouter(prefix="/api/v1/tushare/etf", tags=["tushare-etf"])
 
-
 _LOCAL_ETF_BASIC_COLUMNS = (
     "ts_code", "name", "track_index", "fund_type", "list_date",
     "delist_date", "unit", "status",
@@ -53,7 +53,6 @@ _LOCAL_ETF_DAILY_COLUMNS = (
     "change", "pct_chg", "vol", "amount",
 )
 
-
 def _local_fields(fields: str | None, available: tuple[str, ...]) -> list[str] | None:
     if not fields:
         return list(available)
@@ -61,7 +60,6 @@ def _local_fields(fields: str | None, available: tuple[str, ...]) -> list[str] |
     if not requested or any(field not in available for field in requested):
         return None
     return requested
-
 
 def _local_etf_basic(
     ts_code: str | None,
@@ -103,7 +101,6 @@ def _local_etf_basic(
     finally:
         if conn is not None:
             conn.close()
-
 
 def _query_etf_daily_mirror(
     ts_code: str | None,
@@ -150,7 +147,6 @@ def _query_etf_daily_mirror(
         if conn is not None:
             conn.close()
 
-
 def _local_etf_daily(
     ts_code: str | None,
     trade_date: str | None,
@@ -196,13 +192,11 @@ def _local_etf_daily(
         return rows
     return [{field: row.get(field) for field in selected} for row in rows]
 
-
 # ---------------------------------------------------------------------------
 # Reference data (long TTL)
 # ---------------------------------------------------------------------------
 
 from core.ttl_lru import ttl_lru_cache as _ttl_lru
-
 
 @_ttl_lru(ttl_seconds=3600, maxsize=2000)
 def _etf_basic_cached(ts_code, index_code, list_status, exchange, mgr, fields):
@@ -218,7 +212,6 @@ def _etf_basic_cached(ts_code, index_code, list_status, exchange, mgr, fields):
     )
     return tuple(_df_to_records(df))  # tuple 让 lru 存的是不可变
 
-
 @router.get("/basic")
 def etf_basic(
     ts_code: Optional[str] = Query(None, description="ETF代码，e.g. 510300.SH"),
@@ -227,7 +220,7 @@ def etf_basic(
     exchange: Optional[str] = Query(None, description="SH/SZ"),
     mgr: Optional[str] = Query(None, description="管理人简称，如 嘉实基金"),
     fields: Optional[str] = Query(None, description="逗号分隔字段，省略则返回默认字段"),
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """ETF 基础信息（etf_basic）。需 8000 积分。
 
@@ -251,14 +244,13 @@ def etf_basic(
         return _err(str(e))
     return {"count": len(rows), "items": rows, "_cached": "etf_basic_lru1h"}
 
-
 @router.get("/index")
 def etf_index(
     ts_code: Optional[str] = Query(None, description="指数代码"),
     pub_date: Optional[str] = Query(None, description="发布日期 YYYYMMDD"),
     base_date: Optional[str] = Query(None, description="基期 YYYYMMDD"),
     fields: Optional[str] = Query(None, description="逗号分隔字段，省略则返回默认字段"),
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """ETF 跟踪基准指数列表（etf_index）。需 8000 积分。"""
     try:
@@ -274,7 +266,6 @@ def etf_index(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/share-size")
 def etf_share_size(
     ts_code: Optional[str] = Query(None, description="ETF代码"),
@@ -283,7 +274,7 @@ def etf_share_size(
     end_date: Optional[str] = Query(None, description="结束日期 YYYYMMDD"),
     exchange: Optional[str] = Query(None, description="SSE/SZSE"),
     fields: Optional[str] = Query(None, description="逗号分隔字段，省略则返回默认字段"),
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """ETF 每日份额与规模（etf_share_size）。需 8000 积分。19:00 后入库。"""
     try:
@@ -301,7 +292,6 @@ def etf_share_size(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # Quote data
 # ---------------------------------------------------------------------------
@@ -313,7 +303,7 @@ def etf_daily(
     start_date: Optional[str] = Query(None, description="开始日期 YYYYMMDD"),
     end_date: Optional[str] = Query(None, description="结束日期 YYYYMMDD"),
     fields: Optional[str] = Query(None, description="逗号分隔字段，省略则返回默认字段"),
-    limit: int = Query(500, ge=1, le=2000),
+    limit: int = Query(500, ge=1, le=2000, description=DESC_LIMIT),
 ):
     """ETF 日线行情（fund_daily）。需 5000 积分。"""
     if not any([ts_code, trade_date, start_date, end_date]):
@@ -342,14 +332,13 @@ def etf_daily(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/min")
 def etf_min(
     ts_code: str = Query(..., description="ETF代码，e.g. 510330.SH"),
     freq: str = Query("5min", description="1min/5min/15min/30min/60min"),
     start_date: Optional[str] = Query(None, description="YYYY-MM-DD HH:MM:SS"),
     end_date: Optional[str] = Query(None, description="YYYY-MM-DD HH:MM:SS"),
-    limit: int = Query(500, ge=1, le=8000),
+    limit: int = Query(500, ge=1, le=8000, description=DESC_LIMIT),
 ):
     """ETF 分钟行情（stk_mins）。"""
     if freq not in {"1min", "5min", "15min", "30min", "60min"}:
@@ -367,14 +356,13 @@ def etf_min(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/adj")
 def etf_adj(
     ts_code: Optional[str] = Query(None, description="ETF代码（可多只）"),
     trade_date: Optional[str] = Query(None, description="YYYYMMDD"),
     start_date: Optional[str] = Query(None, description="开始日期 YYYYMMDD"),
     end_date: Optional[str] = Query(None, description="结束日期 YYYYMMDD"),
-    limit: int = Query(500, ge=1, le=2000),
+    limit: int = Query(500, ge=1, le=2000, description=DESC_LIMIT),
 ):
     """ETF 复权因子（fund_adj）。需 600 积分。"""
     try:
@@ -390,12 +378,11 @@ def etf_adj(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/realtime")
 def etf_realtime(
     ts_code: str = Query(..., description="代码或通配符，如 5*.SH / 1*.SZ / 159101.SZ"),
     topic: Optional[str] = Query(None, description="上海 ETF 用 'HQ_FND_TICK'"),
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
     """ETF 实时日 K（rt_etf_k）。**需单独申请权限**，否则返回 503。"""
     try:
@@ -408,7 +395,6 @@ def etf_realtime(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # Diagnostics
 # ---------------------------------------------------------------------------
@@ -417,7 +403,6 @@ def etf_realtime(
 def health():
     """探活：token 是否在 + stock_basic 能否回。"""
     return _pool.health()
-
 
 @router.get("/cache-stats", deprecated=True)
 def cache_stats():

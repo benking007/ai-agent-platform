@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from routes.param_desc import DESC_LIMIT
 from routes.cron_routes import require_admin_password
 
 from jobs.job_manager import (
@@ -30,7 +31,6 @@ from jobs.registry import list_registered
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
 _WRITE_AUTH = [Depends(require_admin_password)]
 
-
 class JobCreate(BaseModel):
     type: str = Field(..., description="full_build/incremental/backfill/refresh 或命名别名")
     scope: Optional[str] = Field(None, description="如 daily_kline / snapshot / quality")
@@ -40,10 +40,8 @@ class JobCreate(BaseModel):
     depends_on: Optional[list[int]] = None
     cron_expr: Optional[str] = None
 
-
 def _err(status: int, msg: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": msg})
-
 
 def _with_steps(job: dict) -> dict:
     job = dict(job)
@@ -51,11 +49,9 @@ def _with_steps(job: dict) -> dict:
     job["current_step"] = current_step_name(int(job["id"]))
     return job
 
-
 @router.get("/meta")
 def jobs_meta():
     return {"handlers": list_registered(), "worker": worker_status()}
-
 
 @router.post("", dependencies=_WRITE_AUTH)
 def jobs_create(body: JobCreate):
@@ -74,7 +70,6 @@ def jobs_create(body: JobCreate):
     wake_worker()
     return job
 
-
 @router.get("")
 def jobs_list(
     status: Optional[str] = Query(None),
@@ -91,14 +86,12 @@ def jobs_list(
         page_size=page_size,
     )
 
-
 @router.get("/{job_id:int}")
 def jobs_detail(job_id: int):
     job = get_job(job_id)
     if not job:
         return _err(404, "任务不存在")
     return _with_steps(job)
-
 
 @router.get("/{job_id:int}/progress")
 def jobs_progress(job_id: int):
@@ -117,17 +110,15 @@ def jobs_progress(job_id: int):
         "current_step": current_step_name(job_id),
     }
 
-
 @router.get("/{job_id:int}/logs")
 def jobs_logs(
     job_id: int,
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=500, description=DESC_LIMIT),
     offset: int = Query(0, ge=0),
 ):
     if not get_job(job_id):
         return _err(404, "任务不存在")
     return {"job_id": job_id, "logs": list_logs(job_id, limit=limit, offset=offset)}
-
 
 @router.post("/{job_id:int}/pause", dependencies=_WRITE_AUTH)
 def jobs_pause(job_id: int):
@@ -137,7 +128,6 @@ def jobs_pause(job_id: int):
         return _err(404, "任务不存在")
     except ValueError as ex:
         return _err(409, str(ex))
-
 
 @router.post("/{job_id:int}/resume", dependencies=_WRITE_AUTH)
 def jobs_resume(job_id: int):
@@ -150,7 +140,6 @@ def jobs_resume(job_id: int):
     except ValueError as ex:
         return _err(409, str(ex))
 
-
 @router.post("/{job_id:int}/retry", dependencies=_WRITE_AUTH)
 def jobs_retry(job_id: int):
     try:
@@ -161,7 +150,6 @@ def jobs_retry(job_id: int):
         return _err(404, "任务不存在")
     except ValueError as ex:
         return _err(409, str(ex))
-
 
 @router.post("/{job_id:int}/cancel", dependencies=_WRITE_AUTH)
 def jobs_cancel(job_id: int):

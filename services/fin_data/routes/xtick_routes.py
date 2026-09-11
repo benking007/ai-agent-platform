@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
+from routes.param_desc import DESC_LIMIT
 from clients.xtick_client import XTickClient, XTickError
 from core._error_utils import safe_error
 from core.db import get_connection
@@ -27,7 +28,6 @@ _client = XTickClient(request_interval=0.35, timeout=8.0, max_retries=1)
 
 XTICK_COLLECTION_STOPPED_ON = "2026-09-04"
 XTICK_COLLECTION_NOTE = "XTick collection stopped 2026-09-04; retained rows are historical"
-
 
 def _live_unavailable(endpoint: str, exc: XTickError) -> JSONResponse:
     """Return an explicit, machine-readable degradation without retry storms."""
@@ -53,7 +53,6 @@ def _live_unavailable(endpoint: str, exc: XTickError) -> JSONResponse:
 # 5 秒 TTL 缓存：五档实时查询频率低，避免同一标的连打上游
 _cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _DEEP_TTL = 5.0
-
 
 def _normalize(symbol: str) -> tuple[int, str]:
     """把用户传入的 symbol 归一为 (xtick_type, code)。
@@ -89,7 +88,6 @@ def _normalize(symbol: str) -> tuple[int, str]:
         return 1, up
     raise HTTPException(status_code=400, detail=f"无法解析 symbol: {symbol}")
 
-
 @router.get("/deep")
 async def deep(symbol: str = Query(..., description="如 000001 / 600000.SH / hk00700")):
     """第三方五档兼容查询；源不可用/无权限时返回结构化 503。"""
@@ -109,7 +107,6 @@ async def deep(symbol: str = Query(..., description="如 000001 / 600000.SH / hk
     _cache[key] = (now, rows)
     return {"symbol": symbol, "type": xtype, "code": code, "cached": False, "rows": rows}
 
-
 @router.get("/quote")
 async def quote(symbol: str = Query(..., description="如 000001 / 600000.SH / hk00700")):
     """第三方日 K 快照兼容查询；源不可用/无权限时返回结构化 503。"""
@@ -123,12 +120,10 @@ async def quote(symbol: str = Query(..., description="如 000001 / 600000.SH / h
         rows = [rows[-1]]
     return {"symbol": symbol, "type": xtype, "code": code, "rows": rows}
 
-
 # ---------- 落库数据查询（只读） ----------
 # 采集自 2026-09-04 起硬停；以下端点只提供历史查询，不触发采集。
 
 _MARKET_BY_XTYPE = {1: ("SH", "SZ", "BJ"), 3: ("HK",)}
-
 
 def _lookup_instrument(conn, code: str, xtype: int) -> int | None:
     markets = _MARKET_BY_XTYPE.get(xtype, ())
@@ -142,18 +137,16 @@ def _lookup_instrument(conn, code: str, xtype: int) -> int | None:
     ).fetchone()
     return row["id"] if row else None
 
-
 def _resolve_symbol(conn, symbol: str) -> tuple[int | None, int, str]:
     xtype, code = _normalize(symbol)  # 可能抛 400
     iid = _lookup_instrument(conn, code, xtype)
     return iid, xtype, code
 
-
 @router.get("/kline-1m")
 async def kline_1m(
     symbol: str = Query(..., description="如 000001 / 600000.SH"),
     date: str = Query(..., description="交易日 YYYY-MM-DD"),
-    limit: int = Query(500, ge=1, le=4000),
+    limit: int = Query(500, ge=1, le=4000, description=DESC_LIMIT),
 ):
     """查询已停更的 1 分钟 K 线；2026-09-04 数据可能不完整。"""
     conn = get_connection()
@@ -185,7 +178,6 @@ async def kline_1m(
     finally:
         conn.close()
 
-
 @router.get("/kline-local")
 async def kline_local(
     symbol: str = Query(..., description="如 002155 / 600570.SH"),
@@ -193,7 +185,7 @@ async def kline_local(
     fq: int = Query(1, ge=1, le=5, description="兼容字段；本地日线未复权"),
     start_date: str | None = Query(None, description="起始日期 YYYY-MM-DD"),
     end_date: str | None = Query(None, description="结束日期 YYYY-MM-DD"),
-    limit: int = Query(200, ge=1, le=1000),
+    limit: int = Query(200, ge=1, le=1000, description=DESC_LIMIT),
 ):
     """查询持续维护的本地 market_daily_kline；路径仅为兼容旧调用方。"""
     if period not in {"1d", "1w", "1mon"}:
@@ -247,7 +239,6 @@ async def kline_local(
     finally:
         conn.close()
 
-
 @router.get("/amount")
 async def amount(
     date: str = Query("", description="交易日 YYYY-MM-DD，如 2026-08-21；缺省取库中最新一天"),
@@ -289,11 +280,10 @@ async def amount(
     finally:
         conn.close()
 
-
 @router.get("/fundamental")
 async def fundamental(
     symbol: str = Query(..., description="如 000001 / 600000.SH"),
-    limit: int = Query(8, ge=1, le=40),
+    limit: int = Query(8, ge=1, le=40, description=DESC_LIMIT),
 ):
     """查询已停更的股东户数、十大股东、十大流通股东与股本历史数据。"""
     conn = get_connection()
@@ -346,11 +336,9 @@ async def fundamental(
     finally:
         conn.close()
 
-
 # ---------- 第三方实时读穿兼容端点（不落库；失败时显式降级） ----------
 
 _MINUTE_KLINE_TTL = 5.0
-
 
 @router.get("/minute-rt")
 async def minute_rt(
@@ -371,7 +359,6 @@ async def minute_rt(
     rows = payload if isinstance(payload, list) else []
     _cache[key] = (now, rows)
     return {"symbol": symbol, "cached": False, "rows": rows}
-
 
 @router.get("/kline-market")
 async def kline_market(
@@ -395,7 +382,6 @@ async def kline_market(
     return {"symbol": symbol, "period": period, "fq": fq,
             "start_date": start_date, "end_date": end_date, "rows": rows}
 
-
 @router.get("/history")
 async def order_history(
     symbol: str = Query(..., description="如 000001 / 600000.SH"),
@@ -412,10 +398,8 @@ async def order_history(
     rows = payload if isinstance(payload, list) else []
     return {"symbol": symbol, "trade_date": trade_date, "rows": rows, "count": len(rows)}
 
-
 # 指标接口白名单：固定通用字段 + optIn* 允许透传（不同指标参数名不同）
 _IND_LIMIT_PARAMS = {"fq", "period", "startDate", "endDate", "inReal", "scale", "round"}
-
 
 @router.get("/indicator")
 async def indicator(

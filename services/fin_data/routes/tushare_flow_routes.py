@@ -29,15 +29,20 @@ from typing import Optional
 
 from fastapi import APIRouter, Query
 
+from routes.param_desc import (
+    DESC_END_DATE,
+    DESC_HK_CODE,
+    DESC_LIMIT,
+    DESC_START_DATE,
+    DESC_TRADE_DATE,
+)
 import clients.tushare_client_pool as _pool
 from routes.tushare.routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
 
 router = APIRouter(prefix="/api/v1/tushare/flow", tags=["tushare-flow"])
 
-
 def _need_one(*vals):
     return any(vals)
-
 
 def _query_block_trade_local(
     *,
@@ -58,13 +63,11 @@ def _query_block_trade_local(
         limit=limit,
     )
 
-
 def _persist_block_trade_local(rows: list[dict]) -> int:
     """尽力把回退得到的上游记录补入大宗交易镜像。"""
     from crawl.crawl_block_trade import persist_block_trade_items
 
     return persist_block_trade_items(rows)
-
 
 def _block_trade_local_response(
     *,
@@ -88,7 +91,6 @@ def _block_trade_local_response(
         return {"count": len(rows), "items": rows[:limit], "source": "local"}
     return None
 
-
 # ---------------------------------------------------------------------------
 # flow-trade skill: 大宗 / 龙虎榜 / 游资
 # ---------------------------------------------------------------------------
@@ -96,10 +98,10 @@ def _block_trade_local_response(
 @router.get("/block-trade")
 def flow_block_trade(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """A 股大宗交易（block_trade）。"""
     if not _need_one(ts_code, trade_date, start_date, end_date):
@@ -132,12 +134,11 @@ def flow_block_trade(
     rows = all_rows[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/top-list")
 def flow_top_list(
     trade_date: str = Query(..., description="交易日 YYYYMMDD（必填）"),
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol"),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """龙虎榜每日统计（top_list）。"""
     try:
@@ -147,12 +148,11 @@ def flow_top_list(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/top-inst")
 def flow_top_inst(
     trade_date: str = Query(..., description="交易日 YYYYMMDD（必填）"),
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol"),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """龙虎榜机构席位明细（top_inst）。"""
     try:
@@ -162,15 +162,14 @@ def flow_top_inst(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/hm-detail")
 def flow_hm_detail(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / hm_name / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
     hm_name: Optional[str] = Query(None, description="游资名称"),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """游资交易明细（hm_detail）。"""
     if not _need_one(ts_code, trade_date, hm_name, start_date, end_date):
@@ -190,21 +189,20 @@ def flow_hm_detail(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # flow-margin skill: 融资融券 + 转融资
 # ---------------------------------------------------------------------------
 
 @router.get("/margin")
 def flow_margin(
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     exchange_id: Optional[str] = Query(
         None,
         description="SSE 上交所 / SZSE 深交所 / BSE 北交所",
     ),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """融资融券交易汇总（margin，按交易所）。"""
     if not _need_one(trade_date, start_date, end_date):
@@ -223,14 +221,13 @@ def flow_margin(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/margin-detail")
 def flow_margin_detail(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """融资融券交易明细（margin_detail，按个股）。"""
     if not _need_one(ts_code, trade_date, start_date, end_date):
@@ -249,18 +246,17 @@ def flow_margin_detail(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/margin-secs")
 def flow_margin_secs(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / exchange / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
     exchange: Optional[str] = Query(
         None,
         description="SSE / SZSE / BSE",
     ),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """融资融券标的列表（margin_secs，盘前更新）。"""
     if not _need_one(ts_code, trade_date, exchange, start_date, end_date):
@@ -280,13 +276,12 @@ def flow_margin_secs(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/slb")
 def flow_slb(
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """转融资交易汇总（slb_len）。"""
     if not _need_one(trade_date, start_date, end_date):
@@ -304,7 +299,6 @@ def flow_slb(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # flow-hsgt skill: 沪深港通 + 中央结算
 # ---------------------------------------------------------------------------
@@ -320,10 +314,10 @@ def flow_hsgt_list(
         ),
     ),
     ts_code: Optional[str] = Query(None, description="A股或港股TS代码（如 000001.SZ / 00700.HK）；注意参数名是 ts_code，不是 symbol"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """沪深港通股票列表（stock_hsgt）。type 必填。
 
@@ -352,18 +346,17 @@ def flow_hsgt_list(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/hsgt/top10")
 def flow_hsgt_top10(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code 与 trade_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     market_type: Optional[str] = Query(
         None,
         description="1 沪市 / 3 深市",
     ),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """沪深股通十大成交股（hsgt_top10）。ts_code 与 trade_date 二选一。"""
     if not ts_code and not trade_date:
@@ -380,19 +373,18 @@ def flow_hsgt_top10(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/hsgt/hold")
 def flow_hsgt_hold(
     ts_code: Optional[str] = Query(None, description="A股或港股TS代码（如 000001.SZ / 00700.HK）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date / code 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     code: Optional[str] = Query(None, description="交易所代码"),
     exchange: Optional[str] = Query(
         None,
         description="SH 沪股通(北向) / SZ 深股通(北向) / HK 港股通(南向持股)",
     ),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """沪深股通持股明细（hk_hold）。也可查南向（HK 港股通持股）。"""
     if not _need_one(ts_code, trade_date, start_date, end_date, code):
@@ -412,15 +404,14 @@ def flow_hsgt_hold(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/ccass/detail")
 def flow_ccass_detail(
     ts_code: Optional[str] = Query(None, description="港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / hk_code / trade_date / start_date / end_date 至少提供一个"),
     hk_code: Optional[str] = Query(None, description="港交所代码"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """中央结算系统（CCASS）持股明细（ccass_hold_detail）。"""
     if not _need_one(ts_code, hk_code, trade_date, start_date, end_date):
@@ -440,15 +431,14 @@ def flow_ccass_detail(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/ccass/stat")
 def flow_ccass_stat(
     ts_code: Optional[str] = Query(None, description="港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / hk_code / trade_date / start_date / end_date 至少提供一个"),
-    hk_code: Optional[str] = Query(None),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    hk_code: Optional[str] = Query(None, description=DESC_HK_CODE),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """中央结算系统持股统计（ccass_hold）。"""
     if not _need_one(ts_code, hk_code, trade_date, start_date, end_date):

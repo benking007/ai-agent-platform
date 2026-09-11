@@ -13,6 +13,7 @@
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from routes.param_desc import DESC_LIMIT
 from core._error_utils import safe_error
 from core.db import (
     count_by_date,
@@ -28,10 +29,8 @@ from core.db_connection import DatabaseUnavailableError
 
 router = APIRouter(tags=["flash"])
 
-
 def _database_unavailable(exc: DatabaseUnavailableError) -> JSONResponse:
     return safe_error("database_unavailable", exc, status=503)
-
 
 @router.get("/flash", deprecated=True)
 def api_list_by_date(
@@ -63,7 +62,6 @@ def api_list_by_date(
         content={"error": "请提供 date 或 (start, end)"},
     )
 
-
 @router.get("/flash/premarket", deprecated=True)
 def api_premarket(date: str = Query(..., description="日期 YYYY-MM-DD")):
     try:
@@ -72,11 +70,10 @@ def api_premarket(date: str = Query(..., description="日期 YYYY-MM-DD")):
         return _database_unavailable(exc)
     return {"date": date, "premarket_count": len(items), "items": items}
 
-
 @router.get("/flash/search", deprecated=True)
 def api_search(
     q: str = Query(..., description="关键词"),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=500, description=DESC_LIMIT),
 ):
     try:
         items = search(q, limit=limit)
@@ -84,15 +81,13 @@ def api_search(
         return _database_unavailable(exc)
     return {"keyword": q, "count": len(items), "items": items}
 
-
 @router.get("/flash/latest", deprecated=True)
-def api_latest(limit: int = Query(20, ge=1, le=200)):
+def api_latest(limit: int = Query(20, ge=1, le=200, description=DESC_LIMIT)):
     try:
         items = get_latest(limit=limit)
     except DatabaseUnavailableError as exc:
         return _database_unavailable(exc)
     return {"count": len(items), "items": items}
-
 
 @router.get("/flash/{flash_id:int}", deprecated=True)
 def api_get_by_id(flash_id: int):
@@ -106,7 +101,6 @@ def api_get_by_id(flash_id: int):
         )
     return item
 
-
 @router.get("/flash/meta/dates", deprecated=True)
 def api_dates():
     try:
@@ -114,7 +108,6 @@ def api_dates():
     except DatabaseUnavailableError as exc:
         return _database_unavailable(exc)
     return {"dates": dates, "count": len(dates)}
-
 
 @router.get("/flash/meta/count", deprecated=True)
 def api_count_by_date(date: str = Query(..., description="日期 YYYY-MM-DD")):

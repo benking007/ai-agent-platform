@@ -37,11 +37,17 @@ from typing import Optional
 
 from fastapi import APIRouter, Query
 
+from routes.param_desc import (
+    DESC_END_DATE,
+    DESC_FIELDS,
+    DESC_LIMIT,
+    DESC_START_DATE,
+    DESC_TRADE_DATE,
+)
 import clients.tushare_client_pool as _pool
 from routes.tushare.routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
 
 router = APIRouter(prefix="/api/v1/tushare/stock", tags=["tushare-stock-aux"])
-
 
 # ---------------------------------------------------------------------------
 # Shared helper: "at-least-one filter" guard over the standard ts/date quartet.
@@ -55,7 +61,6 @@ def _need_one(ts_code, trade_date, start_date, end_date):
         )
     return None
 
-
 # ---------------------------------------------------------------------------
 # stock-daily-basic skill
 # ---------------------------------------------------------------------------
@@ -63,11 +68,11 @@ def _need_one(ts_code, trade_date, start_date, end_date):
 @router.get("/daily-basic")
 def stock_daily_basic(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    fields: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    fields: Optional[str] = Query(None, description=DESC_FIELDS),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """个股每日指标（daily_basic）：PE/PB/换手/总市值等。
 
@@ -103,15 +108,14 @@ def stock_daily_basic(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/index-daily-basic")
 def stock_index_daily_basic(
     ts_code: Optional[str] = Query(None, description="指数代码 e.g. 000001.SH"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    fields: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    fields: Optional[str] = Query(None, description=DESC_FIELDS),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """大盘指数每日指标（index_dailybasic）。需 400 积分。"""
     pre = _need_one(ts_code, trade_date, start_date, end_date)
@@ -128,14 +132,13 @@ def stock_index_daily_basic(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/premarket")
 def stock_premarket(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """每日股本（stk_premarket，盘前更新，需单独权限）。"""
     pre = _need_one(ts_code, trade_date, start_date, end_date)
@@ -152,15 +155,14 @@ def stock_premarket(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/suspend")
 def stock_suspend(
     ts_code: Optional[str] = Query(None, description="支持多个，逗号分隔"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     suspend_type: Optional[str] = Query(None, description="S 停牌 / R 复牌"),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """每日停复牌信息（suspend_d）。"""
     pre = _need_one(ts_code, trade_date, start_date, end_date)
@@ -178,7 +180,6 @@ def stock_suspend(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # stock-limit skill (涨跌停 / 连板 / 最强板块 / 同花顺榜单)
 # ---------------------------------------------------------------------------
@@ -186,10 +187,10 @@ def stock_suspend(
 @router.get("/limit/price")
 def stock_limit_price(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """每日涨跌停价格（stk_limit）。"""
     pre = _need_one(ts_code, trade_date, start_date, end_date)
@@ -206,13 +207,12 @@ def stock_limit_price(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/limit/list")
 def stock_limit_list(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     limit_type: Optional[str] = Query(
         None,
         description="U 涨停 / D 跌停 / Z 炸板",
@@ -221,7 +221,7 @@ def stock_limit_list(
         None,
         description="SH 上交所 / SZ 深交所 / BJ 北交所（注意非 SSE 三字母）",
     ),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """涨跌停 / 炸板列表（limit_list_d）。"""
     pre = _need_one(ts_code, trade_date, start_date, end_date)
@@ -239,18 +239,17 @@ def stock_limit_list(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/limit/step")
 def stock_limit_step(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     nums: Optional[str] = Query(
         None,
         description="连板次数，支持 '2,3' 这种逗号分隔",
     ),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """涨停连板天梯（limit_step）。"""
     pre = _need_one(ts_code, trade_date, start_date, end_date)
@@ -267,14 +266,13 @@ def stock_limit_step(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/limit/cpt")
 def stock_limit_cpt(
     ts_code: Optional[str] = Query(None, description="板块代码"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """涨停最强板块统计（limit_cpt_list）。"""
     pre = _need_one(ts_code, trade_date, start_date, end_date)
@@ -291,13 +289,12 @@ def stock_limit_cpt(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/limit/ths")
 def stock_limit_ths(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     limit_type: Optional[str] = Query(
         None,
         description="涨停池 / 连板池 / 冲刺涨停 / 炸板池 / 跌停池（默认涨停池）",
@@ -306,7 +303,7 @@ def stock_limit_ths(
         None,
         description="HS-沪深主板 GEM-创业板 STAR-科创板",
     ),
-    limit: int = Query(500, ge=1, le=6000),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """同花顺涨跌停榜单（limit_list_ths）。"""
     pre = _need_one(ts_code, trade_date, start_date, end_date)
@@ -324,7 +321,6 @@ def stock_limit_ths(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # stock-auction-cyq skill (集合竞价 / 筹码)
 # ---------------------------------------------------------------------------
@@ -332,10 +328,10 @@ def stock_limit_ths(
 @router.get("/auction/open")
 def stock_auction_open(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """开盘集合竞价（stk_auction_o）。需股票分钟权限。"""
     pre = _need_one(ts_code, trade_date, start_date, end_date)
@@ -352,14 +348,13 @@ def stock_auction_open(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/auction/close")
 def stock_auction_close(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """收盘集合竞价（stk_auction_c）。需股票分钟权限。"""
     pre = _need_one(ts_code, trade_date, start_date, end_date)
@@ -376,14 +371,13 @@ def stock_auction_close(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/cyq/chips")
 def stock_cyq_chips(
     ts_code: str = Query(..., description="股票代码（必填）"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """每日筹码分布（cyq_chips）。ts_code 必填。"""
     try:
@@ -397,14 +391,13 @@ def stock_cyq_chips(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/cyq/perf")
 def stock_cyq_perf(
     ts_code: str = Query(..., description="股票代码（必填）"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """每日筹码及胜率（cyq_perf）。ts_code 必填。"""
     try:
@@ -418,7 +411,6 @@ def stock_cyq_perf(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 # ---------------------------------------------------------------------------
 # stock-factor skill (技术因子标准 / 专业)
 # ---------------------------------------------------------------------------
@@ -426,10 +418,10 @@ def stock_cyq_perf(
 @router.get("/quote/factor")
 def stock_quote_factor(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """股票技术面因子（stk_factor）。"""
     pre = _need_one(ts_code, trade_date, start_date, end_date)
@@ -446,14 +438,13 @@ def stock_quote_factor(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
-
 @router.get("/quote/factor-pro")
 def stock_quote_factor_pro(
     ts_code: Optional[str] = Query(None, description="A股TS代码（如 000001.SZ）；注意参数名是 ts_code，不是 symbol；ts_code / trade_date / start_date / end_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=6000),
+    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
+    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
     """股票技术因子专业版（stk_factor_pro，含静态前复权 OHLC）。
     本接口可作为 A 股「日复权行情」的替代，因为 ``pro_bar`` 不支持 HTTP。"""
