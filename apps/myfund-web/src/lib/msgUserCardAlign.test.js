@@ -29,8 +29,10 @@ describe('user message card aligns with composer', () => {
   it('expands .msg-user by 8px on each side without changing card or column padding', () => {
     const userBlocks = declarationBlocks(components, '.msg-user');
     assert.ok(userBlocks.length >= 1, '.msg-user rule should exist');
+    assert.match(userBlocks[0], /max-width:\s*calc\(100% \+ 16px\)/);
     assert.match(userBlocks[0], /margin-left:\s*-8px/);
     assert.match(userBlocks[0], /margin-right:\s*-8px/);
+    assert.doesNotMatch(userBlocks[0], /max-width:\s*100%/);
 
     const cardPaddings = decls(components, '.msg-user-card-content', 'padding');
     assert.ok(cardPaddings.includes('13px 16px'));
