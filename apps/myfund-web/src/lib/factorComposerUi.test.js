@@ -17,7 +17,22 @@ describe('# factor composer UI wiring', () => {
     assert.match(composerMenus, /data-testid="chat-factor-command-menu"/);
     assert.match(composerMenus, /factorHints\.map\(\(factor, index\)/);
     assert.match(composerMenus, /data-testid="chat-factor-command-more"/);
-    assert.match(styles, /\.chat-factor-more\s*\{[\s\S]*?position:\s*sticky;/);
+  });
+
+  it('keeps the more-factors row pinned below an independently scrolling list', () => {
+    assert.match(composerMenus, /className="chat-factor-command-list"/);
+    assert.match(composerMenus, /data-testid="chat-factor-command-list"/);
+    assert.match(
+      composerMenus,
+      /className="chat-factor-command-list"[\s\S]*?<\/div>\s*<button[\s\S]*?data-testid="chat-factor-command-more"/,
+    );
+    const moreRule = styles.match(/\.chat-factor-more\s*\{[\s\S]*?\}/)?.[0] || '';
+    assert.doesNotMatch(moreRule, /position:\s*sticky/);
+    assert.doesNotMatch(moreRule, /bottom:\s*-6px/);
+    assert.match(styles, /\.chat-factor-command-list\s*\{[\s\S]*?overflow-y:\s*auto;/);
+    assert.match(styles, /\.chat-factor-command-list\s*\{[\s\S]*?flex:\s*1;/);
+    assert.match(styles, /\.chat-factor-command-list\s*\{[\s\S]*?min-height:\s*0;/);
+    assert.match(styles, /\.chat-factor-command-menu\s*\{[\s\S]*?overflow:\s*hidden;/);
   });
 
   it('keeps # and @ menus mutually exclusive with keyboard and outside-click controls', () => {

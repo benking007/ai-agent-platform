@@ -91,35 +91,37 @@ export default function ComposerMenus({ menus }) {
           role="listbox"
           aria-label={t('chat.factorMenu')}
         >
-          {factorHints.map((factor, index) => {
-            const description = factorMenuDescription(factor, t);
-            const optionId = `${FACTOR_COMMAND_MENU_ID}-option-${index}`;
-            return (
-              <button
-                key={factor.factor_key}
-                id={optionId}
-                type="button"
-                tabIndex={-1}
-                className={`chat-at-command-option chat-factor-command-option${index === resolvedActiveFactorIndex ? ' is-active' : ''}`}
-                data-factor-index={index}
-                data-testid={`chat-factor-command-${factor.factor_key}`}
-                role="option"
-                aria-selected={index === resolvedActiveFactorIndex}
-                onMouseEnter={() => setActiveFactorIndex(index)}
-                onMouseDown={(event) => selectOnMouseDown(event, () => selectFactor(factor))}
-                onClick={(event) => selectOnKeyboardClick(event, () => selectFactor(factor))}
-              >
-                <FactorCommandIcon />
-                <span className="chat-at-command-copy">
-                  <span className="chat-at-command-heading">
-                    <span className="chat-at-command-title">{factorDisplayName(factor)}</span>
-                    <span className="chat-at-command-name">#{factor.factor_key}</span>
+          <div className="chat-factor-command-list" data-testid="chat-factor-command-list">
+            {factorHints.map((factor, index) => {
+              const description = factorMenuDescription(factor, t);
+              const optionId = `${FACTOR_COMMAND_MENU_ID}-option-${index}`;
+              return (
+                <button
+                  key={factor.factor_key}
+                  id={optionId}
+                  type="button"
+                  tabIndex={-1}
+                  className={`chat-at-command-option chat-factor-command-option${index === resolvedActiveFactorIndex ? ' is-active' : ''}`}
+                  data-factor-index={index}
+                  data-testid={`chat-factor-command-${factor.factor_key}`}
+                  role="option"
+                  aria-selected={index === resolvedActiveFactorIndex}
+                  onMouseEnter={() => setActiveFactorIndex(index)}
+                  onMouseDown={(event) => selectOnMouseDown(event, () => selectFactor(factor))}
+                  onClick={(event) => selectOnKeyboardClick(event, () => selectFactor(factor))}
+                >
+                  <FactorCommandIcon />
+                  <span className="chat-at-command-copy">
+                    <span className="chat-at-command-heading">
+                      <span className="chat-at-command-title">{factorDisplayName(factor)}</span>
+                      <span className="chat-at-command-name">#{factor.factor_key}</span>
+                    </span>
+                    <span className="chat-at-command-description" title={description}>{description}</span>
                   </span>
-                  <span className="chat-at-command-description" title={description}>{description}</span>
-                </span>
-              </button>
-            );
-          })}
+                </button>
+              );
+            })}
+          </div>
           <button
             id={`${FACTOR_COMMAND_MENU_ID}-more`}
             type="button"

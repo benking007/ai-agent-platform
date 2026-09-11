@@ -1284,6 +1284,18 @@ html[data-theme='dark'] .logo-domain {
 
 .chat-factor-command-menu {
   max-height: min(480px, 58vh, var(--composer-menu-max-height, 480px));
+  overflow: hidden;
+  padding: 0;
+}
+
+.chat-factor-command-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .chat-factor-command-icon {
@@ -1298,10 +1310,8 @@ html[data-theme='dark'] .logo-domain {
 }
 
 .chat-factor-more {
-  position: sticky;
-  z-index: 1;
-  bottom: -6px;
-  margin-top: 4px;
+  flex: none;
+  margin: 0;
   background: var(--card-bg);
   border-top: 1px solid var(--border);
   border-radius: 0 0 var(--radius-sm) var(--radius-sm);
