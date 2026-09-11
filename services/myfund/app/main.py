@@ -57,6 +57,7 @@ from .proxy import router as proxy_router
 from .scheduler import scheduler_loop
 from .screen_badcase_admin import router as screen_badcase_admin_router
 from .share_routes import router as share_router
+from .skills_files import router as skills_files_router
 from .strategy_platform import router as strategy_platform_router
 from .subagent_admin import router as subagent_admin_router
 from .templates import router as templates_router
@@ -455,6 +456,7 @@ app.include_router(maintenance_router)
 app.include_router(agents_files_router)
 app.include_router(agent_prompt_templates_router)
 app.include_router(guides_files_router)
+app.include_router(skills_files_router)
 app.include_router(hard_rules_router)
 app.include_router(screen_badcase_admin_router)
 app.include_router(index_files_router)
