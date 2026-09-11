@@ -1738,14 +1738,18 @@ html[data-theme='dark'] .logo-domain {
   position: sticky;
   top: var(--current-turn-sticky-top, 0);
   z-index: 5;
-  background: var(--content-bg);
+  background: color-mix(in srgb, var(--content-bg) 55%, transparent);
+  -webkit-backdrop-filter: blur(10px) saturate(160%);
+  backdrop-filter: blur(10px) saturate(160%);
   overflow-anchor: none;
 }
 
 .msg-user-card {
   min-width: 0;
   overflow: hidden;
-  background: var(--card-bg);
+  background: color-mix(in srgb, var(--card-bg) 30%, transparent);
+  -webkit-backdrop-filter: blur(10px) saturate(160%);
+  backdrop-filter: blur(10px) saturate(160%);
   color: var(--text-main);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
