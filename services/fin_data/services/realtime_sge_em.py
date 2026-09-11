@@ -13,7 +13,7 @@
   响应显式标注 fallback，不与 Tushare 日线混用。
 
 字段（×100 整数还原元/克）：
-  f2 现价 / f17 开盘 / f3 涨跌幅
+  f2 现价 / f17 开盘 / f3 涨跌幅 / f18 昨收（SGE 现货无独立结算价，昨结算=昨收）
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ ULIST_URL = "https://push2.eastmoney.com/api/qt/ulist.np/get"
 SINGLE_URL = "https://push2.eastmoney.com/api/qt/stock/get"
 UT_TOKEN = eastmoney_ut_token()
 
-# 批量端点的字段集（SGE 现货 ulist.np 只有 f2/f3/f17 有意义）
-ULIST_FIELDS = "f2,f3,f12,f14,f17"
+# 批量端点：f18 为东财昨收（与 crawl_kline_stats 同字段）。SGE 现货无独立结算价。
+ULIST_FIELDS = "f2,f3,f12,f14,f17,f18"
 # 单只端点的字段集（数据更全）
 SINGLE_FIELDS = "f43,f44,f45,f46,f60,f86,f169,f170,f171"
 
@@ -203,24 +203,49 @@ def _fetch_hjj_sge(keys: List[str], timeout: float = 2.0) -> Dict[str, Dict[str,
     return out
 
 
+def _imply_last_close(current: float, pct: Optional[float]) -> Optional[float]:
+    """用同源涨跌幅反推昨收。pct 已是百分数（如 -1.41）。"""
+    if pct is None or pct <= -100:
+        return None
+    implied = current / (1.0 + pct / 100.0)
+    if implied <= 0:
+        return None
+    return round(implied, 4)
+
+
+def _apply_last_close(item: Dict[str, Any], last_close: float, status: str) -> None:
+    item["last_close"] = last_close
+    current = item.get("current_price")
+    if current is not None:
+        item["change"] = round(float(current) - last_close, 4)
+    flags = item.setdefault("field_flags", {})
+    flags["last_close"] = {
+        "trusted": status in {"source_value", "jin.js_overlay"},
+        "status": status,
+    }
+
+
 def _parse_ulist_item(
     raw: Dict[str, Any],
     meta: Dict[str, str],
     ts_code: str,
 ) -> Optional[Dict[str, Any]]:
-    """从 ulist 单行解析出结构化字段（数据较少：现价 / 开盘 / 涨跌幅）。"""
+    """从 ulist 单行解析：现价 / 开盘 / 涨跌幅 / 昨收(f18)。"""
     current = _scale_price(raw.get("f2"))
     if current is None:
         return None
     open_p = _scale_price(raw.get("f17"))
     pct = _scale_pct(raw.get("f3"))
+    last_close = _scale_price(raw.get("f18"))
 
     change = None
-    if open_p is not None:
+    if last_close is not None:
+        change = round(current - last_close, 4)
+    elif open_p is not None:
         change = round(current - open_p, 4)
 
     now = datetime.now(BEIJING_TZ)
-    return {
+    item: Dict[str, Any] = {
         "product_key": ts_code,
         "ts_code": ts_code,
         "secid": meta["secid"],
@@ -231,7 +256,7 @@ def _parse_ulist_item(
         "open_price": open_p,
         "high_price": None,
         "low_price": None,
-        "last_close": None,
+        "last_close": last_close,
         "change": change,
         "change_percent": pct,
         "amplitude": None,
@@ -239,6 +264,9 @@ def _parse_ulist_item(
         "date": now.strftime("%Y-%m-%d"),
         "_data_level": "ulist",
     }
+    if last_close is not None:
+        _apply_last_close(item, last_close, "source_value")
+    return item
 
 
 def fetch_realtime_sge(
@@ -291,16 +319,34 @@ def fetch_realtime_sge(
                 failed.append(k)
 
     used_hjj = False
-    if failed:
-        fallback = _fetch_hjj_sge(failed)
-        if fallback:
-            used_hjj = True
-            for key in list(failed):
-                parsed = fallback.get(key)
-                if parsed:
-                    items.append(parsed)
-                    data[key] = parsed
-                    failed.remove(key)
+    missing_prev = [k for k, row in data.items() if row.get("last_close") is None]
+    hjj_keys = list(dict.fromkeys([*failed, *missing_prev]))
+    fallback = _fetch_hjj_sge(hjj_keys) if hjj_keys else {}
+    if fallback:
+        used_hjj = True
+        for key in list(failed):
+            parsed = fallback.get(key)
+            if parsed:
+                items.append(parsed)
+                data[key] = parsed
+                failed.remove(key)
+        for key, parsed in fallback.items():
+            target = data.get(key)
+            prev = parsed.get("last_close")
+            if target is None or prev is None or target.get("last_close") is not None:
+                continue
+            _apply_last_close(target, float(prev), "jin.js_overlay")
+
+    for row in items:
+        if row.get("last_close") is not None:
+            continue
+        current = row.get("current_price")
+        pct = row.get("change_percent")
+        if current is None:
+            continue
+        implied = _imply_last_close(float(current), pct)
+        if implied is not None:
+            _apply_last_close(row, implied, "implied_from_pct")
 
     if used_eastmoney and used_hjj:
         source = "eastmoney/push2 + 黄金价格网 jin.js fallback (SGE)"

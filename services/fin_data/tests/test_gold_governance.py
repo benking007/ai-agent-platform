@@ -41,6 +41,65 @@ def test_realtime_sge_uses_existing_jin_fallback(monkeypatch):
     assert "fallback" in result["source"]
 
 
+def test_ulist_parses_f18_as_last_close():
+    from services.realtime_sge_em import PRODUCT_MAP, _parse_ulist_item
+
+    item = _parse_ulist_item(
+        {"f2": 93960, "f3": -141, "f17": 94650, "f18": 95299},
+        PRODUCT_MAP["AU9999"],
+        "AU9999",
+    )
+
+    assert item is not None
+    assert item["current_price"] == 939.6
+    assert item["last_close"] == 952.99
+    assert item["change"] == round(939.6 - 952.99, 4)
+    assert item["field_flags"]["last_close"]["status"] == "source_value"
+
+
+def test_ulist_overlays_jin_last_close_when_f18_missing(monkeypatch):
+    from services import realtime_sge_em as sge
+
+    monkeypatch.setattr(
+        sge,
+        "_fetch_batch",
+        lambda *args, **kwargs: [{"f12": "AU9999", "f2": 93960, "f3": -141, "f17": 94650}],
+    )
+    monkeypatch.setattr(
+        sge,
+        "_fetch_hjj_sge",
+        lambda keys: {"AU9999": {"last_close": 952.99}},
+    )
+    sge._SGE_CACHE.clear()
+
+    result = sge.fetch_realtime_sge(["AU9999"])
+    row = result["data"]["AU9999"]
+
+    assert row["last_close"] == 952.99
+    assert row["change"] == round(939.6 - 952.99, 4)
+    assert row["field_flags"]["last_close"]["status"] == "jin.js_overlay"
+
+
+def test_ulist_implies_last_close_from_pct_when_sources_miss(monkeypatch):
+    from services import realtime_sge_em as sge
+
+    monkeypatch.setattr(
+        sge,
+        "_fetch_batch",
+        lambda *args, **kwargs: [{"f12": "AU9999", "f2": 93960, "f3": -141, "f17": 94650}],
+    )
+    monkeypatch.setattr(sge, "_fetch_hjj_sge", lambda keys: {})
+    sge._SGE_CACHE.clear()
+
+    result = sge.fetch_realtime_sge(["AU9999"])
+    row = result["data"]["AU9999"]
+    implied = sge._imply_last_close(939.6, -1.41)
+
+    assert row["last_close"] == implied
+    assert implied == round(939.6 / (1 - 0.0141), 4)
+    assert row["field_flags"]["last_close"]["status"] == "implied_from_pct"
+
+
 def test_jin_sge_fallback_parses_au9999_fields(monkeypatch):
     from services import realtime_sge_em as sge
 

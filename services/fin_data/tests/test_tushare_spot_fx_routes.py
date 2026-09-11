@@ -68,6 +68,19 @@ def test_spot_gold_basic_with_codes(client):
     assert cap[-1][1] == {"ts_code": "Au99.99,Au99.95"}
 
 
+def test_spot_gold_daily_query_descriptions():
+    from fastapi import FastAPI
+
+    from routes.tushare_spot_fx_routes import router
+
+    app = FastAPI()
+    app.include_router(router)
+    params = app.openapi()["paths"]["/api/v1/tushare/spot/gold/daily"]["get"]["parameters"]
+    desc = {p["name"]: p.get("description") or "" for p in params}
+    assert "开始日期" in desc["start_date"]
+    assert "结束日期" in desc["end_date"]
+
+
 def test_spot_gold_daily(client):
     c, cap = client
     r = c.get("/api/v1/tushare/spot/gold/daily",

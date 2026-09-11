@@ -45,8 +45,8 @@ def sge_basic(
 def sge_daily(
     ts_code: Optional[str] = Query(None, description="现货合约代码 e.g. Au99.99"),
     trade_date: Optional[str] = Query(None, description="单日 YYYYMMDD"),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    start_date: Optional[str] = Query(None, description="开始日期 YYYYMMDD"),
+    end_date: Optional[str] = Query(None, description="结束日期 YYYYMMDD"),
     limit: int = Query(500, ge=1, le=2000),
 ):
     """上海黄金现货日行情（sge_daily）。需 2000 积分。"""

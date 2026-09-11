@@ -257,7 +257,7 @@ def etf_index(
     ts_code: Optional[str] = Query(None, description="指数代码"),
     pub_date: Optional[str] = Query(None, description="发布日期 YYYYMMDD"),
     base_date: Optional[str] = Query(None, description="基期 YYYYMMDD"),
-    fields: Optional[str] = Query(None),
+    fields: Optional[str] = Query(None, description="逗号分隔字段，省略则返回默认字段"),
     limit: int = Query(500, ge=1, le=5000),
 ):
     """ETF 跟踪基准指数列表（etf_index）。需 8000 积分。"""
@@ -279,10 +279,10 @@ def etf_index(
 def etf_share_size(
     ts_code: Optional[str] = Query(None, description="ETF代码"),
     trade_date: Optional[str] = Query(None, description="交易日 YYYYMMDD"),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    start_date: Optional[str] = Query(None, description="开始日期 YYYYMMDD"),
+    end_date: Optional[str] = Query(None, description="结束日期 YYYYMMDD"),
     exchange: Optional[str] = Query(None, description="SSE/SZSE"),
-    fields: Optional[str] = Query(None),
+    fields: Optional[str] = Query(None, description="逗号分隔字段，省略则返回默认字段"),
     limit: int = Query(500, ge=1, le=5000),
 ):
     """ETF 每日份额与规模（etf_share_size）。需 8000 积分。19:00 后入库。"""
@@ -310,9 +310,9 @@ def etf_share_size(
 def etf_daily(
     ts_code: Optional[str] = Query(None, description="ETF代码"),
     trade_date: Optional[str] = Query(None, description="单日 YYYYMMDD"),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
-    fields: Optional[str] = Query(None),
+    start_date: Optional[str] = Query(None, description="开始日期 YYYYMMDD"),
+    end_date: Optional[str] = Query(None, description="结束日期 YYYYMMDD"),
+    fields: Optional[str] = Query(None, description="逗号分隔字段，省略则返回默认字段"),
     limit: int = Query(500, ge=1, le=2000),
 ):
     """ETF 日线行情（fund_daily）。需 5000 积分。"""
@@ -372,8 +372,8 @@ def etf_min(
 def etf_adj(
     ts_code: Optional[str] = Query(None, description="ETF代码（可多只）"),
     trade_date: Optional[str] = Query(None, description="YYYYMMDD"),
-    start_date: Optional[str] = Query(None),
-    end_date: Optional[str] = Query(None),
+    start_date: Optional[str] = Query(None, description="开始日期 YYYYMMDD"),
+    end_date: Optional[str] = Query(None, description="结束日期 YYYYMMDD"),
     limit: int = Query(500, ge=1, le=2000),
 ):
     """ETF 复权因子（fund_adj）。需 600 积分。"""

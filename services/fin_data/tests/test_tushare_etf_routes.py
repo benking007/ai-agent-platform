@@ -197,6 +197,27 @@ def test_cache_stats_endpoint(client):
     assert "size" in r.json()
 
 
+def test_etf_query_descriptions_cover_official_date_fields():
+    from fastapi import FastAPI
+
+    from routes.tushare_etf_routes import router
+
+    app = FastAPI()
+    app.include_router(router)
+    spec = app.openapi()["paths"]
+    wanted = {
+        "/api/v1/tushare/etf/daily": ("start_date", "end_date", "fields"),
+        "/api/v1/tushare/etf/share-size": ("start_date", "end_date", "fields"),
+        "/api/v1/tushare/etf/adj": ("start_date", "end_date"),
+        "/api/v1/tushare/etf/index": ("fields",),
+    }
+    for path, keys in wanted.items():
+        params = spec[path]["get"]["parameters"]
+        desc = {p["name"]: p.get("description") or "" for p in params}
+        for name in keys:
+            assert desc.get(name), f"{path} {name} description is blank"
+
+
 def test_df_to_records_handles_dataframe_with_nan():
     """Direct unit test for the helper since fake fixtures use lists."""
     pd = pytest.importorskip("pandas")
