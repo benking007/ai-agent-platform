@@ -37,6 +37,7 @@ from . import gold_cross_ratios as _gold_cross_ratios
 from . import gold_vol_index as _gold_vol_index
 from . import gold_miner_spread as _gold_miner
 from . import gold_spread as _gold_spread
+from . import gold_factors as _gold_factors
 from . import bond_market as _bond_market
 from . import bond_news_sentiment as _bond_news_sentiment
 from . import macro_dashboard as _macro_dashboard
@@ -80,6 +81,7 @@ router.include_router(_data_board.router)
 router.include_router(_fund.router)
 router.include_router(_fund_overlap.router)
 router.include_router(_gold_spread.router)
+router.include_router(_gold_factors.router)
 router.include_router(_gold_context.router)
 router.include_router(_gold_market_extra.router)
 router.include_router(_gold_news_sentiment.router)

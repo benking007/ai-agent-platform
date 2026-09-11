@@ -134,4 +134,57 @@ services/fin_data/.venv/bin/python -B -m ruff format --no-cache --check services
 
 10 个离线测试覆盖短页继续回退、触顶二分、三次退避、HTTP 200 错误响应、无未来值对齐、零黄金收益时的折算判断、配置优先级、增量字节一致性、失败不覆盖和数据库只读事务。
 
+## 服务化（fin-data 产品，供 myfund 消费）
+
+把阶段 3/4 已冻结的六因子写成日频长表与只读 HTTP 端点。计算核只读本目录 `data/raw/*.csv` 与 `data/clean/panel.csv`（仍由既有 `fetch_*.py` / `build_clean.py` 维护）；**不改** `validate_*.py` / `fetch_*.py`。阈值写死，不调参。
+
+| key | 中文名 | 口径 |
+|---|---|---|
+| `gold_etf_entry` | 黄金ETF进场信号 | 518880 份额 `K=share.shift(1)` 的 MA20 相对此前 60 日 M 区间，**持仓态**（非事件日）：上穿当日起 `state=进场` 直至下一次下穿；下穿当日起 `state=观望` 直至下一次上穿。预热未就绪维持观望。`value=clip(2*(MA20-min)/(max-min)-1,-1,1)`。与阶段 3 A / R1 持仓序列逐日一致（不含回测样本末日强平） |
+| `gold_smart_money` | 黄金聪明钱 | 仅在回撤≥10% 的活跃下跌段给 `value=段内实时留存率(份额变化%/价格变化%)`；`< -1.49` 承接强、`> 0` 承接偏弱、否则承接一般。无活跃段 `value=null`、`state=当前无活跃下跌段`，note 给最近完成段 |
+| `gold_crowding` | 黄金拥挤度 | `value=(close/unit_nav.shift(1)-1)*100`；`percentile`=此前 250 日分位（最少 60）。`>90` 极端拥挤 / `>80` 偏拥挤 / `<10` 极端折价 / `<20` 偏折价 / 其余正常 |
+| `gold_anchoring` | 黄金定价锚 | `value`=XAUUSD 对 TIPS 10Y 的 120 日滚动 beta 的 250 日分位（0–100，最少 120）。`<30` 利率模式 / `>70` 央行模式 / 其余混合 |
+| `gold_sge_premium` | 黄金溢价率 | `value=(Au99.99×31.1034768/(XAUUSD×USDCNH)-1)*100`；250 日分位。`>80` 偏高 / `<20` 偏低 / 其余正常 |
+| `gold_gsr` | 金银比 | `value=XAUUSD/XAGUSD`；250 日分位。`>80` 偏高 / `<20` 偏低 / 其余正常 |
+
+统一输出：`value` / `percentile`（0–100，无则 null）/ `state` / `note`。
+
+### 表 `gold_factor_daily`
+
+长表 PK(`date`, `factor_key`)，列：`date, factor_key, value, percentile, state, note, updated_at`。
+
+DDL：`services/fin_data/migrations/20260911_gold_factor_daily.sql`。本地/测试库：
+
+```bash
+cd /root/workspace/ai-agent-platform/services/fin_data
+DB_TYPE=sqlite DB_SQLITE_PATH=/tmp/gold_factor_test.db \
+  .venv/bin/python -B scripts/apply_gold_factor_daily.py
+```
+
+生产执行由主代理做（本脚本默认拒绝远程生产库；放行需 `FIN_DATA_APPLY_PROD=1`）。
+
+### 每日更新
+
+```bash
+cd /root/workspace/ai-agent-platform
+DB_TYPE=sqlite DB_SQLITE_PATH=/tmp/gold_factor_test.db \
+  services/fin_data/.venv/bin/python -B \
+  services/fin_data/gold_factors/scripts/update_factors.py
+# 指定日（默认主表最新日）；同日重跑覆盖
+DB_TYPE=sqlite DB_SQLITE_PATH=/tmp/gold_factor_test.db \
+  services/fin_data/.venv/bin/python -B \
+  services/fin_data/gold_factors/scripts/update_factors.py --date 20260910
+```
+
+### 端点
+
+`GET /api/v1/composite/gold-factors`：默认最新日全量 6 因子（`key/name/value/percentile/state/note/as_of`）。`?date=YYYYMMDD`、`?factor=<key>`。无数据 404，日期/因子非法 400。
+
+`FIN_DATA_CATALOG` 由 myfund `scripts/generate_fin_data_index.py` 从 **重启后的** fin-data OpenAPI 机械生成；本目录不手改 myfund 目录。服务加载新路由并重启后执行：
+
+```bash
+services/myfund/.venv/bin/python services/myfund/scripts/generate_fin_data_index.py
+```
+
+
 交付另实测空 raw 的完整采集/清洗及第二轮运行。具体耗时和六份 raw、panel、异常/缺口 CSV 的 SHA256 一致性记录于 `data/validation.json`；报告和运行日志的采集时间按运行更新，数据 CSV 不变。使用 `-B` 和 Ruff `--no-cache`，避免在研究目录外产生缓存文件。
