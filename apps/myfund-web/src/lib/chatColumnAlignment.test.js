@@ -69,15 +69,24 @@ describe('chat column alignment contract', () => {
     assert.equal(horizontalPadding(contentMobile[0]), horizontalPadding(composerMobile[0]));
   });
 
-  it('narrows chat body copy by 5px on each side', () => {
+  it('narrows chat body copy by 15px on each side', () => {
     const bodyBlocks = [
       ...declarationBlocks(prose, '.msg-body'),
       ...declarationBlocks(prose, '.msg-body.markdown-body'),
     ];
     assert.ok(bodyBlocks.length >= 1, '.msg-body padding rule should exist');
     const joined = bodyBlocks.join('\n');
-    assert.match(joined, /padding-left:\s*5px/);
-    assert.match(joined, /padding-right:\s*5px/);
+    assert.match(joined, /padding-left:\s*15px/);
+    assert.match(joined, /padding-right:\s*15px/);
+  });
+
+  it('gives .chat-composer a translucent frosted-glass bar', () => {
+    const blocks = declarationBlocks(desktop, '.chat-composer');
+    assert.ok(blocks.length >= 1, '.chat-composer rule should exist');
+    const joined = blocks.join('\n');
+    assert.match(joined, /background:\s*color-mix\(/);
+    assert.match(joined, /-webkit-backdrop-filter:\s*blur\(18px\) saturate\(160%\)/);
+    assert.match(joined, /(?<!-webkit-)backdrop-filter:\s*blur\(18px\) saturate\(160%\)/);
   });
 
   it('reserves both scrollbar gutters on .chat-messages', () => {
