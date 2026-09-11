@@ -1,0 +1,387 @@
+{
+  "database_idempotence": {
+    "metal_futures_daily": {
+      "before": {
+        "n": 1473,
+        "checksum": "3157151174963"
+      },
+      "after": {
+        "n": 1473,
+        "checksum": "3157151174963"
+      },
+      "replayed_rows": 3,
+      "affected_rows": 0,
+      "unchanged": true
+    },
+    "metal_member_position": {
+      "before": {
+        "n": 51792,
+        "checksum": "111274165937800"
+      },
+      "after": {
+        "n": 51792,
+        "checksum": "111274165937800"
+      },
+      "replayed_rows": 3,
+      "affected_rows": 0,
+      "unchanged": true
+    },
+    "metal_warehouse_daily": {
+      "before": {
+        "n": 2684,
+        "checksum": "5858750181749"
+      },
+      "after": {
+        "n": 2684,
+        "checksum": "5858750181749"
+      },
+      "replayed_rows": 3,
+      "affected_rows": 0,
+      "unchanged": true
+    },
+    "global_metal_etp_holdings": {
+      "before": {
+        "n": 18123,
+        "checksum": "38848230182169"
+      },
+      "after": {
+        "n": 18123,
+        "checksum": "38848230182169"
+      },
+      "replayed_rows": 3,
+      "affected_rows": 0,
+      "unchanged": true
+    },
+    "global_metal_etp_flow": {
+      "before": {
+        "n": 36246,
+        "checksum": "78076634055078"
+      },
+      "after": {
+        "n": 36246,
+        "checksum": "78076634055078"
+      },
+      "replayed_rows": 3,
+      "affected_rows": 0,
+      "unchanged": true
+    }
+  },
+  "warehouse_day_recheck": [
+    {
+      "metal": "AU",
+      "trade_date": "2025-11-25",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20251125",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2025-11-28",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20251128",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2025-12-17",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20251217",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2025-12-19",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20251219",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-06",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260106",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-07",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260107",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-09",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260109",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-12",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260112",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-13",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260113",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-14",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260114",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-15",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260115",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-16",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260116",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-19",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260119",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-20",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260120",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-21",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260121",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-22",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260122",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-23",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260123",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-26",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260126",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-27",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260127",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-01-30",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260130",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AG",
+      "trade_date": "2026-07-21",
+      "params": {
+        "symbol": "AG",
+        "trade_date": "20260721",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    },
+    {
+      "metal": "AU",
+      "trade_date": "2026-07-21",
+      "params": {
+        "symbol": "AU",
+        "trade_date": "20260721",
+        "exchange": "SHFE"
+      },
+      "status": "upstream_no_data",
+      "count": 0,
+      "rows": []
+    }
+  ],
+  "lint_comparison": [
+    {
+      "file": "composite_routes/gold_market_extra.py",
+      "baseline_findings": 30,
+      "current_findings": 27,
+      "new_findings": []
+    },
+    {
+      "file": "core/gold_pm_db.py",
+      "baseline_findings": 27,
+      "current_findings": 27,
+      "new_findings": []
+    },
+    {
+      "file": "crawl/crawl_gold_pm.py",
+      "baseline_findings": 7,
+      "current_findings": 6,
+      "new_findings": []
+    }
+  ],
+  "tests": {
+    "phase2": {
+      "passed": 14,
+      "failed": 0
+    },
+    "phase1": {
+      "passed": 6,
+      "failed": 0
+    }
+  },
+  "backfill": {
+    "jobs": 444,
+    "errors": [],
+    "exit_code": 0,
+    "resume_exit_code": 0,
+    "futures_start": "2024-09-01",
+    "end": "2026-09-10",
+    "fx_start": "2004-11-18"
+  },
+  "schedule": {
+    "type": "systemd timer",
+    "unit": "fin-data-metals.timer",
+    "on_calendar": "Mon..Fri *-*-* 18:16:00 Asia/Shanghai",
+    "log": "/root/workspace/ai-agent-platform/services/fin_data/logs/metals_daily.log",
+    "active": true
+  },
+  "live_slv": {
+    "as_of": "2026-09-10",
+    "official_tons": 15316.88,
+    "legacy_retained_tons": 15339.36,
+    "warning_emitted": true
+  }
+}

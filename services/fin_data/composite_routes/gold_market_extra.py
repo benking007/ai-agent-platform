@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -269,21 +268,10 @@ async def _fetch_gld() -> dict:
 
 # ---------- SLV：iShares 产品页 SSR ----------
 
-_SLV_TONNES_RE = re.compile(r'"label":"Tonnes in Trust".*?"formattedValue":"([\d,\.]+)"', re.S)
-_SLV_DATE_RE = re.compile(r'"formattedAsOfDate":"([A-Za-z]{3} \d{1,2}, \d{4})"')
-
-
 def _parse_slv_page(html: str) -> tuple[float | None, str | None]:
-    m = _SLV_TONNES_RE.search(html)
-    tons = float(m.group(1).replace(",", "")) if m else None
-    as_of = None
-    md = _SLV_DATE_RE.search(html)
-    if md:
-        try:
-            as_of = datetime.strptime(md.group(1), "%b %d, %Y").strftime("%Y-%m-%d")
-        except ValueError:
-            as_of = md.group(1)
-    return tons, as_of
+    from services.ishares_metals import parse_tonnes
+
+    return parse_tonnes(html)
 
 
 def _sub_days(date_yyyymmdd: str | None, days: int) -> str | None:
@@ -323,26 +311,55 @@ async def _fetch_slv() -> dict:
     if cached:
         return cached
     # iShares 反爬：需先访问产品页拿 cookie，再从 ajax 端点取 SSR HTML
-    ajax_url = IShares_SLV_PAGE + "/1467271812596.ajax?fileType=csv&fileName=SLV_holdings"
-    async with httpx.AsyncClient(timeout=25, headers={"User-Agent": UA}) as client:
-        await client.get(IShares_SLV_PAGE)
-        r = await client.get(ajax_url)
-        r.raise_for_status()
-    tons, as_of = await asyncio.to_thread(_parse_slv_page, r.text)
-    if tons is None:
-        data = {"available": False, "error": "SLV tonnes not found in page", "source": ajax_url}
+    ajax_url = (
+        IShares_SLV_PAGE + "/1467271812596.ajax?fileType=csv&fileName=SLV_holdings"
+    )
+    async with httpx.AsyncClient(
+        timeout=25, follow_redirects=True, headers={"User-Agent": UA}
+    ) as client:
+        page = await client.get(IShares_SLV_PAGE)
+        tons, as_of = (
+            await asyncio.to_thread(_parse_slv_page, page.text)
+            if page.is_success
+            else (None, None)
+        )
+        if tons is None or as_of is None:
+            r = await client.get(ajax_url)
+            r.raise_for_status()
+            tons, as_of = await asyncio.to_thread(_parse_slv_page, r.text)
+    if tons is None or as_of is None:
+        data = {
+            "available": False,
+            "error": "SLV tonnes not found in page",
+            "source": ajax_url,
+        }
         _store("slv", data)
         return data
     change = None
     wrote_db = False
     try:
-        from core.gold_pm_db import get_etf_holding, get_prev_etf_tons, upsert_etf_holdings
+        from core.gold_pm_db import (
+            get_etf_holding,
+            get_prev_etf_tons,
+            upsert_etf_holdings,
+        )
 
+        same = get_etf_holding("SLV", as_of)
+        if (
+            same
+            and same.get("tons") is not None
+            and abs(float(same["tons"]) - tons) > 0.005
+        ):
+            log.warning(
+                "SLV issuer/history mismatch date=%s stored=%s issuer=%s; old row retained",
+                as_of,
+                same["tons"],
+                tons,
+            )
         db_prev = get_prev_etf_tons("SLV", as_of)
         if db_prev is not None:
             change = round(tons - db_prev, 2)
         else:
-            same = get_etf_holding("SLV", as_of)
             if same and same.get("change_tons") is not None:
                 change = float(same["change_tons"])
         upsert_etf_holdings(
@@ -362,10 +379,20 @@ async def _fetch_slv() -> dict:
     if not wrote_db:
         hist = _load_slv_history()
         for ent in reversed(hist):
-            if ent.get("as_of") == as_of and ent.get("tons") is not None:
+            if (
+                ent.get("as_of")
+                and ent["as_of"] < as_of
+                and ent.get("tons") is not None
+            ):
                 change = round(tons - float(ent["tons"]), 2)
                 break
-        hist.append({"as_of": as_of, "tons": tons, "ts": datetime.now(BJ_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")})
+        hist.append(
+            {
+                "as_of": as_of,
+                "tons": tons,
+                "ts": datetime.now(BJ_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+            }
+        )
         _save_slv_history(hist)
     data = {
         "available": True,

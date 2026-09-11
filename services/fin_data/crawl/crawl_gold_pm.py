@@ -7,7 +7,7 @@
 
 用法:
     python3 crawl/crawl_gold_pm.py
-    python3 crawl/crawl_gold_pm.py --date 20260820
+    python3 crawl/crawl_gold_pm.py --date YYYYMMDD  # 仅允许本次观察日
 """
 
 from __future__ import annotations
@@ -22,8 +22,6 @@ from datetime import datetime
 
 import _repo_root  # noqa: F401
 
-from core._timeutil import BJ_TZ
-
 from composite_routes import gold_market_extra as gme
 from composite_routes.gold_context import (
     _fetch_cftc_cot_gold,
@@ -31,10 +29,12 @@ from composite_routes.gold_context import (
     _fetch_tips_10y,
     sync_cot_weekly,
 )
+from core._timeutil import BJ_TZ
 from core.gold_pm_db import (
     get_latest_snapshot,
     holdings_stats,
     persist_live_bundle,
+    resolve_snapshot_date,
     to_iso_date,
     upsert_etf_holdings,
 )
@@ -60,11 +60,15 @@ def _upsert_snapshot_metrics(
     xau_usd: float | None,
     xag_usd: float | None,
     tips_10y: float | None,
+    observed_at: datetime | None = None,
 ) -> bool:
     """只补 4 列；获取失败的列保持原值（NULL 不覆盖）。"""
     iso = to_iso_date(trade_date)
     if not iso:
         return False
+    # This function accepts live observations only; historical metrics use the
+    # dedicated backfill path. Reject stale labels even when called directly.
+    resolve_snapshot_date(override=iso, observed_at=observed_at)
     from core.db import get_connection
 
     conn = get_connection()
@@ -91,6 +95,7 @@ async def _fetch_core_metrics() -> dict:
     """金银比/伦敦金/伦敦银走 realtime；TIPS 走 us-trycr 最新一条。失败列留 None。"""
     xau = xag = gsr = tips = None
     tips_date = None
+    observed_at = datetime.now(BJ_TZ)
     try:
         xau, xag = await _fetch_spot_pair()
         if xau and xag and xag > 0:
@@ -111,6 +116,7 @@ async def _fetch_core_metrics() -> dict:
         "xag_usd": round(xag, 3) if xag else None,
         "tips_10y": round(float(tips), 3) if tips is not None else None,
         "tips_date": tips_date,
+        "observed_at": observed_at,
     }
 
 
@@ -164,6 +170,8 @@ def _migrate_slv_json() -> int:
 
 
 async def _collect(trade_date: str | None) -> dict:
+    # Validate before spawning any fetches with persistence side effects.
+    resolve_snapshot_date(override=trade_date)
     hist_fut = asyncio.create_task(gme.fetch_gld_full_history())
     gld_fut = asyncio.create_task(gme._fetch_gld())
     slv_fut = asyncio.create_task(gme._fetch_slv())
@@ -223,6 +231,8 @@ async def _collect(trade_date: str | None) -> dict:
     slv_n = _migrate_slv_json()
 
     latest_cot = cot[0] if isinstance(cot, list) and cot else None
+    metrics = metrics if isinstance(metrics, dict) else {}
+    observed_at = metrics.get("observed_at") or datetime.now(BJ_TZ)
     snap_date = persist_live_bundle(
         gld=gld,
         slv=slv,
@@ -231,6 +241,7 @@ async def _collect(trade_date: str | None) -> dict:
         cftc=latest_cot,
         source="crawl_gold_pm",
         override_date=trade_date,
+        observed_at=observed_at,
     )
     metrics = metrics if isinstance(metrics, dict) else {}
     if snap_date:
@@ -241,6 +252,7 @@ async def _collect(trade_date: str | None) -> dict:
                 xau_usd=metrics.get("xau_usd"),
                 xag_usd=metrics.get("xag_usd"),
                 tips_10y=metrics.get("tips_10y"),
+                observed_at=observed_at,
             )
             logger.info(
                 "snapshot metrics date=%s gsr=%s xau=%s xag=%s tips=%s",
@@ -294,7 +306,7 @@ async def _collect(trade_date: str | None) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="贵金属每日快照采集")
-    parser.add_argument("--date", type=str, default=None, help="快照 trade_date（YYYYMMDD 或 YYYY-MM-DD）")
+    parser.add_argument("--date", type=str, default=None, help="实时快照观察日（仅允许当天；YYYYMMDD 或 YYYY-MM-DD）")
     args = parser.parse_args()
     logger.info("start crawl_gold_pm date=%s", args.date or "(from data)")
     try:

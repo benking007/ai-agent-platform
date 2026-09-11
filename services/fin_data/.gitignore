@@ -16,6 +16,8 @@ __pycache__/
 data/xueqiu_cookie.txt
 # 运行时持久化，不入仓
 data/agent_memory.json
+data/metals/
+data/metals.collect.lock
 
 # --- 数据 / 日志 / 缓存（运行时产物） ---
 data/fin_data.db
@@ -36,3 +38,6 @@ reports/
 # --- macOS 噪声 ---
 .DS_Store
 **/.DS_Store
+
+# 探测样例（本地保留，不入仓）
+docs/metals_phase1_samples/

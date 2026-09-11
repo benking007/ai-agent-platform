@@ -133,23 +133,19 @@ def resolve_snapshot_date(
     dxy: dict | None = None,
     warehouse: dict | None = None,
     override: str | None = None,
+    observed_at: datetime | None = None,
 ) -> Optional[str]:
-    """快照 PK：优先数据自身日期（GLD > SLV > 仓单 > DXY），不用采集时刻。"""
-    if override:
-        return to_iso_date(override)
-    gld = gld or {}
-    slv = slv or {}
-    dxy = dxy or {}
-    for raw in (
-        gld.get("date"),
-        slv.get("as_of"),
-        warehouse_trade_date(warehouse),
-        dxy.get("trade_date"),
-    ):
-        iso = to_iso_date(raw)
-        if iso:
-            return iso
-    return None
+    """实时混合快照按北京时间观察日归档；ETF 的 as-of 单独写持仓历史。
+
+    此日期不是各资产共同的交易日或收盘日。禁止用 --date 把现价回写旧日。
+    """
+    observed = observed_at or _now_naive()
+    if observed.tzinfo is not None:
+        observed = observed.astimezone(BEIJING_TZ)
+    day = observed.date().isoformat()
+    if override and to_iso_date(override) != day:
+        raise ValueError("Live snapshot date must match its Beijing observation date")
+    return day
 
 
 def snapshot_is_fresh(trade_date: Any, *, grace_days: int = 1) -> bool:
@@ -337,6 +333,7 @@ def persist_live_bundle(
     cftc: dict | None = None,
     source: str = "gold-market-extra",
     override_date: str | None = None,
+    observed_at: datetime | None = None,
 ) -> Optional[str]:
     """把一次实时抓取结果写入快照 + 当日 ETF 历史。失败由 caller 决定是否忽略。"""
     gld = gld or {}
@@ -345,8 +342,14 @@ def persist_live_bundle(
     warehouse = warehouse or {}
     au = warehouse.get("au") or {}
     ag = warehouse.get("ag") or {}
+    observed_at = observed_at or _now_naive()
     trade_date = resolve_snapshot_date(
-        gld=gld, slv=slv, dxy=dxy, warehouse=warehouse, override=override_date
+        gld=gld,
+        slv=slv,
+        dxy=dxy,
+        warehouse=warehouse,
+        override=override_date,
+        observed_at=observed_at,
     )
     if not trade_date:
         log.warning("persist_live_bundle skipped: no trade_date")
@@ -382,6 +385,9 @@ def persist_live_bundle(
 
     snap = {
         "trade_date": trade_date,
+        "collected_at": observed_at.astimezone(BEIJING_TZ).replace(tzinfo=None)
+        if observed_at.tzinfo
+        else observed_at,
         "gld_tons": gld.get("tons") if gld.get("available") is not False else None,
         "gld_tons_chg": gld.get("change_tons"),
         "slv_tons": slv.get("tons") if slv.get("available") is not False else None,

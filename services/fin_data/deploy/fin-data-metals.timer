@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect metals on weekdays at 18:16 Asia/Shanghai
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 18:16:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=true
+Unit=fin-data-metals.service
+
+[Install]
+WantedBy=timers.target

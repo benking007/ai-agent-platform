@@ -1,0 +1,15 @@
+[Unit]
+Description=Fin-data daily metals acquisition
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/workspace/ai-agent-platform/services/fin_data
+ExecStart=/bin/bash /root/workspace/ai-agent-platform/services/fin_data/scripts/run_metals_daily.sh
+TimeoutStartSec=660
+KillMode=control-group
+Nice=10
+StandardOutput=append:/root/workspace/ai-agent-platform/services/fin_data/logs/metals_daily.log
+StandardError=append:/root/workspace/ai-agent-platform/services/fin_data/logs/metals_daily.log
+
