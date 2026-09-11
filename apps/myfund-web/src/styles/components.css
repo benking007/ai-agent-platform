@@ -606,6 +606,55 @@ html[data-theme='dark'] .logo-domain {
   box-shadow: var(--shadow-card);
 }
 
+.command-bar-dock.command-bar-compact {
+  flex-direction: row;
+  align-items: center;
+  min-height: 48px;
+  padding: 6px 0;
+}
+
+.command-bar-dock.command-bar-compact .command-bar-actions {
+  display: contents;
+}
+
+.command-bar-dock.command-bar-compact .command-bar-actions-leading {
+  order: 1;
+  flex: 0 0 auto;
+  padding-left: 12px;
+}
+
+.command-bar-dock.command-bar-compact .command-bar-input-row {
+  order: 2;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  align-items: center;
+  padding: 0 8px;
+}
+
+.command-bar-dock.command-bar-compact .command-bar-actions-trailing {
+  order: 3;
+  flex: 0 0 auto;
+  margin-left: 0;
+  padding-right: 10px;
+}
+
+.command-bar-dock.command-bar-compact .command-bar-input,
+.command-bar-dock.command-bar-compact .prompt-editor {
+  min-height: 28px;
+  max-height: 28px;
+  padding-top: 0;
+  padding-bottom: 0;
+  overflow: hidden;
+}
+
+.command-bar-dock.command-bar-compact .prompt-placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
 .command-bar-input-row {
   display: flex;
   align-items: flex-start;

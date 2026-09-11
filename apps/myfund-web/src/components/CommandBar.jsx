@@ -648,6 +648,23 @@ export default function CommandBar({
   const readyAtts = attachments.filter((a) => a.id && !a.uploading);
   const canSend = !disabled && !uploading && (plain.trim() || readyAtts.length);
   const showStop = Boolean(running && typeof onStop === 'function');
+  const [isFocused, setIsFocused] = useState(false);
+  const hasComposerContent = Boolean(plain.trim()) || attachments.length > 0;
+  const overlayOpen = Boolean(menuOpen || inputAriaExpanded);
+  const compact = variant === 'dock' && !isFocused && !hasComposerContent && !overlayOpen;
+
+  const handleComposerFocus = () => setIsFocused(true);
+  const handleComposerBlur = (event) => {
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    setIsFocused(false);
+  };
+  const handleInputFocus = (event) => {
+    setIsFocused(true);
+    onInputFocus?.(event);
+  };
+  const handleInputBlur = (event) => {
+    onInputBlur?.(event);
+  };
 
   const submit = () => {
     const text = plain.trim();
@@ -703,7 +720,11 @@ export default function CommandBar({
         </div>
       )}
       {attachError ? <div className="attach-error">{attachError}</div> : null}
-      <div className={`command-bar command-bar-${variant}${chipMode ? ' command-bar-chips' : ''}`}>
+      <div
+        className={`command-bar command-bar-${variant}${chipMode ? ' command-bar-chips' : ''}${compact ? ' command-bar-compact' : ''}`}
+        onFocus={handleComposerFocus}
+        onBlur={handleComposerBlur}
+      >
         <input
           ref={imageInputRef}
           type="file"
@@ -738,8 +759,8 @@ export default function CommandBar({
               inputAriaControls={inputAriaControls}
               inputAriaActiveDescendant={inputAriaActiveDescendant}
               inputAriaExpanded={inputAriaExpanded}
-              onInputBlur={onInputBlur}
-              onInputFocus={onInputFocus}
+              onInputBlur={handleInputBlur}
+              onInputFocus={handleInputFocus}
               onInputKeyDown={onInputKeyDown}
             />
           ) : (
@@ -777,8 +798,8 @@ export default function CommandBar({
                 }
               }}
               onPaste={onPaste}
-              onBlur={onInputBlur}
-              onFocus={onInputFocus}
+              onBlur={handleInputBlur}
+              onFocus={handleInputFocus}
               placeholder={hint}
               disabled={disabled}
               spellCheck={false}
