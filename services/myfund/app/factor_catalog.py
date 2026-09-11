@@ -711,12 +711,71 @@ def _partition_gold_clues(
     regular: list[dict[str, str]] = []
     for clue in clues:
         item = by_key.get(str(clue.get("factor_key") or "").casefold())
+        if item is None:
+            item = factor_lookup(
+                clue.get("factor_key") or clue.get("display_name"),
+                catalog=catalog,
+            )
         source = str((item or {}).get("source") or "").casefold()
         if source == GOLD_CATALOG_SOURCE:
             gold.append(clue)
         else:
             regular.append(clue)
     return gold, regular
+
+
+FACTOR_ONLY_REGULAR_SYSTEM_EXTRA = (
+    "显式 #因子轻量查询：必须直接调用且仅调用 factor_insight；"
+    "依据其结构化 current、pct_rank_market、as_of、note 和 signal 回答，"
+    "不得改用 fin_data_query 拉取全市场长表，也不得扩展为深度研究。"
+)
+FACTOR_ONLY_GOLD_SYSTEM_EXTRA = (
+    "显式 #因子轻量查询（市场级）：必须直接调用且仅调用 fin_data_query "
+    f"查询 `{GOLD_FACTORS_PATH}`"
+    '（可带 `params={"factor": "<key>"}`；也可不带参数取全量六因子），'
+    "依据返回的 value/percentile/state/note/as_of 回答；"
+    "不得编造 ts_code、不得走证券级点查工具、不得扩展为深度研究。"
+)
+FACTOR_ONLY_MIXED_SYSTEM_EXTRA = (
+    "显式 #因子轻量查询：普通因子必须直接调用且仅对其调用 factor_insight；"
+    "依据其结构化 current、pct_rank_market、as_of、note 和 signal 回答，"
+    "不得用 fin_data_query 拉取全市场长表。"
+    "显式 #因子轻量查询（市场级）：黄金因子必须直接调用且仅对其调用 "
+    f"fin_data_query 查询 `{GOLD_FACTORS_PATH}`"
+    '（可带 `params={"factor": "<key>"}`；也可不带参数取全量六因子），'
+    "依据返回的 value/percentile/state/note/as_of 回答；"
+    "不得编造 ts_code、不得走证券级点查工具。"
+    "以上均为轻量查询，不得扩展为深度研究。"
+)
+
+
+def factor_only_plan(
+    mentions: Iterable[Mapping[str, Any]] | None,
+    *,
+    catalog: Iterable[dict[str, Any]] | None = None,
+) -> tuple[list[str], str]:
+    """Pick factor_only allowlist + system_extra from explicit #factor mentions.
+
+    ``mentions`` is ``extract_factor_mentions()`` output (display_name / factor_key).
+    Source classification uses the main catalogue (``factor_lookup`` / source field);
+    ``gold`` is market-level and cannot use security-level ``factor_insight``.
+    """
+    gold_mentions, regular_mentions = _partition_gold_clues(
+        [
+            {
+                "display_name": str(item.get("display_name") or ""),
+                "factor_key": str(item.get("factor_key") or ""),
+            }
+            for item in (mentions or [])
+            if isinstance(item, Mapping)
+        ],
+        catalog=catalog,
+    )
+    if gold_mentions and regular_mentions:
+        return ["factor_insight", "fin_data_query"], FACTOR_ONLY_MIXED_SYSTEM_EXTRA
+    if gold_mentions:
+        return ["fin_data_query"], FACTOR_ONLY_GOLD_SYSTEM_EXTRA
+    return ["factor_insight"], FACTOR_ONLY_REGULAR_SYSTEM_EXTRA
 
 
 def _format_gold_factor_hint(clues: list[dict[str, str]], *, explicit: bool) -> str:

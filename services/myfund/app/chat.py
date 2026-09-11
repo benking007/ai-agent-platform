@@ -53,7 +53,12 @@ from .db import (
     get_latest_chat_job,
     insert_chat_job,
 )
-from .factor_catalog import inject_factor_tool_hint, is_explicit_factor_lookup
+from .factor_catalog import (
+    extract_factor_mentions,
+    factor_only_plan,
+    inject_factor_tool_hint,
+    is_explicit_factor_lookup,
+)
 from .jobs import JobOutcome, publish_job_progress
 from .model_routing import (
     is_enabled_model,
@@ -788,6 +793,11 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 factor_lookup_intent
                 and effective_mode == AgentExecutionMode.SINGLE.value
             )
+            factor_tools, factor_system_extra = (
+                factor_only_plan(extract_factor_mentions(raw_request))
+                if factor_only
+                else (None, None)
+            )
             harness_result = await execute_async_agent_run(
                 AgentRunSpec(
                     identity=run_identity,
@@ -800,14 +810,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     max_iter=min(4, remaining_rounds)
                     if factor_only
                     else remaining_rounds,
-                    tools_allowlist=["factor_insight"] if factor_only else None,
-                    system_extra=(
-                        "显式 #因子轻量查询：必须直接调用且仅调用 factor_insight；"
-                        "依据其结构化 current、pct_rank_market、as_of、note 和 signal 回答，"
-                        "不得改用 fin_data_query 拉取全市场长表，也不得扩展为深度研究。"
-                        if factor_only
-                        else None
-                    ),
+                    tools_allowlist=factor_tools,
+                    system_extra=factor_system_extra,
                     timeout_sec=attempt_timeout,
                 ),
                 run_single=run_agent,

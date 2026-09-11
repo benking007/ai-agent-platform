@@ -13,6 +13,7 @@ from app.factor_catalog import (
     detect_factor_intent,
     detect_residual_realtime_conditions,
     extract_factor_mentions,
+    factor_only_plan,
     inject_factor_tool_hint,
 )
 
@@ -191,6 +192,49 @@ class FactorCatalogRoutingTests(unittest.TestCase):
         self.assertIn("fin_data_query", hint)
         self.assertNotIn("factor_insight(ts_code", hint)
         self.assertNotIn("factor_screen", hint)
+
+
+class FactorOnlyPlanTests(unittest.TestCase):
+    def test_all_gold_uses_fin_data_query(self):
+        mentions = extract_factor_mentions("#黄金定价锚 看看黄金走势现在在跟什么？")
+        allowlist, extra = factor_only_plan(mentions)
+        self.assertEqual([item["factor_key"] for item in mentions], ["gold_anchoring"])
+        self.assertEqual(allowlist, ["fin_data_query"])
+        self.assertIn("仅调用 fin_data_query", extra)
+        self.assertIn("/api/v1/composite/gold-factors", extra)
+        self.assertIn('params={"factor": "<key>"}', extra)
+        self.assertIn("value/percentile/state/note/as_of", extra)
+        self.assertIn("不得编造 ts_code", extra)
+        self.assertIn("不得走证券级点查工具", extra)
+        self.assertIn("不得扩展为深度研究", extra)
+        self.assertNotIn("factor_insight", extra)
+
+    def test_mixed_gold_and_regular_keeps_both_tools(self):
+        mentions = extract_factor_mentions("#黄金定价锚 #EP因子")
+        allowlist, extra = factor_only_plan(mentions)
+        self.assertEqual(
+            [item["factor_key"] for item in mentions],
+            ["gold_anchoring", "earnings_to_price"],
+        )
+        self.assertEqual(allowlist, ["factor_insight", "fin_data_query"])
+        self.assertIn("普通因子必须直接调用且仅对其调用 factor_insight", extra)
+        self.assertIn("黄金因子必须直接调用且仅对其调用 fin_data_query", extra)
+        self.assertIn("/api/v1/composite/gold-factors", extra)
+        self.assertIn("轻量查询", extra)
+        self.assertIn("不得扩展为深度研究", extra)
+
+    def test_all_regular_keeps_factor_insight_copy(self):
+        mentions = extract_factor_mentions("#PEG5Y因子 #EP因子")
+        allowlist, extra = factor_only_plan(mentions)
+        self.assertEqual(
+            [item["factor_key"] for item in mentions],
+            ["pegh5", "earnings_to_price"],
+        )
+        self.assertEqual(allowlist, ["factor_insight"])
+        self.assertIn("必须直接调用且仅调用 factor_insight", extra)
+        self.assertIn("current、pct_rank_market、as_of、note 和 signal", extra)
+        self.assertIn("不得改用 fin_data_query 拉取全市场长表", extra)
+        self.assertIn("不得扩展为深度研究", extra)
 
 
 if __name__ == "__main__":
