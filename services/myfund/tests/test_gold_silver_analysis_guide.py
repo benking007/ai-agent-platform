@@ -20,6 +20,40 @@ EXPECTED_MODULES = (
     ("F", "黄金单边视角"),
     ("G", "白银单边视角"),
 )
+STATUS_WORDS = ("满足条件", "接近满足", "不满足条件")
+CONDITION_NAMES = ("金银比偏贵", "白银资金流入", "黄金未过度拥挤")
+BANNED_OUTPUT_LEAKS = (
+    "gold_gsr",
+    "silver_etf_flow",
+    "gold_crowding",
+    "gold_anchoring",
+    "gold_sge_premium",
+    "gold_etf_entry",
+    "gold_smart_money",
+    "readiness",
+    "read_guide",
+    "caveat",
+    "value=",
+    "state=",
+    "C1",
+    "C2",
+    "C3",
+)
+
+
+def _guide_text() -> str:
+    return (GUIDES_DIR / GUIDE_FILE).read_text(encoding="utf-8")
+
+
+def _section_from(text: str, heading: str) -> str:
+    start = text.index(heading)
+    return text[start:]
+
+
+def _example_block(text: str) -> str:
+    start = text.index("```text")
+    end = text.index("```", start + 7)
+    return text[start:end]
 
 
 class GoldSilverAnalysisGuideTests(unittest.TestCase):
@@ -37,7 +71,7 @@ class GoldSilverAnalysisGuideTests(unittest.TestCase):
         )
 
     def test_guide_file_declares_fetch_list_and_placeholder_examples(self) -> None:
-        text = (GUIDES_DIR / GUIDE_FILE).read_text(encoding="utf-8")
+        text = _guide_text()
 
         self.assertIn("金银综合分析", text)
         self.assertIn("/api/v1/composite/gold-factors", text)
@@ -68,6 +102,40 @@ class GoldSilverAnalysisGuideTests(unittest.TestCase):
         self.assertNotIn("不替代黄金单边判断", text)
         self.assertNotIn("仅相对价值策略", text)
         self.assertNotIn("只覆盖「黄金相对白银偏贵", text)
+
+    def test_status_words_and_expression_rules(self) -> None:
+        text = _guide_text()
+        output_spec = _section_from(text, "## 3. 输出结构")
+        example = _example_block(text)
+
+        for word in STATUS_WORDS:
+            self.assertIn(word, text)
+            self.assertIn(word, output_spec)
+            self.assertIn(word, example)
+        for name in CONDITION_NAMES:
+            self.assertIn(name, text)
+            self.assertIn(name, example)
+
+        self.assertIn("## 2.5 表达规范", text)
+        self.assertIn("skills/humanizer-zh/SKILL.md", text)
+        self.assertIn("删除填充语", text)
+        self.assertIn("现在不是买点", text)
+        self.assertIn("条件不足，观望", text)
+        self.assertIn("一句大白话解释", text)
+        self.assertIn("这次不适用，备用条目如下", text)
+        self.assertIn("中文名 + 读数 + 一句判读", text)
+        self.assertIn("位置：处于近一年多的", text)
+
+        self.assertNotIn("未触发", text)
+        self.assertNotIn("未触发", output_spec)
+        self.assertNotIn("触发 / 接近 / 未触发", text)
+        self.assertNotIn("状态：触发", text)
+        self.assertNotIn("规则原文", example)
+        self.assertNotIn("判读原文", example)
+        self.assertNotIn("警示原文", example)
+
+        for leak in BANNED_OUTPUT_LEAKS:
+            self.assertNotIn(leak, example, leak)
 
     def test_report_contract_parses_seven_output_modules(self) -> None:
         contract = guide_report_contract(GUIDE_TYPE)
