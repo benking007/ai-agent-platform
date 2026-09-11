@@ -1704,7 +1704,7 @@ html[data-theme='dark'] .logo-domain {
   max-width: var(--chat-messages-max-width);
   min-height: 100%;
   margin: 0 auto;
-  padding: 8px 32px 20px;
+  padding: 8px 40px 20px;
   display: flex;
   flex-direction: column;
   gap: 20px;
