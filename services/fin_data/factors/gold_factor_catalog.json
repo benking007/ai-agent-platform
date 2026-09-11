@@ -1,0 +1,44 @@
+[
+  {
+    "factor_name": "gold_etf_entry",
+    "factor_type": "gold",
+    "factor_desc": "黄金ETF进场信号。源 518880 份额 known 的 MA20 相对此前 60 日区间：上穿=进场（持仓态）、下穿=观望；读数∈[-1,1]（-1=下沿，1=上沿），无横截面分位。市场级、无证券代码。由 fin-data /api/v1/composite/gold-factors 提供",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "gold_smart_money",
+    "factor_type": "gold",
+    "factor_desc": "黄金聪明钱。下跌段内份额留存率=份额变化%/价格变化%；仅活跃下跌段（自前高回撤≥10%）有值；阈值：<−1.49 承接强、>0 承接偏弱。无横截面分位。市场级、无证券代码。由 fin-data /api/v1/composite/gold-factors 提供",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "gold_crowding",
+    "factor_type": "gold",
+    "factor_desc": "黄金拥挤度。场内可交易溢价=(close/前一日净值−1)×100，单位%；并给 250 日分位（0–100）。分位>90 极端拥挤、>80 偏拥挤、<20 偏折价、<10 极端折价。市场级、无证券代码。由 fin-data /api/v1/composite/gold-factors 提供",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "gold_anchoring",
+    "factor_type": "gold",
+    "factor_desc": "黄金定价锚。XAUUSD 对 TIPS 10Y 的 120 日滚动 beta 的 250 日分位（0–100）；分位<30 利率模式、>70 央行模式、其间为混合。市场级、无证券代码。由 fin-data /api/v1/composite/gold-factors 提供",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "gold_sge_premium",
+    "factor_type": "gold",
+    "factor_desc": "黄金溢价率（沪伦）。上海金 Au99.99 对国际金折算价差=(Au99.99/(XAUUSD×USDCNH/31.1034768)−1)×100，单位%；并给 250 日分位。市场级、无证券代码。由 fin-data /api/v1/composite/gold-factors 提供",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "gold_gsr",
+    "factor_type": "gold",
+    "factor_desc": "金银比。XAUUSD/XAGUSD 比值（无量纲）及 250 日分位（0–100）；分位>80 偏高、<20 偏低。市场级、无证券代码。由 fin-data /api/v1/composite/gold-factors 提供",
+    "enabled": true,
+    "serving": "fin-data"
+  }
+]
