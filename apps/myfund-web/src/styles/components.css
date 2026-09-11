@@ -1141,7 +1141,7 @@ html[data-theme='dark'] .logo-domain {
 
 .chat-stream {
   --chat-messages-max-width: 880px;
-  --composer-space: 148px;
+  --composer-space: 188px;
 
   position: relative;
   flex: 1;
@@ -1162,9 +1162,38 @@ html[data-theme='dark'] .logo-domain {
   max-width: 880px;
   margin: 0 auto;
   padding: 8px 32px 28px;
-  background: color-mix(in srgb, var(--card-bg) 62%, transparent);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
-  backdrop-filter: blur(18px) saturate(160%);
+  background: transparent;
+}
+
+.chat-composer::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 100vw;
+  transform: translateX(-50%);
+  z-index: -1;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--card-bg) 72%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  backdrop-filter: blur(22px) saturate(160%);
+}
+
+.chat-composer::after {
+  content: "";
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  width: 100vw;
+  height: 56px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--card-bg) 72%, transparent));
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000);
+  mask-image: linear-gradient(to bottom, transparent, #000);
 }
 
 .chat-at-command-menu {
@@ -3117,7 +3146,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
     font-size: 24px;
   }
   .chat-stream {
-    --composer-space: 136px;
+    --composer-space: 176px;
   }
   .chat-messages {
     scrollbar-gutter: auto;
