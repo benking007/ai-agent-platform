@@ -179,3 +179,29 @@ describe('mobile analysis artifact head alignment', () => {
     assert.match(desktopCollapsed.join('\n'), /align-items:\s*center/);
   });
 });
+
+describe('analysis artifact card horizontal alignment', () => {
+  const mobileQuery = '(max-width: 640px)';
+  const mobile = extractAtMediaBlock(artifactCss, mobileQuery);
+  const desktop = artifactCss.slice(0, artifactCss.indexOf(`@media ${mobileQuery}`));
+
+  it('expands the card 8px outward to align with the composer', () => {
+    const cards = declarationBlocks(desktop, '.analysis-artifact-card');
+    assert.ok(cards.length >= 1, 'card rule should exist');
+    assert.match(cards.join('\n'), /width:\s*min\(calc\(100% \+ 16px\),\s*876px\)/);
+    assert.match(cards.join('\n'), /margin:\s*14px -8px 0/);
+  });
+
+  it('unifies mobile preview padding with the card head horizontal inset', () => {
+    const previewBlocks = declarationBlocks(mobile, '.analysis-artifact-preview');
+    assert.ok(previewBlocks.length >= 1, 'mobile preview rule should exist');
+    assert.match(previewBlocks.join('\n'), /padding:\s*18px/);
+    assert.doesNotMatch(previewBlocks.join('\n'), /padding:\s*13px/);
+
+    const headBlocks = declarationBlocks(desktop, '.analysis-artifact-head');
+    const headPad = headBlocks.join('\n').match(/padding:\s*\d+px\s+(\d+)px/);
+    assert.ok(headPad, 'head padding should exist');
+    assert.equal(headPad[1], '18');
+    assert.match(previewBlocks.join('\n'), new RegExp(`padding:\\s*${headPad[1]}px`));
+  });
+});
