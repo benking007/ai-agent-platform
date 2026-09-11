@@ -113,6 +113,7 @@ from .chat_ask_user import (  # noqa: F401 — compatibility facade
 from .chat_persistence import (  # noqa: F401 — compatibility facade
     _append_artifact_if_missing,
     _artifact_from_events,
+    _job_artifact_event,
     _persist_assistant_if_needed,
     _persist_duplicate_assistant_jsonl,
     _persist_duplicate_assistant_mysql,
@@ -2397,7 +2398,7 @@ async def chat_job_status(
         else None
     )
 
-    artifact = _session_artifact_event(session_id)
+    artifact = _job_artifact_event(job_id, session_id)
     if (
         artifact is None
         and status == "done"

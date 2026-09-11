@@ -66,6 +66,39 @@
   text-decoration: underline;
 }
 
+.analysis-artifact-head-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+}
+
+.analysis-artifact-toggle {
+  min-height: 30px;
+  padding: 0 11px;
+  color: var(--text-main);
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.analysis-artifact-toggle:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+/* 收起态：单行紧凑，仅保留标题 + 徽标 + 打开产物 + 展开预览按钮 */
+.analysis-artifact-card.is-collapsed .analysis-artifact-head {
+  align-items: center;
+  padding-bottom: 16px;
+}
+
+.analysis-artifact-card.is-collapsed .analysis-artifact-title {
+  margin-bottom: 0;
+}
+
 .analysis-artifact-tabs {
   display: flex;
   gap: 18px;

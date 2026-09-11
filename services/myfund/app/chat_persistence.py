@@ -73,6 +73,35 @@ def _session_artifact_event(session_id: int) -> Optional[dict]:
     return None
 
 
+def _job_artifact_event(job_id: str, session_id: int) -> dict | None:
+    """只复用当前 job 的 JSONL 助理产物；无 job 关联的旧消息不参与判重。"""
+    get_conn = _resolve_chat_dependency("get_conn", _default_get_conn)
+    lookup_session_uuid = _resolve_chat_dependency("_lookup_session_uuid")
+    session_store_messages = _resolve_chat_dependency("_session_store_messages")
+    parse_stored_events = _resolve_chat_dependency("_parse_stored_events")
+    artifact_from_events = _resolve_chat_dependency(
+        "_artifact_from_events",
+        _artifact_from_events,
+        _ORIGINAL_ARTIFACT_FROM_EVENTS,
+    )
+    if not job_id:
+        return None
+    try:
+        with get_conn() as conn:
+            sid = lookup_session_uuid(conn, session_id)
+        # 不截断历史：用户仍可能轮询超过最近 500 条消息的旧 job。
+        stored = session_store_messages(sid, limit=0, include_events=True)
+    except Exception:  # noqa: BLE001 - 产物读取失败不影响 chat 的完成状态。
+        return None
+    for message in reversed(stored or []):
+        if message.get("role") != "assistant" or message.get("job_id") != job_id:
+            continue
+        artifact = artifact_from_events(parse_stored_events(message.get("events")))
+        if artifact:
+            return artifact
+    return None
+
+
 def _append_artifact_if_missing(events_list: list, artifact: dict) -> Optional[list]:
     """已有产物则 None；否则返回追加 artifact 后的新列表。"""
     artifact_from_events = _resolve_chat_dependency(
@@ -93,7 +122,7 @@ _ORIGINAL_APPEND_ARTIFACT_IF_MISSING = _append_artifact_if_missing
 def _persist_duplicate_assistant_jsonl(
     session_uuid: str, last: dict[str, Any], events
 ) -> None:
-    """jsonl 末条已是相同助理正文时，仅补 artifact。"""
+    """jsonl 已有对应助理消息时，仅补 artifact。"""
     artifact_from_events = _resolve_chat_dependency(
         "_artifact_from_events",
         _artifact_from_events,
@@ -163,7 +192,7 @@ def _persist_assistant_if_needed(
     orchestration: Optional[dict] = None,
     research_decision: Optional[dict] = None,
 ) -> None:
-    """终态时写入一条助理消息；同一 session 已有相同内容则跳过。"""
+    """终态按 job 写一条助理消息；无 job 的旧调用沿用末条正文判重。"""
     if not content and not events:
         return
     content = content or ""
@@ -189,16 +218,35 @@ def _persist_assistant_if_needed(
         with get_conn() as conn:
             sid = lookup_session_uuid(conn, session_id)
             stored = (
-                session_store_messages(sid, limit=1, include_events=True)
+                session_store_messages(
+                    sid, limit=0 if job_id else 1, include_events=True
+                )
                 if sid
                 else None
             )
             if stored:
-                last = stored[-1]
-                if last.get("role") == "assistant" and last.get("content") == content:
+                last = (
+                    next(
+                        (
+                            message
+                            for message in reversed(stored)
+                            if message.get("role") == "assistant"
+                            and message.get("job_id") == job_id
+                        ),
+                        None,
+                    )
+                    if job_id
+                    else stored[-1]
+                )
+                if (
+                    last
+                    and last.get("role") == "assistant"
+                    and (job_id or last.get("content") == content)
+                ):
                     persist_duplicate_jsonl(sid, last, events)
                     return
-            elif stored is None:
+            elif stored is None and not job_id:
+                # chat_message 没有 job_id，不能以相同正文认定为当前 job。
                 ensure_chat_message_table(conn)
                 last = conn.execute(
                     "SELECT role, content FROM chat_message WHERE session_id = ? "

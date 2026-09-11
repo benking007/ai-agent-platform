@@ -25,7 +25,8 @@ class ChatJobCrudTests(unittest.TestCase):
         """每个用例一张新表。"""
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
-        ensure_chat_job_table(self.conn)
+        # 每例都是独立内存库，不能复用上一个连接的进程级 schema 缓存。
+        ensure_chat_job_table(self.conn, _force=True)
 
     def tearDown(self) -> None:
         """关闭连接。"""
@@ -101,7 +102,7 @@ class ChatJobCrudTests(unittest.TestCase):
             "job_id TEXT NOT NULL UNIQUE,"
             "status TEXT NOT NULL DEFAULT 'running')"
         )
-        ensure_chat_job_table(conn)
+        ensure_chat_job_table(conn, _force=True)
         typ = {
             row[1]: row[2]
             for row in conn.execute("PRAGMA table_info(chat_job)").fetchall()

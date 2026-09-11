@@ -35,6 +35,11 @@ import {
   isMessageListNearBottom,
   isUserMessageOverflowing,
 } from '../lib/chatStreamLayout.js';
+import {
+  artifactMessageKey,
+  extractArtifactMeta,
+  firstArtifactMessageKey,
+} from '../lib/artifactCard.js';
 import { mergeSpecialistEvents, toolStepState } from '../lib/subagentLive.js';
 import {
   composerSegmentsToText,
@@ -301,26 +306,6 @@ function UserMessageCard({
   );
 }
 
-function artifactFromEvents(events) {
-  for (const event of [...(events || [])].reverse()) {
-    if (event?.kind === 'artifact' && event.md_rel && event.html_rel) {
-      return {
-        title: event.title || '分析报告',
-        md_rel: event.md_rel,
-        html_rel: event.html_rel,
-      };
-    }
-  }
-  return null;
-}
-
-export function extractArtifactMeta(message) {
-  if (message?.artifact?.md_rel && message?.artifact?.html_rel) {
-    return message.artifact;
-  }
-  return artifactFromEvents(message?.events);
-}
-
 const SOURCE_HEADING_RE = /^\s{0,3}(?:#{1,6}\s*)?(?:\*\*)?主要公开来源\s*[:：]?\s*(?:\*\*)?\s*$/;
 const MARKDOWN_HEADING_RE = /^\s{0,3}#{1,6}\s+/;
 
@@ -395,8 +380,9 @@ function ArtifactDownload({ path, label }) {
   );
 }
 
-function AnalysisArtifactCard({ artifact }) {
+function AnalysisArtifactCard({ artifact, defaultExpanded = false }) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(defaultExpanded);
   const [tab, setTab] = useState('md');
   const [expanded, setExpanded] = useState(false);
   const [markdown, setMarkdown] = useState('');
@@ -408,6 +394,8 @@ function AnalysisArtifactCard({ artifact }) {
   const mdPath = artifact?.md_rel || '';
   const htmlPath = artifact?.html_rel || '';
   const iframeRef = useRef(null);
+  const loadedMdPathRef = useRef('');
+  const loadedHtmlPathRef = useRef('');
 
   // HTML iframe 高度自适应内容：未展开 clamp(420, 900)，展开 clamp(800, 4200)
   const resizeHtml = useCallback((isExpanded) => {
@@ -428,8 +416,9 @@ function AnalysisArtifactCard({ artifact }) {
     if (tab === 'html') resizeHtml(expanded);
   }, [tab, expanded, resizeHtml, htmlSrc]);
 
+  // 收起态不做任何网络请求；展开后才按需拉取，路径未变时不重复拉取。
   useEffect(() => {
-    if (!htmlPath) return undefined;
+    if (!open || !htmlPath || htmlPath === loadedHtmlPathRef.current) return undefined;
     let cancelled = false;
     let objectUrl = '';
     const controller = new AbortController();
@@ -443,6 +432,7 @@ function AnalysisArtifactCard({ artifact }) {
           URL.revokeObjectURL(objectUrl);
           return;
         }
+        loadedHtmlPathRef.current = htmlPath;
         setHtmlSrc(objectUrl);
       })
       .catch((err) => {
@@ -456,19 +446,26 @@ function AnalysisArtifactCard({ artifact }) {
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [htmlPath, t]);
+  }, [open, htmlPath, t]);
 
+  // 产物路径变化时回到 MD 页签并收起 HTML 放大态。
   useEffect(() => {
-    let cancelled = false;
     setTab('md');
     setExpanded(false);
+  }, [mdPath]);
+
+  useEffect(() => {
+    if (!open || !mdPath || mdPath === loadedMdPathRef.current) return undefined;
+    let cancelled = false;
     setMarkdown('');
     setError('');
-    if (!mdPath) return undefined;
     setLoading(true);
     artifactsApi.read(mdPath)
       .then((data) => {
-        if (!cancelled) setMarkdown(typeof data?.content === 'string' ? data.content : '');
+        if (!cancelled) {
+          loadedMdPathRef.current = mdPath;
+          setMarkdown(typeof data?.content === 'string' ? data.content : '');
+        }
       })
       .catch((readError) => {
         if (!cancelled) {
@@ -479,11 +476,15 @@ function AnalysisArtifactCard({ artifact }) {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [mdPath, t]);
+  }, [open, mdPath, t]);
 
   if (!mdPath || !htmlPath) return null;
+
+  const toggleOpen = () => setOpen((value) => !value);
+  const toggleLabel = open ? t('chat.collapseArtifact') : t('chat.expandArtifact');
+
   return (
-    <section className="analysis-artifact-card" aria-label={t('chat.analysisArtifact')}>
+    <section className={`analysis-artifact-card${open ? ' is-open' : ' is-collapsed'}`} aria-label={t('chat.analysisArtifact')}>
       <div className="analysis-artifact-head">
         <div className="analysis-artifact-title-wrap">
           <span className="analysis-artifact-kicker">{t('chat.analysisArtifact')}</span>
@@ -493,67 +494,81 @@ function AnalysisArtifactCard({ artifact }) {
             <span className="analysis-artifact-badge">HTML</span>
           </div>
         </div>
-        <Link
-          className="analysis-artifact-open"
-          to={`/artifacts?path=${encodeURIComponent(mdPath)}`}
-        >
-          {t('chat.openArtifact')}
-        </Link>
-      </div>
-
-      <div className="analysis-artifact-tabs" role="tablist" aria-label={t('chat.artifactPreviewMode')}>
-        <button type="button" role="tab" aria-selected={tab === 'md'} className={tab === 'md' ? 'is-active' : ''} onClick={() => setTab('md')}>
-          {t('chat.markdownPreview')}
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'html'} className={tab === 'html' ? 'is-active' : ''} onClick={() => setTab('html')}>
-          {t('chat.htmlPreview')}
-        </button>
-      </div>
-
-      <div className={`analysis-artifact-preview${tab === 'html' && expanded ? ' is-expanded' : ''}`}>
-        {tab === 'md' ? (
-          loading ? <div className="analysis-artifact-state">{t('common.loading')}</div>
-            : error ? <div className="analysis-artifact-error">{error}</div>
-              : <ArtifactMarkdown content={markdown} />
-        ) : htmlLoading ? (
-          <div className="analysis-artifact-state">{t('common.loading')}</div>
-        ) : htmlError ? (
-          <div className="analysis-artifact-error">{htmlError}</div>
-        ) : (
-          <iframe
-            key={htmlSrc || htmlPath}
-            ref={iframeRef}
-            className="analysis-artifact-iframe"
-            src={htmlSrc}
-            title={artifact.title || t('chat.htmlPreview')}
-            sandbox="allow-same-origin"
-            onLoad={() => {
-              try {
-                const doc = iframeRef.current?.contentDocument;
-                const text = String(doc?.body?.innerText || '').trim();
-                if (text.startsWith('{') && /"detail"\s*:/.test(text)) {
-                  setHtmlError(t(friendlyArtifactErrorKey({ message: text })));
-                  setHtmlSrc('');
-                  return;
-                }
-              } catch {
-                /* keep CSS height */
-              }
-              resizeHtml(expanded);
-            }}
-          />
-        )}
-      </div>
-
-      <div className="analysis-artifact-actions">
-        <ArtifactDownload path={mdPath} label={t('chat.downloadMarkdown')} />
-        <ArtifactDownload path={htmlPath} label={t('chat.downloadHtml')} />
-        {tab === 'html' && (
-          <button type="button" className="analysis-artifact-expand" onClick={() => setExpanded((value) => !value)}>
-            {expanded ? t('chat.collapseHtml') : t('chat.expandHtml')}
+        <div className="analysis-artifact-head-actions">
+          <Link
+            className="analysis-artifact-open"
+            to={`/artifacts?path=${encodeURIComponent(mdPath)}`}
+          >
+            {t('chat.openArtifact')}
+          </Link>
+          <button
+            type="button"
+            className="analysis-artifact-toggle"
+            aria-expanded={open}
+            onClick={toggleOpen}
+          >
+            {toggleLabel}
           </button>
-        )}
+        </div>
       </div>
+
+      {open && (
+        <>
+          <div className="analysis-artifact-tabs" role="tablist" aria-label={t('chat.artifactPreviewMode')}>
+            <button type="button" role="tab" aria-selected={tab === 'md'} className={tab === 'md' ? 'is-active' : ''} onClick={() => setTab('md')}>
+              {t('chat.markdownPreview')}
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'html'} className={tab === 'html' ? 'is-active' : ''} onClick={() => setTab('html')}>
+              {t('chat.htmlPreview')}
+            </button>
+          </div>
+
+          <div className={`analysis-artifact-preview${tab === 'html' && expanded ? ' is-expanded' : ''}`}>
+            {tab === 'md' ? (
+              loading ? <div className="analysis-artifact-state">{t('common.loading')}</div>
+                : error ? <div className="analysis-artifact-error">{error}</div>
+                  : <ArtifactMarkdown content={markdown} />
+            ) : htmlLoading ? (
+              <div className="analysis-artifact-state">{t('common.loading')}</div>
+            ) : htmlError ? (
+              <div className="analysis-artifact-error">{htmlError}</div>
+            ) : (
+              <iframe
+                key={htmlSrc || htmlPath}
+                ref={iframeRef}
+                className="analysis-artifact-iframe"
+                src={htmlSrc}
+                title={artifact.title || t('chat.htmlPreview')}
+                sandbox="allow-same-origin"
+                onLoad={() => {
+                  try {
+                    const doc = iframeRef.current?.contentDocument;
+                    const text = String(doc?.body?.innerText || '').trim();
+                    if (text.startsWith('{') && /"detail"\s*:/.test(text)) {
+                      setHtmlError(t(friendlyArtifactErrorKey({ message: text })));
+                      setHtmlSrc('');
+                      return;
+                    }
+                  } catch {
+                    /* keep CSS height */
+                  }
+                  resizeHtml(expanded);
+                }}
+              />
+            )}
+          </div>
+
+          <div className="analysis-artifact-actions">
+            <ArtifactDownload path={mdPath} label={t('chat.downloadMarkdown')} />
+            <ArtifactDownload path={htmlPath} label={t('chat.downloadHtml')} />
+            {tab === 'html' && (
+              <button type="button" className="analysis-artifact-expand" onClick={() => setExpanded((value) => !value)}>
+                {expanded ? t('chat.collapseHtml') : t('chat.expandHtml')}
+              </button>
+            )}
+          </div>
+        </>
+      )}
     </section>
   );
 }
@@ -1205,6 +1220,7 @@ export default function ChatStream({
   const [currentTurnPinned, setCurrentTurnPinned] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const currentUserIndex = getCurrentUserMessageIndex(messages);
+  const firstArtifactKey = firstArtifactMessageKey(messages);
 
   const updateAutoFollow = useCallback((list) => {
     if (!list) return;
@@ -1379,7 +1395,9 @@ export default function ChatStream({
                 })()}
                 {(() => {
                   const artifact = extractArtifactMeta(m);
-                  return artifact ? <AnalysisArtifactCard artifact={artifact} /> : null;
+                  return artifact
+                    ? <AnalysisArtifactCard artifact={artifact} defaultExpanded={artifactMessageKey(m, i) === firstArtifactKey} />
+                    : null;
                 })()}
               </div>
             )

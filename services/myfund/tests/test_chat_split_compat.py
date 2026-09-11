@@ -62,6 +62,7 @@ class ChatSplitDirectModuleTests(unittest.TestCase):
             chat_persistence: (
                 "_append_artifact_if_missing",
                 "_artifact_from_events",
+                "_job_artifact_event",
                 "_persist_assistant_if_needed",
                 "_persist_duplicate_assistant_jsonl",
                 "_persist_duplicate_assistant_mysql",
