@@ -3110,7 +3110,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
     scrollbar-gutter: auto;
   }
   .chat-messages-content {
-    padding: 8px 12px 14px;
+    padding: 8px 20px 14px;
     gap: 16px;
   }
   .msg-user-card-content {
