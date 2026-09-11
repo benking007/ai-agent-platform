@@ -1722,6 +1722,8 @@ html[data-theme='dark'] .logo-domain {
 .msg-user {
   align-self: stretch;
   max-width: 100%;
+  margin-left: -8px;
+  margin-right: -8px;
 }
 
 .msg-user.is-current {
