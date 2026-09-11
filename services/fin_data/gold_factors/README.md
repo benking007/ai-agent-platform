@@ -55,6 +55,25 @@ services/fin_data/.venv/bin/python -B services/fin_data/gold_factors/scripts/fet
 
 raw 保留 API/数据库返回字段，仅额外增加统一 ISO `date`；`trade_date`/`nav_date` 原日期仍在。按 `date` 排序并去重，同日净值优先修订标志、较新公告和较完整记录，来源重复与冲突日期记录于 meta。CSV 空字段表示源缺失；不填造数据。
 
+## 研究阶段（阶段 2–4，2026-09-11）
+
+阶段 1 之后的研究脚本与报告（只读本目录数据；口径先写死、不按结果调参；报告在 `data/analysis/`，可复跑重生）：
+
+| 阶段 | 脚本 | 报告 | 结论摘要 |
+|---|---|---|---|
+| 2 GLD 方法论验证（2005-2026） | `scripts/validate_methodology.py` | `data/analysis/stage2_methodology_report.md` | 顶部滞后支持（合格配对中位 21.5 日）；底部领先被推翻（−11.5 日）；C 固定 0.75 不成立（中位 0.36）；B 两版否决；A 事件效应支持（≠择时） |
+| 3 境内四构造（518880，2013-2026） | `scripts/validate_cn_factors.py` | `data/analysis/stage3_cn_report.md` | A 支持（36 事件 +3.90% vs 基准 +2.68%、胜率 66.7%，2022-26 集中）；B 否决（残差版动量换皮）；C 新基准中位 −1.49（下跌段份额反增）；D 半衰期 0.27 日（预警定位） |
+| 4 宏观增强 E/F/G/H | `scripts/fetch_macro.py`、`scripts/validate_macro.py` | `data/analysis/stage4_macro_report.md` | E×A 描述性支持（央行主导层 +7.11%/胜率 83% vs 利率主导 +2.13%/60%，与年代混叠）；E×C 样本不足；F 高价差偏弱；G 高金银比偏强；H 观察项（CFTC 仅 3 年） |
+
+阶段 4 数据采集（宏观/汇率/金银/期货持仓）：
+
+```bash
+services/fin_data/.venv/bin/python -B services/fin_data/gold_factors/scripts/fetch_macro.py --end-date 20260911 --base-url http://localhost:8000
+services/fin_data/.venv/bin/python -B services/fin_data/gold_factors/scripts/validate_macro.py
+```
+
+阶段 2/3/4 的完整判定口径与全部分布/分层表见各自报告头部与正文；结论均为描述性统计，不做显著性检验，不构成投资建议。
+
 ## 采集口径与完整性
 
 全部 HTTP 请求仅访问 `http://localhost:8000` 的 JSON GET 端点，串行执行，相邻 HTTP 请求完成后至少等待 0.4 秒。网络、HTTP 错误和错误 JSON 响应均为首次尝试加三次重试，退避 1、2、4 秒。
