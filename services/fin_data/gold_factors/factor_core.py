@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,22 @@ SMART_STATES = ("承接强", "承接一般", "承接偏弱", "当前无活跃下
 CROWD_STATES = ("极端拥挤", "偏拥挤", "正常", "偏折价", "极端折价", "未就绪")
 ANCHOR_STATES = ("利率模式", "混合", "央行模式", "未就绪")
 BAND_STATES = ("偏高", "正常", "偏低", "未就绪")
+
+READINESS_ACTIVE = "active"
+READINESS_DORMANT = "dormant"
+READINESS_UNAVAILABLE = "unavailable"
+READINESS_VALUES = (READINESS_ACTIVE, READINESS_DORMANT, READINESS_UNAVAILABLE)
+READ_GUIDE_MAX_LEN = 60
+SMART_IDLE_STATE = "当前无活跃下跌段"
+# 与计算常量同源的展示阈值，禁止另写数字。
+SMART_STRONG = C_MEDIAN
+SMART_WEAK = C_WEAK
+SMART_DRAWDOWN_PCT = round(abs(C_DRAWDOWN) * 100)
+ENTRY_MA = A_MA
+ENTRY_BAND = A_BAND
+ANCHOR_LO_PCT = round(REGIME_LO * 100)
+ANCHOR_HI_PCT = round(REGIME_HI * 100)
+_LAST_DONE_RATIO_RE = re.compile(r"最近完成段留存率(-?\d+(?:\.\d+)?)")
 
 
 def parse_date(value: str | None) -> pd.Timestamp | None:
@@ -580,3 +597,279 @@ def compute_factors(
     )
     latest = [row for row in history if row["date"] == as_of_iso]
     return as_of_iso, latest
+
+
+def _limit_guide_text(text: str) -> str:
+    cleaned = str(text).strip()
+    if len(cleaned) <= READ_GUIDE_MAX_LEN:
+        return cleaned
+    return cleaned[:READ_GUIDE_MAX_LEN]
+
+
+def _fmt4(value: float) -> str:
+    return f"{float(value):.4f}"
+
+
+def _fmt_pct(value: float) -> str:
+    return f"{float(value):.1f}"
+
+
+def _pack_guide(readiness: str, rule: str, reading: str, caveat: str) -> dict[str, Any]:
+    return {
+        "readiness": readiness,
+        "read_guide": {
+            "rule": _limit_guide_text(rule),
+            "reading": _limit_guide_text(reading),
+            "caveat": _limit_guide_text(caveat),
+        },
+    }
+
+
+def last_done_ratio_from_note(note: str | None) -> float | None:
+    """从既有 note 解析最近完成段留存率；不新增距段天数/回撤等计算。"""
+    if not note:
+        return None
+    match = _LAST_DONE_RATIO_RE.search(str(note))
+    if not match:
+        return None
+    return _finite(match.group(1))
+
+
+def catalog_threshold_markers() -> dict[str, tuple[str, ...]]:
+    """catalog factor_desc 必须包含的阈值数字串（防口径漂移）。"""
+    return {
+        "gold_etf_entry": (f"MA{ENTRY_MA}", str(ENTRY_BAND)),
+        "gold_smart_money": (
+            f"{SMART_STRONG:g}",
+            f">{SMART_WEAK:g}",
+            f"{SMART_DRAWDOWN_PCT}",
+        ),
+        "gold_crowding": (
+            f">{CROWD_EXTREME_HI:g}",
+            f">{CROWD_HI:g}",
+            f"<{CROWD_LO:g}",
+            f"<{CROWD_EXTREME_LO:g}",
+        ),
+        "gold_anchoring": (f"<{ANCHOR_LO_PCT}", f">{ANCHOR_HI_PCT}"),
+        "gold_sge_premium": (f"{TROY_G:.7f}", str(PCT_LOOKBACK)),
+        "gold_gsr": (f">{BAND_HI:g}", f"<{BAND_LO:g}"),
+    }
+
+
+def _entry_rule() -> str:
+    return (
+        f"MA{ENTRY_MA}上穿此前{ENTRY_BAND}日区间=进场并保持至下穿；"
+        "下穿后观望；读数∈[-1,1]（-1下沿/1上沿）。"
+    )
+
+
+def _smart_rule() -> str:
+    return (
+        f"仅活跃下跌段（回撤≥{SMART_DRAWDOWN_PCT}%）有值；"
+        f"留存率<{SMART_STRONG:g}承接强、>{SMART_WEAK:g}承接偏弱、其间一般。"
+    )
+
+
+def _crowd_rule() -> str:
+    return (
+        f"可交易溢价=(收盘/前日净值−1)×100；{PCT_LOOKBACK}日分位"
+        f">{CROWD_EXTREME_HI:g}极端拥挤、>{CROWD_HI:g}偏拥挤、"
+        f"<{CROWD_LO:g}偏折价、<{CROWD_EXTREME_LO:g}极端折价。"
+    )
+
+
+def _anchor_rule() -> str:
+    return (
+        f"XAUUSD对TIPS 10Y的{BETA_W120}日beta之{REGIME_LOOKBACK}日分位："
+        f"<{ANCHOR_LO_PCT}利率模式、>{ANCHOR_HI_PCT}央行模式、其间混合。"
+    )
+
+
+def _premium_rule() -> str:
+    return (
+        f"沪伦溢价率及{PCT_LOOKBACK}日分位："
+        f"分位>{BAND_HI:g}偏高、<{BAND_LO:g}偏低、其间正常。"
+    )
+
+
+def _gsr_rule() -> str:
+    return (
+        f"金银比=XAUUSD/XAGUSD；{PCT_LOOKBACK}日分位"
+        f">{BAND_HI:g}偏高、<{BAND_LO:g}偏低、其间正常。"
+    )
+
+
+def _guide_etf_entry(row: dict[str, Any]) -> dict[str, Any]:
+    value = _finite(row.get("value"))
+    state = str(row.get("state") or "")
+    caveat = "进场是持仓态而非单日事件；区间未形成时不可解读为观望信号。"
+    if value is None:
+        return _pack_guide(
+            READINESS_UNAVAILABLE,
+            _entry_rule(),
+            f"MA{ENTRY_MA}与此前{ENTRY_BAND}日区间尚未形成，读数未就绪。",
+            caveat,
+        )
+    shown = _fmt4(value)
+    if state == "进场":
+        reading = f"当期读数 {shown}，处于进场状态（上穿后保持至下穿）。"
+    elif state == "观望":
+        reading = f"当期读数 {shown}，处于观望状态（未上穿或已下穿）。"
+    else:
+        reading = f"当期读数 {shown}，状态为{state}。"
+    return _pack_guide(READINESS_ACTIVE, _entry_rule(), reading, caveat)
+
+
+def _guide_smart_money(row: dict[str, Any]) -> dict[str, Any]:
+    value = _finite(row.get("value"))
+    state = str(row.get("state") or "")
+    if state == SMART_IDLE_STATE:
+        last = last_done_ratio_from_note(row.get("note"))
+        if last is None:
+            if row.get("note") and "留存率缺失" in str(row.get("note")):
+                reading = "当前无当期读数（静默期）；最近完成段留存率缺失，无法分档。"
+            else:
+                reading = "当前无当期读数（静默期）；尚无已完成下跌段可作参考。"
+        else:
+            band = _smart_state(last)
+            reading = (
+                f"当前无当期读数（静默期）；最近完成段 {_fmt4(last)} → 按口径属{band}档"
+            )
+        return _pack_guide(
+            READINESS_DORMANT,
+            _smart_rule(),
+            reading,
+            "历史段不代表当前，静默期不构成方向信号",
+        )
+    if value is None:
+        return _pack_guide(
+            READINESS_UNAVAILABLE,
+            _smart_rule(),
+            "活跃下跌段内留存率不可算，当期读数未就绪。",
+            "只在活跃下跌段内解读当期值；勿把留存率当成涨跌幅。",
+        )
+    band = _smart_state(value)
+    return _pack_guide(
+        READINESS_ACTIVE,
+        _smart_rule(),
+        f"当期留存率 {_fmt4(value)}，按口径属{band}档。",
+        "只在活跃下跌段内解读当期值；勿把留存率当成涨跌幅。",
+    )
+
+
+def _guide_crowding(row: dict[str, Any]) -> dict[str, Any]:
+    value = _finite(row.get("value"))
+    percentile = _finite(row.get("percentile"))
+    caveat = "分位是自身历史位置，不是绝对贵贱；勿把溢价点位当拥挤结论。"
+    if value is None:
+        return _pack_guide(
+            READINESS_UNAVAILABLE,
+            _crowd_rule(),
+            "可交易溢价缺失，拥挤度读数未就绪。",
+            caveat,
+        )
+    if percentile is None:
+        reading = (
+            f"当期溢价{_fmt4(value)}%，{PCT_LOOKBACK}日分位未就绪，暂不按分位分档。"
+        )
+    else:
+        state = _crowd_state(percentile)
+        reading = (
+            f"当期溢价{_fmt4(value)}%，{PCT_LOOKBACK}日分位{_fmt_pct(percentile)}，"
+            f"按口径属{state}。"
+        )
+    return _pack_guide(READINESS_ACTIVE, _crowd_rule(), reading, caveat)
+
+
+def _guide_anchoring(row: dict[str, Any]) -> dict[str, Any]:
+    value = _finite(row.get("value"))
+    percentile = _finite(row.get("percentile"))
+    if percentile is None:
+        percentile = value
+    caveat = "锚分位描述定价主导层，不单独构成多空方向。"
+    if percentile is None:
+        return _pack_guide(
+            READINESS_UNAVAILABLE,
+            _anchor_rule(),
+            f"{BETA_W120}日beta或其{REGIME_LOOKBACK}日分位尚未就绪。",
+            caveat,
+        )
+    state = _anchor_state(percentile)
+    return _pack_guide(
+        READINESS_ACTIVE,
+        _anchor_rule(),
+        f"当期锚分位{_fmt_pct(percentile)}，按口径属{state}。",
+        caveat,
+    )
+
+
+def _guide_band_factor(
+    row: dict[str, Any],
+    *,
+    rule: str,
+    unit: str,
+    label: str,
+    missing: str,
+    caveat: str,
+) -> dict[str, Any]:
+    value = _finite(row.get("value"))
+    percentile = _finite(row.get("percentile"))
+    if value is None:
+        return _pack_guide(READINESS_UNAVAILABLE, rule, missing, caveat)
+    if percentile is None:
+        reading = f"当期{label}{_fmt4(value)}{unit}，{PCT_LOOKBACK}日分位未就绪，暂不按分位分档。"
+    else:
+        state = _band_state(percentile)
+        reading = (
+            f"当期{label}{_fmt4(value)}{unit}，{PCT_LOOKBACK}日分位{_fmt_pct(percentile)}，"
+            f"按口径属{state}。"
+        )
+    return _pack_guide(READINESS_ACTIVE, rule, reading, caveat)
+
+
+def _guide_sge_premium(row: dict[str, Any]) -> dict[str, Any]:
+    return _guide_band_factor(
+        row,
+        rule=_premium_rule(),
+        unit="%",
+        label="溢价率",
+        missing="沪伦价差缺失，溢价率读数未就绪。",
+        caveat="分位高低是相对自身历史，不是内外盘套利指令。",
+    )
+
+
+def _guide_gsr(row: dict[str, Any]) -> dict[str, Any]:
+    return _guide_band_factor(
+        row,
+        rule=_gsr_rule(),
+        unit="",
+        label="金银比",
+        missing="金银比缺失（XAUUSD/XAGUSD未齐）。",
+        caveat="分位偏高偏低是相对位置，不单独构成金银切换信号。",
+    )
+
+
+_READ_GUIDE_BUILDERS = {
+    "gold_etf_entry": _guide_etf_entry,
+    "gold_smart_money": _guide_smart_money,
+    "gold_crowding": _guide_crowding,
+    "gold_anchoring": _guide_anchoring,
+    "gold_sge_premium": _guide_sge_premium,
+    "gold_gsr": _guide_gsr,
+}
+
+
+def build_read_guide(
+    factor_key: str, row: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """读时现算 readiness + read_guide；不写库、不改计算核。"""
+    payload = row or {}
+    builder = _READ_GUIDE_BUILDERS.get(factor_key)
+    if builder is None:
+        return _pack_guide(
+            READINESS_UNAVAILABLE,
+            "未知因子，无判读口径。",
+            "无法判读。",
+            "勿引用未知因子读数。",
+        )
+    return builder(payload)

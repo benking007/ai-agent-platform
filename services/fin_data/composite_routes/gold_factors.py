@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
-from gold_factors.factor_core import FACTOR_KEYS, FACTOR_META
+from gold_factors.factor_core import FACTOR_KEYS, FACTOR_META, build_read_guide
 
 router = APIRouter()
 log = logging.getLogger("fin-data.gold-factors")
@@ -30,6 +30,7 @@ def _payload(rows: list[dict[str, Any]], as_of: str) -> dict[str, Any]:
                 "state": row.get("state"),
                 "note": row.get("note"),
                 "as_of": row.get("date") or as_of,
+                **build_read_guide(key, row),
             }
         )
     items.sort(

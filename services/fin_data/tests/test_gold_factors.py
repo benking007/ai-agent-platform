@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,10 @@ from gold_factors.factor_core import (
     C_MEDIAN,
     ENTRY_STATES,
     FACTOR_KEYS,
+    READ_GUIDE_MAX_LEN,
+    READINESS_VALUES,
+    build_read_guide,
+    catalog_threshold_markers,
     compute_anchoring,
     compute_crowding,
     compute_etf_entry,
@@ -362,3 +367,254 @@ def test_history_as_of_truncates():
     assert max(dates) == as_of
     assert all(day <= as_of for day in dates)
     assert len(rows) == len(dates) * 6
+
+
+def _assert_guide(bundle, readiness, reading_part, caveat_part=None):
+    assert bundle["readiness"] == readiness
+    guide = bundle["read_guide"]
+    assert set(guide) == {"rule", "reading", "caveat"}
+    for field in guide.values():
+        assert isinstance(field, str) and field
+        assert len(field) <= READ_GUIDE_MAX_LEN
+    assert reading_part in guide["reading"]
+    if caveat_part:
+        assert caveat_part in guide["caveat"]
+    return guide
+
+
+def test_read_guide_etf_entry_states():
+    enter = _assert_guide(
+        build_read_guide(
+            "gold_etf_entry",
+            {"value": 0.42, "percentile": None, "state": "进场", "note": ""},
+        ),
+        "active",
+        "处于进场状态",
+    )
+    assert "上穿" in enter["rule"]
+    watch = _assert_guide(
+        build_read_guide(
+            "gold_etf_entry",
+            {"value": -0.31, "percentile": None, "state": "观望", "note": ""},
+        ),
+        "active",
+        "处于观望状态",
+    )
+    assert "下穿" in watch["rule"]
+    unread = _assert_guide(
+        build_read_guide(
+            "gold_etf_entry",
+            {"value": None, "percentile": None, "state": "观望", "note": "尚未形成"},
+        ),
+        "unavailable",
+        "尚未形成，读数未就绪",
+    )
+    assert "不可解读为观望信号" in unread["caveat"]
+
+
+def test_read_guide_smart_money_active_and_dormant():
+    strong = _assert_guide(
+        build_read_guide(
+            "gold_smart_money",
+            {"value": -2.10, "percentile": None, "state": "承接强", "note": ""},
+        ),
+        "active",
+        "按口径属承接强档",
+    )
+    assert "-1.49" in strong["rule"]
+    weak = _assert_guide(
+        build_read_guide(
+            "gold_smart_money",
+            {"value": 0.3272, "percentile": None, "state": "承接偏弱", "note": ""},
+        ),
+        "active",
+        "按口径属承接偏弱档",
+    )
+    assert "0.3272" in weak["reading"]
+    dormant = _assert_guide(
+        build_read_guide(
+            "gold_smart_money",
+            {
+                "value": None,
+                "percentile": None,
+                "state": "当前无活跃下跌段",
+                "note": (
+                    "当前无活跃下跌段；最近完成段留存率0.3272"
+                    "（前高2025-01-01至谷底2025-03-01，确认2025-04-01）。"
+                ),
+            },
+        ),
+        "dormant",
+        "当前无当期读数（静默期）；最近完成段 0.3272 → 按口径属承接偏弱档",
+        "历史段不代表当前，静默期不构成方向信号",
+    )
+    assert "天" not in dormant["reading"]
+    assert "回撤" not in dormant["reading"]
+    _assert_guide(
+        build_read_guide(
+            "gold_smart_money",
+            {
+                "value": None,
+                "percentile": None,
+                "state": "当前无活跃下跌段",
+                "note": "当前无活跃下跌段，尚无已完成下跌段可作参考。",
+            },
+        ),
+        "dormant",
+        "尚无已完成下跌段可作参考",
+    )
+
+
+def test_read_guide_smart_money_parses_compute_note():
+    price = pd.Series([100.0, 110.0, 98.0, 88.0, 95.0, 107.0, 105.0, 90.0])
+    share = pd.Series([100.0, 100.0, 140.0, 160.0, 160.0, 160.0, 160.0, 80.0])
+    panel = pd.DataFrame(
+        {
+            "date": pd.date_range("2020-01-01", periods=len(price), freq="B"),
+            "price": price,
+            "share": share,
+            "unit_nav": 1.0,
+        }
+    )
+    panel["known"] = panel.share.shift(1)
+    rows = compute_smart_money(panel)
+    idle = next(row for row in reversed(rows) if row["state"] == "当前无活跃下跌段")
+    bundle = build_read_guide("gold_smart_money", idle)
+    assert bundle["readiness"] == "dormant"
+    assert "当前无当期读数（静默期）" in bundle["read_guide"]["reading"]
+    assert "方向信号" in bundle["read_guide"]["caveat"]
+    active = next(row for row in rows if row["value"] is not None)
+    live = build_read_guide("gold_smart_money", active)
+    assert live["readiness"] == "active"
+    assert active["state"] in live["read_guide"]["reading"]
+
+
+def test_read_guide_crowding_and_anchor():
+    extreme = _assert_guide(
+        build_read_guide(
+            "gold_crowding",
+            {"value": 20.0, "percentile": 95.0, "state": "极端拥挤", "note": ""},
+        ),
+        "active",
+        "按口径属极端拥挤",
+    )
+    assert ">90" in extreme["rule"]
+    _assert_guide(
+        build_read_guide(
+            "gold_crowding",
+            {"value": 0.4, "percentile": 45.0, "state": "正常", "note": ""},
+        ),
+        "active",
+        "按口径属正常",
+    )
+    _assert_guide(
+        build_read_guide(
+            "gold_anchoring",
+            {"value": 18.0, "percentile": 18.0, "state": "利率模式", "note": ""},
+        ),
+        "active",
+        "按口径属利率模式",
+    )
+    _assert_guide(
+        build_read_guide(
+            "gold_anchoring",
+            {"value": 82.0, "percentile": 82.0, "state": "央行模式", "note": ""},
+        ),
+        "active",
+        "按口径属央行模式",
+    )
+    _assert_guide(
+        build_read_guide(
+            "gold_anchoring",
+            {"value": None, "percentile": None, "state": "未就绪", "note": ""},
+        ),
+        "unavailable",
+        "尚未就绪",
+    )
+
+
+def test_read_guide_premium_and_gsr():
+    high = _assert_guide(
+        build_read_guide(
+            "gold_sge_premium",
+            {"value": 1.25, "percentile": 88.0, "state": "偏高", "note": ""},
+        ),
+        "active",
+        "按口径属偏高",
+    )
+    assert ">80" in high["rule"]
+    _assert_guide(
+        build_read_guide(
+            "gold_sge_premium",
+            {"value": 0.10, "percentile": 50.0, "state": "正常", "note": ""},
+        ),
+        "active",
+        "按口径属正常",
+    )
+    _assert_guide(
+        build_read_guide(
+            "gold_gsr",
+            {"value": 92.0, "percentile": 86.0, "state": "偏高", "note": ""},
+        ),
+        "active",
+        "按口径属偏高",
+    )
+    _assert_guide(
+        build_read_guide(
+            "gold_gsr",
+            {"value": 60.0, "percentile": 12.0, "state": "偏低", "note": ""},
+        ),
+        "active",
+        "按口径属偏低",
+    )
+
+
+def test_catalog_desc_contains_core_thresholds():
+    catalog_path = ROOT / "factors" / "gold_factor_catalog.json"
+    items = json.loads(catalog_path.read_text(encoding="utf-8"))
+    by_name = {item["factor_name"]: item["factor_desc"] for item in items}
+    markers = catalog_threshold_markers()
+    assert set(markers) == set(FACTOR_KEYS)
+    for key, tokens in markers.items():
+        desc = by_name[key].replace("\u2212", "-").replace("\uff0d", "-")
+        missing = [token for token in tokens if token not in desc]
+        assert missing == [], f"{key}: catalog 缺少 {missing}"
+
+
+def test_endpoint_read_guide_fields(monkeypatch):
+    rows = [
+        {
+            "date": "2026-09-10",
+            "factor_key": key,
+            "value": None if key == "gold_smart_money" else i + 1.0,
+            "percentile": None
+            if key in {"gold_etf_entry", "gold_smart_money"}
+            else 50.0,
+            "state": "当前无活跃下跌段" if key == "gold_smart_money" else "观望",
+            "note": (
+                "当前无活跃下跌段；最近完成段留存率0.3272（前高2025-01-01至谷底2025-03-01，确认2025-04-01）。"
+                if key == "gold_smart_money"
+                else f"{key} ok"
+            ),
+        }
+        for i, key in enumerate(FACTOR_KEYS)
+    ]
+    rows[0]["state"] = "进场"
+    c = _client(monkeypatch, rows)
+    r = c.get("/gold-factors")
+    assert r.status_code == 200
+    items = r.json()["items"]
+    assert [item["key"] for item in items] == list(FACTOR_KEYS)
+    for item in items:
+        assert item["readiness"] in READINESS_VALUES
+        assert set(item["read_guide"]) == {"rule", "reading", "caveat"}
+        for field in item["read_guide"].values():
+            assert isinstance(field, str) and 0 < len(field) <= READ_GUIDE_MAX_LEN
+        assert "value" in item and "percentile" in item and "state" in item
+        assert "note" in item
+    smart = next(item for item in items if item["key"] == "gold_smart_money")
+    assert smart["readiness"] == "dormant"
+    assert "承接偏弱档" in smart["read_guide"]["reading"]
+    entry = next(item for item in items if item["key"] == "gold_etf_entry")
+    assert entry["readiness"] == "active"
+    assert "进场" in entry["read_guide"]["reading"]
