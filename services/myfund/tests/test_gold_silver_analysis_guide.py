@@ -45,7 +45,7 @@ class GoldSilverAnalysisGuideTests(unittest.TestCase):
         self.assertIn("gold_crowding", text)
         self.assertIn("readiness", text)
         self.assertIn("read_guide", text)
-        self.assertIn("【金银比收敛信号】", text)
+        self.assertIn("【金银综合分析】", text)
         self.assertIn("`news`", text)
         self.assertIn("/api/v1/composite/macro-overview", text)
         self.assertIn("/api/v1/composite/macro-indicators", text)
