@@ -1,4 +1,4 @@
-"""Storage and pure transforms for the five metals tables (no implicit DDL)."""
+"""Storage and pure transforms for the metals tables (no implicit DDL)."""
 
 from __future__ import annotations
 
@@ -26,7 +26,18 @@ TABLE_KEYS = {
     ),
     "global_metal_etp_holdings": ("source", "instrument_id", "as_of", "revision"),
     "global_metal_etp_flow": ("source", "instrument_id", "as_of", "method"),
+    "metal_import_spread": ("source", "valuation_date", "metal", "benchmark"),
 }
+OZ_GRAMS = 31.1034768
+DO_NOT_SUM_FLAGS = (
+    "aggregate_do_not_sum_with_details",
+    "duplicate_alias_do_not_sum",
+)
+SPREAD_SOURCE = "derived.import_spread"
+SPREAD_METHOD = "bid_close_tax_inclusive"
+SPREAD_BENCHMARK = {"AU": "XAUUSD.FXCM", "AG": "XAGUSD.FXCM"}
+SPREAD_FEE = {"AU": 2.0, "AG": 300.0}
+SPREAD_VAT = {"AU": 0.0, "AG": 0.13}
 INSTRUMENTS = {"GLD": (1, "AU"), "GLDM": (2, "AU"), "IAU": (3, "AU"), "SLV": (4, "AG")}
 
 
@@ -66,8 +77,132 @@ def connect():
     return get_connection(adapt_sql=False, read_timeout=60, write_timeout=60)
 
 
+def as_day(value):
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value).strip()
+    if len(text) >= 10 and text[4:5] == "-":
+        return text[:10]
+    digits = "".join(ch for ch in text if ch.isdigit())
+    if len(digits) >= 8:
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return text[:10]
+
+
+def parse_flags(value):
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value]
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        try:
+            loaded = json.loads(text)
+        except json.JSONDecodeError:
+            return [text]
+        if isinstance(loaded, list):
+            return [str(item) for item in loaded]
+    return [str(value)]
+
+
+def should_exclude_from_sum(flags):
+    return any(flag in DO_NOT_SUM_FLAGS for flag in parse_flags(flags))
+
+
+def import_cost(metal, usd_oz, usdcny):
+    """Dashboard-scenario tax-inclusive cost. Same formula as phase-1 samples."""
+    if metal not in ("AU", "AG"):
+        raise ValueError("metal must be AG or AU")
+    if usd_oz is None or usdcny is None:
+        return None
+    usd_oz = float(usd_oz)
+    usdcny = float(usdcny)
+    if usd_oz <= 0 or usdcny <= 0:
+        return None
+    if metal == "AG":
+        return usd_oz * usdcny * 1000 / OZ_GRAMS * 1.13 + 300
+    return usd_oz * usdcny / OZ_GRAMS + 2
+
+
+def spread_rows(domestics, foreigns, cny_rates):
+    """One row per domestic AU/AG day. Missing FX/CNY stay NULL; never backfilled."""
+    output = []
+    for raw in domestics:
+        metal = raw["metal"]
+        if metal not in SPREAD_BENCHMARK:
+            continue
+        day = as_day(raw.get("valuation_date") or raw.get("trade_date"))
+        domestic = raw.get("domestic_price", raw.get("close"))
+        foreign = foreigns.get((day, metal)) or foreigns.get(f"{day}:{metal}") or {}
+        if not isinstance(foreign, dict):
+            foreign = {"bid_close": foreign}
+        cny = cny_rates.get(day) or {}
+        if not isinstance(cny, dict):
+            cny = {"value": cny}
+        usd_oz = foreign.get("bid_close", foreign.get("foreign_usd_oz"))
+        rate = cny.get("value", cny.get("usdcny"))
+        cost = import_cost(metal, usd_oz, rate)
+        profit = (
+            float(domestic) - cost
+            if domestic is not None and cost is not None
+            else None
+        )
+        profit_rate = (
+            profit / cost * 100
+            if profit is not None and cost not in (None, 0)
+            else None
+        )
+        flags = ["asynchronous_date_match"]
+        if usd_oz is None:
+            flags.append("missing_foreign_price")
+        if rate is None:
+            flags.append("missing_usdcny")
+        if domestic is None:
+            flags.append("missing_domestic_price")
+        fx_at = cny.get("collected_at") or cny.get("fx_at")
+        row = {
+            "source": SPREAD_SOURCE,
+            "valuation_date": date.fromisoformat(day),
+            "metal": metal,
+            "benchmark": SPREAD_BENCHMARK[metal],
+            "domestic_price": domestic,
+            "foreign_usd_oz": usd_oz,
+            "usdcny": rate,
+            "cost": cost,
+            "profit": profit,
+            "profit_rate": profit_rate,
+            "vat_rate": SPREAD_VAT[metal],
+            "fee": SPREAD_FEE[metal],
+            "domestic_at": raw.get("domestic_at"),
+            "foreign_at": foreign.get("foreign_at"),
+            "fx_at": fx_at,
+            "fx_pair": "USDCNY",
+            "method": SPREAD_METHOD,
+        }
+        output.append(
+            metadata(
+                row,
+                {
+                    "domestic": {
+                        k: raw.get(k) for k in ("trade_date", "close", "ts_code")
+                    },
+                    "foreign": foreign,
+                    "cny": {k: cny.get(k) for k in ("value", "source", "collected_at")},
+                },
+                flags,
+            )
+        )
+    return output
+
+
 def upsert(table, rows):
-    keys = TABLE_KEYS[table]  # Reject writes outside the five-table allowlist.
+    keys = TABLE_KEYS[table]  # Reject writes outside the metals-table allowlist.
     if not rows:
         return 0
     cols = list(rows[0])

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Bounded, resumable metals acquisition. Only writes the five phase-2 tables.
+"""Bounded, resumable metals acquisition. Writes the five phase-2 tables plus metal_import_spread.
 
-Default: last 10 calendar days of futures, full issuer archives, 35 days of FX.
+Default: last 10 calendar days of futures, full issuer archives, 35 days of FX, same-batch spread.
 Backfill: --start 20240901 --end 20260910 --fx-start 20041118 --resume.
 Successful units are checkpointed after commit; failures remain retryable.
 """
@@ -28,11 +28,13 @@ sys.path.insert(0, str(ROOT))
 from clients.tushare_client_pool import call
 from scripts.metals_store import (
     INSTRUMENTS,
+    as_day,
     connect,
     digest,
     flow_rows,
     metadata,
     positions,
+    spread_rows,
     store_holdings,
     upsert,
     warehouse_flags,
@@ -352,6 +354,54 @@ class Collector:
         upsert("global_metal_etp_flow", payload)
         return len(payload)
 
+    def load_fx_quotes(self):
+        quotes = {}
+        folder = self.args.state / "fx"
+        if not folder.exists():
+            return quotes
+        for metal in ("AU", "AG"):
+            for path in sorted(folder.glob(metal + "_*.json")):
+                for raw in json.loads(path.read_text()):
+                    day = as_day(raw.get("trade_date"))
+                    if day:
+                        quotes[(day, metal)] = raw
+        return quotes
+
+    def load_cny(self, start, end):
+        conn = connect()
+        try:
+            rows = conn.execute(
+                "SELECT obs_date,value,source,collected_at FROM cn_macro_monthly "
+                "WHERE indicator='usdcny' AND obs_date BETWEEN %s AND %s",
+                (start, end),
+            ).fetchall()
+        finally:
+            conn.close()
+        return {as_day(r["obs_date"]): dict(r) for r in rows}
+
+    def fx_files_exist(self, metal):
+        folder = self.args.state / "fx"
+        return folder.exists() and any(folder.glob(metal + "_*.json"))
+
+    def spreads(self):
+        conn = connect()
+        try:
+            domestics = conn.execute(
+                "SELECT trade_date,metal,close,ts_code,contract_code FROM metal_futures_daily "
+                "WHERE metal IN ('AU','AG') AND trade_date BETWEEN %s AND %s "
+                "ORDER BY metal,trade_date",
+                (self.args.start, self.args.end),
+            ).fetchall()
+        finally:
+            conn.close()
+        rows = spread_rows(
+            [dict(r) for r in domestics],
+            self.load_fx_quotes(),
+            self.load_cny(self.args.start, self.args.end),
+        )
+        upsert("metal_import_spread", rows)
+        return len(rows)
+
     def run(self):
         scopes = self.args.only.split(",")
         if "futures" in scopes:
@@ -375,19 +425,34 @@ class Collector:
         if "etf" in scopes:
             for ticker in INSTRUMENTS:
                 self.job(f"etf/{ticker}/{self.args.end}", lambda t=ticker: self.etf(t))
-        if "flow" in scopes:
-            for start, end in windows(self.args.fx_start, self.args.end, 180):
+        need_fx = "flow" in scopes or "spread" in scopes
+        if need_fx:
+            fx_begin = self.args.fx_start if "flow" in scopes else self.args.start
+            if "spread" in scopes and "flow" in scopes:
+                fx_begin = min(self.args.fx_start, self.args.start)
+            for start, end in windows(fx_begin, self.args.end, 180):
                 for metal in ("AU", "AG"):
+                    if (
+                        "spread" in scopes
+                        and "flow" not in scopes
+                        and self.fx_files_exist(metal)
+                    ):
+                        continue
                     self.job(
                         f"fx/{metal}/{start}/{end}",
                         lambda m=metal, s=start, e=end: self.fx(m, s, e),
                     )
-            if not self.expired:
-                for ticker in INSTRUMENTS:
-                    self.job(
-                        f"flow/{ticker}/{self.args.fx_start}/{self.args.end}",
-                        lambda t=ticker: self.flows(t),
-                    )
+        if "flow" in scopes and not self.expired:
+            for ticker in INSTRUMENTS:
+                self.job(
+                    f"flow/{ticker}/{self.args.fx_start}/{self.args.end}",
+                    lambda t=ticker: self.flows(t),
+                )
+        if "spread" in scopes and not self.expired:
+            self.job(
+                f"spread/{self.args.start}/{self.args.end}",
+                self.spreads,
+            )
         LOG.info(
             "run complete failures=%s time_budget_exhausted=%s state=%s",
             self.failures,
@@ -409,15 +474,15 @@ def main():
     parser.add_argument(
         "--fx-start", type=date.fromisoformat, default=today - timedelta(days=35)
     )
-    parser.add_argument("--only", default="futures,etf,flow")
+    parser.add_argument("--only", default="futures,etf,flow,spread")
     parser.add_argument("--max-seconds", type=int, default=900)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--state", type=Path, default=ROOT / "data/metals" / str(today))
     args = parser.parse_args()
     if args.start > args.end or args.fx_start > args.end:
         parser.error("start dates must not exceed end")
-    if set(args.only.split(",")) - {"futures", "etf", "flow"}:
-        parser.error("--only accepts futures,etf,flow")
+    if set(args.only.split(",")) - {"futures", "etf", "flow", "spread"}:
+        parser.error("--only accepts futures,etf,flow,spread")
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
