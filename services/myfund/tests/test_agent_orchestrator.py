@@ -640,7 +640,8 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(outcome.payload["partial"])
         self.assertNotIn("error", outcome.payload)
         self.assertEqual(outcome.payload["finish_reason"], "attempts_exhausted_partial")
-        self.assertIn("Agent 尝试：5 次", outcome.payload["answer"])
+        self.assertIn("总耗时：", outcome.payload["answer"])
+        self.assertNotIn("Agent 尝试", outcome.payload["answer"])
         self.assertIn("未取得数据", outcome.payload["answer"])
         self.assertTrue(outcome.payload["answer"].strip())
 

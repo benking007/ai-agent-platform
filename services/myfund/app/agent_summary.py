@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterable
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # 常量：终态分类标签
@@ -267,9 +270,6 @@ def build_deterministic_chat_summary(
     if not call_names:
         call_names.extend(specialist_calls)
     call_count = max(len(tool_events), len(call_names))
-    unique_names = list(
-        dict.fromkeys(call_names or [label for label, _ in tool_events])
-    )
     unavailable_count = len(failed_events) + len(empty_events)
     if specialist_materials:
         data_line = f"- 数据获取：已取得 {len(materials)} 条可核验材料。"
@@ -282,6 +282,7 @@ def build_deterministic_chat_summary(
     target = re.sub(r"\[图片附件[:：]\s*[^\]\n]+\]", "[图片附件]", target)
     target = target[:300] or "完成本次投资问询"
     detail = re.sub(r"\s+", " ", str(reason or "未产出可用最终正文")).strip()[:300]
+    logger.warning("chat fallback summary detail: %s", detail)
     diagnostic = " ".join([detail, *(text for _, text in failed_events)])
     diagnostic_lower = diagnostic.lower()
 
@@ -306,23 +307,18 @@ def build_deterministic_chat_summary(
         if elapsed_sec is not None
         else "未记录"
     )
-    attempts_text = max(1, int(attempt_count)) if attempt_count is not None else 1
+    _ = attempt_count  # 轮次仅供内部调用方传入，不再写入对外正文
     lines = [
         "## 本次请求目标",
         f"- {target}",
         "",
         "## 执行情况",
-        f"- 总耗时：{elapsed_text}；Agent 尝试：{attempts_text} 次。",
+        f"- 总耗时：{elapsed_text}。",
         f"- 工具调用：{call_count} 次；失败或空结果：{unavailable_count} 次。",
         *(
-            [f"- 专职子代理：已取得 {len(specialist_materials)} 项可用材料并予以保留。"]
+            [f"- 已取得 {len(specialist_materials)} 项可用材料。"]
             if specialist_materials
             else []
-        ),
-        (
-            f"- 涉及工具：{', '.join(unique_names)[:300]}。"
-            if unique_names
-            else "- 涉及工具：未成功发起工具调用。"
         ),
         data_line,
         "",
@@ -337,7 +333,7 @@ def build_deterministic_chat_summary(
     if not materials:
         lines.append("- 查询无数据：本次未取得数据，无法据此形成事实性结论。")
     if not any((has_timeout, has_upstream_failure, has_config_gap)):
-        lines.append(f"- 执行未完整完成：{detail}。")
+        lines.append("- 执行未完整完成：本次运行未产出可核验结论，请稍后重试或缩小问题范围。")
 
     lines.extend(["", "## 已确认的有限结论"])
     if materials:
