@@ -84,7 +84,7 @@ EXPECTED_STATIC_TOOL_KEYS = (
     "web_fetch",
 )
 EXPECTED_STATIC_CONTRACT_SHA256 = (
-    "3f8f3333878046ce2736bf36cd2a487d8c3fd261dc4e9adf4cf36b0fba3cb531"
+    "f85a32fd632ca6f2d35a59a0bbdf5825b6bc916baa7c5d2822de58bdbe1583ce"
 )
 
 
@@ -279,6 +279,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             "gold": "黄金/贵金属分析框架",
             "bond": "债券/利率分析框架",
             "macro": "宏观/经济分析框架",
+            "gsr_convergence": "金银比收敛对冲信号",
         }
         spec = TOOL_REGISTRY["load_analysis_guide"]
         params = spec.schema["parameters"]["properties"]["guide"]

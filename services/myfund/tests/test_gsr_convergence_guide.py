@@ -1,0 +1,88 @@
+"""GSR-Convergence Hedge guide registration and report-contract tests."""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+from app.asset_registry import AssetRegistry, get_asset_registry
+from app.guides_files import GUIDES_DIR, guide_report_contract, guide_report_modules
+
+ROOT = Path(__file__).resolve().parents[1]
+GUIDE_FILE = "GOLD_GSR_CONVERGENCE_GUIDE.md"
+GUIDE_TYPE = "gsr_convergence"
+EXPECTED_MODULES = (
+    ("A", "因子快照"),
+    ("B", "结论"),
+    ("C", "操作框架"),
+    ("D", "风险提示"),
+)
+
+
+class GsrConvergenceGuideTests(unittest.TestCase):
+    def test_registry_schema_accepts_the_new_asset_type(self) -> None:
+        registry = AssetRegistry.from_path(ROOT / "asset_registry.v1.json")
+
+        self.assertEqual(registry.schema_version, 1)
+        self.assertIn(GUIDE_TYPE, registry.guide_types)
+        self.assertEqual(registry.guide_files()[GUIDE_TYPE], GUIDE_FILE)
+        self.assertEqual(
+            registry.guide_registration("gold")["file"], "GOLD_ANALYSIS_GUIDE.md"
+        )
+        self.assertEqual(
+            registry.guide_registration("fund")["file"], "FUND_ANALYSIS_GUIDE.md"
+        )
+
+    def test_guide_file_declares_fetch_list_and_placeholder_examples(self) -> None:
+        text = (GUIDES_DIR / GUIDE_FILE).read_text(encoding="utf-8")
+
+        self.assertIn("金银比收敛对冲信号", text)
+        self.assertIn("/api/v1/composite/gold-factors", text)
+        self.assertIn("/api/v1/composite/silver-factors", text)
+        self.assertIn("gold_gsr", text)
+        self.assertIn("silver_etf_flow", text)
+        self.assertIn("gold_crowding", text)
+        self.assertIn("readiness", text)
+        self.assertIn("read_guide", text)
+        self.assertIn("【金银比收敛信号】", text)
+        self.assertIn("___", text)
+        self.assertIn("结构示意", text)
+        self.assertNotIn("68.2094", text)
+        self.assertNotIn("0.3203", text)
+
+    def test_report_contract_parses_four_output_modules(self) -> None:
+        contract = guide_report_contract(GUIDE_TYPE)
+
+        self.assertEqual(contract["status"], "guide")
+        self.assertEqual(contract["reason"], "guide_report_section_parsed")
+        modules = list(contract["modules"])
+        self.assertEqual(
+            [(item["module_id"], item["title"]) for item in modules],
+            list(EXPECTED_MODULES),
+        )
+        self.assertEqual(
+            [(item["module_id"], item["title"]) for item in guide_report_modules(GUIDE_TYPE)],
+            list(EXPECTED_MODULES),
+        )
+        self.assertTrue(all(item["required"] for item in modules))
+
+    def test_trigger_request_resolves_to_this_guide(self) -> None:
+        registry = get_asset_registry()
+        cases = (
+            "请评估对冲组合",
+            "收敛对冲信号今天触发了吗",
+            "看一下白银对冲怎么做",
+            "金银比收敛现在能否建仓",
+        )
+        for request in cases:
+            with self.subTest(request=request):
+                types = registry.resolve_types(request)
+                self.assertIn(GUIDE_TYPE, types, request)
+                self.assertEqual(
+                    registry.guide_registration(GUIDE_TYPE)["file"], GUIDE_FILE
+                )
+                self.assertEqual(guide_report_contract(GUIDE_TYPE)["status"], "guide")
+
+
+if __name__ == "__main__":
+    unittest.main()
