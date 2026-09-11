@@ -279,12 +279,16 @@
 }
 
 @media (max-width: 640px) {
-  .analysis-artifact-head {
+  .analysis-artifact-head,
+  .analysis-artifact-card.is-collapsed .analysis-artifact-head {
     flex-direction: column;
+    align-items: flex-start;
   }
 
-  .analysis-artifact-open {
+  .analysis-artifact-head-actions {
     align-self: flex-start;
+    align-items: center;
+    gap: 12px;
   }
 
   .analysis-artifact-preview {

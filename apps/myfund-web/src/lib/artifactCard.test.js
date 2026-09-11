@@ -115,3 +115,67 @@ describe('collapsed card lazy rendering', () => {
     assert.equal(dictionaries.en['chat.collapseArtifact'], 'Collapse preview');
   });
 });
+
+const artifactCss = readFileSync(new URL('../styles/analysis-artifact.css', import.meta.url), 'utf8');
+
+function extractAtMediaBlock(cssText, query) {
+  const marker = `@media ${query}`;
+  const idx = cssText.indexOf(marker);
+  if (idx < 0) return '';
+  const open = cssText.indexOf('{', idx);
+  let depth = 0;
+  for (let i = open; i < cssText.length; i += 1) {
+    if (cssText[i] === '{') depth += 1;
+    else if (cssText[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return cssText.slice(open + 1, i);
+    }
+  }
+  return '';
+}
+
+function declarationBlocks(cssText, wantedSelector) {
+  const blocks = [];
+  const re = /([^{}]+)\{([^{}]+)\}/g;
+  let match;
+  while ((match = re.exec(cssText))) {
+    const selectors = match[1]
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .split(',')
+      .map((s) => s.trim().replace(/\s+/g, ' '))
+      .filter(Boolean);
+    if (selectors.includes(wantedSelector)) blocks.push(match[2]);
+  }
+  return blocks;
+}
+
+describe('mobile analysis artifact head alignment', () => {
+  const mobileQuery = '(max-width: 640px)';
+  const mobile = extractAtMediaBlock(artifactCss, mobileQuery);
+  const desktop = artifactCss.slice(0, artifactCss.indexOf(`@media ${mobileQuery}`));
+
+  it('aligns collapsed mobile head to flex-start so both states stay left-aligned', () => {
+    const collapsedHeads = declarationBlocks(
+      mobile,
+      '.analysis-artifact-card.is-collapsed .analysis-artifact-head',
+    );
+    assert.ok(collapsedHeads.length >= 1, 'mobile collapsed head rule should exist');
+    assert.match(collapsedHeads.join('\n'), /align-items:\s*flex-start/);
+  });
+
+  it('left-aligns the whole mobile action row instead of only the open link', () => {
+    const actionBlocks = declarationBlocks(mobile, '.analysis-artifact-head-actions');
+    assert.ok(actionBlocks.length >= 1, 'mobile head-actions rule should exist');
+    assert.match(actionBlocks.join('\n'), /align-self:\s*flex-start/);
+    assert.doesNotMatch(mobile, /\.analysis-artifact-open\s*\{/);
+  });
+
+  it('keeps desktop collapsed head vertically centered', () => {
+    const desktopCollapsed = declarationBlocks(
+      desktop,
+      '.analysis-artifact-card.is-collapsed .analysis-artifact-head',
+    );
+    assert.ok(desktopCollapsed.length >= 1, 'desktop collapsed head rule should remain');
+    assert.match(desktopCollapsed.join('\n'), /align-items:\s*center/);
+  });
+});
