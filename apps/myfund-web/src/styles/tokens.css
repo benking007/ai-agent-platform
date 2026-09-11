@@ -82,8 +82,14 @@
   --sheet-bottom-offset: 0px; /* 历史变量；通用弹窗已垂直居中，child-result 用 --child-result-sheet-bottom-offset */
 
   /* 字体 */
-  --font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+  --font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
     'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+
+  /* 等宽字体栈：对齐 DeepSeek 顺序（Menlo/Monaco/Consolas/...），中文回退不丢 */
+  --font-family-code: Menlo, Monaco, Consolas, 'Cascadia Mono', 'Ubuntu Mono',
+    'DejaVu Sans Mono', 'Liberation Mono', 'JetBrains Mono', 'Fira Code', Cousine,
+    'Roboto Mono', 'Courier New', Courier, 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', monospace;
 }
 
 html[data-theme='dark'] {

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
-const css = readFileSync(new URL('../styles/components.css', import.meta.url), 'utf8');
+const components = readFileSync(new URL('../styles/components.css', import.meta.url), 'utf8');
+const prose = readFileSync(new URL('../styles/prose.css', import.meta.url), 'utf8');
 
 function declarationBlocks(cssText, wantedSelector) {
   const blocks = [];
@@ -19,43 +20,36 @@ function declarationBlocks(cssText, wantedSelector) {
   return blocks;
 }
 
-function lastFontSize(cssText, wantedSelector) {
-  const sizes = declarationBlocks(cssText, wantedSelector)
-    .map((block) => block.match(/font-size:\s*([^;]+);/)?.[1]?.trim())
+function lastDecl(cssText, wantedSelector, prop) {
+  const values = declarationBlocks(cssText, wantedSelector)
+    .map((block) => block.match(new RegExp(`${prop.replace(/[-]/g, '\\-')}:\\s*([^;]+);`))?.[1]?.trim())
     .filter(Boolean);
-  return sizes.at(-1) ?? null;
+  return values.at(-1) ?? null;
 }
 
 describe('chat stream markdown typography', () => {
   it('keeps user message text at 14px', () => {
-    assert.equal(lastFontSize(css, '.msg-user-text'), '14px');
-    assert.equal(lastFontSize(css, '.msg-user-text-measure'), '14px');
+    assert.equal(lastDecl(components, '.msg-user-text', 'font-size'), '14px');
+    assert.equal(lastDecl(components, '.msg-user-text-measure', 'font-size'), '14px');
   });
 
-  it('tightens chat-scoped markdown body to 14px and headings to 15px', () => {
-    assert.equal(lastFontSize(css, '.chat-stream .markdown-body'), '14px');
-    assert.equal(lastFontSize(css, '.chat-stream .msg-body.markdown-body'), '14px');
-    for (const heading of [
-      '.chat-stream .markdown-body h1',
-      '.chat-stream .markdown-body h2',
-      '.chat-stream .markdown-body h3',
-      '.chat-stream .markdown-body h4',
-      '.chat-stream .markdown-body h5',
-      '.chat-stream .markdown-body h6',
-    ]) {
-      assert.equal(lastFontSize(css, heading), '15px', heading);
-    }
+  it('renders chat assistant body at DeepSeek 16px / 28px', () => {
+    assert.equal(lastDecl(prose, '.markdown-body', 'font-size'), '16px');
+    assert.equal(lastDecl(prose, '.msg-body.markdown-body', 'font-size'), '16px');
+    assert.equal(lastDecl(prose, '.markdown-body', 'line-height'), '28px');
   });
 
-  it('leaves the global markdown-body scale unchanged', () => {
-    assert.equal(lastFontSize(css, '.markdown-body'), '15px');
-    assert.equal(lastFontSize(css, '.msg-body.markdown-body'), '15px');
-    assert.equal(lastFontSize(css, '.markdown-body h1'), '20px');
-    assert.equal(lastFontSize(css, '.markdown-body h2'), '18px');
-    assert.equal(lastFontSize(css, '.markdown-body h3'), '16px');
-    assert.equal(lastFontSize(css, '.markdown-body h4'), '15px');
-    assert.equal(lastFontSize(css, '.markdown-body h5'), '14px');
-    assert.equal(lastFontSize(css, '.markdown-body h6'), '14px');
-    assert.equal(lastFontSize(css, '.markdown-body'), lastFontSize(css, '.msg-body.markdown-body'));
+  it('applies the DeepSeek heading scale 24 / 22 / 20 / 16 / 14', () => {
+    assert.equal(lastDecl(prose, '.markdown-body h1', 'font-size'), '24px');
+    assert.equal(lastDecl(prose, '.markdown-body h2', 'font-size'), '22px');
+    assert.equal(lastDecl(prose, '.markdown-body h3', 'font-size'), '20px');
+    assert.equal(lastDecl(prose, '.markdown-body h4', 'font-size'), '16px');
+    assert.equal(lastDecl(prose, '.markdown-body h5', 'font-size'), '14px');
+    assert.equal(lastDecl(prose, '.markdown-body h6', 'font-size'), '14px');
+  });
+
+  it('keeps plain-text .msg-body aligned with markdown body', () => {
+    assert.equal(lastDecl(components, '.msg-body', 'font-size'), '16px');
+    assert.equal(lastDecl(components, '.msg-body', 'line-height'), '28px');
   });
 });

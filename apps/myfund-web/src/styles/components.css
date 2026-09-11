@@ -1668,8 +1668,8 @@ html[data-theme='dark'] .logo-domain {
 
 .msg-body {
   white-space: pre-wrap;
-  font-size: 15px;
-  line-height: 1.75;
+  font-size: 16px;
+  line-height: 28px;
   color: var(--text-main);
 }
 
@@ -3117,8 +3117,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
     padding: 11px 13px;
   }
   .msg-user-text,
-  .msg-user-text-measure,
-  .msg-body {
+  .msg-user-text-measure {
     font-size: 14px;
     overflow-wrap: anywhere;
   }
@@ -3935,23 +3934,8 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   margin-top: 8px;
 }
 
-.child-result-finding-md {
-  font-size: 13px;
-}
-
-.child-result-finding-md p,
-.child-result-finding-md h1,
-.child-result-finding-md h2,
-.child-result-finding-md h3 {
-  margin: 0 0 6px;
-}
-
-.child-result-finding-md p:last-child,
-.child-result-finding-md h1:last-child,
-.child-result-finding-md h2:last-child,
-.child-result-finding-md h3:last-child {
-  margin-bottom: 0;
-}
+/* 子代理 findings markdown 已并入 prose.css 的 .markdown-body 规格，
+   此处不再单独压缩字号/间距（保持卡片内 markdown 与 chat 正文一致）。 */
 
 .child-result-modal .child-result-meta {
   margin: 4px 0 0;
@@ -4010,90 +3994,10 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   border: 0;
 }
 
-/* ---- Markdown 渲染（chat 消息正文） ---- */
-/* 覆盖 .msg-body 的 pre-wrap：markdown 已结构化，保留源码换行会与区块 margin 叠出大空隙 */
-.msg-body.markdown-body,
-.markdown-body {
-  white-space: normal;
-  line-height: 1.65;
-  font-size: 15px;
-  font-weight: 400;
-  color: var(--text-main);
-  word-break: break-word;
-}
-.msg-body.markdown-body {
-  max-height: none;
-  overflow-y: visible;
-}
-.markdown-body > *:first-child { margin-top: 0; }
-.markdown-body > *:last-child { margin-bottom: 0; }
-.markdown-body p { margin: 0.5em 0; }
-.markdown-body p:empty { display: none; }
-.markdown-body h1, .markdown-body h2, .markdown-body h3 {
-  margin: 0.9em 0 0.4em; font-weight: 600; line-height: 1.35;
-}
-.markdown-body h4, .markdown-body h5, .markdown-body h6 {
-  margin: 0.8em 0 0.35em; font-weight: 600; line-height: 1.35;
-}
-.markdown-body h1 { font-size: 20px; }
-.markdown-body h2 { font-size: 18px; }
-.markdown-body h3 { font-size: 16px; }
-.markdown-body h4 { font-size: 15px; }
-.markdown-body h5, .markdown-body h6 { font-size: 14px; }
-.markdown-body strong { font-weight: 600; }
-.markdown-body ul, .markdown-body ol { margin: 0.4em 0; padding-left: 1.2em; }
-.markdown-body li { margin: 0.3em 0; }
-.markdown-body li p { margin: 0; }
-.markdown-body li ul, .markdown-body li ol { margin: 0.15em 0; }
-.markdown-body code {
-  background: var(--input-bg); border-radius: 6px; padding: 0.12em 0.4em;
-  font-size: 0.88em; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-.markdown-body pre {
-  background: var(--sidebar); border: 1px solid var(--border); border-radius: 10px;
-  padding: 12px 14px; overflow-x: auto; margin: 0.7em 0;
-  white-space: pre;
-  word-break: normal;
-  overflow-wrap: normal;
-}
-.markdown-body pre code {
-  background: transparent; padding: 0; font-size: 13px;
-  white-space: pre;
-  word-break: normal;
-  overflow-wrap: normal;
-}
-.markdown-body blockquote {
-  margin: 0.7em 0; padding: 2px 12px; border-left: 3px solid var(--border);
-  color: var(--text-sub);
-}
-.markdown-body blockquote > *:first-child { margin-top: 0; }
-.markdown-body blockquote > *:last-child { margin-bottom: 0; }
-.markdown-body a { color: var(--text-main); text-decoration: underline; text-underline-offset: 2px; }
-.markdown-body hr { border: none; border-top: 1px solid var(--border); margin: 0.9em 0; }
-.markdown-body table {
-  border-collapse: collapse; margin: 0.7em 0; width: 100%; max-width: 100%;
-  font-size: 14px; display: block; overflow-x: auto;
-}
-.markdown-body th, .markdown-body td {
-  border: 1px solid var(--border); padding: 6px 10px; text-align: left; white-space: nowrap;
-}
-.markdown-body th { background: var(--sidebar); font-weight: 600; color: var(--text-main); }
-.markdown-body td { color: var(--text-main); }
-.markdown-body img { max-width: 100%; height: auto; }
-
-/* Chat 内容流字号：正文 14px、标题 15px（限定 .chat-stream，不改全局 .markdown-body） */
-.chat-stream .markdown-body,
-.chat-stream .msg-body.markdown-body {
-  font-size: 14px;
-}
-.chat-stream .markdown-body h1,
-.chat-stream .markdown-body h2,
-.chat-stream .markdown-body h3,
-.chat-stream .markdown-body h4,
-.chat-stream .markdown-body h5,
-.chat-stream .markdown-body h6 {
-  font-size: 15px;
-}
+/* ---- Markdown 渲染（chat 消息正文）已迁移至 styles/prose.css ----
+   prose.css 统一承载 DeepSeek 规格的 .markdown-body / .msg-body.markdown-body
+   排版（16px/28px、标题 24/22/20/16/14、表格 15px、行内 code .875em 等）。
+   此处不再定义 .markdown-body 相关规则，避免与 prose.css 冲突。 */
 
 /* ---------- 应用侧栏：桌面收起窄条 + 手机抽屉（追加，不改现有类语义） ---------- */
 .sidebar {

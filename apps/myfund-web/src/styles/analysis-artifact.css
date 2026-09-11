@@ -141,8 +141,6 @@
 .analysis-artifact-markdown {
   max-width: 100%;
   color: var(--text-sub);
-  font-size: 13px;
-  line-height: 1.7;
 }
 
 .analysis-artifact-markdown > :first-child {
@@ -154,18 +152,15 @@
 .analysis-artifact-markdown h3,
 .analysis-artifact-markdown h4 {
   color: var(--text-strong);
-  line-height: 1.35;
 }
 
 .analysis-artifact-markdown table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
 }
 
 .analysis-artifact-markdown th,
 .analysis-artifact-markdown td {
-  padding: 8px 9px;
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
@@ -177,9 +172,7 @@
 }
 
 .analysis-artifact-markdown code {
-  padding: 2px 4px;
   background: var(--input-bg);
-  border-radius: 4px;
 }
 
 .analysis-artifact-markdown pre {
