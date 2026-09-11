@@ -2,14 +2,14 @@
 
 日期：2026-09-11  
 仓：`services/myfund`  
-状态：独立类型 `gold_silver_analysis` / 「金银综合分析」已注册；guide 含近 7 日消息与数据模块。未 commit。
+状态：独立类型 `gold_silver_analysis` / 「金银综合分析」已注册；guide 覆盖相对价值信号 + 黄金/白银单边买卖视角（模块 A–G）。未 commit。
 
 ## 落地形态与理由
 
 独立 `asset_type=gold_silver_analysis`，guide 文件 `GOLD_SILVER_ANALYSIS_GUIDE.md`。
 
 **为何独立类型而不是改 `gold`：**  
-registry 是「一资产类型一 guide」。`gold` 已绑定 `GOLD_ANALYSIS_GUIDE.md`（单边/多模块贵金属研究）。本框架是相对价值对冲 + 近 7 日边际补充，阈值与输出模块与黄金单边框架不同。改挂或写入 gold guide 会改变现有黄金问法行为。
+registry 是「一资产类型一 guide」。`gold` 已绑定 `GOLD_ANALYSIS_GUIDE.md`（更完整的贵金属多模块研究）。本框架覆盖金银相对价值对冲 + 黄金/白银单边买卖视角 + 近 7 日边际补充；相对价值阈值与 `gold` 框架不同。改挂或写入 gold guide 会改变现有黄金问法行为。单边视角只用本清单已有数据，不另造阈值。
 
 **未走独立 agim SKILL.md：**  
 skill-creator 面向 `~/.agim/skills/` 包；本需求要求进入 myfund 的 asset registry + `guides_files` 解析链，才能被 `resolve_types` / `load_analysis_guide` 命中。
@@ -23,15 +23,15 @@ skill-creator 面向 `~/.agim/skills/` 包；本需求要求进入 myfund 的 as
 
 | 章节 | 作用 |
 |---|---|
-| 文首 | 标题「金银综合分析」；触发 / 不触发 / 不替代黄金单边 |
+| 文首 | 标题「金银综合分析」；触发 / 不触发 / 覆盖相对价值 + 黄金/白银单边买卖视角；免责不构成投资建议 |
 | 0. 数据获取清单 | `gold-factors` + `silver-factors`；`news` 近 7 日快讯；`data_index_search` 后取 macro-overview / macro-indicators / macro-freshness / gold-news-sentiment；强制引用 `readiness`/`read_guide` |
 | 1. 目的与输入 | 三必需 + 三增强 + 近 7 日消息/数据，缺失按官方口径 |
 | 2. 核心规则 | C1>65 / C2>60 / C3 官方 state=正常；分级；增强调整；消息面不改写触发 |
-| 3. 输出结构 | 二级标题命中 report contract；三级模块 A–E |
-| 4. 使用说明 | 日频收盘后、状态机、人工硬约束 |
+| 3. 输出结构 | 二级标题命中 report contract；三级模块 A–G（F 黄金单边、G 白银单边） |
+| 4. 使用说明 | 日频收盘后、状态机、覆盖相对价值+单边视角、人工硬约束、免责 |
 | 5. 输出示例 | `___` 占位 + 「结构示意」 |
 
-Contract 模块：`A 因子快照` / `B 结论` / `C 操作框架` / `D 风险提示` / `E 近 7 日消息面与数据面`。
+Contract 模块：`A 因子快照` / `B 结论` / `C 操作框架` / `D 风险提示` / `E 近 7 日消息面与数据面` / `F 黄金单边视角` / `G 白银单边视角`。
 
 ## 触发词
 

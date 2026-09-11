@@ -17,6 +17,8 @@ EXPECTED_MODULES = (
     ("C", "操作框架"),
     ("D", "风险提示"),
     ("E", "近 7 日消息面与数据面"),
+    ("F", "黄金单边视角"),
+    ("G", "白银单边视角"),
 )
 
 
@@ -53,12 +55,21 @@ class GoldSilverAnalysisGuideTests(unittest.TestCase):
         self.assertIn("/api/v1/composite/gold-news-sentiment", text)
         self.assertIn("data_index_search", text)
         self.assertIn("近 7 日消息面与数据面", text)
+        self.assertIn("黄金单边视角", text)
+        self.assertIn("白银单边视角", text)
+        self.assertIn("覆盖金银相对价值信号 + 黄金/白银单边买卖视角", text)
+        self.assertIn("不构成投资建议", text)
         self.assertIn("___", text)
         self.assertIn("结构示意", text)
         self.assertNotIn("68.2094", text)
         self.assertNotIn("0.3203", text)
+        self.assertNotIn("不替代黄金单边", text)
+        self.assertNotIn("不覆盖黄金单边", text)
+        self.assertNotIn("不替代黄金单边判断", text)
+        self.assertNotIn("仅相对价值策略", text)
+        self.assertNotIn("只覆盖「黄金相对白银偏贵", text)
 
-    def test_report_contract_parses_five_output_modules(self) -> None:
+    def test_report_contract_parses_seven_output_modules(self) -> None:
         contract = guide_report_contract(GUIDE_TYPE)
 
         self.assertEqual(contract["status"], "guide")
