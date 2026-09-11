@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 from app.factor_catalog import (
     detect_factor_intent,
     detect_residual_realtime_conditions,
+    extract_factor_mentions,
     inject_factor_tool_hint,
 )
 
@@ -127,6 +128,69 @@ class FactorCatalogRoutingTests(unittest.TestCase):
         self.assertIn("【全市场筛选提示】", hint)
         self.assertIn(f'factor_screen(query="{query}")', hint)
         self.assertNotIn("混合请求需分步执行", hint)
+
+    def test_gold_crowding_intent_is_market_level_not_factor_insight(self):
+        query = "黄金拥挤度怎么样"
+        self.assertEqual(
+            [item["factor_key"] for item in detect_factor_intent(query)],
+            ["gold_crowding"],
+        )
+        hint = inject_factor_tool_hint(query)
+        self.assertIn("【因子建议】", hint)
+        self.assertIn("市场级因子", hint)
+        self.assertIn("gold_crowding", hint)
+        self.assertIn("fin_data_query", hint)
+        self.assertIn("/api/v1/composite/gold-factors", hint)
+        self.assertIn('params={"factor":"gold_crowding"}', hint)
+        self.assertNotIn("factor_insight(ts_code", hint)
+        self.assertNotIn("【全市场筛选提示】", hint)
+
+    def test_gold_crowding_hashtag_is_market_level_not_factor_insight(self):
+        query = "#黄金拥挤度"
+        self.assertEqual(
+            [item["factor_key"] for item in extract_factor_mentions(query)],
+            ["gold_crowding"],
+        )
+        hint = inject_factor_tool_hint(query)
+        self.assertIn("【#因子路由提示】", hint)
+        self.assertIn("市场级因子", hint)
+        self.assertIn("fin_data_query", hint)
+        self.assertIn("/api/v1/composite/gold-factors", hint)
+        self.assertNotIn("factor_insight(ts_code", hint)
+
+    def test_gold_hashtag_with_stock_name_still_avoids_factor_insight(self):
+        query = "#黄金拥挤度 贵州茅台怎么样"
+        self.assertEqual(
+            [item["factor_key"] for item in extract_factor_mentions(query)],
+            ["gold_crowding"],
+        )
+        hint = inject_factor_tool_hint(query)
+        self.assertIn("市场级因子", hint)
+        self.assertIn("fin_data_query", hint)
+        self.assertIn('params={"factor":"gold_crowding"}', hint)
+        self.assertNotIn("factor_insight(ts_code", hint)
+
+    def test_mixed_gold_and_regular_factor_hints_coexist(self):
+        query = "#黄金拥挤度 #EP因子 茅台怎么样"
+        mentions = extract_factor_mentions(query)
+        self.assertEqual(
+            [item["factor_key"] for item in mentions],
+            ["gold_crowding", "earnings_to_price"],
+        )
+        hint = inject_factor_tool_hint(query)
+        self.assertIn("市场级因子", hint)
+        self.assertIn("fin_data_query", hint)
+        self.assertIn("gold_crowding", hint)
+        self.assertIn("factor_insight(ts_code, factors=[earnings_to_price])", hint)
+        self.assertIn("#EP因子→earnings_to_price", hint)
+
+    def test_gold_only_market_screen_does_not_use_factor_screen(self):
+        query = "哪些股票黄金拥挤度最高"
+        hint = inject_factor_tool_hint(query)
+        self.assertIn("市场级因子", hint)
+        self.assertIn("fin_data_query", hint)
+        self.assertNotIn("factor_insight(ts_code", hint)
+        self.assertNotIn("factor_screen", hint)
 
 
 if __name__ == "__main__":

@@ -1886,5 +1886,113 @@
       "serving": "fin-data",
       "note": "fin-data heat_auction_prem ← stk_auction 溢价%；由 fin-data 直接计算提供（同 /factor/value）。"
     }
+  },
+{
+    "display_name": "#黄金ETF进场信号",
+    "factor_key": "gold_etf_entry",
+    "intent_keywords": ["黄金ETF进场", "ETF进场信号", "黄金进场"],
+    "description": "518880 份额 MA20 相对此前 60 日区间：上穿=进场（持仓态）、下穿=观望；读数∈[-1,1]（-1=下沿，1=上沿），用于判断境内资金进场/退场时机。",
+    "source": "gold",
+    "sources": ["gold"],
+    "factor_type": "Commodity",
+    "category": "黄金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#黄金进场信号", "黄金ETF进场信号"],
+    "as_of_note": "每交易日 20:30 后更新",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "由 fin-data /api/v1/composite/gold-factors 提供（?factor=<key> 单查）；市场级因子，无需证券代码。"
+    }
+  },
+{
+    "display_name": "#黄金聪明钱",
+    "factor_key": "gold_smart_money",
+    "intent_keywords": ["黄金聪明钱", "聪明钱承接"],
+    "description": "下跌段内份额承接强度（留存率=份额变化%/价格变化%）；仅活跃下跌段（自前高回撤≥10%）有值，否则为「当前无活跃下跌段」。",
+    "source": "gold",
+    "sources": ["gold"],
+    "factor_type": "Commodity",
+    "category": "黄金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#聪明钱承接", "黄金聪明钱"],
+    "as_of_note": "每交易日 20:30 后更新",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "由 fin-data /api/v1/composite/gold-factors 提供（?factor=<key> 单查）；市场级因子，无需证券代码。"
+    }
+  },
+{
+    "display_name": "#黄金拥挤度",
+    "factor_key": "gold_crowding",
+    "intent_keywords": ["黄金拥挤", "拥挤度"],
+    "description": "场内可交易溢价（close/前一日净值−1）及 250 日分位；值与分位越高越拥挤。",
+    "source": "gold",
+    "sources": ["gold"],
+    "factor_type": "Commodity",
+    "category": "黄金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#黄金拥挤", "黄金拥挤度"],
+    "as_of_note": "每交易日 20:30 后更新",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "由 fin-data /api/v1/composite/gold-factors 提供（?factor=<key> 单查）；市场级因子，无需证券代码。"
+    }
+  },
+{
+    "display_name": "#黄金定价锚",
+    "factor_key": "gold_anchoring",
+    "intent_keywords": ["黄金定价锚", "定价锚"],
+    "description": "金价对 TIPS 实际利率的 120 日滚动 beta 的 250 日分位；分位低为利率模式、高为央行模式、其间为混合。",
+    "source": "gold",
+    "sources": ["gold"],
+    "factor_type": "Commodity",
+    "category": "黄金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#定价锚", "黄金定价锚"],
+    "as_of_note": "每交易日 20:30 后更新",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "由 fin-data /api/v1/composite/gold-factors 提供（?factor=<key> 单查）；市场级因子，无需证券代码。"
+    }
+  },
+{
+    "display_name": "#黄金溢价率",
+    "factor_key": "gold_sge_premium",
+    "intent_keywords": ["黄金溢价率", "沪伦价差", "内外价差"],
+    "description": "上海金对国际金（沪伦）价差及 250 日分位；正值表示境内相对伦敦溢价。",
+    "source": "gold",
+    "sources": ["gold"],
+    "factor_type": "Commodity",
+    "category": "黄金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#沪伦价差", "黄金溢价率"],
+    "as_of_note": "每交易日 20:30 后更新",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "由 fin-data /api/v1/composite/gold-factors 提供（?factor=<key> 单查）；市场级因子，无需证券代码。"
+    }
+  },
+{
+    "display_name": "#金银比",
+    "factor_key": "gold_gsr",
+    "intent_keywords": ["金银比", "金银比值"],
+    "description": "XAUUSD/XAGUSD 比值及 250 日分位；分位偏高表示黄金相对白银偏贵。",
+    "source": "gold",
+    "sources": ["gold"],
+    "factor_type": "Commodity",
+    "category": "黄金",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#金银比值", "金银比"],
+    "as_of_note": "每交易日 20:30 后更新",
+    "local_fallback": {
+      "serving": "fin-data",
+      "note": "由 fin-data /api/v1/composite/gold-factors 提供（?factor=<key> 单查）；市场级因子，无需证券代码。"
+    }
   }
 ]

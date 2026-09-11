@@ -17,13 +17,16 @@ FACTOR_CATALOG_PATH = (
     Path(__file__).resolve().parent.parent / "data" / "factors" / "factor_catalog.json"
 )
 USAGE_PLAIN_PATH = FACTOR_CATALOG_PATH.with_name("usage_plain.json")
-CATALOG_SOURCES = ("tushare", "local", "pro", "event")
+CATALOG_SOURCES = ("tushare", "local", "pro", "event", "gold")
 FIN_DATA_CATALOG_FILES = {
     "tushare": "tushare_factor_catalog.json",
     "local": "local_factor_catalog.json",
     "pro": "pro_factor_catalog.json",
     "event": "event_factor_catalog.json",
+    "gold": "gold_factor_catalog.json",
 }
+GOLD_CATALOG_SOURCE = "gold"
+GOLD_FACTORS_PATH = "/api/v1/composite/gold-factors"
 P0_FACTOR_COUNT = 12
 MAX_FACTORS_PER_INSIGHT = 6
 _REQUIRED_FIELDS = {
@@ -211,7 +214,7 @@ def _load_json_object_list(path: Path) -> list[dict[str, Any]]:
 def load_fin_data_factor_catalogs(
     factors_dir: str | Path | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Load the four fin-data source catalogues as a source→items map."""
+    """Load fin-data source catalogues as a source→items map."""
 
     root = Path(factors_dir) if factors_dir is not None else default_fin_data_factors_dir()
     loaded: dict[str, list[dict[str, Any]]] = {}
@@ -232,7 +235,7 @@ def validate_upstream_factor_keys(
 ) -> list[str]:
     """Return missing enabled keys for every requested source.
 
-    ``sources`` defaults to tushare/local/pro/event. Callers that only have a
+    ``sources`` defaults to tushare/local/pro/event/gold. Callers that only have a
     single-source upstream payload should pass ``sources`` explicitly.
     """
 
@@ -267,7 +270,7 @@ def diff_factor_catalogs(
     Strategy: never block the request path. Enabled keys that exist in the
     local catalogue but are absent from fin-data are ``error``-severity (the
     mapped factor cannot be served). fin-data-only keys are informational —
-    101 vs 340 is an intentional overlay, not a sync failure. enabled-flag
+    language overlay vs full fin-data catalogue is an intentional subset. enabled-flag
     disagreements are warnings.
     """
 
@@ -384,7 +387,7 @@ def diff_factor_catalogs(
         "enabled_mismatches": enabled_mismatches,
         "source_mismatches": source_mismatches,
         "notes": [
-            "101 对 340 是语言覆写子集，fin_data_only 不视为同步失败",
+            "语言覆写子集对 fin-data 全目录是有意裁剪，fin_data_only 不视为同步失败",
             "仅 enabled 目录键缺失或严重来源错配记为 error，默认不阻断主流程",
         ],
     }
@@ -688,6 +691,106 @@ def _format_factor_screen_hint(
     )
 
 
+def _catalog_item_by_key(
+    catalog: Iterable[dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    return {
+        str(item.get("factor_key") or "").casefold(): item
+        for item in (catalog if catalog is not None else load_factor_catalog())
+        if str(item.get("factor_key") or "").strip()
+    }
+
+
+def _partition_gold_clues(
+    clues: list[dict[str, str]],
+    *,
+    catalog: Iterable[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    by_key = _catalog_item_by_key(catalog)
+    gold: list[dict[str, str]] = []
+    regular: list[dict[str, str]] = []
+    for clue in clues:
+        item = by_key.get(str(clue.get("factor_key") or "").casefold())
+        source = str((item or {}).get("source") or "").casefold()
+        if source == GOLD_CATALOG_SOURCE:
+            gold.append(clue)
+        else:
+            regular.append(clue)
+    return gold, regular
+
+
+def _format_gold_factor_hint(clues: list[dict[str, str]], *, explicit: bool) -> str:
+    """Market-level gold factors: never instruct factor_insight(ts_code, ...)."""
+
+    mapping = "、".join(
+        f"{item['display_name']}→{item['factor_key']}" for item in clues
+    )
+    dimensions = "／".join(item["display_name"].lstrip("#") for item in clues)
+    if len(clues) == 1:
+        key = clues[0]["factor_key"]
+        query = (
+            f'fin_data_query(path="{GOLD_FACTORS_PATH}", params={{"factor":"{key}"}})'
+        )
+    else:
+        keys = "、".join(item["factor_key"] for item in clues)
+        query = (
+            f'fin_data_query(path="{GOLD_FACTORS_PATH}") 取全量，'
+            f'或分别带 params={{"factor":"<key>"}} 单查（{keys}）'
+        )
+    if explicit:
+        return (
+            f"【#因子路由提示】检测到 {mapping}。这是市场级因子，无需证券代码，"
+            f"禁止编造 ts_code，也不得走证券级点查工具。"
+            f"请调用 {query} 取当前值/分位/状态。"
+        )
+    return (
+        f"【因子建议】检测到你可能在问「{dimensions}」相关维度，"
+        f"目录已有对应市场级因子（{mapping}）：这是市场级因子，无需证券代码，"
+        f"禁止编造 ts_code，也不得走证券级点查工具。"
+        f"请调用 {query} 取当前值/分位/状态。"
+    )
+
+
+def _format_regular_intent_hint(clues: list[dict[str, str]]) -> str:
+    dimensions = "／".join(item["display_name"].lstrip("#") for item in clues)
+    mapping = "、".join(
+        f"{item['display_name']}→{item['factor_key']}" for item in clues
+    )
+    keys = ",".join(item["factor_key"] for item in clues)
+    return (
+        f"【因子建议】检测到你可能在问「{dimensions}」相关维度，"
+        f"目录已有对应因子（{mapping}）：涉及这些数值维度时优先调用 "
+        f"factor_insight(ts_code, factors=[{keys}]) 取当前值/分位/序列作量化证据；"
+        "因子不可用再降级常规取数并注明。禁止请求/回显全市场因子长表。"
+    )
+
+
+def _format_regular_mention_hint(
+    source_message: str, clues: list[dict[str, str]]
+) -> str:
+    mapping = "、".join(
+        f"{item['display_name']}→{item['factor_key']}" for item in clues
+    )
+    keys = ",".join(item["factor_key"] for item in clues)
+    if is_explicit_factor_lookup(source_message):
+        instruction = (
+            f"直接调用 factor_insight(ts_code, factors=[{keys}]) 取数并据其输出回答；"
+            "这是轻量因子点查，只使用该专用工具，禁止展开全量深析、派发子代理，"
+            "也禁止请求/回显全市场因子长表。"
+        )
+    else:
+        instruction = (
+            f"先调用 factor_insight(ts_code, factors=[{keys}])，使用其规则化结论作为"
+            "对应分析模块的量化证据；禁止请求/回显全市场因子长表，也不要把不同来源的"
+            "同名因子当成同口径比较。因子证据需与基本面/事件交叉验证。"
+        )
+    return f"【#因子路由提示】检测到 {mapping}。{instruction}"
+
+
+def _join_hint_parts(message: str, parts: list[str]) -> str:
+    return f"{message}\n\n" + "\n".join(part for part in parts if part)
+
+
 def _build_factor_tool_hint(
     message: str,
     *,
@@ -704,43 +807,38 @@ def _build_factor_tool_hint(
         )
         if not screen_clues:
             return message
-        residual = detect_residual_realtime_conditions(source_message, screen_clues)
+        gold_clues, regular_clues = _partition_gold_clues(screen_clues)
+        if not regular_clues:
+            return _join_hint_parts(
+                message, [_format_gold_factor_hint(gold_clues, explicit=False)]
+            )
+        residual = detect_residual_realtime_conditions(source_message, regular_clues)
         if residual:
-            return _format_mixed_screen_hint(message, screen_clues, residual)
-        return _format_factor_screen_hint(message, source_message, screen_clues)
+            base = _format_mixed_screen_hint(message, regular_clues, residual)
+        else:
+            base = _format_factor_screen_hint(message, source_message, regular_clues)
+        if gold_clues:
+            return f"{base}\n{_format_gold_factor_hint(gold_clues, explicit=False)}"
+        return base
     mentions = extract_factor_mentions(source_message)
-    if not mentions:
-        intents = detect_factor_intent(source_message)
-        if not intents:
-            return message
-        dimensions = "／".join(item["display_name"].lstrip("#") for item in intents)
-        mapping = "、".join(
-            f"{item['display_name']}→{item['factor_key']}" for item in intents
-        )
-        keys = ",".join(item["factor_key"] for item in intents)
-        return (
-            f"{message}\n\n【因子建议】检测到你可能在问「{dimensions}」相关维度，"
-            f"目录已有对应因子（{mapping}）：涉及这些数值维度时优先调用 "
-            f"factor_insight(ts_code, factors=[{keys}]) 取当前值/分位/序列作量化证据；"
-            "因子不可用再降级常规取数并注明。禁止请求/回显全市场因子长表。"
-        )
-    mapping = "、".join(
-        f"{item['display_name']}→{item['factor_key']}" for item in mentions
-    )
-    keys = ",".join(item["factor_key"] for item in mentions)
-    if is_explicit_factor_lookup(source_message):
-        instruction = (
-            f"直接调用 factor_insight(ts_code, factors=[{keys}]) 取数并据其输出回答；"
-            "这是轻量因子点查，只使用该专用工具，禁止展开全量深析、派发子代理，"
-            "也禁止请求/回显全市场因子长表。"
-        )
-    else:
-        instruction = (
-            f"先调用 factor_insight(ts_code, factors=[{keys}])，使用其规则化结论作为"
-            "对应分析模块的量化证据；禁止请求/回显全市场因子长表，也不要把不同来源的"
-            "同名因子当成同口径比较。因子证据需与基本面/事件交叉验证。"
-        )
-    return f"{message}\n\n【#因子路由提示】检测到 {mapping}。{instruction}"
+    if mentions:
+        gold_clues, regular_clues = _partition_gold_clues(mentions)
+        parts: list[str] = []
+        if gold_clues:
+            parts.append(_format_gold_factor_hint(gold_clues, explicit=True))
+        if regular_clues:
+            parts.append(_format_regular_mention_hint(source_message, regular_clues))
+        return _join_hint_parts(message, parts)
+    intents = detect_factor_intent(source_message)
+    if not intents:
+        return message
+    gold_clues, regular_clues = _partition_gold_clues(intents)
+    parts = []
+    if gold_clues:
+        parts.append(_format_gold_factor_hint(gold_clues, explicit=False))
+    if regular_clues:
+        parts.append(_format_regular_intent_hint(regular_clues))
+    return _join_hint_parts(message, parts)
 
 
 def inject_factor_tool_hint(

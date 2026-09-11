@@ -54,9 +54,11 @@ class FactorCatalogTests(unittest.TestCase):
         items = load_factor_catalog()
         pro_tech = [item for item in items if item["source"] == "pro"]
         event_items = [item for item in items if item["source"] == "event"]
+        gold_items = [item for item in items if item["source"] == "gold"]
         self.assertEqual(len(pro_tech), 36)
         self.assertEqual(len(event_items), 24)
-        self.assertEqual(len(items), P0_FACTOR_COUNT + 29 + 36 + 24)
+        self.assertEqual(len(gold_items), 6)
+        self.assertEqual(len(items), P0_FACTOR_COUNT + 29 + 36 + 24 + 6)
         self.assertEqual(
             len([item for item in items if item["tier"] == "P0"]), P0_FACTOR_COUNT
         )
@@ -90,6 +92,19 @@ class FactorCatalogTests(unittest.TestCase):
             len([item for item in items if item["source"] == "tushare"]), 35
         )
         self.assertEqual(len([item for item in items if item["source"] == "local"]), 6)
+        self.assertEqual(
+            {item["factor_key"] for item in gold_items},
+            {
+                "gold_etf_entry",
+                "gold_smart_money",
+                "gold_crowding",
+                "gold_anchoring",
+                "gold_sge_premium",
+                "gold_gsr",
+            },
+        )
+        self.assertTrue(all(item["category"] == "黄金" for item in gold_items))
+        self.assertTrue(all(item["factor_type"] == "Commodity" for item in gold_items))
         self.assertTrue(all(item["factor_type"] == "Technical" for item in pro_tech))
         self.assertTrue(
             all(str(item["factor_key"]).startswith("pro_") for item in pro_tech)
@@ -231,7 +246,7 @@ class FactorsAdminApiTests(unittest.TestCase):
     def test_admin_list_filters_and_detail(self):
         response = self.client.get("/api/admin/factors", headers=self.admin_headers)
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["count"], P0_FACTOR_COUNT + 29 + 36 + 24)
+        self.assertEqual(response.json()["count"], P0_FACTOR_COUNT + 29 + 36 + 24 + 6)
 
         risk = self.client.get(
             "/api/admin/factors",
