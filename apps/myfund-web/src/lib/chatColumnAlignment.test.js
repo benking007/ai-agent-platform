@@ -85,10 +85,10 @@ describe('chat column alignment contract', () => {
     assert.ok(blocks.length >= 1, '.chat-stream rule should exist');
     const joined = blocks.join('\n');
     assert.match(joined, /position:\s*relative/);
-    assert.match(joined, /--composer-space:\s*188px/);
+    assert.match(joined, /--composer-space:\s*152px/);
     const mobileBlocks = declarationBlocks(mobile, '.chat-stream');
     assert.ok(mobileBlocks.length >= 1, 'mobile .chat-stream rule should exist');
-    assert.match(mobileBlocks.join('\n'), /--composer-space:\s*176px/);
+    assert.match(mobileBlocks.join('\n'), /--composer-space:\s*140px/);
   });
 
   it('gives .chat-composer a translucent frosted-glass bar', () => {
@@ -108,22 +108,14 @@ describe('chat column alignment contract', () => {
     assert.ok(blocks.length >= 1, '.chat-composer::before rule should exist');
     const joined = blocks.join('\n');
     assert.match(joined, /width:\s*100vw/);
-    assert.match(joined, /color-mix\(/);
+    assert.match(joined, /color-mix\(in srgb, var\(--card-bg\) 58%, transparent\)/);
     assert.match(joined, /pointer-events:\s*none/);
     assert.match(joined, /-webkit-backdrop-filter:\s*blur\(22px\) saturate\(160%\)/);
     assert.match(joined, /(?<!-webkit-)backdrop-filter:\s*blur\(22px\) saturate\(160%\)/);
   });
 
-  it('fades the frosted slab upward with .chat-composer::after', () => {
-    const blocks = declarationBlocks(desktop, '.chat-composer::after');
-    assert.ok(blocks.length >= 1, '.chat-composer::after rule should exist');
-    const joined = blocks.join('\n');
-    assert.match(joined, /height:\s*56px/);
-    assert.match(joined, /bottom:\s*100%/);
-    assert.match(joined, /-webkit-mask-image/);
-    assert.match(joined, /(?<!-webkit-)mask-image/);
-    assert.match(joined, /-webkit-backdrop-filter:\s*blur\(22px\) saturate\(160%\)/);
-    assert.match(joined, /(?<!-webkit-)backdrop-filter:\s*blur\(22px\) saturate\(160%\)/);
+  it('does not introduce an upward fade via .chat-composer::after', () => {
+    assert.doesNotMatch(components, /\.chat-composer::after/);
   });
 
   it('lets messages scroll under the floating composer', () => {
