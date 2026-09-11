@@ -80,13 +80,35 @@ describe('chat column alignment contract', () => {
     assert.match(joined, /padding-right:\s*15px/);
   });
 
+  it('gives .chat-stream a positioning context and composer reserve', () => {
+    const blocks = declarationBlocks(desktop, '.chat-stream');
+    assert.ok(blocks.length >= 1, '.chat-stream rule should exist');
+    const joined = blocks.join('\n');
+    assert.match(joined, /position:\s*relative/);
+    assert.match(joined, /--composer-space:\s*148px/);
+    const mobileBlocks = declarationBlocks(mobile, '.chat-stream');
+    assert.ok(mobileBlocks.length >= 1, 'mobile .chat-stream rule should exist');
+    assert.match(mobileBlocks.join('\n'), /--composer-space:\s*136px/);
+  });
+
   it('gives .chat-composer a translucent frosted-glass bar', () => {
     const blocks = declarationBlocks(desktop, '.chat-composer');
     assert.ok(blocks.length >= 1, '.chat-composer rule should exist');
     const joined = blocks.join('\n');
+    assert.match(joined, /position:\s*absolute/);
+    assert.match(joined, /left:\s*0/);
+    assert.match(joined, /right:\s*0/);
+    assert.match(joined, /bottom:\s*0/);
+    assert.match(joined, /z-index:\s*6/);
     assert.match(joined, /background:\s*color-mix\(/);
     assert.match(joined, /-webkit-backdrop-filter:\s*blur\(18px\) saturate\(160%\)/);
     assert.match(joined, /(?<!-webkit-)backdrop-filter:\s*blur\(18px\) saturate\(160%\)/);
+  });
+
+  it('lets messages scroll under the floating composer', () => {
+    const blocks = declarationBlocks(desktop, '.chat-messages');
+    assert.ok(blocks.length >= 1, '.chat-messages rule should exist');
+    assert.match(blocks[0], /padding-bottom:\s*var\(--composer-space\)/);
   });
 
   it('reserves both scrollbar gutters on .chat-messages', () => {

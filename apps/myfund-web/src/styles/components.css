@@ -1141,7 +1141,9 @@ html[data-theme='dark'] .logo-domain {
 
 .chat-stream {
   --chat-messages-max-width: 880px;
+  --composer-space: 148px;
 
+  position: relative;
   flex: 1;
   min-height: 0;
   height: 100%;
@@ -1151,7 +1153,11 @@ html[data-theme='dark'] .logo-domain {
 }
 
 .chat-composer {
-  position: relative;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
   width: 100%;
   max-width: 880px;
   margin: 0 auto;
@@ -1700,6 +1706,7 @@ html[data-theme='dark'] .logo-domain {
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable both-edges;
   width: 100%;
+  padding-bottom: var(--composer-space);
 }
 
 .chat-messages-content {
@@ -3108,6 +3115,9 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   }
   .hero-title {
     font-size: 24px;
+  }
+  .chat-stream {
+    --composer-space: 136px;
   }
   .chat-messages {
     scrollbar-gutter: auto;
