@@ -18,7 +18,12 @@ from app.automation_orchestrator_finalizer import (
     force_finalize,
 )
 from app.automation_parent_supplement import render_supplement_section
-from app.automation_public_text import business_text
+from app.automation_public_text import (
+    business_text,
+    prepare_public_artifact_text,
+    public_artifact_has_body,
+    strip_leading_process_preamble,
+)
 from app.orchestration_core import UsageAccumulator
 
 LEAK_RE = re.compile(
@@ -80,6 +85,18 @@ class AutomationPolicyTests(unittest.TestCase):
                 "distill", mode="automation_finalization"
             ).startswith(policy + "\n\n")
         )
+        self.assertIn("## 四、正文纯净性（硬约束）", policy)
+        self.assertIn(
+            "I have everything needed. Writing the report now.",
+            policy,
+        )
+        for prompt in (
+            agent_prompts.EXECUTOR_SYSTEM_PROMPT,
+            agent_prompts.DISTILL_SYSTEM_PROMPT,
+            agent_prompts.AUTOMATION_PARENT_SYNTHESIS_PROMPT,
+        ):
+            with self.subTest(prompt=prompt[:40]):
+                self.assertIn(agent_prompts.PUBLIC_ARTIFACT_PURITY_RULE, prompt)
 
 
 class AutomationPublicTextTests(unittest.TestCase):
@@ -296,3 +313,122 @@ class AutomationPublicTextTests(unittest.TestCase):
                 self.assertEqual(
                     invoke.call_args.kwargs["mode"], "automation_notification"
                 )
+
+
+class ProcessPreambleStripTests(unittest.TestCase):
+    def test_strips_english_process_preamble(self):
+        raw = (
+            "I have everything needed. Writing the report now.\n\n"
+            "---\n\n"
+            "# 黄金六因子信号简报（2026-09-11）\n\n"
+            "**核心结论：进场信号仍有效。**\n"
+        )
+        cleaned = strip_leading_process_preamble(raw)
+        self.assertTrue(cleaned.startswith("# 黄金六因子信号简报"))
+        self.assertNotIn("I have everything needed", cleaned)
+        self.assertNotIn("Writing the report now", cleaned)
+        self.assertIn("**核心结论：进场信号仍有效。**", cleaned)
+        self.assertEqual(cleaned, prepare_public_artifact_text(raw))
+
+    def test_strips_chinese_process_preamble(self):
+        raw = (
+            "材料齐了，现在写报告。\n\n"
+            "好的，开始输出产物。\n\n"
+            "# 黄金趋势动量分析\n\n"
+            "趋势信号支持持有，溢价偏高不宜追高。\n"
+        )
+        cleaned = strip_leading_process_preamble(raw)
+        self.assertTrue(cleaned.startswith("# 黄金趋势动量分析"))
+        self.assertNotIn("材料齐了", cleaned)
+        self.assertNotIn("好的，开始", cleaned)
+        self.assertIn("趋势信号支持持有", cleaned)
+
+    def test_keeps_leading_markdown_heading(self):
+        raw = "# 黄金趋势动量分析\n\n趋势信号支持持有。"
+        self.assertEqual(strip_leading_process_preamble(raw), raw)
+        self.assertTrue(public_artifact_has_body(raw))
+
+    def test_does_not_strip_english_body_sentence(self):
+        raw = (
+            "# 黄金配置观察\n\n"
+            "The market remains constructive. I have historically treated "
+            "gold as a hedge, and today's ETF flows still support a hold."
+        )
+        cleaned = strip_leading_process_preamble(raw)
+        self.assertEqual(cleaned, raw)
+        self.assertIn("I have historically treated", cleaned)
+        self.assertTrue(cleaned.startswith("# 黄金配置观察"))
+
+    def test_empty_after_strip_is_unqualified(self):
+        raw = "Let me write the final report."
+        self.assertEqual(strip_leading_process_preamble(raw), "")
+        self.assertEqual(prepare_public_artifact_text(raw), "")
+        self.assertFalse(public_artifact_has_body(raw))
+
+    def test_force_finalize_strips_run942_english_preamble(self):
+        async def invoke(_prompt, **_kwargs):
+            return {
+                "ok": True,
+                "answer": (
+                    "I have everything needed. Writing the report now.\n\n"
+                    "---\n\n"
+                    "# 黄金六因子信号简报（2026-09-11）\n\n"
+                    "**核心结论：进场信号仍有效。**\n"
+                ),
+            }
+
+        result = asyncio.run(
+            force_finalize(
+                usable_results=[],
+                unresolved_gaps=[],
+                conflicts=[],
+                invoke=invoke,
+                user_id=1,
+                context={},
+                deadline_monotonic=time.monotonic() + 10,
+                usage=UsageAccumulator(),
+                reason="accepted",
+                original_task_goal="黄金趋势动量分析",
+            )
+        )
+        self.assertEqual(result["method"], "harness_llm")
+        self.assertTrue(result["report"].startswith("# 黄金六因子信号简报"))
+        self.assertNotIn("I have everything needed", result["report"])
+        self.assertNotIn("Writing the report now", result["report"])
+        self.assertTrue(result["report"].strip())
+
+    def test_force_finalize_empty_preamble_falls_back_without_empty_report(self):
+        async def invoke(_prompt, **kwargs):
+            if kwargs.get("role") == "distill":
+                return {
+                    "ok": True,
+                    "answer": ("I have sufficient material. Let me write the report."),
+                }
+            return {
+                "ok": True,
+                "answer": "I have everything needed. Writing the report now.",
+            }
+
+        result = asyncio.run(
+            force_finalize(
+                usable_results=[],
+                unresolved_gaps=[],
+                conflicts=[],
+                invoke=invoke,
+                user_id=1,
+                context={},
+                deadline_monotonic=time.monotonic() + 10,
+                usage=UsageAccumulator(),
+                reason="internal_reason",
+                original_task_goal="黄金趋势动量分析",
+            )
+        )
+        self.assertEqual(result["method"], "emergency")
+        self.assertTrue(result["report"].strip())
+        self.assertNotIn("I have everything needed", result["report"])
+        self.assertNotIn("Let me write the report", result["report"])
+        self.assertTrue(
+            result["report"].lstrip().startswith("#")
+            or "尚不确定" in result["report"]
+            or "关于" in result["report"]
+        )

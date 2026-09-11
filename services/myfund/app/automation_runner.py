@@ -42,6 +42,7 @@ from .agent_runtime import (
 from .artifacts import write_artifact  # noqa: F401 - compatibility patch point
 from .db import get_conn, table_columns
 from .points import consume_points, estimate_usage_tokens_with_cache, normalize_usage
+from .automation_public_text import strip_leading_process_preamble
 from .report_quality import strip_process_preamble_before_heading
 from .time_semantics import display_timezone, format_utc_storage, utc_now
 from .validation_contracts import ARTIFACT_TYPES, validation_contract_defaults
@@ -70,7 +71,10 @@ _PLACEHOLDER_RE = re.compile(
 _LEADING_PROCESS_RE = re.compile(
     r"^(?:"
     r"The\s+manifest\b|Let\s+me\b|Key\s+facts?\s*:|"
-    r"I\s+have\s+(?:all\s+the\s+data|confirmed|verified|checked)\b|"
+    r"I\s+have\s+(?:everything|sufficient|all\s+the\s+data|"
+    r"confirmed|verified|checked|enough)\b|"
+    r"I(?:'|’)ve\b|Writing\s+the\b|Here(?:'s| is)\s+the\s+report\b|"
+    r"The\s+data\s+is\s+sufficient\b|"
     r"Now\s+I\b|I\s+(?:will|need|can|have\s+enough)\b|"
     r"数据已确认|让我|现在(?:我|开始|撰写|生成|整理)|接下来我|下面我|"
     r"我(?:已经|已|先|会|将|需要|拿到|获取到|获得了|注意|核对)"
@@ -170,6 +174,11 @@ def _strip_leading_process_text(
     if not original:
         return ""
 
+    conservative = strip_leading_process_preamble(original)
+    if not conservative:
+        return ""
+    original = conservative
+
     # The quality detector owns the cross-language process-preamble decision.
     # If it recognizes narration anywhere before the first Markdown heading,
     # remove that complete unheaded prefix before any legacy line fallback.
@@ -266,14 +275,19 @@ def _distill_artifact(
     提炼失败（超时/无 answer/异常或提炼结果未过 gate）返回空串；
     调用方只有在原始内容本身过 gate 时才允许安全回退。
     """
+    original_raw = str(raw_answer or "").strip()
     raw = _strip_leading_process_text(
-        raw_answer,
+        original_raw,
         task_type,
         output_contract=output_contract,
         validation_policy=validation_policy,
     )
-    if not raw:
+    if not original_raw:
         return ""
+    if not raw:
+        # Process-only drafts are unqualified for publish, but distill still
+        # regenerates from the original task prompt.
+        raw = original_raw
     has_heading = bool(_MARKDOWN_HEADING_RE.search(raw))
     artifact_policy = _artifact_validation_policy(validation_policy)
     artifact_type = str(

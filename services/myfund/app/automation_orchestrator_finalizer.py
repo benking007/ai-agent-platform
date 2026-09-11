@@ -13,7 +13,10 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from .agent_prompts import AUTOMATION_PARENT_SYNTHESIS_PROMPT
+from .agent_prompts import (
+    AUTOMATION_PARENT_SYNTHESIS_PROMPT,
+    PUBLIC_ARTIFACT_PURITY_RULE,
+)
 from .automation_orchestrator_compat import facade_dependency
 from .automation_orchestrator_contracts import (
     _contract_texts,
@@ -28,7 +31,12 @@ from .automation_prompt_context import (
     append_bounded_execution_context,
     enrich_execution_context,
 )
-from .automation_public_text import INTERNAL_MECHANISM_RE, business_text
+from .automation_public_text import (
+    INTERNAL_MECHANISM_RE,
+    business_text,
+    prepare_public_artifact_text,
+    public_artifact_has_body,
+)
 from .orchestration_core import (
     TokenBudget,
     UsageAccumulator,
@@ -1395,7 +1403,8 @@ async def force_finalize(
         "先通读材料；足以成稿就直接写。仅当 required dimensions 或读者做判断所需的"
         "关键数据确实缺失时，才使用 read_run_file 或已挂载的只读数据工具补取。"
         "补取数据不得覆盖 gate 冲突，必须在正文用人类可读来源、时点和口径表述。"
-        f"只输出 task contract 声明的 {artifact_type} 最终产物，不输出计划、取数过程、审计路径或本 harness 说明。\n\n"
+        f"只输出 task contract 声明的 {artifact_type} 最终产物，不输出计划、取数过程、审计路径或本 harness 说明。"
+        f"{PUBLIC_ARTIFACT_PURITY_RULE}\n\n"
         "## 原始任务提示词（Markdown）\n\n"
         + str(original_task_goal or "")
         + "\n\n## 已编译汇报要求\n\n"
@@ -1421,7 +1430,8 @@ async def force_finalize(
     def publishable(value: str) -> bool:
         # Check both field names and values in structured deliveries, too.
         return (
-            not INTERNAL_MECHANISM_RE.search(value)
+            public_artifact_has_body(value)
+            and not INTERNAL_MECHANISM_RE.search(value)
             and _is_valid_report(
                 value,
                 output_contract=output_contract,
@@ -1482,10 +1492,12 @@ async def force_finalize(
             if budget is not None:
                 budget.commit(reservation, response.get("usage"))
                 committed = True
-            answer = _strip_leading_process_text(
-                response.get("answer"),
-                output_contract=output_contract,
-                validation_policy=artifact_validation_policy,
+            answer = prepare_public_artifact_text(
+                _strip_leading_process_text(
+                    response.get("answer"),
+                    output_contract=output_contract,
+                    validation_policy=artifact_validation_policy,
+                )
             )
             answer = with_supplement(answer)
             if response.get("ok") and publishable(answer):
@@ -1510,7 +1522,8 @@ async def force_finalize(
                 response = await invoke_agent(
                     invoke,
                     "# 确定性报告提炼\n\n"
-                    "不得新增数字、事实或自由改写完成判据。\n\n"
+                    "不得新增数字、事实或自由改写完成判据。"
+                    f"{PUBLIC_ARTIFACT_PURITY_RULE}\n\n"
                     "## 原始任务提示词（Markdown）\n\n"
                     + str(original_task_goal or "")[:20_000]
                     + "\n\n## 已编译汇报要求\n\n"
@@ -1529,10 +1542,12 @@ async def force_finalize(
                 if budget is not None:
                     budget.commit(reservation, response.get("usage"))
                     committed = True
-                answer = _strip_leading_process_text(
-                    response.get("answer"),
-                    output_contract=output_contract,
-                    validation_policy=artifact_validation_policy,
+                answer = prepare_public_artifact_text(
+                    _strip_leading_process_text(
+                        response.get("answer"),
+                        output_contract=output_contract,
+                        validation_policy=artifact_validation_policy,
+                    )
                 )
                 answer = with_supplement(answer)
                 if response.get("ok") and publishable(answer):
@@ -1544,7 +1559,7 @@ async def force_finalize(
                 if budget is not None and reservation is not None and not committed:
                     budget.commit(reservation, {})
                 errors.append(f"distill: {exc}"[:500])
-    emergency = deterministic_emergency()
+    emergency = prepare_public_artifact_text(deterministic_emergency())
     if publishable(emergency):
         return finish(emergency, "emergency", errors)
     return finish("", "failed", errors + ["emergency report failed final gate"])

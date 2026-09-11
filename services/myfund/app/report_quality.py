@@ -61,8 +61,10 @@ _PROCESS_PREAMBLE_RE = re.compile(
     r"直接撰写报告"
     r")|"
     r"(?:^|\n)\s*(?:"
-    r"I\s+have\s+(?:confirmed|verified|checked)|Let\s+me|Key\s+facts?\s*:|"
-    r"Thinking\s*:|Analysis\s*:|Now\s+I\b|I\s+have\s+enough\b|"
+    r"I\s+have\s+(?:everything|sufficient|confirmed|verified|checked|enough)|"
+    r"Let\s+me|Key\s+facts?\s*:|Writing\s+the\s+report|"
+    r"The\s+data\s+is\s+sufficient|"
+    r"Thinking\s*:|Analysis\s*:|Now\s+I\b|"
     r"(?:I|We)\s+(?:will|need|should|can)\b"
     r")",
     re.IGNORECASE,

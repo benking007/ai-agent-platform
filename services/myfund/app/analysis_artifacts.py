@@ -7,6 +7,7 @@ import re
 from datetime import datetime, timezone
 
 from .artifacts import write_artifact
+from .automation_public_text import prepare_public_artifact_text
 
 _SOURCE_TITLE_RE = re.compile(
     r"^\s*(?:#{1,6}\s*)?(?:\*\*)?主要公开来源\s*[:：]?\s*(?:\*\*)?\s*$"
@@ -328,17 +329,18 @@ def generate_analysis_artifacts(
 ) -> dict:
     """将分析回答成对写入 analyses/，返回用户 artifacts 相对路径。"""
     del session_id
-    title = _title_from(question, answer)
+    body = prepare_public_artifact_text(answer or "")
+    if not body:
+        raise ValueError("analysis artifact has no publishable body")
+    title = _title_from(question, body)
     date_prefix = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d")
     slug = _slugify(question or title)
     stem = _unique_stem(user_id, f"{date_prefix}-{slug}")
-    md_result = write_artifact(
-        user_id, stem, answer or "", "md", relative_dir="analyses"
-    )
+    md_result = write_artifact(user_id, stem, body, "md", relative_dir="analyses")
     html_result = write_artifact(
         user_id,
         stem,
-        _html_document(title, answer or ""),
+        _html_document(title, body),
         "html",
         relative_dir="analyses",
     )

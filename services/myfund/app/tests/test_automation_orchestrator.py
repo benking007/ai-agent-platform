@@ -276,6 +276,11 @@ class OrchestratorTests(unittest.TestCase):
             "confidence 对 inference 表示判断置信度", AUTOMATION_CHILD_SYSTEM_PROMPT
         )
         self.assertIn("反模式", AUTOMATION_PARENT_SYNTHESIS_PROMPT)
+        self.assertIn("禁止任何过程句、计划句、自述句", EXECUTOR_SYSTEM_PROMPT)
+        self.assertIn("禁止任何过程句、计划句、自述句", DISTILL_SYSTEM_PROMPT)
+        self.assertIn(
+            "禁止任何过程句、计划句、自述句", AUTOMATION_PARENT_SYNTHESIS_PROMPT
+        )
 
     def test_static_prompts_do_not_pin_news_tool_routes(self):
         for prompt in (

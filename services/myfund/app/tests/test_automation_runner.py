@@ -267,6 +267,18 @@ class ReportCleanupTests(unittest.TestCase):
         self.assertIn("| 品种 | 收盘价 |", cleaned)
         self.assertIn("> 说明：引用口径保持不变。", cleaned)
 
+    def test_strips_run942_everything_needed_preamble_and_separator(self):
+        raw = (
+            "I have everything needed. Writing the report now.\n\n"
+            "---\n\n"
+            "# 黄金六因子信号简报（2026-09-11）\n\n"
+            "**核心结论：进场信号仍有效。**\n"
+        )
+        cleaned = _strip_leading_process_text(raw)
+        self.assertTrue(cleaned.startswith("# 黄金六因子信号简报"))
+        self.assertNotIn("I have everything needed", cleaned)
+        self.assertTrue(_is_valid_report(cleaned))
+
     def test_cron_everyday_and_weekday(self):
         everyday = {"schedule_type": "cron", "schedule_value": "30 8 * * *"}
         now = datetime(2026, 8, 27, 9, 0, 0)  # Thursday

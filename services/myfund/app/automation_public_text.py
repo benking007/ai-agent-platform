@@ -25,6 +25,22 @@ INTERNAL_MECHANISM_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Conservative leading-process detection: short unheaded paragraphs only.
+_PROCESS_PREAMBLE_MAX_CHARS = 400
+_PROCESS_PREAMBLE_MAX_PARAS = 2
+_MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
+_THEMATIC_BREAK_RE = re.compile(r"^(?:-{3,}|\*{3,}|_{3,})$")
+_EN_PROCESS_PREAMBLE_RE = re.compile(
+    r"^(?:I have|I've|Let me|Now I|I will|I'll|Next,|"
+    r"Writing the|Here's the report|The data is sufficient)\b",
+    re.IGNORECASE,
+)
+_ZH_PROCESS_PREAMBLE_RE = re.compile(
+    r"^(?:(?:材料|数据)(?:已|齐|够)"
+    r"|(?:现在|接下来)(?:我)?(?:来|将)?(?:写|撰写|输出)(?:报告|产物)"
+    r"|(?:好的|明白)[，,])"
+)
+
 
 def business_text(value: object, fallback: str = "") -> str:
     """Keep business clauses; discard diagnostic clauses rather than rename errors."""
@@ -32,3 +48,113 @@ def business_text(value: object, fallback: str = "") -> str:
     parts = re.split(r"(?<=[。；;\n])", text)
     clean = "".join(part for part in parts if not INTERNAL_MECHANISM_RE.search(part))
     return sanitize_report_body(clean).strip() or fallback
+
+
+def _first_nonempty_line(value: str) -> str:
+    for line in str(value or "").splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped
+    return ""
+
+
+def _is_thematic_break_paragraph(value: str) -> bool:
+    lines = [line.strip() for line in str(value or "").splitlines() if line.strip()]
+    return bool(lines) and all(_THEMATIC_BREAK_RE.match(line) for line in lines)
+
+
+def _split_at_heading(paragraph: str) -> tuple[str, str]:
+    lines = str(paragraph or "").splitlines()
+    for index, line in enumerate(lines):
+        if _MD_HEADING_RE.match(line):
+            return (
+                "\n".join(lines[:index]).strip(),
+                "\n".join(lines[index:]).strip(),
+            )
+    return str(paragraph or "").strip(), ""
+
+
+def _lstrip_framing(value: str) -> str:
+    text = str(value or "").strip()
+    while text:
+        lines = text.splitlines()
+        first = lines[0].strip() if lines else ""
+        if not first or _THEMATIC_BREAK_RE.match(first):
+            text = "\n".join(lines[1:]).strip()
+            continue
+        break
+    return text
+
+
+def is_leading_process_preamble(paragraph: object) -> bool:
+    """True only for a short, unheaded opening that narrates model work."""
+    text = str(paragraph or "").strip()
+    if not text or len(text) > _PROCESS_PREAMBLE_MAX_CHARS:
+        return False
+    if _MD_HEADING_RE.match(_first_nonempty_line(text)):
+        return False
+    if _split_at_heading(text)[1]:
+        return False
+    return bool(
+        _EN_PROCESS_PREAMBLE_RE.search(text) or _ZH_PROCESS_PREAMBLE_RE.search(text)
+    )
+
+
+def public_artifact_has_body(value: object) -> bool:
+    """First non-empty line must be a heading or non-process body paragraph."""
+    text = _lstrip_framing(str(value or "").strip())
+    if not text:
+        return False
+    first_line = _first_nonempty_line(text)
+    if not first_line or _THEMATIC_BREAK_RE.match(first_line):
+        return False
+    if _MD_HEADING_RE.match(first_line):
+        return True
+    first_para = re.split(r"\n\s*\n", text, maxsplit=1)[0]
+    return not is_leading_process_preamble(first_para)
+
+
+def strip_leading_process_preamble(value: object) -> str:
+    """Drop at most two leading process paragraphs; leave the rest byte-stable.
+
+    Blank lines and thematic breaks are framing and do not count toward the
+    two-paragraph cap. A heading inside a paragraph stops the scan and keeps
+    that heading onward. Callers must treat an empty return as unqualified.
+    """
+    original = str(value or "").replace("\r\n", "\n").strip()
+    if not original:
+        return ""
+
+    paragraphs = re.split(r"\n\s*\n", original)
+    index = 0
+    removed = 0
+    while index < len(paragraphs) and removed < _PROCESS_PREAMBLE_MAX_PARAS:
+        paragraph = paragraphs[index].strip()
+        if not paragraph or _is_thematic_break_paragraph(paragraph):
+            index += 1
+            continue
+        leading, headed = _split_at_heading(paragraph)
+        if headed:
+            if leading and is_leading_process_preamble(leading):
+                remaining = "\n\n".join([headed, *paragraphs[index + 1 :]]).strip()
+                return _lstrip_framing(remaining)
+            break
+        if not is_leading_process_preamble(paragraph):
+            break
+        index += 1
+        removed += 1
+
+    remaining = "\n\n".join(paragraphs[index:]).strip()
+    return _lstrip_framing(remaining)
+
+
+def prepare_public_artifact_text(value: object) -> str:
+    """Publish pipeline: strip leading process narration, then require a body.
+
+    Empty means the remainder is unqualified. Callers must fall back instead of
+    emitting an empty artifact. Fail-open here is "return empty, do not raise".
+    """
+    cleaned = strip_leading_process_preamble(value)
+    if not public_artifact_has_body(cleaned):
+        return ""
+    return cleaned

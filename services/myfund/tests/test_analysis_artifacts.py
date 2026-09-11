@@ -88,6 +88,33 @@ class AnalysisArtifactsTests(unittest.TestCase):
         )
         self.assertNotEqual(first["html_rel"], second["html_rel"])
 
+    def test_generate_analysis_artifacts_strips_process_preamble(self):
+        config.ARTIFACTS_ROOT = Path(_artifacts)
+        question = "黄金趋势动量分析"
+        answer = (
+            "I have everything needed. Writing the report now.\n\n"
+            "# 黄金趋势动量分析\n\n"
+            "趋势信号支持持有，溢价偏高不宜追高。\n"
+        )
+        result = generate_analysis_artifacts(9, 21, question, answer)
+        md_path = Path(_artifacts, "9", "artifacts", result["md_rel"])
+        md = md_path.read_text(encoding="utf-8")
+        first_line = next(line for line in md.splitlines() if line.strip())
+        self.assertTrue(first_line.startswith("#"))
+        self.assertNotIn("I have everything needed", md)
+        self.assertNotIn("Writing the report now", md)
+        self.assertIn("趋势信号支持持有", md)
+
+    def test_generate_analysis_artifacts_rejects_process_only_body(self):
+        config.ARTIFACTS_ROOT = Path(_artifacts)
+        with self.assertRaisesRegex(ValueError, "publishable body"):
+            generate_analysis_artifacts(
+                9,
+                22,
+                "黄金趋势动量分析",
+                "Let me write the final report.",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
