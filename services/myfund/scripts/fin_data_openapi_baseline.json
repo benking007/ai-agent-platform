@@ -1654,6 +1654,38 @@
         "composite"
       ]
     },
+    "/api/v1/composite/gold-factors": {
+      "description": "黄金六因子：进场信号 / 聪明钱 / 拥挤度 / 定价锚 / 溢价率 / 金银比。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "交易日 YYYYMMDD；默认最新有数据日",
+          "in": "query",
+          "name": "date",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "因子 key，如 gold_etf_entry",
+          "in": "query",
+          "name": "factor",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
+        "fields": [],
+        "shape": "json",
+        "source": "fin-data OpenAPI（通用回退）"
+      },
+      "summary": "Gold Factors",
+      "tags": [
+        "composite"
+      ]
+    },
     "/api/v1/composite/gold-market-extra": {
       "description": "贵金属看板二期增强：ETF 持仓 + DXY + 上期所仓单（逐字段降级）。",
       "methods": [
@@ -4234,20 +4266,20 @@
       "tags": []
     },
     "/api/v1/realtime/conditions": {
-      "description": "实时条件选股（第三方行情转发）。上游 IO 走独立 _REALTIME_POOL。",
+      "description": "条件选股；专用 4 worker、零等待队列，满载返回可重试的 503。 realtime 仅在 Asia/Shanghai 的 morning / afternoon 时段为 true； trading_session / session_note 按每次返回时刻计算，交易日按工作日近似。 09:25–09:30 归 pre_open（集合竞价结束，等待开盘）。 fetched_at 是抓取时间；上游未提供行情时间，data_time 为 null，无法确认陈旧度。 source=realtime_market 是兼容的来源标识，实时性请以 realtime 为准。",
       "methods": [
         "get"
       ],
       "parameters_normalized": [
         {
-          "description": "预设策略 ID（如 box_breakout/laoya_head 等），优先于 q 使用。",
+          "description": "预设策略 ID（如 box_breakout/laoya_head 等），优先于 q 使用；未知 strategy 返回 400，即使提供 q 也不回退。",
           "in": "query",
           "name": "strategy",
           "required": false,
           "type": "string"
         },
         {
-          "description": "自由文本条件，当 strategy 未提供或未匹配成功时使用。",
+          "description": "自由文本条件，当 strategy 未提供或为空时使用；未知 strategy 返回 400，不回退 q。",
           "in": "query",
           "name": "q",
           "required": false,
@@ -4268,6 +4300,14 @@
           "name": "add_index",
           "required": false,
           "type": "integer"
+        },
+        {
+          "default": false,
+          "description": "启用时返回 upstream_raw 原始上游载荷。",
+          "in": "query",
+          "name": "debug",
+          "required": false,
+          "type": "boolean"
         }
       ],
       "response": {
