@@ -1695,7 +1695,7 @@ html[data-theme='dark'] .logo-domain {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  scrollbar-gutter: stable;
+  scrollbar-gutter: stable both-edges;
   width: 100%;
 }
 
@@ -1704,7 +1704,7 @@ html[data-theme='dark'] .logo-domain {
   max-width: var(--chat-messages-max-width);
   min-height: 100%;
   margin: 0 auto;
-  padding: 8px 40px 20px;
+  padding: 8px 32px 20px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -1721,9 +1721,7 @@ html[data-theme='dark'] .logo-domain {
 
 .msg-user {
   align-self: stretch;
-  max-width: calc(100% + 16px);
-  margin-left: -8px;
-  margin-right: -8px;
+  max-width: 100%;
 }
 
 .msg-user.is-current {
@@ -3112,7 +3110,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
     scrollbar-gutter: auto;
   }
   .chat-messages-content {
-    padding: 8px 20px 14px;
+    padding: 8px 12px 14px;
     gap: 16px;
   }
   .msg-user-card-content {

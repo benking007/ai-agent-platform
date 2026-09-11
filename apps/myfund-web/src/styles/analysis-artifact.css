@@ -1,6 +1,6 @@
 .analysis-artifact-card {
-  width: min(calc(100% + 16px), 876px);
-  margin: 14px -8px 0;
+  width: min(100%, 860px);
+  margin-top: 14px;
   overflow: hidden;
   background: var(--card-bg);
   border: 1px solid var(--border);

@@ -185,11 +185,13 @@ describe('analysis artifact card horizontal alignment', () => {
   const mobile = extractAtMediaBlock(artifactCss, mobileQuery);
   const desktop = artifactCss.slice(0, artifactCss.indexOf(`@media ${mobileQuery}`));
 
-  it('expands the card 8px outward to align with the composer', () => {
+  it('keeps the card on the same track as the composer without outward expansion', () => {
     const cards = declarationBlocks(desktop, '.analysis-artifact-card');
     assert.ok(cards.length >= 1, 'card rule should exist');
-    assert.match(cards.join('\n'), /width:\s*min\(calc\(100% \+ 16px\),\s*876px\)/);
-    assert.match(cards.join('\n'), /margin:\s*14px -8px 0/);
+    assert.match(cards.join('\n'), /width:\s*min\(100%,\s*860px\)/);
+    assert.match(cards.join('\n'), /margin-top:\s*14px/);
+    assert.doesNotMatch(cards.join('\n'), /margin:\s*14px -8px 0/);
+    assert.doesNotMatch(cards.join('\n'), /-8px/);
   });
 
   it('unifies mobile preview padding with the card head horizontal inset', () => {

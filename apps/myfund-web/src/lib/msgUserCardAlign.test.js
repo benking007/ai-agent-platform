@@ -26,19 +26,19 @@ function decls(cssText, wantedSelector, prop) {
 }
 
 describe('user message card aligns with composer', () => {
-  it('expands .msg-user by 8px on each side without changing card or column padding', () => {
+  it('lets .msg-user stretch naturally without negative horizontal margins', () => {
     const userBlocks = declarationBlocks(components, '.msg-user');
     assert.ok(userBlocks.length >= 1, '.msg-user rule should exist');
-    assert.match(userBlocks[0], /max-width:\s*calc\(100% \+ 16px\)/);
-    assert.match(userBlocks[0], /margin-left:\s*-8px/);
-    assert.match(userBlocks[0], /margin-right:\s*-8px/);
-    assert.doesNotMatch(userBlocks[0], /max-width:\s*100%/);
+    assert.match(userBlocks[0], /max-width:\s*100%/);
+    assert.doesNotMatch(userBlocks[0], /margin-left:\s*-8px/);
+    assert.doesNotMatch(userBlocks[0], /margin-right:\s*-8px/);
+    assert.doesNotMatch(userBlocks[0], /max-width:\s*calc\(100% \+ 16px\)/);
 
     const cardPaddings = decls(components, '.msg-user-card-content', 'padding');
     assert.ok(cardPaddings.includes('13px 16px'));
 
     const contentPaddings = decls(components, '.chat-messages-content', 'padding');
-    assert.ok(contentPaddings.includes('8px 40px 20px'));
-    assert.ok(contentPaddings.includes('8px 20px 14px'));
+    assert.ok(contentPaddings.includes('8px 32px 20px'));
+    assert.ok(contentPaddings.includes('8px 12px 14px'));
   });
 });

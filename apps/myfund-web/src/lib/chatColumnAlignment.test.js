@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { describe, it } from 'node:test';
+
+const components = readFileSync(new URL('../styles/components.css', import.meta.url), 'utf8');
+const prose = readFileSync(new URL('../styles/prose.css', import.meta.url), 'utf8');
+const artifactCss = readFileSync(new URL('../styles/analysis-artifact.css', import.meta.url), 'utf8');
+
+function extractAtMediaBlock(cssText, query) {
+  const marker = `@media ${query}`;
+  const idx = cssText.indexOf(marker);
+  if (idx < 0) return '';
+  const open = cssText.indexOf('{', idx);
+  let depth = 0;
+  for (let i = open; i < cssText.length; i += 1) {
+    if (cssText[i] === '{') depth += 1;
+    else if (cssText[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return cssText.slice(open + 1, i);
+    }
+  }
+  return '';
+}
+
+function declarationBlocks(cssText, wantedSelector) {
+  const blocks = [];
+  const re = /([^{}]+)\{([^{}]+)\}/g;
+  let match;
+  while ((match = re.exec(cssText))) {
+    const selectors = match[1]
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .split(',')
+      .map((s) => s.trim().replace(/\s+/g, ' '))
+      .filter(Boolean);
+    if (selectors.includes(wantedSelector)) blocks.push(match[2]);
+  }
+  return blocks;
+}
+
+function decls(cssText, wantedSelector, prop) {
+  return declarationBlocks(cssText, wantedSelector)
+    .map((block) => block.match(new RegExp(`${prop.replace(/[-]/g, '\\-')}:\\s*([^;]+);`))?.[1]?.trim())
+    .filter(Boolean);
+}
+
+function horizontalPadding(value) {
+  const parts = value.split(/\s+/);
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2 || parts.length === 3) return parts[1];
+  return parts[1];
+}
+
+describe('chat column alignment contract', () => {
+  const mobileQuery = '(max-width: 767px)';
+  const desktop = components.slice(0, components.indexOf(`@media ${mobileQuery}`));
+  const mobile = extractAtMediaBlock(components, mobileQuery);
+
+  it('keeps .chat-messages-content horizontal padding aligned with .chat-composer', () => {
+    const contentDesktop = decls(desktop, '.chat-messages-content', 'padding');
+    const contentMobile = decls(mobile, '.chat-messages-content', 'padding');
+    const composerDesktop = decls(desktop, '.chat-composer', 'padding');
+    const composerMobile = decls(mobile, '.chat-composer', 'padding');
+
+    assert.ok(contentDesktop.includes('8px 32px 20px'));
+    assert.ok(contentMobile.includes('8px 12px 14px'));
+    assert.ok(composerDesktop.includes('8px 32px 28px'));
+    assert.ok(composerMobile.includes('8px 12px 16px'));
+    assert.equal(horizontalPadding(contentDesktop[0]), horizontalPadding(composerDesktop[0]));
+    assert.equal(horizontalPadding(contentMobile[0]), horizontalPadding(composerMobile[0]));
+  });
+
+  it('narrows chat body copy by 5px on each side', () => {
+    const bodyBlocks = [
+      ...declarationBlocks(prose, '.msg-body'),
+      ...declarationBlocks(prose, '.msg-body.markdown-body'),
+    ];
+    assert.ok(bodyBlocks.length >= 1, '.msg-body padding rule should exist');
+    const joined = bodyBlocks.join('\n');
+    assert.match(joined, /padding-left:\s*5px/);
+    assert.match(joined, /padding-right:\s*5px/);
+  });
+
+  it('reserves both scrollbar gutters on .chat-messages', () => {
+    const blocks = declarationBlocks(desktop, '.chat-messages');
+    assert.ok(blocks.length >= 1, '.chat-messages rule should exist');
+    assert.match(blocks[0], /scrollbar-gutter:\s*stable both-edges/);
+  });
+
+  it('keeps artifact cards on the composer track without negative margins', () => {
+    const cards = declarationBlocks(artifactCss, '.analysis-artifact-card');
+    assert.ok(cards.length >= 1, '.analysis-artifact-card rule should exist');
+    assert.match(cards.join('\n'), /width:\s*min\(100%,\s*860px\)/);
+    assert.doesNotMatch(cards.join('\n'), /margin-left:\s*-8px/);
+    assert.doesNotMatch(cards.join('\n'), /margin-right:\s*-8px/);
+    assert.doesNotMatch(cards.join('\n'), /margin:\s*[^;]*-8px/);
+  });
+});
