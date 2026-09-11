@@ -84,7 +84,7 @@ describe('firstArtifactMessageKey', () => {
 });
 
 describe('collapsed card lazy rendering', () => {
-  it('gates md/html fetches behind open and keeps the first card expanded', () => {
+  it('gates md/html fetches behind open and keeps every card collapsed by default', () => {
     const src = readFileSync(new URL('../components/ChatStream.jsx', import.meta.url), 'utf8');
 
     // open 状态由 defaultExpanded 初始化，默认收起
@@ -103,9 +103,10 @@ describe('collapsed card lazy rendering', () => {
     assert.match(src, /if \(!open \|\| !mdPath \|\| mdPath === loadedMdPathRef\.current\) return undefined;/);
     assert.match(src, /if \(!open \|\| !htmlPath \|\| htmlPath === loadedHtmlPathRef\.current\) return undefined;/);
 
-    // 渲染处按第一条产物消息的身份计算 defaultExpanded
-    assert.match(src, /const firstArtifactKey = firstArtifactMessageKey\(messages\);/);
-    assert.match(src, /defaultExpanded=\{artifactMessageKey\(m, i\) === firstArtifactKey\}/);
+    // 渲染处一律不传 defaultExpanded，走组件默认 false
+    assert.doesNotMatch(src, /defaultExpanded=\{artifactMessageKey/);
+    assert.match(src, /<AnalysisArtifactCard artifact=\{artifact\} \/>/);
+    assert.doesNotMatch(src, /firstArtifactKey/);
   });
 
   it('exposes the zh/en labels for the toggle', () => {

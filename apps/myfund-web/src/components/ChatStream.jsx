@@ -36,9 +36,7 @@ import {
   isUserMessageOverflowing,
 } from '../lib/chatStreamLayout.js';
 import {
-  artifactMessageKey,
   extractArtifactMeta,
-  firstArtifactMessageKey,
 } from '../lib/artifactCard.js';
 import { mergeSpecialistEvents, toolStepState } from '../lib/subagentLive.js';
 import {
@@ -1220,7 +1218,6 @@ export default function ChatStream({
   const [currentTurnPinned, setCurrentTurnPinned] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const currentUserIndex = getCurrentUserMessageIndex(messages);
-  const firstArtifactKey = firstArtifactMessageKey(messages);
 
   const updateAutoFollow = useCallback((list) => {
     if (!list) return;
@@ -1396,7 +1393,7 @@ export default function ChatStream({
                 {(() => {
                   const artifact = extractArtifactMeta(m);
                   return artifact
-                    ? <AnalysisArtifactCard artifact={artifact} defaultExpanded={artifactMessageKey(m, i) === firstArtifactKey} />
+                    ? <AnalysisArtifactCard artifact={artifact} />
                     : null;
                 })()}
               </div>
