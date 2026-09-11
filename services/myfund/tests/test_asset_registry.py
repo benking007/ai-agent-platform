@@ -98,27 +98,32 @@ class AssetRegistryTests(unittest.TestCase):
         self.assertEqual(reference.output("query"), "007.ZX")
         self.assertEqual(registry.guide_files(), {"custom": "CUSTOM_GUIDE.md"})
 
-    def test_gsr_convergence_trigger_hits_dedicated_guide_not_generic_gold(self) -> None:
+    def test_gold_silver_analysis_trigger_hits_dedicated_guide_not_generic_gold(
+        self,
+    ) -> None:
         registry = get_asset_registry()
 
         self.assertEqual(
-            registry.guide_registration("gsr_convergence"),
+            registry.guide_registration("gold_silver_analysis"),
             {
-                "asset_type": "gsr_convergence",
+                "asset_type": "gold_silver_analysis",
                 "status": "guide",
                 "reason": "",
-                "file": "GOLD_GSR_CONVERGENCE_GUIDE.md",
+                "file": "GOLD_SILVER_ANALYSIS_GUIDE.md",
             },
         )
         self.assertEqual(
             registry.resolve_types("请评估对冲组合"),
-            ("gsr_convergence",),
+            ("gold_silver_analysis",),
         )
+        self.assertIn("gold_silver_analysis", registry.resolve_types("金银综合分析"))
+        self.assertIn("gold_silver_analysis", registry.resolve_types("金银分析"))
+        self.assertNotIn("gold_silver_analysis", registry.resolve_types("GSR"))
         self.assertEqual(registry.resolve_types("现在金价多少"), ("gold",))
         self.assertEqual(registry.resolve_types("金银比现在多少"), ("gold",))
 
         mixed = registry.resolve_types("金银比收敛对冲信号")
-        self.assertEqual(mixed[0], "gsr_convergence")
+        self.assertEqual(mixed[0], "gold_silver_analysis")
         self.assertIn("gold", mixed)
 
 

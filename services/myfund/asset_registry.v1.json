@@ -21,14 +21,18 @@
       }
     },
     {
-      "name": "gsr_convergence",
-      "label": "金银比收敛对冲",
+      "name": "gold_silver_analysis",
+      "label": "金银综合分析",
       "guide": {
         "status": "guide",
-        "file": "GOLD_GSR_CONVERGENCE_GUIDE.md"
+        "file": "GOLD_SILVER_ANALYSIS_GUIDE.md"
       },
       "recognition": {
         "keywords": [
+          "金银综合分析",
+          "金银分析",
+          "金银综合",
+          "金银研判",
           "金银比收敛",
           "金银比对冲信号",
           "金银比对冲",
@@ -40,8 +44,7 @@
           "对冲组合",
           "做空黄金",
           "做多白银",
-          "白银对冲",
-          "GSR"
+          "白银对冲"
         ],
         "patterns": []
       }

@@ -1,4 +1,4 @@
-"""GSR-Convergence Hedge guide registration and report-contract tests."""
+"""Gold-silver analysis guide registration and report-contract tests."""
 
 from __future__ import annotations
 
@@ -9,17 +9,18 @@ from app.asset_registry import AssetRegistry, get_asset_registry
 from app.guides_files import GUIDES_DIR, guide_report_contract, guide_report_modules
 
 ROOT = Path(__file__).resolve().parents[1]
-GUIDE_FILE = "GOLD_GSR_CONVERGENCE_GUIDE.md"
-GUIDE_TYPE = "gsr_convergence"
+GUIDE_FILE = "GOLD_SILVER_ANALYSIS_GUIDE.md"
+GUIDE_TYPE = "gold_silver_analysis"
 EXPECTED_MODULES = (
     ("A", "因子快照"),
     ("B", "结论"),
     ("C", "操作框架"),
     ("D", "风险提示"),
+    ("E", "近 7 日消息面与数据面"),
 )
 
 
-class GsrConvergenceGuideTests(unittest.TestCase):
+class GoldSilverAnalysisGuideTests(unittest.TestCase):
     def test_registry_schema_accepts_the_new_asset_type(self) -> None:
         registry = AssetRegistry.from_path(ROOT / "asset_registry.v1.json")
 
@@ -36,7 +37,7 @@ class GsrConvergenceGuideTests(unittest.TestCase):
     def test_guide_file_declares_fetch_list_and_placeholder_examples(self) -> None:
         text = (GUIDES_DIR / GUIDE_FILE).read_text(encoding="utf-8")
 
-        self.assertIn("金银比收敛对冲信号", text)
+        self.assertIn("金银综合分析", text)
         self.assertIn("/api/v1/composite/gold-factors", text)
         self.assertIn("/api/v1/composite/silver-factors", text)
         self.assertIn("gold_gsr", text)
@@ -45,12 +46,19 @@ class GsrConvergenceGuideTests(unittest.TestCase):
         self.assertIn("readiness", text)
         self.assertIn("read_guide", text)
         self.assertIn("【金银比收敛信号】", text)
+        self.assertIn("`news`", text)
+        self.assertIn("/api/v1/composite/macro-overview", text)
+        self.assertIn("/api/v1/composite/macro-indicators", text)
+        self.assertIn("/api/v1/composite/macro-freshness", text)
+        self.assertIn("/api/v1/composite/gold-news-sentiment", text)
+        self.assertIn("data_index_search", text)
+        self.assertIn("近 7 日消息面与数据面", text)
         self.assertIn("___", text)
         self.assertIn("结构示意", text)
         self.assertNotIn("68.2094", text)
         self.assertNotIn("0.3203", text)
 
-    def test_report_contract_parses_four_output_modules(self) -> None:
+    def test_report_contract_parses_five_output_modules(self) -> None:
         contract = guide_report_contract(GUIDE_TYPE)
 
         self.assertEqual(contract["status"], "guide")
@@ -61,7 +69,10 @@ class GsrConvergenceGuideTests(unittest.TestCase):
             list(EXPECTED_MODULES),
         )
         self.assertEqual(
-            [(item["module_id"], item["title"]) for item in guide_report_modules(GUIDE_TYPE)],
+            [
+                (item["module_id"], item["title"])
+                for item in guide_report_modules(GUIDE_TYPE)
+            ],
             list(EXPECTED_MODULES),
         )
         self.assertTrue(all(item["required"] for item in modules))
@@ -69,10 +80,14 @@ class GsrConvergenceGuideTests(unittest.TestCase):
     def test_trigger_request_resolves_to_this_guide(self) -> None:
         registry = get_asset_registry()
         cases = (
+            "金银综合分析",
+            "金银分析",
             "请评估对冲组合",
             "收敛对冲信号今天触发了吗",
             "看一下白银对冲怎么做",
             "金银比收敛现在能否建仓",
+            "GSR收敛现在怎样",
+            "GSR-Convergence",
         )
         for request in cases:
             with self.subTest(request=request):
@@ -82,6 +97,12 @@ class GsrConvergenceGuideTests(unittest.TestCase):
                     registry.guide_registration(GUIDE_TYPE)["file"], GUIDE_FILE
                 )
                 self.assertEqual(guide_report_contract(GUIDE_TYPE)["status"], "guide")
+
+    def test_bare_gsr_does_not_steal_from_stock_ticker_rule(self) -> None:
+        registry = get_asset_registry()
+        types = registry.resolve_types("GSR")
+        self.assertNotIn(GUIDE_TYPE, types)
+        self.assertEqual(registry.resolve_types("金银比现在多少"), ("gold",))
 
 
 if __name__ == "__main__":
