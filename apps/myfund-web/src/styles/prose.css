@@ -37,9 +37,9 @@
   font-weight: 700;
   color: var(--text-strong);
 }
-.markdown-body h1 { font-size: 24px; line-height: 34px; margin: 32px 0 16px; }
-.markdown-body h2 { font-size: 22px; line-height: 32px; margin: 32px 0 16px; }
-.markdown-body h3 { font-size: 20px; line-height: 30px; margin: 32px 0 16px; }
+.markdown-body h1 { font-size: 22px; line-height: 32px; margin: 32px 0 16px; }
+.markdown-body h2 { font-size: 20px; line-height: 30px; margin: 32px 0 16px; }
+.markdown-body h3 { font-size: 18px; line-height: 28px; margin: 32px 0 16px; }
 
 .markdown-body h4,
 .markdown-body h5,
@@ -133,7 +133,7 @@
   margin: 32px 0;
 }
 
-/* 表格：正文 15px/25px，表头 500，单元格 10px 16px，首末列去边距 */
+/* 表格：正文 15px/25px；几何回退改动前 */
 .markdown-body table {
   border-collapse: collapse;
   margin: 16px 0;
@@ -146,23 +146,10 @@
 }
 .markdown-body th,
 .markdown-body td {
-  padding: 10px 16px;
+  border: 1px solid var(--border);
+  padding: 6px 10px;
   text-align: left;
-  min-width: 100px;
-  max-width: min(30vw, 320px);
-  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
 }
-.markdown-body th {
-  font-weight: 500;
-  font-size: 15px;
-  line-height: 25px;
-  background: var(--sidebar);
-  color: var(--text-main);
-}
-.markdown-body td { color: var(--text-main); }
-.markdown-body th:first-child,
-.markdown-body td:first-child { padding-left: 0; }
-.markdown-body th:last-child,
-.markdown-body td:last-child { padding-right: 0; }
 
 .markdown-body img { max-width: 100%; height: auto; }

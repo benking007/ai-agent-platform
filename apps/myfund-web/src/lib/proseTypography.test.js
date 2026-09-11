@@ -34,13 +34,13 @@ describe('prose typography — DeepSeek spec', () => {
     assert.equal(lastDecl(prose, '.markdown-body', 'font-weight'), '400');
   });
 
-  it('uses heading scale 24 / 22 / 20 / 16 / 14 with matching line-heights', () => {
-    assert.equal(lastDecl(prose, '.markdown-body h1', 'font-size'), '24px');
-    assert.equal(lastDecl(prose, '.markdown-body h1', 'line-height'), '34px');
-    assert.equal(lastDecl(prose, '.markdown-body h2', 'font-size'), '22px');
-    assert.equal(lastDecl(prose, '.markdown-body h2', 'line-height'), '32px');
-    assert.equal(lastDecl(prose, '.markdown-body h3', 'font-size'), '20px');
-    assert.equal(lastDecl(prose, '.markdown-body h3', 'line-height'), '30px');
+  it('uses heading scale 22 / 20 / 18 / 16 / 14 with matching line-heights', () => {
+    assert.equal(lastDecl(prose, '.markdown-body h1', 'font-size'), '22px');
+    assert.equal(lastDecl(prose, '.markdown-body h1', 'line-height'), '32px');
+    assert.equal(lastDecl(prose, '.markdown-body h2', 'font-size'), '20px');
+    assert.equal(lastDecl(prose, '.markdown-body h2', 'line-height'), '30px');
+    assert.equal(lastDecl(prose, '.markdown-body h3', 'font-size'), '18px');
+    assert.equal(lastDecl(prose, '.markdown-body h3', 'line-height'), '28px');
     assert.equal(lastDecl(prose, '.markdown-body h4', 'font-size'), '16px');
     assert.equal(lastDecl(prose, '.markdown-body h4', 'line-height'), '28px');
     assert.equal(lastDecl(prose, '.markdown-body h5', 'font-size'), '14px');
@@ -82,11 +82,11 @@ describe('prose typography — DeepSeek spec', () => {
     assert.equal(lastDecl(prose, '.markdown-body blockquote', 'border-left'), '2px solid var(--border)');
   });
 
-  it('sets table body to 15px / 25px with 10px 16px cell padding', () => {
+  it('sets table body to 15px / 25px without cell width caps', () => {
     assert.equal(lastDecl(prose, '.markdown-body table', 'font-size'), '15px');
     assert.equal(lastDecl(prose, '.markdown-body table', 'line-height'), '25px');
-    assert.equal(lastDecl(prose, '.markdown-body th', 'padding'), '10px 16px');
-    assert.equal(lastDecl(prose, '.markdown-body td', 'padding'), '10px 16px');
+    assert.ok(!prose.includes('min-width: 100px'), 'prose.css must not cap table cells with min-width: 100px');
+    assert.ok(!prose.includes('max-width: min(30vw'), 'prose.css must not cap table cells with max-width: min(30vw');
   });
 
   it('prefixes --font-family with Inter and avoids web font / network imports', () => {

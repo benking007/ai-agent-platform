@@ -39,10 +39,10 @@ describe('chat stream markdown typography', () => {
     assert.equal(lastDecl(prose, '.markdown-body', 'line-height'), '28px');
   });
 
-  it('applies the DeepSeek heading scale 24 / 22 / 20 / 16 / 14', () => {
-    assert.equal(lastDecl(prose, '.markdown-body h1', 'font-size'), '24px');
-    assert.equal(lastDecl(prose, '.markdown-body h2', 'font-size'), '22px');
-    assert.equal(lastDecl(prose, '.markdown-body h3', 'font-size'), '20px');
+  it('applies the DeepSeek heading scale 22 / 20 / 18 / 16 / 14', () => {
+    assert.equal(lastDecl(prose, '.markdown-body h1', 'font-size'), '22px');
+    assert.equal(lastDecl(prose, '.markdown-body h2', 'font-size'), '20px');
+    assert.equal(lastDecl(prose, '.markdown-body h3', 'font-size'), '18px');
     assert.equal(lastDecl(prose, '.markdown-body h4', 'font-size'), '16px');
     assert.equal(lastDecl(prose, '.markdown-body h5', 'font-size'), '14px');
     assert.equal(lastDecl(prose, '.markdown-body h6', 'font-size'), '14px');
