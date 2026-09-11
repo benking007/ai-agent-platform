@@ -103,27 +103,17 @@ describe('chat column alignment contract', () => {
     assert.match(joined, /background:\s*transparent/);
   });
 
-  it('paints a full-bleed frosted slab on .chat-composer::before', () => {
-    const blocks = declarationBlocks(desktop, '.chat-composer::before');
-    assert.ok(blocks.length >= 1, '.chat-composer::before rule should exist');
-    const joined = blocks.join('\n');
-    assert.match(joined, /width:\s*100vw/);
-    assert.match(joined, /color-mix\(in srgb, var\(--card-bg\) 30%, transparent\)/);
-    assert.match(joined, /pointer-events:\s*none/);
-    assert.match(joined, /-webkit-backdrop-filter:\s*blur\(10px\) saturate\(160%\)/);
-    assert.match(joined, /(?<!-webkit-)backdrop-filter:\s*blur\(10px\) saturate\(160%\)/);
-  });
-
-  it('makes the docked command bar a translucent frosted card', () => {
+  it('输入卡 30% 毛玻璃', () => {
     const blocks = declarationBlocks(desktop, '.command-bar-dock');
     assert.ok(blocks.length >= 1, '.command-bar-dock rule should exist');
     const joined = blocks.join('\n');
-    assert.match(joined, /color-mix\(in srgb, var\(--card-bg\) 62%, transparent\)/);
+    assert.match(joined, /color-mix\(in srgb, var\(--card-bg\) 30%, transparent\)/);
     assert.match(joined, /-webkit-backdrop-filter:\s*blur\(10px\) saturate\(160%\)/);
     assert.match(joined, /(?<!-webkit-)backdrop-filter:\s*blur\(10px\) saturate\(160%\)/);
   });
 
-  it('does not introduce an upward fade via .chat-composer::after', () => {
+  it('does not reintroduce a composer frost slab via ::before or ::after', () => {
+    assert.doesNotMatch(components, /\.chat-composer::before/);
     assert.doesNotMatch(components, /\.chat-composer::after/);
   });
 

@@ -599,7 +599,7 @@ html[data-theme='dark'] .logo-domain {
   min-height: 0;
   padding: 0;
   border-radius: 22px;
-  background: color-mix(in srgb, var(--card-bg) 62%, transparent);
+  background: color-mix(in srgb, var(--card-bg) 30%, transparent);
   -webkit-backdrop-filter: blur(10px) saturate(160%);
   backdrop-filter: blur(10px) saturate(160%);
   border: 1px solid var(--border);
@@ -1165,21 +1165,6 @@ html[data-theme='dark'] .logo-domain {
   margin: 0 auto;
   padding: 8px 32px 28px;
   background: transparent;
-}
-
-.chat-composer::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: 100vw;
-  transform: translateX(-50%);
-  z-index: -1;
-  pointer-events: none;
-  background: color-mix(in srgb, var(--card-bg) 30%, transparent);
-  -webkit-backdrop-filter: blur(10px) saturate(160%);
-  backdrop-filter: blur(10px) saturate(160%);
 }
 
 .chat-at-command-menu {
