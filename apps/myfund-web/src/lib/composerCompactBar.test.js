@@ -11,8 +11,9 @@ describe('composer compact bar contract', () => {
     assert.match(commandBar, /const hasComposerContent = Boolean\(plain\.trim\(\)\) \|\| attachments\.length > 0/);
     assert.match(
       commandBar,
-      /const compact = variant === 'dock' && !isFocused && !hasComposerContent && !overlayOpen/,
+      /const shouldCompact = variant === 'dock' && !isFocused && !hasComposerContent && !overlayOpen/,
     );
+    assert.match(commandBar, /const compact = variant === 'dock' && delayedCompact/);
     assert.match(commandBar, /variant === 'dock'/);
     assert.match(commandBar, /!isFocused/);
     assert.match(commandBar, /!hasComposerContent/);
@@ -38,5 +39,25 @@ describe('composer compact bar contract', () => {
       styles,
       /\.command-bar-dock\.command-bar-compact \.command-bar-input,\s*\n\s*\.command-bar-dock\.command-bar-compact \.prompt-editor\s*\{[\s\S]*?max-height:\s*28px;/,
     );
+  });
+
+  it('delays collapse by 2500ms and expands immediately', () => {
+    assert.match(commandBar, /2500/);
+    assert.match(commandBar, /setTimeout/);
+    assert.match(commandBar, /clearTimeout/);
+    assert.match(
+      commandBar,
+      /if\s*\(\s*!shouldCompact\s*\)\s*\{\s*setDelayedCompact\(false\);[\s\S]*?return/,
+    );
+    assert.match(commandBar, /const \[delayedCompact, setDelayedCompact\] = useState\(true\)/);
+  });
+
+  it('hides the more button and animates compact dock height', () => {
+    assert.match(
+      styles,
+      /\.command-bar-dock\.command-bar-compact \.command-bar-more-wrap\s*\{[\s\S]*?display:\s*none;/,
+    );
+    assert.match(styles, /transition:[^;]*260ms/);
+    assert.match(styles, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?transition:\s*none/);
   });
 });

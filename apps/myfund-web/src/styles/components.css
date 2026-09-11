@@ -595,6 +595,9 @@ html[data-theme='dark'] .logo-domain {
 }
 
 .command-bar-dock {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  grid-template-rows: auto 1fr;
   height: auto;
   min-height: 0;
   padding: 0;
@@ -604,6 +607,49 @@ html[data-theme='dark'] .logo-domain {
   backdrop-filter: blur(10px) saturate(160%);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
+  transition: grid-template-rows 260ms cubic-bezier(.2, .8, .2, 1), min-height 260ms cubic-bezier(.2, .8, .2, 1), padding 260ms cubic-bezier(.2, .8, .2, 1);
+}
+
+.command-bar-dock .command-bar-input-row {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+
+.command-bar-dock .command-bar-actions {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.command-bar-actions-slot {
+  display: none;
+}
+
+.command-bar-dock .command-bar-actions-slot {
+  display: grid;
+  grid-template-rows: 1fr;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-height: 0;
+  pointer-events: none;
+  visibility: hidden;
+  z-index: 0;
+  transition: grid-template-rows 260ms cubic-bezier(.2, .8, .2, 1);
+}
+
+.command-bar-dock .command-bar-actions-slot-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.command-bar-dock .command-bar-actions-slot-inner::after {
+  content: "";
+  display: block;
+  height: 52px;
+}
+
+.command-bar-dock .command-bar-input,
+.command-bar-dock .prompt-editor {
+  transition: min-height 260ms cubic-bezier(.2, .8, .2, 1), max-height 260ms cubic-bezier(.2, .8, .2, 1), padding 260ms cubic-bezier(.2, .8, .2, 1);
 }
 
 .command-bar-dock.command-bar-compact {
@@ -611,16 +657,27 @@ html[data-theme='dark'] .logo-domain {
   align-items: center;
   min-height: 48px;
   padding: 6px 0;
+  grid-template-rows: auto 0fr;
+}
+
+.command-bar-dock.command-bar-compact .command-bar-actions-slot {
+  grid-template-rows: 0fr;
 }
 
 .command-bar-dock.command-bar-compact .command-bar-actions {
   display: contents;
 }
 
+.command-bar-dock.command-bar-compact .command-bar-more-wrap {
+  display: none;
+}
+
 .command-bar-dock.command-bar-compact .command-bar-actions-leading {
   order: 1;
   flex: 0 0 auto;
   padding-left: 12px;
+  grid-column: 1;
+  grid-row: 1;
 }
 
 .command-bar-dock.command-bar-compact .command-bar-input-row {
@@ -630,6 +687,8 @@ html[data-theme='dark'] .logo-domain {
   min-width: 0;
   align-items: center;
   padding: 0 8px;
+  grid-column: 2;
+  grid-row: 1;
 }
 
 .command-bar-dock.command-bar-compact .command-bar-actions-trailing {
@@ -637,6 +696,8 @@ html[data-theme='dark'] .logo-domain {
   flex: 0 0 auto;
   margin-left: 0;
   padding-right: 10px;
+  grid-column: 3;
+  grid-row: 1;
 }
 
 .command-bar-dock.command-bar-compact .command-bar-input,
@@ -653,6 +714,15 @@ html[data-theme='dark'] .logo-domain {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .command-bar-dock,
+  .command-bar-dock .command-bar-actions-slot,
+  .command-bar-dock .command-bar-input,
+  .command-bar-dock .prompt-editor {
+    transition: none;
+  }
 }
 
 .command-bar-input-row {

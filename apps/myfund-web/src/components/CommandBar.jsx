@@ -649,9 +649,22 @@ export default function CommandBar({
   const canSend = !disabled && !uploading && (plain.trim() || readyAtts.length);
   const showStop = Boolean(running && typeof onStop === 'function');
   const [isFocused, setIsFocused] = useState(false);
+  const [delayedCompact, setDelayedCompact] = useState(true);
   const hasComposerContent = Boolean(plain.trim()) || attachments.length > 0;
   const overlayOpen = Boolean(menuOpen || inputAriaExpanded);
-  const compact = variant === 'dock' && !isFocused && !hasComposerContent && !overlayOpen;
+  const shouldCompact = variant === 'dock' && !isFocused && !hasComposerContent && !overlayOpen;
+  const compact = variant === 'dock' && delayedCompact;
+
+  useEffect(() => {
+    if (!shouldCompact) {
+      setDelayedCompact(false);
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setDelayedCompact(true);
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [shouldCompact]);
 
   const handleComposerFocus = () => setIsFocused(true);
   const handleComposerBlur = (event) => {
@@ -744,6 +757,9 @@ export default function CommandBar({
             e.target.value = '';
           }}
         />
+        <div className="command-bar-actions-slot" aria-hidden="true">
+          <div className="command-bar-actions-slot-inner" />
+        </div>
         <div className="command-bar-input-row">
           {chipMode ? (
             <ChipEditor
