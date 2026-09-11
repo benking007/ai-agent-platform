@@ -1,0 +1,9 @@
+[
+  {
+    "factor_name": "silver_etf_flow",
+    "factor_type": "silver",
+    "factor_desc": "银ETF流量。SLV 5日累计 flow_usd（shares_nav_proxy），在 SLV 日历滚动后再 T-1；并给 250 日分位（当前值不入窗，min_periods=60）。分位>80 偏高、<20 偏低。吨数代理缺腿不填 0。伦敦银目标 5 日 IC=0.0511 t=3.42。市场级、无证券代码。由 fin-data /api/v1/composite/silver-factors 提供",
+    "enabled": true,
+    "serving": "fin-data"
+  }
+]

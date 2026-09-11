@@ -38,6 +38,7 @@ from . import gold_vol_index as _gold_vol_index
 from . import gold_miner_spread as _gold_miner
 from . import gold_spread as _gold_spread
 from . import gold_factors as _gold_factors
+from . import silver_factors as _silver_factors
 from . import metals_futures as _metals_futures
 from . import metals_etf_flow as _metals_etf_flow
 from . import metals_import_spread as _metals_import_spread
@@ -85,6 +86,7 @@ router.include_router(_fund.router)
 router.include_router(_fund_overlap.router)
 router.include_router(_gold_spread.router)
 router.include_router(_gold_factors.router)
+router.include_router(_silver_factors.router)
 router.include_router(_metals_futures.router)
 router.include_router(_metals_etf_flow.router)
 router.include_router(_metals_import_spread.router)
