@@ -27,11 +27,16 @@ ALL_TICKERS = ("GLD", "GLDM", "IAU", "SLV")
 METHOD_LABELS = {
     "tonnage_price_proxy": "吨数估值：Δ吨 × 金属美元价（估计，非官方现金流）",
     "shares_nav_proxy": "份额×NAV：Δ份额 × 单位净值（估计，非官方现金流）",
-    "bid_close_tax_inclusive": "含税进口成本：外盘 bid_close + 腾讯 USD/CNY",
+    "bid_close_tax_inclusive": (
+        "含税进口成本：外盘 bid_close × 汇率"
+        "（前瞻腾讯 USDCNY；历史缺项见 fx_pair=USDCNH）"
+    ),
 }
 ALIGNMENT_NOTE = (
     "同日异步报价：国内 SHFE 收盘、FXCM GMT 日线、腾讯晨间 USD/CNY "
     "只按名义日期对齐，不是同步可成交套利，也不能直接用于无前视回测。"
+    "历史缺 CNY 且有外盘价的行曾用离岸 USDCNH bid_close 一次性回填，"
+    "标注 fx_pair=USDCNH / cnh_proxy_for_cny；前瞻日更仍只写腾讯 CNY。"
 )
 
 

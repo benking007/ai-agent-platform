@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 from collections import defaultdict
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 
 TABLE_KEYS = {
     "metal_futures_daily": ("source", "ts_code", "trade_date"),
@@ -147,8 +149,18 @@ def should_exclude_from_sum(flags):
     return any(flag in DO_NOT_SUM_FLAGS for flag in parse_flags(flags))
 
 
+CNH_PROXY_FLAG = "cnh_proxy_for_cny"
+FX_PAIR_CNH = "USDCNH"
+FX_PAIR_CNY = "USDCNY"
+
+
 def import_cost(metal, usd_oz, usdcny):
-    """Dashboard-scenario tax-inclusive cost. Same formula as phase-1 samples."""
+    """Dashboard-scenario tax-inclusive cost. Same formula as phase-1 samples.
+
+    The third argument is the FX level used in the cost formula. Forward
+    collection passes Tencent USDCNY; the historical NULL-only backfill
+    may pass USDCNH bid_close as a labelled proxy (see spread_cnh_patch).
+    """
     if metal not in ("AU", "AG"):
         raise ValueError("metal must be AG or AU")
     if usd_oz is None or usdcny is None:
@@ -162,8 +174,68 @@ def import_cost(metal, usd_oz, usdcny):
     return usd_oz * usdcny / OZ_GRAMS + 2
 
 
+def load_usdcnh_map(path):
+    """Same-calendar-day USDCNH.FXCM bid_close from the gold_factors raw CSV.
+
+    Read-only. Does not write gold_factors. Dates without bid_close are omitted
+    (FXCM Fridays are often absent); callers leave those spread rows NULL.
+    """
+    rates = {}
+    with Path(path).open(encoding="utf-8") as handle:
+        for raw in csv.DictReader(handle):
+            day = as_day(raw.get("trade_date") or raw.get("date"))
+            bid = raw.get("bid_close")
+            if not day or bid in (None, ""):
+                continue
+            rates[day] = float(bid)
+    return rates
+
+
+def cnh_proxy_flags(existing_flags):
+    """Swap missing_usdcny for the CNH-proxy note; keep other flags."""
+    flags = [item for item in parse_flags(existing_flags) if item != "missing_usdcny"]
+    if CNH_PROXY_FLAG not in flags:
+        flags.append(CNH_PROXY_FLAG)
+    return flags
+
+
+def spread_cnh_patch(row, rate):
+    """NULL-only FX/cost patch using offshore CNH. None = skip (do not write).
+
+    Refuses rows that already have usdcny/cost/profit/profit_rate, or that
+    lack domestic/foreign prices, or that have no same-day CNH.
+    """
+    if any(
+        row.get(key) is not None for key in ("usdcny", "cost", "profit", "profit_rate")
+    ):
+        return None
+    if row.get("foreign_usd_oz") is None or row.get("domestic_price") is None:
+        return None
+    if rate is None:
+        return None
+    cost = import_cost(row["metal"], row["foreign_usd_oz"], rate)
+    if cost is None:
+        return None
+    domestic = float(row["domestic_price"])
+    profit = domestic - cost
+    profit_rate = profit / cost * 100 if cost else None
+    return {
+        "usdcny": float(rate),
+        "cost": cost,
+        "profit": profit,
+        "profit_rate": profit_rate,
+        "fx_pair": FX_PAIR_CNH,
+        "quality_flags": json.dumps(cnh_proxy_flags(row.get("quality_flags"))),
+    }
+
+
 def spread_rows(domestics, foreigns, cny_rates):
-    """One row per domestic AU/AG day. Missing FX/CNY stay NULL; never backfilled."""
+    """One row per domestic AU/AG day. Missing FX/CNY stay NULL; never backfilled.
+
+    Forward collector: Tencent USDCNY from cn_macro_monthly only. Do not
+    substitute USDCNH here. Historical CNH proxy is the separate idempotent
+    UPDATE in scripts/backfill_metal_import_spread_cnh.py.
+    """
     output = []
     for raw in domestics:
         metal = raw["metal"]
@@ -214,7 +286,7 @@ def spread_rows(domestics, foreigns, cny_rates):
             "domestic_at": raw.get("domestic_at"),
             "foreign_at": foreign.get("foreign_at"),
             "fx_at": fx_at,
-            "fx_pair": "USDCNY",
+            "fx_pair": FX_PAIR_CNY,  # forward path: Tencent USDCNY; never silent CNH
             "method": SPREAD_METHOD,
         }
         output.append(

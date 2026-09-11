@@ -341,6 +341,9 @@ class Collector:
         return quotes
 
     def load_cny(self, start, end):
+        # Forward FX is Tencent USDCNY already ingested into cn_macro_monthly.
+        # Missing dates stay absent → spread_rows writes NULL. Do not read
+        # gold_factors USDCNH here; historical proxy is a one-off backfill.
         conn = connect()
         try:
             rows = conn.execute(

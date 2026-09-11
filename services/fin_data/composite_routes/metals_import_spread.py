@@ -29,7 +29,12 @@ FIELD_NOTES = {
     "latest.cost": "含税进口成本。银=外盘折算×1.13+300（元/千克）；金=外盘折算+2（元/克）",
     "latest.profit": "内盘价 − 进口成本；正数表示内盘高于进口成本",
     "latest.profit_rate": "盈亏率 = profit/cost×100",
-    "latest.usdcny": "腾讯晨间 USD/CNY；缺行保持 null，不用 CNH 顶替",
+    "latest.usdcny": (
+        "前瞻日更为腾讯晨间 USD/CNY；采集链缺行保持 null，不用 CNH 顶替。"
+        "历史回填行该列可能是离岸 CNH 代理，以 fx_pair=USDCNH / "
+        "quality_flags.cnh_proxy_for_cny 为准"
+    ),
+    "latest.fx_pair": "USDCNY=腾讯在岸；USDCNH=历史离岸代理（cnh_proxy_for_cny）",
     "latest.foreign_usd_oz": "Tushare FXCM bid_close；缺行保持 null",
 }
 
@@ -43,6 +48,7 @@ SERIES_KEYS = (
     "profit_rate",
     "vat_rate",
     "fee",
+    "fx_pair",
     "method",
 )
 
