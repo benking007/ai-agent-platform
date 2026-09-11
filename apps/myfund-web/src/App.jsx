@@ -27,6 +27,7 @@ const HarnessConfig = lazy(() => import('./pages/HarnessConfig.jsx'));
 const SettingsAdmin = lazy(() => import('./pages/SettingsAdmin.jsx'));
 const AgentsFilesAdmin = lazy(() => import('./pages/AgentsFilesAdmin.jsx'));
 const GuidesAdmin = lazy(() => import('./pages/GuidesAdmin.jsx'));
+const SkillsAdmin = lazy(() => import('./pages/SkillsAdmin.jsx'));
 const HardRulesAdmin = lazy(() => import('./pages/HardRulesAdmin.jsx'));
 const BadcaseAdmin = lazy(() => import('./pages/BadcaseAdmin.jsx'));
 const IndexAdmin = lazy(() => import('./pages/IndexAdmin.jsx'));
@@ -220,6 +221,14 @@ export default function App() {
         element={
           <RequireAuth>
             <GuidesAdmin />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/skills"
+        element={
+          <RequireAuth>
+            <SkillsAdmin />
           </RequireAuth>
         }
       />

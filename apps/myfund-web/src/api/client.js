@@ -616,6 +616,18 @@ export const guidesFilesApi = {
   update: (name, content) => api.put(`/admin/guides-files/${encodeURIComponent(name)}`, { content }),
 };
 
+// 技能源码文件管理接口；列表 / 读取 / 更新由后端校验 admin 权限。不可新增或删除。
+export const skillsFilesApi = {
+  list: () => api.get('/admin/skills-files'),
+  get: (skill, file) => api.get(
+    `/admin/skills-files/${encodeURIComponent(skill)}/${encodeURIComponent(file)}`,
+  ),
+  update: (skill, file, content) => api.put(
+    `/admin/skills-files/${encodeURIComponent(skill)}/${encodeURIComponent(file)}`,
+    { content },
+  ),
+};
+
 // 全局硬约束文件管理接口；所有操作由后端校验 admin 权限。
 export const hardRulesApi = {
   get: () => api.get('/admin/hard-rules'),
