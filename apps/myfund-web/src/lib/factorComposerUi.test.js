@@ -33,6 +33,13 @@ describe('# factor composer UI wiring', () => {
     assert.match(styles, /\.chat-factor-command-list\s*\{[\s\S]*?flex:\s*1;/);
     assert.match(styles, /\.chat-factor-command-list\s*\{[\s\S]*?min-height:\s*0;/);
     assert.match(styles, /\.chat-factor-command-menu\s*\{[\s\S]*?overflow:\s*hidden;/);
+    assert.match(styles, /\.chat-at-command-menu\s*\{[\s\S]*?width:\s*min\(440px, calc\(100% - 32px\)\);/);
+    assert.match(styles, /\.chat-at-command-icon\s*\{[\s\S]*?flex:\s*0 0 30px;/);
+    assert.match(styles, /\.chat-at-command-icon\s*\{[\s\S]*?width:\s*30px;/);
+    assert.match(styles, /\.chat-at-command-icon svg\s*\{[\s\S]*?width:\s*16px;/);
+    assert.match(styles, /\.chat-at-command-title\s*\{[\s\S]*?font-size:\s*13px;/);
+    assert.match(styles, /\.chat-at-command-description\s*\{[\s\S]*?font-size:\s*11\.5px;/);
+    assert.match(styles, /\.chat-at-command-name\s*\{[\s\S]*?font-family:\s*var\(--font-family-code\);/);
   });
 
   it('keeps # and @ menus mutually exclusive with keyboard and outside-click controls', () => {

@@ -92,10 +92,19 @@ describe('@ subagent hints', () => {
   it('styles the command panel as a scrollable bidirectional overlay with a mobile layout', () => {
     const css = readFileSync(new URL('../styles/components.css', import.meta.url), 'utf8');
     assert.match(css, /\.chat-at-command-menu\s*\{[\s\S]*?position:\s*absolute;/);
+    assert.match(css, /\.chat-at-command-menu\s*\{[\s\S]*?width:\s*min\(440px, calc\(100% - 32px\)\);/);
     assert.match(css, /\.chat-at-command-menu\.is-up\s*\{[\s\S]*?bottom:\s*calc\(100% - 2px\);/);
     assert.match(css, /\.chat-at-command-menu\.is-down\s*\{[\s\S]*?top:\s*calc\(100% - 2px\);/);
     assert.match(css, /--composer-menu-max-height/);
     assert.match(css, /\.chat-at-command-menu\s*\{[\s\S]*?overflow-y:\s*auto;/);
+    assert.match(css, /\.chat-at-command-icon\s*\{[\s\S]*?flex:\s*0 0 30px;/);
+    assert.match(css, /\.chat-at-command-icon\s*\{[\s\S]*?width:\s*30px;/);
+    assert.match(css, /\.chat-at-command-icon\s*\{[\s\S]*?height:\s*30px;/);
+    assert.match(css, /\.chat-at-command-icon svg\s*\{[\s\S]*?width:\s*16px;/);
+    assert.match(css, /\.chat-at-command-icon svg\s*\{[\s\S]*?height:\s*16px;/);
+    assert.match(css, /\.chat-at-command-title\s*\{[\s\S]*?font-size:\s*13px;/);
+    assert.match(css, /\.chat-at-command-name\s*\{[\s\S]*?font-family:\s*var\(--font-family-code\);/);
+    assert.match(css, /\.chat-at-command-description\s*\{[\s\S]*?font-size:\s*11\.5px;/);
     assert.match(css, /\.chat-at-command-description\s*\{[\s\S]*?text-overflow:\s*ellipsis;/);
     assert.match(css, /@media \(max-width: 767px\)[\s\S]*?\.chat-at-command-menu/);
   });
