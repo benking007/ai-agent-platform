@@ -62,3 +62,20 @@ class AutomationFactorToolSurfaceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AutomationPortfolioSurfaceTests(unittest.TestCase):
+    """持仓是自动化最常见的对象；worker 面拿不到持仓时会产出「无标的可查」。"""
+
+    MYFUNDS_TOOLS = ("myfunds_list", "myfunds_summary", "myfunds_quotes")
+
+    def test_worker_surface_exposes_user_portfolio(self) -> None:
+        for tool in self.MYFUNDS_TOOLS:
+            self.assertIn(tool, AUTOMATION_CHILD_TOOLS, f"{tool} 必须挂在 worker 面")
+
+    def test_portfolio_tools_respect_group_switch(self) -> None:
+        disabled = dict.fromkeys(AUTOMATION_TOOL_GROUPS, True)
+        disabled["user_myfunds"] = False
+        filtered = child_tools_for(disabled)
+        for tool in self.MYFUNDS_TOOLS:
+            self.assertNotIn(tool, filtered)

@@ -1252,9 +1252,31 @@ REPORT_BODY_INTERNAL_REFERENCE_RE = re.compile(
     r"\bderived(?:/|\b)|result\.json|accepted_child_materials|"
     r"维度核对|结论边界|成稿降级原因|必答维度|分项材料|"
     r"已有分项材料支持|未覆盖该维度|审计字段|成稿机制|"
+    r"父任务|子任务|任务数据计划|数据计划|行情预取|预取标的|预取|"
+    r"[A-Ja-j]\s*情景推演|[A-Ja-j]\s*维度|维度代号|"
     r"【(?:#因子路由提示|因子建议|全市场筛选提示)】|回显全市场因子长表)",
     re.IGNORECASE,
 )
+
+# 读者面向正文里「可替换即可合规」的措辞：静默改写成业务语言，
+# 不整行删除，避免连数据一起丢掉。
+REPORT_BODY_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)\btushare\b"), "内部数据源"),
+    (re.compile(r"因子快照"), "因子读数"),
+    (re.compile(r"市场日度快照"), "市场日度数据"),
+    (re.compile(r"快照"), "读数"),
+    (re.compile(r"因子值端点"), "因子数据"),
+    (re.compile(r"端点"), "数据接口"),
+)
+
+
+def apply_report_body_replacements(value: str) -> str:
+    """Rewrite reader-facing wording without dropping the data on the line."""
+
+    text = str(value or "")
+    for pattern, replacement in REPORT_BODY_REPLACEMENTS:
+        text = pattern.sub(replacement, text)
+    return text
 
 
 def report_body_contains_internal_reference(value: str) -> bool:
@@ -1266,7 +1288,7 @@ def report_body_contains_internal_reference(value: str) -> bool:
 def sanitize_report_body(value: str) -> str:
     """Remove reader-facing audit/process leakage without rewriting analysis."""
 
-    text = str(value or "")
+    text = apply_report_body_replacements(str(value or ""))
     text = re.sub(r"(?im)^.*\[证据已落盘\].*(?:\n|$)", "", text)
     text = "\n".join(
         line

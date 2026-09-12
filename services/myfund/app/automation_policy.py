@@ -221,6 +221,11 @@ _CHILD_TOOL_GROUPS = (
     # surface cannot rank or percentile anything, which silently degrades every
     # factor-driven assignment to a "data gap" report.
     "factor_reading",
+    # Portfolio-scoped assignments ("check my holdings") are the most common
+    # automation shape.  Holding this group back from workers made them report
+    # "no target to inspect" while the data was available to the parent.  It is
+    # the user's own read-only data, so the worker surface keeps it.
+    "user_myfunds",
 )
 AUTOMATION_CHILD_TOOLS = tuple(
     tool
