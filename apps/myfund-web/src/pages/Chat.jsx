@@ -21,6 +21,9 @@ export default function Chat() {
     handleStop,
     model,
     setModel,
+    historyError,
+    historyLoading,
+    retryHistory,
   } = useChatFlow({ preset, initialSessionId });
 
   useEffect(() => {
@@ -49,6 +52,9 @@ export default function Chat() {
         sessionId={sessionId || normalizeSessionId(initialSessionId)}
         running={running}
         onStop={handleStop}
+        historyError={historyError}
+        historyLoading={historyLoading}
+        onRetryHistory={retryHistory}
       />
     </AppShell>
   );

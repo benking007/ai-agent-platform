@@ -67,6 +67,7 @@ class ChatSplitDirectModuleTests(unittest.TestCase):
                 "_persist_duplicate_assistant_jsonl",
                 "_persist_duplicate_assistant_mysql",
                 "_session_artifact_event",
+                "finalize_chat_message",
             ),
         }
         for module, names in exports.items():

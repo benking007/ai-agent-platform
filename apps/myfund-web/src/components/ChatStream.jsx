@@ -44,6 +44,10 @@ import {
   textToComposerSegments,
 } from '../lib/factorComposer.js';
 import useChatComposerMenus from '../hooks/useChatComposerMenus.js';
+import {
+  shouldShowHistoryEmptyState,
+  shouldShowHistoryErrorState,
+} from '../lib/historyRetry.js';
 import '../styles/analysis-artifact.css';
 
 const PROPOSAL_STATUS_LABEL = {
@@ -1211,6 +1215,9 @@ export default function ChatStream({
   sessionId = null,
   running = false,
   onStop,
+  historyError = '',
+  historyLoading = false,
+  onRetryHistory,
 }) {
   const { t } = useTranslation();
   const [innerDraft, setInnerDraft] = useState('');
@@ -1400,7 +1407,23 @@ export default function ChatStream({
         onScroll={(event) => updateAutoFollow(event.currentTarget)}
       >
         <div className="chat-messages-content">
-          {messages.length === 0 && !diagnosing && (
+          {shouldShowHistoryErrorState({ historyError, diagnosing }) && (
+            <div className="empty-state" data-testid="chat-history-error" role="alert">
+              <div className="empty-title">{t('artifacts.loadFailed')}</div>
+              <div>{historyError}</div>
+              {typeof onRetryHistory === 'function' ? (
+                <button type="button" className="btn-secondary" onClick={onRetryHistory}>
+                  {t('common.retry')}
+                </button>
+              ) : null}
+            </div>
+          )}
+          {shouldShowHistoryEmptyState({
+            messageCount: messages.length,
+            diagnosing,
+            historyError,
+            historyLoading,
+          }) && (
             <div className="empty-state" data-testid="chat-empty-state">
               <div className="empty-title">{t('chat.startBreakdown')}</div>
               <div>{t('chat.startHint')}</div>

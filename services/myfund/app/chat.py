@@ -123,6 +123,7 @@ from .chat_persistence import (  # noqa: F401 — compatibility facade
     _persist_duplicate_assistant_jsonl,
     _persist_duplicate_assistant_mysql,
     _session_artifact_event,
+    finalize_chat_message,
 )
 from .chat_proposal import (  # noqa: F401 — compatibility facade
     _AUTOMATION_HINTS,
@@ -2426,8 +2427,11 @@ async def chat_job_status(
     persist_content = display_answer or ""
     if status == "failed" and not persist_content:
         persist_content = f"诊断失败：{terminal_error or '任务未成功完成。'}"
-    if status in ("done", "failed") and (persist_content or events or clarification):
-        _persist_assistant_if_needed(
+    # stopped：有正文写正文，无正文有事流转写事件；不伪造成功/完成文案。
+    if status in _TERMINAL_SESSION_STATUSES and (
+        persist_content or events or clarification
+    ):
+        finalize_chat_message(
             session_id,
             persist_content or ((clarification or {}).get("question") or ""),
             events,
@@ -2722,7 +2726,7 @@ async def chat_session_stop(
     user: dict = Depends(get_current_user),
 ):
     """停止会话：尽力取消进程内 job，并幂等同步 DB 与磁盘终态。"""
-    from .jobs import job_stop
+    from .jobs import job_status, job_stop
 
     with get_conn() as conn:
         row = _get_owned_session(conn, session_id, user["id"])
@@ -2749,11 +2753,25 @@ async def chat_session_stop(
     if job_id:
         from .chat_job_recovery import write_chat_job_terminal_status
 
+        extra = None
+        try:
+            live_meta = await job_status(str(job_id))
+            extra_payload: dict = {}
+            live_answer = live_meta.get("answer")
+            live_events = live_meta.get("events")
+            if isinstance(live_answer, str) and live_answer:
+                extra_payload["answer"] = live_answer
+            if isinstance(live_events, list) and live_events:
+                extra_payload["events"] = live_events
+            extra = extra_payload or None
+        except Exception:
+            extra = None
         terminal_status, terminal_error, _rewrote = await asyncio.to_thread(
             write_chat_job_terminal_status,
             str(job_id),
             "stopped",
             error="stopped",
+            extra=extra,
         )
     _mark_session_and_job_terminal(
         pk,

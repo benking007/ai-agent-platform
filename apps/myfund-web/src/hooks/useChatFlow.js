@@ -12,6 +12,7 @@ import { eventsFromStatus, mergeLiveEvents } from '../lib/liveEvents.js';
 import { mergeAskUser } from '../lib/askUser.js';
 import { isAutoMessage } from '../lib/autoConfirm.js';
 import { answerFromDeltaEvents, nextTypewriterText } from '../lib/chatAnswerStream.js';
+import { fetchWithHistoryRetry, isHistoryRetryCancelled } from '../lib/historyRetry.js';
 import { translate, useTranslation } from '../lib/i18n.js';
 
 // chat 状态接口直接读取进程内 events；1 秒刷新让工具/子代理状态接近流式，同时保持轮询兼容。
@@ -168,6 +169,9 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     }
   });
   const [model, setModelState] = useState(readStoredModel);
+  const [historyError, setHistoryError] = useState('');
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyRetryNonce, setHistoryRetryNonce] = useState(0);
   const setModel = (id) => {
     setModelState(persistModel(id));
   };
@@ -226,6 +230,8 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     setLiveAnswer('');
     setSending(false);
     setDiagnosing(false);
+    setHistoryError('');
+    setHistoryLoading(false);
     loadedSession.current = false;
     runningResumed.current = false;
     stoppingRef.current = false;
@@ -401,12 +407,20 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     if (loadedSession.current || !sessionId) return;
     loadedSession.current = true;
     const myGen = genRef.current;
-    chatApi
-      .session(sessionId)
+    const sid = sessionId;
+    setHistoryLoading(true);
+    setHistoryError('');
+    fetchWithHistoryRetry(
+      () => chatApi.session(sid),
+      { isCancelled: () => !mountedRef.current || genRef.current !== myGen },
+    )
       .then((data) => {
         if (!mountedRef.current || genRef.current !== myGen) return;
-        const mapped = (data?.messages || []).map((m) => mapHistoryMessage(m, sessionId));
-        if (mapped.length) setMessages(mapped);
+        const mapped = (data?.messages || []).map((m) => mapHistoryMessage(m, sid));
+        if (mapped.length) {
+          setMessages((prev) => (prev.length ? prev : mapped));
+        }
+        setHistoryError('');
         const hasAssistant = mapped.some((m) => m.role === 'assistant');
         if (shouldResumeJob({
           status: data?.status,
@@ -419,15 +433,27 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
       })
       .catch((err) => {
         if (!mountedRef.current || genRef.current !== myGen) return;
+        if (isHistoryRetryCancelled(err)) return;
         if (err?.status === 404) {
-          setMessages([]);
+          setHistoryError('');
           return;
         }
-        // 历史加载失败不打断新对话
+        setHistoryError(err?.message || t('common.networkError'));
+      })
+      .finally(() => {
+        if (!mountedRef.current || genRef.current !== myGen) return;
+        setHistoryLoading(false);
       });
-    // resumeJob / pollJob 与 gen 绑定，仅随 sessionId 触发一次
+    // resumeJob / pollJob 与 gen 绑定；historyRetryNonce 仅用于失败后手动重试
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId]);
+  }, [sessionId, historyRetryNonce]);
+
+  const retryHistory = () => {
+    if (!sessionIdRef.current) return;
+    loadedSession.current = false;
+    setHistoryError('');
+    setHistoryRetryNonce((n) => n + 1);
+  };
 
   const handleSend = async (text, attachments = [], extras = {}) => {
     const sendGen = genRef.current;
@@ -548,5 +574,8 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     setModel,
     handleSend,
     handleStop,
+    historyError,
+    historyLoading,
+    retryHistory,
   };
 }

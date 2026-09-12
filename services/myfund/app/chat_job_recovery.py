@@ -25,6 +25,8 @@ CHAT_JOB_SWEEP_INTERVAL_SECONDS = 300.0
 CHAT_JOB_SHUTDOWN_DRAIN_TIMEOUT_SECONDS = 20.0
 
 _TERMINAL_STATUSES = frozenset({"done", "failed", "stopped"})
+CHAT_JOB_SNAPSHOT_ANSWER_MAX_CHARS = 200000
+_SNAPSHOT_ANSWER_TRUNCATION_MARK = "\n…[truncated]"
 _heartbeat_warning_emitted = False
 
 
@@ -61,6 +63,16 @@ def _backup_status(path: Path) -> Path:
     return backup
 
 
+def _clip_snapshot_answer(value: Any) -> str | None:
+    """Keep snapshot answer as a bounded string; non-text is ignored."""
+
+    if not isinstance(value, str) or not value:
+        return None
+    if len(value) <= CHAT_JOB_SNAPSHOT_ANSWER_MAX_CHARS:
+        return value
+    return value[:CHAT_JOB_SNAPSHOT_ANSWER_MAX_CHARS] + _SNAPSHOT_ANSWER_TRUNCATION_MARK
+
+
 def write_chat_job_terminal_status(
     job_id: str,
     status: str,
@@ -72,6 +84,9 @@ def write_chat_job_terminal_status(
 
     Returns ``(terminal_status, terminal_error, rewrote_file)``. Existing terminal
     snapshots are evidence of a completed path and are preserved verbatim.
+    When writing a new terminal snapshot, any answer in ``extra`` or the running
+    snapshot is copied into extra and truncated to
+    ``CHAT_JOB_SNAPSHOT_ANSWER_MAX_CHARS``.
     """
 
     terminal_status = str(status or "").strip().lower()
@@ -99,6 +114,9 @@ def write_chat_job_terminal_status(
         payload.update(
             {key: value for key, value in extra.items() if key not in reserved}
         )
+    clipped_answer = _clip_snapshot_answer(payload.get("answer"))
+    if clipped_answer is not None:
+        payload["answer"] = clipped_answer
     payload.update(
         {
             "status": terminal_status,
@@ -148,6 +166,52 @@ def _set_db_terminal(
         )
 
 
+def _orphan_session_pk(
+    conn,
+    row: Mapping[str, Any] | None,
+    *,
+    job_id: str,
+    fallback_session_id: int | None,
+) -> int | None:
+    if fallback_session_id is not None:
+        return int(fallback_session_id)
+    session_ref = str((row or {}).get("session_id") or "").strip()
+    if not session_ref:
+        return None
+    found = conn.execute(
+        "SELECT id FROM chat_session WHERE session_uuid = ? OR job_id = ?",
+        (session_ref, job_id),
+    ).fetchone()
+    if found is None:
+        return None
+    return int(found["id"])
+
+
+def _orphan_snapshot_persist_target(
+    conn,
+    job_id: str,
+    row: Mapping[str, Any] | None,
+    fallback_session_id: int | None,
+) -> tuple[str, int, str, list] | None:
+    """Return persist args when a running orphan snapshot already has an answer."""
+
+    disk = _read_status(_status_path(job_id))
+    answer = _clip_snapshot_answer((disk or {}).get("answer"))
+    if not answer:
+        return None
+    events = (disk or {}).get("events")
+    events_list = events if isinstance(events, list) else []
+    session_pk = _orphan_session_pk(
+        conn,
+        row,
+        job_id=job_id,
+        fallback_session_id=fallback_session_id,
+    )
+    if session_pk is None:
+        return None
+    return (job_id, session_pk, answer, events_list)
+
+
 def finalize_orphan_chat_jobs(
     error: str,
     *,
@@ -161,6 +225,9 @@ def finalize_orphan_chat_jobs(
     the DB status. Existing disk terminal snapshots are never overwritten; a stale
     running DB/session is reconciled to that terminal state.
     ``fallback_session_ids`` supports legacy sessions that predate ``chat_job``.
+    DB-still-running orphans with a snapshot answer are closed through
+    ``finalize_chat_message`` after status writes commit; missing answers are left
+    untouched and never invented.
     """
 
     requested = None if job_ids is None else {str(value) for value in job_ids}
@@ -168,6 +235,7 @@ def finalize_orphan_chat_jobs(
         str(key): int(value) for key, value in (fallback_session_ids or {}).items()
     }
     finalized: list[str] = []
+    pending_messages: list[tuple[str, int, str, list]] = []
 
     with get_conn() as conn:
         if requested is None:
@@ -225,6 +293,19 @@ def finalize_orphan_chat_jobs(
                 fallback_session_id=fallbacks.get(job_id),
             )
             finalized.append(job_id)
+            try:
+                persist_target = _orphan_snapshot_persist_target(
+                    conn,
+                    job_id,
+                    row or None,
+                    fallbacks.get(job_id),
+                )
+                if persist_target is not None:
+                    pending_messages.append(persist_target)
+            except Exception:
+                logger.exception(
+                    "orphan assistant persist prepare failed job_id=%s", job_id
+                )
 
         for job_id, row in divergences.items():
             status = str(row.get("status") or "").strip().lower()
@@ -236,6 +317,22 @@ def finalize_orphan_chat_jobs(
             )
             if rewrote:
                 finalized.append(job_id)
+
+    if pending_messages:
+        from .chat_persistence import finalize_chat_message
+
+        for job_id, session_pk, content, events in pending_messages:
+            try:
+                finalize_chat_message(
+                    session_pk,
+                    content,
+                    events,
+                    job_id=job_id,
+                )
+            except Exception:
+                logger.exception(
+                    "orphan assistant persist failed job_id=%s", job_id
+                )
 
     return finalized
 

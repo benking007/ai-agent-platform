@@ -184,7 +184,7 @@ def _persist_duplicate_assistant_mysql(conn, session_id: int, events) -> None:
 _ORIGINAL_PERSIST_DUPLICATE_ASSISTANT_MYSQL = _persist_duplicate_assistant_mysql
 
 
-def _persist_assistant_if_needed(
+def finalize_chat_message(
     session_id: int,
     content: str,
     events,
@@ -192,29 +192,34 @@ def _persist_assistant_if_needed(
     orchestration: Optional[dict] = None,
     research_decision: Optional[dict] = None,
 ) -> None:
-    """终态按 job 写一条助理消息；无 job 的旧调用沿用末条正文判重。"""
-    if not content and not events:
-        return
-    content = content or ""
-    get_conn = _resolve_chat_dependency("get_conn", _default_get_conn)
-    lookup_session_uuid = _resolve_chat_dependency("_lookup_session_uuid")
-    session_store_messages = _resolve_chat_dependency("_session_store_messages")
-    ensure_chat_message_table = _resolve_chat_dependency("_ensure_chat_message_table")
-    persist_duplicate_jsonl = _resolve_chat_dependency(
-        "_persist_duplicate_assistant_jsonl",
-        _persist_duplicate_assistant_jsonl,
-        _ORIGINAL_PERSIST_DUPLICATE_ASSISTANT_JSONL,
-    )
-    persist_duplicate_mysql = _resolve_chat_dependency(
-        "_persist_duplicate_assistant_mysql",
-        _persist_duplicate_assistant_mysql,
-        _ORIGINAL_PERSIST_DUPLICATE_ASSISTANT_MYSQL,
-    )
-    insert_chat_message = _resolve_chat_dependency("_insert_chat_message")
-    ensure_chat_session_columns = _resolve_chat_dependency(
-        "_ensure_chat_session_columns"
-    )
+    """终态按 job_id 幂等写恰好一条助理消息；无 job 的旧调用沿用末条正文判重。
+
+    任何异常都退化为不写，避免收口失败把已完成 job 打成 failed。
+    """
     try:
+        if not content and not events:
+            return
+        content = content or ""
+        get_conn = _resolve_chat_dependency("get_conn", _default_get_conn)
+        lookup_session_uuid = _resolve_chat_dependency("_lookup_session_uuid")
+        session_store_messages = _resolve_chat_dependency("_session_store_messages")
+        ensure_chat_message_table = _resolve_chat_dependency(
+            "_ensure_chat_message_table"
+        )
+        persist_duplicate_jsonl = _resolve_chat_dependency(
+            "_persist_duplicate_assistant_jsonl",
+            _persist_duplicate_assistant_jsonl,
+            _ORIGINAL_PERSIST_DUPLICATE_ASSISTANT_JSONL,
+        )
+        persist_duplicate_mysql = _resolve_chat_dependency(
+            "_persist_duplicate_assistant_mysql",
+            _persist_duplicate_assistant_mysql,
+            _ORIGINAL_PERSIST_DUPLICATE_ASSISTANT_MYSQL,
+        )
+        insert_chat_message = _resolve_chat_dependency("_insert_chat_message")
+        ensure_chat_session_columns = _resolve_chat_dependency(
+            "_ensure_chat_session_columns"
+        )
         with get_conn() as conn:
             sid = lookup_session_uuid(conn, session_id)
             stored = (
@@ -279,5 +284,24 @@ def _persist_assistant_if_needed(
                 )
             except Exception:
                 pass
-    except OSError:
+    except Exception:
         pass
+
+
+def _persist_assistant_if_needed(
+    session_id: int,
+    content: str,
+    events,
+    job_id: Optional[str] = None,
+    orchestration: Optional[dict] = None,
+    research_decision: Optional[dict] = None,
+) -> None:
+    """兼容旧名：转发到 ``finalize_chat_message``。"""
+    finalize_chat_message(
+        session_id,
+        content,
+        events,
+        job_id=job_id,
+        orchestration=orchestration,
+        research_decision=research_decision,
+    )
