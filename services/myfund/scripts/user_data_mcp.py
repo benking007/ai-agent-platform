@@ -7,7 +7,7 @@ initialize / ping / tools/list / tools/call。无第三方依赖。
 
 用法：
   python user_data_mcp.py                 # MCP stdio server
-  python user_data_mcp.py --self-test     # 内存临时库验证三工具
+  python user_data_mcp.py --self-test     # 内存临时库验证五工具
   python user_data_mcp.py --eval-tool NAME [JSON_ARGS]
 
 环境：MYFUND_USERDATA_DB（默认 <service>/data/myfund.db）；只读 URI mode=ro。
@@ -28,6 +28,28 @@ PROTOCOL = "2024-11-05"
 SERVER_NAME = "user-data"
 SERVER_VERSION = "0.1.0"
 VALID_TYPES = frozenset({"fund", "stock", "hk", "us"})
+HOLDING_ASSET_TYPES = frozenset({"stock", "hk", "us", "fund", "gold"})
+GOLD_SUB_TYPES = frozenset({"accumulated", "physical"})
+SUMMARY_GROUP_BY = frozenset({"asset_type", "currency", "account", "gold_sub_type"})
+HOLDING_ITEM_FIELDS = (
+    "id",
+    "symbol",
+    "name",
+    "asset_type",
+    "gold_sub_type",
+    "market",
+    "currency",
+    "quantity",
+    "cost_price",
+    "cost_amount",
+    "buy_date",
+    "account",
+    "status",
+    "updated_at",
+)
+HOLDING_LIST_LIMIT_DEFAULT = 50
+HOLDING_LIST_LIMIT_MAX = 200
+HOLDING_SYMBOLS_MAX = 20
 SERVICE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB = SERVICE_DIR / "data" / "myfund.db"
 
@@ -78,6 +100,79 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "integer",
                     "description": "用户 id，正整数（由会话注入，勿向用户索取）",
                 }
+            },
+            "required": ["user_id"],
+        },
+    },
+    {
+        "name": "myfunds_list",
+        "description": (
+            "用户持仓数据：只读返回当前用户在持仓页录入的真实持仓明细"
+            "（holdings 表；不是策略组合快照 portfolio_snapshot，也不是基金披露重仓）。"
+            "可选 asset_type=stock|hk|us|fund|gold（逗号多选）、gold_sub_type、account（模糊）、"
+            "symbols（最多20个）、include_archived（默认 false）、limit（默认50，硬上限200）。"
+            "默认排除已归档。不返回 note。数量/成本为录入字符串。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "user_id": {
+                    "type": "integer",
+                    "description": "用户 id，正整数（由会话注入，勿向用户索取）",
+                },
+                "asset_type": {
+                    "type": "string",
+                    "description": "stock|hk|us|fund|gold，逗号分隔可多选；省略则全部类型",
+                },
+                "gold_sub_type": {
+                    "type": "string",
+                    "description": "仅黄金：accumulated|physical",
+                },
+                "account": {
+                    "type": "string",
+                    "description": "账户/渠道模糊匹配",
+                },
+                "include_archived": {
+                    "type": "boolean",
+                    "description": "是否包含已归档，默认 false",
+                },
+                "symbols": {
+                    "type": "string",
+                    "description": "逗号分隔代码，最多 20 个",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "返回条数，默认 50，硬上限 200",
+                },
+            },
+            "required": ["user_id"],
+        },
+    },
+    {
+        "name": "myfunds_summary",
+        "description": (
+            "用户持仓数据：按成本口径聚合当前用户真实持仓（holdings 表）。"
+            "group_by 默认 asset_type，可选 currency|account|gold_sub_type。"
+            "数量/成本列为字符串，聚合前 CAST 为 REAL/DOUBLE 再 SUM。"
+            "basis=cost；本工具不算市值或收益，市值/估值收益/日收益请改用行情工具。"
+            "估值收益（盘中估算净值测算）与日收益（官方净值公布后的真实收益）是两个概念，禁止合并。"
+            "不是策略组合快照，也不是基金披露重仓。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "user_id": {
+                    "type": "integer",
+                    "description": "用户 id，正整数（由会话注入，勿向用户索取）",
+                },
+                "group_by": {
+                    "type": "string",
+                    "description": "asset_type（默认）|currency|account|gold_sub_type",
+                },
+                "include_archived": {
+                    "type": "boolean",
+                    "description": "是否包含已归档，默认 false",
+                },
             },
             "required": ["user_id"],
         },
@@ -185,6 +280,129 @@ def parse_types(raw: Any) -> tuple[list[str] | None, str | None]:
     return out, None
 
 
+def parse_holding_types(raw: Any) -> tuple[list[str] | None, str | None]:
+    if raw is None or raw == "":
+        return None, None
+    parts = [p.strip().lower() for p in str(raw).split(",") if p.strip()]
+    if not parts:
+        return None, None
+    bad = [p for p in parts if p not in HOLDING_ASSET_TYPES]
+    if bad:
+        return None, f"asset_type 非法: {','.join(bad)}（仅 stock|hk|us|fund|gold）"
+    seen: set[str] = set()
+    out: list[str] = []
+    for p in parts:
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out, None
+
+
+def parse_gold_sub_type(raw: Any) -> tuple[str | None, str | None]:
+    if raw is None or raw == "":
+        return None, None
+    value = str(raw).strip().lower()
+    if value not in GOLD_SUB_TYPES:
+        return None, "gold_sub_type 非法：仅 accumulated|physical"
+    return value, None
+
+
+def parse_symbols(raw: Any) -> tuple[list[str] | None, str | None]:
+    if raw is None or raw == "":
+        return None, None
+    if isinstance(raw, (list, tuple)):
+        parts = [str(p).strip() for p in raw if str(p).strip()]
+    else:
+        parts = [p.strip() for p in str(raw).split(",") if p.strip()]
+    if not parts:
+        return None, None
+    if len(parts) > HOLDING_SYMBOLS_MAX:
+        return None, f"symbols 最多 {HOLDING_SYMBOLS_MAX} 个"
+    seen: set[str] = set()
+    out: list[str] = []
+    for p in parts:
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out, None
+
+
+def parse_bool_arg(raw: Any, default: bool = False) -> bool:
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        return raw
+    text = str(raw).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+def parse_limit(
+    raw: Any,
+    default: int = HOLDING_LIST_LIMIT_DEFAULT,
+    cap: int = HOLDING_LIST_LIMIT_MAX,
+) -> int:
+    if raw is None or raw == "":
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    if value <= 0:
+        return default
+    return min(value, cap)
+
+
+def parse_group_by(raw: Any) -> tuple[str, str | None]:
+    if raw is None or raw == "":
+        return "asset_type", None
+    value = str(raw).strip().lower()
+    if value not in SUMMARY_GROUP_BY:
+        return "", "group_by 非法：仅 asset_type|currency|account|gold_sub_type"
+    return value, None
+
+
+def _cost_cast_sql() -> str:
+    """quantity/cost_* 是字符串列；SQLite 用 REAL，MySQL/MariaDB 用 DOUBLE。"""
+    if _db_engine() == "sqlite":
+        return "CAST(cost_amount AS REAL)"
+    return "CAST(cost_amount AS DOUBLE)"
+
+
+def _row_value(row: Any, key: str, default: Any = None) -> Any:
+    if isinstance(row, dict):
+        return row.get(key, default)
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return default
+
+
+def _as_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        text = value.isoformat()
+        return text if text else None
+    text = str(value)
+    return text if text else None
+
+
+def _as_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
 def _item_row(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "symbol": row["symbol"],
@@ -273,6 +491,187 @@ def _tool_watchlist_funds(conn: sqlite3.Connection, user_id: int) -> str:
     )
 
 
+def _holding_item(row: Any) -> dict[str, Any]:
+    return {
+        "id": _row_value(row, "id"),
+        "symbol": _row_value(row, "symbol"),
+        "name": _row_value(row, "name") or "",
+        "asset_type": _row_value(row, "asset_type"),
+        "gold_sub_type": _row_value(row, "gold_sub_type"),
+        "market": _row_value(row, "market"),
+        "currency": _row_value(row, "currency"),
+        "quantity": _row_value(row, "quantity"),
+        "cost_price": _row_value(row, "cost_price"),
+        "cost_amount": _row_value(row, "cost_amount"),
+        "buy_date": _as_text(_row_value(row, "buy_date")),
+        "account": _row_value(row, "account"),
+        "status": _row_value(row, "status"),
+        "updated_at": _as_text(_row_value(row, "updated_at")),
+    }
+
+
+def _holdings_where(
+    user_id: int,
+    *,
+    asset_types: list[str] | None = None,
+    gold_sub_type: str | None = None,
+    account: str | None = None,
+    include_archived: bool = False,
+    symbols: list[str] | None = None,
+) -> tuple[str, list[Any]]:
+    clauses = ["user_id = ?"]
+    params: list[Any] = [user_id]
+    if not include_archived:
+        clauses.append("status != 'archived'")
+    if asset_types:
+        placeholders = ",".join("?" * len(asset_types))
+        clauses.append(f"asset_type IN ({placeholders})")
+        params.extend(asset_types)
+    if gold_sub_type:
+        clauses.append("gold_sub_type = ?")
+        params.append(gold_sub_type)
+    if account:
+        clauses.append("account LIKE ?")
+        params.append(f"%{account}%")
+    if symbols:
+        placeholders = ",".join("?" * len(symbols))
+        clauses.append(f"symbol IN ({placeholders})")
+        params.extend(symbols)
+    return " AND ".join(clauses), params
+
+
+def _tool_myfunds_list(
+    conn: sqlite3.Connection,
+    user_id: int,
+    *,
+    asset_types: list[str] | None,
+    gold_sub_type: str | None,
+    account: str | None,
+    include_archived: bool,
+    symbols: list[str] | None,
+    limit: int,
+) -> str:
+    where_sql, params = _holdings_where(
+        user_id,
+        asset_types=asset_types,
+        gold_sub_type=gold_sub_type,
+        account=account,
+        include_archived=include_archived,
+        symbols=symbols,
+    )
+    fields = ", ".join(HOLDING_ITEM_FIELDS)
+    rows = conn.execute(
+        f"SELECT {fields} FROM holdings WHERE {where_sql} "
+        f"ORDER BY updated_at DESC, id DESC LIMIT ?",
+        (*params, limit + 1),
+    ).fetchall()
+    truncated = len(rows) > limit
+    items = [_holding_item(row) for row in rows[:limit]]
+    return _compact(
+        {
+            "ok": True,
+            "user_id": user_id,
+            "count": len(items),
+            "truncated": truncated,
+            "filters": {
+                "asset_type": asset_types,
+                "gold_sub_type": gold_sub_type,
+                "account": account,
+                "include_archived": include_archived,
+                "symbols": symbols,
+                "limit": limit,
+            },
+            "items": items,
+        }
+    )
+
+
+def _tool_myfunds_summary(
+    conn: sqlite3.Connection,
+    user_id: int,
+    *,
+    group_by: str,
+    include_archived: bool,
+) -> str:
+    where_sql, params = _holdings_where(user_id, include_archived=include_archived)
+    cost_expr = _cost_cast_sql()
+    grouped = conn.execute(
+        f"SELECT {group_by} AS grp, COUNT(*) AS cnt, "
+        f"SUM({cost_expr}) AS cost_amount "
+        f"FROM holdings WHERE {where_sql} GROUP BY {group_by}",
+        params,
+    ).fetchall()
+    by: dict[str, Any] = {}
+    total_count = 0
+    for row in grouped:
+        key = _row_value(row, "grp")
+        label = "" if key is None else str(key)
+        count = int(_row_value(row, "cnt") or 0)
+        total_count += count
+        by[label] = {
+            "key": label,
+            "count": count,
+            "cost_amount": _as_float(_row_value(row, "cost_amount")),
+        }
+    currency_rows = conn.execute(
+        f"SELECT currency AS grp, COUNT(*) AS cnt, "
+        f"SUM({cost_expr}) AS cost_amount "
+        f"FROM holdings WHERE {where_sql} GROUP BY currency",
+        params,
+    ).fetchall()
+    by_currency: list[dict[str, Any]] = []
+    fx_missing: list[str] = []
+    cost_cny = 0.0
+    has_cny = False
+    raw_total = 0.0
+    has_raw = False
+    for row in currency_rows:
+        currency = str(_row_value(row, "grp") or "CNY").upper()
+        if currency not in {"CNY", "USD", "HKD"}:
+            currency = "CNY"
+        amount = _as_float(_row_value(row, "cost_amount"))
+        count = int(_row_value(row, "cnt") or 0)
+        converted = amount if currency == "CNY" and amount is not None else None
+        if amount is not None:
+            raw_total += amount
+            has_raw = True
+        if converted is not None:
+            cost_cny += converted
+            has_cny = True
+        if currency in {"USD", "HKD"} and currency not in fx_missing:
+            fx_missing.append(currency)
+        by_currency.append(
+            {
+                "currency": currency,
+                "count": count,
+                "cost_amount": amount,
+                "cost_cny": converted,
+            }
+        )
+    return _compact(
+        {
+            "ok": True,
+            "user_id": user_id,
+            "count": total_count,
+            "group_by": group_by,
+            "by": by,
+            "by_currency": by_currency,
+            "total": {
+                "cost_amount": raw_total if has_raw else None,
+                "cost_cny": cost_cny if has_cny else None,
+            },
+            "fx_missing": fx_missing,
+            "basis": "cost",
+            "note": (
+                "成本口径；数量/成本列为字符串，已 CAST 后 SUM。"
+                "市值、估值收益（盘中估算净值测算）与日收益（官方净值公布后的真实收益）"
+                "需另调行情工具，禁止与成本加总混算。"
+                "USD/HKD 未取汇率，不折算进 cost_cny。"
+            ),
+        }
+    )
+
+
 def _with_conn(handler):
     try:
         conn = open_readonly()
@@ -322,6 +721,49 @@ def call_tool(name: str, args: dict | None = None) -> dict[str, Any]:
 
     if name == "watchlist_funds":
         text = _with_conn(lambda c: _tool_watchlist_funds(c, uid))
+        return tool_result(text, is_error=text.startswith('{"error"'))
+
+    if name == "myfunds_list":
+        asset_types, aerr = parse_holding_types(args.get("asset_type"))
+        if aerr:
+            return tool_result(_err(aerr), is_error=True)
+        gold_sub_type, gerr = parse_gold_sub_type(args.get("gold_sub_type"))
+        if gerr:
+            return tool_result(_err(gerr), is_error=True)
+        symbols, serr = parse_symbols(args.get("symbols"))
+        if serr:
+            return tool_result(_err(serr), is_error=True)
+        account_raw = args.get("account")
+        account = str(account_raw).strip() if account_raw not in (None, "") else None
+        include_archived = parse_bool_arg(args.get("include_archived"), False)
+        limit = parse_limit(args.get("limit"))
+        text = _with_conn(
+            lambda c: _tool_myfunds_list(
+                c,
+                uid,
+                asset_types=asset_types,
+                gold_sub_type=gold_sub_type,
+                account=account,
+                include_archived=include_archived,
+                symbols=symbols,
+                limit=limit,
+            )
+        )
+        return tool_result(text, is_error=text.startswith('{"error"'))
+
+    if name == "myfunds_summary":
+        group_by, berr = parse_group_by(args.get("group_by"))
+        if berr:
+            return tool_result(_err(berr), is_error=True)
+        include_archived = parse_bool_arg(args.get("include_archived"), False)
+        text = _with_conn(
+            lambda c: _tool_myfunds_summary(
+                c,
+                uid,
+                group_by=group_by,
+                include_archived=include_archived,
+            )
+        )
         return tool_result(text, is_error=text.startswith('{"error"'))
 
     return tool_result(_err(f"未知工具: {name}"), is_error=True)
@@ -422,6 +864,26 @@ def _seed_memory_db(conn: sqlite3.Connection) -> None:
             group_id INTEGER,
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
+        CREATE TABLE holdings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            asset_type TEXT NOT NULL,
+            gold_sub_type TEXT,
+            symbol TEXT NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            market TEXT NOT NULL DEFAULT 'CN',
+            currency TEXT NOT NULL DEFAULT 'CNY',
+            quantity TEXT,
+            cost_price TEXT,
+            cost_amount TEXT,
+            bank_code TEXT,
+            buy_date TEXT,
+            account TEXT,
+            note TEXT,
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
         """
     )
     conn.execute(
@@ -450,6 +912,43 @@ def _seed_memory_db(conn: sqlite3.Connection) -> None:
         "(user_id, type, symbol, name, market, exchange, group_id) "
         "VALUES (98, 'fund', '999999', '别人的基金', 'CN', 'OF', 2)"
     )
+    holdings_rows = [
+        (
+            15, "stock", None, "600519", "贵州茅台", "CN", "CNY",
+            "2", "1000", "2000", None, "2026-01-01", "华泰", None, "active",
+        ),
+        (
+            15, "fund", None, "000001", "华夏成长混合", "CN", "CNY",
+            "100", "1.5", "150.5", None, "2026-01-01", "支付宝", None, "active",
+        ),
+        (
+            15, "gold", "physical", "AU9999", "实物金条", "SGE", "CNY",
+            "10", "500", "5000", None, "2026-01-01", None, None, "active",
+        ),
+        (
+            15, "us", None, "AAPL", "Apple", "US", "USD",
+            "5", "180", "900", None, "2026-01-01", "IB", None, "active",
+        ),
+        (
+            15, "fund", None, "000628", "已归档基金", "CN", "CNY",
+            "10", "2", "20", None, "2026-01-01", "支付宝", "秘密备注", "archived",
+        ),
+        (
+            98, "stock", None, "000002", "万科A", "CN", "CNY",
+            "100", "10", "1000", None, "2026-01-01", "招商", None, "active",
+        ),
+        (
+            98, "fund", None, "999999", "别人的基金", "CN", "CNY",
+            "50", "2", "100", None, "2026-01-01", None, None, "active",
+        ),
+    ]
+    conn.executemany(
+        "INSERT INTO holdings ("
+        "user_id, asset_type, gold_sub_type, symbol, name, market, currency, "
+        "quantity, cost_price, cost_amount, bank_code, buy_date, account, note, status"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        holdings_rows,
+    )
     conn.commit()
 
 
@@ -467,7 +966,7 @@ class _MemoryConn:
 
 
 def run_self_test() -> int:
-    """内存临时库验证三工具 + user_id 过滤，不碰现网 DB。"""
+    """内存临时库验证五工具 + user_id 过滤，不碰现网 DB。"""
     mem = sqlite3.connect(":memory:")
     mem.row_factory = sqlite3.Row
     _seed_memory_db(mem)
@@ -513,6 +1012,34 @@ def run_self_test() -> int:
                 "args": {"user_id": 0},
                 "expect": "error",
                 "alias": "invalid_user_id",
+            },
+            {
+                "name": "myfunds_list",
+                "args": {"user_id": 15},
+                "expect": "ok",
+            },
+            {
+                "name": "myfunds_list",
+                "args": {"user_id": 15, "include_archived": True},
+                "expect": "ok",
+                "alias": "myfunds_list_archived",
+            },
+            {
+                "name": "myfunds_list",
+                "args": {"user_id": 15, "limit": 1},
+                "expect": "ok",
+                "alias": "myfunds_list_limit",
+            },
+            {
+                "name": "myfunds_summary",
+                "args": {"user_id": 15},
+                "expect": "ok",
+            },
+            {
+                "name": "myfunds_list",
+                "args": {"user_id": 98},
+                "expect": "ok",
+                "alias": "myfunds_list_98",
             },
         ]
         results = []
@@ -571,6 +1098,51 @@ def run_self_test() -> int:
                         it.get("symbol") for it in (parsed or {}).get("items") or []
                     }
                     if "999999" not in symbols or "000001" in symbols:
+                        bad = True
+                if alias == "myfunds_list":
+                    items = (parsed or {}).get("items") or []
+                    symbols = {it.get("symbol") for it in items}
+                    if (
+                        "600519" not in symbols
+                        or "000001" not in symbols
+                        or "AAPL" not in symbols
+                        or "000628" in symbols
+                        or "000002" in symbols
+                        or any("note" in it for it in items)
+                        or (parsed or {}).get("truncated") is not False
+                    ):
+                        bad = True
+                if alias == "myfunds_list_archived":
+                    symbols = {
+                        it.get("symbol") for it in (parsed or {}).get("items") or []
+                    }
+                    if "000628" not in symbols or "000002" in symbols:
+                        bad = True
+                if alias == "myfunds_list_limit":
+                    if (
+                        int((parsed or {}).get("count") or 0) != 1
+                        or (parsed or {}).get("truncated") is not True
+                        or int(((parsed or {}).get("filters") or {}).get("limit") or 0)
+                        != 1
+                    ):
+                        bad = True
+                if alias == "myfunds_summary":
+                    by = (parsed or {}).get("by") or {}
+                    total = (parsed or {}).get("total") or {}
+                    if (
+                        (parsed or {}).get("basis") != "cost"
+                        or "000002" in json.dumps(parsed, ensure_ascii=False)
+                        or abs(float(by.get("stock", {}).get("cost_amount") or 0) - 2000)
+                        > 1e-6
+                        or abs(float(total.get("cost_cny") or 0) - 7150.5) > 1e-6
+                        or "USD" not in ((parsed or {}).get("fx_missing") or [])
+                    ):
+                        bad = True
+                if alias == "myfunds_list_98":
+                    symbols = {
+                        it.get("symbol") for it in (parsed or {}).get("items") or []
+                    }
+                    if "000002" not in symbols or "600519" in symbols:
                         bad = True
             if bad:
                 failed += 1

@@ -1985,6 +1985,388 @@ async def _h_agim_now(_args: dict) -> str:
     )
 
 
+_MYFUNDS_QUOTES_SYMBOLS_MAX = 20
+
+
+def _myfunds_bool(args: dict, key: str, default: bool) -> bool:
+    raw = args.get(key, default)
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        return raw
+    text = str(raw).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+def _myfunds_num(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _myfunds_round(value: float | None) -> float | None:
+    if value is None:
+        return None
+    return round(value, 6)
+
+
+def _myfunds_parse_symbols(raw: Any) -> tuple[list[str] | None, str | None]:
+    if raw is None or raw == "":
+        return None, None
+    if isinstance(raw, (list, tuple)):
+        parts = [str(item).strip() for item in raw if str(item).strip()]
+    else:
+        parts = [part.strip() for part in str(raw).split(",") if part.strip()]
+    if not parts:
+        return None, None
+    if len(parts) > _MYFUNDS_QUOTES_SYMBOLS_MAX:
+        return None, f"symbols 最多 {_MYFUNDS_QUOTES_SYMBOLS_MAX} 个"
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in parts:
+        if part not in seen:
+            seen.add(part)
+            out.append(part)
+    return out, None
+
+
+def _myfunds_today_ymd() -> str:
+    return datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+
+
+def _myfunds_open_date(holding: dict[str, Any]) -> str | None:
+    buy_date = str(holding.get("buy_date") or "").strip()
+    if buy_date:
+        return buy_date[:10]
+    created_at = str(holding.get("created_at") or "").strip()
+    if created_at:
+        return created_at[:10]
+    return None
+
+
+def _myfunds_today_baseline(
+    holding: dict[str, Any], prev_close: float | None
+) -> float | None:
+    """与 positionsCalc.js todayPnlBaseline 一致：建仓当日用成本，过夜用昨收/昨净值。"""
+    if _myfunds_open_date(holding) == _myfunds_today_ymd():
+        cost_price = _myfunds_num(holding.get("cost_price"))
+        if cost_price is not None:
+            return cost_price
+        quantity = _myfunds_num(holding.get("quantity"))
+        cost_amount = _myfunds_num(holding.get("cost_amount"))
+        if quantity not in (None, 0) and cost_amount is not None:
+            return cost_amount / quantity
+        return None
+    return prev_close
+
+
+def _myfunds_fx_rate(fx: dict[str, Any] | None, currency: str) -> float | None:
+    code = str(currency or "CNY").upper()
+    if code == "USD":
+        return _myfunds_num((fx or {}).get("USDCNY"))
+    if code == "HKD":
+        return _myfunds_num((fx or {}).get("HKDCNY"))
+    return 1.0
+
+
+def _myfunds_row_dict(row: Any) -> dict[str, Any]:
+    if isinstance(row, dict):
+        return dict(row)
+    return {key: row[key] for key in row.keys()}
+
+
+def _load_myfunds_holdings(
+    user_id: int,
+    *,
+    only_funds: bool,
+    symbols: list[str] | None,
+) -> list[dict[str, Any]]:
+    sql = (
+        "SELECT id, symbol, name, asset_type, gold_sub_type, market, currency, "
+        "quantity, cost_price, cost_amount, buy_date, account, status, "
+        "created_at, updated_at FROM holdings "
+        "WHERE user_id = ? AND status = 'active'"
+    )
+    params: list[Any] = [user_id]
+    if only_funds:
+        sql += " AND asset_type = 'fund'"
+    if symbols:
+        placeholders = ",".join("?" * len(symbols))
+        sql += f" AND symbol IN ({placeholders})"
+        params.extend(symbols)
+    sql += " ORDER BY id ASC"
+    with get_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [_myfunds_row_dict(row) for row in rows]
+
+
+def _myfunds_quote_item(
+    holding: dict[str, Any], quote: dict[str, Any] | None
+) -> dict[str, Any]:
+    """分列估值口径与净值/现价口径；股票/黄金不出现基金估值字段。"""
+    asset_type = str(holding.get("asset_type") or "").lower()
+    quantity = _myfunds_num(holding.get("quantity"))
+    cost_amount = _myfunds_num(holding.get("cost_amount"))
+    quote = quote if isinstance(quote, dict) else {}
+    item: dict[str, Any] = {
+        "id": holding.get("id"),
+        "symbol": holding.get("symbol"),
+        "name": holding.get("name") or "",
+        "asset_type": asset_type,
+        "gold_sub_type": holding.get("gold_sub_type"),
+        "market": holding.get("market"),
+        "currency": str(holding.get("currency") or "CNY").upper(),
+        "quantity": holding.get("quantity"),
+        "cost_price": holding.get("cost_price"),
+        "cost_amount": holding.get("cost_amount"),
+        "buy_date": holding.get("buy_date"),
+        "account": holding.get("account"),
+        "status": holding.get("status"),
+    }
+    if asset_type == "fund":
+        nav = _myfunds_num(quote.get("price") if quote.get("price") is not None else quote.get("nav"))
+        prev_nav = _myfunds_num(
+            quote.get("prev_close")
+            if quote.get("prev_close") is not None
+            else quote.get("prev_nav")
+        )
+        estimate_nav = _myfunds_num(quote.get("estimate_nav"))
+        market_value_nav = (
+            quantity * nav if quantity is not None and nav is not None else None
+        )
+        pnl_nav = (
+            market_value_nav - cost_amount
+            if market_value_nav is not None and cost_amount is not None
+            else None
+        )
+        baseline = _myfunds_today_baseline(holding, prev_nav)
+        today_pnl_nav = (
+            quantity * (nav - baseline)
+            if quantity is not None and nav is not None and baseline is not None
+            else None
+        )
+        today_pnl_estimate = (
+            quantity * (estimate_nav - prev_nav)
+            if quantity is not None and estimate_nav is not None and prev_nav is not None
+            else None
+        )
+        item.update(
+            {
+                "nav": _myfunds_round(nav),
+                "nav_date": quote.get("nav_date"),
+                "nav_change_pct": _myfunds_round(
+                    _myfunds_num(quote.get("change_pct") or quote.get("nav_change_pct"))
+                ),
+                "prev_nav": _myfunds_round(prev_nav),
+                "market_value_nav": _myfunds_round(market_value_nav),
+                "pnl_nav": _myfunds_round(pnl_nav),
+                "today_pnl_nav": _myfunds_round(today_pnl_nav),
+                "estimate_nav": _myfunds_round(estimate_nav),
+                "estimate_change_pct": _myfunds_round(
+                    _myfunds_num(quote.get("estimate_change_pct"))
+                ),
+                "estimate_time": quote.get("estimate_time"),
+                "today_pnl_estimate": _myfunds_round(today_pnl_estimate),
+                "quote_time": quote.get("quote_time") or quote.get("nav_date"),
+                "source": quote.get("source"),
+            }
+        )
+        return item
+
+    price = _myfunds_num(quote.get("price") if quote.get("price") is not None else quote.get("last"))
+    prev_close = _myfunds_num(quote.get("prev_close"))
+    change_pct = _myfunds_num(quote.get("change_pct"))
+    if change_pct is None and price is not None and prev_close:
+        change_pct = ((price - prev_close) / prev_close) * 100
+    market_value = (
+        quantity * price if quantity is not None and price is not None else None
+    )
+    pnl = (
+        market_value - cost_amount
+        if market_value is not None and cost_amount is not None
+        else None
+    )
+    baseline = _myfunds_today_baseline(holding, prev_close)
+    today_pnl = (
+        quantity * (price - baseline)
+        if quantity is not None and price is not None and baseline is not None
+        else None
+    )
+    item.update(
+        {
+            "price": _myfunds_round(price),
+            "prev_close": _myfunds_round(prev_close),
+            "change_pct": _myfunds_round(change_pct),
+            "market_value": _myfunds_round(market_value),
+            "pnl": _myfunds_round(pnl),
+            "today_pnl": _myfunds_round(today_pnl),
+            "quote_time": quote.get("quote_time"),
+            "source": quote.get("source"),
+        }
+    )
+    return item
+
+
+def _myfunds_quotes_summary(
+    items: list[dict[str, Any]], fx: dict[str, Any] | None
+) -> dict[str, Any]:
+    """市值口径，对齐 positionsCalc.js computeSummary / computeTabSummary。"""
+    market_value_cny = 0.0
+    cost_cny = 0.0
+    pnl_cny = 0.0
+    today_pnl_cny = 0.0
+    today_pnl_estimate_cny = 0.0
+    fx_missing: list[str] = []
+    has_quoted = False
+    blocked = False
+    for item in items:
+        currency = str(item.get("currency") or "CNY").upper()
+        rate = _myfunds_fx_rate(fx, currency)
+        if item.get("asset_type") == "fund":
+            estimate_pnl = _myfunds_num(item.get("today_pnl_estimate"))
+            if estimate_pnl is not None and rate is not None:
+                today_pnl_estimate_cny += estimate_pnl * rate
+            market_value = _myfunds_num(item.get("market_value_nav"))
+            pnl = _myfunds_num(item.get("pnl_nav"))
+            today_pnl = None  # 基金日收益不进总览今日收益
+        else:
+            market_value = _myfunds_num(item.get("market_value"))
+            pnl = _myfunds_num(item.get("pnl"))
+            today_pnl = _myfunds_num(item.get("today_pnl"))
+        if market_value is None:
+            continue
+        has_quoted = True
+        if rate is None:
+            if currency not in fx_missing:
+                fx_missing.append(currency)
+            blocked = True
+            continue
+        market_value_cny += market_value * rate
+        if _myfunds_num(item.get("cost_amount")) is not None:
+            cost_cny += float(item.get("cost_amount")) * rate
+        if pnl is not None:
+            pnl_cny += pnl * rate
+        if today_pnl is not None:
+            today_pnl_cny += today_pnl * rate
+    if not has_quoted or blocked:
+        return {
+            "basis": "market",
+            "market_value_cny": None if blocked else None,
+            "cost_cny": None,
+            "pnl_cny": None,
+            "pnl_rate": None,
+            "today_pnl_cny": None if blocked else None,
+            "today_pnl_estimate_cny": _myfunds_round(today_pnl_estimate_cny),
+            "fx_missing": fx_missing,
+            "note": (
+                "市值口径。基金 today_pnl_nav（官方净值日收益）不计入总览今日收益；"
+                "today_pnl_estimate_cny 是估值收益合计（份额×(estimate_nav−prev_nav)），"
+                "与日收益分列，禁止合并。"
+            ),
+        }
+    return {
+        "basis": "market",
+        "market_value_cny": _myfunds_round(market_value_cny),
+        "cost_cny": _myfunds_round(cost_cny),
+        "pnl_cny": _myfunds_round(pnl_cny),
+        "pnl_rate": _myfunds_round(pnl_cny / cost_cny) if cost_cny else None,
+        "today_pnl_cny": _myfunds_round(today_pnl_cny),
+        "today_pnl_estimate_cny": _myfunds_round(today_pnl_estimate_cny),
+        "fx_missing": fx_missing,
+        "note": (
+            "市值口径。基金 today_pnl_nav（官方净值日收益）不计入总览今日收益；"
+            "today_pnl_estimate_cny 是估值收益合计（份额×(estimate_nav−prev_nav)），"
+            "与日收益分列，禁止合并。"
+        ),
+    }
+
+
+async def _h_myfunds_quotes(args: dict) -> str:
+    user_id = resolve_user_id(args)
+    if user_id is None:
+        return json.dumps(
+            {"error": "缺少用户上下文"},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    symbols, serr = _myfunds_parse_symbols(args.get("symbols"))
+    if serr:
+        return json.dumps({"error": serr}, ensure_ascii=False, separators=(",", ":"))
+    only_funds = _myfunds_bool(args, "only_funds", False)
+    include_fx = _myfunds_bool(args, "include_fx", True)
+    holdings = _load_myfunds_holdings(
+        user_id, only_funds=only_funds, symbols=symbols
+    )
+    from .holdings import get_holding_fx, list_holding_quotes
+
+    try:
+        quotes_payload = await list_holding_quotes(
+            include_funds=True,
+            generate_estimates=True,
+            only_funds=only_funds,
+            user={"id": user_id},
+        )
+    except Exception as exc:  # noqa: BLE001 - 工具层不得抛给 runtime
+        return json.dumps(
+            {"error": f"持仓行情不可用: {exc}"},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    quote_map = quotes_payload.get("items") if isinstance(quotes_payload, dict) else {}
+    if not isinstance(quote_map, dict):
+        quote_map = {}
+    fx: dict[str, Any] | None = None
+    if include_fx:
+        try:
+            fetched_fx = await get_holding_fx(user={"id": user_id})
+            if isinstance(fetched_fx, dict):
+                fx = fetched_fx
+        except Exception:  # noqa: BLE001 - 汇率失败仍返回明细
+            fx = {
+                "USDCNY": None,
+                "HKDCNY": None,
+                "source": "unavailable",
+            }
+    items = [
+        _myfunds_quote_item(holding, quote_map.get(str(holding.get("symbol") or "")))
+        for holding in holdings
+    ]
+    payload = {
+        "ok": True,
+        "user_id": user_id,
+        "count": len(items),
+        "basis": "market",
+        "only_funds": only_funds,
+        "fx": fx,
+        "items": items,
+        "summary": _myfunds_quotes_summary(items, fx),
+        "field_guide": {
+            "fund_nav": (
+                "nav / nav_date / nav_change_pct / today_pnl_nav："
+                "官方净值公布后的真实口径，T 日净值出来后才是真实日收益。"
+            ),
+            "fund_estimate": (
+                "estimate_nav / estimate_change_pct / today_pnl_estimate："
+                "交易日内基于估算净值的测算，盘中会变，禁止与日收益合并。"
+            ),
+            "equity_gold": (
+                "price / prev_close / change_pct / today_pnl：股票与黄金只有盘中价与昨收，无估值净值。"
+            ),
+        },
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
 async def _h_memory_search(args: dict) -> str:
     user_id = resolve_user_id(args)
     if user_id is None:
@@ -3670,4 +4052,35 @@ _reg(
     ),
     _h_web_fetch,
     "🌐",
+)
+_reg(
+    "myfunds_quotes",
+    "用户持仓数据：批量取当前用户在持仓页录入的真实持仓现价、汇率与基金估算，补齐市值/收益。"
+    "股票/黄金只有盘中价：price / prev_close / change_pct / today_pnl，没有估值概念。"
+    "基金必须分列两套口径，禁止合并："
+    "估值口径 estimate_nav / estimate_change_pct / today_pnl_estimate"
+    "（交易日内基于估算净值的测算收益，盘中会变）；"
+    "净值口径 nav / nav_date / nav_change_pct / today_pnl_nav"
+    "（官方净值公布后的真实日收益，T 日净值出来后才是真实值）。"
+    "summary 为市值口径；基金 today_pnl_nav 不计入总览今日收益。"
+    "本工具读 holdings 表，不是策略组合快照，也不是基金披露重仓 ifund_holdings。",
+    _schema(
+        {
+            "only_funds": {
+                "type": "boolean",
+                "description": "仅返回基金持仓行情，默认 false",
+            },
+            "symbols": {
+                "type": "string",
+                "description": "逗号分隔代码，最多 20 个；省略则全部 active 持仓",
+            },
+            "include_fx": {
+                "type": "boolean",
+                "description": "是否附加 USDCNY/HKDCNY，默认 true",
+            },
+        }
+    ),
+    _h_myfunds_quotes,
+    "💼",
+    credential_scope="user",
 )

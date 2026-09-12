@@ -763,7 +763,10 @@ async def _register_user_data_mcp_on_owner(
                     continue
                 name = f"{USER_DATA_MCP_PREFIX}{raw_name}"
                 desc = str(tool.get("description") or "").strip()
-                if "用户自选数据" not in desc:
+                if raw_name.startswith("myfunds_"):
+                    if "用户持仓数据" not in desc:
+                        desc = f"用户持仓数据：{desc}" if desc else "用户持仓数据"
+                elif "用户自选数据" not in desc:
                     desc = f"用户自选数据：{desc}" if desc else "用户自选数据"
                 _reg(
                     name,

@@ -110,6 +110,11 @@ AUTOMATION_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "watchlist_list",
         "watchlist_groups",
     ),
+    "user_myfunds": (
+        "myfunds_list",
+        "myfunds_summary",
+        "myfunds_quotes",
+    ),
 }
 
 _AUTOMATION_TOOL_GROUP_DESCRIPTIONS: dict[str, str] = {
@@ -126,6 +131,10 @@ _AUTOMATION_TOOL_GROUP_DESCRIPTIONS: dict[str, str] = {
     ),
     "funds_etf": "读取基金与 ETF 基础、净值、持仓及联动数据（只读）。",
     "catalog_watchlist": "读取证券目录、综述与自选列表（只读）。",
+    "user_myfunds": (
+        "读取用户在持仓页录入的真实持仓、成本聚合与市值/收益（只读）。"
+        "与策略组合快照、自选清单不是同一套数据。"
+    ),
 }
 
 
