@@ -528,3 +528,60 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestInternalCallersRespectParamContract(unittest.IsolatedAsyncioTestCase):
+    """内部工具自己拼的上游请求，也必须过同一套参数契约预检。
+
+    背景：2026-09-12 给 5 个直连工具接上预检后，factor_screen 把自身的
+    limit 参数透传给了 /factor/value（该端点不接受 limit，上游过去默默忽略），
+    于是工具被自家预检拦死。此用例锁定内部调用方不得违反契约。
+    """
+
+    async def test_factor_screen_upstream_requests_pass_param_contract(self):
+        from app.factor_screen_tool import build_factor_screen
+
+        calls: list[tuple[str, dict]] = []
+
+        async def _fetcher(path: str, params: dict):
+            calls.append((path, dict(params)))
+            if path.endswith("/factor/list"):
+                return {"items": [{"factor_name": "earnings_to_price"}]}
+            return {
+                "source": "TS",
+                "as_of": "20260911",
+                "count": 3,
+                "items": [
+                    {
+                        "ts_code": "000001.SZ",
+                        "factor_name": "earnings_to_price",
+                        "trade_date": "20260911",
+                        "value": 0.91,
+                        "pct_rank": 0.95,
+                    },
+                    {
+                        "ts_code": "600519.SH",
+                        "factor_name": "earnings_to_price",
+                        "trade_date": "20260911",
+                        "value": 0.42,
+                        "pct_rank": 0.60,
+                    },
+                ],
+            }
+
+        await build_factor_screen(
+            {"query": "earnings_to_price 最高", "trade_date": "20260911", "limit": 5},
+            fetcher=_fetcher,
+        )
+
+        value_calls = [
+            params
+            for path, params in calls
+            if path == "/api/v1/tushare/factor/value"
+        ]
+        self.assertTrue(value_calls, f"factor_screen 未向上游取因子值：{calls}")
+        self.assertNotIn("limit", value_calls[0], "上游不接受 limit，截断须在本工具内完成")
+        for path, params in calls:
+            self.assertIsNone(
+                at._fin_data_param_contract_error(path, params),
+                f"内部调用违反参数契约：{path} {params}",
+            )
