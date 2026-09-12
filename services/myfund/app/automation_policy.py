@@ -115,6 +115,10 @@ AUTOMATION_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "myfunds_summary",
         "myfunds_quotes",
     ),
+    "factor_reading": (
+        "factor_insight",
+        "factor_screen",
+    ),
 }
 
 _AUTOMATION_TOOL_GROUP_DESCRIPTIONS: dict[str, str] = {
@@ -134,6 +138,10 @@ _AUTOMATION_TOOL_GROUP_DESCRIPTIONS: dict[str, str] = {
     "user_myfunds": (
         "读取用户在持仓页录入的真实持仓、成本聚合与市值/收益（只读）。"
         "与策略组合快照、自选清单不是同一套数据。"
+    ),
+    "factor_reading": (
+        "读取股票因子的当前值、市场分位与判读口径，并按单因子对全市场排序筛选"
+        "（只读；仅覆盖 A 股，港美股无因子数据）。"
     ),
 }
 
@@ -209,6 +217,10 @@ _CHILD_TOOL_GROUPS = (
     "research_news",
     "funds_etf",
     "catalog_watchlist",
+    # Factor reads are A-share only and read-only; without this group the worker
+    # surface cannot rank or percentile anything, which silently degrades every
+    # factor-driven assignment to a "data gap" report.
+    "factor_reading",
 )
 AUTOMATION_CHILD_TOOLS = tuple(
     tool
