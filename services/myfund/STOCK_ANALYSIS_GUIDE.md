@@ -51,60 +51,71 @@
 
 ## 2. 数据获取清单
 
+取数分三类标注：**因子优先**（能用因子直接解决，写明 `#显示名`；因子自带市场分位与判读）、**因子可替代读数**（因子能替代读数，明细仍需原端点）、**保留原端点**（不可替代）。
+
 ### 2.1 A 股
 
-| 数据 | 工具与注意事项 |
-|---|---|
-| 个股综述 | `stock_dossier` → `/api/v1/composite/stock-dossier`；必须检查 `_meta.failed_fields` |
-| 最新价 | `quote_a_realtime`；sh/sz 按既有前缀调用，北交所先核验可用前缀或统一行情路由，均须核对时间戳 |
-| 五档盘口 | `fin_data_query` → `/api/v1/aspd/quote/realtime` |
-| 资金流向 | `moneyflow`；超时或限流允许缺字段降级 |
-| 研报 | `research`；记录机构、作者、发布日期和覆盖窗口 |
-| 日线/复权因子 | `kline_a_daily` 当前返回本地未复权日线；复权因子用 `fin_data_query` → `/api/v1/tushare/stock/quote/adj-factor`，不得把 `fq` 兼容参数当作已复权 |
-| 每日估值/交易指标 | `/api/v1/tushare/stock/daily-basic`；PE/PB/PS、股息率、换手、股本和市值 |
-| 财务指标 | `/api/v1/tushare/fina/indicator` |
-| 财务三大表 | `/api/v1/tushare/fina/income`、`/api/v1/tushare/fina/balancesheet`、`/api/v1/tushare/fina/cashflow` |
-| 一致预期 | `/api/v1/aspd/eps-forecast`；记录覆盖机构数、更新时间和预测年度 |
-| 公告 | 结构化首选 `/api/v1/aspd/announcements`；`/api/v1/tushare/stock/anns` 仅作补充 |
-| 互联互通 | `/api/v1/realtime/hsgt`、`/api/v1/realtime/hsgt/intraday`、`/api/v1/realtime/hsgt/history`；名单/十大成交/持股用 `/api/v1/tushare/flow/hsgt/list`、`/api/v1/tushare/flow/hsgt/top10`、`/api/v1/tushare/flow/hsgt/hold` |
-| 融资融券 | `/api/v1/tushare/flow/margin`、`margin-detail` |
-| 龙虎榜 | `/api/v1/tushare/flow/top-list`、`top-inst` |
-| 限售解禁 | `/api/v1/tushare/fina/share-float` |
-| 股东变化 | 增减持 `stk_holdertrade`；户数 `holdernumber`；十大股东 `top10_holders`；十大流通股东 `top10_floatholders` |
+| 数据 | 取数标注 | 工具与注意事项 |
+|---|---|---|
+| 个股综述 | 保留原端点 | `stock_dossier` → `/api/v1/composite/stock-dossier`；必须检查 `_meta.failed_fields` |
+| 最新价 | 保留原端点 | `quote_a_realtime`；sh/sz 按既有前缀调用，北交所先核验可用前缀或统一行情路由，均须核对时间戳。因子日更非实时，不得替代实时行情 |
+| 五档盘口 | 保留原端点 | `fin_data_query` → `/api/v1/aspd/quote/realtime`。因子日更非实时，不得替代五档盘口 |
+| 技术指标 | 因子优先 | 自算技术指标改走 36 项 `pro_*`；因子自带市场分位与判读 |
+| 动量 / 超额 | 因子优先 | `#60日动量` / `#年动量` / `#RSRS` / `#RSI` / `#250日超额`；因子自带市场分位与判读 |
+| 风险收益 | 因子优先 | `#Beta` / `#波动率` / `#夏普` / `#振幅`；因子自带市场分位与判读 |
+| 资金流向 | 因子可替代读数 | `moneyflow`；超时或限流允许缺字段降级。读数可用 `#主力净流入` 等替代；明细（名单/十大/历史）仍需原端点 |
+| 研报 | 保留原端点 | `research`；记录机构、作者、发布日期和覆盖窗口。研报原文不可替代 |
+| 日线/复权因子 | 保留原端点 | `kline_a_daily` 当前返回本地未复权日线；复权因子用 `fin_data_query` → `/api/v1/tushare/stock/quote/adj-factor`，不得把 `fq` 兼容参数当作已复权。日线/复权因子原始序列不可替代 |
+| 每日估值/交易指标 | 因子优先 | 估值分位用 `#EP因子` / `#BP因子` / `#PEG5Y因子` / `#股息率因子` / `#现金流市值比` / `#5年盈利市值比`；因子自带市场分位与判读。换手、股本、市值等仍可回源 `/api/v1/tushare/stock/daily-basic` |
+| 财务指标 | 因子优先 | `#ROE因子` / `#毛利率因子` / `#净利率因子` / `#资产负债率` / `#流动比率` / `#资产周转率` / `#净利增速` / `#营收增速` / `#ROE同比` / `#ROA同比`；因子自带市场分位与判读。因子缺失时回源 `/api/v1/tushare/fina/indicator` |
+| 财务三大表 | 保留原端点 | `/api/v1/tushare/fina/income`、`/api/v1/tushare/fina/balancesheet`、`/api/v1/tushare/fina/cashflow`。原始科目不可替代 |
+| 一致预期 | 保留原端点 | 与因子两口径并列，不得互相替代：`/api/v1/aspd/eps-forecast`（覆盖机构数、更新时间、预测年度）；因子 `#一致预期` 为当前年度 Q4 预测净利中位数 |
+| 公告 | 保留原端点 | 结构化首选 `/api/v1/aspd/announcements`；`/api/v1/tushare/stock/anns` 仅作补充。公告原文不可替代 |
+| 事件窗口 | 因子优先 | `#业绩预告类型` / `#预告净利变动` / `#快报净利同比`；因子自带市场分位与判读。原文仍走公告端点 |
+| 互联互通 | 因子可替代读数 | `/api/v1/realtime/hsgt`、`/api/v1/realtime/hsgt/intraday`、`/api/v1/realtime/hsgt/history`；名单/十大成交/持股用 `/api/v1/tushare/flow/hsgt/list`、`/api/v1/tushare/flow/hsgt/top10`、`/api/v1/tushare/flow/hsgt/hold`。读数可用 `#北向持股` / `#北向季度变化` 替代；明细（名单/十大/历史）仍需原端点。HSGT 名单保留原端点 |
+| 融资融券 | 因子可替代读数 | `/api/v1/tushare/flow/margin`、`margin-detail`。读数可用 `#融资余额` 替代；明细（名单/十大/历史）仍需原端点 |
+| 龙虎榜 | 因子可替代读数 | `/api/v1/tushare/flow/top-list`、`top-inst`。读数可用 `#龙虎榜净买入` 替代；明细（名单/十大/历史）仍需原端点。龙虎榜明细保留原端点 |
+| 限售解禁 | 因子优先 | `#解禁比例`；因子自带市场分位与判读。明细仍可回源 `/api/v1/tushare/fina/share-float` |
+| 热度 / 调研 | 因子优先 | `#涨停次数` / `#机构调研`；因子自带市场分位与判读 |
+| 股东变化 | 因子可替代读数 | 增减持 `stk_holdertrade`；户数 `holdernumber`；十大股东 `top10_holders`；十大流通股东 `top10_floatholders`。读数可用 `#股东户数` / `#净增持比例` / `#回购金额` / `#回购比例` / `#质押比例` 替代；明细（名单/十大/历史）仍需原端点。十大股东明细保留原端点 |
 
 若 dossier 关键域失败，改用行情、日线、daily-basic、财务、公告、研报和资金流等原子端点组合。缺字段、空集、超时和 503 不得解释为真实零值。
 
 ### 2.2 港股
 
-| 数据 | 工具与注意事项 |
-|---|---|
-| 个股综述 | `/api/v1/composite/hk-stock-dossier`；首次正式采用前做单股 smoke test |
-| 基本面/目标价/一致预期 | `web_quote`（`market=HK`） |
-| 最新行情 | `quote_hk_realtime`；校验交易时段和时间戳 |
-| 日线 | `kline_hk_daily`；当前实际返回本地未复权日线，粗周期请求不会聚合 |
-| 财务指标 | `/api/v1/tushare/hk/fina/indicator` |
-| 财务三大表 | `/api/v1/tushare/hk/fina/income`、`/api/v1/tushare/hk/fina/balancesheet`、`/api/v1/tushare/hk/fina/cashflow` |
-| 南向成交 | `hk_ggt` 或 `/api/v1/tushare/hk/ggt/top10`、`/api/v1/tushare/hk/ggt/daily`、`/api/v1/tushare/hk/ggt/monthly` |
-| 港股通持股 | `/api/v1/tushare/flow/hsgt/hold`，参数 `exchange=HK` |
-| 卖空/淡仓 | HKEX 和监管官方披露优先；卖空成交、申报淡仓和数据商估算必须分开 |
-| AH 溢价 | `/api/v1/tushare/raw/stk_ah_comparison`；校验股份权利、两地收盘日和汇率 |
-| 公司公告 | HKEX 披露易和公司公告优先，web 用于检索与交叉验证 |
+整表全部保留原路由。因子目录无港股条目，零覆盖，不得用 A 股因子路由代替。
+
+| 数据 | 取数标注 | 工具与注意事项 |
+|---|---|---|
+| 个股综述 | 保留原端点 | `/api/v1/composite/hk-stock-dossier`；首次正式采用前做单股 smoke test |
+| 基本面/目标价/一致预期 | 保留原端点 | `web_quote`（`market=HK`） |
+| 最新行情 | 保留原端点 | `quote_hk_realtime`；校验交易时段和时间戳 |
+| 日线 | 保留原端点 | `kline_hk_daily`；当前实际返回本地未复权日线，粗周期请求不会聚合 |
+| 财务指标 | 保留原端点 | `/api/v1/tushare/hk/fina/indicator` |
+| 财务三大表 | 保留原端点 | `/api/v1/tushare/hk/fina/income`、`/api/v1/tushare/hk/fina/balancesheet`、`/api/v1/tushare/hk/fina/cashflow` |
+| 南向成交 | 保留原端点 | `hk_ggt` 或 `/api/v1/tushare/hk/ggt/top10`、`/api/v1/tushare/hk/ggt/daily`、`/api/v1/tushare/hk/ggt/monthly` |
+| 港股通持股 | 保留原端点 | `/api/v1/tushare/flow/hsgt/hold`，参数 `exchange=HK` |
+| 卖空/淡仓 | 保留原端点 | HKEX 和监管官方披露优先；卖空成交、申报淡仓和数据商估算必须分开 |
+| AH 溢价 | 保留原端点 | `/api/v1/tushare/raw/stk_ah_comparison`；校验股份权利、两地收盘日和汇率 |
+| 公司公告 | 保留原端点 | HKEX 披露易和公司公告优先，web 用于检索与交叉验证 |
 
 ### 2.3 美股
 
-| 数据 | 工具与注意事项 |
-|---|---|
-| 个股综述 | `/api/v1/composite/us-stock-dossier`；首次正式采用前做单股 smoke test |
-| 基本面/目标价/一致预期 | `web_quote`（`market=US`） |
-| 最新行情 | `quote_us_realtime`；无 session/可靠时间戳时不得判断盘前盘后 |
-| 日线 | `/api/v1/tushare/us/quote/daily`；复权序列用 `/api/v1/tushare/us/quote/daily-adj` 并记录口径 |
-| 财务指标 | `/api/v1/tushare/us/fina/indicator` |
-| 财务三大表 | `/api/v1/tushare/us/fina/income`、`/api/v1/tushare/us/fina/balancesheet`、`/api/v1/tushare/us/fina/cashflow` |
-| 机构持仓 | SEC EDGAR 13F；注明报告期、提交日及并非实时持仓 |
-| 个股做空 | 交易所/监管官方源；区分 short volume、short interest 和借券数据 |
-| 市场级期权情绪 | `/api/v1/composite/us-temperature/put-call-ratio`；不可替代个股期权数据 |
-| SEC 文件 | SEC EDGAR 10-K/10-Q/8-K/6-K 优先，web 用于定位和交叉验证 |
-| 盘前/盘后 | 仅使用明确标识 session 和时间戳的来源 |
+整表全部保留原路由。因子目录无美股条目，零覆盖，不得用 A 股因子路由代替。
+
+| 数据 | 取数标注 | 工具与注意事项 |
+|---|---|---|
+| 个股综述 | 保留原端点 | `/api/v1/composite/us-stock-dossier`；首次正式采用前做单股 smoke test |
+| 基本面/目标价/一致预期 | 保留原端点 | `web_quote`（`market=US`） |
+| 最新行情 | 保留原端点 | `quote_us_realtime`；无 session/可靠时间戳时不得判断盘前盘后 |
+| 日线 | 保留原端点 | `/api/v1/tushare/us/quote/daily`；复权序列用 `/api/v1/tushare/us/quote/daily-adj` 并记录口径 |
+| 财务指标 | 保留原端点 | `/api/v1/tushare/us/fina/indicator` |
+| 财务三大表 | 保留原端点 | `/api/v1/tushare/us/fina/income`、`/api/v1/tushare/us/fina/balancesheet`、`/api/v1/tushare/us/fina/cashflow` |
+| 机构持仓 | 保留原端点 | SEC EDGAR 13F；注明报告期、提交日及并非实时持仓 |
+| 个股做空 | 保留原端点 | 交易所/监管官方源；区分 short volume、short interest 和借券数据 |
+| 市场级期权情绪 | 保留原端点 | `/api/v1/composite/us-temperature/put-call-ratio`；不可替代个股期权数据 |
+| SEC 文件 | 保留原端点 | SEC EDGAR 10-K/10-Q/8-K/6-K 优先，web 用于定位和交叉验证 |
+| 盘前/盘后 | 保留原端点 | 仅使用明确标识 session 和时间戳的来源 |
 
 ### 2.4 通用数据
 
@@ -115,6 +126,14 @@
 - 指数与权重：指数行情 `/api/v1/tushare/index/quote/daily`，成分权重 `/api/v1/tushare/index/weight`；方法论、收益版本、调样公告和境外指数优先查指数发布方原文。基金或 ETF 数据不能替代指数本身的数据。
 - 市场情绪：`/api/v1/sentiment/market`、`analysis`、`advice`、`factors`、`report/latest`；数据商“主力”“情绪”等字段按其定义解释。
 - 财务补充：法定财报和公告优先，特别核验港美披露时滞及 GAAP/Non-GAAP、IFRS/HKFRS 调整。
+
+### 2.5 口径切换声明
+
+- 估值分位以因子的市场分位为准，不以 `daily-basic` 或其他端点自行重算的分位覆盖。
+- `#股息率因子` 是近 3 年均值口径，与 `daily-basic` 的 TTM 口径不同，**不得混用**。
+- 一致预期两口径并列：`aspd/eps-forecast`（含机构数/预测年度）与因子 `#一致预期`（当前年度 Q4 预测净利中位数）；并列引用，不得互相替代或混比。
+- local 源因子（主力净流入 / 融资余额 / 筹码 / 股东户数 / 一致预期）无市场分位，只作读数不作分位判断。
+- 因子单次最多 6 个，多因子诊断需分域多轮取数。
 
 ## 3. 数据治理与计算规则
 
@@ -232,17 +251,23 @@
 
 ### 模块 D：行情、技术与交易特征
 
+数据来源优先级：因子优先，先取当期值、市场分位与判读（动量/技术走 `#60日动量` / `#年动量` / `#RSRS` / `#RSI` / `#250日超额` 与 36 项 `pro_*`；波动风险走 `#Beta` / `#波动率` / `#夏普` / `#振幅`）。原端点仅用于因子缺失，或需要日线/复权原始序列、实时行情与五档盘口等明细的场合。
+
 快速模式只取相关窗口；标准模式优先最近交易日、近 1 月和近 1 年；深度模式增加近 1 周、年初至今和更长周期。
 
 展示绝对表现、相对行业/基准表现、成交量、换手、波动和关键位置。技术面和资金面只描述市场状态，不单独构成投资结论。
 
 ### 模块 E：估值分析
 
+数据来源优先级：因子优先，先取当期值、市场分位与判读（`#EP因子` / `#BP因子` / `#PEG5Y因子` / `#股息率因子` / `#现金流市值比` / `#5年盈利市值比`）。原端点（`daily-basic` 等）仅用于因子缺失，或需要 TTM 读数、行业中位数明细、可比公司原始估值的场合。估值分位以因子的市场分位为准。
+
 按风格和行业选择 PE、PB、PS、EV/Revenue、EV/EBITDA、FCF 收益率、股息率、P/EV 或 P/NAV 等指标。至少比较当前值、历史区间/分位、行业中位数和业务可比公司。
 
 说明历史窗口、亏损公司、负值、异常值和样本处理。计算企业价值时说明现金、债务、少数股东权益等调整；使用每股指标时确认 basic/diluted/fully diluted 股数。
 
 ### 模块 F：基本面与财务质量
+
+数据来源优先级：因子优先，先取当期值、市场分位与判读（质量成长走 `#ROE因子` / `#毛利率因子` / `#净利率因子` / `#资产负债率` / `#流动比率` / `#资产周转率` / `#净利增速` / `#营收增速` / `#ROE同比` / `#ROA同比`；事件窗口走 `#业绩预告类型` / `#预告净利变动` / `#快报净利同比`）。原端点仅用于因子缺失，或需要财务三大表原始科目、分部明细的场合。
 
 标准模式使用最近 3 个年度和最新报告期；深度模式可增加连续季度，但不得把累计季度值当成单季值。
 
