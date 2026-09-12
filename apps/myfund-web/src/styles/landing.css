@@ -58,6 +58,22 @@ html[data-theme='dark'] .landing::before {
     linear-gradient(180deg, #161618 0%, var(--bg) 42%, #121214 100%);
 }
 
+/* 水流 canvas：叠在渐变/网格之上、正文之下，不拦截指针 */
+.landing-flow-bg {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.landing-flow-bg canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
 .landing-top {
   display: flex;
   align-items: center;

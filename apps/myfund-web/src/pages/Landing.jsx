@@ -3,6 +3,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import FlowBackground from '../components/FlowBackground.jsx';
 import LogoMark from '../components/LogoMark.jsx';
 import { useTranslation } from '../lib/i18n.js';
 import '../styles/landing.css';
@@ -139,6 +140,7 @@ export default function Landing() {
 
   return (
     <div className="landing">
+      <FlowBackground />
       <header className="landing-top">
         <div className="landing-brand">
           <LogoMark className="landing-logo-mark" />
