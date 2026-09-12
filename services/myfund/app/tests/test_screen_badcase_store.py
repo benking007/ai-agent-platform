@@ -18,6 +18,7 @@ from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
 from app.schema_sqlite import SCHEMA
 from app.screen_badcase_admin import router
 from app.screen_badcase_store import (
+    counts_as_call_failure,
     infer_fail_category,
     insert_screen_badcase,
     list_screen_badcases,
@@ -297,6 +298,29 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
             )
 
         self.assertIsNone(result)
+
+    def test_infrastructure_fail_codes_are_recorded_but_excluded_from_rate(self) -> None:
+        timeout_id = self._insert(
+            stage="upstream_io",
+            fail_code="upstream_timeout",
+            reason="read timed out",
+            trace_id="trace-infra-timeout",
+        )
+        reject_id = self._insert(
+            stage="upstream_reject",
+            fail_code="upstream_reject",
+            reason="days overflow",
+            trace_id="trace-call-reject",
+        )
+        self.assertFalse(counts_as_call_failure("upstream_timeout"))
+        self.assertFalse(counts_as_call_failure("upstream_http_error"))
+        self.assertTrue(counts_as_call_failure("upstream_reject"))
+        items = {item["id"]: item for item in list_screen_badcases(limit=10)["items"]}
+        self.assertFalse(items[timeout_id]["counts_as_call_failure"])
+        self.assertEqual(items[timeout_id]["fail_code"], "upstream_timeout")
+        self.assertEqual(items[timeout_id]["fail_category"], "upstream")
+        self.assertTrue(items[reject_id]["counts_as_call_failure"])
+        self.assertEqual(items[reject_id]["fail_code"], "upstream_reject")
 
     def test_insert_failure_is_silent(self) -> None:
         with (

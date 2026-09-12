@@ -3,8 +3,8 @@
 
 基址取环境变量 FIN_DATA_BASE_URL（默认 http://127.0.0.1:8000），普通透传 httpx 超时 5s。
 上游参数类 4xx（400/404/422）透传原状态码；其余 4xx（鉴权等）与 5xx 仍包装 502，
-超时包装 504，不可达包装 502。文案语义分开：4xx 为「上游拒绝 / 参数不合法，勿原样重复」；
-5xx / 超时 / 不可达为「上游故障，可重试」。
+超时包装 504，不可达包装 502。文案按类给出：缺参 / 取值越界 / 格式非法 / 枚举非法 /
+业务规则 / 数据不存在；5xx / 超时 / 不可达为「上游不可用、可重试」。
 
 stock dossier 走三层可用性策略（上游聚合端点内部子查询慢，直连验证为 fin-data 上游问题）：
 1) 主路径：composite/stock-dossier 超时从 15s 放宽到 25s，允许部分成功
@@ -74,6 +74,48 @@ _UPSTREAM_USER_MESSAGES = {
     "upstream_http_error": "上游服务返回错误，请稍后重试。",
     "upstream_unreachable": "上游服务不可达，请稍后重试。",
     "upstream_fault": "上游服务暂时故障，请稍后重试。",
+    "upstream_unavailable": "上游服务暂时不可用，请稍后重试。",
+}
+
+_LOC_POSITION_WORDS = frozenset(
+    {"query", "path", "header", "cookie", "body", "form", "file"}
+)
+_PYDANTIC_TYPE_TO_CODE = {
+    "missing": "missing_param",
+    "less_than_equal": "value_out_of_range",
+    "greater_than_equal": "value_out_of_range",
+    "less_than": "value_out_of_range",
+    "greater_than": "value_out_of_range",
+    "int_parsing": "invalid_format",
+    "float_parsing": "invalid_format",
+    "date_parsing": "invalid_format",
+    "bool_parsing": "invalid_format",
+    "literal_error": "bad_enum",
+    "enum": "bad_enum",
+    "too_long": "value_out_of_range",
+    "too_short": "value_out_of_range",
+    "string_too_long": "value_out_of_range",
+    "string_too_short": "value_out_of_range",
+}
+_INFRA_ERROR_CODES = frozenset(
+    {
+        "queue_full",
+        "upstream_timeout",
+        "upstream_error",
+        "upstream_http_error",
+        "upstream_unreachable",
+        "upstream_fault",
+        "upstream_unavailable",
+    }
+)
+_ERROR_CLASS_PREFIX = {
+    "missing": "缺参",
+    "range": "取值越界",
+    "format": "格式非法",
+    "enum": "枚举非法",
+    "business": "业务规则",
+    "not_found": "数据不存在",
+    "infra": "上游不可用、可重试",
 }
 
 
@@ -95,8 +137,231 @@ def _mapping_error_code(payload: Mapping[str, Any]) -> str:
     )
 
 
+def _normalize_pydantic_type(raw: object) -> str:
+    text = str(raw or "").strip()
+    if "." in text:
+        text = text.rsplit(".", 1)[-1]
+    return text
+
+
+def _is_pydantic_error_item(item: object) -> bool:
+    return isinstance(item, Mapping) and all(
+        key in item for key in ("loc", "msg", "type")
+    )
+
+
+def _is_pydantic_error_list(detail: object) -> bool:
+    return (
+        isinstance(detail, list)
+        and bool(detail)
+        and all(_is_pydantic_error_item(item) for item in detail)
+    )
+
+
+def _param_name_from_loc(loc: object) -> str:
+    if not isinstance(loc, (list, tuple)):
+        return ""
+    for part in loc:
+        if isinstance(part, int):
+            continue
+        text = str(part).strip()
+        if not text or text.casefold() in _LOC_POSITION_WORDS:
+            continue
+        return text
+    return ""
+
+
+def _pydantic_fields(items: list[Mapping[str, Any]]) -> list[str]:
+    fields: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        name = _param_name_from_loc(item.get("loc"))
+        if name and name not in seen:
+            seen.add(name)
+            fields.append(name)
+    return fields
+
+
+def _pydantic_ctx(item: Mapping[str, Any]) -> Mapping[str, Any]:
+    ctx = item.get("ctx")
+    return ctx if isinstance(ctx, Mapping) else {}
+
+
+def _hint_from_pydantic_item(field: str, item: Mapping[str, Any]) -> str:
+    ptype = _normalize_pydantic_type(item.get("type"))
+    ctx = _pydantic_ctx(item)
+    name = field.strip()
+    if ptype == "missing":
+        return f"{name} 为必填" if name else "该参数为必填"
+    if ptype == "less_than_equal" and "le" in ctx:
+        return f"{name} 上限 {ctx['le']}" if name else f"上限 {ctx['le']}"
+    if ptype == "greater_than_equal" and "ge" in ctx:
+        return f"{name} 下限 {ctx['ge']}" if name else f"下限 {ctx['ge']}"
+    if ptype == "less_than" and "lt" in ctx:
+        return f"{name} 须小于 {ctx['lt']}" if name else f"须小于 {ctx['lt']}"
+    if ptype == "greater_than" and "gt" in ctx:
+        return f"{name} 须大于 {ctx['gt']}" if name else f"须大于 {ctx['gt']}"
+    if ptype == "int_parsing":
+        return "值需为整数"
+    if ptype == "float_parsing":
+        return "值需为数字"
+    if ptype == "date_parsing":
+        return "值需为合法日期"
+    if ptype == "bool_parsing":
+        return "值需为布尔值"
+    if ptype in {"literal_error", "enum"}:
+        expected = ctx.get("expected")
+        if expected not in (None, ""):
+            return f"{name} 取值须为 {expected}" if name else f"取值须为 {expected}"
+        return f"{name} 取值不在允许范围内" if name else "取值不在允许范围内"
+    if ptype in {"too_long", "string_too_long"} and "max_length" in ctx:
+        limit = ctx["max_length"]
+        return f"{name} 长度上限 {limit}" if name else f"长度上限 {limit}"
+    if ptype in {"too_short", "string_too_short"} and "min_length" in ctx:
+        limit = ctx["min_length"]
+        return f"{name} 长度下限 {limit}" if name else f"长度下限 {limit}"
+    if name:
+        return f"请修正参数 {name} 后重试"
+    return "请按接口约束修正参数后重试"
+
+
+def _message_from_pydantic_item(
+    error_code: str, field: str, item: Mapping[str, Any]
+) -> str:
+    ctx = _pydantic_ctx(item)
+    raw_msg = str(item.get("msg") or "").strip()
+    name = field or "参数"
+    if error_code == "missing_param":
+        return f"缺参：{name} 为必填"
+    if error_code == "value_out_of_range":
+        if "le" in ctx:
+            return f"取值越界：{name} 超过上限 {ctx['le']}"
+        if "ge" in ctx:
+            return f"取值越界：{name} 低于下限 {ctx['ge']}"
+        if "lt" in ctx:
+            return f"取值越界：{name} 须小于 {ctx['lt']}"
+        if "gt" in ctx:
+            return f"取值越界：{name} 须大于 {ctx['gt']}"
+        if "max_length" in ctx:
+            return f"取值越界：{name} 长度超过上限 {ctx['max_length']}"
+        if "min_length" in ctx:
+            return f"取值越界：{name} 长度低于下限 {ctx['min_length']}"
+        extra = f"（{raw_msg}）" if raw_msg else ""
+        return f"取值越界：{name} 超出允许范围{extra}"
+    if error_code == "invalid_format":
+        kind = {
+            "int_parsing": "整数",
+            "float_parsing": "数字",
+            "date_parsing": "日期",
+            "bool_parsing": "布尔值",
+        }.get(_normalize_pydantic_type(item.get("type")), "合法格式")
+        return f"格式非法：{name} 值需为{kind}"
+    if error_code == "bad_enum":
+        expected = ctx.get("expected")
+        if expected not in (None, ""):
+            return f"枚举非法：{name} 取值须为 {expected}"
+        return f"枚举非法：{name} 取值不在允许范围内"
+    if raw_msg:
+        return f"业务规则：{name} {raw_msg}"
+    return f"业务规则：{name} 不符合接口约束"
+
+
+def classify_upstream_error_class(error_code: object, status_code: int) -> str:
+    """Map a structured code + HTTP status onto a message class."""
+    code = canonical_upstream_error_code(error_code)
+    if code in _INFRA_ERROR_CODES or status_code >= 500:
+        return "infra"
+    if code == "missing_param" or code.startswith("missing_"):
+        return "missing"
+    if code == "value_out_of_range" or "out_of_range" in code:
+        return "range"
+    if code in {"invalid_format", "invalid_date", "invalid_date_range"}:
+        return "format"
+    if code.endswith("_parsing"):
+        return "format"
+    if code == "bad_enum" or code.startswith("bad_"):
+        return "enum"
+    if code in {"data_not_found", "not_found"} or status_code == 404:
+        return "not_found"
+    if 400 <= status_code < 500:
+        return "business"
+    return "infra"
+
+
+def is_infrastructure_error_code(error_code: object) -> bool:
+    return canonical_upstream_error_code(error_code) in _INFRA_ERROR_CODES
+
+
+def _hint_from_structured_code(error_code: str, error_class: str) -> str:
+    if error_code.startswith("missing_") and len(error_code) > 8:
+        name = error_code[len("missing_") :]
+        if name and name != "param":
+            return f"{name} 为必填"
+    return {
+        "missing": "请补齐必填参数后重试",
+        "range": "请将参数调整到允许范围内后重试",
+        "format": "请按接口要求的格式修正参数后重试",
+        "enum": "请改用接口允许的枚举值后重试",
+        "not_found": "请核对路径或标的后重试",
+        "business": "请按接口约束修正参数后重试",
+        "infra": "上游暂时不可用，请稍后重试",
+    }.get(error_class, "请按接口约束修正参数后重试")
+
+
+def _prefixed_message(error_class: str, body: str) -> str:
+    prefix = _ERROR_CLASS_PREFIX.get(error_class, "业务规则")
+    text = (body or "").strip()
+    if not text:
+        return prefix
+    if text.startswith(f"{prefix}：") or text.startswith(f"{prefix}:"):
+        return text
+    return f"{prefix}：{text}"
+
+
+def _as_pydantic_errors(detail: object) -> list[Mapping[str, Any]] | None:
+    if _is_pydantic_error_list(detail):
+        return detail  # type: ignore[return-value]
+    if isinstance(detail, Mapping):
+        nested = detail.get("detail")
+        if _is_pydantic_error_list(nested) and not _mapping_error_code(detail):
+            return nested  # type: ignore[return-value]
+    return None
+
+
+def _payload_from_pydantic(
+    status_code: int, items: list[Mapping[str, Any]]
+) -> dict[str, Any]:
+    fields = _pydantic_fields(items)
+    primary = items[0]
+    error_code = _PYDANTIC_TYPE_TO_CODE.get(
+        _normalize_pydantic_type(primary.get("type")), "invalid_param"
+    )
+    detail_text = "; ".join(
+        str(item.get("msg") or "").strip()
+        for item in items
+        if str(item.get("msg") or "").strip()
+    )
+    field = fields[0] if fields else ""
+    return {
+        "error_code": error_code,
+        "upstream_status": status_code,
+        "retryable": False,
+        "detail": detail_text,
+        "message": _message_from_pydantic_item(error_code, field, primary),
+        "fields": fields,
+        "hint": _hint_from_pydantic_item(field, primary),
+    }
+
+
 def _unpack_upstream_detail(detail: object) -> tuple[str, str]:
     """Return (error_code, detail_text). Unpack Mapping before stringify."""
+    pydantic_items = _as_pydantic_errors(detail)
+    if pydantic_items is not None:
+        return "", "; ".join(
+            str(item.get("msg") or "").strip()
+            for item in pydantic_items
+            if str(item.get("msg") or "").strip()
+        )
     if isinstance(detail, Mapping):
         nested = detail.get("detail")
         if isinstance(nested, Mapping):
@@ -109,7 +374,7 @@ def _unpack_upstream_detail(detail: object) -> tuple[str, str]:
             ).strip()
             return code, text
         code = _mapping_error_code(detail)
-        if nested not in (None, ""):
+        if nested not in (None, "") and not _is_pydantic_error_list(nested):
             text = str(nested).strip()
         else:
             text = str(detail.get("message") or "").strip()
@@ -131,28 +396,40 @@ def _retryable_from_detail(detail: object, status_code: int) -> bool:
 
 
 def _upstream_http_payload(status_code: int, detail: object) -> dict[str, Any]:
+    pydantic_items = _as_pydantic_errors(detail)
+    if pydantic_items is not None:
+        return _payload_from_pydantic(status_code, pydantic_items)
+
     error_code, detail_text = _unpack_upstream_detail(detail)
     retryable = _retryable_from_detail(detail, status_code)
     if 400 <= status_code < 500:
         if not error_code:
-            error_code = "upstream_reject"
-        message = (
-            "上游拒绝该请求（参数/路径不合法，请修正后重试，勿原样重复）："
-            f"HTTP {status_code} {detail_text}"
-        )
-    else:
-        mapped = public_message_for_upstream_code(error_code) if error_code else None
-        if not error_code:
-            error_code = "upstream_fault"
-        message = mapped or (
-            f"fin-data 上游故障（可重试）(HTTP {status_code}): {detail_text}"
-        )
+            error_code = "data_not_found" if status_code == 404 else "invalid_param"
+        error_class = classify_upstream_error_class(error_code, status_code)
+        message = _prefixed_message(error_class, detail_text or error_code)
+        payload = {
+            "error_code": error_code,
+            "upstream_status": status_code,
+            "retryable": retryable,
+            "detail": detail_text,
+            "message": message,
+            "hint": _hint_from_structured_code(error_code, error_class),
+        }
+        return payload
+
+    mapped = public_message_for_upstream_code(error_code) if error_code else None
+    if not error_code:
+        error_code = "upstream_fault"
+    message = mapped or _prefixed_message(
+        "infra", f"HTTP {status_code} {detail_text}".strip()
+    )
     return {
         "error_code": error_code,
         "upstream_status": status_code,
         "retryable": retryable,
         "detail": detail_text,
         "message": message,
+        "hint": _hint_from_structured_code(error_code, "infra"),
     }
 
 

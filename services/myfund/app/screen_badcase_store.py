@@ -28,10 +28,23 @@ FAIL_CATEGORY_BY_CODE = {
     "upstream_unreachable": "upstream",
     "upstream_timeout": "upstream",
     "upstream_http_error": "upstream",
+    "upstream_fault": "upstream",
+    "upstream_unavailable": "upstream",
     "tool_exception": "upstream",
     "empty_result": "semantic_mismatch",
     "semantic_mismatch": "semantic_mismatch",
 }
+# 设施故障仍写入 badcase（不吞错），但不计入调用失败率。
+# 不能新增 fail_category：schema CHECK 只允许四值，写入新类别会让 insert 静默失败。
+INFRASTRUCTURE_FAIL_CODES = frozenset(
+    {
+        "upstream_timeout",
+        "upstream_unreachable",
+        "upstream_http_error",
+        "upstream_fault",
+        "upstream_unavailable",
+    }
+)
 _MAX_LIST_LIMIT = 500
 _HARNESS_DEDUP_SECONDS = 60.0
 _HARNESS_DEDUP_LOCK = threading.Lock()
@@ -41,12 +54,20 @@ _HARNESS_DEDUP_SEEN: dict[tuple[str, ...], float] = {}
 def infer_fail_category(
     fail_code: str | None, explicit: str | None = None
 ) -> str:
-    """Map a fail_code onto the closed-loop category, defaulting to upstream."""
+    """Map a fail_code onto the closed-loop category, defaulting to upstream.
+
+    设施 vs 调用错误不靠新增 fail_category（CHECK 约束），见 counts_as_call_failure。
+    """
 
     wanted = str(explicit or "").strip().casefold()
     if wanted in FAIL_CATEGORIES:
         return wanted
     return FAIL_CATEGORY_BY_CODE.get(str(fail_code or "").strip(), "upstream")
+
+
+def counts_as_call_failure(fail_code: str | None) -> bool:
+    """True for caller/contract errors; False for retryable upstream outages."""
+    return str(fail_code or "").strip() not in INFRASTRUCTURE_FAIL_CODES
 
 
 def _badcase_dedupe_key(
@@ -134,6 +155,7 @@ def _row_dict(row) -> dict:
         "fail_category": infer_fail_category(
             fail_code, _row_get(row, "fail_category")
         ),
+        "counts_as_call_failure": counts_as_call_failure(fail_code),
         "reason": str(row["reason"] or ""),
         "parsed_contract": row["parsed_contract"],
         "upstream_response": row["upstream_response"],

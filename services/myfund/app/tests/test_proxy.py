@@ -131,12 +131,12 @@ class TestProxyGet(unittest.TestCase):
         reject_400 = _upstream_http_detail(400, "query_is_empty")
         reject_422 = _upstream_http_detail(422, "missing required param")
         fault_503 = _upstream_http_detail(503, "unavailable")
-        self.assertIn("上游拒绝该请求", reject_400)
-        self.assertIn("勿原样重复", reject_400)
-        self.assertIn("HTTP 400", reject_400)
-        self.assertIn("上游拒绝该请求", reject_422)
-        self.assertIn("HTTP 422", reject_422)
-        self.assertIn("上游故障（可重试）", fault_503)
+        self.assertIn("业务规则", reject_400)
+        self.assertIn("query_is_empty", reject_400)
+        self.assertNotIn("参数/路径不合法，请修正后重试，勿原样重复", reject_400)
+        self.assertIn("业务规则", reject_422)
+        self.assertIn("missing required param", reject_422)
+        self.assertIn("上游不可用、可重试", fault_503)
         self.assertIn("HTTP 503", fault_503)
         self.assertNotIn("勿原样重复", fault_503)
 
@@ -153,12 +153,12 @@ class TestProxyGet(unittest.TestCase):
                 self.assertEqual(ctx.exception.status_code, 404)
                 blob = ctx.exception.detail
                 self.assertIsInstance(blob, dict)
-                self.assertEqual(blob["error_code"], "upstream_reject")
+                self.assertEqual(blob["error_code"], "data_not_found")
                 self.assertEqual(blob["upstream_status"], 404)
                 self.assertFalse(blob["retryable"])
-                self.assertIn("HTTP 404", _detail_text(blob))
-                self.assertIn("上游拒绝该请求", _detail_text(blob))
-                self.assertIn("勿原样重复", _detail_text(blob))
+                self.assertIn("数据不存在", _detail_text(blob))
+                self.assertIn("not found", _detail_text(blob))
+                self.assertNotIn("参数/路径不合法，请修正后重试，勿原样重复", _detail_text(blob))
 
         asyncio.run(run())
 
@@ -179,13 +179,13 @@ class TestProxyGet(unittest.TestCase):
                 self.assertEqual(ctx.exception.status_code, status)
                 blob = ctx.exception.detail
                 self.assertIsInstance(blob, dict)
-                self.assertEqual(blob["error_code"], "upstream_reject")
+                self.assertEqual(blob["error_code"], "invalid_param")
                 self.assertEqual(blob["upstream_status"], status)
                 self.assertFalse(blob["retryable"])
-                self.assertIn("上游拒绝该请求", _detail_text(blob))
-                self.assertIn(f"HTTP {status}", _detail_text(blob))
+                self.assertIn("业务规则", _detail_text(blob))
                 self.assertIn(body, _detail_text(blob))
-                self.assertNotIn("上游故障（可重试）", _detail_text(blob))
+                self.assertNotIn("参数/路径不合法，请修正后重试，勿原样重复", _detail_text(blob))
+                self.assertNotIn("上游不可用、可重试", _detail_text(blob))
 
         for status, body in cases:
             with self.subTest(status=status):
@@ -205,7 +205,8 @@ class TestProxyGet(unittest.TestCase):
                 blob = ctx.exception.detail
                 self.assertEqual(blob["upstream_status"], 401)
                 self.assertFalse(blob["retryable"])
-                self.assertIn("上游拒绝该请求", _detail_text(blob))
+                self.assertIn("业务规则", _detail_text(blob))
+                self.assertNotIn("参数/路径不合法，请修正后重试，勿原样重复", _detail_text(blob))
 
         asyncio.run(run())
 
@@ -224,9 +225,9 @@ class TestProxyGet(unittest.TestCase):
                 self.assertIsInstance(blob, dict)
                 self.assertEqual(blob["upstream_status"], 500)
                 self.assertTrue(blob["retryable"])
-                self.assertIn("上游故障（可重试）", _detail_text(blob))
+                self.assertIn("上游不可用、可重试", _detail_text(blob))
                 self.assertIn("HTTP 500", _detail_text(blob))
-                self.assertNotIn("上游拒绝该请求", _detail_text(blob))
+                self.assertNotIn("参数/路径不合法，请修正后重试，勿原样重复", _detail_text(blob))
 
         asyncio.run(run())
 
@@ -287,8 +288,9 @@ class TestProxyGet(unittest.TestCase):
         self.assertEqual(payload["upstream_status"], 400)
         self.assertFalse(payload["retryable"])
         self.assertEqual(payload["detail"], "缺参")
-        self.assertIn("HTTP 400", payload["message"])
-        self.assertIn("上游拒绝该请求", payload["message"])
+        self.assertIn("业务规则", payload["message"])
+        self.assertIn("缺参", payload["message"])
+        self.assertNotIn("参数/路径不合法，请修正后重试，勿原样重复", payload["message"])
 
         mock_resp = self._make_resp(
             400,
@@ -350,7 +352,7 @@ class TestProxyGet(unittest.TestCase):
         self.assertNotIn("HTTP 504", timeout["message"])
 
         generic_503 = _upstream_http_detail(503, "unavailable")
-        self.assertIn("上游故障（可重试）", generic_503)
+        self.assertIn("上游不可用、可重试", generic_503)
         self.assertIn("HTTP 503", generic_503)
         self.assertNotEqual(generic_503, "上游服务暂时故障，请稍后重试。")
 

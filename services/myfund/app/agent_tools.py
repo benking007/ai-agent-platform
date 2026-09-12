@@ -142,11 +142,17 @@ from .memory import resolve_user_id, search_user_memory, upsert_user_memory
 from .proxy import (
     _proxy_get,
     canonical_upstream_error_code,
+    classify_upstream_error_class,
+    is_infrastructure_error_code,
     public_message_for_upstream_code,
 )
 from .run_workspace import read_child_result as _read_child_workspace_result
 from .run_workspace import read_run_file as _read_run_workspace_file
-from .screen_badcase_store import insert_screen_badcase, record_harness_badcase
+from .screen_badcase_store import (
+    infer_fail_category,
+    insert_screen_badcase,
+    record_harness_badcase,
+)
 from .snapshot import (
     assert_snapshot_readable,
     format_snapshot_for_agent,
@@ -463,23 +469,62 @@ def _upstream_status_from_detail(detail: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _is_upstream_client_reject(detail: str) -> bool:
-    """True when fin-data 4xx (参数/路径不合法) — not retryable as-is."""
-    if "上游拒绝" in detail:
-        return True
-    status = _upstream_status_from_detail(detail)
-    return status is not None and 400 <= status < 500
-
-
+_CLIENT_REJECT_TEXT_MARKERS = (
+    "缺参",
+    "取值越界",
+    "格式非法",
+    "枚举非法",
+    "业务规则",
+    "数据不存在",
+    "上游拒绝",
+)
 _PROXY_FAIL_CODE_BY_UPSTREAM = {
     "queue_full": "upstream_http_error",
     "upstream_error": "upstream_http_error",
     "upstream_fault": "upstream_http_error",
     "upstream_http_error": "upstream_http_error",
+    "upstream_unavailable": "upstream_http_error",
     "upstream_timeout": "upstream_timeout",
     "upstream_reject": "upstream_reject",
     "upstream_unreachable": "upstream_unreachable",
+    "missing_param": "validation",
+    "value_out_of_range": "value_out_of_range",
+    "invalid_format": "validation",
+    "bad_enum": "validation",
+    "invalid_param": "validation",
+    "data_not_found": "upstream_reject",
+    "not_found": "upstream_reject",
+    "invalid_parameters": "upstream_reject",
+    "invalid_date": "validation",
+    "invalid_date_range": "validation",
 }
+
+
+def _is_upstream_client_reject(detail: str) -> bool:
+    """True when fin-data 4xx (调用错误) — not retryable as-is."""
+    if any(marker in detail for marker in _CLIENT_REJECT_TEXT_MARKERS):
+        return True
+    status = _upstream_status_from_detail(detail)
+    return status is not None and 400 <= status < 500
+
+
+def _is_upstream_client_reject_exc(exc: HTTPException) -> bool:
+    code = _http_exc_error_code(exc)
+    if is_infrastructure_error_code(code):
+        return False
+    status = int(exc.status_code or 0)
+    if code and classify_upstream_error_class(code, status) != "infra":
+        return True
+    if 400 <= int(exc.status_code or 0) < 500:
+        return True
+    if isinstance(exc.detail, Mapping):
+        upstream_status = exc.detail.get("upstream_status")
+        try:
+            if 400 <= int(upstream_status) < 500:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return _is_upstream_client_reject(_http_exc_user_text(exc))
 
 
 def _http_exc_error_code(exc: HTTPException) -> str:
@@ -505,15 +550,24 @@ def _http_exc_user_text(exc: HTTPException) -> str:
 
 
 def _fail_code_for_proxy_http(exc: HTTPException) -> str:
-    mapped = _PROXY_FAIL_CODE_BY_UPSTREAM.get(_http_exc_error_code(exc))
+    code = _http_exc_error_code(exc)
+    mapped = _PROXY_FAIL_CODE_BY_UPSTREAM.get(code)
     if mapped:
         return mapped
+    if (
+        code.startswith("missing_")
+        or code.startswith("bad_")
+        or code.startswith("invalid_")
+    ):
+        return "validation"
+    if is_infrastructure_error_code(code):
+        return "upstream_http_error"
     if int(exc.status_code or 0) == 504:
         return "upstream_timeout"
     detail = _exc_text(exc)
     if "不可达" in detail:
         return "upstream_unreachable"
-    if _is_upstream_client_reject(detail):
+    if _is_upstream_client_reject_exc(exc) or _is_upstream_client_reject(detail):
         return "upstream_reject"
     if 400 <= int(exc.status_code or 0) < 500:
         return "upstream_reject"
@@ -600,7 +654,7 @@ def _record_fin_get_badcase(
             tool_input={"path": path, "params": params},
             upstream_response=upstream_response,
             call_id=call_id,
-            fail_category="upstream",
+            fail_category=infer_fail_category(fail_code),
         )
         if recorded is not None:
             context["_upstream_recorded"] = True
@@ -695,7 +749,7 @@ async def _fin_text(
         data = await _fin_get(path, params)
     except HTTPException as exc:
         text = _http_exc_user_text(exc)
-        if _is_upstream_client_reject(text):
+        if _is_upstream_client_reject_exc(exc):
             text = _with_fix_params_hint(text)
         return _err(text)
     except Exception as exc:  # noqa: BLE001
@@ -2721,17 +2775,21 @@ async def _h_fin_data_query(args: dict) -> str:
     try:
         data = await _fin_get(path, parsed)
     except HTTPException as exc:
-        message = _exc_text(exc)
-        reject = _is_upstream_client_reject(message)
+        message = _http_exc_user_text(exc)
+        reject = _is_upstream_client_reject_exc(exc)
         if reject:
             message = _with_fix_params_hint(message)
+        payload_hint = ""
+        if isinstance(exc.detail, Mapping):
+            payload_hint = str(exc.detail.get("hint") or "").strip()
         return _fin_data_structured_error_text(
             {
                 "ok": False,
                 "error": "fin_data_upstream_http_error",
                 "status": int(exc.status_code),
                 "message": message,
-                "hint": (
+                "hint": payload_hint
+                or (
                     _MODEL_FIX_PARAMS_HINT
                     if reject
                     else "路径已通过本地 OpenAPI 校验；请检查参数或上游可用性，不要改路径循环重试。"
@@ -2988,22 +3046,23 @@ async def _h_stock_screen(args: dict) -> str:
             fail_code="upstream_timeout",
             reason="实时条件选股服务请求超时",
             upstream_response={"error": type(exc).__name__, "message": str(exc)},
-            fail_category="upstream",
+            fail_category=infer_fail_category("upstream_timeout"),
         )
         return _err("选股失败：实时条件选股服务请求超时，请稍后重试。")
     except HTTPException as exc:
+        fail_code = _fail_code_for_proxy_http(exc)
         _record_stock_screen_badcase(
             args,
             query=query,
             limit=limit,
             stage="upstream_reject",
-            fail_code=_fail_code_for_proxy_http(exc),
+            fail_code=fail_code,
             reason=f"实时条件选股服务返回 HTTP {exc.status_code}",
             upstream_response={
                 "status_code": exc.status_code,
                 "detail": exc.detail,
             },
-            fail_category="upstream",
+            fail_category=infer_fail_category(fail_code),
         )
         return _err(_stock_screen_http_error_text(exc))
     except Exception as exc:  # noqa: BLE001 - 工具层不得把上游异常冒泡给 runtime
@@ -3012,10 +3071,10 @@ async def _h_stock_screen(args: dict) -> str:
             query=query,
             limit=limit,
             stage="upstream_reject",
-            fail_code="upstream_reject",
+            fail_code="upstream_http_error",
             reason="实时条件选股服务暂不可用",
             upstream_response={"error": type(exc).__name__, "message": str(exc)},
-            fail_category="upstream",
+            fail_category=infer_fail_category("upstream_http_error"),
         )
         return _err("选股失败：实时条件选股服务暂不可用，请稍后重试。")
 

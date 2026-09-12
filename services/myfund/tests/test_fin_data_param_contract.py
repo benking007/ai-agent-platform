@@ -426,6 +426,47 @@ class TestUpstreamFailCodeClassification(unittest.IsolatedAsyncioTestCase):
                 ),
                 "upstream_unreachable",
             ),
+            (
+                HTTPException(
+                    status_code=422,
+                    detail={
+                        "error_code": "missing_param",
+                        "message": "缺参：trade_date 为必填",
+                    },
+                ),
+                "validation",
+            ),
+            (
+                HTTPException(
+                    status_code=422,
+                    detail={
+                        "error_code": "value_out_of_range",
+                        "message": "取值越界：days 超过上限 365",
+                    },
+                ),
+                "value_out_of_range",
+            ),
+            (
+                HTTPException(
+                    status_code=404,
+                    detail={"error_code": "data_not_found", "message": "数据不存在：标的未收录"},
+                ),
+                "upstream_reject",
+            ),
+            (
+                HTTPException(
+                    status_code=400,
+                    detail={"error_code": "missing_codes", "message": "缺参：缺少 codes"},
+                ),
+                "validation",
+            ),
+            (
+                HTTPException(
+                    status_code=503,
+                    detail={"error_code": "upstream_unavailable", "message": "上游不可用、可重试"},
+                ),
+                "upstream_http_error",
+            ),
         )
         for exc, expected in cases:
             with self.subTest(status=exc.status_code, code=expected):
