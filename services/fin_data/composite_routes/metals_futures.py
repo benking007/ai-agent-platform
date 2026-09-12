@@ -147,7 +147,7 @@ async def metals_futures(
         None, description="截止日期 YYYYMMDD / YYYY-MM-DD；默认最新"
     ),
 ):
-    """金银铜主力日线 + 实际合约会员前 5 + 仓单汇总（合计行按 quality_flags 过滤）。"""
+    """金银铜期货主力日线 + 实际合约会员持仓前 5 名 + 仓单汇总（合计行按 quality_flags 过滤）。"""
     parsed_metal = parse_metal_param(metal)
     if parsed_metal == "bad":
         return JSONResponse(

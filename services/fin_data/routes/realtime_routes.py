@@ -122,12 +122,19 @@ router = APIRouter(prefix="/api/v1/realtime", tags=["realtime"])
 async def api_realtime_quotes(
     symbols: str | None = Query(
         None,
-        description="逗号分隔的 sh/sz/hk 代码列表，例如 sh000001,sz399001,hk00700。"
-        " 为空时默认使用一组大盘指数。",
+        description=(
+            "逗号分隔的 sh/sz/hk 代码列表，例如 sh000001,sz399001,hk00700。"
+            " symbols / codes 二选一即可，至少传一个以指定标的；"
+            "两者都不传时默认使用一组大盘指数。"
+        ),
     ),
     codes: str | None = Query(
         None,
-        description="symbols 的向后兼容别名 — 二选一即可。若两者同时给则 symbols 优先。",
+        description=(
+            "symbols 的向后兼容别名。"
+            " symbols / codes 二选一即可，至少传一个以指定标的；"
+            "若两者同时给则 symbols 优先；两者都不传时默认使用一组大盘指数。"
+        ),
     ),
 ):
     """实时行情：腾讯 qt.gtimg.cn。上游 IO 走独立 _REALTIME_POOL。"""

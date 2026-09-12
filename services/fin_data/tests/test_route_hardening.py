@@ -611,6 +611,24 @@ def test_flash_aliases_marked_deprecated_in_openapi():
         assert schema["paths"][path]["get"]["deprecated"] is True
 
 
+def test_realtime_quotes_openapi_documents_symbols_or_codes():
+    from routes import realtime_routes
+
+    app = FastAPI()
+    app.include_router(realtime_routes.router)
+    params = {
+        item["name"]: item
+        for item in app.openapi()["paths"]["/api/v1/realtime/quotes"]["get"][
+            "parameters"
+        ]
+    }
+    assert params["symbols"].get("required") is not True
+    assert params["codes"].get("required") is not True
+    assert "至少传一个" in params["symbols"]["description"]
+    assert "至少传一个" in params["codes"]["description"]
+    assert "二选一" in params["symbols"]["description"]
+
+
 def test_low_usage_legacy_routes_marked_deprecated_in_openapi():
     from routes import api_routes
     from routes import decision_routes

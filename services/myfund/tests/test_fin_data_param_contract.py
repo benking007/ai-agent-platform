@@ -372,5 +372,159 @@ class TestOpenApiCache(unittest.TestCase):
         self.assertIsNone(fd_oa.endpoint_query_parameters("/no/such", {"paths": {}}))
 
 
+class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
+    """公共预检 + 直连工具入口：required / 至少其一 / 不误拦。"""
+
+    TOP_LIST = "/api/v1/tushare/flow/top-list"
+    US_TYCR = "/api/v1/tushare/rate/us-tycr"
+    GGT_TOP10 = "/api/v1/tushare/hk/ggt/top10"
+    RT_QUOTES = "/api/v1/realtime/quotes"
+    UNDECLARED = "/api/v1/tushare/raw/st"
+
+    def setUp(self):
+        fd_oa._inject_spec_for_tests(None)
+
+    def tearDown(self):
+        fd_oa._reset_for_tests()
+
+    async def test_flow_trade_missing_trade_date_blocks_locally(self):
+        with (
+            patch.object(at, "_proxy_get", new=AsyncMock()) as mocked,
+            patch.object(at, "record_harness_badcase") as rec,
+        ):
+            text = await invoke_tool(
+                "flow_trade",
+                {"type": "top-list", "symbol": "600519"},
+            )
+        mocked.assert_not_awaited()
+        payload = json.loads(text)
+        self.assertEqual(payload["error"], "fin_data_param_contract")
+        self.assertEqual(payload["status"], 400)
+        self.assertIn("trade_date", payload["message"])
+        self.assertIn("YYYYMMDD", payload["hint"])
+        rec.assert_called()
+        self.assertEqual(rec.call_args.args[2], "validation")
+        self.assertNotIn("upstream", rec.call_args.args[2])
+        self.assertEqual(rec.call_args.kwargs["fail_category"], "validation")
+        self.assertEqual(
+            rec.call_args.kwargs["tool_input"]["error"], "fin_data_param_contract"
+        )
+
+    async def test_any_of_us_tycr_missing_all_dates(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        payload = param_contract_error(self.US_TYCR, {"fields": "y10", "limit": 10})
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload["error"], "fin_data_param_contract")
+        self.assertIn("date", payload["message"])
+        self.assertIn("start_date", payload["message"])
+        self.assertIn("end_date", payload["message"])
+        self.assertIn("至少传 date / start_date / end_date 之一", payload["hint"])
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            text = await invoke_tool(
+                "fin_data_query",
+                {"path": self.US_TYCR, "params": {"fields": "y10"}},
+            )
+        mocked.assert_not_awaited()
+        self.assertEqual(json.loads(text)["error"], "fin_data_param_contract")
+
+    async def test_any_of_ggt_top10_missing_ts_code_and_trade_date(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        payload = param_contract_error(self.GGT_TOP10, {"limit": 10})
+        self.assertIsNotNone(payload)
+        self.assertIn("ts_code", payload["message"])
+        self.assertIn("trade_date", payload["message"])
+        self.assertIn("至少传 ts_code / trade_date 之一", payload["hint"])
+
+    async def test_any_of_realtime_quotes_missing_symbols_and_codes(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        payload = param_contract_error(self.RT_QUOTES, {})
+        self.assertIsNotNone(payload)
+        self.assertIn("symbols", payload["message"])
+        self.assertIn("codes", payload["message"])
+        self.assertIn("至少传 symbols / codes 之一", payload["hint"])
+
+    async def test_required_params_present_are_proxied(self):
+        cases = (
+            (
+                "flow_trade",
+                {"type": "top-list", "trade_date": "20260911"},
+                self.TOP_LIST,
+            ),
+            (
+                "fin_data_query",
+                {"path": self.TOP_LIST, "params": {"trade_date": "20260911"}},
+                self.TOP_LIST,
+            ),
+            (
+                "quote_a_realtime",
+                {"symbol": "600519"},
+                self.RT_QUOTES,
+            ),
+            (
+                "announcements",
+                {"code": "600519"},
+                "/api/v1/aspd/announcements",
+            ),
+        )
+        for tool, args, expected_path in cases:
+            with self.subTest(tool=tool):
+                with patch.object(
+                    at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+                ) as mocked:
+                    text = await invoke_tool(tool, args)
+                mocked.assert_awaited_once()
+                self.assertEqual(mocked.call_args.args[0], expected_path)
+                payload = json.loads(text)
+                self.assertTrue(payload.get("ok"))
+
+    async def test_undeclared_endpoint_is_not_blocked(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        self.assertIsNone(param_contract_error(self.UNDECLARED, {}))
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            text = await invoke_tool("fin_data_query", {"path": self.UNDECLARED})
+        mocked.assert_awaited_once()
+        self.assertTrue(json.loads(text)["ok"])
+
+    def test_param_contract_exception_degrades_to_pass(self):
+        from app import fin_data_param_contract as contract_mod
+
+        with patch.object(
+            contract_mod, "endpoint_key_parameters", side_effect=RuntimeError("boom")
+        ):
+            self.assertIsNone(contract_mod.param_contract_error(self.TOP_LIST, {}))
+
+    async def test_direct_handlers_call_shared_precheck(self):
+        blocked = {
+            "ok": False,
+            "error": "fin_data_param_contract",
+            "status": 400,
+            "message": "本地拦截",
+            "hint": "请修正参数，不要原样重试。",
+        }
+        cases = (
+            ("announcements", {"code": "600519"}),
+            ("quote_a_realtime", {"symbol": "600519"}),
+            ("kline_a_daily", {"symbol": "600519", "period": "1d"}),
+            ("factor_screen", {"query": "现金流增速"}),
+        )
+        for tool, args in cases:
+            with self.subTest(tool=tool):
+                with (
+                    patch.object(
+                        at, "_fin_data_param_contract_error", return_value=blocked
+                    ),
+                    patch.object(at, "_proxy_get", new=AsyncMock()) as mocked,
+                ):
+                    text = await invoke_tool(tool, args)
+                mocked.assert_not_awaited()
+                self.assertIn("fin_data_param_contract", text)
+
+
 if __name__ == "__main__":
     unittest.main()

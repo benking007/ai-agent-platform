@@ -17,12 +17,51 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 
 from ._fetchers import fetch_json
 
-router = APIRouter()
+CODES_QUERY_DESC = (
+    "必填参数 codes：逗号分隔、必带 .SH/.SZ/.BJ/.HK 后缀。"
+    "示例：000426.SZ,00700.HK,02722.HK"
+)
+_MISSING_CODES_DETAIL = (
+    "缺少必填参数 codes（逗号分隔、必带 .SH/.SZ/.BJ/.HK 后缀）"
+)
+_EMPTY_CODES_DETAIL = (
+    "codes 解析后为空：请传入逗号分隔、必带 .SH/.SZ/.BJ/.HK 后缀的代码"
+)
+
+
+class _WatchlistCalendarRoute(APIRoute):
+    """Query(...) 使 OpenAPI required=true；未传仍回 400 missing_codes。"""
+
+    def get_route_handler(self):
+        inner = super().get_route_handler()
+
+        async def handler(request: Request):
+            try:
+                return await inner(request)
+            except RequestValidationError as exc:
+                for err in exc.errors():
+                    loc = err.get("loc") or ()
+                    if "codes" in loc:
+                        return JSONResponse(
+                            status_code=400,
+                            content={
+                                "error": "missing_codes",
+                                "detail": _MISSING_CODES_DETAIL,
+                            },
+                        )
+                raise
+
+        return handler
+
+
+router = APIRouter(route_class=_WatchlistCalendarRoute)
 
 BJ_TZ = timezone(timedelta(hours=8))
 
@@ -257,11 +296,7 @@ async def _gather_one_code(ts_code: str, start: str, end: str) -> list[dict[str,
 
 @router.get("/watchlist-calendar")
 async def watchlist_calendar(
-    codes: str = Query(
-        "",
-        description="持仓代码列表（逗号分隔，必须带后缀 .SH/.SZ/.BJ/.HK）。"
-        "示例：000426.SZ,00700.HK,02722.HK",
-    ),
+    codes: str = Query(..., description=CODES_QUERY_DESC),
     days: int = Query(14, ge=1, le=60, description="向后看的窗口（默认 14 天）"),
 ):
     """持仓 + 观察池未来 N 天事件日历。
@@ -269,14 +304,17 @@ async def watchlist_calendar(
     聚合：业绩预告 / 业绩快报 / 财报披露计划 / 限售解禁 / 分红除权除息 / 近期公告
     用途：weekly_review 的「下周关注」、morning_brief 的「今日预警」。
 
+    必填 query：codes（逗号分隔，必须带 .SH/.SZ/.BJ/.HK 后缀）。
+    未传 codes 与 codes 解析后为空均返回 400 missing_codes，文案使用参数名 codes。
+
     示例：
         GET /api/v1/composite/watchlist-calendar?codes=000426.SZ,00700.HK,01357.HK&days=14
     """
-    code_list = [c.strip().upper() for c in (codes or "").split(",") if c.strip()]
+    code_list = [c.strip().upper() for c in codes.split(",") if c.strip()]
     if not code_list:
         return JSONResponse(
             status_code=400,
-            content={"error": "missing_codes", "detail": "至少传 1 个 ts_code（带后缀）"},
+            content={"error": "missing_codes", "detail": _EMPTY_CODES_DETAIL},
         )
     if len(code_list) > 20:
         return JSONResponse(

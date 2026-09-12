@@ -207,6 +207,23 @@ def test_us_treasury_requires_one(client, path):
     c, _ = client
     r = c.get(path)
     assert r.status_code == 400
+    assert "date / start_date / end_date 至少提供一个" in r.json()["error"]
+
+
+def test_us_tycr_openapi_documents_one_of_dates():
+    from routes import tushare_rate_routes
+
+    app = FastAPI()
+    app.include_router(tushare_rate_routes.router)
+    params = {
+        item["name"]: item
+        for item in app.openapi()["paths"]["/api/v1/tushare/rate/us-tycr"]["get"][
+            "parameters"
+        ]
+    }
+    for name in ("date", "start_date", "end_date"):
+        assert params[name].get("required") is not True
+        assert "date / start_date / end_date 至少传一个" in params[name]["description"]
 
 
 # ---- error / limit -------------------------------------------------------

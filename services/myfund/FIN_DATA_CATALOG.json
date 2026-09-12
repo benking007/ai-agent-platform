@@ -2,7 +2,7 @@
   "schema_version": 3,
   "generated_at": "2026-09-07T00:00:00+08:00",
   "inventory_verified_at": "2026-09-07",
-  "inventory_hash": "91fd940a0ab7",
+  "inventory_hash": "b53773208878",
   "render_policy": {
     "catalog_response_max_bytes": 2048,
     "data_index_search_max_items": 20
@@ -8371,17 +8371,16 @@
       "is_raw": false,
       "is_template": false,
       "name": "Metals Etf Flow",
-      "purpose": "GLD/GLDM/IAU/SLV 持仓与 etf_flow 流量代理（吨数估值/份额×NAV，非官方净申购）。发行人 as_of 与金属价按名义日期对齐，同日异步报价。",
+      "purpose": "GLD/GLDM/IAU/SLV 最新持仓 + 吨数估值 / 份额×NAV 两种流量，NULL 原样返回。",
       "use_cases": [
         "市场行情",
-        "ETF",
         "composite"
       ],
       "key_parameters": [
         {
-          "description": "截止日期 YYYYMMDD / YYYY-MM-DD；默认最新",
+          "description": "AU→GLD/GLDM/IAU，AG→SLV；默认四只",
           "in": "query",
-          "name": "date",
+          "name": "metal",
           "required": false,
           "type": "string"
         },
@@ -8394,15 +8393,15 @@
           "type": "integer"
         },
         {
-          "description": "AU→GLD/GLDM/IAU，AG→SLV，CU 无对应 ETF；默认四只。metal=AU|AG|CU",
+          "description": "截止日期 YYYYMMDD / YYYY-MM-DD；默认最新",
           "in": "query",
-          "name": "metal",
+          "name": "date",
           "required": false,
           "type": "string"
         }
       ],
       "returns": {
-        "description": "items[] 含 holdings/flow；alignment 标明同日异步报价，流量是估计代理不是官方净申购。",
+        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
         "fields": [],
         "shape": "json",
         "source": "fin-data OpenAPI（通用回退）"
@@ -8427,7 +8426,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Metals Futures",
-      "purpose": "金银铜期货主力日线+会员持仓+仓单；metal=AU|AG|CU。行情/持仓/仓单按各自来源日期，同日异步报价，不冒充同一时刻。",
+      "purpose": "金银铜期货主力日线 + 实际合约会员持仓前 5 名 + 仓单汇总（合计行按 quality_flags 过滤）。",
       "use_cases": [
         "市场行情",
         "日线行情",
@@ -8435,9 +8434,9 @@
       ],
       "key_parameters": [
         {
-          "description": "截止日期 YYYYMMDD / YYYY-MM-DD；默认最新",
+          "description": "品种过滤 AU|AG|CU；默认三种",
           "in": "query",
-          "name": "date",
+          "name": "metal",
           "required": false,
           "type": "string"
         },
@@ -8450,15 +8449,15 @@
           "type": "integer"
         },
         {
-          "description": "品种过滤 AU|AG|CU；默认三种",
+          "description": "截止日期 YYYYMMDD / YYYY-MM-DD；默认最新",
           "in": "query",
-          "name": "metal",
+          "name": "date",
           "required": false,
           "type": "string"
         }
       ],
       "returns": {
-        "description": "items[] 含 daily/members/warehouse；alignment 标明行情/持仓/仓单不同步，同日异步报价。",
+        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
         "fields": [],
         "shape": "json",
         "source": "fin-data OpenAPI（通用回退）"
@@ -8483,17 +8482,16 @@
       "is_raw": false,
       "is_template": false,
       "name": "Metals Import Spread",
-      "purpose": "金银内外盘含税进口价差（成本/盈亏/盈亏率）。同日异步报价：SHFE 收盘、FXCM GMT 日线、腾讯晨间 USD/CNY 只按名义日期对齐，非同步套利、不可直接无前视回测。",
+      "purpose": "金银内外盘含税价差（进口成本 / 盈亏 / 盈亏率）；响应注明同日异步报价口径。",
       "use_cases": [
         "市场行情",
-        "日线行情",
         "composite"
       ],
       "key_parameters": [
         {
-          "description": "截止日期 YYYYMMDD / YYYY-MM-DD；默认最新",
+          "description": "品种过滤 AU|AG；CU 无进口价差",
           "in": "query",
-          "name": "date",
+          "name": "metal",
           "required": false,
           "type": "string"
         },
@@ -8506,15 +8504,15 @@
           "type": "integer"
         },
         {
-          "description": "品种过滤 AU|AG；CU 无进口价差。metal=AU|AG",
+          "description": "截止日期 YYYYMMDD / YYYY-MM-DD；默认最新",
           "in": "query",
-          "name": "metal",
+          "name": "date",
           "required": false,
           "type": "string"
         }
       ],
       "returns": {
-        "description": "items[] 含 latest/series；alignment 为同日异步报价口径，不能当作同步可成交套利。",
+        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
         "fields": [],
         "shape": "json",
         "source": "fin-data OpenAPI（通用回退）"
@@ -8742,7 +8740,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Silver Factors",
-      "purpose": "银因子：SLV 流量（5日累计份额×NAV，T-1）。响应带 readiness/read_guide。",
+      "purpose": "银因子第一期：SLV 5 日累计流量（份额×NAV，T-1）。读时现算。",
       "use_cases": [
         "市场行情",
         "composite"
@@ -8764,7 +8762,7 @@
         }
       ],
       "returns": {
-        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。含 readiness/read_guide。",
+        "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
         "fields": [],
         "shape": "json",
         "source": "fin-data OpenAPI（通用回退）"
@@ -9287,7 +9285,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Watchlist Calendar",
-      "purpose": "持仓 + 观察池未来 N 天事件日历。 聚合：业绩预告 / 业绩快报 / 财报披露计划 / 限售解禁 / 分红除权除息 / 近期公告 用途：weekly_review 的「下周关注」、morning_brief 的「今日预警」。 示例： GET /api/v1/composite/watchlist-calendar?codes=000426.SZ,00700.HK,01357.HK&days=14",
+      "purpose": "持仓 + 观察池未来 N 天事件日历。 聚合：业绩预告 / 业绩快报 / 财报披露计划 / 限售解禁 / 分红除权除息 / 近期公告 用途：weekly_review 的「下周关注」、morning_brief 的「今日预警」。 必填 query：codes（逗号分隔，必须带 .SH/.SZ/.BJ/.HK 后缀）。 未传 codes 与 codes 解析后为空均返回 400 missing_codes，文案使用参数名 codes。 示例： GET /api/v1/composite/watchlist-calendar?codes=000426.SZ,00700.HK,01357.HK&da",
       "use_cases": [
         "目录自选",
         "公告",
@@ -9295,11 +9293,10 @@
       ],
       "key_parameters": [
         {
-          "default": "",
-          "description": "持仓代码列表（逗号分隔，必须带后缀 .SH/.SZ/.BJ/.HK）。示例：000426.SZ,00700.HK,02722.HK",
+          "description": "必填参数 codes：逗号分隔、必带 .SH/.SZ/.BJ/.HK 后缀。示例：000426.SZ,00700.HK,02722.HK",
           "in": "query",
           "name": "codes",
-          "required": false,
+          "required": true,
           "type": "string"
         },
         {
@@ -9319,7 +9316,9 @@
       },
       "example": {
         "path": "/api/v1/composite/watchlist-calendar",
-        "params": {}
+        "params": {
+          "codes": "示例值"
+        }
       },
       "semantic_source": "fin-data OpenAPI description"
     },
@@ -10403,7 +10402,7 @@
         },
         {
           "default": 200,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -10706,14 +10705,14 @@
       ],
       "key_parameters": [
         {
-          "description": "逗号分隔的 sh/sz/hk 代码列表，例如 sh000001,sz399001,hk00700。 为空时默认使用一组大盘指数。",
+          "description": "逗号分隔的 sh/sz/hk 代码列表，例如 sh000001,sz399001,hk00700。 symbols / codes 二选一即可，至少传一个以指定标的；两者都不传时默认使用一组大盘指数。",
           "in": "query",
           "name": "symbols",
           "required": false,
           "type": "string"
         },
         {
-          "description": "symbols 的向后兼容别名 — 二选一即可。若两者同时给则 symbols 优先。",
+          "description": "symbols 的向后兼容别名。 symbols / codes 二选一即可，至少传一个以指定标的；若两者同时给则 symbols 优先；两者都不传时默认使用一组大盘指数。",
           "in": "query",
           "name": "codes",
           "required": false,
@@ -11200,7 +11199,7 @@
         },
         {
           "default": 20,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -11383,7 +11382,7 @@
         },
         {
           "default": 100,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -11703,7 +11702,7 @@
         },
         {
           "default": 100,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -11915,21 +11914,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -11944,7 +11943,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -11991,21 +11990,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -12027,7 +12026,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12082,21 +12081,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -12104,7 +12103,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12172,7 +12171,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -12180,7 +12179,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12233,21 +12232,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "公告日期，格式 YYYYMMDD",
           "in": "query",
           "name": "ann_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -12255,7 +12254,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12310,21 +12309,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -12332,7 +12331,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12386,21 +12385,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -12408,7 +12407,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12469,14 +12468,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -12484,7 +12483,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12539,7 +12538,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12593,7 +12592,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12653,14 +12652,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -12668,7 +12667,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12732,14 +12731,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "开始日期 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -12747,7 +12746,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12839,7 +12838,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12902,21 +12901,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "开始日期 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "逗号分隔字段，省略则返回默认字段",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -12924,7 +12923,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -12993,7 +12992,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "逗号分隔字段，省略则返回默认字段",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -13001,7 +13000,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -13077,7 +13076,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -13142,7 +13141,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -13202,14 +13201,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "开始日期 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -13223,7 +13222,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "逗号分隔字段，省略则返回默认字段",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -13231,7 +13230,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -13426,28 +13425,28 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "公告日期，格式 YYYYMMDD",
           "in": "query",
           "name": "ann_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
@@ -13455,7 +13454,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -13510,49 +13509,49 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "公告日期，格式 YYYYMMDD",
           "in": "query",
           "name": "ann_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告类型：1合并报表（默认）2单季合并 3调整单季合并 4调整合并 5调整前合并 6母公司报表等",
           "in": "query",
           "name": "report_type",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "公司类型：1一般工商业 2银行 3保险 4证券",
           "in": "query",
           "name": "comp_type",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -13560,7 +13559,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -13615,49 +13614,49 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "公告日期，格式 YYYYMMDD",
           "in": "query",
           "name": "ann_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "实际公告日期，格式 YYYYMMDD",
           "in": "query",
           "name": "f_ann_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告类型：1合并报表（默认）2单季合并 3调整单季合并 4调整合并 5调整前合并 6母公司报表等",
           "in": "query",
           "name": "report_type",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "公司类型：1一般工商业 2银行 3保险 4证券",
           "in": "query",
           "name": "comp_type",
           "required": false,
@@ -13671,7 +13670,7 @@
           "type": "integer"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -13679,7 +13678,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -13756,7 +13755,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -13839,7 +13838,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -13892,28 +13891,28 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "公告日期，格式 YYYYMMDD",
           "in": "query",
           "name": "ann_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
@@ -13921,7 +13920,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -13976,28 +13975,28 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "公告日期，格式 YYYYMMDD",
           "in": "query",
           "name": "ann_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
@@ -14012,7 +14011,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -14074,21 +14073,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -14096,7 +14095,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -14165,14 +14164,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -14200,7 +14199,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -14208,7 +14207,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -14263,35 +14262,35 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "公告日期，格式 YYYYMMDD",
           "in": "query",
           "name": "ann_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -14299,7 +14298,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -14354,7 +14353,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
@@ -14368,14 +14367,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -14383,7 +14382,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -14439,7 +14438,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -14500,7 +14499,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -14547,21 +14546,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "公告日期，格式 YYYYMMDD",
           "in": "query",
           "name": "ann_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -14569,7 +14568,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -14623,7 +14622,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "公告日期，格式 YYYYMMDD",
           "in": "query",
           "name": "ann_date",
           "required": false,
@@ -14637,14 +14636,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -14652,7 +14651,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -14705,21 +14704,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -14727,7 +14726,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -14788,21 +14787,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -14810,7 +14809,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -14864,28 +14863,28 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "港交所代码（如 95009）",
           "in": "query",
           "name": "hk_code",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -14893,7 +14892,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -14946,7 +14945,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
@@ -14960,14 +14959,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -14975,7 +14974,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15034,21 +15033,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -15070,7 +15069,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15132,21 +15131,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -15154,7 +15153,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15210,21 +15209,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -15239,7 +15238,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15286,21 +15285,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -15315,7 +15314,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15369,21 +15368,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -15391,7 +15390,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15445,7 +15444,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
@@ -15459,14 +15458,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -15474,7 +15473,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15521,21 +15520,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -15543,7 +15542,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15606,7 +15605,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15668,7 +15667,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15737,7 +15736,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -15745,7 +15744,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15791,7 +15790,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -15799,7 +15798,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15873,7 +15872,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -15926,21 +15925,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -15948,7 +15947,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16016,7 +16015,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "开始行数",
           "in": "query",
           "name": "offset",
           "required": false,
@@ -16031,7 +16030,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16098,14 +16097,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -16113,7 +16112,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16174,7 +16173,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "公告日期，格式 YYYYMMDD",
           "in": "query",
           "name": "ann_date",
           "required": false,
@@ -16188,14 +16187,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -16203,7 +16202,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16258,7 +16257,7 @@
         },
         {
           "default": 50,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16303,7 +16302,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "年度",
           "in": "query",
           "name": "year",
           "required": false,
@@ -16325,7 +16324,7 @@
         },
         {
           "default": 200,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16377,21 +16376,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -16406,7 +16405,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16480,7 +16479,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -16488,7 +16487,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16541,28 +16540,28 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易所代码",
           "in": "query",
           "name": "exchange",
           "required": false,
@@ -16570,7 +16569,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16616,35 +16615,35 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "合约或产品代码",
           "in": "query",
           "name": "symbol",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易所代码",
           "in": "query",
           "name": "exchange",
           "required": false,
@@ -16652,7 +16651,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16705,21 +16704,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -16733,7 +16732,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易所代码",
           "in": "query",
           "name": "exchange",
           "required": false,
@@ -16741,7 +16740,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16794,21 +16793,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -16816,7 +16815,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16862,7 +16861,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
@@ -16876,21 +16875,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易所代码",
           "in": "query",
           "name": "exchange",
           "required": false,
@@ -16898,7 +16897,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -16958,21 +16957,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "开始周期（如 202001 表示 2020 年第 1 周）",
           "in": "query",
           "name": "start_week",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束周期（如 202001 表示 2020 年第 1 周）",
           "in": "query",
           "name": "end_week",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -16980,7 +16979,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17038,28 +17037,28 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易所代码",
           "in": "query",
           "name": "exchange",
           "required": false,
@@ -17067,7 +17066,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17114,7 +17113,7 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
@@ -17128,21 +17127,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易所代码",
           "in": "query",
           "name": "exchange",
           "required": false,
@@ -17150,7 +17149,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17218,7 +17217,7 @@
         },
         {
           "default": 200,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17300,7 +17299,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17360,7 +17359,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -17368,7 +17367,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17421,7 +17420,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
@@ -17435,14 +17434,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -17450,7 +17449,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17505,7 +17504,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
@@ -17519,14 +17518,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -17534,7 +17533,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17589,7 +17588,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
@@ -17603,14 +17602,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -17618,7 +17617,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17674,7 +17673,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
@@ -17688,14 +17687,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -17703,7 +17702,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17754,21 +17753,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -17776,7 +17775,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17847,7 +17846,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17884,7 +17883,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "港股通十大成交股",
-      "purpose": "港股通十大成交股（ggt_top10）。ts_code 与 trade_date 二选一。",
+      "purpose": "港股通十大成交股（ggt_top10）。ts_code / trade_date 至少传一个。",
       "use_cases": [
         "现有补充 / 港股通",
         "南向资金",
@@ -17894,28 +17893,28 @@
       ],
       "key_parameters": [
         {
-          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code 与 trade_date 至少提供一个",
+          "description": "港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code / trade_date 至少传一个",
           "in": "query",
           "name": "ts_code",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD；ts_code / trade_date 至少传一个",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -17930,7 +17929,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -17983,21 +17982,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -18005,7 +18004,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18059,21 +18058,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -18081,7 +18080,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18135,21 +18134,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -18157,7 +18156,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18232,7 +18231,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18290,7 +18289,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18335,14 +18334,14 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -18357,7 +18356,7 @@
         },
         {
           "default": 2000,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18439,7 +18438,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -18447,7 +18446,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18522,7 +18521,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18567,21 +18566,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "一级行业代码",
           "in": "query",
           "name": "l1_code",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "二级行业代码",
           "in": "query",
           "name": "l2_code",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "三级行业代码",
           "in": "query",
           "name": "l3_code",
           "required": false,
@@ -18595,7 +18594,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "是否最新（默认 Y）",
           "in": "query",
           "name": "is_new",
           "required": false,
@@ -18603,7 +18602,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18685,7 +18684,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18739,21 +18738,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -18761,7 +18760,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18815,21 +18814,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -18837,7 +18836,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18891,21 +18890,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -18913,7 +18912,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -18967,21 +18966,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -18989,7 +18988,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19046,7 +19045,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19099,21 +19098,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -19121,7 +19120,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19176,21 +19175,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -19198,7 +19197,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19253,21 +19252,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -19282,7 +19281,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19337,21 +19336,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -19366,7 +19365,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19421,21 +19420,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -19443,7 +19442,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19497,21 +19496,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -19519,7 +19518,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19573,14 +19572,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "开始季度（如 2019Q1）",
           "in": "query",
           "name": "start_q",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束季度（如 2019Q4）",
           "in": "query",
           "name": "end_q",
           "required": false,
@@ -19595,7 +19594,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19647,14 +19646,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "开始月份，格式 YYYYMM",
           "in": "query",
           "name": "start_m",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束月份，格式 YYYYMM",
           "in": "query",
           "name": "end_m",
           "required": false,
@@ -19669,7 +19668,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19722,14 +19721,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "开始月份，格式 YYYYMM",
           "in": "query",
           "name": "start_m",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束月份，格式 YYYYMM",
           "in": "query",
           "name": "end_m",
           "required": false,
@@ -19744,7 +19743,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19796,14 +19795,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "开始月份，格式 YYYYMM",
           "in": "query",
           "name": "start_m",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束月份，格式 YYYYMM",
           "in": "query",
           "name": "end_m",
           "required": false,
@@ -19811,7 +19810,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19891,7 +19890,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -19944,28 +19943,28 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易所（SSE/SZSE/CFFEX/DCE/SHFE/CZCE）",
           "in": "query",
           "name": "exchange",
           "required": false,
@@ -19973,7 +19972,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20048,7 +20047,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20098,21 +20097,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "日期，格式 YYYYMMDD",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20120,7 +20119,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20167,21 +20166,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "日期，格式 YYYYMMDD",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20189,7 +20188,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20236,21 +20235,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "日期，格式 YYYYMMDD",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20265,7 +20264,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20312,21 +20311,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "日期，格式 YYYYMMDD",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20334,7 +20333,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20388,14 +20387,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20403,7 +20402,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20450,21 +20449,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "日期，格式 YYYYMMDD",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20479,7 +20478,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20526,21 +20525,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "日期，格式 YYYYMMDD",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20555,7 +20554,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20602,28 +20601,28 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "日期，格式 YYYYMMDD",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -20631,7 +20630,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20678,28 +20677,28 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "日期，格式 YYYYMMDD",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -20707,7 +20706,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20755,28 +20754,28 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "日期，格式 YYYYMMDD",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -20784,7 +20783,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20823,7 +20822,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "国债收益率曲线利率",
-      "purpose": "美国国债收益率曲线（us_tycr）。",
+      "purpose": "美国国债收益率曲线（us_tycr）。date / start_date / end_date 至少传一个。",
       "use_cases": [
         "宏观经济 / 国际宏观 / 美国利率",
         "宏观数据",
@@ -20831,21 +20830,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "日期，格式 YYYYMMDD；date / start_date / end_date 至少传一个",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD；date / start_date / end_date 至少传一个",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD；date / start_date / end_date 至少传一个",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20860,7 +20859,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20908,21 +20907,21 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "日期，格式 YYYYMMDD",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20930,7 +20929,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -20991,21 +20990,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -21020,7 +21019,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -22694,12 +22693,20 @@
       "is_raw": true,
       "is_template": false,
       "name": "成分查询",
-      "purpose": "Tushare ``pro.p_get``（doc_id=449，自选组合）。TS 直连；30 分钟默认缓存，静态接口 24 小时。官方参数通过 query string 透传；POST 另支持 JSON object。认证/路由保留参数 ``token``、``ttl``、``api_name`` 不会转发至上游。",
+      "purpose": "Tushare ``pro.p_get``（doc_id=449，自选组合）。TS 直连；30 分钟默认缓存，静态接口 24 小时。官方参数通过 query string 透传；POST 另支持 JSON object。认证/路由保留参数 ``token``、``ttl``、``api_name`` 不会转发至上游。本端点虽为 Tushare 原始透传，但 name 为真实必填；入口会显式校验，缺失时直接 400，不会把「必填参数」类错误丢给上游。",
       "use_cases": [
         "自选组合",
         "Tushare 全量透传"
       ],
-      "key_parameters": [],
+      "key_parameters": [
+        {
+          "description": "Tushare ``pro.p_get`` 必填参数。本端点透传上游，name 必须提供。",
+          "in": "query",
+          "name": "name",
+          "required": true,
+          "type": "string"
+        }
+      ],
       "returns": {
         "description": "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，字段以运行时响应为准。",
         "fields": [],
@@ -22708,7 +22715,9 @@
       },
       "example": {
         "path": "/api/v1/tushare/raw/p_get",
-        "params": {}
+        "params": {
+          "name": "示例值"
+        }
       },
       "semantic_source": "fin-data OpenAPI description"
     },
@@ -24138,7 +24147,7 @@
         },
         {
           "default": 50,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -24198,14 +24207,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "开始日期 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -24213,7 +24222,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -24274,14 +24283,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -24289,7 +24298,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -24342,21 +24351,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -24364,7 +24373,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -24417,21 +24426,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -24439,7 +24448,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -24527,7 +24536,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -24535,7 +24544,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -24594,7 +24603,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -24602,7 +24611,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -24654,21 +24663,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -24676,7 +24685,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -24730,21 +24739,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -24752,7 +24761,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -24807,28 +24816,28 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -24836,7 +24845,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -24891,28 +24900,28 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "返回字段列表，逗号分隔",
           "in": "query",
           "name": "fields",
           "required": false,
@@ -24920,7 +24929,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -24973,21 +24982,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -24995,7 +25004,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25048,21 +25057,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25084,7 +25093,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25137,21 +25146,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25159,7 +25168,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25212,21 +25221,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25241,7 +25250,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25294,21 +25303,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25330,7 +25339,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25390,14 +25399,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25405,7 +25414,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25465,7 +25474,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25473,7 +25482,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25526,21 +25535,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25548,7 +25557,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25601,21 +25610,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25623,7 +25632,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25677,21 +25686,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25699,7 +25708,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25752,21 +25761,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25774,7 +25783,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25827,21 +25836,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25849,7 +25858,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25909,14 +25918,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25924,7 +25933,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -25977,21 +25986,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -25999,7 +26008,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -26059,14 +26068,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -26074,7 +26083,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -26127,21 +26136,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -26149,7 +26158,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -26209,14 +26218,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -26224,7 +26233,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -26277,21 +26286,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -26306,7 +26315,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -26359,14 +26368,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -26381,7 +26390,7 @@
         },
         {
           "default": 2000,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -26441,7 +26450,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "开始行数",
           "in": "query",
           "name": "offset",
           "required": false,
@@ -26456,7 +26465,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -26509,14 +26518,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "指标名",
           "in": "query",
           "name": "ind_name",
           "required": false,
@@ -26530,14 +26539,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -26545,7 +26554,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -26600,14 +26609,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "指标名",
           "in": "query",
           "name": "ind_name",
           "required": false,
@@ -26621,14 +26630,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -26636,7 +26645,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -26691,7 +26700,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
@@ -26712,14 +26721,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -26727,7 +26736,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -26783,7 +26792,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "报告期（每个季度最后一天，格式 YYYYMMDD，如 20171231 年报）",
           "in": "query",
           "name": "period",
           "required": false,
@@ -26797,14 +26806,14 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -26812,7 +26821,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -26866,21 +26875,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -26888,7 +26897,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -26942,21 +26951,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -26964,7 +26973,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -27018,21 +27027,21 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "交易日，格式 YYYYMMDD",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -27046,7 +27055,7 @@
           "type": "string"
         },
         {
-          "description": "",
+          "description": "开始行数",
           "in": "query",
           "name": "offset",
           "required": false,
@@ -27061,7 +27070,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -27107,14 +27116,14 @@
       ],
       "key_parameters": [
         {
-          "description": "",
+          "description": "起始日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "",
+          "description": "结束日期（含），格式 YYYYMMDD",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -27129,7 +27138,7 @@
         },
         {
           "default": 2000,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -27484,7 +27493,7 @@
         },
         {
           "default": 8,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -27642,7 +27651,7 @@
         },
         {
           "default": 500,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,
@@ -27725,7 +27734,7 @@
         },
         {
           "default": 200,
-          "description": "",
+          "description": "返回条数上限",
           "in": "query",
           "name": "limit",
           "required": false,

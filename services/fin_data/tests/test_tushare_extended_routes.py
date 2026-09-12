@@ -223,3 +223,39 @@ def test_deprecated_api_keeps_historical_query_with_warning(client):
     assert response.status_code == 200
     assert "停更" in response.json()["warning"]
     assert captured[-1][0] == "stk_account_old"
+
+
+def test_p_get_requires_name_in_openapi():
+    app = FastAPI()
+    app.include_router(router)
+    operation = app.openapi()["paths"]["/api/v1/tushare/raw/p_get"]["get"]
+    params = {item["name"]: item for item in operation["parameters"]}
+    assert params["name"]["required"] is True
+    assert "name" in params["name"]["description"]
+    assert "必填" in operation["description"]
+
+
+def test_p_get_missing_name_returns_readable_400(client):
+    test_client, captured = client
+    response = test_client.get("/api/v1/tushare/raw/p_get")
+    assert response.status_code == 400
+    body = response.json()
+    assert body["error"] == "invalid_tushare_parameters"
+    assert "name" in body["message"]
+    assert "tushare call failed" not in body["message"]
+    assert captured == []
+
+
+def test_p_get_empty_name_returns_readable_400(client):
+    test_client, captured = client
+    response = test_client.get("/api/v1/tushare/raw/p_get", params={"name": "  "})
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_tushare_parameters"
+    assert captured == []
+
+
+def test_p_get_with_name_still_passthrough(client):
+    test_client, captured = client
+    response = test_client.get("/api/v1/tushare/raw/p_get", params={"name": "core"})
+    assert response.status_code == 200
+    assert captured[-1] == ("p_get", {"name": "core"})

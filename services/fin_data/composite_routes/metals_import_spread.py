@@ -122,7 +122,7 @@ async def metals_import_spread(
         None, description="截止日期 YYYYMMDD / YYYY-MM-DD；默认最新"
     ),
 ):
-    """金银内外盘含税进口成本 / 盈亏 / 盈亏率；响应注明同日异步报价口径。"""
+    """金银内外盘含税价差（进口成本 / 盈亏 / 盈亏率）；响应注明同日异步报价口径。"""
     parsed_metal = parse_metal_param(metal)
     if parsed_metal == "bad":
         return JSONResponse(

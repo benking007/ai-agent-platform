@@ -475,8 +475,17 @@ def hk_cashflow(
 
 @router.get("/ggt/top10")
 def hk_ggt_top10(
-    ts_code: Optional[str] = Query(None, description="港股TS代码（如 00700.HK）；注意参数名是 ts_code；ts_code 与 trade_date 至少提供一个"),
-    trade_date: Optional[str] = Query(None, description=DESC_TRADE_DATE),
+    ts_code: Optional[str] = Query(
+        None,
+        description=(
+            "港股TS代码（如 00700.HK）；注意参数名是 ts_code；"
+            "ts_code / trade_date 至少传一个"
+        ),
+    ),
+    trade_date: Optional[str] = Query(
+        None,
+        description=f"{DESC_TRADE_DATE}；ts_code / trade_date 至少传一个",
+    ),
     start_date: Optional[str] = Query(None, description=DESC_START_DATE),
     end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     market_type: Optional[str] = Query(
@@ -485,7 +494,7 @@ def hk_ggt_top10(
     ),
     limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
-    """港股通十大成交股（ggt_top10）。ts_code 与 trade_date 二选一。"""
+    """港股通十大成交股（ggt_top10）。ts_code / trade_date 至少传一个。"""
     if not ts_code and not trade_date:
         return _err("ts_code 与 trade_date 至少提供一个", status=400)
     local = _hsgt_local_response(

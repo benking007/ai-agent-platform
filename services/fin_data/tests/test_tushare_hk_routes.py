@@ -243,6 +243,27 @@ def test_ggt_top10_requires_one(client):
     c, _ = client
     r = c.get("/api/v1/tushare/hk/ggt/top10")
     assert r.status_code == 400
+    err = r.json()["error"]
+    assert "ts_code" in err
+    assert "trade_date" in err
+    assert "至少提供一个" in err
+
+
+def test_ggt_top10_openapi_documents_one_of():
+    from routes import tushare_hk_routes
+
+    app = FastAPI()
+    app.include_router(tushare_hk_routes.router)
+    params = {
+        item["name"]: item
+        for item in app.openapi()["paths"]["/api/v1/tushare/hk/ggt/top10"]["get"][
+            "parameters"
+        ]
+    }
+    assert params["ts_code"].get("required") is not True
+    assert params["trade_date"].get("required") is not True
+    assert "ts_code / trade_date 至少传一个" in params["ts_code"]["description"]
+    assert "ts_code / trade_date 至少传一个" in params["trade_date"]["description"]
 
 
 def test_ggt_top10_with_market_type(client):

@@ -123,19 +123,16 @@ from .fin_data_catalog import (
     data_index_search_text as _data_index_search_text,
 )
 from .fin_data_catalog import (
-    endpoint_key_parameters as _fin_data_endpoint_key_parameters,
-)
-from .fin_data_catalog import (
     endpoint_policy_error as _fin_data_endpoint_policy_error,
 )
 from .fin_data_catalog import (
     structured_error_text as _fin_data_structured_error_text,
 )
-from .fin_data_openapi import (
-    endpoint_query_parameters as _fin_data_endpoint_query_parameters,
+from .fin_data_param_contract import (
+    PARAM_CONTRACT_ERROR as _FIN_DATA_PARAM_CONTRACT_ERROR,
 )
-from .fin_data_openapi import (
-    load_openapi_spec as _fin_data_load_openapi_spec,
+from .fin_data_param_contract import (
+    param_contract_error as _fin_data_param_contract_error,
 )
 from .guides_files import resolve_guide_path
 from .memory import resolve_user_id, search_user_memory, upsert_user_memory
@@ -609,6 +606,67 @@ def _record_fin_get_badcase(
         logger.warning("fin-data upstream badcase recording failed", exc_info=True)
 
 
+def _record_param_contract_badcase(
+    path: str,
+    params: Mapping[str, Any],
+    contract: Mapping[str, Any],
+    *,
+    tool: str = "",
+) -> None:
+    """本地契约拦截走 validation，不要标成上游 4xx。"""
+    try:
+        from .agent_runtime import HARNESS_BADCASE_CONTEXT
+
+        context = HARNESS_BADCASE_CONTEXT.get()
+        context = context if isinstance(context, dict) else {}
+        tool_name = str(context.get("tool") or tool or "").strip()
+        if not tool_name:
+            return
+        call_id = str(context.get("call_id") or "").strip() or f"call-{uuid.uuid4().hex[:16]}"
+        context["call_id"] = call_id
+        record_harness_badcase(
+            tool_name,
+            "tool_call",
+            "validation",
+            str(contract.get("message") or _FIN_DATA_PARAM_CONTRACT_ERROR),
+            surface=context.get("surface"),
+            trace_id=context.get("trace_id"),
+            task_id=context.get("task_id"),
+            user_id=context.get("user_id"),
+            tool_input={
+                "path": path,
+                "params": dict(params),
+                "error": _FIN_DATA_PARAM_CONTRACT_ERROR,
+            },
+            fail_category="validation",
+            call_id=call_id,
+        )
+    except Exception:  # noqa: BLE001 - telemetry cannot alter tool behavior
+        logger.warning("fin-data param-contract badcase recording failed", exc_info=True)
+
+
+def _reject_param_contract(
+    path: str,
+    params: Mapping[str, Any],
+    *,
+    tool: str = "",
+) -> str | None:
+    """直连工具入口预检：拦截则返回可读 JSON，不打上游。"""
+    contract = _fin_data_param_contract_error(path, params)
+    if contract is None:
+        return None
+    _record_param_contract_badcase(path, params, contract, tool=tool)
+    return _fin_data_structured_error_text(contract)
+
+
+class _ParamContractReject(Exception):
+    """factor_screen fetcher 把本地拦截冒泡回 handler，避免被当成上游故障。"""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        super().__init__(text)
+
+
 async def _fin_text(
     path: str,
     params: dict,
@@ -705,9 +763,15 @@ async def _h_quote_a(args: dict) -> str:
     parts = [p for p in parts if p]
     if not parts:
         return _err("参数错误: symbol 无法识别为 A 股代码（如 600519）")
+    quote_params = {"symbols": ",".join(parts)}
+    blocked = _reject_param_contract(
+        "/api/v1/realtime/quotes", quote_params, tool="quote_a_realtime"
+    )
+    if blocked is not None:
+        return blocked
     return await _fin_text(
         "/api/v1/realtime/quotes",
-        {"symbols": ",".join(parts)},
+        quote_params,
         extra={"source": "/api/v1/realtime/quotes"},
     )
 
@@ -878,16 +942,18 @@ async def _kline_daily(args: dict, *, market: str) -> str:
     }
     start_ymd = _to_ymd(start)
     end_ymd = _to_ymd(end)
+    kline_params = {
+        "ts_code": ts_code,
+        "start_date": start_ymd,
+        "end_date": end_ymd,
+        "limit": limit_raw,
+    }
+    kline_tool = "kline_a_daily" if market == "a" else "kline_hk_daily"
+    blocked = _reject_param_contract(source_path, kline_params, tool=kline_tool)
+    if blocked is not None:
+        return blocked
     try:
-        data = await _fin_get(
-            source_path,
-            {
-                "ts_code": ts_code,
-                "start_date": start_ymd,
-                "end_date": end_ymd,
-                "limit": limit_raw,
-            },
-        )
+        data = await _fin_get(source_path, kline_params)
     except Exception as exc:  # noqa: BLE001 - upstream failure must not block
         reason = _exc_text(exc)
         logger.warning("tushare daily failed for %s: %s", symbol, reason)
@@ -1288,9 +1354,15 @@ async def _h_announcements(args: dict) -> str:
     page_size = _int(args, "page_size", 8, 1, 50)
     if isinstance(page_size, str):
         return page_size
+    announce_params = {"code": code, "page_size": page_size, "page_num": 1}
+    blocked = _reject_param_contract(
+        "/api/v1/aspd/announcements", announce_params, tool="announcements"
+    )
+    if blocked is not None:
+        return blocked
     return await _fin_text(
         "/api/v1/aspd/announcements",
-        {"code": code, "page_size": page_size, "page_num": 1},
+        announce_params,
         max_rows=page_size,
         extra={"source": "/api/v1/aspd/announcements"},
     )
@@ -1596,9 +1668,17 @@ async def _h_flow_trade(args: dict) -> str:
     limit_raw = _int(args, "limit", 10, 1, 40)
     if isinstance(limit_raw, str):
         return limit_raw
+    flow_params = {
+        "ts_code": ts_code,
+        "trade_date": trade_date or None,
+        "limit": limit_raw,
+    }
+    blocked = _reject_param_contract(path, flow_params, tool="flow_trade")
+    if blocked is not None:
+        return blocked
     return await _fin_text(
         path,
-        {"ts_code": ts_code, "trade_date": trade_date or None, "limit": limit_raw},
+        flow_params,
         max_rows=limit_raw,
         extra={"source": path, "type": kind},
     )
@@ -2591,218 +2671,6 @@ async def _h_read_skill(args: dict) -> str:
     return content[: SKILL_BODY_MAX_CHARS - len(note)] + note
 
 
-# 三级参数契约：openapi 表达不了的业务规则（至少一个 / 二选一）。
-_FIN_DATA_BUSINESS_RULES: dict[str, dict[str, Any]] = {
-    "/api/v1/tushare/stock/daily-basic": {
-        "any_of": ["ts_code", "trade_date", "start_date", "end_date"],
-    },
-    "/api/v1/composite/industry-valuation": {
-        "one_of": ["ind", "keyword"],
-    },
-}
-
-
-def _param_alias_hint(given_name: str, supported: set[str]) -> str | None:
-    """常见错误参数名 → 指向该端点实际支持参数的可执行提示。"""
-    if given_name in {"symbol", "symbols"} and "ts_code" in supported:
-        return (
-            "该端点（tushare 系）用 ts_code，带市场后缀"
-            "（如 600150.SH / 000001.SZ / 00700.HK）"
-        )
-    if given_name == "ts_code" and "code" in supported:
-        return "本端点用 code（纯裸码，如 600519 / 300750）"
-    if given_name == "code" and "codes" in supported:
-        return "本端点用 codes（复数，逗号分隔）"
-    if given_name in {"symbol", "code", "codes"} and "symbols" in supported:
-        return "本端点用 symbols（复数，如 sh000001,sz000426）"
-    if given_name in {"industry", "industry_name"} and (
-        "ind" in supported or "keyword" in supported
-    ):
-        return "本端点用 ind（申万代码，如 801080.SI）或 keyword（行业关键词，如 半导体）"
-    return None
-
-
-def _validate_param_value(
-    name: str, value: Any, info: Mapping[str, Any]
-) -> str | None:
-    """按 openapi 约束校验单个参数取值；越界/格式非法时返回可执行错误文案。"""
-    maximum = info.get("maximum")
-    minimum = info.get("minimum")
-    if maximum is not None or minimum is not None:
-        try:
-            num = float(str(value))
-        except (TypeError, ValueError):
-            num = None
-        if num is not None:
-            if maximum is not None and num > maximum:
-                return f"参数 {name}={value} 超出上限 {maximum}（请改到 ≤ {maximum}）"
-            if minimum is not None and num < minimum:
-                return f"参数 {name}={value} 低于下限 {minimum}（请改到 ≥ {minimum}）"
-    max_length = info.get("maxLength")
-    min_length = info.get("minLength")
-    text = str(value)
-    if max_length is not None and len(text) > max_length:
-        return f"参数 {name} 长度 {len(text)} 超出上限 {max_length}"
-    if min_length is not None and len(text) < min_length:
-        return f"参数 {name} 长度 {len(text)} 低于下限 {min_length}"
-    pattern = info.get("pattern")
-    if pattern and isinstance(value, str):
-        try:
-            if not re.fullmatch(pattern, value):
-                return f"参数 {name} 取值 {value!r} 不符合格式 {pattern}"
-        except re.error:
-            pass
-    enum = info.get("enum")
-    if enum is not None:
-        allowed = {str(item) for item in enum}
-        if str(value) not in allowed and value not in list(enum):
-            return f"参数 {name} 取值 {value!r} 不在允许范围 {list(enum)} 内"
-    return None
-
-
-def _business_rule_error(rule: Mapping[str, Any], given: set[str]) -> str | None:
-    """校验「至少一个 / 二选一」类业务规则，返回违规文案。"""
-    any_of = rule.get("any_of")
-    if any_of:
-        present = [name for name in any_of if name in given]
-        if not present:
-            return f"至少提供 {' / '.join(any_of)} 之一"
-    one_of = rule.get("one_of")
-    if one_of:
-        present = [name for name in one_of if name in given]
-        if len(present) != 1:
-            return f"必须且只能提供 {' / '.join(one_of)} 之一"
-    return None
-
-
-def _fin_data_param_contract_error(
-    path: str, params: Mapping[str, Any]
-) -> dict[str, Any] | None:
-    """本地参数契约校验（三级），无声明时返回 None（放行）。
-
-    一级：未知参数名（覆盖「传错参数名」类 badcase）。
-    二级：取值越界 / 格式 / 枚举（maximum/minimum/pattern/maxLength/enum）。
-    三级：openapi 表达不了的业务规则（至少一个 / 二选一）。
-    最后兜底原有 required-only 校验。
-    声明源优先复用 catalog key_parameters；bounds 等来自 fin-data openapi.json
-    （TTL 缓存，失败回退 required-only，绝不阻断合法调用）。
-    """
-    declared = _fin_data_endpoint_key_parameters(path)
-    spec = _fin_data_load_openapi_spec()
-    openapi_params = _fin_data_endpoint_query_parameters(path, spec)
-
-    catalog_names = {
-        str(item.get("name"))
-        for item in (declared or [])
-        if isinstance(item, Mapping) and item.get("name")
-    }
-    openapi_names = set(openapi_params) if openapi_params is not None else set()
-    if not catalog_names and not openapi_names:
-        return None
-    supported = openapi_names if openapi_names else catalog_names
-
-    given = set(params)
-
-    # 一级：未知参数名
-    unknown = sorted(name for name in given if name not in supported)
-    if unknown:
-        labels = "/".join(sorted(supported))
-        hints: list[str] = []
-        for name in unknown:
-            hint = _param_alias_hint(name, supported)
-            if hint:
-                hints.append(hint)
-        hint = (
-            " ".join(hints)
-            if hints
-            else "请对照支持的参数名修正，不要原样重试"
-        )
-        return {
-            "ok": False,
-            "error": "fin_data_param_contract",
-            "status": 400,
-            "message": f"端点 {path} 不支持参数 {', '.join(unknown)}；支持的参数：{labels}",
-            "hint": f"{hint} 请修正参数，不要原样重试。",
-        }
-
-    # 二级：取值越界 / 格式 / 枚举（仅 openapi 有这些约束）
-    if openapi_params is not None:
-        for name in sorted(given):
-            info = openapi_params.get(name)
-            if not info:
-                continue
-            value_error = _validate_param_value(name, params[name], info)
-            if value_error:
-                return {
-                    "ok": False,
-                    "error": "fin_data_param_contract",
-                    "status": 400,
-                    "message": value_error,
-                    "hint": "请按边界修正参数取值，不要原样重试。",
-                }
-
-    # 三级：业务规则（至少一个 / 二选一）
-    rule = _FIN_DATA_BUSINESS_RULES.get(path)
-    if rule:
-        rule_error = _business_rule_error(rule, given)
-        if rule_error:
-            return {
-                "ok": False,
-                "error": "fin_data_param_contract",
-                "status": 400,
-                "message": f"端点 {path} {rule_error}",
-                "hint": "请按提示补齐或去重参数，不要原样重试。",
-            }
-
-    # 兜底：required-only（既有行为）
-    if not declared:
-        return None
-    missing = [
-        str(item.get("name"))
-        for item in declared
-        if isinstance(item, Mapping)
-        and item.get("required") is True
-        and item.get("name")
-        and str(item.get("name")) not in given
-    ]
-    if not missing:
-        return None
-    labels = []
-    for item in declared:
-        if not isinstance(item, Mapping):
-            continue
-        name = str(item.get("name") or "").strip()
-        if not name:
-            continue
-        labels.append(f"{name}(必填)" if item.get("required") is True else name)
-    missing_text = "、".join(missing)
-    declared_text = "/".join(labels)
-    aliases: list[str] = []
-    missing_set = set(missing)
-    if "ts_code" in missing_set and ("symbol" in given or "code" in given):
-        aliases.append(
-            "该端点（tushare 系）用 ts_code，带市场后缀"
-            "（如 600150.SH / 002155.SZ / 00700.HK / 001302.OF）"
-        )
-    if "symbols" in missing_set and ("symbol" in given or "codes" in given):
-        aliases.append("本端点用 symbols（复数，如 sh000001,sz000426）")
-    if "code" in missing_set and "ts_code" in given:
-        aliases.append("本端点用 code（纯裸码，如 600519）")
-    hint_prefix = " ".join(aliases)
-    hint = (
-        f"{hint_prefix} 请修正参数，不要原样重试。"
-        if hint_prefix
-        else "请修正参数，不要原样重试。"
-    )
-    return {
-        "ok": False,
-        "error": "fin_data_param_contract",
-        "status": 400,
-        "message": f"端点 {path} 缺少必填参数 {missing_text}；端点参数：{declared_text}",
-        "hint": hint,
-    }
-
-
 async def _h_fin_data_query(args: dict) -> str:
     path = _str(args, "path")
     if not path:
@@ -2830,9 +2698,9 @@ async def _h_fin_data_query(args: dict) -> str:
     )
     if policy_error:
         return _fin_data_structured_error_text(policy_error)
-    contract = _fin_data_param_contract_error(path, parsed)
-    if contract is not None:
-        return _fin_data_structured_error_text(contract)
+    blocked = _reject_param_contract(path, parsed, tool="fin_data_query")
+    if blocked is not None:
+        return blocked
     try:
         data = await _fin_get(path, parsed)
     except HTTPException as exc:
@@ -3201,7 +3069,19 @@ async def _h_stock_screen(args: dict) -> str:
 
 
 async def _h_factor_screen(args: dict) -> str:
-    return await build_factor_screen(args, fetcher=_fin_get)
+    blocked_text: list[str] = []
+
+    async def _fetcher(path: str, params: dict) -> Any:
+        blocked = _reject_param_contract(path, params, tool="factor_screen")
+        if blocked is not None:
+            blocked_text.append(blocked)
+            raise _ParamContractReject(blocked)
+        return await _fin_get(path, params)
+
+    result = await build_factor_screen(args, fetcher=_fetcher)
+    if blocked_text:
+        return blocked_text[0]
+    return result
 
 
 async def _h_web_search(args: dict) -> str:

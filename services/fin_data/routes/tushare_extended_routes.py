@@ -52,6 +52,7 @@ class EndpointSpec:
     availability: str = "available"
     cache_ttl_s: int | None = None
     method: str = "GET"
+    required_query: tuple[str, ...] = ()
 
     @property
     def path(self) -> str:
@@ -180,7 +181,13 @@ EXTENDED_ENDPOINTS: tuple[EndpointSpec, ...] = (
     EndpointSpec("news", 143, "新闻快讯（短讯）", "大模型语料", "permission"),
     EndpointSpec("npr", 406, "国家政策库", "大模型语料"),
     EndpointSpec("p_delete", 447, "组合删除", "自选组合", cache_ttl_s=0, method="POST"),
-    EndpointSpec("p_get", 449, "成分查询", "自选组合"),
+    EndpointSpec(
+        "p_get",
+        449,
+        "成分查询",
+        "自选组合",
+        required_query=("name",),
+    ),
     EndpointSpec("p_list", 446, "组合列表", "自选组合"),
     EndpointSpec("p_save", 445, "组合保存", "自选组合", cache_ttl_s=0, method="POST"),
     EndpointSpec("pro_bar", 109, "通用行情接口", "股票数据 / 行情数据", "sdk_only"),
@@ -366,7 +373,43 @@ def _description(spec: EndpointSpec) -> str:
             "写操作端点：除全局授权 token 外，还必须提供 ``X-Admin-Password`` "
             "管理密码；共享只读 token 的部署应通过不配置管理密码保持禁用。"
         )
+    if spec.required_query:
+        names = " / ".join(spec.required_query)
+        description += (
+            f"本端点虽为 Tushare 原始透传，但 {names} 为真实必填；"
+            "入口会显式校验，缺失时直接 400，不会把「必填参数」类错误丢给上游。"
+        )
     return description
+
+
+def _openapi_extra(spec: EndpointSpec) -> dict[str, Any] | None:
+    if not spec.required_query:
+        return None
+    names = " / ".join(spec.required_query)
+    return {
+        "parameters": [
+            {
+                "name": name,
+                "in": "query",
+                "required": True,
+                "schema": {"type": "string"},
+                "description": (
+                    f"Tushare ``pro.{spec.api_name}`` 必填参数。"
+                    f"本端点透传上游，{names} 必须提供。"
+                ),
+            }
+            for name in spec.required_query
+        ]
+    }
+
+
+def _missing_required_query(spec: EndpointSpec, kwargs: dict[str, Any]) -> list[str]:
+    missing: list[str] = []
+    for name in spec.required_query:
+        value = kwargs.get(name)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            missing.append(name)
+    return missing
 
 
 def _make_endpoint(spec: EndpointSpec):
@@ -386,6 +429,22 @@ def _make_endpoint(spec: EndpointSpec):
         kwargs = await _request_kwargs(request, spec)
         if isinstance(kwargs, JSONResponse):
             return kwargs
+        missing = _missing_required_query(spec, kwargs)
+        if missing:
+            names = " / ".join(spec.required_query)
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": "invalid_tushare_parameters",
+                    "message": (
+                        f"缺少必填参数：{', '.join(missing)}。"
+                        f"Tushare pro.{spec.api_name} 要求提供 {names}"
+                    ),
+                    "api": spec.api_name,
+                    "source": "TS",
+                    "availability": spec.availability,
+                },
+            )
         try:
             if spec.cache_ttl_s is None:
                 result = await asyncio.to_thread(_pool.call, spec.api_name, **kwargs)
@@ -452,6 +511,7 @@ for _spec in EXTENDED_ENDPOINTS:
         summary=f"{_spec.title}（pro.{_spec.api_name}）",
         description=_description(_spec),
         dependencies=_WRITE_AUTH if _spec.method == "POST" else None,
+        openapi_extra=_openapi_extra(_spec),
     )
 
 

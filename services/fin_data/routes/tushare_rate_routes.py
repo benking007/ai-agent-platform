@@ -292,17 +292,26 @@ def _us_treasury_route(api_name: str, *, date, start_date, end_date, fields,
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
+_US_TYCR_ONE_OF = "date / start_date / end_date 至少传一个"
+
+
 @router.get("/us-tycr")
 def rate_us_tycr(
-    date: Optional[str] = Query(None, description=DESC_DATE),
-    start_date: Optional[str] = Query(None, description=DESC_START_DATE),
-    end_date: Optional[str] = Query(None, description=DESC_END_DATE),
+    date: Optional[str] = Query(
+        None, description=f"{DESC_DATE}；{_US_TYCR_ONE_OF}"
+    ),
+    start_date: Optional[str] = Query(
+        None, description=f"{DESC_START_DATE}；{_US_TYCR_ONE_OF}"
+    ),
+    end_date: Optional[str] = Query(
+        None, description=f"{DESC_END_DATE}；{_US_TYCR_ONE_OF}"
+    ),
     fields: Optional[str] = Query(
         None, description="指定字段 e.g. 'm1,y1' / 'y2,y10'"
     ),
     limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
-    """美国国债收益率曲线（us_tycr）。"""
+    """美国国债收益率曲线（us_tycr）。date / start_date / end_date 至少传一个。"""
     return _us_treasury_route(
         "us_tycr", date=date, start_date=start_date, end_date=end_date,
         fields=fields, limit=limit,
