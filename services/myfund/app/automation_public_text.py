@@ -57,8 +57,10 @@ _PROCESS_PREAMBLE_MAX_PARAS = 2
 _MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
 _THEMATIC_BREAK_RE = re.compile(r"^(?:-{3,}|\*{3,}|_{3,})$")
 _EN_PROCESS_PREAMBLE_RE = re.compile(
-    r"^(?:I have|I've|Let me|Now I|I will|I'll|Next,|"
-    r"Writing the|Here's the report|The data is sufficient)\b",
+    r"^(?:I have|I've|I now|Now let me|Now I|Let me|I will|I'll|I can now|"
+    r"I am now|I'm now|Next,|Then,|Writing the|Here's the report|Here is the report|"
+    r"The data is sufficient|With the data|Data gathering complete|"
+    r"Data collected|All data)\b",
     re.IGNORECASE,
 )
 _ZH_PROCESS_PREAMBLE_RE = re.compile(
@@ -66,6 +68,54 @@ _ZH_PROCESS_PREAMBLE_RE = re.compile(
     r"|(?:现在|接下来)(?:我)?(?:来|将)?(?:写|撰写|输出)(?:报告|产物)"
     r"|(?:好的|明白)[，,])"
 )
+
+# 草稿框架行：模型在正式成稿前自拟的笔记抬头的短行。这些行本身不带数据，
+# 但同一个段落块里可能跟着数据条目，所以按「行」剥，而不是整段丢弃。
+_PROCESS_FRAMING_LINE_RE = re.compile(
+    r"^(?:key facts assembled|draft notes?|notes?|now writing(?: the report)?|"
+    r"writing the report|here(?:'s| is) the report|let me compile|"
+    r"data (?:collected|gathered|assembled|ready)|"
+    r"facts (?:assembled|collected))\s*[:：]?\s*$",
+    re.IGNORECASE,
+)
+
+# 标题前的草稿前缀上限：超过这个长度说明前缀本身就是正文，不做剥离。
+_DRAFT_PREFIX_MAX_CHARS = 1500
+
+
+def _looks_like_draft_prefix(value: str) -> bool:
+    """前缀是否为成稿前的草稿/过程叙述（而非正文开头）。"""
+
+    text = str(value or "").strip()
+    if not text:
+        return False
+    for line in text.splitlines():
+        if _PROCESS_FRAMING_LINE_RE.match(line.strip()):
+            return True
+    for paragraph in re.split(r"\n\s*\n", text):
+        if is_leading_process_preamble(paragraph):
+            return True
+    return False
+
+
+def strip_leading_draft_before_heading(value: object) -> str:
+    """Drop a short draft/process prefix that sits before the first heading.
+
+    模型常先写「I now have ... / Key facts assembled / Now writing the report」
+    再写正式报告。前缀短、且整体呈过程叙述特征时，整块剥掉，让产物以标题
+    开场；否则原样返回（正文式产物不受影响）。
+    """
+
+    text = str(value or "")
+    match = re.search(r"(?m)^\s{0,3}#{1,2}\s+\S", text)
+    if not match or match.start() == 0:
+        return text
+    prefix = text[: match.start()].strip()
+    if not prefix or len(prefix) > _DRAFT_PREFIX_MAX_CHARS:
+        return text
+    if not _looks_like_draft_prefix(prefix):
+        return text
+    return text[match.start():].lstrip()
 
 
 def business_text(value: object, fallback: str = "") -> str:
@@ -180,7 +230,8 @@ def prepare_public_artifact_text(value: object) -> str:
     Empty means the remainder is unqualified. Callers must fall back instead of
     emitting an empty artifact. Fail-open here is "return empty, do not raise".
     """
-    cleaned = strip_leading_process_preamble(value)
+    cleaned = strip_leading_draft_before_heading(value)
+    cleaned = strip_leading_process_preamble(cleaned)
     if not public_artifact_has_body(cleaned):
         return ""
     return cleaned

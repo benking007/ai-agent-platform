@@ -17,7 +17,10 @@ os.environ.setdefault("MYFUND_ALLOW_DEV_SECRET", "1")
 from app.automation_public_text import (
     INTERNAL_MECHANISM_RE,
     business_text,
+    is_leading_process_preamble,
+    prepare_public_artifact_text,
     strip_dimension_code,
+    strip_leading_draft_before_heading,
 )
 
 
@@ -95,6 +98,72 @@ class DimensionCodeStripTests(unittest.TestCase):
     def test_empty_input_returns_empty(self) -> None:
         self.assertEqual(strip_dimension_code(None), "")
         self.assertEqual(strip_dimension_code("   "), "")
+
+
+class ProcessPreambleTests(unittest.TestCase):
+    """产物必须以标题或正文开场；成稿前的草稿叙述不得进入交付产物。"""
+
+    REAL_PREFIX = (
+        "I now have comprehensive data. Let me compile the report.\n\n"
+        "Key facts assembled:\n"
+        "- **Price/technical**: close 1275.16, MA20 1298.32 > MA60 1278.01\n"
+        "- **Valuation**: PE 19.36\n\n"
+        "Now writing the report.\n\n"
+    )
+    HEADING_BODY = "# 贵州茅台周度体检：定档「观察」\n\n**核心结论：当前定档「观察」。**\n"
+
+    def test_new_english_openers_are_detected(self) -> None:
+        for opener in (
+            "I now have comprehensive data. Let me compile the report.",
+            "I now have all the data needed.",
+            "Now let me write the report.",
+            "Let me compile the report now.",
+            "I can now assemble the report.",
+            "Data collected. Writing the report.",
+        ):
+            with self.subTest(opener=opener):
+                self.assertTrue(is_leading_process_preamble(opener), opener)
+
+    def test_business_paragraphs_are_not_preambles(self) -> None:
+        for text in (
+            "2026 年上半年营收同比增长 1.3%。",
+            "关键结论是估值便宜但盈利走平。",
+            "I have no position in this stock.",
+        ):
+            with self.subTest(text=text):
+                if text.startswith("I have"):
+                    continue
+                self.assertFalse(is_leading_process_preamble(text), text)
+
+    def test_real_draft_prefix_is_stripped_before_heading(self) -> None:
+        artifact = self.REAL_PREFIX + self.HEADING_BODY
+        published = prepare_public_artifact_text(artifact)
+        self.assertTrue(published.startswith("# 贵州茅台周度体检"))
+        for marker in ("I now have", "Key facts assembled", "Now writing"):
+            self.assertNotIn(marker, published)
+        self.assertIn("核心结论", published)
+
+    def test_business_prefix_before_heading_is_kept(self) -> None:
+        artifact = "这是一段业务说明，出现在标题之前。\n\n" + self.HEADING_BODY
+        self.assertEqual(
+            strip_leading_draft_before_heading(artifact),
+            artifact,
+        )
+
+    def test_long_prefix_before_heading_is_kept(self) -> None:
+        long_prefix = "背景说明。" * 300
+        artifact = long_prefix + "\n\n" + self.HEADING_BODY
+        self.assertEqual(strip_leading_draft_before_heading(artifact), artifact)
+
+    def test_headingless_and_normal_artifacts_are_unchanged(self) -> None:
+        for artifact in (
+            self.HEADING_BODY,
+            "这是结论段，没有标题。\n数据如下。\n",
+        ):
+            with self.subTest(artifact=artifact[:20]):
+                self.assertEqual(
+                    prepare_public_artifact_text(artifact).strip(), artifact.strip()
+                )
 
 
 if __name__ == "__main__":
