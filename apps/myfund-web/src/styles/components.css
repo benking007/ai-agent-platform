@@ -2492,8 +2492,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 /* ---------- 首页 W1–W6 ---------- */
 .app-main:has(.home-hero) {
   background: var(--sidebar);
-  display: flex;
-  flex-direction: column;
+  position: relative;
   min-height: 100dvh;
 }
 
@@ -2514,14 +2513,17 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 }
 
 .home-slogan {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 48px;
   margin: 0;
-  margin-top: auto;
-  padding: 0;
   text-align: center;
   font-size: 12px;
   font-weight: 400;
   line-height: 1.5;
   color: #9ca3af;
+  pointer-events: none;
 }
 
 .home-sub {
@@ -3343,6 +3345,9 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   }
   .app-main {
     padding: 20px 16px 32px;
+  }
+  .home-slogan {
+    bottom: 32px;
   }
   .hero-title {
     font-size: 24px;
