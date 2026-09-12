@@ -146,6 +146,56 @@ class UserProfileApiTests(unittest.TestCase):
             partial.json()["preferences"], {"theme": "dark", "language": "zh"}
         )
 
+    def test_unchanged_email_does_not_block_profile_save(self):
+        """编辑资料整表提交会带上只读邮箱；值未变时不得连带阻断保存。"""
+
+        email = f"{self.username}@example.com"
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE user SET email = ? WHERE id = ?", (email, self.user_id)
+            )
+
+        saved = self.client.patch(
+            "/api/user/profile",
+            headers=self.headers,
+            json={
+                "display_name": "整表提交",
+                "email": email,
+                "avatar_type": "text",
+                "avatar_text": "整",
+                "avatar_color": "#123456",
+                "preferences": {"theme": "light", "language": "zh"},
+            },
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["display_name"], "整表提交")
+        self.assertEqual(saved.json()["email"], email)
+        self.assertEqual(saved.json()["avatar_text"], "整")
+        self.assertEqual(saved.json()["avatar_color"], "#123456")
+        self.assertEqual(saved.json()["preferences"]["theme"], "light")
+
+        # 大小写与首尾空白差异视为同一邮箱
+        padded = self.client.patch(
+            "/api/user/profile",
+            headers=self.headers,
+            json={"email": f"  {email.upper()}  ", "display_name": "整表提交2"},
+        )
+        self.assertEqual(padded.status_code, 200, padded.text)
+        self.assertEqual(padded.json()["email"], email)
+        self.assertEqual(padded.json()["display_name"], "整表提交2")
+
+        # 真正要改邮箱仍然拒绝，且不落库
+        changed = self.client.patch(
+            "/api/user/profile",
+            headers=self.headers,
+            json={"email": "someone-else@example.com", "display_name": "不该保存"},
+        )
+        self.assertEqual(changed.status_code, 400, changed.text)
+        self.assertIn("/api/user/email/request", changed.json()["detail"])
+        current = self.client.get("/api/user/me", headers=self.headers).json()
+        self.assertEqual(current["email"], email)
+        self.assertEqual(current["display_name"], "整表提交2")
+
     def test_agent_persona_round_trip_and_me_patch_alias(self):
         updated = self.client.patch(
             "/api/user/me",

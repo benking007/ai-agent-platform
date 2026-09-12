@@ -1319,10 +1319,24 @@ def user_profile(
         assignments: list[str] = []
         values: list[object] = []
         if "email" in updates:
-            raise HTTPException(
-                status_code=400,
-                detail="请使用 /api/user/email/request 与 /api/user/email/verify 变更邮箱",
+            # 客户端整表提交时会把只读邮箱一起带上。值没变就忽略，否则会连带
+            # 阻断显示名/头像/颜色的保存（编辑资料整表失败）。真正要改邮箱
+            # 仍必须走两步验证接口。
+            submitted = updates["email"]
+            current = row["email"]
+            normalized = (
+                submitted.strip().casefold()
+                if isinstance(submitted, str)
+                else submitted
             )
+            normalized_current = (
+                current.strip().casefold() if isinstance(current, str) else current
+            )
+            if normalized != normalized_current:
+                raise HTTPException(
+                    status_code=400,
+                    detail="请使用 /api/user/email/request 与 /api/user/email/verify 变更邮箱",
+                )
         for name in ("display_name", "avatar_type", "avatar_text", "avatar_color"):
             if name in updates:
                 assignments.append(f"{name} = ?")

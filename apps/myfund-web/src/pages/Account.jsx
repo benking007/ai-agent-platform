@@ -11,6 +11,7 @@ import {
   timezoneFromUser,
 } from '../lib/time.js';
 import { languageOptions, useTranslation } from '../lib/i18n.js';
+import { buildProfilePatch } from '../lib/profilePayload.js';
 import '../styles/account.css';
 
 const AVATAR_COLORS = ['#111111', '#5B5BD6', '#0C7C86', '#B45309', '#B42318', '#8B5CF6', '#047857', '#DB2777'];
@@ -607,14 +608,9 @@ export default function Account() {
     setNotice('');
     setError('');
     try {
-      const next = await userApi.patch({
-        display_name: profile.display_name.trim(),
-        email: profile.email.trim(),
-        avatar_type: profile.avatar_type,
-        avatar_text: profile.avatar_text.trim().slice(0, 2),
-        avatar_color: profile.avatar_color,
-        preferences: { theme, language },
-      });
+      const next = await userApi.patch(
+        buildProfilePatch(profile, { theme, language }),
+      );
       setProfile(normalizeProfile(next));
       setNotice(t('account.profileSaved'));
     } catch (err) {
