@@ -125,7 +125,7 @@ function ShareLoading() {
 
 export default function SharePage() {
   const { token } = useParams();
-  const { t, language } = useTranslation();
+  const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [share, setShare] = useState(null);
   const [error, setError] = useState(false);
@@ -166,8 +166,7 @@ export default function SharePage() {
       <header className="share-header">
         <div className="share-brand">
           <LogoMark className="share-logo-mark" />
-          <span className="share-brand-name">{t('common.appName')}</span>
-          {language === 'zh' ? <span className="share-brand-en">myfund</span> : null}
+          <span className="share-brand-name">myfund</span>
           <span className="share-badge">{t('share.badge')}</span>
         </div>
         <p className="share-slogan">{t('common.slogan')}</p>

@@ -55,12 +55,6 @@
   color: var(--text-strong);
 }
 
-.share-brand-en {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-sub);
-}
-
 .share-slogan {
   margin: 8px 0 0;
   font-size: 13px;

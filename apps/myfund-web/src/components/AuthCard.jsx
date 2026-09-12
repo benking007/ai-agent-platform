@@ -2,7 +2,7 @@
  * 登录/注册共用居中卡片
  * props: { title, subtitle, children }
  */
-import LogoMark, { BrandWordmark } from './LogoMark.jsx';
+import LogoMark from './LogoMark.jsx';
 import { useTranslation } from '../lib/i18n.js';
 
 export default function AuthCard({ title, subtitle, children }) {
@@ -13,7 +13,9 @@ export default function AuthCard({ title, subtitle, children }) {
         <div className="auth-brand">
           <div className="auth-logo">
             <LogoMark className="auth-logo-mark" />
-            <BrandWordmark />
+            <span className="auth-logo-text">
+              myfund<sup className="logo-domain">.work</sup>
+            </span>
           </div>
           <p className="auth-slogan">{t('common.slogan')}</p>
           <p className="auth-category">{t('common.category')}</p>
