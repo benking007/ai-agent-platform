@@ -118,7 +118,9 @@ class ChatJobRecoveryPersistTests(unittest.TestCase):
         _session_pk, session_uuid = _create_running_job(job_id)
         _write_status(job_id, "running", None, extra={"heartbeat_ts": "old"})
 
-        self.assertIn(job_id, finalize_orphan_chat_jobs(CHAT_JOB_RESTART_ERROR, job_ids=[job_id]))
+        self.assertIn(
+            job_id, finalize_orphan_chat_jobs(CHAT_JOB_RESTART_ERROR, job_ids=[job_id])
+        )
         self.assertEqual(_db_status(job_id), "failed")
         self.assertEqual(_assistants(session_uuid), [])
 
@@ -163,6 +165,31 @@ class ChatJobRecoveryPersistTests(unittest.TestCase):
             huge[:CHAT_JOB_SNAPSHOT_ANSWER_MAX_CHARS],
         )
         self.assertGreater(len(disk["answer"]), CHAT_JOB_SNAPSHOT_ANSWER_MAX_CHARS)
+
+    def test_truncated_snapshot_is_not_persisted_as_final_draft(self):
+        job_id = f"myfund-dx-orphan-trunc-final-{uuid.uuid4().hex[:8]}"
+        _session_pk, session_uuid = _create_running_job(job_id)
+        huge = "甲" * (CHAT_JOB_SNAPSHOT_ANSWER_MAX_CHARS + 40)
+        _write_status(
+            job_id,
+            "running",
+            None,
+            extra={"answer": huge, "events": [{"kind": "status", "text": "huge"}]},
+        )
+        with self.assertLogs("app.chat_job_recovery", level="ERROR") as captured:
+            finalized = finalize_orphan_chat_jobs(
+                CHAT_JOB_RESTART_ERROR, job_ids=[job_id]
+            )
+        self.assertIn(job_id, finalized)
+        self.assertEqual(_db_status(job_id), "failed")
+        disk = json.loads(
+            (config.MYFUND_JOB_DATA_DIR / job_id / "status.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertTrue(disk["answer"].endswith("\n…[truncated]"))
+        self.assertEqual(_assistants(session_uuid), [])
+        self.assertTrue(any("skip final persist" in line for line in captured.output))
 
     def test_persist_failure_does_not_flip_finalized_job(self):
         job_id = f"myfund-dx-orphan-persist-fail-{uuid.uuid4().hex[:8]}"

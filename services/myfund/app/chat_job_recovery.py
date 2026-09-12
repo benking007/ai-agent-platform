@@ -187,17 +187,43 @@ def _orphan_session_pk(
     return int(found["id"])
 
 
+def _snapshot_answer_usable_as_final(value: Any) -> str | None:
+    """完整快照正文才可收口为终稿；截断或超上限的一律不可用。"""
+
+    if not isinstance(value, str) or not value:
+        return None
+    if value.endswith(_SNAPSHOT_ANSWER_TRUNCATION_MARK):
+        return None
+    if len(value) > CHAT_JOB_SNAPSHOT_ANSWER_MAX_CHARS:
+        return None
+    return value
+
+
 def _orphan_snapshot_persist_target(
     conn,
     job_id: str,
     row: Mapping[str, Any] | None,
     fallback_session_id: int | None,
 ) -> tuple[str, int, str, list] | None:
-    """Return persist args when a running orphan snapshot already has an answer."""
+    """Return persist args when a running orphan snapshot already has a complete answer.
+
+    Truncated snapshots (``…[truncated]`` or longer than
+    ``CHAT_JOB_SNAPSHOT_ANSWER_MAX_CHARS``) are not treated as a successful
+    final draft: skip persist, log error, leave the job on the failed/retry path.
+    """
 
     disk = _read_status(_status_path(job_id))
-    answer = _clip_snapshot_answer((disk or {}).get("answer"))
+    raw_answer = (disk or {}).get("answer")
+    answer = _snapshot_answer_usable_as_final(raw_answer)
     if not answer:
+        if isinstance(raw_answer, str) and raw_answer:
+            logger.error(
+                "orphan snapshot answer incomplete; skip final persist "
+                "job_id=%s chars=%s truncated=%s",
+                job_id,
+                len(raw_answer),
+                raw_answer.endswith(_SNAPSHOT_ANSWER_TRUNCATION_MARK),
+            )
         return None
     events = (disk or {}).get("events")
     events_list = events if isinstance(events, list) else []
@@ -225,9 +251,9 @@ def finalize_orphan_chat_jobs(
     the DB status. Existing disk terminal snapshots are never overwritten; a stale
     running DB/session is reconciled to that terminal state.
     ``fallback_session_ids`` supports legacy sessions that predate ``chat_job``.
-    DB-still-running orphans with a snapshot answer are closed through
-    ``finalize_chat_message`` after status writes commit; missing answers are left
-    untouched and never invented.
+    DB-still-running orphans with a complete snapshot answer are closed through
+    ``finalize_chat_message`` after status writes commit; missing or truncated
+    answers are left untouched and never invented or stored as a final draft.
     """
 
     requested = None if job_ids is None else {str(value) for value in job_ids}

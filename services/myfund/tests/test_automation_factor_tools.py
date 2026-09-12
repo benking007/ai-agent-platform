@@ -15,12 +15,15 @@ os.environ.setdefault("MYFUND_TEST_RESET", "1")
 os.environ.setdefault("MYFUND_ALLOW_DEV_SECRET", "1")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
+from types import SimpleNamespace
+
+from app.automation_orchestrator import _child_tools_for_assignment
 from app.automation_policy import (
+    _AUTOMATION_TOOL_GROUP_DESCRIPTIONS,
     AUTOMATION_CHILD_DENIED_TOOLS,
     AUTOMATION_CHILD_TOOLS,
     AUTOMATION_PROMPT_FETCH_TOOLS,
     AUTOMATION_TOOL_GROUPS,
-    _AUTOMATION_TOOL_GROUP_DESCRIPTIONS,
     child_tools_for,
 )
 
@@ -79,3 +82,64 @@ class AutomationPortfolioSurfaceTests(unittest.TestCase):
         filtered = child_tools_for(disabled)
         for tool in self.MYFUNDS_TOOLS:
             self.assertNotIn(tool, filtered)
+
+
+class ChildFactorToolMountMatrixTests(unittest.TestCase):
+    """真闸门是 _child_tools_for_assignment 的关键词表，不是分组白名单本身。"""
+
+    @staticmethod
+    def _mounted(objective: str, **extra: object) -> list[str]:
+        config = SimpleNamespace(
+            tool_groups={name: True for name in AUTOMATION_TOOL_GROUPS}
+        )
+        assignment = {"objective": objective, **extra}
+        return _child_tools_for_assignment(assignment, config)
+
+    def test_healthcheck_assignment_gets_factor_tools(self) -> None:
+        for assignment in (
+            {"objective": "全面体检：估值、成长"},
+            {"objective": "个股诊断，给出能不能拿的判断"},
+            {"objective": "审视基本面质量"},
+            {
+                "objective": "按框架收集材料",
+                "public_label": "茅台周度体检",
+            },
+            {
+                "objective": "分域取数",
+                "required_dimensions": ["估值", "成长"],
+            },
+        ):
+            with self.subTest(assignment=assignment):
+                mounted = self._mounted(**assignment)
+                for tool in FACTOR_TOOLS:
+                    self.assertIn(tool, mounted, f"{tool} 未挂到 {assignment}")
+
+    def test_factor_screen_keywords_still_mount_factor_tools(self) -> None:
+        mounted = self._mounted("按现金流增速排名选股")
+        for tool in FACTOR_TOOLS:
+            self.assertIn(tool, mounted)
+
+    def test_unrelated_assignments_do_not_get_factor_tools(self) -> None:
+        for objective in (
+            "追踪今日新闻与公告",
+            "查询实时行情报价与涨跌",
+            "读取基金净值与持仓",
+            "公开网络检索海外发行人",
+            "复盘 K 线均线趋势",
+            "查看资金流向与主力净流入",
+        ):
+            with self.subTest(objective=objective):
+                mounted = self._mounted(objective)
+                for tool in FACTOR_TOOLS:
+                    self.assertNotIn(tool, mounted, f"{tool} 误挂到「{objective}」")
+
+    def test_healthcheck_respects_factor_group_switch(self) -> None:
+        disabled = dict.fromkeys(AUTOMATION_TOOL_GROUPS, True)
+        disabled["factor_reading"] = False
+        config = SimpleNamespace(tool_groups=disabled)
+        mounted = _child_tools_for_assignment(
+            {"objective": "全面体检：估值、成长"},
+            config,
+        )
+        for tool in FACTOR_TOOLS:
+            self.assertNotIn(tool, mounted)

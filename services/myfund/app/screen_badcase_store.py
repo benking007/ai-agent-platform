@@ -58,6 +58,24 @@ _MAX_LIST_LIMIT = 500
 _HARNESS_DEDUP_SECONDS = 60.0
 _HARNESS_DEDUP_LOCK = threading.Lock()
 _HARNESS_DEDUP_SEEN: dict[tuple[str, ...], float] = {}
+_TELEMETRY_DISABLE_VALUES = frozenset({"1", "true", "yes", "on"})
+_DEFAULT_RECORD_SOURCE = "prod"
+
+
+def _telemetry_writes_disabled() -> bool:
+    """Replay/harness can suppress business telemetry via env (default off in verifier)."""
+    return (
+        os.environ.get("MYFUND_BADCASE_DISABLE_WRITE", "").strip().lower()
+        in _TELEMETRY_DISABLE_VALUES
+    )
+
+
+def normalize_record_source(raw: str | None = None) -> str:
+    """Stable provenance tag. Never derived from owner."""
+    value = str(
+        raw if raw is not None else os.environ.get("MYFUND_BADCASE_SOURCE") or ""
+    ).strip()[:32]
+    return value or _DEFAULT_RECORD_SOURCE
 
 
 def infer_fail_category(
@@ -173,10 +191,8 @@ def _row_dict(row) -> dict:
         "review_note": row["review_note"],
         "call_id": _row_get(row, "call_id"),
         "owner": _row_get(row, "owner"),
-        "record_source": (
-            "regression"
-            if str(_row_get(row, "owner") or "").startswith("regression")
-            else "prod"
+        "record_source": str(
+            _row_get(row, "record_source") or _DEFAULT_RECORD_SOURCE
         ),
         "fix_version": _row_get(row, "fix_version"),
         "regression_sample": _row_get(row, "regression_sample"),
@@ -207,10 +223,10 @@ def insert_screen_badcase(
 ) -> int | None:
     """Insert a bad case, degrading silently when persistence is unavailable."""
     try:
-        # 记录来源标记: 复验器/验收脚本等非生产流量必须可被识别,
-        # 否则会把"护栏生效"记成生产失败（实测已被复验器污染过 104 条）。
-        if owner is None:
-            owner = os.environ.get("MYFUND_BADCASE_SOURCE") or None
+        if _telemetry_writes_disabled():
+            return None
+        # record_source 是独立列，只读 MYFUND_BADCASE_SOURCE；owner 保持原语义。
+        record_source = normalize_record_source()
         normalized_surface = str(surface or "").strip().lower()
         if normalized_surface not in _SURFACES:
             normalized_surface = "automation" if _optional_int(task_id) else "chat"
@@ -233,9 +249,9 @@ def insert_screen_badcase(
                 "INSERT INTO screen_badcase "
                 "(tool, user_id, surface, trace_id, task_id, raw_query, stage, "
                 "fail_code, reason, parsed_contract, upstream_response, "
-                "fail_category, call_id, owner, fix_version, regression_sample, "
-                "verified) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "fail_category, call_id, owner, record_source, fix_version, "
+                "regression_sample, verified) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     normalized_tool or None,
                     _optional_int(user_id),
@@ -251,6 +267,7 @@ def insert_screen_badcase(
                     infer_fail_category(normalized_fail_code, fail_category),
                     normalized_call_id,
                     str(owner or "").strip()[:64] or None,
+                    record_source,
                     str(fix_version or "").strip()[:128] or None,
                     str(regression_sample or "").strip()[:2048] or None,
                     int(bool(verified)),
@@ -329,6 +346,7 @@ def list_screen_badcases(
     fail_category: str | None = None,
     tool: str | None = None,
     verified: bool | None = None,
+    record_source: str | None = None,
     from_dt: datetime | str | None = None,
     to_dt: datetime | str | None = None,
     limit: int = 50,
@@ -355,6 +373,10 @@ def list_screen_badcases(
     if normalized_tool:
         where.append("tool = ?")
         params.append(normalized_tool)
+    normalized_source = str(record_source or "").strip()[:32]
+    if normalized_source:
+        where.append("record_source = ?")
+        params.append(normalized_source)
     if from_dt is not None:
         where.append("created_at >= ?")
         params.append(_normalize_datetime(from_dt))

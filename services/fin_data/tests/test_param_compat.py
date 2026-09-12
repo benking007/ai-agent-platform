@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.param_compat import (
     PARAM_COMPAT_HEADER,
+    RouteSpec,
     apply_query_compat,
     build_openapi_index,
     classify_param,
@@ -15,6 +16,7 @@ from app.param_compat import (
     normalize_code_value,
     normalize_date_value,
     normalize_enum_value,
+    normalize_value,
     rewrite_query_string,
 )
 
@@ -92,10 +94,12 @@ def _echo_app() -> FastAPI:
         request: Request,
         code: str = Query("", description="6 位代码（自动猜后缀）"),
         ts_code: str = Query("", description="完整代码（如 600519.SH）"),
+        sources: str = Query("", description="信号源，逗号分隔"),
     ):
         return {
             "code": code,
             "ts_code": ts_code,
+            "sources": sources,
             "query": dict(request.query_params),
         }
 
@@ -117,9 +121,154 @@ def _client() -> TestClient:
 def test_normalize_enum_case_hyphen_fullwidth():
     assert normalize_enum_value("GOLD_CROWDING") == "gold_crowding"
     assert normalize_enum_value("gold-crowding") == "gold_crowding"
-    assert normalize_enum_value(" gold crowding ") == "gold_crowding"
+    assert normalize_enum_value(" gold crowding ") == "gold crowding"
     assert normalize_enum_value("ＧＯＬＤ－ＣＲＯＷＤＩＮＧ") == "gold_crowding"
     assert normalize_enum_value("BASIC") == "basic"
+
+
+def test_sources_comma_space_not_underscore_prefixed():
+    spaced = normalize_enum_value("popular_org, kline_red")
+    assert spaced == "popular_org,kline_red"
+    assert spaced.count(",") == 1
+    assert "_kline_red" not in spaced
+    assert not any(part.startswith("_") for part in spaced.split(","))
+
+    c = _client()
+    r = c.get(
+        "/api/v1/composite/stock-signals",
+        params={"code": "600519", "sources": "popular_org, kline_red"},
+    )
+    assert r.status_code == 200
+    assert r.json()["sources"] == "popular_org,kline_red"
+    assert "_kline_red" not in r.json()["sources"]
+    assert "sources=lower" in r.headers[PARAM_COMPAT_HEADER]
+
+
+def test_sources_comma_no_space_matches_upstream():
+    tight = normalize_enum_value("popular_org,kline_red")
+    assert tight == "popular_org,kline_red"
+    assert normalize_enum_value("Popular_Org,Kline_Red") == "popular_org,kline_red"
+    assert normalize_value("sources", "popular_org,kline_red") == (
+        "popular_org,kline_red",
+        None,
+    )
+
+    c = _client()
+    r = c.get(
+        "/api/v1/composite/stock-signals",
+        params={"code": "600519", "sources": "popular_org,kline_red"},
+    )
+    assert r.status_code == 200
+    assert r.json()["sources"] == "popular_org,kline_red"
+    assert PARAM_COMPAT_HEADER not in r.headers
+
+
+def test_period_moved_to_date_class():
+    assert classify_param("period") == "date"
+    assert classify_param("PERIOD") == "date"
+    assert normalize_value("period", "2025-12-31") == ("20251231", "ymd")
+    assert normalize_value("period", "20251231") == ("20251231", None)
+    assert normalize_value("period", "2025Q1") == ("2025Q1", None)
+    assert normalize_date_value("2025-12-31") == "20251231"
+    assert normalize_date_value("20251231") == "20251231"
+    assert normalize_date_value("2025Q1") == "2025Q1"
+
+    c = _client()
+    hyphen = c.get(
+        "/api/v1/tushare/fund/portfolio",
+        params={"ts_code": "000001.OF", "period": "2025-12-31"},
+    )
+    assert hyphen.status_code == 200
+    assert hyphen.json()["period"] == "20251231"
+    assert "period=ymd" in hyphen.headers[PARAM_COMPAT_HEADER]
+
+    compact = c.get(
+        "/api/v1/tushare/fund/portfolio",
+        params={"ts_code": "000001.OF", "period": "20251231"},
+    )
+    assert compact.status_code == 200
+    assert compact.json()["period"] == "20251231"
+
+    quarter = c.get(
+        "/api/v1/tushare/fund/portfolio",
+        params={"ts_code": "000001.OF", "period": "2025Q1"},
+    )
+    assert quarter.status_code == 200
+    assert quarter.json()["period"] == "2025Q1"
+
+
+def test_factor_hyphen_and_case_normalize_to_gold_crowding():
+    assert normalize_enum_value("gold-crowding") == "gold_crowding"
+    assert normalize_enum_value("GOLD_CROWDING") == "gold_crowding"
+    assert normalize_value("factor", "gold-crowding") == ("gold_crowding", "lower")
+    assert normalize_value("factor", "GOLD_CROWDING") == ("gold_crowding", "lower")
+
+
+def test_enum_with_digits_keeps_hyphen():
+    assert normalize_enum_value("news-2025") == "news-2025"
+    assert normalize_enum_value("FOO-1BAR") == "foo-1bar"
+    assert normalize_enum_value("v2-beta") == "v2-beta"
+    assert normalize_value("source", "news-2025") == ("news-2025", None)
+    assert normalize_value("source", "FOO-1BAR") == ("foo-1bar", "lower")
+    assert "-" in normalize_enum_value("kline-red-2")
+
+
+def test_date_suffix_and_declared_semantics():
+    assert classify_param("ann_date") == "date"
+    assert classify_param("list_date") == "date"
+    assert classify_param("pub_date") == "date"
+    assert classify_param("endDate") == "date"
+    assert classify_param("candidate") == "other"
+    assert classify_param("limit") == "other"
+    assert classify_param("as_of", "交易日 YYYYMMDD") == "date"
+    assert classify_param("as_of", "因子编号") == "other"
+    assert normalize_value("ann_date", "2025-12-31") == ("20251231", "ymd")
+    assert normalize_value("pub_date", "2025/12/31") == ("20251231", "ymd")
+    assert normalize_value("candidate", "2025-12-31") == ("2025-12-31", None)
+
+    app = FastAPI()
+
+    @app.get("/api/v1/demo/ann")
+    def ann(
+        request: Request,
+        ann_date: str | None = Query(None, description="公告日 YYYYMMDD"),
+        list_date: str | None = Query(None, description="上市日"),
+        pub_date: str | None = Query(None, description="发布日期 YYYYMMDD"),
+        candidate: str | None = Query(None, description="候选人编号"),
+        as_of: str | None = Query(None, description="交易日 YYYYMMDD"),
+    ):
+        return {
+            "ann_date": ann_date,
+            "list_date": list_date,
+            "pub_date": pub_date,
+            "candidate": candidate,
+            "as_of": as_of,
+            "query": dict(request.query_params),
+        }
+
+    install_param_compat(app)
+    r = TestClient(app).get(
+        "/api/v1/demo/ann",
+        params={
+            "ann_date": "2025-12-31",
+            "list_date": "2025/12/31",
+            "pub_date": "20251231",
+            "candidate": "2025-12-31",
+            "as_of": "2025-12-31",
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ann_date"] == "20251231"
+    assert body["list_date"] == "20251231"
+    assert body["pub_date"] == "20251231"
+    assert body["candidate"] == "2025-12-31"
+    assert body["as_of"] == "20251231"
+    header = r.headers[PARAM_COMPAT_HEADER]
+    assert "ann_date=ymd" in header
+    assert "list_date=ymd" in header
+    assert "as_of=ymd" in header
+    assert "candidate=" not in header
 
 
 def test_enum_query_case_hyphen_fullwidth_pass_validation():
@@ -441,15 +590,28 @@ def test_fuzzy_unique_camelcase_rewritten():
 
 
 def test_ambiguous_fuzzy_is_left_alone():
-    spec_index = None
+    spec = RouteSpec(
+        path="/x",
+        method="get",
+        names={"start_date", "startDate"},
+        descriptions={
+            "start_date": "开始日 YYYYMMDD",
+            "startDate": "start_date 的兼容别名",
+        },
+    )
     pairs, notes = apply_query_compat(
         "/x",
         "get",
-        [("startd", "1")],
-        spec_index,
+        [("startdate", "1")],
+        spec,
     )
-    assert pairs == [("startd", "1")]
+    assert pairs == [("startdate", "1")]
     assert notes == []
+    assert "startdate" not in spec.names
+    compact_hits = [
+        name for name in spec.names if name.replace("_", "").lower() == "startdate"
+    ]
+    assert len(compact_hits) == 2
 
 
 def test_openapi_index_marks_exempt_paths():

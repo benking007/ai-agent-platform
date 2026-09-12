@@ -30,6 +30,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.chat import finalize_chat_message  # noqa: E402
 from app.chat_persistence import (  # noqa: E402
     _persist_assistant_if_needed,
+    _should_upgrade_assistant_content,
     finalize_chat_message as persist_finalize,
 )
 from app.db import get_conn, init_db, insert_chat_job  # noqa: E402
@@ -154,6 +155,107 @@ class ChatPersistenceFinalizeTests(unittest.TestCase):
         self.assertEqual(len(assistants), 1)
         self.assertEqual(assistants[0]["content"], "同一条回答")
         self.assertEqual(assistants[0]["job_id"], job_id)
+
+    def test_empty_draft_upgraded_by_later_complete(self):
+        session_pk, session_uuid, job_id = self._create_session_job()
+        events = [{"kind": "status", "text": "空稿"}]
+        persist_finalize(session_pk, "", events, job_id=job_id)
+        persist_finalize(session_pk, "完整终稿", events, job_id=job_id)
+        assistants = _assistant_messages(session_uuid)
+        self.assertEqual(len(assistants), 1)
+        self.assertEqual(assistants[0]["content"], "完整终稿")
+        self.assertEqual(assistants[0]["job_id"], job_id)
+
+    def test_poll_empty_then_complete_overwrites_body(self):
+        _session_pk, session_uuid, job_id = self._create_session_job()
+        events = [{"kind": "status", "text": "先空"}]
+        self._poll(job_id, status="stopped", answer="", events=events, error="stopped")
+        self._poll(job_id, status="done", answer="后来的完整稿", events=events)
+        assistants = _assistant_messages(session_uuid)
+        self.assertEqual(len(assistants), 1)
+        self.assertEqual(assistants[0]["content"], "后来的完整稿")
+
+    def test_partial_draft_upgraded_by_complete(self):
+        session_pk, session_uuid, job_id = self._create_session_job()
+        persist_finalize(session_pk, "这是残", [], job_id=job_id)
+        persist_finalize(session_pk, "这是残稿补全后的完整正文", [], job_id=job_id)
+        assistants = _assistant_messages(session_uuid)
+        self.assertEqual(len(assistants), 1)
+        self.assertEqual(assistants[0]["content"], "这是残稿补全后的完整正文")
+
+    def test_weaker_draft_does_not_override_stronger(self):
+        session_pk, session_uuid, job_id = self._create_session_job()
+        persist_finalize(session_pk, "完整的终稿正文", [], job_id=job_id)
+        persist_finalize(
+            session_pk, "", [{"kind": "status", "text": "空"}], job_id=job_id
+        )
+        persist_finalize(session_pk, "完整", [], job_id=job_id)
+        persist_finalize(session_pk, "另一篇完整但不同的稿", [], job_id=job_id)
+        assistants = _assistant_messages(session_uuid)
+        self.assertEqual(len(assistants), 1)
+        self.assertEqual(assistants[0]["content"], "完整的终稿正文")
+
+    def test_same_content_repeat_does_not_rewrite(self):
+        session_pk, session_uuid, job_id = self._create_session_job()
+        events = [{"kind": "status", "text": "同文"}]
+        persist_finalize(session_pk, "同一条回答", events, job_id=job_id)
+        path = default_store().session_path(session_uuid)
+        before = path.read_bytes()
+        persist_finalize(session_pk, "同一条回答", events, job_id=job_id)
+        persist_finalize(session_pk, "同一条回答", events, job_id=job_id)
+        self.assertEqual(path.read_bytes(), before)
+        assistants = _assistant_messages(session_uuid)
+        self.assertEqual(len(assistants), 1)
+        self.assertEqual(assistants[0]["content"], "同一条回答")
+
+    def test_upgrade_still_backfills_artifact(self):
+        session_pk, session_uuid, job_id = self._create_session_job()
+        persist_finalize(
+            session_pk, "", [{"kind": "status", "text": "x"}], job_id=job_id
+        )
+        artifact = {"title": "报告", "md_rel": "a.md", "html_rel": "a.html"}
+        persist_finalize(
+            session_pk,
+            "完整终稿",
+            [{"kind": "artifact", **artifact}],
+            job_id=job_id,
+        )
+        assistants = _assistant_messages(session_uuid)
+        self.assertEqual(len(assistants), 1)
+        self.assertEqual(assistants[0]["content"], "完整终稿")
+        self.assertEqual(
+            [
+                event
+                for event in assistants[0]["events"]
+                if event.get("kind") == "artifact"
+            ],
+            [{"kind": "artifact", **artifact}],
+        )
+
+    def test_monotonic_upgrade_criterion(self):
+        self.assertTrue(_should_upgrade_assistant_content("", "完整稿"))
+        self.assertTrue(_should_upgrade_assistant_content("残", "残稿补全"))
+        self.assertTrue(
+            _should_upgrade_assistant_content("半篇\n…[truncated]", "完整稿")
+        )
+        self.assertFalse(_should_upgrade_assistant_content("完整稿", "完整稿"))
+        self.assertFalse(_should_upgrade_assistant_content("完整的终稿", "完整"))
+        self.assertFalse(
+            _should_upgrade_assistant_content("同一条回答", "被忽略的第二稿")
+        )
+        self.assertFalse(_should_upgrade_assistant_content("完整稿", ""))
+        self.assertFalse(_should_upgrade_assistant_content("", "半篇\n…[truncated]"))
+
+    def test_persist_failure_logs_error_without_raising(self):
+        session_pk, _session_uuid, job_id = self._create_session_job()
+        with (
+            patch("app.chat.get_conn", side_effect=RuntimeError("db down")),
+            self.assertLogs("app.chat_persistence", level="ERROR") as captured,
+        ):
+            persist_finalize(session_pk, "不应抛出", [], job_id=job_id)
+        self.assertTrue(
+            any("finalize_chat_message failed" in line for line in captured.output)
+        )
 
     def test_legacy_alias_is_thin_wrapper(self):
         self.assertEqual(

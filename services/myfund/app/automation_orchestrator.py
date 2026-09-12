@@ -1069,7 +1069,10 @@ def _child_tools_for_assignment(
     scope = " ".join(
         [
             str(assignment.get("objective") or ""),
+            str(assignment.get("public_label") or ""),
+            str(assignment.get("guide_type") or ""),
             *(_string_list(assignment.get("required_dimensions"), limit=32)),
+            *(_string_list(assignment.get("named_dimensions"), limit=32)),
         ]
     ).lower()
     news_assignment = any(
@@ -1170,6 +1173,14 @@ def _child_tools_for_assignment(
                 "选股",
                 "factor",
                 "percentile",
+                # 诊断/体检类 assignment 不会写「因子/选股」，但必须挂上
+                # 因子读数，否则任务会退化成缺口报告。
+                "体检",
+                "诊断",
+                "估值",
+                "成长",
+                "基本面",
+                "全景",
             ),
             ("factor_insight", "factor_screen"),
         ),

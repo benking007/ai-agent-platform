@@ -27,8 +27,11 @@ from app import fin_data_openapi as fd_oa  # noqa: E402
 from app.agent_tools import invoke_tool  # noqa: E402
 
 
-def _oa_query(name: str, **schema) -> dict:
-    return {"name": name, "in": "query", "schema": schema}
+def _oa_query(name: str, description: str | None = None, **schema) -> dict:
+    item = {"name": name, "in": "query", "schema": schema}
+    if description:
+        item["description"] = description
+    return item
 
 
 def _spec_for(path: str, parameters: list[dict]) -> dict:
@@ -37,11 +40,17 @@ def _spec_for(path: str, parameters: list[dict]) -> dict:
 
 GOLD_ETF = "/api/v1/composite/gold-etf-history"
 GOLD_EXTRA = "/api/v1/composite/gold-extra-history"
+GOLD_FACTORS = "/api/v1/composite/gold-factors"
 DAILY_BASIC = "/api/v1/tushare/stock/daily-basic"
 EPS = "/api/v1/aspd/eps-forecast"
 REALTIME = "/api/v1/aspd/quote/realtime"
 INDUSTRY = "/api/v1/composite/industry-valuation"
 FACTOR_VALUE = "/api/v1/tushare/factor/value"
+WATCHLIST = "/api/v1/composite/watchlist-calendar"
+ETF_MIN = "/api/v1/tushare/etf/min"
+HSGT_HOLD = "/api/v1/tushare/flow/hsgt/hold"
+FUND_PORTFOLIO = "/api/v1/tushare/fund/portfolio"
+STOCK_SIGNALS = "/api/v1/composite/stock-signals"
 IGNORED_NOTE_MARK = "注: 参数"
 
 _BOUNDS_SPEC = {
@@ -85,9 +94,74 @@ _BOUNDS_SPEC = {
         REALTIME: {
             "get": {
                 "parameters": [
+                    _oa_query(
+                        "codes",
+                        type="string",
+                        description="逗号分隔的 6 位代码，1-50 只",
+                    ),
+                    _oa_query(
+                        "symbols",
+                        type="string",
+                        description="codes 的兼容别名，支持 sh/sz 前缀",
+                    ),
+                    _oa_query(
+                        "ts_code",
+                        type="string",
+                        description="codes 的兼容别名，支持 000001.SZ",
+                    ),
+                ]
+            }
+        },
+        GOLD_FACTORS: {
+            "get": {
+                "parameters": [
+                    _oa_query("factor", type="string"),
+                    _oa_query("date", type="string"),
+                ]
+            }
+        },
+        WATCHLIST: {
+            "get": {
+                "parameters": [
                     _oa_query("codes", type="string"),
-                    _oa_query("symbols", type="string"),
+                    _oa_query("days", type="integer", maximum=60, minimum=1),
+                ]
+            }
+        },
+        ETF_MIN: {
+            "get": {
+                "parameters": [
                     _oa_query("ts_code", type="string"),
+                    _oa_query("freq", type="string"),
+                    _oa_query("start_date", type="string", pattern=r"^\d{8}$"),
+                    _oa_query("end_date", type="string", pattern=r"^\d{8}$"),
+                ]
+            }
+        },
+        HSGT_HOLD: {
+            "get": {
+                "parameters": [
+                    _oa_query("ts_code", type="string"),
+                    _oa_query("code", type="string"),
+                    _oa_query("trade_date", type="string"),
+                ]
+            }
+        },
+        FUND_PORTFOLIO: {
+            "get": {
+                "parameters": [
+                    _oa_query("ts_code", type="string"),
+                    _oa_query("symbol", type="string"),
+                    _oa_query("period", type="string"),
+                ]
+            }
+        },
+        STOCK_SIGNALS: {
+            "get": {
+                "parameters": [
+                    _oa_query("code", type="string"),
+                    _oa_query("ts_code", type="string"),
+                    _oa_query("days", type="integer"),
                 ]
             }
         },
@@ -146,21 +220,34 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
         return json.loads(await self._query_text(path, params))
 
     async def test_level1_unknown_symbol_on_daily_basic(self):
-        """参数名幻觉：symbol 被忽略后仍缺 any_of，继续硬拦。"""
+        """与 fin-data 同源：唯一 code 族声明时 symbol → ts_code，不再当幻觉拦。"""
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            payload = await self._query(DAILY_BASIC, {"symbol": "600519"})
+        mocked.assert_awaited_once()
+        sent = mocked.call_args.args[1]
+        self.assertEqual(sent["ts_code"], "600519")
+        self.assertNotIn("symbol", sent)
+        self.assertTrue(payload.get("ok"))
+        self.assertNotIn("ignored_params", payload)
+        self.assertNotIn("已忽略", json.dumps(payload, ensure_ascii=False))
+
+    async def test_level1_unknown_foo_on_daily_basic_still_blocks(self):
+        """真正的参数名幻觉（无法归一）被忽略后仍缺 any_of，继续硬拦。"""
         with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
-            text = await self._query_text(DAILY_BASIC, {"symbol": "600519"})
+            text = await self._query_text(DAILY_BASIC, {"foo": "600519"})
         mocked.assert_not_awaited()
         payload = json.loads(text)
         self.assertEqual(payload["error"], "fin_data_param_contract")
         self.assertEqual(payload["status"], 400)
         self.assertIn("至少提供", payload["message"])
         self.assertIn("ts_code", payload["message"])
-        self.assertIn("ts_code", payload["hint"])
         self.assertNotIn("已忽略", text)
         self.assertNotIn("openapi", payload["message"].lower())
 
     async def test_level1_unknown_ts_code_on_eps_forecast(self):
-        """多传未知参数：放行 + 结构化 ignored_params 字段，不记 badcase。"""
+        """catalog 声明 symbol 为 code 的别名时，ts_code 归到 code，不得再标已忽略。"""
         with (
             patch.object(
                 at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
@@ -170,15 +257,16 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
             text = await self._query_text(EPS, {"ts_code": "300750.SZ"})
         mocked.assert_awaited_once()
         rec.assert_not_called()
+        sent = mocked.call_args.args[1]
+        self.assertEqual(sent["code"], "300750.SZ")
+        self.assertNotIn("ts_code", sent)
         body = json.loads(text)
         self.assertTrue(body.get("ok"))
-        self.assertEqual(body.get("ignored_params"), ["ts_code"])
-        self.assertIn(
-            "注: 参数 ts_code 不被该数据接口支持，已忽略", body.get("ignored_note")
-        )
-        self.assertIn("支持的参数: code/symbol", body.get("ignored_note"))
+        self.assertNotIn("ts_code", body.get("ignored_params") or [])
+        self.assertNotIn("已忽略", text)
 
     async def test_level1_unknown_code_on_quote_realtime(self):
+        """aspd realtime：code → codes 归一生效，不得再出现在已忽略参数。"""
         with (
             patch.object(
                 at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
@@ -188,13 +276,14 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
             text = await self._query_text(REALTIME, {"code": "600519"})
         mocked.assert_awaited_once()
         rec.assert_not_called()
+        sent = mocked.call_args.args[1]
+        self.assertEqual(sent["codes"], "600519")
+        self.assertNotIn("code", sent)
         body = json.loads(text)
         self.assertTrue(body.get("ok"))
-        self.assertEqual(body.get("ignored_params"), ["code"])
-        self.assertIn(
-            "注: 参数 code 不被该数据接口支持，已忽略", body.get("ignored_note")
-        )
-        self.assertIn("codes", body.get("ignored_note"))
+        self.assertNotIn("code", body.get("ignored_params") or [])
+        self.assertNotIn("已忽略", text)
+        self.assertNotIn(IGNORED_NOTE_MARK, text)
 
     async def test_level1_unknown_industry_on_valuation(self):
         """industry 被忽略后 one_of 仍不满足，继续硬拦并给出改法。"""
@@ -278,7 +367,7 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
     async def test_openapi_unavailable_still_rejects_missing_any_of_via_catalog(self):
         fd_oa._inject_spec_for_tests(None)
         with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
-            payload = await self._query(DAILY_BASIC, {"symbol": "600519"})
+            payload = await self._query(DAILY_BASIC, {"foo": "600519"})
         mocked.assert_not_awaited()
         self.assertEqual(payload["error"], "fin_data_param_contract")
         self.assertEqual(payload["status"], 400)
@@ -351,12 +440,12 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(body.get("ok"))
 
     async def test_hallucinated_name_still_blocks_when_required_missing(self):
-        """(b) 多传造成的缺必填仍拦（参数名幻觉）。"""
+        """(b) 无法归一的幻觉名被忽略后仍缺 any_of，继续硬拦。"""
         with (
             patch.object(at, "_proxy_get", new=AsyncMock()) as mocked,
             patch.object(at, "record_harness_badcase") as rec,
         ):
-            text = await self._query_text(DAILY_BASIC, {"symbol": "600519"})
+            text = await self._query_text(DAILY_BASIC, {"industry": "白酒"})
         mocked.assert_not_awaited()
         payload = json.loads(text)
         self.assertEqual(payload["status"], 400)
@@ -516,6 +605,38 @@ class TestParamCompatNormalize(unittest.TestCase):
                 self.assertIsNotNone(error)
                 self.assertIn("YYYYMMDD", error["message"])
                 self.assertIn("请把日期改成 YYYYMMDD", error["hint"])
+
+    def test_datetime_is_passed_through_without_stripping_time(self):
+        from app.fin_data_param_contract import apply_param_compat, param_contract_error
+
+        cases = (
+            "2026-09-11 15:00:00",
+            "2026-09-11T15:00:00",
+        )
+        for raw in cases:
+            with self.subTest(raw=raw):
+                params = {
+                    "ts_code": "510330.SH",
+                    "start_date": raw,
+                    "end_date": raw,
+                }
+                self.assertIsNone(param_contract_error(ETF_MIN, params))
+                self.assertEqual(params["start_date"], raw)
+                self.assertEqual(params["end_date"], raw)
+                rewritten = apply_param_compat({"start_date": raw})
+                self.assertEqual(rewritten["start_date"], raw)
+
+    def test_factor_gold_crowding_aliases_normalized(self):
+        from app.fin_data_param_contract import apply_param_compat, param_contract_error
+
+        for raw in ("GOLD_CROWDING", "gold-crowding"):
+            with self.subTest(raw=raw):
+                params = {"factor": raw}
+                self.assertIsNone(param_contract_error(GOLD_FACTORS, params))
+                self.assertEqual(params["factor"], "gold_crowding")
+                self.assertEqual(
+                    apply_param_compat({"factor": raw})["factor"], "gold_crowding"
+                )
 
     def test_enum_fullwidth_hyphen_space_writeback(self):
         from app.fin_data_param_contract import apply_param_compat
@@ -813,6 +934,32 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIsNone(contract_mod.param_contract_error(self.TOP_LIST, {}))
 
+    def test_param_contract_exception_logs_warning_and_keeps_basic_date_check(self):
+        from app import fin_data_param_contract as contract_mod
+
+        with (
+            patch.object(
+                contract_mod,
+                "resolve_declared_name",
+                side_effect=RuntimeError("alias-boom"),
+            ),
+            self.assertLogs(contract_mod.logger, level="WARNING") as captured,
+        ):
+            error = contract_mod.param_contract_error(
+                DAILY_BASIC, {"ts_code": "600519.SH", "trade_date": "yesterday"}
+            )
+        self.assertIsNotNone(error)
+        self.assertIn("yesterday", error["message"])
+        self.assertTrue(
+            any(
+                "fin_data_param_contract" in rec.getMessage()
+                and "alias-boom" in rec.getMessage()
+                and DAILY_BASIC in rec.getMessage()
+                and "trade_date" in rec.getMessage()
+                for rec in captured.records
+            )
+        )
+
     async def test_direct_handlers_call_shared_precheck(self):
         blocked = {
             "ok": False,
@@ -935,3 +1082,165 @@ class TestFactorValueAnyOfRule(unittest.TestCase):
                 {"factor_name": "earnings_to_price", "trade_date": "20260911", "limit": 30},
             )
         )
+
+
+class TestDateTimeAndNameAliasContract(unittest.IsolatedAsyncioTestCase):
+    """CR 三项：datetime 放行、别名先归一、异常限频 warning + 基础校验。"""
+
+    def setUp(self):
+        fd_oa._inject_spec_for_tests(_BOUNDS_SPEC)
+
+    def tearDown(self):
+        fd_oa._reset_for_tests()
+
+    async def _query(self, path: str, params: dict | None = None) -> dict:
+        return json.loads(
+            await invoke_tool(
+                "fin_data_query",
+                {"path": path, "params": params or {}},
+            )
+        )
+
+    async def test_etf_min_datetime_is_forwarded_unchanged(self):
+        start = "2026-09-11 15:00:00"
+        end = "2026-09-11T15:00:00"
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True, "count": 2})
+        ) as mocked:
+            payload = await self._query(
+                ETF_MIN,
+                {"ts_code": "510330.SH", "start_date": start, "end_date": end},
+            )
+        mocked.assert_awaited_once()
+        sent = mocked.call_args.args[1]
+        self.assertEqual(sent["start_date"], start)
+        self.assertEqual(sent["end_date"], end)
+        self.assertTrue(payload.get("ok"))
+
+    async def test_watchlist_calendar_code_satisfies_required_codes(self):
+        """watchlist-calendar?code= 先归一再查必填，不得报缺 codes。"""
+        params = {"code": "600519.SH"}
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            payload = await self._query(WATCHLIST, params)
+        mocked.assert_awaited_once()
+        sent = mocked.call_args.args[1]
+        self.assertEqual(sent["codes"], "600519.SH")
+        self.assertNotIn("code", sent)
+        self.assertTrue(payload.get("ok"))
+        self.assertNotIn("ignored_params", payload)
+
+    async def test_aspd_realtime_code_to_codes_writeback(self):
+        from app.fin_data_param_contract import ignored_params, param_contract_error
+
+        params = {"code": "600519"}
+        self.assertIsNone(param_contract_error(REALTIME, params))
+        self.assertEqual(params["codes"], "600519")
+        self.assertNotIn("code", params)
+        self.assertEqual(ignored_params(REALTIME, {"code": "688981"}), [])
+
+    async def test_gold_crowding_factor_query_is_normalized(self):
+        for raw in ("GOLD_CROWDING", "gold-crowding"):
+            with self.subTest(raw=raw):
+                with patch.object(
+                    at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+                ) as mocked:
+                    payload = await self._query(GOLD_FACTORS, {"factor": raw})
+                mocked.assert_awaited_once()
+                self.assertEqual(mocked.call_args.args[1]["factor"], "gold_crowding")
+                self.assertTrue(payload.get("ok"))
+
+    async def test_exempt_paths_do_not_merge_code_family(self):
+        from app.fin_data_param_contract import apply_param_compat, ignored_params
+
+        cases = (
+            (
+                FUND_PORTFOLIO,
+                {"ts_code": "000001.OF", "code": "600519", "symbol": "600519"},
+            ),
+            (HSGT_HOLD, {"ts_code": "000001.SZ", "code": "SH"}),
+            (STOCK_SIGNALS, {"code": "600519", "ts_code": "600519.SH"}),
+        )
+        for path, raw in cases:
+            with self.subTest(path=path):
+                params = dict(raw)
+                rewritten = apply_param_compat(params, path=path)
+                self.assertEqual(rewritten.get("code"), raw.get("code"))
+                self.assertEqual(rewritten.get("ts_code"), raw.get("ts_code"))
+                if "symbol" in raw:
+                    self.assertEqual(rewritten.get("symbol"), raw["symbol"])
+                self.assertNotIn("code->", json.dumps(rewritten, ensure_ascii=False))
+                self.assertEqual(params.get("code"), raw.get("code"))
+                self.assertEqual(params.get("ts_code"), raw.get("ts_code"))
+
+        only_code = {"code": "600519"}
+        apply_param_compat(only_code, path=FUND_PORTFOLIO)
+        self.assertEqual(only_code.get("code"), "600519")
+        self.assertNotIn("ts_code", only_code)
+        self.assertEqual(ignored_params(FUND_PORTFOLIO, {"code": "600519"}), ["code"])
+
+    def test_unique_fuzzy_name_is_rewritten(self):
+        from app.fin_data_param_contract import apply_param_compat, param_contract_error
+
+        params = {"ts_code": "600519.SH", "tradeDate": "2026-09-11"}
+        self.assertIsNone(param_contract_error(DAILY_BASIC, params))
+        self.assertEqual(params["trade_date"], "20260911")
+        self.assertNotIn("tradeDate", params)
+        rewritten = apply_param_compat({"tradeDate": "2026-09-11"}, path=DAILY_BASIC)
+        self.assertEqual(rewritten["trade_date"], "20260911")
+
+    def test_ambiguous_fuzzy_is_left_alone(self):
+        from app.fin_data_param_contract import (
+            RouteParamSpec,
+            resolve_declared_name,
+        )
+
+        spec = RouteParamSpec(names={"startd", "start_d"})
+        self.assertEqual(resolve_declared_name("StartD", {"StartD"}, spec), "StartD")
+
+    def test_invalid_dates_still_blocked(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        for raw in ("2026-9-11", "yesterday"):
+            with self.subTest(raw=raw):
+                error = param_contract_error(
+                    DAILY_BASIC, {"ts_code": "600519.SH", "trade_date": raw}
+                )
+                self.assertIsNotNone(error)
+                self.assertEqual(error["status"], 400)
+                self.assertIn("YYYYMMDD", error["message"])
+
+    def test_precheck_exception_rate_limits_warning(self):
+        from app import fin_data_param_contract as contract_mod
+
+        contract_mod._warn_last.clear()
+        with (
+            patch.object(
+                contract_mod,
+                "_param_contract_error_inner",
+                side_effect=RuntimeError("inner-boom"),
+            ),
+            patch.object(
+                contract_mod,
+                "_param_contract_error_basic",
+                side_effect=RuntimeError("basic-boom"),
+            ),
+            self.assertLogs(contract_mod.logger, level="WARNING") as captured,
+        ):
+            self.assertIsNone(
+                contract_mod.param_contract_error(DAILY_BASIC, {"ts_code": "x"})
+            )
+            self.assertIsNone(
+                contract_mod.param_contract_error(DAILY_BASIC, {"ts_code": "x"})
+            )
+        stages = [
+            rec.getMessage()
+            for rec in captured.records
+            if "inner-boom" in rec.getMessage() or "basic-boom" in rec.getMessage()
+        ]
+        self.assertEqual(len(stages), 2)
+        self.assertTrue(any("precheck " in msg for msg in stages))
+        self.assertTrue(any("precheck_basic" in msg for msg in stages))
+        self.assertTrue(all(DAILY_BASIC in msg for msg in stages))
+        self.assertTrue(all("ts_code" in msg for msg in stages))

@@ -42,7 +42,6 @@ ENUM_PARAM_NAMES = frozenset(
         "level",
         "market",
         "market_type",
-        "period",
         "preset",
         "source",
         "sources",
@@ -69,6 +68,7 @@ DATE_PARAM_NAMES = frozenset(
     {
         "date",
         "end_date",
+        "period",
         "start_date",
         "trade_date",
     }
@@ -79,6 +79,10 @@ _CODE_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _DATE_EQ_RE = re.compile(r"^(\d{4})[-/](\d{2})[-/](\d{2})$")
+_DATE_DESC_RE = re.compile(
+    r"YYYYMMDD|YYYY-MM-DD|YYYY/MM/DD|交易日|公告日|上市日|发布日|报告期|季度末日",
+    re.IGNORECASE,
+)
 _ALIAS_TARGET_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*的(?:旧版)?(?:兼容)?别名")
 _ALIAS_HINT_RE = re.compile(r"兼容别名|别名|\balias\b", re.IGNORECASE)
 _COMPACT_RE = re.compile(r"[^a-z0-9]")
@@ -96,15 +100,33 @@ def _compact_name(name: str) -> str:
     return _COMPACT_RE.sub("", name.lower())
 
 
+_DATE_COMPACT_NAMES = frozenset(_compact_name(n) for n in DATE_PARAM_NAMES)
+
+
 def _is_code_family(name: str) -> bool:
     return _compact_name(name) in CODE_PARAM_NAMES
 
 
-def classify_param(name: str) -> str:
+def _is_date_param(name: str, description: str | None = None) -> bool:
+    """日期类：集合名 / 后缀 _date / camelCase Date / 声明里的日期语义。"""
+    key = name.lower()
+    compact = _compact_name(name)
+    if key in DATE_PARAM_NAMES or compact in _DATE_COMPACT_NAMES:
+        return True
+    if key.endswith("_date"):
+        return True
+    if len(name) >= 4 and name.endswith("Date"):
+        return True
+    if description and _DATE_DESC_RE.search(description):
+        return not (key in CODE_PARAM_NAMES or compact in CODE_PARAM_NAMES)
+    return False
+
+
+def classify_param(name: str, description: str | None = None) -> str:
     """按参数名语义分类：enum / code / date / other。"""
     key = name.lower()
     compact = _compact_name(name)
-    if key in DATE_PARAM_NAMES or compact in DATE_PARAM_NAMES:
+    if _is_date_param(name, description):
         return "date"
     if key in CODE_PARAM_NAMES or compact in CODE_PARAM_NAMES:
         return "code"
@@ -114,9 +136,18 @@ def classify_param(name: str) -> str:
 
 
 def normalize_enum_value(value: str) -> str:
-    """名称型枚举：去空白、全角→半角、连字符/空格→下划线、小写。"""
+    """名称型枚举：strip + NFKC；逗号分段；空格不改下划线；含数字不改连字符；小写。"""
     text = unicodedata.normalize("NFKC", value.strip())
-    text = text.replace("-", "_").replace(" ", "_")
+    if "," in text:
+        return ",".join(normalize_enum_value(part) for part in text.split(","))
+    return _normalize_one_enum(text)
+
+
+def _normalize_one_enum(text: str) -> str:
+    text = text.strip()
+    if any(ch.isdigit() for ch in text):
+        return text.lower()
+    text = text.replace("-", "_")
     text = _MULTI_US_RE.sub("_", text)
     return text.lower()
 
@@ -148,9 +179,11 @@ def normalize_date_value(value: str) -> str:
     return value
 
 
-def normalize_value(name: str, value: str) -> tuple[str, str | None]:
+def normalize_value(
+    name: str, value: str, description: str | None = None
+) -> tuple[str, str | None]:
     """返回 (新值, 规则标记)。值未变时规则为 None。"""
-    kind = classify_param(name)
+    kind = classify_param(name, description)
     if kind == "enum":
         rewritten = normalize_enum_value(value)
         return rewritten, "lower" if rewritten != value else None
@@ -399,7 +432,8 @@ def apply_query_compat(
 
     out: list[tuple[str, str]] = []
     for name, value in renamed:
-        new_value, rule = normalize_value(name, value)
+        desc = spec.descriptions.get(name) if spec is not None else None
+        new_value, rule = normalize_value(name, value, desc)
         if rule is not None:
             notes.append(f"{name}={rule}")
         out.append((name, new_value))

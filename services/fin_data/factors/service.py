@@ -731,27 +731,47 @@ def _split_ts_codes(raw: str | None) -> list[str]:
 
 
 def _ts_code_match_keys(raw: str | None) -> set[str]:
-    """大小写 / 交易所后缀不敏感的匹配键，解析复用 _split_ts_codes。"""
-    keys: set[str] = set()
-    for code in _split_ts_codes(raw):
-        keys.add(code)
-        bare = code.split(".", 1)[0]
-        if bare:
-            keys.add(bare)
-    return keys
+    """规范化后的代码集合（大写，去重）。
+
+    带交易所后缀的代码只保留其自身，不再额外加入裸代码。
+    旧实现会把 000001.SZ / 000001.SH 都摊成 {000001}，
+    集合求交会把上证指数和深市个股当成同一标的。
+    真正的 with_pct 过滤见 _ts_code_row_matches，不要用本函数求交。
+    """
+    return set(_split_ts_codes(raw))
+
+
+def _ts_code_row_matches(row_code: str | None, wanted_codes: list[str]) -> bool:
+    """with_pct 过滤：带后缀只精确匹配；无后缀查询按裸代码命中各交易所。
+
+    CR 原文「只在双方都没后缀时才允许裸代码匹配」对 Tushare 行不适用——
+    快照几乎总是 000001.SZ 这种带后缀代码，严格双方无后缀会让无后缀查询空集。
+    因此：查询带后缀 → 大小写不敏感精确匹配；查询无后缀 → 按裸代码匹配
+    （000001 仍命中 000001.SZ 与 000001.SH，这是历史无后缀语义，不是串代码）。
+    """
+    row = str(row_code or "").strip().upper()
+    if not row:
+        return False
+    row_bare = row.split(".", 1)[0]
+    for wanted in wanted_codes:
+        query = str(wanted).strip().upper()
+        if not query:
+            continue
+        if "." in query:
+            if row == query:
+                return True
+        elif row_bare == query:
+            return True
+    return False
 
 
 def _filter_rows_by_ts_codes(
     rows: list[dict[str, Any]], codes: list[str]
 ) -> list[dict[str, Any]]:
-    wanted = _ts_code_match_keys(",".join(codes))
+    wanted = [code for code in codes if str(code).strip()]
     if not wanted:
         return list(rows)
-    return [
-        row
-        for row in rows
-        if _ts_code_match_keys(str(row.get("ts_code") or "")) & wanted
-    ]
+    return [row for row in rows if _ts_code_row_matches(row.get("ts_code"), wanted)]
 
 
 def _resolve_pct_cross_date(
@@ -759,7 +779,13 @@ def _resolve_pct_cross_date(
     start_date: str | None,
     end_date: str | None,
 ) -> str | None:
-    """with_pct 横截面日：优先 end_date，否则 trade_date，再否则 start_date。"""
+    """with_pct 只算单日全市场横截面，不按区间逐日分位。
+
+    取舍：逐日分位要对区间内每个交易日拉全市场快照并分别 rank，
+    上游次数、缓存键和回退路径都会放大，改动面超出本缺陷的修复成本。
+    因此区间请求收成一天。优先级 end_date > trade_date > start_date。
+    调用方必须把实际覆盖日写入响应 pct_cross_date，禁止静默省略。
+    """
     return end_date or trade_date or start_date
 
 
@@ -1131,6 +1157,8 @@ class TushareFactorService:
             )
 
         # with_pct 取数/缓存必须用「全市场 + 横截面日」，避免局部代码或区间把分位算错、缓存串键。
+        # 区间参数在此处被丢掉：分位只覆盖 _resolve_pct_cross_date 收成的那一天，
+        # 真实覆盖日由响应 pct_cross_date 回填，调用方据此观察，而不是以为拿到了区间逐日分位。
         fetch_codes = [] if with_pct else codes
         fetch_trade_date = pct_cross_date if with_pct else trade_date
         fetch_start_date = None if with_pct else start_date
@@ -1261,7 +1289,15 @@ class TushareFactorService:
                 "cross_sectional_rank_after_mean_plus_minus_5sigma_clip"
             )
             payload["pct_scope"] = "market"
-            payload["pct_cross_date"] = pct_cross_date
+            # 有数据用截面内实际交易日（含回退日）；无数据仍回填请求收成日，保证字段总在。
+            observed_cross = max((row["trade_date"] for row in rows), default=None)
+            payload["pct_cross_date"] = observed_cross or pct_cross_date
+            if start_date or end_date:
+                payload["note"] = (
+                    f"{note}；with_pct 只计算单日全市场横截面，"
+                    f"本次分位实际覆盖 {payload['pct_cross_date']}，"
+                    "不按 start_date/end_date 逐日分位"
+                )
             if codes:
                 payload["filtered_by"] = "ts_code"
                 payload["filtered_count"] = len(output_rows)

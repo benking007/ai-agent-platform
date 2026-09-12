@@ -3,20 +3,26 @@
 
 未知 / 多传参数放行，由调用方追加友好提示。只拦截冲突式传参：
 缺必填、「至少其一」未满足、取值越界或格式非法。
-预检自身异常必须退化为不拦。
+预检自身异常必须退化为不拦；异常要限频记 warning，并尽量保留基础校验。
 """
 
 from __future__ import annotations
 
+import logging
 import re
+import threading
+import time
 import unicodedata
+from collections import Counter
 from collections.abc import Mapping, MutableMapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from .fin_data_catalog import endpoint_key_parameters
 from .fin_data_openapi import endpoint_query_parameters, load_openapi_spec
 
 PARAM_CONTRACT_ERROR = "fin_data_param_contract"
+logger = logging.getLogger(__name__)
 
 # 数据驱动「至少其一」规则：openapi 无法表达 required 的端点。后续加条目只改此表。
 PARAM_CONTRACT_ANY_OF_RULES: dict[str, tuple[str, ...]] = {
@@ -39,8 +45,24 @@ _PARAM_CONTRACT_LEGACY_ANY_OF: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# 与 fin-data `app/param_compat.py` 同源：这三条端点的 code 族不得互并。
+EXEMPT_PATHS = frozenset(
+    {
+        "/api/v1/tushare/flow/hsgt/hold",
+        "/api/v1/tushare/fund/portfolio",
+        "/api/v1/composite/stock-signals",
+    }
+)
+
 _DATE_LIKE = frozenset({"date", "start_date", "end_date", "trade_date"})
 _DATE_YMD = re.compile(r"^\d{8}$")
+# 带时间部分：放行且不得删时间。纯日期仍走 YYYYMMDD 规则。
+_DATETIME_RE = re.compile(
+    r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}"
+    r"(?::\d{1,2}(?:\.\d+)?)?"
+    r"(?:Z|[+-]\d{2}:?\d{2})?"
+    r"$"
+)
 
 # 与 fin-data `app/param_compat.py` 同语义分类：只归一明显等价形式。
 _ENUM_PARAM_NAMES = frozenset(
@@ -88,12 +110,29 @@ _CODE_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _DATE_EQ_RE = re.compile(r"^(\d{4})[-/](\d{2})[-/](\d{2})$")
+_ALIAS_TARGET_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*的(?:旧版)?(?:兼容)?别名")
+_ALIAS_HINT_RE = re.compile(r"兼容别名|别名|\balias\b", re.IGNORECASE)
 _COMPACT_RE = re.compile(r"[^a-z0-9]")
 _MULTI_US_RE = re.compile(r"_+")
+
+_WARN_INTERVAL_SEC = 60.0
+_warn_lock = threading.Lock()
+_warn_last: dict[tuple[str, str], float] = {}
+
+
+def _norm_path(path: str) -> str:
+    if not path:
+        return "/"
+    stripped = path.rstrip("/")
+    return stripped or "/"
 
 
 def _compact_name(name: str) -> str:
     return _COMPACT_RE.sub("", name.lower())
+
+
+def _is_code_family(name: str) -> bool:
+    return _compact_name(name) in _CODE_PARAM_NAMES
 
 
 def classify_param(name: str) -> str:
@@ -134,9 +173,19 @@ def _normalize_one_code(raw: str) -> str:
     return text
 
 
+def _looks_like_datetime(value: Any) -> bool:
+    text = str(value).strip()
+    return bool(_DATETIME_RE.fullmatch(text))
+
+
 def normalize_date_value(value: str) -> str:
-    """只归一明显等价日期：去空白后 YYYY-MM-DD / YYYY/MM/DD → YYYYMMDD。"""
+    """只归一明显等价纯日期：去空白后 YYYY-MM-DD / YYYY/MM/DD → YYYYMMDD。
+
+    带时间部分的 datetime 原样返回，不得删时间。
+    """
     stripped = value.strip()
+    if _looks_like_datetime(stripped):
+        return value if stripped == value else stripped
     match = _DATE_EQ_RE.fullmatch(stripped)
     if match:
         return f"{match.group(1)}{match.group(2)}{match.group(3)}"
@@ -156,17 +205,209 @@ def normalize_param_value(name: str, value: Any) -> Any:
     return value
 
 
+@dataclass
+class RouteParamSpec:
+    """与 fin-data RouteSpec 同构的最小声明：名称 + 描述 + 豁免。"""
+
+    names: set[str] = field(default_factory=set)
+    descriptions: dict[str, str] = field(default_factory=dict)
+    exempt: bool = False
+
+
+def _raw_openapi_query_params(
+    path: str, spec: Mapping[str, Any] | None
+) -> list[Mapping[str, Any]]:
+    """从 openapi 原声明取 query 参数（含参数级 description）。"""
+    if spec is None:
+        return []
+    paths = spec.get("paths")
+    if not isinstance(paths, Mapping):
+        return []
+    record = paths.get(path)
+    if not isinstance(record, Mapping):
+        return []
+    raw: list[Mapping[str, Any]] = []
+    for item in record.get("parameters") or []:
+        if isinstance(item, Mapping):
+            raw.append(item)
+    operation = record.get("get")
+    if isinstance(operation, Mapping):
+        for item in operation.get("parameters") or []:
+            if isinstance(item, Mapping):
+                raw.append(item)
+    out: list[Mapping[str, Any]] = []
+    for param in raw:
+        if param.get("in") == "query" and param.get("name"):
+            out.append(param)
+    return out
+
+
+def _description_of(param: Mapping[str, Any]) -> str:
+    desc = param.get("description")
+    if isinstance(desc, str) and desc.strip():
+        return desc
+    schema = param.get("schema")
+    if isinstance(schema, Mapping):
+        nested = schema.get("description")
+        if isinstance(nested, str) and nested.strip():
+            return nested
+    return ""
+
+
+def _route_param_spec(path: str) -> RouteParamSpec | None:
+    """从端点 openapi/catalog 声明自动提取名称与描述，不写死端点别名表。"""
+    supported, openapi_params, declared = _supported_and_declared(path)
+    if not supported:
+        return None
+    descriptions: dict[str, str] = {}
+    for item in declared or []:
+        if not isinstance(item, Mapping):
+            continue
+        name = str(item.get("name") or "").strip()
+        desc = item.get("description")
+        if name and isinstance(desc, str) and desc.strip():
+            descriptions[name] = desc
+    spec = load_openapi_spec()
+    for param in _raw_openapi_query_params(path, spec):
+        name = str(param.get("name") or "").strip()
+        desc = _description_of(param)
+        if name and desc:
+            descriptions[name] = desc
+    if openapi_params:
+        for name, info in openapi_params.items():
+            desc = info.get("description")
+            if name not in descriptions and isinstance(desc, str) and desc.strip():
+                descriptions[str(name)] = desc
+    return RouteParamSpec(
+        names=set(supported),
+        descriptions=descriptions,
+        exempt=_norm_path(path) in EXEMPT_PATHS,
+    )
+
+
+def _alias_target(description: str) -> str | None:
+    match = _ALIAS_TARGET_RE.search(description or "")
+    if match:
+        return match.group(1)
+    return None
+
+
+def _is_alias_description(description: str) -> bool:
+    return bool(_ALIAS_HINT_RE.search(description or ""))
+
+
+def _singular_plural_peer(name: str, declared: set[str]) -> str | None:
+    lower = {item.lower(): item for item in declared}
+    if name.lower() in lower:
+        return None
+    if not name.endswith("s"):
+        return lower.get(name.lower() + "s")
+    if name.endswith("ss") or len(name) <= 1:
+        return None
+    return lower.get(name[:-1].lower())
+
+
+def _both_singular_plural_declared(name: str, declared: set[str]) -> bool:
+    lowers = {item.lower() for item in declared}
+    stem = name.lower().removesuffix("s")
+    return stem in lowers and (stem + "s") in lowers
+
+
+def _declared_aliases(spec: RouteParamSpec) -> dict[str, str]:
+    """声明名 → 描述指向的规范名（仅当目标也已声明）。"""
+    mapping: dict[str, str] = {}
+    for name, desc in spec.descriptions.items():
+        target = _alias_target(desc)
+        if target and target in spec.names and target != name:
+            mapping[name] = target
+    return mapping
+
+
+def _family_canonical(declared_family: list[str], spec: RouteParamSpec) -> str | None:
+    aliases = _declared_aliases(spec)
+    pointed = [aliases[name] for name in declared_family if name in aliases]
+    if pointed:
+        return Counter(pointed).most_common(1)[0][0]
+    primaries = [
+        name
+        for name in declared_family
+        if not _is_alias_description(spec.descriptions.get(name, ""))
+    ]
+    if len(primaries) == 1:
+        return primaries[0]
+    return None
+
+
+def _family_has_conflict(declared_family: list[str], spec: RouteParamSpec) -> bool:
+    if len(declared_family) <= 1:
+        return False
+    canonical = _family_canonical(declared_family, spec)
+    if canonical is None:
+        return True
+    aliases = _declared_aliases(spec)
+    for name in declared_family:
+        if name == canonical:
+            continue
+        if aliases.get(name) != canonical:
+            return True
+    return False
+
+
+def resolve_declared_name(
+    name: str, incoming_names: set[str], spec: RouteParamSpec | None
+) -> str:
+    """把未声明写法改成该路径的声明名；不唯一则原样放行。
+
+    与 fin-data `resolve_declared_name` 同源：同族单复数 / 声明别名 /
+    唯一模糊命中；不唯一就不猜。豁免端点不合并 code 族。
+    """
+    if spec is None or name in spec.names:
+        return name
+
+    exempt_family = spec.exempt and _is_code_family(name)
+
+    if not exempt_family and not _both_singular_plural_declared(name, spec.names):
+        peer = _singular_plural_peer(name, spec.names)
+        if peer is not None and peer not in incoming_names:
+            return peer
+
+    compact = _compact_name(name)
+    fuzzy = [item for item in spec.names if _compact_name(item) == compact]
+    if len(fuzzy) == 1 and fuzzy[0] not in incoming_names:
+        return fuzzy[0]
+
+    if not exempt_family and _is_code_family(name):
+        family = [item for item in spec.names if _is_code_family(item)]
+        if family and not _family_has_conflict(family, spec):
+            canonical = _family_canonical(family, spec)
+            if canonical and canonical not in incoming_names and canonical != name:
+                return canonical
+
+    return name
+
+
 def apply_param_compat(
     params: Mapping[str, Any] | None,
+    path: str | None = None,
 ) -> dict[str, Any]:
-    """同语义归一，并回写到可变 mapping。异常由调用方 fail-open。"""
+    """同语义归一，并回写到可变 mapping。异常由调用方 fail-open。
+
+    传入 path 时先按端点声明做名称归一（与 fin-data 中间件同源），再按新名做值归一。
+    不传 path 时只做值归一，保持既有调用方签名。
+    """
     if not isinstance(params, Mapping):
         return {}
-    rewritten = {
-        str(key): normalize_param_value(str(key), value)
-        for key, value in params.items()
-    }
+    items = [(str(key), value) for key, value in params.items()]
+    if path:
+        spec = _route_param_spec(path)
+        incoming = {key for key, _ in items}
+        items = [
+            (resolve_declared_name(key, incoming, spec), value) for key, value in items
+        ]
+    rewritten = {name: normalize_param_value(name, value) for name, value in items}
     if isinstance(params, MutableMapping):
+        for stale in [key for key in list(params) if key not in rewritten]:
+            del params[stale]
         for key, value in rewritten.items():
             params[key] = value
     return rewritten
@@ -251,6 +492,8 @@ def _validate_param_value(name: str, value: Any, info: Mapping[str, Any]) -> str
         return f"参数 {name} 长度 {len(text)} 低于下限 {min_length}（请补全后再查）"
     pattern = info.get("pattern")
     if pattern and isinstance(value, str):
+        if name in _DATE_LIKE and _looks_like_datetime(value):
+            return None
         try:
             if not re.fullmatch(pattern, value):
                 if name in _DATE_LIKE:
@@ -276,11 +519,13 @@ def _validate_param_value(name: str, value: Any, info: Mapping[str, Any]) -> str
 
 
 def _validate_date_like(name: str, value: Any) -> str | None:
-    """日期类参数统一要求 YYYYMMDD，并给出下一步改法。"""
+    """日期类：纯日期要求 YYYYMMDD；带时间的 datetime 原样放行。"""
     if name not in _DATE_LIKE:
         return None
     text = str(value).strip()
     if _DATE_YMD.fullmatch(text):
+        return None
+    if _looks_like_datetime(text):
         return None
     return f"参数 {name} 取值 {text!r} 不是合法日期。请改成 YYYYMMDD（如 20260911）"
 
@@ -359,15 +604,54 @@ def _supported_and_declared(
     return supported, openapi_params, declared
 
 
+def _warn_compat_failure(
+    stage: str,
+    path: str,
+    params: Mapping[str, Any] | None,
+    exc: BaseException,
+) -> None:
+    """预检/归一异常限频 warning：带端点与参数名，不抛、不改返回。"""
+    key = (stage, path)
+    now = time.monotonic()
+    with _warn_lock:
+        last = _warn_last.get(key, 0.0)
+        if now - last < _WARN_INTERVAL_SEC:
+            return
+        _warn_last[key] = now
+    names = ",".join(sorted(str(name) for name in (params or {}))) or "-"
+    logger.warning(
+        "fin_data_param_contract %s failed path=%s params=%s: %s",
+        stage,
+        path,
+        names,
+        exc,
+        exc_info=exc,
+    )
+
+
+def _compat_present(path: str, params: Mapping[str, Any] | None) -> dict[str, Any]:
+    """名称+值归一；失败则退回仅值归一 / 原参数，并限频记 warning。"""
+    try:
+        return _present_params(apply_param_compat(params, path=path))
+    except Exception as exc:  # noqa: BLE001 - 名称归一失败不得阻断
+        _warn_compat_failure("normalize", path, params, exc)
+        try:
+            return _present_params(apply_param_compat(params))
+        except Exception as exc2:  # noqa: BLE001 - 值归一失败再退回原参数
+            _warn_compat_failure("normalize_value", path, params, exc2)
+            return _present_params(params)
+
+
 def ignored_params(path: str, params: Mapping[str, Any] | None = None) -> list[str]:
     """多传 / 未知参数名列表（按字母序）。无声明或预检异常时返回空列表。"""
     try:
-        present = _present_params(params)
+        present = _compat_present(path, params)
         supported, _, _ = _supported_and_declared(path)
         if not supported:
             return []
         return sorted(name for name in present if name not in supported)
-    except Exception:  # noqa: BLE001 - 提示失败不得影响调用
+    except Exception as exc:  # noqa: BLE001 - 提示失败不得影响调用
+        _warn_compat_failure("ignored_params", path, params, exc)
         return []
 
 
@@ -385,29 +669,18 @@ def ignored_params_note(
         names = ", ".join(ignored)
         labels = "/".join(sorted(supported))
         return f"注: 参数 {names} 不被该数据接口支持，已忽略；支持的参数: {labels}"
-    except Exception:  # noqa: BLE001 - 提示失败不得影响调用
+    except Exception as exc:  # noqa: BLE001 - 提示失败不得影响调用
+        _warn_compat_failure("ignored_params_note", path, params, exc)
         return None
 
 
-def _param_contract_error_inner(
-    path: str, params: Mapping[str, Any] | None
+def _value_and_rule_errors(
+    path: str,
+    present: dict[str, Any],
+    supported: set[str],
+    openapi_params: dict[str, dict[str, Any]] | None,
 ) -> dict[str, Any] | None:
-    """本地参数契约校验。无冲突返回 None（放行，含多传未知参数）。
-
-    多传 / 未知参数名不再拦截，由 ignored_params / ignored_params_note 暴露。
-    仍拦截：取值越界 / 格式 / 枚举、至少其一 / 二选一、catalog required。
-    声明源优先复用 catalog key_parameters；bounds 等来自 fin-data openapi.json
-    （TTL 缓存，失败回退 required-only，绝不阻断合法调用）。
-    预检前先做同语义归一（并回写可变 params），再按归一后的值校验。
-    """
-    present = _present_params(apply_param_compat(params))
-    supported, openapi_params, declared = _supported_and_declared(path)
-    if not supported:
-        return None
-
     given = set(present)
-
-    # 取值越界 / 格式 / 枚举（仅校验该接口声明过的参数）
     if openapi_params is not None:
         for name in sorted(given):
             if name not in supported:
@@ -436,10 +709,17 @@ def _param_contract_error_inner(
                     message=date_error,
                     hint="请把日期改成 YYYYMMDD（如 20260911），不要原样重试。",
                 )
+    return None
 
+
+def _required_and_rule_errors(
+    path: str,
+    present: dict[str, Any],
+    supported: set[str],
+    declared: list[dict[str, Any]] | None,
+) -> dict[str, Any] | None:
+    given = set(present)
     alias_hints = _alias_hints_for_unknown(given, supported)
-
-    # 业务规则（至少一个 / 二选一）
     rule = _business_rules_for(path)
     if rule:
         rule_error = _business_rule_error(rule, given)
@@ -458,7 +738,6 @@ def _param_contract_error_inner(
                 suggested=any_of or one_of,
             )
 
-    # 兜底：required-only（既有行为）
     if not declared:
         return None
     missing = [
@@ -508,15 +787,68 @@ def _param_contract_error_inner(
     )
 
 
+def _param_contract_error_basic(
+    path: str, params: Mapping[str, Any] | None
+) -> dict[str, Any] | None:
+    """openapi/别名不可用时仍执行的基础校验：日期、any_of/one_of、catalog required。"""
+    present = _compat_present(path, params)
+    supported, _, declared = _supported_and_declared(path)
+    if not supported:
+        declared_names = {
+            str(item.get("name"))
+            for item in (declared or [])
+            if isinstance(item, Mapping) and item.get("name")
+        }
+        supported = declared_names
+    for name in sorted(present):
+        if supported and name not in supported:
+            continue
+        date_error = _validate_date_like(name, present[name])
+        if date_error:
+            return _contract_payload(
+                message=date_error,
+                hint="请把日期改成 YYYYMMDD（如 20260911），不要原样重试。",
+            )
+    return _required_and_rule_errors(path, present, supported, declared)
+
+
+def _param_contract_error_inner(
+    path: str, params: Mapping[str, Any] | None
+) -> dict[str, Any] | None:
+    """本地参数契约校验。无冲突返回 None（放行，含多传未知参数）。
+
+    多传 / 未知参数名不再拦截，由 ignored_params / ignored_params_note 暴露。
+    仍拦截：取值越界 / 格式 / 枚举、至少其一 / 二选一、catalog required。
+    声明源优先复用 catalog key_parameters；bounds 等来自 fin-data openapi.json
+    （TTL 缓存，失败回退 required-only，绝不阻断合法调用）。
+    预检前先做名称归一 + 同语义值归一（并回写可变 params），再按归一后的值校验。
+    """
+    present = _compat_present(path, params)
+    supported, openapi_params, declared = _supported_and_declared(path)
+    if not supported:
+        return None
+
+    value_error = _value_and_rule_errors(path, present, supported, openapi_params)
+    if value_error:
+        return value_error
+    return _required_and_rule_errors(path, present, supported, declared)
+
+
 def param_contract_error(
     path: str, params: Mapping[str, Any] | None = None
 ) -> dict[str, Any] | None:
     """预检 path + params。拦截时返回原因（含 missing/suggested），否则 None。
 
     仅多传未知参数时返回 None（放行）；调用方可再用 ignored_params 取被忽略名单。
-    预检自身异常退化为不拦，避免把能跑的调用搞挂。
+    预检自身异常退化为不拦，避免把能跑的调用搞挂；异常限频记 warning，
+    并尽量走一遍基础校验。
     """
     try:
         return _param_contract_error_inner(path, params)
-    except Exception:  # noqa: BLE001 - 预检失败必须放行
-        return None
+    except Exception as exc:  # noqa: BLE001 - 预检失败必须放行
+        _warn_compat_failure("precheck", path, params, exc)
+        try:
+            return _param_contract_error_basic(path, params)
+        except Exception as exc2:  # noqa: BLE001 - 基础校验也失败才彻底放行
+            _warn_compat_failure("precheck_basic", path, params, exc2)
+            return None

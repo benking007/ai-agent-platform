@@ -131,9 +131,21 @@ class ProcessPreambleTests(unittest.TestCase):
             "I have no position in this stock.",
         ):
             with self.subTest(text=text):
-                if text.startswith("I have"):
-                    continue
                 self.assertFalse(is_leading_process_preamble(text), text)
+
+    def test_i_have_no_position_is_kept_as_body(self) -> None:
+        text = "I have no position in this stock."
+        self.assertFalse(is_leading_process_preamble(text))
+        self.assertEqual(prepare_public_artifact_text(text).strip(), text)
+
+    def test_precise_draft_markers_are_still_preambles(self) -> None:
+        for opener in (
+            "I now have the final numbers.",
+            "Here is the final report.",
+            "I have everything needed to write.",
+        ):
+            with self.subTest(opener=opener):
+                self.assertTrue(is_leading_process_preamble(opener), opener)
 
     def test_real_draft_prefix_is_stripped_before_heading(self) -> None:
         artifact = self.REAL_PREFIX + self.HEADING_BODY

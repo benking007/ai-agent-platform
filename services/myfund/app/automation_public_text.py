@@ -57,8 +57,12 @@ _PROCESS_PREAMBLE_MAX_PARAS = 2
 _MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
 _THEMATIC_BREAK_RE = re.compile(r"^(?:-{3,}|\*{3,}|_{3,})$")
 _EN_PROCESS_PREAMBLE_RE = re.compile(
-    r"^(?:I have|I've|I now|Now let me|Now I|Let me|I will|I'll|I can now|"
+    r"^(?:I now have|I have (?:now|everything|all (?:the )?(?:data|materials?)|"
+    r"gathered|collected|assembled|enough|sufficient)|"
+    r"I've (?:now|gathered|collected|assembled)|"
+    r"I now|Now let me|Now I|Let me|I will|I'll|I can now|"
     r"I am now|I'm now|Next,|Then,|Writing the|Here's the report|Here is the report|"
+    r"Here is the final|Here's the final|"
     r"The data is sufficient|With the data|Data gathering complete|"
     r"Data collected|All data)\b",
     re.IGNORECASE,

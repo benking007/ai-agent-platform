@@ -294,7 +294,7 @@ def main() -> int:
         "watchlist_item": ["group_id", "exchange"],
         "screen_badcase": [
             "fail_category", "call_id", "owner", "fix_version",
-            "regression_sample", "verified",
+            "regression_sample", "verified", "record_source",
         ],
     }
     added_any = False
@@ -364,6 +364,7 @@ def main() -> int:
                 "fix_version": "VARCHAR(128) NULL",
                 "regression_sample": "TEXT NULL",
                 "verified": "TINYINT(1) NOT NULL DEFAULT 0",
+                "record_source": "VARCHAR(32) NOT NULL DEFAULT 'prod'",
             }[col]
             sql = f"ALTER TABLE `{table}` ADD COLUMN `{col}` {decl}"
             if args.dry_run:

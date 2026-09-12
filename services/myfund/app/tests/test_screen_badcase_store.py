@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 import sqlite3
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -26,12 +29,24 @@ from app.screen_badcase_store import (
     list_screen_badcases,
     mark_reviewed,
     mark_verified,
+    normalize_record_source,
     record_harness_badcase,
 )
 
 
+def _load_badcase_regression():
+    path = Path(__file__).resolve().parents[2] / "scripts" / "badcase_regression.py"
+    spec = importlib.util.spec_from_file_location("badcase_regression_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
 class ScreenBadcaseStoreTests(unittest.TestCase):
     def setUp(self) -> None:
+        self._saved_source = os.environ.pop("MYFUND_BADCASE_SOURCE", None)
+        self._saved_disable = os.environ.pop("MYFUND_BADCASE_DISABLE_WRITE", None)
         self.conn = sqlite3.connect(":memory:", check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
@@ -43,6 +58,14 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.connection_patch.stop()
         self.conn.close()
+        if self._saved_source is None:
+            os.environ.pop("MYFUND_BADCASE_SOURCE", None)
+        else:
+            os.environ["MYFUND_BADCASE_SOURCE"] = self._saved_source
+        if self._saved_disable is None:
+            os.environ.pop("MYFUND_BADCASE_DISABLE_WRITE", None)
+        else:
+            os.environ["MYFUND_BADCASE_DISABLE_WRITE"] = self._saved_disable
 
     def _insert(self, **overrides) -> int:
         values = {
@@ -74,6 +97,8 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
         self.assertIn("'upstream_timeout','upstream_http_error'", MYSQL_SCHEMA)
         self.assertIn("'validation','translation','semantic_mismatch'", MYSQL_SCHEMA)
         self.assertIn("idx_screen_badcase_tool_created", MYSQL_SCHEMA)
+        self.assertIn("record_source     VARCHAR(32) NOT NULL DEFAULT 'prod'", MYSQL_SCHEMA)
+        self.assertIn("record_source     TEXT NOT NULL DEFAULT 'prod'", SCHEMA)
         columns = {
             row["name"]
             for row in self.conn.execute("PRAGMA table_info(screen_badcase)").fetchall()
@@ -102,6 +127,7 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
                 "fix_version",
                 "regression_sample",
                 "verified",
+                "record_source",
             },
         )
 
@@ -198,6 +224,63 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
         self.assertEqual(pending["total"], 0)
         closed = list_screen_badcases(verified=True)
         self.assertEqual(closed["total"], 1)
+        self.assertEqual(listed["record_source"], "prod")
+        self.assertEqual(normalize_record_source(""), "prod")
+
+    def test_record_source_is_independent_of_owner(self) -> None:
+        os.environ["MYFUND_BADCASE_SOURCE"] = "regression"
+        badcase_id = self._insert(owner="prod-oncall")
+        listed = list_screen_badcases()["items"][0]
+        self.assertEqual(listed["id"], badcase_id)
+        self.assertEqual(listed["owner"], "prod-oncall")
+        self.assertEqual(listed["record_source"], "regression")
+
+        updated = mark_verified(badcase_id, owner="prod", note="改 owner 不能改来源")
+        self.assertEqual(updated["owner"], "prod")
+        self.assertEqual(updated["record_source"], "regression")
+
+        filtered = list_screen_badcases(record_source="regression")
+        self.assertEqual(filtered["total"], 1)
+        prod_only = list_screen_badcases(record_source="prod")
+        self.assertEqual(prod_only["total"], 0)
+
+        row = self.conn.execute(
+            "SELECT owner, record_source FROM screen_badcase WHERE id = ?",
+            (badcase_id,),
+        ).fetchone()
+        self.assertEqual(row["owner"], "prod")
+        self.assertEqual(row["record_source"], "regression")
+
+    def test_insert_defaults_record_source_to_prod_without_env(self) -> None:
+        os.environ.pop("MYFUND_BADCASE_SOURCE", None)
+        badcase_id = self._insert(owner="factor-oncall")
+        listed = list_screen_badcases()["items"][0]
+        self.assertEqual(listed["id"], badcase_id)
+        self.assertEqual(listed["owner"], "factor-oncall")
+        self.assertEqual(listed["record_source"], "prod")
+
+    def test_disable_write_skips_insert_and_harness_record(self) -> None:
+        os.environ["MYFUND_BADCASE_DISABLE_WRITE"] = "1"
+        inserted = insert_screen_badcase(
+            user_id=7,
+            surface="chat",
+            trace_id="trace-disabled",
+            task_id=None,
+            raw_query="不应落库",
+            stage="tool_call",
+            fail_code="policy_blocked",
+            reason="replay telemetry off",
+        )
+        harness = record_harness_badcase(
+            "fin_data_query",
+            "tool_call",
+            "policy_blocked",
+            "replay telemetry off",
+            trace_id="trace-disabled-harness",
+        )
+        self.assertIsNone(inserted)
+        self.assertIsNone(harness)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM screen_badcase").fetchone()[0], 0)
 
     def test_trace_and_call_id_deduplicates_fin_get_and_handler(self) -> None:
         first = insert_screen_badcase(
@@ -579,6 +662,8 @@ class HarnessBadcaseInstrumentationTests(unittest.IsolatedAsyncioTestCase):
 
 class ScreenBadcaseAdminTests(unittest.TestCase):
     def setUp(self) -> None:
+        self._saved_source = os.environ.pop("MYFUND_BADCASE_SOURCE", None)
+        self._saved_disable = os.environ.pop("MYFUND_BADCASE_DISABLE_WRITE", None)
         self.conn = sqlite3.connect(":memory:", check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
@@ -595,6 +680,14 @@ class ScreenBadcaseAdminTests(unittest.TestCase):
         self.app.dependency_overrides.clear()
         self.connection_patch.stop()
         self.conn.close()
+        if self._saved_source is None:
+            os.environ.pop("MYFUND_BADCASE_SOURCE", None)
+        else:
+            os.environ["MYFUND_BADCASE_SOURCE"] = self._saved_source
+        if self._saved_disable is None:
+            os.environ.pop("MYFUND_BADCASE_DISABLE_WRITE", None)
+        else:
+            os.environ["MYFUND_BADCASE_DISABLE_WRITE"] = self._saved_disable
 
     def _use_role(self, role: str) -> None:
         self.app.dependency_overrides[get_current_user] = lambda: {
@@ -675,6 +768,88 @@ class ScreenBadcaseAdminTests(unittest.TestCase):
             "/api/admin/screen-badcases/999/verify", json={"verified": True}
         )
         self.assertEqual(missing_verify.status_code, 404)
+        self.assertEqual(item["record_source"], "prod")
+
+
+class BadcaseRegressionClassifyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load_badcase_regression()
+
+    def _item(self, reason: str) -> dict:
+        return {"reason": reason, "upstream_response": None, "regression_sample": None}
+
+    def test_timeout_and_plain_text_are_inconclusive(self) -> None:
+        timeout = self.mod.parse_replay_text("工具执行超时（30s）")
+        self.assertEqual(timeout["inconclusive_reason"], "timeout")
+        self.assertEqual(
+            self.mod.classify(self._item('"error_code":"upstream_reject" HTTP 422'), timeout),
+            "INCONCLUSIVE",
+        )
+        plain = self.mod.parse_replay_text("工具执行失败: connection reset")
+        self.assertEqual(plain["inconclusive_reason"], "non_json")
+        self.assertEqual(
+            self.mod.classify(self._item('"error_code":"upstream_reject"'), plain),
+            "INCONCLUSIVE",
+        )
+        broken = self.mod.parse_replay_text("{not-json")
+        self.assertEqual(broken["inconclusive_reason"], "parse_error")
+        self.assertEqual(self.mod.classify(self._item(""), broken), "INCONCLUSIVE")
+
+    def test_error_code_only_json_is_not_fixed(self) -> None:
+        parsed = self.mod.parse_replay_text(
+            '{"error_code":"value_out_of_range","upstream_status":422}'
+        )
+        self.assertFalse(parsed["ok"])
+        self.assertEqual(parsed["error_code"], "value_out_of_range")
+        self.assertEqual(parsed["status"], "422")
+        self.assertEqual(
+            self.mod.classify(
+                self._item('"error_code":"value_out_of_range" HTTP 422'),
+                parsed,
+            ),
+            "STILL_FAILING",
+        )
+
+    def test_different_upstream_error_is_still_failing(self) -> None:
+        parsed = self.mod.parse_replay_text(
+            '{"ok":false,"error":"fin_data_upstream_http_error","status":502,'
+            '"message":"HTTP 503 unavailable"}'
+        )
+        self.assertEqual(
+            self.mod.classify(
+                self._item('"error_code":"value_out_of_range" HTTP 422'),
+                parsed,
+            ),
+            "STILL_FAILING",
+        )
+
+    def test_local_precheck_is_improved_but_not_verified(self) -> None:
+        parsed = self.mod.parse_replay_text(
+            '{"ok":false,"error":"fin_data_param_contract","status":400,"message":"days 越界"}'
+        )
+        item = self._item('"error_code":"upstream_reject" HTTP 422')
+        self.assertEqual(self.mod.classify(item, parsed), "IMPROVED")
+        body = self.mod.verify_body(item, "IMPROVED", parsed, "sample")
+        self.assertFalse(body["verified"])
+        self.assertIn("待人工核验", body["review_note"])
+
+    def test_success_requires_semantic_and_http(self) -> None:
+        ok = self.mod.parse_replay_text('{"items":[{"code":"000001"}],"count":1}')
+        self.assertTrue(ok["ok"])
+        self.assertEqual(self.mod.classify(self._item('"error":"upstream_reject"'), ok), "FIXED")
+        http_fail = self.mod.parse_replay_text('{"items":[],"status":500}')
+        self.assertFalse(http_fail["ok"])
+        self.assertEqual(self.mod.classify(self._item(""), http_fail), "STILL_FAILING")
+        body = self.mod.verify_body(self._item(""), "FIXED", ok, "sample")
+        self.assertTrue(body["verified"])
+        inconclusive_body = self.mod.verify_body(
+            self._item(""),
+            "INCONCLUSIVE",
+            self.mod.parse_replay_text("超时"),
+            "sample",
+        )
+        self.assertFalse(inconclusive_body["verified"])
 
 
 if __name__ == "__main__":

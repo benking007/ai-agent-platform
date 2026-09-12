@@ -570,6 +570,7 @@ CREATE TABLE IF NOT EXISTS screen_badcase (
     fix_version       VARCHAR(128) NULL,
     regression_sample TEXT NULL,
     verified          TINYINT(1) NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
+    record_source     VARCHAR(32) NOT NULL DEFAULT 'prod',
     PRIMARY KEY (id),
     CONSTRAINT chk_screen_badcase_stage CHECK (stage IN (
         'intent_parse','executor_route','upstream_reject','empty_result',

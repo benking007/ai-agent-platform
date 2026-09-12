@@ -474,7 +474,8 @@ CREATE TABLE IF NOT EXISTS screen_badcase (
     owner             TEXT,
     fix_version       TEXT,
     regression_sample TEXT,
-    verified          INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1))
+    verified          INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
+    record_source     TEXT NOT NULL DEFAULT 'prod'
 );
 CREATE INDEX IF NOT EXISTS idx_screen_badcase_fail_code
     ON screen_badcase(fail_code);

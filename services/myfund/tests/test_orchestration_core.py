@@ -11,6 +11,7 @@ from app.orchestration_core import (
     VERDICT_ACTIONS,
     TokenBudget,
     allocate_child_budget,
+    apply_report_body_replacements,
     assess_coverage,
     assignment_scope_hash,
     build_child_complete_event,
@@ -345,6 +346,51 @@ class SharedContractTests(unittest.TestCase):
             collect_numeric_tokens("价格 1,234.5，涨 2.5%", "价格仍为 1,234.5"),
             ["1,234.5", "2.5%"],
         )
+
+    def test_business_prefetch_prose_is_not_deleted(self) -> None:
+        keep = "机构提前预取年报行情，相关标的走强。"
+        self.assertFalse(report_body_contains_internal_reference(keep))
+        self.assertEqual(sanitize_report_body(keep), keep)
+        report = f"# 结论\n{keep}\n继续观察。"
+        self.assertEqual(sanitize_report_body(report), report)
+
+    def test_snapshot_and_endpoint_replacements_are_precise(self) -> None:
+        self.assertEqual(
+            apply_report_body_replacements("因子快照显示 PE 12"),
+            "因子读数显示 PE 12",
+        )
+        self.assertEqual(
+            apply_report_body_replacements("市场日度快照已更新"),
+            "市场日度数据已更新",
+        )
+        self.assertEqual(
+            apply_report_body_replacements("快照数据显示主力净流入 1.2 亿"),
+            "读数显示主力净流入 1.2 亿",
+        )
+        self.assertEqual(
+            apply_report_body_replacements("快照读已对齐"),
+            "读数已对齐",
+        )
+        self.assertEqual(
+            apply_report_body_replacements("因子值端点返回 12"),
+            "因子数据返回 12",
+        )
+        self.assertEqual(
+            apply_report_body_replacements("访问 API端点 失败"),
+            "访问 数据接口 失败",
+        )
+        endpoint_business = "收益率曲线两端点走阔，端点效应升温。"
+        self.assertEqual(
+            apply_report_body_replacements(endpoint_business), endpoint_business
+        )
+        self.assertNotIn(
+            "两数据接口", apply_report_body_replacements(endpoint_business)
+        )
+        snapshot_business = "盘后持仓快照显示仓位 8%。"
+        self.assertEqual(
+            apply_report_body_replacements(snapshot_business), snapshot_business
+        )
+        self.assertEqual(sanitize_report_body(snapshot_business), snapshot_business)
 
 
 class ResearchContractTests(unittest.TestCase):
