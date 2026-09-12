@@ -2521,24 +2521,17 @@ html:has(.home-hero) body {
 .app-main:has(.home-hero) {
   background: var(--sidebar);
   position: relative;
-  display: flex;
-  flex-direction: column;
   height: var(--app-vvh, 100dvh);
   max-height: var(--app-vvh, 100dvh);
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-bottom: 96px;   /* 预留 slogan 带 */
-}
-
-.app-main:has(.home-hero) > * {
-  flex-shrink: 0;
+  padding-bottom: 32px;   /* slogan 已回文档流，不需要 96px 预留带 */
 }
 
 .app-main:has(.home-hero) .home-slogan {
-  /* 内层滚动容器里 absolute 会相对 100dvh padding box 定位，随滚动错位并压住模板卡 */
   position: static;
-  margin-top: auto;
+  margin: 24px 0 0;
 }
 
 .home-hero {
