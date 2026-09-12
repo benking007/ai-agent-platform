@@ -3,7 +3,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import FlowBackground from '../components/FlowBackground.jsx';
+import CoinBackground from '../components/CoinBackground.jsx';
 import LogoMark from '../components/LogoMark.jsx';
 import { useTranslation } from '../lib/i18n.js';
 import '../styles/landing.css';
@@ -190,7 +190,7 @@ export default function Landing() {
 
   return (
     <div className="landing" ref={landingRef}>
-      <FlowBackground />
+      <CoinBackground />
       <header className="landing-top">
         <Link to="/" className="landing-brand" aria-label={t('landing.home')}>
           <LogoMark className="landing-logo-mark" />
