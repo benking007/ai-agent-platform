@@ -395,10 +395,19 @@ def test_with_pct_uses_market_snapshot_and_excludes_null(tmp_path):
             "with_pct": "true",
         },
     )
-    by_code = {item["ts_code"]: item for item in response.json()["items"]}
+    payload = response.json()
+    by_code = {item["ts_code"]: item for item in payload["items"]}
     assert by_code["A"]["pct_rank"] == 0.0
     assert by_code["B"]["pct_rank"] == 1.0
     assert by_code["C"]["pct_rank"] is None
+    assert payload["count"] == 3
+    assert payload["pct_scope"] == "market"
+    assert payload["pct_cross_date"] == "20260904"
+    assert payload["pct_method"] == (
+        "cross_sectional_rank_after_mean_plus_minus_5sigma_clip"
+    )
+    assert "filtered_by" not in payload
+    assert "filtered_count" not in payload
 
 
 def test_catalog_fresh_hit_filter_and_stale_refresh(tmp_path):
@@ -579,6 +588,10 @@ def test_value_openapi_documents_four_constraints(tmp_path):
     assert "至少提供一个" in params["ts_code"]["description"]
     assert "互斥" in params["trade_date"]["description"]
     assert "全市场快照" in params["with_pct"]["description"]
+    assert "带 ts_code 或日期区间时返回 400" not in params["with_pct"]["description"]
+    value_spec = spec["paths"]["/api/v1/tushare/factor/value"]["get"]
+    value_desc = value_spec.get("description") or value_spec.get("summary") or ""
+    assert "仅支持 trade_date+factor_name 全市场快照" not in value_desc
 
     list_spec = spec["paths"]["/api/v1/tushare/factor/list"]["get"]
     list_desc = list_spec.get("description") or list_spec.get("summary") or ""
@@ -708,6 +721,178 @@ def test_value_serves_local_factor_via_compute(tmp_path):
     assert folded.status_code == 200
     assert folded.json()["cached"] is True
     assert folded.json()["items"][0]["factor_name"] == "moneyflow_net"
+
+
+def _pct_market_rows():
+    return [
+        {
+            "factor_name": "pegh5",
+            "ts_code": "000001.SZ",
+            "trade_date": "20260904",
+            "factor_value": 1,
+        },
+        {
+            "factor_name": "pegh5",
+            "ts_code": "600519.SH",
+            "trade_date": "20260904",
+            "factor_value": 2,
+        },
+        {
+            "factor_name": "pegh5",
+            "ts_code": "000002.SZ",
+            "trade_date": "20260904",
+            "factor_value": 3,
+        },
+        {
+            "factor_name": "pegh5",
+            "ts_code": "300750.SZ",
+            "trade_date": "20260904",
+            "factor_value": None,
+        },
+    ]
+
+
+def test_with_pct_single_ts_code_keeps_market_rank(tmp_path):
+    calls: list[dict] = []
+
+    def fake_call(api_name, **kwargs):
+        assert api_name == "factor_value"
+        calls.append(kwargs)
+        assert "ts_code" not in kwargs
+        return _pct_market_rows()
+
+    client, _, _ = _make_client(tmp_path, fake_call)
+    market = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "pegh5",
+            "trade_date": "20260904",
+            "with_pct": "true",
+        },
+    )
+    assert market.status_code == 200
+    market_body = market.json()
+    market_rank = {item["ts_code"]: item["pct_rank"] for item in market_body["items"]}
+
+    filtered = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "pegh5",
+            "trade_date": "20260904",
+            "ts_code": "000001.sz",
+            "with_pct": "true",
+        },
+    )
+    assert filtered.status_code == 200
+    body = filtered.json()
+    assert body["count"] == 1
+    assert body["items"][0]["ts_code"] == "000001.SZ"
+    assert body["items"][0]["pct_rank"] == market_rank["000001.SZ"]
+    assert body["pct_scope"] == "market"
+    assert body["pct_cross_date"] == "20260904"
+    assert body["filtered_by"] == "ts_code"
+    assert body["filtered_count"] == 1
+    assert body["cached"] is True
+    assert len(calls) == 1
+
+
+def test_with_pct_multiple_codes_keeps_market_ranks(tmp_path):
+    def fake_call(api_name, **kwargs):
+        assert api_name == "factor_value"
+        assert "ts_code" not in kwargs
+        return _pct_market_rows()
+
+    client, _, _ = _make_client(tmp_path, fake_call)
+    market = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "pegh5",
+            "trade_date": "20260904",
+            "with_pct": "true",
+        },
+    ).json()
+    market_rank = {item["ts_code"]: item["pct_rank"] for item in market["items"]}
+
+    response = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "pegh5",
+            "trade_date": "20260904",
+            "ts_code": "600519.sh,000002.SZ,999999.SZ",
+            "with_pct": "true",
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    codes = [item["ts_code"] for item in body["items"]]
+    assert codes == ["000002.SZ", "600519.SH"]
+    assert {item["ts_code"] for item in body["items"]} == {"600519.SH", "000002.SZ"}
+    for item in body["items"]:
+        assert item["pct_rank"] == market_rank[item["ts_code"]]
+    assert body["count"] == 2
+    assert body["filtered_by"] == "ts_code"
+    assert body["filtered_count"] == 2
+    assert body["pct_scope"] == "market"
+
+
+def test_with_pct_date_range_uses_end_date_as_cross_section(tmp_path):
+    calls: list[dict] = []
+
+    def fake_call(api_name, **kwargs):
+        assert api_name == "factor_value"
+        calls.append(kwargs)
+        assert kwargs.get("trade_date") == "20260904"
+        assert "start_date" not in kwargs
+        assert "end_date" not in kwargs
+        assert "ts_code" not in kwargs
+        return _pct_market_rows()
+
+    client, _, _ = _make_client(tmp_path, fake_call)
+    response = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "pegh5",
+            "start_date": "20260901",
+            "end_date": "20260904",
+            "with_pct": "true",
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["pct_scope"] == "market"
+    assert body["pct_cross_date"] == "20260904"
+    assert body["count"] == 4
+    assert "filtered_by" not in body
+    assert len(calls) == 1
+
+
+def test_with_pct_without_any_date_still_requires_market_snapshot(tmp_path):
+    client, _, _ = _make_client(tmp_path, lambda *_args, **_kwargs: [])
+    response = client.get(
+        "/api/v1/tushare/factor/value",
+        params={"factor_name": "pegh5", "with_pct": "true"},
+    )
+    assert response.status_code == 400
+    body = response.json()
+    assert body["code"] == "pct_requires_market_snapshot"
+    assert body["error"] == "pct_requires_market_snapshot"
+    assert "日期" in body["message"]
+    assert "横截面" in body["message"]
+
+
+def test_with_pct_missing_factor_name_is_400(tmp_path):
+    client, _, _ = _make_client(tmp_path, lambda *_args, **_kwargs: [])
+    response = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "ts_code": "000001.SZ",
+            "trade_date": "20260904",
+            "with_pct": "true",
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "invalid_parameters"
+    assert "factor_name" in response.json()["message"]
 
 
 def test_value_local_factor_rejects_with_pct(tmp_path):

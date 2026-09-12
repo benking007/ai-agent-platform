@@ -715,6 +715,39 @@ def _split_ts_codes(raw: str | None) -> list[str]:
     return out
 
 
+def _ts_code_match_keys(raw: str | None) -> set[str]:
+    """大小写 / 交易所后缀不敏感的匹配键，解析复用 _split_ts_codes。"""
+    keys: set[str] = set()
+    for code in _split_ts_codes(raw):
+        keys.add(code)
+        bare = code.split(".", 1)[0]
+        if bare:
+            keys.add(bare)
+    return keys
+
+
+def _filter_rows_by_ts_codes(
+    rows: list[dict[str, Any]], codes: list[str]
+) -> list[dict[str, Any]]:
+    wanted = _ts_code_match_keys(",".join(codes))
+    if not wanted:
+        return list(rows)
+    return [
+        row
+        for row in rows
+        if _ts_code_match_keys(str(row.get("ts_code") or "")) & wanted
+    ]
+
+
+def _resolve_pct_cross_date(
+    trade_date: str | None,
+    start_date: str | None,
+    end_date: str | None,
+) -> str | None:
+    """with_pct 横截面日：优先 end_date，否则 trade_date，再否则 start_date。"""
+    return end_date or trade_date or start_date
+
+
 def _normalise_value_rows(value: Any) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for raw in _records(value):
@@ -1064,20 +1097,36 @@ class TushareFactorService:
                 "本地计算因子无横截面分位，不支持 with_pct；口径仅提供原始值",
                 status_code=400,
             )
-        if with_pct and (codes or not canonical_factor or not trade_date):
+        if with_pct and not canonical_factor:
+            raise FactorError(
+                "invalid_parameters",
+                "with_pct=true 必须指定 factor_name，才能在全市场横截面上计算分位",
+                status_code=400,
+            )
+        pct_cross_date = (
+            _resolve_pct_cross_date(trade_date, start_date, end_date)
+            if with_pct
+            else None
+        )
+        if with_pct and not pct_cross_date:
             raise FactorError(
                 "pct_requires_market_snapshot",
-                "with_pct=true 仅支持按 trade_date+factor_name 查询全市场快照",
+                "with_pct=true 至少需要一个日期（trade_date / start_date / end_date）来确定横截面日",
                 status_code=400,
             )
 
+        # with_pct 取数/缓存必须用「全市场 + 横截面日」，避免局部代码或区间把分位算错、缓存串键。
+        fetch_codes = [] if with_pct else codes
+        fetch_trade_date = pct_cross_date if with_pct else trade_date
+        fetch_start_date = None if with_pct else start_date
+        fetch_end_date = None if with_pct else end_date
         query = _normalise_query(
             {
-                "ts_code": ",".join(codes) if codes else None,
+                "ts_code": ",".join(fetch_codes) if fetch_codes else None,
                 "factor_name": canonical_factor,
-                "trade_date": trade_date,
-                "start_date": start_date,
-                "end_date": end_date,
+                "trade_date": fetch_trade_date,
+                "start_date": fetch_start_date,
+                "end_date": fetch_end_date,
             }
         )
         now = self.now_fn()
@@ -1094,10 +1143,10 @@ class TushareFactorService:
                 rows = compute_local_values(
                     canonical_factor or "",
                     call_fn=self._call,
-                    ts_codes=codes,
-                    trade_date=trade_date,
-                    start_date=start_date,
-                    end_date=end_date,
+                    ts_codes=fetch_codes,
+                    trade_date=fetch_trade_date,
+                    start_date=fetch_start_date,
+                    end_date=fetch_end_date,
                     now=now,
                 )
             elif is_pro:
@@ -1106,10 +1155,10 @@ class TushareFactorService:
                 rows = compute_pro_values(
                     canonical_factor or "",
                     call_fn=self._call,
-                    ts_codes=codes,
-                    trade_date=trade_date,
-                    start_date=start_date,
-                    end_date=end_date,
+                    ts_codes=fetch_codes,
+                    trade_date=fetch_trade_date,
+                    start_date=fetch_start_date,
+                    end_date=fetch_end_date,
                     now=now,
                 )
             elif is_event:
@@ -1118,16 +1167,16 @@ class TushareFactorService:
                 rows = compute_event_values(
                     canonical_factor or "",
                     call_fn=self._call,
-                    ts_codes=codes,
-                    trade_date=trade_date,
-                    start_date=start_date,
-                    end_date=end_date,
+                    ts_codes=fetch_codes,
+                    trade_date=fetch_trade_date,
+                    start_date=fetch_start_date,
+                    end_date=fetch_end_date,
                     now=now,
                 )
             else:
                 rows = self._fetch_rows(query)
-            as_of = max((row["trade_date"] for row in rows), default=trade_date)
-            is_today = trade_date == now.strftime("%Y%m%d")
+            as_of = max((row["trade_date"] for row in rows), default=fetch_trade_date)
+            is_today = fetch_trade_date == now.strftime("%Y%m%d")
             # 当前交易日空响应不能成为永久负缓存；更新完成前持续允许回源。
             if not rows and is_today:
                 as_of = None
@@ -1135,17 +1184,17 @@ class TushareFactorService:
             # local/event 已在各自计算器中按事件日期及回溯窗口取值。
             if (
                 not rows
-                and trade_date
-                and trade_date <= now.strftime("%Y%m%d")
+                and fetch_trade_date
+                and fetch_trade_date <= now.strftime("%Y%m%d")
                 and not is_local
                 and not is_event
             ):
-                for fallback_date in self._fallback_trade_dates(trade_date):
+                for fallback_date in self._fallback_trade_dates(fetch_trade_date):
                     if is_pro:
                         rows = compute_pro_values(
                             canonical_factor or "",
                             call_fn=self._call,
-                            ts_codes=codes,
+                            ts_codes=fetch_codes,
                             trade_date=fallback_date,
                             now=now,
                         )
@@ -1177,6 +1226,8 @@ class TushareFactorService:
         else:
             note = "Tushare 因子值日更、非实时；每日约 18:30-19:30 更新"
         output_rows = _percent_rank(rows) if with_pct else rows
+        if with_pct and codes:
+            output_rows = _filter_rows_by_ts_codes(output_rows, codes)
         payload: dict[str, Any] = {
             "source": "TS",
             "cached": cache_hit,
@@ -1187,11 +1238,16 @@ class TushareFactorService:
             "items": output_rows,
             "note": note,
         }
-        if trade_date and as_of and as_of != trade_date:
-            payload["requested_trade_date"] = trade_date
+        if fetch_trade_date and as_of and as_of != fetch_trade_date:
+            payload["requested_trade_date"] = fetch_trade_date
             payload["fallback"] = True
         if with_pct:
             payload["pct_method"] = (
                 "cross_sectional_rank_after_mean_plus_minus_5sigma_clip"
             )
+            payload["pct_scope"] = "market"
+            payload["pct_cross_date"] = pct_cross_date
+            if codes:
+                payload["filtered_by"] = "ts_code"
+                payload["filtered_count"] = len(output_rows)
         return payload

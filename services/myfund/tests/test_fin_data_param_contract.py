@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """fin_data_query 三级参数预检 + 上游 4xx 透传 / badcase 分类。"""
+
 from __future__ import annotations
 
 import json
@@ -40,6 +41,8 @@ DAILY_BASIC = "/api/v1/tushare/stock/daily-basic"
 EPS = "/api/v1/aspd/eps-forecast"
 REALTIME = "/api/v1/aspd/quote/realtime"
 INDUSTRY = "/api/v1/composite/industry-valuation"
+FACTOR_VALUE = "/api/v1/tushare/factor/value"
+IGNORED_NOTE_MARK = "注: 参数"
 
 _BOUNDS_SPEC = {
     "paths": {
@@ -117,49 +120,71 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         fd_oa._reset_for_tests()
 
-    async def _query(self, path: str, params: dict | None = None) -> dict:
-        text = await invoke_tool(
+    async def _query_text(self, path: str, params: dict | None = None) -> str:
+        return await invoke_tool(
             "fin_data_query",
             {"path": path, "params": params or {}},
         )
-        return json.loads(text)
+
+    async def _query(self, path: str, params: dict | None = None) -> dict:
+        return json.loads(await self._query_text(path, params))
 
     async def test_level1_unknown_symbol_on_daily_basic(self):
+        """参数名幻觉：symbol 被忽略后仍缺 any_of，继续硬拦。"""
         with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
-            payload = await self._query(DAILY_BASIC, {"symbol": "600519"})
+            text = await self._query_text(DAILY_BASIC, {"symbol": "600519"})
         mocked.assert_not_awaited()
+        payload = json.loads(text)
         self.assertEqual(payload["error"], "fin_data_param_contract")
         self.assertEqual(payload["status"], 400)
-        self.assertIn("symbol", payload["message"])
+        self.assertIn("至少提供", payload["message"])
         self.assertIn("ts_code", payload["message"])
         self.assertIn("ts_code", payload["hint"])
+        self.assertNotIn("已忽略", text)
         self.assertNotIn("openapi", payload["message"].lower())
 
     async def test_level1_unknown_ts_code_on_eps_forecast(self):
-        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
-            payload = await self._query(EPS, {"ts_code": "300750.SZ"})
-        mocked.assert_not_awaited()
-        self.assertEqual(payload["status"], 400)
-        self.assertIn("ts_code", payload["message"])
-        self.assertIn("code", payload["hint"])
-        self.assertIn("300750", payload["hint"])
+        """多传未知参数：放行 + 文末提示，不记 badcase。"""
+        with (
+            patch.object(
+                at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+            ) as mocked,
+            patch.object(at, "record_harness_badcase") as rec,
+        ):
+            text = await self._query_text(EPS, {"ts_code": "300750.SZ"})
+        mocked.assert_awaited_once()
+        rec.assert_not_called()
+        self.assertTrue(text.endswith("支持的参数: code/symbol"))
+        self.assertIn("注: 参数 ts_code 不被该数据接口支持，已忽略", text)
+        body = json.loads(text.split("\n注:", 1)[0])
+        self.assertTrue(body.get("ok"))
 
     async def test_level1_unknown_code_on_quote_realtime(self):
-        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
-            payload = await self._query(REALTIME, {"code": "600519"})
-        mocked.assert_not_awaited()
-        self.assertEqual(payload["status"], 400)
-        self.assertIn("code", payload["message"])
-        self.assertIn("codes", payload["hint"])
+        with (
+            patch.object(
+                at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+            ) as mocked,
+            patch.object(at, "_record_param_contract_badcase") as rec,
+        ):
+            text = await self._query_text(REALTIME, {"code": "600519"})
+        mocked.assert_awaited_once()
+        rec.assert_not_called()
+        self.assertIn("注: 参数 code 不被该数据接口支持，已忽略", text)
+        self.assertIn("codes", text)
+        body = json.loads(text.split("\n注:", 1)[0])
+        self.assertTrue(body.get("ok"))
 
     async def test_level1_unknown_industry_on_valuation(self):
+        """industry 被忽略后 one_of 仍不满足，继续硬拦并给出改法。"""
         with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
             payload = await self._query(INDUSTRY, {"industry": "半导体"})
         mocked.assert_not_awaited()
         self.assertEqual(payload["status"], 400)
-        self.assertIn("industry", payload["message"])
+        self.assertIn("必须且只能提供", payload["message"])
         self.assertIn("ind", payload["hint"])
         self.assertIn("keyword", payload["hint"])
+        self.assertNotIn("已忽略", payload["message"])
+        self.assertNotIn("已忽略", payload["hint"])
 
     async def test_level2_gold_etf_days_over_max(self):
         with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
@@ -222,13 +247,15 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
         mocked.assert_awaited_once()
         self.assertTrue(payload.get("ok"))
 
-    async def test_openapi_unavailable_still_rejects_unknown_param_via_catalog(self):
+    async def test_openapi_unavailable_still_rejects_missing_any_of_via_catalog(self):
         fd_oa._inject_spec_for_tests(None)
         with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
             payload = await self._query(DAILY_BASIC, {"symbol": "600519"})
         mocked.assert_not_awaited()
         self.assertEqual(payload["error"], "fin_data_param_contract")
         self.assertEqual(payload["status"], 400)
+        self.assertIn("至少提供", payload["message"])
+        self.assertIn("ts_code", payload["message"])
 
     async def test_upstream_400_status_passthrough_to_tool_payload(self):
         reject = HTTPException(
@@ -269,6 +296,96 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
             payload = await self._query(DAILY_BASIC, {"ts_code": "600519.SH"})
         self.assertEqual(payload["status"], 502)
         self.assertNotEqual(payload["hint"], "请修正参数，不要原样重试")
+
+    async def test_extra_unknown_param_is_ignored_with_note(self):
+        """(a) 多传未知参数 → 放行，返回文本带提示。"""
+        params = {
+            "ts_code": "600519.SH",
+            "factor_name": "pe_ttm",
+            "limit": 10,
+        }
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True, "items": []})
+        ) as mocked:
+            text = await self._query_text(FACTOR_VALUE, params)
+        mocked.assert_awaited_once()
+        self.assertTrue(
+            text.endswith(
+                "已忽略；支持的参数: end_date/factor_name/start_date/trade_date/ts_code/with_pct"
+            )
+            or "已忽略" in text
+        )
+        self.assertIn("注: 参数 limit 不被该数据接口支持，已忽略", text)
+        self.assertIn("支持的参数:", text)
+        self.assertIn("factor_name", text)
+        self.assertNotIn("data_plan", text)
+        body = json.loads(text.split("\n注:", 1)[0])
+        self.assertTrue(body.get("ok"))
+
+    async def test_hallucinated_name_still_blocks_when_required_missing(self):
+        """(b) 多传造成的缺必填仍拦（参数名幻觉）。"""
+        with (
+            patch.object(at, "_proxy_get", new=AsyncMock()) as mocked,
+            patch.object(at, "record_harness_badcase") as rec,
+        ):
+            text = await self._query_text(DAILY_BASIC, {"symbol": "600519"})
+        mocked.assert_not_awaited()
+        payload = json.loads(text)
+        self.assertEqual(payload["status"], 400)
+        self.assertEqual(payload["error"], "fin_data_param_contract")
+        self.assertIn("至少提供", payload["message"])
+        self.assertIn("ts_code", payload["hint"])
+        self.assertNotIn("已忽略", text)
+        rec.assert_called()
+
+    async def test_invalid_date_format_still_blocks(self):
+        """(c) 日期格式非法仍拦，并给出 YYYYMMDD 改法。"""
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            payload = await self._query(
+                DAILY_BASIC,
+                {"ts_code": "600519.SH", "trade_date": "2026-09-11"},
+            )
+        mocked.assert_not_awaited()
+        self.assertEqual(payload["status"], 400)
+        self.assertIn("trade_date", payload["message"])
+        self.assertIn("YYYYMMDD", payload["message"])
+        self.assertNotIn("已忽略", payload["message"])
+
+    async def test_ignored_unknown_param_does_not_record_badcase(self):
+        """(d) 被忽略参数不写 badcase。"""
+        with (
+            patch.object(
+                at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+            ) as mocked,
+            patch.object(at, "record_harness_badcase") as rec,
+            patch.object(at, "_record_param_contract_badcase") as rec_contract,
+        ):
+            text = await self._query_text(
+                GOLD_ETF, {"days": 90, "product": "GLD", "limit": 20}
+            )
+        mocked.assert_awaited_once()
+        rec.assert_not_called()
+        rec_contract.assert_not_called()
+        self.assertIn("注: 参数 limit 不被该数据接口支持，已忽略", text)
+
+    async def test_no_extra_params_omits_ignored_note(self):
+        """(e) 没有多余参数时返回文本不出现忽略提示。"""
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            text = await self._query_text(GOLD_ETF, {"days": 90, "product": "GLD"})
+        mocked.assert_awaited_once()
+        self.assertNotIn(IGNORED_NOTE_MARK, text)
+        self.assertNotIn("已忽略", text)
+        self.assertTrue(json.loads(text).get("ok"))
+
+    def test_param_contract_error_none_for_extra_unknown(self):
+        from app.fin_data_param_contract import ignored_params, param_contract_error
+
+        params = {"days": 90, "product": "GLD", "limit": 10}
+        self.assertIsNone(param_contract_error(GOLD_ETF, params))
+        self.assertEqual(ignored_params(GOLD_ETF, params), ["limit"])
+        self.assertEqual(ignored_params(GOLD_ETF, {"days": 90}), [])
 
 
 class TestUpstreamFailCodeClassification(unittest.IsolatedAsyncioTestCase):
@@ -529,6 +646,7 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
 class TestInternalCallersRespectParamContract(unittest.IsolatedAsyncioTestCase):
     """内部工具自己拼的上游请求，也必须过同一套参数契约预检。
 
@@ -574,14 +692,49 @@ class TestInternalCallersRespectParamContract(unittest.IsolatedAsyncioTestCase):
         )
 
         value_calls = [
-            params
-            for path, params in calls
-            if path == "/api/v1/tushare/factor/value"
+            params for path, params in calls if path == "/api/v1/tushare/factor/value"
         ]
         self.assertTrue(value_calls, f"factor_screen 未向上游取因子值：{calls}")
-        self.assertNotIn("limit", value_calls[0], "上游不接受 limit，截断须在本工具内完成")
+        self.assertNotIn(
+            "limit", value_calls[0], "上游不接受 limit，截断须在本工具内完成"
+        )
         for path, params in calls:
             self.assertIsNone(
                 at._fin_data_param_contract_error(path, params),
                 f"内部调用违反参数契约：{path} {params}",
             )
+
+
+class TestFactorValueAnyOfRule(unittest.TestCase):
+    """factor/value 的「ts_code / factor_name 至少其一」必须在本地拦下。
+
+    回归背景：模型只往 /factor/value 多传 limit、既不给 ts_code 也不给 factor_name 时，
+    2026-09-12 之前会放行到上游吃 400；规则补进本地表后应在本地提示该传什么。
+    """
+
+    def test_any_of_rule_declared_for_factor_value(self) -> None:
+        from app.fin_data_param_contract import PARAM_CONTRACT_ANY_OF_RULES
+
+        self.assertEqual(
+            PARAM_CONTRACT_ANY_OF_RULES.get("/api/v1/tushare/factor/value"),
+            ("ts_code", "factor_name"),
+        )
+
+    def test_only_extra_param_blocks_with_any_of_hint(self) -> None:
+        from app.fin_data_param_contract import param_contract_error
+
+        error = param_contract_error(
+            "/api/v1/tushare/factor/value", {"limit": 30, "trade_date": "20260911"}
+        )
+        self.assertIsNotNone(error, "缺 ts_code/factor_name 时应在本地拦下")
+        self.assertIn("ts_code", json.dumps(error, ensure_ascii=False))
+
+    def test_factor_name_alone_passes(self) -> None:
+        from app.fin_data_param_contract import param_contract_error
+
+        self.assertIsNone(
+            param_contract_error(
+                "/api/v1/tushare/factor/value",
+                {"factor_name": "earnings_to_price", "trade_date": "20260911", "limit": 30},
+            )
+        )

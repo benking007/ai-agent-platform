@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
-"""fin-data 调用前参数契约预检：catalog required + 至少其一规则。
+"""fin-data 调用前参数契约预检：能兼容就兼容。
 
-供 fin_data_query 与直连上游工具共用。预检自身异常必须退化为不拦。
+未知 / 多传参数放行，由调用方追加友好提示。只拦截冲突式传参：
+缺必填、「至少其一」未满足、取值越界或格式非法。
+预检自身异常必须退化为不拦。
 """
+
 from __future__ import annotations
 
 import re
@@ -19,6 +22,7 @@ PARAM_CONTRACT_ANY_OF_RULES: dict[str, tuple[str, ...]] = {
     "/api/v1/tushare/rate/us-tycr": ("date", "start_date", "end_date"),
     "/api/v1/tushare/hk/ggt/top10": ("ts_code", "trade_date"),
     "/api/v1/realtime/quotes": ("symbols", "codes"),
+    "/api/v1/tushare/factor/value": ("ts_code", "factor_name"),
 }
 
 # 既有业务规则（保持 fin_data_query 原行为）。any_of 与上表合并，one_of 单独保留。
@@ -35,6 +39,7 @@ _PARAM_CONTRACT_LEGACY_ANY_OF: dict[str, tuple[str, ...]] = {
 }
 
 _DATE_LIKE = frozenset({"date", "start_date", "end_date", "trade_date"})
+_DATE_YMD = re.compile(r"^\d{8}$")
 
 
 def _present_params(params: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -76,13 +81,24 @@ def _param_alias_hint(given_name: str, supported: set[str]) -> str | None:
     if given_name in {"industry", "industry_name"} and (
         "ind" in supported or "keyword" in supported
     ):
-        return "本端点用 ind（申万代码，如 801080.SI）或 keyword（行业关键词，如 半导体）"
+        return (
+            "本端点用 ind（申万代码，如 801080.SI）或 keyword（行业关键词，如 半导体）"
+        )
     return None
 
 
-def _validate_param_value(
-    name: str, value: Any, info: Mapping[str, Any]
-) -> str | None:
+def _alias_hints_for_unknown(given: set[str], supported: set[str]) -> list[str]:
+    hints: list[str] = []
+    for name in sorted(given):
+        if name in supported:
+            continue
+        hint = _param_alias_hint(name, supported)
+        if hint:
+            hints.append(hint)
+    return hints
+
+
+def _validate_param_value(name: str, value: Any, info: Mapping[str, Any]) -> str | None:
     """按 openapi 约束校验单个参数取值；越界/格式非法时返回可执行错误文案。"""
     maximum = info.get("maximum")
     minimum = info.get("minimum")
@@ -100,22 +116,43 @@ def _validate_param_value(
     min_length = info.get("minLength")
     text = str(value)
     if max_length is not None and len(text) > max_length:
-        return f"参数 {name} 长度 {len(text)} 超出上限 {max_length}"
+        return f"参数 {name} 长度 {len(text)} 超出上限 {max_length}（请缩短后再查）"
     if min_length is not None and len(text) < min_length:
-        return f"参数 {name} 长度 {len(text)} 低于下限 {min_length}"
+        return f"参数 {name} 长度 {len(text)} 低于下限 {min_length}（请补全后再查）"
     pattern = info.get("pattern")
     if pattern and isinstance(value, str):
         try:
             if not re.fullmatch(pattern, value):
-                return f"参数 {name} 取值 {value!r} 不符合格式 {pattern}"
+                if name in _DATE_LIKE:
+                    return (
+                        f"参数 {name} 取值 {value!r} 不符合日期格式。"
+                        "请改成 YYYYMMDD（如 20260911）"
+                    )
+                return (
+                    f"参数 {name} 取值 {value!r} 不符合格式 {pattern}，"
+                    "请按该格式改写后再查"
+                )
         except re.error:
             pass
     enum = info.get("enum")
     if enum is not None:
         allowed = {str(item) for item in enum}
         if str(value) not in allowed and value not in list(enum):
-            return f"参数 {name} 取值 {value!r} 不在允许范围 {list(enum)} 内"
+            return (
+                f"参数 {name} 取值 {value!r} 不在允许范围 {list(enum)} 内，"
+                "请改成其中之一"
+            )
     return None
+
+
+def _validate_date_like(name: str, value: Any) -> str | None:
+    """日期类参数统一要求 YYYYMMDD，并给出下一步改法。"""
+    if name not in _DATE_LIKE:
+        return None
+    text = str(value).strip()
+    if _DATE_YMD.fullmatch(text):
+        return None
+    return f"参数 {name} 取值 {text!r} 不是合法日期。请改成 YYYYMMDD（如 20260911）"
 
 
 def _business_rule_error(rule: Mapping[str, Any], given: set[str]) -> str | None:
@@ -148,6 +185,10 @@ def _any_of_hint(any_of: list[str]) -> str:
     return f"至少传 {joined} 之一。请修正参数，不要原样重试。"
 
 
+def _join_hint(*parts: str) -> str:
+    return " ".join(part.strip() for part in parts if part and part.strip())
+
+
 def _contract_payload(
     *,
     message: str,
@@ -169,23 +210,13 @@ def _contract_payload(
     return payload
 
 
-def _param_contract_error_inner(
-    path: str, params: Mapping[str, Any] | None
-) -> dict[str, Any] | None:
-    """本地参数契约校验（三级），无声明时返回 None（放行）。
-
-    一级：未知参数名（覆盖「传错参数名」类 badcase）。
-    二级：取值越界 / 格式 / 枚举（maximum/minimum/pattern/maxLength/enum）。
-    三级：openapi 表达不了的业务规则（至少一个 / 二选一）。
-    最后兜底原有 required-only 校验。
-    声明源优先复用 catalog key_parameters；bounds 等来自 fin-data openapi.json
-    （TTL 缓存，失败回退 required-only，绝不阻断合法调用）。
-    """
-    present = _present_params(params)
+def _supported_and_declared(
+    path: str,
+) -> tuple[set[str], dict[str, dict[str, Any]] | None, list[dict[str, Any]] | None]:
+    """返回 (supported_names, openapi_params|None, catalog_declared|None)。"""
     declared = endpoint_key_parameters(path)
     spec = load_openapi_spec()
     openapi_params = endpoint_query_parameters(path, spec)
-
     catalog_names = {
         str(item.get("name"))
         for item in (declared or [])
@@ -193,45 +224,91 @@ def _param_contract_error_inner(
     }
     openapi_names = set(openapi_params) if openapi_params is not None else set()
     if not catalog_names and not openapi_names:
-        return None
+        return set(), openapi_params, declared
     supported = openapi_names if openapi_names else catalog_names
+    return supported, openapi_params, declared
+
+
+def ignored_params(path: str, params: Mapping[str, Any] | None = None) -> list[str]:
+    """多传 / 未知参数名列表（按字母序）。无声明或预检异常时返回空列表。"""
+    try:
+        present = _present_params(params)
+        supported, _, _ = _supported_and_declared(path)
+        if not supported:
+            return []
+        return sorted(name for name in present if name not in supported)
+    except Exception:  # noqa: BLE001 - 提示失败不得影响调用
+        return []
+
+
+def ignored_params_note(
+    path: str, params: Mapping[str, Any] | None = None
+) -> str | None:
+    """给模型看的忽略提示；没有多余参数时返回 None。"""
+    try:
+        ignored = ignored_params(path, params)
+        if not ignored:
+            return None
+        supported, _, _ = _supported_and_declared(path)
+        if not supported:
+            return None
+        names = ", ".join(ignored)
+        labels = "/".join(sorted(supported))
+        return f"注: 参数 {names} 不被该数据接口支持，已忽略；支持的参数: {labels}"
+    except Exception:  # noqa: BLE001 - 提示失败不得影响调用
+        return None
+
+
+def _param_contract_error_inner(
+    path: str, params: Mapping[str, Any] | None
+) -> dict[str, Any] | None:
+    """本地参数契约校验。无冲突返回 None（放行，含多传未知参数）。
+
+    多传 / 未知参数名不再拦截，由 ignored_params / ignored_params_note 暴露。
+    仍拦截：取值越界 / 格式 / 枚举、至少其一 / 二选一、catalog required。
+    声明源优先复用 catalog key_parameters；bounds 等来自 fin-data openapi.json
+    （TTL 缓存，失败回退 required-only，绝不阻断合法调用）。
+    """
+    present = _present_params(params)
+    supported, openapi_params, declared = _supported_and_declared(path)
+    if not supported:
+        return None
 
     given = set(present)
 
-    # 一级：未知参数名
-    unknown = sorted(name for name in given if name not in supported)
-    if unknown:
-        labels = "/".join(sorted(supported))
-        hints: list[str] = []
-        for name in unknown:
-            hint = _param_alias_hint(name, supported)
-            if hint:
-                hints.append(hint)
-        hint = (
-            " ".join(hints)
-            if hints
-            else "请对照支持的参数名修正，不要原样重试"
-        )
-        return _contract_payload(
-            message=f"端点 {path} 不支持参数 {', '.join(unknown)}；支持的参数：{labels}",
-            hint=f"{hint} 请修正参数，不要原样重试。",
-            suggested=sorted(supported),
-        )
-
-    # 二级：取值越界 / 格式 / 枚举（仅 openapi 有这些约束）
+    # 取值越界 / 格式 / 枚举（仅校验该接口声明过的参数）
     if openapi_params is not None:
         for name in sorted(given):
-            info = openapi_params.get(name)
-            if not info:
+            if name not in supported:
                 continue
-            value_error = _validate_param_value(name, present[name], info)
-            if value_error:
+            info = openapi_params.get(name)
+            if info:
+                value_error = _validate_param_value(name, present[name], info)
+                if value_error:
+                    return _contract_payload(
+                        message=value_error,
+                        hint="请按提示改参数取值后再查，不要原样重试。",
+                    )
+            date_error = _validate_date_like(name, present[name])
+            if date_error:
                 return _contract_payload(
-                    message=value_error,
-                    hint="请按边界修正参数取值，不要原样重试。",
+                    message=date_error,
+                    hint="请把日期改成 YYYYMMDD（如 20260911），不要原样重试。",
+                )
+    else:
+        for name in sorted(given):
+            if name not in supported:
+                continue
+            date_error = _validate_date_like(name, present[name])
+            if date_error:
+                return _contract_payload(
+                    message=date_error,
+                    hint="请把日期改成 YYYYMMDD（如 20260911），不要原样重试。",
                 )
 
-    # 三级：业务规则（至少一个 / 二选一）
+    alias_hints = _alias_hints_for_unknown(given, supported)
+
+    # 业务规则（至少一个 / 二选一）
     rule = _business_rules_for(path)
     if rule:
         rule_error = _business_rule_error(rule, given)
@@ -245,7 +322,7 @@ def _param_contract_error_inner(
             )
             return _contract_payload(
                 message=f"端点 {path} {rule_error}",
-                hint=hint,
+                hint=_join_hint(*alias_hints, hint),
                 missing=any_of or one_of,
                 suggested=any_of or one_of,
             )
@@ -286,11 +363,11 @@ def _param_contract_error_inner(
         aliases.append("本端点用 code（纯裸码，如 600519）")
     if "trade_date" in missing_set:
         aliases.append("trade_date 为交易日，格式 YYYYMMDD（如 20260911）")
-    hint_prefix = " ".join(aliases)
+    aliases.extend(hint for hint in alias_hints if hint not in aliases)
     hint = (
-        f"{hint_prefix} 请修正参数，不要原样重试。"
-        if hint_prefix
-        else "请修正参数，不要原样重试。"
+        _join_hint(*aliases, "请补齐必填参数后再查，不要原样重试。")
+        if aliases
+        else "请补齐必填参数后再查，不要原样重试。"
     )
     return _contract_payload(
         message=f"端点 {path} 缺少必填参数 {missing_text}；端点参数：{declared_text}",
@@ -305,6 +382,7 @@ def param_contract_error(
 ) -> dict[str, Any] | None:
     """预检 path + params。拦截时返回原因（含 missing/suggested），否则 None。
 
+    仅多传未知参数时返回 None（放行）；调用方可再用 ignored_params 取被忽略名单。
     预检自身异常退化为不拦，避免把能跑的调用搞挂。
     """
     try:

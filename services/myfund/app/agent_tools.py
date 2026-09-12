@@ -132,6 +132,9 @@ from .fin_data_param_contract import (
     PARAM_CONTRACT_ERROR as _FIN_DATA_PARAM_CONTRACT_ERROR,
 )
 from .fin_data_param_contract import (
+    ignored_params_note as _fin_data_ignored_params_note,
+)
+from .fin_data_param_contract import (
     param_contract_error as _fin_data_param_contract_error,
 )
 from .guides_files import resolve_guide_path
@@ -651,12 +654,26 @@ def _reject_param_contract(
     *,
     tool: str = "",
 ) -> str | None:
-    """直连工具入口预检：拦截则返回可读 JSON，不打上游。"""
+    """直连工具入口预检：拦截则返回可读 JSON，不打上游。
+
+    未知 / 多传参数不再拦截，也不记 badcase；成功路径由
+    `_with_ignored_params_note` 追加友好提示。
+    """
     contract = _fin_data_param_contract_error(path, params)
     if contract is None:
         return None
     _record_param_contract_badcase(path, params, contract, tool=tool)
     return _fin_data_structured_error_text(contract)
+
+
+def _with_ignored_params_note(
+    path: str, params: Mapping[str, Any], text: str
+) -> str:
+    """成功返回末尾追加忽略提示；错误路径不要调用。"""
+    note = _fin_data_ignored_params_note(path, params)
+    if not note:
+        return text
+    return f"{text.rstrip()}\n{note}"
 
 
 class _ParamContractReject(Exception):
@@ -2735,8 +2752,8 @@ async def _h_fin_data_query(args: dict) -> str:
         data = {"source": path, **data}
     kline_compact = _compact_kline_response(path, data, parsed)
     if kline_compact is not None:
-        return kline_compact
-    return compact_json(data)
+        return _with_ignored_params_note(path, parsed, kline_compact)
+    return _with_ignored_params_note(path, parsed, compact_json(data))
 
 
 async def _h_fin_data_catalog(args: dict) -> str:

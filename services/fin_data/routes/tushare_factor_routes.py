@@ -99,8 +99,11 @@ def factor_value(
         False,
         description=(
             "是否附加横截面分位 pct_rank。"
-            "仅支持 trade_date + factor_name 的全市场快照；"
-            "带 ts_code 或日期区间时返回 400 pct_requires_market_snapshot。"
+            "分位始终按全市场快照横截面计算（pct_scope=market），"
+            "横截面日取 end_date，无则 trade_date，再无则 start_date；"
+            "可同时传 ts_code：先算全市场分位再过滤到指定代码。"
+            "完全未提供任何日期时返回 400 pct_requires_market_snapshot；"
+            "本地计算因子不支持 with_pct（400 local_factor_pct_unsupported）。"
         ),
     ),
 ):
@@ -108,7 +111,9 @@ def factor_value(
 
     约束：① ts_code 与 factor_name 至少一个，否则 400；
     ② trade_date 与 start_date/end_date 互斥，同时传 400；
-    ③ with_pct=true 仅支持 trade_date+factor_name 全市场快照；
+    ③ with_pct=true 时分位按全市场横截面计算，允许带 ts_code（先算再过滤）
+    或日期区间（横截面日取 end_date，无则 trade_date）；完全无日期才 400
+    pct_requires_market_snapshot；本地因子 400 local_factor_pct_unsupported；
     ④ factor_name 不在 /list 目录 → 404 unknown_factor。
     """
     try:
