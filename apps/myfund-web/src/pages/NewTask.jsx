@@ -126,6 +126,22 @@ function cardPreviewParts(tpl) {
   ));
 }
 
+function syncHomeVisualViewport() {
+  const root = document.documentElement;
+  const vv = window.visualViewport;
+  if (!vv) {
+    root.style.removeProperty('--app-vvh');
+    return;
+  }
+  // 软键盘会压缩 visual viewport；用它约束锁滚壳高度，避免 overflow:hidden +
+  // 100dvh 把输入卡顶在键盘后且页面无法上滚。
+  if (vv.height < window.innerHeight - 40) {
+    root.style.setProperty('--app-vvh', `${Math.round(vv.height)}px`);
+    return;
+  }
+  root.style.removeProperty('--app-vvh');
+}
+
 function localTemplateTitle(tpl, t) {
   const key = {
     W1: 'home.templateW1Title',
@@ -223,6 +239,21 @@ export default function NewTask() {
   }, []);
 
   const inConversation = messages.length > 0 || diagnosing;
+
+  useEffect(() => {
+    if (inConversation) return undefined;
+    syncHomeVisualViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncHomeVisualViewport);
+    vv?.addEventListener('scroll', syncHomeVisualViewport);
+    window.addEventListener('orientationchange', syncHomeVisualViewport);
+    return () => {
+      vv?.removeEventListener('resize', syncHomeVisualViewport);
+      vv?.removeEventListener('scroll', syncHomeVisualViewport);
+      window.removeEventListener('orientationchange', syncHomeVisualViewport);
+      document.documentElement.style.removeProperty('--app-vvh');
+    };
+  }, [inConversation]);
 
   const templateGroups = useMemo(() => groupTemplatesByHomeTab(templates), [templates]);
   const activeTemplateGroup = templateGroups.find((group) => group.key === tab) || templateGroups[0];

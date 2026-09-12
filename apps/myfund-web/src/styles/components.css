@@ -2499,8 +2499,8 @@ html:has(.home-hero) body {
 }
 
 .app-shell:has(.home-hero) {
-  height: 100dvh;
-  max-height: 100dvh;
+  height: var(--app-vvh, 100dvh);
+  max-height: var(--app-vvh, 100dvh);
   min-height: 0; /* 覆盖 tokens.css .app-shell { min-height: 100vh }，避免 100vh > 100dvh 时撑出页面 */
   overflow: hidden;
   overscroll-behavior: none;
@@ -2509,8 +2509,8 @@ html:has(.home-hero) body {
 /* 与锁高后的 shell 对齐；不改 overflow（保持 visible），以免头像菜单被裁切。
    长菜单已由 .sidebar-nav { overflow-y: auto } 内部滚动。 */
 .app-shell:has(.home-hero) .sidebar {
-  height: 100dvh;
-  max-height: 100dvh;
+  height: var(--app-vvh, 100dvh);
+  max-height: var(--app-vvh, 100dvh);
   min-height: 0;
 }
 
@@ -2523,8 +2523,8 @@ html:has(.home-hero) body {
   position: relative;
   display: flex;
   flex-direction: column;
-  height: 100dvh;
-  max-height: 100dvh;
+  height: var(--app-vvh, 100dvh);
+  max-height: var(--app-vvh, 100dvh);
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
