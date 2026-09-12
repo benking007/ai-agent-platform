@@ -97,7 +97,11 @@ _BOUNDS_SPEC = {
                     _oa_query("ind", type="string"),
                     _oa_query("keyword", type="string"),
                     _oa_query("date", type="string"),
-                    _oa_query("level", type="string"),
+                    _oa_query(
+                        "level",
+                        type="string",
+                        enum=["gold_crowding", "basic", "l1", "l2", "l3"],
+                    ),
                 ]
             }
         },
@@ -106,6 +110,18 @@ _BOUNDS_SPEC = {
                 "parameters": [
                     _oa_query("ts_code", type="string"),
                     _oa_query("period", type="string"),
+                ]
+            }
+        },
+        FACTOR_VALUE: {
+            "get": {
+                "parameters": [
+                    _oa_query("ts_code", type="string"),
+                    _oa_query("factor_name", type="string"),
+                    _oa_query("start_date", type="string"),
+                    _oa_query("end_date", type="string"),
+                    _oa_query("trade_date", type="string"),
+                    _oa_query("with_pct", type="string"),
                 ]
             }
         },
@@ -197,11 +213,17 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
     async def test_level2_gold_extra_days_over_max(self):
         for days in (400, 500):
             with self.subTest(days=days):
-                with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+                with (
+                    patch.object(at, "_proxy_get", new=AsyncMock()) as mocked,
+                    patch.object(at, "record_harness_badcase") as rec,
+                ):
                     payload = await self._query(GOLD_EXTRA, {"days": days})
                 mocked.assert_not_awaited()
                 self.assertEqual(payload["status"], 400)
                 self.assertIn("365", payload["message"])
+                rec.assert_called()
+                self.assertEqual(rec.call_args.args[2], "policy_blocked")
+                self.assertEqual(rec.call_args.kwargs["fail_category"], "validation")
 
     async def test_level3_daily_basic_requires_any_of(self):
         with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
@@ -338,18 +360,83 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("已忽略", text)
         rec.assert_called()
 
-    async def test_invalid_date_format_still_blocks(self):
-        """(c) 日期格式非法仍拦，并给出 YYYYMMDD 改法。"""
-        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+    async def test_hyphen_and_slash_dates_are_normalized_and_forwarded(self):
+        """(a) 连字符/斜杠日期预检放行，实际发出的参数已归一为 YYYYMMDD。"""
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
             payload = await self._query(
-                DAILY_BASIC,
-                {"ts_code": "600519.SH", "trade_date": "2026-09-11"},
+                FACTOR_VALUE,
+                {
+                    "ts_code": "300308.SZ",
+                    "factor_name": "pro_ma_250",
+                    "start_date": "2026-08-01",
+                    "end_date": "2026/09/11",
+                },
             )
-        mocked.assert_not_awaited()
-        self.assertEqual(payload["status"], 400)
-        self.assertIn("trade_date", payload["message"])
-        self.assertIn("YYYYMMDD", payload["message"])
-        self.assertNotIn("已忽略", payload["message"])
+        mocked.assert_awaited_once()
+        sent = mocked.call_args.args[1]
+        self.assertEqual(sent["start_date"], "20260801")
+        self.assertEqual(sent["end_date"], "20260911")
+        self.assertEqual(sent["ts_code"], "300308.SZ")
+        self.assertTrue(payload.get("ok"))
+
+    async def test_invalid_date_format_still_blocks(self):
+        """(b) 归一后仍不是 YYYYMMDD 的日期继续拦，并给出下一步。"""
+        cases = ("2026-9-11", "yesterday", "2026.09.11")
+        for raw in cases:
+            with self.subTest(raw=raw):
+                with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+                    payload = await self._query(
+                        DAILY_BASIC,
+                        {"ts_code": "600519.SH", "trade_date": raw},
+                    )
+                mocked.assert_not_awaited()
+                self.assertEqual(payload["status"], 400)
+                self.assertEqual(payload["error"], "fin_data_param_contract")
+                self.assertIn("trade_date", payload["message"])
+                self.assertIn("YYYYMMDD", payload["message"])
+                self.assertIn("请把日期改成 YYYYMMDD", payload["hint"])
+                self.assertNotIn("已忽略", payload["message"])
+
+    async def test_enum_case_and_separator_are_normalized_and_forwarded(self):
+        """(c) 名称型枚举大小写/分隔符预检放行且回写。"""
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            payload = await self._query(
+                INDUSTRY,
+                {"keyword": "半导体", "level": "GOLD-CROWDING"},
+            )
+        mocked.assert_awaited_once()
+        sent = mocked.call_args.args[1]
+        self.assertEqual(sent["level"], "gold_crowding")
+        self.assertEqual(sent["keyword"], "半导体")
+        self.assertTrue(payload.get("ok"))
+
+    async def test_code_suffix_uppercased_but_body_not_lowercased(self):
+        """(d) 代码类不整体小写，仅后缀放大写。"""
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            payload = await self._query(
+                DAILY_BASIC, {"ts_code": "600519.sh"}
+            )
+        mocked.assert_awaited_once()
+        self.assertEqual(mocked.call_args.args[1]["ts_code"], "600519.SH")
+        self.assertTrue(payload.get("ok"))
+
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            await self._query(DAILY_BASIC, {"ts_code": "AAPL"})
+        self.assertEqual(mocked.call_args.args[1]["ts_code"], "AAPL")
+
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            await self._query(DAILY_BASIC, {"ts_code": "xY.sz"})
+        self.assertEqual(mocked.call_args.args[1]["ts_code"], "xY.SZ")
 
     async def test_ignored_unknown_param_does_not_record_badcase(self):
         """(d) 被忽略参数不写 badcase。"""
@@ -386,6 +473,69 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(param_contract_error(GOLD_ETF, params))
         self.assertEqual(ignored_params(GOLD_ETF, params), ["limit"])
         self.assertEqual(ignored_params(GOLD_ETF, {"days": 90}), [])
+
+
+class TestParamCompatNormalize(unittest.TestCase):
+    """与 fin-data 中间件同语义的归一/拦截边界。"""
+
+    def setUp(self):
+        fd_oa._inject_spec_for_tests(_BOUNDS_SPEC)
+
+    def tearDown(self):
+        fd_oa._reset_for_tests()
+
+    def test_date_equivalent_forms_and_writeback(self):
+        from app.fin_data_param_contract import apply_param_compat, param_contract_error
+
+        params = {
+            "ts_code": "300308.SZ",
+            "start_date": "2026-08-01",
+            "end_date": "2026-09-11",
+        }
+        self.assertIsNone(param_contract_error(DAILY_BASIC, params))
+        self.assertEqual(params["start_date"], "20260801")
+        self.assertEqual(params["end_date"], "20260911")
+        rewritten = apply_param_compat({"trade_date": " 2026/09/11 "})
+        self.assertEqual(rewritten["trade_date"], "20260911")
+
+    def test_date_non_equivalent_forms_stay_blocked(self):
+        from app.fin_data_param_contract import apply_param_compat, param_contract_error
+
+        for raw in ("2026-9-11", "yesterday", "2026.09.11"):
+            with self.subTest(raw=raw):
+                self.assertEqual(apply_param_compat({"end_date": raw})["end_date"], raw)
+                error = param_contract_error(
+                    DAILY_BASIC, {"ts_code": "600519.SH", "end_date": raw}
+                )
+                self.assertIsNotNone(error)
+                self.assertIn("YYYYMMDD", error["message"])
+                self.assertIn("请把日期改成 YYYYMMDD", error["hint"])
+
+    def test_enum_fullwidth_hyphen_space_writeback(self):
+        from app.fin_data_param_contract import apply_param_compat
+
+        rewritten = apply_param_compat(
+            {
+                "level": "ＧＯＬＤ－ＣＲＯＷＤＩＮＧ",
+                "preset": " gold crowding ",
+            }
+        )
+        self.assertEqual(rewritten["level"], "gold_crowding")
+        self.assertEqual(rewritten["preset"], "gold_crowding")
+
+    def test_code_not_whole_lowercased(self):
+        from app.fin_data_param_contract import apply_param_compat
+
+        rewritten = apply_param_compat(
+            {
+                "ts_code": "600519.sh,000001.bj",
+                "symbol": "AAPL",
+                "code": "sh688981",
+            }
+        )
+        self.assertEqual(rewritten["ts_code"], "600519.SH,000001.BJ")
+        self.assertEqual(rewritten["symbol"], "AAPL")
+        self.assertEqual(rewritten["code"], "sh688981")
 
 
 class TestUpstreamFailCodeClassification(unittest.IsolatedAsyncioTestCase):
@@ -561,7 +711,7 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
         self.assertIn("trade_date", payload["message"])
         self.assertIn("YYYYMMDD", payload["hint"])
         rec.assert_called()
-        self.assertEqual(rec.call_args.args[2], "validation")
+        self.assertEqual(rec.call_args.args[2], "policy_blocked")
         self.assertNotIn("upstream", rec.call_args.args[2])
         self.assertEqual(rec.call_args.kwargs["fail_category"], "validation")
         self.assertEqual(

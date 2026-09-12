@@ -928,6 +928,86 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["data_as_of"], max(dates))
 
 
+class TestFinDataParamCompatWriteback(unittest.IsolatedAsyncioTestCase):
+    """agent_tools 必须把归一结果回写到实际上游参数，本地拦截不计失败率。"""
+
+    async def test_reject_param_contract_writes_back_normalized_dates(self):
+        params = {
+            "ts_code": "300308.sz",
+            "start_date": "2026-08-01",
+            "end_date": "2026-09-11",
+        }
+        blocked = at._reject_param_contract(
+            "/api/v1/tushare/stock/daily-basic",
+            params,
+            tool="fin_data_query",
+        )
+        self.assertIsNone(blocked)
+        self.assertEqual(params["start_date"], "20260801")
+        self.assertEqual(params["end_date"], "20260911")
+        self.assertEqual(params["ts_code"], "300308.SZ")
+
+    async def test_fin_get_sends_normalized_dates(self):
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            await at._fin_get(
+                "/api/v1/tushare/factor/value",
+                {
+                    "ts_code": "300308.SZ",
+                    "factor_name": "pro_ma_250",
+                    "start_date": "2026-08-01",
+                    "end_date": "2026-09-11",
+                },
+            )
+        mocked.assert_awaited_once()
+        self.assertEqual(mocked.call_args.args[1]["start_date"], "20260801")
+        self.assertEqual(mocked.call_args.args[1]["end_date"], "20260911")
+
+    async def test_local_guard_records_param_contract_fail_code(self):
+        from app.screen_badcase_store import counts_as_call_failure
+
+        token = None
+        try:
+            from app import agent_runtime
+
+            token = agent_runtime.HARNESS_BADCASE_CONTEXT.set(
+                {
+                    "tool": "fin_data_query",
+                    "user_id": 7,
+                    "surface": "automation",
+                    "task_id": 42,
+                    "trace_id": "trace-local-guard-agent",
+                }
+            )
+            with (
+                patch.object(at, "_proxy_get", new=AsyncMock()) as mocked,
+                patch.object(at, "record_harness_badcase") as rec,
+            ):
+                text = await invoke_tool(
+                    "fin_data_query",
+                    {
+                        "path": "/api/v1/tushare/stock/daily-basic",
+                        "params": {
+                            "ts_code": "600519.SH",
+                            "end_date": "2026-9-11",
+                        },
+                    },
+                )
+        finally:
+            if token is not None:
+                from app import agent_runtime
+
+                agent_runtime.HARNESS_BADCASE_CONTEXT.reset(token)
+        mocked.assert_not_awaited()
+        payload = json.loads(text)
+        self.assertEqual(payload["error"], "fin_data_param_contract")
+        rec.assert_called()
+        self.assertEqual(rec.call_args.args[2], "policy_blocked")
+        self.assertEqual(rec.call_args.kwargs["fail_category"], "validation")
+        self.assertFalse(counts_as_call_failure(rec.call_args.args[2]))
+
+
 class TestCrossLoopWebThrottle(unittest.TestCase):
     def setUp(self):
         at._WEB_SEARCH_LAST = 0.0

@@ -18,6 +18,8 @@ from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
 from app.schema_sqlite import SCHEMA
 from app.screen_badcase_admin import router
 from app.screen_badcase_store import (
+    FAIL_CATEGORIES,
+    LOCAL_GUARD_FAIL_CODES,
     counts_as_call_failure,
     infer_fail_category,
     insert_screen_badcase,
@@ -321,6 +323,81 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
         self.assertEqual(items[timeout_id]["fail_category"], "upstream")
         self.assertTrue(items[reject_id]["counts_as_call_failure"])
         self.assertEqual(items[reject_id]["fail_code"], "upstream_reject")
+
+    def test_local_guard_excluded_from_rate_without_new_category(self) -> None:
+        """(e)(f) 本地拦截不计失败率；设施故障仍 false；真实业务错误仍 true。"""
+        local_id = self._insert(
+            tool="fin_data_query",
+            stage="tool_call",
+            fail_code="policy_blocked",
+            reason="参数 days=400 超出上限 365",
+            trace_id="trace-local-guard",
+        )
+        infra_id = self._insert(
+            stage="upstream_io",
+            fail_code="upstream_timeout",
+            reason="read timed out",
+            trace_id="trace-infra-still",
+        )
+        biz_id = self._insert(
+            stage="upstream_reject",
+            fail_code="upstream_reject",
+            reason="无匹配行业",
+            trace_id="trace-biz-still",
+        )
+        validation_id = self._insert(
+            stage="upstream_reject",
+            fail_code="validation",
+            reason="上游缺参",
+            trace_id="trace-upstream-validation",
+        )
+        self.assertFalse(counts_as_call_failure("policy_blocked"))
+        self.assertFalse(counts_as_call_failure("upstream_timeout"))
+        self.assertTrue(counts_as_call_failure("upstream_reject"))
+        self.assertTrue(counts_as_call_failure("validation"))
+        self.assertTrue(counts_as_call_failure("value_out_of_range"))
+        self.assertEqual(infer_fail_category("policy_blocked"), "validation")
+        self.assertEqual(
+            FAIL_CATEGORIES,
+            {"validation", "translation", "upstream", "semantic_mismatch"},
+        )
+        self.assertEqual(LOCAL_GUARD_FAIL_CODES, frozenset({"policy_blocked"}))
+
+        items = {item["id"]: item for item in list_screen_badcases(limit=20)["items"]}
+        self.assertFalse(items[local_id]["counts_as_call_failure"])
+        self.assertEqual(items[local_id]["fail_code"], "policy_blocked")
+        self.assertEqual(items[local_id]["fail_category"], "validation")
+        self.assertFalse(items[infra_id]["counts_as_call_failure"])
+        self.assertTrue(items[biz_id]["counts_as_call_failure"])
+        self.assertTrue(items[validation_id]["counts_as_call_failure"])
+        self.assertEqual(
+            set(items[local_id]),
+            {
+                "id",
+                "created_at",
+                "tool",
+                "user_id",
+                "surface",
+                "trace_id",
+                "task_id",
+                "raw_query",
+                "stage",
+                "fail_code",
+                "fail_category",
+                "counts_as_call_failure",
+                "reason",
+                "parsed_contract",
+                "upstream_response",
+                "reviewed",
+                "review_note",
+                "call_id",
+                "owner",
+                "fix_version",
+                "regression_sample",
+                "verified",
+                "verified_status",
+            },
+        )
 
     def test_insert_failure_is_silent(self) -> None:
         with (

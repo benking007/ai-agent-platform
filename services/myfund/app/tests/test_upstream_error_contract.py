@@ -209,6 +209,7 @@ class TestInfrastructureNotCallFailure(unittest.TestCase):
         self.assertTrue(counts_as_call_failure("upstream_reject"))
         self.assertTrue(counts_as_call_failure("validation"))
         self.assertTrue(counts_as_call_failure("value_out_of_range"))
+        self.assertFalse(counts_as_call_failure("policy_blocked"))
 
     def test_client_errors_still_count_as_call_failure(self):
         overflow = HTTPException(

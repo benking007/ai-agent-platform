@@ -132,6 +132,9 @@ from .fin_data_param_contract import (
     PARAM_CONTRACT_ERROR as _FIN_DATA_PARAM_CONTRACT_ERROR,
 )
 from .fin_data_param_contract import (
+    apply_param_compat as _apply_fin_data_param_compat,
+)
+from .fin_data_param_contract import (
     ignored_params_note as _fin_data_ignored_params_note,
 )
 from .fin_data_param_contract import (
@@ -582,6 +585,10 @@ def _with_fix_params_hint(text: str) -> str:
 
 async def _fin_get(path: str, params: dict) -> Any:
     cleaned = {k: v for k, v in params.items() if v is not None and v != ""}
+    try:
+        _apply_fin_data_param_compat(cleaned)
+    except Exception:  # noqa: BLE001 - 归一失败仍按原参数发，不另开拦截
+        pass
     # Agent runtime / invoke_tool 统一在外层执行 120s 超时；此处禁用 httpx 内层超时。
     try:
         return await _proxy_get(path, cleaned, timeout=None)
@@ -670,7 +677,11 @@ def _record_param_contract_badcase(
     *,
     tool: str = "",
 ) -> None:
-    """本地契约拦截走 validation，不要标成上游 4xx。"""
+    """本地契约拦截走 policy_blocked / validation，不要标成上游 4xx。
+
+    fail_code 受 screen_badcase CHECK 约束，不能写成 fin_data_param_contract；
+    工具响应里的 error 仍是 fin_data_param_contract，fail_category 仍是 validation。
+    """
     try:
         from .agent_runtime import HARNESS_BADCASE_CONTEXT
 
@@ -684,7 +695,7 @@ def _record_param_contract_badcase(
         record_harness_badcase(
             tool_name,
             "tool_call",
-            "validation",
+            "policy_blocked",
             str(contract.get("message") or _FIN_DATA_PARAM_CONTRACT_ERROR),
             surface=context.get("surface"),
             trace_id=context.get("trace_id"),
@@ -712,7 +723,12 @@ def _reject_param_contract(
 
     未知 / 多传参数不再拦截，也不记 badcase；成功路径由
     `_with_ignored_params_note` 追加友好提示。
+    预检前把同语义归一写回 params，避免预检放行但上游仍收到旧格式。
     """
+    try:
+        _apply_fin_data_param_compat(params)
+    except Exception:  # noqa: BLE001 - 归一失败退化为按原参数预检
+        pass
     contract = _fin_data_param_contract_error(path, params)
     if contract is None:
         return None

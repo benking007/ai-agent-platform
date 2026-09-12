@@ -9,7 +9,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+import unicodedata
+from collections.abc import Mapping, MutableMapping
 from typing import Any
 
 from .fin_data_catalog import endpoint_key_parameters
@@ -40,6 +41,135 @@ _PARAM_CONTRACT_LEGACY_ANY_OF: dict[str, tuple[str, ...]] = {
 
 _DATE_LIKE = frozenset({"date", "start_date", "end_date", "trade_date"})
 _DATE_YMD = re.compile(r"^\d{8}$")
+
+# 与 fin-data `app/param_compat.py` 同语义分类：只归一明显等价形式。
+_ENUM_PARAM_NAMES = frozenset(
+    {
+        "direction",
+        "exchange",
+        "factor",
+        "factors",
+        "level",
+        "market",
+        "market_type",
+        "period",
+        "preset",
+        "source",
+        "sources",
+        "strategy",
+        "strategies",
+        "type",
+        "types",
+    }
+)
+_CODE_PARAM_NAMES = frozenset(
+    {
+        "code",
+        "codes",
+        "hk_code",
+        "info_code",
+        "infocode",
+        "symbol",
+        "symbols",
+        "ts_code",
+        "tscode",
+    }
+)
+_DATE_PARAM_NAMES = frozenset(
+    {
+        "date",
+        "end_date",
+        "start_date",
+        "trade_date",
+    }
+)
+_CODE_SUFFIX_RE = re.compile(
+    r"^(?P<body>.+)(?P<dot>\.)(?P<sfx>SH|SZ|BJ|HK)$",
+    re.IGNORECASE,
+)
+_DATE_EQ_RE = re.compile(r"^(\d{4})[-/](\d{2})[-/](\d{2})$")
+_COMPACT_RE = re.compile(r"[^a-z0-9]")
+_MULTI_US_RE = re.compile(r"_+")
+
+
+def _compact_name(name: str) -> str:
+    return _COMPACT_RE.sub("", name.lower())
+
+
+def classify_param(name: str) -> str:
+    """按参数名语义分类：enum / code / date / other。"""
+    key = name.lower()
+    compact = _compact_name(name)
+    if key in _DATE_PARAM_NAMES or compact in _DATE_PARAM_NAMES:
+        return "date"
+    if key in _CODE_PARAM_NAMES or compact in _CODE_PARAM_NAMES:
+        return "code"
+    if key in _ENUM_PARAM_NAMES or compact in _ENUM_PARAM_NAMES:
+        return "enum"
+    return "other"
+
+
+def normalize_enum_value(value: str) -> str:
+    """名称型枚举：去空白、全角→半角、连字符/空格→下划线、小写。"""
+    text = unicodedata.normalize("NFKC", value.strip())
+    text = text.replace("-", "_").replace(" ", "_")
+    text = _MULTI_US_RE.sub("_", text)
+    return text.lower()
+
+
+def normalize_code_value(value: str) -> str:
+    """代码类：不得整体小写；仅把 .sh/.sz/.bj/.hk 后缀统一为大写。"""
+    if "," not in value:
+        return _normalize_one_code(value)
+    return ",".join(_normalize_one_code(part) for part in value.split(","))
+
+
+def _normalize_one_code(raw: str) -> str:
+    text = raw.strip()
+    if not text:
+        return raw if raw == "" else text
+    match = _CODE_SUFFIX_RE.match(text)
+    if match:
+        return f"{match.group('body')}.{match.group('sfx').upper()}"
+    return text
+
+
+def normalize_date_value(value: str) -> str:
+    """只归一明显等价日期：去空白后 YYYY-MM-DD / YYYY/MM/DD → YYYYMMDD。"""
+    stripped = value.strip()
+    match = _DATE_EQ_RE.fullmatch(stripped)
+    if match:
+        return f"{match.group(1)}{match.group(2)}{match.group(3)}"
+    return value
+
+
+def normalize_param_value(name: str, value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    kind = classify_param(name)
+    if kind == "enum":
+        return normalize_enum_value(value)
+    if kind == "code":
+        return normalize_code_value(value)
+    if kind == "date":
+        return normalize_date_value(value)
+    return value
+
+
+def apply_param_compat(
+    params: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """同语义归一，并回写到可变 mapping。异常由调用方 fail-open。"""
+    if not isinstance(params, Mapping):
+        return {}
+    rewritten = {
+        str(key): normalize_param_value(str(key), value)
+        for key, value in params.items()
+    }
+    if isinstance(params, MutableMapping):
+        for key, value in rewritten.items():
+            params[key] = value
+    return rewritten
 
 
 def _present_params(params: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -268,8 +398,9 @@ def _param_contract_error_inner(
     仍拦截：取值越界 / 格式 / 枚举、至少其一 / 二选一、catalog required。
     声明源优先复用 catalog key_parameters；bounds 等来自 fin-data openapi.json
     （TTL 缓存，失败回退 required-only，绝不阻断合法调用）。
+    预检前先做同语义归一（并回写可变 params），再按归一后的值校验。
     """
-    present = _present_params(params)
+    present = _present_params(apply_param_compat(params))
     supported, openapi_params, declared = _supported_and_declared(path)
     if not supported:
         return None

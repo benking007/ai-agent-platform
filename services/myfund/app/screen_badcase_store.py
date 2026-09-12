@@ -45,6 +45,14 @@ INFRASTRUCTURE_FAIL_CODES = frozenset(
         "upstream_unavailable",
     }
 )
+# 本地预检/护栏拦截同样写入 badcase，但不占调用失败率分母。
+# fail_code / fail_category 都不能新增 CHECK 取值；本地拦截复用已有的
+# policy_blocked（fail_category 仍是 validation），只靠这套 fail_code 分流。
+LOCAL_GUARD_FAIL_CODES = frozenset(
+    {
+        "policy_blocked",
+    }
+)
 _MAX_LIST_LIMIT = 500
 _HARNESS_DEDUP_SECONDS = 60.0
 _HARNESS_DEDUP_LOCK = threading.Lock()
@@ -66,8 +74,9 @@ def infer_fail_category(
 
 
 def counts_as_call_failure(fail_code: str | None) -> bool:
-    """True for caller/contract errors; False for retryable upstream outages."""
-    return str(fail_code or "").strip() not in INFRASTRUCTURE_FAIL_CODES
+    """True for caller/upstream contract errors; False for infra / local guards."""
+    code = str(fail_code or "").strip()
+    return code not in INFRASTRUCTURE_FAIL_CODES and code not in LOCAL_GUARD_FAIL_CODES
 
 
 def _badcase_dedupe_key(
