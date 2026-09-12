@@ -127,6 +127,7 @@ def main() -> int:
 
 if HAS_FASTAPI:
     # 这些导入同时保留 app.main 的历史符号，避免外部调用方因拆分失效。
+    from app.error_contract import install_validation_error_handler
     from app.http_security import (
         FIN_DATA_TOKEN,
         _COOKIE_NAME,
@@ -178,6 +179,7 @@ if HAS_FASTAPI:
     install_http_security(app)
     _cron_available = register_routers(app)
     install_param_compat(app)
+    install_validation_error_handler(app)
     startup, shutdown = install_lifecycle(app, _cron_available)
 
 

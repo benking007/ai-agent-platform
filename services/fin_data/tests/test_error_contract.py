@@ -1,14 +1,19 @@
-"""取值类 4xx 结构化错误契约：supported / did_you_mean / hint。"""
+"""4xx 结构化错误契约：取值类 + Pydantic 校验错误。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 from fastapi.testclient import TestClient
 
-from app.error_contract import closest_supported, value_error_body
+from app.error_contract import (
+    closest_supported,
+    install_validation_error_handler,
+    validation_error_body,
+    value_error_body,
+)
 from gold_factors.factor_core import FACTOR_KEYS
 
 
@@ -274,3 +279,190 @@ def test_unknown_factor_valid_name_still_resolves(tmp_path):
         catalog_path, call_fn=lambda *a, **k: [], sleep_fn=lambda _s: None
     )
     assert catalog.resolve_factor_name("pegh5") == "pegh5"
+
+
+def _days_overflow_detail() -> list[dict]:
+    return [
+        {
+            "type": "less_than_equal",
+            "loc": ["query", "days"],
+            "msg": "Input should be less than or equal to 365",
+            "input": "400",
+            "ctx": {"le": 365},
+        }
+    ]
+
+
+def _missing_trade_date_detail() -> list[dict]:
+    return [
+        {
+            "type": "missing",
+            "loc": ["query", "trade_date"],
+            "msg": "Field required",
+            "input": None,
+        }
+    ]
+
+
+def _int_parsing_detail() -> list[dict]:
+    return [
+        {
+            "type": "int_parsing",
+            "loc": ["query", "days"],
+            "msg": "Input should be a valid integer",
+            "input": "abc",
+        }
+    ]
+
+
+def _client_with_validation(*routers) -> TestClient:
+    app = FastAPI()
+    for router in routers:
+        app.include_router(router)
+    install_validation_error_handler(app)
+    return TestClient(app)
+
+
+def test_validation_error_body_maps_overflow_missing_and_format():
+    overflow = validation_error_body(_days_overflow_detail())
+    assert overflow["error"] == "value_out_of_range"
+    assert overflow["fields"] == ["days"]
+    assert "365" in overflow["hint"]
+    assert overflow["detail"] == _days_overflow_detail()
+
+    missing = validation_error_body(_missing_trade_date_detail())
+    assert missing["error"] == "missing_param"
+    assert missing["fields"] == ["trade_date"]
+    assert "必填" in missing["hint"]
+    assert "trade_date" in missing["hint"]
+    assert missing["detail"] == _missing_trade_date_detail()
+
+    bad_fmt = validation_error_body(_int_parsing_detail())
+    assert bad_fmt["error"] == "invalid_format"
+    assert bad_fmt["fields"] == ["days"]
+    assert "整数" in bad_fmt["hint"]
+    assert bad_fmt["detail"] == _int_parsing_detail()
+
+
+def test_validation_error_body_keeps_raw_detail_array():
+    raw = _days_overflow_detail()
+    body = validation_error_body(raw)
+    assert isinstance(body["detail"], list)
+    assert body["detail"] is not raw
+    assert body["detail"] == raw
+    assert body["detail"][0]["type"] == "less_than_equal"
+    assert body["detail"][0]["loc"] == ["query", "days"]
+    assert body["detail"][0]["ctx"]["le"] == 365
+    assert set(body) >= {"detail", "error", "message", "fields", "hint"}
+
+
+def test_validation_hint_does_not_invent_numbers_without_ctx():
+    body = validation_error_body(
+        [
+            {
+                "type": "less_than_equal",
+                "loc": ["query", "days"],
+                "msg": "Input should be less than or equal",
+                "input": "400",
+            }
+        ]
+    )
+    assert body["error"] == "value_out_of_range"
+    assert "365" not in body["hint"]
+    assert not any(ch.isdigit() for ch in body["hint"])
+    assert "days" in body["hint"]
+
+
+def _days_query_app(*, with_handler: bool) -> TestClient:
+    app = FastAPI()
+
+    @app.get("/probe")
+    def probe(days: int = Query(90, ge=1, le=365)):
+        return {"days": days}
+
+    if with_handler:
+        install_validation_error_handler(app)
+    return TestClient(app)
+
+
+def test_validation_http_keeps_fastapi_detail_array():
+    bare = _days_query_app(with_handler=False).get("/probe", params={"days": 400})
+    wrapped = _days_query_app(with_handler=True).get("/probe", params={"days": 400})
+    assert bare.status_code == 422
+    assert wrapped.status_code == 422
+    assert list(bare.json()) == ["detail"]
+    assert wrapped.json()["detail"] == bare.json()["detail"]
+    assert isinstance(wrapped.json()["detail"], list)
+    assert wrapped.json()["detail"][0]["type"] == "less_than_equal"
+    assert wrapped.json()["detail"][0]["loc"] == ["query", "days"]
+
+
+def test_gold_extra_history_days_overflow_has_range_contract():
+    from composite_routes.gold_market_extra import router
+
+    response = _client_with_validation(router).get(
+        "/gold-extra-history", params={"metric": "gsr", "days": 400}
+    )
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"] == "value_out_of_range"
+    assert "days" in body["fields"]
+    assert "365" in body["hint"]
+    assert isinstance(body["detail"], list)
+    assert body["detail"][0]["type"] == "less_than_equal"
+    assert "days" in [str(part) for part in body["detail"][0]["loc"]]
+    assert body["detail"][0]["ctx"]["le"] == 365
+
+
+def test_top_list_missing_trade_date_has_missing_param_contract():
+    from routes.tushare_flow_routes import router
+
+    response = _client_with_validation(router).get(
+        "/api/v1/tushare/flow/top-list", params={"ts_code": "600519.SH"}
+    )
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"] == "missing_param"
+    assert "trade_date" in body["fields"]
+    assert "必填" in body["hint"]
+    assert "trade_date" in body["hint"]
+    assert isinstance(body["detail"], list)
+    assert body["detail"][0]["type"] == "missing"
+    assert "trade_date" in [str(part) for part in body["detail"][0]["loc"]]
+
+
+def test_gold_extra_history_invalid_days_has_invalid_format_contract():
+    from composite_routes.gold_market_extra import router
+
+    response = _client_with_validation(router).get(
+        "/gold-extra-history", params={"metric": "gsr", "days": "abc"}
+    )
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"] == "invalid_format"
+    assert "days" in body["fields"]
+    assert "整数" in body["hint"]
+    assert isinstance(body["detail"], list)
+    assert body["detail"][0]["type"] == "int_parsing"
+
+
+def test_business_400_body_unchanged_with_validation_handler(monkeypatch):
+    from composite_routes.gold_factors import router
+    from core import gold_factor_db as gdb
+
+    monkeypatch.setattr(gdb, "latest_date", lambda: None)
+    monkeypatch.setattr(gdb, "fetch_rows", lambda *a, **k: [])
+    params = {"factor": "gold_real_rate"}
+    bare = _client_for(router).get("/gold-factors", params=params)
+    wrapped = _client_with_validation(router).get("/gold-factors", params=params)
+    assert bare.status_code == 400
+    assert wrapped.status_code == 400
+    assert wrapped.json() == bare.json()
+    body = wrapped.json()
+    assert body["error"] == "bad_factor"
+    assert "factor 必须是" in body["detail"]
+    assert body["message"] == body["detail"]
+    assert body["supported"] == list(FACTOR_KEYS)
+    assert "did_you_mean" in body
+    assert "hint" in body
+    assert "fields" not in body
