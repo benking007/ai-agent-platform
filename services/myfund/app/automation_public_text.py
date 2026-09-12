@@ -21,9 +21,35 @@ INTERNAL_MECHANISM_RE = re.compile(
     r"missing|covered|required|resolved|remaining|reason|error|"
     r"read|web|data_index|fin_data)_[a-zA-Z0-9_]+\b|"
     r"\b[A-Z][A-Z0-9]*_\d+\b|"
-    r"\b[\w.-]+\.(?:json|jsonl)\b",
+    r"\b[\w.-]+\.(?:json|jsonl)\b|"
+    # 编排层的计划与开关名（data_plan / kline.enabled / quotes.symbols 等）
+    r"\bdata_plan\b|"
+    r"\b(?:data|kline|quotes|symbols|financials|research|news|moneyflow|"
+    r"markets|plan)\.[a-z_][a-z0-9_]*\b|"
+    r"\b(?:ts|hk|us)_code\b|"
+    # 内部端点：任何 /api 路径都不得进入读者面向正文
+    r"/api\b[\w{}/.\-]*|"
+    # 分析维度代号（A / B1 / C 等单独字母代指维度）
+    r"维度代号|维度\s*[A-Z]\d?\b|[A-Z]\d?\s*维度",
     re.IGNORECASE,
 )
+
+# 维度标签常常以代号开头（如「A 数据基准与分析边界」「L、数据覆盖与限制」）。
+# 代号是编排层的排序记号，读者面向正文只保留业务名称；但要避开「A 股」
+# 「H 股」「美股」这类市场写法。
+_DIMENSION_CODE_PREFIX_RE = re.compile(
+    r"^\s*[A-Za-z]\d{0,2}(?:\s*[.、:：)）]\s*|\s+)(?![股美港债基银黄])"
+)
+
+
+def strip_dimension_code(value: object) -> str:
+    """Drop a leading analysis-dimension code from a reader-facing label."""
+
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return ""
+    cleaned = _DIMENSION_CODE_PREFIX_RE.sub("", text, count=1).strip()
+    return cleaned or text
 
 # Conservative leading-process detection: short unheaded paragraphs only.
 _PROCESS_PREAMBLE_MAX_CHARS = 400

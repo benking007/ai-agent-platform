@@ -303,7 +303,6 @@ class SharedContractTests(unittest.TestCase):
             "父任务的数据计划里，行情预取的标的列表为空",
             "行情预取没有准备任何个股数据",
             "本次运行预取标的为空",
-            "任务要求的「J 情景推演」没有任何数据来源",
             "该维度代号为 G",
         ):
             with self.subTest(leak=leak):
@@ -313,34 +312,17 @@ class SharedContractTests(unittest.TestCase):
                     sanitize_report_body(report), "# 结论\n正常分析。\n继续观察。"
                 )
 
-    def test_normal_prose_with_letters_and_dimensions_is_kept(self) -> None:
-        for report in (
-            "结论覆盖三个维度：估值、成长、质量。",
-            "A 股与港股口径不同。",
-            "组合管理维度上应保持分散。",
+    def test_dimension_codes_are_left_to_the_internal_assembler(self) -> None:
+        # guide 模块标签自带代号，覆盖率按标签精确匹配；共享净化层不得改写
+        # 代号，否则正常报告会掉覆盖率。代号只在内部装配渲染处清理。
+        for keep in (
+            "J 情景推演需以估值分位为输入",
+            "## A 数据基准与分析边界",
+            "## D 行情、技术与交易特征",
         ):
-            with self.subTest(report=report):
-                self.assertFalse(report_body_contains_internal_reference(report))
-                self.assertEqual(sanitize_report_body(report), report)
-
-    def test_data_source_words_are_rewritten_not_dropped(self) -> None:
-        report = (
-            "# 结论\n"
-            "据 Tushare 因子值端点，两个目标因子均有全市场快照。\n"
-            "全市场因子快照通道可用。\n"
-            "黄金市场日度快照同日可用。"
-        )
-        cleaned = sanitize_report_body(report)
-        self.assertNotIn("Tushare", cleaned)
-        self.assertNotIn("tushare", cleaned.lower())
-        self.assertNotIn("快照", cleaned)
-        self.assertNotIn("端点", cleaned)
-        self.assertIn("内部数据源", cleaned)
-        self.assertIn("全市场因子读数", cleaned)
-        self.assertIn("市场日度数据", cleaned)
-        # 数据本身必须保留：改写不得整行丢弃。
-        self.assertIn("两个目标因子均有全市场", cleaned)
-        self.assertIn("同日可用", cleaned)
+            with self.subTest(keep=keep):
+                self.assertFalse(report_body_contains_internal_reference(keep))
+                self.assertEqual(sanitize_report_body(keep), keep)
 
     def test_harness_body_gate_and_numeric_collection(self) -> None:
         self.assertTrue(

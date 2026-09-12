@@ -36,11 +36,13 @@ from .automation_public_text import (
     business_text,
     prepare_public_artifact_text,
     public_artifact_has_body,
+    strip_dimension_code,
 )
 from .orchestration_core import (
     TokenBudget,
     UsageAccumulator,
     report_body_contains_internal_reference,
+    sanitize_report_body,
 )
 from .orchestration_core import (
     normalize_string_list as _string_list,
@@ -667,7 +669,7 @@ def _required_dimension_answers(
     )
     disk_answers = dict(trusted_answers or {})
     for dimension in required:
-        label = business_text(dimension, "相关分析")
+        label = business_text(strip_dimension_code(dimension), "相关分析")
         matched: Mapping[str, Any] | None = None
         covered = False
         for result in ranked:
@@ -1323,7 +1325,7 @@ async def force_finalize(
 
     def finish(report: str, method: str, errors: list[str]) -> dict:
         return {
-            "report": report,
+            "report": sanitize_report_body(report),
             "method": method,
             "errors": errors,
             "supplement_tools": supplement_tools,

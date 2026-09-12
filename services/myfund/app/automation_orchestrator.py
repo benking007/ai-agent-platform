@@ -1136,7 +1136,42 @@ def _child_tools_for_assignment(
                 "ifund_detail",
                 "ifund_nav",
                 "ifund_holdings",
+                # 「持仓」既可能指基金持仓，也可能指用户自己在持仓页录入的
+                # 股票。两条都挂上，交给 assignment 自己选，避免再出现
+                # 「无标的可查」式的误判。
+                "myfunds_list",
+                "myfunds_summary",
+                "myfunds_quotes",
             ),
+        ),
+        (
+            (
+                "我的持仓",
+                "我持仓",
+                "我持有",
+                "持仓页",
+                "我的组合",
+                "我的仓位",
+                "自选组合",
+                "portfolio",
+                "my holdings",
+            ),
+            ("myfunds_list", "myfunds_summary", "myfunds_quotes"),
+        ),
+        (
+            (
+                "因子",
+                "分位",
+                "分位数",
+                "百分位",
+                "排序",
+                "排名",
+                "筛股",
+                "选股",
+                "factor",
+                "percentile",
+            ),
+            ("factor_insight", "factor_screen"),
         ),
         (
             ("公开网络", "网页", "海外", "web"),
