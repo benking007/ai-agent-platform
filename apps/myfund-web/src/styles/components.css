@@ -2529,11 +2529,6 @@ html:has(.home-hero) body {
   padding-bottom: 32px;   /* slogan 已回文档流，不需要 96px 预留带 */
 }
 
-.app-main:has(.home-hero) .home-slogan {
-  position: static;
-  margin: 24px 0 0;
-}
-
 .home-hero {
   text-align: center;
   padding: 44px 0 8px;
@@ -2548,20 +2543,6 @@ html:has(.home-hero) body {
   letter-spacing: -0.4px;
   color: var(--text-strong);
   margin-bottom: 22px;
-}
-
-.home-slogan {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 40px;
-  margin: 0;
-  text-align: center;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.5;
-  color: #9ca3af;
-  pointer-events: none;
 }
 
 .home-sub {
@@ -3385,8 +3366,6 @@ html:has(.home-hero) body {
     padding: 20px 16px 32px;
   }
   .app-main:has(.home-hero) { padding-bottom: 32px; }  /* 覆盖上面的 96px，回落到原移动端间距 */
-  .app-main:has(.home-hero) .home-slogan,
-  .home-slogan { position: static; margin: 24px 0 0; padding: 0; }
   .hero-title {
     font-size: 24px;
   }

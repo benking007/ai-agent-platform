@@ -385,9 +385,6 @@ export default function NewTask() {
           )}
         </div>
       )}
-      {!inConversation && (
-        <p className="home-slogan">{t('common.slogan')}</p>
-      )}
     </AppShell>
   );
 }
