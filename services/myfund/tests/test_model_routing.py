@@ -54,6 +54,7 @@ class AskModelResolveTest(unittest.TestCase):
             "R1｜自选范围解析",
             "R3｜持仓不等于自选",
             "R4｜扫描筛选范围",
+            "R7｜决策类问题给条件化方案",
         ):
             self.assertIn(marker, hard_rules)
             self.assertIn(marker, runtime_prompt)
@@ -61,6 +62,32 @@ class AskModelResolveTest(unittest.TestCase):
         for retired_marker in ("R7｜不支持时坦白", "R8｜给出替代问法"):
             self.assertNotIn(retired_marker, hard_rules)
             self.assertNotIn(retired_marker, runtime_prompt)
+
+    def test_hard_rules_require_conditional_action_and_ban_internal_jargon(self):
+        hard_rules = load_hard_rules()
+        runtime_prompt = resolve_system_prompt("invest")
+
+        for marker in (
+            "条件化的可执行方案",
+            "不得以「未掌握投资期限/资金用途/风险承受度」为由只给分析框架",
+            "不得用免责声明替代动作输出",
+        ):
+            self.assertIn(marker, hard_rules)
+            self.assertIn(marker, runtime_prompt)
+
+        self.assertIn("对外表达禁令", hard_rules)
+        self.assertIn("禁止在正文出现以下内部机制词汇", hard_rules)
+        for jargon in ("策略组合快照", "注入范围", "记忆里记有"):
+            self.assertIn(jargon, hard_rules)
+
+        for marker in (
+            "小标题必须说人话",
+            "禁止自造抽象名词当标题",
+            "定价锚",
+            "内部对冲",
+        ):
+            self.assertIn(marker, hard_rules)
+            self.assertIn(marker, runtime_prompt)
 
     def test_hard_rules_missing_or_empty_degrades_to_empty(self):
         with tempfile.TemporaryDirectory(prefix="hard-rules-missing-") as temp_dir:

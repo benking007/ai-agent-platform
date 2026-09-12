@@ -158,6 +158,30 @@ class GuidesFilesApiTests(unittest.TestCase):
         self.assertIn("指南", invalid.json()["detail"])
 
 
+class GuideBoundaryWordingTests(unittest.TestCase):
+    def test_fund_and_stock_guides_require_conditional_instructions(self):
+        fund = (ROOT / "FUND_ANALYSIS_GUIDE.md").read_text(encoding="utf-8")
+        stock = (ROOT / "STOCK_ANALYSIS_GUIDE.md").read_text(encoding="utf-8")
+        for text in (fund, stock):
+            self.assertIn("条件化的方向、触发条件与失效边界", text)
+            self.assertIn("不得只给框架", text)
+            self.assertNotIn("不给个性化申购、赎回或仓位指令", text)
+        self.assertNotIn("不直接给出个性化买卖或仓位指令", stock)
+
+    def test_analysis_guides_require_plain_language_headings(self):
+        for filename in (
+            "FUND_ANALYSIS_GUIDE.md",
+            "STOCK_ANALYSIS_GUIDE.md",
+            "GOLD_ANALYSIS_GUIDE.md",
+            "BOND_ANALYSIS_GUIDE.md",
+            "MACRO_ANALYSIS_GUIDE.md",
+        ):
+            text = (ROOT / filename).read_text(encoding="utf-8")
+            with self.subTest(filename=filename):
+                self.assertIn("面向用户的小标题与清单先说人话", text)
+                self.assertIn("术语首次出现时用一句白话解释", text)
+
+
 class GuidePathWhitelistTests(unittest.TestCase):
     def test_root_file_and_nested_skills_file_are_allowed(self):
         root = resolve_guide_path("GOLD_ANALYSIS_GUIDE.md")
