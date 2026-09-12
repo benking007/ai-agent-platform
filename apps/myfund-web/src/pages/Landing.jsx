@@ -9,13 +9,61 @@ import '../styles/landing.css';
 
 function SendArrowIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path
         d="M8 12.5V3.5M8 3.5L3.5 8M8 3.5L12.5 8"
         stroke="currentColor"
         strokeWidth="1.8"
         strokeLinecap="round"
         strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function ChatBubbleIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M6.8 18.2 4.5 19.8V7.4A2.4 2.4 0 0 1 6.9 5h10.2A2.4 2.4 0 0 1 19.5 7.4v7.3a2.4 2.4 0 0 1-2.4 2.4H6.8Z"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M8.4 10h7.2M8.4 13.1h4.4"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function ConsoleIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect
+        x="3.6"
+        y="4.6"
+        width="16.8"
+        height="14.8"
+        rx="2.2"
+        stroke="currentColor"
+        strokeWidth="1.7"
+      />
+      <path
+        d="M7.2 9.4 9.7 11.8 7.2 14.2"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M12.1 14.3H16.6"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
       />
     </svg>
   );
@@ -94,7 +142,9 @@ export default function Landing() {
       <header className="landing-top">
         <div className="landing-brand">
           <LogoMark className="landing-logo-mark" />
-          <span className="landing-brand-name">{t('common.appName')}</span>
+          <span className="landing-brand-text">
+            myfund<sup className="logo-domain">.work</sup>
+          </span>
         </div>
         <div className="landing-top-actions">
           <GroupPopover t={t} />
@@ -143,9 +193,11 @@ export default function Landing() {
         </form>
         <div className="landing-ctas">
           <button type="button" className="landing-cta landing-cta-primary" onClick={goLogin}>
+            <ChatBubbleIcon />
             {t('landing.chatCta')}
           </button>
           <button type="button" className="landing-cta landing-cta-secondary" onClick={goLogin}>
+            <ConsoleIcon />
             {t('landing.consoleCta')}
           </button>
         </div>
