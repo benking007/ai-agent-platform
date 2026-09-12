@@ -1,6 +1,6 @@
 /**
- * 落地页「游荡钱币」背景：纯 canvas 2D，零依赖。
- * 金币分三层缓慢漂移，指针（含触摸）作径向斥力并短暂加快翻面；低对比、不拦截交互。
+ * 落地页「游荡方孔圆钱」背景：纯 canvas 2D，零依赖。
+ * 三层古钱缓慢漂移，指针（含触摸）作径向斥力并短暂加快翻面；低对比、不拦截交互。
  * 可调参数集中在文件顶部常量。暖金一键关闭：把 GOLD_TINT 设为 false（或 GOLD_TINT_MIX = 0）。
  */
 import { useEffect, useRef } from 'react';
@@ -26,34 +26,58 @@ const SPIN_DECAY = 0.94;
 /** 翻面横向缩放下限，避免完全侧立看不见 */
 const FLIP_MIN = 0.14;
 
-/** 浅色 / 深色主题描边 alpha；填充约为描边一半 */
-const LINE_ALPHA_LIGHT = 0.14;
-const LINE_ALPHA_DARK = 0.18;
-const FILL_ALPHA_RATIO = 0.5;
+/** 墨色线稿描边 alpha（仅 GOLD_TINT 关闭时使用） */
+const LINE_ALPHA_LIGHT = 0.22;
+const LINE_ALPHA_DARK = 0.28;
 const LINE_WIDTH = 1.15;
 const LINE_WIDTH_MOBILE = 1.05;
 /** reduced-motion 静态帧可见度倍率（不要几乎看不见） */
 const STATIC_ALPHA_SCALE = 1.2;
 
-/** 暖金开关：false 或 GOLD_TINT_MIX = 0 即纯墨色线稿 */
+/**
+ * 暖金开关：false 或 GOLD_TINT_MIX = 0 即纯墨色线稿。
+ * MIX > 0 时走金色三阶（不再把主题墨色按比例混进去，素雅靠总透明度）。
+ */
 const GOLD_TINT = true;
 const GOLD_TINT_MIX = 0.32;
-/** hsl(42, 55%, 55%) */
-const GOLD_RGB = { r: 203, g: 165, b: 77 };
+/** 亮金高光 / 主金 / 深金阴影 */
+const GOLD_HIGHLIGHT = { r: 232, g: 201, b: 112 };
+const GOLD_MID = { r: 203, g: 165, b: 77 };
+const GOLD_SHADOW = { r: 138, g: 96, b: 38 };
+/** 金色古钱总透明度：浅色 / 深色 */
+const COIN_ALPHA_LIGHT = 0.36;
+const COIN_ALPHA_DARK = 0.44;
 
-/** 视口面积 → 金币数：桌面约 40–80、移动约 20–40 */
-const DESKTOP_AREA_DIV = 22000;
-const DESKTOP_COUNT_MIN = 40;
-const DESKTOP_COUNT_MAX = 80;
-const MOBILE_AREA_DIV = 16000;
-const MOBILE_COUNT_MIN = 20;
-const MOBILE_COUNT_MAX = 40;
+/** 孔周四字：上下右左 = 八方來財（字正立，不随 Z 轴转） */
+const CASH_CHARS = { top: '八', bottom: '方', right: '來', left: '財' };
+const CHAR_FONT_STACK = "'Songti SC','STSong','SimSun','Noto Serif CJK SC','Noto Serif SC',serif";
+/** 字号 = 币径 × 该系数 */
+const CHAR_SIZE_RATIO = 0.22;
+/** 小于该基准半径（CSS px）的币不画字 */
+const CHARS_MIN_RADIUS = 15;
+/** 四字中心到币心的距离 / 半径 */
+const CHAR_ORBIT_RATIO = 0.54;
+
+/** 方孔半宽 / 半径（孔径 = 币径 1/5） */
+const HOLE_HALF_RATIO = 0.2;
+/** 外缘内圈（双层币缘的内侧） */
+const INNER_RIM_RATIO = 0.91;
+/** 方孔外框相对孔径的外扩 */
+const HOLE_FRAME_PAD = 0.038;
+
+/** 视口面积 → 古钱数：桌面约 12–26、移动约 6–14 */
+const DESKTOP_AREA_DIV = 90000;
+const DESKTOP_COUNT_MIN = 12;
+const DESKTOP_COUNT_MAX = 26;
+const MOBILE_AREA_DIV = 36000;
+const MOBILE_COUNT_MIN = 6;
+const MOBILE_COUNT_MAX = 14;
 
 /** 三层深度：远小淡慢 → 近大实快（radius 为 CSS px） */
 const LAYERS = [
-  { radius: 9.5, alpha: 0.52, speed: 0.52, spin: 0.62 },
-  { radius: 13, alpha: 0.78, speed: 0.78, spin: 0.88 },
-  { radius: 16.5, alpha: 1, speed: 1, spin: 1.12 },
+  { radius: 16, alpha: 0.52, speed: 0.52, spin: 0.62 },
+  { radius: 24, alpha: 0.78, speed: 0.78, spin: 0.88 },
+  { radius: 34, alpha: 1, speed: 1, spin: 1.12 },
 ];
 
 function clamp(n, min, max) {
@@ -66,6 +90,10 @@ function prefersReducedMotion() {
 
 function isMobileView() {
   return window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 768;
+}
+
+function goldEnabled() {
+  return GOLD_TINT && GOLD_TINT_MIX > 0;
 }
 
 function coinBudget(cssW, cssH) {
@@ -96,25 +124,31 @@ function parseCssColor(value) {
   return { r: 20, g: 20, b: 20 };
 }
 
-function readThemeInk(el) {
+function rgba(c, a) {
+  return `rgba(${c.r},${c.g},${c.b},${a})`;
+}
+
+function readThemePalette(el) {
   const styles = getComputedStyle(el || document.documentElement);
   const main = parseCssColor(styles.getPropertyValue('--text-main'));
   const sub = parseCssColor(styles.getPropertyValue('--text-sub'));
   const dark = document.documentElement.getAttribute('data-theme') === 'dark';
-  let r = Math.round(main.r * 0.58 + sub.r * 0.42);
-  let g = Math.round(main.g * 0.58 + sub.g * 0.42);
-  let b = Math.round(main.b * 0.58 + sub.b * 0.42);
-  if (GOLD_TINT && GOLD_TINT_MIX > 0) {
-    const mix = clamp(GOLD_TINT_MIX, 0, 1);
-    r = Math.round(r * (1 - mix) + GOLD_RGB.r * mix);
-    g = Math.round(g * (1 - mix) + GOLD_RGB.g * mix);
-    b = Math.round(b * (1 - mix) + GOLD_RGB.b * mix);
-  }
+  const ink = {
+    r: Math.round(main.r * 0.58 + sub.r * 0.42),
+    g: Math.round(main.g * 0.58 + sub.g * 0.42),
+    b: Math.round(main.b * 0.58 + sub.b * 0.42),
+  };
+  const goldOn = goldEnabled();
   return {
-    r,
-    g,
-    b,
-    alpha: dark ? LINE_ALPHA_DARK : LINE_ALPHA_LIGHT,
+    goldOn,
+    dark,
+    ink,
+    highlight: goldOn ? GOLD_HIGHLIGHT : ink,
+    mid: goldOn ? GOLD_MID : ink,
+    shadow: goldOn ? GOLD_SHADOW : ink,
+    alpha: goldOn
+      ? (dark ? COIN_ALPHA_DARK : COIN_ALPHA_LIGHT)
+      : (dark ? LINE_ALPHA_DARK : LINE_ALPHA_LIGHT),
   };
 }
 
@@ -160,68 +194,146 @@ function wrapCoin(coin, cssW, cssH) {
   else if (coin.y > cssH + pad) coin.y = -pad;
 }
 
-/** 矢量「¥」：两斜笔 + 竖干 + 两横，不依赖字体 */
-function strokeYen(ctx, r) {
-  const s = r * 0.42;
-  ctx.beginPath();
-  ctx.moveTo(-s * 0.72, -s * 0.78);
-  ctx.lineTo(0, s * 0.08);
-  ctx.moveTo(s * 0.72, -s * 0.78);
-  ctx.lineTo(0, s * 0.08);
-  ctx.moveTo(0, s * 0.08);
-  ctx.lineTo(0, s * 0.82);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(-s * 0.42, s * 0.02);
-  ctx.lineTo(s * 0.42, s * 0.02);
-  ctx.moveTo(-s * 0.36, s * 0.28);
-  ctx.lineTo(s * 0.36, s * 0.28);
-  ctx.stroke();
+function layerBucket(radius) {
+  let best = LAYERS[0].radius;
+  let bestD = Math.abs(radius - best);
+  for (let i = 1; i < LAYERS.length; i += 1) {
+    const d = Math.abs(radius - LAYERS[i].radius);
+    if (d < bestD) {
+      best = LAYERS[i].radius;
+      bestD = d;
+    }
+  }
+  return best;
 }
 
-function drawCoin(ctx, coin, ink, lineW, alphaScale) {
+/** 币体（圆钱 + 方孔透底 + 双层币缘）。不画字，便于主体翻面时字另层正立。 */
+function drawCashBody(ctx, r, palette, lineW) {
+  const hole = r * HOLE_HALF_RATIO;
+  const { highlight, mid, shadow, goldOn, ink } = palette;
+
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (goldOn) {
+    const grd = ctx.createRadialGradient(-r * 0.28, -r * 0.34, r * 0.06, r * 0.14, r * 0.2, r);
+    grd.addColorStop(0, rgba(highlight, 0.95));
+    grd.addColorStop(0.42, rgba(mid, 0.78));
+    grd.addColorStop(1, rgba(shadow, 0.9));
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.rect(-hole, -hole, hole * 2, hole * 2);
+    ctx.fillStyle = grd;
+    ctx.fill('evenodd');
+
+    ctx.strokeStyle = rgba(highlight, 1);
+    ctx.lineWidth = Math.max(lineW, r * 0.055);
+    ctx.beginPath();
+    ctx.arc(0, 0, r - ctx.lineWidth * 0.28, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = rgba(mid, 0.88);
+    ctx.lineWidth = Math.max(0.7, r * 0.02);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * INNER_RIM_RATIO, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const pad = r * HOLE_FRAME_PAD;
+    ctx.strokeStyle = rgba(highlight, 0.92);
+    ctx.lineWidth = Math.max(0.75, r * 0.028);
+    ctx.strokeRect(-hole - pad, -hole - pad, (hole + pad) * 2, (hole + pad) * 2);
+    return;
+  }
+
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.closePath();
+  ctx.rect(-hole, -hole, hole * 2, hole * 2);
+  ctx.fillStyle = rgba(ink, 0.16);
+  ctx.fill('evenodd');
+
+  ctx.strokeStyle = rgba(ink, 1);
+  ctx.lineWidth = Math.max(lineW * 0.9, r * 0.045);
+  ctx.beginPath();
+  ctx.arc(0, 0, r - ctx.lineWidth * 0.3, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.lineWidth = Math.max(0.65, r * 0.02);
+  ctx.beginPath();
+  ctx.arc(0, 0, r * INNER_RIM_RATIO, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const pad = r * HOLE_FRAME_PAD;
+  ctx.strokeRect(-hole - pad, -hole - pad, (hole + pad) * 2, (hole + pad) * 2);
+}
+
+function drawCashChars(ctx, r, palette, layerAlpha) {
+  const fontSize = r * 2 * CHAR_SIZE_RATIO;
+  const orbit = r * CHAR_ORBIT_RATIO;
+  const a = Math.min(1, palette.alpha * layerAlpha * 1.2);
+  const fill = palette.goldOn
+    ? rgba(palette.shadow, a)
+    : rgba(palette.ink, a);
+
+  ctx.font = `${Math.max(8, fontSize)}px ${CHAR_FONT_STACK}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = fill;
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(0.35, fontSize * 0.035);
+  ctx.strokeStyle = palette.goldOn
+    ? rgba(palette.mid, a * 0.35)
+    : rgba(palette.ink, a * 0.28);
+
+  const glyphs = [
+    [CASH_CHARS.top, 0, -orbit],
+    [CASH_CHARS.bottom, 0, orbit],
+    [CASH_CHARS.left, -orbit, 0],
+    [CASH_CHARS.right, orbit, 0],
+  ];
+  for (let i = 0; i < glyphs.length; i += 1) {
+    const [ch, x, y] = glyphs[i];
+    ctx.strokeText(ch, x, y);
+    ctx.fillText(ch, x, y);
+  }
+}
+
+function buildSprite(radius, palette, lineW) {
+  const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
+  const pad = 3;
+  const css = (radius + pad) * 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(css * dpr);
+  canvas.height = Math.ceil(css * dpr);
+  const cctx = canvas.getContext('2d');
+  cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cctx.translate(radius + pad, radius + pad);
+  drawCashBody(cctx, radius, palette, lineW);
+  return { canvas, pad, radius };
+}
+
+function drawCoin(ctx, coin, palette, alphaScale, getSprite) {
   const flip = Math.cos(coin.angle);
   const sx = Math.max(FLIP_MIN, Math.abs(flip));
   const r = coin.radius;
-  const a = ink.alpha * coin.alpha * alphaScale;
+  const spr = getSprite(r);
+  const dest = (spr.radius + spr.pad) * 2 * (r / spr.radius);
 
   ctx.save();
   ctx.translate(coin.x, coin.y);
   ctx.scale(sx, 1);
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = lineW / sx;
-
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.fillStyle = `rgba(${ink.r},${ink.g},${ink.b},${a * FILL_ALPHA_RATIO})`;
-  ctx.fill();
-  ctx.strokeStyle = `rgba(${ink.r},${ink.g},${ink.b},${a})`;
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(0, 0, r * 0.76, 0, Math.PI * 2);
-  ctx.stroke();
-
-  const tickIn = r * 0.8;
-  const tickOut = r * 0.93;
-  ctx.beginPath();
-  ctx.moveTo(0, -tickOut);
-  ctx.lineTo(0, -tickIn);
-  ctx.moveTo(0, tickIn);
-  ctx.lineTo(0, tickOut);
-  ctx.stroke();
-
-  if (flip >= 0) {
-    strokeYen(ctx, r);
-  } else {
-    ctx.beginPath();
-    ctx.moveTo(-r * 0.16, 0);
-    ctx.lineTo(r * 0.16, 0);
-    ctx.stroke();
-  }
-
+  ctx.globalAlpha = palette.alpha * coin.alpha * alphaScale;
+  ctx.drawImage(spr.canvas, -dest / 2, -dest / 2, dest, dest);
   ctx.restore();
+
+  if (flip >= 0 && r >= CHARS_MIN_RADIUS) {
+    ctx.save();
+    ctx.translate(coin.x, coin.y);
+    ctx.scale(sx, 1);
+    drawCashChars(ctx, r, palette, coin.alpha * alphaScale);
+    ctx.restore();
+  }
 }
 
 export default function CoinBackground() {
@@ -241,18 +353,36 @@ export default function CoinBackground() {
     let cssW = 0;
     let cssH = 0;
     let coins = [];
-    let ink = readThemeInk(wrap);
+    let palette = readThemePalette(wrap);
     let lastT = 0;
     let reduced = prefersReducedMotion();
     const mouse = { x: 0, y: 0, tx: 0, ty: 0, active: false };
+    const sprites = new Map();
+
+    function lineWidthNow() {
+      return isMobileView() ? LINE_WIDTH_MOBILE : LINE_WIDTH;
+    }
+
+    function resetSprites() {
+      sprites.clear();
+    }
+
+    function getSprite(radius) {
+      const bucket = layerBucket(radius);
+      let spr = sprites.get(bucket);
+      if (!spr) {
+        spr = buildSprite(bucket, palette, lineWidthNow());
+        sprites.set(bucket, spr);
+      }
+      return spr;
+    }
 
     function paintFrame(alphaScale) {
       const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cssW, cssH);
-      const lineW = isMobileView() ? LINE_WIDTH_MOBILE : LINE_WIDTH;
       for (let i = 0; i < coins.length; i += 1) {
-        drawCoin(ctx, coins[i], ink, lineW, alphaScale);
+        drawCoin(ctx, coins[i], palette, alphaScale, getSprite);
       }
     }
 
@@ -272,7 +402,8 @@ export default function CoinBackground() {
       canvas.style.width = `${nextW}px`;
       canvas.style.height = `${nextH}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ink = readThemeInk(wrap);
+      palette = readThemePalette(wrap);
+      resetSprites();
       coins = spawnAll(nextW, nextH, coinBudget(nextW, nextH));
       if (reduced) drawStatic();
     }
@@ -362,7 +493,8 @@ export default function CoinBackground() {
     }
 
     function onTheme() {
-      ink = readThemeInk(wrap);
+      palette = readThemePalette(wrap);
+      resetSprites();
       if (reduced) drawStatic();
     }
 
@@ -413,6 +545,7 @@ export default function CoinBackground() {
     return () => {
       disposed = true;
       stopLoop();
+      resetSprites();
       ro.disconnect();
       themeObs.disconnect();
       unlistenMq(motionMq, onMotionChange);
