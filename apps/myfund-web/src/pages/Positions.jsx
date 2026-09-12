@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AppShell from '../components/AppShell.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import { typeBadge } from '../components/AddSymbolModal.jsx';
@@ -1085,7 +1085,7 @@ function HoldingFormModal({ open, mode, holding, quote, initialAssetType = 'stoc
   );
 }
 
-export default function Positions() {
+export default function Positions({ embedded = false }) {
   const { t, language } = useTranslation();
   const [activeTab, setActiveTab] = useState('stock');
   const [holdings, setHoldings] = useState([]);
@@ -1334,15 +1334,19 @@ export default function Positions() {
       ? { title: t('positions.emptyGoldTitle'), hint: t('positions.emptyGoldHint') }
       : { title: t('positions.emptyTitle'), hint: t('positions.emptyHint') };
 
+  const Wrapper = embedded ? Fragment : AppShell;
+
   return (
-    <AppShell>
-      <div className="positions-page page-wrap">
-        <div className="dashboard-header">
-          <div>
-            <h1 className="page-title">{t('positions.title')}</h1>
-            <p className="page-sub">{t('positions.subtitle')}</p>
+    <Wrapper>
+      <div className={`positions-page${embedded ? '' : ' page-wrap'}`}>
+        {!embedded && (
+          <div className="dashboard-header">
+            <div>
+              <h1 className="page-title">{t('positions.title')}</h1>
+              <p className="page-sub">{t('positions.subtitle')}</p>
+            </div>
           </div>
-        </div>
+        )}
 
         {error && <div className="auth-error">{error}</div>}
 
@@ -1947,6 +1951,6 @@ export default function Positions() {
           }}
         />
       </div>
-    </AppShell>
+    </Wrapper>
   );
 }

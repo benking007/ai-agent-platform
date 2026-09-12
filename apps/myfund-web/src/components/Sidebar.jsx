@@ -37,15 +37,6 @@ function IconList() {
   );
 }
 
-function IconPositions() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-      <path d="M2.5 5.2h11v7.3h-11z" strokeLinejoin="round" />
-      <path d="M5.5 5.2V3.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3v1.4M2.5 8.2h11" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 function IconClock() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
@@ -69,17 +60,6 @@ function IconLibrary() {
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
       <rect x="2.5" y="2.5" width="11" height="11" rx="1.4" />
       <path d="M5 6h6M5 8.5h6M5 11h3.5" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function IconGraph() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-      <circle cx="3.5" cy="8" r="1.7" />
-      <circle cx="11.8" cy="3.5" r="1.7" />
-      <circle cx="11.8" cy="12.5" r="1.7" />
-      <path d="M5 7.2l5.2-2.8M5 8.8l5.2 2.8" strokeLinecap="round" />
     </svg>
   );
 }
@@ -155,10 +135,8 @@ function IconMore() {
 const NAV_ITEMS = [
   { to: '/', labelKey: 'nav.newTask', icon: <IconPen />, end: true, section: 'business' },
   { to: '/watchlist', labelKey: 'nav.watchlist', icon: <IconList />, section: 'business' },
-  { to: '/positions', labelKey: 'nav.positions', icon: <IconPositions />, section: 'business' },
   { to: '/automations', labelKey: 'nav.automations', icon: <IconClock />, section: 'business' },
   { to: '/artifacts', labelKey: 'nav.artifacts', icon: <IconLibrary />, section: 'business' },
-  { to: '/knowledge-graph', labelKey: 'nav.knowledgeGraph', icon: <IconGraph />, section: 'business' },
   { to: '/templates', labelKey: 'nav.templates', icon: <IconLibrary />, adminOnly: true, section: 'admin' },
   { to: '/admin/automations', labelKey: 'nav.automationAdmin', icon: <IconClock />, adminOnly: true, section: 'admin' },
   { to: '/admin/harness', labelKey: 'nav.harnessConfig', icon: <IconCpu />, adminOnly: true, section: 'admin' },

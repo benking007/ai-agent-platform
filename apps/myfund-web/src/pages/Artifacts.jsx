@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -47,6 +47,8 @@ import {
 import { useTranslation } from '../lib/i18n.js';
 import '../styles/artifacts.css';
 import '../styles/automations.css';
+
+const KnowledgeGraph = lazy(() => import('./KnowledgeGraph.jsx'));
 
 function readArtifactsRunIdQuery(search) {
   const raw = String(search || '');
@@ -325,6 +327,7 @@ function useMobileArtifacts() {
 
 export default function Artifacts() {
   const { t } = useTranslation();
+  const [pageTab, setPageTab] = useState('documents');
   const location = useLocation();
   const navigate = useNavigate();
   const pendingPathRef = useRef(readArtifactsPathQuery(location.search));
@@ -493,25 +496,7 @@ export default function Artifacts() {
   }, []);
 
   const crumbs = useMemo(() => artifactCrumbs(selected?.path), [selected]);
-
-  const goCrumb = (path) => {
-    if (!path) {
-      setSelected(null);
-      setRead(null);
-      return;
-    }
-    const node = resolveArtifactPath(tree.children, path);
-    if (node) {
-      const nextTab = selectKindTab({
-        tab: artifactKindOf(node),
-        selected: node,
-        persist: true,
-        storage: window.localStorage,
-      });
-      setKindTab(nextTab.tab);
-      pick(node);
-    }
-  };
+  const crumbTrail = crumbs.length > 0 ? crumbs.map((c) => c.label).join(' / ') : '';
 
   const switchKindTab = (tab) => {
     const next = selectKindTab({
@@ -602,10 +587,10 @@ export default function Artifacts() {
 
   return (
     <AppShell>
-      <div className="art-page page-wrap">
+      <div className={`art-page page-wrap${pageTab === 'knowledge' ? ' is-knowledge' : ''}`}>
         <div className="art-header">
           <div className="art-header-lead">
-            {mobile && collapsed && (
+            {pageTab === 'documents' && mobile && collapsed && (
               <button
                 type="button"
                 className="art-icon-btn"
@@ -616,26 +601,53 @@ export default function Artifacts() {
               </button>
             )}
             <div>
-              <h1 className="page-title">{t('artifacts.title')}</h1>
-              {crumbs.length > 0 ? (
-                <nav className="art-crumb" aria-label={t('artifacts.path')}>
-                  {crumbs.map((c, i) => (
-                    <span key={`${c.path}-${i}`}>
-                      {i > 0 && <span className="art-crumb-sep">/</span>}
-                      <button type="button" onClick={() => goCrumb(c.path)}>
-                        {c.label}
-                      </button>
-                    </span>
-                  ))}
-                </nav>
-              ) : null}
+              <h1 className="page-title">
+                {t(pageTab === 'knowledge' ? 'knowledgeGraph.title' : 'artifacts.title')}
+              </h1>
+              <p className="page-sub" title={crumbTrail || undefined}>{t('artifacts.subtitle')}</p>
             </div>
           </div>
-          <button type="button" className="art-refresh" onClick={loadTree} disabled={loading}>
+          {pageTab === 'documents' && <button type="button" className="art-refresh" onClick={loadTree} disabled={loading}>
             {t('artifacts.refresh')}
-          </button>
+          </button>}
         </div>
 
+        <div className="art-page-tabs" role="tablist" aria-label={t('artifacts.title')}>
+          {[
+            ['documents', 'artifacts.tabDocuments'],
+            ['knowledge', 'knowledgeGraph.title'],
+          ].map(([tab, labelKey]) => (
+            <button
+              key={tab}
+              id={`art-page-tab-${tab}`}
+              type="button"
+              role="tab"
+              aria-selected={pageTab === tab}
+              aria-controls="art-page-panel"
+              tabIndex={pageTab === tab ? 0 : -1}
+              className={`art-kind-tab${pageTab === tab ? ' is-on' : ''}`}
+              onClick={() => setPageTab(tab)}
+              onKeyDown={(event) => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                event.preventDefault();
+                const next = event.key === 'Home' ? 'documents'
+                  : event.key === 'End' ? 'knowledge'
+                    : tab === 'documents' ? 'knowledge' : 'documents';
+                setPageTab(next);
+                document.getElementById(`art-page-tab-${next}`)?.focus();
+              }}
+            >
+              {t(labelKey)}
+            </button>
+          ))}
+        </div>
+
+        <div id="art-page-panel" className="art-page-panel" role="tabpanel" aria-labelledby={`art-page-tab-${pageTab}`}>
+        {pageTab === 'knowledge' ? (
+          <Suspense fallback={<div role="status">{t('common.loading')}</div>}>
+            <KnowledgeGraph embedded />
+          </Suspense>
+        ) : <>
         {error && <div className="art-error">{error}</div>}
 
         <div
@@ -835,6 +847,8 @@ export default function Artifacts() {
           </section>
         </div>
         {toast && <div className="auto-toast">{toast}</div>}
+        </>}
+        </div>
       </div>
     </AppShell>
   );

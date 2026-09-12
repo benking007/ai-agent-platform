@@ -249,7 +249,7 @@ function DetailPanel({
   );
 }
 
-export default function KnowledgeGraph() {
+export default function KnowledgeGraph({ embedded = false }) {
   const { t, language } = useTranslation();
   const [entityType, setEntityType] = useState('');
   const [productQuery, setProductQuery] = useState('');
@@ -457,14 +457,14 @@ export default function KnowledgeGraph() {
   const searchHasNoMatches = hasQuery && hasSourceGraph && !hasGraph;
   const visibleError = graphError || statsError || actionError;
 
-  return (
-    <AppShell mainClassName="app-main-knowledge">
-      <div className="kg-page page-wrap">
-        <header className="kg-header">
-          <div className="kg-header-copy">
+  const Header = embedded ? 'div' : 'header';
+  const content = (
+      <div className={embedded ? 'kg-page kg-page-embedded' : 'kg-page page-wrap'}>
+        <Header className={embedded ? 'kg-toolbar' : 'kg-header'}>
+          {!embedded && <div className="kg-header-copy">
             <h1 className="page-title">{t('knowledgeGraph.title')}</h1>
             <p className="page-sub">{t('knowledgeGraph.subtitle')}</p>
-          </div>
+          </div>}
           <div className="kg-stats" aria-label={t('knowledgeGraph.title')}>
             <div>
               <span>{t('knowledgeGraph.stats.documents')}</span>
@@ -487,7 +487,7 @@ export default function KnowledgeGraph() {
           >
             {reindexing ? t('knowledgeGraph.reindexing') : t('knowledgeGraph.reindex')}
           </button>
-        </header>
+        </Header>
 
         <div className="kg-controls card">
           <label className="kg-type-filter">
@@ -593,6 +593,8 @@ export default function KnowledgeGraph() {
           t={t}
         />
       </div>
-    </AppShell>
+  );
+  return embedded ? content : (
+    <AppShell mainClassName="app-main-knowledge">{content}</AppShell>
   );
 }

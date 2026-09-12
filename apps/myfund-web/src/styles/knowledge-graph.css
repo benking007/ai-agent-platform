@@ -23,6 +23,29 @@
   min-width: 0;
 }
 
+.kg-page-embedded {
+  height: auto;
+  flex: 1;
+}
+
+.kg-page-embedded .kg-workspace {
+  flex: 1 0 420px;
+  min-height: 420px;
+}
+
+.kg-page-embedded .kg-graph {
+  position: absolute;
+  inset: 0;
+}
+
+.kg-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
 .kg-header-copy .page-sub {
   margin-bottom: 0;
 }
@@ -496,6 +519,11 @@
 }
 
 @media (max-width: 767px) {
+  .kg-page-embedded .kg-workspace {
+    flex-basis: 55vh;
+    min-height: 55vh;
+  }
+
   .app-main-knowledge {
     height: auto;
     min-height: 100vh;

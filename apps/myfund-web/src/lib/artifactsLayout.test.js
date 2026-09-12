@@ -387,7 +387,7 @@ describe('artifact crumbs', () => {
   it('does not render leftover root crumb under the page title', () => {
     const src = readFileSync(new URL('../pages/Artifacts.jsx', import.meta.url), 'utf8');
     const css = readFileSync(new URL('../styles/artifacts.css', import.meta.url), 'utf8');
-    assert.match(src, /className="page-title">\{t\('artifacts\.title'\)\}/);
+    assert.match(src, /className="page-title">\s*\{t\(pageTab === 'knowledge' \? 'knowledgeGraph\.title' : 'artifacts\.title'\)\}/);
     assert.match(src, /artifactCrumbs\(selected\?\.path\)/);
     assert.match(src, /crumbs\.length > 0/);
     assert.match(src, /artifacts\.tabAnalysis/);

@@ -5,6 +5,7 @@ import AddSymbolModal, { typeBadge } from '../components/AddSymbolModal.jsx';
 import AutomationCreateWizard from '../components/AutomationCreateWizard.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import FundWatchlist from '../components/FundWatchlist.jsx';
+import Positions from './Positions.jsx';
 import {
   parseTemplatesList,
   marketApi,
@@ -22,6 +23,7 @@ import '../styles/watchlist.css';
 const TABS = [
   { id: 'stocks', labelKey: 'watchlist.tabStocks' },
   { id: 'funds', labelKey: 'watchlist.tabFunds' },
+  { id: 'positions', labelKey: 'watchlist.tabPositions' },
 ];
 const STOCK_TYPES = 'stock,hk,us,fund';
 const STOCK_TYPE_SET = new Set(STOCK_TYPES.split(','));
@@ -785,8 +787,8 @@ export default function Watchlist() {
       <div className="wl-page page-wrap">
         <div className="dashboard-header">
           <div>
-            <h1 className="page-title">{t('watchlist.pageTitle')}</h1>
-            <p className="page-sub">{t('watchlist.pageSubtitle')}</p>
+            <h1 className="page-title">{t(tab === 'positions' ? 'positions.title' : 'watchlist.pageTitle')}</h1>
+            <p className="page-sub">{t(tab === 'positions' ? 'positions.subtitle' : 'watchlist.pageSubtitle')}</p>
           </div>
         </div>
 
@@ -803,106 +805,110 @@ export default function Watchlist() {
           ))}
         </div>
 
-        <div className="wl-toolbar">
-          <div className="wl-pop">
-            <button
-              type="button"
-              className="wl-select-btn"
-              aria-expanded={menu?.id === 'group'}
-              onClick={(e) => {
-                e.stopPropagation();
-                setMenu(menu?.id === 'group' ? null : { id: 'group', el: e.currentTarget, align: 'left' });
-              }}
-            >
-              {activeGroup?.name || t('watchlist.defaultGroup')}
-              <ChevronIcon open={menu?.id === 'group'} />
-            </button>
-            {menu?.id === 'group' && (
-              <PortalMenu anchorEl={menu.el} align="left">
-                {groups.map((g) => (
-                  <button key={g.id} type="button" onClick={() => switchGroup(g.id)}>
-                    {g.name}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  className="wl-menu-add"
-                  onClick={() => {
-                    setMenu(null);
-                    setPrompt({ mode: 'create' });
-                  }}
-                >
-                  + {t('watchlist.newGroup')}
-                </button>
-              </PortalMenu>
-            )}
-          </div>
-
-          <div className="wl-group-side">
-            {activeGroup?.is_default && <span className="wl-badge">{t('watchlist.defaultBadge')}</span>}
-            {tab === 'stocks' && <span className="wl-count">{t('watchlist.stockCount', { count })}</span>}
-            {tab === 'funds' && <span className="wl-count">{t('watchlist.fundCount', { count: fundsCount })}</span>}
+        {tab !== 'positions' && (
+          <div className="wl-toolbar">
             <div className="wl-pop">
               <button
                 type="button"
-                className="wl-more"
-                aria-label={t('watchlist.groupMenu')}
+                className="wl-select-btn"
+                aria-expanded={menu?.id === 'group'}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setMenu(menu?.id === 'more' ? null : { id: 'more', el: e.currentTarget, align: 'right' });
+                  setMenu(menu?.id === 'group' ? null : { id: 'group', el: e.currentTarget, align: 'left' });
                 }}
               >
-                <MoreDots />
+                {activeGroup?.name || t('watchlist.defaultGroup')}
+                <ChevronIcon open={menu?.id === 'group'} />
               </button>
-              {menu?.id === 'more' && (
-                <PortalMenu anchorEl={menu.el} align="right">
+              {menu?.id === 'group' && (
+                <PortalMenu anchorEl={menu.el} align="left">
+                  {groups.map((g) => (
+                    <button key={g.id} type="button" onClick={() => switchGroup(g.id)}>
+                      {g.name}
+                    </button>
+                  ))}
                   <button
                     type="button"
+                    className="wl-menu-add"
                     onClick={() => {
                       setMenu(null);
-                      setPrompt({ mode: 'rename', initial: activeGroup?.name || '' });
+                      setPrompt({ mode: 'create' });
                     }}
                   >
-                    {t('watchlist.rename')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!!activeGroup?.is_default}
-                    onClick={() => {
-                      setMenu(null);
-                      setDefault();
-                    }}
-                  >
-                    {t('watchlist.setDefault')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenu(null);
-                      setConfirm({
-                        title: t('watchlist.deleteList'),
-                        message: t('watchlist.deleteListHint'),
-                        onConfirm: deleteGroup,
-                      });
-                    }}
-                  >
-                    {t('watchlist.deleteList')}
+                    + {t('watchlist.newGroup')}
                   </button>
                 </PortalMenu>
               )}
             </div>
-          </div>
 
-          {tab === 'stocks' ? (
-            <button className="btn-primary wl-add-btn" type="button" onClick={() => setAddOpen(true)}>
-              + {t('watchlist.addStock')}
-            </button>
-          ) : (
-            <button className="btn-primary wl-add-btn" type="button" onClick={() => setFundAddOpen(true)}>
-              + {t('watchlist.addFund')}
-            </button>
-          )}
-        </div>
+            <div className="wl-group-side">
+              {activeGroup?.is_default && <span className="wl-badge">{t('watchlist.defaultBadge')}</span>}
+              {tab === 'stocks' && <span className="wl-count">{t('watchlist.stockCount', { count })}</span>}
+              {tab === 'funds' && <span className="wl-count">{t('watchlist.fundCount', { count: fundsCount })}</span>}
+              <div className="wl-pop">
+                <button
+                  type="button"
+                  className="wl-more"
+                  aria-label={t('watchlist.groupMenu')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenu(menu?.id === 'more' ? null : { id: 'more', el: e.currentTarget, align: 'right' });
+                  }}
+                >
+                  <MoreDots />
+                </button>
+                {menu?.id === 'more' && (
+                  <PortalMenu anchorEl={menu.el} align="right">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenu(null);
+                        setPrompt({ mode: 'rename', initial: activeGroup?.name || '' });
+                      }}
+                    >
+                      {t('watchlist.rename')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!!activeGroup?.is_default}
+                      onClick={() => {
+                        setMenu(null);
+                        setDefault();
+                      }}
+                    >
+                      {t('watchlist.setDefault')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenu(null);
+                        setConfirm({
+                          title: t('watchlist.deleteList'),
+                          message: t('watchlist.deleteListHint'),
+                          onConfirm: deleteGroup,
+                        });
+                      }}
+                    >
+                      {t('watchlist.deleteList')}
+                    </button>
+                  </PortalMenu>
+                )}
+              </div>
+            </div>
+
+            {tab === 'stocks' ? (
+              <button className="btn-primary wl-add-btn" type="button" onClick={() => setAddOpen(true)}>
+                + {t('watchlist.addStock')}
+              </button>
+            ) : (
+              <button className="btn-primary wl-add-btn" type="button" onClick={() => setFundAddOpen(true)}>
+                + {t('watchlist.addFund')}
+              </button>
+            )}
+          </div>
+        )}
+
+        {tab === 'positions' && <Positions embedded />}
 
         {tab === 'funds' && (
           <FundWatchlist
@@ -1053,31 +1059,33 @@ export default function Watchlist() {
         </>
         )}
 
-        <section className="wl-auto">
-          <h2 className="wl-auto-title">
-            {tab === 'funds' ? t('watchlist.automationTitleFunds') : t('watchlist.automationTitle')}
-          </h2>
-          <div className="wl-auto-grid">
-            {visibleCards.map((card) => (
-              <button key={card.key} type="button" className="wl-auto-card" onClick={() => openWizard(card)}>
-                <div className="wl-auto-top">
-                  <span className="wl-auto-icon">
-                    <CardIcon icon={card.icon} />
-                  </span>
-                  <span className="wl-auto-go" aria-hidden="true">
-                    →
-                  </span>
-                </div>
-                <h3>{cardTitle(card, t)}</h3>
-                <p>{cardDesc(card, t)}</p>
-                <div className="wl-auto-foot">
-                  <span>{t('watchlist.defaultExecution')}</span>
-                  <span>{cardFooterLabel(card, t)}</span>
-                </div>
-              </button>
-            ))}
-          </div>
-        </section>
+        {tab !== 'positions' && (
+          <section className="wl-auto">
+            <h2 className="wl-auto-title">
+              {tab === 'funds' ? t('watchlist.automationTitleFunds') : t('watchlist.automationTitle')}
+            </h2>
+            <div className="wl-auto-grid">
+              {visibleCards.map((card) => (
+                <button key={card.key} type="button" className="wl-auto-card" onClick={() => openWizard(card)}>
+                  <div className="wl-auto-top">
+                    <span className="wl-auto-icon">
+                      <CardIcon icon={card.icon} />
+                    </span>
+                    <span className="wl-auto-go" aria-hidden="true">
+                      →
+                    </span>
+                  </div>
+                  <h3>{cardTitle(card, t)}</h3>
+                  <p>{cardDesc(card, t)}</p>
+                  <div className="wl-auto-foot">
+                    <span>{t('watchlist.defaultExecution')}</span>
+                    <span>{cardFooterLabel(card, t)}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
       </div>
 
       {tab === 'stocks' && (

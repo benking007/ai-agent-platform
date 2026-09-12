@@ -1,11 +1,12 @@
 /* 产物页：左树右预览，视觉对齐自选股（#F7F7F7 / 黑胶囊 / 灰字 #666） */
 
 .art-page {
+  --art-page-gap: 12px;
   display: flex;
   flex-direction: column;
   height: calc(100vh - 80px);
   min-height: 480px;
-  gap: 12px;
+  gap: var(--art-page-gap);
 }
 
 .art-header {
@@ -13,10 +14,41 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  margin: 0;
+}
+
+.art-page-tabs {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.art-page-tabs .art-kind-tab {
+  flex: 0 1 auto;
+}
+
+.art-page-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+}
+
+/* Embedded graph grows with its controls; the document owns page scrolling. */
+.art-page.is-knowledge {
+  height: auto;
+  min-height: calc(100vh - 80px);
 }
 
 .art-header .page-title {
   margin: 0;
+}
+
+.art-header .page-sub {
+  margin: var(--art-page-gap) 0 0;
 }
 
 .art-header-lead {
