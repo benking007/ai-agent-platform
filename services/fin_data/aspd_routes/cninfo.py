@@ -31,7 +31,10 @@ def aspd_announcements(
     """
     ok = first_valid_code(code, symbol, org_id)
     if not ok:
-        return bad_code_response("code/symbol/orgId 必须包含 6 位数字股票代码")
+        return bad_code_response(
+            "code/symbol/orgId 必须包含 6 位数字股票代码",
+            params=("code", "symbol", "orgId"),
+        )
     code = ok
     try:
         rows = query_announcements(

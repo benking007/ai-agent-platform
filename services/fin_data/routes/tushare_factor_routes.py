@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from app.error_contract import value_error_body
 from factors.service import FactorError, TushareFactorService
 
 router = APIRouter(prefix="/api/v1/tushare/factor", tags=["tushare-factor"])
@@ -12,10 +13,19 @@ _service = TushareFactorService()
 
 
 def _error(exc: FactorError) -> JSONResponse:
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"error": exc.code, "code": exc.code, "message": exc.message},
-    )
+    extras = getattr(exc, "extras", None) or {}
+    if extras:
+        body = value_error_body(
+            exc.code,
+            exc.message,
+            supported=extras.get("supported"),
+            did_you_mean=extras.get("did_you_mean"),
+            hint=extras.get("hint"),
+            extra={"code": exc.code},
+        )
+    else:
+        body = {"error": exc.code, "code": exc.code, "message": exc.message}
+    return JSONResponse(status_code=exc.status_code, content=body)
 
 
 @router.get("/list")

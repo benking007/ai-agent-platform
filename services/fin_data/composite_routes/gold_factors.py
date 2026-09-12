@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from app.error_contract import value_error_response
 from gold_factors.factor_core import FACTOR_KEYS, FACTOR_META, build_read_guide
 
 router = APIRouter()
@@ -59,12 +60,14 @@ async def gold_factors(
             content={"error": "bad_date", "detail": "date 必须是 YYYYMMDD"},
         )
     if factor and factor not in FACTOR_META:
-        return JSONResponse(
-            status_code=400,
-            content={
-                "error": "bad_factor",
-                "detail": f"factor 必须是 {', '.join(FACTOR_KEYS)} 之一",
-            },
+        detail = f"factor 必须是 {', '.join(FACTOR_KEYS)} 之一"
+        return value_error_response(
+            "bad_factor",
+            detail,
+            supported=list(FACTOR_KEYS),
+            got=factor,
+            hint="不带 factor 可查看全部六因子当前读数",
+            extra={"detail": detail},
         )
     try:
         from core.gold_factor_db import fetch_rows, latest_date, to_iso_date

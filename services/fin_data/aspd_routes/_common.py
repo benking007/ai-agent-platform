@@ -4,11 +4,24 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi.responses import JSONResponse
 
+from app.error_contract import value_error_response
+
 log = logging.getLogger("fin-data.aspd")
+
+ASPD_CODE_PARAMS = ("code", "symbol")
+ASPD_CODE_HINT = (
+    "传 6 位 A 股代码，参数名 code 或 symbol；格式 000001 / sh000001 / 000001.SZ"
+)
+ASPD_CODES_PARAMS = ("codes", "symbols", "ts_code")
+ASPD_CODES_HINT = (
+    "codes / symbols / ts_code 三选一，逗号分隔 1-50 只；"
+    "格式 000001 / sh000001 / 000001.SZ"
+)
 
 
 def service_unavailable(detail: str, *, source: str, url: str | None = None) -> JSONResponse:
@@ -83,10 +96,37 @@ def split_codes(raw: str | None) -> tuple[list[str], list[str]]:
     return codes, bad
 
 
-def bad_code_response(detail: str = "code 必须是 6 位数字") -> JSONResponse:
-    return JSONResponse(
-        status_code=400,
-        content={"error": "bad_code", "detail": detail},
+def bad_code_response(
+    detail: str = "code 必须是 6 位数字",
+    *,
+    params: Sequence[str] = ASPD_CODE_PARAMS,
+) -> JSONResponse:
+    hint = (
+        ASPD_CODE_HINT
+        if tuple(params) == ASPD_CODE_PARAMS
+        else f"{' / '.join(params)} 中传入 6 位 A 股代码；格式 000001 / sh000001 / 000001.SZ"
+    )
+    return value_error_response(
+        "bad_code",
+        detail,
+        supported=list(params),
+        hint=hint,
+        extra={"detail": detail},
+    )
+
+
+def bad_codes_response(
+    detail: str = "codes 为空",
+    *,
+    error: str = "bad_codes",
+    params: Sequence[str] = ASPD_CODES_PARAMS,
+) -> JSONResponse:
+    return value_error_response(
+        error,
+        detail,
+        supported=list(params),
+        hint=ASPD_CODES_HINT,
+        extra={"detail": detail},
     )
 
 

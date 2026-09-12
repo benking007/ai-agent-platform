@@ -16,7 +16,14 @@ from clients.aspd_mootdx_client import f10 as mootdx_f10
 from clients.aspd_mootdx_client import quotes_realtime as mootdx_quotes_realtime
 from clients.aspd_mootdx_client import transaction_recent as mootdx_transaction
 
-from ._common import bad_code_response, first_valid_code, log, service_unavailable, split_codes
+from ._common import (
+    bad_code_response,
+    bad_codes_response,
+    first_valid_code,
+    log,
+    service_unavailable,
+    split_codes,
+)
 
 router = APIRouter()
 
@@ -105,12 +112,9 @@ def aspd_quote_realtime(
     )
     code_list, bad = split_codes(raw_codes)
     if not code_list:
-        return JSONResponse(status_code=400, content={"error": "bad_codes", "detail": "codes 为空"})
+        return bad_codes_response()
     if bad:
-        return JSONResponse(
-            status_code=400,
-            content={"error": "bad_code", "detail": f"非法 code: {bad}"},
-        )
+        return bad_codes_response(f"非法 code: {bad}", error="bad_code")
     if len(code_list) > 50:
         return JSONResponse(
             status_code=400,

@@ -24,6 +24,8 @@ from typing import Any
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from app.error_contract import value_error_response
+
 from ._fetchers import fetch_json, gather_fields
 
 router = APIRouter()
@@ -172,10 +174,15 @@ def _resolve_includes(preset: str, include: str) -> tuple[list[str], JSONRespons
             )
         return fields, None
     if preset not in PRESETS:
-        return [], JSONResponse(
-            status_code=400,
-            content={"error": "bad_preset", "detail": f"未知 preset: {preset!r}",
-                     "valid": sorted(PRESETS.keys())},
+        valid = sorted(PRESETS.keys())
+        detail = f"未知 preset: {preset!r}"
+        return [], value_error_response(
+            "bad_preset",
+            detail,
+            supported=valid,
+            got=preset,
+            hint="合法 preset 仅 basic / minimal；省略 preset 时默认 basic",
+            extra={"detail": detail, "valid": valid},
         )
     return list(PRESETS[preset]), None
 

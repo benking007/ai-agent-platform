@@ -252,11 +252,15 @@ def test_unknown_strategy_route_returns_400(conditions_client, fake_session, q) 
     response = conditions_client.get("/api/v1/realtime/conditions", params=params)
 
     assert response.status_code == 400
-    assert response.json() == {
-        "error": "unknown_strategy",
-        "message": "未知策略 volume_surge；请改用 ?q=<自然语言条件>（会自动翻译为海通条件），"
-        "或使用 fin-data 预设策略 key（见 services/fin_data/docs/htsc-conditions-nl-map.md 与 STRATEGY_QUERIES）",
-    }
+    body = response.json()
+    assert body["error"] == "unknown_strategy"
+    assert body["message"] == (
+        "未知策略 volume_surge；请改用 ?q=<自然语言条件>（会自动翻译为海通条件），"
+        "或使用 fin-data 预设策略 key（见 services/fin_data/docs/htsc-conditions-nl-map.md 与 STRATEGY_QUERIES）"
+    )
+    assert "supported" in body
+    assert "hint" in body
+    assert "did_you_mean" in body
     assert fake_session.posts == []
 
 

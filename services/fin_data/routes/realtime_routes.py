@@ -20,8 +20,9 @@ from time import monotonic
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
-from routes.param_desc import DESC_LIMIT
+from app.error_contract import value_error_response
 from core._error_utils import safe_error
+from routes.param_desc import DESC_LIMIT
 
 # ─── 独立线程池：仅服务于 /api/v1/realtime/* ─────────────────
 _REALTIME_POOL = _TPE(max_workers=8, thread_name_prefix="realtime")
@@ -84,9 +85,10 @@ except Exception:
     fetch_realtime_quotes = None  # type: ignore[assignment]
 
 try:
-    from services.realtime_conditions import fetch_realtime_conditions
+    from services.realtime_conditions import STRATEGY_QUERIES, fetch_realtime_conditions
 except Exception:
     fetch_realtime_conditions = None  # type: ignore[assignment]
+    STRATEGY_QUERIES = {}  # type: ignore[assignment]
 
 try:
     from services.realtime_precious_metals import fetch_realtime_precious_metals
@@ -209,13 +211,16 @@ async def api_realtime_conditions(
         msg = str(ve)
         if msg.startswith("unknown_strategy:"):
             strategy_name = msg[len("unknown_strategy:") :].strip()
-            return JSONResponse(
-                status_code=400,
-                content={
-                    "error": "unknown_strategy",
-                    "message": f"未知策略 {strategy_name}；请改用 ?q=<自然语言条件>（会自动翻译为海通条件），"
-                    "或使用 fin-data 预设策略 key（见 services/fin_data/docs/htsc-conditions-nl-map.md 与 STRATEGY_QUERIES）",
-                },
+            message = (
+                f"未知策略 {strategy_name}；请改用 ?q=<自然语言条件>（会自动翻译为海通条件），"
+                "或使用 fin-data 预设策略 key（见 services/fin_data/docs/htsc-conditions-nl-map.md 与 STRATEGY_QUERIES）"
+            )
+            return value_error_response(
+                "unknown_strategy",
+                message,
+                supported=sorted(STRATEGY_QUERIES),
+                got=strategy_name,
+                hint="不带 strategy，改用 ?q=<自然语言条件>；或使用 STRATEGY_QUERIES 中的预设 key",
             )
         if msg == "query_is_empty":
             return JSONResponse(

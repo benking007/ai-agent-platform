@@ -144,6 +144,7 @@ if HAS_FASTAPI:
         install_http_security,
     )
     from app.lifecycle import install_lifecycle
+    from app.param_compat import install_param_compat
     from app.request_stats import (
         _request_stats,
         _stat_start,
@@ -176,6 +177,7 @@ if HAS_FASTAPI:
     install_request_stats(app)
     install_http_security(app)
     _cron_available = register_routers(app)
+    install_param_compat(app)
     startup, shutdown = install_lifecycle(app, _cron_available)
 
 

@@ -16,6 +16,8 @@ import httpx
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from app.error_contract import value_error_body
+
 from ._fetchers import fetch_json
 
 router = APIRouter()
@@ -36,11 +38,19 @@ _classify_lock = asyncio.Lock()
 
 
 class InputError(ValueError):
-    def __init__(self, code: str, detail: str, *, status_code: int = 400):
+    def __init__(
+        self,
+        code: str,
+        detail: str,
+        *,
+        status_code: int = 400,
+        extras: dict[str, Any] | None = None,
+    ):
         super().__init__(detail)
         self.code = code
         self.detail = detail
         self.status_code = status_code
+        self.extras = dict(extras or {})
 
 
 class UpstreamError(RuntimeError):
@@ -274,6 +284,12 @@ async def _resolve_industry(
         raise InputError(
             "bad_subject",
             "ind 和 keyword 必须二选一",
+            extras={
+                "hint": (
+                    "ind 与 keyword 必须二选一；keyword 用更短词，"
+                    "或改用 ?ind=<申万代码如 801080.SI>"
+                ),
+            },
         )
     if code:
         name = None
@@ -293,6 +309,9 @@ async def _resolve_industry(
             "keyword_no_match",
             "未在申万行业分类中匹配到 keyword，尝试更短关键词或使用 ind",
             status_code=404,
+            extras={
+                "hint": "改用 ?ind=<申万代码> 或更短关键词；口径为申万行业分类",
+            },
         )
 
     def _rank(row: dict[str, Any]) -> tuple[int, int]:
@@ -597,9 +616,21 @@ def _interpretation(pe_pct: float | None, pb_pct: float | None) -> str:
 
 def _error_response(exc: Exception) -> JSONResponse:
     if isinstance(exc, (InputError, UpstreamError)):
+        extras = getattr(exc, "extras", None) or {}
+        if extras:
+            body = value_error_body(
+                exc.code,
+                exc.detail,
+                supported=extras.get("supported"),
+                did_you_mean=extras.get("did_you_mean"),
+                hint=extras.get("hint"),
+                extra={"detail": exc.detail},
+            )
+        else:
+            body = {"error": exc.code, "detail": exc.detail}
         return JSONResponse(
             status_code=exc.status_code,
-            content={"error": exc.code, "detail": exc.detail},
+            content=body,
         )
     return JSONResponse(
         status_code=500,

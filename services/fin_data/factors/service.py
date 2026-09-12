@@ -60,11 +60,19 @@ _RATE_LIMIT_MARKERS = (
 class FactorError(RuntimeError):
     """可安全映射为结构化 HTTP 错误的因子服务异常。"""
 
-    def __init__(self, code: str, message: str, *, status_code: int = 503):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status_code: int = 503,
+        extras: dict[str, Any] | None = None,
+    ):
         super().__init__(message)
         self.code = code
         self.message = message
         self.status_code = status_code
+        self.extras = dict(extras or {})
 
 
 class TushareRateLimitError(FactorError):
@@ -460,6 +468,13 @@ class FactorCatalog:
                 "unknown_factor",
                 f"因子不在本地目录中：{wanted}",
                 status_code=404,
+                extras={
+                    "hint": (
+                        "GET /api/v1/tushare/factor/list 可查看合法因子清单；"
+                        "可用 q 做模糊搜索，不要猜测未收录名"
+                    ),
+                    "did_you_mean": [],
+                },
             )
         if not item["enabled"]:
             raise FactorError(
