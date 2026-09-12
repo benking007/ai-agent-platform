@@ -1227,6 +1227,8 @@ export default function ChatStream({
     disabled,
   });
   const listRef = useRef(null);
+  const streamRef = useRef(null);
+  const composerRef = useRef(null);
   const autoFollowMessagesRef = useRef(true);
   const userCardRefs = useRef(new Map());
   const [expandedUserIndex, setExpandedUserIndex] = useState(null);
@@ -1277,6 +1279,26 @@ export default function ChatStream({
   const setUserMessageExpanded = useCallback((index, nextExpanded) => {
     setExpandedUserIndex(nextExpanded ? index : null);
   }, []);
+
+  useLayoutEffect(() => {
+    const stream = streamRef.current;
+    const composer = composerRef.current;
+    if (!showComposer || !stream || !composer) return undefined;
+
+    const writeComposerHeight = () => {
+      const height = Math.round(composer.getBoundingClientRect().height);
+      if (height <= 0) return;
+      const next = `${height}px`;
+      if (stream.style.getPropertyValue('--composer-height') === next) return;
+      stream.style.setProperty('--composer-height', next);
+    };
+
+    writeComposerHeight();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(writeComposerHeight);
+    observer.observe(composer);
+    return () => observer.disconnect();
+  }, [showComposer]);
 
   useEffect(() => {
     autoFollowMessagesRef.current = true;
@@ -1370,7 +1392,7 @@ export default function ChatStream({
   ) : null;
 
   return (
-    <div className="chat-stream" data-testid="chat-stream">
+    <div className="chat-stream" data-testid="chat-stream" ref={streamRef}>
       <div
         className="chat-messages"
         ref={listRef}
@@ -1471,7 +1493,7 @@ export default function ChatStream({
       ) : null}
 
       {showComposer && (
-        <div className="chat-composer">
+        <div className="chat-composer" ref={composerRef}>
           <div className="composer-menu-host" ref={composerMenus.rootRef}>
             <ComposerMenus menus={composerMenus} />
             <CommandBar

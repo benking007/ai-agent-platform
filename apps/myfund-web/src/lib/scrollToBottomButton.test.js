@@ -90,7 +90,49 @@ describe('scroll to bottom button', () => {
     assert.equal(decls(desktop, '.chat-messages-content', 'gap').at(-1), '0');
     assert.equal(decls(mobile, '.chat-messages-content', 'padding').at(-1), '8px 12px 14px');
     assert.equal(decls(mobile, '.chat-messages-content', 'gap').at(-1), '0');
-    assert.match(declarationBlocks(desktop, '.chat-stream').join('\n'), /--composer-space:\s*152px/);
-    assert.match(declarationBlocks(mobile, '.chat-stream').join('\n'), /--composer-space:\s*140px/);
+    const desktopStream = declarationBlocks(desktop, '.chat-stream').join('\n');
+    const mobileStream = declarationBlocks(mobile, '.chat-stream').join('\n');
+    assert.doesNotMatch(desktopStream, /--composer-space:\s*152px/);
+    assert.doesNotMatch(mobileStream, /--composer-space:\s*140px/);
+    assert.match(desktopStream, /--composer-space:\s*calc\(\s*var\(--composer-height,\s*152px\)\s*\+\s*var\(--composer-offset,\s*0px\)\s*\)/);
+    assert.match(mobileStream, /--composer-space:\s*calc\(\s*var\(--composer-height,\s*140px\)\s*\+\s*var\(--composer-offset,\s*10px\)\s*\)/);
+  });
+
+  it('observes .chat-composer with ResizeObserver and writes --composer-height', () => {
+    assert.match(chatStream, /ResizeObserver/);
+    assert.match(chatStream, /composerRef/);
+    assert.match(chatStream, /streamRef/);
+    assert.match(chatStream, /className="chat-composer" ref=\{composerRef\}/);
+    assert.match(chatStream, /setProperty\('--composer-height'/);
+    assert.match(chatStream, /getBoundingClientRect\(\)\.height/);
+    assert.match(chatStream, /Math\.round/);
+    assert.match(chatStream, /observer\.observe\(composer\)/);
+    assert.match(chatStream, /observer\.disconnect\(\)/);
+    assert.match(chatStream, /if \(!showComposer \|\| !stream \|\| !composer\) return undefined/);
+    const measureEffect = chatStream.match(/useLayoutEffect\(\(\) => \{\n    const stream = streamRef\.current;[\s\S]*?\n  \}, \[showComposer\]\);/)?.[0] || '';
+    assert.ok(measureEffect.includes("setProperty('--composer-height'"), 'composer measure effect should write --composer-height');
+    assert.doesNotMatch(measureEffect, /setInterval/);
+    assert.doesNotMatch(measureEffect, /addEventListener\(\s*['"]scroll['"]/);
+  });
+
+  it('keeps messages padding and scroll button on a single --composer-space source', () => {
+    const messagesCss = declarationBlocks(desktop, '.chat-messages').join('\n');
+    assert.match(messagesCss, /padding-bottom:\s*var\(--composer-space\)/);
+    assert.match(buttonCss, /bottom:\s*calc\(var\(--composer-space\) \+ 8px\)/);
+    assert.doesNotMatch(messagesCss, /padding-bottom:\s*[^;]*(152|140|--composer-height)/);
+    assert.doesNotMatch(buttonCss, /bottom:\s*[^;]*(152|140|--composer-height|--composer-offset)/);
+  });
+
+  it('lifts the composer by --composer-offset on mobile only', () => {
+    const desktopStream = declarationBlocks(desktop, '.chat-stream').join('\n');
+    const mobileStream = declarationBlocks(mobile, '.chat-stream').join('\n');
+    const composerDesktop = declarationBlocks(desktop, '.chat-composer').join('\n');
+    assert.match(desktopStream, /--composer-offset:\s*0px/);
+    assert.match(mobileStream, /--composer-offset:\s*10px/);
+    assert.doesNotMatch(desktopStream, /--composer-offset:\s*10px/);
+    assert.doesNotMatch(mobileStream, /--composer-offset:\s*0px/);
+    assert.match(composerDesktop, /bottom:\s*var\(--composer-offset,\s*0px\)/);
+    assert.doesNotMatch(composerDesktop, /bottom:\s*0;/);
+    assert.equal(decls(mobile, '.chat-composer', 'bottom').length, 0);
   });
 });

@@ -85,10 +85,14 @@ describe('chat column alignment contract', () => {
     assert.ok(blocks.length >= 1, '.chat-stream rule should exist');
     const joined = blocks.join('\n');
     assert.match(joined, /position:\s*relative/);
-    assert.match(joined, /--composer-space:\s*152px/);
+    assert.doesNotMatch(joined, /--composer-space:\s*152px/);
+    assert.match(joined, /--composer-offset:\s*0px/);
+    assert.match(joined, /--composer-space:\s*calc\(\s*var\(--composer-height,\s*152px\)\s*\+\s*var\(--composer-offset,\s*0px\)\s*\)/);
     const mobileBlocks = declarationBlocks(mobile, '.chat-stream');
     assert.ok(mobileBlocks.length >= 1, 'mobile .chat-stream rule should exist');
-    assert.match(mobileBlocks.join('\n'), /--composer-space:\s*140px/);
+    assert.doesNotMatch(mobileBlocks.join('\n'), /--composer-space:\s*140px/);
+    assert.match(mobileBlocks.join('\n'), /--composer-offset:\s*10px/);
+    assert.match(mobileBlocks.join('\n'), /--composer-space:\s*calc\(\s*var\(--composer-height,\s*140px\)\s*\+\s*var\(--composer-offset,\s*10px\)\s*\)/);
   });
 
   it('gives .chat-composer a translucent frosted-glass bar', () => {
@@ -98,7 +102,7 @@ describe('chat column alignment contract', () => {
     assert.match(joined, /position:\s*absolute/);
     assert.match(joined, /left:\s*0/);
     assert.match(joined, /right:\s*0/);
-    assert.match(joined, /bottom:\s*0/);
+    assert.match(joined, /bottom:\s*var\(--composer-offset,\s*0px\)/);
     assert.match(joined, /z-index:\s*6/);
     assert.match(joined, /background:\s*transparent/);
   });

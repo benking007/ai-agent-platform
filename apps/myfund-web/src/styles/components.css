@@ -1262,7 +1262,8 @@ html[data-theme='dark'] .logo-domain {
 
 .chat-stream {
   --chat-messages-max-width: 880px;
-  --composer-space: 152px;
+  --composer-offset: 0px;
+  --composer-space: calc(var(--composer-height, 152px) + var(--composer-offset, 0px));
 
   position: relative;
   flex: 1;
@@ -1277,7 +1278,7 @@ html[data-theme='dark'] .logo-domain {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 0;
+  bottom: var(--composer-offset, 0px);
   z-index: 6;
   width: 100%;
   max-width: 880px;
@@ -3315,7 +3316,8 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
     font-size: 24px;
   }
   .chat-stream {
-    --composer-space: 140px;
+    --composer-offset: 10px;
+    --composer-space: calc(var(--composer-height, 140px) + var(--composer-offset, 10px));
   }
   .chat-messages {
     scrollbar-gutter: auto;
