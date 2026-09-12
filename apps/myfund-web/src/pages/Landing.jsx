@@ -70,6 +70,37 @@ function ConsoleIcon() {
   );
 }
 
+const LANDING_SCROLL_LOCK = 'landing-scroll-lock';
+let landingScrollLockCount = 0;
+
+function acquireLandingScrollLock() {
+  landingScrollLockCount += 1;
+  document.documentElement.classList.add(LANDING_SCROLL_LOCK);
+}
+
+function releaseLandingScrollLock() {
+  landingScrollLockCount = Math.max(0, landingScrollLockCount - 1);
+  if (landingScrollLockCount === 0) {
+    document.documentElement.classList.remove(LANDING_SCROLL_LOCK);
+  }
+}
+
+function syncLandingVisualViewport(el) {
+  if (!el) return;
+  const vv = window.visualViewport;
+  if (!vv) {
+    el.style.removeProperty('--landing-vvh');
+    return;
+  }
+  // 软键盘会压缩 visual viewport；用它约束 .landing 高度，避免 overflow:hidden +
+  // 100dvh 把输入框顶在键盘后且页面无法上滚。变量挂在 .landing 上，不改 html style。
+  if (vv.height < window.innerHeight - 40) {
+    el.style.setProperty('--landing-vvh', `${Math.round(vv.height)}px`);
+    return;
+  }
+  el.style.removeProperty('--landing-vvh');
+}
+
 function GroupPopover({ t }) {
   const [open, setOpen] = useState(false);
   const [qrFailed, setQrFailed] = useState(false);
@@ -132,14 +163,33 @@ function GroupPopover({ t }) {
 export default function Landing() {
   const { t, language, setLanguage } = useTranslation();
   const navigate = useNavigate();
+  const landingRef = useRef(null);
   const [draft, setDraft] = useState('');
+
+  useEffect(() => {
+    const el = landingRef.current;
+    const onViewport = () => syncLandingVisualViewport(el);
+    acquireLandingScrollLock();
+    onViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', onViewport);
+    vv?.addEventListener('scroll', onViewport);
+    window.addEventListener('orientationchange', onViewport);
+    return () => {
+      vv?.removeEventListener('resize', onViewport);
+      vv?.removeEventListener('scroll', onViewport);
+      window.removeEventListener('orientationchange', onViewport);
+      el?.style.removeProperty('--landing-vvh');
+      releaseLandingScrollLock();
+    };
+  }, []);
 
   const goLogin = () => {
     navigate('/login');
   };
 
   return (
-    <div className="landing">
+    <div className="landing" ref={landingRef}>
       <FlowBackground />
       <header className="landing-top">
         <Link to="/" className="landing-brand" aria-label={t('landing.home')}>

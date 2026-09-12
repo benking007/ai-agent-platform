@@ -4,14 +4,23 @@
   --landing-max: 920px;
   --landing-top-max: 1140px;
   --landing-top-h: 72px;
-  min-height: 100dvh;
+  height: 100dvh;
+  height: var(--landing-vvh, 100dvh);
   display: flex;
   flex-direction: column;
   position: relative;
   isolation: isolate;
   color: var(--text-main);
   background: var(--bg);
-  overflow-x: hidden;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+html.landing-scroll-lock,
+html.landing-scroll-lock body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 
 .landing::before {
@@ -238,13 +247,31 @@ html[data-theme='dark'] .landing::before {
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  justify-content: safe center;
   width: 100%;
   max-width: var(--landing-max);
-  min-height: calc(100dvh - var(--landing-top-h));
+  min-height: 0;
   margin: 0 auto;
   padding: 56px 32px 96px;
   box-sizing: border-box;
   text-align: center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+/* auto margin 吸收正剩余空间：能放下时居中，超高时不裁顶且可滚 */
+.landing-main > :first-child {
+  margin-top: auto;
+}
+
+.landing-main > :last-child {
+  margin-bottom: auto;
+}
+
+.landing-main::-webkit-scrollbar {
+  display: none;
 }
 
 .landing-announcement {
@@ -371,11 +398,9 @@ html[data-theme='dark'] .landing::before {
   }
 
   .landing-main {
-    min-height: calc(100dvh - var(--landing-top-h));
     padding: 24px 16px 32px;
     justify-content: center;
     justify-content: safe center;
-    flex-shrink: 0;
   }
 
   .landing-announcement {
