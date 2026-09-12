@@ -2490,11 +2490,55 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 }
 
 /* ---------- 首页 W1–W6 ---------- */
+/* 登录后首页：页面级锁滚，内容改在 .app-main 内滚动（其它页不匹配 :has(.home-hero)） */
+html:has(.home-hero),
+html:has(.home-hero) body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.app-shell:has(.home-hero) {
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0; /* 覆盖 tokens.css .app-shell { min-height: 100vh }，避免 100vh > 100dvh 时撑出页面 */
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* 与锁高后的 shell 对齐；不改 overflow（保持 visible），以免头像菜单被裁切。
+   长菜单已由 .sidebar-nav { overflow-y: auto } 内部滚动。 */
+.app-shell:has(.home-hero) .sidebar {
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
+}
+
+.app-shell:has(.home-hero) .sidebar-nav {
+  overscroll-behavior: contain;
+}
+
 .app-main:has(.home-hero) {
   background: var(--sidebar);
   position: relative;
-  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding-bottom: 96px;   /* 预留 slogan 带 */
+}
+
+.app-main:has(.home-hero) > * {
+  flex-shrink: 0;
+}
+
+.app-main:has(.home-hero) .home-slogan {
+  /* 内层滚动容器里 absolute 会相对 100dvh padding box 定位，随滚动错位并压住模板卡 */
+  position: static;
+  margin-top: auto;
 }
 
 .home-hero {
@@ -3348,6 +3392,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
     padding: 20px 16px 32px;
   }
   .app-main:has(.home-hero) { padding-bottom: 32px; }  /* 覆盖上面的 96px，回落到原移动端间距 */
+  .app-main:has(.home-hero) .home-slogan,
   .home-slogan { position: static; margin: 24px 0 0; padding: 0; }
   .hero-title {
     font-size: 24px;
