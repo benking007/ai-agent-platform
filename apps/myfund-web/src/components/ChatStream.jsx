@@ -1232,16 +1232,37 @@ export default function ChatStream({
   const [expandedUserIndex, setExpandedUserIndex] = useState(null);
   const [currentTurnPinned, setCurrentTurnPinned] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const currentUserIndex = getCurrentUserMessageIndex(messages);
 
   const updateAutoFollow = useCallback((list) => {
     if (!list) return;
-    autoFollowMessagesRef.current = isMessageListNearBottom(
+    const nearBottom = isMessageListNearBottom(
       list.scrollTop,
       list.clientHeight,
       list.scrollHeight,
       MESSAGE_AUTO_SCROLL_THRESHOLD_PX,
     );
+    autoFollowMessagesRef.current = nearBottom;
+    const overflowing = list.scrollHeight > list.clientHeight;
+    setShowScrollToBottom(overflowing && !nearBottom);
+  }, []);
+
+  const scrollMessagesToBottom = useCallback(() => {
+    const list = listRef.current;
+    if (!list) return;
+    autoFollowMessagesRef.current = true;
+    setShowScrollToBottom(false);
+    const prefersReducedMotion = typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof list.scrollTo === 'function') {
+      list.scrollTo({
+        top: list.scrollHeight,
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+      });
+    } else {
+      list.scrollTop = list.scrollHeight;
+    }
   }, []);
 
   const suspendAutoFollow = useCallback(() => {
@@ -1322,8 +1343,10 @@ export default function ChatStream({
 
   useEffect(() => {
     const list = listRef.current;
-    if (!list || !autoFollowMessagesRef.current) return;
-    list.scrollTop = list.scrollHeight;
+    if (!list) return;
+    if (autoFollowMessagesRef.current) {
+      list.scrollTop = list.scrollHeight;
+    }
     updateAutoFollow(list);
   }, [messages, statusLines, diagnosing, updateAutoFollow]);
 
@@ -1434,6 +1457,18 @@ export default function ChatStream({
           {turns.length === 0 ? liveAssistant : null}
         </div>
       </div>
+
+      {showScrollToBottom ? (
+        <button
+          type="button"
+          className="chat-scroll-to-bottom"
+          aria-label="回到底部"
+          data-testid="chat-scroll-to-bottom"
+          onClick={scrollMessagesToBottom}
+        >
+          <UserMessageChevron />
+        </button>
+      ) : null}
 
       {showComposer && (
         <div className="chat-composer">
