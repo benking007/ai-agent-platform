@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """myfund 后端入口（FastAPI，端口 8010）。"""
 import asyncio
+import html
 import logging
+import re
 import threading
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -9,7 +11,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from . import config
 from .admin_users import router as admin_users_router
@@ -56,6 +58,7 @@ from .proxy import close_http_client
 from .proxy import router as proxy_router
 from .scheduler import scheduler_loop
 from .screen_badcase_admin import router as screen_badcase_admin_router
+from .share_routes import _active_share_title
 from .share_routes import router as share_router
 from .skills_files import router as skills_files_router
 from .strategy_platform import router as strategy_platform_router
@@ -469,6 +472,120 @@ FRONTEND_DIST = (
     / "apps" / "myfund-web" / "dist"
 )
 
+_SPA_INDEX_CACHE_HEADERS = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+SHARE_PAGE_DEFAULT_TITLE = "AI 投研对话分享"
+_SHARE_META_TITLE_MAX = 120
+_TITLE_RE = re.compile(r"<title\b[^>]*>.*?</title>", re.IGNORECASE | re.DOTALL)
+_HEAD_CLOSE_RE = re.compile(r"</head>", re.IGNORECASE)
+_SHARE_META_REPLACE_KEYS = (
+    "og:site_name",
+    "og:description",
+    "og:title",
+    "og:type",
+    "og:url",
+    "twitter:card",
+    "description",
+)
+_CONFLICTING_META_RE = re.compile(
+    r"""[ \t]*<meta\b[^>]*?(?:property|name)\s*=\s*["'](?:"""
+    + "|".join(re.escape(key) for key in _SHARE_META_REPLACE_KEYS)
+    + r""")["'][^>]*?/?>[ \t]*(?:\r?\n)?""",
+    re.IGNORECASE,
+)
+_INDEX_HTML_CACHE: tuple[float, str] | None = None
+
+
+def _read_frontend_index_html() -> str | None:
+    """Read apps/myfund-web/dist/index.html; cache by mtime to avoid per-request I/O."""
+    global _INDEX_HTML_CACHE
+    path = FRONTEND_DIST / "index.html"
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return None
+    cached = _INDEX_HTML_CACHE
+    if cached is not None and cached[0] == mtime:
+        return cached[1]
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    _INDEX_HTML_CACHE = (mtime, text)
+    return text
+
+
+def _share_page_title(raw: str | None) -> str:
+    """Strip, drop newlines, truncate, then HTML-escape. Empty → default copy."""
+    if raw is None:
+        text = ""
+    else:
+        text = str(raw).strip().replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    if not text:
+        text = SHARE_PAGE_DEFAULT_TITLE
+    return html.escape(text[:_SHARE_META_TITLE_MAX], quote=True)
+
+
+def _share_absolute_url(request: Request, token: str) -> str:
+    forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    proto = forwarded.lower() if forwarded else request.url.scheme
+    if proto not in {"http", "https"}:
+        proto = "https" if request.url.scheme == "https" else "http"
+    host = (request.headers.get("host") or request.url.netloc or "").split(",")[0]
+    host = "".join(host.split())
+    if not host:
+        host = request.url.netloc
+    return f"{proto}://{host}/share/{token}"
+
+
+def _inject_share_head(html_text: str, escaped_title: str, page_url: str) -> str:
+    """Replace <title>, drop conflicting baseline meta, then insert one OG set."""
+    if _TITLE_RE.search(html_text) is None or _HEAD_CLOSE_RE.search(html_text) is None:
+        return html_text
+    titled = _TITLE_RE.sub(
+        f"<title>{escaped_title} · 麦复 myfund</title>",
+        html_text,
+        count=1,
+    )
+    stripped = _CONFLICTING_META_RE.sub("", titled)
+    escaped_url = html.escape(page_url, quote=True)
+    meta_block = (
+        f'<meta name="description" content="{escaped_title}">\n'
+        f'<meta property="og:site_name" content="麦复 myfund">\n'
+        f'<meta property="og:type" content="article">\n'
+        f'<meta property="og:title" content="{escaped_title}">\n'
+        f'<meta property="og:description" content="{escaped_title}">\n'
+        f'<meta property="og:url" content="{escaped_url}">\n'
+        f'<meta name="twitter:card" content="summary">\n'
+    )
+    return _HEAD_CLOSE_RE.sub(meta_block + "</head>", stripped, count=1)
+
+
+def _share_index_response(html_text: str | None):
+    if html_text is None:
+        return FileResponse(
+            FRONTEND_DIST / "index.html",
+            headers=_SPA_INDEX_CACHE_HEADERS,
+        )
+    return HTMLResponse(html_text, headers=_SPA_INDEX_CACHE_HEADERS)
+
+
+@app.get("/share/{token}", include_in_schema=False)
+async def share_page(request: Request, token: str):
+    """SPA share URL with session title injected for IM link unfurling."""
+    if not FRONTEND_DIST.is_dir():
+        return JSONResponse(
+            {"detail": "前端未构建：请先 cd apps/myfund-web && npm run build"},
+            status_code=404,
+        )
+    html_text = _read_frontend_index_html()
+    if html_text is None:
+        return _share_index_response(None)
+    escaped_title = _share_page_title(_active_share_title(token))
+    injected = _inject_share_head(
+        html_text, escaped_title, _share_absolute_url(request, token)
+    )
+    return _share_index_response(injected)
+
 
 @app.get("/{full_path:path}", include_in_schema=False)
 async def spa_fallback(full_path: str):
@@ -491,5 +608,5 @@ async def spa_fallback(full_path: str):
     # SPA fallback：index.html 必须 no-cache，避免发版后 CDN/浏览器引用旧资源白屏
     return FileResponse(
         FRONTEND_DIST / "index.html",
-        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        headers=_SPA_INDEX_CACHE_HEADERS,
     )

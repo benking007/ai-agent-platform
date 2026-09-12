@@ -88,6 +88,27 @@ def _share_title(messages: list[dict[str, Any]]) -> str:
     return _DEFAULT_TITLE
 
 
+def _active_share_title(token: str) -> str | None:
+    """Return chat_share.title for an active token, or None if missing/closed/error."""
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT title FROM chat_share WHERE token=? AND status='active'",
+                (token,),
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - miss/error must not leak token existence
+        return None
+    if row is None:
+        return None
+    try:
+        title = row["title"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    if title is None:
+        return None
+    return str(title)
+
+
 def _new_token() -> str:
     return secrets.token_urlsafe(_TOKEN_BYTES)[:_TOKEN_LENGTH]
 
