@@ -406,7 +406,7 @@ class EmailAdapter:
             return SendResult(ok=False, error="smtpPort 非法")
         auth_code = str(cfg.get("authCode") or "")
         msg = MIMEText(message.text(), "plain", "utf-8")
-        msg["Subject"] = message.title or "myfund 通知"
+        msg["Subject"] = message.title or "麦复 通知"
         msg["From"] = from_addr
         msg["To"] = to_addr
         try:
@@ -1532,7 +1532,7 @@ def _ordered_fallback_channels(
 
 def _message_from_payload(payload: Dict[str, Any]) -> Message:
     return Message(
-        title=str(payload.get("title") or "myfund 通知"),
+        title=str(payload.get("title") or "麦复 通知"),
         body=str(payload.get("body") or ""),
         link=str(payload.get("link") or ""),
     )
@@ -2076,7 +2076,7 @@ def test_channel(channel_id: int, user: dict = Depends(get_current_user)):
     adapter = ADAPTER_REGISTRY.get(channel.platform)
     if adapter is None:
         payload = {
-            "title": "myfund 通道测试",
+            "title": "麦复 通道测试",
             "body": "这是一条测试消息",
             "link": "",
         }
@@ -2093,7 +2093,7 @@ def test_channel(channel_id: int, user: dict = Depends(get_current_user)):
             detail={"message": PLACEHOLDER_HINT, **result},
         )
     payload = {
-        "title": "myfund 通道测试",
+        "title": "麦复 通道测试",
         "body": "这是一条测试消息",
         "link": "",
     }

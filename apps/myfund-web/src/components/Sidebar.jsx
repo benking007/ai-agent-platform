@@ -18,7 +18,7 @@ import {
 } from '../lib/sidebarLayout.js';
 import { sessionIndicatorKind } from '../lib/sessionStatus.js';
 import { useTranslation } from '../lib/i18n.js';
-import LogoMark from './LogoMark.jsx';
+import LogoMark, { BrandWordmark } from './LogoMark.jsx';
 
 function IconPen() {
   return (
@@ -647,9 +647,7 @@ export default function Sidebar({
           }}
         >
           <LogoMark />
-          <span className="sidebar-logo-text">
-            myfund<sup className="logo-domain">.work</sup>
-          </span>
+          <BrandWordmark className="sidebar-logo-text" />
         </Link>
         <div className="sidebar-brand-actions">
           <Link to="/chat" className="sidebar-search" aria-label={t('nav.search')} title={t('nav.search')} onClick={onRequestClose}>

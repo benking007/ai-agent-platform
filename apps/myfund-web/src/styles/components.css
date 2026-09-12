@@ -2147,6 +2147,10 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   padding: 36px 32px;
 }
 
+.auth-brand {
+  margin-bottom: 20px;
+}
+
 .auth-logo {
   display: inline-flex;
   align-items: center;
@@ -2155,8 +2159,29 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   font-weight: 700;
   color: var(--text-strong);
   letter-spacing: -0.3px;
-  margin-bottom: 20px;
+  margin-bottom: 8px;
   white-space: nowrap;
+}
+
+.auth-slogan {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-sub);
+  letter-spacing: 0;
+}
+
+.auth-category {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.brand-en {
+  font-size: 0.62em;
+  font-weight: 600;
+  color: var(--text-sub);
+  letter-spacing: 0;
 }
 
 .auth-logo-text {

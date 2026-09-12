@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { authApi, persistAuthSession } from '../api/client.js';
+import { BrandWordmark } from '../components/LogoMark.jsx';
 import { useTranslation } from '../lib/i18n.js';
 
 /**
@@ -59,9 +60,7 @@ export default function OAuthCallback() {
       <div className="auth-page">
         <div className="auth-card">
           <div className="auth-logo">
-            <span className="auth-logo-text">
-              myfund<sup className="logo-domain">.work</sup>
-            </span>
+            <BrandWordmark />
           </div>
           <h1 className="auth-title">{t('auth.login')}</h1>
           <p className="auth-error">{t('auth.oauthCallbackMissingToken')}</p>
@@ -81,9 +80,7 @@ export default function OAuthCallback() {
     <div className="auth-page">
       <div className="auth-card">
         <div className="auth-logo">
-          <span className="auth-logo-text">
-            myfund<sup className="logo-domain">.work</sup>
-          </span>
+          <BrandWordmark />
         </div>
         <p className="auth-subtitle">{t('auth.oauthCallbackProcessing')}</p>
       </div>

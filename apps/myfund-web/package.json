@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "myfund — 自选股/自选基金看板 + 个股基金诊断 chat（第一期前端骨架）",
+  "description": "麦复（myfund）是一款 AI 理财助手，用 AI 帮你看懂产品、理清资产、发现机会，让钱自己滚雪球。支持理财分析、资产诊断、自动化策略编排、自选与持仓管理。",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
