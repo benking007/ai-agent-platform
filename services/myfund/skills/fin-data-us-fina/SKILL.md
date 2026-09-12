@@ -20,7 +20,7 @@ description: >-
 **不适用**：
 - A 股财务 → `fin-data-fina-statement` / `fin-data-fina-indicator`
 - 港股财务 → `fin-data-hk-fina`
-- 美股新闻 / 评级 → `fin-data-finnhub`
+- 美股新闻 / 评级 → 全球财经资讯用 `fin-data-aspd-news-global`；美股个股新闻/评级无可用本地通道（**finnhub 通道未配置，不得作为兜底路由**）
 - 美股行情 → `fin-data-us-quote`
 
 ---

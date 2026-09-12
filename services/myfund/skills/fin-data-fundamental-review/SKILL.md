@@ -1,9 +1,13 @@
 ---
 name: fin-data-fundamental-review
-description: 中长期价值投资的基本面审视方法论 skill。提供 6 个操作——**thesis-tracker**（个股投资逻辑跟踪，最核心）/ **earnings-review**（季报年报点评）/ **valuation-review**（估值审核 + 可比公司 + IC-memo 模式）/ **sector-deep-dive**（行业研究）/ **commodity-thesis-tracker**（贵金属 / 商品论点跟踪 — 三层 KPI 替代公司财务）/ **fund-thesis-tracker**（公募基金论点跟踪 — 穿透到 top10 重仓股 + 经理 + 风格漂移 + 重叠度检测）。方法论参考 Anthropic financial-services 仓库的 portfolio-monitoring / earnings-analysis / comps-analysis / sector-overview 4 个 skill，但**改写为基于本地 fin-data 数据栈**——免 API 配额。**数据来源铁律**：本地 fin-data → 妙想/Tushare → 严禁 WebSearch 作为基本面来源。**三色 flagging**：🟢偏差≤5% / 🟡5-15% / 🔴>15%或破坏论点。当用户问「持仓 X 还能拿吗」「X 财报怎么样」「X 估值审一审」「X 行业立论」「我的论点是否还成立」时使用。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
+description: 中长期价值投资基本面审视。6 操作：thesis-tracker / earnings-review / valuation-review / sector-deep-dive / commodity-thesis-tracker / fund-thesis-tracker。当用户问「持仓 X 还能拿吗」「X 财报怎么样」「X 估值审一审」「X 行业立论」「我的论点是否还成立」「持仓复盘」「黄金/基金还能拿吗」「风格漂移」时使用。本地 fin-data 优先，严禁 WebSearch 作基本面来源；三色 flagging。
 ---
 
 # fin-data-fundamental-review（价值投资基本面审视）
+
+> **退役说明（2026-09-09）**：研究编排（`4c5e7fd` / `cd4acb2` / `cfe4723`）与 screen 模板（`de3e2a1`）已退役。本 skill 按单片手动调用使用；不得自称会自动编排。
+
+**API 根地址**：默认 `http://localhost:8000`，可通过环境变量 `FIN_DATA_BASE_URL` 配置。方法论细节（Anthropic 四 skill 改写、数据优先级、三色阈值）见正文，勿依赖 description 截断后的半句。
 
 ## 何时使用 / 路由表
 
@@ -26,7 +30,7 @@ description: 中长期价值投资的基本面审视方法论 skill。提供 6 �
 ## §1 数据优先级铁律（横切，**违反算 tool-routing 错误**）
 
 1. **第 1 优先 — 本地 fin-data API**：dossier 系列、fina-statement、fina-indicator、aspd 系列、cz-strategy、industry-leaders、hk-fina、us-fina。每个数字必须能映射回某个 `/api/v1/...` 端点
-2. **第 2 优先 — 付费数据栈**：mx_data（妙想关系图谱 / 高管经历）、Tushare 直查（fin-data 未封装的字段）、Finnhub（美股实时）
+2. **第 2 优先 — 付费数据栈**：Tushare 直查（fin-data 未封装的字段）。妙想（`mx_data` / `mx_search`）若环境提供妙想 MCP 且工具存在则可用（关系图谱 / 高管经历），否则略过；不得当成必然可用。美股实时走 `fin-data-us-quote` / `fin-data-us-fina` / dossier `us-stock-dossier`，勿路由 Finnhub（通道未配置）
 3. **❌ 严禁** 把 WebSearch / WebFetch 的结果作为**基本面数字**来源。WebSearch 仅允许用于：
    - 事件背景检索（"X 公司最近爆什么雷"）
    - 行业新闻定性（"国常会出什么政策了"）
@@ -385,7 +389,6 @@ why:
 - `fin-data-fund-nav`（净值）
 - `fin-data-fund-portfolio`（**穿透 top10 重仓股，最关键**）
 - `fin-data-dossier` 的 `fund-dossier` 端点（一次拿全套）
-- `ttfund-base-infos` / `ttfund-condition-select`（天天基金互补）
 
 ### 复盘节奏
 - **季度**（基金披露持仓后约 1-2 周）：fund-thesis-tracker 全量
@@ -416,7 +419,7 @@ why:
 |---|---|---|
 | 综述「看看 X」 | fin-data-dossier | 不用本 skill |
 | 多源信号 / 共振 | dossier/stock-signals / fin-data-strategies | 不用本 skill |
-| 短期动量 / 涨停异动 | ash-daily-momentum / fin-data-emo-mover | 不用本 skill |
+| 短期动量 / 涨停异动 | fin-data-emo-mover / fin-data-stock-limit / fin-data-pool | 不用本 skill |
 | 精确单字段（"PE 多少"） | fin-data-stock-daily-basic | 不用本 skill |
 | **持仓中长期跟踪** | **本 skill / thesis-tracker** | — |
 | **财报点评** | **本 skill / earnings-review** | — |
@@ -439,7 +442,7 @@ why:
 
 - DCF 参数 LLM 不拍数，列清单让人填
 - 港股小盘股（如重庆机电）fina 接口经常无数据 → fallback 用 hk-daily 行情 + 公告关键词搜
-- 美股研报覆盖弱（Finnhub 免费层），优先用 fina/indicator 季报数据
+- 美股研报覆盖弱，优先用 `fin-data-us-fina` / dossier `us-stock-dossier` 季报数据；勿路由 Finnhub
 - WebSearch 严禁作为基本面来源（再次强调）
 
 ---
@@ -452,4 +455,4 @@ why:
 - `market-researcher/skills/comps-analysis`
 - `market-researcher/skills/sector-overview`
 
-但**改写为基于本地 fin-data 数据栈**，所有数据源从付费机构源（FactSet / S&P / Daloopa）替换为 fin-data 本地 API + 妙想 + Tushare。
+但**改写为基于本地 fin-data 数据栈**，所有数据源从付费机构源（FactSet / S&P / Daloopa）替换为 fin-data 本地 API + Tushare；妙想（`mx_data` / `mx_search`）若环境提供妙想 MCP 且工具存在则可用，否则略过，不得当成必然可用。

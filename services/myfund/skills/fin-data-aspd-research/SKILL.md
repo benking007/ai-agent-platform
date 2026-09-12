@@ -90,5 +90,5 @@ description: 查询 A 股个股研报列表（券商研报标题 + 评级 + EPS 
 | 看研报列表 / 标题 / 评级 / EPS 预测 | **本 skill** |
 | 看研报 PDF 全文 | `fin-data-aspd-research-pdf`（Week 1 后续） |
 | 看同花顺机构一致预期 EPS | `fin-data-aspd-eps-forecast`（Week 2） |
-| 用 NL 跨主题搜研报（"AI 算力相关研报"） | `fin-data-aspd-iwencai`（Week 3，需 key） |
+| 用 NL 跨主题搜研报（"AI 算力相关研报"） | `fin-data-aspd-iwencai` **未上线 / 不可用**（原计划 Week 3，需 key）；不得假设可加载。可改用本 skill 按个股拉研报列表后按标题筛选 |
 | 看公司财报本身（不是研报） | `fin-data-fina-statement` / `fin-data-fina-indicator`（Tushare） |

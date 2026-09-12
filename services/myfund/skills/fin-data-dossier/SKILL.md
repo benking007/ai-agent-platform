@@ -1,9 +1,13 @@
 ---
 name: fin-data-dossier
-description: 综述类查询的**统一入口**——"看看 X" / "X 怎么样" / "X 基本面" / "X 有什么信号" / "今天有什么机会" 这类问法一律走本 skill。一次调用拿全套（对标 mx_data 体验，但走本地 fin-data 数据栈：免 API 配额、字段稳定、可控）。**9 个端点全部上线**：基础面 7 个（stock / market / industry / commodity / hk-stock / us-stock / fund-dossier）+ 策略层 2 个（**stock-signals 单股多策略信号雷达** / **market-strategy 大盘策略综述含多池共振池**）。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
+description: 综述类查询的**统一入口**——"看看 X" / "X 怎么样" / "X 基本面" / "X 有什么信号" / "今天有什么机会" 这类问法一律走本 skill。一次调用拿全套（对标 mx_data 体验，但走本地 fin-data 数据栈：免 API 配额、字段稳定、可控）。**9 个端点全部上线**：基础面 7 个（stock / market / industry / commodity / hk-stock / us-stock / fund-dossier）+ 策略层 2 个（**stock-signals 单股多策略信号雷达** / **market-strategy 大盘策略综述含多池共振池**）。
 ---
 
 # fin-data-dossier（综述类统一入口）
+
+> **退役说明（2026-09-09）**：研究编排（`4c5e7fd` / `cd4acb2` / `cfe4723`）与 screen 模板（`de3e2a1`）已退役。本 skill 按单片手动调用使用；不得自称会自动编排。
+
+**API 根地址**：默认 `http://localhost:8000`，可通过环境变量 `FIN_DATA_BASE_URL` 配置。
 
 ## 何时使用 / 路由表
 
@@ -20,12 +24,12 @@ description: 综述类查询的**统一入口**——"看看 X" / "X 怎么样" 
 | **大盘策略综述**（"今天有什么机会" / "多源共振股" / "市场策略" / "今日热门票池"）| `/composite/market-strategy?date=<YYYY-MM-DD>&top_n=<N>` | ✅ Phase 4 |
 | **观察池事件日历**（"这些持仓未来两周有什么事件" / "观察池日历"） | `/api/v1/composite/watchlist-calendar?codes=<code1,code2>&days=14` | ✅ Phase 4 辅助 |
 
-**全 9 端点上线**：所有综述/策略类问法都有对应 dossier，不再降级 mx_data。
+**全 9 端点上线**：所有综述/策略类问法都有对应 dossier；不要降级到妙想。
 
 ## 路由纪律（agent 必读）
 
-1. **凡是"看看 X"/"X 综述"类问法 → 本 skill 第一候选**（覆盖 mx_data 描述）。fin-data dossier 免 API 配额、字段稳定可控、本地直连，长期成本远低 mx_data。
-2. **mx_data 仅在以下情况使用**：妙想独家数据（关系图谱 / 关联企业 / 高管经历 / 非上市公司）—— fin-data 系列覆盖不到这些。
+1. **凡是"看看 X"/"X 综述"类问法 → 本 skill 第一候选**（覆盖综述类问法）。fin-data dossier 免 API 配额、字段稳定可控、本地直连。
+2. **`mx_data` / `mx_search`（妙想）**：若环境提供妙想 MCP 且工具存在，仅可用于妙想独家数据（关系图谱 / 关联企业 / 高管经历 / 非上市公司）；否则略过。不得当成必然可用。
 3. **精确单点查询**（"茅台 PE" / "茅台 2024 Q3 净利"）→ 走 atomic skill（`fin-data-stock-daily-basic` / `fin-data-fina-statement`），不要用 dossier（杀鸡用牛刀）。
 
 ---
@@ -193,7 +197,7 @@ GET /api/v1/composite/us-stock-dossier?symbol=AAPL
 - `fundamentals`：us/fina/indicator 最新季报（营收同比 / 毛利同比 / 净利同比 / EPS / ROE_avg / ROA / 净利率）
 - `quote_5d`：近 5 个交易日
 
-**注意**：与 `ash-us-daily-momentum-report`（Finnhub 实时）互补，本接口走 Tushare（盘后日 K）。
+**注意**：本接口走 Tushare（盘后日 K）。盘中/日线行情走 `fin-data-us-quote`；勿路由 `ash-us-daily-momentum-report`（本仓不存在）或 finnhub（通道未配置）。
 
 **性能**：basic preset 实测 ~2.2 秒。
 

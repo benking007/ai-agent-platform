@@ -128,6 +128,6 @@ curl "http://localhost:8000/api/v1/tushare/macro/pmi?start_m=202601&end_m=202612
 
 Tushare 在 reference 文档中没有单独的 CPI / PPI 接口（这两项国家统计局月度发布，且常被打包在月度宏观数据里）。如果用户问 CPI / PPI：
 - 建议提示走国家统计局官网 / OpenData 获取
-- 或用 `mx_data` skill（东方财富妙想，含 CPI/PPI 自然语言查询）
+- 或：**若环境提供妙想 MCP 且 `mx_data` 工具存在则可用，否则略过**（东方财富妙想含 CPI/PPI 自然语言查询）
 
 未来 Tushare 上线独立 CPI / PPI 接口后，会补到本 skill。

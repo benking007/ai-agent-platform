@@ -3,7 +3,7 @@ name: fin-data-us-quote
 description: >-
   查询美股基础信息 / 交易日历 / 日线（不复权 + 复权）/ 复权因子。当用户问
   「苹果代码」「纳斯达克某天开市」「AAPL 走势」「特斯拉前复权 K 线」「美股复权因子」
-  时使用。**注意：与 ash-us-daily-momentum-report（Finnhub）互补，本 skill 走 Tushare HTTP**。
+  时使用。本 skill 走 Tushare HTTP。`ash-us-daily-momentum-report` 本仓未上线、**不得假设可用**。
   需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，
   可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
@@ -22,8 +22,8 @@ description: >-
 
 **不适用**：
 - 美股财务（收入 / 资产负债 / 现金流） → `fin-data-us-fina`
-- 美股动量分析 → `ash-us-daily-momentum-report`（基于 Finnhub，不依赖本 skill）
-- 美股新闻 / 事件 → `fin-data-finnhub`
+- 美股动量分析 → 本仓无独立动量 skill（`ash-us-daily-momentum-report` 未上线、不得假设可用）；可用本 skill 的日线 / `/api/v1/composite/us-sentiment` 做价量与情绪近似
+- 美股新闻 / 事件 → `fin-data-aspd-news-global`（全球财经）。**finnhub 通道未配置，不得作为兜底路由**
 
 ---
 

@@ -9,7 +9,7 @@ description: 查询东方财富 7×24 全球财经资讯（np-weblist API），�
 
 - 用户问 **最近 / 今天 / 现在 全球财经新闻** / **大事 / 头条**
 - 想要 7×24 时间轴的滚动资讯（非个股相关）
-- **不**用于个股新闻（用 `fin-data-aspd-stock-news` — Week 2 后续上线）
+- **不**用于个股新闻（`fin-data-aspd-stock-news` **未上线 / 不可用**，原标「待 Week 2 上线」；不得假设可加载。个股相关可先用本 skill 按标题/摘要关键词过滤，或用 `fin-data-flash` 盘前快讯）
 - **不**用于盘前快讯（用 `fin-data-flash` — 同花顺爬取，是另一类数据）
 
 ## API
@@ -48,7 +48,7 @@ description: 查询东方财富 7×24 全球财经资讯（np-weblist API），�
 1. 默认 `page_size=20-50`，给用户看最近的 10-20 条做摘要
 2. **不要**把全部 records JSON dump 给用户，按时间倒序挑前 10 条做要点
 3. 用户问「最近 X 行业有什么」时，先拉 50 条然后按 title/summary 关键词过滤后展示
-4. 如果用户要某只个股相关：**这不是本 skill 的范围**，告诉用户改用 `fin-data-aspd-stock-news`（待 Week 2 上线）或 `mx_search`
+4. 如果用户要某只个股相关：**这不是本 skill 的范围**。`fin-data-aspd-stock-news` **未上线 / 不可用**（待 Week 2），不得假设可加载。可先用本 skill 按 title/summary 关键词过滤，或改用 `fin-data-flash`。**若环境提供妙想 MCP 且 `mx_search` 工具存在则可用，否则略过**。
 
 ## 限制
 

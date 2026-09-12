@@ -25,7 +25,7 @@ ASPD = **a-stock-direct**，fin-data 服务下挂载在 `/api/v1/aspd/*` 的子�
 | 「一致预期 EPS」「机构对 X 的盈利预测」「前向 PE」「PE 消化」 | **fin-data-aspd-eps-forecast** | Tushare **没有**同花顺一致预期接口；本接口 1-3 年覆盖 |
 | 「公司概况」「股东研究全文」「业内点评」「行业分析」 | **fin-data-aspd-f10** | Tushare 无 F10 文本面接口；本接口 9 大类含 100 KB+ 全文 |
 | **「五档买卖」**「买一价」「卖一量」「盘口深度」 | **fin-data-aspd-quote-realtime** | `fin-data-realtime-quotes`（腾讯）只 1 档；本接口通达信 TCP 给 5 档 |
-| 「最近几笔成交」「逐笔明细」 | （`fin-data-aspd-transaction/recent` 端点已上线，盘中实测后或独立 skill） | 通达信 transaction()，盘后空数组合法 |
+| 「最近几笔成交」「逐笔明细」 | 直接调 fin-data 端点 `GET /api/v1/aspd/transaction/recent`（端点已上线，盘中实测；盘后空数组合法）。独立 skill `fin-data-aspd-transaction` **未上线 / 不可用**，不得假设可加载 | 通达信 transaction()，盘后空数组合法 |
 
 ---
 

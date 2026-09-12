@@ -68,7 +68,7 @@ GET /api/v1/aspd/eps-forecast?code=<6位>
 2. 调本接口拿 1-3 年预期 EPS
 3. 如果 `count=0`，告诉用户「该股暂无机构一致预期覆盖」
 4. 如果用户问前向 PE：
-   - 先用 `fin-data-realtime-quotes` 或 `mx_data` 拿当前股价 `p`
+   - 先用 `fin-data-realtime-quotes` 拿当前股价 `p`（**若环境提供妙想 MCP 且 `mx_data` 工具存在则可用，否则略过**）
    - `forward_pe = p / records[0].eps_avg`
 5. **机构数 < 3** 时一定要提示：「机构覆盖较少，预期可信度有限」
 

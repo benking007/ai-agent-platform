@@ -1,15 +1,20 @@
 ---
 name: fin-data-query
-description: 金融数据库（A股本地库）查询的兼容入口。建议优先使用以下细分技能：fin-data-index（泛化问法导引）、fin-data-flash（快讯）、fin-data-topic（题材）、fin-data-pool（涨停池）、fin-data-org-trade（机构买卖）、fin-data-emo-mover（情绪异动）、fin-data-popular（人气股）、fin-data-realtime-quotes（实时行情）、fin-data-realtime-conditions（实时条件选股）、fin-data-sentiment（市场情绪分析）、fin-data-kline（红K线统计）、fin-data-industry-leaders（行业龙头池）、fin-data-paper-trade（策略模拟盘）。**美股/港股/全球证券请用 fin-data-finnhub**，不在本入口范围内。数据服务位于 extensions/fin-data。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
+description: A 股本地金融库兼容入口：快讯/题材/涨停池/机构买卖/情绪异动/人气股/实时行情/条件选股/市场情绪/红K线/行业龙头/模拟盘。已加载细分 skill 时优先走 fin-data-* 子技能，本入口仅兜底。港股走 fin-data-hk-*，美股走 fin-data-us-*；finnhub 通道未配置，勿路由。问 A 股本地库兜底查询时使用。
 ---
 
 # fin-data-query（兼容入口）
 
 ## 何时使用本入口
 
+优先使用细分技能（若已加载）：`fin-data-index`、`fin-data-flash`、`fin-data-topic`、`fin-data-pool`、`fin-data-org-trade`、`fin-data-emo-mover`、`fin-data-popular`、`fin-data-realtime-quotes`、`fin-data-realtime-conditions`、`fin-data-sentiment`、`fin-data-kline`、`fin-data-industry-leaders`、`fin-data-paper-trade`。数据服务位于 `extensions/fin-data`。**API 根地址**：默认 `http://localhost:8000`，可通过环境变量 `FIN_DATA_BASE_URL` 配置。
+
 - 当**未配置或未加载**上述细分技能时，可将本技能作为兜底：根据用户问题类型，自行调用对应 API 并遵循各子技能的语义。
 - 若系统已加载 **fin-data-index** 或各 **fin-data-*** 技能，应**优先使用子技能**，本入口仅作兼容保留。
-- **美股、港股（.HK）、美股新闻/财报**：勿走本技能与 `localhost:8000` API，应加载 **fin-data-finnhub**（见 `memory_projects/fin_data/finnhub_skill.md`）。
+- **港股**：走本地 `fin-data-hk-basic` / `fin-data-hk-quote` / `fin-data-hk-fina` / `fin-data-hk-ggt`，综述走 `fin-data-dossier` 的 `hk-stock-dossier`。
+- **美股行情/财报/大盘**：走本地 `fin-data-us-quote` / `fin-data-us-fina` / `fin-data-us-market`，综述走 `fin-data-dossier` 的 `us-stock-dossier`。
+- **美股/全球新闻**：走 `fin-data-aspd-news-global`。
+- **finnhub 通道未配置，勿路由**（无 `FINNHUB_API_KEY`；`/api/v1/finnhub/health` 为 `configured:false`）。不要加载 `fin-data-finnhub`。
 
 ---
 

@@ -5,6 +5,10 @@ description: 策略层信号查询的**统一入口**——"X 有什么信号" /
 
 # fin-data-strategy-signals（策略层信号统一入口）
 
+> **退役说明（2026-09-09）**：研究编排（`4c5e7fd` / `cd4acb2` / `cfe4723`）与 screen 模板（`de3e2a1`）已退役。本 skill 按单片手动调用使用；不得自称会自动编排。
+
+**API 根地址**：默认 `http://localhost:8000`，可通过环境变量 `FIN_DATA_BASE_URL` 配置。
+
 ## 何时使用
 
 | 用户问法关键词 | 调用端点 | 备注 |
