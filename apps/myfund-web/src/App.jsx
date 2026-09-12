@@ -10,6 +10,7 @@ const OAuthCallback = lazy(() => import('./pages/OAuthCallback.jsx'));
 const GoogleBind = lazy(() => import('./pages/GoogleBind.jsx'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword.jsx'));
 const NewTask = lazy(() => import('./pages/NewTask.jsx'));
+const Landing = lazy(() => import('./pages/Landing.jsx'));
 const Watchlist = lazy(() => import('./pages/Watchlist.jsx'));
 const Chat = lazy(() => import('./pages/Chat.jsx'));
 const Automations = lazy(() => import('./pages/Automations.jsx'));
@@ -52,6 +53,10 @@ function RequireAuth({ children }) {
   return children;
 }
 
+function HomeRoute() {
+  return getToken() ? <NewTask /> : <Landing />;
+}
+
 export default function App() {
   const [maintenance, setMaintenance] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -86,14 +91,7 @@ export default function App() {
       <Route path="/oauth/google/callback" element={<OAuthCallback />} />
       <Route path="/oauth/google/bind" element={<GoogleBind />} />
       <Route path="/share/:token" element={<SharePage />} />
-      <Route
-        path="/"
-        element={
-          <RequireAuth>
-            <NewTask />
-          </RequireAuth>
-        }
-      />
+      <Route path="/" element={<HomeRoute />} />
       <Route
         path="/watchlist"
         element={
