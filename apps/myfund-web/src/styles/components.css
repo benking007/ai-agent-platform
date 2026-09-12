@@ -2494,6 +2494,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   background: var(--sidebar);
   position: relative;
   min-height: 100dvh;
+  padding-bottom: 96px;   /* 预留 slogan 带 */
 }
 
 .home-hero {
@@ -2516,7 +2517,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 48px;
+  bottom: 40px;
   margin: 0;
   text-align: center;
   font-size: 12px;
@@ -3346,9 +3347,8 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   .app-main {
     padding: 20px 16px 32px;
   }
-  .home-slogan {
-    bottom: 32px;
-  }
+  .app-main:has(.home-hero) { padding-bottom: 32px; }  /* 覆盖上面的 96px，回落到原移动端间距 */
+  .home-slogan { position: static; margin: 24px 0 0; padding: 0; }
   .hero-title {
     font-size: 24px;
   }
