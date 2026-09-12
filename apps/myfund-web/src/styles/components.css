@@ -3649,10 +3649,10 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 
 .todo-plan {
   margin: 0 0 10px;
-  border: 1px solid #e5e5e5;
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #ffffff;
-  color: #333333;
+  background: var(--card-bg);
+  color: var(--text-main);
   overflow: hidden;
 }
 
@@ -3663,7 +3663,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   gap: 8px;
   border: none;
   background: transparent;
-  color: #333333;
+  color: var(--text-main);
   padding: 8px 12px;
   font-size: 13px;
   font-weight: 600;
@@ -3674,7 +3674,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 
 .todo-plan-toggle .todo-plan-chevron {
   display: inline-block;
-  color: #999999;
+  color: var(--text-muted);
   font-size: 16px;
   line-height: 1;
   transition: transform 0.15s ease;
@@ -3685,12 +3685,12 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 }
 
 .todo-plan-toggle:hover {
-  background: rgba(20, 20, 20, 0.04);
+  background: var(--primary-soft);
 }
 
 .todo-plan-count {
   margin-left: auto;
-  color: #888888;
+  color: var(--text-muted);
   font-size: 12px;
   font-weight: 500;
 }
@@ -3699,7 +3699,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   margin: 0;
   padding: 6px 12px 10px;
   list-style: none;
-  border-top: 1px solid #eeeeee;
+  border-top: 1px solid var(--border);
 }
 
 .todo-plan-list li,
@@ -3708,19 +3708,19 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   gap: 8px;
   align-items: flex-start;
   font-size: 13px;
-  color: #666666;
+  color: var(--text-sub);
   line-height: 1.5;
   padding: 3px 0;
 }
 
 .todo-plan-item.is-pending {
-  color: #999999;
+  color: var(--text-muted);
   opacity: 0.62;
 }
 
 .todo-plan-item.is-done .todo-plan-text {
   text-decoration: line-through;
-  color: #999999;
+  color: var(--text-sub);
 }
 
 .todo-plan-idx {
@@ -3728,8 +3728,8 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   min-width: 18px;
   height: 18px;
   border-radius: 999px;
-  background: rgba(20, 20, 20, 0.06);
-  color: #333333;
+  background: var(--primary-soft);
+  color: var(--text-main);
   font-size: 11px;
   font-weight: 700;
   display: inline-flex;
@@ -3738,16 +3738,16 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 }
 
 .todo-plan-idx.is-pending {
-  background: rgba(20, 20, 20, 0.06);
-  color: #aaaaaa;
+  background: var(--primary-soft);
+  color: var(--text-muted);
 }
 
 .todo-plan-idx.is-running {
   background: transparent;
   color: transparent;
   border: 1.5px solid transparent;
-  border-top-color: #333333;
-  border-right-color: #999999;
+  border-top-color: var(--text-main);
+  border-right-color: var(--text-muted);
   animation: sidebar-dot-spin 0.7s linear infinite;
 }
 
