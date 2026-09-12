@@ -138,6 +138,9 @@ from .fin_data_param_contract import (
     ignored_params_note as _fin_data_ignored_params_note,
 )
 from .fin_data_param_contract import (
+    ignored_params as _fin_data_ignored_params,
+)
+from .fin_data_param_contract import (
     param_contract_error as _fin_data_param_contract_error,
 )
 from .guides_files import resolve_guide_path
@@ -739,10 +742,31 @@ def _reject_param_contract(
 def _with_ignored_params_note(
     path: str, params: Mapping[str, Any], text: str
 ) -> str:
-    """成功返回末尾追加忽略提示；错误路径不要调用。"""
+    """成功返回带上忽略提示；错误路径不要调用。
+
+    提示必须是**响应体内的结构化字段**，不能拼在 JSON 之后：拼接会让任何
+    下游 json.loads 直接抛 Extra data（实测已发生，见 badcase 复验器）。
+    """
     note = _fin_data_ignored_params_note(path, params)
     if not note:
         return text
+    try:
+        body = json.loads(text)
+    except (TypeError, ValueError):
+        body = None
+    if isinstance(body, dict):
+        merged = dict(body)
+        try:
+            ignored = _fin_data_ignored_params(path, params)
+        except Exception:  # noqa: BLE001 - 提示失败不得影响调用
+            ignored = []
+        if ignored:
+            merged["ignored_params"] = ignored
+        merged["ignored_note"] = note
+        try:
+            return compact_json(merged)
+        except Exception:  # noqa: BLE001 - 序列化失败退化为原文本
+            pass
     return f"{text.rstrip()}\n{note}"
 
 

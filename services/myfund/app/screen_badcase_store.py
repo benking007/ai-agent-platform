@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -172,6 +173,11 @@ def _row_dict(row) -> dict:
         "review_note": row["review_note"],
         "call_id": _row_get(row, "call_id"),
         "owner": _row_get(row, "owner"),
+        "record_source": (
+            "regression"
+            if str(_row_get(row, "owner") or "").startswith("regression")
+            else "prod"
+        ),
         "fix_version": _row_get(row, "fix_version"),
         "regression_sample": _row_get(row, "regression_sample"),
         "verified": bool(raw_verified),
@@ -201,6 +207,10 @@ def insert_screen_badcase(
 ) -> int | None:
     """Insert a bad case, degrading silently when persistence is unavailable."""
     try:
+        # 记录来源标记: 复验器/验收脚本等非生产流量必须可被识别,
+        # 否则会把"护栏生效"记成生产失败（实测已被复验器污染过 104 条）。
+        if owner is None:
+            owner = os.environ.get("MYFUND_BADCASE_SOURCE") or None
         normalized_surface = str(surface or "").strip().lower()
         if normalized_surface not in _SURFACES:
             normalized_surface = "automation" if _optional_int(task_id) else "chat"

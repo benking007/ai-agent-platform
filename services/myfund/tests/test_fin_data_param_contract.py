@@ -160,7 +160,7 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("openapi", payload["message"].lower())
 
     async def test_level1_unknown_ts_code_on_eps_forecast(self):
-        """多传未知参数：放行 + 文末提示，不记 badcase。"""
+        """多传未知参数：放行 + 结构化 ignored_params 字段，不记 badcase。"""
         with (
             patch.object(
                 at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
@@ -170,10 +170,13 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
             text = await self._query_text(EPS, {"ts_code": "300750.SZ"})
         mocked.assert_awaited_once()
         rec.assert_not_called()
-        self.assertTrue(text.endswith("支持的参数: code/symbol"))
-        self.assertIn("注: 参数 ts_code 不被该数据接口支持，已忽略", text)
-        body = json.loads(text.split("\n注:", 1)[0])
+        body = json.loads(text)
         self.assertTrue(body.get("ok"))
+        self.assertEqual(body.get("ignored_params"), ["ts_code"])
+        self.assertIn(
+            "注: 参数 ts_code 不被该数据接口支持，已忽略", body.get("ignored_note")
+        )
+        self.assertIn("支持的参数: code/symbol", body.get("ignored_note"))
 
     async def test_level1_unknown_code_on_quote_realtime(self):
         with (
@@ -185,10 +188,13 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
             text = await self._query_text(REALTIME, {"code": "600519"})
         mocked.assert_awaited_once()
         rec.assert_not_called()
-        self.assertIn("注: 参数 code 不被该数据接口支持，已忽略", text)
-        self.assertIn("codes", text)
-        body = json.loads(text.split("\n注:", 1)[0])
+        body = json.loads(text)
         self.assertTrue(body.get("ok"))
+        self.assertEqual(body.get("ignored_params"), ["code"])
+        self.assertIn(
+            "注: 参数 code 不被该数据接口支持，已忽略", body.get("ignored_note")
+        )
+        self.assertIn("codes", body.get("ignored_note"))
 
     async def test_level1_unknown_industry_on_valuation(self):
         """industry 被忽略后 one_of 仍不满足，继续硬拦并给出改法。"""

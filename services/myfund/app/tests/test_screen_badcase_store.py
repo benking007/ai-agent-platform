@@ -375,6 +375,7 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
             {
                 "id",
                 "created_at",
+                "record_source",
                 "tool",
                 "user_id",
                 "surface",
