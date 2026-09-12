@@ -1849,7 +1849,21 @@ html[data-theme='dark'] .logo-domain {
   padding: 8px 32px 20px;
   display: flex;
   flex-direction: column;
+  gap: 0;
+}
+
+.chat-turn {
+  display: flex;
+  flex-direction: column;
   gap: 20px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  align-self: stretch;
+}
+
+.chat-turn + .chat-turn {
+  margin-top: 20px;
 }
 
 .msg {
@@ -1864,6 +1878,13 @@ html[data-theme='dark'] .logo-domain {
 .msg-user {
   align-self: stretch;
   max-width: 100%;
+}
+
+.chat-turn .msg-user {
+  position: sticky;
+  top: var(--current-turn-sticky-top, 0);
+  z-index: 5;
+  overflow-anchor: none;
 }
 
 .msg-user.is-current {
@@ -3260,7 +3281,13 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   }
   .chat-messages-content {
     padding: 8px 12px 14px;
+    gap: 0;
+  }
+  .chat-turn {
     gap: 16px;
+  }
+  .chat-turn + .chat-turn {
+    margin-top: 16px;
   }
   .msg-user-card-content {
     padding: 11px 13px;

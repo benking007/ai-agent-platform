@@ -121,6 +121,7 @@ describe('chat column alignment contract', () => {
     assert.match(joined, /(?<!-webkit-)backdrop-filter:\s*blur\(10px\) saturate\(160%\)/);
   });
 
+  // is-current 只承载当前轮语义（透明底 + 单层 blur），每一轮吸顶改由 .chat-turn .msg-user 负责，避免只挂最后一轮
   it('置顶悬浮容器不再叠加底色', () => {
     const blocks = declarationBlocks(desktop, '.msg-user.is-current');
     assert.ok(blocks.length >= 1, '.msg-user.is-current rule should exist');

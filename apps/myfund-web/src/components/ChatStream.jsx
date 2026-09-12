@@ -304,6 +304,21 @@ function UserMessageCard({
   );
 }
 
+function groupMessagesIntoTurns(messages = []) {
+  const turns = [];
+  messages.forEach((message, index) => {
+    if (message?.role === 'user') {
+      turns.push({ items: [{ message, index }] });
+      return;
+    }
+    if (turns.length === 0) {
+      turns.push({ items: [] });
+    }
+    turns[turns.length - 1].items.push({ message, index });
+  });
+  return turns;
+}
+
 const SOURCE_HEADING_RE = /^\s{0,3}(?:#{1,6}\s*)?(?:\*\*)?主要公开来源\s*[:：]?\s*(?:\*\*)?\s*$/;
 const MARKDOWN_HEADING_RE = /^\s{0,3}#{1,6}\s+/;
 
@@ -1319,6 +1334,18 @@ export default function ChatStream({
     return sent;
   };
 
+  const turns = groupMessagesIntoTurns(messages);
+  const liveAssistant = diagnosing ? (
+    <div className="msg msg-assistant">
+      <AssistantTrace events={statusLines} fallbackLines={statusLines} live onInteraction={suspendAutoFollow} />
+      {liveAnswer && (
+        <div className="msg-body markdown-body chat-live-answer" data-testid="chat-live-answer" aria-live="polite">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{stripStructuredJson(liveAnswer)}</ReactMarkdown>
+        </div>
+      )}
+    </div>
+  ) : null;
+
   return (
     <div className="chat-stream" data-testid="chat-stream">
       <div
@@ -1335,81 +1362,76 @@ export default function ChatStream({
             </div>
           )}
 
-          {messages.map((m, i) => (
-            m.role === 'user' ? (
-              <UserMessageCard
-                key={`user-${i}`}
-                message={m}
-                index={i}
-                isCurrent={i === currentUserIndex}
-                isPinned={i === currentUserIndex && currentTurnPinned}
-                expanded={expandedUserIndex === i}
-                onExpandedChange={(nextExpanded) => setUserMessageExpanded(i, nextExpanded)}
-                registerCard={registerUserCard}
-              />
-            ) : (
-              <div key={`assistant-${i}`} className="msg msg-assistant">
-                <AssistantTrace events={m.events} onInteraction={suspendAutoFollow} />
-                {m.content && (
-                  <div className="msg-body markdown-body">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {stripStructuredJson(m.content)}
-                    </ReactMarkdown>
-                  </div>
-                )}
-                {m.content ? (
-                  <MessageShareActions
-                    content={m.content}
-                    onShare={() => setShareOpen(true)}
+          {turns.map((turn, turnIndex) => (
+            <section key={`turn-${turnIndex}`} className="chat-turn" data-turn-index={turnIndex}>
+              {turn.items.map(({ message: m, index: i }) => (
+                m.role === 'user' ? (
+                  <UserMessageCard
+                    key={`user-${i}`}
+                    message={m}
+                    index={i}
+                    isCurrent={i === currentUserIndex}
+                    isPinned={i === currentUserIndex && currentTurnPinned}
+                    expanded={expandedUserIndex === i}
+                    onExpandedChange={(nextExpanded) => setUserMessageExpanded(i, nextExpanded)}
+                    registerCard={registerUserCard}
                   />
-                ) : null}
-                {(() => {
-                  const clar = extractAskUser(m);
-                  const answered = isAskUserAnswered(m, messages.slice(i + 1));
-                  if (!clar) return null;
-                  return (
-                    <ClarificationCard
-                      key={`ask-${i}-${clar.question}`}
-                      clarification={clar}
-                      disabled={disabled || answered}
-                      onReply={(value, extras) => submit(value, undefined, {
-                        ...extras,
-                        forceSessionId: m.session_id || sessionId,
-                      })}
-                    />
-                  );
-                })()}
-                {(() => {
-                  const meta = extractProposalMeta(m);
-                  if (!meta) return null;
-                  return (
-                    <ProposalCard
-                      proposalId={meta.id}
-                      proposal={meta.proposal}
-                      initialStatus={meta.status}
-                    />
-                  );
-                })()}
-                {(() => {
-                  const artifact = extractArtifactMeta(m);
-                  return artifact
-                    ? <AnalysisArtifactCard artifact={artifact} />
-                    : null;
-                })()}
-              </div>
-            )
+                ) : (
+                  <div key={`assistant-${i}`} className="msg msg-assistant">
+                    <AssistantTrace events={m.events} onInteraction={suspendAutoFollow} />
+                    {m.content && (
+                      <div className="msg-body markdown-body">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {stripStructuredJson(m.content)}
+                        </ReactMarkdown>
+                      </div>
+                    )}
+                    {m.content ? (
+                      <MessageShareActions
+                        content={m.content}
+                        onShare={() => setShareOpen(true)}
+                      />
+                    ) : null}
+                    {(() => {
+                      const clar = extractAskUser(m);
+                      const answered = isAskUserAnswered(m, messages.slice(i + 1));
+                      if (!clar) return null;
+                      return (
+                        <ClarificationCard
+                          key={`ask-${i}-${clar.question}`}
+                          clarification={clar}
+                          disabled={disabled || answered}
+                          onReply={(value, extras) => submit(value, undefined, {
+                            ...extras,
+                            forceSessionId: m.session_id || sessionId,
+                          })}
+                        />
+                      );
+                    })()}
+                    {(() => {
+                      const meta = extractProposalMeta(m);
+                      if (!meta) return null;
+                      return (
+                        <ProposalCard
+                          proposalId={meta.id}
+                          proposal={meta.proposal}
+                          initialStatus={meta.status}
+                        />
+                      );
+                    })()}
+                    {(() => {
+                      const artifact = extractArtifactMeta(m);
+                      return artifact
+                        ? <AnalysisArtifactCard artifact={artifact} />
+                        : null;
+                    })()}
+                  </div>
+                )
+              ))}
+              {turnIndex === turns.length - 1 ? liveAssistant : null}
+            </section>
           ))}
-
-          {diagnosing && (
-            <div className="msg msg-assistant">
-              <AssistantTrace events={statusLines} fallbackLines={statusLines} live onInteraction={suspendAutoFollow} />
-              {liveAnswer && (
-                <div className="msg-body markdown-body chat-live-answer" data-testid="chat-live-answer" aria-live="polite">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{stripStructuredJson(liveAnswer)}</ReactMarkdown>
-                </div>
-              )}
-            </div>
-          )}
+          {turns.length === 0 ? liveAssistant : null}
         </div>
       </div>
 
