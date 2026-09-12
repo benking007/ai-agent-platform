@@ -3776,12 +3776,12 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   position: relative;
   min-width: 0;
   padding: 0;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border);
   border-left: 3px solid var(--success);
   border-radius: 10px;
-  background: linear-gradient(145deg, #ffffff 0%, #fafafa 100%);
-  color: #333333;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  background: linear-gradient(145deg, var(--card-bg) 0%, var(--content-bg) 100%);
+  color: var(--text-main);
+  box-shadow: var(--shadow-card);
 }
 
 .child-result-card.is-preview {
@@ -3791,14 +3791,22 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 /* timeout stays a research-timeout warning; partial shares success/teal visuals */
 .child-result-card.is-timeout,
 .child-result-card.is-warning.is-timeout {
+  /* Preserve the existing light-theme timeout accent. */
   border-left-color: #dc2626;
-  background: linear-gradient(145deg, #fffafa 0%, #fef2f2 100%);
+  background: linear-gradient(145deg,
+    color-mix(in srgb, var(--danger) 3%, var(--card-bg)) 0%,
+    color-mix(in srgb, var(--danger) 7%, var(--card-bg)) 100%);
+}
+
+html[data-theme='dark'] .child-result-card.is-timeout,
+html[data-theme='dark'] .child-result-card.is-warning.is-timeout {
+  border-left-color: var(--danger);
 }
 
 .child-result-card.is-running,
 .child-result-card.is-researching {
   border-left-color: var(--primary);
-  background: linear-gradient(145deg, #ffffff 0%, #f7f7f8 100%);
+  background: linear-gradient(145deg, var(--card-bg) 0%, var(--content-bg) 100%);
   animation: child-result-breathe 1.6s ease-in-out infinite;
 }
 
@@ -3815,7 +3823,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  border: 2px solid rgba(17, 17, 17, 0.12);
+  border: 2px solid color-mix(in srgb, var(--primary) 12%, transparent);
   border-top-color: var(--primary);
   animation: child-result-spin 0.7s linear infinite;
 }
@@ -3839,7 +3847,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 @keyframes child-result-breathe {
   0%,
   100% {
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    box-shadow: var(--shadow-card);
   }
   50% {
     box-shadow: 0 0 0 4px var(--primary-soft);
@@ -3884,7 +3892,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 .child-result-preview-label {
   min-width: 0;
   overflow: hidden;
-  color: #222222;
+  color: var(--text-main);
   font-size: 13px;
   font-weight: 700;
   line-height: 1.4;
@@ -3895,7 +3903,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 .child-result-preview-summary {
   min-width: 0;
   overflow: hidden;
-  color: #6b7280;
+  color: var(--text-sub);
   font-size: 12px;
   line-height: 1.4;
   white-space: nowrap;
@@ -3909,7 +3917,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   align-items: center;
   justify-content: flex-end;
   gap: 4px 8px;
-  color: #777777;
+  color: var(--text-sub);
   font-size: 11px;
   line-height: 1.3;
 }
@@ -3917,6 +3925,15 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 .child-result-preview-hint {
   color: #2563eb;
   font-weight: 600;
+}
+
+/* No blue theme token: preserve the light accent and lift it on dark surfaces. */
+html[data-theme='dark'] .child-result-preview:focus-visible {
+  outline-color: color-mix(in srgb, #2563eb 65%, var(--text-main));
+}
+
+html[data-theme='dark'] .child-result-preview-hint {
+  color: color-mix(in srgb, #2563eb 65%, var(--text-main));
 }
 
 .child-result-preview-title .child-result-status {
@@ -3928,7 +3945,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 }
 
 .child-result-card.is-timeout .child-result-preview-title .child-result-status {
-  background: #fee2e2;
+  background: color-mix(in srgb, var(--danger) 14%, var(--card-bg));
 }
 
 .child-result-head {
@@ -3952,8 +3969,8 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 }
 
 .child-result-card.is-timeout .child-result-glyph {
-  background: #fee2e2;
-  color: #b91c1c;
+  background: color-mix(in srgb, var(--danger) 14%, var(--card-bg));
+  color: color-mix(in srgb, var(--danger) 82%, var(--text-main));
 }
 
 .child-result-title-block {
@@ -3962,7 +3979,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 
 .child-result-title-block h4 {
   margin: 0;
-  color: #222222;
+  color: var(--text-main);
   font-size: 14px;
   font-weight: 700;
   line-height: 1.45;
@@ -3970,7 +3987,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 
 .child-result-title-block p {
   margin: 2px 0 0;
-  color: #6b7280;
+  color: var(--text-sub);
   font-size: 12px;
   line-height: 1.45;
 }
@@ -3978,7 +3995,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 .child-result-findings {
   margin: 10px 0 0;
   padding-left: 18px;
-  color: #404040;
+  color: color-mix(in srgb, var(--text-main) 80%, var(--card-bg));
   font-size: 12px;
   line-height: 1.55;
 }
@@ -3989,7 +4006,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 
 .child-result-empty {
   margin: 10px 0 0;
-  color: #8a8a8a;
+  color: color-mix(in srgb, var(--text-sub) 40%, var(--text-muted));
   font-size: 12px;
   line-height: 1.5;
 }
@@ -4001,8 +4018,8 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   gap: 5px 10px;
   margin-top: 10px;
   padding-top: 9px;
-  border-top: 1px solid rgba(148, 163, 184, 0.2);
-  color: #777777;
+  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  color: var(--text-sub);
   font-size: 11px;
   line-height: 1.4;
 }
@@ -4013,16 +4030,16 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 }
 
 .child-result-status.is-partial {
-  color: #6b7280;
+  color: var(--text-sub);
 }
 
 .child-result-status.is-timeout {
-  color: #b91c1c;
+  color: color-mix(in srgb, var(--danger) 82%, var(--text-main));
 }
 
 .child-result-evidence {
   margin: 7px 0 0;
-  color: #8a8a8a;
+  color: color-mix(in srgb, var(--text-sub) 40%, var(--text-muted));
   font-size: 11px;
   line-height: 1.45;
 }
@@ -4033,7 +4050,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   justify-content: center;
   overflow: hidden;
   padding: 0 16px var(--child-result-sheet-bottom-offset, 0px);
-  background: rgba(15, 23, 42, 0.24);
+  background: color-mix(in srgb, var(--overlay-strong) 75%, transparent);
   -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   opacity: 0;
@@ -4061,7 +4078,7 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 20px;
-  box-shadow: 0 -18px 48px rgba(15, 23, 42, 0.2);
+  box-shadow: 0 -18px 48px color-mix(in srgb, var(--overlay-strong) 62.5%, transparent);
   transform: translateY(calc(100% + 2px));
   will-change: transform;
 }
@@ -4180,11 +4197,11 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
 .child-result-modal-section.is-warning {
   padding: 10px 12px;
   border-radius: 8px;
-  background: #fffbeb;
+  background: var(--gold-bg);
 }
 
 .child-result-modal.is-timeout .child-result-modal-section.is-warning {
-  background: #fef2f2;
+  background: color-mix(in srgb, var(--danger) 7%, var(--card-bg));
 }
 
 .child-result-modal-findings {
