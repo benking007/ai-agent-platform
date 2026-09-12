@@ -10,26 +10,27 @@ const DPR_CAP = 1.5;
 /** 指针位置 lerp 系数（越大越跟手） */
 const MOUSE_LERP = 0.13;
 /** 扰动半径（CSS px）；移动端会再乘 MOBILE_RADIUS_SCALE */
-const DISTURB_RADIUS = 148;
+const DISTURB_RADIUS = 190;
 const MOBILE_RADIUS_SCALE = 0.74;
 /** 靠近指针时的径向推开 / 切向绕流强度 */
-const DISTURB_PUSH = 2.15;
-const DISTURB_SWIRL = 1.28;
+const DISTURB_PUSH = 3.0;
+const DISTURB_SWIRL = 1.7;
 /** 每帧 destination-out 淡出（越小拖尾越长） */
-const TRAIL_FADE = 0.058;
-/** 浅色 / 深色主题描边 alpha（落在 0.03–0.12） */
-const LINE_ALPHA_LIGHT = 0.068;
-const LINE_ALPHA_DARK = 0.09;
-const LINE_WIDTH = 1.05;
+const TRAIL_FADE = 0.035;
+/** 浅色 / 深色主题描边 alpha（素雅可见；压文字时收到 0.14 / 0.18） */
+const LINE_ALPHA_LIGHT = 0.16;
+const LINE_ALPHA_DARK = 0.20;
+const LINE_WIDTH = 1.22;
+const LINE_WIDTH_MOBILE = 1.1;
 /** 流场空间频率 */
 const FIELD_SCALE = 0.00112;
 /** 视口面积 → 粒子数：桌面 / 移动（含 coarse pointer） */
-const DESKTOP_AREA_DIV = 6800;
-const DESKTOP_COUNT_MIN = 140;
-const DESKTOP_COUNT_MAX = 260;
-const MOBILE_AREA_DIV = 12000;
-const MOBILE_COUNT_MIN = 56;
-const MOBILE_COUNT_MAX = 96;
+const DESKTOP_AREA_DIV = 4200;
+const DESKTOP_COUNT_MIN = 200;
+const DESKTOP_COUNT_MAX = 380;
+const MOBILE_AREA_DIV = 8000;
+const MOBILE_COUNT_MIN = 90;
+const MOBILE_COUNT_MAX = 150;
 
 function clamp(n, min, max) {
   return Math.min(max, Math.max(min, n));
@@ -129,8 +130,8 @@ export default function FlowBackground() {
     function drawStatic() {
       ctx.setTransform(Math.min(window.devicePixelRatio || 1, DPR_CAP), 0, 0, Math.min(window.devicePixelRatio || 1, DPR_CAP), 0, 0);
       ctx.clearRect(0, 0, cssW, cssH);
-      ctx.strokeStyle = `rgba(${ink.r},${ink.g},${ink.b},${ink.alpha * 0.5})`;
-      ctx.lineWidth = 0.75;
+      ctx.strokeStyle = `rgba(${ink.r},${ink.g},${ink.b},${ink.alpha * 0.88})`;
+      ctx.lineWidth = isMobileView() ? LINE_WIDTH_MOBILE : LINE_WIDTH;
       ctx.lineCap = 'round';
       const step = 56;
       for (let y = 20; y < cssH; y += step) {
@@ -184,7 +185,7 @@ export default function FlowBackground() {
       ctx.globalCompositeOperation = 'source-over';
 
       ctx.strokeStyle = `rgba(${ink.r},${ink.g},${ink.b},${ink.alpha})`;
-      ctx.lineWidth = LINE_WIDTH;
+      ctx.lineWidth = isMobileView() ? LINE_WIDTH_MOBILE : LINE_WIDTH;
       ctx.lineCap = 'round';
       ctx.beginPath();
 
