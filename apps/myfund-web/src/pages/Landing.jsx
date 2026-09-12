@@ -2,7 +2,7 @@
  * 未登录落地页（公开页）：不使用 AppShell / Sidebar，不读 token，不调鉴权接口。
  */
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import FlowBackground from '../components/FlowBackground.jsx';
 import LogoMark from '../components/LogoMark.jsx';
 import { useTranslation } from '../lib/i18n.js';
@@ -142,12 +142,12 @@ export default function Landing() {
     <div className="landing">
       <FlowBackground />
       <header className="landing-top">
-        <div className="landing-brand">
+        <Link to="/" className="landing-brand" aria-label={t('landing.home')}>
           <LogoMark className="landing-logo-mark" />
           <span className="landing-brand-text">
             myfund<sup className="logo-domain">.work</sup>
           </span>
-        </div>
+        </Link>
         <div className="landing-top-actions">
           <GroupPopover t={t} />
           <div className="landing-lang" role="group" aria-label={t('nav.language')}>
