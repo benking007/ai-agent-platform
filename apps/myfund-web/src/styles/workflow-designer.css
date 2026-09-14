@@ -1,0 +1,159 @@
+.workflow-designer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 280px);
+  gap: var(--gap);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--text-main);
+  font-family: var(--font-family);
+  overflow-wrap: anywhere;
+}
+.workflow-designer *, .workflow-designer-palette *, .workflow-designer-inspector * { box-sizing: border-box; }
+.workflow-designer-main, .workflow-designer-sidebar { min-width: 0; }
+.workflow-designer-sidebar { display: flex; flex-direction: column; gap: var(--gap); }
+.workflow-designer-hint, .workflow-designer-palette p, .workflow-designer-inspector p {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+.workflow-designer-canvas {
+  position: relative;
+  width: 100%;
+  height: 580px;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--content-bg);
+  --xy-background-color: var(--content-bg);
+  --xy-background-pattern-dots-color: var(--border);
+  --xy-edge-stroke: var(--text-muted);
+  --xy-edge-stroke-selected: var(--primary);
+  --xy-connectionline-stroke: var(--primary);
+  --xy-controls-button-background-color: var(--card-bg);
+  --xy-controls-button-background-color-hover: var(--input-bg);
+  --xy-controls-button-color: var(--text-main);
+  --xy-controls-button-color-hover: var(--text-main);
+  --xy-controls-button-border-color: var(--border);
+  --xy-attribution-background-color: var(--card-bg);
+  --xy-handle-background-color: var(--primary);
+  --xy-handle-border-color: var(--card-bg);
+  --xy-node-boxshadow-hover: var(--shadow-card);
+  --xy-node-boxshadow-selected: var(--shadow-card);
+  --xy-selection-background-color: var(--primary-soft);
+  --xy-selection-border: 1px solid var(--primary);
+}
+/* The public output type shares a name with a built-in React Flow node. */
+.workflow-designer-canvas .react-flow__node {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  box-shadow: none;
+  font: inherit;
+  text-align: left;
+}
+.workflow-designer-node {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  width: 224px;
+  height: 104px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary);
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  color: var(--text-main);
+  box-shadow: var(--shadow-card);
+}
+.workflow-designer-node > strong, .workflow-designer-node > span, .workflow-designer-node > small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.workflow-designer-node > small, .workflow-designer-node > span { color: var(--text-sub); font-size: 12px; }
+.workflow-designer-node.is-selected { outline: 2px solid var(--primary); outline-offset: 2px; }
+.workflow-designer-canvas .react-flow__handle { width: 12px; height: 12px; border: 2px solid var(--card-bg); background: var(--primary); }
+.workflow-designer-canvas .react-flow__edge-path { stroke-width: 2; }
+.workflow-designer-canvas .react-flow__attribution a { color: var(--text-sub); }
+.workflow-designer-empty {
+  position: absolute;
+  inset: 35% 12% auto;
+  text-align: center;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.workflow-designer-palette, .workflow-designer-inspector {
+  min-width: 0;
+  max-width: 100%;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+.workflow-designer-palette summary { font-weight: 600; cursor: pointer; }
+.workflow-designer-palette p { margin-top: 8px; }
+.workflow-designer-palette-list { display: grid; gap: 8px; }
+.workflow-designer-palette-list button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--input-bg);
+  color: var(--text-main);
+  cursor: grab;
+}
+.workflow-designer-palette-list button:active { cursor: grabbing; }
+.workflow-designer-palette-list button > span:last-child { min-width: 0; }
+.workflow-designer-palette-list strong, .workflow-designer-palette-list small { display: block; }
+.workflow-designer-palette-list small { color: var(--text-sub); margin-top: 3px; }
+.workflow-designer-icon { font-size: 22px; flex: 0 0 24px; text-align: center; }
+.workflow-designer-inspector h3 { margin: 0 0 12px; font-size: 14px; }
+.workflow-designer-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; font-size: 12px; }
+.workflow-designer-inspector input, .workflow-designer-inspector textarea, .workflow-designer-inspector select {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  background: var(--input-bg);
+  color: var(--text-main);
+  font: inherit;
+}
+.workflow-designer-inspector textarea { resize: vertical; }
+.workflow-designer-inspector [aria-invalid='true'] { border-color: var(--danger); outline: 1px solid var(--danger); }
+.workflow-designer-inspector fieldset { min-width: 0; margin: 0 0 12px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.workflow-designer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.workflow-designer-actions button, .workflow-designer-delete-edge {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--input-bg);
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+.workflow-designer-delete-edge { position: absolute; top: 10px; right: 10px; z-index: 5; max-width: calc(100% - 20px); }
+.workflow-designer-issues { margin: 10px 0 0; padding-left: 20px; font-size: 12px; color: var(--text-sub); }
+.workflow-designer-error { padding: 8px; border-radius: var(--radius-sm); background: var(--danger-bg); color: var(--danger); }
+.workflow-designer :focus-visible, .workflow-designer-palette :focus-visible, .workflow-designer-inspector :focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+@media (max-width: 767px) {
+  .workflow-designer { grid-template-columns: minmax(0, 1fr); }
+  .workflow-designer-canvas { height: min(420px, 60vh); min-height: 260px; }
+  .workflow-designer-palette-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workflow-designer-palette, .workflow-designer-inspector { padding: 12px; }
+}

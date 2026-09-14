@@ -1,0 +1,144 @@
+/* Full-page automation editor: prompt / workflow dual mode. */
+
+.auto-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  max-width: 100%;
+  padding-bottom: 48px;
+}
+
+.auto-editor-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  box-shadow: var(--shadow-card);
+}
+
+.auto-editor-toolbar-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.auto-editor-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+.auto-editor-name {
+  width: 100%;
+  min-width: 0;
+}
+
+.auto-editor-mode {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--input-bg);
+}
+
+.auto-editor-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+}
+
+.auto-editor-mode-btn.is-on {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.auto-editor-toolbar-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.auto-editor-mode-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.auto-editor-shared,
+.auto-editor-prompt {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card-bg);
+}
+
+.auto-editor-section-title {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.auto-editor-schedule {
+  margin: 8px 0 4px;
+}
+
+.auto-editor-workflow {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 420px;
+}
+
+.auto-editor-workflow .workflow-designer {
+  min-height: 420px;
+}
+
+@media (max-width: 767px) {
+  .auto-editor {
+    overflow-x: hidden;
+  }
+
+  .auto-editor-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .auto-editor-toolbar-main,
+  .auto-editor-mode,
+  .auto-editor-toolbar-actions,
+  .auto-editor-back {
+    width: 100%;
+  }
+
+  .auto-editor-toolbar-actions {
+    justify-content: flex-end;
+  }
+
+  .auto-editor-mode {
+    justify-content: stretch;
+  }
+
+  .auto-editor-mode-btn {
+    flex: 1 1 0;
+  }
+
+  .auto-editor-workflow,
+  .auto-editor-workflow .workflow-designer {
+    min-height: 280px;
+  }
+}

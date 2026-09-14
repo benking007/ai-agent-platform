@@ -17,10 +17,10 @@ describe('shared automation creation wizard', () => {
     assert.match(css, /\.auto-template-prompt-copy\s*\{[^}]*max-height:\s*180px;[^}]*overflow:\s*auto;/s);
   });
 
-  it('routes both automations-page create buttons through the baseline shared component', () => {
-    assert.equal((automations.match(/setWizardOpen\(true\)/g) || []).length, 2);
-    assert.match(automations, /import AutomationCreateWizard from/);
-    assert.match(automations, /<AutomationCreateWizard/);
+  it('routes both automations-page create buttons to the full-page editor', () => {
+    assert.equal((automations.match(/navigate\('\/automations\/new'\)/g) || []).length, 2);
+    assert.doesNotMatch(automations, /setWizardOpen/);
+    assert.doesNotMatch(automations, /<AutomationCreateWizard/);
   });
 
   it('routes the watchlist strategy entry through the same component with its prefilled context', () => {

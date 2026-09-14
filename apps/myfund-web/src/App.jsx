@@ -14,6 +14,7 @@ const Landing = lazy(() => import('./pages/Landing.jsx'));
 const Watchlist = lazy(() => import('./pages/Watchlist.jsx'));
 const Chat = lazy(() => import('./pages/Chat.jsx'));
 const Automations = lazy(() => import('./pages/Automations.jsx'));
+const AutomationEditor = lazy(() => import('./pages/AutomationEditor.jsx'));
 const Artifacts = lazy(() => import('./pages/Artifacts.jsx'));
 const TemplatesAdmin = lazy(() => import('./pages/TemplatesAdmin.jsx'));
 const ModelsAdmin = lazy(() => import('./pages/ModelsAdmin.jsx'));
@@ -105,6 +106,14 @@ export default function App() {
         element={
           <RequireAuth>
             <Chat />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/automations/new"
+        element={
+          <RequireAuth>
+            <AutomationEditor />
           </RequireAuth>
         }
       />

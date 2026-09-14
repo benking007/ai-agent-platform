@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
-import AutomationCreateWizard from '../components/AutomationCreateWizard.jsx';
 import AutomationDetailModal from '../components/AutomationDetailModal.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import SupplementModal from '../components/SupplementModal.jsx';
@@ -53,8 +52,6 @@ export default function Automations() {
   const [confirm, setConfirm] = useState(null);
   const [supplementRun, setSupplementRun] = useState(null);
   const [toast, setToast] = useState('');
-  const [wizardOpen, setWizardOpen] = useState(false);
-
   const [runs, setRuns] = useState([]);
   const [runsTotal, setRunsTotal] = useState(0);
   const [runsPage, setRunsPage] = useState(0);
@@ -260,7 +257,7 @@ export default function Automations() {
             <h1 className="page-title">{t('automations.title')}</h1>
             <p className="page-sub">{t('automations.subtitle')}</p>
           </div>
-          <button type="button" className="btn-primary" onClick={() => setWizardOpen(true)}>
+          <button type="button" className="btn-primary" onClick={() => navigate('/automations/new')}>
             + {t('automations.new')}
           </button>
         </div>
@@ -306,7 +303,7 @@ export default function Automations() {
               <div className="auto-empty">
                 <div className="empty-title">{t('automations.empty')}</div>
                 <p>{t('automations.emptyHint')}</p>
-                <button type="button" className="btn-primary" onClick={() => setWizardOpen(true)}>
+                <button type="button" className="btn-primary" onClick={() => navigate('/automations/new')}>
                   + {t('automations.new')}
                 </button>
               </div>
@@ -605,15 +602,6 @@ export default function Automations() {
             )}
           </>
         )}
-
-        <AutomationCreateWizard
-          open={wizardOpen}
-          onClose={() => setWizardOpen(false)}
-          onCreated={() => {
-            setWizardOpen(false);
-            loadTasks();
-          }}
-        />
 
         <TaskSchedulerModal
           open={selectedTaskId != null}
