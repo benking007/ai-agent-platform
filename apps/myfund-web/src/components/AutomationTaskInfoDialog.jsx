@@ -120,17 +120,6 @@ export default function AutomationTaskInfoDialog({
               disabled={saving}
             />
           </div>
-          <div className="field-block">
-            <label className="field-label" htmlFor="auto-task-info-symbols">{t('autoEditor.taskSymbolsLabel')}</label>
-            <input
-              id="auto-task-info-symbols"
-              className="input"
-              value={form.symbols}
-              onChange={(event) => patch('symbols', event.target.value)}
-              placeholder="600519, 000001"
-              disabled={saving}
-            />
-          </div>
           <div className="auto-task-info-schedule" aria-label={t('autoEditor.taskScheduleLabel')}>
             <h3 className="auto-editor-section-title">{t('autoEditor.taskScheduleLabel')}</h3>
             <ScheduleFields
@@ -157,9 +146,6 @@ export default function AutomationTaskInfoDialog({
               disabled={saving}
               onChange={(next) => patch('notifyChannel', next || '')}
             />
-            {!form.notifyChannel && (
-              <p className="auto-notify-warning">{t('automations.notifyMissingCreateHint')}</p>
-            )}
           </div>
           <div className="field-block">
             <div className="field-switch">
