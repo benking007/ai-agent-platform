@@ -4585,6 +4585,23 @@ body.sidebar-drawer-open {
   .route-loading-spinner { animation: none; }
 }
 
+.page-crash {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg-page, #f8fafc);
+}
+
+.page-crash-card {
+  width: min(420px, 100%);
+  padding: 24px;
+  border-radius: var(--radius-md, 12px);
+  background: var(--bg-elevated, #fff);
+  border: 1px solid var(--border-color, rgba(0, 0, 0, 0.08));
+}
+
 /* E2 report feedback: shared by artifact preview and automation run details. */
 .automation-feedback,
 .auto-feedback-preference-summary {

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { api, getToken, setMaintenanceHandler } from './api/client.js';
 import MaintenancePage from './components/MaintenancePage.jsx';
@@ -46,6 +46,37 @@ function PageLoadingFallback() {
   );
 }
 
+function PageCrashFallback() {
+  const { t } = useTranslation();
+  return (
+    <main className="page-crash" role="alert">
+      <div className="page-crash-card">
+        <h1 className="page-title">{t('common.pageCrashTitle')}</h1>
+        <p className="page-sub">{t('common.pageCrashHint')}</p>
+        <button type="button" className="btn-primary" onClick={() => { location.reload(); }}>
+          {t('common.pageCrashReload')}
+        </button>
+      </div>
+    </main>
+  );
+}
+
+class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) return <PageCrashFallback />;
+    return this.props.children;
+  }
+}
+
 function RequireAuth({ children }) {
   const location = useLocation();
   if (!getToken()) {
@@ -84,6 +115,7 @@ export default function App() {
   }
 
   return (
+    <ErrorBoundary>
     <Suspense fallback={<PageLoadingFallback />}>
       <Routes>
       <Route path="/login" element={<Login />} />
@@ -296,5 +328,6 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Suspense>
+    </ErrorBoundary>
   );
 }
