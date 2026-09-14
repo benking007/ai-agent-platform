@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Background, Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import { useTranslation } from '../lib/i18n.js';
-import { canConnect, createNode, deserializeGraph, nodePorts, nodeSummary, NODE_HEIGHT, NODE_LABEL_KEYS, NODE_TYPES, NODE_WIDTH, validateGraph, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
+import { canAddNode, canConnect, createNode, deserializeGraph, nodePorts, nodeSummary, NODE_HEIGHT, NODE_LABEL_KEYS, NODE_TYPES, NODE_WIDTH, validateGraph, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
 import WorkflowPalette, { NODE_ICONS } from './WorkflowPalette.jsx';
 import WorkflowNodeInspector from './WorkflowNodeInspector.jsx';
 import '@xyflow/react/dist/style.css';
@@ -53,7 +53,7 @@ export function WorkflowDesigner({ value, onChange }) {
     if (!state.isValid && (state.toNode || element?.closest('.react-flow__node'))) setLinkRejected(true);
   };
   const addNode = (type, position) => {
-    if (!NODE_TYPES.includes(type)) return;
+    if (!canAddNode(graph, type)) return;
     const bounds = canvas.current?.getBoundingClientRect();
     const center = bounds && instance?.screenToFlowPosition({ x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 });
     const node = createNode(type, position || (center && { x: center.x - NODE_WIDTH / 2, y: center.y - NODE_HEIGHT / 2 }));
@@ -131,11 +131,12 @@ export function WorkflowDesigner({ value, onChange }) {
       </ul>}
     </div>
     <aside className="workflow-designer-sidebar">
-      <WorkflowPalette onAdd={addNode} />
+      <WorkflowPalette graph={graph} onAdd={addNode} />
       <WorkflowNodeInspector node={selected} onChange={(node) => emit({ ...graph, nodes: graph.nodes.map((n) => n.id === node.id ? node : n) })}
+        canDuplicate={selected ? canAddNode(graph, selected.type) : false}
         onDelete={(id) => remove([id])} onDuplicate={(id) => {
           const original = graph.nodes.find((n) => n.id === id);
-          if (!original) return;
+          if (!original || !canAddNode(graph, original.type)) return;
           const node = createNode(original.type, { x: original.position.x + 32, y: original.position.y + 32 });
           emit({ ...graph, nodes: [...graph.nodes, { ...node, data: original.data }] });
           setSelectedId(node.id);

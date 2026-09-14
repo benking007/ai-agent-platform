@@ -3,6 +3,12 @@ import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
 
 export const NODE_TYPES = Object.freeze(['prompt', 'data_api', 'data_factor', 'output', 'notify']);
+export const SINGLETON_NODE_TYPES = Object.freeze(['prompt', 'output']);
+
+export function canAddNode(graph, type) {
+  return NODE_TYPES.includes(type)
+    && (!SINGLETON_NODE_TYPES.includes(type) || !graph.nodes.some((node) => node.type === type));
+}
 export const PORT_TYPES = Object.freeze(['dataset', 'factor', 'text', 'report']);
 const ports = (inputs, outputs) => Object.freeze({ inputs: Object.freeze(inputs), outputs: Object.freeze(outputs) });
 const NODE_PORTS = Object.freeze({
@@ -27,9 +33,20 @@ export const NODE_LABEL_KEYS = Object.freeze({
 const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v, fallback = '') => typeof v === 'string' ? v : fallback;
 export const SCREEN_CONDITION_OPS = Object.freeze([
-  'gt', 'gte', 'lt', 'lte', 'eq', 'ne', 'crosses_above', 'crosses_below',
+  'gt', 'gte', 'lt', 'lte', 'eq', 'ne', 'between', 'crosses_above', 'crosses_below',
 ]);
 const SCREEN_OP_SET = new Set(SCREEN_CONDITION_OPS);
+const UNIT_I18N = Object.freeze({
+  percent: 'unitPercent',
+  ratio: 'unitRatio',
+  yuan: 'unitYuan',
+  wan_yuan: 'unitWanYuan',
+  count: 'unitCount',
+  boolean: 'unitBoolean',
+  percentile: 'unitPercentile',
+  percentage_point: 'unitPercentagePoint',
+  score: 'unitScore',
+});
 
 export function isScreenSpecFactor(factor) {
   return typeof factor?.source === 'string' && factor.source.startsWith('screen_spec/');
@@ -40,21 +57,76 @@ export function screenFactorOps(factor) {
   return listed.filter((op) => SCREEN_OP_SET.has(op));
 }
 
+export function screenFactorValueType(factor) {
+  if (factor?.valueType === 'boolean' || factor?.valueType === 'enum' || factor?.valueType === 'number') {
+    return factor.valueType;
+  }
+  if (Array.isArray(factor?.enumOptions) && factor.enumOptions.length) return 'enum';
+  if (Array.isArray(factor?.units) && factor.units.includes('boolean')) return 'boolean';
+  return 'number';
+}
+
+export function screenFactorUnits(factor) {
+  return Array.isArray(factor?.units)
+    ? factor.units.filter((unit) => typeof unit === 'string' && unit.trim())
+    : [];
+}
+
+export function screenUnitLabelKey(unit) {
+  return UNIT_I18N[unit] ? `workflowNode.${UNIT_I18N[unit]}` : '';
+}
+
+/** Derive symbol-field semantics from catalog source / keywords / unit category. */
+export function factorSymbolKind(factor) {
+  const source = String(factor?.source || '');
+  const key = String(factor?.key || '');
+  const category = String(factor?.unit || '');
+  const keywords = Array.isArray(factor?.keywords) ? factor.keywords : [];
+  const joined = keywords.filter((item) => typeof item === 'string').join(' ');
+  if (source === 'factor_catalog/gold' || source === 'factor_catalog/silver') return 'metal';
+  if (key.startsWith('mkt_')) return 'market';
+  if (/黄金|白银|贵金属/.test(joined) && (category === 'Commodity' || /gold|silver/.test(source))) return 'metal';
+  return 'security';
+}
+
+export function isUnsupportedFactorWindow(factor, window) {
+  if (!window) return false;
+  if (factor?.supported === false) return true;
+  return Array.isArray(factor?.unsupportedWindows) && factor.unsupportedWindows.includes(String(window));
+}
+
+export function unsupportedWindowReasonKey(factor) {
+  return typeof factor?.unsupportedReason === 'string' && factor.unsupportedReason.trim()
+    ? `workflowNode.${factor.unsupportedReason.trim()}`
+    : 'workflowNode.unsupportedWindow';
+}
+
+function coerceConditionScalar(value, op) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const number = Number(value.trim());
+    if (Number.isFinite(number)) return number;
+    if (op === 'eq' || op === 'ne') return value.trim();
+  }
+  return undefined;
+}
+
 export function normalizeFactorCondition(raw) {
   if (!record(raw)) return undefined;
   const op = text(raw.op).trim();
   if (!SCREEN_OP_SET.has(op)) return undefined;
-  let value = raw.value;
-  if (typeof value === 'string' && value.trim()) {
-    const number = Number(value.trim());
-    if (!Number.isFinite(number)) return undefined;
-    value = number;
-  } else if (typeof value === 'number' && Number.isFinite(value)) {
-    // keep numeric threshold, including 0
-  } else if (typeof value === 'boolean') {
-    // boolean predicates such as is_multi_ma_bullish
+  let value;
+  if (op === 'between') {
+    const pair = Array.isArray(raw.value) ? raw.value : [];
+    if (pair.length !== 2) return undefined;
+    const low = coerceConditionScalar(pair[0], op);
+    const high = coerceConditionScalar(pair[1], op);
+    if (typeof low !== 'number' || typeof high !== 'number') return undefined;
+    value = [low, high];
   } else {
-    return undefined;
+    value = coerceConditionScalar(raw.value, op);
+    if (value === undefined) return undefined;
   }
   const condition = { op, value };
   if (raw.sort === 'asc' || raw.sort === 'desc') condition.sort = raw.sort;
@@ -154,6 +226,11 @@ export function createNode(type, position) {
   const safeType = typeOf(type);
   const id = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   return { id: `wf-${id}`, type: safeType, position: positionOf(position), data: dataOf(safeType) };
+}
+
+/** Seed only a new editor draft; loading or clearing a graph must never add nodes. */
+export function createDefaultWorkflowGraph() {
+  return { version: 1, mode: 'workflow', nodes: [createNode('prompt', { x: 80, y: 80 })], edges: [] };
 }
 
 /** Accept JSON or a legacy object. UI-only React Flow fields are deliberately stripped. */

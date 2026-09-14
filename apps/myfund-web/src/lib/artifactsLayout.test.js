@@ -27,7 +27,13 @@ import {
   filterTreeByKind,
   findTreeNode,
   friendlyArtifactErrorKey,
+  HTML_PREVIEW_MAX_HEIGHT,
+  HTML_PREVIEW_MIN_HEIGHT,
+  HTML_PREVIEW_MODAL_MAX_HEIGHT,
+  HTML_PREVIEW_MODAL_MIN_HEIGHT,
   initialCollapsed,
+  isHtmlArtifact,
+  isMarkdownArtifact,
   kindTabForNode,
   looksLikeRawJsonError,
   pairedArtifactPath,
@@ -35,6 +41,7 @@ import {
   readCollapsedPref,
   readKindTabPref,
   resolveArtifactPath,
+  selectArtifactPreviewKind,
   selectKindTab,
   shouldPersistCollapsed,
   shouldShowResizeHandle,
@@ -45,6 +52,8 @@ import {
   treeWidthPx,
   writeCollapsedPref,
   writeKindTabPref,
+  artifactExtOf,
+  clampHtmlPreviewHeight,
 } from './artifactsLayout.js';
 
 function memStorage(seed = {}) {
@@ -331,6 +340,72 @@ describe('artifact kind tabs', () => {
     assert.equal(pairedArtifactPath('analyses/report.md'), 'analyses/report.html');
     assert.equal(pairedArtifactPath('analyses/report.html'), 'analyses/report.md');
     assert.equal(pairedArtifactPath('weekly.txt'), '');
+  });
+});
+
+describe('artifact preview kind', () => {
+  it('classifies html / markdown / source from path or filename', () => {
+    assert.equal(artifactExtOf('automations/out/Report.HTML'), 'html');
+    assert.equal(artifactExtOf('dir.with.dots/note.HTM'), 'htm');
+    assert.equal(isHtmlArtifact('workspace/output.html'), true);
+    assert.equal(isHtmlArtifact('workspace/output.HTM'), true);
+    assert.equal(isHtmlArtifact('workspace/output.md'), false);
+    assert.equal(isMarkdownArtifact('notes.markdown'), true);
+    assert.equal(isMarkdownArtifact('notes.md'), true);
+    assert.equal(isMarkdownArtifact('notes.html'), false);
+    assert.equal(selectArtifactPreviewKind('runs/12/report.html'), 'html');
+    assert.equal(selectArtifactPreviewKind('runs/12/report.htm'), 'html');
+    assert.equal(selectArtifactPreviewKind('runs/12/report.MD'), 'markdown');
+    assert.equal(selectArtifactPreviewKind('runs/12/readme.markdown'), 'markdown');
+    assert.equal(selectArtifactPreviewKind('runs/12/data.json'), 'source');
+    assert.equal(selectArtifactPreviewKind('runs/12/notes.txt'), 'source');
+    assert.equal(selectArtifactPreviewKind('no-ext'), 'source');
+    assert.equal(selectArtifactPreviewKind(''), 'source');
+    assert.equal(selectArtifactPreviewKind(null), 'source');
+  });
+
+  it('clamps iframe height for page vs modal containers', () => {
+    assert.equal(clampHtmlPreviewHeight(100), HTML_PREVIEW_MIN_HEIGHT);
+    assert.equal(clampHtmlPreviewHeight(800), 800);
+    assert.equal(clampHtmlPreviewHeight(99999), HTML_PREVIEW_MAX_HEIGHT);
+    assert.equal(clampHtmlPreviewHeight(NaN), HTML_PREVIEW_MIN_HEIGHT);
+    assert.equal(
+      clampHtmlPreviewHeight(100, HTML_PREVIEW_MODAL_MIN_HEIGHT, HTML_PREVIEW_MODAL_MAX_HEIGHT),
+      HTML_PREVIEW_MODAL_MIN_HEIGHT,
+    );
+    assert.equal(
+      clampHtmlPreviewHeight(360, HTML_PREVIEW_MODAL_MIN_HEIGHT, HTML_PREVIEW_MODAL_MAX_HEIGHT),
+      360,
+    );
+    assert.equal(
+      clampHtmlPreviewHeight(900, HTML_PREVIEW_MODAL_MIN_HEIGHT, HTML_PREVIEW_MODAL_MAX_HEIGHT),
+      HTML_PREVIEW_MODAL_MAX_HEIGHT,
+    );
+  });
+
+  it('run detail picks html iframe / md markdown / other source, without autoEditor keys', () => {
+    const runDetail = readFileSync(new URL('../components/AutomationRunDetailModal.jsx', import.meta.url), 'utf8');
+    const preview = readFileSync(new URL('../components/HtmlArtifactPreview.jsx', import.meta.url), 'utf8');
+    const artifacts = readFileSync(new URL('../pages/Artifacts.jsx', import.meta.url), 'utf8');
+    const css = readFileSync(new URL('../styles/automations.css', import.meta.url), 'utf8');
+
+    assert.match(runDetail, /selectArtifactPreviewKind/);
+    assert.match(runDetail, /HtmlArtifactPreview/);
+    assert.match(runDetail, /previewKind === 'html'/);
+    assert.match(runDetail, /previewKind === 'markdown'/);
+    assert.match(runDetail, /previewKind === 'source'/);
+    assert.match(runDetail, /kind === 'html'/);
+    assert.doesNotMatch(runDetail, /previewExt !== 'md'/);
+    assert.doesNotMatch(runDetail, /autoEditor\./);
+    assert.match(preview, /artifactsApi\.fetchBlob/);
+    assert.match(preview, /URL\.createObjectURL/);
+    assert.match(preview, /<iframe/);
+    assert.match(preview, /sandbox="allow-same-origin"/);
+    assert.match(preview, /friendlyArtifactErrorKey/);
+    assert.match(artifacts, /HtmlArtifactPreview/);
+    assert.match(css, /\.auto-run-html-preview/);
+    assert.equal(dictionaries.zh['automations.runFileLoadFailed'], '文件读取失败');
+    assert.ok(dictionaries.zh['autoEditor.title']);
   });
 });
 

@@ -1,0 +1,214 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
+import { transformSync } from 'esbuild';
+import * as React from 'react';
+import * as workflow from './workflowGraph.js';
+import * as keywordSearch from './keywordSearch.js';
+import * as interfaces from '../data/dataInterfaces.js';
+import * as factors from '../data/dataFactors.js';
+import { dictionaries, translate } from './i18n.js';
+
+const require = createRequire(import.meta.url);
+
+// Exercise component callbacks without a browser; keep hook state across renders.
+function component(name, language = 'zh') {
+  const states = [];
+  let cursor = 0;
+  const hooks = {
+    ...React,
+    useMemo: (fn) => fn(),
+    useRef: (current) => ({ current }),
+    useId: () => 'test-field',
+    useState: (initial) => {
+      const index = cursor++;
+      if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial;
+      return [states[index], (value) => { states[index] = typeof value === 'function' ? value(states[index]) : value; }];
+    },
+  };
+  const modules = {
+    react: hooks,
+    '@xyflow/react': { ReactFlow: 'ReactFlow', Background: 'Background', Controls: 'Controls', Handle: 'Handle', Position: { Left: 'left', Right: 'right' } },
+    '../lib/workflowGraph.js': workflow,
+    '../lib/keywordSearch.js': keywordSearch,
+    '../data/dataInterfaces.js': interfaces,
+    '../data/dataFactors.js': factors,
+    '../lib/i18n.js': { useTranslation: () => ({ t: (key, vars) => translate(key, vars, language), language, theme: 'light' }) },
+    './WorkflowPalette.jsx': { __esModule: true, default: 'WorkflowPalette', NODE_ICONS: {} },
+  };
+  const source = readFileSync(new URL(`../components/${name}.jsx`, import.meta.url), 'utf8');
+  const { code } = transformSync(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const module = { exports: {} };
+  runInNewContext(code, {
+    module, exports: module.exports,
+    require: (id) => {
+      if (modules[id]) return modules[id];
+      if (id.endsWith('.css')) return {};
+      if (id.endsWith('.jsx')) return { __esModule: true, default: id.match(/([^/]+)\.jsx$/)[1] };
+      return require(id);
+    },
+  });
+  return (props) => { cursor = 0; return module.exports.default(props); };
+}
+
+function elements(root) {
+  if (!React.isValidElement(root)) return [];
+  return [root, ...React.Children.toArray(root.props.children).flatMap(elements)];
+}
+const find = (root, predicate) => elements(root).find(predicate);
+const byType = (root, type) => find(root, (element) => element.type === type);
+
+test('new workflow drafts start with one independent Harness; hydration and deletion never seed', () => {
+  const graph = workflow.createDefaultWorkflowGraph();
+  assert.deepEqual(graph.nodes.map((node) => node.type), ['prompt']);
+  assert.deepEqual(graph.nodes[0].data, { text: '' });
+  assert.deepEqual(graph.edges, []);
+  assert.notEqual(workflow.createDefaultWorkflowGraph().nodes[0].id, graph.nodes[0].id);
+  assert.deepEqual(workflow.deserializeGraph(workflow.serializeGraph(graph)), graph);
+  assert.deepEqual(workflow.deserializeGraph({ ...graph, nodes: [] }).nodes, []);
+  assert.deepEqual(workflow.deserializeGraph(null).nodes, []);
+  const editor = readFileSync(new URL('../pages/AutomationEditor.jsx', import.meta.url), 'utf8');
+  assert.match(editor, /useState\(\(\) => isEdit \? emptyWorkflowGraph\(\) : createDefaultWorkflowGraph\(\)\)/);
+  assert.match(editor, /setGraph\(next.graph\)/);
+});
+
+for (const type of ['prompt', 'output']) {
+  test(`${type}: palette disables click and drag until the existing node is removed`, () => {
+    const render = component('WorkflowPalette');
+    const added = [];
+    const graph = { nodes: [workflow.createNode(type)] };
+    let tree = render({ graph, onAdd: (kind) => added.push(kind) });
+    let button = find(tree, (element) => element.props['data-node-type'] === type);
+    assert.equal(button.props.disabled, true);
+    assert.equal(button.props.draggable, false);
+    button.props.onClick();
+    let prevented = false;
+    button.props.onDragStart({ preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.deepEqual(added, []);
+    tree = render({ graph: { nodes: [] }, onAdd: (kind) => added.push(kind) });
+    button = find(tree, (element) => element.props['data-node-type'] === type);
+    assert.equal(button.props.disabled, false);
+    assert.equal(button.props.draggable, true);
+    button.props.onClick();
+    const transfer = { setData: (key, value) => { transfer[key] = value; } };
+    button.props.onDragStart({ dataTransfer: transfer });
+    assert.equal(transfer[workflow.WORKFLOW_DRAG_TYPE], type);
+    assert.deepEqual(added, [type]);
+  });
+
+  test(`${type}: designer rejects duplicate click, drop and copy; deletion allows adding again`, () => {
+    const render = component('WorkflowDesigner');
+    let graph = workflow.deserializeGraph({ nodes: [workflow.createNode(type)] });
+    let changes = 0;
+    const props = () => ({ value: graph, onChange: (next) => { graph = next; changes++; } });
+    let tree = render(props());
+    byType(tree, 'ReactFlow').props.onInit({ screenToFlowPosition: ({ x, y }) => ({ x, y }) });
+    tree = render(props());
+    byType(tree, 'WorkflowPalette').props.onAdd(type);
+    const drop = (root) => find(root, (element) => element.props.onDrop).props.onDrop({
+      preventDefault() {}, clientX: 10, clientY: 20, dataTransfer: { getData: () => type },
+    });
+    drop(tree);
+    byType(tree, 'WorkflowNodeInspector').props.onDuplicate(graph.nodes[0].id);
+    assert.equal(changes, 0);
+    byType(tree, 'ReactFlow').props.onNodeClick(null, graph.nodes[0]);
+    tree = render(props());
+    assert.equal(byType(tree, 'WorkflowNodeInspector').props.canDuplicate, false);
+    byType(tree, 'WorkflowNodeInspector').props.onDelete(graph.nodes[0].id);
+    tree = render(props());
+    assert.equal(graph.nodes.length, 0);
+    drop(tree);
+    assert.equal(graph.nodes.length, 1);
+    assert.equal(graph.nodes[0].type, type);
+    tree = render(props());
+    byType(tree, 'WorkflowNodeInspector').props.onDelete(graph.nodes[0].id);
+    tree = render(props());
+    byType(tree, 'WorkflowPalette').props.onAdd(type);
+    assert.equal(graph.nodes.length, 1);
+  });
+}
+
+test('non-singleton nodes remain repeatable and unknown node types are rejected', () => {
+  const graph = { nodes: workflow.NODE_TYPES.map((type) => workflow.createNode(type)) };
+  for (const type of ['data_api', 'data_factor', 'notify']) assert.equal(workflow.canAddNode(graph, type), true);
+  assert.equal(workflow.canAddNode(graph, 'unknown'), false);
+});
+
+for (const language of ['zh', 'en']) {
+  test(`${language}: Harness titles and prompt field are localized; hidden template metadata survives editing`, () => {
+    assert.equal(dictionaries[language]['autoEditor.nodePrompt'], 'Harness');
+    assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 102);
+    const node = { ...workflow.createNode('prompt'), data: { text: '', templateId: 'legacy-template', variables: ['symbol'] } };
+    let updated;
+    const tree = component('WorkflowNodeInspector', language)({ node, canDuplicate: false, onDuplicate() {}, onChange: (next) => { updated = next; } });
+    assert.equal(byType(tree, 'h3').props.children, 'Harness');
+    const fields = elements(tree).filter((element) => ['input', 'textarea'].includes(element.type));
+    assert.equal(fields.length, 1);
+    assert.equal(fields[0].props['aria-label'], language === 'zh' ? '提示词' : 'Prompt');
+    fields[0].props.onChange({ target: { value: 'Updated prompt' } });
+    assert.deepEqual(workflow.deserializeGraph(workflow.serializeGraph({ nodes: [updated] })).nodes[0].data,
+      { text: 'Updated prompt', templateId: 'legacy-template', variables: ['symbol'] });
+    assert.equal(byType(tree, 'button').props.disabled, true);
+    const designer = component('WorkflowDesigner', language)({ value: { nodes: [node] } });
+    const card = byType(designer, 'ReactFlow').props.nodeTypes.prompt;
+    assert.equal(byType(card({ type: 'prompt', data: node.data }), 'strong').props.children.at(-1), 'Harness');
+  });
+}
+
+const factorNode = (data) => ({ ...workflow.createNode('data_factor'), data: { ...workflow.createNode('data_factor').data, ...data } });
+const labelOf = (tree, key, language = 'zh') => find(tree, (element) => element.props['aria-label'] === translate(key, {}, language));
+
+test('inspector between uses two numeric inputs and keeps unit hint', () => {
+  let node = factorNode({ factorKey: 'volume_ratio' });
+  let updated;
+  const render = component('WorkflowNodeInspector');
+  const props = () => ({ node, onChange: (next) => { updated = next; } });
+  let tree = render(props());
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.unitHint', { unit: translate('workflowNode.unitRatio') }, 'zh')));
+  labelOf(tree, 'workflowNode.fieldConditionOp').props.onChange({ target: { value: 'between' } });
+  node = updated;
+  tree = render(props());
+  labelOf(tree, 'workflowNode.fieldConditionValueMin').props.onChange({ target: { value: '1.2' } });
+  node = updated;
+  tree = render(props());
+  labelOf(tree, 'workflowNode.fieldConditionValueMax').props.onChange({ target: { value: '3' } });
+  assert.deepEqual(workflow.deserializeGraph(workflow.serializeGraph({ nodes: [updated] })).nodes[0].data.condition, { op: 'between', value: [1.2, 3] });
+});
+
+test('inspector switches symbol labels by factor category', () => {
+  const render = component('WorkflowNodeInspector');
+  const security = render({ node: factorNode({ factorKey: 'rsi' }) });
+  const metal = render({ node: factorNode({ factorKey: 'gold_etf_entry' }) });
+  const market = render({ node: factorNode({ factorKey: 'mkt_limit_up_cnt' }) });
+  assert.ok(labelOf(security, 'workflowNode.fieldSymbol'));
+  assert.equal(labelOf(security, 'workflowNode.fieldSymbol').props.placeholder, translate('workflowNode.fieldSymbolPlaceholder'));
+  assert.ok(labelOf(metal, 'workflowNode.fieldSymbolMetal'));
+  assert.equal(labelOf(metal, 'workflowNode.fieldSymbolMetal').props.placeholder, translate('workflowNode.fieldSymbolMetalPlaceholder'));
+  assert.ok(labelOf(market, 'workflowNode.fieldSymbolMarket'));
+  assert.equal(labelOf(market, 'workflowNode.fieldSymbolMarket').props.placeholder, translate('workflowNode.fieldSymbolMarketPlaceholder'));
+});
+
+test('inspector disables unsupported windows and uses boolean value control', () => {
+  const render = component('WorkflowNodeInspector');
+  const drawdown = render({ node: factorNode({ factorKey: 'drawdown', window: '250d' }) });
+  const windowSelect = find(drawdown, (element) => element.type === 'select' && Array.isArray(element.props.children)
+    && React.Children.toArray(element.props.children).some((child) => child.props?.value === '3y'));
+  const options = React.Children.toArray(windowSelect.props.children);
+  const threeY = options.find((option) => option.props.value === '3y');
+  const twoFifty = options.find((option) => option.props.value === '250d');
+  assert.equal(threeY.props.disabled, true);
+  assert.match(String(threeY.props.children), /暂不支持/);
+  assert.equal(twoFifty.props.disabled, false);
+  const fcf = render({ node: factorNode({ factorKey: 'free_cash_flow' }) });
+  assert.ok(elements(fcf).some((element) => element.props?.children === translate('workflowNode.unsupportedFreeCashFlow')));
+  let node = factorNode({ factorKey: 'is_multi_ma_bullish', condition: { op: 'eq' } });
+  let updated;
+  const boolTree = render({ node, onChange: (next) => { updated = next; } });
+  const boolSelect = labelOf(boolTree, 'workflowNode.fieldConditionValueBool');
+  assert.ok(boolSelect);
+  boolSelect.props.onChange({ target: { value: 'true' } });
+  assert.deepEqual(workflow.deserializeGraph(workflow.serializeGraph({ nodes: [updated] })).nodes[0].data.condition, { op: 'eq', value: true });
+});

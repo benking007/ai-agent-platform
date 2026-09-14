@@ -3,8 +3,14 @@ import { useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useTranslation } from '../lib/i18n.js';
+import {
+  HTML_PREVIEW_MODAL_MAX_HEIGHT,
+  HTML_PREVIEW_MODAL_MIN_HEIGHT,
+  selectArtifactPreviewKind,
+} from '../lib/artifactsLayout.js';
 import { runStatusLabel } from '../lib/automationUtils.js';
 import AutomationFeedback from './AutomationFeedback.jsx';
+import HtmlArtifactPreview from './HtmlArtifactPreview.jsx';
 import '../styles/workflow.css';
 
 const AutomationFlowGraph = lazy(() => import('./AutomationFlowGraph.jsx'));
@@ -17,12 +23,6 @@ function asText(value) {
   } catch {
     return String(value);
   }
-}
-
-function extOf(path = '') {
-  const name = String(path).split('/').pop() || '';
-  const index = name.lastIndexOf('.');
-  return index >= 0 ? name.slice(index + 1).toLowerCase() : '';
 }
 
 function validEntries(items) {
@@ -95,16 +95,22 @@ export default function AutomationRunDetailModal({
 
   const openPreview = async (path) => {
     if (!path || !run?.run_id) return;
+    const kind = selectArtifactPreviewKind(path);
+    setPreview({ path, content: '', error: '', kind });
+    if (kind === 'html') {
+      setPreviewLoading(false);
+      return;
+    }
     setPreviewLoading(true);
-    setPreview({ path, content: '', error: '' });
     try {
       const data = await api.runFile(run.run_id, path);
-      setPreview({ path, content: data?.content || '', error: '' });
+      setPreview({ path, content: data?.content || '', error: '', kind });
     } catch (err) {
       setPreview({
         path,
         content: '',
         error: err.message || t('automations.runFileLoadFailed'),
+        kind,
       });
     } finally {
       setPreviewLoading(false);
@@ -126,7 +132,7 @@ export default function AutomationRunDetailModal({
   const gates = Array.isArray(detail?.gates) ? detail.gates : [];
   const artifacts = Array.isArray(detail?.artifacts) ? detail.artifacts : [];
   const report = detail?.report || {};
-  const previewExt = extOf(preview?.path);
+  const previewKind = selectArtifactPreviewKind(preview?.path);
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -283,12 +289,24 @@ export default function AutomationRunDetailModal({
                 <h3>{preview?.path || t('automations.runPreviewFile')}</h3>
                 {previewLoading && <div className="empty-state">{t('common.loading')}</div>}
                 {preview?.error && <div className="auth-error">{preview.error}</div>}
-                {!previewLoading && !preview?.error && previewExt === 'md' && (
+                {!previewLoading && !preview?.error && previewKind === 'markdown' && (
                   <div className="auto-prompt-block markdown-body">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{preview.content || ''}</ReactMarkdown>
                   </div>
                 )}
-                {!previewLoading && !preview?.error && previewExt !== 'md' && (
+                {!previewLoading && !preview?.error && previewKind === 'html' && (
+                  <HtmlArtifactPreview
+                    path={preview.path}
+                    title={preview.path}
+                    className="auto-run-html-preview"
+                    emptyClassName="empty-state"
+                    errorClassName="auth-error"
+                    minHeight={HTML_PREVIEW_MODAL_MIN_HEIGHT}
+                    maxHeight={HTML_PREVIEW_MODAL_MAX_HEIGHT}
+                    fallbackKey="automations.runFileLoadFailed"
+                  />
+                )}
+                {!previewLoading && !preview?.error && previewKind === 'source' && (
                   <pre className="auto-run-json">{preview?.content || t('common.noData')}</pre>
                 )}
               </section>

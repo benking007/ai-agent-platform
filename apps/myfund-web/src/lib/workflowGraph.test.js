@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canConnect, createNode, deserializeGraph, isScreenSpecFactor, layoutGraph, nodePorts, nodeSummary, normalizeFactorCondition, normalizeOutputData, NODE_TYPES, PORT_TYPES, screenFactorOps, serializeGraph, validateGraph } from './workflowGraph.js';
+import { canConnect, createNode, deserializeGraph, factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, layoutGraph, nodePorts, nodeSummary, normalizeFactorCondition, normalizeOutputData, NODE_TYPES, PORT_TYPES, screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, serializeGraph, unsupportedWindowReasonKey, validateGraph } from './workflowGraph.js';
 import { dictionaries, translate } from './i18n.js';
 import { factorWindows, matchesKeyword, searchKeywords } from './keywordSearch.js';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
@@ -294,6 +294,21 @@ test('data_factor condition is normalized and invalid payloads are dropped', () 
   assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { condition: { op: 'gt', value: 'x' } })] }).nodes[0].data.condition, undefined);
   assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { condition: 'gt' })] }).nodes[0].data.condition, undefined);
   assert.deepEqual(normalizeFactorCondition({ op: 'lte', value: 0 }), { op: 'lte', value: 0 });
+  assert.deepEqual(normalizeFactorCondition({ op: 'eq', value: true }), { op: 'eq', value: true });
+  assert.deepEqual(normalizeFactorCondition({ op: 'eq', value: 'pre_increase' }), { op: 'eq', value: 'pre_increase' });
+});
+
+test('data_factor between condition serializes as [a, b] and drops illegal pairs', () => {
+  const graph = deserializeGraph({
+    nodes: [node('a', 'data_factor', { factorKey: 'volume_ratio', condition: { op: 'between', value: ['1.2', '3'] } })],
+  });
+  assert.deepEqual(graph.nodes[0].data.condition, { op: 'between', value: [1.2, 3] });
+  assert.deepEqual(deserializeGraph(serializeGraph(graph)).nodes[0].data.condition, { op: 'between', value: [1.2, 3] });
+  assert.equal(normalizeFactorCondition({ op: 'between', value: [1] }), undefined);
+  assert.equal(normalizeFactorCondition({ op: 'between', value: [1, 'x'] }), undefined);
+  assert.equal(normalizeFactorCondition({ op: 'between', value: [Number.NaN, 2] }), undefined);
+  assert.equal(normalizeFactorCondition({ op: 'between', value: { min: 1, max: 2 } }), undefined);
+  assert.deepEqual(normalizeFactorCondition({ op: 'between', value: [0, -1.5], sort: 'asc' }), { op: 'between', value: [0, -1.5], sort: 'asc' });
 });
 
 test('workflowNode condition i18n keys stay paired', () => {
@@ -313,9 +328,47 @@ test('screen_spec factors expose ops metadata and hide condition for insight fie
   assert.equal(isScreenSpecFactor(volume), true);
   assert.equal(isScreenSpecFactor(rsi), false);
   assert.ok(screenFactorOps(volume).includes('gt'));
-  assert.ok(!screenFactorOps(volume).includes('between'));
+  assert.ok(screenFactorOps(volume).includes('between'));
   assert.ok(Array.isArray(volume.ops) && volume.ops.includes('gt'));
   assert.ok(Array.isArray(volume.units) && volume.units.includes('ratio'));
+  assert.equal(screenFactorValueType(volume), 'number');
+  assert.deepEqual(screenFactorUnits(volume), ['ratio']);
+  assert.equal(screenUnitLabelKey('ratio'), 'workflowNode.unitRatio');
+  assert.equal(screenUnitLabelKey('percent'), 'workflowNode.unitPercent');
+  assert.equal(screenUnitLabelKey('unknown'), '');
+});
+
+test('factor symbol kind switches by catalog source and key prefix', () => {
+  const gold = DATA_FACTORS.find((item) => item.key === 'gold_etf_entry');
+  const silver = DATA_FACTORS.find((item) => item.key === 'silver_etf_flow');
+  const market = DATA_FACTORS.find((item) => item.key === 'mkt_limit_up_cnt');
+  const rsi = DATA_FACTORS.find((item) => item.key === 'rsi');
+  const volume = DATA_FACTORS.find((item) => item.key === 'volume_ratio' && String(item.source || '').startsWith('screen_spec/'));
+  assert.equal(factorSymbolKind(gold), 'metal');
+  assert.equal(factorSymbolKind(silver), 'metal');
+  assert.equal(factorSymbolKind(market), 'market');
+  assert.equal(factorSymbolKind(rsi), 'security');
+  assert.equal(factorSymbolKind(volume), 'security');
+  assert.equal(factorSymbolKind({ source: 'factor_catalog/local', unit: 'Commodity', keywords: ['黄金'] }), 'metal');
+});
+
+test('unsupported screen windows are marked from vocab metadata', () => {
+  const drawdown = DATA_FACTORS.find((item) => item.key === 'drawdown' && String(item.source || '').startsWith('screen_spec/'));
+  const fcf = DATA_FACTORS.find((item) => item.key === 'free_cash_flow');
+  const roe = DATA_FACTORS.find((item) => item.key === 'roe' && String(item.source || '').startsWith('screen_spec/'));
+  const bullish = DATA_FACTORS.find((item) => item.key === 'is_multi_ma_bullish' && String(item.source || '').startsWith('screen_spec/'));
+  assert.equal(isUnsupportedFactorWindow(drawdown, '3y'), true);
+  assert.equal(isUnsupportedFactorWindow(drawdown, '5y'), true);
+  assert.equal(isUnsupportedFactorWindow(drawdown, '250d'), false);
+  assert.equal(isUnsupportedFactorWindow(fcf, 'ttm'), true);
+  assert.equal(fcf.supported, false);
+  assert.equal(isUnsupportedFactorWindow(roe, 'ttm'), true);
+  assert.equal(isUnsupportedFactorWindow(roe, 'latest_quarter'), false);
+  assert.equal(unsupportedWindowReasonKey(drawdown), 'workflowNode.unsupportedDrawdownLong');
+  assert.equal(unsupportedWindowReasonKey(fcf), 'workflowNode.unsupportedFreeCashFlow');
+  assert.equal(screenFactorValueType(bullish), 'boolean');
+  assert.equal(screenFactorValueType({ enumOptions: [{ value: 'a' }] }), 'enum');
+  assert.ok(Array.isArray(bullish.enumOptions) && bullish.enumOptions.length === 2);
 });
 
 test('data_factor symbol is trimmed and round-tripped as a raw string', () => {

@@ -255,6 +255,53 @@ export function pairedArtifactPath(path) {
   return '';
 }
 
+export const ARTIFACT_HTML_EXTS = new Set(['html', 'htm']);
+export const ARTIFACT_MD_EXTS = new Set(['md', 'markdown']);
+export const ARTIFACT_PREVIEW_HTML = 'html';
+export const ARTIFACT_PREVIEW_MARKDOWN = 'markdown';
+export const ARTIFACT_PREVIEW_SOURCE = 'source';
+export const HTML_PREVIEW_MIN_HEIGHT = 420;
+export const HTML_PREVIEW_MAX_HEIGHT = 5200;
+export const HTML_PREVIEW_MODAL_MIN_HEIGHT = 280;
+export const HTML_PREVIEW_MODAL_MAX_HEIGHT = 420;
+
+/** 取路径最后一段的小写扩展名（`dir/a.HTML` → `html`）。 */
+export function artifactExtOf(path = '') {
+  const name = String(path).split('/').pop() || '';
+  const index = name.lastIndexOf('.');
+  return index >= 0 ? name.slice(index + 1).toLowerCase() : '';
+}
+
+export function isHtmlArtifact(path) {
+  return ARTIFACT_HTML_EXTS.has(artifactExtOf(path));
+}
+
+export function isMarkdownArtifact(path) {
+  return ARTIFACT_MD_EXTS.has(artifactExtOf(path));
+}
+
+/** 运行详情 / 产物预览分支：md → markdown，html/htm → html，其余 → source。 */
+export function selectArtifactPreviewKind(path) {
+  if (isMarkdownArtifact(path)) return ARTIFACT_PREVIEW_MARKDOWN;
+  if (isHtmlArtifact(path)) return ARTIFACT_PREVIEW_HTML;
+  return ARTIFACT_PREVIEW_SOURCE;
+}
+
+/** iframe 高度：夹到 [min, max]，非法高度回落 min。 */
+export function clampHtmlPreviewHeight(
+  scrollHeight,
+  minHeight = HTML_PREVIEW_MIN_HEIGHT,
+  maxHeight = HTML_PREVIEW_MAX_HEIGHT,
+) {
+  const lo = Number(minHeight);
+  const hi = Number(maxHeight);
+  const min = Number.isFinite(lo) ? lo : HTML_PREVIEW_MIN_HEIGHT;
+  const max = Number.isFinite(hi) ? Math.max(hi, min) : Math.max(HTML_PREVIEW_MAX_HEIGHT, min);
+  const h = Number(scrollHeight);
+  if (!Number.isFinite(h)) return min;
+  return Math.min(Math.max(h, min), max);
+}
+
 export function looksLikeRawJsonError(text) {
   const value = String(text || '').trim();
   if (!value) return false;

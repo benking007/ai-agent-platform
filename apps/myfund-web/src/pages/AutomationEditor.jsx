@@ -21,7 +21,7 @@ import { fromSchedule } from '../lib/automationUtils.js';
 import { normalizeNotifyChannel } from '../lib/channelUtils.js';
 import { useTranslation } from '../lib/i18n.js';
 import { resolveUserTimezone } from '../lib/time.js';
-import { deserializeGraph } from '../lib/workflowGraph.js';
+import { createDefaultWorkflowGraph, deserializeGraph } from '../lib/workflowGraph.js';
 import '../styles/automations.css';
 import '../styles/automation-editor.css';
 
@@ -160,7 +160,7 @@ export default function AutomationEditor() {
   const [conds, setConds] = useState({});
   const [customCondition, setCustomCondition] = useState('');
   const [prompt, setPrompt] = useState('');
-  const [graph, setGraph] = useState(() => emptyWorkflowGraph());
+  const [graph, setGraph] = useState(() => isEdit ? emptyWorkflowGraph() : createDefaultWorkflowGraph());
   const [error, setError] = useState('');
   const [dialogError, setDialogError] = useState('');
   const [toast, setToast] = useState('');

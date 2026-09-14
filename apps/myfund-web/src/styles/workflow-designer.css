@@ -114,12 +114,15 @@
   cursor: grab;
 }
 .workflow-designer-palette-list button:active { cursor: grabbing; }
+.workflow-designer-palette-list button:disabled, .workflow-designer-actions button:disabled { cursor: not-allowed; opacity: 0.5; }
 .workflow-designer-palette-list button > span:last-child { min-width: 0; }
 .workflow-designer-palette-list strong, .workflow-designer-palette-list small { display: block; }
 .workflow-designer-palette-list small { color: var(--text-sub); margin-top: 3px; }
 .workflow-designer-icon { font-size: 22px; flex: 0 0 24px; text-align: center; }
 .workflow-designer-inspector h3 { margin: 0 0 12px; font-size: 14px; }
 .workflow-designer-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; font-size: 12px; }
+.workflow-designer-range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 6px; align-items: center; }
+.workflow-designer-hint { margin: -6px 0 12px; font-size: 11px; color: var(--text-sub); }
 .workflow-designer-inspector input, .workflow-designer-inspector textarea, .workflow-designer-inspector select {
   display: block;
   width: 100%;

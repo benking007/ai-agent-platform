@@ -5,7 +5,10 @@ import KeywordPicker from './KeywordPicker.jsx';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
 import { factorWindows } from '../lib/keywordSearch.js';
-import { isScreenSpecFactor, screenFactorOps } from '../lib/workflowGraph.js';
+import {
+  factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, NODE_LABEL_KEYS,
+  screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, unsupportedWindowReasonKey,
+} from '../lib/workflowGraph.js';
 import '../styles/workflow-designer.css';
 
 function ParamsField({ value, onChange, label }) {
@@ -30,7 +33,7 @@ function ParamsField({ value, onChange, label }) {
 }
 
 /** onChange receives the complete replacement node, onDelete/onDuplicate its id. */
-export default function WorkflowNodeInspector({ node, onChange, onDelete, onDuplicate }) {
+export default function WorkflowNodeInspector({ node, onChange, onDelete, onDuplicate, canDuplicate = true }) {
   const { t } = useTranslation();
   const id = useId();
   const patch = (key, value) => onChange?.({ ...node, data: { ...node.data, [key]: value } });
@@ -54,9 +57,45 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
   };
   const screenFactor = isScreenSpecFactor(factor);
   const conditionOps = screenFactorOps(factor);
+  const valueType = screenFactorValueType(factor);
+  const unitKeys = screenFactorUnits(factor);
+  const unitHint = unitKeys.map((unit) => t(screenUnitLabelKey(unit) || 'workflowNode.unitHint', { unit })).filter(Boolean).join(' / ');
+  const symbolKind = factorSymbolKind(factor);
+  const symbolField = symbolKind === 'metal' ? 'fieldSymbolMetal' : symbolKind === 'market' ? 'fieldSymbolMarket' : 'fieldSymbol';
+  const symbolPlaceholder = `${symbolField}Placeholder`;
+  const condition = node.data.condition && typeof node.data.condition === 'object' ? node.data.condition : {};
+  const betweenPair = Array.isArray(condition.value) ? condition.value : [];
+  const unsupportedReason = t(unsupportedWindowReasonKey(factor));
   const opI18n = {
     gt: 'opGt', gte: 'opGte', lt: 'opLt', lte: 'opLte',
-    eq: 'opEq', ne: 'opNe', crosses_above: 'opCrossesAbove', crosses_below: 'opCrossesBelow',
+    eq: 'opEq', ne: 'opNe', between: 'opBetween',
+    crosses_above: 'opCrossesAbove', crosses_below: 'opCrossesBelow',
+  };
+  const setConditionOp = (nextOp) => {
+    const current = node.data.condition && typeof node.data.condition === 'object' ? { ...node.data.condition } : {};
+    if (!nextOp) { delete current.op; }
+    else if (nextOp === 'between') {
+      current.op = nextOp;
+      const first = Array.isArray(current.value) ? current.value[0] : current.value;
+      const second = Array.isArray(current.value) ? current.value[1] : undefined;
+      current.value = [first, second];
+    } else {
+      current.op = nextOp;
+      if (Array.isArray(current.value)) current.value = current.value[0];
+    }
+    const data = { ...node.data };
+    if (current.op || current.value != null) data.condition = current;
+    else delete data.condition;
+    onChange?.({ ...node, data });
+  };
+  const setBetweenBound = (index, raw) => {
+    if (raw !== '' && !Number.isFinite(Number(raw))) return;
+    const current = node.data.condition && typeof node.data.condition === 'object' ? { ...node.data.condition } : {};
+    const pair = Array.isArray(current.value) ? [...current.value] : [undefined, undefined];
+    pair[index] = raw === '' ? undefined : Number(raw);
+    current.op = current.op || 'between';
+    current.value = pair;
+    onChange?.({ ...node, data: { ...node.data, condition: current } });
   };
   const field = (key, label, multiline = false, placeholder) => {
     const value = node.data[key] ?? '';
@@ -68,11 +107,10 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
     </label>;
   };
   return <section className="workflow-designer-inspector" aria-label={t('autoEditor.inspectorTitle')}>
-    <h3>{t('autoEditor.inspectorTitle')}</h3>
+    <h3>{node ? t(`autoEditor.${NODE_LABEL_KEYS[node.type]}`) : t('autoEditor.inspectorTitle')}</h3>
     {!node ? <p>{t('autoEditor.inspectorEmpty')}</p> : <div key={node.id}>
       {node.type === 'prompt' && <>
         {field('text', 'fieldText', true)}
-        {field('templateId', 'fieldTemplate')}
       </>}
       {node.type === 'data_api' && <>
         <KeywordPicker items={DATA_INTERFACES} label={t('autoEditor.interfaceField')}
@@ -86,38 +124,90 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
       {node.type === 'data_factor' && <>
         <KeywordPicker items={DATA_FACTORS} label={t('autoEditor.factorField')}
           value={{ key: node.data.factorKey, label: factor?.labelZh || node.data.factorLabel, labelEn: factor?.labelEn || node.data.factorLabelEn }}
-          onChange={(item) => choose('factor', item)} secondary={(item) => [item.window, item.unit].filter(Boolean).join(' · ')} />
+          onChange={(item) => choose('factor', item)} secondary={(item) => {
+            const bits = [item.window, item.unit].filter(Boolean);
+            if (item.supported === false) bits.push(t('workflowNode.unsupportedSuffix').trim());
+            return bits.join(' · ');
+          }} />
         <label className="workflow-designer-field"><span>{t('autoEditor.windowLabel')}</span>
           {windows.length > 0 || typeof node.data.window === 'string' ? <select value={node.data.window ?? ''}
             onChange={(event) => patch('window', event.target.value || undefined)}>
             <option value="">—</option>
-            {[...new Set([...windows, ...(node.data.window != null ? [String(node.data.window)] : [])])].map((window) => <option key={window} value={window}>{window}</option>)}
+            {[...new Set([...windows, ...(node.data.window != null ? [String(node.data.window)] : [])])].map((window) => {
+              const blocked = isUnsupportedFactorWindow(factor, window);
+              return <option key={window} value={window} disabled={blocked}
+                title={blocked ? unsupportedReason : undefined}>
+                {blocked ? `${window}${t('workflowNode.unsupportedSuffix')}` : window}
+              </option>;
+            })}
           </select> : <input type="number" min="1" step="1" value={node.data.window ?? ''}
             onChange={(event) => {
               const value = event.target.value;
               if (!value || (Number.isSafeInteger(Number(value)) && Number(value) > 0)) patch('window', value ? Number(value) : undefined);
             }} />}
         </label>
+        {(factor?.supported === false || isUnsupportedFactorWindow(factor, node.data.window)) &&
+          <p className="workflow-designer-hint" title={unsupportedReason}>{unsupportedReason}</p>}
         {screenFactor && <>
           <label className="workflow-designer-field"><span>{t('workflowNode.fieldCondition')}</span>
-            <select aria-label={t('workflowNode.fieldConditionOp')} value={node.data.condition?.op ?? ''}
-              onChange={(event) => patchCondition('op', event.target.value || undefined)}>
+            <select aria-label={t('workflowNode.fieldConditionOp')} value={condition.op ?? ''}
+              onChange={(event) => setConditionOp(event.target.value || undefined)}>
               <option value="">—</option>
               {conditionOps.map((op) => <option key={op} value={op}>{t(`workflowNode.${opI18n[op] || op}`)}</option>)}
             </select>
           </label>
-          <label className="workflow-designer-field"><span>{t('workflowNode.fieldConditionValue')}</span>
+          {condition.op === 'between' ? <div className="workflow-designer-field">
+            <span>{t('workflowNode.fieldConditionValue')}</span>
+            <div className="workflow-designer-range">
+              <input type="number" aria-label={t('workflowNode.fieldConditionValueMin')}
+                value={betweenPair[0] ?? ''}
+                onChange={(event) => setBetweenBound(0, event.target.value)} />
+              <span aria-hidden="true">–</span>
+              <input type="number" aria-label={t('workflowNode.fieldConditionValueMax')}
+                value={betweenPair[1] ?? ''}
+                onChange={(event) => setBetweenBound(1, event.target.value)} />
+            </div>
+          </div> : valueType === 'boolean' ? <label className="workflow-designer-field">
+            <span>{t('workflowNode.fieldConditionValueBool')}</span>
+            <select aria-label={t('workflowNode.fieldConditionValueBool')}
+              value={condition.value === true ? 'true' : condition.value === false ? 'false' : ''}
+              onChange={(event) => {
+                const next = event.target.value;
+                patchCondition('value', next === '' ? undefined : next === 'true');
+              }}>
+              <option value="">—</option>
+              <option value="true">{t('workflowNode.boolTrue')}</option>
+              <option value="false">{t('workflowNode.boolFalse')}</option>
+            </select>
+          </label> : valueType === 'enum' ? <label className="workflow-designer-field">
+            <span>{t('workflowNode.fieldConditionValueEnum')}</span>
+            <select aria-label={t('workflowNode.fieldConditionValueEnum')}
+              value={condition.value == null ? '' : String(condition.value)}
+              onChange={(event) => {
+                const raw = event.target.value;
+                const option = (factor?.enumOptions || []).find((item) => String(item.value) === raw);
+                patchCondition('value', option ? option.value : (raw || undefined));
+              }}>
+              <option value="">—</option>
+              {(factor?.enumOptions || []).map((item) => <option key={String(item.value)} value={String(item.value)}>
+                {item.labelZh || item.labelEn || String(item.value)}
+              </option>)}
+            </select>
+          </label> : <label className="workflow-designer-field">
+            <span>{t('workflowNode.fieldConditionValue')}</span>
             <input type="number" aria-label={t('workflowNode.fieldConditionValue')}
-              value={node.data.condition?.value ?? ''}
+              value={typeof condition.value === 'number' || typeof condition.value === 'string' ? condition.value : ''}
               onChange={(event) => {
                 const value = event.target.value;
+                if (value !== '' && !Number.isFinite(Number(value))) return;
                 patchCondition('value', value === '' ? undefined : Number(value));
               }} />
-          </label>
+          </label>}
+          {unitHint && <p className="workflow-designer-hint">{t('workflowNode.unitHint', { unit: unitHint })}</p>}
         </>}
-        <label className="workflow-designer-field"><span>{t('workflowNode.fieldSymbol')}</span>
-          <input type="text" aria-label={t('workflowNode.fieldSymbol')}
-            placeholder={t('workflowNode.fieldSymbolPlaceholder')}
+        <label className="workflow-designer-field"><span>{t(`workflowNode.${symbolField}`)}</span>
+          <input type="text" aria-label={t(`workflowNode.${symbolField}`)}
+            placeholder={t(`workflowNode.${symbolPlaceholder}`)}
             value={typeof node.data.symbol === 'string' ? node.data.symbol : ''}
             onChange={(event) => patch('symbol', event.target.value)} />
         </label>
@@ -137,7 +227,8 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
         <NotifyChannelSelect id={`${id}-channel`} value={node.data.channel} onChange={(channel) => patch('channel', channel)} />
       </fieldset>}
       <div className="workflow-designer-actions">
-        {onDuplicate && <button type="button" onClick={() => onDuplicate(node.id)}>{t('autoEditor.duplicateNode')}</button>}
+        {onDuplicate && <button type="button" disabled={!canDuplicate} title={!canDuplicate ? t('workflowNode.singletonHint') : undefined}
+          onClick={() => { if (canDuplicate) onDuplicate(node.id); }}>{t('autoEditor.duplicateNode')}</button>}
         {onDelete && <button type="button" onClick={() => onDelete(node.id)}>{t('autoEditor.deleteNode')}</button>}
       </div>
     </div>}

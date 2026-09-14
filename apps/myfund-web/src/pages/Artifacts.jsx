@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import AppShell from '../components/AppShell.jsx';
 import AutomationFeedback from '../components/AutomationFeedback.jsx';
+import HtmlArtifactPreview from '../components/HtmlArtifactPreview.jsx';
 import RunConfirmCard from '../components/RunConfirmCard.jsx';
 import RunProposalCard from '../components/RunProposalCard.jsx';
 import { artifactsApi, automationsApi } from '../api/client.js';
@@ -29,6 +30,10 @@ import {
   filterTreeByKind,
   findTreeNode,
   friendlyArtifactErrorKey,
+  ARTIFACT_HTML_EXTS,
+  ARTIFACT_MD_EXTS,
+  isHtmlArtifact,
+  isMarkdownArtifact,
   resolveArtifactPath,
   treeNodeChrome,
   treeNodePaddingLeft,
@@ -66,8 +71,6 @@ function stripRunIdQuery(search) {
 }
 
 const CODE_EXTS = new Set(['txt', 'json', 'csv', 'js', 'ts', 'py', 'css']);
-const MD_EXTS = new Set(['md', 'markdown']);
-const HTML_EXTS = new Set(['html', 'htm']);
 const IMG_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
 
 function extOf(name = '') {
@@ -137,71 +140,6 @@ function ArtifactFileDownload({ path, label }) {
       </button>
       {error ? <span className="art-download-error">{error}</span> : null}
     </span>
-  );
-}
-
-function HtmlPreview({ file }) {
-  const { t } = useTranslation();
-  const [src, setSrc] = useState('');
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    let objectUrl = '';
-    const controller = new AbortController();
-    setLoading(true);
-    setError('');
-    setSrc('');
-    artifactsApi.fetchBlob(file.path, { signal: controller.signal })
-      .then((blob) => {
-        objectUrl = URL.createObjectURL(blob);
-        if (cancelled) {
-          URL.revokeObjectURL(objectUrl);
-          return;
-        }
-        setSrc(objectUrl);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(t(friendlyArtifactErrorKey(err)));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [file.path, t]);
-
-  if (loading) return <div className="art-preview-empty">{t('artifacts.loading')}</div>;
-  if (error) return <div className="art-preview-empty art-preview-error">{error}</div>;
-  return (
-    <iframe
-      className="art-preview-html"
-      sandbox="allow-same-origin"
-      src={src}
-      title={file.name}
-      onLoad={(e) => {
-        try {
-          const doc = e.currentTarget.contentDocument;
-          if (!doc) return;
-          const text = String(doc.body?.innerText || '').trim();
-          if (text.startsWith('{') && /"detail"\s*:/.test(text)) {
-            setError(t(friendlyArtifactErrorKey({ message: text })));
-            setSrc('');
-            return;
-          }
-          if (doc.body) {
-            const h = Math.min(Math.max(doc.body.scrollHeight, 420), 5200);
-            e.currentTarget.style.height = `${h}px`;
-          }
-        } catch {
-          /* cross-origin 兜底：保持 CSS min-height */
-        }
-      }}
-    />
   );
 }
 
@@ -294,7 +232,7 @@ function PreviewBody({ file, read, onImageError }) {
   if (read?.isBinary || IMG_EXTS.has(ext)) {
     return <ArtifactImage file={file} onImageError={onImageError} />;
   }
-  if (MD_EXTS.has(ext)) {
+  if (isMarkdownArtifact(file?.name) || ARTIFACT_MD_EXTS.has(ext)) {
     return (
       <div className="art-preview-md markdown-body">
         <ReactMarkdown remarkPlugins={[remarkGfm]}>
@@ -303,8 +241,8 @@ function PreviewBody({ file, read, onImageError }) {
       </div>
     );
   }
-  if (HTML_EXTS.has(ext)) {
-    return <HtmlPreview file={file} />;
+  if (isHtmlArtifact(file?.name) || ARTIFACT_HTML_EXTS.has(ext)) {
+    return <HtmlArtifactPreview path={file.path} title={file.name} />;
   }
   if (CODE_EXTS.has(ext)) {
     return <pre className="art-code">{read.content || ''}</pre>;
@@ -556,16 +494,16 @@ export default function Artifacts() {
     ? [
       {
         path: selected.path,
-        label: HTML_EXTS.has(extOf(selected.name))
+        label: isHtmlArtifact(selected.name)
           ? t('chat.downloadHtml')
-          : MD_EXTS.has(extOf(selected.name))
+          : isMarkdownArtifact(selected.name)
             ? t('chat.downloadMarkdown')
             : t('artifacts.download'),
       },
       ...(pairNode
         ? [{
           path: pairNode.path,
-          label: HTML_EXTS.has(extOf(pairNode.name))
+          label: isHtmlArtifact(pairNode.name)
             ? t('chat.downloadHtml')
             : t('chat.downloadMarkdown'),
         }]
@@ -820,8 +758,8 @@ export default function Artifacts() {
                     </div>
                   )}
                   <div className="art-preview-body">
-                    {HTML_EXTS.has(extOf(selected.name)) ? (
-                      <HtmlPreview file={selected} />
+                    {isHtmlArtifact(selected.name) ? (
+                      <HtmlArtifactPreview path={selected.path} title={selected.name} />
                     ) : reading ? (
                       <div className="art-preview-empty">{t('artifacts.loading')}</div>
                     ) : read ? (
