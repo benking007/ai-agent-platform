@@ -1512,6 +1512,62 @@ def _workflow_wrapup_timeout(context: dict | None) -> float | None:
         return 300.0
 
 
+_WORKFLOW_LLM_RETRY_LIMIT = 2
+_WORKFLOW_LLM_RETRY_DELAYS = (1.5, 3.0)
+_RETRYABLE_WORKFLOW_LLM_STATUS = frozenset({502, 503, 504})
+_NON_RETRYABLE_WORKFLOW_LLM_STATUS = frozenset({400, 401, 403, 404, 429})
+_RETRYABLE_WORKFLOW_LLM_HINTS = ("上游不可达", "请求超时", "连接")
+
+
+def _is_retryable_workflow_llm_error(exc: BaseException) -> bool:
+    """workflow 仅对上游 5xx/网络抖动重试；4xx 与 429 一律不重试。"""
+    if not isinstance(exc, LLMError):
+        return False
+    status = exc.status_code
+    if status in _NON_RETRYABLE_WORKFLOW_LLM_STATUS:
+        return False
+    if status in _RETRYABLE_WORKFLOW_LLM_STATUS:
+        return True
+    if status is None:
+        text = f"{exc.reason} {exc}"
+        return any(hint in text for hint in _RETRYABLE_WORKFLOW_LLM_HINTS)
+    return False
+
+
+def _workflow_llm_retry_remaining(context: dict | None) -> float | None:
+    """重试 sleep / 下一跳前的剩余预算。
+
+    workflow 收尾窗口独立于主墙钟：主墙钟已耗尽时不再用
+    ``_hard_deadline_monotonic`` 阻断重试，改由 ``_await_registered``
+    的单轮 timeout 封顶。
+    """
+    final_remaining = _deadline_remaining(context, "_final_deadline_monotonic")
+    hard_remaining = _deadline_remaining(context, "_hard_deadline_monotonic")
+    if (
+        _workflow_wrapup_timeout(context) is not None
+        and hard_remaining is not None
+        and hard_remaining <= 0
+    ):
+        return final_remaining
+    candidates = [
+        value for value in (final_remaining, hard_remaining) if value is not None
+    ]
+    if not candidates:
+        return None
+    return min(candidates)
+
+
+def _workflow_llm_retry_label(exc: LLMError) -> str:
+    reason = str(exc.reason or "").strip() or "上游抖动"
+    if exc.status_code is not None:
+        return f"{exc.status_code} {reason}"
+    return reason
+
+
+async def _workflow_llm_retry_sleep(seconds: float) -> None:
+    await asyncio.sleep(seconds)
+
+
 def _workflow_adopts_finalization(kind: str, content: str) -> bool:
     """workflow 收尾轮：有正文则采纳 FINAL/截断稿，避免窗口耗尽丢稿。"""
     return bool(str(content or "").strip()) and kind in {FINAL, TRUNCATED}
@@ -2207,6 +2263,77 @@ async def run_agent(
             )
             return await chat_completion(effective_key, messages, **completion_kwargs)
 
+    async def _completion_with_retry(
+        *,
+        tools_payload: list[dict[str, Any]] | None,
+        max_tokens_value: int,
+        extra_messages: list[dict[str, Any]] | None = None,
+    ) -> Any:
+        """workflow 主循环 / 收尾轮：对瞬态 LLMError 有限重试。
+
+        重试循环挂在 ``_await_registered`` 之内，不得撑破单轮 timeout；
+        sleep 前再吃 ``_deadline_remaining`` 与取消信号。
+        """
+        if not _is_workflow_track(mode, context):
+            return await _completion(
+                tools_payload=tools_payload,
+                max_tokens_value=max_tokens_value,
+                extra_messages=extra_messages,
+            )
+        last_exc: LLMError | None = None
+        for attempt in range(_WORKFLOW_LLM_RETRY_LIMIT + 1):
+            if attempt > 0:
+                if last_exc is None:
+                    break
+                if _cancel_requested(context):
+                    raise last_exc
+                remaining = _workflow_llm_retry_remaining(context)
+                if remaining is not None and remaining <= 0:
+                    raise last_exc
+            try:
+                return await _completion(
+                    tools_payload=tools_payload,
+                    max_tokens_value=max_tokens_value,
+                    extra_messages=extra_messages,
+                )
+            except LLMError as exc:
+                last_exc = exc
+                exhausted = attempt >= _WORKFLOW_LLM_RETRY_LIMIT
+                retryable = _is_retryable_workflow_llm_error(exc)
+                if exhausted or not retryable:
+                    if exhausted and retryable:
+                        raise LLMError(
+                            f"{exc.reason}（已重试 {attempt} 次）",
+                            status_code=exc.status_code,
+                        ) from exc
+                    raise
+                delay = _WORKFLOW_LLM_RETRY_DELAYS[attempt]
+                if _cancel_requested(context):
+                    raise
+                remaining = _workflow_llm_retry_remaining(context)
+                if remaining is not None and remaining <= delay:
+                    raise
+                _emit(
+                    events,
+                    "thinking",
+                    (
+                        f"模型服务抖动（{_workflow_llm_retry_label(exc)}），"
+                        f"第 {attempt + 1} 次重试"
+                    ),
+                    on_event=on_event,
+                )
+                logger.warning(
+                    "workflow llm retry attempt=%s/%s status=%s: %s",
+                    attempt + 1,
+                    _WORKFLOW_LLM_RETRY_LIMIT,
+                    exc.status_code,
+                    exc,
+                )
+                await _workflow_llm_retry_sleep(delay)
+        if last_exc is not None:
+            raise last_exc
+        raise LLMError("workflow llm retry aborted")
+
     def _clean_runtime_answer(value: str) -> str:
         text = str(value or "").strip()
         return (
@@ -2480,7 +2607,7 @@ async def run_agent(
                     )
         try:
             resp = await _await_registered(
-                _completion(
+                _completion_with_retry(
                     tools_payload=None,
                     max_tokens_value=final_max_tokens,
                 ),
@@ -2746,7 +2873,7 @@ async def run_agent(
             )
             try:
                 resp = await _await_registered(
-                    _completion(
+                    _completion_with_retry(
                         tools_payload=tools or None,
                         max_tokens_value=round_max_tokens,
                         extra_messages=extra_messages,

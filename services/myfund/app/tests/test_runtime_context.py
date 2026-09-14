@@ -11,7 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -34,13 +34,16 @@ from app.agent_runtime import (  # noqa: E402
     _automation_context_limits,
     _finalization_timeout,
     _is_plan_like_content,
+    _is_retryable_workflow_llm_error,
     _manage_context,
     _messages_chars,
     _tool_timeout_policy_enabled,
     _workflow_countdown_instruction,
+    _workflow_llm_retry_remaining,
     compress_consumed_tool_results,
     run_agent,
 )
+from app.llm import LLMError
 
 
 def _usage(prompt: int = 10, completion: int = 4) -> dict:
@@ -1185,6 +1188,231 @@ class TestWorkflowRoundCountdownInRunAgent(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(_countdown_texts(messages), [])
         self.assertEqual(captured[1][-2]["content"], instruction)
         self.assertEqual(captured[1][-1]["content"], instruction)
+
+
+class TestWorkflowLlmRetryPredicate(unittest.TestCase):
+    def test_status_and_hint_table(self):
+        self.assertTrue(
+            _is_retryable_workflow_llm_error(
+                LLMError("上游不可达: ReadError", status_code=502)
+            )
+        )
+        self.assertTrue(
+            _is_retryable_workflow_llm_error(LLMError("busy", status_code=503))
+        )
+        self.assertTrue(
+            _is_retryable_workflow_llm_error(LLMError("请求超时（60s）", status_code=504))
+        )
+        self.assertTrue(
+            _is_retryable_workflow_llm_error(LLMError("上游不可达: ReadError"))
+        )
+        self.assertTrue(_is_retryable_workflow_llm_error(LLMError("连接被重置")))
+        self.assertFalse(
+            _is_retryable_workflow_llm_error(LLMError("bad request", status_code=400))
+        )
+        self.assertFalse(
+            _is_retryable_workflow_llm_error(LLMError("rate limited", status_code=429))
+        )
+        self.assertFalse(
+            _is_retryable_workflow_llm_error(LLMError("internal", status_code=500))
+        )
+        self.assertFalse(_is_retryable_workflow_llm_error(LLMError("模型拒绝")))
+        self.assertFalse(_is_retryable_workflow_llm_error(RuntimeError("502")))
+
+    def test_retry_remaining_ignores_expired_hard_deadline_in_wrapup(self):
+        now = time.monotonic()
+        self.assertIsNone(
+            _workflow_llm_retry_remaining(
+                {
+                    "_workflow_runtime": True,
+                    "_workflow_wrapup_window_sec": 300,
+                    "_hard_deadline_monotonic": now - 1,
+                }
+            )
+        )
+        remaining = _workflow_llm_retry_remaining(
+            {
+                "_workflow_runtime": True,
+                "_workflow_wrapup_window_sec": 300,
+                "_hard_deadline_monotonic": now - 1,
+                "_final_deadline_monotonic": now + 12,
+            }
+        )
+        self.assertIsNotNone(remaining)
+        self.assertGreater(remaining, 10)
+        live = _workflow_llm_retry_remaining(
+            {"_hard_deadline_monotonic": now + 8}
+        )
+        self.assertIsNotNone(live)
+        self.assertLessEqual(live, 8)
+
+
+class TestWorkflowLlmRetry(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, fake_chat, handler, **kwargs):
+        defaults = {
+            "role": "executor",
+            "max_iter": 12,
+        }
+        defaults.update(kwargs)
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+            patch(
+                "app.agent_runtime._workflow_llm_retry_sleep",
+                new_callable=AsyncMock,
+            ) as sleeper,
+        ):
+            result = await run_agent("pro", "分析工行股息率", **defaults)
+        return result, sleeper
+
+    async def test_workflow_retries_502_then_succeeds(self):
+        calls = {"n": 0}
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise LLMError("上游不可达: ReadError", status_code=502)
+            return _answer_resp("# 结论\n重试后终答。")
+
+        async def handler(*_args, **_kwargs):
+            self.fail("成功路径不应调用工具")
+
+        result, sleeper = await self._run(
+            fake_chat,
+            handler,
+            role="executor",
+            mode="workflow",
+            max_iter=2,
+            tools_allowlist=["agim_now"],
+            context={"_workflow_runtime": True},
+        )
+        self.assertIsNone(result.error)
+        self.assertTrue(result.answer)
+        self.assertEqual(result.answer, "# 结论\n重试后终答。")
+        self.assertEqual(calls["n"], 2)
+        sleeper.assert_awaited_once_with(1.5)
+        texts = [event.text for event in result.events]
+        self.assertTrue(
+            any("模型服务抖动" in text and "第 1 次重试" in text for text in texts)
+        )
+
+    async def test_workflow_exhausts_retries_on_repeated_502(self):
+        calls = {"n": 0}
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            calls["n"] += 1
+            raise LLMError("上游不可达: ReadError", status_code=502)
+
+        async def handler(*_args, **_kwargs):
+            self.fail("失败路径不应调用工具")
+
+        result, sleeper = await self._run(
+            fake_chat,
+            handler,
+            role="executor",
+            mode="workflow",
+            max_iter=2,
+            tools_allowlist=["agim_now"],
+            context={"_workflow_runtime": True},
+        )
+        self.assertEqual(result.finish_reason, "error")
+        self.assertIn("已重试 2 次", result.error or "")
+        self.assertIn("上游不可达", result.error or "")
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(
+            [call.args[0] for call in sleeper.await_args_list],
+            [1.5, 3.0],
+        )
+
+    async def test_workflow_does_not_retry_400(self):
+        calls = {"n": 0}
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            calls["n"] += 1
+            raise LLMError("bad request", status_code=400)
+
+        async def handler(*_args, **_kwargs):
+            self.fail("400 路径不应调用工具")
+
+        result, sleeper = await self._run(
+            fake_chat,
+            handler,
+            role="executor",
+            mode="workflow",
+            max_iter=2,
+            tools_allowlist=["agim_now"],
+            context={"_workflow_runtime": True},
+        )
+        self.assertEqual(result.finish_reason, "error")
+        self.assertIn("bad request", result.error or "")
+        self.assertNotIn("已重试", result.error or "")
+        self.assertEqual(calls["n"], 1)
+        sleeper.assert_not_awaited()
+
+    async def test_non_workflow_does_not_retry_502(self):
+        async def handler(*_args, **_kwargs):
+            self.fail("非 workflow 502 不应调用工具")
+
+        for kwargs in ({"role": "invest"}, {"role": "executor"}):
+            with self.subTest(**kwargs):
+                calls = {"n": 0}
+
+                async def fake_chat(
+                    _backend_key, _messages, *, _calls=calls, **_kwargs
+                ):
+                    _calls["n"] += 1
+                    raise LLMError("上游不可达: ReadError", status_code=502)
+
+                result, sleeper = await self._run(
+                    fake_chat,
+                    handler,
+                    max_iter=2,
+                    tools_allowlist=["agim_now"],
+                    **kwargs,
+                )
+                self.assertEqual(result.finish_reason, "error")
+                self.assertIn("上游不可达", result.error or "")
+                self.assertNotIn("已重试", result.error or "")
+                self.assertEqual(calls["n"], 1)
+                sleeper.assert_not_awaited()
+
+    async def test_workflow_finalization_retries_502_then_succeeds(self):
+        calls = {"n": 0}
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _tool_resp("agim_now", "{}", "已取数", "call_retry")
+            if calls["n"] == 2:
+                raise LLMError("上游不可达: ReadError", status_code=502)
+            return _answer_resp("# 结论\n收尾重试成功。")
+
+        async def handler(*_args, **_kwargs):
+            return "ok", None
+
+        result, sleeper = await self._run(
+            fake_chat,
+            handler,
+            role="executor",
+            mode="workflow",
+            max_iter=1,
+            tools_allowlist=["agim_now"],
+            context={
+                "_tool_timeout_sec": 120.0,
+                "_workflow_runtime": True,
+                "_workflow_final_instruction": "立即停止一切工具调用，直接输出完整结论文档。",
+                "_workflow_wrapup_window_sec": 300,
+            },
+        )
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "# 结论\n收尾重试成功。")
+        self.assertEqual(calls["n"], 3)
+        sleeper.assert_awaited_once_with(1.5)
+        texts = [event.text for event in result.events]
+        self.assertTrue(
+            any("模型服务抖动" in text and "第 1 次重试" in text for text in texts)
+        )
 
 
 if __name__ == "__main__":
