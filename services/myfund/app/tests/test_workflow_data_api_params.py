@@ -34,6 +34,81 @@ def validation_error(*names, status=422, location="query", error_type="missing")
 
 
 class DataApiParameterTests(unittest.TestCase):
+    def test_bare_prompt_retries_stock_info_with_usable_normalized_data(self):
+        client_type = httpx.AsyncClient
+        for code, ts_code, name in (
+            ("600519", "600519.SH", "贵州茅台"),
+            ("000001", "000001.SZ", "平安银行"),
+        ):
+            for params in ({}, {"ts_code": ""}, {"ts_code": None}):
+                requests = []
+
+                def respond(request, requests=requests, name=name, ts_code=ts_code):
+                    requests.append(request)
+                    supplied = request.url.params.get("ts_code")
+                    if not supplied:
+                        return validation_error("ts_code").response
+                    # Reproduce the upstream's HTTP 200 + empty item for bare codes.
+                    item = (
+                        {"name": name, "industry": "行业"}
+                        if supplied == ts_code
+                        else {}
+                    )
+                    return httpx.Response(200, json={"ts_code": supplied, "item": item})
+
+                def client(**kwargs):
+                    return client_type(transport=httpx.MockTransport(respond), **kwargs)
+
+                with (
+                    self.subTest(code=code, params=params),
+                    patch("app.workflow_runner.httpx.AsyncClient", side_effect=client),
+                ):
+                    material = _collect_data_api_materials(
+                        [
+                            {
+                                "label": "股票基础信息",
+                                "endpoint": "/api/v1/sources/tushare_finance/stock-info",
+                                "params": params,
+                            }
+                        ],
+                        f"分析 {code} {name}",
+                        cancel_event=None,
+                        deadline=float("inf"),
+                        tool_timeout_sec=1,
+                    )
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(requests[1].url.params["ts_code"], ts_code)
+                self.assertIn(f"参数由运行时推断：ts_code={ts_code}", material)
+                self.assertIn(f'"name":"{name}"', material)
+                self.assertNotIn('"item":{}', material)
+
+    def test_bare_prompt_preserves_aliases_and_explicit_ts_code_on_retry(self):
+        for explicit in ("000001.SZ", "000001"):
+            params = {"ts_code": explicit}
+            fetch = AsyncMock(
+                side_effect=[
+                    validation_error("ts_code", "symbol", "code", "stock_code"),
+                    {"ok": True},
+                ]
+            )
+            with (
+                self.subTest(explicit=explicit),
+                patch("app.workflow_runner._fin_get_json", fetch),
+            ):
+                material = self.collect(params, objective="分析 600519 贵州茅台")
+            self.assertEqual(fetch.await_count, 2)
+            self.assertEqual(
+                fetch.call_args.args[1],
+                {
+                    "ts_code": explicit,
+                    "symbol": "600519",
+                    "code": "600519",
+                    "stock_code": "600519",
+                },
+            )
+            self.assertEqual(params, {"ts_code": explicit})
+            self.assertNotIn("ts_code=", material)
+
     def test_http_validation_response_to_success_for_get_and_post(self):
         client_type = httpx.AsyncClient
         for method in ("GET", "POST"):
@@ -188,6 +263,7 @@ class DataApiParameterTests(unittest.TestCase):
     def test_cannot_infer_hands_off_without_retry(self):
         for names, objective in (
             (["ts_code"], "分析市场"),
+            (["ts_code"], "分析 贵州茅台（未提供股票代码）"),
             (["sector_id"], "分析 600519.SH"),
         ):
             fetch = AsyncMock(side_effect=validation_error(*names))

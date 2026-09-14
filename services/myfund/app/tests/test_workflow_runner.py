@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI, HTTPException
@@ -650,6 +651,18 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertEqual(repair.kwargs["system_extra"], writer.kwargs["system_extra"])
         self.assertEqual(repair.kwargs["on_event"], writer.kwargs["on_event"])
         self.assertIs(repair.kwargs["context"], writer.kwargs["context"])
+        from app.agent_tool_registry import bind_tool_context_args
+        from app.automation_config import get_automation_config
+
+        for call in (writer, repair, humanizer):
+            bound = bind_tool_context_args(
+                "fin_data_query",
+                {},
+                {**call.kwargs["context"], "_agent_role": call.kwargs["role"]},
+            )
+            self.assertEqual(
+                bound["_automation_tool_groups"], get_automation_config().tool_groups
+            )
         self.assertTrue(humanizer.args[1].endswith(html))
         self.assertEqual(humanizer.kwargs["max_tokens"], 8_192)
         self.assertEqual(
@@ -983,6 +996,137 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn("输出格式：markdown", instruction)
         self.assertIn("Markdown", instruction)
         self.assertIn("不得写计划", instruction)
+
+    def test_workflow_fin_data_query_uses_trusted_groups_in_real_runtime(self):
+        from app.agent_runtime import run_agent_sync
+        from app.automation_policy import AUTOMATION_TOOL_GROUPS
+
+        self.agent.side_effect = run_agent_sync
+        self.patch("app.agent_runtime.register_user_data_mcp", return_value=None)
+        self.patch("app.agent_runtime.register_ifund_mcp", return_value=None)
+        self.patch("app.points.get_balance", return_value=1000)
+        allowed = {name: True for name in AUTOMATION_TOOL_GROUPS}
+        query_results = []
+
+        async def completion(backend, messages, **kwargs):
+            if kwargs.get("tools"):
+                results = [m for m in messages if m.get("role") == "tool"]
+                if not results:
+                    return {
+                        "content": "",
+                        "usage": {"input_tokens": 100, "output_tokens": 50},
+                        "finish_reason": "tool_calls",
+                        "tool_calls": [
+                            {
+                                "id": "workflow_macro",
+                                "type": "function",
+                                "function": {
+                                    "name": "fin_data_query",
+                                    "arguments": json.dumps(
+                                        {
+                                            "path": "/api/v1/composite/macro-series",
+                                            "params": {"indicator": "cpi"},
+                                            # A model must not be able to override policy.
+                                            "_agent_role": "invest",
+                                            "_automation_tool_groups": allowed,
+                                        }
+                                    ),
+                                },
+                            }
+                        ],
+                    }
+                query_results.append(json.loads(results[-1]["content"]))
+            return {
+                "content": "# 市场结论\n\n材料已核验，仍需关注市场波动。",
+                "usage": {"input_tokens": 100, "output_tokens": 50},
+                "finish_reason": "stop",
+                "tool_calls": None,
+            }
+
+        self.patch("app.agent_runtime.chat_completion", side_effect=completion)
+        for groups in (allowed, MappingProxyType(allowed), None):
+            with (
+                self.subTest(groups_type=type(groups).__name__),
+                patch(
+                    "app.workflow_runner.get_automation_config",
+                    return_value=SimpleNamespace(tool_groups=groups),
+                ),
+                patch(
+                    "app.agent_tools._proxy_get",
+                    new=AsyncMock(return_value={"ok": True, "items": []}),
+                ) as proxy,
+            ):
+                self.agent.reset_mock()
+                query_results.clear()
+                self.assert_completed(self.create(), "markdown")
+                self.assertEqual(len(query_results), 1)
+                if groups is None:
+                    proxy.assert_not_awaited()
+                    self.assertEqual(
+                        query_results[0]["error"],
+                        "fin_data_automation_config_missing",
+                    )
+                    self.assertEqual(query_results[0]["status"], 403)
+                else:
+                    proxy.assert_awaited_once()
+                    self.assertTrue(query_results[0]["ok"])
+                writer, humanizer = self.agent.call_args_list
+                self.assertIs(writer.kwargs["context"], humanizer.kwargs["context"])
+                self.assertEqual(humanizer.kwargs["tools_allowlist"], [])
+
+    def test_workflow_context_rejects_missing_invalid_or_disabled_groups(self):
+        from app.agent_tool_registry import bind_tool_context_args
+        from app.automation_policy import AUTOMATION_TOOL_GROUPS
+        from app.fin_data_catalog import endpoint_policy_error
+
+        path = "/api/v1/composite/macro-series"
+        disabled = {name: True for name in AUTOMATION_TOOL_GROUPS}
+        disabled["general_data_web"] = False
+        cases = (
+            (SimpleNamespace(), "missing"),
+            (SimpleNamespace(tool_groups=None), "missing"),
+            (SimpleNamespace(tool_groups=[]), "missing"),
+            (SimpleNamespace(tool_groups="all"), "missing"),
+            (SimpleNamespace(tool_groups={}), "invalid"),
+            (SimpleNamespace(tool_groups={"general_data_web": "true"}), "invalid"),
+            (SimpleNamespace(tool_groups=disabled), "group_disabled"),
+        )
+        for settings, error in cases:
+            with (
+                self.subTest(settings=settings),
+                patch(
+                    "app.workflow_runner.get_automation_config", return_value=settings
+                ),
+                patch(
+                    "app.workflow_runner.render_workflow_report",
+                    return_value=("# 市场结论\n\n材料已核验。", None, {}, [], []),
+                ) as render,
+            ):
+                self.assert_completed(self.create(), "markdown")
+                context = render.call_args.kwargs["context"]
+                bound = bind_tool_context_args(
+                    "fin_data_query",
+                    {
+                        "path": path,
+                        "_automation_tool_groups": {"general_data_web": True},
+                    },
+                    {**context, "_agent_role": "executor"},
+                )
+                if error == "missing":
+                    self.assertNotIn("tool_groups", context["_automation_config"])
+                    self.assertNotIn("_automation_tool_groups", bound)
+                failure = endpoint_policy_error(
+                    path,
+                    automation_role=bound["_agent_role"],
+                    automation_tool_groups=bound.get("_automation_tool_groups"),
+                )
+                expected = (
+                    "fin_data_automation_group_disabled"
+                    if error == "group_disabled"
+                    else f"fin_data_automation_config_{error}"
+                )
+                self.assertEqual(failure["error"], expected)
+                self.assertEqual(failure["status"], 403)
 
     def test_factor_material_injected_before_writer(self):
         material = (

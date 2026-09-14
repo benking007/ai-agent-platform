@@ -9,6 +9,7 @@ import math
 import re
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime
 from html import unescape
@@ -21,6 +22,7 @@ import httpx
 from . import config
 from .agent_runtime import run_agent_sync
 from .artifacts import write_artifact
+from .asset_identity import resolve_asset_identity
 from .automation_config import get_automation_config, get_workflow_config
 from .automation_policy import AUTOMATION_CHILD_TOOLS, filter_executor_tools
 from .automation_trace import AutomationRunTraceWriter
@@ -1050,6 +1052,11 @@ def _infer_data_api_params(
             continue
         if name in {"ts_code", "symbol", "code", "stock_code"}:
             target = _extract_ts_code_from_prompt(objective)
+            if target and name == "ts_code":
+                # Only ts_code requires an exchange suffix; preserve other aliases.
+                target = resolve_asset_identity(
+                    target, asset_kind="equity", market="CN"
+                ).output("ts_code")
             if target:
                 inferred[name] = target
         elif name in {"date", "trade_date", "start_date", "end_date"}:
@@ -1543,6 +1550,10 @@ def run_workflow_task(
                 "context_input_budget_chars": 336_000,
             },
         }
+        tool_groups = getattr(get_automation_config(), "tool_groups", None)
+        if isinstance(tool_groups, Mapping):
+            # Registry binding requires a dict from trusted runtime configuration.
+            context["_automation_config"]["tool_groups"] = dict(tool_groups)
         stage = "render"
         content, warning, usage, tool_names, llm_round_ms = render_workflow_report(
             objective,
