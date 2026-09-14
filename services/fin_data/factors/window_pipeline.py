@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import time
-from bisect import bisect_left, bisect_right
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, NoReturn
+
+import numpy as np
 
 from core._timeutil import BJ_TZ
 from factors.derived_factors import MAX_PREV_SESSIONS, recent_open_trade_dates
@@ -23,13 +25,41 @@ from factors.window_factor_store import (
     write_bars,
     write_values,
 )
-from factors.window_factors import (
-    WINDOW_FACTOR_KEYS,
-    algo_version,
-    compute_all_window_factors,
+from factors.window_factors import WINDOW_FACTOR_KEYS, algo_version
+from factors.window_factors_vector import (
+    compute_window_factors_from_arrays,
+    extract_bar_fields,
+    matrix_to_items,
 )
 
 DEFAULT_LOOKBACK = 320
+_PANEL_GROW = 4096
+_PANEL_FIELDS = (
+    "close",
+    "high",
+    "low",
+    "vol",
+    "rsi",
+    "macd",
+    "dif",
+    "dea",
+    "obv",
+    "vr",
+)
+
+
+@dataclass
+class WindowBarPanel:
+    """全市场瘦 bar 矩阵：行=股票，列=session（升序）。"""
+
+    codes: list[str]
+    sessions: list[str]
+    present: np.ndarray
+    fields: dict[str, np.ndarray]
+
+    @property
+    def n_stocks(self) -> int:
+        return len(self.codes)
 
 
 class WarmWindowError(RuntimeError):
@@ -221,15 +251,48 @@ def fill_session_bars(
     return fetched, skipped
 
 
-def load_bars_index(
+def _empty_panel_arrays(n_stocks: int, n_sessions: int) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    present = np.zeros((n_stocks, n_sessions), dtype=bool)
+    fields = {
+        name: np.full((n_stocks, n_sessions), np.nan, dtype=np.float64)
+        for name in _PANEL_FIELDS
+    }
+    return present, fields
+
+
+def _grow_panel(
+    present: np.ndarray,
+    fields: dict[str, np.ndarray],
+    new_rows: int,
+) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    extra = new_rows - present.shape[0]
+    if extra <= 0:
+        return present, fields
+    present = np.concatenate(
+        [present, np.zeros((extra, present.shape[1]), dtype=bool)], axis=0
+    )
+    grown: dict[str, np.ndarray] = {}
+    for name, arr in fields.items():
+        grown[name] = np.concatenate(
+            [arr, np.full((extra, arr.shape[1]), np.nan, dtype=np.float64)],
+            axis=0,
+        )
+    return present, grown
+
+
+def load_bars_matrix(
     sessions: list[str],
     *,
     root: str | Path | None,
-) -> tuple[dict[str, list[int]], dict[str, list[dict[str, Any]]]]:
-    """一次性把窗口瘦 bar 载入内存：每个股票的 session 下标序列 + bar 列表。"""
+) -> WindowBarPanel:
+    """一次性把窗口瘦 bar 载入 numpy 矩阵；每个 session 文件只读一次。"""
 
-    idxs: dict[str, list[int]] = {}
-    bars: dict[str, list[dict[str, Any]]] = {}
+    n_sessions = len(sessions)
+    codes: list[str] = []
+    code_index: dict[str, int] = {}
+    capacity = _PANEL_GROW
+    present, fields = _empty_panel_arrays(capacity, n_sessions)
+
     for pos, session in enumerate(sessions):
         payload = read_bars(session, root)
         if payload is None:
@@ -249,33 +312,58 @@ def load_bars_index(
             if not isinstance(bar, dict):
                 continue
             code = str(ts_code).upper()
-            idxs.setdefault(code, []).append(pos)
-            bars.setdefault(code, []).append(bar)
-    return idxs, bars
+            row = code_index.get(code)
+            if row is None:
+                row = len(codes)
+                if row >= capacity:
+                    capacity = max(capacity + _PANEL_GROW, row + 1)
+                    present, fields = _grow_panel(present, fields, capacity)
+                code_index[code] = row
+                codes.append(code)
+            present[row, pos] = True
+            (
+                fields["close"][row, pos],
+                fields["high"][row, pos],
+                fields["low"][row, pos],
+                fields["vol"][row, pos],
+                fields["rsi"][row, pos],
+                fields["macd"][row, pos],
+                fields["dif"][row, pos],
+                fields["dea"][row, pos],
+                fields["obv"][row, pos],
+                fields["vr"][row, pos],
+            ) = extract_bar_fields(bar)
+        del payload
+
+    n_stocks = len(codes)
+    present = present[:n_stocks]
+    trimmed = {name: arr[:n_stocks] for name, arr in fields.items()}
+    return WindowBarPanel(
+        codes=codes, sessions=list(sessions), present=present, fields=trimmed
+    )
 
 
-def write_values_from_index(
+def write_values_from_panel(
     target: str,
     window_lo: int,
     window_hi: int,
-    idxs: dict[str, list[int]],
-    bars: dict[str, list[dict[str, Any]]],
+    panel: WindowBarPanel,
     *,
     root: str | Path | None,
 ) -> dict[str, Any]:
-    """按 session 下标切片算一日因子并落盘；调用方应丢弃返回的 items。"""
+    """按 session 下标切片，向量化算一日因子并落盘；调用方应丢弃返回的 items。"""
 
-    items: dict[str, dict[str, Any]] = {}
-    missing = 0
-    for ts_code, positions in idxs.items():
-        start = bisect_left(positions, window_lo)
-        stop = bisect_right(positions, window_hi)
-        window_bars = bars[ts_code][start:stop]
-        if not window_bars:
-            continue
-        computed = compute_all_window_factors(window_bars)
-        items[ts_code] = computed
-        missing += sum(1 for value in computed.values() if value is None)
+    lo = max(int(window_lo), 0)
+    hi = min(int(window_hi), panel.present.shape[1] - 1) if panel.present.size else -1
+    if hi < lo or panel.n_stocks == 0 or panel.present.shape[1] == 0:
+        payload = write_values(target, {}, root=root, missing_count=0)
+        return payload
+
+    present = panel.present[:, lo : hi + 1]
+    arrays = {name: arr[:, lo : hi + 1] for name, arr in panel.fields.items()}
+    matrix = compute_window_factors_from_arrays(present=present, **arrays)
+    present_any = present.any(axis=1)
+    items, missing = matrix_to_items(panel.codes, present_any, matrix)
     payload = write_values(target, items, root=root, missing_count=missing)
     items.clear()
     return payload
@@ -287,8 +375,8 @@ def compute_values_for_date(
     *,
     root: str | Path | None,
 ) -> dict[str, Any]:
-    idxs, bars = load_bars_index(sessions, root=root)
-    return write_values_from_index(target, 0, len(sessions) - 1, idxs, bars, root=root)
+    panel = load_bars_matrix(sessions, root=root)
+    return write_values_from_panel(target, 0, len(sessions) - 1, panel, root=root)
 
 
 def _default_call_fn() -> Callable[..., Any]:
@@ -471,7 +559,7 @@ def backfill_window_factors(
         lookback=lookback,
         extra={"date": f"{start}-{end}", "from": start, "to": end},
     )
-    idxs, bars = load_bars_index(bar_sessions, root=root)
+    panel = load_bars_matrix(bar_sessions, root=root)
     bars_ms = int((time.monotonic() - t_bars) * 1000)
 
     if progress_fn is not None:
@@ -506,8 +594,8 @@ def backfill_window_factors(
         else:
             hi = session_pos[target]
             lo = hi - lookback + 1
-            value_payload = write_values_from_index(
-                target, lo, hi, idxs, bars, root=root
+            value_payload = write_values_from_panel(
+                target, lo, hi, panel, root=root
             )
             days_written += 1
             status = "written"
@@ -533,8 +621,8 @@ def backfill_window_factors(
             progress_fn({"event": "backfill_progress", **day_info})
 
     elapsed_ms = int((time.monotonic() - started) * 1000)
-    idxs.clear()
-    bars.clear()
+    panel.codes.clear()
+    panel.fields.clear()
     return {
         "ok": True,
         "mode": "backfill",
