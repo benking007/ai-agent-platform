@@ -19,6 +19,7 @@ from factors.service import (
     FactorCatalog,
     TushareFactorService,
     load_event_factor_catalog,
+    load_market_factor_catalog,
     load_pro_factor_catalog,
 )
 from routes import tushare_factor_routes
@@ -31,6 +32,7 @@ PRO_CATALOG_PATH = (
 )
 PRO_COUNT = len(load_pro_factor_catalog())
 EVENT_COUNT = len(load_event_factor_catalog())
+MARKET_COUNT = len(load_market_factor_catalog())
 LOCAL_COUNT = 10
 TUSHARE_COUNT = 232
 
@@ -72,8 +74,10 @@ def test_list_merges_count_238_to_316(tmp_path):
     response = client.get("/api/v1/tushare/factor/list")
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == TUSHARE_COUNT + LOCAL_COUNT + PRO_COUNT + EVENT_COUNT
-    assert payload["count"] == 344
+    assert payload["count"] == (
+        TUSHARE_COUNT + LOCAL_COUNT + PRO_COUNT + EVENT_COUNT + MARKET_COUNT
+    )
+    assert payload["count"] == 357
     assert payload["local_count"] == LOCAL_COUNT
     assert payload["pro_count"] == PRO_COUNT
     assert payload["event_count"] == EVENT_COUNT

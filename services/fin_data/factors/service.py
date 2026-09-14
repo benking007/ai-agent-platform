@@ -29,6 +29,9 @@ PRO_FACTOR_CATALOG_PATH = Path(__file__).resolve().parent / "pro_factor_catalog.
 EVENT_FACTOR_CATALOG_PATH = (
     Path(__file__).resolve().parent / "event_factor_catalog.json"
 )
+MARKET_FACTOR_CATALOG_PATH = (
+    Path(__file__).resolve().parent / "market_factor_catalog.json"
+)
 CATALOG_MAX_AGE_SECONDS = 7 * 24 * 3600
 # 开放日期/匹配日期快照按抓取时间失效；19:00 为现有日更发布边界（北京时间）。
 FACTOR_CACHE_TTL_SECONDS = 30 * 60
@@ -43,6 +46,8 @@ _pro_catalog_lock = threading.Lock()
 _pro_catalog_cache: tuple[float, list[dict[str, Any]]] | None = None
 _event_catalog_lock = threading.Lock()
 _event_catalog_cache: tuple[float, list[dict[str, Any]]] | None = None
+_market_catalog_lock = threading.Lock()
+_market_catalog_cache: tuple[float, list[dict[str, Any]]] | None = None
 
 _FACTOR_COLUMNS = ("factor_name", "ts_code", "trade_date", "factor_value")
 _RATE_LIMIT_MARKERS = (
@@ -146,6 +151,7 @@ def _load_sidecar_catalog(
 _local_catalog_holder: list[tuple[float, list[dict[str, Any]]] | None] = [None]
 _pro_catalog_holder: list[tuple[float, list[dict[str, Any]]] | None] = [None]
 _event_catalog_holder: list[tuple[float, list[dict[str, Any]]] | None] = [None]
+_market_catalog_holder: list[tuple[float, list[dict[str, Any]]] | None] = [None]
 
 
 def load_local_factor_catalog(
@@ -196,6 +202,22 @@ def load_event_factor_catalog(
     return items
 
 
+def load_market_factor_catalog(
+    path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """读取市场级因子目录；文件缺失或格式错误时返回空列表。"""
+    catalog_path = Path(path) if path is not None else MARKET_FACTOR_CATALOG_PATH
+    items = _load_sidecar_catalog(
+        catalog_path,
+        _market_catalog_holder,
+        _market_catalog_lock,
+        use_cache=path is None,
+    )
+    global _market_catalog_cache
+    _market_catalog_cache = _market_catalog_holder[0]
+    return items
+
+
 def _lookup_sidecar(
     factor_name: str, items: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
@@ -222,6 +244,10 @@ def lookup_event_factor(factor_name: str) -> dict[str, Any] | None:
     return _lookup_sidecar(factor_name, load_event_factor_catalog())
 
 
+def lookup_market_factor(factor_name: str) -> dict[str, Any] | None:
+    return _lookup_sidecar(factor_name, load_market_factor_catalog())
+
+
 def _is_local_catalog_item(item: dict[str, Any]) -> bool:
     return str(item.get("factor_type") or "").casefold() == "local"
 
@@ -235,6 +261,10 @@ def _is_pro_catalog_item(item: dict[str, Any]) -> bool:
 def _is_event_catalog_item(item: dict[str, Any]) -> bool:
     ftype = str(item.get("factor_type") or "").casefold()
     return ftype in {"event", "holder", "flow", "heat"}
+
+
+def _is_market_catalog_item(item: dict[str, Any]) -> bool:
+    return str(item.get("factor_type") or "").casefold() == "market"
 
 
 def _records(value: Any) -> list[dict[str, Any]]:
@@ -455,6 +485,15 @@ class FactorCatalog:
                     status_code=400,
                 )
             return str(event["factor_name"])
+        market = lookup_market_factor(wanted) if wanted else None
+        if market is not None:
+            if not market.get("enabled", True):
+                raise FactorError(
+                    "factor_disabled",
+                    f"因子已停用：{market['factor_name']}",
+                    status_code=400,
+                )
+            return str(market["factor_name"])
         snapshot = self.read_local()
         exact = {item["factor_name"]: item for item in snapshot.items}
         item = exact.get(wanted)
@@ -893,6 +932,7 @@ class TushareFactorService:
             *load_local_factor_catalog(),
             *load_pro_factor_catalog(),
             *load_event_factor_catalog(),
+            *load_market_factor_catalog(),
         ]
         if factor_type:
             wanted_type = factor_type.casefold()
@@ -911,6 +951,7 @@ class TushareFactorService:
         local_count = sum(1 for item in items if _is_local_catalog_item(item))
         pro_count = sum(1 for item in items if _is_pro_catalog_item(item))
         event_count = sum(1 for item in items if _is_event_catalog_item(item))
+        market_count = sum(1 for item in items if _is_market_catalog_item(item))
         if brief:
             items = [
                 {
@@ -928,6 +969,7 @@ class TushareFactorService:
             "local_count": local_count,
             "pro_count": pro_count,
             "event_count": event_count,
+            "market_count": market_count,
             "items": items,
         }
 
@@ -1133,6 +1175,13 @@ class TushareFactorService:
         is_local = bool(canonical_factor and lookup_local_factor(canonical_factor))
         is_pro = bool(canonical_factor and lookup_pro_factor(canonical_factor))
         is_event = bool(canonical_factor and lookup_event_factor(canonical_factor))
+        is_market = bool(canonical_factor and lookup_market_factor(canonical_factor))
+        if with_pct and is_market:
+            raise FactorError(
+                "market_factor_pct_unsupported",
+                "市场级因子无个股横截面分位，不支持 with_pct",
+                status_code=400,
+            )
         if (
             with_pct
             and is_local
@@ -1221,6 +1270,18 @@ class TushareFactorService:
                     end_date=fetch_end_date,
                     now=now,
                 )
+            elif is_market:
+                from factors.market_factors import compute_market_values
+
+                rows = compute_market_values(
+                    canonical_factor or "",
+                    call_fn=self._call,
+                    ts_codes=fetch_codes,
+                    trade_date=fetch_trade_date,
+                    start_date=fetch_start_date,
+                    end_date=fetch_end_date,
+                    now=now,
+                )
             else:
                 rows = self._fetch_rows(query)
             as_of = max((row["trade_date"] for row in rows), default=fetch_trade_date)
@@ -1236,6 +1297,7 @@ class TushareFactorService:
                 and fetch_trade_date <= now.strftime("%Y%m%d")
                 and not is_local
                 and not is_event
+                and not is_market
             ):
                 for fallback_date in self._fallback_trade_dates(fetch_trade_date):
                     if is_pro:
@@ -1276,6 +1338,11 @@ class TushareFactorService:
             note = (
                 "由 fin-data 直接计算提供（同 /factor/value）；"
                 "事件/股东/资金/热度因子按各条目口径取值"
+            )
+        elif is_market:
+            note = (
+                "由 fin-data 直接计算提供（同 /factor/value）；"
+                "市场级因子为全市场单一值，无个股横截面分位"
             )
         else:
             note = "Tushare 因子值日更、非实时；每日约 18:30-19:30 更新"

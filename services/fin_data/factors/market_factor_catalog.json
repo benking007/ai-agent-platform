@@ -1,0 +1,93 @@
+[
+  {
+    "factor_name": "mkt_limit_up_cnt",
+    "factor_type": "Market",
+    "factor_desc": "全市场当日涨停家数。源 limit_list_d limit=U 计数；无涨停的交易日为 0（真值），非交易日或列表不可用返回缺失。单位：家。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "mkt_limit_down_cnt",
+    "factor_type": "Market",
+    "factor_desc": "全市场当日跌停家数。源 limit_list_d limit=D 计数；无跌停的交易日为 0（真值），非交易日或列表不可用返回缺失。单位：家。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "mkt_limit_height",
+    "factor_type": "Market",
+    "factor_desc": "当日涨停样本 limit_times 最大值（连板高度）。源 limit_list_d；U+Z=0 或天数缺失返回缺失，不用 0 冒充。单位：天。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "mkt_limit_board_cnt",
+    "factor_type": "Market",
+    "factor_desc": "当日涨停且 limit_times≥2 的连板家数。源 limit_list_d；无连板的交易日为 0。单位：家。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "mkt_limit_break_rate",
+    "factor_type": "Market",
+    "factor_desc": "炸板率=炸板家数/(涨停+炸板)，即 limit_list_d 的 Z/(U+Z)。U+Z=0 返回缺失，不用 0 冒充。单位：比率（0-1）。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "mkt_limit_seal_rate",
+    "factor_type": "Market",
+    "factor_desc": "封板率=涨停家数/(涨停+炸板)，即 limit_list_d 的 U/(U+Z)。U+Z=0 返回缺失，不用 0 冒充。单位：比率（0-1）。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "mkt_adv_cnt",
+    "factor_type": "Market",
+    "factor_desc": "全市场日线快照中 pct_chg>0 且 vol>0 的上涨家数。停牌（vol 缺失或≤0）不计入；快照不可用或无可分类行返回缺失。单位：家。源 daily。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "mkt_dec_cnt",
+    "factor_type": "Market",
+    "factor_desc": "全市场日线快照中 pct_chg<0 且 vol>0 的下跌家数。停牌不计入；快照不可用返回缺失。单位：家。源 daily。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "mkt_flat_cnt",
+    "factor_type": "Market",
+    "factor_desc": "全市场日线快照中 pct_chg=0 且 vol>0 的平盘家数。停牌不计入平盘；快照不可用返回缺失。单位：家。源 daily。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "mkt_adl",
+    "factor_type": "Market",
+    "factor_desc": "腾落线：近 10 个交易日窗口累计(上涨家数-下跌家数)。交易日取自指数日线 000001.SH；样本日不足或快照不可用返回缺失。单位：家数差（窗口累计）。源 index_daily + daily。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "mkt_mf_lg_net",
+    "factor_type": "Market",
+    "factor_desc": "东财大盘资金流超大单净额+大单净额。源 moneyflow_mkt_dc 的 buy_elg_amount+buy_lg_amount（字段已是净额）；缺任一腿返回缺失，不用 0 冒充。单位：元。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "mkt_mf_md_net",
+    "factor_type": "Market",
+    "factor_desc": "东财大盘资金流中单净额。源 moneyflow_mkt_dc.buy_md_amount（字段已是净额）；缺字段返回缺失。单位：元。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "mkt_mf_sm_net",
+    "factor_type": "Market",
+    "factor_desc": "东财大盘资金流小单净额。源 moneyflow_mkt_dc.buy_sm_amount（字段已是净额）；缺字段返回缺失。单位：元。市场级单一值，无个股横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  }
+]

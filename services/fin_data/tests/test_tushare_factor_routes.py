@@ -21,12 +21,14 @@ from factors.service import (
     FactorCatalog,
     TushareFactorService,
     load_event_factor_catalog,
+    load_market_factor_catalog,
     load_pro_factor_catalog,
 )
 from routes import tushare_factor_routes
 
 PRO_COUNT = len(load_pro_factor_catalog())
 EVENT_COUNT = len(load_event_factor_catalog())
+MARKET_COUNT = len(load_market_factor_catalog())
 
 LOCAL_FACTOR_NAMES = {
     "moneyflow_net",
@@ -489,10 +491,11 @@ def test_list_default_keeps_full_items(tmp_path):
     response = client.get("/api/v1/tushare/factor/list")
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 13 + PRO_COUNT + EVENT_COUNT
+    assert payload["count"] == 13 + PRO_COUNT + EVENT_COUNT + MARKET_COUNT
     assert payload["local_count"] == 10
     assert payload["pro_count"] == PRO_COUNT
     assert payload["event_count"] == EVENT_COUNT
+    assert payload["market_count"] == MARKET_COUNT
     assert {item["factor_name"] for item in payload["items"]} >= {
         "pegh5",
         "MACD",
@@ -507,10 +510,11 @@ def test_list_brief_omits_factor_desc(tmp_path):
     response = client.get("/api/v1/tushare/factor/list", params={"brief": 1})
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 13 + PRO_COUNT + EVENT_COUNT
+    assert payload["count"] == 13 + PRO_COUNT + EVENT_COUNT + MARKET_COUNT
     assert payload["local_count"] == 10
     assert payload["pro_count"] == PRO_COUNT
     assert payload["event_count"] == EVENT_COUNT
+    assert payload["market_count"] == MARKET_COUNT
     assert LOCAL_FACTOR_NAMES.issubset(
         {item["factor_name"] for item in payload["items"]}
     )
@@ -630,10 +634,11 @@ def test_list_merges_local_catalog_count_232_to_238(tmp_path):
     response = client.get("/api/v1/tushare/factor/list")
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 242 + PRO_COUNT + EVENT_COUNT
+    assert payload["count"] == 242 + PRO_COUNT + EVENT_COUNT + MARKET_COUNT
     assert payload["local_count"] == 10
     assert payload["pro_count"] == PRO_COUNT
     assert payload["event_count"] == EVENT_COUNT
+    assert payload["market_count"] == MARKET_COUNT
     local_items = [
         item for item in payload["items"] if item.get("factor_type") == "Local"
     ]
@@ -656,10 +661,11 @@ def test_list_brief_includes_local_entries(tmp_path):
     response = client.get("/api/v1/tushare/factor/list", params={"brief": 1})
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 242 + PRO_COUNT + EVENT_COUNT
+    assert payload["count"] == 242 + PRO_COUNT + EVENT_COUNT + MARKET_COUNT
     assert payload["local_count"] == 10
     assert payload["pro_count"] == PRO_COUNT
     assert payload["event_count"] == EVENT_COUNT
+    assert payload["market_count"] == MARKET_COUNT
     names = {item["factor_name"] for item in payload["items"]}
     assert LOCAL_FACTOR_NAMES.issubset(names)
     for item in payload["items"]:
