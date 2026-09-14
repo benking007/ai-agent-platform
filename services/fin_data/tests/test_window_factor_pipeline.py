@@ -30,6 +30,7 @@ from factors.window_factor_store import (
 from factors.window_factors import WINDOW_FACTOR_KEYS, algo_version
 from factors.window_pipeline import (
     WarmWindowError,
+    backfill_window_factors,
     compute_window_values,
     warm_window_factors,
 )
@@ -95,6 +96,13 @@ def _call_fn_factory(calls: list):
         raise AssertionError(f"unexpected api {api_name}")
 
     return call_fn
+
+
+def _stamp_values(root: Path, trade_date: str, generated_at: str) -> None:
+    payload = read_values(trade_date, root)
+    assert payload is not None
+    payload["generated_at"] = generated_at
+    atomic_write_json_gz(values_path(trade_date, root), payload)
 
 
 def _seed_values(root: Path, trade_date: str, by_code: dict[str, float]) -> None:
@@ -192,6 +200,224 @@ def test_warm_without_bootstrap_refuses_full_gap(tmp_path):
             call_fn=_call_fn_factory([]),
         )
     assert exc.value.code == "bootstrap_required"
+
+
+def test_force_recomputes_values_without_treating_bars_as_missing(tmp_path):
+    first = warm_window_factors(
+        trade_date="20260909",
+        lookback=3,
+        bootstrap=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory([]),
+    )
+    _stamp_values(tmp_path, "20260909", "2000-01-01T00:00:00+08:00")
+    reset_dataset_cache_for_test()
+    calls: list = []
+    second = warm_window_factors(
+        trade_date="20260909",
+        lookback=3,
+        bootstrap=False,
+        force=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory(calls),
+    )
+    assert first["values_written"] is True
+    assert second["ok"] is True
+    assert second["values_written"] is True
+    assert second["bars_fetched"] == 0
+    assert second["bars_skipped"] == 3
+    assert sum(1 for name, _ in calls if name == "stk_factor_pro") == 0
+    assert (
+        read_values("20260909", tmp_path)["generated_at"] != "2000-01-01T00:00:00+08:00"
+    )
+    for session in SESSIONS:
+        assert bars_path(session, tmp_path).is_file()
+
+
+def test_force_still_fetches_only_actually_missing_bars(tmp_path):
+    warm_window_factors(
+        trade_date="20260909",
+        lookback=3,
+        bootstrap=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory([]),
+    )
+    bars_path(SESSIONS[0], tmp_path).unlink()
+    reset_dataset_cache_for_test()
+    calls: list = []
+    payload = warm_window_factors(
+        trade_date="20260909",
+        lookback=3,
+        bootstrap=False,
+        force=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory(calls),
+    )
+    assert payload["ok"] is True
+    assert payload["bars_fetched"] == 1
+    assert payload["bars_skipped"] == 2
+    assert payload["values_written"] is True
+    assert sum(1 for name, _ in calls if name == "stk_factor_pro") == 1
+    assert bars_path(SESSIONS[0], tmp_path).is_file()
+
+
+def test_backfill_range_writes_daily_values(tmp_path):
+    reset_dataset_cache_for_test()
+    calls: list = []
+    payload = backfill_window_factors(
+        start_date="20260908",
+        end_date="20260909",
+        lookback=2,
+        bootstrap=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory(calls),
+    )
+    assert payload["ok"] is True
+    assert payload["mode"] == "backfill"
+    assert payload["from"] == "20260908"
+    assert payload["to"] == "20260909"
+    assert payload["target_days"] == 2
+    assert payload["days_written"] == 2
+    assert payload["days_skipped"] == 0
+    assert payload["bars_loaded"] == 3
+    assert payload["bar_days"] == 3
+    assert payload["bars_fetched"] == 3
+    assert values_exist("20260908", tmp_path)
+    assert values_exist("20260909", tmp_path)
+    assert not values_exist("20260907", tmp_path)
+    assert sum(1 for name, _ in calls if name == "stk_factor_pro") == 3
+    assert sum(1 for name, _ in calls if name == "trade_cal") == 1
+    day_08 = read_values("20260908", tmp_path)
+    day_09 = read_values("20260909", tmp_path)
+    assert day_08 is not None and day_09 is not None
+    assert day_08["row_count"] == 2
+    assert day_09["row_count"] == 2
+    assert set(day_09["items"]["600519.SH"]) == set(WINDOW_FACTOR_KEYS)
+
+
+def test_backfill_idempotent_skips_existing_days(tmp_path):
+    first = backfill_window_factors(
+        start_date="20260908",
+        end_date="20260909",
+        lookback=2,
+        bootstrap=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory([]),
+    )
+    stamp = read_values("20260909", tmp_path)["generated_at"]
+    reset_dataset_cache_for_test()
+    calls: list = []
+    second = backfill_window_factors(
+        start_date="20260908",
+        end_date="20260909",
+        lookback=2,
+        bootstrap=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory(calls),
+    )
+    assert first["days_written"] == 2
+    assert second["ok"] is True
+    assert second["idempotent"] is True
+    assert second["days_written"] == 0
+    assert second["days_skipped"] == 2
+    assert second["bars_fetched"] == 0
+    assert sum(1 for name, _ in calls if name == "stk_factor_pro") == 0
+    assert read_values("20260909", tmp_path)["generated_at"] == stamp
+
+
+def test_backfill_force_rewrites_values_not_bars(tmp_path):
+    backfill_window_factors(
+        start_date="20260908",
+        end_date="20260909",
+        lookback=2,
+        bootstrap=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory([]),
+    )
+    _stamp_values(tmp_path, "20260908", "2000-01-01T00:00:00+08:00")
+    reset_dataset_cache_for_test()
+    calls: list = []
+    payload = backfill_window_factors(
+        start_date="20260908",
+        end_date="20260909",
+        lookback=2,
+        bootstrap=False,
+        force=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory(calls),
+    )
+    assert payload["days_written"] == 2
+    assert payload["days_skipped"] == 0
+    assert payload["bars_fetched"] == 0
+    assert sum(1 for name, _ in calls if name == "stk_factor_pro") == 0
+    assert (
+        read_values("20260908", tmp_path)["generated_at"] != "2000-01-01T00:00:00+08:00"
+    )
+
+
+def test_backfill_without_bootstrap_refuses_full_gap(tmp_path):
+    with pytest.raises(WarmWindowError) as exc:
+        backfill_window_factors(
+            start_date="20260908",
+            end_date="20260909",
+            lookback=2,
+            bootstrap=False,
+            root=tmp_path,
+            call_fn=_call_fn_factory([]),
+        )
+    assert exc.value.code == "bootstrap_required"
+    assert exc.value.payload["missing_bar_days"] == 3
+
+
+def test_backfill_reads_each_bar_file_once_after_ensure(tmp_path, monkeypatch):
+    backfill_window_factors(
+        start_date="20260908",
+        end_date="20260909",
+        lookback=2,
+        bootstrap=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory([]),
+    )
+    import factors.window_pipeline as pipeline
+
+    reads: list[str] = []
+    real_read = pipeline.read_bars
+
+    def wrapped(session, root=None):
+        reads.append(session)
+        return real_read(session, root)
+
+    monkeypatch.setattr(pipeline, "read_bars", wrapped)
+    reset_dataset_cache_for_test()
+    backfill_window_factors(
+        start_date="20260908",
+        end_date="20260909",
+        lookback=2,
+        bootstrap=False,
+        force=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory([]),
+    )
+    assert reads == SESSIONS
+
+
+def test_cli_backfill_rejects_date_combo():
+    code = warm_main(
+        [
+            "--date",
+            "20260909",
+            "--backfill-from",
+            "20260908",
+            "--backfill-to",
+            "20260909",
+        ]
+    )
+    assert code == 1
+
+
+def test_cli_requires_date_or_backfill_pair():
+    assert warm_main([]) == 1
+    assert warm_main(["--backfill-from", "20260908"]) == 1
 
 
 def test_atomic_write_replaces_and_leaves_no_tmp(tmp_path):

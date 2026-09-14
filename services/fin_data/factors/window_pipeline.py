@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -84,6 +85,25 @@ def _counting_call(
     return wrapped
 
 
+def list_open_sessions(call_fn: Callable[..., Any], start: str, end: str) -> list[str]:
+    """闭区间 [start, end] 内的开市日（升序）。"""
+
+    payload = call_fn(
+        "trade_cal",
+        exchange="SSE",
+        start_date=start,
+        end_date=end,
+        is_open=1,
+        fields="cal_date,is_open",
+    )
+    dates = {
+        _compact_date(row.get("cal_date"))
+        for row in _records(payload)
+        if str(row.get("is_open", "1")) in {"1", "True", "true"}
+    }
+    return sorted(item for item in dates if item and start <= item <= end)
+
+
 def lookback_sessions(
     call_fn: Callable[..., Any], target: str, lookback: int
 ) -> list[str]:
@@ -97,20 +117,7 @@ def lookback_sessions(
         )
     calendar_days = max(lookback * 2 + 40, 16)
     start = _shift_days(target, calendar_days)
-    payload = call_fn(
-        "trade_cal",
-        exchange="SSE",
-        start_date=start,
-        end_date=target,
-        is_open=1,
-        fields="cal_date,is_open",
-    )
-    dates = {
-        _compact_date(row.get("cal_date"))
-        for row in _records(payload)
-        if str(row.get("is_open", "1")) in {"1", "True", "true"}
-    }
-    ordered = sorted(item for item in dates if item and item <= target)
+    ordered = list_open_sessions(call_fn, start, target)
     if target not in ordered:
         raise WarmWindowError(
             "not_a_trading_day",
@@ -146,14 +153,11 @@ def ensure_session_bars(
     session: str,
     *,
     root: str | Path | None,
-    force: bool,
 ) -> tuple[dict[str, Any], bool]:
-    """确保某日瘦 bar 存在。返回 (payload, fetched)。"""
+    """确保某日瘦 bar 存在。已有文件直接跳过（不重拉）。返回 (payload, fetched)。"""
 
-    if bars_exist(session, root) and not force:
-        payload = read_bars(session, root)
-        assert payload is not None
-        return payload, False
+    if bars_exist(session, root):
+        return {}, False
     rows = fetch_pro_dataset(
         call_fn,
         ts_codes=[],
@@ -167,14 +171,66 @@ def ensure_session_bars(
     return payload, True
 
 
-def compute_values_for_date(
+def _missing_bar_sessions(sessions: list[str], root: str | Path | None) -> list[str]:
+    return [session for session in sessions if not bars_exist(session, root)]
+
+
+def _raise_if_bootstrap_required(
+    missing_bars: list[str],
+    *,
+    bootstrap: bool,
+    lookback: int,
+    extra: dict[str, Any],
+) -> None:
+    if not bootstrap and lookback > 1 and len(missing_bars) >= lookback:
+        raise WarmWindowError(
+            "bootstrap_required",
+            (
+                f"回看窗口 {lookback} 日瘦 bar 全部缺失，拒绝自动全量拉取；"
+                "首次或缺口填补请加 --bootstrap"
+            ),
+            {**extra, "lookback": lookback, "missing_bar_days": len(missing_bars)},
+        )
+
+
+def fill_session_bars(
+    call_fn: Callable[..., Any],
     sessions: list[str],
-    target: str,
     *,
     root: str | Path | None,
-) -> dict[str, Any]:
-    by_code: dict[str, list[dict[str, Any]]] = {}
+    bootstrap: bool,
+    lookback: int,
+    extra: dict[str, Any],
+) -> tuple[int, int]:
+    """按实际存在性补齐瘦 bar；``force`` 不参与判定。"""
+
+    _raise_if_bootstrap_required(
+        _missing_bar_sessions(sessions, root),
+        bootstrap=bootstrap,
+        lookback=lookback,
+        extra=extra,
+    )
+    fetched = 0
+    skipped = 0
     for session in sessions:
+        _payload, was_fetched = ensure_session_bars(call_fn, session, root=root)
+        if was_fetched:
+            fetched += 1
+        else:
+            skipped += 1
+    return fetched, skipped
+
+
+def load_bars_index(
+    sessions: list[str],
+    *,
+    root: str | Path | None,
+) -> tuple[dict[str, list[int]], dict[str, list[dict[str, Any]]]]:
+    """一次性把窗口瘦 bar 载入内存：每个股票的 session 下标序列 + bar 列表。"""
+
+    idxs: dict[str, list[int]] = {}
+    bars: dict[str, list[dict[str, Any]]] = {}
+    for pos, session in enumerate(sessions):
         payload = read_bars(session, root)
         if payload is None:
             raise WarmWindowError(
@@ -192,16 +248,59 @@ def compute_values_for_date(
         for ts_code, bar in raw_items.items():
             if not isinstance(bar, dict):
                 continue
-            by_code.setdefault(str(ts_code).upper(), []).append(bar)
+            code = str(ts_code).upper()
+            idxs.setdefault(code, []).append(pos)
+            bars.setdefault(code, []).append(bar)
+    return idxs, bars
+
+
+def write_values_from_index(
+    target: str,
+    window_lo: int,
+    window_hi: int,
+    idxs: dict[str, list[int]],
+    bars: dict[str, list[dict[str, Any]]],
+    *,
+    root: str | Path | None,
+) -> dict[str, Any]:
+    """按 session 下标切片算一日因子并落盘；调用方应丢弃返回的 items。"""
 
     items: dict[str, dict[str, Any]] = {}
     missing = 0
-    for ts_code, bars in by_code.items():
-        bars.sort(key=lambda row: str(row.get("trade_date") or ""))
-        computed = compute_all_window_factors(bars)
+    for ts_code, positions in idxs.items():
+        start = bisect_left(positions, window_lo)
+        stop = bisect_right(positions, window_hi)
+        window_bars = bars[ts_code][start:stop]
+        if not window_bars:
+            continue
+        computed = compute_all_window_factors(window_bars)
         items[ts_code] = computed
         missing += sum(1 for value in computed.values() if value is None)
-    return write_values(target, items, root=root, missing_count=missing)
+    payload = write_values(target, items, root=root, missing_count=missing)
+    items.clear()
+    return payload
+
+
+def compute_values_for_date(
+    sessions: list[str],
+    target: str,
+    *,
+    root: str | Path | None,
+) -> dict[str, Any]:
+    idxs, bars = load_bars_index(sessions, root=root)
+    return write_values_from_index(target, 0, len(sessions) - 1, idxs, bars, root=root)
+
+
+def _default_call_fn() -> Callable[..., Any]:
+    import clients.tushare_client_pool as _pool
+
+    return _pool.call
+
+
+def _calendar_span_start(start: str, end: str, lookback: int) -> str:
+    span_days = max((_parse_ymd(end) - _parse_ymd(start)).days, 0)
+    calendar_days = max(lookback * 2 + 40, 16) + span_days
+    return _shift_days(start, calendar_days)
 
 
 def warm_window_factors(
@@ -218,7 +317,8 @@ def warm_window_factors(
 
     ``--date`` 决定目标日，不写死今天。``lookback`` 个开市日含目标日。
     缺 bar 且缺口达到整个 lookback、又未 ``--bootstrap`` 时拒绝，避免误跑 320 日全量。
-    已有文件且未 ``--force`` 时跳过，保证幂等。
+    ``--force`` 只重算 values，不把已有 bar 当成缺失、不重拉已有 bar。
+    已有 values 且未 ``--force`` 时跳过，保证幂等。
     """
 
     started = time.monotonic()
@@ -231,42 +331,26 @@ def warm_window_factors(
             "date 必须为 YYYYMMDD",
             {"date": trade_date},
         )
-    if call_fn is None:
-        import clients.tushare_client_pool as _pool
-
-        call_fn = _pool.call
-
+    counted_fn = call_fn or _default_call_fn()
     counter: dict[str, int] = {"upstream_calls": 0}
-    counted = _counting_call(call_fn, counter)
+    counted = _counting_call(counted_fn, counter)
+
+    t_cal = time.monotonic()
     sessions = lookback_sessions(counted, target, lookback)
-    missing_bars = [
-        session for session in sessions if force or not bars_exist(session, root)
-    ]
-    if not bootstrap and lookback > 1 and len(missing_bars) >= lookback:
-        raise WarmWindowError(
-            "bootstrap_required",
-            (
-                f"回看窗口 {lookback} 日瘦 bar 全部缺失，拒绝自动全量拉取；"
-                "首次或缺口填补请加 --bootstrap"
-            ),
-            {
-                "date": target,
-                "lookback": lookback,
-                "missing_bar_days": len(missing_bars),
-            },
-        )
+    calendar_ms = int((time.monotonic() - t_cal) * 1000)
 
-    bars_fetched = 0
-    bars_skipped = 0
-    for session in sessions:
-        _payload, fetched = ensure_session_bars(
-            counted, session, root=root, force=force
-        )
-        if fetched:
-            bars_fetched += 1
-        else:
-            bars_skipped += 1
+    t_bars = time.monotonic()
+    bars_fetched, bars_skipped = fill_session_bars(
+        counted,
+        sessions,
+        root=root,
+        bootstrap=bootstrap,
+        lookback=lookback,
+        extra={"date": target},
+    )
+    bars_ms = int((time.monotonic() - t_bars) * 1000)
 
+    t_compute = time.monotonic()
     values_written = False
     if force or not values_exist(target, root):
         value_payload = compute_values_for_date(sessions, target, root=root)
@@ -274,10 +358,12 @@ def warm_window_factors(
     else:
         existing = read_values(target, root)
         value_payload = existing or {}
+    compute_ms = int((time.monotonic() - t_compute) * 1000)
 
     elapsed_ms = int((time.monotonic() - started) * 1000)
     return {
         "ok": True,
+        "mode": "single",
         "date": target,
         "algo_version": algo_version,
         "lookback": lookback,
@@ -292,6 +378,190 @@ def warm_window_factors(
         "elapsed_ms": elapsed_ms,
         "idempotent": not values_written and bars_fetched == 0,
         "generated_at": value_payload.get("generated_at"),
+        "timings": {
+            "calendar_ms": calendar_ms,
+            "bars_ms": bars_ms,
+            "compute_ms": compute_ms,
+        },
+    }
+
+
+def backfill_window_factors(
+    *,
+    start_date: str,
+    end_date: str,
+    lookback: int = DEFAULT_LOOKBACK,
+    bootstrap: bool = False,
+    force: bool = False,
+    root: str | Path | None = None,
+    call_fn: Callable[..., Any] | None = None,
+    now_fn: Callable[[], datetime] | None = None,
+    progress_fn: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """区间回填：一次加载所需瘦 bar，按日滚动窗口算因子并逐日落盘。
+
+    所需 bar = 区间首个开市日往前 ``lookback-1`` 日，一直覆盖到区间末日。
+    ``--force`` 只重算已有 values；bar 按实际存在性补齐。
+    已有 values 且未 ``--force`` 则跳过该日。因子结果当日写入后丢弃，不在内存堆积。
+    """
+
+    started = time.monotonic()
+    clock = now_fn or (lambda: datetime.now(BJ_TZ))
+    _ = clock()
+    start = _compact_date(start_date)
+    end = _compact_date(end_date)
+    if len(start) != 8 or len(end) != 8:
+        raise WarmWindowError(
+            "invalid_date",
+            "backfill-from / backfill-to 必须为 YYYYMMDD",
+            {"from": start_date, "to": end_date},
+        )
+    if start > end:
+        raise WarmWindowError(
+            "invalid_parameters",
+            "backfill-from 不能晚于 backfill-to",
+            {"from": start, "to": end},
+        )
+    if lookback <= 0:
+        raise WarmWindowError(
+            "invalid_parameters",
+            "lookback 必须为正整数",
+            {"lookback": lookback},
+        )
+
+    counted_fn = call_fn or _default_call_fn()
+    counter: dict[str, int] = {"upstream_calls": 0}
+    counted = _counting_call(counted_fn, counter)
+
+    t_cal = time.monotonic()
+    ordered = list_open_sessions(
+        counted, _calendar_span_start(start, end, lookback), end
+    )
+    targets = [day for day in ordered if start <= day <= end]
+    if not targets:
+        raise WarmWindowError(
+            "no_trading_days",
+            f"{start}–{end} 没有开市日，无法区间回填",
+            {"from": start, "to": end},
+        )
+    first_idx = ordered.index(targets[0])
+    if first_idx + 1 < lookback:
+        raise WarmWindowError(
+            "lookback_short",
+            (
+                f"交易日历在 {targets[0]} 及之前不足 {lookback} 个开市日"
+                f"（实际 {first_idx + 1}）"
+            ),
+            {
+                "date": targets[0],
+                "lookback": lookback,
+                "available": first_idx + 1,
+            },
+        )
+    last_idx = ordered.index(targets[-1])
+    bar_sessions = ordered[first_idx + 1 - lookback : last_idx + 1]
+    calendar_ms = int((time.monotonic() - t_cal) * 1000)
+
+    t_bars = time.monotonic()
+    bars_fetched, bars_skipped = fill_session_bars(
+        counted,
+        bar_sessions,
+        root=root,
+        bootstrap=bootstrap,
+        lookback=lookback,
+        extra={"date": f"{start}-{end}", "from": start, "to": end},
+    )
+    idxs, bars = load_bars_index(bar_sessions, root=root)
+    bars_ms = int((time.monotonic() - t_bars) * 1000)
+
+    if progress_fn is not None:
+        progress_fn(
+            {
+                "event": "backfill_start",
+                "from": start,
+                "to": end,
+                "lookback": lookback,
+                "target_days": len(targets),
+                "bar_days": len(bar_sessions),
+                "bars_fetched": bars_fetched,
+                "bars_skipped": bars_skipped,
+            }
+        )
+
+    session_pos = {session: index for index, session in enumerate(bar_sessions)}
+    days_written = 0
+    days_skipped = 0
+    compute_ms = 0
+    day_rows: list[dict[str, Any]] = []
+    last_row_count = 0
+    last_missing = 0
+
+    for index, target in enumerate(targets, start=1):
+        day_started = time.monotonic()
+        if not force and values_exist(target, root):
+            days_skipped += 1
+            status = "skipped"
+            row_count = 0
+            missing_count = 0
+        else:
+            hi = session_pos[target]
+            lo = hi - lookback + 1
+            value_payload = write_values_from_index(
+                target, lo, hi, idxs, bars, root=root
+            )
+            days_written += 1
+            status = "written"
+            row_count = int(value_payload.get("row_count") or 0)
+            missing_count = int(value_payload.get("missing_count") or 0)
+            last_row_count = row_count
+            last_missing = missing_count
+            del value_payload
+        day_elapsed = int((time.monotonic() - day_started) * 1000)
+        if status == "written":
+            compute_ms += day_elapsed
+        day_info = {
+            "date": target,
+            "status": status,
+            "index": index,
+            "total": len(targets),
+            "row_count": row_count,
+            "missing_count": missing_count,
+            "elapsed_ms": day_elapsed,
+        }
+        day_rows.append(day_info)
+        if progress_fn is not None:
+            progress_fn({"event": "backfill_progress", **day_info})
+
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    idxs.clear()
+    bars.clear()
+    return {
+        "ok": True,
+        "mode": "backfill",
+        "from": start,
+        "to": end,
+        "algo_version": algo_version,
+        "lookback": lookback,
+        "target_days": len(targets),
+        "targets": targets,
+        "row_count": last_row_count,
+        "missing_count": last_missing,
+        "bar_days": len(bar_sessions),
+        "bars_fetched": bars_fetched,
+        "bars_skipped": bars_skipped,
+        "bars_loaded": len(bar_sessions),
+        "days_written": days_written,
+        "days_skipped": days_skipped,
+        "values_written": days_written > 0,
+        "upstream_calls": counter["upstream_calls"],
+        "elapsed_ms": elapsed_ms,
+        "idempotent": days_written == 0 and bars_fetched == 0,
+        "timings": {
+            "calendar_ms": calendar_ms,
+            "bars_ms": bars_ms,
+            "compute_ms": compute_ms,
+        },
+        "days": day_rows,
     }
 
 
@@ -409,7 +679,9 @@ def compute_window_values(
 __all__ = [
     "DEFAULT_LOOKBACK",
     "WarmWindowError",
+    "backfill_window_factors",
     "compute_window_values",
+    "list_open_sessions",
     "lookback_sessions",
     "resolve_preheated_date",
     "warm_window_factors",

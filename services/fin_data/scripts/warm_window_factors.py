@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""预热窗口类因子：按 --date 补齐瘦 bar 并落盘当日 6 因子。
+"""预热窗口类因子：单日补齐瘦 bar 并落盘 6 因子，或一次性区间回填。
 
-同一脚本换 --date 即可回填历史日；不写死今天。本机不要跑真实 320 日 --bootstrap。
+``--force`` 只重算 values，不影响已有瘦 bar。
+``--bootstrap`` 才允许在 bar 大面积缺失时自动全量拉取。
+区间模式：``--backfill-from`` + ``--backfill-to``，同一进程内 bar 只加载一次。
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from factors.window_factors import algo_version
 from factors.window_pipeline import (
     DEFAULT_LOOKBACK,
     WarmWindowError,
+    backfill_window_factors,
     warm_window_factors,
 )
 
@@ -28,8 +31,20 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="预热窗口因子（瘦 bar + 6 因子落盘）")
     parser.add_argument(
         "--date",
-        required=True,
-        help="目标交易日 YYYYMMDD（回填换日期即可，不得省略）",
+        default=None,
+        help="单日目标交易日 YYYYMMDD（与 --backfill-from/--backfill-to 互斥）",
+    )
+    parser.add_argument(
+        "--backfill-from",
+        dest="backfill_from",
+        default=None,
+        help="区间回填起始日 YYYYMMDD（含；需同时给 --backfill-to）",
+    )
+    parser.add_argument(
+        "--backfill-to",
+        dest="backfill_to",
+        default=None,
+        help="区间回填结束日 YYYYMMDD（含；需同时给 --backfill-from）",
     )
     parser.add_argument(
         "--lookback",
@@ -45,7 +60,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="覆盖已有瘦 bar 与结果文件",
+        help="忽略已有 values，重算当日/区间因子值；不影响已有瘦 bar",
     )
     parser.add_argument(
         "--root",
@@ -55,59 +70,112 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _progress(event: dict) -> None:
+    print(json.dumps(event, ensure_ascii=False), file=sys.stderr, flush=True)
+
+
+def _failure_payload(
+    *,
+    code: str,
+    message: str,
+    args: argparse.Namespace,
+    elapsed_ms: int,
+    extra: dict | None = None,
+) -> dict:
+    date_label = args.date
+    if not date_label and args.backfill_from and args.backfill_to:
+        date_label = f"{args.backfill_from}-{args.backfill_to}"
+    payload = extra or {}
+    return {
+        "ok": False,
+        "error": code,
+        "message": message,
+        "date": date_label,
+        "algo_version": algo_version,
+        "lookback": args.lookback,
+        "row_count": payload.get("row_count", 0),
+        "missing_count": payload.get("missing_count", 0),
+        "upstream_calls": payload.get("upstream_calls", 0),
+        "elapsed_ms": elapsed_ms,
+        **{
+            key: value
+            for key, value in payload.items()
+            if key
+            not in {
+                "row_count",
+                "missing_count",
+                "upstream_calls",
+            }
+        },
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     started = time.monotonic()
+    has_date = bool(args.date)
+    has_from = bool(args.backfill_from)
+    has_to = bool(args.backfill_to)
     try:
-        payload = warm_window_factors(
-            trade_date=args.date,
-            lookback=args.lookback,
-            bootstrap=args.bootstrap,
-            force=args.force,
-            root=args.root,
-        )
+        if has_date and (has_from or has_to):
+            raise WarmWindowError(
+                "invalid_parameters",
+                "--date 与 --backfill-from/--backfill-to 不能同时使用",
+            )
+        if has_from != has_to:
+            raise WarmWindowError(
+                "invalid_parameters",
+                "区间回填必须同时提供 --backfill-from 与 --backfill-to",
+            )
+        if not has_date and not has_from:
+            raise WarmWindowError(
+                "invalid_parameters",
+                "必须提供 --date，或同时提供 --backfill-from 与 --backfill-to",
+            )
+        if has_from:
+            payload = backfill_window_factors(
+                start_date=args.backfill_from,
+                end_date=args.backfill_to,
+                lookback=args.lookback,
+                bootstrap=args.bootstrap,
+                force=args.force,
+                root=args.root,
+                progress_fn=_progress,
+            )
+        else:
+            payload = warm_window_factors(
+                trade_date=args.date,
+                lookback=args.lookback,
+                bootstrap=args.bootstrap,
+                force=args.force,
+                root=args.root,
+            )
     except WarmWindowError as exc:
         elapsed_ms = int((time.monotonic() - started) * 1000)
-        failure = {
-            "ok": False,
-            "error": exc.code,
-            "message": exc.message,
-            "date": args.date,
-            "algo_version": algo_version,
-            "lookback": args.lookback,
-            "row_count": exc.payload.get("row_count", 0),
-            "missing_count": exc.payload.get("missing_count", 0),
-            "upstream_calls": exc.payload.get("upstream_calls", 0),
-            "elapsed_ms": elapsed_ms,
-            **{
-                key: value
-                for key, value in exc.payload.items()
-                if key
-                not in {
-                    "row_count",
-                    "missing_count",
-                    "upstream_calls",
-                }
-            },
-        }
-        print(json.dumps(failure, ensure_ascii=False), file=sys.stderr)
+        print(
+            json.dumps(
+                _failure_payload(
+                    code=exc.code,
+                    message=exc.message,
+                    args=args,
+                    elapsed_ms=elapsed_ms,
+                    extra=exc.payload,
+                ),
+                ensure_ascii=False,
+            ),
+            file=sys.stderr,
+        )
         return 1
     except Exception as exc:  # noqa: BLE001 — CLI 顶层要结构化失败
         elapsed_ms = int((time.monotonic() - started) * 1000)
         print(
             json.dumps(
-                {
-                    "ok": False,
-                    "error": "warm_failed",
-                    "message": str(exc),
-                    "date": args.date,
-                    "algo_version": algo_version,
-                    "lookback": args.lookback,
-                    "row_count": 0,
-                    "missing_count": 0,
-                    "upstream_calls": 0,
-                    "elapsed_ms": elapsed_ms,
-                },
+                _failure_payload(
+                    code="warm_failed",
+                    message=str(exc),
+                    args=args,
+                    elapsed_ms=elapsed_ms,
+                ),
                 ensure_ascii=False,
             ),
             file=sys.stderr,
