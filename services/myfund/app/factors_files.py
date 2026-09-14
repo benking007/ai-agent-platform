@@ -17,6 +17,7 @@ from .factor_catalog import (
     factor_lookup,
     load_factor_catalog,
     log_factor_catalog_governance,
+    search_factors,
 )
 from .templates import get_admin_user
 
@@ -95,36 +96,54 @@ def list_factors(
     source: str | None = Query(None),
     factor_type: str | None = Query(None, alias="type"),
     enabled: bool | None = Query(None),
+    q: str | None = Query(None),
+    factor_key: str | None = Query(None),
+    display_name: str | None = Query(None),
+    display_name_en: str | None = Query(None),
+    alias: str | None = Query(None),
+    alias_en: str | None = Query(None),
+    category: str | None = Query(None),
+    subcategory: str | None = Query(None),
+    scope: str | None = Query(None),
+    tier: str | None = Query(None),
+    coverage: str | None = Query(None),
+    page: int | None = Query(None, ge=1),
+    page_size: int | None = Query(None, ge=1, le=200),
 ):
-    """List the complete seed with optional primary-source/type/enabled filters."""
+    """List the complete seed with optional source/type/enabled and taxonomy filters."""
 
     items = _catalog_or_500()
-    if source:
-        wanted = source.strip().casefold()
-        items = [
-            item
-            for item in items
-            if wanted
-            in {
-                str(value).casefold()
-                for value in item.get("sources") or [item.get("source")]
-            }
-        ]
-    if factor_type:
-        wanted = factor_type.strip().casefold()
-        items = [
-            item
-            for item in items
-            if str(item.get("factor_type") or "").casefold() == wanted
-            or str(item.get("category") or "").casefold() == wanted
-        ]
-    if enabled is not None:
-        items = [item for item in items if bool(item.get("enabled")) is enabled]
-    return {
-        "count": len(items),
-        "items": items,
+    result = search_factors(
+        q=q,
+        factor_key=factor_key,
+        display_name=display_name,
+        display_name_en=display_name_en,
+        alias=alias,
+        alias_en=alias_en,
+        category=category,
+        subcategory=subcategory,
+        scope=scope,
+        tier=tier,
+        coverage=coverage,
+        enabled=enabled,
+        source=source,
+        factor_type=factor_type,
+        type_matches_category=True,
+        page=page,
+        page_size=page_size,
+        catalog=items,
+    )
+    paginate = page is not None or page_size is not None
+    payload = {
+        "count": result["count"] if paginate else result["total"],
+        "items": result["items"],
         "fingerprints": factor_governance_fingerprints(),
     }
+    if paginate:
+        payload["total"] = result["total"]
+        payload["page"] = result.get("page")
+        payload["page_size"] = result.get("page_size")
+    return payload
 
 
 @router.get("/{factor_key}")

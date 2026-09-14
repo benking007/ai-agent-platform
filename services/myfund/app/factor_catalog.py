@@ -46,6 +46,226 @@ _REQUIRED_FIELDS = {
     "intent_keywords",
     "local_fallback",
 }
+FACTOR_CATEGORIES = (
+    "技术",
+    "动量",
+    "资金",
+    "股东",
+    "质量",
+    "价值",
+    "成长",
+    "热度",
+    "黄金",
+    "白银",
+    "风险",
+    "事件",
+    "流动性",
+    "两融",
+    "筹码",
+    "预期",
+    "规模",
+)
+FACTOR_SUBCATEGORIES = (
+    "均线",
+    "震荡指标",
+    "波动与通道",
+    "量价",
+    "K线形态类",
+    "趋势强度",
+    "收益动量",
+    "价格位置",
+    "资金流",
+    "股东行为",
+    "估值",
+    "质量",
+    "成长",
+    "市值",
+    "情绪与宽度",
+    "宏观与商品",
+    "风险收益",
+    "流动性",
+    "两融",
+    "筹码",
+    "一致预期",
+    "事件披露",
+)
+FACTOR_SCOPES = ("stock", "market")
+FACTOR_COVERAGES = ("realtime", "daily", "weekly", "quarterly")
+FACTOR_TIERS = ("P0", "P1")
+FACTOR_GROUP_REF_PREFIX = "factor_group:"
+_FACTOR_GROUP_REF_RE = re.compile(r"factor_group:([a-z][a-z0-9_]*)", re.IGNORECASE)
+_TIER_SORT = {"P0": 0, "P1": 1}
+# 分组按 category / subcategory / tier / scope 推导，禁止写死因子名单。
+FACTOR_GROUPS: tuple[dict[str, Any], ...] = (
+    {
+        "group_key": "tech",
+        "display_name": "技术",
+        "display_name_en": "Technical",
+        "match": {"category": "技术"},
+    },
+    {
+        "group_key": "momentum",
+        "display_name": "动量",
+        "display_name_en": "Momentum",
+        "match": {"category": "动量"},
+    },
+    {
+        "group_key": "flow",
+        "display_name": "资金",
+        "display_name_en": "Capital Flow",
+        "match": {"category": "资金"},
+    },
+    {
+        "group_key": "holder",
+        "display_name": "股东",
+        "display_name_en": "Holder",
+        "match": {"category": "股东"},
+    },
+    {
+        "group_key": "quality",
+        "display_name": "质量",
+        "display_name_en": "Quality",
+        "match": {"category": "质量"},
+    },
+    {
+        "group_key": "value",
+        "display_name": "价值",
+        "display_name_en": "Value",
+        "match": {"category": "价值"},
+    },
+    {
+        "group_key": "growth",
+        "display_name": "成长",
+        "display_name_en": "Growth",
+        "match": {"category": "成长"},
+    },
+    {
+        "group_key": "heat",
+        "display_name": "热度",
+        "display_name_en": "Heat",
+        "match": {"category": "热度"},
+    },
+    {
+        "group_key": "gold",
+        "display_name": "黄金",
+        "display_name_en": "Gold",
+        "match": {"category": "黄金"},
+    },
+    {
+        "group_key": "silver",
+        "display_name": "白银",
+        "display_name_en": "Silver",
+        "match": {"category": "白银"},
+    },
+    {
+        "group_key": "risk",
+        "display_name": "风险",
+        "display_name_en": "Risk",
+        "match": {"category": "风险"},
+    },
+    {
+        "group_key": "event",
+        "display_name": "事件",
+        "display_name_en": "Event",
+        "match": {"category": "事件"},
+    },
+    {
+        "group_key": "liquidity",
+        "display_name": "流动性",
+        "display_name_en": "Liquidity",
+        "match": {"category": "流动性"},
+    },
+    {
+        "group_key": "margin",
+        "display_name": "两融",
+        "display_name_en": "Margin",
+        "match": {"category": "两融"},
+    },
+    {
+        "group_key": "chips",
+        "display_name": "筹码",
+        "display_name_en": "Chips",
+        "match": {"category": "筹码"},
+    },
+    {
+        "group_key": "consensus",
+        "display_name": "预期",
+        "display_name_en": "Consensus",
+        "match": {"category": "预期"},
+    },
+    {
+        "group_key": "size",
+        "display_name": "规模",
+        "display_name_en": "Size",
+        "match": {"category": "规模"},
+    },
+    {
+        "group_key": "p0",
+        "display_name": "核心P0",
+        "display_name_en": "Core P0",
+        "match": {"tier": "P0"},
+    },
+    {
+        "group_key": "fundamental",
+        "display_name": "基本面",
+        "display_name_en": "Fundamental",
+        "match": {"category": ("价值", "质量", "成长")},
+    },
+    {
+        "group_key": "commodity",
+        "display_name": "商品",
+        "display_name_en": "Commodity",
+        "match": {"category": ("黄金", "白银")},
+    },
+    {
+        "group_key": "market",
+        "display_name": "市场级",
+        "display_name_en": "Market-wide",
+        "match": {"scope": "market"},
+    },
+    {
+        "group_key": "ma",
+        "display_name": "均线",
+        "display_name_en": "Moving Average",
+        "match": {"subcategory": "均线"},
+    },
+    {
+        "group_key": "oscillator",
+        "display_name": "震荡指标",
+        "display_name_en": "Oscillator",
+        "match": {"subcategory": "震荡指标"},
+    },
+    {
+        "group_key": "vol_channel",
+        "display_name": "波动与通道",
+        "display_name_en": "Volatility & Channel",
+        "match": {"subcategory": "波动与通道"},
+    },
+    {
+        "group_key": "price_volume",
+        "display_name": "量价",
+        "display_name_en": "Price-Volume",
+        "match": {"subcategory": "量价"},
+    },
+    {
+        "group_key": "candlestick",
+        "display_name": "K线形态",
+        "display_name_en": "Candlestick Pattern",
+        "match": {"subcategory": "K线形态类"},
+    },
+    {
+        "group_key": "breadth",
+        "display_name": "情绪与宽度",
+        "display_name_en": "Breadth & Sentiment",
+        "match": {"subcategory": "情绪与宽度"},
+    },
+    {
+        "group_key": "macro_commodity",
+        "display_name": "宏观与商品",
+        "display_name_en": "Macro & Commodity",
+        "match": {"subcategory": "宏观与商品"},
+    },
+)
 _BROAD_FACTOR_RESEARCH_RE = re.compile(
     r"全面|深度|完整(?:分析|报告)|基本面|财务|公告|研报|新闻|资讯|资金流|"
     r"行业|同业|持仓|组合|配置|技术面|压力测试|归因",
@@ -195,6 +415,14 @@ def _load_cached(path_text: str, mtime_ns: int) -> tuple[dict[str, Any], ...]:
             for source in item.get("sources") or [item.get("source")]
             if str(source).strip()
         ]
+        scope = str(item.get("scope") or "").strip().casefold()
+        item["scope"] = scope if scope in FACTOR_SCOPES else "stock"
+        subcategory = str(item.get("subcategory") or "").strip()
+        item["subcategory"] = subcategory
+        coverage = str(item.get("coverage") or "").strip().casefold()
+        item["coverage"] = coverage if coverage in FACTOR_COVERAGES else ""
+        tier = str(item.get("tier") or "").strip()
+        item["tier"] = tier if tier in FACTOR_TIERS else tier
         items.append(item)
     return tuple(items)
 
@@ -208,6 +436,272 @@ def load_factor_catalog(path: str | Path | None = None) -> list[dict[str, Any]]:
     except OSError:
         mtime_ns = -1
     return [dict(item) for item in _load_cached(str(resolved), mtime_ns)]
+
+
+def _field_equals(value: Any, wanted: Any) -> bool:
+    actual = str(value or "").strip()
+    if isinstance(wanted, (list, tuple, set, frozenset)):
+        accepted = {str(item).strip() for item in wanted if str(item).strip()}
+        return actual in accepted
+    return actual == str(wanted or "").strip()
+
+
+def _contains_folded(value: Any, needle: str) -> bool:
+    haystack = _normalise_lookup(value)
+    return bool(needle) and needle in haystack
+
+
+def _alias_values(item: Mapping[str, Any], *, english: bool | None = None) -> list[str]:
+    if english is True:
+        return list(item.get("aliases_en") or [])
+    if english is False:
+        return list(item.get("aliases") or [])
+    return [*(item.get("aliases") or []), *(item.get("aliases_en") or [])]
+
+
+def _keyword_rank(item: Mapping[str, Any], query: str) -> int | None:
+    """Lower is better. None means the keyword did not hit this row."""
+
+    wanted = _normalise_lookup(query)
+    if not wanted:
+        return 5
+    if _normalise_lookup(item.get("factor_key")) == wanted:
+        return 0
+    if _normalise_lookup(item.get("display_name")) == wanted:
+        return 1
+    if _normalise_lookup(item.get("display_name_en")) == wanted:
+        return 2
+    aliases = _alias_values(item)
+    if any(_normalise_lookup(alias) == wanted for alias in aliases):
+        return 3
+    if _contains_folded(item.get("factor_key"), wanted):
+        return 4
+    if _contains_folded(item.get("display_name"), wanted):
+        return 5
+    if _contains_folded(item.get("display_name_en"), wanted):
+        return 6
+    if any(_contains_folded(alias, wanted) for alias in aliases):
+        return 7
+    if _contains_folded(item.get("description"), wanted) or _contains_folded(
+        item.get("description_en"), wanted
+    ):
+        return 8
+    return None
+
+
+def search_factors(
+    *,
+    q: str | None = None,
+    factor_key: str | None = None,
+    display_name: str | None = None,
+    display_name_en: str | None = None,
+    alias: str | None = None,
+    alias_en: str | None = None,
+    category: str | None = None,
+    subcategory: str | None = None,
+    scope: str | None = None,
+    tier: str | None = None,
+    coverage: str | None = None,
+    enabled: bool | None = None,
+    source: str | None = None,
+    factor_type: str | None = None,
+    type_matches_category: bool = False,
+    page: int | None = None,
+    page_size: int | None = None,
+    catalog: Iterable[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Filter the catalogue with stable ranking and optional pagination.
+
+    Rank when ``q`` is set: exact key > Chinese name > English name > alias >
+    description hit. Ties break by tier (P0 first) then ``factor_key``.
+    """
+
+    source_catalog = list(catalog) if catalog is not None else load_factor_catalog()
+    ranked: list[tuple[int, int, str, dict[str, Any]]] = []
+    for item in source_catalog:
+        if factor_key and not _contains_folded(item.get("factor_key"), _normalise_lookup(factor_key)):
+            continue
+        if display_name and not _contains_folded(
+            item.get("display_name"), _normalise_lookup(display_name)
+        ):
+            continue
+        if display_name_en and not _contains_folded(
+            item.get("display_name_en"), _normalise_lookup(display_name_en)
+        ):
+            continue
+        if alias and not any(
+            _contains_folded(value, _normalise_lookup(alias)) for value in _alias_values(item, english=False)
+        ):
+            continue
+        if alias_en and not any(
+            _contains_folded(value, _normalise_lookup(alias_en))
+            for value in _alias_values(item, english=True)
+        ):
+            continue
+        if category and not _field_equals(item.get("category"), category):
+            continue
+        if subcategory and not _field_equals(item.get("subcategory"), subcategory):
+            continue
+        if scope and not _field_equals(item.get("scope"), str(scope).strip().casefold()):
+            continue
+        if tier and not _field_equals(item.get("tier"), tier):
+            continue
+        if coverage and not _field_equals(
+            item.get("coverage"), str(coverage).strip().casefold()
+        ):
+            continue
+        if enabled is not None and bool(item.get("enabled")) is not bool(enabled):
+            continue
+        if source:
+            wanted_source = source.strip().casefold()
+            sources = {
+                str(value).casefold()
+                for value in item.get("sources") or [item.get("source")]
+                if str(value).strip()
+            }
+            if wanted_source not in sources:
+                continue
+        if factor_type:
+            wanted_type = factor_type.strip().casefold()
+            type_hit = str(item.get("factor_type") or "").casefold() == wanted_type
+            category_hit = (
+                type_matches_category
+                and str(item.get("category") or "").casefold() == wanted_type
+            )
+            if not (type_hit or category_hit):
+                continue
+        rank = 5
+        if q is not None and str(q).strip():
+            matched = _keyword_rank(item, q)
+            if matched is None:
+                continue
+            rank = matched
+        ranked.append(
+            (
+                rank,
+                _TIER_SORT.get(str(item.get("tier") or ""), 9),
+                str(item.get("factor_key") or ""),
+                dict(item),
+            )
+        )
+    ranked.sort(key=lambda row: (row[0], row[1], row[2].casefold()))
+    items = [row[3] for row in ranked]
+    total = len(items)
+    paginate = page is not None or page_size is not None
+    resolved_page = 1
+    resolved_size = total if total else 0
+    if paginate:
+        try:
+            resolved_page = max(1, int(page or 1))
+        except (TypeError, ValueError):
+            resolved_page = 1
+        try:
+            resolved_size = max(1, min(200, int(page_size or 20)))
+        except (TypeError, ValueError):
+            resolved_size = 20
+        start = (resolved_page - 1) * resolved_size
+        items = items[start : start + resolved_size]
+    payload: dict[str, Any] = {
+        "total": total,
+        "count": len(items),
+        "items": items,
+    }
+    if paginate:
+        payload["page"] = resolved_page
+        payload["page_size"] = resolved_size
+    return payload
+
+
+def list_factor_groups() -> list[dict[str, Any]]:
+    """Return group metadata without expanding members."""
+
+    return [dict(group) for group in FACTOR_GROUPS]
+
+
+def get_factor_group(group_key: Any) -> dict[str, Any] | None:
+    wanted = parse_factor_group_ref(group_key) or _normalise_lookup(group_key)
+    if not wanted:
+        return None
+    for group in FACTOR_GROUPS:
+        if str(group["group_key"]).casefold() == wanted:
+            return dict(group)
+    return None
+
+
+def _matches_group_rule(item: Mapping[str, Any], match: Mapping[str, Any]) -> bool:
+    return all(_field_equals(item.get(field), wanted) for field, wanted in match.items())
+
+
+def resolve_factor_group(
+    group_key: Any,
+    *,
+    catalog: Iterable[dict[str, Any]] | None = None,
+    enabled_only: bool = True,
+) -> list[dict[str, Any]]:
+    """Resolve a group key to catalogue members via declared filter rules."""
+
+    group = get_factor_group(group_key)
+    if group is None:
+        return []
+    match = group.get("match") or {}
+    members = [
+        dict(item)
+        for item in (catalog if catalog is not None else load_factor_catalog())
+        if (not enabled_only or item.get("enabled")) and _matches_group_rule(item, match)
+    ]
+    members.sort(
+        key=lambda item: (
+            _TIER_SORT.get(str(item.get("tier") or ""), 9),
+            str(item.get("factor_key") or "").casefold(),
+        )
+    )
+    return members
+
+
+def parse_factor_group_ref(value: Any) -> str | None:
+    """Return the group key from ``factor_group:tech`` or a bare known key."""
+
+    text = str(value or "").strip()
+    if not text:
+        return None
+    match = _FACTOR_GROUP_REF_RE.fullmatch(text)
+    if match:
+        return match.group(1).casefold()
+    folded = text.casefold()
+    if folded.startswith(FACTOR_GROUP_REF_PREFIX):
+        key = folded[len(FACTOR_GROUP_REF_PREFIX) :].strip()
+        return key or None
+    if any(str(group["group_key"]).casefold() == folded for group in FACTOR_GROUPS):
+        return folded
+    return None
+
+
+def extract_factor_group_refs(*sources: Any) -> list[str]:
+    """Collect ``factor_group:<key>`` references from nested assignment fields."""
+
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def walk(value: Any) -> None:
+        if value is None or isinstance(value, (bool, int, float)):
+            return
+        if isinstance(value, Mapping):
+            for item in value.values():
+                walk(item)
+            return
+        if isinstance(value, (list, tuple, set)):
+            for item in value:
+                walk(item)
+            return
+        for match in _FACTOR_GROUP_REF_RE.finditer(str(value)):
+            key = match.group(1).casefold()
+            if key not in seen:
+                seen.add(key)
+                found.append(key)
+
+    for source in sources:
+        walk(source)
+    return found
 
 
 def file_content_sha256(path: str | Path) -> str:

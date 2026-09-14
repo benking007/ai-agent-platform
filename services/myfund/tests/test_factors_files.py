@@ -332,6 +332,36 @@ class FactorsAdminApiTests(unittest.TestCase):
         self.assertIn("aliases_en", first)
         self.assertIn("禁止混比", detail.json()["local_fallback"]["note"])
 
+        unknown = self.client.get(
+            "/api/admin/factors",
+            params={"not_a_real_filter": "x", "also_unknown": 1},
+            headers=self.admin_headers,
+        )
+        self.assertEqual(unknown.status_code, 200, unknown.text)
+        self.assertEqual(unknown.json()["count"], response.json()["count"])
+
+        value = self.client.get(
+            "/api/admin/factors",
+            params={"category": "价值", "q": "EP"},
+            headers=self.admin_headers,
+        )
+        self.assertEqual(value.status_code, 200, value.text)
+        self.assertGreaterEqual(value.json()["count"], 1)
+        self.assertEqual(value.json()["items"][0]["factor_key"], "earnings_to_price")
+        self.assertTrue(all(item["category"] == "价值" for item in value.json()["items"]))
+
+        paged = self.client.get(
+            "/api/admin/factors",
+            params={"category": "技术", "page": 2, "page_size": 10},
+            headers=self.admin_headers,
+        )
+        self.assertEqual(paged.status_code, 200, paged.text)
+        body = paged.json()
+        self.assertEqual(body["page"], 2)
+        self.assertEqual(body["page_size"], 10)
+        self.assertEqual(body["total"], 43)
+        self.assertEqual(len(body["items"]), 10)
+
     def test_admin_guard_and_missing_key(self):
         denied = self.client.get("/api/admin/factors", headers=self.user_headers)
         self.assertEqual(denied.status_code, 403)

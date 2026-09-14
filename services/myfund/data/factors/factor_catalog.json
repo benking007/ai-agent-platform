@@ -16,6 +16,9 @@
     ],
     "factor_type": "Value",
     "category": "价值",
+    "subcategory": "估值",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P0",
     "enabled": true,
     "aliases": [
@@ -53,6 +56,9 @@
     ],
     "factor_type": "Value",
     "category": "价值",
+    "subcategory": "估值",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P0",
     "enabled": true,
     "aliases": [
@@ -90,6 +96,9 @@
     ],
     "factor_type": "Growth",
     "category": "成长",
+    "subcategory": "成长",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P0",
     "enabled": true,
     "aliases": [
@@ -127,6 +136,9 @@
     ],
     "factor_type": "Growth",
     "category": "成长",
+    "subcategory": "成长",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P0",
     "enabled": true,
     "aliases": [
@@ -164,6 +176,9 @@
     ],
     "factor_type": "Momentum",
     "category": "动量",
+    "subcategory": "收益动量",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P0",
     "enabled": true,
     "aliases": [
@@ -201,6 +216,9 @@
     ],
     "factor_type": "Momentum",
     "category": "动量",
+    "subcategory": "收益动量",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P0",
     "enabled": true,
     "aliases": [
@@ -238,6 +256,9 @@
     ],
     "factor_type": "Momentum",
     "category": "动量",
+    "subcategory": "趋势强度",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P0",
     "enabled": true,
     "aliases": [
@@ -275,6 +296,9 @@
     ],
     "factor_type": "Reversal",
     "category": "动量",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P0",
     "enabled": true,
     "aliases": [
@@ -311,6 +335,9 @@
     ],
     "factor_type": "Risk",
     "category": "风险",
+    "subcategory": "风险收益",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P0",
     "enabled": true,
     "aliases": [
@@ -347,6 +374,9 @@
     ],
     "factor_type": "Risk",
     "category": "风险",
+    "subcategory": "风险收益",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P0",
     "enabled": true,
     "aliases": [
@@ -383,6 +413,9 @@
     ],
     "factor_type": "Risk",
     "category": "风险",
+    "subcategory": "风险收益",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P0",
     "enabled": true,
     "aliases": [
@@ -418,6 +451,9 @@
     ],
     "factor_type": "Liquidity",
     "category": "流动性",
+    "subcategory": "流动性",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P0",
     "enabled": true,
     "aliases": [
@@ -453,6 +489,9 @@
     ],
     "factor_type": "Value",
     "category": "价值",
+    "subcategory": "估值",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -488,6 +527,9 @@
     ],
     "factor_type": "Value",
     "category": "价值",
+    "subcategory": "估值",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -524,6 +566,9 @@
     ],
     "factor_type": "Quality",
     "category": "质量",
+    "subcategory": "质量",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -558,6 +603,9 @@
     ],
     "factor_type": "Quality",
     "category": "质量",
+    "subcategory": "质量",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -592,6 +640,9 @@
     ],
     "factor_type": "Quality",
     "category": "质量",
+    "subcategory": "质量",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -628,6 +679,9 @@
     ],
     "factor_type": "Quality",
     "category": "质量",
+    "subcategory": "质量",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -663,6 +717,9 @@
     ],
     "factor_type": "Growth",
     "category": "成长",
+    "subcategory": "成长",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -699,6 +756,9 @@
     ],
     "factor_type": "Momentum",
     "category": "动量",
+    "subcategory": "收益动量",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -735,6 +795,9 @@
     ],
     "factor_type": "Risk",
     "category": "风险",
+    "subcategory": "风险收益",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -770,6 +833,9 @@
     ],
     "factor_type": "CapitalFlow",
     "category": "资金",
+    "subcategory": "资金流",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -803,6 +869,9 @@
     ],
     "factor_type": "CapitalFlow",
     "category": "两融",
+    "subcategory": "两融",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -836,6 +905,9 @@
     ],
     "factor_type": "Chips",
     "category": "筹码",
+    "subcategory": "筹码",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -869,6 +941,9 @@
     ],
     "factor_type": "Holder",
     "category": "股东",
+    "subcategory": "股东行为",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -902,6 +977,9 @@
     ],
     "factor_type": "Consensus",
     "category": "预期",
+    "subcategory": "一致预期",
+    "scope": "stock",
+    "coverage": "weekly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -934,6 +1012,9 @@
     ],
     "factor_type": "Holder",
     "category": "股东",
+    "subcategory": "股东行为",
+    "scope": "stock",
+    "coverage": "weekly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -969,6 +1050,9 @@
     ],
     "factor_type": "Momentum",
     "category": "动量",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1004,6 +1088,9 @@
     ],
     "factor_type": "Momentum",
     "category": "动量",
+    "subcategory": "均线",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1040,6 +1127,9 @@
     ],
     "factor_type": "Momentum",
     "category": "动量",
+    "subcategory": "收益动量",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1075,6 +1165,9 @@
     ],
     "factor_type": "Growth",
     "category": "成长",
+    "subcategory": "成长",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1110,6 +1203,9 @@
     ],
     "factor_type": "Value",
     "category": "价值",
+    "subcategory": "估值",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1146,6 +1242,9 @@
     ],
     "factor_type": "Value",
     "category": "价值",
+    "subcategory": "估值",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1182,6 +1281,9 @@
     ],
     "factor_type": "Growth",
     "category": "成长",
+    "subcategory": "成长",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1218,6 +1320,9 @@
     ],
     "factor_type": "Growth",
     "category": "成长",
+    "subcategory": "成长",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1254,6 +1359,9 @@
     ],
     "factor_type": "Momentum",
     "category": "动量",
+    "subcategory": "收益动量",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1290,6 +1398,9 @@
     ],
     "factor_type": "Momentum",
     "category": "动量",
+    "subcategory": "收益动量",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1325,6 +1436,9 @@
     ],
     "factor_type": "Quality",
     "category": "质量",
+    "subcategory": "质量",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1360,6 +1474,9 @@
     ],
     "factor_type": "Quality",
     "category": "质量",
+    "subcategory": "质量",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1395,6 +1512,9 @@
     ],
     "factor_type": "Quality",
     "category": "质量",
+    "subcategory": "质量",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1431,6 +1551,9 @@
     ],
     "factor_type": "Size",
     "category": "规模",
+    "subcategory": "市值",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1466,6 +1589,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1502,6 +1628,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1537,6 +1666,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1572,6 +1704,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1607,6 +1742,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1641,6 +1779,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1675,6 +1816,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1709,6 +1853,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1743,6 +1890,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1777,6 +1927,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "波动与通道",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1811,6 +1964,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "波动与通道",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1846,6 +2002,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "波动与通道",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1880,6 +2039,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "均线",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1915,6 +2077,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "均线",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1950,6 +2115,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "均线",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -1985,6 +2153,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "均线",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2020,6 +2191,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "均线",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2055,6 +2229,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "均线",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2090,6 +2267,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2124,6 +2304,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2158,6 +2341,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2193,6 +2379,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2227,6 +2416,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2261,6 +2453,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "波动与通道",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2295,6 +2490,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "量价",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2329,6 +2527,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "量价",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2363,6 +2564,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "量价",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2397,6 +2601,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "趋势强度",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2432,6 +2639,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "情绪与宽度",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2466,6 +2676,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "趋势强度",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2500,6 +2713,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "趋势强度",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2534,6 +2750,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2568,6 +2787,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "均线",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2602,6 +2824,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "情绪与宽度",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2636,6 +2861,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "K线形态类",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2670,6 +2898,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "K线形态类",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2704,6 +2935,9 @@
     ],
     "factor_type": "Event",
     "category": "事件",
+    "subcategory": "事件披露",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2738,6 +2972,9 @@
     ],
     "factor_type": "Event",
     "category": "事件",
+    "subcategory": "事件披露",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2772,6 +3009,9 @@
     ],
     "factor_type": "Event",
     "category": "事件",
+    "subcategory": "事件披露",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2807,6 +3047,9 @@
     ],
     "factor_type": "Holder",
     "category": "股东",
+    "subcategory": "股东行为",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2841,6 +3084,9 @@
     ],
     "factor_type": "Holder",
     "category": "股东",
+    "subcategory": "股东行为",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2874,6 +3120,9 @@
     ],
     "factor_type": "Holder",
     "category": "股东",
+    "subcategory": "股东行为",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2908,6 +3157,9 @@
     ],
     "factor_type": "Holder",
     "category": "股东",
+    "subcategory": "股东行为",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2942,6 +3194,9 @@
     ],
     "factor_type": "Holder",
     "category": "股东",
+    "subcategory": "股东行为",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -2976,6 +3231,9 @@
     ],
     "factor_type": "Holder",
     "category": "股东",
+    "subcategory": "股东行为",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3010,6 +3268,9 @@
     ],
     "factor_type": "Flow",
     "category": "资金",
+    "subcategory": "资金流",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3044,6 +3305,9 @@
     ],
     "factor_type": "Flow",
     "category": "资金",
+    "subcategory": "资金流",
+    "scope": "stock",
+    "coverage": "quarterly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3078,6 +3342,9 @@
     ],
     "factor_type": "Flow",
     "category": "资金",
+    "subcategory": "筹码",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3112,6 +3379,9 @@
     ],
     "factor_type": "Flow",
     "category": "资金",
+    "subcategory": "资金流",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3146,6 +3416,9 @@
     ],
     "factor_type": "Flow",
     "category": "资金",
+    "subcategory": "资金流",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3179,6 +3452,9 @@
     ],
     "factor_type": "Flow",
     "category": "资金",
+    "subcategory": "资金流",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3212,6 +3488,9 @@
     ],
     "factor_type": "Flow",
     "category": "资金",
+    "subcategory": "资金流",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3246,6 +3525,9 @@
     ],
     "factor_type": "Flow",
     "category": "资金",
+    "subcategory": "资金流",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3280,6 +3562,9 @@
     ],
     "factor_type": "Flow",
     "category": "资金",
+    "subcategory": "资金流",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3314,6 +3599,9 @@
     ],
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "stock",
+    "coverage": "weekly",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3348,6 +3636,9 @@
     ],
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3382,6 +3673,9 @@
     ],
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3416,6 +3710,9 @@
     ],
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3450,6 +3747,9 @@
     ],
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "stock",
+    "coverage": "realtime",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3483,6 +3783,9 @@
     ],
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "stock",
+    "coverage": "realtime",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3517,6 +3820,9 @@
     ],
     "factor_type": "Commodity",
     "category": "黄金",
+    "subcategory": "宏观与商品",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3550,6 +3856,9 @@
     ],
     "factor_type": "Commodity",
     "category": "黄金",
+    "subcategory": "宏观与商品",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3583,6 +3892,9 @@
     ],
     "factor_type": "Commodity",
     "category": "黄金",
+    "subcategory": "宏观与商品",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3616,6 +3928,9 @@
     ],
     "factor_type": "Commodity",
     "category": "黄金",
+    "subcategory": "宏观与商品",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3650,6 +3965,9 @@
     ],
     "factor_type": "Commodity",
     "category": "黄金",
+    "subcategory": "宏观与商品",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3683,6 +4001,9 @@
     ],
     "factor_type": "Commodity",
     "category": "黄金",
+    "subcategory": "宏观与商品",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3718,6 +4039,9 @@
     ],
     "factor_type": "Commodity",
     "category": "白银",
+    "subcategory": "宏观与商品",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3754,6 +4078,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "均线",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3792,6 +4119,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "均线",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3830,6 +4160,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "震荡指标",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3868,6 +4201,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "波动与通道",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3906,6 +4242,9 @@
     ],
     "factor_type": "Momentum",
     "category": "动量",
+    "subcategory": "价格位置",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3944,6 +4283,9 @@
     ],
     "factor_type": "Momentum",
     "category": "动量",
+    "subcategory": "价格位置",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -3982,6 +4324,9 @@
     ],
     "factor_type": "Risk",
     "category": "风险",
+    "subcategory": "风险收益",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4020,6 +4365,9 @@
     ],
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "均线",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4056,9 +4404,11 @@
       "tushare",
       "local"
     ],
-    "scope": "stock",
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "量价",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4095,9 +4445,11 @@
       "tushare",
       "local"
     ],
-    "scope": "stock",
     "factor_type": "Technical",
     "category": "技术",
+    "subcategory": "量价",
+    "scope": "stock",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4134,9 +4486,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4173,9 +4527,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4212,9 +4568,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4251,9 +4609,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4290,9 +4650,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4329,9 +4691,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4368,9 +4732,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4407,9 +4773,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4446,9 +4814,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4485,9 +4855,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Heat",
     "category": "热度",
+    "subcategory": "情绪与宽度",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4524,9 +4896,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Flow",
     "category": "资金",
+    "subcategory": "资金流",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4563,9 +4937,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Flow",
     "category": "资金",
+    "subcategory": "资金流",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [
@@ -4602,9 +4978,11 @@
       "tushare",
       "local"
     ],
-    "scope": "market",
     "factor_type": "Flow",
     "category": "资金",
+    "subcategory": "资金流",
+    "scope": "market",
+    "coverage": "daily",
     "tier": "P1",
     "enabled": true,
     "aliases": [

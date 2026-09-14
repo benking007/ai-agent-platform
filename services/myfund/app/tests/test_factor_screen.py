@@ -47,6 +47,16 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         self.assertEqual(intent["factor_key"], "yoy_ocf")
         self.assertEqual(intent_matches, [])
 
+    def test_resolves_factor_group_ref_from_catalog(self):
+        factor, matches = resolve_factor_screen_query("factor_group:size")
+        self.assertEqual(factor["factor_key"], "size")
+        self.assertEqual(matches, [])
+
+        missing, members = resolve_factor_screen_query("factor_group:value")
+        self.assertIsNone(missing)
+        self.assertGreaterEqual(len(members), 2)
+        self.assertTrue(all(item["category"] == "价值" for item in members))
+
     def test_resolves_pro_technical_chinese_intents(self):
         cases = (
             ("MACD 金叉", "pro_macd_dif"),
@@ -141,7 +151,6 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
                 "factor_name": "ocf_to_market",
                 "trade_date": "20260909",
                 "with_pct": True,
-                "limit": 2,
             },
         )
         self.assertIn("因子选股：#现金流市值比（ocf_to_market）", text)
@@ -212,7 +221,7 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
                 {"query": "现金流增速", "limit": 999, "trade_date": "20260908"},
             )
 
-        self.assertEqual(mocked.await_args.args[1]["limit"], 100)
+        self.assertNotIn("limit", mocked.await_args.args[1])
         self.assertIn("展示：100 只", text)
         self.assertEqual(len(re.findall(r"^\d+\. ", text, re.MULTILINE)), 100)
 
@@ -262,7 +271,6 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
                     "factor_name": "alpha101_1",
                     "trade_date": "20260908",
                     "with_pct": True,
-                    "limit": 10,
                 },
             ),
         )
@@ -356,7 +364,6 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
             {
                 "factor_name": "moneyflow_net",
                 "trade_date": "20260908",
-                "limit": 10,
             },
         )
         self.assertNotIn("with_pct", calls[0][1])
@@ -403,7 +410,6 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
             {
                 "factor_name": "margin_balance",
                 "trade_date": "20260909",
-                "limit": 5,
             },
         )
         self.assertIn("#融资余额（margin_balance）", text)
@@ -454,7 +460,6 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
             {
                 "factor_name": "pledge_ratio",
                 "trade_date": "20260908",
-                "limit": 2,
             },
         )
         self.assertIn("数据日期：20260904", text)

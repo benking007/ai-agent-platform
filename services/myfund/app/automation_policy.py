@@ -10,6 +10,8 @@ import json
 import re
 from typing import Any, Mapping, Optional
 
+from .factor_catalog import FACTOR_GROUP_REF_PREFIX, extract_factor_group_refs
+
 FETCH_VALUES = frozenset({"quote", "kline", "news", "funds", "estimates", "none"})
 COMPUTE_VALUES = frozenset(
     {"threshold", "event", "exposure", "overlap", "none", "custom"}
@@ -120,6 +122,15 @@ AUTOMATION_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "factor_screen",
     ),
 }
+
+# 工作流引用因子分组：suggested_tools / dimensions 写 factor_group:tech。
+# 前缀本身不是工具名，不得进入 AUTOMATION_CHILD_TOOLS。
+
+
+def assignment_factor_group_keys(assignment: Mapping[str, Any] | None) -> list[str]:
+    """Return factor_group:<key> refs from an assignment without expanding tools."""
+
+    return extract_factor_group_refs(assignment or {})
 
 _AUTOMATION_TOOL_GROUP_DESCRIPTIONS: dict[str, str] = {
     "run_workspace": "读取当前运行产物与快照文件（只读）。",

@@ -17,13 +17,18 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from types import SimpleNamespace
 
-from app.automation_orchestrator import _child_tools_for_assignment
+from app.automation_orchestrator import (
+    _child_assignment_directives,
+    _child_tools_for_assignment,
+)
 from app.automation_policy import (
+    FACTOR_GROUP_REF_PREFIX,
     _AUTOMATION_TOOL_GROUP_DESCRIPTIONS,
     AUTOMATION_CHILD_DENIED_TOOLS,
     AUTOMATION_CHILD_TOOLS,
     AUTOMATION_PROMPT_FETCH_TOOLS,
     AUTOMATION_TOOL_GROUPS,
+    assignment_factor_group_keys,
     child_tools_for,
 )
 
@@ -143,3 +148,45 @@ class ChildFactorToolMountMatrixTests(unittest.TestCase):
         )
         for tool in FACTOR_TOOLS:
             self.assertNotIn(tool, mounted)
+
+    def test_factor_group_ref_mounts_factor_tools_without_relaxing_matrix(self) -> None:
+        self.assertEqual(FACTOR_GROUP_REF_PREFIX, "factor_group:")
+        self.assertEqual(
+            assignment_factor_group_keys(
+                {"named_dimensions": ["factor_group:tech"], "objective": "检查组合"}
+            ),
+            ["tech"],
+        )
+        mounted = self._mounted("检查组合", named_dimensions=["factor_group:tech"])
+        for tool in FACTOR_TOOLS:
+            self.assertIn(tool, mounted)
+        self.assertNotIn(FACTOR_GROUP_REF_PREFIX + "tech", AUTOMATION_CHILD_TOOLS)
+
+        for objective in (
+            "追踪今日新闻与公告",
+            "查询实时行情报价与涨跌",
+            "读取基金净值与持仓",
+            "公开网络检索海外发行人",
+            "复盘 K 线均线趋势",
+            "查看资金流向与主力净流入",
+        ):
+            with self.subTest(objective=objective):
+                mounted = self._mounted(objective)
+                for tool in FACTOR_TOOLS:
+                    self.assertNotIn(tool, mounted, f"{tool} 误挂到「{objective}」")
+
+    def test_factor_group_directive_lists_dynamic_members(self) -> None:
+        config = SimpleNamespace(
+            tool_groups={name: True for name in AUTOMATION_TOOL_GROUPS}
+        )
+        text = _child_assignment_directives(
+            {
+                "objective": "检查组合",
+                "named_dimensions": ["factor_group:value"],
+                "suggested_tools": ["factor_insight"],
+            },
+            config,
+        )
+        self.assertIn("factor_group:value", text)
+        self.assertIn("earnings_to_price", text)
+        self.assertIn("按分类动态解析", text)

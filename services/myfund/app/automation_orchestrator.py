@@ -41,12 +41,14 @@ from .automation_policy import (
     AUTOMATION_FRESHNESS_DAYS,
     AUTOMATION_PARENT_PLAN_TOOLS,
     AUTOMATION_PARENT_RESULT_TOOLS,
+    assignment_factor_group_keys,
     automation_parent_tools_for,
     child_tools_for,
     is_news_dimension,
     news_empty_conclusion_lacks_web_evidence,
     news_lacks_dual_source_evidence,
 )
+from .factor_catalog import FACTOR_GROUP_REF_PREFIX, resolve_factor_group
 from .automation_prompt_context import (
     append_bounded_execution_context,
     build_execution_context,
@@ -1050,6 +1052,23 @@ def _child_assignment_directives(assignment: Mapping[str, Any], config: Any) -> 
         directives.append(
             "本 assignment 建议工具：" + ", ".join(sorted(requested_tools)) + "。"
         )
+    group_keys = assignment_factor_group_keys(assignment)
+    if group_keys:
+        group_lines: list[str] = []
+        for group_key in group_keys:
+            members = resolve_factor_group(group_key)
+            if not members:
+                group_lines.append(
+                    f"{FACTOR_GROUP_REF_PREFIX}{group_key} 未解析到启用因子。"
+                )
+                continue
+            preview = ", ".join(str(item["factor_key"]) for item in members[:12])
+            extra = f" 等{len(members)}个" if len(members) > 12 else f"共{len(members)}个"
+            group_lines.append(
+                f"{FACTOR_GROUP_REF_PREFIX}{group_key} 按分类动态解析：{preview}{extra}。"
+                "新增因子只要分类匹配即自动可达，无需改名单。"
+            )
+        directives.extend(group_lines)
     return ("\n" + "\n".join(directives)) if directives else ""
 
 
@@ -1192,6 +1211,8 @@ def _child_tools_for_assignment(
     for keywords, tools in keyword_tools:
         if any(keyword in scope for keyword in keywords):
             selected.update(tools)
+    if assignment_factor_group_keys(assignment):
+        selected.update(("factor_insight", "factor_screen"))
     if news_assignment:
         # Enforce F1 at the final assembly boundary as well as plan
         # normalization.  This protects direct/raw run_child callers and makes

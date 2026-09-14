@@ -10,10 +10,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .factor_catalog import (
+    FACTOR_GROUP_REF_PREFIX,
     detect_factor_intent,
     detect_residual_realtime_conditions,
     factor_lookup,
     load_factor_catalog,
+    parse_factor_group_ref,
+    resolve_factor_group,
 )
 from .factor_insight import (
     explicit_local_factor_error,
@@ -34,15 +37,7 @@ _FACTOR_KEY_TOKEN_RE = re.compile(
     r"(?<![a-z0-9_])([a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?![a-z0-9_])",
     re.IGNORECASE | re.ASCII,
 )
-_SUGGESTED_FACTOR_KEYS = (
-    "yoy_ocf",
-    "ocf_to_market",
-    "earnings_to_price",
-    "book_to_market",
-    "pegh5",
-    "peg_252d",
-    "etp5",
-)
+_DEFAULT_SUGGESTION_GROUP = "fundamental"
 
 
 def _compact_json(payload: Mapping[str, Any]) -> str:
@@ -124,6 +119,14 @@ def resolve_factor_screen_query(
         for item in (catalog if catalog is not None else load_factor_catalog())
         if item.get("enabled")
     ]
+    if _normalise_name(query).startswith(FACTOR_GROUP_REF_PREFIX):
+        group_key = parse_factor_group_ref(query)
+        members = (
+            resolve_factor_group(group_key, catalog=source_catalog) if group_key else []
+        )
+        if len(members) == 1:
+            return members[0], []
+        return None, members
     exact = factor_lookup(query, catalog=source_catalog)
     if exact is not None and exact.get("enabled"):
         return exact, []
@@ -149,19 +152,15 @@ def resolve_factor_screen_query(
 def _factor_suggestions(
     catalog: Iterable[Mapping[str, Any]],
 ) -> list[dict[str, str]]:
-    by_key = {
-        str(item.get("factor_key") or ""): item
-        for item in catalog
-        if item.get("enabled")
-    }
+    members = resolve_factor_group(_DEFAULT_SUGGESTION_GROUP, catalog=catalog)
     return [
         {
-            "display_name": str(by_key[key]["display_name"]),
-            "factor_name": key,
-            "category": str(by_key[key].get("category") or ""),
+            "display_name": str(item.get("display_name") or ""),
+            "factor_name": str(item.get("factor_key") or ""),
+            "category": str(item.get("category") or ""),
         }
-        for key in _SUGGESTED_FACTOR_KEYS
-        if key in by_key
+        for item in members
+        if str(item.get("factor_key") or "").strip()
     ]
 
 
