@@ -962,20 +962,71 @@ def _target_factor_rows(
     ]
 
 
+def _pct_probe_item(items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return next((item for item in items if factor_supports_pct(item)), None)
+
+
+async def _resolve_preheated_cross_section_date(
+    ts_code: str,
+    items: list[dict[str, Any]],
+    fetcher: FactorFetcher,
+) -> str:
+    """Resolve the latest warmed cross-section day with one date-less query.
+
+    fin-data ``with_pct`` needs an explicit preheated ``trade_date``. A single
+    stock query without dates returns ``data_date`` for the latest warmed day.
+    """
+
+    probe = _pct_probe_item(items)
+    if probe is None:
+        return ""
+    factor_key = str(probe["factor_key"])
+    payload, error = await _safe_fetch(
+        fetcher,
+        _FACTOR_VALUE_PATH,
+        {"ts_code": ts_code, "factor_name": factor_key},
+    )
+    if error or payload is None:
+        return ""
+    rows = _target_factor_rows(payload, factor_key, ts_code)
+    data_date, _requested = resolve_factor_value_dates(
+        payload if isinstance(payload, dict) else None,
+        rows=rows or None,
+    )
+    return data_date
+
+
+def _pct_snapshot_date(
+    item: dict[str, Any], trade_date: str, cross_section_date: str
+) -> str:
+    if factor_supports_pct(item) and cross_section_date:
+        return cross_section_date
+    return trade_date
+
+
 async def _primary_factor(
-    item: dict[str, Any], ts_code: str, trade_date: str, fetcher: FactorFetcher
+    item: dict[str, Any],
+    ts_code: str,
+    trade_date: str,
+    fetcher: FactorFetcher,
+    *,
+    cross_section_date: str = "",
 ) -> tuple[dict[str, Any] | None, str]:
     factor_key = str(item["factor_key"])
     is_local = str(item.get("source") or "").casefold() == "local"
     want_pct = (not is_local) or factor_supports_pct(item)
-    end = datetime.strptime(trade_date, "%Y%m%d").replace(tzinfo=_TZ_SH).date()
+    snapshot_date = _pct_snapshot_date(item, trade_date, cross_section_date)
+    end = datetime.strptime(snapshot_date, "%Y%m%d").replace(tzinfo=_TZ_SH).date()
     start = (end - timedelta(days=80)).strftime("%Y%m%d")
     snapshot_params: dict[str, Any] = {
         "factor_name": factor_key,
-        "trade_date": trade_date,
+        "trade_date": snapshot_date,
     }
     if want_pct:
         snapshot_params["with_pct"] = True
+    if factor_supports_pct(item) and cross_section_date:
+        # Point query: with_pct still returns pct_rank, without a 5k-row snapshot.
+        snapshot_params["ts_code"] = ts_code
     snapshot_call = _safe_fetch(fetcher, _FACTOR_VALUE_PATH, snapshot_params)
     history_call = _safe_fetch(
         fetcher,
@@ -984,7 +1035,7 @@ async def _primary_factor(
             "ts_code": ts_code,
             "factor_name": factor_key,
             "start_date": start,
-            "end_date": trade_date,
+            "end_date": snapshot_date,
         },
     )
     (snapshot, snapshot_error), (history, history_error) = await asyncio.gather(
@@ -1036,6 +1087,13 @@ async def _primary_factor(
         requested_fallback=trade_date,
         rows=[row] if row else None,
     )
+    if (
+        factor_supports_pct(item)
+        and cross_section_date
+        and cross_section_date != trade_date
+    ):
+        requested_date = trade_date
+        data_date = data_date or cross_section_date
     as_of = _iso_date(data_date) or _iso_date(
         (snapshot.get("as_of") if isinstance(snapshot, dict) else None)
         or _row_date(row)
@@ -1102,6 +1160,8 @@ async def _build_one(
     fetcher: FactorFetcher,
     local_cache: _RequestCache,
     threshold_overrides: Mapping[str, Mapping[str, float]] | None,
+    *,
+    cross_section_date: str = "",
 ) -> dict[str, Any]:
     declared_source = str(item.get("source") or "").casefold()
     overlay = is_local_overlay_factor(item)
@@ -1109,7 +1169,11 @@ async def _build_one(
         primary, primary_error = None, ""
     else:
         primary, primary_error = await _primary_factor(
-            item, ts_code, trade_date, fetcher
+            item,
+            ts_code,
+            trade_date,
+            fetcher,
+            cross_section_date=cross_section_date,
         )
     degraded = False
     if overlay:
@@ -1268,6 +1332,11 @@ async def build_factor_insight(
     requested_date = requested_date or datetime.now(_TZ_SH).strftime("%Y%m%d")
     active_fetcher = fetcher or _fetch_fin_data
     local_cache = _RequestCache(active_fetcher)
+    cross_section_date = ""
+    if any(factor_supports_pct(item) for item in resolved):
+        cross_section_date = await _resolve_preheated_cross_section_date(
+            canonical_code, resolved, active_fetcher
+        )
     results = await asyncio.gather(
         *(
             _build_one(
@@ -1277,6 +1346,7 @@ async def build_factor_insight(
                 active_fetcher,
                 local_cache,
                 threshold_overrides,
+                cross_section_date=cross_section_date,
             )
             for item in resolved
         )

@@ -543,6 +543,132 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(by_key["macd_golden_cross_days"]["current"], -21.0)
 
+    async def test_insight_resolves_preheated_date_once_for_window_pct(self):
+        expected = {
+            "dist_to_252d_high": (0.167513, 0.071192),
+            "dist_to_252d_low": (0.107862, 0.42),
+            "vol_compress_21_252": (0.932467, 0.55),
+            "price_mom_div": (0.0, 0.33),
+            "price_vol_div": (0.0, 0.28),
+            "macd_golden_cross_days": (-21.0, 0.19),
+        }
+        calls: list[dict] = []
+
+        async def fetch(path, params):
+            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            calls.append(dict(params))
+            factor = params["factor_name"]
+            self.assertIn(factor, expected)
+            value, pct = expected[factor]
+            if (
+                params.get("ts_code")
+                and "trade_date" not in params
+                and "start_date" not in params
+            ):
+                self.assertNotIn("with_pct", params)
+                return {
+                    "data_date": "20260911",
+                    "requested_date": None,
+                    "as_of": "20260911",
+                    "count": 1,
+                    "items": [
+                        {
+                            "factor_name": factor,
+                            "ts_code": "600519.SH",
+                            "trade_date": "20260911",
+                            "factor_value": value,
+                        }
+                    ],
+                }
+            row = {
+                "factor_name": factor,
+                "ts_code": "600519.SH",
+                "trade_date": "20260911",
+                "factor_value": value,
+            }
+            if params.get("with_pct"):
+                self.assertEqual(params.get("trade_date"), "20260911")
+                row["pct_rank"] = pct
+            return {
+                "data_date": "20260911",
+                "requested_date": params.get("trade_date") or params.get("end_date"),
+                "as_of": "20260911",
+                "count": 5495 if params.get("with_pct") else 1,
+                "items": [row],
+            }
+
+        result = await build_factor_insight("600519.SH", list(expected), fetcher=fetch)
+        probes = [
+            params
+            for params in calls
+            if params.get("ts_code")
+            and "trade_date" not in params
+            and "start_date" not in params
+        ]
+        self.assertEqual(len(probes), 1)
+        self.assertNotIn("with_pct", probes[0])
+        self.assertTrue(
+            all(params.get("with_pct") for params in calls if "with_pct" in params)
+        )
+        by_key = {item["factor_key"]: item for item in result["insights"]}
+        for key, (value, pct) in expected.items():
+            self.assertEqual(by_key[key]["current"], value, msg=key)
+            self.assertEqual(by_key[key]["pct_rank_market"], pct, msg=key)
+            self.assertEqual(by_key[key]["source"], "tushare", msg=key)
+            self.assertFalse(by_key[key]["degraded"], msg=key)
+            self.assertEqual(by_key[key]["data_date"], "20260911", msg=key)
+            self.assertNotIn("市场分位 缺失", result["material_text"])
+            self.assertIn(f"市场分位 {pct * 100:.0f}%", result["material_text"])
+
+    async def test_insight_unresolved_cross_section_falls_back_without_invented_pct(
+        self,
+    ):
+        closes = [120.0 + index * 0.4 for index in range(280)]
+        rows = _price_rows(closes)
+        probe_calls = 0
+
+        async def fetch(path, params):
+            nonlocal probe_calls
+            if path == "/api/v1/tushare/factor/value":
+                if (
+                    params.get("ts_code")
+                    and "trade_date" not in params
+                    and "start_date" not in params
+                ):
+                    probe_calls += 1
+                    return {"items": []}
+                raise HTTPException(
+                    status_code=503,
+                    detail={
+                        "error": "window_factor_unavailable",
+                        "error_code": "window_factor_unavailable",
+                        "message": "该交易日窗口因子未预热",
+                        "upstream_status": 503,
+                    },
+                )
+            if path.endswith("/quote/factor-pro"):
+                return {"items": rows}
+            raise AssertionError((path, params))
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["dist_to_252d_high", "vol_compress_21_252"],
+            fetcher=fetch,
+        )
+        self.assertEqual(probe_calls, 1)
+        self.assertEqual(result["gaps"], [])
+        by_key = {item["factor_key"]: item for item in result["insights"]}
+        self.assertIsNotNone(by_key["dist_to_252d_high"]["current"])
+        self.assertEqual(by_key["dist_to_252d_high"]["source"], "local")
+        self.assertTrue(by_key["dist_to_252d_high"]["degraded"])
+        self.assertIsNone(by_key["dist_to_252d_high"]["pct_rank_market"])
+        self.assertIn(
+            "本地兜底未计算横截面分位",
+            by_key["dist_to_252d_high"]["pct_rank_market_note"],
+        )
+        self.assertIn("市场分位 缺失", result["material_text"])
+        self.assertNotIn("市场分位 55%", result["material_text"])
+
     async def test_insight_sunk_combo_uses_fin_data_percentile(self):
         factor_pro_calls = 0
 
@@ -589,6 +715,63 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_key["ma_tightness"]["current"], 0.018619)
         self.assertEqual(by_key["ma_tightness"]["pct_rank_market"], 0.42)
         self.assertEqual(by_key["ma_bull_align"]["signal"], "多头排列")
+
+    async def test_insight_daily_combo_keeps_percentile_after_date_resolve(self):
+        expected = {
+            "ma_bull_align": (1.0, 0.81),
+            "ma_bear_align": (0.0, 0.22),
+            "ma_tightness": (0.018619, 0.42),
+            "bb_width": (0.05, 0.37),
+        }
+        probes = 0
+
+        async def fetch(path, params):
+            nonlocal probes
+            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            factor = params["factor_name"]
+            self.assertIn(factor, expected)
+            value, pct = expected[factor]
+            if (
+                params.get("ts_code")
+                and "trade_date" not in params
+                and "start_date" not in params
+            ):
+                probes += 1
+                return {
+                    "data_date": "20260911",
+                    "as_of": "20260911",
+                    "items": [
+                        {
+                            "factor_name": factor,
+                            "ts_code": "600519.SH",
+                            "trade_date": "20260911",
+                            "factor_value": value,
+                        }
+                    ],
+                }
+            row = {
+                "factor_name": factor,
+                "ts_code": "600519.SH",
+                "trade_date": "20260911",
+                "factor_value": value,
+            }
+            if params.get("with_pct"):
+                self.assertEqual(params["trade_date"], "20260911")
+                row["pct_rank"] = pct
+            return {"data_date": "20260911", "count": 5183, "items": [row]}
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["ma_bull_align", "ma_bear_align", "ma_tightness", "bb_width"],
+            fetcher=fetch,
+        )
+        self.assertEqual(probes, 1)
+        by_key = {item["factor_key"]: item for item in result["insights"]}
+        for key, (value, pct) in expected.items():
+            self.assertEqual(by_key[key]["current"], value, msg=key)
+            self.assertEqual(by_key[key]["pct_rank_market"], pct, msg=key)
+            self.assertFalse(by_key[key]["degraded"], msg=key)
+            self.assertNotIn("市场分位 缺失", result["material_text"])
 
     async def test_insight_sunk_combo_falls_back_local_without_percentile(self):
         closes = [120.0 + index * 0.4 for index in range(280)]
