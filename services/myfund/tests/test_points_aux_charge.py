@@ -156,6 +156,8 @@ class JudgeChargeTests(AuxiliaryChargeSetup):
             usage={"input_tokens": 1000, "output_tokens": 1000},
         )
         with (
+            tempfile.TemporaryDirectory(prefix="aux-judge-artifacts-") as artifacts,
+            patch("app.config.ARTIFACTS_ROOT", artifacts),
             patch("app.scripts_runner.load_task_package", return_value=pkg),
             patch("app.automation_runner._load_task", return_value=task),
             patch("app.scripts_runner.run_script", return_value=scripts),

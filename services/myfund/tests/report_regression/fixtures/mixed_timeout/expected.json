@@ -5,7 +5,7 @@
   "topic_terms": ["恒生电子", "600570"],
   "conclusion_terms": ["卖出", "偏弱"],
   "ending_terms": ["恒生电子", "600570"],
-  "required_headings": ["已确认部分", "超时缺口"],
+  "required_headings": ["已确认部分", "待确认事项"],
   "enforce_contract_sections": false,
   "dimension_contracts": [
     {
@@ -15,7 +15,7 @@
     },
     {
       "name": "超时子任务负责的止损确认是否完成？",
-      "all_terms": ["超时", "止损", "无法确认"],
+      "all_terms": ["未完成", "止损", "无法确认"],
       "any_terms": ["未完成", "缺口"]
     }
   ],

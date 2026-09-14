@@ -815,19 +815,17 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(at._compact_kline_response("/api/v1/macro/query", fake, {}))
 
-    async def test_fina_indicator_symbol_is_local_param_contract_error(self):
+    async def test_fina_indicator_symbol_is_normalized_before_proxy(self):
         path = "/api/v1/tushare/fina/indicator"
-        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
             text = await invoke_tool(
                 "fin_data_query",
                 {"path": path, "params": {"symbol": "600150"}},
             )
-        mocked.assert_not_awaited()
-        payload = json.loads(text)
-        self.assertFalse(payload["ok"])
-        self.assertEqual(payload["error"], "fin_data_param_contract")
-        self.assertEqual(payload["status"], 400)
-        self.assertIn("ts_code", payload["hint"])
+        mocked.assert_awaited_once_with(path, {"ts_code": "600150"}, timeout=None)
+        self.assertTrue(json.loads(text)["ok"])
 
     async def test_fina_indicator_ts_code_is_proxied(self):
         path = "/api/v1/tushare/fina/indicator"

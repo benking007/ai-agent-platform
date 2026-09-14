@@ -1710,7 +1710,10 @@ class NotifyDecisionTests(unittest.TestCase):
             },
         )
         self.assertEqual(created.status_code, 201, created.text)
-        out = run_automation_task(activate_created(created.json())["id"], "manual")
+        with tempfile.TemporaryDirectory(prefix="notify-artifacts-") as artifacts, patch(
+            "app.config.ARTIFACTS_ROOT", artifacts
+        ):
+            out = run_automation_task(activate_created(created.json())["id"], "manual")
         self.assertEqual(out["status"], "partial", out)
         self.assertEqual(mock_send.call_count, 1)
         args, kwargs = mock_send.call_args

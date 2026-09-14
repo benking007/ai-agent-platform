@@ -432,7 +432,7 @@ class TestLoopIsolatedClientSync(unittest.TestCase):
         with (
             patch.object(llm, "_load_model", return_value=_row()),
             patch.object(
-                llm, "_new_client", side_effect=lambda: _TransportClient(handler)
+                llm._pool, "_factory", side_effect=lambda: _TransportClient(handler)
             ),
         ):
             first = asyncio.run(once())

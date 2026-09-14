@@ -464,7 +464,8 @@ async def _replay_case(
 
     if not live and str(finalized.get("method")) != expected_method:
         raise MatrixContractError(
-            f"{case.case_id}: expected {expected_method}, got {finalized.get('method')}"
+            f"{case.case_id}: expected {expected_method}, got {finalized.get('method')}; "
+            f"errors={finalized.get('errors')}"
         )
     if expected_method != "emergency" and not live and not prompt_seen:
         raise MatrixContractError(f"{case.case_id}: fixture writer was not invoked")

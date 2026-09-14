@@ -27,15 +27,17 @@ from app.main import app
 
 
 class ProxyLoopIsolationTest(unittest.TestCase):
+    def setUp(self):
+        self.clients = []
+
     def tearDown(self):
-        clients = list(proxy._clients.values())
         proxy._reset_clients_for_tests()
-        for client in clients:
+        for client in self.clients:
             if not client.is_closed:
                 asyncio.run(client.aclose())
 
     def test_two_asyncio_runs_do_not_share_fin_data_client(self):
-        seen = []
+        seen = self.clients
 
         async def grab():
             seen.append(proxy._client())

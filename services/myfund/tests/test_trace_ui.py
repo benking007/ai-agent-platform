@@ -56,9 +56,9 @@ class TraceUiTest(unittest.TestCase):
         long_text = "帮我仔细对比两只基金的规模和净值变化情况再给出建议。"
         out = _classify([{"kind": "reason", "text": long_text, "icon": "✨"}])
         head = out["head"]
-        self.assertTrue(head.startswith("推理 · ✨ "))
+        self.assertTrue(head.startswith("推理 💭 "))
         self.assertIn("…", head)
-        body = head.split("✨ ", 1)[1]
+        body = head.split("💭 ", 1)[1]
         self.assertLessEqual(len(body), 13)  # 12 字 + …
 
     def test_keeps_interleaved_steps(self):

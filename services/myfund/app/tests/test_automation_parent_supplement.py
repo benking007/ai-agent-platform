@@ -297,14 +297,30 @@ class ParentSupplementTests(unittest.TestCase):
         self.assertIn("实际利率、美元指数、金银比", self.calls[-1])
         self.assertFalse(repaired.snapshot()["overrun"])
 
-    def test_regular_thirty_thousand_with_production_tools_executes(self):
+    def test_regular_thirty_thousand_with_production_tools_respects_budget(self):
         self.runtime_tools = [
             t for t in automation_parent_tools_for() if t != "dispatch_subagent"
         ]
         self.budget = TokenBudget(50_000, 8192)
         result = self.supplement()
-        self.handler.assert_awaited_once()
+        # The expanded production tool schemas exceed this turn's remaining input
+        # allowance. The runtime must reserve finalization instead of fetching.
+        self.handler.assert_not_awaited()
+        self.assertEqual(
+            result["diagnostic"]["facts_recovery_reason"],
+            "supplement_budget_facts_only",
+        )
+        self.assertEqual(result["diagnostic"]["input_limit"], 30_000)
+        self.assertFalse(self.budget.snapshot()["overrun"])
+
+    def test_sufficient_regular_budget_with_production_tools_executes(self):
+        self.runtime_tools = [
+            t for t in automation_parent_tools_for() if t != "dispatch_subagent"
+        ]
+        self.budget = TokenBudget(100_000, 8192)
+        result = self.supplement()
         self.assertTrue(result["evidence"], result)
+        self.handler.assert_awaited_once()
 
     def test_real_read_run_file_is_persisted_and_verified(self):
         (self.root / "inputs/price.json").write_text('{"value":42}')

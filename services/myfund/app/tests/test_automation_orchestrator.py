@@ -927,8 +927,9 @@ class OrchestratorTests(unittest.TestCase):
 
         self.assertEqual(finalized["method"], "emergency")
         report = finalized["report"]
-        self.assertIn(f"**{dimension}**：已取得部分行情数据", report)
-        self.assertNotIn(f"**{dimension}**：尚不确定", report)
+        public_dimension = "行情、技术与交易特征的结论是什么？"
+        self.assertIn(f"**{public_dimension}**：已取得部分行情数据", report)
+        self.assertNotIn(f"**{public_dimension}**：尚不确定", report)
         self.assertIn("最新收盘价 898.46", report)
         self.assertIn("当日涨跌幅 10.3759%", report)
         self.assertIn("日 K 数据最多 60 条", report)
@@ -1305,7 +1306,8 @@ class OrchestratorTests(unittest.TestCase):
             synthesis_prompts.append(prompt)
             return {
                 "ok": True,
-                "answer": "# 自动化分析报告\n\n## 结论\n\n两个子任务均已完成。",
+                "answer": "# 指标分析报告\n\n## 结论\n\n600519.SH 的 metric 为 10 元，"
+                "数据截至 2026-09-02。当前读数仅反映该时点的情况，后续变化仍需持续观察。",
                 "usage": {"input_tokens": 10, "output_tokens": 5},
                 "model": "m1",
             }
