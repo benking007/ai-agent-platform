@@ -111,7 +111,7 @@ def test_list_merges_market_catalog(tmp_path):
     assert payload["count"] == (
         TUSHARE_COUNT + LOCAL_COUNT + PRO_COUNT + EVENT_COUNT + MARKET_COUNT
     )
-    assert payload["count"] == 357
+    assert payload["count"] == 363
     assert payload["market_count"] == MARKET_COUNT
     names = {item["factor_name"] for item in payload["items"]}
     assert MARKET_FACTOR_KEYS <= names

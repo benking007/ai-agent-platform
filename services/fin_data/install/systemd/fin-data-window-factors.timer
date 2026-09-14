@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekday warm for fin-data window factors after Tushare daily publish
+
+[Timer]
+OnCalendar=Mon-Fri *-*-* 19:45:00
+Persistent=true
+RandomizedDelaySec=90
+Unit=fin-data-window-factors.service
+
+[Install]
+WantedBy=timers.target

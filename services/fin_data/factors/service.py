@@ -20,6 +20,8 @@ from core._timeutil import BJ_TZ
 from core.db_config import is_mysql
 from core.db_connection import get_connection
 from factors.derived_factors import CROSS_SECTION_PCT_LOCAL_FACTORS
+from factors.window_factor_store import values_exist
+from factors.window_factors import WINDOW_FACTOR_KEYS
 
 FACTOR_CATALOG_PATH = Path(__file__).resolve().parent / "tushare_factor_catalog.json"
 LOCAL_FACTOR_CATALOG_PATH = (
@@ -1182,16 +1184,22 @@ class TushareFactorService:
                 "市场级因子无个股横截面分位，不支持 with_pct",
                 status_code=400,
             )
-        if (
-            with_pct
-            and is_local
-            and (canonical_factor or "") not in CROSS_SECTION_PCT_LOCAL_FACTORS
-        ):
-            raise FactorError(
-                "local_factor_pct_unsupported",
-                "本地计算因子无横截面分位，不支持 with_pct；口径仅提供原始值",
-                status_code=400,
-            )
+        if with_pct and is_local:
+            local_name = canonical_factor or ""
+            if local_name in WINDOW_FACTOR_KEYS:
+                pct_day = _resolve_pct_cross_date(trade_date, start_date, end_date)
+                if pct_day and not values_exist(pct_day):
+                    raise FactorError(
+                        "window_factor_unavailable",
+                        f"窗口因子 {pct_day} 尚未预热（结果文件缺失），不放行 with_pct",
+                        status_code=503,
+                    )
+            elif local_name not in CROSS_SECTION_PCT_LOCAL_FACTORS:
+                raise FactorError(
+                    "local_factor_pct_unsupported",
+                    "本地计算因子无横截面分位，不支持 with_pct；口径仅提供原始值",
+                    status_code=400,
+                )
         if with_pct and not canonical_factor:
             raise FactorError(
                 "invalid_parameters",
@@ -1319,7 +1327,12 @@ class TushareFactorService:
             self.cache.store(query, rows, as_of=as_of, fetched_at=self.now_fn())
 
         if is_local:
-            if (canonical_factor or "") in CROSS_SECTION_PCT_LOCAL_FACTORS:
+            if (canonical_factor or "") in WINDOW_FACTOR_KEYS:
+                note = (
+                    "由 fin-data 预计算落盘提供（同 /factor/value）；"
+                    "窗口类技术因子仅已预热日可查，支持全市场横截面分位"
+                )
+            elif (canonical_factor or "") in CROSS_SECTION_PCT_LOCAL_FACTORS:
                 note = (
                     "由 fin-data 直接计算提供（同 /factor/value）；"
                     "派生技术因子支持全市场横截面分位"

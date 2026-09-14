@@ -1,0 +1,21 @@
+[Unit]
+Description=Fin-data window factor daily warm (file-backed, no DDL)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/root/workspace/ai-agent-platform/services/fin_data
+Environment=PYTHONPATH=/root/workspace/ai-agent-platform/services/fin_data
+Environment=TZ=Asia/Shanghai
+EnvironmentFile=-/root/workspace/ai-agent-platform/services/fin_data/.env
+EnvironmentFile=-/etc/fin-data-prod.env
+ExecStart=/root/workspace/ai-agent-platform/services/fin_data/scripts/run_warm_window_factors.sh
+TimeoutStartSec=7200
+Nice=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

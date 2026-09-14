@@ -68,5 +68,47 @@
     "factor_desc": "布林带宽。(boll_upper-boll_lower)/boll_mid；中轨为 0 或三轨缺一则缺失，不用 0 冒充。单位：比值（无量纲）。源字段 stk_factor_pro boll_upper_qfq/boll_mid_qfq/boll_lower_qfq。仅A股。支持全市场横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
     "enabled": true,
     "serving": "fin-data"
+  },
+  {
+    "factor_name": "dist_to_252d_high",
+    "factor_type": "Local",
+    "factor_desc": "距252日高点。(window_high-close)/window_high，window_high 取最近252根 high_qfq 最大，不用收盘价顶。单位：比率。仅A股。须当日预热结果落盘后可查；支持全市场横截面分位。由 fin-data 预计算落盘提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "dist_to_252d_low",
+    "factor_type": "Local",
+    "factor_desc": "距252日低点。(close-window_low)/window_low，window_low 取最近252根 low_qfq 最小，不用收盘价顶。单位：比率。仅A股。须当日预热结果落盘后可查；支持全市场横截面分位。由 fin-data 预计算落盘提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "vol_compress_21_252",
+    "factor_type": "Local",
+    "factor_desc": "波动收缩。return_std_21d/return_std_252d，收益由 close_qfq 计算，样本标准差 ddof=1。单位：比率。仅A股。须当日预热结果落盘后可查；支持全市场横截面分位。由 fin-data 预计算落盘提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "price_mom_div",
+    "factor_type": "Local",
+    "factor_desc": "价动量背离。价格 vs RSI-12/MACD 柱，窗长20。底背离为正、顶背离为负、无背离为0。单位：有符号分位。仅A股。须当日预热结果落盘后可查；支持全市场横截面分位。由 fin-data 预计算落盘提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "price_vol_div",
+    "factor_type": "Local",
+    "factor_desc": "量价背离。价格 vs vol/OBV/VR，窗长20。价新高而量能未确认→负；价新低而量能未跟随→正。单位：有符号分位。仅A股。须当日预热结果落盘后可查；支持全市场横截面分位。由 fin-data 预计算落盘提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "macd_golden_cross_days",
+    "factor_type": "Local",
+    "factor_desc": "MACD金叉强度。DIF上穿DEA后的有符号天数（上穿+1起、下穿-1起）；未见交叉为缺失，不用0冒充。单位：交易日天数。仅A股。须当日预热结果落盘后可查；支持全市场横截面分位。由 fin-data 预计算落盘提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
   }
 ]

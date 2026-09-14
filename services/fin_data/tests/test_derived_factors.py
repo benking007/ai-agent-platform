@@ -553,8 +553,11 @@ def test_legacy_local_factor_still_rejects_with_pct(tmp_path, factor_name):
     )
 
 
-def test_whitelist_contains_only_the_four_keys():
-    assert CROSS_SECTION_PCT_LOCAL_FACTORS == DERIVED_FACTOR_KEYS
+def test_whitelist_contains_derived_and_window_keys():
+    from factors.window_factors import WINDOW_FACTOR_KEYS
+
+    assert DERIVED_FACTOR_KEYS <= CROSS_SECTION_PCT_LOCAL_FACTORS
+    assert WINDOW_FACTOR_KEYS <= CROSS_SECTION_PCT_LOCAL_FACTORS
     assert DERIVED_FACTOR_KEYS == {
         "ma_bull_align",
         "ma_bear_align",

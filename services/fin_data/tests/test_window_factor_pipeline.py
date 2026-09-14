@@ -1,0 +1,398 @@
+"""窗口因子预热落盘、幂等、原子写与查询接线（小 lookback，不跑 320 日全量）。"""
+
+from __future__ import annotations
+
+import gzip
+import json
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from core._timeutil import BJ_TZ
+from factors.pro_tech_factors import reset_dataset_cache_for_test
+from factors.service import (
+    FactorCacheStore,
+    FactorCatalog,
+    FactorError,
+    TushareFactorService,
+)
+from factors.window_factor_store import (
+    atomic_write_json_gz,
+    bars_path,
+    read_values,
+    values_exist,
+    values_path,
+    write_values,
+)
+from factors.window_factors import WINDOW_FACTOR_KEYS, algo_version
+from factors.window_pipeline import (
+    WarmWindowError,
+    compute_window_values,
+    warm_window_factors,
+)
+from routes import tushare_factor_routes
+from scripts.warm_window_factors import main as warm_main
+
+NOW = datetime(2026, 9, 9, 15, 0, tzinfo=BJ_TZ)
+PRODUCTION_TUSHARE_CATALOG = (
+    Path(__file__).resolve().parents[1] / "factors" / "tushare_factor_catalog.json"
+)
+SESSIONS = ["20260907", "20260908", "20260909"]
+
+
+def _trade_cal_payload():
+    return [{"cal_date": day, "is_open": 1} for day in SESSIONS]
+
+
+def _pro_row(ts_code: str, trade_date: str, **fields):
+    return {
+        "ts_code": ts_code,
+        "trade_date": trade_date,
+        "close_qfq": fields.get("close_qfq", 10.0),
+        "high_qfq": fields.get("high_qfq", 11.0),
+        "low_qfq": fields.get("low_qfq", 9.0),
+        "vol": fields.get("vol", 1000.0),
+        "rsi_qfq_12": fields.get("rsi_qfq_12", 50.0),
+        "macd_qfq": fields.get("macd_qfq", 1.0),
+        "macd_dif_qfq": fields.get("macd_dif_qfq", 2.0),
+        "macd_dea_qfq": fields.get("macd_dea_qfq", 1.0),
+        "obv_qfq": fields.get("obv_qfq", 100.0),
+        "vr_qfq": fields.get("vr_qfq", 80.0),
+        **fields,
+    }
+
+
+def _market_rows(session: str) -> list[dict]:
+    return [
+        _pro_row(
+            "000001.SZ",
+            session,
+            close_qfq=10.0,
+            macd_dif_qfq=1.0 if session == "20260907" else 3.0,
+            macd_dea_qfq=2.0,
+        ),
+        _pro_row(
+            "600519.SH",
+            session,
+            close_qfq=20.0,
+            macd_dif_qfq=0.5 if session == "20260907" else 4.0,
+            macd_dea_qfq=1.0,
+        ),
+    ]
+
+
+def _call_fn_factory(calls: list):
+    def call_fn(api_name, **kwargs):
+        calls.append((api_name, dict(kwargs)))
+        if api_name == "trade_cal":
+            return _trade_cal_payload()
+        if api_name == "stk_factor_pro":
+            session = kwargs.get("trade_date")
+            return _market_rows(session or "20260909")
+        raise AssertionError(f"unexpected api {api_name}")
+
+    return call_fn
+
+
+def _seed_values(root: Path, trade_date: str, by_code: dict[str, float]) -> None:
+    items = {}
+    for ts_code, value in by_code.items():
+        items[ts_code] = {key: None for key in WINDOW_FACTOR_KEYS}
+        items[ts_code]["dist_to_252d_high"] = value
+    write_values(trade_date, items, root=root)
+
+
+def _make_client(tmp_path: Path, call_fn, monkeypatch) -> TestClient:
+    reset_dataset_cache_for_test()
+    monkeypatch.setenv("FIN_DATA_WINDOW_DIR", str(tmp_path))
+    catalog_path = tmp_path / "catalog.json"
+    catalog_path.write_bytes(PRODUCTION_TUSHARE_CATALOG.read_bytes())
+    service = TushareFactorService(
+        FactorCatalog(catalog_path, call_fn=call_fn),
+        FactorCacheStore(str(tmp_path / "factor-cache.db")),
+        call_fn=call_fn,
+        sleep_fn=lambda _seconds: None,
+        now_fn=lambda: NOW,
+    )
+    tushare_factor_routes._service = service
+    app = FastAPI()
+    app.include_router(tushare_factor_routes.router)
+    return TestClient(app)
+
+
+def test_warm_small_lookback_writes_bars_and_values(tmp_path):
+    calls: list = []
+    payload = warm_window_factors(
+        trade_date="20260909",
+        lookback=3,
+        bootstrap=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory(calls),
+    )
+    assert payload["ok"] is True
+    assert payload["date"] == "20260909"
+    assert payload["algo_version"] == algo_version
+    assert payload["row_count"] == 2
+    assert payload["bar_days"] == 3
+    assert payload["bars_fetched"] == 3
+    assert payload["values_written"] is True
+    assert payload["upstream_calls"] >= 4  # trade_cal + 3 stk_factor_pro
+    for session in SESSIONS:
+        assert bars_path(session, tmp_path).is_file()
+    values = read_values("20260909", tmp_path)
+    assert values is not None
+    assert values["algo_version"] == "combo_tech_v1"
+    assert values["date"] == "20260909"
+    assert values["row_count"] == 2
+    assert "generated_at" in values
+    assert "missing_count" in values
+    assert set(values["items"]) == {"000001.SZ", "600519.SH"}
+    assert set(values["items"]["600519.SH"]) == set(WINDOW_FACTOR_KEYS)
+
+
+def test_warm_idempotent_skips_existing(tmp_path):
+    calls1: list = []
+    first = warm_window_factors(
+        trade_date="20260909",
+        lookback=3,
+        bootstrap=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory(calls1),
+    )
+    stamp = read_values("20260909", tmp_path)["generated_at"]
+    reset_dataset_cache_for_test()
+    calls2: list = []
+    second = warm_window_factors(
+        trade_date="20260909",
+        lookback=3,
+        bootstrap=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory(calls2),
+    )
+    assert second["ok"] is True
+    assert second["idempotent"] is True
+    assert second["values_written"] is False
+    assert second["bars_fetched"] == 0
+    assert second["bars_skipped"] == 3
+    assert sum(1 for name, _ in calls2 if name == "stk_factor_pro") == 0
+    assert read_values("20260909", tmp_path)["generated_at"] == stamp
+    assert first["values_written"] is True
+
+
+def test_warm_without_bootstrap_refuses_full_gap(tmp_path):
+    with pytest.raises(WarmWindowError) as exc:
+        warm_window_factors(
+            trade_date="20260909",
+            lookback=3,
+            bootstrap=False,
+            root=tmp_path,
+            call_fn=_call_fn_factory([]),
+        )
+    assert exc.value.code == "bootstrap_required"
+
+
+def test_atomic_write_replaces_and_leaves_no_tmp(tmp_path):
+    path = tmp_path / "values" / "20260909.json.gz"
+    atomic_write_json_gz(path, {"date": "20260909", "row_count": 1})
+    leftovers = list(path.parent.glob(".*.tmp"))
+    assert leftovers == []
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        assert json.load(handle)["row_count"] == 1
+    atomic_write_json_gz(path, {"date": "20260909", "row_count": 2})
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        assert json.load(handle)["row_count"] == 2
+    assert list(path.parent.glob(".*.tmp")) == []
+
+
+def test_cli_structured_failure_nonzero():
+    code = warm_main(["--date", "2026", "--lookback", "2", "--bootstrap"])
+    assert code == 1
+
+
+def test_query_existing_value_and_percent_rank(tmp_path, monkeypatch):
+    _seed_values(
+        tmp_path,
+        "20260909",
+        {"000001.SZ": 0.1, "000002.SZ": 0.5, "600519.SH": 0.9},
+    )
+    client = _make_client(tmp_path, lambda *_a, **_k: [], monkeypatch)
+    single = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "dist_to_252d_high",
+            "ts_code": "600519.SH",
+            "trade_date": "20260909",
+        },
+    )
+    assert single.status_code == 200
+    body = single.json()
+    assert body["count"] == 1
+    assert body["items"][0]["factor_value"] == 0.9
+    assert body["items"][0]["ts_code"] == "600519.SH"
+    assert "预计算落盘" in body["note"]
+
+    ranked = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "dist_to_252d_high",
+            "ts_code": "600519.SH",
+            "trade_date": "20260909",
+            "with_pct": "true",
+        },
+    )
+    assert ranked.status_code == 200
+    ranked_body = ranked.json()
+    assert ranked_body["count"] == 1
+    assert ranked_body["items"][0]["pct_rank"] == 1.0
+    assert ranked_body["pct_scope"] == "market"
+
+
+def test_query_missing_file_is_503_without_items(tmp_path, monkeypatch):
+    client = _make_client(tmp_path, lambda *_a, **_k: [], monkeypatch)
+    response = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "dist_to_252d_high",
+            "ts_code": "600519.SH",
+            "trade_date": "20260909",
+        },
+    )
+    assert response.status_code == 503
+    body = response.json()
+    assert body["code"] == "window_factor_unavailable"
+    assert body["error"] == "window_factor_unavailable"
+    assert "尚未预热" in body["message"]
+    assert "items" not in body
+
+
+def test_whitelist_unpreheated_day_rejects_with_pct(tmp_path, monkeypatch):
+    client = _make_client(tmp_path, lambda *_a, **_k: [], monkeypatch)
+    response = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "vol_compress_21_252",
+            "trade_date": "20260909",
+            "with_pct": "true",
+        },
+    )
+    assert response.status_code == 503
+    body = response.json()
+    assert body["code"] == "window_factor_unavailable"
+    assert "with_pct" in body["message"]
+    assert "items" not in body
+
+
+def test_window_with_pct_without_date_still_400(tmp_path, monkeypatch):
+    _seed_values(tmp_path, "20260909", {"600519.SH": 0.2})
+    client = _make_client(tmp_path, lambda *_a, **_k: [], monkeypatch)
+    response = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "dist_to_252d_high",
+            "ts_code": "600519.SH",
+            "with_pct": "true",
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "pct_requires_market_snapshot"
+
+
+def test_query_without_date_uses_latest_preheated(tmp_path, monkeypatch):
+    _seed_values(tmp_path, "20260908", {"600519.SH": 0.33})
+
+    def call_fn(api_name, **kwargs):
+        if api_name == "trade_cal":
+            return _trade_cal_payload()
+        return []
+
+    rows = compute_window_values(
+        "dist_to_252d_high",
+        call_fn=call_fn,
+        ts_codes=["600519.SH"],
+        now=NOW,
+        root=tmp_path,
+    )
+    assert len(rows) == 1
+    assert rows[0]["trade_date"] == "20260908"
+    assert rows[0]["factor_value"] == 0.33
+
+
+def test_query_without_date_errors_when_no_preheat(tmp_path, monkeypatch):
+    def call_fn(api_name, **kwargs):
+        if api_name == "trade_cal":
+            return _trade_cal_payload()
+        return []
+
+    with pytest.raises(FactorError) as exc:
+        compute_window_values(
+            "dist_to_252d_high",
+            call_fn=call_fn,
+            ts_codes=["600519.SH"],
+            now=NOW,
+            root=tmp_path,
+        )
+    assert exc.value.code == "window_factor_unavailable"
+    assert exc.value.status_code == 503
+
+
+def test_legacy_local_and_derived_unaffected(tmp_path, monkeypatch):
+    client = _make_client(tmp_path, lambda *_a, **_k: [], monkeypatch)
+    rejected = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "moneyflow_net",
+            "ts_code": "600519.SH",
+            "trade_date": "20260909",
+            "with_pct": True,
+        },
+    )
+    assert rejected.status_code == 400
+    assert rejected.json()["code"] == "local_factor_pct_unsupported"
+
+    def call_fn(api_name, **kwargs):
+        if api_name == "trade_cal":
+            return _trade_cal_payload()
+        return [
+            {
+                "ts_code": "600519.SH",
+                "trade_date": "20260909",
+                "ma_qfq_5": 12.0,
+                "ma_qfq_10": 10.0,
+                "ma_qfq_20": 9.0,
+                "ma_qfq_60": 8.0,
+            }
+        ]
+
+    derived_client = _make_client(tmp_path, call_fn, monkeypatch)
+    derived = derived_client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "ma_tightness",
+            "ts_code": "600519.SH",
+            "trade_date": "20260909",
+        },
+    )
+    assert derived.status_code == 200
+    assert derived.json()["items"][0]["factor_value"] == pytest.approx(
+        (12.0 - 8.0) / 9.75
+    )
+
+
+def test_market_factor_with_pct_still_rejected(tmp_path, monkeypatch):
+    client = _make_client(tmp_path, lambda *_a, **_k: [], monkeypatch)
+    response = client.get(
+        "/api/v1/tushare/factor/value",
+        params={"factor_name": "mkt_adl", "with_pct": "true", "trade_date": "20260909"},
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "market_factor_pct_unsupported"
+
+
+def test_values_exist_helper(tmp_path):
+    assert values_exist("20260909", tmp_path) is False
+    _seed_values(tmp_path, "20260909", {"600519.SH": 0.1})
+    assert values_exist("20260909", tmp_path) is True
+    assert values_path("20260909", tmp_path).is_file()

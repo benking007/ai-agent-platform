@@ -179,8 +179,12 @@ def _dataset_key(
     trade_date: str | None,
     start_date: str | None,
     end_date: str | None,
+    fields: str | None = None,
 ) -> tuple[Any, ...]:
-    return (tuple(ts_codes), trade_date or "", start_date or "", end_date or "")
+    base = (tuple(ts_codes), trade_date or "", start_date or "", end_date or "")
+    if fields and fields != PRO_FETCH_FIELDS:
+        return (*base, fields)
+    return base
 
 
 def _store_dataset(key: tuple[Any, ...], rows: list[dict[str, Any]]) -> None:
@@ -219,8 +223,10 @@ def _fetch_dataset(
     trade_date: str | None,
     start_date: str | None,
     end_date: str | None,
+    fields: str | None = None,
 ) -> list[dict[str, Any]]:
-    key = _dataset_key(ts_codes, trade_date, start_date, end_date)
+    field_list = fields or PRO_FETCH_FIELDS
+    key = _dataset_key(ts_codes, trade_date, start_date, end_date, field_list)
     with _dataset_lock:
         cached = _load_dataset(key)
         if cached is not None:
@@ -239,7 +245,7 @@ def _fetch_dataset(
             trade_date=trade_date,
             start_date=start_date,
             end_date=end_date,
-            fields=PRO_FETCH_FIELDS,
+            fields=field_list,
         )
         rows = _records(payload)
         with _dataset_lock:
@@ -262,14 +268,16 @@ def fetch_pro_dataset(
     trade_date: str | None,
     start_date: str | None,
     end_date: str | None,
+    fields: str | None = None,
 ) -> list[dict[str, Any]]:
-    """复用 stk_factor_pro 数据集缓存，供派生因子按日取数。"""
+    """复用 stk_factor_pro 数据集缓存，供派生/窗口因子按日取数。"""
     return _fetch_dataset(
         call_fn,
         ts_codes=ts_codes,
         trade_date=trade_date,
         start_date=start_date,
         end_date=end_date,
+        fields=fields,
     )
 
 

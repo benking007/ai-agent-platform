@@ -16,6 +16,7 @@ from typing import Any, NoReturn
 from core._timeutil import BJ_TZ
 from factors.local_factors import is_a_share_ts_code
 from factors.pro_tech_factors import fetch_pro_dataset
+from factors.window_factors import WINDOW_FACTOR_KEYS
 
 DERIVED_FACTOR_KEYS = frozenset(
     {
@@ -25,8 +26,9 @@ DERIVED_FACTOR_KEYS = frozenset(
         "bb_width",
     }
 )
-# 经确认可全市场计算、允许 with_pct 的 Local 派生因子。
-CROSS_SECTION_PCT_LOCAL_FACTORS = DERIVED_FACTOR_KEYS
+# 经确认可全市场计算、允许 with_pct 的 Local 因子。
+# 窗口 6 键仅在该日预热结果文件存在时由 service 放行。
+CROSS_SECTION_PCT_LOCAL_FACTORS = DERIVED_FACTOR_KEYS | WINDOW_FACTOR_KEYS
 ALIGN_FACTORS = frozenset({"ma_bull_align", "ma_bear_align"})
 MAX_PREV_SESSIONS = 2
 PREV_CALENDAR_LOOKBACK_DAYS = 16

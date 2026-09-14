@@ -38,7 +38,7 @@ PRODUCTION_TUSHARE_CATALOG = (
 EVENT_COUNT = len(load_event_factor_catalog())
 PRO_COUNT = len(load_pro_factor_catalog())
 MARKET_COUNT = len(load_market_factor_catalog())
-LOCAL_COUNT = 10
+LOCAL_COUNT = 16
 TUSHARE_COUNT = 232
 
 
@@ -84,7 +84,7 @@ def test_list_merges_count_316_to_340(tmp_path):
     assert payload["count"] == (
         TUSHARE_COUNT + LOCAL_COUNT + PRO_COUNT + EVENT_COUNT + MARKET_COUNT
     )
-    assert payload["count"] == 357
+    assert payload["count"] == 363
     assert payload["local_count"] == LOCAL_COUNT
     assert payload["pro_count"] == PRO_COUNT
     assert payload["event_count"] == EVENT_COUNT
