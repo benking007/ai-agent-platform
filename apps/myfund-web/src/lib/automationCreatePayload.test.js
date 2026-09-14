@@ -261,6 +261,41 @@ describe('prompt-mode payload matches the legacy wizard fields', () => {
 });
 
 describe('workflow-mode payload stores the graph in params.workflow', () => {
+  it('maps only entered structured output fields through the public payload builder', () => {
+    const graph = { nodes: [{ id: 'out', type: 'output', data: {
+      format: 'html', artifact_type: 'table', skeleton: ['  Overview  ', '', '  ', 'Details'],
+    } }], edges: [] };
+    const payload = buildAutomationCreatePayload({ editorMode: EDITOR_MODE_WORKFLOW, graph });
+    assert.deepEqual(payload.output_contract, { format: 'html', artifact_type: 'table', skeleton: ['Overview', 'Details'] });
+    assert.equal(Object.hasOwn(payload.output_contract, 'customized'), false);
+  });
+
+  it('omits empty chapters, style and template instead of inventing system defaults', () => {
+    for (const data of [{}, { skeleton: ['', '  '], style: '  ', template: '\n' }, { skeleton: 'bad', style: [], template: 1 }]) {
+      assert.deepEqual(outputContractFromGraph({ nodes: [{ type: 'output', data }] }), { format: 'markdown', artifact_type: 'report' });
+    }
+  });
+
+  it('accepts every allowed delivery and falls back for unknown values', () => {
+    for (const artifact_type of ['report', 'rule_output', 'structured', 'table', 'pdf', '__proto__']) {
+      const result = outputContractFromGraph({ nodes: [{ type: 'output', data: { artifact_type } }] });
+      assert.equal(result.artifact_type, ['pdf', '__proto__'].includes(artifact_type) ? 'report' : artifact_type);
+    }
+  });
+
+  it('passes style and Markdown template while keeping last-output selection', () => {
+    assert.deepEqual(outputContractFromGraph({ nodes: [
+      { type: 'output', data: { artifact_type: 'table', skeleton: ['Ignored'] } },
+      { type: 'output', data: { style: '  Plain language  ', template: '# Example\n  Indented\n' } },
+    ] }), { format: 'markdown', artifact_type: 'report', style: 'Plain language', template: '# Example\n  Indented\n' });
+  });
+
+  it('creates every legacy factory node without a title', () => {
+    for (const type of ['prompt', 'data_api', 'data_factor', 'output', 'notify']) {
+      assert.equal(Object.hasOwn(createWorkflowNode(type).data, 'title'), false);
+    }
+  });
+
   it('maps shared fields plus workflow-only keys', () => {
     const graph = workflowGraph();
     const payload = buildWorkflowModePayload(promptState({
@@ -374,6 +409,18 @@ describe('editor validation and mode switch isolation', () => {
 });
 
 describe('frozen autoEditor i18n keys', () => {
+  it('adds the 21 output and summary keys as nonempty Chinese/English pairs', () => {
+    const keys = ['outputDeliveryLabel', 'deliveryReport', 'deliveryRuleOutput', 'deliveryStructured', 'deliveryTable',
+      'formatLabel', 'outputConstraintLabel', 'outputConstraintHint', 'skeletonLabel', 'skeletonPlaceholder',
+      'skeletonAdd', 'skeletonRemove', 'skeletonMoveUp', 'skeletonMoveDown', 'styleLabel', 'stylePlaceholder',
+      'templateLabel', 'templatePlaceholder', 'advancedSection', 'nodeSummaryEmpty', 'summaryOutput'];
+    assert.equal(keys.length, 21);
+    for (const language of ['zh', 'en']) {
+      for (const key of keys) assert.ok(dictionaries[language][`autoEditor.${key}`]?.trim());
+      assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 98);
+    }
+  });
+
   it('adds every frozen key in both zh and en', () => {
     FROZEN_AUTO_EDITOR_KEYS.forEach((suffix) => {
       const key = `autoEditor.${suffix}`;

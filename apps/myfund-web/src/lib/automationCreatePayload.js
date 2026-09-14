@@ -2,6 +2,7 @@
 
 import { toSchedule } from './automationUtils.js';
 import { normalizeNotifyChannel } from './channelUtils.js';
+import { normalizeOutputData } from './workflowGraph.js';
 
 export const EDITOR_MODE_PROMPT = 'prompt';
 export const EDITOR_MODE_WORKFLOW = 'workflow';
@@ -89,12 +90,12 @@ export function cloneWorkflowGraph(graph) {
 }
 
 export function defaultNodeData(type) {
-  if (type === 'prompt') return { title: '', text: '' };
-  if (type === 'data_api') return { title: '', endpoint: '', endpointParams: '' };
-  if (type === 'data_factor') return { title: '', factorKey: '', window: '' };
-  if (type === 'output') return { title: '', format: 'markdown', contract: '' };
-  if (type === 'notify') return { title: '', channel: '', template: '' };
-  return { title: '' };
+  if (type === 'prompt') return { text: '' };
+  if (type === 'data_api') return { endpoint: '', endpointParams: '' };
+  if (type === 'data_factor') return { factorKey: '', window: '' };
+  if (type === 'output') return normalizeOutputData();
+  if (type === 'notify') return { channel: '', template: '' };
+  return {};
 }
 
 export function createWorkflowNode(type, index = 0) {
@@ -181,18 +182,15 @@ export function outputContractFromGraph(graph) {
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
   const output = [...nodes].reverse().find((node) => node?.type === 'output');
   if (!output) return undefined;
-  const formatRaw = String(output.data?.format || 'markdown').trim().toLowerCase();
-  const format = formatRaw === 'html' ? 'html' : 'markdown';
-  const rawContract = output.data?.contract;
-  const contract = typeof rawContract === 'string'
-    ? rawContract.trim()
-    : (rawContract && typeof rawContract === 'object' ? rawContract : '');
+  const data = normalizeOutputData(output.data);
   const result = {
-    format,
-    artifact_type: 'report',
+    format: data.format,
+    artifact_type: data.artifact_type,
   };
-  if (typeof contract === 'string' && contract) result.template = contract;
-  if (contract && typeof contract === 'object') result.template = contract;
+  const skeleton = data.skeleton.map((chapter) => chapter.trim()).filter(Boolean);
+  if (skeleton.length) result.skeleton = skeleton;
+  if (data.style.trim()) result.style = data.style.trim();
+  if (data.template.trim()) result.template = data.template;
   return result;
 }
 

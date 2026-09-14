@@ -1,5 +1,6 @@
 import dagre from '@dagrejs/dagre';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
+import { DATA_FACTORS } from '../data/dataFactors.js';
 
 export const NODE_TYPES = Object.freeze(['prompt', 'data_api', 'data_factor', 'output', 'notify']);
 export const PORT_TYPES = Object.freeze(['dataset', 'factor', 'text', 'report']);
@@ -14,6 +15,10 @@ const NODE_PORTS = Object.freeze({
 const EMPTY_PORTS = ports([], []);
 export const nodePorts = (type) => Object.hasOwn(NODE_PORTS, type) ? NODE_PORTS[type] : EMPTY_PORTS;
 const interfacesByKey = new Map(DATA_INTERFACES.map((item) => [item.key, item]));
+const factorsByKey = new Map(DATA_FACTORS.map((item) => [item.key, item]));
+export const OUTPUT_DELIVERY_KEYS = Object.freeze({
+  report: 'deliveryReport', rule_output: 'deliveryRuleOutput', structured: 'deliveryStructured', table: 'deliveryTable',
+});
 export const NODE_WIDTH = 224;
 export const NODE_HEIGHT = 104;
 export const WORKFLOW_DRAG_TYPE = 'application/x-myfund-workflow-node';
@@ -42,25 +47,64 @@ function jsonValue(value, seen = new Set(), depth = 0) {
   return result;
 }
 
+export function normalizeOutputData(input) {
+  const d = record(input) ? input : {};
+  const legacy = typeof d.contract === 'string' ? d.contract
+    : record(d.contract) ? JSON.stringify(jsonValue(d.contract), null, 2) : '';
+  const template = text(d.template);
+  // Preserve both fields in mixed legacy drafts; subsequent normalization is idempotent.
+  const migrated = legacy && legacy !== template ? [template, legacy].filter(Boolean).join('\n\n') : template;
+  return {
+    format: d.format === 'html' ? 'html' : 'markdown',
+    artifact_type: Object.hasOwn(OUTPUT_DELIVERY_KEYS, d.artifact_type) ? d.artifact_type : 'report',
+    skeleton: Array.isArray(d.skeleton) ? d.skeleton.filter((item) => typeof item === 'string') : [],
+    style: text(d.style),
+    template: migrated,
+  };
+}
+
+export function nodeSummary(type, data, t, lang = 'zh') {
+  const d = record(data) ? data : {};
+  const empty = t('autoEditor.nodeSummaryEmpty');
+  const catalogLabel = (item, prefix) => lang === 'en'
+    ? item?.labelEn || d[`${prefix}LabelEn`] || item?.labelZh || d[`${prefix}Label`]
+    : item?.labelZh || d[`${prefix}Label`];
+  switch (type) {
+    case 'prompt': {
+      const chars = Array.from(text(d.text).trim().replace(/\s+/g, ' '));
+      return chars.length ? `${chars.slice(0, 32).join('')}${chars.length > 32 ? '…' : ''}` : empty;
+    }
+    case 'data_api': return catalogLabel(interfacesByKey.get(d.apiKey), 'api') || empty;
+    case 'data_factor': return catalogLabel(factorsByKey.get(d.factorKey), 'factor') || empty;
+    case 'output': {
+      const output = normalizeOutputData(d);
+      return t('autoEditor.summaryOutput', {
+        delivery: t(`autoEditor.${OUTPUT_DELIVERY_KEYS[output.artifact_type]}`),
+        format: t(output.format === 'html' ? 'autoEditor.formatHtml' : 'autoEditor.formatMarkdown'),
+      });
+    }
+    case 'notify': return d.channel ? t(`settings.platform.${d.channel}`) : empty;
+    default: return empty;
+  }
+}
+
 function dataOf(type, input) {
   const d = record(input) ? input : {};
-  const base = { title: text(d.title) };
   switch (type) {
     case 'data_api': {
       const api = interfacesByKey.get(text(d.apiKey));
       const legacyEndpoint = text(d.legacyEndpoint) || (!api ? text(d.endpoint) : '');
-      return { ...base, apiKey: text(d.apiKey), apiLabel: api?.labelZh || text(d.apiLabel), apiLabelEn: api?.labelEn || text(d.apiLabelEn),
+      return { apiKey: text(d.apiKey), apiLabel: api?.labelZh || text(d.apiLabel), apiLabelEn: api?.labelEn || text(d.apiLabelEn),
         // Derived from the catalog only, for the existing task-prompt serializer.
         ...(api ? { endpoint: api.path } : {}),
         ...(legacyEndpoint ? { legacyEndpoint } : {}),
         params: record(d.params) ? jsonValue(d.params) : {} };
     }
-    case 'data_factor': return { ...base, factorKey: text(d.factorKey), factorLabel: text(d.factorLabel), factorLabelEn: text(d.factorLabelEn),
+    case 'data_factor': return { factorKey: text(d.factorKey), factorLabel: text(d.factorLabel), factorLabelEn: text(d.factorLabelEn),
       ...((Number.isSafeInteger(d.window) && d.window > 0) || (typeof d.window === 'string' && d.window.trim()) ? { window: d.window } : {}) };
-    case 'output': return { ...base, format: d.format === 'html' ? 'html' : 'markdown',
-      ...(typeof d.contract === 'string' || record(d.contract) ? { contract: jsonValue(d.contract) } : {}) };
-    case 'notify': return { ...base, channel: ['wechat', 'feishu', 'dingtalk', 'email', 'qq'].includes(d.channel) ? d.channel : '' };
-    default: return { ...base, text: text(d.text),
+    case 'output': return normalizeOutputData(d);
+    case 'notify': return { channel: ['wechat', 'feishu', 'dingtalk', 'email', 'qq'].includes(d.channel) ? d.channel : '' };
+    default: return { text: text(d.text),
       ...(typeof d.templateId === 'string' ? { templateId: d.templateId } : {}),
       ...(Array.isArray(d.variables) ? { variables: jsonValue(d.variables) } : {}) };
   }

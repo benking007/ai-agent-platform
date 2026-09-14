@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canConnect, createNode, deserializeGraph, layoutGraph, nodePorts, NODE_TYPES, PORT_TYPES, serializeGraph, validateGraph } from './workflowGraph.js';
+import { canConnect, createNode, deserializeGraph, layoutGraph, nodePorts, nodeSummary, normalizeOutputData, NODE_TYPES, PORT_TYPES, serializeGraph, validateGraph } from './workflowGraph.js';
+import { translate } from './i18n.js';
 import { factorWindows, matchesKeyword, searchKeywords } from './keywordSearch.js';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
@@ -13,13 +14,66 @@ test('all five factories have independent safe defaults and unique identities', 
   const nodes = NODE_TYPES.map((type) => createNode(type, { x: 10, y: 20 }));
   assert.equal(new Set(nodes.map((n) => n.id)).size, 5);
   assert.deepEqual(nodes.map((n) => n.type), [...NODE_TYPES]);
-  assert.ok(nodes.every((n) => n.data.title === '' && n.position.x === 10));
+  assert.ok(nodes.every((n) => !Object.hasOwn(n.data, 'title') && n.position.x === 10));
   assert.equal(nodes[0].data.text, '');
   assert.deepEqual(nodes[1].data.params, {});
   assert.equal(nodes[2].data.factorKey, '');
   assert.equal(nodes[3].data.format, 'markdown');
   assert.equal(nodes[4].data.channel, '');
   assert.equal(createNode('invalid').type, 'prompt');
+});
+
+test('legacy titles are removed from every node without mutating the input', () => {
+  const input = { nodes: NODE_TYPES.map((type) => node(type, type, { title: 'Old title' })) };
+  const result = deserializeGraph(input);
+  assert.ok(result.nodes.every((n) => !Object.hasOwn(n.data, 'title')));
+  assert.ok(input.nodes.every((n) => n.data.title === 'Old title'));
+  assert.deepEqual(deserializeGraph(serializeGraph(result)), result);
+});
+
+test('output defaults are empty and malformed structured fields are normalized', () => {
+  assert.deepEqual(createNode('output').data, {
+    artifact_type: 'report', format: 'markdown', skeleton: [], style: '', template: '',
+  });
+  assert.deepEqual(normalizeOutputData({ artifact_type: 'pdf', format: 'pdf', skeleton: [null, 'A', 2, ''], style: {}, template: [] }), {
+    artifact_type: 'report', format: 'markdown', skeleton: ['A', ''], style: '', template: '',
+  });
+});
+
+test('legacy contract migrates verbatim to template and stays migrated on reload', () => {
+  const contract = '  # Summary\n\nKeep the indentation.\n';
+  const graph = deserializeGraph({ nodes: [node('out', 'output', { contract })] });
+  assert.equal(graph.nodes[0].data.template, contract);
+  assert.equal(Object.hasOwn(graph.nodes[0].data, 'contract'), false);
+  assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
+});
+
+test('mixed template and legacy contract preserve both once; object contracts remain readable', () => {
+  const data = normalizeOutputData({ template: '# New', contract: '# Old' });
+  assert.equal(data.template, '# New\n\n# Old');
+  assert.deepEqual(normalizeOutputData(data), data);
+  assert.equal(normalizeOutputData({ template: '# Same', contract: '# Same' }).template, '# Same');
+  assert.deepEqual(JSON.parse(normalizeOutputData({ contract: { sections: ['A'] } }).template), { sections: ['A'] });
+});
+
+test('all structured output fields and user chapter ordering survive serialization', () => {
+  const data = { artifact_type: 'table', format: 'html', skeleton: ['B', '', 'A'], style: 'Plain', template: '# Example' };
+  const result = deserializeGraph(serializeGraph({ nodes: [node('out', 'output', data)] }));
+  assert.deepEqual(result.nodes[0].data, data);
+});
+
+test('node summaries show localized selections and never use old titles or raw keys', () => {
+  const t = (key, values) => translate(key, values, 'zh');
+  assert.equal(nodeSummary('data_api', { apiKey: DATA_INTERFACES[0].key, title: 'Old' }, t), DATA_INTERFACES[0].labelZh);
+  assert.equal(nodeSummary('data_factor', { factorKey: DATA_FACTORS[0].key }, t), DATA_FACTORS[0].labelZh);
+  assert.equal(nodeSummary('data_api', { apiKey: 'unknown', title: 'Old' }, t), t('autoEditor.nodeSummaryEmpty'));
+  assert.equal(nodeSummary('notify', { channel: 'feishu' }, t), t('settings.platform.feishu'));
+  assert.equal(nodeSummary('output', { artifact_type: 'table', format: 'html' }, t), '表格 · HTML');
+  assert.equal(nodeSummary('prompt', { text: 'a'.repeat(40), title: 'Old' }, t), `${'a'.repeat(32)}…`);
+  assert.equal(nodeSummary('prompt', { text: '  Short\ntext  ' }, t), 'Short text');
+  const en = (key, values) => translate(key, values, 'en');
+  assert.equal(nodeSummary('data_factor', { factorKey: DATA_FACTORS[0].key }, en, 'en'), DATA_FACTORS[0].labelEn);
+  assert.equal(nodeSummary('output', { artifact_type: 'table', format: 'html' }, en, 'en'), 'Table · HTML');
 });
 
 test('serialization round trips every node data shape without UI fields', () => {

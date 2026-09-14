@@ -159,6 +159,33 @@
 .keyword-picker-dropdown li[aria-selected='true'] { background: var(--primary-soft); outline: 1px solid var(--primary); outline-offset: -1px; }
 .keyword-picker-dropdown p { padding: 10px; }
 .workflow-designer-readonly code { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-sub); }
+.workflow-designer-node > .workflow-node-summary { min-width: 0; line-height: 1.5; }
+.workflow-output-constraints { font-size: 12px; }
+.workflow-output-constraints legend { font-weight: 600; }
+.workflow-designer-field select { cursor: pointer; color-scheme: inherit; }
+.workflow-skeleton { display: grid; gap: 8px; min-width: 0; }
+.workflow-skeleton-list { display: grid; gap: 10px; list-style: none; padding: 0; margin: 0; min-width: 0; }
+.workflow-skeleton-list li { display: grid; gap: 6px; min-width: 0; }
+.workflow-skeleton-chapter { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.workflow-skeleton-chapter > span { flex-shrink: 0; color: var(--text-sub); }
+.workflow-skeleton-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.workflow-skeleton-actions button, .workflow-skeleton-add {
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--input-bg);
+  color: var(--text-main);
+  font: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.workflow-skeleton-actions button:disabled { color: var(--text-muted); cursor: default; }
+.workflow-skeleton-actions button:enabled:hover, .workflow-skeleton-add:hover { background: var(--primary-soft); }
+.workflow-output-advanced { min-width: 0; margin-top: 12px; border-top: 1px solid var(--border); }
+.workflow-output-advanced summary { padding: 10px 0; color: var(--text-main); font-weight: 600; cursor: pointer; }
+.workflow-output-advanced .workflow-designer-field:last-child { margin-bottom: 0; }
 .workflow-designer-canvas .workflow-port-dataset { background: var(--success); }
 .workflow-designer-canvas .workflow-port-factor { background: var(--gold); }
 .workflow-designer-canvas .workflow-port-text { background: var(--primary); }

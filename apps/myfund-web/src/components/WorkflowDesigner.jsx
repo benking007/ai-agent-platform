@@ -1,15 +1,16 @@
 import { useMemo, useRef, useState } from 'react';
 import { Background, Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import { useTranslation } from '../lib/i18n.js';
-import { canConnect, createNode, deserializeGraph, nodePorts, NODE_HEIGHT, NODE_LABEL_KEYS, NODE_TYPES, NODE_WIDTH, validateGraph, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
+import { canConnect, createNode, deserializeGraph, nodePorts, nodeSummary, NODE_HEIGHT, NODE_LABEL_KEYS, NODE_TYPES, NODE_WIDTH, validateGraph, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
 import WorkflowPalette, { NODE_ICONS } from './WorkflowPalette.jsx';
 import WorkflowNodeInspector from './WorkflowNodeInspector.jsx';
 import '@xyflow/react/dist/style.css';
 import '../styles/workflow-designer.css';
 
 function DesignerNode({ data, type, selected }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const label = t(`autoEditor.${NODE_LABEL_KEYS[type]}`);
+  const summary = nodeSummary(type, data, t, language);
   const renderPorts = (direction, types) => types.map((port, index) => {
     const portLabel = t(`autoEditor.port${port[0].toUpperCase()}${port.slice(1)}`);
     const title = `${t(direction === 'target' ? 'autoEditor.portInput' : 'autoEditor.portOutput')}: ${portLabel}`;
@@ -23,9 +24,8 @@ function DesignerNode({ data, type, selected }) {
   return <div className={`workflow-designer-node${selected ? ' is-selected' : ''}`}>
     {renderPorts('target', nodePorts(type).inputs)}
     {data.legacyInputs?.map((id) => <Handle key={id} id={id} type="target" position={Position.Left} isConnectable={false} className="workflow-port-legacy" />)}
-    <small><span aria-hidden="true">{NODE_ICONS[type]}</span> {label}</small>
-    <strong>{data.title || label}</strong>
-    <span>{data.text || data.apiLabel || data.apiKey || data.legacyEndpoint || data.factorLabel || data.factorKey || data.format || data.channel || t('autoEditor.canvasHint')}</span>
+    <strong><span aria-hidden="true">{NODE_ICONS[type]}</span> {label}</strong>
+    <span className="workflow-node-summary" title={summary}>{summary}</span>
     {renderPorts('source', nodePorts(type).outputs)}
     {data.legacyOutputs?.map((id) => <Handle key={id} id={id} type="source" position={Position.Right} isConnectable={false} className="workflow-port-legacy" />)}
   </div>;
@@ -128,7 +128,7 @@ export function WorkflowDesigner({ value, onChange }) {
       {linkRejected && <p className="workflow-designer-error" role="alert">{t('autoEditor.linkInvalid')}</p>}
       {issues.length > 0 && <ul className="workflow-designer-issues" aria-live="polite">
         {issues.map((issue) => <li key={`${issue.code}-${issue.edgeId || issue.nodeId || ''}`} role={issue.code === 'port_incompatible' ? 'alert' : undefined}>
-          {issue.nodeId && <strong>{graph.nodes.find((n) => n.id === issue.nodeId)?.data.title || t(`autoEditor.${NODE_LABEL_KEYS[graph.nodes.find((n) => n.id === issue.nodeId)?.type]}`)}: </strong>}
+          {issue.nodeId && <strong>{t(`autoEditor.${NODE_LABEL_KEYS[graph.nodes.find((n) => n.id === issue.nodeId)?.type]}`)}: </strong>}
           {issue.code === 'prompt_empty' ? `${t('autoEditor.fieldText')}: ${t('common.noData')}` : t(issue.messageKey)}
         </li>)}
       </ul>}
