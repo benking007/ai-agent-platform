@@ -102,6 +102,7 @@ from .agent_runtime_context import (  # noqa: F401
     SYSTEM_CHAR_BUDGET,
     TOOL_ARGS_CHAR_LIMIT,
     TOOL_PREVIEW_CHARS,
+    compress_consumed_tool_results,
     _apply_budget_caps,
     _build_compress_summary,
     _clip_history_content,
@@ -2839,7 +2840,7 @@ async def run_agent(
                     "tool_calls": openai_calls,
                     **(
                         {"reasoning_content": resp["reasoning_content"]}
-                        if "reasoning_content" in resp
+                        if "reasoning_content" in resp and mode != "workflow"
                         else {}
                     ),
                 }
@@ -3207,6 +3208,8 @@ async def run_agent(
                         "content": message_result,
                     }
                 )
+                if mode == "workflow":
+                    compress_consumed_tool_results(messages)
             if _bounded_child_runtime(role_key, context):
                 completed_tool_rounds += 1
                 _record_child_checkpoint(

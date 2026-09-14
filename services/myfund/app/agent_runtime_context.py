@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from . import config
+from .agent_summary import _tool_result_failed
 from .facade_compat import resolve_facade_dependency
 
 logger = logging.getLogger(f"{__package__}.agent_runtime")
@@ -40,6 +41,11 @@ TOOL_ARGS_CHAR_LIMIT = 80
 COMPRESS_SUMMARY_PREFIX = "[上下文压缩]"
 COMPRESS_SUMMARY_NOTE = "[上下文压缩] 已压缩 {n} 轮工具调用（{m} 次）："
 RESTORED_ASSISTANT_PREFIX = "[历史助手回复（非 thinking 协议轮）]"
+CONSUMED_TOOL_KEEP_PAIRS = 6
+CONSUMED_TOOL_PREVIEW_CHARS = 200
+_ARCHIVED_TOOL_PREFIX = "〔工具 "
+_ARCHIVED_TOOL_MARK = "已归档"
+_CONSUMED_FAILURE_HINTS = ("抓取失败", "失败", "错误")
 
 
 def _normalize_tool_params(args: Any) -> str:
@@ -357,6 +363,62 @@ def _oldest_tool_pair(
     if protect_latest:
         return None
     return pairs[0]
+
+
+def _is_archived_tool_result(content: str) -> bool:
+    return content.startswith(_ARCHIVED_TOOL_PREFIX) and _ARCHIVED_TOOL_MARK in content
+
+
+def _consumed_tool_name(assistant: dict[str, Any], tool_call_id: str) -> str:
+    for call in assistant.get("tool_calls") or []:
+        if not isinstance(call, dict):
+            continue
+        if str(call.get("id") or "") != tool_call_id:
+            continue
+        function = call.get("function")
+        if isinstance(function, dict):
+            return str(function.get("name") or "tool")
+        return "tool"
+    return "tool"
+
+
+def _should_keep_consumed_tool_result(content: str) -> bool:
+    if _is_archived_tool_result(content):
+        return True
+    if any(hint in content for hint in _CONSUMED_FAILURE_HINTS):
+        return True
+    return bool(_tool_result_failed(content))
+
+
+def compress_consumed_tool_results(
+    messages: list[dict[str, Any]], keep_pairs: int = CONSUMED_TOOL_KEEP_PAIRS
+) -> None:
+    """就地压缩已消费的旧工具结果；不删消息、不动 assistant。
+
+    仅缩短超出最近 ``keep_pairs`` 对的成功 tool content。失败/错误结果与
+    已归档标记保持幂等跳过。零 LLM 成本。
+    """
+    pairs = _iter_tool_pairs(messages)
+    stale = pairs if keep_pairs <= 0 else pairs[:-keep_pairs]
+    if not stale:
+        return
+    for start, end in stale:
+        assistant = messages[start]
+        for index in range(start + 1, end):
+            msg = messages[index]
+            if msg.get("role") != "tool":
+                continue
+            content = "" if msg.get("content") is None else str(msg.get("content"))
+            if _should_keep_consumed_tool_result(content):
+                continue
+            name = _consumed_tool_name(assistant, str(msg.get("tool_call_id") or ""))
+            messages[index] = {
+                **msg,
+                "content": (
+                    f"{_ARCHIVED_TOOL_PREFIX}{name} 结果已归档："
+                    f"{content[:CONSUMED_TOOL_PREVIEW_CHARS]}〕"
+                ),
+            }
 
 
 def _shrink_pair_tool_content(

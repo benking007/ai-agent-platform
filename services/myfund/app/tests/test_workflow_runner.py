@@ -582,6 +582,16 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertEqual(self.calls[1][1]["max_tokens"], 8_192)
         self.assertEqual(self.calls[0][1]["max_iter"], 8)
 
+    def test_workflow_context_injects_automation_config(self):
+        self.assert_completed(self.create(), "markdown")
+        self.assertGreaterEqual(len(self.calls), 1)
+        config = self.calls[0][2].get("_automation_config")
+        self.assertIsInstance(config, dict)
+        self.assertEqual(config["compress_threshold_chars"], 30_000)
+        self.assertEqual(config["context_hard_limit_chars"], 400_000)
+        self.assertEqual(config["context_output_reserve_chars"], 64_000)
+        self.assertEqual(config["context_input_budget_chars"], 336_000)
+
     def test_one_off_completion_uses_existing_storage_status(self):
         task = self.create(plan_type="once", completion_policy="success_only")
         self.assert_completed(task, "markdown", "schedule")
@@ -616,6 +626,15 @@ class WorkflowIntegrationTests(unittest.TestCase):
         # Keep the large fixture inline so round eight exercises the request gate.
         self.patch("app.agent_runtime.COMPRESS_CHAR_LIMIT", new=1_000_000)
         self.patch("app.agent_runtime.CONTEXT_INPUT_LIMIT", new=1_000_000)
+        # 本用例验证大工具上下文仍能穿过 request gate；阈值/就地归档由专项测试覆盖。
+        self.patch(
+            "app.agent_runtime._automation_context_limits",
+            return_value=(1_000_000, 1_000_000),
+        )
+        self.patch(
+            "app.agent_runtime.compress_consumed_tool_results",
+            side_effect=lambda _messages, keep_pairs=6: None,
+        )
         handler = self.patch(
             "app.agent_runtime._run_handler", return_value=("行情数据。" * 1000, None)
         )

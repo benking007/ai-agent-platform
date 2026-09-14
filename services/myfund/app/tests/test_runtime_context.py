@@ -31,6 +31,7 @@ from app.agent_runtime import (  # noqa: E402
     _automation_context_limits,
     _manage_context,
     _messages_chars,
+    compress_consumed_tool_results,
     run_agent,
 )
 
@@ -162,6 +163,7 @@ class TestContextExtractionCompatibility(unittest.IsolatedAsyncioTestCase):
             "_compact_series_json",
             "_COMPRESS_HEADER_RE",
             "_compress_pair_at",
+            "compress_consumed_tool_results",
             "_drop_first_orphan_tool",
             "_drop_orphan_tools",
             "_format_tool_args_short",
@@ -308,6 +310,74 @@ class TestContextConstants(unittest.TestCase):
         )
         self.assertEqual(compress, 80_000)
         self.assertEqual(hard, 300_000)
+
+    def test_workflow_snapshot_returns_tight_limits(self):
+        compress, hard = _automation_context_limits(
+            {
+                "_automation_config": {
+                    "compress_threshold_chars": 30_000,
+                    "context_hard_limit_chars": 400_000,
+                    "context_output_reserve_chars": 64_000,
+                    "context_input_budget_chars": 336_000,
+                }
+            }
+        )
+        self.assertEqual(compress, 30_000)
+        self.assertEqual(hard, 336_000)
+
+
+class TestCompressConsumedToolResults(unittest.TestCase):
+    def test_archives_old_pairs_keeps_failures_and_is_idempotent(self):
+        messages = _base_messages()
+        _append_pair(
+            messages,
+            "c0",
+            "old_fail",
+            {},
+            "工具执行失败：timeout",
+        )
+        _append_pair(
+            messages,
+            "c1",
+            "old_ok",
+            {},
+            "OK-RESULT-1-" + ("X" * 300),
+        )
+        _append_pair(
+            messages,
+            "c_err",
+            "old_error",
+            {},
+            "上游返回错误码 500",
+        )
+        for index in range(6):
+            _append_pair(
+                messages,
+                f"keep{index}",
+                f"keep_tool_{index}",
+                {},
+                f"KEEP-{index}-" + ("Y" * 80),
+            )
+        compress_consumed_tool_results(messages, keep_pairs=6)
+        tools = [msg for msg in messages if msg.get("role") == "tool"]
+        self.assertEqual(tools[0]["content"], "工具执行失败：timeout")
+        self.assertEqual(tools[0]["tool_call_id"], "c0")
+        archived = tools[1]["content"]
+        self.assertTrue(archived.startswith("〔工具 old_ok 结果已归档："))
+        self.assertIn("OK-RESULT-1-", archived)
+        self.assertEqual(tools[1]["tool_call_id"], "c1")
+        self.assertEqual(tools[2]["content"], "上游返回错误码 500")
+        self.assertTrue(tools[3]["content"].startswith("KEEP-0-"))
+        self.assertTrue(tools[-1]["content"].startswith("KEEP-5-"))
+        assistants = [
+            msg
+            for msg in messages
+            if msg.get("role") == "assistant" and msg.get("tool_calls")
+        ]
+        self.assertEqual(len(assistants), 9)
+        snapshot = copy.deepcopy(messages)
+        compress_consumed_tool_results(messages, keep_pairs=6)
+        self.assertEqual(messages, snapshot)
 
 
 class TestManageContextDirect(unittest.TestCase):
@@ -636,6 +706,62 @@ class TestManageContextInRunAgent(unittest.IsolatedAsyncioTestCase):
                 for summary in _summaries(messages)
             )
         )
+
+    async def test_workflow_mode_omits_reasoning_content(self):
+        queue = [
+            _tool_resp("agim_now", "{}", "r1", "c1"),
+            _answer_resp("分析完成。"),
+        ]
+
+        async def handler(*_args, **_kwargs):
+            return "tool-ok", "🕐"
+
+        result, captured = await self._run(
+            queue,
+            handler,
+            role="executor",
+            mode="workflow",
+            tools_allowlist=["agim_now"],
+            max_iter=3,
+        )
+        self.assertIsNone(result.error)
+        self.assertGreaterEqual(len(captured), 2)
+        assistants = [
+            message
+            for message in captured[1]
+            if message.get("role") == "assistant"
+        ]
+        self.assertTrue(assistants)
+        for message in assistants:
+            self.assertNotIn("reasoning_content", message)
+
+    async def test_invest_and_default_keep_reasoning_content(self):
+        async def handler(*_args, **_kwargs):
+            return "tool-ok", "🕐"
+
+        for kwargs in ({"role": "invest"}, {"role": "executor"}):
+            with self.subTest(**kwargs):
+                queue = [
+                    _tool_resp("agim_now", "{}", "r1", "c1"),
+                    _answer_resp("分析完成。"),
+                ]
+                result, captured = await self._run(
+                    queue,
+                    handler,
+                    tools_allowlist=["agim_now"],
+                    max_iter=3,
+                    **kwargs,
+                )
+                self.assertIsNone(result.error)
+                self.assertGreaterEqual(len(captured), 2)
+                assistants = [
+                    message
+                    for message in captured[1]
+                    if message.get("role") == "assistant"
+                ]
+                self.assertTrue(assistants)
+                for message in assistants:
+                    self.assertIn("reasoning_content", message)
 
 
 if __name__ == "__main__":

@@ -376,6 +376,12 @@ def run_workflow_task(
             "_hard_deadline_monotonic": time.monotonic()
             + settings.workflow_wall_timeout_sec,
             "_tool_timeout_sec": 120.0,
+            "_automation_config": {
+                "compress_threshold_chars": 30_000,
+                "context_hard_limit_chars": 400_000,
+                "context_output_reserve_chars": 64_000,
+                "context_input_budget_chars": 336_000,
+            },
         }
         stage = "render"
         content, warning, usage, tool_names, llm_round_ms = render_workflow_report(
