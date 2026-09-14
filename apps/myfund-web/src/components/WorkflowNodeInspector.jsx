@@ -5,6 +5,7 @@ import KeywordPicker from './KeywordPicker.jsx';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
 import { factorWindows } from '../lib/keywordSearch.js';
+import { isScreenSpecFactor, screenFactorOps } from '../lib/workflowGraph.js';
 import '../styles/workflow-designer.css';
 
 function ParamsField({ value, onChange, label }) {
@@ -39,8 +40,23 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
   const choose = (prefix, item) => {
     const data = { ...node.data, [`${prefix}Key`]: item?.key || '', [`${prefix}Label`]: item?.label || '', [`${prefix}LabelEn`]: item?.labelEn || '' };
     if (prefix === 'api') { delete data.legacyEndpoint; delete data.endpoint; }
-    if (prefix === 'factor') delete data.window;
+    if (prefix === 'factor') { delete data.window; delete data.condition; }
     onChange?.({ ...node, data });
+  };
+  const patchCondition = (part, nextValue) => {
+    const current = node.data.condition && typeof node.data.condition === 'object' ? { ...node.data.condition } : {};
+    if (nextValue === undefined || nextValue === '') delete current[part];
+    else current[part] = nextValue;
+    const data = { ...node.data };
+    if (current.op || current.value != null) data.condition = current;
+    else delete data.condition;
+    onChange?.({ ...node, data });
+  };
+  const screenFactor = isScreenSpecFactor(factor);
+  const conditionOps = screenFactorOps(factor);
+  const opI18n = {
+    gt: 'opGt', gte: 'opGte', lt: 'opLt', lte: 'opLte',
+    eq: 'opEq', ne: 'opNe', crosses_above: 'opCrossesAbove', crosses_below: 'opCrossesBelow',
   };
   const field = (key, label, multiline = false, placeholder) => {
     const value = node.data[key] ?? '';
@@ -82,6 +98,23 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
               if (!value || (Number.isSafeInteger(Number(value)) && Number(value) > 0)) patch('window', value ? Number(value) : undefined);
             }} />}
         </label>
+        {screenFactor && <>
+          <label className="workflow-designer-field"><span>{t('workflowNode.fieldCondition')}</span>
+            <select aria-label={t('workflowNode.fieldConditionOp')} value={node.data.condition?.op ?? ''}
+              onChange={(event) => patchCondition('op', event.target.value || undefined)}>
+              <option value="">—</option>
+              {conditionOps.map((op) => <option key={op} value={op}>{t(`workflowNode.${opI18n[op] || op}`)}</option>)}
+            </select>
+          </label>
+          <label className="workflow-designer-field"><span>{t('workflowNode.fieldConditionValue')}</span>
+            <input type="number" aria-label={t('workflowNode.fieldConditionValue')}
+              value={node.data.condition?.value ?? ''}
+              onChange={(event) => {
+                const value = event.target.value;
+                patchCondition('value', value === '' ? undefined : Number(value));
+              }} />
+          </label>
+        </>}
         <label className="workflow-designer-field"><span>{t('workflowNode.fieldSymbol')}</span>
           <input type="text" aria-label={t('workflowNode.fieldSymbol')}
             placeholder={t('workflowNode.fieldSymbolPlaceholder')}

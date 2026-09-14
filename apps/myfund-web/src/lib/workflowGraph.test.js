@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canConnect, createNode, deserializeGraph, layoutGraph, nodePorts, nodeSummary, normalizeOutputData, NODE_TYPES, PORT_TYPES, serializeGraph, validateGraph } from './workflowGraph.js';
-import { translate } from './i18n.js';
+import { canConnect, createNode, deserializeGraph, isScreenSpecFactor, layoutGraph, nodePorts, nodeSummary, normalizeFactorCondition, normalizeOutputData, NODE_TYPES, PORT_TYPES, screenFactorOps, serializeGraph, validateGraph } from './workflowGraph.js';
+import { dictionaries, translate } from './i18n.js';
 import { factorWindows, matchesKeyword, searchKeywords } from './keywordSearch.js';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
@@ -281,6 +281,41 @@ test('factor window choices split catalog alternatives and preserve numeric lega
   assert.deepEqual(factorWindows({ window: [5, 10, 5] }), ['5', '10']);
   assert.deepEqual(factorWindows({}), []);
   assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { window: 14 })] }).nodes[0].data.window, 14);
+});
+
+test('data_factor condition is normalized and invalid payloads are dropped', () => {
+  const graph = deserializeGraph({
+    nodes: [node('a', 'data_factor', { factorKey: 'volume_ratio', condition: { op: 'gt', value: '2.5', sort: 'desc' } })],
+  });
+  assert.deepEqual(graph.nodes[0].data.condition, { op: 'gt', value: 2.5, sort: 'desc' });
+  assert.deepEqual(deserializeGraph(serializeGraph(graph)).nodes[0].data.condition, { op: 'gt', value: 2.5, sort: 'desc' });
+  assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { condition: { op: 'gt' } })] }).nodes[0].data.condition, undefined);
+  assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { condition: { op: 'between', value: 1 } })] }).nodes[0].data.condition, undefined);
+  assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { condition: { op: 'gt', value: 'x' } })] }).nodes[0].data.condition, undefined);
+  assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { condition: 'gt' })] }).nodes[0].data.condition, undefined);
+  assert.deepEqual(normalizeFactorCondition({ op: 'lte', value: 0 }), { op: 'lte', value: 0 });
+});
+
+test('workflowNode condition i18n keys stay paired', () => {
+  const keys = Object.keys(dictionaries.zh).filter((key) => key.startsWith('workflowNode.'));
+  assert.ok(keys.includes('workflowNode.fieldCondition'));
+  keys.forEach((key) => {
+    assert.equal(typeof dictionaries.en[key], 'string', key);
+    assert.ok(dictionaries.zh[key].trim(), key);
+    assert.ok(dictionaries.en[key].trim(), key);
+  });
+});
+
+test('screen_spec factors expose ops metadata and hide condition for insight fields', () => {
+  const volume = DATA_FACTORS.find((item) => item.key === 'volume_ratio' && String(item.source || '').startsWith('screen_spec/'));
+  const rsi = DATA_FACTORS.find((item) => item.key === 'rsi');
+  assert.ok(volume);
+  assert.equal(isScreenSpecFactor(volume), true);
+  assert.equal(isScreenSpecFactor(rsi), false);
+  assert.ok(screenFactorOps(volume).includes('gt'));
+  assert.ok(!screenFactorOps(volume).includes('between'));
+  assert.ok(Array.isArray(volume.ops) && volume.ops.includes('gt'));
+  assert.ok(Array.isArray(volume.units) && volume.units.includes('ratio'));
 });
 
 test('data_factor symbol is trimmed and round-tripped as a raw string', () => {

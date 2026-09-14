@@ -26,6 +26,40 @@ export const NODE_LABEL_KEYS = Object.freeze({
 
 const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v, fallback = '') => typeof v === 'string' ? v : fallback;
+export const SCREEN_CONDITION_OPS = Object.freeze([
+  'gt', 'gte', 'lt', 'lte', 'eq', 'ne', 'crosses_above', 'crosses_below',
+]);
+const SCREEN_OP_SET = new Set(SCREEN_CONDITION_OPS);
+
+export function isScreenSpecFactor(factor) {
+  return typeof factor?.source === 'string' && factor.source.startsWith('screen_spec/');
+}
+
+export function screenFactorOps(factor) {
+  const listed = Array.isArray(factor?.ops) ? factor.ops : SCREEN_CONDITION_OPS;
+  return listed.filter((op) => SCREEN_OP_SET.has(op));
+}
+
+export function normalizeFactorCondition(raw) {
+  if (!record(raw)) return undefined;
+  const op = text(raw.op).trim();
+  if (!SCREEN_OP_SET.has(op)) return undefined;
+  let value = raw.value;
+  if (typeof value === 'string' && value.trim()) {
+    const number = Number(value.trim());
+    if (!Number.isFinite(number)) return undefined;
+    value = number;
+  } else if (typeof value === 'number' && Number.isFinite(value)) {
+    // keep numeric threshold, including 0
+  } else if (typeof value === 'boolean') {
+    // boolean predicates such as is_multi_ma_bullish
+  } else {
+    return undefined;
+  }
+  const condition = { op, value };
+  if (raw.sort === 'asc' || raw.sort === 'desc') condition.sort = raw.sort;
+  return condition;
+}
 const coordinate = (v) => typeof v === 'number' && Number.isFinite(v) ? v : 0;
 const typeOf = (v) => NODE_TYPES.includes(v) ? v : 'prompt';
 const positionOf = (v) => ({ x: coordinate(v?.x), y: coordinate(v?.y) });
@@ -101,9 +135,11 @@ function dataOf(type, input) {
     }
     case 'data_factor': {
       const symbol = text(d.symbol).trim();
+      const condition = normalizeFactorCondition(d.condition);
       return { factorKey: text(d.factorKey), factorLabel: text(d.factorLabel), factorLabelEn: text(d.factorLabelEn),
         ...((Number.isSafeInteger(d.window) && d.window > 0) || (typeof d.window === 'string' && d.window.trim()) ? { window: d.window } : {}),
-        ...(symbol ? { symbol } : {}) };
+        ...(symbol ? { symbol } : {}),
+        ...(condition ? { condition } : {}) };
     }
     case 'output': return normalizeOutputData(d);
     case 'notify': return { channel: ['wechat', 'feishu', 'dingtalk', 'email', 'qq'].includes(d.channel) ? d.channel : '' };

@@ -25,6 +25,8 @@ from app.workflow_runner import (
     _FACTOR_ALL_FAILED,
     _FACTOR_MATERIAL_PREFIX,
     _FACTOR_SYSTEM_EXTRA,
+    _SCREEN_EXECUTE_PATH,
+    _is_screen_factor,
     parse_workflow,
     validate_workflow_report,
 )
@@ -53,6 +55,7 @@ def factor_graph(
     window=14,
     symbol=None,
     label="RSI",
+    condition=None,
     extra_factors=None,
 ):
     data = {"factorKey": factor_key, "factorLabel": label}
@@ -60,6 +63,8 @@ def factor_graph(
         data["window"] = window
     if symbol is not None:
         data["symbol"] = symbol
+    if condition is not None:
+        data["condition"] = condition
     nodes = [
         {"id": "f", "type": "data_factor", "data": data},
         {"id": "p", "type": "prompt", "data": {"text": text}},
@@ -76,7 +81,9 @@ def factor_graph(
     for index, item in enumerate(extra_factors or []):
         node_id = f"f{index + 2}"
         nodes.insert(index + 1, {"id": node_id, "type": "data_factor", "data": item})
-        edges.insert(index + 1, {"id": f"ef{index + 2}", "source": node_id, "target": "p"})
+        edges.insert(
+            index + 1, {"id": f"ef{index + 2}", "source": node_id, "target": "p"}
+        )
     return {"version": 1, "mode": "workflow", "nodes": nodes, "edges": edges}
 
 
@@ -134,6 +141,52 @@ class GraphTests(unittest.TestCase):
                     "window": "quarterly",
                 },
             ],
+        )
+
+    def test_screen_condition_parse_and_routing(self):
+        value = factor_graph(
+            factor_key="volume_ratio",
+            label="量比",
+            window="5d",
+            condition={"op": "gt", "value": "2"},
+        )
+        _, _, factors = parse_workflow({"params": {"workflow": value}})
+        self.assertEqual(
+            factors,
+            [
+                {
+                    "factorKey": "volume_ratio",
+                    "label": "量比",
+                    "window": "5d",
+                    "condition": {"op": "gt", "value": 2},
+                }
+            ],
+        )
+        self.assertTrue(_is_screen_factor(factors[0]))
+        self.assertFalse(_is_screen_factor({"factorKey": "rsi", "label": "RSI"}))
+        self.assertFalse(
+            _is_screen_factor({"factorKey": "volume_ratio", "label": "量比"})
+        )
+        self.assertTrue(
+            _is_screen_factor(
+                {"factorKey": "rsi", "condition": {"op": "lt", "value": 30}}
+            )
+        )
+        self.assertFalse(
+            _is_screen_factor(
+                {
+                    "factorKey": "earnings_to_price",
+                    "condition": {"op": "gt", "value": 1},
+                }
+            )
+        )
+        self.assertFalse(
+            _is_screen_factor(
+                {
+                    "factorKey": "volume_ratio",
+                    "condition": {"op": "crosses_above", "value": 1},
+                }
+            )
         )
 
     def test_data_factor_must_reach_prompt(self):
@@ -518,7 +571,8 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 self.assertEqual(self.agent.call_count, 2)
 
     def test_html_writer_invalid_draft_repair_succeeds_when_budget_spent(self):
-        # 修复轮不占 writer 剩余预算：writer 预算耗尽 + 首稿不合格，修复稿合格 → completed。
+        # 修复轮不占 writer 剩余预算：
+        # writer 预算耗尽 + 首稿不合格，修复稿合格 → completed。
         html = "<html><body><h1>市场结论</h1><p>市场温和上涨。</p></body></html>"
         self.agent.side_effect = [
             AgentResult(
@@ -552,7 +606,10 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 ),
                 "修复失败",
             ),
-            (AgentResult(answer="", finish_reason="stop"), "修复轮未产出有效文档（stop）"),
+            (
+                AgentResult(answer="", finish_reason="stop"),
+                "修复轮未产出有效文档（stop）",
+            ),
         ):
             with self.subTest(error=error):
                 self.agent.reset_mock()
@@ -845,6 +902,174 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn("因子材料未能取得", writer_prompt)
         self.assertIn("因子 RSI 取数失败：未能确定标的代码", writer_prompt)
 
+    def _screen_payload(self, matched=34, results=None):
+        return {
+            "coverage": {"scanned": 5570, "matched": matched},
+            "results": results
+            if results is not None
+            else [
+                {
+                    "symbol": "600609.SH",
+                    "name": "金杯汽车",
+                    "score": 1.0,
+                    "evidence": {
+                        "close_vs_high": 1.02,
+                        "volume_ratio": 6.54,
+                        "amplitude_5d": 5.67,
+                    },
+                }
+            ],
+        }
+
+    def test_screen_factor_material_injected(self):
+        insight = self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(side_effect=AssertionError("insight should not run")),
+        )
+        screen = self.patch(
+            "app.workflow_runner._fin_post_json",
+            new=AsyncMock(return_value=self._screen_payload()),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="筛选全市场放量股并给出结论",
+                        factor_key="volume_ratio",
+                        label="量比",
+                        window="5d",
+                        condition={"op": "gt", "value": 2},
+                    )
+                }
+            ),
+            "markdown",
+        )
+        insight.assert_not_called()
+        screen.assert_called_once()
+        self.assertEqual(screen.call_args.args[0], _SCREEN_EXECUTE_PATH)
+        body = screen.call_args.args[1]
+        self.assertEqual(body["logic"], "AND")
+        self.assertEqual(body["limit"], 100)
+        self.assertEqual(
+            body["sort"], {"field_id": "volume_ratio", "direction": "desc"}
+        )
+        self.assertEqual(body["predicates"][0]["field_id"], "volume_ratio")
+        self.assertEqual(body["predicates"][0]["op"], "gt")
+        self.assertEqual(body["predicates"][0]["window"], "5d")
+        self.assertEqual(body["predicates"][0]["unit"], "ratio")
+        self.assertEqual(body["predicates"][0]["value"], 2)
+        writer_prompt = self.calls[0][0]
+        self.assertTrue(writer_prompt.startswith(_FACTOR_MATERIAL_PREFIX))
+        self.assertIn("全市场筛选（volume_ratio>2）", writer_prompt)
+        self.assertIn("扫描 5570 只，匹配 34 只", writer_prompt)
+        self.assertIn("600609.SH 金杯汽车", writer_prompt)
+        self.assertIn("volume_ratio 6.54", writer_prompt)
+        self.assertIn("close_vs_high 1.02", writer_prompt)
+        self.assertIn("amplitude_5d 5.67%", writer_prompt)
+        self.assertIn(_FACTOR_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+
+    def test_screen_http_failure_degrades_without_blocking(self):
+        self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(side_effect=AssertionError("insight should not run")),
+        )
+        self.patch(
+            "app.workflow_runner._fin_post_json",
+            new=AsyncMock(side_effect=TimeoutError("slow")),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="筛选全市场放量股并给出结论",
+                        factor_key="volume_ratio",
+                        label="量比",
+                        window="5d",
+                        condition={"op": "gt", "value": 2},
+                    )
+                }
+            ),
+            "markdown",
+        )
+        writer_prompt = self.calls[0][0]
+        self.assertIn(_FACTOR_ALL_FAILED, writer_prompt)
+        self.assertIn("全市场筛选失败：超时", writer_prompt)
+        self.assertTrue(writer_prompt.startswith(_FACTOR_MATERIAL_PREFIX))
+        self.assertIn(_FACTOR_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+
+    def test_screen_no_hit_does_not_block(self):
+        self.patch(
+            "app.workflow_runner._fin_post_json",
+            new=AsyncMock(return_value=self._screen_payload(matched=0, results=[])),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="筛选全市场放量股并给出结论",
+                        factor_key="volume_ratio",
+                        label="量比",
+                        window="5d",
+                        condition={"op": "gt", "value": 2},
+                    )
+                }
+            ),
+            "markdown",
+        )
+        writer_prompt = self.calls[0][0]
+        self.assertIn("扫描 5570 只，匹配 0 只。无命中", writer_prompt)
+        self.assertNotIn(_FACTOR_ALL_FAILED, writer_prompt)
+        self.assertTrue(writer_prompt.startswith(_FACTOR_MATERIAL_PREFIX))
+
+    def test_mixed_screen_and_insight_keep_topo_order(self):
+        insight = self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(return_value=_insight_payload("RSI 读数可用")),
+        )
+        screen = self.patch(
+            "app.workflow_runner._fin_post_json",
+            new=AsyncMock(return_value=self._screen_payload()),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        extra_factors=[
+                            {
+                                "factorKey": "volume_ratio",
+                                "factorLabel": "量比",
+                                "window": "5d",
+                                "condition": {"op": "gt", "value": 2},
+                            }
+                        ]
+                    )
+                }
+            ),
+            "markdown",
+        )
+        insight.assert_called()
+        screen.assert_called_once()
+        writer_prompt = self.calls[0][0]
+        rsi_at = writer_prompt.find("RSI 读数可用")
+        screen_at = writer_prompt.find("全市场筛选（volume_ratio>2）")
+        self.assertGreater(rsi_at, 0)
+        self.assertGreater(screen_at, rsi_at)
+
+    def test_rsi_without_condition_stays_insight(self):
+        insight = self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(return_value=_insight_payload()),
+        )
+        screen = self.patch(
+            "app.workflow_runner._fin_post_json",
+            new=AsyncMock(side_effect=AssertionError("screen should not run")),
+        )
+        self.assert_completed(
+            self.create(params={"workflow": factor_graph()}), "markdown"
+        )
+        insight.assert_called()
+        screen.assert_not_called()
+
     def test_one_off_completion_uses_existing_storage_status(self):
         task = self.create(plan_type="once", completion_policy="success_only")
         self.assert_completed(task, "markdown", "schedule")
@@ -910,7 +1135,9 @@ class WorkflowIntegrationTests(unittest.TestCase):
                                     "name": "read_run_file",
                                     "arguments": json.dumps(
                                         {
-                                            "path": f"inputs/market_{round_no}_{index}.txt"
+                                            "path": (
+                                                f"inputs/market_{round_no}_{index}.txt"
+                                            )
                                         }
                                     ),
                                 },
@@ -952,7 +1179,10 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.patch("app.points.get_balance", return_value=1000)
 
         async def completion(backend, messages, **kwargs):
-            content = "市场温和上涨，成交量变化仍需观察。结论依据当日公开行情，后续波动可能影响判断。"
+            content = (
+                "市场温和上涨，成交量变化仍需观察。"
+                "结论依据当日公开行情，后续波动可能影响判断。"
+            )
             if "输出格式：html" in messages[0]["content"]:
                 content = f"<article><h1>市场结论</h1><p>{content}</p></article>"
             else:

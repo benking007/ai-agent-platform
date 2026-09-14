@@ -14,6 +14,9 @@ from html import unescape
 from pathlib import Path
 from typing import Any
 
+import httpx
+
+from . import config
 from .agent_runtime import run_agent_sync
 from .artifacts import write_artifact
 from .automation_config import get_automation_config, get_workflow_config
@@ -25,6 +28,7 @@ from .run_workspace import (
     create_run_workspace,
     write_run_report,
 )
+from .screen_spec import PREDICATE_FIELD_REGISTRY, compile_screen_spec
 from .validation_contracts import report_artifact_relpath
 
 logger = logging.getLogger(__name__)
@@ -43,9 +47,63 @@ _FACTOR_ALL_FAILED = "因子材料未能取得"
 _FACTOR_NO_TS_CODE = "未能确定标的代码"
 _FACTOR_MATERIAL_LIMIT = 2000
 _DEFAULT_TOOL_TIMEOUT_SEC = 120.0
+_SCREEN_EXECUTE_PATH = "/api/v1/screen/execute"
+_SCREEN_LIMIT = 100
+_SCREEN_UNIVERSE = {"mode": "screening", "asset_type": "stock"}
+_SCREEN_OPS = frozenset(
+    {
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "crosses_above",
+        "crosses_below",
+    }
+)
+_SCREEN_OP_LABEL = {
+    "gt": ">",
+    "gte": ">=",
+    "lt": "<",
+    "lte": "<=",
+    "eq": "=",
+    "ne": "!=",
+    "crosses_above": "上穿",
+    "crosses_below": "下穿",
+}
+_SCREEN_WINDOW_ORDER = (
+    "realtime",
+    "1d",
+    "5d",
+    "10d",
+    "14d",
+    "20d",
+    "21d",
+    "30d",
+    "60d",
+    "120d",
+    "250d",
+    "latest_quarter",
+    "ttm",
+    "3y",
+    "5y",
+)
+_SCREEN_UNIT_ORDER = (
+    "percent",
+    "ratio",
+    "score",
+    "yuan",
+    "wan_yuan",
+    "count",
+    "boolean",
+    "percentile",
+    "percentage_point",
+)
 
 # 新轨道的内部细节泄露检查：只禁强审计特征（子代理/轮次/harness/审计文件名等），
-# 不禁「预算」「工具」「脚本」等正常业务词（旧轨 INTERNAL_MECHANISM_RE 过宽，误伤自由写作）。
+# 不禁「预算」「工具」「脚本」等正常业务词
+# （旧轨 INTERNAL_MECHANISM_RE 过宽，误伤自由写作）。
 WORKFLOW_INTERNAL_LEAK_RE = re.compile(
     r"主代理|子代理|[主子]\s*agent|编排|第\s*\d+\s*轮|证据核验|上下文压缩|"
     r"受信磁盘|确定性校验|最终化原因|维度代号|维度\s*[A-Z]\d?\b|"
@@ -73,6 +131,48 @@ def _extract_ts_code_from_prompt(text: str) -> str:
     return digits
 
 
+def _normalize_screen_value(value: Any) -> Any:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        if value != value:  # NaN
+            return None
+        return int(value) if value.is_integer() else value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        lowered = text.lower()
+        if lowered in {"true", "false"}:
+            return lowered == "true"
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+        if number != number:
+            return None
+        return int(number) if number.is_integer() else number
+    return None
+
+
+def _normalize_screen_condition(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    op = _as_optional_text(raw.get("op")).lower()
+    if op not in _SCREEN_OPS:
+        return None
+    value = _normalize_screen_value(raw.get("value"))
+    if value is None:
+        return None
+    condition: dict[str, Any] = {"op": op, "value": value}
+    sort = _as_optional_text(raw.get("sort")).lower()
+    if sort in {"asc", "desc"}:
+        condition["sort"] = sort
+    return condition
+
+
 def _factor_spec(node: dict) -> dict[str, Any]:
     data = node.get("data") or {}
     key = _as_optional_text(data.get("factorKey"))
@@ -90,7 +190,211 @@ def _factor_spec(node: dict) -> dict[str, Any]:
     symbol = _as_optional_text(data.get("symbol"))
     if symbol:
         spec["symbol"] = symbol
+    condition = _normalize_screen_condition(data.get("condition"))
+    if condition:
+        spec["condition"] = condition
     return spec
+
+
+def _is_screen_factor(spec: dict[str, Any] | None) -> bool:
+    if not isinstance(spec, dict):
+        return False
+    field_id = _as_optional_text(spec.get("factorKey"))
+    registration = PREDICATE_FIELD_REGISTRY.get(field_id)
+    if registration is None:
+        return False
+    condition = spec.get("condition")
+    if not isinstance(condition, dict):
+        return False
+    op = _as_optional_text(condition.get("op")).lower()
+    if op not in registration.ops or op not in _SCREEN_OPS:
+        return False
+    return condition.get("value") is not None
+
+
+def _resolve_screen_window(field_id: str, node_window: Any) -> str:
+    windows = PREDICATE_FIELD_REGISTRY[field_id].windows
+    if isinstance(node_window, str):
+        for part in node_window.split("/"):
+            candidate = part.strip()
+            if candidate in windows:
+                return candidate
+    if isinstance(node_window, int) and not isinstance(node_window, bool):
+        candidate = f"{node_window}d"
+        if candidate in windows:
+            return candidate
+    for window in _SCREEN_WINDOW_ORDER:
+        if window in windows:
+            return window
+    return next(iter(windows))
+
+
+def _resolve_screen_unit(field_id: str) -> str:
+    units = PREDICATE_FIELD_REGISTRY[field_id].units
+    for unit in _SCREEN_UNIT_ORDER:
+        if unit in units:
+            return unit
+    return next(iter(units))
+
+
+def _screen_predicate_from_spec(spec: dict[str, Any]) -> dict[str, Any]:
+    field_id = _as_optional_text(spec.get("factorKey"))
+    condition = spec.get("condition") or {}
+    return {
+        "field_id": field_id,
+        "op": condition["op"],
+        "window": _resolve_screen_window(field_id, spec.get("window")),
+        "unit": _resolve_screen_unit(field_id),
+        "value": condition["value"],
+        "missing": "drop",
+    }
+
+
+def _screen_condition_summary(predicates: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for item in predicates:
+        op = _SCREEN_OP_LABEL.get(str(item.get("op") or ""), str(item.get("op") or ""))
+        parts.append(f"{item.get('field_id')}{op}{item.get('value')}")
+    return "，".join(parts)
+
+
+def _compact_number(value: Any) -> str:
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if number != number:
+        return str(value)
+    if number.is_integer():
+        return str(int(number))
+    return f"{number:.4f}".rstrip("0").rstrip(".")
+
+
+def _format_evidence_value(field_id: str, value: Any) -> str:
+    text = _compact_number(value)
+    registration = PREDICATE_FIELD_REGISTRY.get(field_id)
+    if registration is not None and registration.units == frozenset({"percent"}):
+        return f"{text}%"
+    return text
+
+
+def _format_screen_hit(index: int, row: dict[str, Any]) -> str:
+    symbol = _as_optional_text(row.get("symbol")) or "—"
+    name = _as_optional_text(row.get("name"))
+    head = f"{index}. {symbol}" + (f" {name}" if name else "")
+    evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+    parts = [
+        f"{key} {_format_evidence_value(str(key), value)}"
+        for key, value in evidence.items()
+    ]
+    return head + ("｜" + "｜".join(parts) if parts else "")
+
+
+def _format_screen_material(
+    predicates: list[dict[str, Any]],
+    scanned: int,
+    matched: int,
+    results: list[dict[str, Any]],
+) -> str:
+    summary = _screen_condition_summary(predicates)
+    header = f"全市场筛选（{summary}）：扫描 {scanned} 只，匹配 {matched} 只。"
+    if not results:
+        return f"{header}无命中"
+    lines = [header]
+    shown = 0
+    for index, row in enumerate(results, start=1):
+        if not isinstance(row, dict):
+            continue
+        line = _format_screen_hit(index, row)
+        preview = "\n".join(lines + [line])
+        note = f"共 {matched} 只，列前 {shown}"
+        if len(preview) + len(note) + 1 > _FACTOR_MATERIAL_LIMIT:
+            if shown:
+                lines.append(note)
+            break
+        lines.append(line)
+        shown += 1
+    else:
+        if shown < matched:
+            lines.append(f"共 {matched} 只，列前 {shown}")
+    return _truncate_factor_text("\n".join(lines))
+
+
+def _screen_fail_reason(exc: BaseException) -> str:
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
+        return "超时"
+    if isinstance(exc, httpx.HTTPStatusError):
+        return "上游错误"
+    if isinstance(exc, httpx.HTTPError):
+        return "网络错误"
+    text = str(exc) or type(exc).__name__
+    text = re.sub(r"HTTP\s*\d{3}", "上游错误", text, flags=re.IGNORECASE)
+    return text[:120]
+
+
+async def _fin_post_json(
+    path: str, body: dict[str, Any], *, timeout: float = _DEFAULT_TOOL_TIMEOUT_SEC
+) -> Any:
+    url = f"{config.FIN_DATA_BASE_URL}{path}"
+    async with httpx.AsyncClient(timeout=timeout or None) as client:
+        response = await client.post(url, json=body)
+        response.raise_for_status()
+        return response.json()
+
+
+def _run_market_screen(
+    specs: list[dict[str, Any]], *, tool_timeout_sec: float
+) -> tuple[str, bool]:
+    predicates = [_screen_predicate_from_spec(spec) for spec in specs]
+    first = specs[0]
+    sort_direction = "desc"
+    raw_condition = first.get("condition")
+    condition = raw_condition if isinstance(raw_condition, dict) else {}
+    if _as_optional_text(condition.get("sort")).lower() in {"asc", "desc"}:
+        sort_direction = _as_optional_text(condition.get("sort")).lower()
+    try:
+        spec = compile_screen_spec(
+            _SCREEN_UNIVERSE,
+            predicates,
+            sort={"field_id": predicates[0]["field_id"], "direction": sort_direction},
+            limit=_SCREEN_LIMIT,
+        )
+        body = spec.model_dump(mode="json")
+        timeout = float(tool_timeout_sec or 0)
+        coro: Any = _fin_post_json(_SCREEN_EXECUTE_PATH, body, timeout=timeout)
+        if timeout > 0:
+            coro = asyncio.wait_for(coro, timeout=timeout)
+        payload = _run_coro(coro)
+    except Exception as exc:  # noqa: BLE001 - degrade, never block the writer
+        return f"全市场筛选失败：{_screen_fail_reason(exc)}", False
+    if not isinstance(payload, dict):
+        return "全市场筛选失败：返回无效", False
+    raw_coverage = payload.get("coverage")
+    coverage = raw_coverage if isinstance(raw_coverage, dict) else {}
+    results_raw = payload.get("results")
+    results = (
+        [item for item in results_raw if isinstance(item, dict)]
+        if isinstance(results_raw, list)
+        else []
+    )
+    try:
+        scanned = int(coverage.get("scanned") or 0)
+    except (TypeError, ValueError):
+        scanned = 0
+    try:
+        matched_raw = coverage.get("matched")
+        matched = int(matched_raw if matched_raw is not None else len(results))
+    except (TypeError, ValueError):
+        matched = len(results)
+    if not results:
+        header = (
+            f"全市场筛选（{_screen_condition_summary(predicates)}）："
+            f"扫描 {scanned} 只，匹配 {matched} 只。"
+        )
+        return header + "无命中", True
+    return _format_screen_material(predicates, scanned, matched, results), True
 
 
 def _reaches(adj: dict[str, list[str]], start: str, accept: set[str]) -> bool:
@@ -307,7 +611,8 @@ def _insight_failure_reason(payload: Any) -> str:
 
 
 def _factor_failure_line(spec: dict, reason: str) -> str:
-    return f"因子 {spec.get('label') or spec.get('factorKey') or '未知'} 取数失败：{reason}"
+    label = spec.get("label") or spec.get("factorKey") or "未知"
+    return f"因子 {label} 取数失败：{reason}"
 
 
 def _format_factor_success(spec: dict, payload: dict) -> str:
@@ -331,13 +636,35 @@ def _collect_factor_materials(
 ) -> str | None:
     if not factor_nodes:
         return None
+    timeout = float(tool_timeout_sec or 0)
+    screen_nodes = [spec for spec in factor_nodes if _is_screen_factor(spec)]
+    screen_line = ""
+    screen_ok = False
+    if screen_nodes:
+        if cancel_event is not None and cancel_event.is_set():
+            raise asyncio.CancelledError("工作流执行已取消")
+        if time.monotonic() >= deadline:
+            screen_line = "全市场筛选失败：超出墙钟超时"
+            screen_ok = False
+        else:
+            screen_line, screen_ok = _run_market_screen(
+                screen_nodes, tool_timeout_sec=timeout
+            )
     extracted = _extract_ts_code_from_prompt(objective)
     lines: list[str] = []
     failures = 0
-    timeout = float(tool_timeout_sec or 0)
+    screen_emitted = False
     for spec in factor_nodes:
         if cancel_event is not None and cancel_event.is_set():
             raise asyncio.CancelledError("工作流执行已取消")
+        if _is_screen_factor(spec):
+            if screen_emitted:
+                continue
+            screen_emitted = True
+            lines.append(screen_line or "全市场筛选失败：未知错误")
+            if not screen_ok:
+                failures += 1
+            continue
         if time.monotonic() >= deadline:
             lines.append(_factor_failure_line(spec, "超出墙钟超时"))
             failures += 1
@@ -367,14 +694,17 @@ def _collect_factor_materials(
             failures += 1
             continue
         lines.append(_format_factor_success(spec, payload))
-    if failures == len(factor_nodes):
+    if not lines:
+        return None
+    if failures == len(lines):
         return _FACTOR_ALL_FAILED + "\n" + "\n".join(lines)
     return "\n".join(lines)
 
 
 def _output_instructions(contract: dict) -> str:
     format_instructions = (
-        "必须输出完整 HTML 文档：使用 <html><body> 包裹（或 <article>/<section> 结构），"
+        "必须输出完整 HTML 文档："
+        "使用 <html><body> 包裹（或 <article>/<section> 结构），"
         "标题用 <h1>/<h2>/<h3>，段落用 <p>，列表用 <ul>/<ol>/<li>，表格用 <table>；"
         "禁止输出 Markdown 语法（# 标题、**加粗**、- 列表）；"
         "系统会用程序校验标签，非 HTML 将被判失败并要求重写。"
@@ -435,7 +765,10 @@ def render_workflow_report(
                 backend,
                 writer_objective
                 if stage == "writer"
-                else f"按去 AI 味规则编辑以下成稿，保留格式、事实、来源和风险。\n\n{draft}",
+                else (
+                    "按去 AI 味规则编辑以下成稿，保留格式、事实、来源和风险。"
+                    f"\n\n{draft}"
+                ),
                 role="executor",
                 mode="workflow",
                 max_iter=settings.workflow_max_rounds if stage == "writer" else 1,
