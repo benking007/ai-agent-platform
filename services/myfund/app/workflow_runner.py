@@ -19,6 +19,7 @@ from .artifacts import write_artifact
 from .automation_config import get_automation_config, get_workflow_config
 from .automation_policy import AUTOMATION_CHILD_TOOLS, filter_executor_tools
 from .automation_trace import AutomationRunTraceWriter
+from .factor_insight import build_factor_insight
 from .run_workspace import (
     _update_manifest,
     create_run_workspace,
@@ -29,6 +30,19 @@ from .validation_contracts import report_artifact_relpath
 logger = logging.getLogger(__name__)
 SERVICE_DIR = Path(__file__).resolve().parent.parent
 UNSUPPORTED_NODES = "工作流首期仅支持 提示词/输出 节点"
+_ALLOWED_WORKFLOW_TYPES = frozenset({"prompt", "output", "data_factor"})
+_WORKFLOW_EDGE_ERROR = "工作流连线仅支持 因子 → 提示词 → 输出，不能有环或悬空引用"
+_A_SHARE_CODE_RE = re.compile(r"(?<!\d)(\d{6})(?:\.(SH|SZ))?(?!\d)", re.IGNORECASE)
+_FACTOR_MATERIAL_PREFIX = (
+    "以下是工作流因子节点先行执行的优先采纳材料（请优先基于这些材料成稿，可按提示词补充调研）："
+)
+_FACTOR_SYSTEM_EXTRA = (
+    "优先采纳用户消息中的因子材料，缺失处可补充调研，但不得忽略或虚构因子材料中的数值"
+)
+_FACTOR_ALL_FAILED = "因子材料未能取得"
+_FACTOR_NO_TS_CODE = "未能确定标的代码"
+_FACTOR_MATERIAL_LIMIT = 2000
+_DEFAULT_TOOL_TIMEOUT_SEC = 120.0
 
 # 新轨道的内部细节泄露检查：只禁强审计特征（子代理/轮次/harness/审计文件名等），
 # 不禁「预算」「工具」「脚本」等正常业务词（旧轨 INTERNAL_MECHANISM_RE 过宽，误伤自由写作）。
@@ -44,8 +58,88 @@ WORKFLOW_INTERNAL_LEAK_RE = re.compile(
 )
 
 
-def parse_workflow(definition: dict) -> tuple[str, dict]:
-    """Validate the v1 prompt → output graph; never use the serialized prompt."""
+def _as_optional_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _extract_ts_code_from_prompt(text: str) -> str:
+    """Pull the first A-share code from workflow prompt text (new track only)."""
+    match = _A_SHARE_CODE_RE.search(text or "")
+    if not match:
+        return ""
+    digits, exchange = match.groups()
+    if exchange:
+        return f"{digits}.{exchange.upper()}"
+    return digits
+
+
+def _factor_spec(node: dict) -> dict[str, Any]:
+    data = node.get("data") or {}
+    key = _as_optional_text(data.get("factorKey"))
+    label = (
+        _as_optional_text(data.get("factorLabel"))
+        or key
+        or str(node.get("id") or "factor")
+    )
+    spec: dict[str, Any] = {"factorKey": key, "label": label}
+    window = data.get("window")
+    if (isinstance(window, int) and not isinstance(window, bool) and window > 0) or (
+        isinstance(window, str) and window.strip()
+    ):
+        spec["window"] = window
+    symbol = _as_optional_text(data.get("symbol"))
+    if symbol:
+        spec["symbol"] = symbol
+    return spec
+
+
+def _reaches(adj: dict[str, list[str]], start: str, accept: set[str]) -> bool:
+    seen = {start}
+    stack = [start]
+    while stack:
+        current = stack.pop()
+        if current in accept:
+            return True
+        for nxt in adj.get(current) or []:
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return False
+
+
+def _factor_specs_in_topo_order(
+    nodes: list[dict], adj: dict[str, list[str]]
+) -> list[dict[str, Any]]:
+    by_id = {node["id"]: node for node in nodes}
+    indeg = {node["id"]: 0 for node in nodes}
+    for dests in adj.values():
+        for dest in dests:
+            if dest in indeg:
+                indeg[dest] += 1
+    queue = [node["id"] for node in nodes if indeg[node["id"]] == 0]
+    order: list[str] = []
+    cursor = 0
+    while cursor < len(queue):
+        node_id = queue[cursor]
+        cursor += 1
+        order.append(node_id)
+        for dest in adj.get(node_id) or []:
+            if dest not in indeg:
+                continue
+            indeg[dest] -= 1
+            if indeg[dest] == 0:
+                queue.append(dest)
+    if len(order) != len(by_id):
+        raise ValueError(_WORKFLOW_EDGE_ERROR)
+    return [
+        _factor_spec(by_id[node_id])
+        for node_id in order
+        if by_id[node_id]["type"] == "data_factor"
+    ]
+
+
+def parse_workflow(definition: dict) -> tuple[str, dict, list[dict]]:
+    """Validate the v1 graph; return prompt text, output contract, factor specs."""
     params = definition.get("params") or {}
     graph = params.get("workflow") if isinstance(params, dict) else None
     if not isinstance(graph, dict) or graph.get("version") != 1:
@@ -59,7 +153,7 @@ def parse_workflow(definition: dict) -> tuple[str, dict]:
     for node in nodes:
         if not isinstance(node, dict):
             raise TypeError("工作流节点无效")
-        if node.get("type") not in {"prompt", "output"}:
+        if node.get("type") not in _ALLOWED_WORKFLOW_TYPES:
             raise ValueError(UNSUPPORTED_NODES)
         node_id = node.get("id")
         if not isinstance(node_id, str) or not node_id.strip() or node_id in by_id:
@@ -69,28 +163,43 @@ def parse_workflow(definition: dict) -> tuple[str, dict]:
         by_id[node_id] = node
     prompts = [node for node in nodes if node["type"] == "prompt"]
     outputs = [node for node in nodes if node["type"] == "output"]
+    factors = [node for node in nodes if node["type"] == "data_factor"]
     if not prompts or len(outputs) != 1:
         raise ValueError("工作流需要提示词节点和且仅有一个输出节点")
-    connected: set[str] = set()
+    outgoing_used: set[str] = set()
     edge_ids: set[str] = set()
+    adj: dict[str, list[str]] = {node_id: [] for node_id in by_id}
+    output_id = outputs[0]["id"]
     for edge in edges:
         if not isinstance(edge, dict):
             raise TypeError("工作流连线无效")
         source, target, edge_id = edge.get("source"), edge.get("target"), edge.get("id")
         if not all(isinstance(v, str) and v for v in (source, target, edge_id)):
             raise ValueError("工作流连线 id/source/target 缺失")
-        if edge_id in edge_ids or source in connected:
+        if edge_id in edge_ids or source in outgoing_used:
             raise ValueError("工作流连线重复")
-        if (
-            source not in by_id
-            or by_id[source]["type"] != "prompt"
-            or target != outputs[0]["id"]
-        ):
-            raise ValueError("工作流连线仅支持 提示词 → 输出，不能有环或悬空引用")
-        connected.add(source)
+        if source not in by_id or target not in by_id:
+            raise ValueError(_WORKFLOW_EDGE_ERROR)
+        src_type = by_id[source]["type"]
+        dst_type = by_id[target]["type"]
+        prompt_to_output = src_type == "prompt" and target == output_id
+        factor_to_prompt = src_type == "data_factor" and dst_type == "prompt"
+        if not (prompt_to_output or factor_to_prompt):
+            raise ValueError(_WORKFLOW_EDGE_ERROR)
+        outgoing_used.add(source)
         edge_ids.add(edge_id)
-    if connected != {node["id"] for node in prompts}:
+        adj[source].append(target)
+    prompt_ids = {node["id"] for node in prompts}
+    prompts_to_output = {
+        node_id for node_id in prompt_ids if output_id in adj.get(node_id, [])
+    }
+    if prompts_to_output != prompt_ids:
         raise ValueError("所有提示词节点必须连接到输出节点")
+    for node in factors:
+        if not _reaches(adj, node["id"], prompt_ids):
+            raise ValueError("因子节点必须连接到提示词节点")
+    if _reaches(adj, output_id, prompt_ids):
+        raise ValueError("输出节点必须在提示词节点之后")
     texts = [node["data"].get("text") for node in prompts]
     if any(not isinstance(text, str) or not text.strip() for text in texts):
         raise ValueError("提示词节点正文不能为空")
@@ -108,7 +217,7 @@ def parse_workflow(definition: dict) -> tuple[str, dict]:
         "artifact_type": "report",
         "format": fmt,
         "instructions": instructions,
-    }
+    }, _factor_specs_in_topo_order(nodes, adj)
 
 
 def validate_workflow_report(content: str, contract: dict) -> str:
@@ -151,6 +260,118 @@ def validate_workflow_report(content: str, contract: dict) -> str:
     return text
 
 
+def _run_coro(coro: Any) -> Any:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    box: list[Any] = []
+
+    def worker() -> None:
+        try:
+            box.append(asyncio.run(coro))
+        except BaseException as exc:  # noqa: BLE001 - surface worker failure
+            box.append(exc)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join()
+    if box and isinstance(box[0], BaseException):
+        raise box[0]
+    return box[0]
+
+
+def _truncate_factor_text(text: str, limit: int = _FACTOR_MATERIAL_LIMIT) -> str:
+    compact = str(text or "").strip()
+    return compact if len(compact) <= limit else compact[:limit]
+
+
+def _insight_failure_reason(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        return "返回无效"
+    insights = payload.get("insights") or []
+    usable = [
+        item
+        for item in insights
+        if isinstance(item, dict) and str(item.get("source") or "") != "unavailable"
+    ]
+    if usable:
+        return ""
+    gaps = payload.get("gaps") or []
+    if gaps and isinstance(gaps[0], dict):
+        return str(gaps[0].get("reason") or "本地未接，需 Tushare")
+    if insights and isinstance(insights[0], dict):
+        item = insights[0]
+        return str(item.get("local_error") or item.get("note") or "无读数")
+    return "无读数"
+
+
+def _factor_failure_line(spec: dict, reason: str) -> str:
+    return f"因子 {spec.get('label') or spec.get('factorKey') or '未知'} 取数失败：{reason}"
+
+
+def _format_factor_success(spec: dict, payload: dict) -> str:
+    text = _truncate_factor_text(str(payload.get("material_text") or ""))
+    label = str(spec.get("label") or spec.get("factorKey") or "因子")
+    window = spec.get("window")
+    if window is not None:
+        label = f"{label}（window={window}）"
+    if not text:
+        return f"{label}：无读数"
+    return _truncate_factor_text(f"{label}：{text}")
+
+
+def _collect_factor_materials(
+    factor_nodes: list[dict],
+    objective: str,
+    *,
+    cancel_event: threading.Event | None,
+    deadline: float,
+    tool_timeout_sec: float,
+) -> str | None:
+    if not factor_nodes:
+        return None
+    extracted = _extract_ts_code_from_prompt(objective)
+    lines: list[str] = []
+    failures = 0
+    timeout = float(tool_timeout_sec or 0)
+    for spec in factor_nodes:
+        if cancel_event is not None and cancel_event.is_set():
+            raise asyncio.CancelledError("工作流执行已取消")
+        if time.monotonic() >= deadline:
+            lines.append(_factor_failure_line(spec, "超出墙钟超时"))
+            failures += 1
+            continue
+        ts_code = _as_optional_text(spec.get("symbol")) or extracted
+        if not ts_code:
+            lines.append(_factor_failure_line(spec, _FACTOR_NO_TS_CODE))
+            failures += 1
+            continue
+        factor_key = str(spec.get("factorKey") or "").strip()
+        if not factor_key:
+            lines.append(_factor_failure_line(spec, "未指定因子"))
+            failures += 1
+            continue
+        try:
+            coro: Any = build_factor_insight(ts_code, [factor_key])
+            if timeout > 0:
+                coro = asyncio.wait_for(coro, timeout=timeout)
+            payload = _run_coro(coro)
+        except Exception as exc:  # noqa: BLE001 - degrade, never block the writer
+            lines.append(_factor_failure_line(spec, str(exc) or type(exc).__name__))
+            failures += 1
+            continue
+        fail_reason = _insight_failure_reason(payload)
+        if fail_reason:
+            lines.append(_factor_failure_line(spec, fail_reason))
+            failures += 1
+            continue
+        lines.append(_format_factor_success(spec, payload))
+    if failures == len(factor_nodes):
+        return _FACTOR_ALL_FAILED + "\n" + "\n".join(lines)
+    return "\n".join(lines)
+
+
 def _output_instructions(contract: dict) -> str:
     format_instructions = (
         "必须输出完整 HTML 文档：使用 <html><body> 包裹（或 <article>/<section> 结构），"
@@ -169,7 +390,9 @@ def _output_instructions(contract: dict) -> str:
     )
 
 
-def render_workflow_report(objective, contract, *, context, backend, settings, trace):
+def render_workflow_report(
+    objective, contract, *, context, backend, settings, trace, factor_material=None
+):
     """One direct writer followed by a tool-free humanizer, sharing one allowance."""
     from .agent_tool_registry import TOOL_REGISTRY
 
@@ -188,6 +411,13 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
     humanizer = (SERVICE_DIR / "skills/humanizer-zh/SKILL.md").read_text(
         encoding="utf-8"
     )
+    writer_objective = objective
+    writer_system = _output_instructions(contract)
+    if factor_material:
+        writer_objective = (
+            _FACTOR_MATERIAL_PREFIX + "\n" + factor_material + "\n\n" + objective
+        )
+        writer_system = writer_system + "\n" + _FACTOR_SYSTEM_EXTRA
     for stage in ("writer", "humanizer"):
         if context["_cancel_event"].is_set():
             raise asyncio.CancelledError("工作流执行已取消")
@@ -203,7 +433,7 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
                 raise ValueError("工作流独立预算已耗尽")
             result = run_agent_sync(
                 backend,
-                objective
+                writer_objective
                 if stage == "writer"
                 else f"按去 AI 味规则编辑以下成稿，保留格式、事实、来源和风险。\n\n{draft}",
                 role="executor",
@@ -216,8 +446,9 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
                 ),
                 tools_allowlist=tools if stage == "writer" else [],
                 context=context,
-                system_extra=_output_instructions(contract)
-                + ("\n\n" + humanizer if stage == "humanizer" else ""),
+                system_extra=writer_system
+                if stage == "writer"
+                else _output_instructions(contract) + "\n\n" + humanizer,
                 on_event=trace.record_event,
             )
             for key in usage:
@@ -247,14 +478,14 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
                         backend,
                         repair_hint
                         + "必须按输出格式要求重新输出完整结论文档。\n\n"
-                        + objective,
+                        + writer_objective,
                         role="executor",
                         mode="workflow",
                         max_iter=1,
                         max_tokens=12_000,
                         tools_allowlist=[],
                         context=context,
-                        system_extra=_output_instructions(contract),
+                        system_extra=writer_system,
                         on_event=trace.record_event,
                     )
                     for key in usage:
@@ -358,7 +589,7 @@ def run_workflow_task(
             trace_id=f"workflow-{run_id}",
         )
         trace.record_start({"track": "workflow"})
-        objective, contract = parse_workflow(definition)
+        objective, contract, factor_nodes = parse_workflow(definition)
         root = create_run_workspace(
             uid,
             task_id,
@@ -368,6 +599,16 @@ def run_workflow_task(
         if extra_prompt:
             objective += f"\n\n补充要求：{extra_prompt}"
         backend = resolve_automation_backend()
+        cancel = cancel_event or threading.Event()
+        deadline = time.monotonic() + settings.workflow_wall_timeout_sec
+        stage = "factor"
+        factor_material = _collect_factor_materials(
+            factor_nodes,
+            objective,
+            cancel_event=cancel,
+            deadline=deadline,
+            tool_timeout_sec=_DEFAULT_TOOL_TIMEOUT_SEC,
+        )
         context = {
             "user_id": uid,
             "task_id": task_id,
@@ -375,10 +616,9 @@ def run_workflow_task(
             "run_workspace": str(root),
             "_run_workspace": str(root),
             "_trace_tool_call": trace.record_tool_call,
-            "_cancel_event": cancel_event or threading.Event(),
-            "_hard_deadline_monotonic": time.monotonic()
-            + settings.workflow_wall_timeout_sec,
-            "_tool_timeout_sec": 120.0,
+            "_cancel_event": cancel,
+            "_hard_deadline_monotonic": deadline,
+            "_tool_timeout_sec": _DEFAULT_TOOL_TIMEOUT_SEC,
             "_workflow_runtime": True,
             "_workflow_wrapup_window_sec": settings.workflow_wrapup_window_sec,
             "_workflow_final_instruction": (
@@ -401,6 +641,7 @@ def run_workflow_task(
             backend=backend,
             settings=settings,
             trace=trace,
+            factor_material=factor_material,
         )
         if context["_cancel_event"].is_set():
             raise asyncio.CancelledError("工作流执行已取消")

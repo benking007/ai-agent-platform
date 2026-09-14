@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -21,7 +21,13 @@ from app.automation import router
 from app.automation_config import WorkflowConfig, get_workflow_config
 from app.automation_runner import run_automation_task
 from app.db import get_conn, init_db
-from app.workflow_runner import parse_workflow, validate_workflow_report
+from app.workflow_runner import (
+    _FACTOR_ALL_FAILED,
+    _FACTOR_MATERIAL_PREFIX,
+    _FACTOR_SYSTEM_EXTRA,
+    parse_workflow,
+    validate_workflow_report,
+)
 
 
 def graph(fmt="markdown", text="分析当日市场并给出结论"):
@@ -40,9 +46,51 @@ def graph(fmt="markdown", text="分析当日市场并给出结论"):
     }
 
 
+def factor_graph(
+    fmt="markdown",
+    text="分析 600519.SH 的 RSI 并给出结论",
+    factor_key="rsi",
+    window=14,
+    symbol=None,
+    label="RSI",
+    extra_factors=None,
+):
+    data = {"factorKey": factor_key, "factorLabel": label}
+    if window is not None:
+        data["window"] = window
+    if symbol is not None:
+        data["symbol"] = symbol
+    nodes = [
+        {"id": "f", "type": "data_factor", "data": data},
+        {"id": "p", "type": "prompt", "data": {"text": text}},
+        {
+            "id": "o",
+            "type": "output",
+            "data": {"format": fmt, "supplement": "保留来源"},
+        },
+    ]
+    edges = [
+        {"id": "ef", "source": "f", "target": "p"},
+        {"id": "e", "source": "p", "target": "o"},
+    ]
+    for index, item in enumerate(extra_factors or []):
+        node_id = f"f{index + 2}"
+        nodes.insert(index + 1, {"id": node_id, "type": "data_factor", "data": item})
+        edges.insert(index + 1, {"id": f"ef{index + 2}", "source": node_id, "target": "p"})
+    return {"version": 1, "mode": "workflow", "nodes": nodes, "edges": edges}
+
+
+def _insight_payload(material="RSI 600519.SH 55 | 市场分位 40%(中位) | source=tushare"):
+    return {
+        "material_text": material,
+        "insights": [{"source": "tushare", "factor_key": "rsi", "current": 55}],
+        "gaps": [],
+    }
+
+
 class GraphTests(unittest.TestCase):
     def test_prompt_output(self):
-        objective, contract = parse_workflow({"params": {"workflow": graph()}})
+        objective, contract, factors = parse_workflow({"params": {"workflow": graph()}})
         self.assertEqual(objective, "分析当日市场并给出结论")
         self.assertEqual(
             contract,
@@ -52,9 +100,10 @@ class GraphTests(unittest.TestCase):
                 "instructions": "保留来源",
             },
         )
+        self.assertEqual(factors, [])
 
     def test_unsupported_nodes(self):
-        for kind in ("data_api", "data_factor", "notify", "unknown"):
+        for kind in ("data_api", "notify", "unknown"):
             with self.subTest(kind=kind):
                 value = graph()
                 value["nodes"].append({"id": "x", "type": kind, "data": {}})
@@ -62,6 +111,41 @@ class GraphTests(unittest.TestCase):
                     ValueError, "工作流首期仅支持 提示词/输出 节点"
                 ):
                     parse_workflow({"params": {"workflow": value}})
+
+    def test_data_factor_parse_and_topo(self):
+        value = factor_graph(symbol="600519.SH", extra_factors=[
+            {"factorKey": "roe_ttm", "factorLabel": "ROE", "window": "quarterly"}
+        ])
+        objective, contract, factors = parse_workflow({"params": {"workflow": value}})
+        self.assertEqual(objective, "分析 600519.SH 的 RSI 并给出结论")
+        self.assertEqual(contract["format"], "markdown")
+        self.assertEqual(
+            factors,
+            [
+                {
+                    "factorKey": "rsi",
+                    "label": "RSI",
+                    "window": 14,
+                    "symbol": "600519.SH",
+                },
+                {
+                    "factorKey": "roe_ttm",
+                    "label": "ROE",
+                    "window": "quarterly",
+                },
+            ],
+        )
+
+    def test_data_factor_must_reach_prompt(self):
+        value = graph()
+        value["nodes"].append(
+            {"id": "f", "type": "data_factor", "data": {"factorKey": "rsi"}}
+        )
+        with self.assertRaisesRegex(ValueError, "因子节点必须连接到提示词节点"):
+            parse_workflow({"params": {"workflow": value}})
+        value["edges"].append({"id": "ef", "source": "f", "target": "o"})
+        with self.assertRaisesRegex(ValueError, "因子 → 提示词 → 输出"):
+            parse_workflow({"params": {"workflow": value}})
 
     def test_missing_output(self):
         value = graph()
@@ -642,6 +726,124 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn("输出格式：markdown", instruction)
         self.assertIn("Markdown", instruction)
         self.assertIn("不得写计划", instruction)
+
+    def test_factor_material_injected_before_writer(self):
+        material = (
+            "RSI 600519.SH 55 | 市场分位 40%(中位) | 近3期平稳 | "
+            "信号: 强弱中性 | source=tushare 数据日期：2026-09-12"
+        )
+        insight = self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(return_value=_insight_payload(material)),
+        )
+        self.assert_completed(
+            self.create(params={"workflow": factor_graph()}), "markdown"
+        )
+        insight.assert_called()
+        self.assertEqual(insight.call_args.args[0], "600519.SH")
+        self.assertEqual(insight.call_args.args[1], ["rsi"])
+        writer_prompt = self.calls[0][0]
+        self.assertTrue(writer_prompt.startswith(_FACTOR_MATERIAL_PREFIX))
+        self.assertIn(material, writer_prompt)
+        self.assertIn("分析 600519.SH 的 RSI 并给出结论", writer_prompt)
+        self.assertIn(_FACTOR_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+        self.assertNotIn(_FACTOR_SYSTEM_EXTRA, self.calls[1][1]["system_extra"])
+        self.assertEqual(
+            self.calls[0][1]["max_iter"], WorkflowConfig().workflow_max_rounds
+        )
+
+    def test_factor_symbol_overrides_prompt_extract(self):
+        insight = self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(return_value=_insight_payload()),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="分析 000001.SZ 的 RSI 并给出结论",
+                        symbol="600519.SH",
+                    )
+                }
+            ),
+            "markdown",
+        )
+        self.assertEqual(insight.call_args.args[0], "600519.SH")
+
+    def test_single_factor_failure_does_not_block(self):
+        async def fake(_ts_code, factors, **_kwargs):
+            if factors == ["roe_ttm"]:
+                raise RuntimeError("upstream down")
+            return _insight_payload("RSI 读数可用")
+
+        self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(side_effect=fake),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        extra_factors=[{"factorKey": "roe_ttm", "factorLabel": "ROE"}]
+                    )
+                }
+            ),
+            "markdown",
+        )
+        writer_prompt = self.calls[0][0]
+        self.assertIn("RSI 读数可用", writer_prompt)
+        self.assertIn("因子 ROE 取数失败：upstream down", writer_prompt)
+        self.assertNotIn(_FACTOR_ALL_FAILED, writer_prompt)
+        self.assertTrue(writer_prompt.startswith(_FACTOR_MATERIAL_PREFIX))
+        self.assertIn(_FACTOR_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+
+    def test_all_factor_failures_degrade_without_blocking(self):
+        self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(side_effect=RuntimeError("boom")),
+        )
+        self.assert_completed(
+            self.create(params={"workflow": factor_graph()}), "markdown"
+        )
+        writer_prompt = self.calls[0][0]
+        self.assertIn(_FACTOR_ALL_FAILED, writer_prompt)
+        self.assertIn("因子 RSI 取数失败：boom", writer_prompt)
+        self.assertIn("分析 600519.SH 的 RSI 并给出结论", writer_prompt)
+        self.assertTrue(writer_prompt.startswith(_FACTOR_MATERIAL_PREFIX))
+        self.assertIn(_FACTOR_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+
+    def test_no_factor_nodes_omit_factor_material(self):
+        insight = self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(side_effect=AssertionError("should not fetch")),
+        )
+        self.assert_completed(self.create(), "markdown")
+        insight.assert_not_called()
+        writer_prompt = self.calls[0][0]
+        self.assertEqual(writer_prompt, "分析当日市场并给出结论")
+        self.assertFalse(writer_prompt.startswith(_FACTOR_MATERIAL_PREFIX))
+        self.assertNotIn(_FACTOR_MATERIAL_PREFIX, writer_prompt)
+        self.assertNotIn(_FACTOR_ALL_FAILED, writer_prompt)
+        self.assertNotIn(_FACTOR_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+        self.assertNotIn(_FACTOR_SYSTEM_EXTRA, self.calls[1][1]["system_extra"])
+
+    def test_factor_missing_ts_code_degrades(self):
+        insight = self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(side_effect=AssertionError("should not fetch")),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(text="分析当日市场并给出结论")
+                }
+            ),
+            "markdown",
+        )
+        insight.assert_not_called()
+        writer_prompt = self.calls[0][0]
+        self.assertIn("因子材料未能取得", writer_prompt)
+        self.assertIn("因子 RSI 取数失败：未能确定标的代码", writer_prompt)
 
     def test_one_off_completion_uses_existing_storage_status(self):
         task = self.create(plan_type="once", completion_policy="success_only")

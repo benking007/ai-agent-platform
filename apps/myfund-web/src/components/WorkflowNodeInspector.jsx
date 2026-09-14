@@ -82,6 +82,12 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
               if (!value || (Number.isSafeInteger(Number(value)) && Number(value) > 0)) patch('window', value ? Number(value) : undefined);
             }} />}
         </label>
+        <label className="workflow-designer-field"><span>{t('workflowNode.fieldSymbol')}</span>
+          <input type="text" aria-label={t('workflowNode.fieldSymbol')}
+            placeholder={t('workflowNode.fieldSymbolPlaceholder')}
+            value={typeof node.data.symbol === 'string' ? node.data.symbol : ''}
+            onChange={(event) => patch('symbol', event.target.value)} />
+        </label>
       </>}
       {node.type === 'output' && <>
         <label className="workflow-designer-field"><span>{t('autoEditor.formatLabel')}</span>

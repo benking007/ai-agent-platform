@@ -283,6 +283,16 @@ test('factor window choices split catalog alternatives and preserve numeric lega
   assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { window: 14 })] }).nodes[0].data.window, 14);
 });
 
+test('data_factor symbol is trimmed and round-tripped as a raw string', () => {
+  const graph = deserializeGraph({
+    nodes: [node('a', 'data_factor', { factorKey: 'rsi', symbol: '  600519.SH  ' })],
+  });
+  assert.equal(graph.nodes[0].data.symbol, '600519.SH');
+  assert.deepEqual(deserializeGraph(serializeGraph(graph)).nodes[0].data.symbol, '600519.SH');
+  assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { symbol: '   ' })] }).nodes[0].data.symbol, undefined);
+  assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { symbol: 600519 })] }).nodes[0].data.symbol, undefined);
+});
+
 test('layout is deterministic, finite, left-to-right, and preserves input', () => {
   const graph = { nodes: [node('a'), node('b', 'output')], edges: [edge('a', 'b')] };
   const before = structuredClone(graph);

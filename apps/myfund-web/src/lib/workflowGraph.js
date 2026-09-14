@@ -99,8 +99,12 @@ function dataOf(type, input) {
         ...(legacyEndpoint ? { legacyEndpoint } : {}),
         params: record(d.params) ? jsonValue(d.params) : {} };
     }
-    case 'data_factor': return { factorKey: text(d.factorKey), factorLabel: text(d.factorLabel), factorLabelEn: text(d.factorLabelEn),
-      ...((Number.isSafeInteger(d.window) && d.window > 0) || (typeof d.window === 'string' && d.window.trim()) ? { window: d.window } : {}) };
+    case 'data_factor': {
+      const symbol = text(d.symbol).trim();
+      return { factorKey: text(d.factorKey), factorLabel: text(d.factorLabel), factorLabelEn: text(d.factorLabelEn),
+        ...((Number.isSafeInteger(d.window) && d.window > 0) || (typeof d.window === 'string' && d.window.trim()) ? { window: d.window } : {}),
+        ...(symbol ? { symbol } : {}) };
+    }
     case 'output': return normalizeOutputData(d);
     case 'notify': return { channel: ['wechat', 'feishu', 'dingtalk', 'email', 'qq'].includes(d.channel) ? d.channel : '' };
     default: return { text: text(d.text),
