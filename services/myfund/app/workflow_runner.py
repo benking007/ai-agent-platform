@@ -140,9 +140,19 @@ def validate_workflow_report(content: str, contract: dict) -> str:
 
 
 def _output_instructions(contract: dict) -> str:
+    format_instructions = (
+        "必须输出完整 HTML 文档：使用 <html><body> 包裹（或 <article>/<section> 结构），"
+        "标题用 <h1>/<h2>/<h3>，段落用 <p>，列表用 <ul>/<ol>/<li>，表格用 <table>；"
+        "禁止输出 Markdown 语法（# 标题、**加粗**、- 列表）；"
+        "系统会用程序校验标签，非 HTML 将被判失败并要求重写。"
+        if contract["format"] == "html"
+        else "必须输出完整 Markdown 文档：使用 # 标题、**加粗**、- 列表；"
+        "禁止输出 HTML 标签包裹；系统会用程序校验格式，"
+        "非 Markdown 将被判失败并要求重写。"
+    )
     return (
-        f"输出格式：{contract['format']}。直接输出完整结论文档，不加代码围栏、"
-        "JSON 包装或过程说明。HTML 使用文档标签，Markdown 使用标题和正文。\n"
+        f"输出格式：{contract['format']}。直接输出完整结论文档，"
+        f"不加代码围栏、不加 JSON 包装或过程说明。{format_instructions}\n"
         f"补充要求：{contract['instructions']}"
     )
 
@@ -202,11 +212,48 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
                 raise ValueError(
                     result.error or f"成稿未正常结束：{result.finish_reason}"
                 )
-            # Only the final edit is required to pass the public-language check.
             if stage == "writer":
                 draft = str(result.answer or "").strip()
                 if not draft:
                     raise ValueError("工作流未产出首稿")
+                try:
+                    draft = validate_workflow_report(draft, contract)
+                except ValueError as exc:
+                    remaining = {
+                        "input_tokens": settings.workflow_input_tokens
+                        - usage["input_tokens"],
+                        "output_tokens": settings.workflow_output_tokens
+                        - usage["output_tokens"],
+                    }
+                    if min(remaining.values()) <= 0:
+                        raise
+                    result = run_agent_sync(
+                        backend,
+                        f"上一稿未通过程序校验：{exc}。"
+                        "必须按输出格式要求重新输出完整结论文档。\n\n" + objective,
+                        role="executor",
+                        mode="workflow",
+                        max_iter=1,
+                        max_tokens=remaining["output_tokens"],
+                        tools_allowlist=[],
+                        context=context,
+                        system_extra=_output_instructions(contract),
+                        on_event=trace.record_event,
+                    )
+                    for key in usage:
+                        usage[key] += int(result.usage.get(key) or 0)
+                    tool_names.extend(result.tool_calls)
+                    llm_round_ms.extend(result.llm_round_ms)
+                    if context["_cancel_event"].is_set():
+                        raise asyncio.CancelledError("工作流执行已取消")
+                    if result.error or result.finish_reason not in {
+                        "stop",
+                        "completed",
+                    }:
+                        raise ValueError(
+                            result.error or f"成稿未正常结束：{result.finish_reason}"
+                        )
+                    draft = validate_workflow_report(result.answer, contract)
             else:
                 draft = validate_workflow_report(result.answer, contract)
         except Exception as exc:

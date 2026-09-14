@@ -163,7 +163,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.notify = self.patch("app.automation_runner._notify_run_result")
-        self.patch("app.automation_runner.charge_automation_run")
+        self.charge = self.patch("app.automation_runner.charge_automation_run")
         self.patch(
             "app.automation_runner.resolve_automation_backend", return_value="flash"
         )
@@ -251,6 +251,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_markdown_completed_with_legacy_structured_contract(self):
         self.assert_completed(self.create(), "markdown")
+        self.assertEqual(self.agent.call_count, 2)
         self.assertEqual(self.calls[0][0], "分析当日市场并给出结论")
         for _, _, context in self.calls:
             self.assertNotIn("_regular_token_budget", context)
@@ -268,6 +269,114 @@ class WorkflowIntegrationTests(unittest.TestCase):
         )
         self.notify.assert_called_once()
         self.assertEqual(self.notify.call_args.args[1], "success")
+
+    def test_html_writer_markdown_is_repaired_before_humanizer(self):
+        html = "<html><body><h1>市场结论</h1><p>市场温和上涨。</p></body></html>"
+        self.agent.side_effect = [
+            AgentResult(
+                answer=answer,
+                finish_reason="stop",
+                usage={
+                    "input_tokens": 100,
+                    "output_tokens": 50,
+                    "cached_input_tokens": 10,
+                },
+                llm_round_ms=[12],
+            )
+            for answer in ("# 市场结论\n市场温和上涨。", html, html)
+        ]
+        result = self.assert_completed(self.create("html"), "html")
+        self.assertEqual(self.agent.call_count, 3)
+        writer, repair, humanizer = self.agent.call_args_list
+        self.assertEqual(
+            repair.args[1],
+            "上一稿未通过程序校验：工作流产物不是 HTML 文档。"
+            "必须按输出格式要求重新输出完整结论文档。\n\n" + writer.args[1],
+        )
+        self.assertEqual(repair.kwargs["max_iter"], 1)
+        self.assertEqual(repair.kwargs["max_tokens"], 19_950)
+        self.assertEqual(repair.kwargs["tools_allowlist"], [])
+        self.assertEqual(repair.kwargs["system_extra"], writer.kwargs["system_extra"])
+        self.assertEqual(repair.kwargs["on_event"], writer.kwargs["on_event"])
+        self.assertIs(repair.kwargs["context"], writer.kwargs["context"])
+        self.assertTrue(humanizer.args[1].endswith(html))
+        self.assertEqual(humanizer.kwargs["max_tokens"], 19_900)
+        self.assertEqual(
+            self.charge.call_args.kwargs["usage"],
+            {"input_tokens": 300, "output_tokens": 150, "cached_input_tokens": 30},
+        )
+        content = (
+            Path(result["manifest_path"]).parent / "final/report.html"
+        ).read_text()
+        self.assertEqual(content, html)
+        self.assertEqual(validate_workflow_report(content, {"format": "html"}), html)
+
+    def test_html_writer_repair_still_markdown_fails(self):
+        self.agent.side_effect = [
+            AgentResult(answer="# 市场结论\n市场温和上涨。", finish_reason="stop")
+            for _ in range(2)
+        ]
+        result = run_automation_task(self.create("html")["id"], "manual")
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error"], "工作流产物不是 HTML 文档")
+        self.assertIsNone(result["output_path"])
+        self.assertEqual(self.agent.call_count, 2)
+
+    def test_html_writer_valid_draft_skips_repair(self):
+        result = self.assert_completed(self.create("html"), "html")
+        self.assertEqual(self.agent.call_count, 2)
+        self.assertIn("Humanizer-zh", self.calls[1][1]["system_extra"])
+        content = (
+            Path(result["manifest_path"]).parent / "final/report.html"
+        ).read_text()
+        self.assertEqual(validate_workflow_report(content, {"format": "html"}), content)
+
+    def test_html_writer_invalid_draft_without_budget_preserves_validation_error(self):
+        self.agent.side_effect = None
+        for usage in (
+            {"input_tokens": 300_000, "output_tokens": 50},
+            {"input_tokens": 100, "output_tokens": 20_000},
+        ):
+            with self.subTest(usage=usage):
+                self.agent.reset_mock()
+                self.agent.return_value = AgentResult(
+                    answer="# 市场结论\n市场温和上涨。",
+                    finish_reason="stop",
+                    usage=usage,
+                )
+                result = run_automation_task(self.create("html")["id"], "manual")
+                self.assertEqual(result["status"], "failed")
+                self.assertEqual(result["error"], "工作流产物不是 HTML 文档")
+                self.assertIsNone(result["output_path"])
+                self.assertEqual(self.agent.call_count, 1)
+
+    def test_html_writer_repair_runtime_failure_is_not_published(self):
+        for repaired, error in (
+            (
+                AgentResult(answer="<p>市场结论。</p>", finish_reason="length"),
+                "成稿未正常结束：length",
+            ),
+            (
+                AgentResult(
+                    answer="<p>市场结论。</p>", finish_reason="stop", error="修复失败"
+                ),
+                "修复失败",
+            ),
+            (AgentResult(answer="", finish_reason="stop"), "工作流未产出结论文档"),
+        ):
+            with self.subTest(error=error):
+                self.agent.reset_mock()
+                self.agent.side_effect = [
+                    AgentResult(
+                        answer="# 市场结论\n市场温和上涨。", finish_reason="stop"
+                    ),
+                    repaired,
+                ]
+                result = run_automation_task(self.create("html")["id"], "manual")
+                self.assertEqual(result["status"], "failed")
+                self.assertEqual(result["error"], error)
+                self.assertIsNone(result["output_path"])
+                self.assertEqual(self.agent.call_count, 2)
 
     def test_patch_params_replaces_graph_and_rerun_uses_it(self):
         task = self.create(params={"workflow": graph(), "obsolete": True})
