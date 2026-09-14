@@ -14,6 +14,7 @@ from datetime import datetime
 from html import unescape
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -472,11 +473,16 @@ def _screen_fail_reason(exc: BaseException) -> str:
 
 
 async def _fin_post_json(
-    path: str, body: dict[str, Any], *, timeout: float = _DEFAULT_TOOL_TIMEOUT_SEC
+    path: str,
+    body: dict[str, Any],
+    *,
+    timeout: float = _DEFAULT_TOOL_TIMEOUT_SEC,
+    query: dict[str, Any] | None = None,
 ) -> Any:
     url = f"{config.FIN_DATA_BASE_URL}{path}"
     async with httpx.AsyncClient(timeout=timeout or None) as client:
-        response = await client.post(url, json=body)
+        kwargs = {"params": query} if query else {}
+        response = await client.post(url, json=body, **kwargs)
         response.raise_for_status()
         return response.json()
 
@@ -970,12 +976,17 @@ def _data_api_failure_line(spec: dict, reason: str) -> str:
     return f"数据接口 {label} 取数失败：{reason}"
 
 
-def _format_data_api_success(spec: dict, payload: Any, *, as_of_note: str = "") -> str:
+def _format_data_api_success(
+    spec: dict, payload: Any, *, as_of_note: str = "", inferred: dict | None = None
+) -> str:
     label = str(spec.get("label") or spec.get("apiKey") or "数据接口")
     path = _safe_fin_path(spec) or spec.get("endpoint") or ""
     prefix = f"数据接口 {label}"
     if path:
         prefix = f"{prefix}（{path}）"
+    if inferred:
+        note = "、".join(f"{key}={value}" for key, value in sorted(inferred.items()))
+        prefix = f"{prefix}；参数由运行时推断：{note}"
     text = f"{prefix}：{_compact_api_payload(payload)}"
     if as_of_note:
         text = f"{text}；数据截至 {as_of_note}"
@@ -990,8 +1001,76 @@ def _params_without_date(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _data_api_missing_params(exc: BaseException | None) -> dict[str, str]:
+    """Recognize only explicit missing query/path validation errors (v1/v2)."""
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return {}
+    if exc.response.status_code not in {400, 422}:
+        return {}
+    try:
+        payload = exc.response.json()
+    except ValueError:
+        return {}
+    detail = payload.get("detail") if isinstance(payload, dict) else None
+    if not isinstance(detail, list):
+        return {}
+    missing = {}
+    for item in detail:
+        if not isinstance(item, dict):
+            continue
+        loc = item.get("loc")
+        if (
+            isinstance(loc, (list, tuple))
+            and len(loc) == 2
+            and loc[0] in ("query", "path")
+            and isinstance(loc[1], str)
+            and loc[1]
+            and (
+                item.get("type") in ("missing", "value_error.missing")
+                or (
+                    not item.get("type")
+                    and str(item.get("msg", "")).casefold() == "field required"
+                )
+            )
+        ):
+            missing[loc[1]] = loc[0]
+    return missing
+
+
+def _infer_data_api_params(
+    missing: dict[str, str], params: dict[str, Any], objective: str
+) -> dict[str, str]:
+    inferred = {}
+    for name, location in sorted(missing.items()):
+        value = params.get(name)
+        if value is not None and not (isinstance(value, str) and not value.strip()):
+            continue
+        # Safe workflow endpoints are concrete paths, with no replaceable slots.
+        if location != "query":
+            continue
+        if name in {"ts_code", "symbol", "code", "stock_code"}:
+            target = _extract_ts_code_from_prompt(objective)
+            if target:
+                inferred[name] = target
+        elif name in {"date", "trade_date", "start_date", "end_date"}:
+            inferred[name] = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
+    return inferred
+
+
+def _data_api_missing_line(spec: dict, missing: dict[str, str]) -> str:
+    label = spec.get("label") or spec.get("apiKey") or "未知"
+    method = str(spec.get("method") or "GET").upper()
+    names = "、".join(sorted(missing))
+    return (
+        f"接口 {label}（{method} {_safe_fin_path(spec)}）缺少必填参数：{names}；"
+        "本次未注入材料。若该数据对结论必要，请在分析阶段自行调用 "
+        "fin_data_query 获取（参数按任务上下文决定）"
+    )
+
+
 def _collect_data_api_materials(
     api_nodes: list[dict],
+    objective: str = "",
     *,
     cancel_event: threading.Event | None,
     deadline: float,
@@ -1029,6 +1108,41 @@ def _collect_data_api_materials(
             payload = _run_coro(coro)
         except Exception as exc:  # noqa: BLE001 - degrade, never block the writer
             fetch_error = exc
+        missing = _data_api_missing_params(fetch_error)
+        if missing:
+            inferred = _infer_data_api_params(missing, raw_params, objective)
+            if cancel_event is not None and cancel_event.is_set():
+                raise asyncio.CancelledError("工作流执行已取消")
+            if inferred and time.monotonic() < deadline:
+                merged = {**raw_params, **inferred}
+                try:
+                    if method == "POST":
+                        # Validation loc=query must stay in the URL, not the JSON body.
+                        retry = _fin_post_json(
+                            path,
+                            raw_params,
+                            query=_query_params(merged),
+                            timeout=timeout,
+                        )
+                    else:
+                        retry = _fin_get_json(
+                            path, _query_params(merged), timeout=timeout
+                        )
+                    if timeout > 0:
+                        retry = asyncio.wait_for(retry, timeout=timeout)
+                    payload = _run_coro(retry)
+                except Exception as exc:  # noqa: BLE001 - hand unresolved data to analysis
+                    missing.update(_data_api_missing_params(exc))
+                    payload = None
+                if payload is not None:
+                    lines.append(
+                        _format_data_api_success(spec, payload, inferred=inferred)
+                    )
+                    continue
+            lines.append(_data_api_missing_line(spec, missing))
+            failures += 1
+            # Never cascade into the separate precious-metal latest-date retry.
+            continue
         dated_metal = (
             method != "POST"
             and precious_metal_factors_path(path)
@@ -1400,6 +1514,7 @@ def run_workflow_task(
         stage = "data_api"
         api_material = _collect_data_api_materials(
             data_api_nodes,
+            objective,
             cancel_event=cancel,
             deadline=deadline,
             tool_timeout_sec=_DEFAULT_TOOL_TIMEOUT_SEC,

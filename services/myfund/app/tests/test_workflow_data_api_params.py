@@ -1,0 +1,303 @@
+"""Missing-parameter recovery stays local to workflow data API materials."""
+
+import asyncio
+import copy
+import json
+import threading
+import unittest
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from app.workflow_runner import (
+    _DATA_API_ALL_FAILED,
+    _collect_data_api_materials,
+    _data_api_missing_params,
+)
+
+
+def validation_error(*names, status=422, location="query", error_type="missing"):
+    response = httpx.Response(
+        status,
+        request=httpx.Request("GET", "http://fin-data/api/v1/quote"),
+        json={
+            "detail": [
+                {"loc": [location, name], "type": error_type, "msg": "Field required"}
+                for name in names
+            ]
+        },
+    )
+    return httpx.HTTPStatusError(
+        "RAW ERROR MUST NOT LEAK", request=response.request, response=response
+    )
+
+
+class DataApiParameterTests(unittest.TestCase):
+    def test_http_validation_response_to_success_for_get_and_post(self):
+        client_type = httpx.AsyncClient
+        for method in ("GET", "POST"):
+            requests = []
+
+            def respond(request, requests=requests):
+                requests.append(request)
+                if "ts_code" not in request.url.params:
+                    return httpx.Response(
+                        422,
+                        json={
+                            "detail": [{"loc": ["query", "ts_code"], "type": "missing"}]
+                        },
+                    )
+                return httpx.Response(200, json={"last": 1688})
+
+            def client(**kwargs):
+                return client_type(transport=httpx.MockTransport(respond), **kwargs)
+
+            with (
+                self.subTest(method=method),
+                patch("app.workflow_runner.httpx.AsyncClient", side_effect=client),
+            ):
+                material = self.collect({"limit": 10}, method=method)
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(requests[1].url.params["ts_code"], "600519.SH")
+            if method == "POST":
+                self.assertEqual(json.loads(requests[0].content), {"limit": 10})
+                self.assertEqual(requests[0].content, requests[1].content)
+            self.assertIn('"last":1688', material)
+            self.assertIn("参数由运行时推断：ts_code=600519.SH", material)
+
+    def collect(self, params=None, objective="分析 600519.sh 当日行情", **kwargs):
+        spec = {
+            "label": "行情",
+            "endpoint": "/api/v1/quote",
+            "params": params or {},
+            "method": kwargs.pop("method", "GET"),
+        }
+        return _collect_data_api_materials(
+            [spec],
+            objective,
+            cancel_event=kwargs.pop("cancel_event", None),
+            deadline=kwargs.pop("deadline", float("inf")),
+            tool_timeout_sec=1,
+        )
+
+    def test_missing_validation_parser(self):
+        for status in (400, 422):
+            for error_type in ("missing", "value_error.missing"):
+                with self.subTest(status=status, error_type=error_type):
+                    self.assertEqual(
+                        _data_api_missing_params(
+                            validation_error(
+                                "ts_code",
+                                "trade_date",
+                                "ts_code",
+                                status=status,
+                                error_type=error_type,
+                            )
+                        ),
+                        {"ts_code": "query", "trade_date": "query"},
+                    )
+        self.assertEqual(
+            _data_api_missing_params(validation_error("code", location="path")),
+            {"code": "path"},
+        )
+        for error in (
+            validation_error("code", status=500),
+            validation_error("code", status=404),
+            validation_error("code", location="body"),
+            validation_error("code", error_type="string_too_short"),
+            TimeoutError(),
+        ):
+            self.assertEqual(_data_api_missing_params(error), {})
+
+    def test_malformed_detail_is_not_missing(self):
+        for payload in (
+            [],
+            {"detail": "Field required"},
+            {"detail": [None, {"loc": ["query"]}]},
+        ):
+            error = validation_error("code")
+            error.response = httpx.Response(422, json=payload)
+            self.assertEqual(_data_api_missing_params(error), {})
+        error.response = httpx.Response(422, text="not json")
+        self.assertEqual(_data_api_missing_params(error), {})
+
+    def test_422_infers_target_retries_and_keeps_note_on_large_payload(self):
+        fetch = AsyncMock(
+            side_effect=[
+                validation_error("ts_code"),
+                {"last": 1688, "long": "x" * 3000},
+            ]
+        )
+        with patch("app.workflow_runner._fin_get_json", fetch):
+            material = self.collect()
+        self.assertEqual(fetch.await_count, 2)
+        self.assertEqual(fetch.call_args.args[1], {"ts_code": "600519.SH"})
+        self.assertIn("参数由运行时推断：ts_code=600519.SH", material)
+        self.assertIn('"last":1688', material)
+        self.assertLessEqual(len(material), 2000)
+        self.assertNotIn(_DATA_API_ALL_FAILED, material)
+
+    def test_aliases_and_shanghai_today_only_fill_missing(self):
+        instant = datetime(2026, 9, 14, 16, 1, tzinfo=timezone.utc)
+        names = (
+            "ts_code",
+            "symbol",
+            "code",
+            "stock_code",
+            "date",
+            "trade_date",
+            "start_date",
+            "end_date",
+        )
+        fetch = AsyncMock(side_effect=[validation_error(*names), {"ok": True}])
+        with (
+            patch("app.workflow_runner._fin_get_json", fetch),
+            patch("app.workflow_runner.datetime") as clock,
+        ):
+            clock.now.side_effect = lambda tz: instant.astimezone(tz)
+            material = self.collect()
+        inferred = fetch.call_args.args[1]
+        for name in names[:4]:
+            self.assertEqual(inferred[name], "600519.SH")
+        for name in names[4:]:
+            self.assertEqual(inferred[name], "20260915")
+        self.assertNotIn("缺少必填参数", material)
+
+    def test_explicit_values_and_original_params_are_preserved(self):
+        params = {
+            "ts_code": "000001.SZ",
+            "date": "20200101",
+            "limit": 0,
+            "flag": False,
+            "symbol": " ",
+            "code": None,
+        }
+        original = copy.deepcopy(params)
+        fetch = AsyncMock(side_effect=[validation_error(*params), {"ok": True}])
+        with patch("app.workflow_runner._fin_get_json", fetch):
+            material = self.collect(params)
+        self.assertEqual(params, original)
+        self.assertEqual(
+            fetch.call_args.args[1],
+            {**original, "symbol": "600519.SH", "code": "600519.SH"},
+        )
+        self.assertNotIn("ts_code=", material)
+        self.assertNotIn("date=", material)
+
+    def test_cannot_infer_hands_off_without_retry(self):
+        for names, objective in (
+            (["ts_code"], "分析市场"),
+            (["sector_id"], "分析 600519.SH"),
+        ):
+            fetch = AsyncMock(side_effect=validation_error(*names))
+            with patch("app.workflow_runner._fin_get_json", fetch):
+                material = self.collect(objective=objective)
+            self.assertEqual(fetch.await_count, 1)
+            self.assertIn(
+                f"接口 行情（GET /api/v1/quote）缺少必填参数：{names[0]}；本次未注入材料。",
+                material,
+            )
+            self.assertIn(
+                "若该数据对结论必要，请在分析阶段自行调用 fin_data_query 获取（参数按任务上下文决定）",
+                material,
+            )
+            self.assertTrue(material.startswith(_DATA_API_ALL_FAILED))
+            self.assertNotIn("RAW ERROR", material)
+            self.assertNotIn("取数失败", material)
+
+    def test_retry_failure_or_empty_payload_hands_off_once(self):
+        for second in (
+            validation_error("sector_id"),
+            validation_error("ts_code", status=500),
+            TimeoutError("secret"),
+            None,
+        ):
+            fetch = AsyncMock(side_effect=[validation_error("ts_code"), second])
+            with patch("app.workflow_runner._fin_get_json", fetch):
+                material = self.collect()
+            self.assertEqual(fetch.await_count, 2)
+            self.assertIn("fin_data_query", material)
+            self.assertNotIn("RAW ERROR", material)
+            self.assertNotIn("secret", material)
+            self.assertNotIn("参数由运行时推断", material)
+
+    def test_other_failures_keep_original_behavior(self):
+        for error, reason in (
+            (validation_error("code", status=500), "上游错误"),
+            (TimeoutError("slow"), "超时"),
+            (httpx.ReadTimeout("slow"), "超时"),
+            (validation_error("code", error_type="int_parsing"), "上游错误"),
+        ):
+            fetch = AsyncMock(side_effect=error)
+            with patch("app.workflow_runner._fin_get_json", fetch):
+                material = self.collect()
+            self.assertEqual(fetch.await_count, 1)
+            self.assertEqual(
+                material, f"{_DATA_API_ALL_FAILED}\n数据接口 行情 取数失败：{reason}"
+            )
+
+    def test_post_missing_query_is_sent_in_url_and_body_preserved(self):
+        fetch = AsyncMock(
+            side_effect=[validation_error("ts_code", status=400), {"ok": True}]
+        )
+        with patch("app.workflow_runner._fin_post_json", fetch):
+            material = self.collect({"limit": 10}, method="POST")
+        self.assertEqual(fetch.await_count, 2)
+        self.assertEqual(fetch.call_args.args[1], {"limit": 10})
+        self.assertEqual(
+            fetch.call_args.kwargs["query"], {"limit": 10, "ts_code": "600519.SH"}
+        )
+        self.assertIn("参数由运行时推断", material)
+
+    def test_missing_path_hands_off_without_guessing_path_position(self):
+        fetch = AsyncMock(side_effect=validation_error("ts_code", location="path"))
+        with patch("app.workflow_runner._fin_get_json", fetch):
+            material = self.collect()
+        self.assertEqual(fetch.await_count, 1)
+        self.assertIn("缺少必填参数：ts_code", material)
+        self.assertIn("fin_data_query", material)
+
+    def test_no_api_nodes_does_not_infer_or_fetch(self):
+        with (
+            patch("app.workflow_runner._extract_ts_code_from_prompt") as extract,
+            patch("app.workflow_runner.datetime") as clock,
+            patch("app.workflow_runner._fin_get_json") as fetch,
+        ):
+            self.assertIsNone(
+                _collect_data_api_materials(
+                    [], cancel_event=None, deadline=0, tool_timeout_sec=1
+                )
+            )
+        extract.assert_not_called()
+        clock.now.assert_not_called()
+        fetch.assert_not_called()
+
+    def test_cancel_or_deadline_prevents_retry(self):
+        cancel = threading.Event()
+
+        async def fail(*args, **kwargs):
+            cancel.set()
+            raise validation_error("ts_code")
+
+        with (
+            patch(
+                "app.workflow_runner._fin_get_json", AsyncMock(side_effect=fail)
+            ) as fetch,
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            self.collect(cancel_event=cancel)
+        self.assertEqual(fetch.await_count, 1)
+        ticks = iter([0])
+        with (
+            patch(
+                "app.workflow_runner._fin_get_json",
+                AsyncMock(side_effect=validation_error("ts_code")),
+            ) as fetch,
+            patch(
+                "app.workflow_runner.time.monotonic", side_effect=lambda: next(ticks, 2)
+            ),
+        ):
+            material = self.collect(deadline=1)
+        self.assertEqual(fetch.await_count, 1)
+        self.assertIn("fin_data_query", material)

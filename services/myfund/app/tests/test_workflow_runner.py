@@ -1689,6 +1689,59 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn(_DATA_API_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
         self.assertIn("分析当日行情并给出结论", writer_prompt)
 
+    def test_data_api_missing_params_infers_from_workflow_prompt(self):
+        import httpx
+
+        request = httpx.Request("GET", "http://fin-data/api/v1/aspd/quote/realtime")
+        error = httpx.HTTPStatusError(
+            "raw validation error",
+            request=request,
+            response=httpx.Response(
+                422,
+                request=request,
+                json={"detail": [{"loc": ["query", "ts_code"], "type": "missing"}]},
+            ),
+        )
+        fetch = self.patch(
+            "app.workflow_runner._fin_get_json",
+            new=AsyncMock(side_effect=[error, {"last": 1688}]),
+        )
+        self.assert_completed(
+            self.create(
+                params={"workflow": data_api_graph(text="分析 600519.SH 当日行情")}
+            ),
+            "markdown",
+        )
+        self.assertEqual(fetch.await_count, 2)
+        self.assertEqual(fetch.call_args.args[1], {"ts_code": "600519.SH"})
+        self.assertIn("参数由运行时推断：ts_code=600519.SH", self.calls[0][0])
+        self.assertIn('"last":1688', self.calls[0][0])
+        self.assertNotIn("raw validation error", self.calls[0][0])
+
+    def test_data_api_missing_params_handoff_does_not_block_writer(self):
+        import httpx
+
+        request = httpx.Request("GET", "http://fin-data/api/v1/aspd/quote/realtime")
+        error = httpx.HTTPStatusError(
+            "raw validation error",
+            request=request,
+            response=httpx.Response(
+                422,
+                request=request,
+                json={"detail": [{"loc": ["query", "ts_code"], "type": "missing"}]},
+            ),
+        )
+        fetch = self.patch(
+            "app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=error)
+        )
+        self.assert_completed(
+            self.create(params={"workflow": data_api_graph()}), "markdown"
+        )
+        self.assertEqual(fetch.await_count, 1)
+        self.assertIn("缺少必填参数：ts_code；本次未注入材料", self.calls[0][0])
+        self.assertIn("fin_data_query", self.calls[0][0])
+        self.assertNotIn("raw validation error", self.calls[0][0])
+
     def test_single_data_api_failure_keeps_other_material(self):
         async def fake(path, params=None, **_kwargs):
             if path.endswith("overview"):
