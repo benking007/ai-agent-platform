@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createNode, deserializeGraph, layoutGraph, NODE_TYPES, serializeGraph, validateGraph } from './workflowGraph.js';
+import { canConnect, createNode, deserializeGraph, layoutGraph, nodePorts, NODE_TYPES, PORT_TYPES, serializeGraph, validateGraph } from './workflowGraph.js';
+import { factorWindows, matchesKeyword, searchKeywords } from './keywordSearch.js';
+import { DATA_INTERFACES } from '../data/dataInterfaces.js';
+import { DATA_FACTORS } from '../data/dataFactors.js';
 
 const node = (id, type = 'prompt', data = {}) => ({ ...createNode(type), id, data: { ...createNode(type).data, ...data } });
 const edge = (source, target, id = `${source}-${target}`) => ({ id, source, target });
@@ -75,7 +78,7 @@ test('an empty graph is an error', () => {
 
 test('cycles, disconnected cycles, and self-loops are errors', () => {
   for (const edges of [[edge('a', 'a')], [edge('a', 'b'), edge('b', 'c'), edge('c', 'a')], [edge('b', 'c'), edge('c', 'b')]]) {
-    assert.deepEqual(codes(validateGraph({ nodes: ['a', 'b', 'c'].map((id) => node(id)), edges }).errors), ['cycle']);
+    assert.ok(codes(validateGraph({ nodes: ['a', 'b', 'c'].map((id) => node(id)), edges }).errors).includes('cycle'));
   }
 });
 
@@ -95,11 +98,123 @@ test('terminal output/notify required, an intermediate output is insufficient', 
 });
 
 test('diamond DAG is valid and validation is nonmutating', () => {
-  const graph = { nodes: ['a', 'b', 'c', 'd'].map((id) => node(id, id === 'd' ? 'output' : 'data_api')),
+  const graph = { nodes: ['a', 'b', 'c', 'd'].map((id) => node(id, id === 'd' ? 'output' : id === 'a' ? 'data_api' : 'prompt', { text: 'Analyze' })),
     edges: [edge('a', 'b'), edge('a', 'c'), edge('b', 'd'), edge('c', 'd')] };
   const before = structuredClone(graph);
   assert.deepEqual(validateGraph(graph), { errors: [], warnings: [] });
   assert.deepEqual(graph, before);
+});
+
+test('port definitions are immutable and unknown types have no ports', () => {
+  assert.deepEqual(PORT_TYPES, ['dataset', 'factor', 'text', 'report']);
+  assert.deepEqual(nodePorts('unknown'), { inputs: [], outputs: [] });
+  assert.throws(() => nodePorts('prompt').inputs.push('report'), TypeError);
+});
+
+const allowedPairs = new Set(['data_api:prompt', 'data_factor:prompt', 'prompt:output', 'prompt:notify', 'output:notify']);
+for (const source of NODE_TYPES) {
+  test(`port compatibility matrix: ${source} to all five types`, () => {
+    for (const target of NODE_TYPES) {
+      assert.equal(canConnect({ nodes: [node('a', source), node('b', target)] }, 'a', 'b'), allowedPairs.has(`${source}:${target}`), `${source} -> ${target}`);
+    }
+  });
+}
+
+test('exact handle types must match even when the node types are compatible', () => {
+  const graph = { nodes: [node('a', 'data_api'), node('b', 'prompt')] };
+  assert.equal(canConnect(graph, { source: 'a', target: 'b', sourceHandle: 'dataset', targetHandle: 'dataset' }), true);
+  for (const [sourceHandle, targetHandle] of [['dataset', 'factor'], ['text', 'dataset'], ['missing', 'dataset']]) {
+    assert.equal(canConnect(graph, { source: 'a', target: 'b', sourceHandle, targetHandle }), false);
+  }
+});
+
+test('self links, absent nodes and duplicate edges are rejected', () => {
+  const graph = { nodes: [node('a', 'data_api'), node('b', 'prompt')], edges: [edge('a', 'b')] };
+  for (const [source, target] of [['a', 'a'], ['a', 'missing'], ['missing', 'b'], ['a', 'b']]) assert.equal(canConnect(graph, source, target), false);
+});
+
+test('an otherwise compatible edge cannot complete a legacy cycle', () => {
+  const graph = { nodes: [node('a', 'data_api'), node('b', 'prompt')], edges: [edge('b', 'a')] };
+  assert.equal(canConnect(graph, 'a', 'b'), false);
+});
+
+test('legacy endpoint becomes read-only metadata without inventing an api key', () => {
+  const graph = deserializeGraph({ nodes: [node('a', 'data_api', { endpoint: '/old/quotes' }), node('b', 'prompt')], edges: [edge('a', 'b')] });
+  assert.equal(graph.nodes[0].data.legacyEndpoint, '/old/quotes');
+  assert.equal(graph.nodes[0].data.apiKey, '');
+  assert.equal('endpoint' in graph.nodes[0].data, false);
+  assert.equal(graph.edges[0].sourceHandle, 'dataset');
+  assert.equal(graph.edges[0].targetHandle, 'dataset');
+  assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
+});
+
+test('legacy incompatible edges survive with render anchors and scoped errors', () => {
+  const graph = deserializeGraph({ nodes: [node('a', 'notify'), node('b', 'data_api')], edges: [edge('a', 'b')] });
+  assert.equal(graph.edges.length, 1);
+  assert.equal(graph.edges[0].sourceHandle, 'legacy-output');
+  assert.equal(graph.edges[0].targetHandle, 'legacy-input');
+  assert.ok(validateGraph(graph).errors.some((error) => error.code === 'port_incompatible' && error.edgeId === 'a-b' && error.messageKey === 'autoEditor.linkInvalid'));
+});
+
+test('selected catalog labels, exact handles and window strings round trip', () => {
+  const graph = deserializeGraph({ nodes: [node('a', 'data_factor', { factorKey: 'pe_ttm', factorLabel: '市盈率', factorLabelEn: 'PE', window: 'ttm' }),
+    node('b', 'prompt'), node('c', 'data_api', { apiKey: 'quote', apiLabel: '行情', apiLabelEn: 'Quote' })],
+  edges: [{ ...edge('a', 'b'), sourceHandle: 'factor', targetHandle: 'factor' }] });
+  assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
+  assert.equal(graph.nodes[0].data.window, 'ttm');
+  assert.equal(graph.nodes[2].data.apiLabelEn, 'Quote');
+});
+
+test('selected API path is derived from the real catalog and survives the existing save serializer', async () => {
+  const { assembleWorkflowPrompt } = await import('./automationCreatePayload.js');
+  const api = DATA_INTERFACES[0];
+  const graph = deserializeGraph({ nodes: [node('a', 'data_api', { apiKey: api.key, endpoint: '/untrusted/manual/path' })] });
+  assert.equal(graph.nodes[0].data.endpoint, api.path);
+  assert.equal(graph.nodes[0].data.apiLabel, api.labelZh);
+  assert.equal(graph.nodes[0].data.legacyEndpoint, undefined);
+  assert.ok(assembleWorkflowPrompt(graph).includes(`endpoint=${api.path}`));
+  assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
+});
+
+test('malformed legacy endpoint and handles normalize without throwing', () => {
+  const graph = deserializeGraph({ nodes: [node('a', 'data_api', { endpoint: {}, apiKey: [] }), node('b', 'prompt')],
+    edges: [{ ...edge('a', 'b'), sourceHandle: {}, targetHandle: [] }] });
+  assert.equal(graph.nodes[0].data.legacyEndpoint, undefined);
+  assert.equal(graph.nodes[0].data.apiKey, '');
+  assert.equal(graph.edges[0].targetHandle, 'dataset');
+});
+
+const searchable = { key: 'quote_daily', labelZh: '每日行情', labelEn: 'Daily Quote', keywords: ['股票', 'Market Price'] };
+test('keyword search matches Chinese labels and keywords', () => {
+  assert.equal(matchesKeyword(searchable, '行情'), true);
+  assert.equal(matchesKeyword(searchable, '股票'), true);
+});
+test('keyword search matches English labels and keywords', () => {
+  assert.equal(matchesKeyword(searchable, 'quote'), true);
+  assert.equal(matchesKeyword(searchable, 'Market Price'), true);
+});
+test('keyword search ignores case and matches keys', () => assert.equal(matchesKeyword(searchable, 'QUOTE_DAILY'), true));
+test('keyword search supports mixed Chinese and English terms', () => {
+  assert.equal(matchesKeyword(searchable, '行情 QUOTE 股票'), true);
+  assert.equal(matchesKeyword(searchable, '行情 missing'), false);
+});
+test('empty search returns the first twenty catalog entries', () => {
+  assert.deepEqual(searchKeywords(DATA_INTERFACES, '  '), DATA_INTERFACES.slice(0, 20));
+});
+test('unmatched search returns no results', () => assert.deepEqual(searchKeywords([searchable], 'nonexistent'), []));
+test('search safely accepts missing optional catalog fields', () => {
+  assert.equal(matchesKeyword({ key: 'rsi' }, 'RSI'), true);
+  assert.deepEqual(searchKeywords(null, 'a'), []);
+});
+test('real interface and factor catalogs are searchable bilingually', () => {
+  for (const query of ['行情', 'quote']) assert.ok(searchKeywords(DATA_INTERFACES, query).length > 0);
+  for (const query of ['动量', 'momentum']) assert.ok(searchKeywords(DATA_FACTORS, query).length > 0);
+});
+test('factor window choices split catalog alternatives and preserve numeric legacy values', () => {
+  assert.deepEqual(factorWindows({ window: '20d/60d/120d' }), ['20d', '60d', '120d']);
+  assert.deepEqual(factorWindows({ window: [5, 10, 5] }), ['5', '10']);
+  assert.deepEqual(factorWindows({}), []);
+  assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { window: 14 })] }).nodes[0].data.window, 14);
 });
 
 test('layout is deterministic, finite, left-to-right, and preserves input', () => {

@@ -3,7 +3,7 @@ import { NODE_LABEL_KEYS, NODE_TYPES, WORKFLOW_DRAG_TYPE } from '../lib/workflow
 import '../styles/workflow-designer.css';
 
 export const NODE_ICONS = { prompt: '✎', data_api: '↔', data_factor: 'ƒ', output: '▤', notify: '♧' };
-const hints = { prompt: 'fieldText', data_api: 'fieldEndpoint', data_factor: 'fieldFactorKey', output: 'fieldFormat', notify: 'fieldChannel' };
+const hints = { prompt: 'fieldText', data_api: 'searchHint', data_factor: 'searchHint', output: 'fieldFormat', notify: 'fieldChannel' };
 
 export default function WorkflowPalette({ onAdd }) {
   const { t } = useTranslation();

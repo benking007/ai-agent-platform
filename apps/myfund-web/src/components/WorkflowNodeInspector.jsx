@@ -1,10 +1,11 @@
 import { useId, useState } from 'react';
 import { useTranslation } from '../lib/i18n.js';
 import NotifyChannelSelect from './NotifyChannelSelect.jsx';
+import KeywordPicker from './KeywordPicker.jsx';
+import { DATA_INTERFACES } from '../data/dataInterfaces.js';
+import { DATA_FACTORS } from '../data/dataFactors.js';
+import { factorWindows } from '../lib/keywordSearch.js';
 import '../styles/workflow-designer.css';
-
-// Existing frontend API names; these are editable suggestions, never invoked here.
-const ENDPOINTS = ['/quote/batch', '/holdings/quotes', '/watchlist/quotes', '/admin/factors'];
 
 function ParamsField({ value, onChange, label }) {
   const canonical = JSON.stringify(value || {}, null, 2);
@@ -32,6 +33,15 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
   const { t } = useTranslation();
   const id = useId();
   const patch = (key, value) => onChange?.({ ...node, data: { ...node.data, [key]: value } });
+  const api = DATA_INTERFACES.find((item) => item.key === node?.data.apiKey);
+  const factor = DATA_FACTORS.find((item) => item.key === node?.data.factorKey);
+  const windows = factorWindows(factor);
+  const choose = (prefix, item) => {
+    const data = { ...node.data, [`${prefix}Key`]: item?.key || '', [`${prefix}Label`]: item?.label || '', [`${prefix}LabelEn`]: item?.labelEn || '' };
+    if (prefix === 'api') { delete data.legacyEndpoint; delete data.endpoint; }
+    if (prefix === 'factor') delete data.window;
+    onChange?.({ ...node, data });
+  };
   const field = (key, label, multiline = false) => {
     const value = node.data[key] ?? '';
     const props = { value: typeof value === 'string' ? value : JSON.stringify(value, null, 2), 'aria-label': t(`autoEditor.${label}`),
@@ -49,21 +59,28 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
         {field('templateId', 'fieldTemplate')}
       </>}
       {node.type === 'data_api' && <>
-        <label className="workflow-designer-field"><span>{t('autoEditor.fieldEndpoint')}</span>
-          <input list={`${id}-endpoints`} value={node.data.endpoint}
-            onChange={(event) => patch('endpoint', event.target.value)} />
-          <datalist id={`${id}-endpoints`}>{ENDPOINTS.map((endpoint) => <option key={endpoint} value={endpoint} />)}</datalist>
-        </label>
+        <KeywordPicker items={DATA_INTERFACES} label={t('autoEditor.interfaceField')}
+          value={{ key: node.data.apiKey, label: api?.labelZh || node.data.apiLabel, labelEn: api?.labelEn || node.data.apiLabelEn }}
+          onChange={(item) => choose('api', item)} secondary={(item) => `${item.method} ${item.path}`} />
+        {(api || node.data.legacyEndpoint) && <div className="workflow-designer-field workflow-designer-readonly">
+          <span>{t('autoEditor.apiPathReadonly')}</span><code>{api ? `${api.method} ${api.path}` : node.data.legacyEndpoint}</code>
+        </div>}
         <ParamsField value={node.data.params} label={t('autoEditor.fieldEndpointParams')} onChange={(params) => patch('params', params)} />
       </>}
       {node.type === 'data_factor' && <>
-        {field('factorKey', 'fieldFactorKey')}
-        <label className="workflow-designer-field"><span>{t('autoEditor.fieldWindow')}</span>
-          <input type="number" min="1" step="1" value={node.data.window ?? ''}
+        <KeywordPicker items={DATA_FACTORS} label={t('autoEditor.factorField')}
+          value={{ key: node.data.factorKey, label: factor?.labelZh || node.data.factorLabel, labelEn: factor?.labelEn || node.data.factorLabelEn }}
+          onChange={(item) => choose('factor', item)} secondary={(item) => [item.window, item.unit].filter(Boolean).join(' · ')} />
+        <label className="workflow-designer-field"><span>{t('autoEditor.windowLabel')}</span>
+          {windows.length > 0 || typeof node.data.window === 'string' ? <select value={node.data.window ?? ''}
+            onChange={(event) => patch('window', event.target.value || undefined)}>
+            <option value="">—</option>
+            {[...new Set([...windows, ...(node.data.window != null ? [String(node.data.window)] : [])])].map((window) => <option key={window} value={window}>{window}</option>)}
+          </select> : <input type="number" min="1" step="1" value={node.data.window ?? ''}
             onChange={(event) => {
               const value = event.target.value;
               if (!value || (Number.isSafeInteger(Number(value)) && Number(value) > 0)) patch('window', value ? Number(value) : undefined);
-            }} />
+            }} />}
         </label>
       </>}
       {node.type === 'output' && <>

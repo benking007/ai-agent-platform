@@ -147,6 +147,26 @@
 .workflow-designer-delete-edge { position: absolute; top: 10px; right: 10px; z-index: 5; max-width: calc(100% - 20px); }
 .workflow-designer-issues { margin: 10px 0 0; padding-left: 20px; font-size: 12px; color: var(--text-sub); }
 .workflow-designer-error { padding: 8px; border-radius: var(--radius-sm); background: var(--danger-bg); color: var(--danger); }
+.keyword-picker { position: relative; min-width: 0; }
+.keyword-picker > small, .keyword-picker small { color: var(--text-sub); }
+.keyword-picker-chip { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--primary-soft); }
+.keyword-picker-chip > span { min-width: 0; flex: 1; }
+.keyword-picker-chip small { display: block; }
+.keyword-picker-chip button { flex-shrink: 0; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card-bg); color: var(--text-main); cursor: pointer; }
+.keyword-picker-dropdown { position: absolute; top: 100%; left: 0; right: 0; z-index: 20; max-height: 260px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card-bg); box-shadow: var(--shadow-card); }
+.keyword-picker-dropdown ul { list-style: none; margin: 0; padding: 4px; }
+.keyword-picker-dropdown li { display: flex; flex-direction: column; gap: 3px; padding: 8px; border-radius: var(--radius-sm); cursor: pointer; overflow-wrap: anywhere; }
+.keyword-picker-dropdown li[aria-selected='true'] { background: var(--primary-soft); outline: 1px solid var(--primary); outline-offset: -1px; }
+.keyword-picker-dropdown p { padding: 10px; }
+.workflow-designer-readonly code { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-sub); }
+.workflow-designer-canvas .workflow-port-dataset { background: var(--success); }
+.workflow-designer-canvas .workflow-port-factor { background: var(--gold); }
+.workflow-designer-canvas .workflow-port-text { background: var(--primary); }
+.workflow-designer-canvas .workflow-port-report { background: var(--text-muted); }
+.workflow-port-label { position: absolute; bottom: 100%; padding: 1px 3px; font-size: 9px; line-height: 1.2; white-space: nowrap; background: var(--card-bg); color: var(--text-sub); pointer-events: none; }
+.react-flow__handle-left .workflow-port-label { left: 0; }
+.react-flow__handle-right .workflow-port-label { right: 0; }
+.workflow-designer-canvas .workflow-port-legacy { visibility: hidden; pointer-events: none; }
 .workflow-designer :focus-visible, .workflow-designer-palette :focus-visible, .workflow-designer-inspector :focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;

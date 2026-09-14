@@ -6,6 +6,7 @@
   gap: 16px;
   min-width: 0;
   max-width: 100%;
+  min-height: calc(100vh - 96px);
   padding-bottom: 48px;
 }
 
@@ -40,6 +41,25 @@
 .auto-editor-name {
   width: 100%;
   min-width: 0;
+}
+
+.auto-editor-name.is-readonly {
+  margin: 0;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius);
+  background: var(--input-bg);
+  color: var(--text-main);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-editor-name.is-readonly.is-empty {
+  color: var(--text-muted);
 }
 
 .auto-editor-mode {
@@ -77,15 +97,6 @@
   font-size: 13px;
 }
 
-.auto-editor-shared,
-.auto-editor-prompt {
-  min-width: 0;
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--card-bg);
-}
-
 .auto-editor-section-title {
   margin: 0 0 10px;
   font-size: 14px;
@@ -93,8 +104,66 @@
   color: var(--text-strong);
 }
 
-.auto-editor-schedule {
-  margin: 8px 0 4px;
+.auto-editor-prompt-panel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 360px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card-bg);
+}
+
+.auto-editor-prompt-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+}
+
+.auto-editor-prompt-heading {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.auto-editor-prompt-heading .auto-editor-section-title {
+  margin-bottom: 4px;
+}
+
+.auto-editor-prompt-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.auto-editor-template-picker {
+  flex: 0 1 280px;
+  min-width: 0;
+}
+
+.auto-editor-prompt-text {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 320px;
+  height: 100%;
+  resize: vertical;
+  padding: 14px 16px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius);
+  background: var(--input-bg);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.auto-editor-prompt-text::placeholder {
+  color: var(--text-muted);
 }
 
 .auto-editor-workflow {
@@ -107,6 +176,33 @@
 
 .auto-editor-workflow .workflow-designer {
   min-height: 420px;
+}
+
+.modal-card.auto-task-info-dialog {
+  width: min(560px, 100%);
+  max-width: 100%;
+  max-height: min(86vh, 780px);
+  padding: 24px 24px 20px;
+}
+
+.auto-task-info-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.auto-task-info-schedule,
+.auto-task-info-notify {
+  min-width: 0;
+}
+
+.auto-task-info-dialog .field-label {
+  margin-bottom: 6px;
+}
+
+.auto-task-info-dialog .modal-actions {
+  margin-top: 18px;
 }
 
 @media (max-width: 767px) {
@@ -137,8 +233,28 @@
     flex: 1 1 0;
   }
 
+  .auto-editor-prompt-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .auto-editor-template-picker {
+    flex-basis: auto;
+    width: 100%;
+  }
+
+  .auto-editor-prompt-text {
+    min-height: 240px;
+  }
+
   .auto-editor-workflow,
   .auto-editor-workflow .workflow-designer {
     min-height: 280px;
+  }
+
+  .modal-card.auto-task-info-dialog {
+    width: 100%;
+    max-width: 100%;
+    padding: 18px 16px 16px;
   }
 }

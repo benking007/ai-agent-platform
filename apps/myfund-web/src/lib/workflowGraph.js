@@ -1,6 +1,19 @@
 import dagre from '@dagrejs/dagre';
+import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 
 export const NODE_TYPES = Object.freeze(['prompt', 'data_api', 'data_factor', 'output', 'notify']);
+export const PORT_TYPES = Object.freeze(['dataset', 'factor', 'text', 'report']);
+const ports = (inputs, outputs) => Object.freeze({ inputs: Object.freeze(inputs), outputs: Object.freeze(outputs) });
+const NODE_PORTS = Object.freeze({
+  data_api: ports([], ['dataset']),
+  data_factor: ports([], ['factor']),
+  prompt: ports(['dataset', 'factor'], ['text']),
+  output: ports(['text'], ['report']),
+  notify: ports(['text', 'report'], []),
+});
+const EMPTY_PORTS = ports([], []);
+export const nodePorts = (type) => Object.hasOwn(NODE_PORTS, type) ? NODE_PORTS[type] : EMPTY_PORTS;
+const interfacesByKey = new Map(DATA_INTERFACES.map((item) => [item.key, item]));
 export const NODE_WIDTH = 224;
 export const NODE_HEIGHT = 104;
 export const WORKFLOW_DRAG_TYPE = 'application/x-myfund-workflow-node';
@@ -33,9 +46,17 @@ function dataOf(type, input) {
   const d = record(input) ? input : {};
   const base = { title: text(d.title) };
   switch (type) {
-    case 'data_api': return { ...base, endpoint: text(d.endpoint), params: record(d.params) ? jsonValue(d.params) : {} };
-    case 'data_factor': return { ...base, factorKey: text(d.factorKey),
-      ...(Number.isSafeInteger(d.window) && d.window > 0 ? { window: d.window } : {}) };
+    case 'data_api': {
+      const api = interfacesByKey.get(text(d.apiKey));
+      const legacyEndpoint = text(d.legacyEndpoint) || (!api ? text(d.endpoint) : '');
+      return { ...base, apiKey: text(d.apiKey), apiLabel: api?.labelZh || text(d.apiLabel), apiLabelEn: api?.labelEn || text(d.apiLabelEn),
+        // Derived from the catalog only, for the existing task-prompt serializer.
+        ...(api ? { endpoint: api.path } : {}),
+        ...(legacyEndpoint ? { legacyEndpoint } : {}),
+        params: record(d.params) ? jsonValue(d.params) : {} };
+    }
+    case 'data_factor': return { ...base, factorKey: text(d.factorKey), factorLabel: text(d.factorLabel), factorLabelEn: text(d.factorLabelEn),
+      ...((Number.isSafeInteger(d.window) && d.window > 0) || (typeof d.window === 'string' && d.window.trim()) ? { window: d.window } : {}) };
     case 'output': return { ...base, format: d.format === 'html' ? 'html' : 'markdown',
       ...(typeof d.contract === 'string' || record(d.contract) ? { contract: jsonValue(d.contract) } : {}) };
     case 'notify': return { ...base, channel: ['wechat', 'feishu', 'dingtalk', 'email', 'qq'].includes(d.channel) ? d.channel : '' };
@@ -84,7 +105,14 @@ export function deserializeGraph(input) {
       let suffix = 1;
       while (edgeIds.has(id)) id = `${base}-${suffix++}`;
       edgeIds.add(id);
-      return [{ id, source, target }];
+      const sourceNode = nodes.find((node) => node.id === source);
+      const targetNode = nodes.find((node) => node.id === target);
+      const inferred = nodePorts(sourceNode.type).outputs.find((port) => nodePorts(targetNode.type).inputs.includes(port));
+      return [{ id, source, target,
+        // Invalid legacy edges remain visible for validation; missing ports get render anchors.
+        sourceHandle: text(edge.sourceHandle) || inferred || nodePorts(sourceNode.type).outputs[0] || 'legacy-output',
+        targetHandle: text(edge.targetHandle) || inferred || nodePorts(targetNode.type).inputs[0] || 'legacy-input',
+      }];
     });
   return { version: 1, mode: 'workflow', nodes, edges };
 }
@@ -111,6 +139,25 @@ function hasCycle(graph) {
   return queue.length !== graph.nodes.length;
 }
 
+function compatiblePorts(graph, { source, target, sourceHandle, targetHandle }) {
+  const parent = graph.nodes.find((node) => node.id === source);
+  const child = graph.nodes.find((node) => node.id === target);
+  if (!parent || !child || source === target) return false;
+  const outputs = nodePorts(parent.type).outputs;
+  const inputs = nodePorts(child.type).inputs;
+  return outputs.some((port) => inputs.includes(port)
+    && (!sourceHandle || sourceHandle === port) && (!targetHandle || targetHandle === port));
+}
+
+/** Accept node ids or a React Flow connection (including the exact handle ids). */
+export function canConnect(input, source, target) {
+  const graph = deserializeGraph(input);
+  const connection = record(source) ? source : { source, target };
+  if (!compatiblePorts(graph, connection)) return false;
+  if (graph.edges.some((edge) => edge.source === connection.source && edge.target === connection.target)) return false;
+  return !hasCycle({ ...graph, edges: [...graph.edges, connection] });
+}
+
 /** Issues are {code, messageKey, nodeId?}; callers localize messageKey. */
 export function validateGraph(input) {
   const graph = deserializeGraph(input);
@@ -119,6 +166,9 @@ export function validateGraph(input) {
   const issue = (code, key, nodeId) => ({ code, messageKey: `autoEditor.${key}`, ...(nodeId ? { nodeId } : {}) });
   if (!graph.nodes.length) errors.push(issue('empty', 'warnEmpty'));
   if (hasCycle(graph)) errors.push(issue('cycle', 'warnCycle'));
+  for (const edge of graph.edges) {
+    if (!compatiblePorts(graph, edge)) errors.push({ ...issue('port_incompatible', 'linkInvalid', edge.target), edgeId: edge.id });
+  }
   const linked = new Set(graph.edges.flatMap(({ source, target }) => [source, target]));
   const sources = new Set(graph.edges.map(({ source }) => source));
   for (const node of graph.nodes) {

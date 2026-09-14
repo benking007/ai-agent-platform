@@ -355,15 +355,25 @@ export function buildAutomationCreatePayload(state = {}) {
   return buildPromptModePayload(state);
 }
 
+/** Pre-dialog checks: prompt text in prompt mode; empty/cyclic graph in workflow mode. */
+export function validateAutomationEditorDraft(state = {}) {
+  if (state.editorMode === EDITOR_MODE_WORKFLOW) {
+    const keys = workflowWarningKeys(state.graph);
+    if (keys.includes('warnEmpty')) return { ok: false, errorKey: 'autoEditor.warnEmpty' };
+    if (keys.includes('warnCycle')) return { ok: false, errorKey: 'autoEditor.warnCycle' };
+    return { ok: true, errorKey: '' };
+  }
+  const prompt = String(state.prompt || templatePromptOf(state.template) || '').trim();
+  if (!prompt) return { ok: false, errorKey: 'autoEditor.promptRequired' };
+  return { ok: true, errorKey: '' };
+}
+
+/** Dialog form checks: name / cron from the save dialog, not the page draft. */
 export function validateAutomationEditorState(state = {}) {
   const name = String(state.name || '').trim();
-  if (!name) return { ok: false, errorKey: 'automations.taskNameRequired' };
+  if (!name) return { ok: false, errorKey: 'autoEditor.nameRequired' };
   if ((state.freq || 'daily') === 'custom' && !String(state.cronExpr || '').trim()) {
     return { ok: false, errorKey: 'automations.cronRequired' };
-  }
-  if (state.editorMode === EDITOR_MODE_WORKFLOW) {
-    const prompt = assembleWorkflowPrompt(state.graph);
-    if (!prompt) return { ok: false, errorKey: 'autoEditor.promptRequired' };
   }
   return { ok: true, errorKey: '' };
 }

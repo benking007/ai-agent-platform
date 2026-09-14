@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Background, Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import { useTranslation } from '../lib/i18n.js';
-import { createNode, deserializeGraph, NODE_HEIGHT, NODE_LABEL_KEYS, NODE_TYPES, NODE_WIDTH, validateGraph, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
+import { canConnect, createNode, deserializeGraph, nodePorts, NODE_HEIGHT, NODE_LABEL_KEYS, NODE_TYPES, NODE_WIDTH, validateGraph, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
 import WorkflowPalette, { NODE_ICONS } from './WorkflowPalette.jsx';
 import WorkflowNodeInspector from './WorkflowNodeInspector.jsx';
 import '@xyflow/react/dist/style.css';
@@ -10,12 +10,24 @@ import '../styles/workflow-designer.css';
 function DesignerNode({ data, type, selected }) {
   const { t } = useTranslation();
   const label = t(`autoEditor.${NODE_LABEL_KEYS[type]}`);
+  const renderPorts = (direction, types) => types.map((port, index) => {
+    const portLabel = t(`autoEditor.port${port[0].toUpperCase()}${port.slice(1)}`);
+    const title = `${t(direction === 'target' ? 'autoEditor.portInput' : 'autoEditor.portOutput')}: ${portLabel}`;
+    return <Handle key={`${direction}-${port}`} id={port} type={direction}
+      position={direction === 'target' ? Position.Left : Position.Right}
+      className={`workflow-port workflow-port-${port}`} style={{ top: `${(index + 1) * 100 / (types.length + 1)}%` }}
+      data-port-type={port} title={title} aria-label={`${label} ${title}`}>
+      <span className="workflow-port-label">{portLabel}</span>
+    </Handle>;
+  });
   return <div className={`workflow-designer-node${selected ? ' is-selected' : ''}`}>
-    <Handle type="target" position={Position.Left} aria-label={`${label} ${t('autoEditor.canvasHint')}`} />
+    {renderPorts('target', nodePorts(type).inputs)}
+    {data.legacyInputs?.map((id) => <Handle key={id} id={id} type="target" position={Position.Left} isConnectable={false} className="workflow-port-legacy" />)}
     <small><span aria-hidden="true">{NODE_ICONS[type]}</span> {label}</small>
     <strong>{data.title || label}</strong>
-    <span>{data.text || data.endpoint || data.factorKey || data.format || data.channel || t('autoEditor.canvasHint')}</span>
-    <Handle type="source" position={Position.Right} aria-label={`${label} ${t('autoEditor.canvasHint')}`} />
+    <span>{data.text || data.apiLabel || data.apiKey || data.legacyEndpoint || data.factorLabel || data.factorKey || data.format || data.channel || t('autoEditor.canvasHint')}</span>
+    {renderPorts('source', nodePorts(type).outputs)}
+    {data.legacyOutputs?.map((id) => <Handle key={id} id={id} type="source" position={Position.Right} isConnectable={false} className="workflow-port-legacy" />)}
   </div>;
 }
 
@@ -30,11 +42,16 @@ export function WorkflowDesigner({ value, onChange }) {
   const [selectedId, setSelectedId] = useState(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState(null);
   const [instance, setInstance] = useState(null);
-  const [cycleRejected, setCycleRejected] = useState(false);
+  const [linkRejected, setLinkRejected] = useState(false);
   const canvas = useRef(null);
   const selected = graph.nodes.find(({ id }) => id === selectedId);
   const validation = useMemo(() => validateGraph(graph), [graph]);
-  const emit = (next) => { setCycleRejected(false); onChange?.(deserializeGraph(next)); };
+  const emit = (next) => { setLinkRejected(false); onChange?.(deserializeGraph(next)); };
+  const connectionEnded = (event, state) => {
+    // React Flow does not invoke onConnect when its validity check rejects a drop.
+    const element = event.target instanceof Element ? event.target : null;
+    if (!state.isValid && (state.toNode || element?.closest('.react-flow__node'))) setLinkRejected(true);
+  };
   const addNode = (type, position) => {
     if (!NODE_TYPES.includes(type)) return;
     const bounds = canvas.current?.getBoundingClientRect();
@@ -62,7 +79,12 @@ export function WorkflowDesigner({ value, onChange }) {
           const type = event.dataTransfer.getData(WORKFLOW_DRAG_TYPE) || event.dataTransfer.getData('text/plain');
           addNode(type, instance.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
         }}>
-        <ReactFlow nodes={graph.nodes.map((node) => ({ ...node, width: NODE_WIDTH, height: NODE_HEIGHT, selected: node.id === selectedId }))}
+        <ReactFlow nodes={graph.nodes.map((node) => ({ ...node, width: NODE_WIDTH, height: NODE_HEIGHT, selected: node.id === selectedId,
+          data: { ...node.data,
+            legacyInputs: [...new Set(graph.edges.filter((edge) => edge.target === node.id && !nodePorts(node.type).inputs.includes(edge.targetHandle)).map((edge) => edge.targetHandle))],
+            legacyOutputs: [...new Set(graph.edges.filter((edge) => edge.source === node.id && !nodePorts(node.type).outputs.includes(edge.sourceHandle)).map((edge) => edge.sourceHandle))],
+          },
+        }))}
           edges={graph.edges.map((edge) => ({ ...edge, type: 'smoothstep', selected: edge.id === selectedEdgeId }))}
           nodeTypes={nodeTypes} onInit={setInstance} colorMode={theme}
           onNodesChange={(changes) => {
@@ -78,11 +100,12 @@ export function WorkflowDesigner({ value, onChange }) {
           onNodeClick={(_, node) => { setSelectedId(node.id); setSelectedEdgeId(null); }}
           onEdgeClick={(_, edge) => { setSelectedEdgeId(edge.id); setSelectedId(null); }}
           onPaneClick={() => { setSelectedId(null); setSelectedEdgeId(null); }}
-          onConnect={({ source, target }) => {
-            if (!source || !target || graph.edges.some((e) => e.source === source && e.target === target)) return;
-            const next = { ...graph, edges: [...graph.edges, { id: `edge-${createNode('prompt').id}`, source, target }] };
-            if (validateGraph(next).errors.some((e) => e.code === 'cycle')) { setCycleRejected(true); return; }
-            emit(next);
+          isValidConnection={(connection) => canConnect(graph, connection)}
+          onConnectStart={() => setLinkRejected(false)} onClickConnectStart={() => setLinkRejected(false)}
+          onConnectEnd={connectionEnded} onClickConnectEnd={connectionEnded}
+          onConnect={(connection) => {
+            if (!canConnect(graph, connection)) { setLinkRejected(true); return; }
+            emit({ ...graph, edges: [...graph.edges, { id: `edge-${createNode('prompt').id}`, ...connection }] });
           }}
           onDelete={({ nodes, edges }) => remove(nodes.map((n) => n.id), edges.map((e) => e.id))}
           deleteKeyCode={['Backspace', 'Delete']} multiSelectionKeyCode={null} selectionOnDrag={false}
@@ -102,9 +125,9 @@ export function WorkflowDesigner({ value, onChange }) {
         {selectedEdgeId && graph.edges.some((e) => e.id === selectedEdgeId) && <button type="button" className="workflow-designer-delete-edge"
           onClick={() => remove([], [selectedEdgeId])}>{t('common.delete')}</button>}
       </div>
-      {cycleRejected && <p className="workflow-designer-error" role="alert">{t('autoEditor.warnCycle')}</p>}
+      {linkRejected && <p className="workflow-designer-error" role="alert">{t('autoEditor.linkInvalid')}</p>}
       {issues.length > 0 && <ul className="workflow-designer-issues" aria-live="polite">
-        {issues.map((issue) => <li key={`${issue.code}-${issue.nodeId || ''}`}>
+        {issues.map((issue) => <li key={`${issue.code}-${issue.edgeId || issue.nodeId || ''}`} role={issue.code === 'port_incompatible' ? 'alert' : undefined}>
           {issue.nodeId && <strong>{graph.nodes.find((n) => n.id === issue.nodeId)?.data.title || t(`autoEditor.${NODE_LABEL_KEYS[graph.nodes.find((n) => n.id === issue.nodeId)?.type]}`)}: </strong>}
           {issue.code === 'prompt_empty' ? `${t('autoEditor.fieldText')}: ${t('common.noData')}` : t(issue.messageKey)}
         </li>)}

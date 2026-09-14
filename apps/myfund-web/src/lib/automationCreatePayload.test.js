@@ -20,6 +20,7 @@ import {
   parseSymbols,
   presetConditionsOf,
   templatePromptOf,
+  validateAutomationEditorDraft,
   validateAutomationEditorState,
   workflowWarningKeys,
 } from './automationCreatePayload.js';
@@ -34,6 +35,11 @@ const FROZEN_AUTO_EDITOR_KEYS = [
   'canvasHint', 'warnIsolated', 'warnNoOutput', 'warnCycle', 'warnEmpty',
   'formatMarkdown', 'formatHtml', 'deleteNode', 'duplicateNode', 'saveFailed',
   'saveOk', 'promptRequired', 'savedRedirectHint',
+  'taskInfoTitle', 'taskInfoHint', 'taskInfoConfirm', 'taskInfoCancel',
+  'taskNameLabel', 'taskDescLabel', 'taskSymbolsLabel', 'taskScheduleLabel',
+  'taskNotifyLabel', 'taskEnabledLabel', 'nameRequired',
+  'promptPanelTitle', 'promptPlaceholder', 'templatePickerLabel', 'templateNone',
+  'promptHint',
 ];
 
 const sampleTemplate = {
@@ -75,6 +81,7 @@ function promptState(overrides = {}) {
     action: 'brief',
     conds: {},
     customCondition: '',
+    prompt: '',
     ...overrides,
   };
 }
@@ -233,6 +240,24 @@ describe('prompt-mode payload matches the legacy wizard fields', () => {
     assert.deepEqual(presetConditionsOf(sampleTemplate).map((item) => item.key), ['news', 'price']);
     assert.equal(templatePromptOf(sampleTemplate), sampleTemplate.prompt);
   });
+
+  it('prefers the dialog / editor prompt text over the template default', () => {
+    const payload = buildPromptModePayload(promptState({
+      template: sampleTemplate,
+      prompt: 'Edited by the user.',
+      name: 'From dialog',
+      description: 'Dialog desc',
+      symbols: 'TSLA',
+      notifyChannel: 'wechat',
+      enabled: false,
+    }));
+    assert.equal(payload.prompt, 'Edited by the user.');
+    assert.equal(payload.name, 'From dialog');
+    assert.equal(payload.description, 'Dialog desc');
+    assert.deepEqual(payload.symbols, ['TSLA']);
+    assert.equal(payload.notify_channel, 'wechat');
+    assert.equal(payload.enabled, false);
+  });
 });
 
 describe('workflow-mode payload stores the graph in params.workflow', () => {
@@ -276,15 +301,58 @@ describe('workflow-mode payload stores the graph in params.workflow', () => {
 });
 
 describe('editor validation and mode switch isolation', () => {
-  it('requires a name and a workflow prompt summary', () => {
-    assert.equal(validateAutomationEditorState(promptState({ name: '  ' })).errorKey, 'automations.taskNameRequired');
+  it('requires a dialog name and cron, not a workflow prompt summary', () => {
+    assert.equal(validateAutomationEditorState(promptState({ name: '  ' })).errorKey, 'autoEditor.nameRequired');
     assert.equal(validateAutomationEditorState(promptState()).ok, true);
     assert.equal(
       validateAutomationEditorState(promptState({
         editorMode: EDITOR_MODE_WORKFLOW,
         graph: emptyWorkflowGraph(),
+      })).ok,
+      true,
+    );
+    assert.equal(
+      validateAutomationEditorState(promptState({ freq: 'custom', cronExpr: '  ' })).errorKey,
+      'automations.cronRequired',
+    );
+  });
+
+  it('blocks empty or cyclic graphs before the task-info dialog', () => {
+    assert.equal(
+      validateAutomationEditorDraft(promptState({
+        editorMode: EDITOR_MODE_WORKFLOW,
+        graph: emptyWorkflowGraph(),
       })).errorKey,
-      'autoEditor.promptRequired',
+      'autoEditor.warnEmpty',
+    );
+    const cyclic = {
+      version: 1,
+      mode: 'workflow',
+      nodes: [
+        { id: 'a', type: 'prompt', position: { x: 0, y: 0 }, data: { text: 'A' } },
+        { id: 'b', type: 'output', position: { x: 1, y: 0 }, data: { format: 'markdown' } },
+      ],
+      edges: [
+        { id: 'e1', source: 'a', target: 'b' },
+        { id: 'e2', source: 'b', target: 'a' },
+      ],
+    };
+    assert.equal(
+      validateAutomationEditorDraft(promptState({
+        editorMode: EDITOR_MODE_WORKFLOW,
+        graph: cyclic,
+      })).errorKey,
+      'autoEditor.warnCycle',
+    );
+    assert.equal(validateAutomationEditorDraft(promptState({ prompt: '' })).errorKey, 'autoEditor.promptRequired');
+    assert.equal(validateAutomationEditorDraft(promptState({ template: sampleTemplate })).ok, true);
+    assert.equal(validateAutomationEditorDraft(promptState({ prompt: 'hello' })).ok, true);
+    assert.equal(
+      validateAutomationEditorDraft(promptState({
+        editorMode: EDITOR_MODE_WORKFLOW,
+        graph: workflowGraph(),
+      })).ok,
+      true,
     );
   });
 
@@ -314,7 +382,7 @@ describe('frozen autoEditor i18n keys', () => {
       assert.ok(dictionaries.zh[key].trim(), key);
       assert.ok(dictionaries.en[key].trim(), key);
     });
-    assert.equal(FROZEN_AUTO_EDITOR_KEYS.length, 45);
+    assert.equal(FROZEN_AUTO_EDITOR_KEYS.length, 61);
   });
 });
 
@@ -322,11 +390,17 @@ describe('editor wiring', () => {
   it('opens a full-page editor route and binds the canvas contract', () => {
     const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8');
     const editor = readFileSync(new URL('../pages/AutomationEditor.jsx', import.meta.url), 'utf8');
+    const dialog = readFileSync(new URL('../components/AutomationTaskInfoDialog.jsx', import.meta.url), 'utf8');
     const automations = readFileSync(new URL('../pages/Automations.jsx', import.meta.url), 'utf8');
     assert.match(app, /lazy\(\(\) => import\('\.\/pages\/AutomationEditor\.jsx'\)\)/);
     assert.match(app, /path="\/automations\/new"/);
     assert.match(editor, /import WorkflowDesigner from '\.\.\/components\/WorkflowDesigner\.jsx'/);
     assert.match(editor, /<WorkflowDesigner value=\{graph\} onChange=\{setGraph\} \/>/);
+    assert.match(editor, /import AutomationTaskInfoDialog from '\.\.\/components\/AutomationTaskInfoDialog\.jsx'/);
+    assert.match(editor, /className="input auto-editor-prompt-text"/);
+    assert.doesNotMatch(editor, /auto-editor-shared/);
+    assert.match(dialog, /import ScheduleFields from '\.\/ScheduleFields\.jsx'/);
+    assert.match(dialog, /import NotifyChannelSelect from '\.\/NotifyChannelSelect\.jsx'/);
     assert.match(automations, /navigate\('\/automations\/new'\)/);
     assert.doesNotMatch(automations, /<AutomationCreateWizard/);
   });
