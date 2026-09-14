@@ -164,8 +164,7 @@ describe('automationCreatePayload helpers', () => {
     assert.equal(notifyChannelFromGraph(emptyWorkflowGraph(), 'email'), 'email');
     assert.deepEqual(outputContractFromGraph(workflowGraph()), {
       format: 'html',
-      artifact_type: 'report',
-      template: 'Keep it to 5 bullets.',
+      instructions: ['Keep it to 5 bullets.'],
     });
     assert.equal(outputContractFromGraph(emptyWorkflowGraph()), undefined);
   });
@@ -261,33 +260,52 @@ describe('prompt-mode payload matches the legacy wizard fields', () => {
 });
 
 describe('workflow-mode payload stores the graph in params.workflow', () => {
-  it('maps only entered structured output fields through the public payload builder', () => {
+  it('maps the whole supplement to a single trimmed instruction through the public builder', () => {
     const graph = { nodes: [{ id: 'out', type: 'output', data: {
-      format: 'html', artifact_type: 'table', skeleton: ['  Overview  ', '', '  ', 'Details'],
+      format: 'markdown', supplement: '  A report for investors.\n  Keep internal indentation.\n',
     } }], edges: [] };
     const payload = buildAutomationCreatePayload({ editorMode: EDITOR_MODE_WORKFLOW, graph });
-    assert.deepEqual(payload.output_contract, { format: 'html', artifact_type: 'table', skeleton: ['Overview', 'Details'] });
-    assert.equal(Object.hasOwn(payload.output_contract, 'customized'), false);
+    assert.deepEqual(payload.output_contract, { format: 'markdown', instructions: ['A report for investors.\n  Keep internal indentation.'] });
+    for (const key of ['artifact_type', 'skeleton', 'style', 'template', 'customized']) {
+      assert.equal(Object.hasOwn(payload.output_contract, key), false);
+    }
+    assert.match(payload.prompt, /A report for investors/);
   });
 
-  it('omits empty chapters, style and template instead of inventing system defaults', () => {
-    for (const data of [{}, { skeleton: ['', '  '], style: '  ', template: '\n' }, { skeleton: 'bad', style: [], template: 1 }]) {
-      assert.deepEqual(outputContractFromGraph({ nodes: [{ type: 'output', data }] }), { format: 'markdown', artifact_type: 'report' });
+  it('omits instructions entirely for missing, blank or malformed supplements', () => {
+    for (const data of [{}, { supplement: ' \n\t' }, { supplement: [] }, { skeleton: ['', '  '], style: '  ', template: '\n' }]) {
+      const result = outputContractFromGraph({ nodes: [{ type: 'output', data }] });
+      assert.deepEqual(result, { format: 'markdown' });
+      assert.equal(Object.hasOwn(result, 'instructions'), false);
     }
   });
 
-  it('accepts every allowed delivery and falls back for unknown values', () => {
-    for (const artifact_type of ['report', 'rule_output', 'structured', 'table', 'pdf', '__proto__']) {
-      const result = outputContractFromGraph({ nodes: [{ type: 'output', data: { artifact_type } }] });
-      assert.equal(result.artifact_type, ['pdf', '__proto__'].includes(artifact_type) ? 'report' : artifact_type);
+  it('preserves HTML and falls back to markdown for invalid formats', () => {
+    for (const format of ['markdown', 'html', 'pdf', 'HTML', '', null, undefined, {}, 42]) {
+      const result = buildAutomationCreatePayload({ editorMode: EDITOR_MODE_WORKFLOW,
+        graph: { nodes: [{ type: 'output', data: { format, artifact_type: 'table' } }] } });
+      assert.deepEqual(result.output_contract, { format: format === 'html' ? 'html' : 'markdown' });
     }
   });
 
-  it('passes style and Markdown template while keeping last-output selection', () => {
-    assert.deepEqual(outputContractFromGraph({ nodes: [
-      { type: 'output', data: { artifact_type: 'table', skeleton: ['Ignored'] } },
-      { type: 'output', data: { style: '  Plain language  ', template: '# Example\n  Indented\n' } },
-    ] }), { format: 'markdown', artifact_type: 'report', style: 'Plain language', template: '# Example\n  Indented\n' });
+  it('migrates every legacy output field once in both the contract and stored graph', () => {
+    const graph = { nodes: [{ id: 'out', type: 'output', data: { format: 'html', artifact_type: 'table',
+      template: '# Example', contract: 'Old instructions', style: 'Plain', skeleton: ['Overview', 'Details'] } }], edges: [] };
+    const payload = buildAutomationCreatePayload({ editorMode: EDITOR_MODE_WORKFLOW, graph });
+    const supplement = '# Example\nOld instructions\nPlain\n章节：Overview → Details';
+    assert.deepEqual(payload.output_contract, { format: 'html', instructions: [supplement] });
+    assert.deepEqual(payload.params.workflow.nodes[0].data, { format: 'html', supplement });
+    const reloaded = buildAutomationCreatePayload({ editorMode: EDITOR_MODE_WORKFLOW, graph: payload.params.workflow });
+    assert.deepEqual(reloaded, payload);
+    assert.equal(graph.nodes[0].data.template, '# Example');
+  });
+
+  it('keeps last-output selection even when its supplement is empty', () => {
+    const nodes = [{ type: 'output', data: { supplement: 'Ignored' } },
+      { type: 'output', data: { format: 'html', supplement: ' Final ' } }];
+    assert.deepEqual(outputContractFromGraph({ nodes }), { format: 'html', instructions: ['Final'] });
+    nodes[1].data.supplement = '';
+    assert.deepEqual(outputContractFromGraph({ nodes }), { format: 'html' });
   });
 
   it('creates every legacy factory node without a title', () => {
@@ -305,14 +323,13 @@ describe('workflow-mode payload stores the graph in params.workflow', () => {
     }));
     assert.equal(payload.task_type, 'workflow');
     assert.equal(payload.source, 'workflow');
-    assert.deepEqual(payload.params.workflow, graph);
+    assert.deepEqual(payload.params.workflow, cloneWorkflowGraph(graph));
     assert.notEqual(payload.params.workflow, graph);
     assert.match(payload.prompt, /Summarize overnight movers/);
     assert.equal(payload.notify_channel, 'feishu');
     assert.deepEqual(payload.output_contract, {
       format: 'html',
-      artifact_type: 'report',
-      template: 'Keep it to 5 bullets.',
+      instructions: ['Keep it to 5 bullets.'],
     });
     assert.equal(payload.name, 'Daily brief');
     assert.deepEqual(payload.symbols, ['600519', '000001']);
@@ -409,6 +426,14 @@ describe('editor validation and mode switch isolation', () => {
 });
 
 describe('frozen autoEditor i18n keys', () => {
+  it('adds four supplement keys in Chinese and English without duplicating summaryOutput', () => {
+    const keys = ['outputSupplementLabel', 'outputSupplementPlaceholder', 'outputSupplementHint', 'summarySupplemented'];
+    for (const language of ['zh', 'en']) {
+      for (const key of keys) assert.ok(dictionaries[language][`autoEditor.${key}`]?.trim());
+      assert.equal(dictionaries[language]['autoEditor.summaryOutput'], '{delivery} · {format}');
+    }
+  });
+
   it('adds the 21 output and summary keys as nonempty Chinese/English pairs', () => {
     const keys = ['outputDeliveryLabel', 'deliveryReport', 'deliveryRuleOutput', 'deliveryStructured', 'deliveryTable',
       'formatLabel', 'outputConstraintLabel', 'outputConstraintHint', 'skeletonLabel', 'skeletonPlaceholder',
@@ -417,7 +442,7 @@ describe('frozen autoEditor i18n keys', () => {
     assert.equal(keys.length, 21);
     for (const language of ['zh', 'en']) {
       for (const key of keys) assert.ok(dictionaries[language][`autoEditor.${key}`]?.trim());
-      assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 98);
+      assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 102);
     }
   });
 

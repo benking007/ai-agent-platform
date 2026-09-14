@@ -2155,6 +2155,10 @@ const zh = {
   'autoEditor.advancedSection': '进阶设置',
   'autoEditor.nodeSummaryEmpty': '未填写 / 未选择',
   'autoEditor.summaryOutput': '{delivery} · {format}',
+  'autoEditor.outputSupplementLabel': '输出结果补充',
+  'autoEditor.outputSupplementPlaceholder': '例如：生成面向个人投资者的报告，包含摘要、分析和风险；或说明所需的格式化输出。',
+  'autoEditor.outputSupplementHint': '可自由补充输出要求，留空则使用默认设置。',
+  'autoEditor.summarySupplemented': '已补充',
 };
 
 const en = {
@@ -3610,6 +3614,10 @@ const en = {
   'autoEditor.advancedSection': 'Advanced settings',
   'autoEditor.nodeSummaryEmpty': 'Not entered / Not selected',
   'autoEditor.summaryOutput': '{delivery} · {format}',
+  'autoEditor.outputSupplementLabel': 'Additional output instructions',
+  'autoEditor.outputSupplementPlaceholder': 'For example: a report for individual investors with summary, analysis, and risks; or describe the formatted output you need.',
+  'autoEditor.outputSupplementHint': 'Add any output requirements, or leave blank to use defaults.',
+  'autoEditor.summarySupplemented': 'Supplemented',
 };
 
 export const dictionaries = { zh, en };

@@ -31,35 +31,44 @@ test('legacy titles are removed from every node without mutating the input', () 
   assert.deepEqual(deserializeGraph(serializeGraph(result)), result);
 });
 
-test('output defaults are empty and malformed structured fields are normalized', () => {
-  assert.deepEqual(createNode('output').data, {
-    artifact_type: 'report', format: 'markdown', skeleton: [], style: '', template: '',
-  });
+test('output schema contains only format and supplement with safe defaults', () => {
+  assert.deepEqual(createNode('output').data, { format: 'markdown', supplement: '' });
   assert.deepEqual(normalizeOutputData({ artifact_type: 'pdf', format: 'pdf', skeleton: [null, 'A', 2, ''], style: {}, template: [] }), {
-    artifact_type: 'report', format: 'markdown', skeleton: ['A', ''], style: '', template: '',
+    format: 'markdown', supplement: '章节：A',
   });
+  for (const format of [undefined, null, '', 'pdf', 'HTML', {}, 42]) {
+    assert.equal(normalizeOutputData({ format }).format, 'markdown');
+  }
+  assert.deepEqual(normalizeOutputData({ format: 'html', supplement: 'Keep this' }), { format: 'html', supplement: 'Keep this' });
 });
 
-test('legacy contract migrates verbatim to template and stays migrated on reload', () => {
+test('legacy contract migrates verbatim to supplement and stays migrated on reload', () => {
   const contract = '  # Summary\n\nKeep the indentation.\n';
   const graph = deserializeGraph({ nodes: [node('out', 'output', { contract })] });
-  assert.equal(graph.nodes[0].data.template, contract);
-  assert.equal(Object.hasOwn(graph.nodes[0].data, 'contract'), false);
+  assert.deepEqual(graph.nodes[0].data, { format: 'markdown', supplement: contract });
   assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
 });
 
-test('mixed template and legacy contract preserve both once; object contracts remain readable', () => {
-  const data = normalizeOutputData({ template: '# New', contract: '# Old' });
-  assert.equal(data.template, '# New\n\n# Old');
-  assert.deepEqual(normalizeOutputData(data), data);
-  assert.equal(normalizeOutputData({ template: '# Same', contract: '# Same' }).template, '# Same');
-  assert.deepEqual(JSON.parse(normalizeOutputData({ contract: { sections: ['A'] } }).template), { sections: ['A'] });
+test('all legacy output text merges in order without mutation and remains idempotent', () => {
+  const data = { format: 'html', artifact_type: 'table', supplement: 'Existing', template: '# Example\n  Indented',
+    contract: 'Old requirement', style: 'Plain', skeleton: [' B ', '', null, 'A'] };
+  const input = structuredClone(data);
+  const expected = { format: 'html', supplement: 'Existing\n# Example\n  Indented\nOld requirement\nPlain\n章节：B → A' };
+  assert.deepEqual(normalizeOutputData(data), expected);
+  assert.deepEqual(data, input);
+  let graph = deserializeGraph({ nodes: [node('out', 'output', data)] });
+  for (let i = 0; i < 3; i += 1) {
+    graph = deserializeGraph(serializeGraph(graph));
+    assert.deepEqual(graph.nodes[0].data, expected);
+  }
 });
 
-test('all structured output fields and user chapter ordering survive serialization', () => {
-  const data = { artifact_type: 'table', format: 'html', skeleton: ['B', '', 'A'], style: 'Plain', template: '# Example' };
-  const result = deserializeGraph(serializeGraph({ nodes: [node('out', 'output', data)] }));
-  assert.deepEqual(result.nodes[0].data, data);
+test('mixed templates and object contracts remain readable; empty legacy fields are omitted', () => {
+  assert.equal(normalizeOutputData({ template: '# Same', contract: '# Same' }).supplement, '# Same');
+  assert.deepEqual(JSON.parse(normalizeOutputData({ contract: { sections: ['A'] } }).supplement), { sections: ['A'] });
+  assert.deepEqual(normalizeOutputData({ supplement: '  ', template: '\n', style: '\t', contract: '', skeleton: ['', ' '] }), {
+    format: 'markdown', supplement: '',
+  });
 });
 
 test('node summaries show localized selections and never use old titles or raw keys', () => {
@@ -68,12 +77,15 @@ test('node summaries show localized selections and never use old titles or raw k
   assert.equal(nodeSummary('data_factor', { factorKey: DATA_FACTORS[0].key }, t), DATA_FACTORS[0].labelZh);
   assert.equal(nodeSummary('data_api', { apiKey: 'unknown', title: 'Old' }, t), t('autoEditor.nodeSummaryEmpty'));
   assert.equal(nodeSummary('notify', { channel: 'feishu' }, t), t('settings.platform.feishu'));
-  assert.equal(nodeSummary('output', { artifact_type: 'table', format: 'html' }, t), '表格 · HTML');
+  assert.equal(nodeSummary('output', { artifact_type: 'table', format: 'html' }, t), 'HTML');
+  assert.equal(nodeSummary('output', { supplement: 'Added' }, t), 'Markdown · 已补充');
+  assert.equal(nodeSummary('output', { supplement: ' \n' }, t), 'Markdown');
   assert.equal(nodeSummary('prompt', { text: 'a'.repeat(40), title: 'Old' }, t), `${'a'.repeat(32)}…`);
   assert.equal(nodeSummary('prompt', { text: '  Short\ntext  ' }, t), 'Short text');
   const en = (key, values) => translate(key, values, 'en');
   assert.equal(nodeSummary('data_factor', { factorKey: DATA_FACTORS[0].key }, en, 'en'), DATA_FACTORS[0].labelEn);
-  assert.equal(nodeSummary('output', { artifact_type: 'table', format: 'html' }, en, 'en'), 'Table · HTML');
+  assert.equal(nodeSummary('output', { artifact_type: 'table', format: 'html' }, en, 'en'), 'HTML');
+  assert.equal(nodeSummary('output', { format: 'html', supplement: 'Added' }, en, 'en'), 'HTML · Supplemented');
 });
 
 test('serialization round trips every node data shape without UI fields', () => {

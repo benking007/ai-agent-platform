@@ -66,7 +66,7 @@ function cloneNode(node) {
       x: Number(position.x) || 0,
       y: Number(position.y) || 0,
     },
-    data: { ...data },
+    data: src.type === 'output' ? normalizeOutputData(data) : { ...data },
   };
 }
 
@@ -158,14 +158,9 @@ export function assembleWorkflowPrompt(graph) {
   });
 
   nodes.filter((node) => node?.type === 'output').forEach((node) => {
-    const data = node.data || {};
-    const format = String(data.format || 'markdown').trim() || 'markdown';
-    const rawContract = data.contract;
-    const contract = typeof rawContract === 'string'
-      ? rawContract.trim()
-      : (rawContract && typeof rawContract === 'object' ? JSON.stringify(rawContract) : '');
-    const lines = [`Output format: ${format}`];
-    if (contract) lines.push(contract);
+    const data = normalizeOutputData(node.data);
+    const lines = [`Output format: ${data.format}`];
+    if (data.supplement.trim()) lines.push(data.supplement.trim());
     parts.push(lines.join('\n'));
   });
 
@@ -183,14 +178,8 @@ export function outputContractFromGraph(graph) {
   const output = [...nodes].reverse().find((node) => node?.type === 'output');
   if (!output) return undefined;
   const data = normalizeOutputData(output.data);
-  const result = {
-    format: data.format,
-    artifact_type: data.artifact_type,
-  };
-  const skeleton = data.skeleton.map((chapter) => chapter.trim()).filter(Boolean);
-  if (skeleton.length) result.skeleton = skeleton;
-  if (data.style.trim()) result.style = data.style.trim();
-  if (data.template.trim()) result.template = data.template;
+  const result = { format: data.format };
+  if (data.supplement.trim()) result.instructions = [data.supplement.trim()];
   return result;
 }
 

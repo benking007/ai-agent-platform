@@ -16,9 +16,6 @@ const EMPTY_PORTS = ports([], []);
 export const nodePorts = (type) => Object.hasOwn(NODE_PORTS, type) ? NODE_PORTS[type] : EMPTY_PORTS;
 const interfacesByKey = new Map(DATA_INTERFACES.map((item) => [item.key, item]));
 const factorsByKey = new Map(DATA_FACTORS.map((item) => [item.key, item]));
-export const OUTPUT_DELIVERY_KEYS = Object.freeze({
-  report: 'deliveryReport', rule_output: 'deliveryRuleOutput', structured: 'deliveryStructured', table: 'deliveryTable',
-});
 export const NODE_WIDTH = 224;
 export const NODE_HEIGHT = 104;
 export const WORKFLOW_DRAG_TYPE = 'application/x-myfund-workflow-node';
@@ -52,14 +49,15 @@ export function normalizeOutputData(input) {
   const legacy = typeof d.contract === 'string' ? d.contract
     : record(d.contract) ? JSON.stringify(jsonValue(d.contract), null, 2) : '';
   const template = text(d.template);
-  // Preserve both fields in mixed legacy drafts; subsequent normalization is idempotent.
-  const migrated = legacy && legacy !== template ? [template, legacy].filter(Boolean).join('\n\n') : template;
+  const chapters = Array.isArray(d.skeleton)
+    ? d.skeleton.filter((item) => typeof item === 'string').map((item) => item.trim()).filter(Boolean) : [];
+  // Keep original text/indentation; discard legacy keys so reloading cannot append them again.
+  const supplement = [text(d.supplement), template, legacy !== template ? legacy : '', text(d.style),
+    chapters.length ? `章节：${chapters.join(' → ')}` : '']
+    .filter((item) => item.trim()).join('\n');
   return {
     format: d.format === 'html' ? 'html' : 'markdown',
-    artifact_type: Object.hasOwn(OUTPUT_DELIVERY_KEYS, d.artifact_type) ? d.artifact_type : 'report',
-    skeleton: Array.isArray(d.skeleton) ? d.skeleton.filter((item) => typeof item === 'string') : [],
-    style: text(d.style),
-    template: migrated,
+    supplement,
   };
 }
 
@@ -78,10 +76,11 @@ export function nodeSummary(type, data, t, lang = 'zh') {
     case 'data_factor': return catalogLabel(factorsByKey.get(d.factorKey), 'factor') || empty;
     case 'output': {
       const output = normalizeOutputData(d);
-      return t('autoEditor.summaryOutput', {
-        delivery: t(`autoEditor.${OUTPUT_DELIVERY_KEYS[output.artifact_type]}`),
-        format: t(output.format === 'html' ? 'autoEditor.formatHtml' : 'autoEditor.formatMarkdown'),
-      });
+      const format = t(output.format === 'html' ? 'autoEditor.formatHtml' : 'autoEditor.formatMarkdown');
+      // Reuse the frozen two-part summary translation without changing existing i18n entries.
+      return output.supplement.trim() ? t('autoEditor.summaryOutput', {
+        delivery: format, format: t('autoEditor.summarySupplemented'),
+      }) : format;
     }
     case 'notify': return d.channel ? t(`settings.platform.${d.channel}`) : empty;
     default: return empty;
