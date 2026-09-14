@@ -118,6 +118,14 @@ export default function App() {
         }
       />
       <Route
+        path="/automations/:id/edit"
+        element={
+          <RequireAuth>
+            <AutomationEditor />
+          </RequireAuth>
+        }
+      />
+      <Route
         path="/automations"
         element={
           <RequireAuth>

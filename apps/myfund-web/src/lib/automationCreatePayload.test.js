@@ -466,8 +466,12 @@ describe('editor wiring', () => {
     const automations = readFileSync(new URL('../pages/Automations.jsx', import.meta.url), 'utf8');
     assert.match(app, /lazy\(\(\) => import\('\.\/pages\/AutomationEditor\.jsx'\)\)/);
     assert.match(app, /path="\/automations\/new"/);
+    assert.match(app, /path="\/automations\/:id\/edit"/);
     assert.match(editor, /import WorkflowDesigner from '\.\.\/components\/WorkflowDesigner\.jsx'/);
     assert.match(editor, /<WorkflowDesigner value=\{graph\} onChange=\{setGraph\} \/>/);
+    assert.match(editor, /useParams/);
+    assert.match(editor, /automationsApi\.get\(id\)/);
+    assert.match(editor, /automationsApi\.update\(id,/);
     assert.match(editor, /import AutomationTaskInfoDialog from '\.\.\/components\/AutomationTaskInfoDialog\.jsx'/);
     assert.match(editor, /className="input auto-editor-prompt-text"/);
     assert.doesNotMatch(editor, /auto-editor-shared/);

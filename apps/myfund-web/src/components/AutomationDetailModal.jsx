@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { automationsApi } from '../api/client.js';
@@ -34,6 +35,13 @@ function hydrateForm(row) {
   };
 }
 
+export function isWorkflowAutomation(row) {
+  if (!row || typeof row !== 'object') return false;
+  const type = String(row.task_type || '').trim().toLowerCase();
+  const source = String(row.source || row.definition?.source || '').trim().toLowerCase();
+  return type === 'workflow' || source === 'workflow';
+}
+
 export default function AutomationDetailModal({
   open,
   row,
@@ -43,6 +51,7 @@ export default function AutomationDetailModal({
   onAskDelete,
 }) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState(() => hydrateForm(row));
   const [error, setError] = useState('');
@@ -129,6 +138,15 @@ export default function AutomationDetailModal({
   const inferredSymbols = creatorInferredSymbols(row);
 
   const patchForm = (partial) => setForm((prev) => ({ ...prev, ...partial }));
+
+  const startEdit = () => {
+    if (isWorkflowAutomation(row)) {
+      navigate(`/automations/${encodeURIComponent(row.id)}/edit`);
+      onClose?.();
+      return;
+    }
+    setEditing(true);
+  };
 
   const save = async () => {
     if (!form.name.trim()) {
@@ -463,7 +481,7 @@ export default function AutomationDetailModal({
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => setEditing(true)}
+              onClick={startEdit}
               disabled={!canMutate}
               title={building ? t('chat.taskBuilding') : undefined}
             >
