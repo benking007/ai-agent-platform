@@ -70,7 +70,6 @@ export function WorkflowDesigner({ value, onChange }) {
   const issues = [...validation.errors, ...validation.warnings];
   return <div className="workflow-designer">
     <div className="workflow-designer-main">
-      <p className="workflow-designer-hint">{t('autoEditor.canvasHint')}</p>
       <div className="workflow-designer-canvas" ref={canvas}
         onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
         onDrop={(event) => {
@@ -111,8 +110,6 @@ export function WorkflowDesigner({ value, onChange }) {
           deleteKeyCode={['Backspace', 'Delete']} multiSelectionKeyCode={null} selectionOnDrag={false}
           minZoom={0.15} maxZoom={2} fitView={initialFit.current} fitViewOptions={fitOptions}
           ariaLabelConfig={{
-            'node.a11yDescription.default': t('autoEditor.canvasHint'),
-            'edge.a11yDescription.default': t('autoEditor.canvasHint'),
             'controls.ariaLabel': t('automations.flowControls'),
             'controls.zoomIn.ariaLabel': t('automations.flowZoomIn'),
             'controls.zoomOut.ariaLabel': t('automations.flowZoomOut'),

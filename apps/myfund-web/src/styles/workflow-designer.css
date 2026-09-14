@@ -12,7 +12,7 @@
 .workflow-designer *, .workflow-designer-palette *, .workflow-designer-inspector * { box-sizing: border-box; }
 .workflow-designer-main, .workflow-designer-sidebar { min-width: 0; }
 .workflow-designer-sidebar { display: flex; flex-direction: column; gap: var(--gap); }
-.workflow-designer-hint, .workflow-designer-palette p, .workflow-designer-inspector p {
+.workflow-designer-palette p, .workflow-designer-inspector p {
   margin: 0 0 10px;
   font-size: 12px;
   color: var(--text-sub);
