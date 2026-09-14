@@ -255,6 +255,24 @@ def _fetch_dataset(
         raise
 
 
+def fetch_pro_dataset(
+    call_fn: Callable[..., Any],
+    *,
+    ts_codes: list[str],
+    trade_date: str | None,
+    start_date: str | None,
+    end_date: str | None,
+) -> list[dict[str, Any]]:
+    """复用 stk_factor_pro 数据集缓存，供派生因子按日取数。"""
+    return _fetch_dataset(
+        call_fn,
+        ts_codes=ts_codes,
+        trade_date=trade_date,
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+
 def compute_pro_values(
     factor_name: str,
     *,

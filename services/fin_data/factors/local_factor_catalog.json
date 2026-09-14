@@ -40,5 +40,33 @@
     "factor_desc": "质押比例。fin-data pledge_stat.pledge_ratio，单位%；按 end_date 取最新及近10期，仅A股；无横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
     "enabled": true,
     "serving": "fin-data"
+  },
+  {
+    "factor_name": "ma_bull_align",
+    "factor_type": "Local",
+    "factor_desc": "均线多头排列。MA5>MA10>MA20>MA60 且四条均线均较前一交易日上行为 1，否则为 0（已算出的否）；数据不足/缺字段/停牌日缺失不填 0。单位：0/1。源字段 stk_factor_pro ma_qfq_5/10/20/60。仅A股。支持全市场横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "ma_bear_align",
+    "factor_type": "Local",
+    "factor_desc": "均线空头排列。MA5<MA10<MA20<MA60 且四条均线均较前一交易日下行为 1，否则为 0（已算出的否）；数据不足/缺字段/停牌日缺失不填 0。单位：0/1。源字段 stk_factor_pro ma_qfq_5/10/20/60。仅A股。支持全市场横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "ma_tightness",
+    "factor_type": "Local",
+    "factor_desc": "均线粘合度。(max(MA5,MA10,MA20,MA60)-min(...))/mean(...)；均值为 0 或字段缺失则缺失，不用 0 冒充。单位：比值（无量纲）。源字段 stk_factor_pro ma_qfq_5/10/20/60。仅A股。支持全市场横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
+  },
+  {
+    "factor_name": "bb_width",
+    "factor_type": "Local",
+    "factor_desc": "布林带宽。(boll_upper-boll_lower)/boll_mid；中轨为 0 或三轨缺一则缺失，不用 0 冒充。单位：比值（无量纲）。源字段 stk_factor_pro boll_upper_qfq/boll_mid_qfq/boll_lower_qfq。仅A股。支持全市场横截面分位。由 fin-data 直接计算提供（同 /factor/value）",
+    "enabled": true,
+    "serving": "fin-data"
   }
 ]

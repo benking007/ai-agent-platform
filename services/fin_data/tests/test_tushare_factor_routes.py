@@ -35,6 +35,10 @@ LOCAL_FACTOR_NAMES = {
     "holder_number",
     "analyst_consensus",
     "pledge_ratio",
+    "ma_bull_align",
+    "ma_bear_align",
+    "ma_tightness",
+    "bb_width",
 }
 PRODUCTION_TUSHARE_CATALOG = (
     Path(__file__).resolve().parents[1] / "factors" / "tushare_factor_catalog.json"
@@ -485,8 +489,8 @@ def test_list_default_keeps_full_items(tmp_path):
     response = client.get("/api/v1/tushare/factor/list")
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 9 + PRO_COUNT + EVENT_COUNT
-    assert payload["local_count"] == 6
+    assert payload["count"] == 13 + PRO_COUNT + EVENT_COUNT
+    assert payload["local_count"] == 10
     assert payload["pro_count"] == PRO_COUNT
     assert payload["event_count"] == EVENT_COUNT
     assert {item["factor_name"] for item in payload["items"]} >= {
@@ -503,8 +507,8 @@ def test_list_brief_omits_factor_desc(tmp_path):
     response = client.get("/api/v1/tushare/factor/list", params={"brief": 1})
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 9 + PRO_COUNT + EVENT_COUNT
-    assert payload["local_count"] == 6
+    assert payload["count"] == 13 + PRO_COUNT + EVENT_COUNT
+    assert payload["local_count"] == 10
     assert payload["pro_count"] == PRO_COUNT
     assert payload["event_count"] == EVENT_COUNT
     assert LOCAL_FACTOR_NAMES.issubset(
@@ -626,8 +630,8 @@ def test_list_merges_local_catalog_count_232_to_238(tmp_path):
     response = client.get("/api/v1/tushare/factor/list")
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 238 + PRO_COUNT + EVENT_COUNT
-    assert payload["local_count"] == 6
+    assert payload["count"] == 242 + PRO_COUNT + EVENT_COUNT
+    assert payload["local_count"] == 10
     assert payload["pro_count"] == PRO_COUNT
     assert payload["event_count"] == EVENT_COUNT
     local_items = [
@@ -652,8 +656,8 @@ def test_list_brief_includes_local_entries(tmp_path):
     response = client.get("/api/v1/tushare/factor/list", params={"brief": 1})
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 238 + PRO_COUNT + EVENT_COUNT
-    assert payload["local_count"] == 6
+    assert payload["count"] == 242 + PRO_COUNT + EVENT_COUNT
+    assert payload["local_count"] == 10
     assert payload["pro_count"] == PRO_COUNT
     assert payload["event_count"] == EVENT_COUNT
     names = {item["factor_name"] for item in payload["items"]}
@@ -669,8 +673,8 @@ def test_list_factor_type_local_exact_filter(tmp_path):
     )
     payload = response.json()
     assert response.status_code == 200
-    assert payload["count"] == 6
-    assert payload["local_count"] == 6
+    assert payload["count"] == 10
+    assert payload["local_count"] == 10
     assert {item["factor_name"] for item in payload["items"]} == LOCAL_FACTOR_NAMES
     assert all(item["factor_type"] == "Local" for item in payload["items"])
 

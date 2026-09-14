@@ -19,6 +19,7 @@ import clients.tushare_client_pool as _pool
 from core._timeutil import BJ_TZ
 from core.db_config import is_mysql
 from core.db_connection import get_connection
+from factors.derived_factors import CROSS_SECTION_PCT_LOCAL_FACTORS
 
 FACTOR_CATALOG_PATH = Path(__file__).resolve().parent / "tushare_factor_catalog.json"
 LOCAL_FACTOR_CATALOG_PATH = (
@@ -1132,7 +1133,11 @@ class TushareFactorService:
         is_local = bool(canonical_factor and lookup_local_factor(canonical_factor))
         is_pro = bool(canonical_factor and lookup_pro_factor(canonical_factor))
         is_event = bool(canonical_factor and lookup_event_factor(canonical_factor))
-        if with_pct and is_local:
+        if (
+            with_pct
+            and is_local
+            and (canonical_factor or "") not in CROSS_SECTION_PCT_LOCAL_FACTORS
+        ):
             raise FactorError(
                 "local_factor_pct_unsupported",
                 "本地计算因子无横截面分位，不支持 with_pct；口径仅提供原始值",
@@ -1252,10 +1257,16 @@ class TushareFactorService:
             self.cache.store(query, rows, as_of=as_of, fetched_at=self.now_fn())
 
         if is_local:
-            note = (
-                "由 fin-data 直接计算提供（同 /factor/value）；"
-                "本地计算因子无横截面分位，仅原始值"
-            )
+            if (canonical_factor or "") in CROSS_SECTION_PCT_LOCAL_FACTORS:
+                note = (
+                    "由 fin-data 直接计算提供（同 /factor/value）；"
+                    "派生技术因子支持全市场横截面分位"
+                )
+            else:
+                note = (
+                    "由 fin-data 直接计算提供（同 /factor/value）；"
+                    "本地计算因子无横截面分位，仅原始值"
+                )
         elif is_pro:
             note = (
                 "stk_factor_pro 前复权（qfq）；"

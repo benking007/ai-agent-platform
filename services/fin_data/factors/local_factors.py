@@ -570,6 +570,18 @@ def compute_local_values(
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """计算一个本地因子，返回与 /factor/value items 对齐的行。"""
+    from factors.derived_factors import DERIVED_FACTOR_KEYS, compute_derived_values
+
+    if factor_name in DERIVED_FACTOR_KEYS:
+        return compute_derived_values(
+            factor_name,
+            call_fn=call_fn,
+            ts_codes=ts_codes,
+            trade_date=trade_date,
+            start_date=start_date,
+            end_date=end_date,
+            now=now,
+        )
     computer = _COMPUTERS.get(factor_name)
     if computer is None:
         _factor_error(

@@ -55,7 +55,7 @@ def factor_list(
         ),
     ),
 ):
-    """读取七天本地目录缓存；缺失/陈旧时全量刷新 factor_list。目录含 6 个本地计算因子（factor_type=Local，如 moneyflow_net 资金流），由 fin-data 直接计算提供（同 /factor/value）。含 Technical 技术指标（pro_*）。含 Event/Holder/Flow/Heat 事件因子（evt_*/act_*/flow_*/heat_*），由 fin-data 直接计算提供（同 /factor/value）。"""
+    """读取七天本地目录缓存；缺失/陈旧时全量刷新 factor_list。目录含本地计算因子（factor_type=Local，如 moneyflow_net 资金流，以及可横截面分位的派生技术因子 ma_bull_align/ma_bear_align/ma_tightness/bb_width），由 fin-data 直接计算提供（同 /factor/value）。含 Technical 技术指标（pro_*）。含 Event/Holder/Flow/Heat 事件因子（evt_*/act_*/flow_*/heat_*），由 fin-data 直接计算提供（同 /factor/value）。"""
     try:
         return _service.list_catalog(factor_type=factor_type, q=q, brief=bool(brief))
     except FactorError as exc:
@@ -77,7 +77,10 @@ def factor_value(
             "因子名，必须来自 GET /api/v1/tushare/factor/list 目录（大小写不敏感）。"
             "未收录返回 404 unknown_factor（不要猜测 ma_250 等未收录名）。"
             "已收录且 factor_type=Local 的本地计算因子（如 moneyflow_net）"
-            "由 fin-data 直接计算提供（同 /factor/value）；with_pct 对本地因子不支持。"
+            "由 fin-data 直接计算提供（同 /factor/value）；"
+            "with_pct 仅对已确认可全市场计算的派生因子"
+            "（ma_bull_align/ma_bear_align/ma_tightness/bb_width）开放，"
+            "其余本地因子仍不支持。"
             "已收录且 factor_type=Technical 的 pro_* 技术指标来自 stk_factor_pro 前复权；"
             "已收录且 factor_type 为 Event/Holder/Flow/Heat 的 evt_*/act_*/flow_*/heat_* "
             "由 fin-data 直接计算提供（同 /factor/value）；"
@@ -113,7 +116,8 @@ def factor_value(
             "横截面日取 end_date，无则 trade_date，再无则 start_date；"
             "可同时传 ts_code：先算全市场分位再过滤到指定代码。"
             "完全未提供任何日期时返回 400 pct_requires_market_snapshot；"
-            "本地计算因子不支持 with_pct（400 local_factor_pct_unsupported）。"
+            "未列入横截面白名单的本地计算因子不支持 with_pct"
+            "（400 local_factor_pct_unsupported）。"
         ),
     ),
 ):
@@ -123,7 +127,7 @@ def factor_value(
     ② trade_date 与 start_date/end_date 互斥，同时传 400；
     ③ with_pct=true 时分位按全市场横截面计算，允许带 ts_code（先算再过滤）
     或日期区间（横截面日取 end_date，无则 trade_date）；完全无日期才 400
-    pct_requires_market_snapshot；本地因子 400 local_factor_pct_unsupported；
+    pct_requires_market_snapshot；未列入白名单的本地因子 400 local_factor_pct_unsupported；
     ④ factor_name 不在 /list 目录 → 404 unknown_factor。
     """
     try:

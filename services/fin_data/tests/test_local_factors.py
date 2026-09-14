@@ -44,6 +44,32 @@ def test_moneyflow_net_single_stock_snapshot():
     ]
 
 
+def test_moneyflow_net_without_date_still_returns_last_ten_not_derived_error():
+    payload = [
+        {
+            "ts_code": "600519.SH",
+            "trade_date": f"202608{day:02d}",
+            "net_mf_amount": float(day),
+        }
+        for day in range(1, 16)
+    ]
+
+    def call_fn(api_name, **_kwargs):
+        assert api_name == "moneyflow"
+        return payload
+
+    rows = _compute("moneyflow_net", call_fn, ts_codes=["600519.SH"])
+    assert len(rows) == 10
+    assert rows[-1]["trade_date"] == "20260815"
+    assert rows[-1]["factor_value"] == 15.0
+    assert all(row["factor_name"] == "moneyflow_net" for row in rows)
+
+
+def test_moneyflow_net_without_date_empty_stays_empty_array():
+    rows = _compute("moneyflow_net", lambda *_a, **_k: [], ts_codes=["600519.SH"])
+    assert rows == []
+
+
 def test_moneyflow_net_range_keeps_last_ten():
     payload = [
         {
