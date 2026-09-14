@@ -11,7 +11,7 @@
 
 ## 技术指标词典
 
-凡涉及技术指标的定义、判读口径、英文缩写，一律先查 docs/factor-indicator-glossary.md；不确定的指标不得凭印象解释；引用因子时用词典里登记的 factor key，不得自造名称。
+凡涉及技术指标的定义、判读口径、英文缩写，一律先查 FACTOR_INDICATOR_GLOSSARY.md；不确定的指标不得凭印象解释；引用因子时用词典里登记的 factor key，不得自造名称。
 
 ## 问法 → 域
 
