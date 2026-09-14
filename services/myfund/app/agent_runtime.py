@@ -1434,7 +1434,11 @@ def _main_phase_expired(context: dict | None) -> bool:
 
 def _tool_timeout_policy_enabled(context: dict | None) -> bool:
     """仅 chat 显式注入统一工具策略时启用工具级连续失败降级。"""
-    return isinstance(context, dict) and "_tool_timeout_sec" in context
+    return (
+        isinstance(context, dict)
+        and "_tool_timeout_sec" in context
+        and not bool((context or {}).get("_workflow_runtime"))
+    )
 
 
 def _bounded_child_runtime(role_key: str, context: dict | None) -> bool:
@@ -1459,8 +1463,34 @@ def _tool_failure_streak_limit(context: dict | None) -> int:
         return TOOL_FAILURE_STREAK_LIMIT
 
 
+def _is_workflow_runtime(context: dict | None) -> bool:
+    return bool(isinstance(context, dict) and context.get("_workflow_runtime"))
+
+
+def _workflow_wrapup_timeout(context: dict | None) -> float | None:
+    """workflow 独立收尾窗口；非 workflow 返回 None，不改其他轨道。"""
+    if not _is_workflow_runtime(context):
+        return None
+    raw = (context or {}).get("_workflow_wrapup_window_sec", 300)
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError, OverflowError):
+        return 300.0
+
+
+def _workflow_adopts_finalization(kind: str, content: str) -> bool:
+    """workflow 收尾轮：有正文则采纳 FINAL/截断稿，避免窗口耗尽丢稿。"""
+    return bool(str(content or "").strip()) and kind in {FINAL, TRUNCATED}
+
+
 def _finalization_timeout(context: dict | None, cap: float, role_key: str) -> float:
-    """普通对话收尾使用独立 deadline；自动化 child 继续服从自身 hard deadline。"""
+    """普通对话收尾使用独立 deadline；自动化 child 继续服从自身 hard deadline。
+
+    workflow 使用独立收尾窗口，不被已到期的主墙钟裁剪。
+    """
+    wrapup = _workflow_wrapup_timeout(context)
+    if wrapup is not None:
+        return wrapup
     bounded_child = _bounded_child_runtime(role_key, context)
     if not bounded_child:
         try:
@@ -2465,6 +2495,36 @@ async def run_agent(
             None,
         )
 
+    async def _finish_workflow(reason: str, *, finish_reason: str) -> AgentResult:
+        """workflow 主墙钟耗尽后进入独立收尾窗口成稿，不走 invest 确定性小结。"""
+        nonlocal finalization_attempted
+        if finalization_attempted:
+            return _fail(reason, finish_reason)
+        finalization_attempted = True
+        kind, final_content, final_finish, final_error = await _run_finalization_round(
+            instruction=(context or {}).get("_workflow_final_instruction")
+        )
+        if _workflow_adopts_finalization(kind, final_content):
+            answer = _append_structured_emits(
+                _clean_runtime_answer(final_content),
+                {"_structured_emits": structured_emits},
+            )
+            _emit(events, "answer", answer, on_event=on_event)
+            return _pack_result(answer, final_finish or finish_reason)
+        detail = reason
+        if final_error:
+            detail = f"{detail}：{final_error}"
+        return _fail(detail, finish_reason)
+
+    async def _finish_on_main_deadline(reason: str) -> AgentResult:
+        if _is_workflow_runtime(context):
+            return await _finish_workflow(
+                reason, finish_reason="wall_timeout_partial"
+            )
+        return await _finish_invest(
+            reason, finish_reason="wall_timeout_partial"
+        )
+
     async def _finish_invest(reason: str, *, finish_reason: str) -> AgentResult:
         """普通对话只做一次独立 LLM 收尾；失败时仍返回真实材料小结。"""
         nonlocal finalization_attempted
@@ -2617,10 +2677,7 @@ async def run_agent(
                 if get_balance(int(uid)) <= 0:
                     return _fail("点数不足，已中止", "points")
             if not _bounded_child_runtime(role_key, context) and _main_phase_expired(context):
-                return await _finish_invest(
-                    "主执行墙钟已耗尽",
-                    finish_reason="wall_timeout_partial",
-                )
+                return await _finish_on_main_deadline("主执行墙钟已耗尽")
             _manage_run_context()
             llm_started = time.monotonic()
             round_timeout = _bounded_timeout(
@@ -2633,10 +2690,7 @@ async def run_agent(
                     return await _finish_gracefully("soft_deadline")
                 if _bounded_child_runtime(role_key, context):
                     return _fail("子 Agent 已到硬截止", "hard_timeout")
-                return await _finish_invest(
-                    "主执行墙钟已耗尽",
-                    finish_reason="wall_timeout_partial",
-                )
+                return await _finish_on_main_deadline("主执行墙钟已耗尽")
             round_max_tokens = max_tokens
             if _bounded_child_runtime(role_key, context):
                 if not _child_request_fits(context, usage, messages, tools or None):
@@ -2682,10 +2736,7 @@ async def run_agent(
                     if _graceful_stop_requested(context):
                         return await _finish_gracefully("soft_deadline")
                 elif _main_phase_expired(context):
-                    return await _finish_invest(
-                        "主执行墙钟已耗尽",
-                        finish_reason="wall_timeout_partial",
-                    )
+                    return await _finish_on_main_deadline("主执行墙钟已耗尽")
                 # 最小侵入：首超注入收尾指令再给一轮；再超按失败轮收尾。
                 if not llm_timeout_injected:
                     llm_timeout_injected = True
@@ -3280,19 +3331,25 @@ async def run_agent(
                 )
             finalization_attempted = True
             kind, final_content, final_finish, final_error = (
-                await _run_finalization_round()
+                await _run_finalization_round(
+                    instruction=(context or {}).get("_workflow_final_instruction")
+                )
             )
-            if (
-                kind == FINAL
-                and final_content
-                and (
-                    (
-                        _bounded_child_runtime(role_key, context)
-                        and _child_json_object(final_content) is not None
-                    )
-                    or (
-                        not _bounded_child_runtime(role_key, context)
-                        and not _is_plan_like_content(final_content)
+            workflow_runtime = _is_workflow_runtime(context)
+            if final_content and (
+                (workflow_runtime and _workflow_adopts_finalization(kind, final_content))
+                or (
+                    kind == FINAL
+                    and (
+                        (
+                            _bounded_child_runtime(role_key, context)
+                            and _child_json_object(final_content) is not None
+                        )
+                        or (
+                            not _bounded_child_runtime(role_key, context)
+                            and not workflow_runtime
+                            and not _is_plan_like_content(final_content)
+                        )
                     )
                 )
             ):

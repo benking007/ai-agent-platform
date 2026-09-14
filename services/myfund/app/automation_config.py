@@ -534,6 +534,7 @@ class WorkflowConfig:
     workflow_output_tokens: int = 30_000
     workflow_max_rounds: int = 14
     workflow_wall_timeout_sec: int = 800
+    workflow_wrapup_window_sec: int = 300
 
 
 def get_workflow_config() -> WorkflowConfig:

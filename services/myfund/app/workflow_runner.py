@@ -226,26 +226,28 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
             llm_round_ms.extend(result.llm_round_ms)
             if context["_cancel_event"].is_set():
                 raise asyncio.CancelledError("工作流执行已取消")
-            if result.error or (
-                result.finish_reason not in {"stop", "completed"}
-                and not str(result.answer or "").strip()
-            ):
-                raise ValueError(
-                    result.error or f"成稿未正常结束：{result.finish_reason}"
-                )
             if stage == "writer":
                 draft = str(result.answer or "").strip()
+                repair_hint = ""
+                if result.error:
+                    raise ValueError(result.error)
                 if not draft:
-                    raise ValueError("工作流未产出首稿")
-                try:
-                    draft = validate_workflow_report(draft, contract)
-                except ValueError as exc:
+                    repair_hint = f"上一轮未产出有效文档（{result.finish_reason}）。"
+                elif result.finish_reason not in {"stop", "completed"}:
+                    repair_hint = f"上一轮未正常结束（{result.finish_reason}）。"
+                if draft:
+                    try:
+                        draft = validate_workflow_report(draft, contract)
+                    except ValueError as exc:
+                        repair_hint = f"上一稿未通过程序校验：{exc}。"
+                if repair_hint:
                     # 修复轮是独立上下文（input 仅 system+objective），
                     # 不占用 writer 剩余预算，给固定保底额度，保证救援路径不被饿死。
                     result = run_agent_sync(
                         backend,
-                        f"上一稿未通过程序校验：{exc}。"
-                        "必须按输出格式要求重新输出完整结论文档。\n\n" + objective,
+                        repair_hint
+                        + "必须按输出格式要求重新输出完整结论文档。\n\n"
+                        + objective,
                         role="executor",
                         mode="workflow",
                         max_iter=1,
@@ -261,15 +263,22 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
                     llm_round_ms.extend(result.llm_round_ms)
                     if context["_cancel_event"].is_set():
                         raise asyncio.CancelledError("工作流执行已取消")
-                    if result.error or (
-                        result.finish_reason not in {"stop", "completed"}
-                        and not str(result.answer or "").strip()
-                    ):
+                    if result.error:
+                        raise ValueError(result.error)
+                    repaired = str(result.answer or "").strip()
+                    if not repaired:
                         raise ValueError(
-                            result.error or f"成稿未正常结束：{result.finish_reason}"
+                            f"修复轮未产出有效文档（{result.finish_reason}）"
                         )
-                    draft = validate_workflow_report(result.answer, contract)
+                    draft = validate_workflow_report(repaired, contract)
             else:
+                if result.error or (
+                    result.finish_reason not in {"stop", "completed"}
+                    and not str(result.answer or "").strip()
+                ):
+                    raise ValueError(
+                        result.error or f"成稿未正常结束：{result.finish_reason}"
+                    )
                 draft = validate_workflow_report(result.answer, contract)
         except Exception as exc:
             if stage != "humanizer" or draft is None:
@@ -370,6 +379,13 @@ def run_workflow_task(
             "_hard_deadline_monotonic": time.monotonic()
             + settings.workflow_wall_timeout_sec,
             "_tool_timeout_sec": 120.0,
+            "_workflow_runtime": True,
+            "_workflow_wrapup_window_sec": settings.workflow_wrapup_window_sec,
+            "_workflow_final_instruction": (
+                _output_instructions(contract)
+                + "。立即停止一切工具调用，直接输出完整结论文档；"
+                "不得写计划、不得描述过程或下一步动作。"
+            ),
             "_automation_config": {
                 "compress_threshold_chars": 30_000,
                 "context_hard_limit_chars": 400_000,

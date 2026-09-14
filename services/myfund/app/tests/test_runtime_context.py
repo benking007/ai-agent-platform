@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -29,8 +30,11 @@ from app.agent_runtime import (  # noqa: E402
     CONTEXT_CHAR_LIMIT,
     TOOL_PREVIEW_CHARS,
     _automation_context_limits,
+    _finalization_timeout,
+    _is_plan_like_content,
     _manage_context,
     _messages_chars,
+    _tool_timeout_policy_enabled,
     compress_consumed_tool_results,
     run_agent,
 )
@@ -762,6 +766,187 @@ class TestManageContextInRunAgent(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(assistants)
                 for message in assistants:
                     self.assertIn("reasoning_content", message)
+
+
+class TestWorkflowRuntimeGuards(unittest.TestCase):
+    def test_tool_timeout_policy_skips_workflow_runtime(self):
+        self.assertTrue(_tool_timeout_policy_enabled({"_tool_timeout_sec": 1}))
+        self.assertFalse(
+            _tool_timeout_policy_enabled(
+                {"_tool_timeout_sec": 1, "_workflow_runtime": True}
+            )
+        )
+
+
+class TestWorkflowFinalizationGuards(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, queue, handler, **kwargs):
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append([dict(m) for m in messages])
+            if not queue:
+                self.fail("chat_completion 调用次数超过预期")
+            return queue.pop(0)
+
+        defaults = {
+            "role": "executor",
+            "max_iter": 12,
+        }
+        defaults.update(kwargs)
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+        ):
+            result = await run_agent("pro", "分析自选基金", **defaults)
+        return result, captured
+
+    async def test_workflow_final_instruction_is_used_in_finalization(self):
+        instruction = (
+            "输出格式：markdown。必须输出完整 Markdown 文档。"
+            "立即停止一切工具调用，直接输出完整结论文档；不得写计划。"
+        )
+        queue = [
+            _tool_resp("agim_now", "{}", "已取数", "call_wf"),
+            _answer_resp("# 结论\n市场温和上涨。"),
+        ]
+
+        async def handler(*_args, **_kwargs):
+            return "ok", None
+
+        result, captured = await self._run(
+            queue,
+            handler,
+            role="executor",
+            mode="workflow",
+            max_iter=1,
+            tools_allowlist=["agim_now"],
+            context={
+                "_tool_timeout_sec": 120.0,
+                "_workflow_runtime": True,
+                "_workflow_final_instruction": instruction,
+                "_workflow_wrapup_window_sec": 300,
+            },
+        )
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "# 结论\n市场温和上涨。")
+        self.assertEqual(len(captured), 2)
+        self.assertEqual(captured[1][-2]["role"], "system")
+        self.assertEqual(captured[1][-1]["role"], "user")
+        self.assertEqual(captured[1][-2]["content"], instruction)
+        self.assertEqual(captured[1][-1]["content"], instruction)
+
+    async def test_workflow_finalization_adopts_plan_like_content(self):
+        plan_like = "接下来我将继续查询更多数据，待补充完整材料后再输出报告。"
+        self.assertTrue(_is_plan_like_content(plan_like))
+        queue = [
+            _tool_resp("agim_now", "{}", "已取数", "call_plan"),
+            _answer_resp(plan_like),
+        ]
+
+        async def handler(*_args, **_kwargs):
+            return "ok", None
+
+        result, _captured = await self._run(
+            queue,
+            handler,
+            role="executor",
+            mode="workflow",
+            max_iter=1,
+            tools_allowlist=["agim_now"],
+            context={
+                "_tool_timeout_sec": 120.0,
+                "_workflow_runtime": True,
+                "_workflow_final_instruction": (
+                    "输出格式：markdown。立即停止一切工具调用，直接输出完整结论文档。"
+                ),
+            },
+        )
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, plan_like)
+        self.assertEqual(result.finish_reason, "stop")
+
+    async def test_workflow_wall_deadline_enters_finalization(self):
+        instruction = "立即停止取数并输出完整结论文档。"
+        queue = [_answer_resp("# 结论\n独立收尾窗口成稿。")]
+        timeouts = []
+        original_await = runtime_facade._await_registered
+
+        async def capture_await(awaitable, *, timeout, context):
+            timeouts.append(timeout)
+            return await original_await(awaitable, timeout=timeout, context=context)
+
+        async def handler(*_args, **_kwargs):
+            self.fail("wall deadline 后不应再执行工具")
+
+        with patch("app.agent_runtime._await_registered", side_effect=capture_await):
+            result, captured = await self._run(
+                queue,
+                handler,
+                role="executor",
+                mode="workflow",
+                max_iter=4,
+                tools_allowlist=["agim_now"],
+                context={
+                    "_tool_timeout_sec": 120.0,
+                    "_workflow_runtime": True,
+                    "_workflow_final_instruction": instruction,
+                    "_workflow_wrapup_window_sec": 300,
+                    "_hard_deadline_monotonic": time.monotonic() - 1,
+                },
+            )
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "# 结论\n独立收尾窗口成稿。")
+        self.assertEqual(result.finish_reason, "stop")
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0][-2]["content"], instruction)
+        self.assertEqual(captured[0][-1]["content"], instruction)
+        self.assertEqual(timeouts, [300.0])
+
+    async def test_non_workflow_wall_deadline_still_uses_invest_fallback(self):
+        queue = [_answer_resp("不应走到 LLM 收尾")]
+
+        async def handler(*_args, **_kwargs):
+            self.fail("wall deadline 后不应再执行工具")
+
+        result, captured = await self._run(
+            queue,
+            handler,
+            role="executor",
+            max_iter=4,
+            tools_allowlist=["agim_now"],
+            context={
+                "_tool_timeout_sec": 120.0,
+                "_hard_deadline_monotonic": time.monotonic() - 1,
+            },
+        )
+        self.assertIsNone(result.error)
+        self.assertEqual(result.finish_reason, "wall_timeout_partial")
+        self.assertIn("## 本次请求目标", result.answer)
+        self.assertEqual(captured, [])
+
+
+class TestWorkflowWrapupTimeout(unittest.TestCase):
+    def test_finalization_timeout_uses_independent_wrapup_window(self):
+        expired = {"_hard_deadline_monotonic": time.monotonic() - 5}
+        self.assertEqual(
+            _finalization_timeout(expired, 90.0, "executor"),
+            0.0,
+        )
+        workflow = {
+            **expired,
+            "_workflow_runtime": True,
+            "_workflow_wrapup_window_sec": 300,
+        }
+        self.assertEqual(_finalization_timeout(workflow, 90.0, "executor"), 300.0)
+        self.assertEqual(
+            _finalization_timeout(
+                {"_workflow_runtime": True},
+                90.0,
+                "executor",
+            ),
+            300.0,
+        )
 
 
 if __name__ == "__main__":
