@@ -1,0 +1,525 @@
+"""Combination technical factors: constructed-series math + insight wiring."""
+
+from __future__ import annotations
+
+import math
+import os
+import statistics
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+_db_fd, _db_path = tempfile.mkstemp(suffix=".db")
+os.close(_db_fd)
+os.environ["DB_PATH"] = _db_path
+os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
+os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+
+from app.combo_tech_factors import (
+    COMBO_TECH_FACTOR_KEYS,
+    compute_bb_width,
+    compute_bb_width_expand,
+    compute_combo_tech_values,
+    compute_dist_to_252d_extreme,
+    compute_ma_align,
+    compute_ma_tightness,
+    compute_macd_golden_cross_days,
+    compute_vol_compress_21_252,
+    extract_pro_bars,
+)
+from app.factor_catalog import (
+    COMBO_TECH_FACTOR_COUNT,
+    factor_lookup,
+    is_combo_tech_factor,
+    load_factor_catalog,
+    resolve_factor_requests,
+)
+from app.factor_insight import build_factor_insight, interpret_signal
+
+
+def _iso(day_index: int, start: date = date(2024, 1, 2)) -> str:
+    return (start + timedelta(days=day_index)).strftime("%Y%m%d")
+
+
+def _price_rows(
+    closes: list[float],
+    *,
+    highs: list[float] | None = None,
+    lows: list[float] | None = None,
+    raw_closes: list[float] | None = None,
+    raw_highs: list[float] | None = None,
+    raw_lows: list[float] | None = None,
+    skip_indexes: set[int] | None = None,
+    extra: dict[int, dict] | None = None,
+) -> list[dict]:
+    rows: list[dict] = []
+    skipped = skip_indexes or set()
+    for index, close in enumerate(closes):
+        if index in skipped:
+            continue
+        row = {
+            "trade_date": _iso(index),
+            "close_qfq": close,
+            "high_qfq": (highs[index] if highs is not None else close + 1.0),
+            "low_qfq": (lows[index] if lows is not None else max(close - 1.0, 0.01)),
+        }
+        if raw_closes is not None:
+            row["close"] = raw_closes[index]
+        if raw_highs is not None:
+            row["high"] = raw_highs[index]
+        if raw_lows is not None:
+            row["low"] = raw_lows[index]
+        if extra and index in extra:
+            row.update(extra[index])
+        rows.append(row)
+    return rows
+
+
+class ComboMathTests(unittest.TestCase):
+    def test_ma_bull_align_on_strictly_rising_prices(self):
+        closes = [100.0 + index for index in range(80)]
+        values = compute_ma_align(extract_pro_bars(_price_rows(closes)), bullish=True)
+        self.assertGreaterEqual(len(values), 20)
+        self.assertEqual(values[-1][1], 1.0)
+        self.assertTrue(all(item[1] in {0.0, 1.0} for item in values))
+
+    def test_ma_bear_align_on_strictly_falling_prices(self):
+        closes = [200.0 - index for index in range(80)]
+        values = compute_ma_align(extract_pro_bars(_price_rows(closes)), bullish=False)
+        self.assertGreaterEqual(len(values), 20)
+        self.assertEqual(values[-1][1], 1.0)
+        bull = compute_ma_align(extract_pro_bars(_price_rows(closes)), bullish=True)
+        self.assertEqual(bull[-1][1], 0.0)
+
+    def test_ma_align_insufficient_history_is_missing_not_zero(self):
+        closes = [100.0 + index for index in range(10)]
+        values = compute_ma_align(extract_pro_bars(_price_rows(closes)), bullish=True)
+        self.assertEqual(values, [])
+
+    def test_ma_align_uses_supplied_pro_ma_fields(self):
+        rows = [
+            {
+                "trade_date": "20260101",
+                "close_qfq": 10,
+                "ma_qfq_5": 10,
+                "ma_qfq_10": 9,
+                "ma_qfq_20": 8,
+                "ma_qfq_60": 7,
+            },
+            {
+                "trade_date": "20260102",
+                "close_qfq": 11,
+                "ma_qfq_5": 11,
+                "ma_qfq_10": 10,
+                "ma_qfq_20": 9,
+                "ma_qfq_60": 8,
+            },
+        ]
+        values = compute_ma_align(extract_pro_bars(rows), bullish=True)
+        self.assertEqual(values, [("20260102", 1.0)])
+
+    def test_macd_golden_and_death_cross_days(self):
+        rows = []
+        for index in range(1, 6):
+            rows.append(
+                {
+                    "trade_date": f"202601{index:02d}",
+                    "macd_dif_qfq": -1.0,
+                    "macd_dea_qfq": 0.0,
+                }
+            )
+        for index in range(6, 9):
+            rows.append(
+                {
+                    "trade_date": f"202601{index:02d}",
+                    "macd_dif_qfq": 1.0,
+                    "macd_dea_qfq": 0.0,
+                }
+            )
+        for index in range(9, 12):
+            rows.append(
+                {
+                    "trade_date": f"202601{index:02d}",
+                    "macd_dif_qfq": -1.0,
+                    "macd_dea_qfq": 0.0,
+                }
+            )
+        values = dict(compute_macd_golden_cross_days(extract_pro_bars(rows)))
+        self.assertNotIn("20260105", values)
+        self.assertEqual(values["20260106"], 1.0)
+        self.assertEqual(values["20260108"], 3.0)
+        self.assertEqual(values["20260109"], -1.0)
+        self.assertEqual(values["20260111"], -3.0)
+
+    def test_macd_no_cross_is_missing_not_zero(self):
+        rows = [
+            {
+                "trade_date": "20260101",
+                "macd_dif_qfq": 2.0,
+                "macd_dea_qfq": 1.0,
+            },
+            {
+                "trade_date": "20260102",
+                "macd_dif_qfq": 3.0,
+                "macd_dea_qfq": 1.0,
+            },
+        ]
+        self.assertEqual(
+            compute_macd_golden_cross_days(extract_pro_bars(rows)), []
+        )
+
+    def test_bb_width_formula_and_opening_direction(self):
+        rows = [
+            {
+                "trade_date": "20260101",
+                "boll_upper_qfq": 12.0,
+                "boll_mid_qfq": 10.0,
+                "boll_lower_qfq": 8.0,
+            },
+            {
+                "trade_date": "20260102",
+                "boll_upper_qfq": 14.0,
+                "boll_mid_qfq": 10.0,
+                "boll_lower_qfq": 6.0,
+            },
+            {
+                "trade_date": "20260103",
+                "boll_upper_qfq": 11.0,
+                "boll_mid_qfq": 10.0,
+                "boll_lower_qfq": 9.0,
+            },
+        ]
+        bars = extract_pro_bars(rows)
+        widths = dict(compute_bb_width(bars))
+        expands = dict(compute_bb_width_expand(bars))
+        self.assertAlmostEqual(widths["20260101"], 0.4)
+        self.assertAlmostEqual(widths["20260102"], 0.8)
+        self.assertAlmostEqual(widths["20260103"], 0.2)
+        self.assertGreater(expands["20260102"], 0.0)
+        self.assertLess(expands["20260103"], 0.0)
+
+    def test_bb_width_zero_mid_is_missing(self):
+        rows = [
+            {
+                "trade_date": "20260101",
+                "boll_upper_qfq": 1.0,
+                "boll_mid_qfq": 0.0,
+                "boll_lower_qfq": -1.0,
+            }
+        ]
+        self.assertEqual(compute_bb_width(extract_pro_bars(rows)), [])
+
+    def test_dist_to_252d_high_and_low_formula(self):
+        highs = [10.0] * 251 + [20.0]
+        lows = [8.0] * 251 + [4.0]
+        closes = [15.0] * 252
+        bars = extract_pro_bars(_price_rows(closes, highs=highs, lows=lows))
+        high_dist = compute_dist_to_252d_extreme(bars, to_high=True)
+        low_dist = compute_dist_to_252d_extreme(bars, to_high=False)
+        self.assertEqual(len(high_dist), 1)
+        self.assertAlmostEqual(high_dist[0][1], (20.0 - 15.0) / 20.0)
+        self.assertAlmostEqual(low_dist[0][1], (15.0 - 4.0) / 4.0)
+
+    def test_dist_to_high_does_not_substitute_close_for_missing_high(self):
+        rows = [
+            {
+                "trade_date": _iso(index),
+                "close_qfq": 10.0 + index,
+                "low_qfq": 9.0,
+            }
+            for index in range(260)
+        ]
+        self.assertEqual(
+            compute_dist_to_252d_extreme(extract_pro_bars(rows), to_high=True),
+            [],
+        )
+
+    def test_dist_insufficient_bars_is_missing(self):
+        closes = [10.0] * 100
+        self.assertEqual(
+            compute_dist_to_252d_extreme(
+                extract_pro_bars(_price_rows(closes)), to_high=True
+            ),
+            [],
+        )
+
+    def test_vol_compress_contraction_and_expansion(self):
+        quiet = [100.0]
+        for _ in range(240):
+            quiet.append(quiet[-1] * 1.0001)
+        burst = list(quiet)
+        for index in range(21):
+            burst.append(burst[-1] * (1.08 if index % 2 == 0 else 0.93))
+        expand = compute_vol_compress_21_252(extract_pro_bars(_price_rows(burst)))
+        self.assertTrue(expand)
+        self.assertGreater(expand[-1][1], 1.0)
+
+        noisy = [100.0]
+        for index in range(240):
+            noisy.append(noisy[-1] * (1.06 if index % 2 == 0 else 0.95))
+        for _ in range(21):
+            noisy.append(noisy[-1] * 1.0001)
+        contract = compute_vol_compress_21_252(extract_pro_bars(_price_rows(noisy)))
+        self.assertTrue(contract)
+        self.assertLess(contract[-1][1], 1.0)
+
+    def test_vol_compress_zero_long_std_is_missing(self):
+        closes = [100.0] * 260
+        self.assertEqual(
+            compute_vol_compress_21_252(extract_pro_bars(_price_rows(closes))),
+            [],
+        )
+
+    def test_ma_tightness_range_over_mean(self):
+        rows = [
+            {
+                "trade_date": "20260101",
+                "close_qfq": 10,
+                "ma_qfq_5": 12.0,
+                "ma_qfq_10": 10.0,
+                "ma_qfq_20": 9.0,
+                "ma_qfq_60": 8.0,
+            }
+        ]
+        values = compute_ma_tightness(extract_pro_bars(rows))
+        self.assertEqual(len(values), 1)
+        self.assertAlmostEqual(values[0][1], (12.0 - 8.0) / 9.75)
+
+    def test_ma_tightness_zero_mean_is_missing(self):
+        rows = [
+            {
+                "trade_date": "20260101",
+                "close_qfq": 1,
+                "ma_qfq_5": 1.0,
+                "ma_qfq_10": -1.0,
+                "ma_qfq_20": 1.0,
+                "ma_qfq_60": -1.0,
+            }
+        ]
+        self.assertEqual(compute_ma_tightness(extract_pro_bars(rows)), [])
+
+    def test_halt_days_are_not_forward_filled(self):
+        closes = [100.0 + index for index in range(80)]
+        skip = {20, 21, 22}
+        halted = extract_pro_bars(_price_rows(closes, skip_indexes=skip))
+        full = extract_pro_bars(_price_rows(closes))
+        halted_dates = {bar["trade_date"] for bar in halted}
+        self.assertTrue({_iso(item) for item in skip}.isdisjoint(halted_dates))
+        self.assertEqual(len(halted), len(full) - 3)
+        values = compute_ma_align(halted, bullish=True)
+        self.assertTrue(values)
+        self.assertNotIn(_iso(21), {item[0] for item in values})
+
+    def test_adjustment_uses_qfq_not_raw_close(self):
+        qfq = [100.0 + index * 0.1 for index in range(260)]
+        raw = list(qfq)
+        raw[-1] = qfq[-1] / 10.0
+        raw_highs = [value + 1.0 for value in raw]
+        raw_lows = [max(value - 1.0, 0.01) for value in raw]
+        highs = [value + 1.0 for value in qfq]
+        lows = [value - 1.0 for value in qfq]
+        bars = extract_pro_bars(
+            _price_rows(
+                qfq,
+                highs=highs,
+                lows=lows,
+                raw_closes=raw,
+                raw_highs=raw_highs,
+                raw_lows=raw_lows,
+            )
+        )
+        self.assertAlmostEqual(bars[-1]["close"], qfq[-1])
+        self.assertNotAlmostEqual(bars[-1]["close"], raw[-1])
+        dist = compute_dist_to_252d_extreme(bars, to_high=True)
+        self.assertTrue(dist)
+        window_high = max(highs[-252:])
+        expected = (window_high - qfq[-1]) / window_high
+        self.assertAlmostEqual(dist[-1][1], expected)
+        raw_only = [
+            {
+                "trade_date": _iso(index),
+                "close": raw[index],
+                "high": raw_highs[index],
+                "low": raw_lows[index],
+            }
+            for index in range(260)
+        ]
+        polluted = compute_dist_to_252d_extreme(
+            extract_pro_bars(raw_only), to_high=True
+        )
+        self.assertTrue(polluted)
+        self.assertNotAlmostEqual(polluted[-1][1], expected)
+
+    def test_dispatch_covers_all_combo_keys(self):
+        closes = [100.0 + math.sin(index / 3.0) + index * 0.05 for index in range(280)]
+        payload = {"items": _price_rows(closes)}
+        payload["items"][100]["macd_dif_qfq"] = -1.0
+        payload["items"][100]["macd_dea_qfq"] = 0.0
+        payload["items"][101]["macd_dif_qfq"] = 1.0
+        payload["items"][101]["macd_dea_qfq"] = 0.0
+        for key in COMBO_TECH_FACTOR_KEYS:
+            if key == "macd_golden_cross_days":
+                rows = [
+                    {
+                        "trade_date": "20260101",
+                        "macd_dif_qfq": -1.0,
+                        "macd_dea_qfq": 0.0,
+                    },
+                    {
+                        "trade_date": "20260102",
+                        "macd_dif_qfq": 1.0,
+                        "macd_dea_qfq": 0.0,
+                    },
+                ]
+                values = compute_combo_tech_values(key, {"items": rows})
+            else:
+                values = compute_combo_tech_values(key, payload)
+            self.assertTrue(values, msg=key)
+            self.assertIsNotNone(values[-1][1], msg=key)
+
+
+class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
+    async def test_insight_reads_combo_from_factor_pro_without_factor_value(self):
+        closes = [120.0 + index * 0.4 for index in range(280)]
+        rows = _price_rows(closes)
+        rows[40]["macd_dif_qfq"] = -0.5
+        rows[40]["macd_dea_qfq"] = 0.0
+        for later in rows[41:]:
+            later["macd_dif_qfq"] = 0.8
+            later["macd_dea_qfq"] = 0.1
+        factor_value_calls = 0
+
+        async def fetch(path, params):
+            nonlocal factor_value_calls
+            if path == "/api/v1/tushare/factor/value":
+                factor_value_calls += 1
+                raise AssertionError("combo factors must not hit factor/value")
+            if path.endswith("/quote/factor-pro"):
+                self.assertEqual(params.get("limit"), 320)
+                return {"items": rows}
+            raise AssertionError((path, params))
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["ma_bull_align", "bb_width", "vol_compress_21_252"],
+            fetcher=fetch,
+            trade_date="20260904",
+        )
+        self.assertEqual(factor_value_calls, 0)
+        self.assertEqual(result["gaps"], [])
+        by_key = {item["factor_key"]: item for item in result["insights"]}
+        self.assertEqual(by_key["ma_bull_align"]["current"], 1.0)
+        self.assertEqual(by_key["ma_bull_align"]["source"], "local")
+        self.assertFalse(by_key["ma_bull_align"]["degraded"])
+        self.assertIsNone(by_key["ma_bull_align"]["pct_rank_market"])
+        self.assertIn("不支持横截面分位", by_key["ma_bull_align"]["pct_rank_market_note"])
+        self.assertIsNotNone(by_key["bb_width"]["current"])
+        self.assertGreater(by_key["vol_compress_21_252"]["current"], 0)
+        self.assertEqual(by_key["ma_bull_align"]["signal"], "多头排列")
+
+    async def test_insight_gap_is_missing_not_zero(self):
+        async def fetch(path, _params):
+            if path.endswith("/quote/factor-pro"):
+                return {
+                    "items": [
+                        {"trade_date": "20260901", "close_qfq": 10.0, "high_qfq": 11.0}
+                    ]
+                }
+            raise AssertionError(path)
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["dist_to_252d_high", "macd_golden_cross_days"],
+            fetcher=fetch,
+            trade_date="20260904",
+        )
+        for insight in result["insights"]:
+            self.assertIsNone(insight["current"])
+            self.assertNotEqual(insight["current"], 0)
+            self.assertIn("DATA_GAP", insight["flags"])
+            self.assertEqual(insight["source"], "unavailable")
+            self.assertEqual(insight["readiness"], "unavailable")
+
+    async def test_combo_shares_factor_pro_fetch_with_return_std(self):
+        closes = [100.0 + index * 0.2 + (index % 5) * 0.05 for index in range(280)]
+        calls = 0
+
+        async def fetch(path, _params):
+            nonlocal calls
+            if path == "/api/v1/tushare/factor/value":
+                raise RuntimeError("factor service unavailable")
+            if path.endswith("/quote/factor-pro"):
+                calls += 1
+                return {"items": _price_rows(closes)}
+            raise AssertionError(path)
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["return_std_21d", "vol_compress_21_252"],
+            fetcher=fetch,
+            trade_date="20260904",
+        )
+        self.assertEqual(calls, 1)
+        by_key = {item["factor_key"]: item for item in result["insights"]}
+        self.assertIsNotNone(by_key["return_std_21d"]["current"])
+        self.assertIsNotNone(by_key["vol_compress_21_252"]["current"])
+        long_std = statistics.stdev(
+            [
+                closes[index] / closes[index - 1] - 1
+                for index in range(len(closes) - 252, len(closes))
+            ]
+        )
+        short_std = statistics.stdev(
+            [
+                closes[index] / closes[index - 1] - 1
+                for index in range(len(closes) - 21, len(closes))
+            ]
+        )
+        self.assertAlmostEqual(
+            by_key["vol_compress_21_252"]["current"],
+            round(short_std / long_std, 6),
+        )
+
+
+class ComboCatalogTests(unittest.TestCase):
+    def test_catalog_entries_resolve_and_mark_no_percentile(self):
+        items = load_factor_catalog()
+        combo = [item for item in items if is_combo_tech_factor(item)]
+        self.assertEqual(len(combo), COMBO_TECH_FACTOR_COUNT)
+        self.assertEqual(
+            {item["factor_key"] for item in combo}, set(COMBO_TECH_FACTOR_KEYS)
+        )
+        resolved = resolve_factor_requests(sorted(COMBO_TECH_FACTOR_KEYS)[:6])
+        self.assertEqual(len(resolved), 6)
+        for item in combo:
+            self.assertTrue(item["enabled"])
+            self.assertEqual(item["tier"], "P1")
+            self.assertIn("不支持横截面分位", item["local_fallback"]["note"])
+            looked = factor_lookup(item["display_name"])
+            self.assertEqual(looked["factor_key"], item["factor_key"])
+
+    def test_interpret_signal_does_not_treat_zero_align_as_gap(self):
+        signal, _conclusion = interpret_signal(
+            "ma_bull_align", 0.0, None, source="local"
+        )
+        self.assertEqual(signal, "未形成多头排列")
+        self.assertNotIn("数据缺口", signal)
+        gap, _ = interpret_signal("ma_bull_align", None, None, source="local")
+        self.assertEqual(gap, "数据缺口")
+        self.assertEqual(
+            interpret_signal("macd_golden_cross_days", 4.0, None, source="local")[0],
+            "金叉后延续",
+        )
+        self.assertEqual(
+            interpret_signal("vol_compress_21_252", 0.4, None, source="local")[0],
+            "波动收缩",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

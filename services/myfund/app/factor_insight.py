@@ -15,7 +15,12 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .factor_catalog import MAX_FACTORS_PER_INSIGHT, resolve_factor_requests
+from .combo_tech_factors import COMBO_TECH_FACTOR_KEYS, compute_combo_tech_values
+from .factor_catalog import (
+    MAX_FACTORS_PER_INSIGHT,
+    is_combo_tech_factor,
+    resolve_factor_requests,
+)
 from .factor_read_guide import attach_factor_read_guide
 
 FactorFetcher = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -471,6 +476,44 @@ def interpret_signal(
         if current >= 30:
             return "质押风险偏高", "质押比例进入偏高区间，需跟踪变化。"
         return "质押风险较低", "质押比例未进入常用高风险区间。"
+    if factor_key == "ma_bull_align":
+        if current >= 1:
+            return "多头排列", "MA5>MA10>MA20>MA60 且各均线向上，短中期均线结构偏多。"
+        return "未形成多头排列", "均线尚未同时满足多头堆叠与向上，不能当成多头排列。"
+    if factor_key == "ma_bear_align":
+        if current >= 1:
+            return "空头排列", "MA5<MA10<MA20<MA60 且各均线向下，短中期均线结构偏空。"
+        return "未形成空头排列", "均线尚未同时满足空头堆叠与向下，不能当成空头排列。"
+    if factor_key == "macd_golden_cross_days":
+        if current > 0:
+            return "金叉后延续", "DIF 仍在 DEA 上方，读数为金叉以来的交易日数。"
+        if current < 0:
+            return "死叉后延续", "DIF 仍在 DEA 下方，读数为死叉以来的交易日数（负值）。"
+        return "交叉状态不明", "未观测到有效金叉或死叉，不宜用零值代替。"
+    if factor_key == "bb_width":
+        return (
+            "带宽可读",
+            "布林带宽=(上轨-下轨)/中轨；开口或收口看该序列相对前值的方向，不看单日绝对值。",
+        )
+    if factor_key == "dist_to_252d_high":
+        if current <= 0:
+            return "贴近或创新高", "收盘位于近252日高点附近或之上，回撤空间偏小。"
+        return "距年高有距离", "读数越大表示收盘相对近252日高点越远，回撤越深。"
+    if factor_key == "dist_to_252d_low":
+        if current <= 0:
+            return "贴近或创新低", "收盘位于近252日低点附近或之下。"
+        return "距年低有距离", "读数越大表示收盘相对近252日低点越远，反弹越高。"
+    if factor_key == "vol_compress_21_252":
+        if current < 1:
+            return "波动收缩", "短期收益波动低于长期波动，波动处于收缩状态。"
+        if current > 1:
+            return "波动扩张", "短期收益波动高于长期波动，波动处于扩张状态。"
+        return "波动比接近持平", "短长期波动接近，收缩或扩张不明显。"
+    if factor_key == "ma_tightness":
+        return (
+            "粘合度可读",
+            "均线粘合度=MA5/10/20/60 极差/均值；读数越小各均线越靠近，越大越发散。",
+        )
     return (
         "未配置解释",
         f"仅提供数值，未配置解释规则（{factor_key}）。",
@@ -653,11 +696,15 @@ async def _local_fallback(
         "return_std_21d",
         "sharpe_60d",
         "beta_250d_000300",
+        *COMBO_TECH_FACTOR_KEYS,
     }:
         stock_payload = await cache.get(
             "/api/v1/tushare/stock/quote/factor-pro",
             {"ts_code": ts_code, "limit": 320},
         )
+        if factor_key in COMBO_TECH_FACTOR_KEYS:
+            values = compute_combo_tech_values(factor_key, stock_payload)
+            return _local_result(values, note, flags=[] if values else ["DATA_GAP"])
         stock = _close_points(stock_payload)
         if factor_key == "return_63d":
             values = _rolling_return(stock, 63)
@@ -868,9 +915,39 @@ async def _build_one(
     threshold_overrides: Mapping[str, Mapping[str, float]] | None,
 ) -> dict[str, Any]:
     declared_source = str(item.get("source") or "").casefold()
-    primary, primary_error = await _primary_factor(item, ts_code, trade_date, fetcher)
+    combo = is_combo_tech_factor(item)
+    if combo:
+        primary, primary_error = None, ""
+    else:
+        primary, primary_error = await _primary_factor(
+            item, ts_code, trade_date, fetcher
+        )
     degraded = False
-    if primary is not None:
+    if combo:
+        try:
+            evidence = await _local_fallback(item, ts_code, trade_date, local_cache)
+        except Exception as exc:  # noqa: BLE001 - stable per-factor failure
+            evidence = {
+                "current": None,
+                "series": [],
+                "as_of": None,
+                "note": str((item.get("local_fallback") or {}).get("note") or ""),
+                "flags": ["LOCAL_FALLBACK_FAILED"],
+                "local_error": str(exc) or type(exc).__name__,
+            }
+        source = "local" if evidence.get("current") is not None else "unavailable"
+        source_status = "primary" if source == "local" else "gap"
+        evidence.update(
+            {
+                "pct_rank_market": None,
+                "pct_rank_market_note": (
+                    "组合技术因子由本地自算，不支持横截面分位；仅展示原始值"
+                ),
+                "pct_rank_industry": None,
+                "pct_rank_industry_note": "组合技术因子未计算行业分位；仅展示原始值",
+            }
+        )
+    elif primary is not None:
         evidence = primary
         source = "tushare"
         source_status = "primary"

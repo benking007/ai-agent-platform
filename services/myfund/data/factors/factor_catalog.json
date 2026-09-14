@@ -2012,5 +2012,165 @@
       "serving": "fin-data",
       "note": "由 fin-data /api/v1/composite/silver-factors 提供（?factor=<key> 单查）；市场级因子，无需证券代码。"
     }
+  },
+{
+    "display_name": "#均线多头排列",
+    "factor_key": "ma_bull_align",
+    "intent_keywords": ["均线多头排列", "多头排列", "均线多头"],
+    "description": "用前复权 MA5/MA10/MA20/MA60 组合：四线多头堆叠且各自向上则为 1，否则为 0；原料不足返回缺失。开口或走平不能当成多头排列。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#多头排列", "均线多头排列", "多头排列"],
+    "as_of_note": "由 pro_ma_* / 前复权收盘本地组合，日更、非实时；无横截面分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "combo",
+      "note": "factor-pro 的 ma_qfq_5/10/20/60，缺字段则用 close_qfq 简单均线；停牌日不填充。不支持横截面分位。"
+    }
+  },
+{
+    "display_name": "#均线空头排列",
+    "factor_key": "ma_bear_align",
+    "intent_keywords": ["均线空头排列", "空头排列", "均线空头"],
+    "description": "用前复权 MA5/MA10/MA20/MA60 组合：四线空头堆叠且各自向下则为 1，否则为 0；原料不足返回缺失。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#空头排列", "均线空头排列", "空头排列"],
+    "as_of_note": "由 pro_ma_* / 前复权收盘本地组合，日更、非实时；无横截面分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "combo",
+      "note": "factor-pro 的 ma_qfq_5/10/20/60，缺字段则用 close_qfq 简单均线；停牌日不填充。不支持横截面分位。"
+    }
+  },
+{
+    "display_name": "#MACD金叉强度",
+    "factor_key": "macd_golden_cross_days",
+    "intent_keywords": ["金叉强度", "金叉天数", "死叉"],
+    "description": "用 pro_macd_dif 与 pro_macd_dea 组合：DIF 上穿 DEA 后记正天数，下穿后记负天数；未见交叉或原料不足返回缺失，不用 0 冒充。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#金叉强度", "金叉天数", "MACD金叉强度"],
+    "as_of_note": "由 pro_macd_dif / pro_macd_dea 本地组合，日更、非实时；无横截面分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "combo",
+      "note": "factor-pro 的 macd_dif_qfq / macd_dea_qfq；无交叉观测则缺失。不支持横截面分位。"
+    }
+  },
+{
+    "display_name": "#布林带宽",
+    "factor_key": "bb_width",
+    "intent_keywords": ["布林带宽", "BB Width", "布林开口"],
+    "description": "用 pro_boll 上/中/下轨组合：(上轨-下轨)/中轨 为带宽；开口或收口看该序列相对前值的方向，不把单日绝对值当成强弱。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#BB Width", "布林带宽", "BB Width"],
+    "as_of_note": "由 pro_boll_* 本地组合，日更、非实时；无横截面分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "combo",
+      "note": "factor-pro 的 boll_*_qfq，缺轨则用 close_qfq 的 20 日均线±2σ；中轨为 0 或停牌缺值则缺失。不支持横截面分位。"
+    }
+  },
+{
+    "display_name": "#距252日高点",
+    "factor_key": "dist_to_252d_high",
+    "intent_keywords": ["距年高", "距高点", "252日高点"],
+    "description": "用前复权最高价与收盘组合：(近252日高点-收盘)/近252日高点；越大离前高越远。样本不足或高低价缺失返回缺失。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Momentum",
+    "category": "动量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#距年高", "距252日高点", "距年高"],
+    "as_of_note": "由 factor-pro 前复权高低收本地组合，日更、非实时；无横截面分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "combo",
+      "note": "high_qfq 滚动 252 日最高与 close_qfq；不用不复权价，缺高点不拿收盘顶替。不支持横截面分位。"
+    }
+  },
+{
+    "display_name": "#距252日低点",
+    "factor_key": "dist_to_252d_low",
+    "intent_keywords": ["距年低", "距低点", "252日低点"],
+    "description": "用前复权最低价与收盘组合：(收盘-近252日低点)/近252日低点；越大离前低越远。样本不足或高低价缺失返回缺失。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Momentum",
+    "category": "动量",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#距年低", "距252日低点", "距年低"],
+    "as_of_note": "由 factor-pro 前复权高低收本地组合，日更、非实时；无横截面分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "combo",
+      "note": "low_qfq 滚动 252 日最低与 close_qfq；不用不复权价，缺低点不拿收盘顶替。不支持横截面分位。"
+    }
+  },
+{
+    "display_name": "#波动收缩",
+    "factor_key": "vol_compress_21_252",
+    "intent_keywords": ["波动收缩", "波动扩张", "波动比"],
+    "description": "用前复权收益波动组合：21 日标准差 / 252 日标准差；小于 1 偏收缩，大于 1 偏扩张。长期波动为 0 或样本不足返回缺失。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Risk",
+    "category": "风险",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#波动扩张", "波动收缩", "vol compress"],
+    "as_of_note": "由 close_qfq 本地组合 return_std_21d/return_std_252d，日更、非实时；无横截面分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "combo",
+      "note": "与目录 return_std_21d 相同的前复权日收益标准差，再除 252 日标准差；停牌日不计，缺样本或分母非正则缺失。不支持横截面分位。"
+    }
+  },
+{
+    "display_name": "#均线粘合度",
+    "factor_key": "ma_tightness",
+    "intent_keywords": ["均线粘合", "均线粘合度", "均线收敛"],
+    "description": "用前复权 MA5/MA10/MA20/MA60 组合：四线极差/均值，读数越小越粘合、越大越发散；均值为 0 或原料不足返回缺失。",
+    "source": "tushare",
+    "fallback_source": "local",
+    "sources": ["tushare", "local"],
+    "factor_type": "Technical",
+    "category": "技术",
+    "tier": "P1",
+    "enabled": true,
+    "aliases": ["#均线粘合", "均线粘合度", "MA tightness"],
+    "as_of_note": "由 pro_ma_* / 前复权收盘本地组合，日更、非实时；无横截面分位",
+    "local_fallback": {
+      "supported": true,
+      "calc_type": "combo",
+      "note": "factor-pro 的 ma_qfq_5/10/20/60，缺字段则用 close_qfq 简单均线；停牌日不填充。不支持横截面分位。"
+    }
   }
 ]

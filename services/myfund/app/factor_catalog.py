@@ -32,6 +32,7 @@ MARKET_CATALOG_SOURCES = (GOLD_CATALOG_SOURCE, SILVER_CATALOG_SOURCE)
 GOLD_FACTORS_PATH = "/api/v1/composite/gold-factors"
 SILVER_FACTORS_PATH = "/api/v1/composite/silver-factors"
 P0_FACTOR_COUNT = 12
+COMBO_TECH_FACTOR_COUNT = 8
 MAX_FACTORS_PER_INSIGHT = 6
 _REQUIRED_FIELDS = {
     "display_name",
@@ -208,6 +209,13 @@ def _factor_item_key(item: Mapping[str, Any] | dict[str, Any]) -> str:
     return str(item.get("factor_name") or item.get("factor_key") or "").strip()
 
 
+def is_combo_tech_factor(item: Mapping[str, Any] | None) -> bool:
+    """True for myfund-side combination overlays that are not in fin-data catalogues."""
+
+    fallback = (item or {}).get("local_fallback") or {}
+    return str(fallback.get("calc_type") or "").casefold() == "combo"
+
+
 def _load_json_object_list(path: Path) -> list[dict[str, Any]]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, list):
@@ -257,6 +265,7 @@ def validate_upstream_factor_keys(
         str(item["factor_key"])
         for item in (catalog or load_factor_catalog())
         if item.get("enabled")
+        and not is_combo_tech_factor(item)
         and str(item.get("source") or "").casefold() in wanted_sources
         and str(item["factor_key"]).casefold() not in available
     ]
@@ -349,7 +358,7 @@ def diff_factor_catalogs(
                             "fin_data_source": elsewhere[0],
                         }
                     )
-                elif local_item.get("enabled"):
+                elif local_item.get("enabled") and not is_combo_tech_factor(local_item):
                     missing_enabled.append(
                         {
                             "factor_key": str(local_item["factor_key"]),
