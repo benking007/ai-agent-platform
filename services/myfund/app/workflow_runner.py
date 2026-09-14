@@ -18,7 +18,6 @@ from .agent_runtime import run_agent_sync
 from .artifacts import write_artifact
 from .automation_config import get_automation_config, get_workflow_config
 from .automation_policy import AUTOMATION_CHILD_TOOLS, filter_executor_tools
-from .automation_public_text import INTERNAL_MECHANISM_RE
 from .automation_trace import AutomationRunTraceWriter
 from .run_workspace import (
     _update_manifest,
@@ -30,6 +29,19 @@ from .validation_contracts import report_artifact_relpath
 logger = logging.getLogger(__name__)
 SERVICE_DIR = Path(__file__).resolve().parent.parent
 UNSUPPORTED_NODES = "工作流首期仅支持 提示词/输出 节点"
+
+# 新轨道的内部细节泄露检查：只禁强审计特征（子代理/轮次/harness/审计文件名等），
+# 不禁「预算」「工具」「脚本」等正常业务词（旧轨 INTERNAL_MECHANISM_RE 过宽，误伤自由写作）。
+WORKFLOW_INTERNAL_LEAK_RE = re.compile(
+    r"主代理|子代理|[主子]\s*agent|编排|第\s*\d+\s*轮|证据核验|上下文压缩|"
+    r"受信磁盘|确定性校验|最终化原因|维度代号|维度\s*[A-Z]\d?\b|"
+    r"\b(?:token|checkpoint|blocking|harness|traceback|"
+    r"child_\w+|read_run_file|automation_parent)\w*\b|"
+    r"\bHTTP\s*\d{3}\b|\bERR[-_ ]?\d+\b|错误码|"
+    r"\b[A-Z][A-Z0-9]*_\d+\b|\b[\w.-]+\.(?:json|jsonl)\b|"
+    r"\bdata_plan\b|\b(?:data|kline|quotes|symbols|financials|research|news|"
+    r"moneyflow|markets|plan)\.[a-z_][a-z0-9_]*\b|/api\b[\w{}/.\-]*"
+)
 
 
 def parse_workflow(definition: dict) -> tuple[str, dict]:
@@ -130,7 +142,7 @@ def validate_workflow_report(content: str, contract: dict) -> str:
         r"<(?:html|body|article|section|div|p|h[1-6])\b", text, re.IGNORECASE
     ):
         raise ValueError("工作流产物不是 HTML 文档")
-    if INTERNAL_MECHANISM_RE.search(visible):
+    if WORKFLOW_INTERNAL_LEAK_RE.search(visible):
         raise ValueError("工作流产物包含内部执行细节")
     if contract["format"] == "markdown" and re.match(
         r"(?:<!doctype\s+html|<html\b|<article\b|<body\b)", text, re.IGNORECASE
@@ -185,7 +197,9 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
         }
         trace.record_event({"kind": "workflow_stage", "stage": stage})
         try:
-            if min(remaining.values()) <= 0:
+            if stage == "writer" and min(remaining.values()) <= 0:
+                raise ValueError("工作流独立预算已耗尽")
+            if stage == "humanizer" and remaining["input_tokens"] <= 0:
                 raise ValueError("工作流独立预算已耗尽")
             result = run_agent_sync(
                 backend,
@@ -195,7 +209,11 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
                 role="executor",
                 mode="workflow",
                 max_iter=settings.workflow_max_rounds if stage == "writer" else 1,
-                max_tokens=remaining["output_tokens"],
+                max_tokens=(
+                    8_192
+                    if stage == "humanizer"
+                    else min(remaining["output_tokens"], 12_000)
+                ),
                 tools_allowlist=tools if stage == "writer" else [],
                 context=context,
                 system_extra=_output_instructions(contract)
@@ -208,7 +226,10 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
             llm_round_ms.extend(result.llm_round_ms)
             if context["_cancel_event"].is_set():
                 raise asyncio.CancelledError("工作流执行已取消")
-            if result.error or result.finish_reason not in {"stop", "completed"}:
+            if result.error or (
+                result.finish_reason not in {"stop", "completed"}
+                and not str(result.answer or "").strip()
+            ):
                 raise ValueError(
                     result.error or f"成稿未正常结束：{result.finish_reason}"
                 )
@@ -234,7 +255,7 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
                         role="executor",
                         mode="workflow",
                         max_iter=1,
-                        max_tokens=remaining["output_tokens"],
+                        max_tokens=min(remaining["output_tokens"], 12_000),
                         tools_allowlist=[],
                         context=context,
                         system_extra=_output_instructions(contract),
@@ -246,10 +267,10 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
                     llm_round_ms.extend(result.llm_round_ms)
                     if context["_cancel_event"].is_set():
                         raise asyncio.CancelledError("工作流执行已取消")
-                    if result.error or result.finish_reason not in {
-                        "stop",
-                        "completed",
-                    }:
+                    if result.error or (
+                        result.finish_reason not in {"stop", "completed"}
+                        and not str(result.answer or "").strip()
+                    ):
                         raise ValueError(
                             result.error or f"成稿未正常结束：{result.finish_reason}"
                         )

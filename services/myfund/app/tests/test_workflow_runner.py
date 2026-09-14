@@ -114,9 +114,21 @@ class GraphTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 validate_workflow_report(text, {"format": "markdown"})
 
+    def test_report_validation_allows_business_words(self):
+        # 旧轨宽正则会把「IT预算」「工具」等正常业务词误判为内部细节。
+        text = "<p>下游金融机构IT预算受市场行情影响，订单工具链承压。</p>"
+        self.assertEqual(
+            validate_workflow_report(text, {"format": "html"}), text
+        )
+        for leak in ("由子代理完成", "第 3 轮执行", "harness 校验", "checkpoint.json"):
+            with self.subTest(leak=leak), self.assertRaises(ValueError):
+                validate_workflow_report(
+                    f"<p>市场上涨。</p><p>{leak}</p>", {"format": "html"}
+                )
+
     def test_config_defaults_and_overrides(self):
         self.assertEqual(WorkflowConfig().workflow_input_tokens, 300_000)
-        self.assertEqual(WorkflowConfig().workflow_output_tokens, 20_000)
+        self.assertEqual(WorkflowConfig().workflow_output_tokens, 30_000)
         with patch.dict(
             "os.environ",
             {"MYFUND_WORKFLOW_INPUT_TOKENS": "1234", "MYFUND_WORKFLOW_MAX_ROUNDS": "9"},
@@ -256,8 +268,8 @@ class WorkflowIntegrationTests(unittest.TestCase):
         for _, _, context in self.calls:
             self.assertNotIn("_regular_token_budget", context)
             self.assertIn("_hard_deadline_monotonic", context)
-        self.assertEqual(self.calls[0][1]["max_tokens"], 20_000)
-        self.assertEqual(self.calls[1][1]["max_tokens"], 19_950)
+        self.assertEqual(self.calls[0][1]["max_tokens"], 12_000)
+        self.assertEqual(self.calls[1][1]["max_tokens"], 8_192)
         self.assertEqual(self.calls[1][1]["tools_allowlist"], [])
         self.assertIn("Humanizer-zh", self.calls[1][1]["system_extra"])
         self.assertNotIn("dispatch_subagent", self.calls[0][1]["tools_allowlist"])
@@ -294,13 +306,13 @@ class WorkflowIntegrationTests(unittest.TestCase):
             "必须按输出格式要求重新输出完整结论文档。\n\n" + writer.args[1],
         )
         self.assertEqual(repair.kwargs["max_iter"], 1)
-        self.assertEqual(repair.kwargs["max_tokens"], 19_950)
+        self.assertEqual(repair.kwargs["max_tokens"], 12_000)
         self.assertEqual(repair.kwargs["tools_allowlist"], [])
         self.assertEqual(repair.kwargs["system_extra"], writer.kwargs["system_extra"])
         self.assertEqual(repair.kwargs["on_event"], writer.kwargs["on_event"])
         self.assertIs(repair.kwargs["context"], writer.kwargs["context"])
         self.assertTrue(humanizer.args[1].endswith(html))
-        self.assertEqual(humanizer.kwargs["max_tokens"], 19_900)
+        self.assertEqual(humanizer.kwargs["max_tokens"], 8_192)
         self.assertEqual(
             self.charge.call_args.kwargs["usage"],
             {"input_tokens": 300, "output_tokens": 150, "cached_input_tokens": 30},
@@ -322,6 +334,59 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIsNone(result["output_path"])
         self.assertEqual(self.agent.call_count, 2)
 
+    def test_writer_max_iter_partial_answer_is_repaired(self):
+        html = "<article><h1>市场结论</h1><p>市场温和上涨。</p></article>"
+        fallback = "执行未完整完成。已确认的有限结论：市场温和上涨。"
+        self.agent.side_effect = [
+            AgentResult(answer=fallback, finish_reason="max_iter_partial"),
+            AgentResult(answer=html, finish_reason="stop"),
+            AgentResult(answer=html, finish_reason="stop"),
+        ]
+        result = self.assert_completed(self.create("html"), "html")
+        self.assertEqual(self.agent.call_count, 3)
+        _, repair, humanizer = self.agent.call_args_list
+        self.assertIn("上一稿未通过程序校验", repair.args[1])
+        self.assertEqual(repair.kwargs["max_iter"], 1)
+        self.assertEqual(repair.kwargs["tools_allowlist"], [])
+        self.assertTrue(humanizer.args[1].endswith(html))
+        content = (
+            Path(result["manifest_path"]).parent / "final/report.html"
+        ).read_text()
+        self.assertEqual(content, html)
+
+    def test_writer_max_iter_partial_empty_answer_fails(self):
+        self.agent.side_effect = None
+        for answer in ("", " \n\t"):
+            with self.subTest(answer=answer):
+                self.agent.reset_mock()
+                self.agent.return_value = AgentResult(
+                    answer=answer, finish_reason="max_iter_partial"
+                )
+                result = run_automation_task(self.create()["id"], "manual")
+                self.assertEqual(result["status"], "failed", result)
+                self.assertEqual(result["error"], "成稿未正常结束：max_iter_partial")
+                self.assertIsNone(result["output_path"])
+                self.assertEqual(self.agent.call_count, 1)
+
+    def test_html_writer_repair_nonstandard_finish_with_answer_completes(self):
+        html = "<article><h1>修复结论</h1><p>市场温和上涨。</p></article>"
+        for finish_reason in ("length", "max_iter_partial"):
+            with self.subTest(finish_reason=finish_reason):
+                self.agent.reset_mock()
+                self.agent.side_effect = [
+                    AgentResult(
+                        answer="# 市场结论\n市场温和上涨。", finish_reason="stop"
+                    ),
+                    AgentResult(answer=html, finish_reason=finish_reason),
+                    AgentResult(answer=html, finish_reason="stop"),
+                ]
+                result = self.assert_completed(self.create("html"), "html")
+                self.assertEqual(self.agent.call_count, 3)
+                content = (
+                    Path(result["manifest_path"]).parent / "final/report.html"
+                ).read_text()
+                self.assertEqual(content, html)
+
     def test_html_writer_valid_draft_skips_repair(self):
         result = self.assert_completed(self.create("html"), "html")
         self.assertEqual(self.agent.call_count, 2)
@@ -335,7 +400,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.agent.side_effect = None
         for usage in (
             {"input_tokens": 300_000, "output_tokens": 50},
-            {"input_tokens": 100, "output_tokens": 20_000},
+            {"input_tokens": 100, "output_tokens": 30_000},
         ):
             with self.subTest(usage=usage):
                 self.agent.reset_mock()
@@ -353,7 +418,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
     def test_html_writer_repair_runtime_failure_is_not_published(self):
         for repaired, error in (
             (
-                AgentResult(answer="<p>市场结论。</p>", finish_reason="length"),
+                AgentResult(answer="", finish_reason="length"),
                 "成稿未正常结束：length",
             ),
             (
@@ -426,6 +491,33 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial", result)
         self.assertIsNotNone(result["output_path"])
 
+    def test_humanizer_max_iter_partial_answer_is_validated(self):
+        draft = "# 结论\n市场温和上涨。"
+        edited = "# 市场观察\n市场温和上涨，仍需关注波动。"
+        for answer, status, expected_content, warning in (
+            (edited, "completed", edited, None),
+            (
+                '{"结论":"上涨"}',
+                "partial",
+                draft,
+                "成稿编辑未完成：工作流产物不能是纯 JSON",
+            ),
+        ):
+            with self.subTest(status=status):
+                self.agent.reset_mock()
+                self.agent.side_effect = [
+                    AgentResult(answer=draft, finish_reason="stop"),
+                    AgentResult(answer=answer, finish_reason="max_iter_partial"),
+                ]
+                result = run_automation_task(self.create()["id"], "manual")
+                self.assertEqual(result["status"], status, result)
+                self.assertEqual(result["warning"], warning)
+                self.assertEqual(self.agent.call_count, 2)
+                content = (
+                    Path(result["manifest_path"]).parent / "final/report.md"
+                ).read_text()
+                self.assertEqual(content, expected_content)
+
     def test_cancelled_run_is_failed(self):
         event = threading.Event()
         event.set()
@@ -442,23 +534,28 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_budget_exhaustion_never_starts_another_full_allowance(self):
         self.agent.side_effect = None
-        for usage in (
-            {"input_tokens": 300_000, "output_tokens": 50},
-            {"input_tokens": 100, "output_tokens": 20_000},
-        ):
-            with self.subTest(usage=usage):
-                self.agent.reset_mock()
-                self.agent.return_value = AgentResult(
-                    answer="# 市场结论\n市场温和上涨。",
-                    finish_reason="stop",
-                    usage=usage,
-                )
-                result = run_automation_task(self.create()["id"], "manual")
-                self.assertEqual(result["status"], "partial", result)
-                self.assertEqual(
-                    result["warning"], "成稿编辑未完成：工作流独立预算已耗尽"
-                )
-                self.assertEqual(self.agent.call_count, 1)
+        # input 耗尽：writer 首稿合格，humanizer 前被拦 → partial。
+        self.agent.return_value = AgentResult(
+            answer="# 市场结论\n市场温和上涨。",
+            finish_reason="stop",
+            usage={"input_tokens": 300_000, "output_tokens": 50},
+        )
+        result = run_automation_task(self.create()["id"], "manual")
+        self.assertEqual(result["status"], "partial", result)
+        self.assertEqual(
+            result["warning"], "成稿编辑未完成：工作流独立预算已耗尽"
+        )
+        self.assertEqual(self.agent.call_count, 1)
+        # output 超支不影响 humanizer 保底：仍跑 humanizer → completed。
+        self.agent.reset_mock()
+        self.agent.return_value = AgentResult(
+            answer="# 市场结论\n市场温和上涨。",
+            finish_reason="stop",
+            usage={"input_tokens": 100, "output_tokens": 30_000},
+        )
+        result = run_automation_task(self.create()["id"], "manual")
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(self.agent.call_count, 2)
 
     def test_missing_output_run_is_failed(self):
         value = graph()
@@ -482,7 +579,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertNotIn("_regular_token_budget", self.calls[0][2])
         self.assertNotIn("_regular_token_budget", self.calls[1][2])
         self.assertEqual(self.calls[0][1]["max_tokens"], 2000)
-        self.assertEqual(self.calls[1][1]["max_tokens"], 1950)
+        self.assertEqual(self.calls[1][1]["max_tokens"], 8_192)
         self.assertEqual(self.calls[0][1]["max_iter"], 8)
 
     def test_one_off_completion_uses_existing_storage_status(self):

@@ -531,7 +531,7 @@ class WorkflowConfig:
     """Independent workflow allowance; never feeds the legacy budget splitter."""
 
     workflow_input_tokens: int = 300_000
-    workflow_output_tokens: int = 20_000
+    workflow_output_tokens: int = 30_000
     workflow_max_rounds: int = 14
     workflow_wall_timeout_sec: int = 800
 
