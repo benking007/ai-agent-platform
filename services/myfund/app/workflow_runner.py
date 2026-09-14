@@ -449,7 +449,10 @@ def run_workflow_task(
         if root:
             try:
                 _update_manifest(
-                    root, lambda manifest: manifest.update(status=status, error=error)
+                    root,
+                    lambda manifest: manifest.update(
+                        status=status, error=error, usage=usage
+                    ),
                 )
             except Exception:
                 logger.exception(
