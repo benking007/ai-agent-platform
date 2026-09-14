@@ -172,6 +172,27 @@
 .react-flow__handle-left .workflow-port-label { left: 0; }
 .react-flow__handle-right .workflow-port-label { right: 0; }
 .workflow-designer-canvas .workflow-port-legacy { visibility: hidden; pointer-events: none; }
+.workflow-designer-params { min-width: 0; }
+.workflow-designer-param { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; font-size: 12px; }
+.workflow-designer-param-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.workflow-designer-param-name { font-weight: 600; overflow-wrap: anywhere; }
+.workflow-designer-param-type {
+  font-size: 10px; padding: 1px 6px; border-radius: 999px;
+  background: var(--primary-soft); color: var(--text-sub);
+}
+.workflow-designer-param-mark { font-size: 10px; color: var(--text-sub); }
+.workflow-designer-param-mark.is-required { color: var(--gold-fg); }
+.workflow-designer-param-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.workflow-designer-param-clear {
+  padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--input-bg); color: var(--text-main); cursor: pointer; white-space: nowrap;
+}
+.workflow-designer-param-warn {
+  margin: 0; font-size: 11px; color: var(--gold-fg); background: var(--gold-bg);
+  padding: 4px 6px; border-radius: var(--radius-sm);
+}
+.workflow-designer-params-advanced { margin: 0 0 12px; }
+.workflow-designer-params-advanced summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
 .workflow-designer :focus-visible, .workflow-designer-palette :focus-visible, .workflow-designer-inspector :focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;

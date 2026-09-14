@@ -9,6 +9,9 @@ import {
   factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, NODE_LABEL_KEYS,
   screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, unsupportedWindowReasonKey,
 } from '../lib/workflowGraph.js';
+import {
+  formValueFromParam, interfaceParamSpecs, mergeInterfaceParams, paramValueFromForm, splitInterfaceParams,
+} from '../lib/interfaceParams.js';
 import '../styles/workflow-designer.css';
 
 function ParamsField({ value, onChange, label }) {
@@ -30,6 +33,60 @@ function ParamsField({ value, onChange, label }) {
         } catch { setInvalid(true); }
       }} />
   </label>;
+}
+
+function InterfaceParamsForm({ api, params, onChange, t }) {
+  const declared = interfaceParamSpecs(api);
+  const { form, extra } = splitInterfaceParams(params, declared);
+  const commit = (nextForm, extraText) => onChange(mergeInterfaceParams({
+    form: nextForm, extraText, previousParams: params, declared,
+  }));
+  const setDeclared = (name, raw) => commit({ ...form, [name]: raw }, undefined);
+  const clearDeclared = (name) => commit({ ...form, [name]: '' }, undefined);
+  return <div className="workflow-designer-params">
+    <p className="workflow-designer-hint">{t('workflowNode.paramsHint')}</p>
+    {declared.length === 0
+      ? <p className="workflow-designer-hint">{t('workflowNode.paramsEmpty')}</p>
+      : declared.map((spec) => {
+        const displayed = formValueFromParam(spec, form[spec.name]);
+        const empty = paramValueFromForm(spec, displayed) === undefined;
+        const control = spec.type === 'enum' ? <select aria-label={spec.name} title={spec.description || undefined}
+          value={displayed} onChange={(event) => setDeclared(spec.name, event.target.value)}>
+            <option value="">—</option>
+            {(spec.enum || []).map((option) => <option key={String(option)} value={String(option)}>{String(option)}</option>)}
+          </select>
+          : spec.type === 'boolean' ? <select aria-label={spec.name} title={spec.description || undefined}
+            value={displayed} onChange={(event) => setDeclared(spec.name, event.target.value)}>
+              <option value="">—</option>
+              <option value="true">{t('workflowNode.boolTrue')}</option>
+              <option value="false">{t('workflowNode.boolFalse')}</option>
+            </select>
+            : <input type={spec.type === 'number' ? 'number' : 'text'} step={spec.type === 'number' ? 'any' : undefined}
+              aria-label={spec.name} title={spec.description || undefined} value={displayed}
+              onChange={(event) => setDeclared(spec.name, event.target.value)} />;
+        return <div key={spec.name} className="workflow-designer-param" title={spec.description || undefined}>
+          <div className="workflow-designer-param-head">
+            <span className="workflow-designer-param-name">{spec.name}</span>
+            <span className="workflow-designer-param-type">{spec.type}</span>
+            <span className={`workflow-designer-param-mark${spec.required ? ' is-required' : ''}`}>
+              {t(spec.required ? 'workflowNode.paramsRequired' : 'workflowNode.paramsOptional')}
+            </span>
+          </div>
+          <div className="workflow-designer-param-controls">
+            {control}
+            <button type="button" className="workflow-designer-param-clear"
+              aria-label={`${t('workflowNode.paramsClear')} ${spec.name}`}
+              onClick={() => clearDeclared(spec.name)}>{t('workflowNode.paramsClear')}</button>
+          </div>
+          {spec.required && empty && <p className="workflow-designer-param-warn">{t('workflowNode.paramsRequiredHint')}</p>}
+        </div>;
+      })}
+    <details className="workflow-designer-params-advanced" defaultOpen={Object.keys(extra).length > 0}>
+      <summary>{t('workflowNode.paramsAdvanced')}</summary>
+      <ParamsField value={extra} label={t('workflowNode.paramsAdvancedJson')}
+        onChange={(nextExtra) => commit(form, JSON.stringify(nextExtra))} />
+    </details>
+  </div>;
 }
 
 /** onChange receives the complete replacement node, onDelete/onDuplicate its id. */
@@ -120,7 +177,7 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
         {(api || node.data.legacyEndpoint) && <div className="workflow-designer-field workflow-designer-readonly">
           <span>{t('autoEditor.apiPathReadonly')}</span><code>{api ? `${api.method} ${api.path}` : node.data.legacyEndpoint}</code>
         </div>}
-        <ParamsField value={node.data.params} label={t('autoEditor.fieldEndpointParams')} onChange={(params) => patch('params', params)} />
+        {InterfaceParamsForm({ api, params: node.data.params, t, onChange: (params) => patch('params', params) })}
       </>}
       {node.type === 'data_factor' && <>
         <KeywordPicker items={DATA_FACTORS} label={t('autoEditor.factorField')}

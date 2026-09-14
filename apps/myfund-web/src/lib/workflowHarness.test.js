@@ -7,6 +7,7 @@ import { transformSync } from 'esbuild';
 import * as React from 'react';
 import * as workflow from './workflowGraph.js';
 import * as keywordSearch from './keywordSearch.js';
+import * as interfaceParams from './interfaceParams.js';
 import * as interfaces from '../data/dataInterfaces.js';
 import * as factors from '../data/dataFactors.js';
 import { dictionaries, translate } from './i18n.js';
@@ -33,6 +34,7 @@ function component(name, language = 'zh') {
     '@xyflow/react': { ReactFlow: 'ReactFlow', Background: 'Background', Controls: 'Controls', Handle: 'Handle', Position: { Left: 'left', Right: 'right' } },
     '../lib/workflowGraph.js': workflow,
     '../lib/keywordSearch.js': keywordSearch,
+    '../lib/interfaceParams.js': interfaceParams,
     '../data/dataInterfaces.js': interfaces,
     '../data/dataFactors.js': factors,
     '../lib/i18n.js': { useTranslation: () => ({ t: (key, vars) => translate(key, vars, language), language, theme: 'light' }) },
@@ -211,4 +213,31 @@ test('inspector disables unsupported windows and uses boolean value control', ()
   assert.ok(boolSelect);
   boolSelect.props.onChange({ target: { value: 'true' } });
   assert.deepEqual(workflow.deserializeGraph(workflow.serializeGraph({ nodes: [updated] })).nodes[0].data.condition, { op: 'eq', value: true });
+});
+
+test('data_api inspector fills declared params, keeps extras, and allows clear', () => {
+  const api = interfaces.DATA_INTERFACES.find((item) => item.key === 'aspd_quote_realtime');
+  let node = {
+    ...workflow.createNode('data_api'),
+    data: { ...workflow.createNode('data_api').data, apiKey: api.key, params: { codes: '600519', extraFlag: 1 } },
+  };
+  let updated;
+  const render = component('WorkflowNodeInspector');
+  const props = () => ({ node, onChange: (next) => { updated = next; } });
+  let tree = render(props());
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.paramsHint')));
+  const codes = find(tree, (element) => element.props['aria-label'] === 'codes');
+  assert.equal(codes.props.value, '600519');
+  codes.props.onChange({ target: { value: '000001' } });
+  assert.equal(updated.data.params.codes, '000001');
+  assert.equal(updated.data.params.extraFlag, 1);
+  node = updated;
+  tree = render(props());
+  find(tree, (element) => element.props['aria-label'] === `${translate('workflowNode.paramsClear')} codes`).props.onClick();
+  assert.equal(Object.hasOwn(updated.data.params, 'codes'), false);
+  assert.equal(updated.data.params.extraFlag, 1);
+  const empty = render({
+    node: { ...workflow.createNode('data_api'), data: { ...workflow.createNode('data_api').data, apiKey: 'aspd_health' } },
+  });
+  assert.ok(elements(empty).some((element) => element.props?.children === translate('workflowNode.paramsEmpty')));
 });
