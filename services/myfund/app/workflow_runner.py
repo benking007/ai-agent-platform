@@ -240,14 +240,8 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
                 try:
                     draft = validate_workflow_report(draft, contract)
                 except ValueError as exc:
-                    remaining = {
-                        "input_tokens": settings.workflow_input_tokens
-                        - usage["input_tokens"],
-                        "output_tokens": settings.workflow_output_tokens
-                        - usage["output_tokens"],
-                    }
-                    if min(remaining.values()) <= 0:
-                        raise
+                    # 修复轮是独立上下文（input 仅 system+objective），
+                    # 不占用 writer 剩余预算，给固定保底额度，保证救援路径不被饿死。
                     result = run_agent_sync(
                         backend,
                         f"上一稿未通过程序校验：{exc}。"
@@ -255,7 +249,7 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
                         role="executor",
                         mode="workflow",
                         max_iter=1,
-                        max_tokens=min(remaining["output_tokens"], 12_000),
+                        max_tokens=12_000,
                         tools_allowlist=[],
                         context=context,
                         system_extra=_output_instructions(contract),

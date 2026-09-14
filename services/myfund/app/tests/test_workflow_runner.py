@@ -396,7 +396,8 @@ class WorkflowIntegrationTests(unittest.TestCase):
         ).read_text()
         self.assertEqual(validate_workflow_report(content, {"format": "html"}), content)
 
-    def test_html_writer_invalid_draft_without_budget_preserves_validation_error(self):
+    def test_html_writer_invalid_draft_repair_runs_even_when_budget_spent(self):
+        # 修复轮独立保底：writer 预算耗尽也要给救援机会；修复稿仍不合格才报原错。
         self.agent.side_effect = None
         for usage in (
             {"input_tokens": 300_000, "output_tokens": 50},
@@ -413,7 +414,30 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 self.assertEqual(result["status"], "failed")
                 self.assertEqual(result["error"], "工作流产物不是 HTML 文档")
                 self.assertIsNone(result["output_path"])
-                self.assertEqual(self.agent.call_count, 1)
+                self.assertEqual(self.agent.call_count, 2)
+
+    def test_html_writer_invalid_draft_repair_succeeds_when_budget_spent(self):
+        # 修复轮不占 writer 剩余预算：writer 预算耗尽 + 首稿不合格，修复稿合格 → completed。
+        html = "<html><body><h1>市场结论</h1><p>市场温和上涨。</p></body></html>"
+        self.agent.side_effect = [
+            AgentResult(
+                answer="# 市场结论\n市场温和上涨。",
+                finish_reason="stop",
+                usage={"input_tokens": 100, "output_tokens": 30_000},
+            ),
+            AgentResult(
+                answer=html,
+                finish_reason="stop",
+                usage={"input_tokens": 100, "output_tokens": 50},
+            ),
+            AgentResult(
+                answer=html,
+                finish_reason="stop",
+                usage={"input_tokens": 100, "output_tokens": 50},
+            ),
+        ]
+        self.assert_completed(self.create("html"), "html")
+        self.assertEqual(self.agent.call_count, 3)
 
     def test_html_writer_repair_runtime_failure_is_not_published(self):
         for repaired, error in (
