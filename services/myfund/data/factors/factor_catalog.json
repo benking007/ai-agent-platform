@@ -4070,12 +4070,13 @@
       "均线多头"
     ],
     "description": "用前复权 MA5/MA10/MA20/MA60 组合：四线多头堆叠且各自向上则为 1，否则为 0；原料不足返回缺失。开口或走平不能当成多头排列。",
-    "source": "tushare",
+    "source": "local",
     "fallback_source": "local",
     "sources": [
       "tushare",
       "local"
     ],
+    "pct_supported": true,
     "factor_type": "Technical",
     "category": "技术",
     "subcategory": "均线",
@@ -4088,11 +4089,11 @@
       "均线多头排列",
       "多头排列"
     ],
-    "as_of_note": "由 pro_ma_* / 前复权收盘本地组合，日更、非实时；无横截面分位",
+    "as_of_note": "由 fin-data 计算提供（本地兼底），日更、非实时；支持横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "combo",
-      "note": "factor-pro 的 ma_qfq_5/10/20/60，缺字段则用 close_qfq 简单均线；停牌日不填充。不支持横截面分位。"
+      "note": "由 fin-data 计算提供（本地兼底）。优先 /factor/value（含横截面分位）；fin-data 报错/超时/无权限时用 factor-pro 的 ma_qfq_5/10/20/60，缺字段则用 close_qfq 简单均线；停牌日不填充。"
     },
     "display_name_en": "#Bullish MA Alignment",
     "description_en": "Combo of forward-adjusted MA5/MA10/MA20/MA60: 1 if the four averages stack bullishly and each is rising, else 0. Missing inputs stay missing. A widening or flat stack is not a bull alignment.",
@@ -4111,12 +4112,13 @@
       "均线空头"
     ],
     "description": "用前复权 MA5/MA10/MA20/MA60 组合：四线空头堆叠且各自向下则为 1，否则为 0；原料不足返回缺失。",
-    "source": "tushare",
+    "source": "local",
     "fallback_source": "local",
     "sources": [
       "tushare",
       "local"
     ],
+    "pct_supported": true,
     "factor_type": "Technical",
     "category": "技术",
     "subcategory": "均线",
@@ -4129,11 +4131,11 @@
       "均线空头排列",
       "空头排列"
     ],
-    "as_of_note": "由 pro_ma_* / 前复权收盘本地组合，日更、非实时；无横截面分位",
+    "as_of_note": "由 fin-data 计算提供（本地兼底），日更、非实时；支持横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "combo",
-      "note": "factor-pro 的 ma_qfq_5/10/20/60，缺字段则用 close_qfq 简单均线；停牌日不填充。不支持横截面分位。"
+      "note": "由 fin-data 计算提供（本地兼底）。优先 /factor/value（含横截面分位）；fin-data 报错/超时/无权限时用 factor-pro 的 ma_qfq_5/10/20/60，缺字段则用 close_qfq 简单均线；停牌日不填充。"
     },
     "display_name_en": "#Bearish MA Alignment",
     "description_en": "Combo of forward-adjusted MA5/MA10/MA20/MA60: 1 if the four averages stack bearishly and each is falling, else 0. Missing inputs stay missing.",
@@ -4193,12 +4195,13 @@
       "布林开口"
     ],
     "description": "用 pro_boll 上/中/下轨组合：(上轨-下轨)/中轨 为带宽；开口或收口看该序列相对前值的方向，不把单日绝对值当成强弱。",
-    "source": "tushare",
+    "source": "local",
     "fallback_source": "local",
     "sources": [
       "tushare",
       "local"
     ],
+    "pct_supported": true,
     "factor_type": "Technical",
     "category": "技术",
     "subcategory": "波动与通道",
@@ -4211,11 +4214,11 @@
       "布林带宽",
       "BB Width"
     ],
-    "as_of_note": "由 pro_boll_* 本地组合，日更、非实时；无横截面分位",
+    "as_of_note": "由 fin-data 计算提供（本地兼底），日更、非实时；支持横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "combo",
-      "note": "factor-pro 的 boll_*_qfq，缺轨则用 close_qfq 的 20 日均线±2σ；中轨为 0 或停牌缺值则缺失。不支持横截面分位。"
+      "note": "由 fin-data 计算提供（本地兼底）。优先 /factor/value（含横截面分位）；fin-data 报错/超时/无权限时用 factor-pro 的 boll_*_qfq，缺轨则用 close_qfq 的 20 日均线±2σ；中轨为 0 或停牌缺值则缺失。"
     },
     "display_name_en": "#Bollinger Band Width",
     "description_en": "Combo of the three pro_boll bands: (upper−lower)/middle is width. Opening or squeezing is the change versus the prior value, not a one-day level treated as strength.",
@@ -4357,12 +4360,13 @@
       "均线收敛"
     ],
     "description": "用前复权 MA5/MA10/MA20/MA60 组合：四线极差/均值，读数越小越粘合、越大越发散；均值为 0 或原料不足返回缺失。",
-    "source": "tushare",
+    "source": "local",
     "fallback_source": "local",
     "sources": [
       "tushare",
       "local"
     ],
+    "pct_supported": true,
     "factor_type": "Technical",
     "category": "技术",
     "subcategory": "均线",
@@ -4375,11 +4379,11 @@
       "均线粘合度",
       "MA tightness"
     ],
-    "as_of_note": "由 pro_ma_* / 前复权收盘本地组合，日更、非实时；无横截面分位",
+    "as_of_note": "由 fin-data 计算提供（本地兼底），日更、非实时；支持横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "combo",
-      "note": "factor-pro 的 ma_qfq_5/10/20/60，缺字段则用 close_qfq 简单均线；停牌日不填充。不支持横截面分位。"
+      "note": "由 fin-data 计算提供（本地兼底）。优先 /factor/value（含横截面分位）；fin-data 报错/超时/无权限时用 factor-pro 的 ma_qfq_5/10/20/60，缺字段则用 close_qfq 简单均线；停牌日不填充。"
     },
     "display_name_en": "#MA Tightness",
     "description_en": "Combo of forward-adjusted MA5/MA10/MA20/MA60: range / mean of the four averages. Smaller is tighter (MA Convergence), larger is more spread (MA Divergence). Zero mean or missing inputs stay missing.",

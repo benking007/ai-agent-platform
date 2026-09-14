@@ -25,6 +25,16 @@ COMBO_TECH_FACTOR_KEYS = frozenset(
         "price_vol_div",
     }
 )
+# Combo keys already served by fin-data /factor/value (with cross-section pct).
+# Local compute stays as fallback only — do not delete the functions.
+FINDATA_PCT_COMBO_KEYS = frozenset(
+    {
+        "ma_bull_align",
+        "ma_bear_align",
+        "ma_tightness",
+        "bb_width",
+    }
+)
 BB_SMA_WINDOW = 20
 BB_STD_MULT = 2.0
 VOL_SHORT_WINDOW = 21
@@ -493,6 +503,7 @@ def combo_values_from_rows(
 
 __all__ = [
     "COMBO_TECH_FACTOR_KEYS",
+    "FINDATA_PCT_COMBO_KEYS",
     "combo_values_from_rows",
     "compute_bb_width",
     "compute_bb_width_expand",

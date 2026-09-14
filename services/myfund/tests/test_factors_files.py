@@ -25,6 +25,7 @@ os.environ["MYFUND_AGIM_ENABLED"] = "0"
 
 from fastapi.testclient import TestClient
 
+from app.combo_tech_factors import FINDATA_PCT_COMBO_KEYS
 from app.db import get_conn, init_db
 from app.factor_catalog import (
     CATALOG_SOURCES,
@@ -34,8 +35,10 @@ from app.factor_catalog import (
     USAGE_PLAIN_PATH,
     diff_factor_catalogs,
     factor_file_fingerprint,
+    factor_supports_pct,
     file_content_sha256,
     is_combo_tech_factor,
+    is_local_overlay_factor,
     is_market_agg_factor,
     load_factor_catalog,
     load_fin_data_factor_catalogs,
@@ -121,9 +124,31 @@ class FactorCatalogTests(unittest.TestCase):
         )
         self.assertEqual(
             len([item for item in items if item["source"] == "tushare"]),
-            35 + COMBO_TECH_FACTOR_COUNT + MARKET_AGG_FACTOR_COUNT,
+            35
+            + COMBO_TECH_FACTOR_COUNT
+            + MARKET_AGG_FACTOR_COUNT
+            - len(FINDATA_PCT_COMBO_KEYS),
         )
-        self.assertEqual(len([item for item in items if item["source"] == "local"]), 6)
+        self.assertEqual(
+            len([item for item in items if item["source"] == "local"]),
+            6 + len(FINDATA_PCT_COMBO_KEYS),
+        )
+        pct_items = [item for item in items if factor_supports_pct(item)]
+        self.assertEqual(
+            {item["factor_key"] for item in pct_items}, set(FINDATA_PCT_COMBO_KEYS)
+        )
+        self.assertTrue(all(item.get("pct_supported") is True for item in pct_items))
+        self.assertFalse(any(is_local_overlay_factor(item) for item in pct_items))
+        leftover_combo = [
+            item
+            for item in items
+            if is_combo_tech_factor(item)
+            and item["factor_key"] not in FINDATA_PCT_COMBO_KEYS
+        ]
+        self.assertTrue(all(is_local_overlay_factor(item) for item in leftover_combo))
+        self.assertTrue(
+            all(item.get("pct_supported") in (None, False) for item in leftover_combo)
+        )
         self.assertEqual(
             {item["factor_key"] for item in gold_items},
             {

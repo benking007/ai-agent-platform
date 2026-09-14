@@ -700,6 +700,72 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
                 self.assertNotEqual(payload["error"], "factor_data_unavailable")
                 self.assertNotIn("在途", payload["message"])
 
+    async def test_sunk_combo_requests_pct_and_filters_rank(self):
+        calls: list[tuple[str, dict]] = []
+
+        async def fetch(path, params):
+            calls.append((path, dict(params)))
+            return {
+                "count": 4,
+                "as_of": "20260911",
+                "items": [
+                    {
+                        "factor_name": "ma_tightness",
+                        "ts_code": "000001.SZ",
+                        "name": "平安银行",
+                        "trade_date": "20260911",
+                        "factor_value": 0.05,
+                        "pct_rank": 0.4,
+                    },
+                    {
+                        "factor_name": "ma_tightness",
+                        "ts_code": "600519.SH",
+                        "name": "贵州茅台",
+                        "trade_date": "20260911",
+                        "factor_value": 0.018619,
+                        "pct_rank": 0.22,
+                    },
+                    {
+                        "factor_name": "ma_tightness",
+                        "ts_code": "300750.SZ",
+                        "name": "宁德时代",
+                        "trade_date": "20260911",
+                        "factor_value": 0.01,
+                        "pct_rank": 0.08,
+                    },
+                    {
+                        "factor_name": "ma_tightness",
+                        "ts_code": "601318.SH",
+                        "name": "中国平安",
+                        "trade_date": "20260911",
+                        "factor_value": 0.12,
+                        "pct_rank": 0.9,
+                    },
+                ],
+            }
+
+        text = await build_factor_screen(
+            {
+                "query": "ma_tightness",
+                "trade_date": "20260911",
+                "pct_min": 0.1,
+                "pct_max": 0.5,
+                "direction": "asc",
+                "limit": 10,
+            },
+            fetcher=fetch,
+        )
+        self.assertEqual(calls[0][0], "/api/v1/tushare/factor/value")
+        self.assertEqual(calls[0][1]["factor_name"], "ma_tightness")
+        self.assertTrue(calls[0][1]["with_pct"])
+        self.assertIn("分位区间：10.00% - 50.00%", text)
+        self.assertIn("贵州茅台", text)
+        self.assertIn("平安银行", text)
+        self.assertNotIn("宁德时代", text)
+        self.assertNotIn("中国平安", text)
+        self.assertLess(text.index("贵州茅台"), text.index("平安银行"))
+        self.assertIn("市场分位=22.00%", text)
+
 
 if __name__ == "__main__":
     import unittest

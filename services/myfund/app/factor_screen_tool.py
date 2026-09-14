@@ -420,7 +420,11 @@ async def build_factor_screen(
     # 上游 /factor/value 不接受 limit，截断在本工具内完成（ranked[:limit]）；
     # 曾因透传 limit 被参数契约预检拦下，勿再加回。
     wants_percentile = pct_min is not None or pct_max is not None
-    if wants_percentile or str(factor.get("source") or "").casefold() != "local":
+    if (
+        wants_percentile
+        or str(factor.get("source") or "").casefold() != "local"
+        or bool(factor.get("pct_supported"))
+    ):
         params["with_pct"] = True
     try:
         payload = await fetcher(_FACTOR_VALUE_PATH, params)

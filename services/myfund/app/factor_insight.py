@@ -18,9 +18,12 @@ from typing import Any
 from .combo_tech_factors import COMBO_TECH_FACTOR_KEYS, compute_combo_tech_values
 from .factor_catalog import (
     MAX_FACTORS_PER_INSIGHT,
+    factor_supports_pct,
+    is_combo_tech_factor,
     is_local_overlay_factor,
     resolve_factor_requests,
 )
+from .factor_read_guide import attach_factor_read_guide
 from .market_agg_factors import (
     BREADTH_KEYS,
     BREADTH_LOOKBACK_DAYS,
@@ -34,7 +37,6 @@ from .market_agg_factors import (
     compute_market_agg_values,
     extract_trade_dates,
 )
-from .factor_read_guide import attach_factor_read_guide
 
 FactorFetcher = Callable[[str, dict[str, Any]], Awaitable[Any]]
 _TZ_SH = timezone(timedelta(hours=8))
@@ -935,13 +937,14 @@ async def _primary_factor(
 ) -> tuple[dict[str, Any] | None, str]:
     factor_key = str(item["factor_key"])
     is_local = str(item.get("source") or "").casefold() == "local"
+    want_pct = (not is_local) or factor_supports_pct(item)
     end = datetime.strptime(trade_date, "%Y%m%d").replace(tzinfo=_TZ_SH).date()
     start = (end - timedelta(days=80)).strftime("%Y%m%d")
     snapshot_params: dict[str, Any] = {
         "factor_name": factor_key,
         "trade_date": trade_date,
     }
-    if not is_local:
+    if want_pct:
         snapshot_params["with_pct"] = True
     snapshot_call = _safe_fetch(fetcher, _FACTOR_VALUE_PATH, snapshot_params)
     history_call = _safe_fetch(
@@ -960,7 +963,7 @@ async def _primary_factor(
     history_rows = _target_factor_rows(history, factor_key, ts_code) if history else []
     history_rows.sort(key=_row_date)
     target_rows = _target_factor_rows(snapshot, factor_key, ts_code) if snapshot else []
-    if not target_rows and history_rows and not is_local:
+    if not target_rows and history_rows and want_pct:
         latest_date = _row_date(history_rows[-1])
         if latest_date and latest_date != trade_date:
             snapshot, retry_error = await _safe_fetch(
@@ -1013,7 +1016,7 @@ async def _primary_factor(
         "pct_rank_industry": None,
         "pct_rank_industry_note": (
             "fin-data 本地计算因子无横截面分位；仅展示原始值"
-            if is_local
+            if is_local and not want_pct
             else "fin-data L1 当前仅返回市场分位"
         ),
         "series": series[-_SERIES_LIMIT:],
@@ -1025,10 +1028,12 @@ async def _primary_factor(
     }
     if sample_size is not None:
         evidence["market_sample_size"] = sample_size
-    if is_local:
+    if is_local and not want_pct:
         evidence["pct_rank_market_note"] = (
             "fin-data 本地计算因子无横截面分位；仅展示原始值"
         )
+    elif want_pct and pct is None:
+        evidence["pct_rank_market_note"] = "本次未返回横截面分位；仅展示原始值"
     return evidence, ""
 
 
@@ -1112,7 +1117,9 @@ async def _build_one(
         evidence = primary
         source = "tushare"
         source_status = "primary"
-    elif declared_source == "local":
+    elif declared_source == "local" and not (
+        is_combo_tech_factor(item) and factor_supports_pct(item)
+    ):
         explicit = explicit_local_factor_error(primary_error)
         message = (
             explicit["message"] if explicit else primary_error

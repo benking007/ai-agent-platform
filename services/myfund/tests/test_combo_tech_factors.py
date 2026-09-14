@@ -22,6 +22,7 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from app.combo_tech_factors import (
     COMBO_TECH_FACTOR_KEYS,
+    FINDATA_PCT_COMBO_KEYS,
     compute_bb_width,
     compute_bb_width_expand,
     compute_combo_tech_values,
@@ -37,7 +38,9 @@ from app.combo_tech_factors import (
 from app.factor_catalog import (
     COMBO_TECH_FACTOR_COUNT,
     factor_lookup,
+    factor_supports_pct,
     is_combo_tech_factor,
+    is_local_overlay_factor,
     load_factor_catalog,
     resolve_factor_requests,
 )
@@ -484,7 +487,7 @@ class ComboMathTests(unittest.TestCase):
 
 
 class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
-    async def test_insight_reads_combo_from_factor_pro_without_factor_value(self):
+    async def test_insight_reads_unsunk_combo_from_factor_pro_without_factor_value(self):
         closes = [120.0 + index * 0.4 for index in range(280)]
         rows = _price_rows(closes)
         rows[40]["macd_dif_qfq"] = -0.5
@@ -498,7 +501,7 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
             nonlocal factor_value_calls
             if path == "/api/v1/tushare/factor/value":
                 factor_value_calls += 1
-                raise AssertionError("combo factors must not hit factor/value")
+                raise AssertionError("unsunk combo factors must not hit factor/value")
             if path.endswith("/quote/factor-pro"):
                 self.assertEqual(params.get("limit"), 320)
                 return {"items": rows}
@@ -506,21 +509,101 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
 
         result = await build_factor_insight(
             "600519.SH",
-            ["ma_bull_align", "bb_width", "vol_compress_21_252"],
+            ["macd_golden_cross_days", "vol_compress_21_252", "dist_to_252d_high"],
             fetcher=fetch,
             trade_date="20260904",
         )
         self.assertEqual(factor_value_calls, 0)
         self.assertEqual(result["gaps"], [])
         by_key = {item["factor_key"]: item for item in result["insights"]}
+        self.assertGreater(by_key["macd_golden_cross_days"]["current"], 0)
+        self.assertEqual(by_key["macd_golden_cross_days"]["source"], "local")
+        self.assertFalse(by_key["macd_golden_cross_days"]["degraded"])
+        self.assertIsNone(by_key["macd_golden_cross_days"]["pct_rank_market"])
+        self.assertIn(
+            "不支持横截面分位",
+            by_key["macd_golden_cross_days"]["pct_rank_market_note"],
+        )
+        self.assertGreater(by_key["vol_compress_21_252"]["current"], 0)
+        self.assertIsNotNone(by_key["dist_to_252d_high"]["current"])
+
+    async def test_insight_sunk_combo_uses_fin_data_percentile(self):
+        factor_pro_calls = 0
+
+        async def fetch(path, params):
+            nonlocal factor_pro_calls
+            if path.endswith("/quote/factor-pro"):
+                factor_pro_calls += 1
+                raise AssertionError("fin-data hit must not fall back to factor-pro")
+            if path != "/api/v1/tushare/factor/value":
+                raise AssertionError((path, params))
+            factor = params["factor_name"]
+            self.assertIn(factor, FINDATA_PCT_COMBO_KEYS)
+            row = {
+                "factor_name": factor,
+                "ts_code": "600519.SH",
+                "trade_date": "20260904",
+                "factor_value": 0.01861915367879618 if factor == "ma_tightness" else 1.0,
+            }
+            if params.get("with_pct"):
+                row["pct_rank"] = 0.42 if factor == "ma_tightness" else 0.81
+            return {
+                "as_of": "20260904",
+                "count": 3000 if params.get("with_pct") else 1,
+                "items": [row],
+            }
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["ma_bull_align", "ma_tightness"],
+            fetcher=fetch,
+            trade_date="20260904",
+        )
+        self.assertEqual(factor_pro_calls, 0)
+        self.assertEqual(result["gaps"], [])
+        by_key = {item["factor_key"]: item for item in result["insights"]}
+        self.assertEqual(by_key["ma_bull_align"]["current"], 1.0)
+        self.assertEqual(by_key["ma_bull_align"]["source"], "tushare")
+        self.assertFalse(by_key["ma_bull_align"]["degraded"])
+        self.assertEqual(by_key["ma_bull_align"]["pct_rank_market"], 0.81)
+        self.assertNotIn(
+            "不支持横截面分位",
+            str(by_key["ma_bull_align"].get("pct_rank_market_note") or ""),
+        )
+        self.assertEqual(by_key["ma_tightness"]["current"], 0.018619)
+        self.assertEqual(by_key["ma_tightness"]["pct_rank_market"], 0.42)
+        self.assertEqual(by_key["ma_bull_align"]["signal"], "多头排列")
+
+    async def test_insight_sunk_combo_falls_back_local_without_percentile(self):
+        closes = [120.0 + index * 0.4 for index in range(280)]
+        rows = _price_rows(closes)
+
+        async def fetch(path, params):
+            if path == "/api/v1/tushare/factor/value":
+                raise TimeoutError("fin-data timeout")
+            if path.endswith("/quote/factor-pro"):
+                return {"items": rows}
+            raise AssertionError((path, params))
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["ma_bull_align", "bb_width"],
+            fetcher=fetch,
+            trade_date="20260904",
+        )
+        self.assertEqual(result["gaps"], [])
+        by_key = {item["factor_key"]: item for item in result["insights"]}
         self.assertEqual(by_key["ma_bull_align"]["current"], 1.0)
         self.assertEqual(by_key["ma_bull_align"]["source"], "local")
-        self.assertFalse(by_key["ma_bull_align"]["degraded"])
+        self.assertTrue(by_key["ma_bull_align"]["degraded"])
         self.assertIsNone(by_key["ma_bull_align"]["pct_rank_market"])
-        self.assertIn("不支持横截面分位", by_key["ma_bull_align"]["pct_rank_market_note"])
+        self.assertIn(
+            "本地兜底未计算横截面分位",
+            by_key["ma_bull_align"]["pct_rank_market_note"],
+        )
+        self.assertNotIn("不支持横截面分位", by_key["ma_bull_align"]["pct_rank_market_note"])
         self.assertIsNotNone(by_key["bb_width"]["current"])
-        self.assertGreater(by_key["vol_compress_21_252"]["current"], 0)
-        self.assertEqual(by_key["ma_bull_align"]["signal"], "多头排列")
+        self.assertTrue(by_key["bb_width"]["degraded"])
 
     async def test_insight_gap_is_missing_not_zero(self):
         async def fetch(path, _params):
@@ -587,7 +670,7 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ComboCatalogTests(unittest.TestCase):
-    def test_catalog_entries_resolve_and_mark_no_percentile(self):
+    def test_catalog_entries_resolve_and_mark_percentile_by_sink(self):
         items = load_factor_catalog()
         combo = [item for item in items if is_combo_tech_factor(item)]
         self.assertEqual(len(combo), COMBO_TECH_FACTOR_COUNT)
@@ -596,12 +679,30 @@ class ComboCatalogTests(unittest.TestCase):
         )
         resolved = resolve_factor_requests(sorted(COMBO_TECH_FACTOR_KEYS)[:6])
         self.assertEqual(len(resolved), 6)
+        sunk = [item for item in combo if item["factor_key"] in FINDATA_PCT_COMBO_KEYS]
+        leftover = [
+            item for item in combo if item["factor_key"] not in FINDATA_PCT_COMBO_KEYS
+        ]
+        self.assertEqual({item["factor_key"] for item in sunk}, set(FINDATA_PCT_COMBO_KEYS))
+        self.assertEqual(len(leftover), COMBO_TECH_FACTOR_COUNT - len(FINDATA_PCT_COMBO_KEYS))
         for item in combo:
             self.assertTrue(item["enabled"])
             self.assertEqual(item["tier"], "P1")
-            self.assertIn("不支持横截面分位", item["local_fallback"]["note"])
             looked = factor_lookup(item["display_name"])
             self.assertEqual(looked["factor_key"], item["factor_key"])
+        for item in sunk:
+            self.assertTrue(item.get("pct_supported"))
+            self.assertTrue(factor_supports_pct(item))
+            self.assertFalse(is_local_overlay_factor(item))
+            self.assertEqual(item["source"], "local")
+            self.assertIn("由 fin-data 计算提供（本地兼底）", item["as_of_note"])
+            self.assertIn("由 fin-data 计算提供（本地兼底）", item["local_fallback"]["note"])
+            self.assertIn("支持横截面分位", item["as_of_note"])
+            self.assertNotIn("不支持横截面分位", item["local_fallback"]["note"])
+        for item in leftover:
+            self.assertFalse(item.get("pct_supported"))
+            self.assertTrue(is_local_overlay_factor(item))
+            self.assertIn("不支持横截面分位", item["local_fallback"]["note"])
 
     def test_interpret_signal_does_not_treat_zero_align_as_gap(self):
         signal, _conclusion = interpret_signal(

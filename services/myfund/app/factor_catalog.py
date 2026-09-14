@@ -741,7 +741,7 @@ def _factor_item_key(item: Mapping[str, Any] | dict[str, Any]) -> str:
 
 
 def is_combo_tech_factor(item: Mapping[str, Any] | None) -> bool:
-    """True for myfund-side combination overlays that are not in fin-data catalogues."""
+    """True when local_fallback.calc_type is combo (local compute still exists)."""
 
     fallback = (item or {}).get("local_fallback") or {}
     return str(fallback.get("calc_type") or "").casefold() == "combo"
@@ -754,10 +754,22 @@ def is_market_agg_factor(item: Mapping[str, Any] | None) -> bool:
     return str(fallback.get("calc_type") or "").casefold() == "market_agg"
 
 
-def is_local_overlay_factor(item: Mapping[str, Any] | None) -> bool:
-    """Combo tech or market aggregates — not expected in fin-data factor/value."""
+def factor_supports_pct(item: Mapping[str, Any] | None) -> bool:
+    """True when the catalogue marks cross-sectional percentile as available."""
 
-    return is_combo_tech_factor(item) or is_market_agg_factor(item)
+    return bool((item or {}).get("pct_supported"))
+
+
+def is_local_overlay_factor(item: Mapping[str, Any] | None) -> bool:
+    """Local-only combo/market overlays — not served by fin-data factor/value.
+
+    Combo keys with ``pct_supported`` have been sunk to fin-data; they keep a
+    local compute fallback but are no longer overlay-only.
+    """
+
+    if is_market_agg_factor(item):
+        return True
+    return is_combo_tech_factor(item) and not factor_supports_pct(item)
 
 
 def _load_json_object_list(path: Path) -> list[dict[str, Any]]:
