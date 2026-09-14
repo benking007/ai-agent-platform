@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useTranslation } from '../lib/i18n.js';
 import { runStatusLabel } from '../lib/automationUtils.js';
 import AutomationFeedback from './AutomationFeedback.jsx';
+import '../styles/workflow.css';
+
+const AutomationFlowGraph = lazy(() => import('./AutomationFlowGraph.jsx'));
 
 function asText(value) {
   if (value == null) return '';
@@ -20,6 +23,10 @@ function extOf(path = '') {
   const name = String(path).split('/').pop() || '';
   const index = name.lastIndexOf('.');
   return index >= 0 ? name.slice(index + 1).toLowerCase() : '';
+}
+
+function validEntries(items) {
+  return items.filter((item) => item && typeof item === 'object' && !Array.isArray(item));
 }
 
 function JsonBlock({ value, empty }) {
@@ -42,6 +49,27 @@ export default function AutomationRunDetailModal({
   const [error, setError] = useState('');
   const [preview, setPreview] = useState(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [activeView, setActiveView] = useState('flow');
+  const [highlight, setHighlight] = useState('');
+  const detailBody = useRef(null);
+  const viewId = useId();
+
+  useEffect(() => {
+    setActiveView('flow');
+    setHighlight('');
+  }, [run?.run_id]);
+
+  useEffect(() => {
+    if (activeView !== 'detail' || !highlight) return;
+    const section = detailBody.current?.querySelector(`[data-flow-section="${highlight}"]`);
+    section?.scrollIntoView?.({ block: 'nearest' });
+    section?.focus?.({ preventScroll: true });
+  }, [activeView, highlight]);
+
+  const showDetail = (section) => {
+    setHighlight(section);
+    setActiveView('detail');
+  };
 
   useEffect(() => {
     if (!run?.run_id || !api?.runDetail) return undefined;
@@ -112,8 +140,8 @@ export default function AutomationRunDetailModal({
             <p className="modal-desc">
               {run?.task_name || t('automations.deletedTask')} · #{run?.run_id}
               {detail?.run?.outcome_status
-                ? ` · ${runStatusLabel(detail.run.outcome_status, t)}`
-                : detail?.run?.status ? ` · ${runStatusLabel(detail.run.status, t)}` : ''}
+                ? ` · ${runStatusLabel(asText(detail.run.outcome_status), t)}`
+                : detail?.run?.status ? ` · ${runStatusLabel(asText(detail.run.status), t)}` : ''}
               {detail?.run?.report_quality_band
                 ? ` · quality ${detail.run.report_quality_band}${detail.run.report_quality_score == null ? '' : `/${detail.run.report_quality_score}`}`
                 : ''}
@@ -128,13 +156,27 @@ export default function AutomationRunDetailModal({
         {error && <div className="auth-error">{error}</div>}
 
         {!loading && !error && detail && (
-          <div className="auto-run-detail-body">
-            <section className="auto-run-section">
+          <>
+          <div className="workflow-tabs" role="group" aria-label={t('automations.flowViewLabel')}>
+            <button type="button" aria-pressed={activeView === 'flow'} aria-controls={`${viewId}-flow`} onClick={() => setActiveView('flow')}>
+              {t('automations.flowTab')}
+            </button>
+            <button type="button" aria-pressed={activeView === 'detail'} aria-controls={`${viewId}-detail`} onClick={() => setActiveView('detail')}>
+              {t('automations.flowDetailTab')}
+            </button>
+          </div>
+          <div id={`${viewId}-flow`} className="auto-run-detail-body workflow-panel workflow-flow-panel" hidden={activeView !== 'flow'}>
+            {activeView === 'flow' && <Suspense fallback={<div className="empty-state">{t('automations.runDetailLoading')}</div>}>
+              <AutomationFlowGraph detail={detail} onShowDetail={showDetail} />
+            </Suspense>}
+          </div>
+          <div id={`${viewId}-detail`} className="auto-run-detail-body workflow-panel" hidden={activeView !== 'detail'} ref={detailBody}>
+            <section data-flow-section="input" tabIndex={-1} className={`auto-run-section${highlight === 'input' ? ' workflow-detail-highlight' : ''}`}>
               <h3>{t('automations.runOrchestratorInput')}</h3>
               <div className="field-label">{t('automations.runTaskPrompt')}</div>
               {input.task_prompt ? (
                 <div className="auto-prompt-block markdown-body">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{input.task_prompt}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{asText(input.task_prompt)}</ReactMarkdown>
                 </div>
               ) : (
                 <div className="empty-state">{t('automations.runNoPrompt')}</div>
@@ -151,17 +193,17 @@ export default function AutomationRunDetailModal({
               <JsonBlock value={output.finalization} empty={t('common.noData')} />
             </section>
 
-            <section className="auto-run-section">
+            <section data-flow-section="children" tabIndex={-1} className={`auto-run-section${highlight === 'children' ? ' workflow-detail-highlight' : ''}`}>
               <h3>{t('automations.runChildren')}</h3>
               {children.length === 0 && (
                 <div className="empty-state">{t('automations.runNoChildren')}</div>
               )}
-              {children.map((child) => (
+              {validEntries(children).map((child) => (
                 <article key={`${child.round}-${child.child_id}`} className="auto-run-child">
                   <header>
-                    <strong>{child.child_id || 'child'}</strong>
+                    <strong>{asText(child.child_id) || 'child'}</strong>
                     <span>
-                      round {child.round || '—'} · {child.status || '—'}
+                      round {asText(child.round) || '—'} · {asText(child.status) || '—'}
                     </span>
                   </header>
                   <div className="field-label">{t('automations.runChildAssignment')}</div>
@@ -170,7 +212,7 @@ export default function AutomationRunDetailModal({
                   <JsonBlock value={child.result} empty={t('common.noData')} />
                   <div className="field-label">{t('automations.runChildRaw')}</div>
                   {child.raw_output ? (
-                    <pre className="auto-run-json">{child.raw_output}</pre>
+                    <pre className="auto-run-json">{asText(child.raw_output)}</pre>
                   ) : (
                     <div className="empty-state">{t('common.noData')}</div>
                   )}
@@ -180,10 +222,10 @@ export default function AutomationRunDetailModal({
               ))}
             </section>
 
-            <section className="auto-run-section">
+            <section data-flow-section="gates" tabIndex={-1} className={`auto-run-section${highlight === 'gates' ? ' workflow-detail-highlight' : ''}`}>
               <h3>{t('automations.runGates')}</h3>
               {gates.length === 0 && <div className="empty-state">{t('common.noData')}</div>}
-              {gates.map((gate, index) => (
+              {validEntries(gates).map((gate, index) => (
                 <JsonBlock
                   key={gate.path || `${gate.round || index}`}
                   value={gate}
@@ -192,7 +234,7 @@ export default function AutomationRunDetailModal({
               ))}
             </section>
 
-            <section className="auto-run-section">
+            <section data-flow-section="report" tabIndex={-1} className={`auto-run-section${highlight === 'report' ? ' workflow-detail-highlight' : ''}`}>
               <div className="auto-run-section-head">
                 <h3>{t('automations.runReport')}</h3>
                 {report.path && (
@@ -203,7 +245,7 @@ export default function AutomationRunDetailModal({
               </div>
               {report.exists && report.excerpt ? (
                 <div className="auto-prompt-block markdown-body">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{report.excerpt}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{asText(report.excerpt)}</ReactMarkdown>
                 </div>
               ) : (
                 <div className="empty-state">{t('automations.runNoWorkspace')}</div>
@@ -216,7 +258,7 @@ export default function AutomationRunDetailModal({
               runId={detail?.run?.run_id}
             />
 
-            <section className="auto-run-section">
+            <section data-flow-section="artifacts" tabIndex={-1} className={`auto-run-section${highlight === 'artifacts' ? ' workflow-detail-highlight' : ''}`}>
               <div className="auto-run-section-head">
                 <h3>{t('automations.runArtifacts')}</h3>
                 <button type="button" className="btn-ghost" onClick={openArtifacts}>
@@ -226,9 +268,9 @@ export default function AutomationRunDetailModal({
               {artifacts.length === 0 && (
                 <div className="empty-state">{t('automations.runNoWorkspace')}</div>
               )}
-              {artifacts.map((file) => (
+              {validEntries(artifacts).map((file) => (
                 <div key={file.path} className="auto-run-file-row">
-                  <span>{file.path}</span>
+                  <span>{asText(file.path)}</span>
                   <button type="button" className="btn-ghost" onClick={() => openPreview(file.path)}>
                     {t('automations.runPreviewFile')}
                   </button>
@@ -252,6 +294,7 @@ export default function AutomationRunDetailModal({
               </section>
             )}
           </div>
+          </>
         )}
 
         <div className="modal-actions">
