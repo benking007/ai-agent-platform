@@ -1541,6 +1541,17 @@ html[data-theme='dark'] .logo-domain {
   font-weight: 650;
 }
 
+.factor-picker-option-name-alt,
+.chat-factor-command-title-alt {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.factor-picker-option-name-alt {
+  display: block;
+}
+
 .factor-picker-option-key {
   color: var(--gold-fg);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

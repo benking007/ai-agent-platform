@@ -57,8 +57,12 @@ export function filterFactors(items, { query = '', source = '', type = '' } = {}
     const normalized = normalizeFactor(item);
     const searchable = [
       normalized.display_name,
+      normalized.display_name_en,
       normalized.factor_key,
       normalized.description,
+      normalized.description_en,
+      ...(Array.isArray(normalized.aliases) ? normalized.aliases : []),
+      ...(Array.isArray(normalized.aliases_en) ? normalized.aliases_en : []),
     ].join('\n').toLocaleLowerCase();
     const sources = normalized.sources.map((value) => value.toLocaleLowerCase());
     const types = [normalized.category, normalized.factor_type]

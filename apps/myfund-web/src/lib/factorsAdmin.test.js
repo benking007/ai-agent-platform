@@ -56,6 +56,26 @@ describe('factor admin catalog helpers', () => {
     assert.deepEqual(filterFactors(catalog, { query: '短期波动' }).map((item) => item.factor_key), ['return_std_21d']);
   });
 
+  it('finds catalog rows by English name or abbreviation without dropping Chinese hits', () => {
+    const bilingual = normalizeFactors({ items: [
+      {
+        display_name: '#布林带宽',
+        display_name_en: '#Bollinger Band Width',
+        factor_key: 'bb_width',
+        description: '布林带宽',
+        description_en: 'Width of the Bollinger Bands.',
+        aliases_en: ['BB Width'],
+        source: 'tushare',
+        factor_type: 'Technical',
+        category: '技术',
+        enabled: true,
+      },
+    ] });
+    assert.equal(bilingual[0].display_name_en, '#Bollinger Band Width');
+    assert.deepEqual(filterFactors(bilingual, { query: 'bb width' }).map((item) => item.factor_key), ['bb_width']);
+    assert.deepEqual(filterFactors(bilingual, { query: '布林带宽' }).map((item) => item.factor_key), ['bb_width']);
+  });
+
   it('filters by source and category while keeping stable category options', () => {
     assert.deepEqual(filterFactors(catalog, { source: 'local' }).map((item) => item.factor_key), ['pegh5']);
     assert.deepEqual(filterFactors(catalog, { type: '风险' }).map((item) => item.factor_key), ['return_std_21d']);

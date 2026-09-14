@@ -65,7 +65,9 @@ describe('# factor composer UI wiring', () => {
     assert.match(picker, /data-testid="factor-picker-modal"/);
     assert.match(picker, /type="search"/);
     assert.match(picker, /filterFactorCatalog\(factors, query\)/);
-    assert.match(picker, /factor\.description \|\| factorSummary/);
+    assert.match(picker, /factorBilingualLabels\(factor, language\)/);
+    assert.match(picker, /labels\.primaryDescription \|\| factorSummary/);
+    assert.match(picker, /factor-picker-option-name-alt/);
     assert.match(picker, /chat\.factorUsageLabel/);
     assert.match(styles, /\.factor-picker-list\s*\{[\s\S]*?overflow-y:\s*auto;/);
     assert.match(styles, /@media \(max-width: 767px\)[\s\S]*?\.factor-picker-modal/);

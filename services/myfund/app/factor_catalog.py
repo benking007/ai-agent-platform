@@ -96,6 +96,43 @@ def _normalise_lookup(value: Any) -> str:
     return str(value or "").strip().lstrip("#").casefold()
 
 
+def _clean_name_list(value: Any) -> list[str]:
+    return [str(alias).strip() for alias in (value or []) if str(alias).strip()]
+
+
+def _lookup_candidates(item: Mapping[str, Any]) -> list[Any]:
+    """Chinese and English display names / aliases used by exact lookup."""
+
+    return [
+        item.get("factor_key"),
+        item.get("display_name"),
+        item.get("display_name_en"),
+        *(item.get("aliases") or []),
+        *(item.get("aliases_en") or []),
+    ]
+
+
+def _intent_search_terms(item: Mapping[str, Any]) -> list[str]:
+    """Colloquial intent keywords plus English display/alias phrases."""
+
+    factor_key = str(item.get("factor_key") or "").casefold()
+    terms = [
+        *_INTENT_KEYWORD_OVERRIDES.get(factor_key, item.get("intent_keywords") or []),
+        str(item.get("display_name_en") or "").strip().lstrip("#"),
+        *(item.get("aliases_en") or []),
+    ]
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in terms:
+        keyword = str(raw or "").strip()
+        folded = keyword.casefold()
+        if not keyword or folded in seen:
+            continue
+        seen.add(folded)
+        out.append(keyword)
+    return out
+
+
 @lru_cache(maxsize=4)
 def _load_cached(path_text: str, mtime_ns: int) -> tuple[dict[str, Any], ...]:
     del mtime_ns
@@ -132,11 +169,10 @@ def _load_cached(path_text: str, mtime_ns: int) -> tuple[dict[str, Any], ...]:
             raise FactorCatalogError(f"因子 {key} 缺少本地兜底口径说明")
         item["factor_key"] = key
         item["display_name"] = display
-        item["aliases"] = [
-            str(alias).strip()
-            for alias in item.get("aliases") or []
-            if str(alias).strip()
-        ]
+        item["aliases"] = _clean_name_list(item.get("aliases"))
+        item["aliases_en"] = _clean_name_list(item.get("aliases_en"))
+        item["display_name_en"] = str(item.get("display_name_en") or "").strip()
+        item["description_en"] = str(item.get("description_en") or "").strip()
         raw_intent_keywords = item.get("intent_keywords")
         if not isinstance(raw_intent_keywords, list):
             raise FactorCatalogError(f"因子 {key} 的 intent_keywords 必须是数组")
@@ -469,12 +505,9 @@ def factor_lookup(
     if not wanted:
         return None
     for item in catalog or load_factor_catalog():
-        candidates = [
-            item.get("factor_key"),
-            item.get("display_name"),
-            *(item.get("aliases") or []),
-        ]
-        if wanted in {_normalise_lookup(candidate) for candidate in candidates}:
+        if wanted in {
+            _normalise_lookup(candidate) for candidate in _lookup_candidates(item)
+        }:
             return dict(item)
     return None
 
@@ -518,7 +551,12 @@ def extract_factor_mentions(
     for item in catalog or load_factor_catalog():
         if not item.get("enabled"):
             continue
-        names = [item["display_name"], *(item.get("aliases") or [])]
+        names = [
+            item.get("display_name"),
+            item.get("display_name_en"),
+            *(item.get("aliases") or []),
+            *(item.get("aliases_en") or []),
+        ]
         hashtag_names = {name for name in names if str(name).startswith("#")}
         for name in hashtag_names:
             for match in re.finditer(
@@ -563,10 +601,7 @@ def detect_factor_intent(
     for catalog_index, item in enumerate(source_catalog):
         if not item.get("enabled"):
             continue
-        factor_key = str(item.get("factor_key") or "").casefold()
-        intent_keywords = _INTENT_KEYWORD_OVERRIDES.get(
-            factor_key, item.get("intent_keywords") or []
-        )
+        intent_keywords = _intent_search_terms(item)
         for raw_keyword in intent_keywords:
             keyword = str(raw_keyword).strip()
             if not keyword:
@@ -639,9 +674,7 @@ def _occupied_factor_spans(
         key = str(clue.get("factor_key") or "").casefold()
         item = by_key.get(key) or {}
         names = [
-            item.get("factor_key"),
-            item.get("display_name"),
-            *(item.get("aliases") or []),
+            *_lookup_candidates(item),
             *_INTENT_KEYWORD_OVERRIDES.get(key, item.get("intent_keywords") or []),
             clue.get("display_name"),
             clue.get("factor_key"),

@@ -3,7 +3,7 @@ import {
   FACTOR_COMMAND_MENU_ID,
   SUBAGENT_COMMAND_MENU_ID,
 } from '../hooks/useChatComposerMenus.js';
-import { FACTOR_PRESENTATION, factorDisplayName } from '../lib/factorComposer.js';
+import { FACTOR_PRESENTATION, factorBilingualLabels } from '../lib/factorComposer.js';
 import { useTranslation } from '../lib/i18n.js';
 
 function factorMenuDescription(factor, t) {
@@ -53,7 +53,7 @@ function selectOnKeyboardClick(event, select) {
 }
 
 export default function ComposerMenus({ menus }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const {
     commandMenuItems,
     commandMenuOpen,
@@ -93,7 +93,8 @@ export default function ComposerMenus({ menus }) {
         >
           <div className="chat-factor-command-list" data-testid="chat-factor-command-list">
             {factorHints.map((factor, index) => {
-              const description = factorMenuDescription(factor, t);
+              const labels = factorBilingualLabels(factor, language);
+              const description = labels.primaryDescription || factorMenuDescription(factor, t);
               const optionId = `${FACTOR_COMMAND_MENU_ID}-option-${index}`;
               return (
                 <button
@@ -113,7 +114,12 @@ export default function ComposerMenus({ menus }) {
                   <FactorCommandIcon />
                   <span className="chat-at-command-copy">
                     <span className="chat-at-command-heading">
-                      <span className="chat-at-command-title">{factorDisplayName(factor)}</span>
+                      <span className="chat-at-command-title">
+                        {labels.primaryName}
+                        {labels.secondaryName ? (
+                          <span className="chat-factor-command-title-alt"> {labels.secondaryName}</span>
+                        ) : null}
+                      </span>
                       <span className="chat-at-command-name">#{factor.factor_key}</span>
                     </span>
                     <span className="chat-at-command-description" title={description}>{description}</span>

@@ -46,20 +46,87 @@ function stringValue(value) {
   return value == null ? '' : String(value).trim();
 }
 
+function withHashPrefix(value, fallback = '') {
+  const displayName = stringValue(value) || fallback;
+  if (!displayName) return '';
+  return displayName.startsWith('#') ? displayName : `#${displayName}`;
+}
+
 export function factorDisplayName(factor = {}) {
   const factorKey = stringValue(factor.factor_key);
   const fallback = FACTOR_PRESENTATION[factorKey]?.displayName || factorKey;
-  const displayName = stringValue(factor.display_name) || fallback;
-  return displayName.startsWith('#') ? displayName : `#${displayName}`;
+  return withHashPrefix(factor.display_name, fallback);
+}
+
+export function factorDisplayNameEn(factor = {}) {
+  return withHashPrefix(factor.display_name_en);
+}
+
+export function preferEnglishFactorCopy(language) {
+  if (language === 'en') return true;
+  if (language === 'zh') return false;
+  try {
+    if (typeof navigator !== 'undefined') {
+      const codes = [
+        navigator.language,
+        ...(Array.isArray(navigator.languages) ? navigator.languages : []),
+      ];
+      return codes.some((code) => String(code || '').toLowerCase().startsWith('en'));
+    }
+  } catch {
+    // Ignore navigator failures and keep Chinese as the default.
+  }
+  return false;
+}
+
+export function factorBilingualLabels(factor = {}, language) {
+  const zhName = factorDisplayName(factor);
+  const enName = factorDisplayNameEn(factor);
+  const zhDesc = stringValue(factor.description);
+  const enDesc = stringValue(factor.description_en);
+  if (preferEnglishFactorCopy(language)) {
+    return {
+      primaryName: enName || zhName,
+      secondaryName: enName && zhName && enName !== zhName ? zhName : '',
+      primaryDescription: enDesc || zhDesc,
+    };
+  }
+  return {
+    primaryName: zhName,
+    secondaryName: enName && enName !== zhName ? enName : '',
+    primaryDescription: zhDesc || enDesc,
+  };
+}
+
+function catalogSearchHaystack(factor) {
+  return [
+    factorDisplayName(factor),
+    factorDisplayNameEn(factor),
+    factor.factor_key,
+    factor.description,
+    factor.description_en,
+    ...(Array.isArray(factor.aliases) ? factor.aliases : []),
+    ...(Array.isArray(factor.aliases_en) ? factor.aliases_en : []),
+  ];
 }
 
 export function normalizeComposerFactor(factor = {}) {
   const factorKey = stringValue(factor.factor_key);
+  const aliases = Array.isArray(factor.aliases)
+    ? factor.aliases.map(stringValue).filter(Boolean)
+    : [];
+  const aliasesEn = Array.isArray(factor.aliases_en)
+    ? factor.aliases_en.map(stringValue).filter(Boolean)
+    : [];
   return {
     ...factor,
     factor_key: factorKey,
     display_name: factorDisplayName(factor),
+    display_name_en: factorDisplayNameEn(factor),
     description: stringValue(factor.description),
+    description_en: stringValue(factor.description_en),
+    aliases,
+    aliases_en: aliasesEn,
     enabled: ![false, 0, '0'].includes(factor.enabled),
   };
 }
@@ -92,11 +159,11 @@ export function getCommonFactors(factors, limit = 10) {
 export function filterFactorCatalog(factors, query = '') {
   const wanted = stringValue(query).toLocaleLowerCase().replace(/^#/, '');
   if (!wanted) return Array.isArray(factors) ? factors : [];
-  return (Array.isArray(factors) ? factors : []).filter((factor) => [
-    factorDisplayName(factor).replace(/^#/, ''),
-    factor.factor_key,
-    factor.description,
-  ].some((value) => String(value || '').toLocaleLowerCase().includes(wanted)));
+  return (Array.isArray(factors) ? factors : []).filter((factor) => (
+    catalogSearchHaystack(factor).some((value) => (
+      String(value || '').toLocaleLowerCase().replace(/^#/, '').includes(wanted)
+    ))
+  ));
 }
 
 export function matchFactorHints(value, factors, limit = 10) {

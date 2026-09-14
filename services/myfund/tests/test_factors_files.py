@@ -322,6 +322,14 @@ class FactorsAdminApiTests(unittest.TestCase):
         detail = self.client.get("/api/admin/factors/pegh5", headers=self.admin_headers)
         self.assertEqual(detail.status_code, 200, detail.text)
         self.assertEqual(detail.json()["display_name"], "#PEG5Y因子")
+        self.assertTrue(detail.json().get("display_name_en"))
+        self.assertTrue(detail.json().get("description_en"))
+        self.assertTrue(detail.json().get("aliases_en"))
+        listed = self.client.get("/api/admin/factors", headers=self.admin_headers)
+        first = listed.json()["items"][0]
+        self.assertIn("display_name_en", first)
+        self.assertIn("description_en", first)
+        self.assertIn("aliases_en", first)
         self.assertIn("禁止混比", detail.json()["local_fallback"]["note"])
 
     def test_admin_guard_and_missing_key(self):

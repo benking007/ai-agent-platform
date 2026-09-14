@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   FACTOR_PRESENTATION,
-  factorDisplayName,
+  factorBilingualLabels,
   filterFactorCatalog,
 } from '../lib/factorComposer.js';
 import { useTranslation } from '../lib/i18n.js';
@@ -21,7 +21,7 @@ function factorUsage(factor, t) {
 }
 
 export default function FactorPickerModal({ factors, onClose, onSelect }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const titleId = useId();
   const searchRef = useRef(null);
   const [query, setQuery] = useState('');
@@ -81,8 +81,8 @@ export default function FactorPickerModal({ factors, onClose, onSelect }) {
         </label>
         <div className="factor-picker-list" role="listbox" aria-label={t('chat.factorPickerTitle')}>
           {filteredFactors.length ? filteredFactors.map((factor) => {
-            const displayName = factorDisplayName(factor);
-            const description = factor.description || factorSummary(factor, t);
+            const labels = factorBilingualLabels(factor, language);
+            const description = labels.primaryDescription || factorSummary(factor, t);
             return (
               <button
                 key={factor.factor_key}
@@ -94,7 +94,12 @@ export default function FactorPickerModal({ factors, onClose, onSelect }) {
                 onClick={() => onSelect(factor)}
               >
                 <span className="factor-picker-option-head">
-                  <span className="factor-picker-option-name">{displayName}</span>
+                  <span className="factor-picker-option-name">
+                    {labels.primaryName}
+                    {labels.secondaryName ? (
+                      <span className="factor-picker-option-name-alt">{labels.secondaryName}</span>
+                    ) : null}
+                  </span>
                   <span className="factor-picker-option-key">#{factor.factor_key}</span>
                 </span>
                 <span className="factor-picker-option-description">{description}</span>
