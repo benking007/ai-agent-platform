@@ -29,12 +29,15 @@ from app.agent_runtime import (  # noqa: E402
     COMPRESS_SUMMARY_NOTE,
     CONTEXT_CHAR_LIMIT,
     TOOL_PREVIEW_CHARS,
+    WORKFLOW_COUNTDOWN_FORCE,
+    WORKFLOW_COUNTDOWN_PACE,
     _automation_context_limits,
     _finalization_timeout,
     _is_plan_like_content,
     _manage_context,
     _messages_chars,
     _tool_timeout_policy_enabled,
+    _workflow_countdown_instruction,
     compress_consumed_tool_results,
     run_agent,
 )
@@ -115,6 +118,17 @@ def _append_pair(
 ) -> None:
     messages.append(_assistant_tools(call_id, name, args))
     messages.append(_tool_msg(call_id, result))
+
+
+def _countdown_texts(messages: list) -> list[str]:
+    texts = []
+    for message in messages:
+        if message.get("role") != "system":
+            continue
+        content = str(message.get("content") or "")
+        if content.startswith("当前第 ") and "轮，剩余 " in content:
+            texts.append(content)
+    return texts
 
 
 def _assert_legal_tool_sequence(test: unittest.TestCase, messages: list) -> None:
@@ -925,6 +939,71 @@ class TestWorkflowFinalizationGuards(unittest.IsolatedAsyncioTestCase):
         self.assertIn("## 本次请求目标", result.answer)
         self.assertEqual(captured, [])
 
+    async def test_workflow_max_iter_tool_only_enters_finalization(self):
+        instruction = (
+            "输出格式：markdown。必须输出完整 Markdown 文档。"
+            "立即停止一切工具调用，直接输出完整结论文档；不得写计划。"
+        )
+        queue = [
+            _tool_resp("agim_now", "{}", "", "call_empty"),
+            _answer_resp("# 结论\n纯工具轮后收尾成稿。"),
+        ]
+        timeouts = []
+        original_await = runtime_facade._await_registered
+
+        async def capture_await(awaitable, *, timeout, context):
+            timeouts.append(timeout)
+            return await original_await(awaitable, timeout=timeout, context=context)
+
+        async def handler(*_args, **_kwargs):
+            return "ok", None
+
+        with patch("app.agent_runtime._await_registered", side_effect=capture_await):
+            result, captured = await self._run(
+                queue,
+                handler,
+                role="executor",
+                mode="workflow",
+                max_iter=1,
+                tools_allowlist=["agim_now"],
+                context={
+                    "_tool_timeout_sec": 120.0,
+                    "_workflow_runtime": True,
+                    "_workflow_final_instruction": instruction,
+                    "_workflow_wrapup_window_sec": 300,
+                },
+            )
+        self.assertIsNone(result.error)
+        self.assertTrue(result.answer)
+        self.assertEqual(result.answer, "# 结论\n纯工具轮后收尾成稿。")
+        self.assertEqual(len(captured), 2)
+        self.assertEqual(captured[1][-2]["role"], "system")
+        self.assertEqual(captured[1][-1]["role"], "user")
+        self.assertEqual(captured[1][-2]["content"], instruction)
+        self.assertEqual(captured[1][-1]["content"], instruction)
+        self.assertEqual(timeouts[-1], 300.0)
+
+    async def test_non_workflow_max_iter_tool_only_skips_finalization(self):
+        queue = [
+            _tool_resp("agim_now", "{}", "", "call_empty"),
+            _answer_resp("不应走到 LLM 收尾"),
+        ]
+
+        async def handler(*_args, **_kwargs):
+            return "ok", None
+
+        result, captured = await self._run(
+            queue,
+            handler,
+            role="executor",
+            max_iter=1,
+            tools_allowlist=["agim_now"],
+        )
+        self.assertEqual(result.finish_reason, "max_iter")
+        self.assertEqual(result.error, "轮次耗尽且未产出有效报告")
+        self.assertEqual(result.answer, "")
+        self.assertEqual(len(captured), 1)
+
 
 class TestWorkflowWrapupTimeout(unittest.TestCase):
     def test_finalization_timeout_uses_independent_wrapup_window(self):
@@ -947,6 +1026,165 @@ class TestWorkflowWrapupTimeout(unittest.TestCase):
             ),
             300.0,
         )
+
+
+class TestWorkflowRoundCountdown(unittest.TestCase):
+    def test_helper_decrements_then_forces_write(self):
+        for index in range(6):
+            text = _workflow_countdown_instruction("workflow", None, index, 6)
+            remaining = 5 - index
+            self.assertIsNotNone(text)
+            self.assertIn(f"当前第 {index + 1}/6 轮，剩余 {remaining} 轮。", text)
+            if remaining <= 4:
+                self.assertTrue(text.endswith(WORKFLOW_COUNTDOWN_FORCE))
+                self.assertNotIn(WORKFLOW_COUNTDOWN_PACE, text)
+            else:
+                self.assertTrue(text.endswith(WORKFLOW_COUNTDOWN_PACE))
+                self.assertNotIn(WORKFLOW_COUNTDOWN_FORCE, text)
+
+    def test_helper_accepts_workflow_runtime_flag(self):
+        text = _workflow_countdown_instruction(
+            "invest", {"_workflow_runtime": True}, 0, 8
+        )
+        self.assertIsNotNone(text)
+        self.assertIn("当前第 1/8 轮，剩余 7 轮。", text)
+        self.assertTrue(text.endswith(WORKFLOW_COUNTDOWN_PACE))
+
+    def test_helper_skips_non_workflow_tracks(self):
+        for mode in (None, "invest", "automation_child", "chat"):
+            self.assertIsNone(_workflow_countdown_instruction(mode, {}, 0, 8))
+            self.assertIsNone(_workflow_countdown_instruction(mode, None, 2, 24))
+
+    def test_helper_skips_single_round_repair_path(self):
+        self.assertIsNone(
+            _workflow_countdown_instruction(
+                "workflow", {"_workflow_runtime": True}, 0, 1
+            )
+        )
+
+
+class TestWorkflowRoundCountdownInRunAgent(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, queue, handler, **kwargs):
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append([dict(m) for m in messages])
+            if not queue:
+                self.fail("chat_completion 调用次数超过预期")
+            return queue.pop(0)
+
+        defaults = {
+            "role": "executor",
+            "max_iter": 12,
+        }
+        defaults.update(kwargs)
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+        ):
+            result = await run_agent("pro", "分析自选基金", **defaults)
+        return result, captured
+
+    async def test_workflow_countdown_decrements_and_forces_late_rounds(self):
+        instruction = "立即停止一切工具调用，直接输出完整结论文档。"
+        queue = [
+            _tool_resp("agim_now", f'{{"round":{i}}}', f"r{i}", f"call_{i}")
+            for i in range(6)
+        ]
+        queue.append(_answer_resp("# 结论\n倒计时后收尾成稿。"))
+
+        async def handler(name, arguments, allowlist, context=None):
+            return f"ok-{arguments}", None
+
+        result, captured = await self._run(
+            queue,
+            handler,
+            role="executor",
+            mode="workflow",
+            max_iter=6,
+            tools_allowlist=["agim_now"],
+            context={
+                "_tool_timeout_sec": 120.0,
+                "_workflow_runtime": True,
+                "_workflow_final_instruction": instruction,
+                "_workflow_wrapup_window_sec": 300,
+            },
+        )
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "# 结论\n倒计时后收尾成稿。")
+        self.assertEqual(len(captured), 7)
+        for index, messages in enumerate(captured[:6]):
+            texts = _countdown_texts(messages)
+            self.assertEqual(len(texts), 1, messages)
+            remaining = 5 - index
+            self.assertIn(f"当前第 {index + 1}/6 轮，剩余 {remaining} 轮。", texts[0])
+            if remaining <= 4:
+                self.assertTrue(texts[0].endswith(WORKFLOW_COUNTDOWN_FORCE))
+            else:
+                self.assertTrue(texts[0].endswith(WORKFLOW_COUNTDOWN_PACE))
+        self.assertEqual(_countdown_texts(captured[6]), [])
+        self.assertEqual(captured[6][-2]["role"], "system")
+        self.assertEqual(captured[6][-1]["role"], "user")
+        self.assertEqual(captured[6][-2]["content"], instruction)
+        self.assertEqual(captured[6][-1]["content"], instruction)
+
+    async def test_non_workflow_tracks_omit_countdown(self):
+        async def handler(*_args, **_kwargs):
+            return "ok", None
+
+        for kwargs in ({"role": "invest"}, {"role": "executor"}):
+            with self.subTest(**kwargs):
+                queue = [
+                    _tool_resp("agim_now", "{}", "r1", "c1"),
+                    _answer_resp("分析完成。"),
+                ]
+                result, captured = await self._run(
+                    queue,
+                    handler,
+                    max_iter=3,
+                    tools_allowlist=["agim_now"],
+                    **kwargs,
+                )
+                self.assertIsNone(result.error)
+                self.assertGreaterEqual(len(captured), 2)
+                for messages in captured:
+                    self.assertEqual(_countdown_texts(messages), [])
+
+    async def test_single_round_repair_like_path_omits_countdown(self):
+        instruction = (
+            "输出格式：markdown。必须输出完整 Markdown 文档。"
+            "立即停止一切工具调用，直接输出完整结论文档；不得写计划。"
+        )
+        queue = [
+            _tool_resp("agim_now", "{}", "已取数", "call_repair"),
+            _answer_resp("# 结论\n修复轮语义保持。"),
+        ]
+
+        async def handler(*_args, **_kwargs):
+            return "ok", None
+
+        result, captured = await self._run(
+            queue,
+            handler,
+            role="executor",
+            mode="workflow",
+            max_iter=1,
+            tools_allowlist=["agim_now"],
+            context={
+                "_tool_timeout_sec": 120.0,
+                "_workflow_runtime": True,
+                "_workflow_final_instruction": instruction,
+                "_workflow_wrapup_window_sec": 300,
+            },
+        )
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "# 结论\n修复轮语义保持。")
+        self.assertEqual(len(captured), 2)
+        for messages in captured:
+            self.assertEqual(_countdown_texts(messages), [])
+        self.assertEqual(captured[1][-2]["content"], instruction)
+        self.assertEqual(captured[1][-1]["content"], instruction)
 
 
 if __name__ == "__main__":

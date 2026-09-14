@@ -226,6 +226,10 @@ WRAPUP_INSTRUCTION = (
 LLM_TIMEOUT_INSTRUCTION = (
     "上一轮模型调用超时。请立即停止继续长思考/取数，基于已有信息输出结论。"
 )
+# workflow writer 耗尽前预防：主循环每轮一条 system 倒计时，不另开 LLM。
+WORKFLOW_COUNTDOWN_FORCE_REMAINING = 4
+WORKFLOW_COUNTDOWN_PACE = "请规划取数节奏，提前留足成稿轮次。"
+WORKFLOW_COUNTDOWN_FORCE = "停止新工具调用，立即开始成稿。"
 TRUNCATED_OUTPUT_INSTRUCTION = (
     "上一条输出因长度限制被截断。请基于已获取的数据直接输出完整报告正文，"
     "不要再调用任何工具，也不要描述计划或过程。"
@@ -1467,6 +1471,36 @@ def _is_workflow_runtime(context: dict | None) -> bool:
     return bool(isinstance(context, dict) and context.get("_workflow_runtime"))
 
 
+def _is_workflow_track(mode: str | None, context: dict | None) -> bool:
+    return str(mode or "").strip().lower() == "workflow" or _is_workflow_runtime(
+        context
+    )
+
+
+def _workflow_countdown_instruction(
+    mode: str | None,
+    context: dict | None,
+    round_index: int,
+    max_rounds: int,
+) -> str | None:
+    """workflow writer 主循环倒计时；单轮（修复/humanizer）与非 workflow 不注入。"""
+    if not _is_workflow_track(mode, context):
+        return None
+    try:
+        total = max(1, int(max_rounds))
+        current = int(round_index) + 1
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if total <= 1:
+        return None
+    current = min(max(1, current), total)
+    remaining = max(0, total - current)
+    prefix = f"当前第 {current}/{total} 轮，剩余 {remaining} 轮。"
+    if remaining <= WORKFLOW_COUNTDOWN_FORCE_REMAINING:
+        return prefix + WORKFLOW_COUNTDOWN_FORCE
+    return prefix + WORKFLOW_COUNTDOWN_PACE
+
+
 def _workflow_wrapup_timeout(context: dict | None) -> float | None:
     """workflow 独立收尾窗口；非 workflow 返回 None，不改其他轨道。"""
     if not _is_workflow_runtime(context):
@@ -2029,11 +2063,14 @@ async def run_agent(
         *,
         tools_payload: list[dict[str, Any]] | None,
         max_tokens_value: int,
+        extra_messages: list[dict[str, Any]] | None = None,
     ) -> Any:
         """Use upstream SSE for invest answers, with a same-round terminal fallback."""
 
         nonlocal answer_stream_generation, active_answer_stream_id
         request_messages = messages
+        if extra_messages:
+            request_messages = [*messages, *extra_messages]
         regular_budget = (context or {}).get("_regular_token_budget")
         if isinstance(regular_budget, dict):
             input_left = regular_budget["input_tokens"] - int(
@@ -2701,11 +2738,18 @@ async def run_agent(
                         max_tokens,
                         max(1, child_budget_state["evidence_output_remaining"]),
                     )
+            countdown = _workflow_countdown_instruction(
+                mode, context, _round, max_rounds
+            )
+            extra_messages = (
+                [{"role": "system", "content": countdown}] if countdown else None
+            )
             try:
                 resp = await _await_registered(
                     _completion(
                         tools_payload=tools or None,
                         max_tokens_value=round_max_tokens,
+                        extra_messages=extra_messages,
                     ),
                     timeout=round_timeout,
                     context=context,
@@ -3323,7 +3367,10 @@ async def run_agent(
 
         # 没有任何合法 FINAL 时，最多补一轮最终化请求。该轮只采纳正文，
         # 即使模型再次返回 tool_calls 也不执行，避免把工具前言当产物。
-        if last_content and not finalization_attempted:
+        # workflow 模式不要求 last_content：纯工具轮耗尽也必须给收尾成稿机会。
+        if not finalization_attempted and (
+            last_content or _is_workflow_runtime(context)
+        ):
             if role_key == "invest" and _tool_timeout_policy_enabled(context):
                 return await _finish_invest(
                     "轮次耗尽且未产出有效报告",
