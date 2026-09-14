@@ -29,6 +29,8 @@ from app.combo_tech_factors import (
     compute_ma_align,
     compute_ma_tightness,
     compute_macd_golden_cross_days,
+    compute_price_mom_div,
+    compute_price_vol_div,
     compute_vol_compress_21_252,
     extract_pro_bars,
 )
@@ -355,6 +357,98 @@ class ComboMathTests(unittest.TestCase):
         self.assertTrue(polluted)
         self.assertNotAlmostEqual(polluted[-1][1], expected)
 
+    def test_price_mom_div_bottom_and_top(self):
+        rows = []
+        for index in range(19):
+            rows.append(
+                {
+                    "trade_date": _iso(index),
+                    "close_qfq": 100.0 - index,
+                    "rsi_qfq_12": 40.0 - index,
+                    "macd_qfq": -index * 0.1,
+                }
+            )
+        rows.append(
+            {
+                "trade_date": _iso(19),
+                "close_qfq": 70.0,
+                "rsi_qfq_12": 55.0,
+                "macd_qfq": 0.5,
+            }
+        )
+        values = dict(compute_price_mom_div(extract_pro_bars(rows)))
+        self.assertGreater(values[_iso(19)], 0.0)
+
+        top = []
+        for index in range(19):
+            top.append(
+                {
+                    "trade_date": _iso(index),
+                    "close_qfq": 100.0 + index,
+                    "rsi_qfq_12": 50.0 + index,
+                    "macd_qfq": index * 0.1,
+                }
+            )
+        top.append(
+            {
+                "trade_date": _iso(19),
+                "close_qfq": 130.0,
+                "rsi_qfq_12": 40.0,
+                "macd_qfq": -0.4,
+            }
+        )
+        top_values = dict(compute_price_mom_div(extract_pro_bars(top)))
+        self.assertLess(top_values[_iso(19)], 0.0)
+
+    def test_price_mom_div_insufficient_or_missing_osc_is_gap(self):
+        short = [
+            {
+                "trade_date": _iso(index),
+                "close_qfq": 10.0 + index,
+                "rsi_qfq_12": 50.0,
+            }
+            for index in range(10)
+        ]
+        self.assertEqual(compute_price_mom_div(extract_pro_bars(short)), [])
+        no_osc = [
+            {"trade_date": _iso(index), "close_qfq": 10.0 + index}
+            for index in range(25)
+        ]
+        self.assertEqual(compute_price_mom_div(extract_pro_bars(no_osc)), [])
+
+    def test_price_vol_div_uses_volume_and_skips_halt(self):
+        rows = []
+        for index in range(19):
+            rows.append(
+                {
+                    "trade_date": _iso(index),
+                    "close_qfq": 20.0 + index,
+                    "vol": 1000.0 + index,
+                    "obv_qfq": 100.0 + index,
+                    "vr_qfq": 80.0 + index,
+                }
+            )
+        rows.append(
+            {
+                "trade_date": _iso(19),
+                "close_qfq": 50.0,
+                "vol": 100.0,
+                "obv_qfq": 90.0,
+                "vr_qfq": 70.0,
+            }
+        )
+        halted = {
+            "trade_date": _iso(20),
+            "close_qfq": 51.0,
+            "vol": 0.0,
+            "obv_qfq": 90.0,
+            "vr_qfq": 70.0,
+        }
+        values = dict(compute_price_vol_div(extract_pro_bars(rows)))
+        self.assertLess(values[_iso(19)], 0.0)
+        with_halt = compute_price_vol_div(extract_pro_bars(rows + [halted]))
+        self.assertNotIn(_iso(20), {item[0] for item in with_halt})
+
     def test_dispatch_covers_all_combo_keys(self):
         closes = [100.0 + math.sin(index / 3.0) + index * 0.05 for index in range(280)]
         payload = {"items": _price_rows(closes)}
@@ -362,6 +456,12 @@ class ComboMathTests(unittest.TestCase):
         payload["items"][100]["macd_dea_qfq"] = 0.0
         payload["items"][101]["macd_dif_qfq"] = 1.0
         payload["items"][101]["macd_dea_qfq"] = 0.0
+        for index, row in enumerate(payload["items"]):
+            row["rsi_qfq_12"] = 45.0 + math.sin(index / 4.0) * 10.0
+            row["macd_qfq"] = math.sin(index / 5.0)
+            row["vol"] = 1000.0 + index * 3.0
+            row["obv_qfq"] = 200.0 + index
+            row["vr_qfq"] = 80.0 + math.sin(index / 6.0) * 5.0
         for key in COMBO_TECH_FACTOR_KEYS:
             if key == "macd_golden_cross_days":
                 rows = [
@@ -518,6 +618,18 @@ class ComboCatalogTests(unittest.TestCase):
         self.assertEqual(
             interpret_signal("vol_compress_21_252", 0.4, None, source="local")[0],
             "波动收缩",
+        )
+        self.assertEqual(
+            interpret_signal("price_mom_div", 0.6, None, source="local")[0],
+            "价动量底背离",
+        )
+        self.assertEqual(
+            interpret_signal("price_mom_div", 0.0, None, source="local")[0],
+            "价动量无背离",
+        )
+        self.assertEqual(
+            interpret_signal("price_vol_div", -0.4, None, source="local")[0],
+            "量价顶背离",
         )
 
 

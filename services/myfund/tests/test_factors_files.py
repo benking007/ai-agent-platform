@@ -29,12 +29,14 @@ from app.db import get_conn, init_db
 from app.factor_catalog import (
     CATALOG_SOURCES,
     COMBO_TECH_FACTOR_COUNT,
+    MARKET_AGG_FACTOR_COUNT,
     P0_FACTOR_COUNT,
     USAGE_PLAIN_PATH,
     diff_factor_catalogs,
     factor_file_fingerprint,
     file_content_sha256,
     is_combo_tech_factor,
+    is_market_agg_factor,
     load_factor_catalog,
     load_fin_data_factor_catalogs,
     validate_upstream_factor_keys,
@@ -64,13 +66,29 @@ class FactorCatalogTests(unittest.TestCase):
         self.assertEqual(len(silver_items), 1)
         self.assertEqual(
             len(items),
-            P0_FACTOR_COUNT + 29 + 36 + 24 + 6 + 1 + COMBO_TECH_FACTOR_COUNT,
+            P0_FACTOR_COUNT
+            + 29
+            + 36
+            + 24
+            + 6
+            + 1
+            + COMBO_TECH_FACTOR_COUNT
+            + MARKET_AGG_FACTOR_COUNT,
         )
         combo_items = [item for item in items if is_combo_tech_factor(item)]
+        market_items = [item for item in items if is_market_agg_factor(item)]
         self.assertEqual(len(combo_items), COMBO_TECH_FACTOR_COUNT)
+        self.assertEqual(len(market_items), MARKET_AGG_FACTOR_COUNT)
         self.assertTrue(all(item["tier"] == "P1" for item in combo_items))
         self.assertTrue(
             all(item["local_fallback"]["calc_type"] == "combo" for item in combo_items)
+        )
+        self.assertTrue(all(item.get("scope") == "market" for item in market_items))
+        self.assertTrue(
+            all(
+                item["local_fallback"]["calc_type"] == "market_agg"
+                for item in market_items
+            )
         )
         self.assertEqual(
             len([item for item in items if item["tier"] == "P0"]), P0_FACTOR_COUNT
@@ -103,7 +121,7 @@ class FactorCatalogTests(unittest.TestCase):
         )
         self.assertEqual(
             len([item for item in items if item["source"] == "tushare"]),
-            35 + COMBO_TECH_FACTOR_COUNT,
+            35 + COMBO_TECH_FACTOR_COUNT + MARKET_AGG_FACTOR_COUNT,
         )
         self.assertEqual(len([item for item in items if item["source"] == "local"]), 6)
         self.assertEqual(
@@ -270,7 +288,14 @@ class FactorsAdminApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(
             response.json()["count"],
-            P0_FACTOR_COUNT + 29 + 36 + 24 + 6 + 1 + COMBO_TECH_FACTOR_COUNT,
+            P0_FACTOR_COUNT
+            + 29
+            + 36
+            + 24
+            + 6
+            + 1
+            + COMBO_TECH_FACTOR_COUNT
+            + MARKET_AGG_FACTOR_COUNT,
         )
 
         risk = self.client.get(
@@ -290,7 +315,8 @@ class FactorsAdminApiTests(unittest.TestCase):
         )
         self.assertEqual(local.status_code, 200, local.text)
         self.assertEqual(
-            local.json()["count"], P0_FACTOR_COUNT + 6 + COMBO_TECH_FACTOR_COUNT
+            local.json()["count"],
+            P0_FACTOR_COUNT + 6 + COMBO_TECH_FACTOR_COUNT + MARKET_AGG_FACTOR_COUNT,
         )
 
         detail = self.client.get("/api/admin/factors/pegh5", headers=self.admin_headers)

@@ -18,8 +18,21 @@ from typing import Any
 from .combo_tech_factors import COMBO_TECH_FACTOR_KEYS, compute_combo_tech_values
 from .factor_catalog import (
     MAX_FACTORS_PER_INSIGHT,
-    is_combo_tech_factor,
+    is_local_overlay_factor,
     resolve_factor_requests,
+)
+from .market_agg_factors import (
+    BREADTH_KEYS,
+    BREADTH_LOOKBACK_DAYS,
+    DAILY_PATH,
+    INDEX_DAILY_PATH,
+    LIMIT_COUNT_KEYS,
+    LIMIT_LIST_PATH,
+    MARKET_AGG_FACTOR_KEYS,
+    MONEYFLOW_KEYS,
+    MONEYFLOW_MKT_PATH,
+    compute_market_agg_values,
+    extract_trade_dates,
 )
 from .factor_read_guide import attach_factor_read_guide
 
@@ -514,6 +527,84 @@ def interpret_signal(
             "粘合度可读",
             "均线粘合度=MA5/10/20/60 极差/均值；读数越小各均线越靠近，越大越发散。",
         )
+    if factor_key == "price_mom_div":
+        if current > 0:
+            return (
+                "价动量底背离",
+                "近窗价格创新低而 RSI/MACD 未创新低，读数为背离强度（越大越明显）。",
+            )
+        if current < 0:
+            return (
+                "价动量顶背离",
+                "近窗价格创新高而 RSI/MACD 未创新高，读数为背离强度（越负越明显）。",
+            )
+        return "价动量无背离", "近窗价格未创新高/新低，或振荡指标同步创新高/新低。"
+    if factor_key == "price_vol_div":
+        if current > 0:
+            return (
+                "量价底背离",
+                "近窗价格创新低而成交量/OBV/VR 未创新低，读数为背离强度（越大越明显）。",
+            )
+        if current < 0:
+            return (
+                "量价顶背离",
+                "近窗价格创新高而成交量/OBV/VR 未创新高，读数为背离强度（越负越明显）。",
+            )
+        return "量价无背离", "近窗价格未创新高/新低，或量能同步确认。"
+    if factor_key == "mkt_limit_up_cnt":
+        return "涨停家数可读", "当日收盘仍封住涨停的家数；家数越多短线情绪越热。"
+    if factor_key == "mkt_limit_down_cnt":
+        return "跌停家数可读", "当日收盘仍封住跌停的家数；家数越多短线情绪越冷。"
+    if factor_key == "mkt_limit_height":
+        return "连板高度可读", "当日涨停样本中连续涨停天数的最大值；越高越拥挤。"
+    if factor_key == "mkt_limit_board_cnt":
+        return "连板家数可读", "连续涨停天数≥2 的家数；家数越多接力越集中。"
+    if factor_key == "mkt_limit_break_rate":
+        return (
+            "炸板率可读",
+            "炸板家数/(涨停+炸板)；越高表示触及涨停后未封住的占比越大、板质量越差。",
+        )
+    if factor_key == "mkt_limit_seal_rate":
+        return (
+            "封板率可读",
+            "涨停家数/(涨停+炸板)；越高表示触及涨停后仍封住的占比越大。",
+        )
+    if factor_key == "mkt_adv_cnt":
+        return "上涨家数可读", "全市场日线 pct_chg>0 且成交量>0 的家数；越大面越宽。"
+    if factor_key == "mkt_dec_cnt":
+        return "下跌家数可读", "全市场日线 pct_chg<0 且成交量>0 的家数；越大面越弱。"
+    if factor_key == "mkt_flat_cnt":
+        return "平盘家数可读", "全市场日线 pct_chg=0 且成交量>0 的家数。"
+    if factor_key == "mkt_adl":
+        if current > 0:
+            return (
+                "腾落线偏正",
+                "窗口内累计(上涨-下跌)家数差为正，市场宽度相对改善；水位随窗口起点变化。",
+            )
+        if current < 0:
+            return (
+                "腾落线偏负",
+                "窗口内累计(上涨-下跌)家数差为负，市场宽度相对转弱；水位随窗口起点变化。",
+            )
+        return "腾落线持平", "窗口内累计涨跌家数差接近零。"
+    if factor_key == "mkt_mf_lg_net":
+        if current > 0:
+            return "大单净流入", "东财大盘资金流超大单+大单净额为正（单位：元）。"
+        if current < 0:
+            return "大单净流出", "东财大盘资金流超大单+大单净额为负（单位：元）。"
+        return "大单净额持平", "东财大盘资金流超大单+大单净额接近零。"
+    if factor_key == "mkt_mf_md_net":
+        if current > 0:
+            return "中单净流入", "东财大盘资金流中单净额为正（单位：元）。"
+        if current < 0:
+            return "中单净流出", "东财大盘资金流中单净额为负（单位：元）。"
+        return "中单净额持平", "东财大盘资金流中单净额接近零。"
+    if factor_key == "mkt_mf_sm_net":
+        if current > 0:
+            return "小单净流入", "东财大盘资金流小单净额为正（单位：元）。"
+        if current < 0:
+            return "小单净流出", "东财大盘资金流小单净额为负（单位：元）。"
+        return "小单净额持平", "东财大盘资金流小单净额接近零。"
     return (
         "未配置解释",
         f"仅提供数值，未配置解释规则（{factor_key}）。",
@@ -625,12 +716,75 @@ def _local_result(
     }
 
 
+def _lookback_start(trade_date: str, calendar_days: int = 40) -> str:
+    compact = _compact_date(trade_date)
+    try:
+        start = datetime.strptime(compact, "%Y%m%d") - timedelta(days=calendar_days)
+    except ValueError:
+        return compact
+    return start.strftime("%Y%m%d")
+
+
+async def _market_agg_fallback(
+    factor_key: str, trade_date: str, cache: _RequestCache
+) -> list[tuple[str, float]]:
+    index_payload = await cache.get(
+        INDEX_DAILY_PATH, {"ts_code": "000001.SH", "limit": 20}
+    )
+    trading_dates = [
+        date_value
+        for date_value in extract_trade_dates(index_payload)
+        if date_value <= trade_date
+    ]
+    if factor_key in LIMIT_COUNT_KEYS:
+        limit_payload = await cache.get(
+            LIMIT_LIST_PATH,
+            {
+                "start_date": _lookback_start(trade_date),
+                "end_date": trade_date,
+                "limit": 5000,
+            },
+        )
+        return compute_market_agg_values(
+            factor_key,
+            limit_payload=limit_payload,
+            trading_dates=trading_dates,
+        )
+    if factor_key in BREADTH_KEYS:
+        lookback = (
+            trading_dates[-BREADTH_LOOKBACK_DAYS:]
+            if factor_key == "mkt_adl"
+            else trading_dates[-1:]
+        )
+        daily_payloads = [
+            await cache.get(DAILY_PATH, {"trade_date": date_value, "limit": 6000})
+            for date_value in lookback
+        ]
+        return compute_market_agg_values(factor_key, daily_payloads=daily_payloads)
+    if factor_key in MONEYFLOW_KEYS:
+        moneyflow_payload = await cache.get(
+            MONEYFLOW_MKT_PATH,
+            {
+                "start_date": _lookback_start(trade_date),
+                "end_date": trade_date,
+                "limit": 40,
+            },
+        )
+        return compute_market_agg_values(
+            factor_key, moneyflow_payload=moneyflow_payload
+        )
+    return []
+
+
 async def _local_fallback(
     item: dict[str, Any], ts_code: str, trade_date: str, cache: _RequestCache
 ) -> dict[str, Any]:
     factor_key = str(item["factor_key"])
     fallback = dict(item.get("local_fallback") or {})
     note = str(fallback.get("note") or "本地兜底口径未声明")
+    if factor_key in MARKET_AGG_FACTOR_KEYS:
+        values = await _market_agg_fallback(factor_key, trade_date, cache)
+        return _local_result(values, note, flags=[] if values else ["DATA_GAP"])
     if factor_key in {"earnings_to_price", "avg_turnover_21d"}:
         limit = 40 if factor_key == "avg_turnover_21d" else 12
         payload = await cache.get(
@@ -915,15 +1069,15 @@ async def _build_one(
     threshold_overrides: Mapping[str, Mapping[str, float]] | None,
 ) -> dict[str, Any]:
     declared_source = str(item.get("source") or "").casefold()
-    combo = is_combo_tech_factor(item)
-    if combo:
+    overlay = is_local_overlay_factor(item)
+    if overlay:
         primary, primary_error = None, ""
     else:
         primary, primary_error = await _primary_factor(
             item, ts_code, trade_date, fetcher
         )
     degraded = False
-    if combo:
+    if overlay:
         try:
             evidence = await _local_fallback(item, ts_code, trade_date, local_cache)
         except Exception as exc:  # noqa: BLE001 - stable per-factor failure
@@ -937,14 +1091,21 @@ async def _build_one(
             }
         source = "local" if evidence.get("current") is not None else "unavailable"
         source_status = "primary" if source == "local" else "gap"
+        market_scope = str(item.get("scope") or "").casefold() == "market"
         evidence.update(
             {
                 "pct_rank_market": None,
                 "pct_rank_market_note": (
-                    "组合技术因子由本地自算，不支持横截面分位；仅展示原始值"
+                    "市场级因子由本地聚合，与个股代码无关，不支持横截面分位；仅展示全市场原始值"
+                    if market_scope
+                    else "组合技术因子由本地自算，不支持横截面分位；仅展示原始值"
                 ),
                 "pct_rank_industry": None,
-                "pct_rank_industry_note": "组合技术因子未计算行业分位；仅展示原始值",
+                "pct_rank_industry_note": (
+                    "市场级因子无行业分位；仅展示全市场原始值"
+                    if market_scope
+                    else "组合技术因子未计算行业分位；仅展示原始值"
+                ),
             }
         )
     elif primary is not None:
@@ -1035,6 +1196,7 @@ async def _build_one(
         "date_note": date_note or None,
         "note": evidence.get("note"),
         "flags": list(evidence.get("flags") or []),
+        "scope": str(item.get("scope") or "stock"),
     }
     if evidence.get("market_sample_size") is not None:
         result["market_sample_size"] = evidence["market_sample_size"]

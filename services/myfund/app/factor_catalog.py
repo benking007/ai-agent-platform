@@ -32,7 +32,8 @@ MARKET_CATALOG_SOURCES = (GOLD_CATALOG_SOURCE, SILVER_CATALOG_SOURCE)
 GOLD_FACTORS_PATH = "/api/v1/composite/gold-factors"
 SILVER_FACTORS_PATH = "/api/v1/composite/silver-factors"
 P0_FACTOR_COUNT = 12
-COMBO_TECH_FACTOR_COUNT = 8
+COMBO_TECH_FACTOR_COUNT = 10
+MARKET_AGG_FACTOR_COUNT = 13
 MAX_FACTORS_PER_INSIGHT = 6
 _REQUIRED_FIELDS = {
     "display_name",
@@ -216,6 +217,19 @@ def is_combo_tech_factor(item: Mapping[str, Any] | None) -> bool:
     return str(fallback.get("calc_type") or "").casefold() == "combo"
 
 
+def is_market_agg_factor(item: Mapping[str, Any] | None) -> bool:
+    """True for whole-market aggregates served locally (scope=market)."""
+
+    fallback = (item or {}).get("local_fallback") or {}
+    return str(fallback.get("calc_type") or "").casefold() == "market_agg"
+
+
+def is_local_overlay_factor(item: Mapping[str, Any] | None) -> bool:
+    """Combo tech or market aggregates — not expected in fin-data factor/value."""
+
+    return is_combo_tech_factor(item) or is_market_agg_factor(item)
+
+
 def _load_json_object_list(path: Path) -> list[dict[str, Any]]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, list):
@@ -265,7 +279,7 @@ def validate_upstream_factor_keys(
         str(item["factor_key"])
         for item in (catalog or load_factor_catalog())
         if item.get("enabled")
-        and not is_combo_tech_factor(item)
+        and not is_local_overlay_factor(item)
         and str(item.get("source") or "").casefold() in wanted_sources
         and str(item["factor_key"]).casefold() not in available
     ]
@@ -358,7 +372,7 @@ def diff_factor_catalogs(
                             "fin_data_source": elsewhere[0],
                         }
                     )
-                elif local_item.get("enabled") and not is_combo_tech_factor(local_item):
+                elif local_item.get("enabled") and not is_local_overlay_factor(local_item):
                     missing_enabled.append(
                         {
                             "factor_key": str(local_item["factor_key"]),

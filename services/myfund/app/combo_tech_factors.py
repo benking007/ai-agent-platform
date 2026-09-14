@@ -21,6 +21,8 @@ COMBO_TECH_FACTOR_KEYS = frozenset(
         "dist_to_252d_low",
         "vol_compress_21_252",
         "ma_tightness",
+        "price_mom_div",
+        "price_vol_div",
     }
 )
 BB_SMA_WINDOW = 20
@@ -28,6 +30,7 @@ BB_STD_MULT = 2.0
 VOL_SHORT_WINDOW = 21
 VOL_LONG_WINDOW = 252
 HIGH_LOW_WINDOW = 252
+DIV_WINDOW = 20
 
 
 def _finite(value: Any) -> float | None:
@@ -98,6 +101,13 @@ def extract_pro_bars(payload: Any) -> list[dict[str, Any]]:
             "boll_lower": _first_finite(
                 raw, "boll_lower_qfq", "pro_boll_lower", "boll_lower"
             ),
+            "vol": _first_finite(raw, "vol", "volume"),
+            "obv": _first_finite(raw, "obv_qfq", "pro_obv", "obv"),
+            "vr": _first_finite(raw, "vr_qfq", "pro_vr", "vr"),
+            "rsi": _first_finite(
+                raw, "rsi_qfq_12", "pro_rsi_12", "rsi_12", "rsi"
+            ),
+            "macd": _first_finite(raw, "macd_qfq", "pro_macd", "macd"),
         }
     return [bars[key] for key in sorted(bars)]
 
@@ -353,6 +363,98 @@ def compute_ma_tightness(bars: list[dict[str, Any]]) -> list[tuple[str, float]]:
     return out
 
 
+def _window_rank(values: list[float], current: float) -> float | None:
+    if not values:
+        return None
+    low = min(values)
+    high = max(values)
+    if high == low:
+        return None
+    return (current - low) / (high - low)
+
+
+def _divergence_points(
+    bars: list[dict[str, Any]], *fields: str, require_positive_vol: bool = False
+) -> list[tuple[str, float, tuple[float | None, ...]]]:
+    points: list[tuple[str, float, tuple[float | None, ...]]] = []
+    for bar in bars:
+        close = _finite(bar.get("close"))
+        if close is None or close <= 0:
+            continue
+        if require_positive_vol:
+            volume = _finite(bar.get("vol"))
+            if volume is None or volume <= 0:
+                continue
+        osc = tuple(_finite(bar.get(field)) for field in fields)
+        if all(item is None for item in osc):
+            continue
+        points.append((str(bar["trade_date"]), close, osc))
+    return points
+
+
+def _signed_divergence(
+    points: list[tuple[str, float, tuple[float | None, ...]]], window: int
+) -> list[tuple[str, float]]:
+    """Price at N-day extreme vs oscillator location in the same window.
+
+    + = price at window low while oscillators are away from their lows (底背离).
+    - = price at window high while oscillators are away from their highs (顶背离).
+    0 = computed and no divergence. Insufficient window / flat oscillator → omit.
+    """
+
+    out: list[tuple[str, float]] = []
+    for end in range(window, len(points) + 1):
+        sample = points[end - window : end]
+        date_value, close, _osc = sample[-1]
+        closes = [item[1] for item in sample]
+        window_low = min(closes)
+        window_high = max(closes)
+        if window_low == window_high:
+            continue
+        ranks: list[float] = []
+        osc_count = len(sample[0][2])
+        for index in range(osc_count):
+            series = [item[2][index] for item in sample]
+            if any(value is None for value in series):
+                continue
+            numbers = [float(value) for value in series]
+            rank = _window_rank(numbers, numbers[-1])
+            if rank is not None:
+                ranks.append(rank)
+        if not ranks:
+            continue
+        mean_rank = statistics.fmean(ranks)
+        at_low = close == window_low
+        at_high = close == window_high
+        if at_low and not at_high:
+            out.append((date_value, mean_rank))
+        elif at_high and not at_low:
+            out.append((date_value, -(1.0 - mean_rank)))
+        else:
+            out.append((date_value, 0.0))
+    return out
+
+
+def compute_price_mom_div(bars: list[dict[str, Any]]) -> list[tuple[str, float]]:
+    """Price vs RSI-12 / MACD histogram regular divergence over ``DIV_WINDOW``."""
+
+    return _signed_divergence(
+        _divergence_points(bars, "rsi", "macd"), DIV_WINDOW
+    )
+
+
+def compute_price_vol_div(bars: list[dict[str, Any]]) -> list[tuple[str, float]]:
+    """Price vs volume / OBV (VR as extra energy) over ``DIV_WINDOW``.
+
+    Halt days (vol missing or <=0) are dropped, not filled.
+    """
+
+    return _signed_divergence(
+        _divergence_points(bars, "vol", "obv", "vr", require_positive_vol=True),
+        DIV_WINDOW,
+    )
+
+
 def compute_combo_tech_values(
     factor_key: str, payload: Any
 ) -> list[tuple[str, float]]:
@@ -376,6 +478,10 @@ def compute_combo_tech_values(
         return compute_vol_compress_21_252(bars)
     if key == "ma_tightness":
         return compute_ma_tightness(bars)
+    if key == "price_mom_div":
+        return compute_price_mom_div(bars)
+    if key == "price_vol_div":
+        return compute_price_vol_div(bars)
     return []
 
 
@@ -395,6 +501,8 @@ __all__ = [
     "compute_ma_align",
     "compute_ma_tightness",
     "compute_macd_golden_cross_days",
+    "compute_price_mom_div",
+    "compute_price_vol_div",
     "compute_vol_compress_21_252",
     "extract_pro_bars",
 ]
