@@ -173,7 +173,6 @@ def render_workflow_report(objective, contract, *, context, backend, settings, t
             "input_tokens": settings.workflow_input_tokens - usage["input_tokens"],
             "output_tokens": settings.workflow_output_tokens - usage["output_tokens"],
         }
-        context["_regular_token_budget"] = remaining
         trace.record_event({"kind": "workflow_stage", "stage": stage})
         try:
             if min(remaining.values()) <= 0:

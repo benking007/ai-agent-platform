@@ -185,7 +185,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
                             if k not in {"context", "on_event"}
                         }
                     ),
-                    dict(kwargs["context"]["_regular_token_budget"]),
+                    dict(kwargs["context"]),
                 )
             )
             content = (
@@ -252,12 +252,11 @@ class WorkflowIntegrationTests(unittest.TestCase):
     def test_markdown_completed_with_legacy_structured_contract(self):
         self.assert_completed(self.create(), "markdown")
         self.assertEqual(self.calls[0][0], "分析当日市场并给出结论")
-        self.assertEqual(
-            self.calls[0][2], {"input_tokens": 300_000, "output_tokens": 20_000}
-        )
-        self.assertEqual(
-            self.calls[1][2], {"input_tokens": 299_900, "output_tokens": 19_950}
-        )
+        for _, _, context in self.calls:
+            self.assertNotIn("_regular_token_budget", context)
+            self.assertIn("_hard_deadline_monotonic", context)
+        self.assertEqual(self.calls[0][1]["max_tokens"], 20_000)
+        self.assertEqual(self.calls[1][1]["max_tokens"], 19_950)
         self.assertEqual(self.calls[1][1]["tools_allowlist"], [])
         self.assertIn("Humanizer-zh", self.calls[1][1]["system_extra"])
         self.assertNotIn("dispatch_subagent", self.calls[0][1]["tools_allowlist"])
@@ -334,14 +333,23 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_budget_exhaustion_never_starts_another_full_allowance(self):
         self.agent.side_effect = None
-        self.agent.return_value = AgentResult(
-            answer="# 市场结论\n市场温和上涨。",
-            finish_reason="stop",
-            usage={"input_tokens": 100, "output_tokens": 20_000},
-        )
-        result = run_automation_task(self.create()["id"], "manual")
-        self.assertEqual(result["status"], "partial", result)
-        self.assertEqual(self.agent.call_count, 1)
+        for usage in (
+            {"input_tokens": 300_000, "output_tokens": 50},
+            {"input_tokens": 100, "output_tokens": 20_000},
+        ):
+            with self.subTest(usage=usage):
+                self.agent.reset_mock()
+                self.agent.return_value = AgentResult(
+                    answer="# 市场结论\n市场温和上涨。",
+                    finish_reason="stop",
+                    usage=usage,
+                )
+                result = run_automation_task(self.create()["id"], "manual")
+                self.assertEqual(result["status"], "partial", result)
+                self.assertEqual(
+                    result["warning"], "成稿编辑未完成：工作流独立预算已耗尽"
+                )
+                self.assertEqual(self.agent.call_count, 1)
 
     def test_missing_output_run_is_failed(self):
         value = graph()
@@ -362,9 +370,10 @@ class WorkflowIntegrationTests(unittest.TestCase):
             },
         ):
             self.assert_completed(self.create(), "markdown")
-        self.assertEqual(
-            self.calls[0][2], {"input_tokens": 6000, "output_tokens": 2000}
-        )
+        self.assertNotIn("_regular_token_budget", self.calls[0][2])
+        self.assertNotIn("_regular_token_budget", self.calls[1][2])
+        self.assertEqual(self.calls[0][1]["max_tokens"], 2000)
+        self.assertEqual(self.calls[1][1]["max_tokens"], 1950)
         self.assertEqual(self.calls[0][1]["max_iter"], 8)
 
     def test_one_off_completion_uses_existing_storage_status(self):
@@ -390,6 +399,71 @@ class WorkflowIntegrationTests(unittest.TestCase):
         run_automation_task(response.json()["id"], "manual")
         self.old.assert_called_once()
         self.agent.assert_not_called()
+
+    def test_writer_round_eight_with_large_tool_context_completes(self):
+        from app.agent_runtime import _request_input_bound, run_agent_sync
+
+        self.agent.side_effect = run_agent_sync
+        self.patch("app.agent_runtime.register_user_data_mcp", return_value=None)
+        self.patch("app.agent_runtime.register_ifund_mcp", return_value=None)
+        self.patch("app.points.get_balance", return_value=1000)
+        # Keep the large fixture inline so round eight exercises the request gate.
+        self.patch("app.agent_runtime.COMPRESS_CHAR_LIMIT", new=1_000_000)
+        self.patch("app.agent_runtime.CONTEXT_INPUT_LIMIT", new=1_000_000)
+        handler = self.patch(
+            "app.agent_runtime._run_handler", return_value=("行情数据。" * 1000, None)
+        )
+        writer_bounds = []
+
+        async def completion(backend, messages, **kwargs):
+            if kwargs.get("tools"):
+                writer_bounds.append(_request_input_bound(messages, kwargs["tools"]))
+                round_no = len(writer_bounds)
+                if round_no < 8:
+                    return {
+                        "content": "",
+                        "usage": {"input_tokens": 100, "output_tokens": 50},
+                        "finish_reason": "tool_calls",
+                        "tool_calls": [
+                            {
+                                "id": f"read_{round_no}_{index}",
+                                "type": "function",
+                                "function": {
+                                    "name": "read_run_file",
+                                    "arguments": json.dumps(
+                                        {
+                                            "path": f"inputs/market_{round_no}_{index}.txt"
+                                        }
+                                    ),
+                                },
+                            }
+                            for index in range(4 if round_no == 1 else 3)
+                        ],
+                    }
+                self.assertEqual(round_no, 8)
+                tool_messages = [m for m in messages if m.get("role") == "tool"]
+                self.assertEqual(len(tool_messages), 22)
+                self.assertGreater(
+                    sum(len(m["content"].encode("utf-8")) for m in tool_messages),
+                    300_000,
+                )
+            return {
+                "content": "# 市场结论\n市场温和上涨，仍需关注波动。",
+                "usage": {"input_tokens": 100, "output_tokens": 50},
+                "finish_reason": "stop",
+                "tool_calls": None,
+            }
+
+        transport = self.patch(
+            "app.agent_runtime.chat_completion", side_effect=completion
+        )
+        self.assert_completed(self.create(), "markdown")
+        self.assertEqual(len(writer_bounds), 8)
+        self.assertGreater(writer_bounds[-1], WorkflowConfig().workflow_input_tokens)
+        self.assertEqual(handler.call_count, 22)
+        self.assertEqual(transport.call_count, 9)  # Eight writer rounds + humanizer.
+        for call in self.agent.call_args_list:
+            self.assertNotIn("_regular_token_budget", call.kwargs["context"])
 
     def test_real_runtime_loop_with_mock_llm_renders_both_formats(self):
         from app.agent_runtime import run_agent_sync
