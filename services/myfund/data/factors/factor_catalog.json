@@ -4154,12 +4154,13 @@
       "死叉"
     ],
     "description": "用 pro_macd_dif 与 pro_macd_dea 组合：DIF 上穿 DEA 后记正天数，下穿后记负天数；未见交叉或原料不足返回缺失，不用 0 冒充。",
-    "source": "tushare",
+    "source": "local",
     "fallback_source": "local",
     "sources": [
       "tushare",
       "local"
     ],
+    "pct_supported": true,
     "factor_type": "Technical",
     "category": "技术",
     "subcategory": "震荡指标",
@@ -4172,11 +4173,11 @@
       "金叉天数",
       "MACD金叉强度"
     ],
-    "as_of_note": "由 pro_macd_dif / pro_macd_dea 本地组合，日更、非实时；无横截面分位",
+    "as_of_note": "由 fin-data 计算提供（本地兼底），日更、非实时；支持横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "combo",
-      "note": "factor-pro 的 macd_dif_qfq / macd_dea_qfq；无交叉观测则缺失。不支持横截面分位。"
+      "note": "由 fin-data 计算提供（本地兼底）。优先 /factor/value（含横截面分位）；fin-data 报错/超时/无权限时用 factor-pro 的 macd_dif_qfq / macd_dea_qfq；无交叉观测则缺失。"
     },
     "display_name_en": "#MACD Golden Cross Strength",
     "description_en": "Combo of pro_macd_dif and pro_macd_dea: positive day-count after DIF crosses above DEA, negative after a cross below. No cross or missing inputs stay missing — never fake a 0.",
@@ -4237,12 +4238,13 @@
       "252日高点"
     ],
     "description": "用前复权最高价与收盘组合：(近252日高点-收盘)/近252日高点；越大离前高越远。样本不足或高低价缺失返回缺失。",
-    "source": "tushare",
+    "source": "local",
     "fallback_source": "local",
     "sources": [
       "tushare",
       "local"
     ],
+    "pct_supported": true,
     "factor_type": "Momentum",
     "category": "动量",
     "subcategory": "价格位置",
@@ -4255,11 +4257,11 @@
       "距252日高点",
       "距年高"
     ],
-    "as_of_note": "由 factor-pro 前复权高低收本地组合，日更、非实时；无横截面分位",
+    "as_of_note": "由 fin-data 计算提供（本地兼底），日更、非实时；支持横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "combo",
-      "note": "high_qfq 滚动 252 日最高与 close_qfq；不用不复权价，缺高点不拿收盘顶替。不支持横截面分位。"
+      "note": "由 fin-data 计算提供（本地兼底）。优先 /factor/value（含横截面分位）；fin-data 报错/超时/无权限时用 factor-pro 的 high_qfq 滚动 252 日最高与 close_qfq；不用不复权价，缺高点不拿收盘顶替。"
     },
     "display_name_en": "#Distance to 252-Day High",
     "description_en": "Combo of forward-adjusted high and close: (252-day high − close) / 252-day high. Larger means farther from the peak. Short samples or missing high/low stay missing.",
@@ -4278,12 +4280,13 @@
       "252日低点"
     ],
     "description": "用前复权最低价与收盘组合：(收盘-近252日低点)/近252日低点；越大离前低越远。样本不足或高低价缺失返回缺失。",
-    "source": "tushare",
+    "source": "local",
     "fallback_source": "local",
     "sources": [
       "tushare",
       "local"
     ],
+    "pct_supported": true,
     "factor_type": "Momentum",
     "category": "动量",
     "subcategory": "价格位置",
@@ -4296,11 +4299,11 @@
       "距252日低点",
       "距年低"
     ],
-    "as_of_note": "由 factor-pro 前复权高低收本地组合，日更、非实时；无横截面分位",
+    "as_of_note": "由 fin-data 计算提供（本地兼底），日更、非实时；支持横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "combo",
-      "note": "low_qfq 滚动 252 日最低与 close_qfq；不用不复权价，缺低点不拿收盘顶替。不支持横截面分位。"
+      "note": "由 fin-data 计算提供（本地兼底）。优先 /factor/value（含横截面分位）；fin-data 报错/超时/无权限时用 factor-pro 的 low_qfq 滚动 252 日最低与 close_qfq；不用不复权价，缺低点不拿收盘顶替。"
     },
     "display_name_en": "#Distance to 252-Day Low",
     "description_en": "Combo of forward-adjusted low and close: (close − 252-day low) / 252-day low. Larger means farther from the trough. Short samples or missing high/low stay missing.",
@@ -4319,12 +4322,13 @@
       "波动比"
     ],
     "description": "用前复权收益波动组合：21 日标准差 / 252 日标准差；小于 1 偏收缩，大于 1 偏扩张。长期波动为 0 或样本不足返回缺失。",
-    "source": "tushare",
+    "source": "local",
     "fallback_source": "local",
     "sources": [
       "tushare",
       "local"
     ],
+    "pct_supported": true,
     "factor_type": "Risk",
     "category": "风险",
     "subcategory": "风险收益",
@@ -4337,11 +4341,11 @@
       "波动收缩",
       "vol compress"
     ],
-    "as_of_note": "由 close_qfq 本地组合 return_std_21d/return_std_252d，日更、非实时；无横截面分位",
+    "as_of_note": "由 fin-data 计算提供（本地兼底），日更、非实时；支持横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "combo",
-      "note": "与目录 return_std_21d 相同的前复权日收益标准差，再除 252 日标准差；停牌日不计，缺样本或分母非正则缺失。不支持横截面分位。"
+      "note": "由 fin-data 计算提供（本地兼底）。优先 /factor/value（含横截面分位）；fin-data 报错/超时/无权限时用与目录 return_std_21d 相同的前复权日收益标准差，再除 252 日标准差；停牌日不计，缺样本或分母非正则缺失。"
     },
     "display_name_en": "#Volatility Contraction",
     "description_en": "Combo of forward-adjusted return vol: 21-day std / 252-day std. Below 1 leans contraction, above 1 leans expansion. Zero long-vol or short samples stay missing.",
@@ -4402,12 +4406,13 @@
       "顶背离"
     ],
     "description": "用前复权收盘与 RSI-12 / MACD 柱组合：近 20 日价格创新低而振荡指标未创新低记正强度，价格创新高而振荡指标未创新高记负强度；无背离为 0，窗口不足或振荡指标缺失返回缺失。",
-    "source": "tushare",
+    "source": "local",
     "fallback_source": "local",
     "sources": [
       "tushare",
       "local"
     ],
+    "pct_supported": true,
     "factor_type": "Technical",
     "category": "技术",
     "subcategory": "量价",
@@ -4420,11 +4425,11 @@
       "价动量背离",
       "RSI背离"
     ],
-    "as_of_note": "由 factor-pro 的 close_qfq / rsi_qfq_12 / macd_qfq 本地组合，日更、非实时；无横截面分位",
+    "as_of_note": "由 fin-data 计算提供（本地兼底），日更、非实时；支持横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "combo",
-      "note": "factor-pro 的 close_qfq 与 rsi_qfq_12 / macd_qfq；停牌日不填充。强度为窗内振荡指标位置，不写死阈值。不支持横截面分位。"
+      "note": "由 fin-data 计算提供（本地兼底）。优先 /factor/value（含横截面分位）；fin-data 报错/超时/无权限时用 factor-pro 的 close_qfq 与 rsi_qfq_12 / macd_qfq；停牌日不填充。强度为窗内振荡指标位置，不写死阈值。"
     },
     "display_name_en": "#Price-Momentum Divergence",
     "description_en": "Combo of forward-adjusted close with RSI-12 / MACD histogram: positive strength when price makes a 20-day low but the oscillator does not (bullish divergence); negative when price makes a high but the oscillator does not (bearish divergence). No divergence is 0; short windows or missing oscillators stay missing.",
@@ -4443,12 +4448,13 @@
       "OBV背离"
     ],
     "description": "用前复权收盘与成交量 / OBV / VR 组合：近 20 日价格创新高而量能未创新高记负强度，价格创新低而量能未创新低记正强度；无背离为 0，停牌或量能缺失返回缺失。",
-    "source": "tushare",
+    "source": "local",
     "fallback_source": "local",
     "sources": [
       "tushare",
       "local"
     ],
+    "pct_supported": true,
     "factor_type": "Technical",
     "category": "技术",
     "subcategory": "量价",
@@ -4461,11 +4467,11 @@
       "量价背离",
       "成交量背离"
     ],
-    "as_of_note": "由 factor-pro 的 close_qfq / vol / obv_qfq / vr_qfq 本地组合，日更、非实时；无横截面分位",
+    "as_of_note": "由 fin-data 计算提供（本地兼底），日更、非实时；支持横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "combo",
-      "note": "factor-pro 的 vol / obv_qfq / vr_qfq；vol<=0 视为停牌并剔除，不填充。不支持横截面分位。"
+      "note": "由 fin-data 计算提供（本地兼底）。优先 /factor/value（含横截面分位）；fin-data 报错/超时/无权限时用 factor-pro 的 vol / obv_qfq / vr_qfq；vol<=0 视为停牌并剔除，不填充。"
     },
     "display_name_en": "#Price-Volume Divergence",
     "description_en": "Combo of forward-adjusted close with volume / OBV / VR: negative strength when price makes a 20-day high but volume does not; positive when price makes a low but volume does not. No divergence is 0; halted or missing volume stays missing.",

@@ -44,6 +44,8 @@ from app.factor_catalog import (
     load_factor_catalog,
     resolve_factor_requests,
 )
+from fastapi import HTTPException
+
 from app.factor_insight import build_factor_insight, interpret_signal
 
 
@@ -487,45 +489,59 @@ class ComboMathTests(unittest.TestCase):
 
 
 class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
-    async def test_insight_reads_unsunk_combo_from_factor_pro_without_factor_value(self):
-        closes = [120.0 + index * 0.4 for index in range(280)]
-        rows = _price_rows(closes)
-        rows[40]["macd_dif_qfq"] = -0.5
-        rows[40]["macd_dea_qfq"] = 0.0
-        for later in rows[41:]:
-            later["macd_dif_qfq"] = 0.8
-            later["macd_dea_qfq"] = 0.1
-        factor_value_calls = 0
+    async def test_insight_window_combo_uses_fin_data_percentile(self):
+        factor_pro_calls = 0
+        expected = {
+            "dist_to_252d_high": 0.167513,
+            "dist_to_252d_low": 0.107862,
+            "vol_compress_21_252": 0.932467,
+            "price_mom_div": 0.0,
+            "price_vol_div": 0.0,
+            "macd_golden_cross_days": -21.0,
+        }
 
         async def fetch(path, params):
-            nonlocal factor_value_calls
-            if path == "/api/v1/tushare/factor/value":
-                factor_value_calls += 1
-                raise AssertionError("unsunk combo factors must not hit factor/value")
+            nonlocal factor_pro_calls
             if path.endswith("/quote/factor-pro"):
-                self.assertEqual(params.get("limit"), 320)
-                return {"items": rows}
-            raise AssertionError((path, params))
+                factor_pro_calls += 1
+                raise AssertionError("fin-data hit must not fall back to factor-pro")
+            if path != "/api/v1/tushare/factor/value":
+                raise AssertionError((path, params))
+            factor = params["factor_name"]
+            self.assertIn(factor, expected)
+            row = {
+                "factor_name": factor,
+                "ts_code": "600519.SH",
+                "trade_date": "20260911",
+                "factor_value": expected[factor],
+            }
+            if params.get("with_pct"):
+                row["pct_rank"] = 0.55
+            return {
+                "as_of": "20260911",
+                "count": 3000 if params.get("with_pct") else 1,
+                "items": [row],
+            }
 
         result = await build_factor_insight(
             "600519.SH",
-            ["macd_golden_cross_days", "vol_compress_21_252", "dist_to_252d_high"],
+            list(expected),
             fetcher=fetch,
-            trade_date="20260904",
+            trade_date="20260911",
         )
-        self.assertEqual(factor_value_calls, 0)
+        self.assertEqual(factor_pro_calls, 0)
         self.assertEqual(result["gaps"], [])
         by_key = {item["factor_key"]: item for item in result["insights"]}
-        self.assertGreater(by_key["macd_golden_cross_days"]["current"], 0)
-        self.assertEqual(by_key["macd_golden_cross_days"]["source"], "local")
-        self.assertFalse(by_key["macd_golden_cross_days"]["degraded"])
-        self.assertIsNone(by_key["macd_golden_cross_days"]["pct_rank_market"])
-        self.assertIn(
-            "不支持横截面分位",
-            by_key["macd_golden_cross_days"]["pct_rank_market_note"],
-        )
-        self.assertGreater(by_key["vol_compress_21_252"]["current"], 0)
-        self.assertIsNotNone(by_key["dist_to_252d_high"]["current"])
+        for key, value in expected.items():
+            self.assertEqual(by_key[key]["current"], value, msg=key)
+            self.assertEqual(by_key[key]["source"], "tushare", msg=key)
+            self.assertFalse(by_key[key]["degraded"], msg=key)
+            self.assertEqual(by_key[key]["pct_rank_market"], 0.55, msg=key)
+            self.assertNotIn(
+                "不支持横截面分位",
+                str(by_key[key].get("pct_rank_market_note") or ""),
+            )
+        self.assertEqual(by_key["macd_golden_cross_days"]["current"], -21.0)
 
     async def test_insight_sunk_combo_uses_fin_data_percentile(self):
         factor_pro_calls = 0
@@ -605,8 +621,62 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(by_key["bb_width"]["current"])
         self.assertTrue(by_key["bb_width"]["degraded"])
 
+    async def test_insight_window_combo_falls_back_on_unavailable(self):
+        closes = [120.0 + index * 0.4 for index in range(280)]
+        rows = _price_rows(closes)
+        rows[40]["macd_dif_qfq"] = -0.5
+        rows[40]["macd_dea_qfq"] = 0.0
+        for later in rows[41:]:
+            later["macd_dif_qfq"] = 0.8
+            later["macd_dea_qfq"] = 0.1
+
+        async def fetch(path, params):
+            if path == "/api/v1/tushare/factor/value":
+                raise HTTPException(
+                    status_code=503,
+                    detail={
+                        "error": "window_factor_unavailable",
+                        "error_code": "window_factor_unavailable",
+                        "message": "该交易日窗口因子未预热",
+                        "upstream_status": 503,
+                    },
+                )
+            if path.endswith("/quote/factor-pro"):
+                return {"items": rows}
+            raise AssertionError((path, params))
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["dist_to_252d_high", "macd_golden_cross_days"],
+            fetcher=fetch,
+            trade_date="20260910",
+        )
+        self.assertEqual(result["gaps"], [])
+        by_key = {item["factor_key"]: item for item in result["insights"]}
+        self.assertIsNotNone(by_key["dist_to_252d_high"]["current"])
+        self.assertEqual(by_key["dist_to_252d_high"]["source"], "local")
+        self.assertTrue(by_key["dist_to_252d_high"]["degraded"])
+        self.assertIsNone(by_key["dist_to_252d_high"]["pct_rank_market"])
+        self.assertIn(
+            "本地兜底未计算横截面分位",
+            by_key["dist_to_252d_high"]["pct_rank_market_note"],
+        )
+        self.assertNotIn(
+            "不支持横截面分位",
+            by_key["dist_to_252d_high"]["pct_rank_market_note"],
+        )
+        self.assertIn(
+            "window_factor_unavailable",
+            by_key["dist_to_252d_high"]["fallback"]["reason"],
+        )
+        self.assertGreater(by_key["macd_golden_cross_days"]["current"], 0)
+        self.assertTrue(by_key["macd_golden_cross_days"]["degraded"])
+        self.assertIsNone(by_key["macd_golden_cross_days"]["pct_rank_market"])
+
     async def test_insight_gap_is_missing_not_zero(self):
         async def fetch(path, _params):
+            if path == "/api/v1/tushare/factor/value":
+                return {"items": []}
             if path.endswith("/quote/factor-pro"):
                 return {
                     "items": [

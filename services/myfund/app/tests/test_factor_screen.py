@@ -766,6 +766,89 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         self.assertLess(text.index("贵州茅台"), text.index("平安银行"))
         self.assertIn("市场分位=22.00%", text)
 
+    async def test_window_combo_requests_pct_and_filters_rank(self):
+        calls: list[tuple[str, dict]] = []
+
+        async def fetch(path, params):
+            calls.append((path, dict(params)))
+            return {
+                "count": 3,
+                "as_of": "20260911",
+                "items": [
+                    {
+                        "factor_name": "dist_to_252d_high",
+                        "ts_code": "600519.SH",
+                        "name": "贵州茅台",
+                        "trade_date": "20260911",
+                        "factor_value": 0.167513,
+                        "pct_rank": 0.42,
+                    },
+                    {
+                        "factor_name": "dist_to_252d_high",
+                        "ts_code": "000001.SZ",
+                        "name": "平安银行",
+                        "trade_date": "20260911",
+                        "factor_value": 0.05,
+                        "pct_rank": 0.11,
+                    },
+                    {
+                        "factor_name": "dist_to_252d_high",
+                        "ts_code": "300750.SZ",
+                        "name": "宁德时代",
+                        "trade_date": "20260911",
+                        "factor_value": 0.3,
+                        "pct_rank": 0.88,
+                    },
+                ],
+            }
+
+        text = await build_factor_screen(
+            {
+                "query": "dist_to_252d_high",
+                "trade_date": "20260911",
+                "pct_min": 0.2,
+                "pct_max": 0.8,
+                "direction": "asc",
+                "limit": 10,
+            },
+            fetcher=fetch,
+        )
+        self.assertEqual(calls[0][0], "/api/v1/tushare/factor/value")
+        self.assertEqual(calls[0][1]["factor_name"], "dist_to_252d_high")
+        self.assertTrue(calls[0][1]["with_pct"])
+        self.assertIn("分位区间：20.00% - 80.00%", text)
+        self.assertIn("贵州茅台", text)
+        self.assertNotIn("平安银行", text)
+        self.assertNotIn("宁德时代", text)
+        self.assertIn("市场分位=42.00%", text)
+
+    async def test_window_factor_unavailable_is_passed_through(self):
+        async def fetch(_path, _params):
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "window_factor_unavailable",
+                    "error_code": "window_factor_unavailable",
+                    "message": "该交易日窗口因子未预热",
+                    "upstream_status": 503,
+                },
+            )
+
+        payload = json.loads(
+            await build_factor_screen(
+                {
+                    "query": "dist_to_252d_high",
+                    "trade_date": "20260910",
+                    "pct_min": 0.2,
+                },
+                fetcher=fetch,
+            )
+        )
+        self.assertEqual(payload["error"], "window_factor_unavailable")
+        self.assertIn("未预热", payload["message"])
+        self.assertEqual(payload["factor_name"], "dist_to_252d_high")
+        self.assertNotEqual(payload["error"], "factor_data_unavailable")
+
 
 if __name__ == "__main__":
     import unittest

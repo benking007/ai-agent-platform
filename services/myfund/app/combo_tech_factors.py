@@ -33,6 +33,12 @@ FINDATA_PCT_COMBO_KEYS = frozenset(
         "ma_bear_align",
         "ma_tightness",
         "bb_width",
+        "dist_to_252d_high",
+        "dist_to_252d_low",
+        "vol_compress_21_252",
+        "price_mom_div",
+        "price_vol_div",
+        "macd_golden_cross_days",
     }
 )
 BB_SMA_WINDOW = 20

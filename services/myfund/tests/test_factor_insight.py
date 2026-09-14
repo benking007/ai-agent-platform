@@ -27,6 +27,8 @@ from app.factor_catalog import (
     inject_factor_tool_hint,
     is_explicit_factor_lookup,
 )
+from fastapi import HTTPException
+
 from app.factor_insight import (
     _payload_error_fields,
     build_factor_insight,
@@ -34,6 +36,7 @@ from app.factor_insight import (
     format_data_date_display,
     interpret_signal,
     resolve_factor_value_dates,
+    window_factor_unavailable_error,
 )
 
 
@@ -515,6 +518,34 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mapped["code"], "event_factor_market_unsupported")
         self.assertIn("无法做全市场查询", mapped["message"])
         self.assertNotIn("稍后重试", mapped["message"])
+
+    def test_window_factor_unavailable_is_extracted_from_payload_and_http(self):
+        raw = {
+            "error": "window_factor_unavailable",
+            "message": "该交易日窗口因子未预热",
+        }
+        payload = window_factor_unavailable_error(raw)
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload["code"], "window_factor_unavailable")
+        self.assertIn("未预热", payload["message"])
+        self.assertIsNone(explicit_local_factor_error(raw))
+        wrapped = window_factor_unavailable_error(
+            HTTPException(
+                status_code=503,
+                detail={
+                    "error_code": "window_factor_unavailable",
+                    "message": "该交易日窗口因子未预热",
+                    "upstream_status": 503,
+                },
+            )
+        )
+        self.assertIsNotNone(wrapped)
+        self.assertEqual(wrapped["code"], "window_factor_unavailable")
+        self.assertIsNone(
+            window_factor_unavailable_error(
+                HTTPException(status_code=503, detail="upstream fault")
+            )
+        )
 
 
 class FactorRoutingTests(unittest.IsolatedAsyncioTestCase):

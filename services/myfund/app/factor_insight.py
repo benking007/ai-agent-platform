@@ -49,6 +49,7 @@ LOCAL_FACTOR_ERROR_CODES = (
     "local_factor_not_served",
 )
 EVENT_FACTOR_ERROR_CODES = ("event_factor_market_unsupported",)
+WINDOW_FACTOR_UNAVAILABLE = "window_factor_unavailable"
 PRO_PARAMETER_ERROR_CODES = (
     "invalid_parameters",
     "invalid_date",
@@ -260,6 +261,35 @@ def explicit_local_factor_error(value: Any) -> dict[str, str] | None:
     if prefix in text:
         remainder = text.split(prefix, 1)[1].strip()
     return {"code": item, "message": remainder or item}
+
+
+def window_factor_unavailable_error(value: Any) -> dict[str, str] | None:
+    """Map fin-data 503 window_factor_unavailable (unwarmed history date).
+
+    This is expected for dates that have not been precomputed. Insight must
+    fall back to local compute; factor_screen must not invent a percentile.
+    """
+
+    code, message = _payload_error_fields(value)
+    if code == WINDOW_FACTOR_UNAVAILABLE:
+        return {"code": code, "message": message or code}
+    detail = getattr(value, "detail", None)
+    if detail is not None and detail is not value:
+        mapped = window_factor_unavailable_error(detail)
+        if mapped:
+            return mapped
+    text = " ".join(str(value or "").split())
+    if WINDOW_FACTOR_UNAVAILABLE not in text:
+        return None
+    remainder = text
+    prefix = f"{WINDOW_FACTOR_UNAVAILABLE}:"
+    if prefix in text:
+        remainder = text.split(prefix, 1)[1].strip()
+    return {"code": WINDOW_FACTOR_UNAVAILABLE, "message": remainder or text}
+
+
+def _structured_factor_fetch_error(value: Any) -> dict[str, str] | None:
+    return explicit_local_factor_error(value) or window_factor_unavailable_error(value)
 
 
 def _row_date(row: Mapping[str, Any]) -> str:
@@ -913,9 +943,9 @@ async def _safe_fetch(
     try:
         payload = await fetcher(path, params)
     except Exception as exc:  # noqa: BLE001 - fallback needs stable failure semantics
-        explicit = explicit_local_factor_error(exc)
-        if explicit:
-            return None, f"{explicit['code']}: {explicit['message']}"
+        structured = _structured_factor_fetch_error(exc)
+        if structured:
+            return None, f"{structured['code']}: {structured['message']}"
         return None, str(exc) or type(exc).__name__
     error = _payload_error(payload)
     return (None, error) if error else (payload, "")
@@ -1287,9 +1317,11 @@ async def build_factor_insight(
 __all__ = [
     "DEFAULT_THRESHOLDS",
     "LOCAL_FACTOR_ERROR_CODES",
+    "WINDOW_FACTOR_UNAVAILABLE",
     "build_factor_insight",
     "explicit_local_factor_error",
     "format_data_date_display",
     "interpret_signal",
     "resolve_factor_value_dates",
+    "window_factor_unavailable_error",
 ]

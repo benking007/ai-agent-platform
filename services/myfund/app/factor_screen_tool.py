@@ -22,6 +22,7 @@ from .factor_insight import (
     explicit_local_factor_error,
     format_data_date_display,
     resolve_factor_value_dates,
+    window_factor_unavailable_error,
 )
 from .proxy import canonical_upstream_error_code, public_message_for_upstream_code
 
@@ -429,7 +430,9 @@ async def build_factor_screen(
     try:
         payload = await fetcher(_FACTOR_VALUE_PATH, params)
     except Exception as exc:  # noqa: BLE001 - keep the harness tool contract stable
-        explicit = explicit_local_factor_error(exc)
+        explicit = explicit_local_factor_error(
+            exc
+        ) or window_factor_unavailable_error(exc)
         if explicit:
             return _compact_json(
                 {
@@ -457,7 +460,9 @@ async def build_factor_screen(
                 "factor_name": factor_name,
             }
         )
-    explicit = explicit_local_factor_error(payload)
+    explicit = explicit_local_factor_error(payload) or window_factor_unavailable_error(
+        payload
+    )
     if explicit:
         return _compact_json(
             {
