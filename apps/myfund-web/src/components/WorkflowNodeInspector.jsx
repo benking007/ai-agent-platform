@@ -36,9 +36,10 @@ function ParamsField({ value, onChange, label }) {
 export default function WorkflowNodeInspector({ node, onChange, onDelete, onDuplicate, canDuplicate = true }) {
   const { t } = useTranslation();
   const id = useId();
+  const data = node?.data ?? {};
   const patch = (key, value) => onChange?.({ ...node, data: { ...node.data, [key]: value } });
-  const api = DATA_INTERFACES.find((item) => item.key === node?.data.apiKey);
-  const factor = DATA_FACTORS.find((item) => item.key === node?.data.factorKey);
+  const api = DATA_INTERFACES.find((item) => item.key === data.apiKey);
+  const factor = DATA_FACTORS.find((item) => item.key === data.factorKey);
   const windows = factorWindows(factor);
   const choose = (prefix, item) => {
     const data = { ...node.data, [`${prefix}Key`]: item?.key || '', [`${prefix}Label`]: item?.label || '', [`${prefix}LabelEn`]: item?.labelEn || '' };
@@ -63,7 +64,7 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
   const symbolKind = factorSymbolKind(factor);
   const symbolField = symbolKind === 'metal' ? 'fieldSymbolMetal' : symbolKind === 'market' ? 'fieldSymbolMarket' : 'fieldSymbol';
   const symbolPlaceholder = `${symbolField}Placeholder`;
-  const condition = node.data.condition && typeof node.data.condition === 'object' ? node.data.condition : {};
+  const condition = data.condition && typeof data.condition === 'object' ? data.condition : {};
   const betweenPair = Array.isArray(condition.value) ? condition.value : [];
   const unsupportedReason = t(unsupportedWindowReasonKey(factor));
   const opI18n = {
