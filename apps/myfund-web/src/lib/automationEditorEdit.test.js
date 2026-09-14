@@ -312,7 +312,7 @@ describe('edit-mode wiring and copy', () => {
     assert.match(editor, /automationsApi\.update\(id, buildAutomationUpdatePayload\(state\)\)/);
     assert.match(editor, /automationsApi\.create\(buildAutomationCreatePayload\(state\)\)/);
     assert.match(editor, /automations\.editTitle/);
-    assert.match(editor, /automations\.editHint/);
+    assert.doesNotMatch(editor, /auto-editor-mode-hint/);
     assert.match(editor, /automations\.editNotFound/);
     assert.match(editor, /automations\.editLoadFailed/);
     assert.match(editor, /automations\.editSaveOk/);

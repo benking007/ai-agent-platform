@@ -16,18 +16,11 @@
   gap: 12px;
   min-width: 0;
   padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--card-bg);
-  box-shadow: var(--shadow-card);
 }
 
 .auto-editor-toolbar-main {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   min-width: 0;
-  flex: 1 1 220px;
+  flex: 1 1 0;
 }
 
 .auto-editor-title {
@@ -36,30 +29,9 @@
   font-weight: 600;
   color: var(--text-muted);
   letter-spacing: 0.02em;
-}
-
-.auto-editor-name {
-  width: 100%;
-  min-width: 0;
-}
-
-.auto-editor-name.is-readonly {
-  margin: 0;
-  min-height: 38px;
-  padding: 8px 12px;
-  border: 1px solid var(--input-border);
-  border-radius: var(--radius);
-  background: var(--input-bg);
-  color: var(--text-main);
-  font-size: 14px;
-  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.auto-editor-name.is-readonly.is-empty {
-  color: var(--text-muted);
 }
 
 .auto-editor-mode {
@@ -89,12 +61,6 @@
   display: flex;
   flex-shrink: 0;
   gap: 8px;
-}
-
-.auto-editor-mode-hint {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 13px;
 }
 
 .auto-editor-section-title {
@@ -214,10 +180,7 @@
     flex-wrap: wrap;
   }
 
-  .auto-editor-toolbar-main,
-  .auto-editor-mode,
-  .auto-editor-toolbar-actions,
-  .auto-editor-back {
+  .auto-editor-mode {
     width: 100%;
   }
 

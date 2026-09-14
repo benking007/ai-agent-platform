@@ -351,15 +351,6 @@ export default function AutomationEditor() {
     <AppShell>
       <div className="page-wrap auto-editor">
         <header className="auto-editor-toolbar">
-          <button type="button" className="btn-secondary auto-editor-back" onClick={goBack}>
-            {t('autoEditor.back')}
-          </button>
-          <div className="auto-editor-toolbar-main">
-            <h1 className="auto-editor-title">{t(isEdit ? 'automations.editTitle' : 'autoEditor.title')}</h1>
-            <p className={`auto-editor-name is-readonly${name.trim() ? '' : ' is-empty'}`}>
-              {name.trim() || t('autoEditor.namePlaceholder')}
-            </p>
-          </div>
           <div className="auto-editor-mode" role="tablist" aria-label={t('autoEditor.modeHint')}>
             <button
               type="button"
@@ -382,6 +373,9 @@ export default function AutomationEditor() {
               {t('autoEditor.modeWorkflow')}
             </button>
           </div>
+          <div className="auto-editor-toolbar-main">
+            <h1 className="auto-editor-title">{t(isEdit ? 'automations.editTitle' : 'autoEditor.title')}</h1>
+          </div>
           <div className="auto-editor-toolbar-actions">
             <button type="button" className="btn-secondary" onClick={goBack} disabled={saving}>
               {t('autoEditor.cancel')}
@@ -391,7 +385,6 @@ export default function AutomationEditor() {
             </button>
           </div>
         </header>
-        <p className="auto-editor-mode-hint">{t(isEdit ? 'automations.editHint' : 'autoEditor.modeHint')}</p>
         {loadingTask && <div className="auto-editor-status" role="status">{t('common.loading')}</div>}
         {loadError && <div className="auth-error">{loadError}</div>}
         {error && <div className="auth-error">{error}</div>}
