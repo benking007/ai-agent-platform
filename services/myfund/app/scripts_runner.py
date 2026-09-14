@@ -54,6 +54,7 @@ from .run_workspace import (
     build_run_injection,
     create_run_workspace,
     import_input_file,
+    read_manifest,
     record_judge_result,
     record_report_quality,
     record_stage_output,
@@ -62,6 +63,7 @@ from .run_workspace import (
 from .strategy_contract import build_strategy_snapshot
 from .strategy_platform import portfolio_snapshot_for_run
 from .time_semantics import display_timezone
+from .validation_contracts import report_artifact_relpath
 
 logger = logging.getLogger(__name__)
 
@@ -301,6 +303,10 @@ def _agent_stage_context(
     }
     if run_id is not None:
         context["run_id"] = run_id
+    if (Path(run_root) / "manifest.json").is_file():
+        context["_automation_output_contract"] = read_manifest(run_root).get(
+            "output_contract"
+        )
     if isinstance(prompt_context, Mapping):
         context["_automation_prompt_context"] = dict(prompt_context)
     return context
@@ -1804,6 +1810,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         task_id,
         current_run_id,
         task_definition=pkg,
+        output_contract=resolved_output_contract,
         config_snapshot=run_config_snapshot,
         strategy_snapshot=build_strategy_snapshot(
             task,
@@ -1965,7 +1972,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         prompt: str,
         warning: Optional[str] = None,
     ) -> dict:
-        """统一 final gate 后写 final/report.md 并成功收尾。"""
+        """统一 final gate 后按输出契约写最终产物并成功收尾。"""
         nonlocal charge_result, charge_prompt, charge_answer
         nonlocal output_name, output_path, error, obs_final_action
         nonlocal obs_report_quality, obs_outcome_status, obs_freshness
@@ -2030,7 +2037,9 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 uid,
                 automation_artifact_stem(task_name or "任务"),
                 content,
-                "json" if artifact_type == "structured" else "md",
+                "json"
+                if artifact_type == "structured"
+                else Path(report_artifact_relpath(resolved_output_contract)).suffix.lstrip("."),
                 task_id=int(task_id),
                 run_id=int(current_run_id),
             )

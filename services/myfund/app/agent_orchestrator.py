@@ -172,7 +172,11 @@ from .orchestration_shared import (
     _summarize_backend,
     _with_specialist_terminal_counts,
 )
-from .validation_contracts import dimension_contracts, validation_contract_defaults
+from .validation_contracts import (
+    dimension_contracts,
+    report_output_format,
+    validation_contract_defaults,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1231,6 +1235,7 @@ def _answer_first_claims(gate: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _report_harness_prompt(
     user_prompt: str,
     gate: Mapping[str, Any],
+    output_contract: Mapping[str, Any] | None = None,
 ) -> str:
     contract = {
         "schema_version": 1,
@@ -1259,9 +1264,13 @@ def _report_harness_prompt(
         "questions_to_answer": list(
             (gate.get("coverage") or {}).get("required_dimensions") or []
         ),
-        "output_format": "markdown",
+        "output_format": report_output_format(output_contract),
         "known_data_limits_for_one_clause_only": _reader_gaps(gate),
     }
+    if contract["output_format"] == "html":
+        contract["writing_brief"].append(
+            "输出 HTML 正文，使用 HTML 标题、段落、列表或表格，不要 Markdown 或代码围栏"
+        )
     return (
         f"用户原问题（全文）：\n{_public_text(user_prompt)}\n\n"
         "请依据以下研究资料直接写给用户：\n" + json.dumps(contract, ensure_ascii=False)
@@ -1276,6 +1285,7 @@ def _report_repair_prompt(
     missing_dimensions: Sequence[str],
     missing_request_signals: Sequence[str] = (),
     validation_error: str | None = None,
+    output_contract: Mapping[str, Any] | None = None,
 ) -> str:
     """Build one bounded, evidence-preserving final-report repair request."""
 
@@ -1293,12 +1303,14 @@ def _report_repair_prompt(
             "保留原稿中已有且有证据支持的有效结论、日期、数字和风险边界",
             "资料仍不足的维度也要给出当前有限判断，并自然说明缺口如何影响结论",
             "不得暴露维度核对、修订过程、内部编号、工作区或证据定位符",
-            "直接输出完整 Markdown 正文，不要输出说明或 JSON",
+            "直接输出完整 HTML 正文，不要输出说明或 JSON"
+            if report_output_format(output_contract) == "html"
+            else "直接输出完整 Markdown 正文，不要输出说明或 JSON",
         ],
         "previous_draft": sanitize_report_body(draft),
     }
     return (
-        _report_harness_prompt(user_prompt, gate)
+        _report_harness_prompt(user_prompt, gate, output_contract)
         + "\n\n终稿质量修订要求：\n"
         + json.dumps(repair_contract, ensure_ascii=False)
     )
@@ -1375,7 +1387,8 @@ async def _run_report_harness(
         )
     )
     report_tools = _chat_main_tools(automation_values.get("tool_groups"))
-    material_prompt = _report_harness_prompt(user_prompt, gate)
+    output_contract = context.get("_automation_output_contract")
+    material_prompt = _report_harness_prompt(user_prompt, gate, output_contract)
     all_tools: list[str] = []
     audit: list[dict[str, Any]] = []
     last_valid_answer = ""
@@ -1598,6 +1611,7 @@ async def _run_report_harness(
                 ),
                 missing_request_signals=request_coverage["missing_signals"],
                 validation_error=validation_error,
+                output_contract=output_contract,
             )
         except Exception as exc:  # deterministic summary is the terminal guarantee
             last_error = _public_text(exc, fallback=exc.__class__.__name__)

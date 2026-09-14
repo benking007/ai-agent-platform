@@ -32,6 +32,7 @@ from .run_workspace import (
 )
 from .templates import get_admin_user
 from .time_semantics import format_utc_storage
+from .validation_contracts import report_artifact_relpath
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/admin", tags=["automation-admin"])
@@ -670,7 +671,7 @@ def _collect_artifacts(root: Path, manifest: dict[str, Any]) -> list[dict[str, A
             continue
         add(rnd.get("gate_path"), source="orchestration_gate")
         add(rnd.get("verdict_path"), source="orchestration_verdict")
-    add("final/report.md", source="final_report")
+    add(report_artifact_relpath(manifest.get("output_contract")), source="final_report")
     add("manifest.json", source="manifest")
     return files
 
@@ -764,7 +765,8 @@ def _orchestration_detail(root: Path) -> dict[str, Any]:
                 )
     task_definition = manifest.get("task_definition")
     task_definition = task_definition if isinstance(task_definition, dict) else {}
-    report_path = root / "final" / "report.md"
+    report_rel = report_artifact_relpath(manifest.get("output_contract"))
+    report_path = root / report_rel
     return {
         "manifest": {
             "schema_version": manifest.get("schema_version"),
@@ -798,7 +800,7 @@ def _orchestration_detail(root: Path) -> dict[str, Any]:
         "gates": gates,
         "children": children,
         "report": {
-            "path": "final/report.md",
+            "path": report_rel,
             "exists": report_path.is_file(),
             "excerpt": _read_text_excerpt(report_path, _REPORT_EXCERPT_CHARS),
         },
@@ -846,7 +848,7 @@ def _automation_run_detail(*, run_id: int, user_id: int | None):
         },
         "gates": [],
         "children": [],
-        "report": {"path": "final/report.md", "exists": False, "excerpt": ""},
+        "report": {"path": report_artifact_relpath(None), "exists": False, "excerpt": ""},
         "artifacts": [],
     }
     root = _run_root(row)

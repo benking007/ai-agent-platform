@@ -496,6 +496,53 @@ class RunTaskWithScriptsTests(unittest.TestCase):
     def setUp(self):
         self._tmpdir = tempfile.mkdtemp(prefix="pkg-")
 
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=121)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_html_report_delivery_uses_real_workspace_and_artifact_writers(
+        self, mock_script, mock_pkg, mock_task, mock_ask, mock_ins, mock_notify
+    ):
+        from app.automation_admin import _orchestration_detail
+        from app.run_workspace import read_manifest
+
+        mock_task.return_value = _task()
+        mock_pkg.return_value = _pkg(
+            self._tmpdir, output_contract={"format": "html"}
+        )
+        mock_script.side_effect = [
+            {"ok": True, "data": {"last": 30.0, "symbol": "000426.SZ"}},
+            {"ok": True, "data": {"hit": True, "detail": "30.0 低于 38.6"}},
+        ]
+        report = "<!doctype html><html><body><h1>条件监控报告</h1><p>结论：30.0 低于 38.6，条件已触发。</p></body></html>"
+        mock_ask.return_value = {"ok": True, "answer": report, "error": ""}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            app_config, "ARTIFACTS_ROOT", tmp
+        ):
+            out = run_task_with_scripts(42, "manual")
+            self.assertEqual(out["status"], "success")
+            self.assertTrue(out["output_name"].endswith(".html"))
+            self.assertTrue(out["output_path"].endswith(".html"))
+            self.assertEqual(
+                (Path(tmp) / "1/artifacts" / out["output_path"]).read_text(encoding="utf-8"),
+                report,
+            )
+            root = Path(out["manifest_path"]).parent
+            self.assertEqual((root / "final/report.html").read_text(encoding="utf-8"), report)
+            self.assertFalse((root / "final/report.md").exists())
+            self.assertEqual(read_manifest(root)["output_contract"]["format"], "html")
+            detail = _orchestration_detail(root)
+            self.assertEqual(detail["report"]["path"], "final/report.html")
+            self.assertTrue(detail["report"]["exists"])
+            self.assertEqual(detail["report"]["excerpt"], report)
+            self.assertIn("final/report.html", [item["path"] for item in detail["artifacts"]])
+            self.assertEqual(
+                mock_ask.call_args.kwargs["context"]["_automation_output_contract"]["format"],
+                "html",
+            )
+
     @patch("app.scripts_runner.write_artifact")
     @patch("app.automation_runner._notify_run_result")
     @patch("app.automation_runner._insert_run", return_value=19)

@@ -552,7 +552,11 @@ def create_child_workspace(
             for entry in entries or []:
                 rel = str(entry.get("path") or "") if isinstance(entry, dict) else ""
                 source = _safe_relative(root, rel)
-                if source is None or not source.is_file() or source.name == "report.md":
+                if (
+                    source is None
+                    or not source.is_file()
+                    or source.name in {"report.md", "report.html"}
+                ):
                     continue
                 destination = child_root / "inputs" / "shared" / bucket / rel
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -1877,7 +1881,12 @@ async def orchestrate_async(
     fanout = _automation_fanout_policy(config)
     completion_criteria = _compile_completion_criteria(task, pkg, prompt)
     required_dimensions = _compile_required_dimensions(task, pkg, prompt)
-    output_contract = _compile_output_contract(task, pkg, prompt)
+    output_contract = (
+        dict(ctx["_automation_output_contract"])
+        if isinstance(ctx.get("_automation_output_contract"), Mapping)
+        else _compile_output_contract(task, pkg, prompt)
+    )
+    ctx["_automation_output_contract"] = output_contract
     final_report_instructions = _compile_report_instructions(task, pkg, prompt)
     usage = UsageAccumulator()
     budget = TokenBudget(

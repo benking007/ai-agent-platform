@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .strategy_contract import public_strategy_value
+from .validation_contracts import report_artifact_relpath
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +211,9 @@ def _previous_run_from_root(
     previous_root: Path, metadata: Mapping[str, Any] | None = None
 ) -> dict[str, Any]:
     meta = dict(metadata or {})
-    report_path = previous_root / "final" / "report.md"
+    manifest = _load_json(previous_root / "manifest.json")
+    report_rel = report_artifact_relpath(manifest.get("output_contract"))
+    report_path = previous_root / report_rel
     try:
         with report_path.open("r", encoding="utf-8") as handle:
             report = handle.read(PREVIOUS_RUN_SUMMARY_MAX_CHARS * 8)
@@ -239,7 +242,7 @@ def _previous_run_from_root(
     ):
         return {}
     if report_path.is_file():
-        reference = f"run_id={run_id}/final/report.md"
+        reference = f"run_id={run_id}/{report_rel}"
     elif result_summary or result_gaps:
         reference = f"run_id={run_id}/derived/result.json（含 child 固化结果）"
     else:

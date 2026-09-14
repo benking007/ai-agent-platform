@@ -3,8 +3,8 @@
 
 目录固定为 ``data/workspaces/<user>/automation/<task>/<run>/``，其中保存：
 ``manifest.json``、``inputs/*.json``、``derived/*.json`` 与
-``final/report.md``。Agent 只接收 manifest 路径和不超过 2KB 的摘要，完整
-数据通过绑定当前 run 根目录的 ``read_run_file`` 工具按需读取。
+``final/report.md``（HTML 契约为 ``final/report.html``）。Agent 只接收 manifest
+路径和不超过 2KB 的摘要，完整数据通过绑定当前 run 根目录的 ``read_run_file`` 工具按需读取。
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from typing import Any, Iterable, Mapping
 from . import config
 from .orchestration_core import TERMINAL_CHILD_STATUSES
 from .strategy_contract import content_fingerprint, public_strategy_value
+from .validation_contracts import report_artifact_relpath
 
 _TZ_SH = timezone(timedelta(hours=8))
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -306,6 +307,7 @@ def create_run_workspace(
     task_definition: dict | None = None,
     config_snapshot: dict | None = None,
     strategy_snapshot: dict | None = None,
+    output_contract: dict | None = None,
 ) -> Path:
     """创建目录与 schema v2 manifest；定义、配置和策略快照均不可变。"""
     root = run_workspace_path(user_id, task_id, run_id)
@@ -364,6 +366,14 @@ def create_run_workspace(
             provided=strategy_snapshot is not None,
             allow_backfill=not manifest_exists,
         )
+        if output_contract is not None:
+            _set_immutable_manifest_value(
+                manifest,
+                key="output_contract",
+                hash_key="output_contract_hash",
+                value=output_contract,
+                provided=True,
+            )
         _write_json(path, manifest)
     return root
 
@@ -1304,7 +1314,10 @@ def record_child_checkpoint(
 
 def write_run_report(run_root: str | Path, content: str) -> Path:
     root = Path(run_root).resolve()
-    dest = resolve_run_file(root, "final/report.md")
+    manifest = read_manifest(root)
+    dest = resolve_run_file(
+        root, report_artifact_relpath(manifest.get("output_contract"))
+    )
     _atomic_write_text(dest, str(content or ""))
     entry = _manifest_file_entry(root, dest, source="final_gate")
 

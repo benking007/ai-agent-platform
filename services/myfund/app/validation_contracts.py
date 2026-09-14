@@ -40,6 +40,20 @@ LEGACY_GAP_SEVERITY_ALIASES = {
 ARTIFACT_TYPES = frozenset({"report", "rule_output", "structured", "table"})
 
 
+def report_output_format(output_contract: Mapping[str, Any] | None) -> str:
+    """Normalize supported report formats; malformed/legacy values stay Markdown."""
+    value = (
+        output_contract.get("format") if isinstance(output_contract, Mapping) else None
+    )
+    return "html" if isinstance(value, str) and "html" in value.lower() else "markdown"
+
+
+def report_artifact_relpath(output_contract: Mapping[str, Any] | None) -> str:
+    """Return the canonical final report path, preserving the historical default."""
+    extension = "html" if report_output_format(output_contract) == "html" else "md"
+    return f"final/report.{extension}"
+
+
 _DEFAULT_VALIDATION_CONTRACT: dict[str, Any] = {
     "schema_version": 1,
     "child_result_limits": {
