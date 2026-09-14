@@ -201,6 +201,24 @@ class ScreenSpecCompilerTests(unittest.TestCase):
             [predicate.field_id for predicate in compiled.predicates],
             [predicate["field_id"] for predicate in valid_predicates],
         )
+        between = compiled.predicates[1]
+        self.assertEqual(between.op, "between")
+        self.assertEqual(list(between.value), [0, 20])
+        with self.assertRaises(ScreenSpecCompileError) as caught:
+            compile_screen_spec(
+                UNIVERSE,
+                [
+                    {
+                        "field_id": "ma5_vs_ma60",
+                        "op": "between",
+                        "window": "60d",
+                        "unit": "percent",
+                        "value": 10,
+                    }
+                ],
+                as_of="2026-09-08",
+            )
+        self.assertIn("op=between 时 value 必须是两个边界值", str(caught.exception))
         ttm = compile_screen_spec(
             UNIVERSE,
             [

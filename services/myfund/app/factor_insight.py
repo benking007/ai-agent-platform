@@ -17,10 +17,15 @@ from typing import Any
 
 from .combo_tech_factors import COMBO_TECH_FACTOR_KEYS, compute_combo_tech_values
 from .factor_catalog import (
+    GOLD_CATALOG_SOURCE,
+    GOLD_FACTORS_PATH,
     MAX_FACTORS_PER_INSIGHT,
+    SILVER_CATALOG_SOURCE,
+    SILVER_FACTORS_PATH,
     factor_supports_pct,
     is_combo_tech_factor,
     is_local_overlay_factor,
+    is_market_agg_factor,
     resolve_factor_requests,
 )
 from .factor_read_guide import attach_factor_read_guide
@@ -162,6 +167,100 @@ def format_data_date_display(data_date: str, requested_date: str) -> str:
     return text
 
 
+_PRECIOUS_DATE_MISS_RE = re.compile(
+    r"404|无该日|data_not_found|not[_\s-]?found|无[^。\n]{0,24}因子数据",
+    re.IGNORECASE,
+)
+
+
+def precious_metal_factors_path(path: str) -> bool:
+    normalized = str(path or "").split("?", 1)[0].rstrip("/")
+    return normalized in {GOLD_FACTORS_PATH, SILVER_FACTORS_PATH}
+
+
+def _exc_http_status(exc: BaseException | None) -> int:
+    if exc is None:
+        return 0
+    raw = getattr(exc, "status_code", None)
+    try:
+        status = int(raw or 0)
+    except (TypeError, ValueError):
+        status = 0
+    if status:
+        return status
+    response = getattr(exc, "response", None)
+    try:
+        return int(getattr(response, "status_code", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _precious_item_row(payload: Any, factor_key: str = "") -> dict[str, Any] | None:
+    wanted = str(factor_key or "").casefold()
+    for row in _payload_items(payload):
+        key = str(row.get("key") or row.get("factor_key") or "").casefold()
+        if not wanted or key == wanted:
+            return row
+    return None
+
+
+def _precious_has_value(payload: Any, factor_key: str = "") -> bool:
+    row = _precious_item_row(payload, factor_key)
+    return row is not None and _finite(row.get("value")) is not None
+
+
+def is_precious_dated_request_miss(
+    *,
+    error: str = "",
+    status_code: int = 0,
+    payload: Any = None,
+    factor_key: str = "",
+    exc: BaseException | None = None,
+) -> bool:
+    """True when a dated gold/silver query 404s or returns no usable row."""
+
+    if exc is not None:
+        status_code = status_code or _exc_http_status(exc)
+        error = error or (str(exc) or type(exc).__name__)
+    if int(status_code or 0) == 404:
+        return True
+    if error:
+        return bool(_PRECIOUS_DATE_MISS_RE.search(str(error)))
+    return not _precious_has_value(payload, factor_key)
+
+
+def precious_payload_as_of(payload: Any) -> str:
+    """Return ISO data date from a gold/silver factors payload, if any."""
+
+    if isinstance(payload, Mapping):
+        for key in ("data_date", "as_of"):
+            iso = _iso_date(payload.get(key))
+            if iso:
+                return iso
+        for row in _payload_items(payload):
+            iso = _iso_date(
+                row.get("as_of")
+                or row.get("data_date")
+                or row.get("date")
+                or row.get("trade_date")
+            )
+            if iso:
+                return iso
+    return ""
+
+
+def format_precious_date_note(
+    data_date: str, requested_date: str, *, date_fallback: bool = False
+) -> str:
+    if date_fallback:
+        shown = _iso_date(data_date) or data_date or "未知"
+        text = f"数据截至 {shown}"
+        if data_date and requested_date and data_date != requested_date:
+            return f"{text}（已从请求日 {requested_date} 回退）"
+        return text
+    return format_data_date_display(data_date, requested_date)
+
+
 def _normalise_ts_code(value: Any) -> str:
     raw = str(value or "").strip().upper()
     match = re.search(r"(?<!\d)(\d{6})(?:\.(SH|SZ|BJ))?(?!\d)", raw)
@@ -176,6 +275,40 @@ def _normalise_ts_code(value: Any) -> str:
         else:
             exchange = "SZ"
     return f"{digits}.{exchange}"
+
+
+def _is_precious_metal_item(item: Mapping[str, Any] | None) -> bool:
+    source = str((item or {}).get("source") or "").casefold()
+    if source in {GOLD_CATALOG_SOURCE, SILVER_CATALOG_SOURCE}:
+        return True
+    key = str((item or {}).get("factor_key") or "").casefold()
+    return key.startswith(("gold_", "silver_"))
+
+
+def _item_needs_security_code(item: Mapping[str, Any] | None) -> bool:
+    if item is None:
+        return True
+    if _is_precious_metal_item(item):
+        return False
+    if is_market_agg_factor(item):
+        return False
+    if str(item.get("scope") or "").casefold() == "market":
+        return False
+    key = str(item.get("factor_key") or "").casefold()
+    return not key.startswith("mkt_")
+
+
+def _canonical_insight_code(ts_code: Any, items: list[dict[str, Any]]) -> str:
+    raw = str(ts_code or "").strip()
+    needs_security = any(_item_needs_security_code(item) for item in items)
+    if needs_security:
+        return _normalise_ts_code(raw)
+    if not raw:
+        return ""
+    try:
+        return _normalise_ts_code(raw)
+    except ValueError:
+        return raw
 
 
 def _payload_items(payload: Any) -> list[dict[str, Any]]:
@@ -808,6 +941,99 @@ async def _market_agg_fallback(
     return []
 
 
+async def _precious_safe_fetch(
+    fetcher: FactorFetcher, path: str, params: dict[str, Any]
+) -> tuple[Any, str]:
+    """Like ``_safe_fetch``, but keep HTTP 404 visible for dated-miss retry."""
+
+    try:
+        payload = await fetcher(path, params)
+    except Exception as exc:  # noqa: BLE001 - fallback needs stable failure semantics
+        status = _exc_http_status(exc)
+        structured = _structured_factor_fetch_error(exc)
+        message = (
+            f"{structured['code']}: {structured['message']}"
+            if structured
+            else (str(exc) or type(exc).__name__)
+        )
+        if status == 404 and "404" not in message:
+            message = f"404: {message}"
+        return None, message
+    error = _payload_error(payload)
+    return (None, error) if error else (payload, "")
+
+
+async def _precious_metal_fetch(
+    item: dict[str, Any], trade_date: str, fetcher: FactorFetcher
+) -> dict[str, Any]:
+    source = str(item.get("source") or "").casefold()
+    key = str(item.get("factor_key") or "")
+    use_gold = source == GOLD_CATALOG_SOURCE or key.startswith("gold_")
+    path = GOLD_FACTORS_PATH if use_gold else SILVER_FACTORS_PATH
+    params: dict[str, Any] = {"factor": str(item["factor_key"])}
+    compact = _compact_date(trade_date)
+    if compact:
+        params["date"] = compact
+    payload, error = await _precious_safe_fetch(fetcher, path, params)
+    date_fallback = False
+    if compact and is_precious_dated_request_miss(
+        error=error,
+        payload=payload,
+        factor_key=str(item["factor_key"]),
+    ):
+        latest_params = {"factor": str(item["factor_key"])}
+        latest, latest_error = await _precious_safe_fetch(fetcher, path, latest_params)
+        if not is_precious_dated_request_miss(
+            error=latest_error,
+            payload=latest,
+            factor_key=str(item["factor_key"]),
+        ):
+            payload, error = latest, latest_error
+            date_fallback = True
+        else:
+            payload, error = latest, latest_error or error
+    note = str(
+        item.get("description")
+        or (item.get("local_fallback") or {}).get("note")
+        or "贵金属因子"
+    )
+    if error or payload is None:
+        evidence = _local_result([], note, flags=["DATA_GAP"])
+        if error:
+            evidence["local_error"] = error
+        return evidence
+    row = _precious_item_row(payload, str(item["factor_key"]))
+    current = _finite((row or {}).get("value"))
+    if row is None or current is None:
+        return _local_result([], note, flags=["DATA_GAP"])
+    as_of = str(row.get("as_of") or "")
+    if not as_of and isinstance(payload, dict):
+        as_of = str(payload.get("as_of") or "")
+    data_date = _compact_date(as_of) or compact
+    series_date = _iso_date(data_date) or as_of or None
+    pct = _finite(row.get("percentile"))
+    return {
+        "current": _round(current),
+        "series": [{"trade_date": series_date, "value": _round(current)}]
+        if series_date
+        else [],
+        "as_of": series_date,
+        "data_date": data_date or None,
+        "requested_date": compact or None,
+        "date_fallback": date_fallback,
+        "note": str(row.get("note") or note),
+        "flags": [],
+        "pct_rank_market": _round(pct),
+        "pct_rank_market_note": (
+            "贵金属因子来自专用端点，无个股横截面分位；percentile 为品种自身分位"
+            if pct is not None
+            else "贵金属因子未返回分位；仅展示原始值"
+        ),
+        "pct_rank_industry": None,
+        "pct_rank_industry_note": "贵金属因子无行业分位",
+    }
+
+
 async def _local_fallback(
     item: dict[str, Any], ts_code: str, trade_date: str, cache: _RequestCache
 ) -> dict[str, Any]:
@@ -1165,6 +1391,75 @@ async def _build_one(
 ) -> dict[str, Any]:
     declared_source = str(item.get("source") or "").casefold()
     overlay = is_local_overlay_factor(item)
+    precious = _is_precious_metal_item(item)
+    if precious:
+        try:
+            evidence = await _precious_metal_fetch(item, trade_date, fetcher)
+        except Exception as exc:  # noqa: BLE001 - stable per-factor failure
+            evidence = {
+                "current": None,
+                "series": [],
+                "as_of": None,
+                "note": str((item.get("local_fallback") or {}).get("note") or ""),
+                "flags": ["LOCAL_FALLBACK_FAILED"],
+                "local_error": str(exc) or type(exc).__name__,
+            }
+        source = (
+            (declared_source or "gold")
+            if evidence.get("current") is not None
+            else "unavailable"
+        )
+        source_status = "primary" if source != "unavailable" else "gap"
+        evidence.setdefault("pct_rank_industry", None)
+        current = _finite(evidence.get("current"))
+        percentile = _finite(evidence.get("pct_rank_market"))
+        signal, conclusion = interpret_signal(
+            str(item["factor_key"]),
+            current,
+            percentile,
+            source=source,
+            threshold_overrides=threshold_overrides,
+        )
+        basis = f"值={_format_number(current)}；市场分位="
+        basis += f"{percentile * 100:.0f}%" if percentile is not None else "缺失"
+        data_date = _compact_date(evidence.get("data_date") or evidence.get("as_of"))
+        requested_date = _compact_date(evidence.get("requested_date") or trade_date)
+        date_note = format_precious_date_note(
+            data_date,
+            requested_date,
+            date_fallback=bool(evidence.get("date_fallback")),
+        )
+        result = {
+            "factor_key": str(item["factor_key"]),
+            "display_name": str(item["display_name"]),
+            "category": str(item["category"]),
+            "factor_type": str(item["factor_type"]),
+            "ts_code": ts_code,
+            "current": _round(current),
+            "pct_rank_market": _round(percentile),
+            "pct_rank_market_note": evidence.get("pct_rank_market_note"),
+            "pct_rank_industry": _round(evidence.get("pct_rank_industry")),
+            "pct_rank_industry_note": evidence.get("pct_rank_industry_note"),
+            "series": list(evidence.get("series") or [])[-_SERIES_LIMIT:],
+            "trend": _trend(list(evidence.get("series") or [])),
+            "signal": signal,
+            "conclusion": conclusion,
+            "basis": basis,
+            "source": source,
+            "source_status": source_status,
+            "degraded": False,
+            "as_of": evidence.get("as_of"),
+            "data_date": data_date or None,
+            "requested_date": requested_date or None,
+            "date_note": date_note or None,
+            "note": evidence.get("note"),
+            "flags": list(evidence.get("flags") or []),
+            "scope": str(item.get("scope") or "market"),
+        }
+        if evidence.get("local_error"):
+            result["local_error"] = evidence["local_error"]
+        attach_factor_read_guide(result, item, current=current, percentile=percentile)
+        return result
     if overlay:
         primary, primary_error = None, ""
     else:
@@ -1321,11 +1616,12 @@ async def build_factor_insight(
     fetcher: FactorFetcher | None = None,
     trade_date: str | None = None,
     threshold_overrides: Mapping[str, Mapping[str, float]] | None = None,
+    window: Any = None,
 ) -> dict[str, Any]:
     """Build bounded factor evidence; raw upstream tables never cross this API."""
 
-    canonical_code = _normalise_ts_code(ts_code)
     resolved = resolve_factor_requests(factors)
+    canonical_code = _canonical_insight_code(ts_code, resolved)
     requested_date = _compact_date(trade_date) if trade_date else ""
     if trade_date and len(requested_date) != 8:
         raise ValueError("trade_date 必须是 YYYYMMDD")
@@ -1333,7 +1629,7 @@ async def build_factor_insight(
     active_fetcher = fetcher or _fetch_fin_data
     local_cache = _RequestCache(active_fetcher)
     cross_section_date = ""
-    if any(factor_supports_pct(item) for item in resolved):
+    if canonical_code and any(factor_supports_pct(item) for item in resolved):
         cross_section_date = await _resolve_preheated_cross_section_date(
             canonical_code, resolved, active_fetcher
         )
@@ -1354,6 +1650,8 @@ async def build_factor_insight(
     grouped: dict[str, list[str]] = {}
     gaps: list[dict[str, str]] = []
     for insight in results:
+        if window is not None and window != "":
+            insight.setdefault("window", window)
         group_name = _SUMMARY_GROUP.get(insight["category"], insight["category"])
         grouped.setdefault(group_name, []).append(
             f"{insight['display_name']}：{insight['signal']}"
@@ -1370,18 +1668,24 @@ async def build_factor_insight(
                     ),
                 }
             )
-    return {
+    payload = {
         "schema": "factor_insight/v1",
         "ts_code": canonical_code,
         "requested_trade_date": _iso_date(requested_date),
         "factor_count": len(results),
         "max_factors": MAX_FACTORS_PER_INSIGHT,
-        "data_policy": "全市场响应仅在程序内选取目标股票；未向 Agent 返回原始长表；序列最多10期。",
+        "data_policy": (
+            "全市场响应仅在程序内选取目标股票；"
+            "未向 Agent 返回原始长表；序列最多10期。"
+        ),
         "group_summary": grouped,
         "material_text": "\n".join(_material_line(insight) for insight in results),
         "insights": results,
         "gaps": gaps,
     }
+    if window is not None and window != "":
+        payload["window"] = window
+    return payload
 
 
 __all__ = [
@@ -1391,7 +1695,11 @@ __all__ = [
     "build_factor_insight",
     "explicit_local_factor_error",
     "format_data_date_display",
+    "format_precious_date_note",
     "interpret_signal",
+    "is_precious_dated_request_miss",
+    "precious_metal_factors_path",
+    "precious_payload_as_of",
     "resolve_factor_value_dates",
     "window_factor_unavailable_error",
 ]

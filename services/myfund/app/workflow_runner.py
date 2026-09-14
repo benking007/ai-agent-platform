@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -22,7 +23,13 @@ from .artifacts import write_artifact
 from .automation_config import get_automation_config, get_workflow_config
 from .automation_policy import AUTOMATION_CHILD_TOOLS, filter_executor_tools
 from .automation_trace import AutomationRunTraceWriter
-from .factor_insight import build_factor_insight
+from .factor_insight import (
+    build_factor_insight,
+    is_precious_dated_request_miss,
+    precious_metal_factors_path,
+    precious_payload_as_of,
+)
+from .html_report import prepare_persisted_report
 from .run_workspace import (
     _update_manifest,
     create_run_workspace,
@@ -34,8 +41,14 @@ from .validation_contracts import report_artifact_relpath
 logger = logging.getLogger(__name__)
 SERVICE_DIR = Path(__file__).resolve().parent.parent
 UNSUPPORTED_NODES = "工作流首期仅支持 提示词/输出 节点"
-_ALLOWED_WORKFLOW_TYPES = frozenset({"prompt", "output", "data_factor"})
-_WORKFLOW_EDGE_ERROR = "工作流连线仅支持 因子 → 提示词 → 输出，不能有环或悬空引用"
+_ALLOWED_WORKFLOW_TYPES = frozenset(
+    {"prompt", "output", "data_factor", "data_api", "notify"}
+)
+_WORKFLOW_EDGE_ERROR = (
+    "工作流连线仅支持 数据接口/因子 → 提示词 → 输出 → 通知，不能有环或悬空引用"
+)
+_SAFE_FIN_PATH_RE = re.compile(r"^/api/[A-Za-z0-9_./-]+$")
+_NOTIFY_CHANNELS = frozenset({"wechat", "feishu", "dingtalk", "email", "qq"})
 _A_SHARE_CODE_RE = re.compile(r"(?<!\d)(\d{6})(?:\.(SH|SZ))?(?!\d)", re.IGNORECASE)
 _FACTOR_MATERIAL_PREFIX = (
     "以下是工作流因子节点先行执行的优先采纳材料（请优先基于这些材料成稿，可按提示词补充调研）："
@@ -46,6 +59,14 @@ _FACTOR_SYSTEM_EXTRA = (
 _FACTOR_ALL_FAILED = "因子材料未能取得"
 _FACTOR_NO_TS_CODE = "未能确定标的代码"
 _FACTOR_MATERIAL_LIMIT = 2000
+_DATA_API_MATERIAL_PREFIX = (
+    "以下是工作流数据接口节点先行执行的优先采纳材料（请优先基于这些材料成稿，可按提示词补充调研）："
+)
+_DATA_API_SYSTEM_EXTRA = (
+    "优先采纳用户消息中的数据接口材料，缺失处可补充调研，但不得忽略或虚构数据接口材料中的数值"
+)
+_DATA_API_ALL_FAILED = "数据接口材料未能取得"
+_DATA_API_MATERIAL_LIMIT = 2000
 _DEFAULT_TOOL_TIMEOUT_SEC = 120.0
 _SCREEN_EXECUTE_PATH = "/api/v1/screen/execute"
 _SCREEN_LIMIT = 100
@@ -58,6 +79,7 @@ _SCREEN_OPS = frozenset(
         "lte",
         "eq",
         "ne",
+        "between",
         "crosses_above",
         "crosses_below",
     }
@@ -69,6 +91,7 @@ _SCREEN_OP_LABEL = {
     "lte": "<=",
     "eq": "=",
     "ne": "!=",
+    "between": "区间",
     "crosses_above": "上穿",
     "crosses_below": "下穿",
 }
@@ -100,6 +123,16 @@ _SCREEN_UNIT_ORDER = (
     "percentile",
     "percentage_point",
 )
+# fin-data ScreenExecutor._static_unsupported：默认窗口不得落到这些组合。
+_SCREEN_UNSUPPORTED_WINDOWS: dict[str, frozenset[str]] = {
+    "drawdown": frozenset({"3y", "5y"}),
+    "free_cash_flow": frozenset({"ttm"}),
+    "netprofit_growth_yoy": frozenset({"ttm"}),
+    "revenue_growth_yoy": frozenset({"ttm"}),
+    "roe": frozenset({"ttm"}),
+}
+_MARKET_FACTOR_PREFIXES = ("mkt_",)
+_METAL_FACTOR_PREFIXES = ("gold_", "silver_")
 
 # 新轨道的内部细节泄露检查：只禁强审计特征（子代理/轮次/harness/审计文件名等），
 # 不禁「预算」「工具」「脚本」等正常业务词
@@ -131,7 +164,17 @@ def _extract_ts_code_from_prompt(text: str) -> str:
     return digits
 
 
-def _normalize_screen_value(value: Any) -> Any:
+def _factor_target_kind(factor_key: str) -> str:
+    """security | market | metal — market/metal must not require an A-share code."""
+    key = str(factor_key or "").strip().casefold()
+    if key.startswith(_MARKET_FACTOR_PREFIXES):
+        return "market"
+    if key.startswith(_METAL_FACTOR_PREFIXES):
+        return "metal"
+    return "security"
+
+
+def _normalize_screen_scalar(value: Any) -> Any:
     if isinstance(value, bool):
         return value
     if isinstance(value, int) and not isinstance(value, bool):
@@ -157,6 +200,29 @@ def _normalize_screen_value(value: Any) -> Any:
     return None
 
 
+def _normalize_between_bounds(value: Any) -> list[int | float] | None:
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return None
+    bounds: list[int | float] = []
+    for item in value:
+        number = _normalize_screen_scalar(item)
+        if isinstance(number, bool) or not isinstance(number, (int, float)):
+            return None
+        if not math.isfinite(float(number)):
+            return None
+        bounds.append(number)
+    low, high = bounds
+    if low > high:
+        low, high = high, low
+    return [low, high]
+
+
+def _normalize_screen_value(value: Any) -> Any:
+    if isinstance(value, (list, tuple)):
+        return _normalize_between_bounds(value)
+    return _normalize_screen_scalar(value)
+
+
 def _normalize_screen_condition(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
@@ -165,6 +231,11 @@ def _normalize_screen_condition(raw: Any) -> dict[str, Any] | None:
         return None
     value = _normalize_screen_value(raw.get("value"))
     if value is None:
+        return None
+    if op == "between":
+        if not isinstance(value, list):
+            return None
+    elif isinstance(value, list):
         return None
     condition: dict[str, Any] = {"op": op, "value": value}
     sort = _as_optional_text(raw.get("sort")).lower()
@@ -196,6 +267,41 @@ def _factor_spec(node: dict) -> dict[str, Any]:
     return spec
 
 
+def _data_api_spec(node: dict) -> dict[str, Any]:
+    data = node.get("data") or {}
+    key = _as_optional_text(data.get("apiKey"))
+    label = (
+        _as_optional_text(data.get("apiLabel"))
+        or key
+        or str(node.get("id") or "data_api")
+    )
+    endpoint = _as_optional_text(data.get("endpoint"))
+    legacy = _as_optional_text(data.get("legacyEndpoint"))
+    raw_params = data.get("params")
+    params = dict(raw_params) if isinstance(raw_params, dict) else {}
+    method = _as_optional_text(data.get("method")).upper() or "GET"
+    if method not in {"GET", "POST"}:
+        method = "GET"
+    spec: dict[str, Any] = {
+        "apiKey": key,
+        "label": label,
+        "endpoint": endpoint,
+        "params": params,
+        "method": method,
+    }
+    if legacy:
+        spec["legacyEndpoint"] = legacy
+    return spec
+
+
+def _notify_spec(node: dict) -> dict[str, Any]:
+    data = node.get("data") or {}
+    channel = _as_optional_text(data.get("channel")).lower()
+    if channel not in _NOTIFY_CHANNELS:
+        channel = ""
+    return {"id": str(node.get("id") or ""), "channel": channel}
+
+
 def _is_screen_factor(spec: dict[str, Any] | None) -> bool:
     if not isinstance(spec, dict):
         return False
@@ -212,21 +318,41 @@ def _is_screen_factor(spec: dict[str, Any] | None) -> bool:
     return condition.get("value") is not None
 
 
-def _resolve_screen_window(field_id: str, node_window: Any) -> str:
-    windows = PREDICATE_FIELD_REGISTRY[field_id].windows
-    if isinstance(node_window, str):
-        for part in node_window.split("/"):
-            candidate = part.strip()
-            if candidate in windows:
-                return candidate
-    if isinstance(node_window, int) and not isinstance(node_window, bool):
-        candidate = f"{node_window}d"
-        if candidate in windows:
-            return candidate
+def _screen_window_supported(field_id: str, window: str) -> bool:
+    return window not in _SCREEN_UNSUPPORTED_WINDOWS.get(field_id, frozenset())
+
+
+def _first_supported_screen_window(
+    field_id: str, windows: frozenset[str]
+) -> str | None:
     for window in _SCREEN_WINDOW_ORDER:
-        if window in windows:
+        if window in windows and _screen_window_supported(field_id, window):
             return window
-    return next(iter(windows))
+    return None
+
+
+def _resolve_screen_window(field_id: str, node_window: Any) -> str | None:
+    windows = PREDICATE_FIELD_REGISTRY[field_id].windows
+    selected = ""
+    if isinstance(node_window, str):
+        parts = [part.strip() for part in node_window.split("/") if part.strip()]
+        if len(parts) == 1:
+            selected = parts[0]
+        # Slash-separated catalog lists are not a user choice; fall through.
+    elif isinstance(node_window, int) and not isinstance(node_window, bool):
+        selected = f"{node_window}d"
+    if selected in windows and _screen_window_supported(field_id, selected):
+        return selected
+    return _first_supported_screen_window(field_id, windows)
+
+
+def _unsupported_screen_field_note(field_id: str) -> str:
+    registration = PREDICATE_FIELD_REGISTRY.get(field_id)
+    windows = registration.windows if registration is not None else frozenset()
+    available = "/".join(
+        window for window in _SCREEN_WINDOW_ORDER if window in windows
+    )
+    return f"字段 {field_id} 数据源不支持（可用窗口：{available or '无'}）"
 
 
 def _resolve_screen_unit(field_id: str) -> str:
@@ -237,13 +363,16 @@ def _resolve_screen_unit(field_id: str) -> str:
     return next(iter(units))
 
 
-def _screen_predicate_from_spec(spec: dict[str, Any]) -> dict[str, Any]:
+def _screen_predicate_from_spec(spec: dict[str, Any]) -> dict[str, Any] | None:
     field_id = _as_optional_text(spec.get("factorKey"))
     condition = spec.get("condition") or {}
+    window = _resolve_screen_window(field_id, spec.get("window"))
+    if window is None:
+        return None
     return {
         "field_id": field_id,
         "op": condition["op"],
-        "window": _resolve_screen_window(field_id, spec.get("window")),
+        "window": window,
         "unit": _resolve_screen_unit(field_id),
         "value": condition["value"],
         "missing": "drop",
@@ -253,8 +382,16 @@ def _screen_predicate_from_spec(spec: dict[str, Any]) -> dict[str, Any]:
 def _screen_condition_summary(predicates: list[dict[str, Any]]) -> str:
     parts: list[str] = []
     for item in predicates:
-        op = _SCREEN_OP_LABEL.get(str(item.get("op") or ""), str(item.get("op") or ""))
-        parts.append(f"{item.get('field_id')}{op}{item.get('value')}")
+        op = str(item.get("op") or "")
+        value = item.get("value")
+        field_id = item.get("field_id")
+        if op == "between" and isinstance(value, (list, tuple)) and len(value) == 2:
+            low = _compact_number(value[0])
+            high = _compact_number(value[1])
+            parts.append(f"{field_id}区间 {low}–{high}")
+            continue
+        label = _SCREEN_OP_LABEL.get(op, op)
+        parts.append(f"{field_id}{label}{value}")
     return "，".join(parts)
 
 
@@ -344,13 +481,45 @@ async def _fin_post_json(
         return response.json()
 
 
+async def _fin_get_json(
+    path: str,
+    params: dict[str, Any] | None = None,
+    *,
+    timeout: float = _DEFAULT_TOOL_TIMEOUT_SEC,
+) -> Any:
+    url = f"{config.FIN_DATA_BASE_URL}{path}"
+    async with httpx.AsyncClient(timeout=timeout or None) as client:
+        response = await client.get(url, params=params or None)
+        response.raise_for_status()
+        return response.json()
+
+
+def _with_screen_skip_notes(skip_notes: list[str], body: str) -> str:
+    if not skip_notes:
+        return body
+    return "\n".join([*skip_notes, body])
+
+
 def _run_market_screen(
     specs: list[dict[str, Any]], *, tool_timeout_sec: float
 ) -> tuple[str, bool]:
-    predicates = [_screen_predicate_from_spec(spec) for spec in specs]
-    first = specs[0]
+    predicates: list[dict[str, Any]] = []
+    skip_notes: list[str] = []
+    first_kept: dict[str, Any] | None = None
+    for spec in specs:
+        predicate = _screen_predicate_from_spec(spec)
+        if predicate is None:
+            skip_notes.append(
+                _unsupported_screen_field_note(_as_optional_text(spec.get("factorKey")))
+            )
+            continue
+        if first_kept is None:
+            first_kept = spec
+        predicates.append(predicate)
+    if not predicates:
+        return "\n".join(skip_notes), True
     sort_direction = "desc"
-    raw_condition = first.get("condition")
+    raw_condition = first_kept.get("condition") if first_kept else {}
     condition = raw_condition if isinstance(raw_condition, dict) else {}
     if _as_optional_text(condition.get("sort")).lower() in {"asc", "desc"}:
         sort_direction = _as_optional_text(condition.get("sort")).lower()
@@ -368,9 +537,14 @@ def _run_market_screen(
             coro = asyncio.wait_for(coro, timeout=timeout)
         payload = _run_coro(coro)
     except Exception as exc:  # noqa: BLE001 - degrade, never block the writer
-        return f"全市场筛选失败：{_screen_fail_reason(exc)}", False
+        return (
+            _with_screen_skip_notes(
+                skip_notes, f"全市场筛选失败：{_screen_fail_reason(exc)}"
+            ),
+            False,
+        )
     if not isinstance(payload, dict):
-        return "全市场筛选失败：返回无效", False
+        return _with_screen_skip_notes(skip_notes, "全市场筛选失败：返回无效"), False
     raw_coverage = payload.get("coverage")
     coverage = raw_coverage if isinstance(raw_coverage, dict) else {}
     results_raw = payload.get("results")
@@ -393,8 +567,14 @@ def _run_market_screen(
             f"全市场筛选（{_screen_condition_summary(predicates)}）："
             f"扫描 {scanned} 只，匹配 {matched} 只。"
         )
-        return header + "无命中", True
-    return _format_screen_material(predicates, scanned, matched, results), True
+        return _with_screen_skip_notes(skip_notes, header + "无命中"), True
+    return (
+        _with_screen_skip_notes(
+            skip_notes,
+            _format_screen_material(predicates, scanned, matched, results),
+        ),
+        True,
+    )
 
 
 def _reaches(adj: dict[str, list[str]], start: str, accept: set[str]) -> bool:
@@ -411,8 +591,11 @@ def _reaches(adj: dict[str, list[str]], start: str, accept: set[str]) -> bool:
     return False
 
 
-def _factor_specs_in_topo_order(
-    nodes: list[dict], adj: dict[str, list[str]]
+def _typed_specs_in_topo_order(
+    nodes: list[dict],
+    adj: dict[str, list[str]],
+    node_type: str,
+    spec_fn,
 ) -> list[dict[str, Any]]:
     by_id = {node["id"]: node for node in nodes}
     indeg = {node["id"]: 0 for node in nodes}
@@ -436,14 +619,28 @@ def _factor_specs_in_topo_order(
     if len(order) != len(by_id):
         raise ValueError(_WORKFLOW_EDGE_ERROR)
     return [
-        _factor_spec(by_id[node_id])
+        spec_fn(by_id[node_id])
         for node_id in order
-        if by_id[node_id]["type"] == "data_factor"
+        if by_id[node_id]["type"] == node_type
     ]
 
 
-def parse_workflow(definition: dict) -> tuple[str, dict, list[dict]]:
-    """Validate the v1 graph; return prompt text, output contract, factor specs."""
+def _factor_specs_in_topo_order(
+    nodes: list[dict], adj: dict[str, list[str]]
+) -> list[dict[str, Any]]:
+    return _typed_specs_in_topo_order(nodes, adj, "data_factor", _factor_spec)
+
+
+def parse_workflow(
+    definition: dict,
+) -> tuple[str, dict, list[dict], list[dict], list[dict]]:
+    """Validate the v1 graph; return prompt, contract, factor / data_api / notify specs.
+
+    图语义：
+    - data_api / data_factor 是材料源，必须进入 prompt，执行阶段先行取数后注入 writer。
+    - notify 是终端节点：只允许 output → notify（成稿之后发送），不得再有出边。
+      前端也允许 prompt → notify，但本轨仍要求唯一输出节点成稿，故不接通该边。
+    """
     params = definition.get("params") or {}
     graph = params.get("workflow") if isinstance(params, dict) else None
     if not isinstance(graph, dict) or graph.get("version") != 1:
@@ -468,6 +665,8 @@ def parse_workflow(definition: dict) -> tuple[str, dict, list[dict]]:
     prompts = [node for node in nodes if node["type"] == "prompt"]
     outputs = [node for node in nodes if node["type"] == "output"]
     factors = [node for node in nodes if node["type"] == "data_factor"]
+    data_apis = [node for node in nodes if node["type"] == "data_api"]
+    notifies = [node for node in nodes if node["type"] == "notify"]
     if not prompts or len(outputs) != 1:
         raise ValueError("工作流需要提示词节点和且仅有一个输出节点")
     outgoing_used: set[str] = set()
@@ -488,7 +687,14 @@ def parse_workflow(definition: dict) -> tuple[str, dict, list[dict]]:
         dst_type = by_id[target]["type"]
         prompt_to_output = src_type == "prompt" and target == output_id
         factor_to_prompt = src_type == "data_factor" and dst_type == "prompt"
-        if not (prompt_to_output or factor_to_prompt):
+        api_to_prompt = src_type == "data_api" and dst_type == "prompt"
+        output_to_notify = src_type == "output" and dst_type == "notify"
+        if not (
+            prompt_to_output
+            or factor_to_prompt
+            or api_to_prompt
+            or output_to_notify
+        ):
             raise ValueError(_WORKFLOW_EDGE_ERROR)
         outgoing_used.add(source)
         edge_ids.add(edge_id)
@@ -502,6 +708,17 @@ def parse_workflow(definition: dict) -> tuple[str, dict, list[dict]]:
     for node in factors:
         if not _reaches(adj, node["id"], prompt_ids):
             raise ValueError("因子节点必须连接到提示词节点")
+    for node in data_apis:
+        if not _reaches(adj, node["id"], prompt_ids):
+            raise ValueError("数据接口节点必须连接到提示词节点")
+    notify_ids = {node["id"] for node in notifies}
+    if adj.get(output_id) and set(adj[output_id]) - notify_ids:
+        raise ValueError(_WORKFLOW_EDGE_ERROR)
+    for node in notifies:
+        if adj.get(node["id"]):
+            raise ValueError("通知节点必须是终端节点")
+        if not _reaches(adj, output_id, {node["id"]}):
+            raise ValueError("通知节点必须连接在输出节点之后")
     if _reaches(adj, output_id, prompt_ids):
         raise ValueError("输出节点必须在提示词节点之后")
     texts = [node["data"].get("text") for node in prompts]
@@ -517,11 +734,17 @@ def parse_workflow(definition: dict) -> tuple[str, dict, list[dict]]:
     instructions = output.get("supplement", historical.get("instructions", ""))
     if not isinstance(instructions, str):
         raise TypeError("工作流输出补充要求必须是文本")
-    return "\n\n".join(text.strip() for text in texts), {
-        "artifact_type": "report",
-        "format": fmt,
-        "instructions": instructions,
-    }, _factor_specs_in_topo_order(nodes, adj)
+    return (
+        "\n\n".join(text.strip() for text in texts),
+        {
+            "artifact_type": "report",
+            "format": fmt,
+            "instructions": instructions,
+        },
+        _factor_specs_in_topo_order(nodes, adj),
+        _typed_specs_in_topo_order(nodes, adj, "data_api", _data_api_spec),
+        _typed_specs_in_topo_order(nodes, adj, "notify", _notify_spec),
+    )
 
 
 def validate_workflow_report(content: str, contract: dict) -> str:
@@ -669,18 +892,26 @@ def _collect_factor_materials(
             lines.append(_factor_failure_line(spec, "超出墙钟超时"))
             failures += 1
             continue
-        ts_code = _as_optional_text(spec.get("symbol")) or extracted
-        if not ts_code:
-            lines.append(_factor_failure_line(spec, _FACTOR_NO_TS_CODE))
-            failures += 1
-            continue
         factor_key = str(spec.get("factorKey") or "").strip()
         if not factor_key:
             lines.append(_factor_failure_line(spec, "未指定因子"))
             failures += 1
             continue
+        kind = _factor_target_kind(factor_key)
+        explicit_symbol = _as_optional_text(spec.get("symbol"))
+        if kind == "security":
+            ts_code = explicit_symbol or extracted
+            if not ts_code:
+                lines.append(_factor_failure_line(spec, _FACTOR_NO_TS_CODE))
+                failures += 1
+                continue
+        else:
+            ts_code = explicit_symbol
         try:
-            coro: Any = build_factor_insight(ts_code, [factor_key])
+            insight_kwargs: dict[str, Any] = {}
+            if spec.get("window") is not None:
+                insight_kwargs["window"] = spec.get("window")
+            coro: Any = build_factor_insight(ts_code, [factor_key], **insight_kwargs)
             if timeout > 0:
                 coro = asyncio.wait_for(coro, timeout=timeout)
             payload = _run_coro(coro)
@@ -699,6 +930,212 @@ def _collect_factor_materials(
     if failures == len(lines):
         return _FACTOR_ALL_FAILED + "\n" + "\n".join(lines)
     return "\n".join(lines)
+
+
+def _safe_fin_path(spec: dict[str, Any]) -> str:
+    for candidate in (spec.get("endpoint"), spec.get("legacyEndpoint")):
+        text = _as_optional_text(candidate)
+        if not text:
+            continue
+        if "{" in text or "}" in text:
+            return ""
+        if _SAFE_FIN_PATH_RE.fullmatch(text):
+            return text
+    return ""
+
+
+def _query_params(params: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in params.items():
+        if value is None:
+            continue
+        name = str(key)
+        if isinstance(value, (dict, list)):
+            out[name] = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        else:
+            out[name] = value
+    return out
+
+
+def _compact_api_payload(payload: Any, limit: int = _DATA_API_MATERIAL_LIMIT) -> str:
+    try:
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        text = str(payload)
+    return _truncate_factor_text(text, limit)
+
+
+def _data_api_failure_line(spec: dict, reason: str) -> str:
+    label = spec.get("label") or spec.get("apiKey") or "未知"
+    return f"数据接口 {label} 取数失败：{reason}"
+
+
+def _format_data_api_success(spec: dict, payload: Any, *, as_of_note: str = "") -> str:
+    label = str(spec.get("label") or spec.get("apiKey") or "数据接口")
+    path = _safe_fin_path(spec) or spec.get("endpoint") or ""
+    prefix = f"数据接口 {label}"
+    if path:
+        prefix = f"{prefix}（{path}）"
+    text = f"{prefix}：{_compact_api_payload(payload)}"
+    if as_of_note:
+        text = f"{text}；数据截至 {as_of_note}"
+    return _truncate_factor_text(text, _DATA_API_MATERIAL_LIMIT)
+
+
+def _params_without_date(params: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in params.items()
+        if str(key).casefold() != "date"
+    }
+
+
+def _collect_data_api_materials(
+    api_nodes: list[dict],
+    *,
+    cancel_event: threading.Event | None,
+    deadline: float,
+    tool_timeout_sec: float,
+) -> str | None:
+    if not api_nodes:
+        return None
+    timeout = float(tool_timeout_sec or 0)
+    lines: list[str] = []
+    failures = 0
+    for spec in api_nodes:
+        if cancel_event is not None and cancel_event.is_set():
+            raise asyncio.CancelledError("工作流执行已取消")
+        if time.monotonic() >= deadline:
+            lines.append(_data_api_failure_line(spec, "超出墙钟超时"))
+            failures += 1
+            continue
+        path = _safe_fin_path(spec)
+        if not path:
+            lines.append(_data_api_failure_line(spec, "未指定或非法接口路径"))
+            failures += 1
+            continue
+        raw_params = spec.get("params") if isinstance(spec.get("params"), dict) else {}
+        method = str(spec.get("method") or "GET").upper()
+        query = _query_params(raw_params)
+        payload = None
+        fetch_error: BaseException | None = None
+        try:
+            if method == "POST":
+                coro: Any = _fin_post_json(path, raw_params, timeout=timeout)
+            else:
+                coro = _fin_get_json(path, query, timeout=timeout)
+            if timeout > 0:
+                coro = asyncio.wait_for(coro, timeout=timeout)
+            payload = _run_coro(coro)
+        except Exception as exc:  # noqa: BLE001 - degrade, never block the writer
+            fetch_error = exc
+        dated_metal = (
+            method != "POST"
+            and precious_metal_factors_path(path)
+            and query.get("date")
+        )
+        first_error = (
+            ""
+            if fetch_error is None
+            else (str(fetch_error) or type(fetch_error).__name__)
+        )
+        if dated_metal and is_precious_dated_request_miss(
+            error=first_error,
+            payload=payload,
+            factor_key=str(query.get("factor") or ""),
+            exc=fetch_error,
+        ):
+            try:
+                retry = _fin_get_json(
+                    path, _params_without_date(query), timeout=timeout
+                )
+                if timeout > 0:
+                    retry = asyncio.wait_for(retry, timeout=timeout)
+                payload = _run_coro(retry)
+                fetch_error = None
+            except Exception as exc:  # noqa: BLE001 - still degrade, never block
+                fetch_error = exc
+                payload = None
+            else:
+                if is_precious_dated_request_miss(
+                    payload=payload,
+                    factor_key=str(query.get("factor") or ""),
+                ):
+                    fetch_error = fetch_error or RuntimeError("无该日因子数据")
+                else:
+                    as_of = precious_payload_as_of(payload)
+                    lines.append(
+                        _format_data_api_success(
+                            spec, payload, as_of_note=as_of or "最新可用日"
+                        )
+                    )
+                    continue
+        if fetch_error is not None:
+            lines.append(_data_api_failure_line(spec, _screen_fail_reason(fetch_error)))
+            failures += 1
+            continue
+        if payload is None:
+            lines.append(_data_api_failure_line(spec, "返回无效"))
+            failures += 1
+            continue
+        lines.append(_format_data_api_success(spec, payload))
+    if not lines:
+        return None
+    if failures == len(lines):
+        return _DATA_API_ALL_FAILED + "\n" + "\n".join(lines)
+    return "\n".join(lines)
+
+
+def _join_warning(*parts: str | None) -> str | None:
+    texts = [str(part).strip() for part in parts if part and str(part).strip()]
+    return "\n".join(texts) if texts else None
+
+
+def _send_workflow_node_notifications(
+    notify_nodes: list[dict],
+    *,
+    user_id: int,
+    task: dict[str, Any],
+    content: str,
+    run_id: int | None,
+) -> str | None:
+    """Send via notify nodes after a publishable draft. Failures become warnings."""
+    from .notify import send_notification
+
+    if not notify_nodes:
+        return None
+    notes: list[str] = []
+    body = _truncate_factor_text(str(content or "").strip(), 1500)
+    title = str(task.get("name") or "").strip() or "工作流通知"
+    for spec in notify_nodes:
+        channel = _as_optional_text(spec.get("channel"))
+        if not channel:
+            notes.append("通知节点未配置渠道，已跳过")
+            continue
+        try:
+            result = send_notification(
+                int(user_id),
+                "workflow_notify",
+                {
+                    "title": title,
+                    "body": body or "任务已完成，详见产物",
+                    "task_name": title,
+                    "summary": body,
+                },
+                task_notify_channel=channel,
+                idempotency_key=f"workflow-notify-{run_id}-{spec.get('id') or channel}",
+            )
+        except Exception as exc:  # noqa: BLE001 - never block a finished draft
+            notes.append(f"通知发送失败：{exc}")
+            continue
+        if not isinstance(result, dict) or not result.get("ok"):
+            reason = ""
+            if isinstance(result, dict):
+                reason = str(
+                    result.get("error") or result.get("reason") or ""
+                ).strip()
+            notes.append(f"通知发送失败：{reason or '未知原因'}")
+    return "\n".join(notes) if notes else None
 
 
 def _output_instructions(contract: dict) -> str:
@@ -721,7 +1158,15 @@ def _output_instructions(contract: dict) -> str:
 
 
 def render_workflow_report(
-    objective, contract, *, context, backend, settings, trace, factor_material=None
+    objective,
+    contract,
+    *,
+    context,
+    backend,
+    settings,
+    trace,
+    factor_material=None,
+    api_material=None,
 ):
     """One direct writer followed by a tool-free humanizer, sharing one allowance."""
     from .agent_tool_registry import TOOL_REGISTRY
@@ -743,11 +1188,17 @@ def render_workflow_report(
     )
     writer_objective = objective
     writer_system = _output_instructions(contract)
+    chunks: list[str] = []
+    extras: list[str] = []
     if factor_material:
-        writer_objective = (
-            _FACTOR_MATERIAL_PREFIX + "\n" + factor_material + "\n\n" + objective
-        )
-        writer_system = writer_system + "\n" + _FACTOR_SYSTEM_EXTRA
+        chunks.append(_FACTOR_MATERIAL_PREFIX + "\n" + factor_material)
+        extras.append(_FACTOR_SYSTEM_EXTRA)
+    if api_material:
+        chunks.append(_DATA_API_MATERIAL_PREFIX + "\n" + api_material)
+        extras.append(_DATA_API_SYSTEM_EXTRA)
+    if chunks:
+        writer_objective = "\n\n".join(chunks) + "\n\n" + objective
+        writer_system = writer_system + "\n" + "\n".join(extras)
     for stage in ("writer", "humanizer"):
         if context["_cancel_event"].is_set():
             raise asyncio.CancelledError("工作流执行已取消")
@@ -881,6 +1332,8 @@ def run_workflow_task(
     task = None
     root = trace = None
     output_path = output_name = error = warning = None
+    content = None
+    notify_nodes: list[dict] = []
     usage, tool_names, llm_round_ms = {}, [], []
     status, stage = "failed", "load"
     try:
@@ -922,7 +1375,9 @@ def run_workflow_task(
             trace_id=f"workflow-{run_id}",
         )
         trace.record_start({"track": "workflow"})
-        objective, contract, factor_nodes = parse_workflow(definition)
+        objective, contract, factor_nodes, data_api_nodes, notify_nodes = (
+            parse_workflow(definition)
+        )
         root = create_run_workspace(
             uid,
             task_id,
@@ -938,6 +1393,13 @@ def run_workflow_task(
         factor_material = _collect_factor_materials(
             factor_nodes,
             objective,
+            cancel_event=cancel,
+            deadline=deadline,
+            tool_timeout_sec=_DEFAULT_TOOL_TIMEOUT_SEC,
+        )
+        stage = "data_api"
+        api_material = _collect_data_api_materials(
+            data_api_nodes,
             cancel_event=cancel,
             deadline=deadline,
             tool_timeout_sec=_DEFAULT_TOOL_TIMEOUT_SEC,
@@ -975,16 +1437,20 @@ def run_workflow_task(
             settings=settings,
             trace=trace,
             factor_material=factor_material,
+            api_material=api_material,
         )
         if context["_cancel_event"].is_set():
             raise asyncio.CancelledError("工作流执行已取消")
         stage = "persist"
         content = validate_workflow_report(content, contract)
-        write_run_report(root, content)
+        persisted = prepare_persisted_report(
+            content, contract, title=task.get("name") or "分析报告"
+        )
+        write_run_report(root, persisted)
         artifact = write_artifact(
             uid,
             automation_artifact_stem(task.get("name") or "任务"),
-            content,
+            persisted,
             Path(report_artifact_relpath(contract)).suffix.lstrip("."),
             task_id=task_id,
             run_id=run_id,
@@ -1003,6 +1469,18 @@ def run_workflow_task(
             )
         except Exception:
             logger.exception("workflow billing failed run_id=%s", run_id)
+        if notify_nodes and content:
+            stage = "notify"
+            notify_warning = _send_workflow_node_notifications(
+                notify_nodes,
+                user_id=uid,
+                task=task,
+                content=content,
+                run_id=run_id,
+            )
+            if notify_warning:
+                warning = _join_warning(warning, notify_warning)
+                status = "partial"
     except (Exception, asyncio.CancelledError) as exc:
         error = str(exc) or "工作流执行已取消"
         logger.warning(
@@ -1052,7 +1530,7 @@ def run_workflow_task(
             trace.record_event(
                 {"kind": "workflow_finished", "status": status, "error": error}
             )
-        if task and notify_enabled(task, None):
+        if task and notify_enabled(task, None) and not notify_nodes:
             try:
                 _notify_run_result(
                     task,

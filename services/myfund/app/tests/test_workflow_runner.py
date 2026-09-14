@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app import config
@@ -21,12 +21,21 @@ from app.automation import router
 from app.automation_config import WorkflowConfig, get_workflow_config
 from app.automation_runner import run_automation_task
 from app.db import get_conn, init_db
+from app.html_report import is_complete_html_report
 from app.workflow_runner import (
+    _DATA_API_ALL_FAILED,
+    _DATA_API_MATERIAL_PREFIX,
+    _DATA_API_SYSTEM_EXTRA,
     _FACTOR_ALL_FAILED,
     _FACTOR_MATERIAL_PREFIX,
     _FACTOR_SYSTEM_EXTRA,
     _SCREEN_EXECUTE_PATH,
+    _factor_target_kind,
     _is_screen_factor,
+    _normalize_screen_condition,
+    _normalize_screen_value,
+    _resolve_screen_window,
+    _screen_condition_summary,
     parse_workflow,
     validate_workflow_report,
 )
@@ -87,6 +96,50 @@ def factor_graph(
     return {"version": 1, "mode": "workflow", "nodes": nodes, "edges": edges}
 
 
+def data_api_graph(
+    fmt="markdown",
+    text="分析当日行情并给出结论",
+    api_key="aspd_quote_realtime",
+    label="通达信实时盘口",
+    endpoint="/api/v1/aspd/quote/realtime",
+    params=None,
+    extra_apis=None,
+):
+    data = {
+        "apiKey": api_key,
+        "apiLabel": label,
+        "endpoint": endpoint,
+        "params": params or {},
+    }
+    nodes = [
+        {"id": "a", "type": "data_api", "data": data},
+        {"id": "p", "type": "prompt", "data": {"text": text}},
+        {
+            "id": "o",
+            "type": "output",
+            "data": {"format": fmt, "supplement": "保留来源"},
+        },
+    ]
+    edges = [
+        {"id": "ea", "source": "a", "target": "p"},
+        {"id": "e", "source": "p", "target": "o"},
+    ]
+    for index, item in enumerate(extra_apis or []):
+        node_id = f"a{index + 2}"
+        nodes.insert(index + 1, {"id": node_id, "type": "data_api", "data": item})
+        edges.insert(
+            index + 1, {"id": f"ea{index + 2}", "source": node_id, "target": "p"}
+        )
+    return {"version": 1, "mode": "workflow", "nodes": nodes, "edges": edges}
+
+
+def notify_graph(channel="feishu", fmt="markdown"):
+    value = graph(fmt=fmt)
+    value["nodes"].append({"id": "n", "type": "notify", "data": {"channel": channel}})
+    value["edges"].append({"id": "en", "source": "o", "target": "n"})
+    return value
+
+
 def _insight_payload(material="RSI 600519.SH 55 | 市场分位 40%(中位) | source=tushare"):
     return {
         "material_text": material,
@@ -97,7 +150,9 @@ def _insight_payload(material="RSI 600519.SH 55 | 市场分位 40%(中位) | sou
 
 class GraphTests(unittest.TestCase):
     def test_prompt_output(self):
-        objective, contract, factors = parse_workflow({"params": {"workflow": graph()}})
+        objective, contract, factors, data_apis, notifies = parse_workflow(
+            {"params": {"workflow": graph()}}
+        )
         self.assertEqual(objective, "分析当日市场并给出结论")
         self.assertEqual(
             contract,
@@ -108,22 +163,22 @@ class GraphTests(unittest.TestCase):
             },
         )
         self.assertEqual(factors, [])
+        self.assertEqual(data_apis, [])
+        self.assertEqual(notifies, [])
 
     def test_unsupported_nodes(self):
-        for kind in ("data_api", "notify", "unknown"):
-            with self.subTest(kind=kind):
-                value = graph()
-                value["nodes"].append({"id": "x", "type": kind, "data": {}})
-                with self.assertRaisesRegex(
-                    ValueError, "工作流首期仅支持 提示词/输出 节点"
-                ):
-                    parse_workflow({"params": {"workflow": value}})
+        value = graph()
+        value["nodes"].append({"id": "x", "type": "unknown", "data": {}})
+        with self.assertRaisesRegex(ValueError, "工作流首期仅支持 提示词/输出 节点"):
+            parse_workflow({"params": {"workflow": value}})
 
     def test_data_factor_parse_and_topo(self):
         value = factor_graph(symbol="600519.SH", extra_factors=[
             {"factorKey": "roe_ttm", "factorLabel": "ROE", "window": "quarterly"}
         ])
-        objective, contract, factors = parse_workflow({"params": {"workflow": value}})
+        objective, contract, factors, data_apis, notifies = parse_workflow(
+            {"params": {"workflow": value}}
+        )
         self.assertEqual(objective, "分析 600519.SH 的 RSI 并给出结论")
         self.assertEqual(contract["format"], "markdown")
         self.assertEqual(
@@ -142,6 +197,8 @@ class GraphTests(unittest.TestCase):
                 },
             ],
         )
+        self.assertEqual(data_apis, [])
+        self.assertEqual(notifies, [])
 
     def test_screen_condition_parse_and_routing(self):
         value = factor_graph(
@@ -150,7 +207,7 @@ class GraphTests(unittest.TestCase):
             window="5d",
             condition={"op": "gt", "value": "2"},
         )
-        _, _, factors = parse_workflow({"params": {"workflow": value}})
+        _, _, factors, *_ = parse_workflow({"params": {"workflow": value}})
         self.assertEqual(
             factors,
             [
@@ -189,6 +246,67 @@ class GraphTests(unittest.TestCase):
             )
         )
 
+    def test_between_condition_parse_sorts_and_rejects_illegal(self):
+        value = factor_graph(
+            factor_key="volume_ratio",
+            label="量比",
+            window="5d",
+            condition={"op": "between", "value": [3, "1.2"]},
+        )
+        _, _, factors, *_ = parse_workflow({"params": {"workflow": value}})
+        self.assertEqual(factors[0]["condition"], {"op": "between", "value": [1.2, 3]})
+        self.assertTrue(_is_screen_factor(factors[0]))
+        self.assertEqual(_normalize_screen_value([3, 1]), [1, 3])
+        self.assertEqual(_normalize_screen_value(["2", "8"]), [2, 8])
+        self.assertIsNone(_normalize_screen_value([1]))
+        self.assertIsNone(_normalize_screen_value([1, 2, 3]))
+        self.assertIsNone(_normalize_screen_value([1, "x"]))
+        self.assertIsNone(_normalize_screen_value([1, float("nan")]))
+        self.assertIsNone(_normalize_screen_value([1, float("inf")]))
+        self.assertIsNone(_normalize_screen_condition({"op": "between", "value": 2}))
+        self.assertIsNone(
+            _normalize_screen_condition({"op": "gt", "value": [1, 2]})
+        )
+        self.assertEqual(
+            _screen_condition_summary(
+                [
+                    {
+                        "field_id": "volume_ratio",
+                        "op": "between",
+                        "value": [1.2, 3],
+                    }
+                ]
+            ),
+            "volume_ratio区间 1.2–3",
+        )
+
+    def test_screen_window_guard_skips_unsupported_defaults(self):
+        self.assertEqual(_resolve_screen_window("volume_ratio", "5d"), "5d")
+        self.assertEqual(_resolve_screen_window("volume_ratio", None), "5d")
+        self.assertEqual(_resolve_screen_window("drawdown", None), "20d")
+        self.assertEqual(_resolve_screen_window("drawdown", "3y/5y/20d"), "20d")
+        self.assertEqual(_resolve_screen_window("drawdown", "3y"), "20d")
+        self.assertEqual(_resolve_screen_window("drawdown", "250d"), "250d")
+        self.assertEqual(_resolve_screen_window("roe", None), "latest_quarter")
+        self.assertEqual(
+            _resolve_screen_window("roe", "ttm/latest_quarter"), "latest_quarter"
+        )
+        self.assertEqual(_resolve_screen_window("roe", "ttm"), "latest_quarter")
+        self.assertEqual(
+            _resolve_screen_window("roe", "latest_quarter"), "latest_quarter"
+        )
+        self.assertEqual(_resolve_screen_window("pe_percentile", None), "3y")
+        self.assertEqual(_resolve_screen_window("pe_ttm", None), "ttm")
+        self.assertIsNone(_resolve_screen_window("free_cash_flow", None))
+        self.assertIsNone(_resolve_screen_window("free_cash_flow", "ttm"))
+
+    def test_factor_target_kind_splits_metal_and_market(self):
+        self.assertEqual(_factor_target_kind("rsi"), "security")
+        self.assertEqual(_factor_target_kind("volume_ratio"), "security")
+        self.assertEqual(_factor_target_kind("mkt_limit_up_cnt"), "market")
+        self.assertEqual(_factor_target_kind("gold_etf_entry"), "metal")
+        self.assertEqual(_factor_target_kind("silver_etf_flow"), "metal")
+
     def test_data_factor_must_reach_prompt(self):
         value = graph()
         value["nodes"].append(
@@ -197,6 +315,79 @@ class GraphTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "因子节点必须连接到提示词节点"):
             parse_workflow({"params": {"workflow": value}})
         value["edges"].append({"id": "ef", "source": "f", "target": "o"})
+        with self.assertRaisesRegex(ValueError, "因子 → 提示词 → 输出"):
+            parse_workflow({"params": {"workflow": value}})
+
+    def test_data_api_parse_and_topo(self):
+        extra = {
+            "apiKey": "a_share_overview",
+            "apiLabel": "市场总览",
+            "endpoint": "/api/v1/composite/a-share-overview",
+            "params": {"limit": 3},
+        }
+        value = data_api_graph(
+            params={"symbol": "600519.SH"}, extra_apis=[extra]
+        )
+        objective, contract, factors, data_apis, notifies = parse_workflow(
+            {"params": {"workflow": value}}
+        )
+        self.assertEqual(objective, "分析当日行情并给出结论")
+        self.assertEqual(contract["format"], "markdown")
+        self.assertEqual(factors, [])
+        self.assertEqual(notifies, [])
+        self.assertEqual(
+            data_apis,
+            [
+                {
+                    "apiKey": "aspd_quote_realtime",
+                    "label": "通达信实时盘口",
+                    "endpoint": "/api/v1/aspd/quote/realtime",
+                    "params": {"symbol": "600519.SH"},
+                    "method": "GET",
+                },
+                {
+                    "apiKey": "a_share_overview",
+                    "label": "市场总览",
+                    "endpoint": "/api/v1/composite/a-share-overview",
+                    "params": {"limit": 3},
+                    "method": "GET",
+                },
+            ],
+        )
+
+    def test_data_api_must_reach_prompt(self):
+        value = graph()
+        value["nodes"].append(
+            {
+                "id": "a",
+                "type": "data_api",
+                "data": {"apiKey": "aspd_quote_realtime"},
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "数据接口节点必须连接到提示词节点"):
+            parse_workflow({"params": {"workflow": value}})
+        value["edges"].append({"id": "ea", "source": "a", "target": "o"})
+        with self.assertRaisesRegex(ValueError, "因子 → 提示词 → 输出"):
+            parse_workflow({"params": {"workflow": value}})
+
+    def test_notify_parse_as_output_terminal(self):
+        value = notify_graph("email")
+        objective, contract, factors, data_apis, notifies = parse_workflow(
+            {"params": {"workflow": value}}
+        )
+        self.assertEqual(objective, "分析当日市场并给出结论")
+        self.assertEqual(factors, [])
+        self.assertEqual(data_apis, [])
+        self.assertEqual(notifies, [{"id": "n", "channel": "email"}])
+
+    def test_notify_must_follow_output(self):
+        value = graph()
+        value["nodes"].append(
+            {"id": "n", "type": "notify", "data": {"channel": "feishu"}}
+        )
+        with self.assertRaisesRegex(ValueError, "通知节点必须连接在输出节点之后"):
+            parse_workflow({"params": {"workflow": value}})
+        value["edges"][0] = {"id": "en", "source": "p", "target": "n"}
         with self.assertRaisesRegex(ValueError, "因子 → 提示词 → 输出"):
             parse_workflow({"params": {"workflow": value}})
 
@@ -468,8 +659,11 @@ class WorkflowIntegrationTests(unittest.TestCase):
         content = (
             Path(result["manifest_path"]).parent / "final/report.html"
         ).read_text()
-        self.assertEqual(content, html)
-        self.assertEqual(validate_workflow_report(content, {"format": "html"}), html)
+        self.assertTrue(is_complete_html_report(content), content[:400])
+        self.assertIn("市场温和上涨。", content)
+        self.assertEqual(
+            validate_workflow_report(content, {"format": "html"}), content.strip()
+        )
 
     def test_html_writer_repair_still_markdown_fails(self):
         self.agent.side_effect = [
@@ -503,7 +697,8 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 content = (
                     Path(result["manifest_path"]).parent / "final/report.html"
                 ).read_text()
-                self.assertEqual(content, html)
+                self.assertTrue(is_complete_html_report(content), content[:400])
+                self.assertIn("市场温和上涨。", content)
 
     def test_writer_max_iter_partial_empty_answer_fails(self):
         # 空 answer → 修复轮救援；修复轮仍空才失败（error 改为修复轮口径）。
@@ -539,7 +734,8 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 content = (
                     Path(result["manifest_path"]).parent / "final/report.html"
                 ).read_text()
-                self.assertEqual(content, html)
+                self.assertTrue(is_complete_html_report(content), content[:400])
+                self.assertIn("市场温和上涨。", content)
 
     def test_html_writer_valid_draft_skips_repair(self):
         result = self.assert_completed(self.create("html"), "html")
@@ -548,7 +744,11 @@ class WorkflowIntegrationTests(unittest.TestCase):
         content = (
             Path(result["manifest_path"]).parent / "final/report.html"
         ).read_text()
-        self.assertEqual(validate_workflow_report(content, {"format": "html"}), content)
+        self.assertTrue(is_complete_html_report(content), content[:400])
+        self.assertIn("市场温和上涨", content)
+        self.assertEqual(
+            validate_workflow_report(content, {"format": "html"}), content.strip()
+        )
 
     def test_html_writer_invalid_draft_repair_runs_even_when_budget_spent(self):
         # 修复轮独立保底：writer 预算耗尽也要给救援机会；修复稿仍不合格才报原错。
@@ -647,7 +847,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_unsupported_graph_fails_before_agent(self):
         value = graph()
-        value["nodes"].append({"id": "x", "type": "data_api", "data": {}})
+        value["nodes"].append({"id": "x", "type": "unknown", "data": {}})
         task = self.create(params={"workflow": value})
         result = run_automation_task(task["id"], "manual")
         self.assertEqual(result["status"], "failed")
@@ -902,6 +1102,226 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn("因子材料未能取得", writer_prompt)
         self.assertIn("因子 RSI 取数失败：未能确定标的代码", writer_prompt)
 
+    def test_insight_call_forwards_node_window(self):
+        insight = self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(return_value=_insight_payload()),
+        )
+        self.assert_completed(
+            self.create(params={"workflow": factor_graph()}), "markdown"
+        )
+        self.assertEqual(insight.call_args.args[0], "600519.SH")
+        self.assertEqual(insight.call_args.args[1], ["rsi"])
+        self.assertEqual(insight.call_args.kwargs.get("window"), 14)
+
+    def test_market_and_metal_factors_skip_a_share_extract(self):
+        insight = self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(return_value=_insight_payload("市场宽度可读")),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="分析当日涨停家数并给出结论",
+                        factor_key="mkt_limit_up_cnt",
+                        label="涨停家数",
+                        window="daily",
+                    )
+                }
+            ),
+            "markdown",
+        )
+        self.assertEqual(insight.call_args.args[0], "")
+        self.assertEqual(insight.call_args.args[1], ["mkt_limit_up_cnt"])
+        self.assertEqual(insight.call_args.kwargs.get("window"), "daily")
+        writer_prompt = self.calls[0][0]
+        self.assertNotIn("未能确定标的代码", writer_prompt)
+
+        insight.reset_mock()
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="分析黄金进场信号并给出结论",
+                        factor_key="gold_etf_entry",
+                        label="黄金进场",
+                        window="daily",
+                        symbol="XAU",
+                    )
+                }
+            ),
+            "markdown",
+        )
+        self.assertEqual(insight.call_args.args[0], "XAU")
+        self.assertEqual(insight.call_args.args[1], ["gold_etf_entry"])
+        self.assertNotIn("未能确定标的代码", self.calls[0][0])
+
+    def test_metal_factor_date_404_retries_latest_and_annotates(self):
+        calls: list[tuple[str, dict]] = []
+
+        async def fake_fetch(path, params):
+            calls.append((path, dict(params)))
+            if params.get("date"):
+                raise HTTPException(status_code=404, detail="无该日因子数据")
+            return {
+                "success": True,
+                "as_of": "2026-09-11",
+                "items": [
+                    {
+                        "key": "gold_etf_entry",
+                        "value": 0.42,
+                        "as_of": "2026-09-11",
+                        "note": "进场",
+                    }
+                ],
+            }
+
+        self.patch("app.factor_insight._fetch_fin_data", new=fake_fetch)
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="分析黄金进场信号并给出结论",
+                        factor_key="gold_etf_entry",
+                        label="黄金进场",
+                        window="daily",
+                    )
+                }
+            ),
+            "markdown",
+        )
+        dated = [
+            params.get("date")
+            for path, params in calls
+            if path.endswith("gold-factors")
+        ]
+        self.assertEqual(len(dated), 2)
+        self.assertIsNotNone(dated[0])
+        self.assertIsNone(dated[1])
+        writer_prompt = self.calls[0][0]
+        self.assertIn("数据截至 2026-09-11", writer_prompt)
+        self.assertNotIn("黄金进场 取数失败", writer_prompt)
+        self.assertTrue(writer_prompt.startswith(_FACTOR_MATERIAL_PREFIX))
+
+    def test_metal_factor_date_and_latest_both_fail_degrades(self):
+        async def fake_fetch(_path, _params):
+            raise HTTPException(status_code=404, detail="无该日因子数据")
+
+        self.patch("app.factor_insight._fetch_fin_data", new=fake_fetch)
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="分析黄金进场信号并给出结论",
+                        factor_key="gold_etf_entry",
+                        label="黄金进场",
+                        window="daily",
+                    )
+                }
+            ),
+            "markdown",
+        )
+        writer_prompt = self.calls[0][0]
+        self.assertIn("因子 黄金进场 取数失败", writer_prompt)
+        self.assertIn("分析黄金进场信号并给出结论", writer_prompt)
+        self.assertTrue(writer_prompt.startswith(_FACTOR_MATERIAL_PREFIX))
+
+    def test_metal_data_api_date_404_retries_without_date(self):
+        calls: list[tuple[str, dict]] = []
+
+        async def fake(path, params=None, **_kwargs):
+            query = dict(params or {})
+            calls.append((path, query))
+            if query.get("date"):
+                raise HTTPException(status_code=404, detail="无该日因子数据")
+            return {
+                "success": True,
+                "as_of": "2026-09-11",
+                "items": [
+                    {
+                        "key": "gold_etf_entry",
+                        "value": 0.42,
+                        "as_of": "2026-09-11",
+                    }
+                ],
+            }
+
+        self.patch(
+            "app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=fake)
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": data_api_graph(
+                        text="分析黄金进场信号并给出结论",
+                        api_key="gold_factors",
+                        label="黄金因子",
+                        endpoint="/api/v1/composite/gold-factors",
+                        params={"factor": "gold_etf_entry", "date": "20260914"},
+                    )
+                }
+            ),
+            "markdown",
+        )
+        self.assertEqual(calls[0][1].get("date"), "20260914")
+        self.assertNotIn("date", calls[1][1])
+        writer_prompt = self.calls[0][0]
+        self.assertIn("数据截至 2026-09-11", writer_prompt)
+        self.assertNotIn("黄金因子 取数失败", writer_prompt)
+
+    def test_metal_data_api_date_and_latest_both_fail_degrades(self):
+        async def fake(_path, _params=None, **_kwargs):
+            raise HTTPException(status_code=404, detail="无该日因子数据")
+
+        self.patch(
+            "app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=fake)
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": data_api_graph(
+                        text="分析黄金进场信号并给出结论",
+                        api_key="gold_factors",
+                        label="黄金因子",
+                        endpoint="/api/v1/composite/gold-factors",
+                        params={"factor": "gold_etf_entry", "date": "20260914"},
+                    )
+                }
+            ),
+            "markdown",
+        )
+        writer_prompt = self.calls[0][0]
+        self.assertIn("数据接口 黄金因子 取数失败", writer_prompt)
+        self.assertIn(_DATA_API_ALL_FAILED, writer_prompt)
+        self.assertIn("分析黄金进场信号并给出结论", writer_prompt)
+
+    def test_non_metal_data_api_404_does_not_retry_without_date(self):
+        calls: list[tuple[str, dict]] = []
+
+        async def fake(path, params=None, **_kwargs):
+            calls.append((path, dict(params or {})))
+            raise HTTPException(status_code=404, detail="无该日因子数据")
+
+        self.patch(
+            "app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=fake)
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": data_api_graph(
+                        params={"symbol": "600519.SH", "date": "20260914"}
+                    )
+                }
+            ),
+            "markdown",
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1].get("date"), "20260914")
+        writer_prompt = self.calls[0][0]
+        self.assertIn("数据接口 通达信实时盘口 取数失败", writer_prompt)
+        self.assertNotIn("数据截至", writer_prompt)
+
     def _screen_payload(self, matched=34, results=None):
         return {
             "coverage": {"scanned": 5570, "matched": matched},
@@ -967,6 +1387,162 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn("close_vs_high 1.02", writer_prompt)
         self.assertIn("amplitude_5d 5.67%", writer_prompt)
         self.assertIn(_FACTOR_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+
+    def test_between_screen_predicate_and_summary(self):
+        insight = self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(side_effect=AssertionError("insight should not run")),
+        )
+        screen = self.patch(
+            "app.workflow_runner._fin_post_json",
+            new=AsyncMock(return_value=self._screen_payload()),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="筛选全市场量比区间股并给出结论",
+                        factor_key="volume_ratio",
+                        label="量比",
+                        window="5d",
+                        condition={"op": "between", "value": [3, 1.2]},
+                    )
+                }
+            ),
+            "markdown",
+        )
+        insight.assert_not_called()
+        body = screen.call_args.args[1]
+        self.assertEqual(body["predicates"][0]["op"], "between")
+        self.assertEqual(body["predicates"][0]["value"], [1.2, 3])
+        self.assertEqual(body["predicates"][0]["window"], "5d")
+        writer_prompt = self.calls[0][0]
+        self.assertIn("全市场筛选（volume_ratio区间 1.2–3）", writer_prompt)
+
+    def test_screen_default_window_avoids_unsupported_ttm(self):
+        screen = self.patch(
+            "app.workflow_runner._fin_post_json",
+            new=AsyncMock(return_value=self._screen_payload(matched=0, results=[])),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="筛选全市场 ROE 并给出结论",
+                        factor_key="roe",
+                        label="ROE",
+                        window="latest_quarter/ttm",
+                        condition={"op": "gt", "value": 15},
+                    )
+                }
+            ),
+            "markdown",
+        )
+        self.assertEqual(
+            screen.call_args.args[1]["predicates"][0]["window"], "latest_quarter"
+        )
+
+    def test_screen_skips_field_with_no_supported_window(self):
+        insight = self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(side_effect=AssertionError("insight should not run")),
+        )
+        screen = self.patch(
+            "app.workflow_runner._fin_post_json",
+            new=AsyncMock(side_effect=AssertionError("screen should not run")),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="筛选全市场自由现金流并给出结论",
+                        factor_key="free_cash_flow",
+                        label="自由现金流",
+                        window="ttm",
+                        condition={"op": "gt", "value": 0},
+                    )
+                }
+            ),
+            "markdown",
+        )
+        insight.assert_not_called()
+        screen.assert_not_called()
+        writer_prompt = self.calls[0][0]
+        self.assertTrue(writer_prompt.startswith(_FACTOR_MATERIAL_PREFIX))
+        self.assertIn(
+            "字段 free_cash_flow 数据源不支持（可用窗口：ttm）", writer_prompt
+        )
+        self.assertNotIn(_FACTOR_ALL_FAILED, writer_prompt)
+        self.assertIn(_FACTOR_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+
+    def test_screen_skips_unsupported_field_keeps_other_predicates(self):
+        screen = self.patch(
+            "app.workflow_runner._fin_post_json",
+            new=AsyncMock(return_value=self._screen_payload()),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="筛选全市场自由现金流与放量股并给出结论",
+                        factor_key="free_cash_flow",
+                        label="自由现金流",
+                        window="ttm",
+                        condition={"op": "gt", "value": 0},
+                        extra_factors=[
+                            {
+                                "factorKey": "volume_ratio",
+                                "factorLabel": "量比",
+                                "window": "5d",
+                                "condition": {"op": "gt", "value": 2},
+                            }
+                        ],
+                    )
+                }
+            ),
+            "markdown",
+        )
+        screen.assert_called_once()
+        body = screen.call_args.args[1]
+        self.assertEqual(len(body["predicates"]), 1)
+        self.assertEqual(body["predicates"][0]["field_id"], "volume_ratio")
+        self.assertEqual(body["predicates"][0]["window"], "5d")
+        writer_prompt = self.calls[0][0]
+        self.assertIn(
+            "字段 free_cash_flow 数据源不支持（可用窗口：ttm）", writer_prompt
+        )
+        self.assertIn("全市场筛选（volume_ratio>2）", writer_prompt)
+        self.assertNotIn(_FACTOR_ALL_FAILED, writer_prompt)
+
+    def test_free_cash_flow_without_condition_stays_insight(self):
+        insight = self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(return_value=_insight_payload("自由现金流可读")),
+        )
+        screen = self.patch(
+            "app.workflow_runner._fin_post_json",
+            new=AsyncMock(side_effect=AssertionError("screen should not run")),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": factor_graph(
+                        text="分析 600519.SH 的自由现金流并给出结论",
+                        factor_key="free_cash_flow",
+                        label="自由现金流",
+                        window="ttm",
+                    )
+                }
+            ),
+            "markdown",
+        )
+        insight.assert_called()
+        self.assertEqual(insight.call_args.args[1], ["free_cash_flow"])
+        self.assertEqual(insight.call_args.kwargs.get("window"), "ttm")
+        screen.assert_not_called()
+        writer_prompt = self.calls[0][0]
+        self.assertIn("自由现金流可读", writer_prompt)
+        self.assertNotIn("数据源不支持", writer_prompt)
 
     def test_screen_http_failure_degrades_without_blocking(self):
         self.patch(
@@ -1069,6 +1645,174 @@ class WorkflowIntegrationTests(unittest.TestCase):
         )
         insight.assert_called()
         screen.assert_not_called()
+
+    def test_data_api_material_injected_before_writer(self):
+        payload = {"last": 1688.0, "name": "贵州茅台"}
+        fetch = self.patch(
+            "app.workflow_runner._fin_get_json",
+            new=AsyncMock(return_value=payload),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": data_api_graph(params={"symbol": "600519.SH"})
+                }
+            ),
+            "markdown",
+        )
+        fetch.assert_called_once()
+        self.assertEqual(fetch.call_args.args[0], "/api/v1/aspd/quote/realtime")
+        self.assertEqual(fetch.call_args.args[1], {"symbol": "600519.SH"})
+        writer_prompt = self.calls[0][0]
+        self.assertTrue(writer_prompt.startswith(_DATA_API_MATERIAL_PREFIX))
+        self.assertIn(
+            "数据接口 通达信实时盘口（/api/v1/aspd/quote/realtime）",
+            writer_prompt,
+        )
+        self.assertIn("1688", writer_prompt)
+        self.assertIn("分析当日行情并给出结论", writer_prompt)
+        self.assertIn(_DATA_API_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+        self.assertNotIn(_DATA_API_SYSTEM_EXTRA, self.calls[1][1]["system_extra"])
+
+    def test_data_api_failure_degrades_without_blocking(self):
+        self.patch(
+            "app.workflow_runner._fin_get_json",
+            new=AsyncMock(side_effect=TimeoutError("slow")),
+        )
+        self.assert_completed(
+            self.create(params={"workflow": data_api_graph()}), "markdown"
+        )
+        writer_prompt = self.calls[0][0]
+        self.assertIn(_DATA_API_ALL_FAILED, writer_prompt)
+        self.assertIn("数据接口 通达信实时盘口 取数失败：超时", writer_prompt)
+        self.assertTrue(writer_prompt.startswith(_DATA_API_MATERIAL_PREFIX))
+        self.assertIn(_DATA_API_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+        self.assertIn("分析当日行情并给出结论", writer_prompt)
+
+    def test_single_data_api_failure_keeps_other_material(self):
+        async def fake(path, params=None, **_kwargs):
+            if path.endswith("overview"):
+                raise RuntimeError("upstream down")
+            return {"last": 10}
+
+        self.patch(
+            "app.workflow_runner._fin_get_json",
+            new=AsyncMock(side_effect=fake),
+        )
+        extra = {
+            "apiKey": "a_share_overview",
+            "apiLabel": "市场总览",
+            "endpoint": "/api/v1/composite/a-share-overview",
+        }
+        self.assert_completed(
+            self.create(params={"workflow": data_api_graph(extra_apis=[extra])}),
+            "markdown",
+        )
+        writer_prompt = self.calls[0][0]
+        self.assertIn("数据接口 通达信实时盘口", writer_prompt)
+        self.assertIn("数据接口 市场总览 取数失败：upstream down", writer_prompt)
+        self.assertNotIn(_DATA_API_ALL_FAILED, writer_prompt)
+        self.assertTrue(writer_prompt.startswith(_DATA_API_MATERIAL_PREFIX))
+
+    def test_data_api_invalid_path_degrades(self):
+        fetch = self.patch(
+            "app.workflow_runner._fin_get_json",
+            new=AsyncMock(side_effect=AssertionError("should not fetch")),
+        )
+        self.assert_completed(
+            self.create(
+                params={
+                    "workflow": data_api_graph(
+                        endpoint="https://evil.example/x", api_key=""
+                    )
+                }
+            ),
+            "markdown",
+        )
+        fetch.assert_not_called()
+        writer_prompt = self.calls[0][0]
+        self.assertIn("未指定或非法接口路径", writer_prompt)
+        self.assertIn(_DATA_API_ALL_FAILED, writer_prompt)
+
+    def test_factor_and_data_api_materials_both_injected(self):
+        self.patch(
+            "app.workflow_runner.build_factor_insight",
+            new=AsyncMock(return_value=_insight_payload("RSI 读数可用")),
+        )
+        self.patch(
+            "app.workflow_runner._fin_get_json",
+            new=AsyncMock(return_value={"last": 1}),
+        )
+        value = factor_graph()
+        value["nodes"].append(
+            {
+                "id": "a",
+                "type": "data_api",
+                "data": {
+                    "apiKey": "aspd_quote_realtime",
+                    "apiLabel": "通达信实时盘口",
+                    "endpoint": "/api/v1/aspd/quote/realtime",
+                    "params": {},
+                },
+            }
+        )
+        value["edges"].append({"id": "ea", "source": "a", "target": "p"})
+        self.assert_completed(
+            self.create(params={"workflow": value}), "markdown"
+        )
+        writer_prompt = self.calls[0][0]
+        self.assertIn(_FACTOR_MATERIAL_PREFIX, writer_prompt)
+        self.assertIn(_DATA_API_MATERIAL_PREFIX, writer_prompt)
+        self.assertIn("RSI 读数可用", writer_prompt)
+        self.assertIn("通达信实时盘口", writer_prompt)
+        self.assertIn(_FACTOR_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+        self.assertIn(_DATA_API_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+
+    def test_notify_node_sends_via_service(self):
+        send = self.patch(
+            "app.notify.send_notification",
+            return_value={"ok": True, "sent": [{"ok": True}]},
+        )
+        result = self.assert_completed(
+            self.create(params={"workflow": notify_graph("feishu")}), "markdown"
+        )
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[0], 1)
+        self.assertEqual(send.call_args.args[1], "workflow_notify")
+        self.assertEqual(send.call_args.kwargs["task_notify_channel"], "feishu")
+        self.assertIn("市场温和上涨", send.call_args.args[2]["body"])
+        self.notify.assert_not_called()
+        self.assertIsNone(result["warning"])
+
+    def test_notify_node_failure_does_not_block_draft(self):
+        send = self.patch(
+            "app.notify.send_notification",
+            return_value={"ok": False, "reason": "no_channel"},
+        )
+        result = run_automation_task(
+            self.create(params={"workflow": notify_graph("email")})["id"],
+            "manual",
+        )
+        self.assertEqual(result["status"], "partial", result)
+        self.assertIsNotNone(result["output_path"])
+        self.assertIn("通知发送失败：no_channel", result["warning"])
+        send.assert_called_once()
+        self.assertEqual(send.call_args.kwargs["task_notify_channel"], "email")
+        self.notify.assert_not_called()
+
+    def test_notify_node_exception_does_not_block_draft(self):
+        send = self.patch(
+            "app.notify.send_notification",
+            side_effect=RuntimeError("smtp down"),
+        )
+        result = run_automation_task(
+            self.create(params={"workflow": notify_graph("email")})["id"],
+            "manual",
+        )
+        self.assertEqual(result["status"], "partial", result)
+        self.assertIsNotNone(result["output_path"])
+        self.assertIn("通知发送失败：smtp down", result["warning"])
+        send.assert_called_once()
 
     def test_one_off_completion_uses_existing_storage_status(self):
         task = self.create(plan_type="once", completion_policy="success_only")

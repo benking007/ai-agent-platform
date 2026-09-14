@@ -521,22 +521,27 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             app_config, "ARTIFACTS_ROOT", tmp
         ):
+            from app.html_report import is_complete_html_report
+
             out = run_task_with_scripts(42, "manual")
             self.assertEqual(out["status"], "success")
             self.assertTrue(out["output_name"].endswith(".html"))
             self.assertTrue(out["output_path"].endswith(".html"))
-            self.assertEqual(
-                (Path(tmp) / "1/artifacts" / out["output_path"]).read_text(encoding="utf-8"),
-                report,
+            copied = (Path(tmp) / "1/artifacts" / out["output_path"]).read_text(
+                encoding="utf-8"
             )
             root = Path(out["manifest_path"]).parent
-            self.assertEqual((root / "final/report.html").read_text(encoding="utf-8"), report)
+            persisted = (root / "final/report.html").read_text(encoding="utf-8")
+            self.assertEqual(copied, persisted)
+            self.assertTrue(is_complete_html_report(persisted), persisted[:400])
+            self.assertIn("条件监控报告", persisted)
+            self.assertIn("条件已触发", persisted)
             self.assertFalse((root / "final/report.md").exists())
             self.assertEqual(read_manifest(root)["output_contract"]["format"], "html")
             detail = _orchestration_detail(root)
             self.assertEqual(detail["report"]["path"], "final/report.html")
             self.assertTrue(detail["report"]["exists"])
-            self.assertEqual(detail["report"]["excerpt"], report)
+            self.assertIn("条件监控报告", detail["report"]["excerpt"])
             self.assertIn("final/report.html", [item["path"] for item in detail["artifacts"]])
             self.assertEqual(
                 mock_ask.call_args.kwargs["context"]["_automation_output_contract"]["format"],
@@ -865,6 +870,55 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         self.assertEqual(
             mock_notify.call_args.kwargs["outcome_status"], "emergency"
         )
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=162)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_html_emergency_report_is_converted_before_persist(
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        mock_ins,
+        mock_notify,
+        mock_art,
+    ):
+        from app.html_report import is_complete_html_report
+
+        mock_task.return_value = _task(
+            task_type="W6_SCHEDULED_REPORT",
+            prompt="## 目标\n生成自选股盘前报告",
+        )
+        mock_pkg.return_value = _pkg(
+            self._tmpdir, needs_harness=True, output_contract={"format": "html"}
+        )
+        mock_script.side_effect = [
+            {"ok": True, "data": {"last": 30.0, "symbol": "000426.SZ"}},
+            {"ok": True, "data": {"hit": True, "detail": "命中"}},
+        ]
+        mock_ask.side_effect = [
+            {"ok": True, "answer": "让我继续获取数据后再给结论。", "error": ""},
+            {"ok": True, "answer": "待补充", "error": ""},
+        ]
+        mock_art.return_value = {"name": "partial.html", "path": "partial.html"}
+
+        out = run_task_with_scripts(42, "schedule")
+
+        self.assertEqual(out["status"], "partial")
+        self.assertEqual(out["outcome_status"], "emergency")
+        root = Path(out["manifest_path"]).parent
+        persisted = (root / "final" / "report.html").read_text(encoding="utf-8")
+        self.assertTrue(is_complete_html_report(persisted), persisted[:400])
+        self.assertIn("部分结果", persisted)
+        self.assertNotIn("# 自动化分析报告", persisted)
+        self.assertFalse((root / "final" / "report.md").exists())
+        mock_art.assert_called_once()
+        self.assertTrue(is_complete_html_report(mock_art.call_args.args[2]))
 
     @patch("app.scripts_runner.write_artifact")
     @patch("app.automation_runner._notify_run_result")

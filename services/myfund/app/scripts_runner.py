@@ -40,6 +40,7 @@ from .automation_prompt_context import (
 )
 from .data_plan import normalize_data_plan
 from .execution_profile import EXECUTION_PROFILE_FIELD, resolve_execution_profile
+from .html_report import prepare_persisted_report
 from .report_quality import (
     apply_news_freshness_notice,
     apply_warning_policy,
@@ -2031,12 +2032,17 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         charge_result = result
         charge_prompt = prompt
         charge_answer = raw_content
+        persisted = prepare_persisted_report(
+            content,
+            resolved_output_contract,
+            title=task_name or "分析报告",
+        )
         try:
-            write_run_report(run_root, content)
+            write_run_report(run_root, persisted)
             artifact = write_artifact(
                 uid,
                 automation_artifact_stem(task_name or "任务"),
-                content,
+                persisted,
                 "json"
                 if artifact_type == "structured"
                 else Path(report_artifact_relpath(resolved_output_contract)).suffix.lstrip("."),

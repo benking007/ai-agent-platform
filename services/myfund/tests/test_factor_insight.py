@@ -35,6 +35,8 @@ from app.factor_insight import (
     explicit_local_factor_error,
     format_data_date_display,
     interpret_signal,
+    is_precious_dated_request_miss,
+    precious_metal_factors_path,
     resolve_factor_value_dates,
     window_factor_unavailable_error,
 )
@@ -546,6 +548,229 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
                 HTTPException(status_code=503, detail="upstream fault")
             )
         )
+
+    async def test_window_is_echoed_when_provided(self):
+        async def fetch(path, params):
+            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            return {
+                "as_of": "20260904",
+                "items": [
+                    {
+                        "factor_name": params["factor_name"],
+                        "ts_code": "600519.SH",
+                        "trade_date": "20260904",
+                        "factor_value": 55,
+                    }
+                ],
+            }
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["rsi"],
+            fetcher=fetch,
+            trade_date="20260904",
+            window=14,
+        )
+        self.assertEqual(result["window"], 14)
+        self.assertEqual(result["insights"][0]["window"], 14)
+
+    async def test_market_factor_allows_empty_ts_code(self):
+        async def fetch(path, _params):
+            if path.endswith("/index/quote/daily"):
+                return {"items": [{"trade_date": "20260911", "close": 1}]}
+            if path.endswith("/stock/limit/list"):
+                return {
+                    "items": [
+                        {"trade_date": "20260911", "limit": "U", "ts_code": "000001.SZ"}
+                    ]
+                }
+            raise AssertionError(path)
+
+        result = await build_factor_insight(
+            "",
+            ["mkt_limit_up_cnt"],
+            fetcher=fetch,
+            trade_date="20260911",
+        )
+        self.assertEqual(result["ts_code"], "")
+        self.assertEqual(result["insights"][0]["current"], 1.0)
+        self.assertNotIn("未能确定标的代码", result.get("material_text") or "")
+
+    async def test_gold_factor_uses_composite_endpoint(self):
+        async def fetch(path, params):
+            self.assertEqual(path, "/api/v1/composite/gold-factors")
+            self.assertEqual(params.get("factor"), "gold_etf_entry")
+            return {
+                "success": True,
+                "as_of": "2026-09-11",
+                "items": [
+                    {
+                        "key": "gold_etf_entry",
+                        "value": 0.42,
+                        "percentile": 0.61,
+                        "as_of": "2026-09-11",
+                        "note": "进场",
+                    }
+                ],
+            }
+
+        result = await build_factor_insight(
+            "",
+            ["gold_etf_entry"],
+            fetcher=fetch,
+            trade_date="20260911",
+            window="daily",
+        )
+        insight = result["insights"][0]
+        self.assertEqual(result["ts_code"], "")
+        self.assertEqual(result["window"], "daily")
+        self.assertEqual(insight["current"], 0.42)
+        self.assertEqual(insight["source"], "gold")
+        self.assertEqual(insight["scope"], "market")
+        self.assertFalse(insight["degraded"])
+
+    async def test_gold_factor_dated_404_retries_latest_and_annotates(self):
+        calls: list[tuple[str, dict]] = []
+
+        async def fetch(path, params):
+            calls.append((path, dict(params)))
+            if params.get("date"):
+                raise HTTPException(status_code=404, detail="无该日因子数据")
+            self.assertEqual(path, "/api/v1/composite/gold-factors")
+            return {
+                "success": True,
+                "as_of": "2026-09-11",
+                "items": [
+                    {
+                        "key": "gold_etf_entry",
+                        "value": 0.42,
+                        "percentile": 0.61,
+                        "as_of": "2026-09-11",
+                        "note": "进场",
+                    }
+                ],
+            }
+
+        result = await build_factor_insight(
+            "",
+            ["gold_etf_entry"],
+            fetcher=fetch,
+            trade_date="20260914",
+        )
+        insight = result["insights"][0]
+        self.assertEqual(
+            [params.get("date") for _path, params in calls],
+            ["20260914", None],
+        )
+        self.assertEqual(insight["current"], 0.42)
+        self.assertEqual(insight["source"], "gold")
+        self.assertFalse(insight["degraded"])
+        self.assertEqual(insight["data_date"], "20260911")
+        self.assertEqual(insight["requested_date"], "20260914")
+        self.assertIn("数据截至 2026-09-11", insight["date_note"])
+        self.assertIn("已从请求日 20260914 回退", insight["date_note"])
+        self.assertIn("数据截至 2026-09-11", result["material_text"])
+
+    async def test_silver_factor_empty_dated_payload_retries_latest(self):
+        calls: list[dict] = []
+
+        async def fetch(path, params):
+            self.assertEqual(path, "/api/v1/composite/silver-factors")
+            calls.append(dict(params))
+            if params.get("date"):
+                return {"success": True, "items": []}
+            return {
+                "success": True,
+                "as_of": "2026-09-10",
+                "items": [
+                    {
+                        "key": "silver_etf_flow",
+                        "value": 1.25,
+                        "as_of": "2026-09-10",
+                    }
+                ],
+            }
+
+        result = await build_factor_insight(
+            "",
+            ["silver_etf_flow"],
+            fetcher=fetch,
+            trade_date="20260914",
+        )
+        insight = result["insights"][0]
+        self.assertEqual([params.get("date") for params in calls], ["20260914", None])
+        self.assertEqual(insight["current"], 1.25)
+        self.assertEqual(insight["source"], "silver")
+        self.assertIn("数据截至 2026-09-10", result["material_text"])
+
+    async def test_gold_factor_dated_and_latest_both_fail_degrades(self):
+        calls: list[dict] = []
+
+        async def fetch(path, params):
+            self.assertEqual(path, "/api/v1/composite/gold-factors")
+            calls.append(dict(params))
+            raise HTTPException(status_code=404, detail="无该日因子数据")
+
+        result = await build_factor_insight(
+            "",
+            ["gold_etf_entry"],
+            fetcher=fetch,
+            trade_date="20260914",
+        )
+        insight = result["insights"][0]
+        self.assertEqual([params.get("date") for params in calls], ["20260914", None])
+        self.assertEqual(insight["source"], "unavailable")
+        self.assertTrue(result["gaps"])
+        self.assertIn("DATA_GAP", insight["flags"])
+        self.assertIn("404", str(insight.get("local_error") or ""))
+
+    async def test_security_factor_404_does_not_retry_metal_latest(self):
+        calls: list[tuple[str, dict]] = []
+
+        async def fetch(path, params):
+            calls.append((path, dict(params)))
+            raise HTTPException(status_code=404, detail="无该日因子数据")
+
+        result = await build_factor_insight(
+            "600519.SH",
+            ["rsi"],
+            fetcher=fetch,
+            trade_date="20260914",
+        )
+        metal = [
+            path
+            for path, _params in calls
+            if path.endswith("/gold-factors") or path.endswith("/silver-factors")
+        ]
+        self.assertEqual(metal, [])
+        snapshots = [
+            params
+            for path, params in calls
+            if path.endswith("/factor/value") and params.get("with_pct")
+        ]
+        self.assertTrue(snapshots)
+        for params in snapshots:
+            self.assertEqual(params.get("trade_date"), "20260914")
+        insight = result["insights"][0]
+        self.assertNotEqual(insight["source"], "gold")
+        self.assertNotIn("数据截至", result.get("material_text") or "")
+
+    def test_precious_date_miss_helper_and_path(self):
+        self.assertTrue(precious_metal_factors_path("/api/v1/composite/gold-factors"))
+        self.assertTrue(precious_metal_factors_path("/api/v1/composite/silver-factors/"))
+        self.assertFalse(precious_metal_factors_path("/api/v1/tushare/factor/value"))
+        self.assertTrue(
+            is_precious_dated_request_miss(
+                error="404: 无该日因子数据", factor_key="gold_etf_entry"
+            )
+        )
+        self.assertFalse(
+            is_precious_dated_request_miss(error="timeout", factor_key="gold_etf_entry")
+        )
+
+    async def test_security_factor_still_requires_a_share_code(self):
+        with self.assertRaisesRegex(ValueError, "A 股代码"):
+            await build_factor_insight("", ["rsi"], fetcher=AsyncMock())
 
 
 class FactorRoutingTests(unittest.IsolatedAsyncioTestCase):
