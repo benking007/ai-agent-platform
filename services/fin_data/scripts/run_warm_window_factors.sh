@@ -17,15 +17,18 @@ export TZ=Asia/Shanghai
 export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
 
 has_date=0
+has_backfill=0
 for arg in "$@"; do
   if [[ "$arg" == "--date" || "$arg" == --date=* ]]; then
     has_date=1
-    break
+  fi
+  if [[ "$arg" == "--backfill-from" || "$arg" == --backfill-from=* || "$arg" == "--backfill-to" || "$arg" == --backfill-to=* ]]; then
+    has_backfill=1
   fi
 done
 
 extra=()
-if [[ "$has_date" -eq 0 ]]; then
+if [[ "$has_date" -eq 0 && "$has_backfill" -eq 0 ]]; then
   extra=(--date "$(date +%Y%m%d)")
 fi
 
