@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -523,6 +524,30 @@ def get_automation_config_document(*, force: bool = False) -> AutomationConfigDo
 
 def get_automation_config(*, force: bool = False) -> AutomationEngineConfig:
     return get_automation_config_document(force=force).config
+
+
+@dataclass(frozen=True)
+class WorkflowConfig:
+    """Independent workflow allowance; never feeds the legacy budget splitter."""
+
+    workflow_input_tokens: int = 300_000
+    workflow_output_tokens: int = 20_000
+    workflow_max_rounds: int = 14
+    workflow_wall_timeout_sec: int = 800
+
+
+def get_workflow_config() -> WorkflowConfig:
+    values = asdict(WorkflowConfig())
+    for key, default in values.items():
+        raw = os.environ.get(f"MYFUND_{key.upper()}", str(default))
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise ValueError(f"{key} 必须是正整数") from exc
+        if value <= 0:
+            raise ValueError(f"{key} 必须是正整数")
+        values[key] = value
+    return WorkflowConfig(**values)
 
 
 def save_automation_config(

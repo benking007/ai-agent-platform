@@ -372,6 +372,7 @@ class AutomationCreate(TaskDraftSemantics):
 
 class AutomationPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    params: dict[str, Any] | None = None
     name: Optional[str] = Field(default=None, min_length=1, max_length=128)
     description: Optional[str] = Field(default=None, max_length=2000)
     task_type: Optional[TaskType] = None
@@ -1348,7 +1349,7 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
 
     picked = pick_notify_channel(body.notify_channel, prompt)
     notify_channel = coerce_notify_channel(picked) if picked else None
-    skip_build = body.status in _SKIP_ASYNC_BUILD
+    skip_build = body.status in _SKIP_ASYNC_BUILD or body.task_type == "workflow"
     status = body.status if skip_build else "building"
     definition = resolve_create_definition(body)
     timezone = (
@@ -2458,6 +2459,12 @@ def patch_automation(
         current = _row_to_dict(row)
         updated_definition = current["definition"]
         definition_fields: set[str] = set()
+        if "params" in updates:
+            semantics = normalize_task_semantics(
+                {"params": updates.pop("params") or {}}
+            )
+            updated_definition = {**updated_definition, "params": semantics["params"]}
+            definition_fields.add("params")
         if "symbols" in updates:
             normalized_symbols = [
                 str(item).strip()

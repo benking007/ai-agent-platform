@@ -2409,7 +2409,12 @@ def _run_automation_task_unified(
             error=None,
             task_name=task_name,
         )
-        result = run_task_with_scripts(
+        runner = run_task_with_scripts
+        if task is not None and task.get("task_type") == "workflow":
+            from .workflow_runner import run_workflow_task
+
+            runner = run_workflow_task
+        result = runner(
             task_id,
             trigger,
             extra_prompt=extra_prompt,
@@ -2418,7 +2423,11 @@ def _run_automation_task_unified(
             started=started,
             cancel_event=cancel_event,
         )
-        _complete_one_off_task(task, trigger, result)
+        _complete_one_off_task(
+            task,
+            trigger,
+            {**result, "status": result.get("storage_status", result.get("status"))},
+        )
         return result
     except asyncio.CancelledError as exc:
         error = _summarize_error(f"执行取消: {exc or '任务被取消'}")

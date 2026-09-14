@@ -1,0 +1,426 @@
+"""Workflow graph, API persistence and direct-runtime integration (no real LLM)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app import config
+from app.agent_prompts import resolve_system_prompt
+from app.agent_types import AgentResult
+from app.auth import get_current_user
+from app.automation import router
+from app.automation_config import WorkflowConfig, get_workflow_config
+from app.automation_runner import run_automation_task
+from app.db import get_conn, init_db
+from app.workflow_runner import parse_workflow, validate_workflow_report
+
+
+def graph(fmt="markdown", text="分析当日市场并给出结论"):
+    return {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+            {"id": "p", "type": "prompt", "data": {"text": text}},
+            {
+                "id": "o",
+                "type": "output",
+                "data": {"format": fmt, "supplement": "保留来源"},
+            },
+        ],
+        "edges": [{"id": "e", "source": "p", "target": "o"}],
+    }
+
+
+class GraphTests(unittest.TestCase):
+    def test_prompt_output(self):
+        objective, contract = parse_workflow({"params": {"workflow": graph()}})
+        self.assertEqual(objective, "分析当日市场并给出结论")
+        self.assertEqual(
+            contract,
+            {
+                "artifact_type": "report",
+                "format": "markdown",
+                "instructions": "保留来源",
+            },
+        )
+
+    def test_unsupported_nodes(self):
+        for kind in ("data_api", "data_factor", "notify", "unknown"):
+            with self.subTest(kind=kind):
+                value = graph()
+                value["nodes"].append({"id": "x", "type": kind, "data": {}})
+                with self.assertRaisesRegex(
+                    ValueError, "工作流首期仅支持 提示词/输出 节点"
+                ):
+                    parse_workflow({"params": {"workflow": value}})
+
+    def test_missing_output(self):
+        value = graph()
+        value["nodes"].pop()
+        with self.assertRaisesRegex(ValueError, "输出节点"):
+            parse_workflow({"params": {"workflow": value}})
+
+    def test_invalid_graphs(self):
+        cases = []
+        for change in (
+            "empty",
+            "duplicate",
+            "disconnected",
+            "cycle",
+            "dangling",
+            "format",
+            "multiple",
+        ):
+            value = graph()
+            if change == "empty":
+                value["nodes"][0]["data"]["text"] = " "
+            elif change == "duplicate":
+                value["nodes"][1]["id"] = "p"
+            elif change == "disconnected":
+                value["edges"] = []
+            elif change == "cycle":
+                value["edges"].append({"id": "back", "source": "o", "target": "p"})
+            elif change == "dangling":
+                value["edges"][0]["source"] = "missing"
+            elif change == "format":
+                value["nodes"][1]["data"]["format"] = "json"
+            else:
+                value["nodes"].append({"id": "o2", "type": "output", "data": {}})
+            cases.append((change, value))
+        for change, value in cases:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                parse_workflow({"params": {"workflow": value}})
+
+    def test_report_validation(self):
+        self.assertEqual(
+            validate_workflow_report("<p>市场温和上涨。</p>", {"format": "html"}),
+            "<p>市场温和上涨。</p>",
+        )
+        for text in (
+            '{"结论":"上涨"}',
+            "",
+            "<style>中文</style>",
+            "# 结论\n子代理使用预算完成工具调用",
+        ):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                validate_workflow_report(text, {"format": "markdown"})
+
+    def test_config_defaults_and_overrides(self):
+        self.assertEqual(WorkflowConfig().workflow_input_tokens, 300_000)
+        self.assertEqual(WorkflowConfig().workflow_output_tokens, 20_000)
+        with patch.dict(
+            "os.environ",
+            {"MYFUND_WORKFLOW_INPUT_TOKENS": "1234", "MYFUND_WORKFLOW_MAX_ROUNDS": "9"},
+        ):
+            settings = get_workflow_config()
+            self.assertEqual(settings.workflow_input_tokens, 1234)
+            self.assertEqual(settings.workflow_max_rounds, 9)
+        with (
+            patch.dict("os.environ", {"MYFUND_WORKFLOW_OUTPUT_TOKENS": "0"}),
+            self.assertRaises(ValueError),
+        ):
+            get_workflow_config()
+
+    def test_workflow_prompt_skips_old_executor_instructions(self):
+        text = resolve_system_prompt("executor", mode="workflow")
+        self.assertIn("独立分析", text)
+        self.assertNotIn("默认报告诚实性底线", text)
+        self.assertIn("禁止暴露", text)
+
+
+class WorkflowIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO user (id, username, password_hash) VALUES (1, ?, ?)",
+                ("workflow_test_owner", "unused-test-hash"),
+            )
+        app = FastAPI()
+        app.include_router(router)
+        app.dependency_overrides[get_current_user] = lambda: {"id": 1}
+        cls.client = TestClient(app)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="workflow-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        for name, value in (
+            ("ARTIFACTS_ROOT", self.root),
+            ("OBSERVABILITY_DIR", self.root / "obs"),
+        ):
+            patcher = patch.object(config, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.notify = self.patch("app.automation_runner._notify_run_result")
+        self.patch("app.automation_runner.charge_automation_run")
+        self.patch(
+            "app.automation_runner.resolve_automation_backend", return_value="flash"
+        )
+        self.build = self.patch("app.build_service.submit_build")
+        self.old = self.patch(
+            "app.scripts_runner.run_task_with_scripts",
+            side_effect=AssertionError("old runner called"),
+        )
+        self.calls = []
+
+        def agent(backend, prompt, **kwargs):
+            self.calls.append(
+                (
+                    prompt,
+                    copy.deepcopy(
+                        {
+                            k: v
+                            for k, v in kwargs.items()
+                            if k not in {"context", "on_event"}
+                        }
+                    ),
+                    dict(kwargs["context"]["_regular_token_budget"]),
+                )
+            )
+            content = (
+                "<article><h1>市场结论</h1><p>市场温和上涨，仍需关注波动。</p></article>"
+                if "输出格式：html" in kwargs["system_extra"]
+                else "# 市场结论\n\n市场温和上涨，仍需关注波动。"
+            )
+            return AgentResult(
+                answer=content,
+                finish_reason="stop",
+                usage={"input_tokens": 100, "output_tokens": 50},
+            )
+
+        self.agent = self.patch("app.workflow_runner.run_agent_sync", side_effect=agent)
+
+    def patch(self, target, **kwargs):
+        patcher = patch(target, **kwargs)
+        result = patcher.start()
+        self.addCleanup(patcher.stop)
+        return result
+
+    def create(self, fmt="markdown", **extra):
+        payload = {
+            "name": "工作流测试",
+            "task_type": "workflow",
+            "source": "workflow",
+            "schedule_type": "daily",
+            "schedule_value": "08:30",
+            "prompt": "旧拼装文本不得作为目标",
+            "params": {"workflow": graph(fmt)},
+            "output_contract": {"artifact_type": "structured", "format": "html"},
+            **extra,
+        }
+        response = self.client.post("/api/automations", json=payload)
+        self.assertEqual(response.status_code, 201, response.text)
+        task = response.json()
+        self.assertEqual(task["status"], "active")
+        self.build.assert_not_called()
+        return task
+
+    def assert_completed(self, task, fmt, trigger="manual"):
+        result = run_automation_task(task["id"], trigger)
+        self.assertEqual(result["status"], "completed", result)
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM automation_run WHERE id = ?", (result["run_id"],)
+            ).fetchone()
+        self.assertEqual(row["status"], "success")  # Existing CHECK contract, no DDL.
+        self.assertIsNotNone(row["finished_at"])
+        manifest = json.loads(Path(result["manifest_path"]).read_text())
+        relative = "final/report.html" if fmt == "html" else "final/report.md"
+        self.assertEqual(manifest["final"]["path"], relative)
+        self.assertEqual(manifest["status"], "completed")
+        report = Path(result["manifest_path"]).parent / relative
+        copied = self.root / "1" / "artifacts" / result["output_path"]
+        self.assertEqual(report.read_text(), copied.read_text())
+        self.assertEqual(manifest["artifact_copy"]["path"], result["output_path"])
+        events = (report.parent.parent / "events.jsonl").read_text()
+        self.assertIn("workflow_finished", events)
+        self.assertIn('"track": "workflow"', (self.root / "obs/runs.jsonl").read_text())
+        self.old.assert_not_called()
+        return result
+
+    def test_markdown_completed_with_legacy_structured_contract(self):
+        self.assert_completed(self.create(), "markdown")
+        self.assertEqual(self.calls[0][0], "分析当日市场并给出结论")
+        self.assertEqual(
+            self.calls[0][2], {"input_tokens": 300_000, "output_tokens": 20_000}
+        )
+        self.assertEqual(
+            self.calls[1][2], {"input_tokens": 299_900, "output_tokens": 19_950}
+        )
+        self.assertEqual(self.calls[1][1]["tools_allowlist"], [])
+        self.assertIn("Humanizer-zh", self.calls[1][1]["system_extra"])
+        self.assertNotIn("dispatch_subagent", self.calls[0][1]["tools_allowlist"])
+        self.assertNotIn("ask_user", self.calls[0][1]["tools_allowlist"])
+
+    def test_html_completed_from_schedule_and_notified(self):
+        self.assert_completed(
+            self.create("html", notify_channel="email"), "html", "schedule"
+        )
+        self.notify.assert_called_once()
+        self.assertEqual(self.notify.call_args.args[1], "success")
+
+    def test_patch_params_replaces_graph_and_rerun_uses_it(self):
+        task = self.create(params={"workflow": graph(), "obsolete": True})
+        self.assert_completed(task, "markdown")
+        params = {"workflow": graph("html", "改为分析市场波动")}
+        response = self.client.patch(
+            f"/api/automations/{task['id']}", json={"params": params}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["definition"]["params"], params)
+        self.assertEqual(response.json()["prompt"], task["prompt"])
+        self.assert_completed(task, "html")
+        self.assertEqual(self.calls[2][0], "改为分析市场波动")
+
+    def test_patch_extra_fields_remain_forbidden(self):
+        task = self.create()
+        response = self.client.patch(
+            f"/api/automations/{task['id']}", json={"not_allowed": {}}
+        )
+        self.assertEqual(response.status_code, 422)
+
+    def test_unsupported_graph_fails_before_agent(self):
+        value = graph()
+        value["nodes"].append({"id": "x", "type": "data_api", "data": {}})
+        task = self.create(params={"workflow": value})
+        result = run_automation_task(task["id"], "manual")
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("工作流首期仅支持 提示词/输出 节点", result["error"])
+        self.agent.assert_not_called()
+        self.assertTrue(Path(result["manifest_path"]).is_file())
+
+    def test_pure_json_fails_without_artifact(self):
+        self.agent.side_effect = None
+        self.agent.return_value = AgentResult(
+            answer='{"结论":"上涨"}', finish_reason="stop"
+        )
+        result = run_automation_task(self.create()["id"], "manual")
+        self.assertEqual(result["status"], "failed")
+        self.assertIsNone(result["output_path"])
+
+    def test_humanizer_failure_is_partial(self):
+        self.agent.side_effect = [
+            AgentResult(answer="# 结论\n市场温和上涨。", finish_reason="stop"),
+            RuntimeError("edit failed"),
+        ]
+        result = run_automation_task(self.create()["id"], "manual")
+        self.assertEqual(result["status"], "partial", result)
+        self.assertIsNotNone(result["output_path"])
+
+    def test_cancelled_run_is_failed(self):
+        event = threading.Event()
+        event.set()
+        result = run_automation_task(self.create()["id"], "manual", cancel_event=event)
+        self.assertEqual(result["status"], "failed")
+        self.agent.assert_not_called()
+
+    def test_artifact_write_failure_is_failed(self):
+        self.patch(
+            "app.workflow_runner.write_artifact", side_effect=OSError("disk full")
+        )
+        result = run_automation_task(self.create()["id"], "manual")
+        self.assertEqual(result["status"], "failed")
+
+    def test_budget_exhaustion_never_starts_another_full_allowance(self):
+        self.agent.side_effect = None
+        self.agent.return_value = AgentResult(
+            answer="# 市场结论\n市场温和上涨。",
+            finish_reason="stop",
+            usage={"input_tokens": 100, "output_tokens": 20_000},
+        )
+        result = run_automation_task(self.create()["id"], "manual")
+        self.assertEqual(result["status"], "partial", result)
+        self.assertEqual(self.agent.call_count, 1)
+
+    def test_missing_output_run_is_failed(self):
+        value = graph()
+        value["nodes"].pop()
+        task = self.create(params={"workflow": value})
+        result = run_automation_task(task["id"], "manual")
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("输出节点", result["error"])
+        self.agent.assert_not_called()
+
+    def test_environment_budget_reaches_runtime(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "MYFUND_WORKFLOW_INPUT_TOKENS": "6000",
+                "MYFUND_WORKFLOW_OUTPUT_TOKENS": "2000",
+                "MYFUND_WORKFLOW_MAX_ROUNDS": "8",
+            },
+        ):
+            self.assert_completed(self.create(), "markdown")
+        self.assertEqual(
+            self.calls[0][2], {"input_tokens": 6000, "output_tokens": 2000}
+        )
+        self.assertEqual(self.calls[0][1]["max_iter"], 8)
+
+    def test_one_off_completion_uses_existing_storage_status(self):
+        task = self.create(plan_type="once", completion_policy="success_only")
+        self.assert_completed(task, "markdown", "schedule")
+        response = self.client.get(f"/api/automations/{task['id']}")
+        self.assertEqual(response.json()["status"], "completed")
+        self.assertFalse(response.json()["enabled"])
+
+    def test_legacy_route_unchanged(self):
+        self.old.side_effect = None
+        self.old.return_value = {"skipped": False, "status": "success"}
+        response = self.client.post(
+            "/api/automations",
+            json={
+                "name": "旧任务",
+                "task_type": "W6_SCHEDULED_REPORT",
+                "schedule_type": "daily",
+                "schedule_value": "08:30",
+            },
+        )
+        self.build.assert_called_once()
+        run_automation_task(response.json()["id"], "manual")
+        self.old.assert_called_once()
+        self.agent.assert_not_called()
+
+    def test_real_runtime_loop_with_mock_llm_renders_both_formats(self):
+        from app.agent_runtime import run_agent_sync
+
+        self.agent.side_effect = run_agent_sync
+        self.patch("app.agent_runtime.register_user_data_mcp", return_value=None)
+        self.patch("app.agent_runtime.register_ifund_mcp", return_value=None)
+        self.patch("app.points.get_balance", return_value=1000)
+
+        async def completion(backend, messages, **kwargs):
+            content = "市场温和上涨，成交量变化仍需观察。结论依据当日公开行情，后续波动可能影响判断。"
+            if "输出格式：html" in messages[0]["content"]:
+                content = f"<article><h1>市场结论</h1><p>{content}</p></article>"
+            else:
+                content = f"# 市场结论\n\n{content}"
+            return {
+                "content": content,
+                "usage": {"input_tokens": 100, "output_tokens": 50},
+                "finish_reason": "stop",
+                "tool_calls": None,
+            }
+
+        transport = self.patch(
+            "app.agent_runtime.chat_completion", side_effect=completion
+        )
+        for fmt in ("markdown", "html"):
+            self.assert_completed(self.create(fmt), fmt)
+        self.assertEqual(transport.call_count, 4)
+        for call in transport.call_args_list:
+            tool_names = [
+                item["function"]["name"] for item in call.kwargs.get("tools") or []
+            ]
+            self.assertNotIn("dispatch_subagent", tool_names)
+            self.assertNotIn("ask_user", tool_names)

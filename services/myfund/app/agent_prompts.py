@@ -429,6 +429,13 @@ def resolve_system_prompt(
 ) -> str:
     """creator / executor / summarize / judge / 缺省（投资问询）。"""
     r = canonicalize_role(role)
+    if r == "executor" and mode == "workflow":
+        return (
+            "按用户给定的任务目标独立分析并直接写出结论文档。"
+            "只使用获准的只读数据工具；不提问、不创建任务、不委派。"
+            "文档格式遵循输出要求，保留事实、来源、时点与重要风险。\n\n"
+            + load_automation_constraints()
+        )
     if r == "summarize":
         if mode == "automation_notification":
             return f"{load_automation_constraints()}\n\n{SUMMARIZE_SYSTEM_PROMPT}"
