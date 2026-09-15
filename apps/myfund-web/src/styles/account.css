@@ -550,6 +550,17 @@
   padding: 28px;
 }
 
+.account-recharge-tiers {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.account-recharge-tier {
+  flex: 1;
+  min-width: 0;
+}
+
 @media (max-width: 900px) {
   .account-main {
     padding: 34px 24px 58px;

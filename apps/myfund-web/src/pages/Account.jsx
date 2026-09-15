@@ -12,6 +12,7 @@ import {
 } from '../lib/time.js';
 import { languageOptions, useTranslation } from '../lib/i18n.js';
 import { buildProfilePatch } from '../lib/profilePayload.js';
+import { RECHARGE_TIERS, openRechargeCheckout } from '../lib/rechargeCheckout.js';
 import '../styles/account.css';
 
 const AVATAR_COLORS = ['#111111', '#5B5BD6', '#0C7C86', '#B45309', '#B42318', '#8B5CF6', '#047857', '#DB2777'];
@@ -410,7 +411,7 @@ function typeLabel(type, t) {
   return type || t('account.transactionUnknown');
 }
 
-function PointsSection({ language, t }) {
+function PointsSection({ language, t, username }) {
   const [summary, setSummary] = useState(normalizeSummary());
   const [billing, setBilling] = useState([]);
   const [transactions, setTransactions] = useState(normalizeTransactions());
@@ -525,7 +526,18 @@ function PointsSection({ language, t }) {
           <div className="modal-card account-recharge-modal" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
             <div className="modal-header"><h2 className="modal-title">{t('account.rechargeTitle')}</h2><button type="button" className="modal-close" onClick={() => setRechargeOpen(false)} aria-label={t('common.close')}>×</button></div>
             <p className="modal-desc">{t('account.rechargeDescription')}</p>
-            <div className="modal-actions"><button type="button" className="btn-primary" onClick={() => setRechargeOpen(false)}>{t('common.confirm')}</button></div>
+            <div className="account-recharge-tiers">
+              {RECHARGE_TIERS.map((money) => (
+                <button
+                  key={money}
+                  type="button"
+                  className="btn-secondary account-recharge-tier"
+                  onClick={() => openRechargeCheckout(username, money)}
+                >
+                  {t('account.rechargeTier', { amount: money })}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       )}
@@ -683,7 +695,7 @@ export default function Account() {
   };
 
   const content = useMemo(() => {
-    if (section === 'points') return <PointsSection language={language} t={t} />;
+    if (section === 'points') return <PointsSection language={language} t={t} username={profile.username} />;
     return (
       <ProfileSection
         profile={profile}
@@ -703,7 +715,7 @@ export default function Account() {
         t={t}
       />
     );
-  }, [section, language, t, profile, saving, uploading, notice, error, timezoneChoice, customTimezone, timezoneSaving]);
+  }, [section, language, t, profile, profile.username, saving, uploading, notice, error, timezoneChoice, customTimezone, timezoneSaving]);
 
   return (
     <div className="account-page">

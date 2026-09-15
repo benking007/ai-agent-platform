@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from decimal import Decimal, InvalidOperation
 from urllib.parse import unquote_to_bytes
 
@@ -25,6 +26,7 @@ SIGN_FAILED = "签名验证失败!"
 FIELDS = ("money", "title", "ordernum", "ex")
 MAX_BODY = 16 * 1024
 MAX_BIGINT = 2**63 - 1
+MAX_USER_REF_LENGTH = 191  # Match user.username VARCHAR(191).
 # Existing user_point_transaction.points is MySQL INT, not BIGINT.
 MAX_POINTS = 2**31 - 1
 NUMERIC_PREFIX = re.compile(
@@ -64,19 +66,33 @@ def convert_money(raw: str, unit: str, rate: int) -> tuple[Decimal, int]:
     return yuan, points
 
 
-def decode_user_id(raw: str) -> int | None:
-    original = raw.encode("utf-8", "surrogateescape")
-    try:
-        decoded = original.decode("utf-8")
-    except UnicodeDecodeError:
-        try:
-            decoded = original.decode("gbk")
-        except UnicodeDecodeError:
-            return None
-    if not re.fullmatch(r"[0-9]{1,19}", decoded):
+def resolve_user_ref(conn, raw: str) -> int | None:
+    """Resolve original ex bytes; ASCII digits are IDs and never usernames."""
+    if not raw or len(raw) > MAX_USER_REF_LENGTH * 4:
         return None
-    user_id = int(decoded)
-    return user_id if 0 < user_id <= MAX_BIGINT else None
+    try:
+        original = raw.encode("utf-8", "surrogateescape")
+        try:
+            decoded = original.decode("utf-8")
+        except UnicodeDecodeError:
+            decoded = original.decode("gbk")
+    except UnicodeError:
+        return None
+    if not 0 < len(decoded) <= MAX_USER_REF_LENGTH or any(
+        unicodedata.category(char) == "Cc" for char in decoded
+    ):
+        return None
+    if re.fullmatch(r"[0-9]+", decoded):
+        if len(decoded) > 19 or not 0 < int(decoded) <= MAX_BIGINT:
+            return None
+        sql, value = "SELECT id FROM user WHERE id = ?", int(decoded)
+    else:
+        sql, value = "SELECT id FROM user WHERE username = ?", decoded
+    try:
+        user = conn.execute(sql, (value,)).fetchone()
+        return int(user["id"]) if user is not None else None
+    except Exception:  # noqa: BLE001 - unresolved references follow unknown_user contract
+        return None
 
 
 def _safe_text(raw: str) -> str:
@@ -158,17 +174,8 @@ def _persist(payload: dict[str, str], verified: bool) -> str:
         except ValueError:
             status = "invalid_amount"
         if status != "invalid_amount":
-            user_id = decode_user_id(payload["ex"])
-            user = (
-                None
-                if user_id is None
-                else conn.execute(
-                    "SELECT id FROM user WHERE id = ?", (user_id,)
-                ).fetchone()
-            )
-            if user is None:
-                user_id = None
-            else:
+            user_id = resolve_user_ref(conn, payload["ex"])
+            if user_id is not None:
                 _ensure_account(conn, user_id)
                 _lock_account(conn, user_id)
                 existing = conn.execute(

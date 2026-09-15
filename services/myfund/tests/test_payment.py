@@ -11,7 +11,7 @@ import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
 from fastapi.testclient import TestClient
@@ -106,6 +106,68 @@ class PaymentTests(unittest.TestCase):
         self.assertEqual(order["user_id"], self.user_id)
         self.assertEqual(self.ledger_count(), 1)
         self.assertTrue(order["created_at"] and order["updated_at"])
+
+    def set_username(self, username):
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE user SET username = ? WHERE id = ?",
+                (username, self.user_id),
+            )
+
+    def assert_user_credit(self):
+        self.assertEqual(self.order()["status"], "credited")
+        self.assertEqual(self.order()["user_id"], self.user_id)
+        self.assertEqual(self.account(), (10000, 10000))
+        self.assertEqual(self.ledger_count(), 1)
+
+    def test_english_username_credit(self):
+        self.set_username("benking")
+        self.assert_text(self.post(self.payload(ex="benking")))
+        self.assert_user_credit()
+
+    def test_chinese_username_utf8_credit(self):
+        self.set_username("充值用户")
+        self.assert_text(self.post(self.payload(ex="充值用户")))
+        self.assert_user_credit()
+
+    def test_username_length_boundary(self):
+        username = "中" * 191
+        self.set_username(username)
+        self.assert_text(self.post(self.payload(ex=username)))
+        self.assert_user_credit()
+
+    def test_numeric_id_precedes_same_named_username(self):
+        with get_conn() as conn:
+            second = conn.execute(
+                "INSERT INTO user (username, password_hash) VALUES (?, 'unused')",
+                (str(self.user_id),),
+            ).lastrowid
+        self.assert_text(self.post())
+        self.assert_user_credit()
+        self.assertEqual(self.account(second), (0, 0))
+
+    def test_numeric_ref_never_falls_back_to_username(self):
+        for ex in (
+            str(payment.MAX_BIGINT),
+            "0",
+            str(payment.MAX_BIGINT + 1),
+            "0" * 19 + str(self.user_id),
+        ):
+            with self.subTest(ex=ex):
+                self.set_username(ex)
+                self.assert_text(self.post(self.payload(ex=ex)))
+                self.assertEqual(self.order()["status"], "unknown_user")
+                self.assertIsNone(self.order()["user_id"])
+                self.assertEqual(self.account(), (0, 0))
+                self.assertEqual(self.ledger_count(), 0)
+
+    def test_ex_must_not_be_normalized_before_signature(self):
+        payload = self.payload(ex=f"{self.user_id:019d}")
+        payload["ex"] = str(self.user_id)
+        self.assert_text(self.post(payload), payment.SIGN_FAILED)
+        self.assertEqual(self.ledger_count(), 0)
+        self.assert_text(self.post(self.payload(ex=f"{self.user_id:019d}")))
+        self.assert_user_credit()
 
     def test_duplicate(self):
         self.assert_text(self.post())
@@ -237,12 +299,38 @@ class PaymentTests(unittest.TestCase):
                 self.assertEqual(self.ledger_count(), 0)
 
     def test_unknown_user(self):
-        for ex in ("9223372036854775807", "abc", "用户", "１", "0", "9" * 100):
+        for ex in (
+            "9223372036854775807",
+            "abc",
+            "用户",
+            "１",
+            "0",
+            "9" * 100,
+            "",
+            "x" * 192,
+            "中" * 192,
+            "x" * 1000,
+            "bad\x00name",
+            "bad\nname",
+            "bad\x7fname",
+            "bad\x85name",
+        ):
             with self.subTest(ex=ex), self.assertLogs("app.payment", level="WARNING"):
                 self.assert_text(self.post(self.payload(ex=ex)))
                 self.assertEqual(self.order()["status"], "unknown_user")
                 self.assertIsNone(self.order()["user_id"])
         self.assertEqual(self.ledger_count(), 0)
+        self.assertEqual(self.account(), (0, 0))
+
+    def test_control_character_username_is_rejected_even_if_present(self):
+        for ex in ("bad\x00name", "bad\nname", "bad\x7fname", "bad\x85name"):
+            with self.subTest(ex=ex):
+                self.set_username(ex)
+                self.assert_text(self.post(self.payload(ex=ex)))
+                self.assertEqual(self.order()["status"], "unknown_user")
+                self.assertIsNone(self.order()["user_id"])
+                self.assertEqual(self.account(), (0, 0))
+                self.assertEqual(self.ledger_count(), 0)
 
     def test_fen_formula(self):
         os.environ["MYFUND_PAY_MONEY_UNIT"] = "fen"
@@ -297,7 +385,8 @@ class PaymentTests(unittest.TestCase):
         self.assertEqual(self.account(), (10000, 10000))
 
     def test_gbk_bytes_sign_before_user_decode(self):
-        raw_ex = "用户".encode("gbk")
+        self.set_username("充值用户GBK")
+        raw_ex = "充值用户GBK".encode("gbk")
         payload = self.payload(ex=raw_ex.decode("utf-8", "surrogateescape"))
         wire = {**payload, "ex": raw_ex}
         response = self.client.post(
@@ -306,9 +395,56 @@ class PaymentTests(unittest.TestCase):
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         self.assert_text(response)
-        self.assertEqual(self.order()["status"], "unknown_user")
+        self.assert_user_credit()
         stored = json.loads(self.order()["raw_payload"])
         self.assertEqual(stored["ex"].encode("utf-8", "surrogateescape"), raw_ex)
+
+    def test_gbk_ex_signature_rejects_utf8_reencoding(self):
+        username = "中文签名用户"
+        self.set_username(username)
+        payload = self.payload(ex=username)  # Incorrectly signed as UTF-8.
+        response = self.client.post(
+            "/api/pay/callback",
+            content=urlencode({**payload, "ex": username.encode("gbk")}),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        self.assert_text(response, payment.SIGN_FAILED)
+        self.assertEqual(self.order()["status"], "sign_failed")
+        self.assertEqual(self.account(), (0, 0))
+        self.assertEqual(self.ledger_count(), 0)
+
+    def test_undecodable_ex_is_unknown_user(self):
+        raw_ex = b"\xff"
+        payload = self.payload(ex=raw_ex.decode("utf-8", "surrogateescape"))
+        response = self.client.post(
+            "/api/pay/callback",
+            content=urlencode({**payload, "ex": raw_ex}),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        self.assert_text(response)
+        self.assertEqual(self.order()["status"], "unknown_user")
+        self.assertIsNone(self.order()["user_id"])
+        self.assertEqual(self.account(), (0, 0))
+        self.assertEqual(self.ledger_count(), 0)
+
+    def test_user_lookup_failure_is_unknown_user(self):
+        @contextmanager
+        def failing_lookup():
+            with get_conn() as conn:
+
+                def execute(sql, params=()):
+                    if sql.startswith("SELECT id FROM user WHERE"):
+                        raise RuntimeError("lookup failed")
+                    return conn.execute(sql, params)
+
+                yield Mock(execute=execute)
+
+        with patch("app.payment.get_conn", failing_lookup):
+            self.assert_text(self.post(self.payload(ex="lookup_user")))
+        self.assertEqual(self.order()["status"], "unknown_user")
+        self.assertIsNone(self.order()["user_id"])
+        self.assertEqual(self.account(), (0, 0))
+        self.assertEqual(self.ledger_count(), 0)
 
     def test_logs_and_payload_do_not_include_token(self):
         payload = {**self.payload(), "token": "never-persist-me"}
