@@ -1,5 +1,7 @@
 """DDL for workflow signals; callable by init_db and the DBA migration script."""
 
+import re
+
 
 def signal_ddl(mysql: bool) -> str:
     identity = (
@@ -34,6 +36,7 @@ CREATE TABLE IF NOT EXISTS signal_history (
 
 def migrate_mysql(conn) -> None:
     from .db import table_columns
+    from .schema_mysql import AUTOMATION_RUN_STATUS_VALUES_SQL
 
     columns = table_columns(conn, "automation_run")
     if "sentinel_results" not in columns:
@@ -58,15 +61,18 @@ def migrate_mysql(conn) -> None:
         ).fetchall()
     for row in rows:
         clause = str(row["clause"])
-        if "'silent'" not in clause or "'no_hit'" in clause:
+        # Older production checks predate both silent and no_hit. Only inspect
+        # the run status check; outcome_status is a separate report-quality enum.
+        if not re.search(r'\bstatus[`"]?\s+IN\s*\(', clause, re.IGNORECASE):
+            continue
+        if "'no_hit'" in clause:
             continue
         name = str(row["name"]).replace("`", "``")
-        replacement = clause.replace("'silent'", "'silent', 'no_hit'")
+        replacement = f"status IN ({AUTOMATION_RUN_STATUS_VALUES_SQL})"
         if mariadb and name == "status":
             conn.execute(
                 "ALTER TABLE automation_run MODIFY COLUMN status VARCHAR(32) NOT NULL "
-                "CHECK (status IN ('success','partial','failed','running','waiting_user',"
-                "'waiting_proposal','confirmed','silent','no_hit'))"
+                f"CHECK ({replacement})"
             )
         else:
             drop = "DROP CONSTRAINT" if mariadb else "DROP CHECK"

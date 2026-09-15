@@ -322,6 +322,14 @@ class SignalIntegrationTests(unittest.TestCase):
             "/api/automations/runs/lookup", params={"run_id": result["run_id"]}
         ).json()["run"]
         self.assertEqual(run["status"], "no_hit")
+        self.assertIsNone(run["outcome_status"])
+        with get_conn() as conn:
+            stored = conn.execute(
+                "SELECT status, outcome_status FROM automation_run WHERE id = ?",
+                (result["run_id"],),
+            ).fetchone()
+        self.assertEqual(stored["status"], "no_hit")
+        self.assertIsNone(stored["outcome_status"])
         self.assertFalse(run["publishable"])
         self.assertIsNone(run["output_path"])
         self.assertEqual(len(run["sentinel_results"]), 2)

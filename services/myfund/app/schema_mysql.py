@@ -3,6 +3,11 @@
 TS = "VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'))"
 TS_NULL = "VARCHAR(32) NULL"
 
+AUTOMATION_RUN_STATUS_VALUES_SQL = (
+    "'success','partial','failed','running','waiting_user',"
+    "'waiting_proposal','confirmed','silent','no_hit'"
+)
+
 # 投递独立表：无外键，DROP/TRUNCATE 顺序放在 chat_message 之前即可。
 CHAT_JOB_MYSQL_DDL = """
 CREATE TABLE IF NOT EXISTS chat_job (
@@ -497,8 +502,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     user_id          BIGINT NULL,
     task_name        TEXT NULL,
     status           VARCHAR(32) NOT NULL CHECK (status IN (
-                       'success','partial','failed','running','waiting_user',
-                       'waiting_proposal','confirmed','silent','no_hit'
+                       {AUTOMATION_RUN_STATUS_VALUES_SQL}
                      )),
     `trigger`        VARCHAR(32) NOT NULL DEFAULT 'schedule',
     started_at       {TS_NULL},
