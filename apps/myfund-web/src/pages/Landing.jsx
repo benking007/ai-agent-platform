@@ -8,6 +8,9 @@ import LogoMark from '../components/LogoMark.jsx';
 import { useTranslation } from '../lib/i18n.js';
 import '../styles/landing.css';
 
+// 交流群入口：暂时隐藏，改 true 恢复
+const SHOW_LANDING_GROUP = false;
+
 function SendArrowIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -199,7 +202,7 @@ export default function Landing() {
           </span>
         </Link>
         <div className="landing-top-actions">
-          <GroupPopover t={t} />
+          {SHOW_LANDING_GROUP && <GroupPopover t={t} />}
           <div className="landing-lang" role="group" aria-label={t('nav.language')}>
             <button
               type="button"
