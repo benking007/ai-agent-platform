@@ -38,6 +38,10 @@ export function formValueFromParam(spec, value) {
     if (value === false || value === 'false') return 'false';
     return '';
   }
+  if (spec?.type === 'array') {
+    if (Array.isArray(value)) return value.map((item) => String(item)).join(',');
+    return String(value);
+  }
   return String(value);
 }
 
@@ -60,6 +64,11 @@ export function paramValueFromForm(spec, raw) {
     const options = Array.isArray(spec?.enum) ? spec.enum : [];
     const match = options.find((option) => option === raw || String(option) === String(raw));
     return match !== undefined ? match : (typeof raw === 'string' ? raw : String(raw));
+  }
+  if (type === 'array') {
+    if (Array.isArray(raw)) return raw.length ? raw : undefined;
+    const parts = String(raw).split(',').map((item) => item.trim()).filter(Boolean);
+    return parts.length ? parts : undefined;
   }
   return typeof raw === 'string' ? raw : String(raw);
 }

@@ -277,6 +277,74 @@ test('data_api inspector fills declared params, keeps extras, and allows clear',
   assert.ok(elements(empty).some((element) => element.props?.children === translate('workflowNode.paramsEmpty')));
 });
 
+test('script inspector renders JSON Schema params as typed controls', () => {
+  const scripts = workflowScheduler.normalizeScriptLibrary([{
+    key: 'tech_snapshot',
+    paramsSchema: {
+      type: 'object',
+      required: ['symbol'],
+      properties: {
+        symbol: { type: 'string' },
+        market: { type: 'string', default: 'A', enum: ['A', 'HK', 'US'] },
+        days: { type: 'integer', minimum: 1, default: 120 },
+        tags: { type: 'array' },
+      },
+    },
+  }]);
+  let node = {
+    ...workflow.createNode('watch'),
+    data: { ...workflow.createNode('watch').data, scriptKey: 'tech_snapshot', params: { leftover: 9 } },
+  };
+  let updated;
+  const render = component('WorkflowNodeInspector');
+  const props = () => ({ node, scripts, onChange: (next) => { updated = next; } });
+  let tree = render(props());
+  assert.equal(elements(tree).some((element) => element.props?.children === translate('workflowNode.paramsEmpty')), false);
+  const symbol = find(tree, (element) => element.props['aria-label'] === 'symbol');
+  assert.equal(symbol.type, 'input');
+  assert.equal(symbol.props.type, 'text');
+  assert.ok(elements(tree).some((element) => (
+    String(element.props?.className || '').includes('is-required')
+    && element.props?.children === translate('workflowNode.paramsRequired')
+  )));
+  const market = find(tree, (element) => element.props['aria-label'] === 'market');
+  assert.equal(market.type, 'select');
+  assert.deepEqual(
+    React.Children.toArray(market.props.children).map((child) => child.props?.value),
+    ['', 'A', 'HK', 'US'],
+  );
+  const days = find(tree, (element) => element.props['aria-label'] === 'days');
+  assert.equal(days.type, 'input');
+  assert.equal(days.props.type, 'number');
+  assert.equal(days.props.placeholder, '120');
+  const tags = find(tree, (element) => element.props['aria-label'] === 'tags');
+  assert.equal(tags.type, 'input');
+  assert.equal(tags.props.type, 'text');
+
+  symbol.props.onChange({ target: { value: '600519' } });
+  assert.equal(updated.data.params.symbol, '600519');
+  assert.equal(updated.data.params.leftover, 9);
+  node = updated;
+  tree = render(props());
+  find(tree, (element) => element.props['aria-label'] === 'market').props.onChange({ target: { value: 'HK' } });
+  assert.equal(updated.data.params.market, 'HK');
+  assert.equal(updated.data.params.leftover, 9);
+  node = updated;
+  tree = render(props());
+  find(tree, (element) => element.props['aria-label'] === 'days').props.onChange({ target: { value: '90' } });
+  assert.equal(updated.data.params.days, 90);
+  node = updated;
+  tree = render(props());
+  find(tree, (element) => element.props['aria-label'] === 'tags').props.onChange({ target: { value: 'a, b' } });
+  assert.deepEqual(updated.data.params.tags, ['a', 'b']);
+  assert.equal(updated.data.params.leftover, 9);
+  node = updated;
+  tree = render(props());
+  find(tree, (element) => element.props['aria-label'] === 'days').props.onChange({ target: { value: '' } });
+  assert.equal(Object.hasOwn(updated.data.params, 'days'), false);
+  assert.equal(updated.data.params.leftover, 9);
+});
+
 test('scheduler inspectors expose frozen fields and empty script library', () => {
   const render = component('WorkflowNodeInspector');
   const scripts = [{

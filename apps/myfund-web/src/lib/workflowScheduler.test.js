@@ -27,6 +27,7 @@ import {
   mergeGateFieldOptions,
   normalizeDataScriptData,
   normalizeGateData,
+  normalizeParamSpecs,
   normalizeScriptLibrary,
   scriptHasFieldMetadata,
   scriptLibraryGroup,
@@ -145,6 +146,66 @@ test('script library and signals tolerate missing / alternate payloads', () => {
     { time: '2026-09-15', node: 'g1', reason: 'hit', count: 3 },
   ]);
   assert.deepEqual(normalizeSignals(undefined), []);
+});
+
+test('normalizeParamSpecs parses JSON Schema objects, enums, required, and arrays', () => {
+  const schema = {
+    type: 'object',
+    required: ['symbol'],
+    properties: {
+      symbol: { type: 'string', description: '代码' },
+      market: { type: 'string', default: 'A', enum: ['A', 'HK', 'US'] },
+      days: { type: 'integer', minimum: 1, default: 120 },
+      tags: { type: 'array', description: '标签' },
+      flag: { type: 'boolean' },
+    },
+  };
+  const specs = normalizeParamSpecs(schema);
+  assert.deepEqual(specs.map((item) => item.name), ['symbol', 'market', 'days', 'tags', 'flag']);
+  assert.deepEqual(specs.find((item) => item.name === 'symbol'), {
+    name: 'symbol', type: 'string', required: true, description: '代码',
+  });
+  assert.deepEqual(specs.find((item) => item.name === 'market'), {
+    name: 'market', type: 'enum', required: false, description: '', enum: ['A', 'HK', 'US'], default: 'A',
+  });
+  assert.equal(specs.find((item) => item.name === 'days').type, 'number');
+  assert.equal(specs.find((item) => item.name === 'days').required, false);
+  assert.equal(specs.find((item) => item.name === 'days').default, 120);
+  assert.equal(specs.find((item) => item.name === 'days').minimum, 1);
+  assert.match(specs.find((item) => item.name === 'days').description, /≥1/);
+  assert.deepEqual(specs.find((item) => item.name === 'tags'), {
+    name: 'tags', type: 'array', required: false, description: '标签',
+  });
+  assert.equal(specs.find((item) => item.name === 'flag').type, 'boolean');
+  assert.deepEqual(normalizeParamSpecs([]), []);
+  assert.deepEqual(normalizeParamSpecs({ type: 'object', properties: {} }), []);
+  assert.deepEqual(normalizeParamSpecs([{ name: 'n', type: 'int', required: true }]), [
+    { name: 'n', type: 'number', required: true, description: '' },
+  ]);
+
+  const fromLibrary = normalizeScriptLibrary([{
+    key: 'tech_snapshot',
+    params: [],
+    paramsSchema: schema,
+  }])[0];
+  assert.deepEqual(scriptParamSpecs(fromLibrary).map((item) => item.name), [
+    'symbol', 'market', 'days', 'tags', 'flag',
+  ]);
+  assert.equal(scriptParamSpecs(fromLibrary).find((item) => item.name === 'market').type, 'enum');
+  assert.equal(scriptParamSpecs(fromLibrary).find((item) => item.name === 'symbol').required, true);
+
+  const arrayWins = normalizeScriptLibrary([{
+    key: 'mixed',
+    params: [{ name: 'only', type: 'string' }],
+    paramsSchema: schema,
+  }])[0];
+  assert.deepEqual(scriptParamSpecs(arrayWins).map((item) => item.name), ['only']);
+
+  const viaSchemaKey = normalizeScriptLibrary([{
+    key: 'via_schema',
+    schema: { type: 'object', required: ['symbol'], properties: { symbol: { type: 'string' } } },
+  }])[0];
+  assert.equal(scriptParamSpecs(viaSchemaKey)[0].required, true);
 });
 
 test('fetch helpers stay empty on 404 / thrown fetchers', async () => {

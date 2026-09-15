@@ -42,6 +42,28 @@ function ParamsField({ value, onChange, label }) {
   </label>;
 }
 
+function InterfaceParamField({ spec, displayed, t, onChange, placeholder }) {
+  const title = spec.description || undefined;
+  if (spec.type === 'enum') {
+    return <select aria-label={spec.name} title={title} value={displayed}
+      onChange={(event) => onChange(event.target.value)}>
+      <option value="">—</option>
+      {(spec.enum || []).map((option) => <option key={String(option)} value={String(option)}>{String(option)}</option>)}
+    </select>;
+  }
+  if (spec.type === 'boolean') {
+    return <select aria-label={spec.name} title={title} value={displayed}
+      onChange={(event) => onChange(event.target.value)}>
+      <option value="">—</option>
+      <option value="true">{t('workflowNode.boolTrue')}</option>
+      <option value="false">{t('workflowNode.boolFalse')}</option>
+    </select>;
+  }
+  return <input type={spec.type === 'number' ? 'number' : 'text'} step={spec.type === 'number' ? 'any' : undefined}
+    aria-label={spec.name} title={title} placeholder={placeholder} value={displayed}
+    onChange={(event) => onChange(event.target.value)} />;
+}
+
 function InterfaceParamsForm({ api, params, onChange, t }) {
   const declared = interfaceParamSpecs(api);
   const { form, extra } = splitInterfaceParams(params, declared);
@@ -57,20 +79,6 @@ function InterfaceParamsForm({ api, params, onChange, t }) {
       : declared.map((spec) => {
         const displayed = formValueFromParam(spec, form[spec.name]);
         const empty = paramValueFromForm(spec, displayed) === undefined;
-        const control = spec.type === 'enum' ? <select aria-label={spec.name} title={spec.description || undefined}
-          value={displayed} onChange={(event) => setDeclared(spec.name, event.target.value)}>
-            <option value="">—</option>
-            {(spec.enum || []).map((option) => <option key={String(option)} value={String(option)}>{String(option)}</option>)}
-          </select>
-          : spec.type === 'boolean' ? <select aria-label={spec.name} title={spec.description || undefined}
-            value={displayed} onChange={(event) => setDeclared(spec.name, event.target.value)}>
-              <option value="">—</option>
-              <option value="true">{t('workflowNode.boolTrue')}</option>
-              <option value="false">{t('workflowNode.boolFalse')}</option>
-            </select>
-            : <input type={spec.type === 'number' ? 'number' : 'text'} step={spec.type === 'number' ? 'any' : undefined}
-              aria-label={spec.name} title={spec.description || undefined} value={displayed}
-              onChange={(event) => setDeclared(spec.name, event.target.value)} />;
         return <div key={spec.name} className="workflow-designer-param" title={spec.description || undefined}>
           <div className="workflow-designer-param-head">
             <span className="workflow-designer-param-name">{spec.name}</span>
@@ -80,7 +88,8 @@ function InterfaceParamsForm({ api, params, onChange, t }) {
             </span>
           </div>
           <div className="workflow-designer-param-controls">
-            {control}
+            <InterfaceParamField spec={spec} displayed={displayed} t={t}
+              onChange={(raw) => setDeclared(spec.name, raw)} />
             <button type="button" className="workflow-designer-param-clear"
               aria-label={`${t('workflowNode.paramsClear')} ${spec.name}`}
               onClick={() => clearDeclared(spec.name)}>{t('workflowNode.paramsClear')}</button>
@@ -199,15 +208,8 @@ function ScriptParamsForm({ script, params, onChange, t }) {
       : declared.map((spec) => {
         const displayed = formValueFromParam(spec, form[spec.name]);
         const empty = paramValueFromForm(spec, displayed) === undefined;
-        const control = spec.type === 'boolean' ? <select aria-label={spec.name} title={spec.description || undefined}
-          value={displayed} onChange={(event) => setDeclared(spec.name, event.target.value)}>
-            <option value="">—</option>
-            <option value="true">{t('workflowNode.boolTrue')}</option>
-            <option value="false">{t('workflowNode.boolFalse')}</option>
-          </select>
-          : <input type={spec.type === 'number' ? 'number' : 'text'} step={spec.type === 'number' ? 'any' : undefined}
-            aria-label={spec.name} title={spec.description || undefined} value={displayed}
-            onChange={(event) => setDeclared(spec.name, event.target.value)} />;
+        const placeholder = spec.default !== undefined && spec.default !== null && spec.default !== ''
+          ? String(spec.default) : undefined;
         return <div key={spec.name} className="workflow-designer-param" title={spec.description || undefined}>
           <div className="workflow-designer-param-head">
             <span className="workflow-designer-param-name">{spec.name}</span>
@@ -217,7 +219,8 @@ function ScriptParamsForm({ script, params, onChange, t }) {
             </span>
           </div>
           <div className="workflow-designer-param-controls">
-            {control}
+            <InterfaceParamField spec={spec} displayed={displayed} t={t} placeholder={placeholder}
+              onChange={(raw) => setDeclared(spec.name, raw)} />
             <button type="button" className="workflow-designer-param-clear"
               aria-label={`${t('workflowNode.paramsClear')} ${spec.name}`}
               onClick={() => clearDeclared(spec.name)}>{t('workflowNode.paramsClear')}</button>
@@ -225,6 +228,11 @@ function ScriptParamsForm({ script, params, onChange, t }) {
           {spec.required && empty && <p className="workflow-designer-param-warn">{t('workflowNode.paramsRequiredHint')}</p>}
         </div>;
       })}
+    <details className="workflow-designer-params-advanced" defaultOpen={Object.keys(extra).length > 0}>
+      <summary>{t('workflowNode.paramsAdvanced')}</summary>
+      <ParamsField value={extra} label={t('workflowNode.paramsAdvancedJson')}
+        onChange={(nextExtra) => commit(form, JSON.stringify(nextExtra))} />
+    </details>
   </div>;
 }
 

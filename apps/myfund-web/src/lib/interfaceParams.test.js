@@ -141,6 +141,20 @@ test('custom JSON merge is declared-wins and preserves extras on bad JSON', () =
   assert.deepEqual(nonObjectPrevious, { codes: 'ggg' });
 });
 
+test('array params coerce from comma-separated form values', () => {
+  const spec = { name: 'tags', type: 'array', required: false };
+  assert.equal(formValueFromParam(spec, ['a', 'b']), 'a,b');
+  assert.equal(formValueFromParam(spec, null), '');
+  assert.deepEqual(paramValueFromForm(spec, 'a, b, ,c'), ['a', 'b', 'c']);
+  assert.deepEqual(paramValueFromForm(spec, ['x']), ['x']);
+  assert.equal(paramValueFromForm(spec, '   '), undefined);
+  assert.equal(paramValueFromForm(spec, ''), undefined);
+  const merged = mergeInterfaceParams({
+    form: { tags: 'gold, silver' }, extraText: '{}', previousParams: {}, declared: [spec],
+  });
+  assert.deepEqual(merged, { tags: ['gold', 'silver'] });
+});
+
 test('interfaces without declared params keep every key in extras', () => {
   const params = { codes: '600519', foo: 1 };
   assert.deepEqual(splitInterfaceParams(params, []), { form: {}, extra: params });

@@ -245,10 +245,106 @@ export function formatWatchSummary(data, t, lang = 'zh') {
 }
 
 export function scriptParamType(raw) {
+  if (Array.isArray(raw)) {
+    const first = raw.find((item) => item != null && String(item).toLowerCase() !== 'null');
+    return scriptParamType(first);
+  }
   const type = String(raw || '').trim().toLowerCase();
   if (type === 'number' || type === 'int' || type === 'integer' || type === 'float') return 'number';
   if (type === 'boolean' || type === 'bool') return 'boolean';
+  if (type === 'array') return 'array';
+  if (type === 'enum') return 'enum';
   return 'string';
+}
+
+function tryParseJsonValue(value) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return value;
+  try { return JSON.parse(trimmed); } catch { return value; }
+}
+
+function pickParamDeclaration(d) {
+  let emptyArray = null;
+  for (const key of ['params', 'paramsSchema', 'paramSchema', 'param_schema', 'schema']) {
+    const value = tryParseJsonValue(d[key]);
+    if (Array.isArray(value)) {
+      if (value.length > 0) return value;
+      if (emptyArray == null) emptyArray = value;
+      continue;
+    }
+    if (record(value)) return value;
+  }
+  return emptyArray || [];
+}
+
+function constraintHint(prop) {
+  const parts = [];
+  if (prop.minimum != null) parts.push(`≥${prop.minimum}`);
+  if (prop.maximum != null) parts.push(`≤${prop.maximum}`);
+  if (prop.minLength != null) parts.push(`minLength ${prop.minLength}`);
+  if (prop.maxLength != null) parts.push(`maxLength ${prop.maxLength}`);
+  return parts.join(' ');
+}
+
+function normalizeOneParamSpec(spec) {
+  if (!record(spec)) return null;
+  const name = text(spec.name ?? spec.key ?? spec.id).trim();
+  if (!name) return null;
+  const enums = Array.isArray(spec.enum) ? spec.enum.filter((item) => item !== undefined) : [];
+  const item = {
+    name,
+    type: enums.length ? 'enum' : scriptParamType(spec.type),
+    required: spec.required === true,
+    description: text(spec.description ?? spec.hint ?? spec.help),
+  };
+  if (enums.length) item.enum = enums;
+  if (spec.default !== undefined) item.default = spec.default;
+  if (spec.minimum != null) item.minimum = spec.minimum;
+  if (spec.maximum != null) item.maximum = spec.maximum;
+  if (spec.maxLength != null) item.maxLength = spec.maxLength;
+  return item;
+}
+
+function normalizeJsonSchemaParams(schema) {
+  const properties = record(schema.properties) ? schema.properties : {};
+  const required = new Set(
+    (Array.isArray(schema.required) ? schema.required : [])
+      .filter((name) => typeof name === 'string' && name.trim()),
+  );
+  const specs = [];
+  for (const [name, raw] of Object.entries(properties)) {
+    if (!name || ['__proto__', 'constructor', 'prototype'].includes(name)) continue;
+    const prop = record(raw) ? raw : {};
+    const description = [text(prop.description ?? prop.title ?? prop.hint ?? prop.help), constraintHint(prop)]
+      .filter(Boolean)
+      .join(' · ');
+    const spec = normalizeOneParamSpec({
+      name,
+      type: prop.type,
+      enum: prop.enum,
+      required: required.has(name),
+      description,
+      default: prop.default,
+      minimum: prop.minimum,
+      maximum: prop.maximum,
+      maxLength: prop.maxLength,
+    });
+    if (spec) specs.push(spec);
+  }
+  return specs;
+}
+
+/** Array specs stay as-is; object `paramsSchema` / `schema` is treated as JSON Schema. */
+export function normalizeParamSpecs(input) {
+  const value = tryParseJsonValue(input);
+  if (Array.isArray(value)) return value.map(normalizeOneParamSpec).filter(Boolean);
+  if (!record(value)) return [];
+  if (record(value.properties) || value.type === 'object' || Array.isArray(value.required)) {
+    return normalizeJsonSchemaParams(value);
+  }
+  const single = normalizeOneParamSpec(value);
+  return single ? [single] : [];
 }
 
 export function scriptOutputType(raw) {
@@ -490,22 +586,7 @@ export function normalizeScriptEntry(input) {
   const labelEn = text(d.titleEn ?? d.title_en ?? d.labelEn ?? d.label_en ?? d.nameEn ?? d.name_en).trim();
   const note = text(d.note ?? d.description);
   const noteEn = text(d.noteEn ?? d.note_en ?? d.descriptionEn ?? d.description_en);
-  const paramsRaw = Array.isArray(d.params) ? d.params
-    : Array.isArray(d.paramsSchema) ? d.paramsSchema
-      : Array.isArray(d.paramSchema) ? d.paramSchema
-        : Array.isArray(d.param_schema) ? d.param_schema
-          : Array.isArray(d.schema) ? d.schema
-            : [];
-  const params = paramsRaw.filter(record).map((spec) => {
-    const name = text(spec.name ?? spec.key ?? spec.id).trim();
-    if (!name) return null;
-    return {
-      name,
-      type: scriptParamType(spec.type),
-      required: spec.required === true,
-      description: text(spec.description ?? spec.hint ?? spec.help),
-    };
-  }).filter(Boolean);
+  const params = normalizeParamSpecs(pickParamDeclaration(d));
   const keywords = [key, labelZh, labelEn, note, noteEn]
     .concat(Array.isArray(d.keywords) ? d.keywords : [])
     .filter((item) => typeof item === 'string' && item.trim());
