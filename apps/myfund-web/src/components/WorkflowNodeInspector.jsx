@@ -283,6 +283,7 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
       {node.type === 'notify' && <fieldset>
         <legend>{t('autoEditor.fieldChannel')}</legend>
         <NotifyChannelSelect id={`${id}-channel`} value={node.data.channel} onChange={(channel) => patch('channel', channel)} />
+        <p className="workflow-designer-hint">{t('workflowNode.notifyContentHint')}</p>
       </fieldset>}
       <div className="workflow-designer-actions">
         {onDuplicate && <button type="button" disabled={!canDuplicate} title={!canDuplicate ? t('workflowNode.singletonHint') : undefined}

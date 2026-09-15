@@ -76,7 +76,10 @@ test('node summaries show localized selections and never use old titles or raw k
   assert.equal(nodeSummary('data_api', { apiKey: DATA_INTERFACES[0].key, title: 'Old' }, t), DATA_INTERFACES[0].labelZh);
   assert.equal(nodeSummary('data_factor', { factorKey: DATA_FACTORS[0].key }, t), DATA_FACTORS[0].labelZh);
   assert.equal(nodeSummary('data_api', { apiKey: 'unknown', title: 'Old' }, t), t('autoEditor.nodeSummaryEmpty'));
-  assert.equal(nodeSummary('notify', { channel: 'feishu' }, t), t('settings.platform.feishu'));
+  assert.equal(nodeSummary('notify', { channel: 'feishu' }, t), t('workflowNode.notifySummary', {
+    channel: t('settings.platform.feishu'), shape: t('workflowNode.notifySummaryShape'),
+  }));
+  assert.equal(nodeSummary('notify', {}, t), t('autoEditor.nodeSummaryEmpty'));
   assert.equal(nodeSummary('output', { artifact_type: 'table', format: 'html' }, t), 'HTML');
   assert.equal(nodeSummary('output', { supplement: 'Added' }, t), 'Markdown · 已补充');
   assert.equal(nodeSummary('output', { supplement: ' \n' }, t), 'Markdown');
@@ -86,6 +89,9 @@ test('node summaries show localized selections and never use old titles or raw k
   assert.equal(nodeSummary('data_factor', { factorKey: DATA_FACTORS[0].key }, en, 'en'), DATA_FACTORS[0].labelEn);
   assert.equal(nodeSummary('output', { artifact_type: 'table', format: 'html' }, en, 'en'), 'HTML');
   assert.equal(nodeSummary('output', { format: 'html', supplement: 'Added' }, en, 'en'), 'HTML · Supplemented');
+  assert.equal(nodeSummary('notify', { channel: 'feishu' }, en, 'en'), en('workflowNode.notifySummary', {
+    channel: en('settings.platform.feishu'), shape: en('workflowNode.notifySummaryShape'),
+  }));
 });
 
 test('serialization round trips every node data shape without UI fields', () => {

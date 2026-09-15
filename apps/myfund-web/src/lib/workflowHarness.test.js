@@ -245,3 +245,9 @@ test('data_api inspector fills declared params, keeps extras, and allows clear',
   });
   assert.ok(elements(empty).some((element) => element.props?.children === translate('workflowNode.paramsEmpty')));
 });
+
+test('notify inspector explains auto-generated summary semantics', () => {
+  const render = component('WorkflowNodeInspector');
+  const tree = render({ node: { ...workflow.createNode('notify'), data: { channel: 'feishu' } } });
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.notifyContentHint')));
+});

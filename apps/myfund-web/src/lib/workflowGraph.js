@@ -188,7 +188,9 @@ export function nodeSummary(type, data, t, lang = 'zh') {
         delivery: format, format: t('autoEditor.summarySupplemented'),
       }) : format;
     }
-    case 'notify': return d.channel ? t(`settings.platform.${d.channel}`) : empty;
+    case 'notify': return d.channel
+      ? t('workflowNode.notifySummary', { channel: t(`settings.platform.${d.channel}`), shape: t('workflowNode.notifySummaryShape') })
+      : empty;
     default: return empty;
   }
 }
