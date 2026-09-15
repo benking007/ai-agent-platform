@@ -174,9 +174,12 @@ class GraphTests(unittest.TestCase):
             parse_workflow({"params": {"workflow": value}})
 
     def test_data_factor_parse_and_topo(self):
-        value = factor_graph(symbol="600519.SH", extra_factors=[
-            {"factorKey": "roe_ttm", "factorLabel": "ROE", "window": "quarterly"}
-        ])
+        value = factor_graph(
+            symbol="600519.SH",
+            extra_factors=[
+                {"factorKey": "roe_ttm", "factorLabel": "ROE", "window": "quarterly"}
+            ],
+        )
         objective, contract, factors, data_apis, notifies = parse_workflow(
             {"params": {"workflow": value}}
         )
@@ -265,9 +268,7 @@ class GraphTests(unittest.TestCase):
         self.assertIsNone(_normalize_screen_value([1, float("nan")]))
         self.assertIsNone(_normalize_screen_value([1, float("inf")]))
         self.assertIsNone(_normalize_screen_condition({"op": "between", "value": 2}))
-        self.assertIsNone(
-            _normalize_screen_condition({"op": "gt", "value": [1, 2]})
-        )
+        self.assertIsNone(_normalize_screen_condition({"op": "gt", "value": [1, 2]}))
         self.assertEqual(
             _screen_condition_summary(
                 [
@@ -326,9 +327,7 @@ class GraphTests(unittest.TestCase):
             "endpoint": "/api/v1/composite/a-share-overview",
             "params": {"limit": 3},
         }
-        value = data_api_graph(
-            params={"symbol": "600519.SH"}, extra_apis=[extra]
-        )
+        value = data_api_graph(params={"symbol": "600519.SH"}, extra_apis=[extra])
         objective, contract, factors, data_apis, notifies = parse_workflow(
             {"params": {"workflow": value}}
         )
@@ -373,24 +372,89 @@ class GraphTests(unittest.TestCase):
 
     def test_notify_parse_as_output_terminal(self):
         value = notify_graph("email")
-        objective, contract, factors, data_apis, notifies = parse_workflow(
+        objective, _contract, factors, data_apis, notifies = parse_workflow(
             {"params": {"workflow": value}}
         )
         self.assertEqual(objective, "分析当日市场并给出结论")
         self.assertEqual(factors, [])
         self.assertEqual(data_apis, [])
-        self.assertEqual(notifies, [{"id": "n", "channel": "email"}])
+        self.assertEqual(
+            notifies, [{"id": "n", "channel": "email", "input_types": ["output"]}]
+        )
 
     def test_notify_must_follow_output(self):
         value = graph()
         value["nodes"].append(
             {"id": "n", "type": "notify", "data": {"channel": "feishu"}}
         )
-        with self.assertRaisesRegex(ValueError, "通知节点必须连接在输出节点之后"):
+        with self.assertRaisesRegex(
+            ValueError, "通知节点必须连接在输出节点或提示词节点之后"
+        ):
             parse_workflow({"params": {"workflow": value}})
         value["edges"][0] = {"id": "en", "source": "p", "target": "n"}
-        with self.assertRaisesRegex(ValueError, "因子 → 提示词 → 输出"):
+        with self.assertRaisesRegex(ValueError, "所有提示词节点必须连接到输出节点"):
             parse_workflow({"params": {"workflow": value}})
+
+    def test_prompt_can_branch_to_output_and_notify(self):
+        value = notify_graph()
+        value["edges"][-1]["source"] = "p"
+        original = copy.deepcopy(value)
+        notifies = parse_workflow({"params": {"workflow": value}})[-1]
+        self.assertEqual(notifies[0]["input_types"], ["prompt"])
+        self.assertEqual(value, original)
+        self.assertEqual(len(value["edges"]), 2)
+
+    def test_notify_dual_inputs_preserved(self):
+        value = notify_graph()
+        value["edges"].append({"id": "pn", "source": "p", "target": "n"})
+        self.assertEqual(
+            parse_workflow({"params": {"workflow": value}})[-1][0]["input_types"],
+            ["output", "prompt"],
+        )
+
+    def test_duplicate_signature_with_distinct_ids_rejected(self):
+        value = graph()
+        value["edges"].append({**value["edges"][0], "id": "another"})
+        with self.assertRaisesRegex(ValueError, "工作流连线重复"):
+            parse_workflow({"params": {"workflow": value}})
+
+    def test_duplicate_destination_type_with_different_handles_rejected(self):
+        value = notify_graph()
+        value["edges"].append(
+            {"id": "another", "source": "p", "target": "o", "sourceHandle": "other"}
+        )
+        with self.assertRaisesRegex(ValueError, "同类型节点只能有一条出边"):
+            parse_workflow({"params": {"workflow": value}})
+
+    def test_illegal_edge_type_combinations(self):
+        for source, target in [("p", "p"), ("o", "o"), ("n", "p"), ("o", "p")]:
+            with self.subTest(source=source, target=target):
+                value = notify_graph()
+                value["edges"].append({"id": "bad", "source": source, "target": target})
+                with self.assertRaises(ValueError):
+                    parse_workflow({"params": {"workflow": value}})
+
+    def test_sources_and_output_keep_single_outgoing_edge(self):
+        for value, source, target in [
+            (data_api_graph(), "a", "p2"),
+            (factor_graph(), "f", "p2"),
+            (notify_graph(), "o", "n2"),
+        ]:
+            with self.subTest(source=source):
+                if target == "p2":
+                    value["nodes"].append(
+                        {"id": "p2", "type": "prompt", "data": {"text": "分析"}}
+                    )
+                    value["edges"].append({"id": "p2o", "source": "p2", "target": "o"})
+                else:
+                    value["nodes"].append(
+                        {"id": "n2", "type": "notify", "data": {"channel": "email"}}
+                    )
+                value["edges"].append(
+                    {"id": "extra", "source": source, "target": target}
+                )
+                with self.assertRaisesRegex(ValueError, "同类型节点只能有一条出边"):
+                    parse_workflow({"params": {"workflow": value}})
 
     def test_missing_output(self):
         value = graph()
@@ -446,9 +510,7 @@ class GraphTests(unittest.TestCase):
     def test_report_validation_allows_business_words(self):
         # 旧轨宽正则会把「IT预算」「工具」等正常业务词误判为内部细节。
         text = "<p>下游金融机构IT预算受市场行情影响，订单工具链承压。</p>"
-        self.assertEqual(
-            validate_workflow_report(text, {"format": "html"}), text
-        )
+        self.assertEqual(validate_workflow_report(text, {"format": "html"}), text)
         for leak in ("由子代理完成", "第 3 轮执行", "harness 校验", "checkpoint.json"):
             with self.subTest(leak=leak), self.assertRaises(ValueError):
                 validate_workflow_report(
@@ -515,6 +577,11 @@ class WorkflowIntegrationTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.notify = self.patch("app.automation_runner._notify_run_result")
+        self.summary_llm = self.patch(
+            "app.workflow_notifications.chat_completion",
+            new_callable=AsyncMock,
+            return_value={"content": "市场温和上涨。仍需关注波动。"},
+        )
         self.charge = self.patch("app.automation_runner.charge_automation_run")
         self.patch(
             "app.automation_runner.resolve_automation_backend", return_value="flash"
@@ -937,9 +1004,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
         )
         result = run_automation_task(self.create()["id"], "manual")
         self.assertEqual(result["status"], "partial", result)
-        self.assertEqual(
-            result["warning"], "成稿编辑未完成：工作流独立预算已耗尽"
-        )
+        self.assertEqual(result["warning"], "成稿编辑未完成：工作流独立预算已耗尽")
         self.assertEqual(self.agent.call_count, 1)
         # output 超支不影响 humanizer 保底：仍跑 humanizer → completed。
         self.agent.reset_mock()
@@ -1235,9 +1300,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
         )
         self.assert_completed(
             self.create(
-                params={
-                    "workflow": factor_graph(text="分析当日市场并给出结论")
-                }
+                params={"workflow": factor_graph(text="分析当日市场并给出结论")}
             ),
             "markdown",
         )
@@ -1391,9 +1454,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 ],
             }
 
-        self.patch(
-            "app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=fake)
-        )
+        self.patch("app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=fake))
         self.assert_completed(
             self.create(
                 params={
@@ -1418,9 +1479,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
         async def fake(_path, _params=None, **_kwargs):
             raise HTTPException(status_code=404, detail="无该日因子数据")
 
-        self.patch(
-            "app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=fake)
-        )
+        self.patch("app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=fake))
         self.assert_completed(
             self.create(
                 params={
@@ -1447,9 +1506,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             calls.append((path, dict(params or {})))
             raise HTTPException(status_code=404, detail="无该日因子数据")
 
-        self.patch(
-            "app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=fake)
-        )
+        self.patch("app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=fake))
         self.assert_completed(
             self.create(
                 params={
@@ -1798,9 +1855,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
         )
         self.assert_completed(
             self.create(
-                params={
-                    "workflow": data_api_graph(params={"symbol": "600519.SH"})
-                }
+                params={"workflow": data_api_graph(params={"symbol": "600519.SH"})}
             ),
             "markdown",
         )
@@ -1954,9 +2009,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             }
         )
         value["edges"].append({"id": "ea", "source": "a", "target": "p"})
-        self.assert_completed(
-            self.create(params={"workflow": value}), "markdown"
-        )
+        self.assert_completed(self.create(params={"workflow": value}), "markdown")
         writer_prompt = self.calls[0][0]
         self.assertIn(_FACTOR_MATERIAL_PREFIX, writer_prompt)
         self.assertIn(_DATA_API_MATERIAL_PREFIX, writer_prompt)
@@ -1978,8 +2031,62 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertEqual(send.call_args.args[1], "workflow_notify")
         self.assertEqual(send.call_args.kwargs["task_notify_channel"], "feishu")
         self.assertIn("市场温和上涨", send.call_args.args[2]["body"])
+        self.assertIn(
+            "\n\n完整产物：https://myfund.work/share/artifact/",
+            send.call_args.args[2]["body"],
+        )
         self.notify.assert_not_called()
         self.assertIsNone(result["warning"])
+
+    def test_direct_notify_saved_graph_and_writer_summary(self):
+        value = notify_graph()
+        value["edges"][-1]["source"] = "p"
+        task = self.create(params={"workflow": value})
+        self.assertEqual(
+            task["definition"]["params"]["workflow"]["edges"], value["edges"]
+        )
+        self.agent.side_effect = [
+            AgentResult(answer="# 分析\n分析阶段独有结论。", finish_reason="stop"),
+            AgentResult(answer="# 成稿\n编辑之后成稿结论。", finish_reason="stop"),
+        ]
+        send = self.patch("app.notify.send_notification", return_value={"ok": True})
+        result = run_automation_task(task["id"], "manual")
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(
+            self.summary_llm.call_args.args[1][1]["content"],
+            "# 分析\n分析阶段独有结论。",
+        )
+        self.assertEqual(send.call_args.args[2]["body"], "市场温和上涨。仍需关注波动。")
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM artifact_share WHERE run_id=?",
+                (result["run_id"],),
+            ).fetchone()
+        self.assertEqual(row["n"], 0)
+
+    def test_dual_notify_prefers_final_output_and_logs(self):
+        value = notify_graph()
+        value["edges"].append({"id": "pn", "source": "p", "target": "n"})
+        self.agent.side_effect = [
+            AgentResult(answer="# 分析\n分析阶段独有结论。", finish_reason="stop"),
+            AgentResult(answer="# 成稿\n编辑之后成稿结论。", finish_reason="stop"),
+        ]
+        send = self.patch("app.notify.send_notification", return_value={"ok": True})
+        with self.assertLogs("app.workflow_runner", level="WARNING") as logs:
+            result = run_automation_task(
+                self.create(params={"workflow": value})["id"], "manual"
+            )
+        self.assertEqual(result["status"], "completed", result)
+        self.assertIn("output takes priority", " ".join(logs.output))
+        self.assertEqual(
+            self.summary_llm.call_args.args[1][1]["content"],
+            "# 成稿\n编辑之后成稿结论。",
+        )
+        self.assertIn(
+            "完整产物：https://myfund.work/share/artifact/",
+            send.call_args.args[2]["body"],
+        )
+        send.assert_called_once()
 
     def test_notify_node_failure_does_not_block_draft(self):
         send = self.patch(
@@ -1996,6 +2103,35 @@ class WorkflowIntegrationTests(unittest.TestCase):
         send.assert_called_once()
         self.assertEqual(send.call_args.kwargs["task_notify_channel"], "email")
         self.notify.assert_not_called()
+
+    def test_summary_failure_still_completes_and_sends_artifact(self):
+        self.summary_llm.side_effect = RuntimeError("summary backend down")
+        send = self.patch("app.notify.send_notification", return_value={"ok": True})
+        with self.assertLogs("app.workflow_notifications", level="WARNING"):
+            result = self.assert_completed(
+                self.create(params={"workflow": notify_graph()}), "markdown"
+            )
+        self.assertIsNone(result["warning"])
+        self.assertTrue(
+            send.call_args.args[2]["body"].startswith(
+                "市场温和上涨，仍需关注波动。\n\n完整产物："
+            )
+        )
+
+    def test_share_failure_does_not_prevent_notification(self):
+        self.patch(
+            "app.share_routes.ensure_artifact_share",
+            side_effect=RuntimeError("share unavailable"),
+        )
+        send = self.patch("app.notify.send_notification", return_value={"ok": True})
+        with self.assertLogs("app.workflow_runner", level="WARNING"):
+            result = run_automation_task(
+                self.create(params={"workflow": notify_graph()})["id"], "manual"
+            )
+        self.assertEqual(result["status"], "partial", result)
+        self.assertIsNotNone(result["output_path"])
+        self.assertIn("产物分享链接生成失败", result["warning"])
+        self.assertEqual(send.call_args.args[2]["body"], "市场温和上涨。仍需关注波动。")
 
     def test_notify_node_exception_does_not_block_draft(self):
         send = self.patch(

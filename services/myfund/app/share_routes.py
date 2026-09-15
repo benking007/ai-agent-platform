@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import sqlite3
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
+from .analysis_artifacts import markdown_to_html
+from .artifacts import resolve_user_file, user_artifacts_dir
 from .auth import get_current_user
 from .db import get_conn
+from .html_report import wrap_html_document
 from .session_store import default_store
 
 router = APIRouter(tags=["shares"])
@@ -21,6 +26,95 @@ _TOKEN_BYTES = 12
 _TOKEN_LENGTH = 16
 _TOKEN_RETRIES = 8
 _DEFAULT_TITLE = "对话分享"
+
+
+def ensure_artifact_share(
+    user_id: int, task_id: int, run_id: int, rel_path: str
+) -> str:
+    """Reuse the run/path token, including its revocation state; never reopen it."""
+    path = resolve_user_file(user_id, rel_path)
+    if not path.is_file():
+        raise FileNotFoundError("产物文件不存在")
+    rel_path = path.relative_to(user_artifacts_dir(user_id)).as_posix()
+    identity = (int(user_id), int(task_id), int(run_id), rel_path)
+    for _attempt in range(_TOKEN_RETRIES):
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT token, revoked_at FROM artifact_share "
+                "WHERE user_id=? AND task_id=? AND run_id=? AND rel_path=?",
+                identity,
+            ).fetchone()
+        if row is not None:
+            if row["revoked_at"] is not None:
+                raise ValueError("产物分享链接已撤销")
+            token = row["token"]
+            break
+        token = secrets.token_urlsafe(24)
+        try:
+            with get_conn() as conn:
+                conn.execute(
+                    "INSERT INTO artifact_share (token, user_id, task_id, run_id, rel_path) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (token, *identity),
+                )
+            break
+        except sqlite3.IntegrityError:
+            # A concurrent sender may have inserted this run/path already.
+            continue
+    else:
+        raise RuntimeError("产物分享链接生成失败")
+    base = (
+        os.getenv("MYFUND_PUBLIC_BASE_URL", "https://myfund.work").strip().rstrip("/")
+    )
+    return f"{base or 'https://myfund.work'}/share/artifact/{token}"
+
+
+@router.get("/share/artifact/{token}")
+def get_public_artifact(token: str):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM artifact_share WHERE token=?", (token,)
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="artifact_share_not_found")
+    if row["revoked_at"] is not None:
+        raise HTTPException(status_code=410, detail="artifact_share_revoked")
+    try:
+        path = resolve_user_file(int(row["user_id"]), row["rel_path"])
+        content = path.read_bytes()
+    except (OSError, HTTPException):
+        raise HTTPException(status_code=404, detail="artifact_not_found") from None
+    headers = {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        # Keep original HTML bytes while isolating active content from account cookies.
+        "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src https: data:",
+        "Referrer-Policy": "no-referrer",
+    }
+    if path.suffix.lower() in {".md", ".markdown"}:
+        body = markdown_to_html(content.decode("utf-8", errors="replace"))
+        return HTMLResponse(wrap_html_document(body, title=path.stem), headers=headers)
+    media_type = (
+        "text/html" if path.suffix.lower() in {".html", ".htm"} else "text/plain"
+    )
+    return Response(content, media_type=media_type, headers=headers)
+
+
+@router.post("/shares/artifact/{token}/close")
+def close_artifact_share(token: str, user: CurrentUser):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT token FROM artifact_share WHERE token=? AND user_id=?",
+            (token, int(user["id"])),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="artifact_share_not_found")
+        conn.execute(
+            "UPDATE artifact_share SET revoked_at=CURRENT_TIMESTAMP "
+            "WHERE token=? AND revoked_at IS NULL",
+            (token,),
+        )
+    return {"ok": True}
 
 
 class ShareCreate(BaseModel):

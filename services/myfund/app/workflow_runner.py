@@ -47,27 +47,19 @@ UNSUPPORTED_NODES = "工作流首期仅支持 提示词/输出 节点"
 _ALLOWED_WORKFLOW_TYPES = frozenset(
     {"prompt", "output", "data_factor", "data_api", "notify"}
 )
-_WORKFLOW_EDGE_ERROR = (
-    "工作流连线仅支持 数据接口/因子 → 提示词 → 输出 → 通知，不能有环或悬空引用"
-)
+_WORKFLOW_EDGE_ERROR = "工作流连线仅支持 数据接口/因子 → 提示词 → 输出 → 通知，以及 提示词 → 通知，不能有环或悬空引用"
 _SAFE_FIN_PATH_RE = re.compile(r"^/api/[A-Za-z0-9_./-]+$")
 _NOTIFY_CHANNELS = frozenset({"wechat", "feishu", "dingtalk", "email", "qq"})
 _A_SHARE_CODE_RE = re.compile(r"(?<!\d)(\d{6})(?:\.(SH|SZ))?(?!\d)", re.IGNORECASE)
-_FACTOR_MATERIAL_PREFIX = (
-    "以下是工作流因子节点先行执行的优先采纳材料（请优先基于这些材料成稿，可按提示词补充调研）："
-)
+_FACTOR_MATERIAL_PREFIX = "以下是工作流因子节点先行执行的优先采纳材料（请优先基于这些材料成稿，可按提示词补充调研）："
 _FACTOR_SYSTEM_EXTRA = (
     "优先采纳用户消息中的因子材料，缺失处可补充调研，但不得忽略或虚构因子材料中的数值"
 )
 _FACTOR_ALL_FAILED = "因子材料未能取得"
 _FACTOR_NO_TS_CODE = "未能确定标的代码"
 _FACTOR_MATERIAL_LIMIT = 2000
-_DATA_API_MATERIAL_PREFIX = (
-    "以下是工作流数据接口节点先行执行的优先采纳材料（请优先基于这些材料成稿，可按提示词补充调研）："
-)
-_DATA_API_SYSTEM_EXTRA = (
-    "优先采纳用户消息中的数据接口材料，缺失处可补充调研，但不得忽略或虚构数据接口材料中的数值"
-)
+_DATA_API_MATERIAL_PREFIX = "以下是工作流数据接口节点先行执行的优先采纳材料（请优先基于这些材料成稿，可按提示词补充调研）："
+_DATA_API_SYSTEM_EXTRA = "优先采纳用户消息中的数据接口材料，缺失处可补充调研，但不得忽略或虚构数据接口材料中的数值"
 _DATA_API_ALL_FAILED = "数据接口材料未能取得"
 _DATA_API_MATERIAL_LIMIT = 2000
 _DEFAULT_TOOL_TIMEOUT_SEC = 120.0
@@ -183,7 +175,7 @@ def _normalize_screen_scalar(value: Any) -> Any:
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     if isinstance(value, float):
-        if value != value:  # NaN
+        if math.isnan(value):
             return None
         return int(value) if value.is_integer() else value
     if isinstance(value, str):
@@ -197,7 +189,7 @@ def _normalize_screen_scalar(value: Any) -> Any:
             number = float(text)
         except ValueError:
             return None
-        if number != number:
+        if math.isnan(number):
             return None
         return int(number) if number.is_integer() else number
     return None
@@ -352,9 +344,7 @@ def _resolve_screen_window(field_id: str, node_window: Any) -> str | None:
 def _unsupported_screen_field_note(field_id: str) -> str:
     registration = PREDICATE_FIELD_REGISTRY.get(field_id)
     windows = registration.windows if registration is not None else frozenset()
-    available = "/".join(
-        window for window in _SCREEN_WINDOW_ORDER if window in windows
-    )
+    available = "/".join(window for window in _SCREEN_WINDOW_ORDER if window in windows)
     return f"字段 {field_id} 数据源不支持（可用窗口：{available or '无'}）"
 
 
@@ -405,7 +395,7 @@ def _compact_number(value: Any) -> str:
         number = float(value)
     except (TypeError, ValueError):
         return str(value)
-    if number != number:
+    if math.isnan(number):
         return str(value)
     if number.is_integer():
         return str(int(number))
@@ -646,8 +636,7 @@ def parse_workflow(
 
     图语义：
     - data_api / data_factor 是材料源，必须进入 prompt，执行阶段先行取数后注入 writer。
-    - notify 是终端节点：只允许 output → notify（成稿之后发送），不得再有出边。
-      前端也允许 prompt → notify，但本轨仍要求唯一输出节点成稿，故不接通该边。
+    - notify 是终端节点：允许 output / prompt → notify，成稿后统一发送。
     """
     params = definition.get("params") or {}
     graph = params.get("workflow") if isinstance(params, dict) else None
@@ -677,7 +666,8 @@ def parse_workflow(
     notifies = [node for node in nodes if node["type"] == "notify"]
     if not prompts or len(outputs) != 1:
         raise ValueError("工作流需要提示词节点和且仅有一个输出节点")
-    outgoing_used: set[str] = set()
+    outgoing_used: set[tuple[str, str]] = set()
+    edge_signatures: set[tuple[str, str | None, str, str | None]] = set()
     edge_ids: set[str] = set()
     adj: dict[str, list[str]] = {node_id: [] for node_id in by_id}
     output_id = outputs[0]["id"]
@@ -687,7 +677,17 @@ def parse_workflow(
         source, target, edge_id = edge.get("source"), edge.get("target"), edge.get("id")
         if not all(isinstance(v, str) and v for v in (source, target, edge_id)):
             raise ValueError("工作流连线 id/source/target 缺失")
-        if edge_id in edge_ids or source in outgoing_used:
+        source_handle, target_handle = (
+            edge.get("sourceHandle"),
+            edge.get("targetHandle"),
+        )
+        if any(
+            h is not None and not isinstance(h, str)
+            for h in (source_handle, target_handle)
+        ):
+            raise ValueError("工作流连线端口无效")
+        signature = (source, source_handle, target, target_handle)
+        if edge_id in edge_ids or signature in edge_signatures:
             raise ValueError("工作流连线重复")
         if source not in by_id or target not in by_id:
             raise ValueError(_WORKFLOW_EDGE_ERROR)
@@ -697,14 +697,21 @@ def parse_workflow(
         factor_to_prompt = src_type == "data_factor" and dst_type == "prompt"
         api_to_prompt = src_type == "data_api" and dst_type == "prompt"
         output_to_notify = src_type == "output" and dst_type == "notify"
+        prompt_to_notify = src_type == "prompt" and dst_type == "notify"
         if not (
             prompt_to_output
             or factor_to_prompt
             or api_to_prompt
             or output_to_notify
+            or prompt_to_notify
         ):
             raise ValueError(_WORKFLOW_EDGE_ERROR)
-        outgoing_used.add(source)
+        # One destination per type; prompt may branch to output and notify.
+        outgoing_key = (source, dst_type)
+        if outgoing_key in outgoing_used:
+            raise ValueError("工作流同一节点到同类型节点只能有一条出边")
+        outgoing_used.add(outgoing_key)
+        edge_signatures.add(signature)
         edge_ids.add(edge_id)
         adj[source].append(target)
     prompt_ids = {node["id"] for node in prompts}
@@ -725,8 +732,8 @@ def parse_workflow(
     for node in notifies:
         if adj.get(node["id"]):
             raise ValueError("通知节点必须是终端节点")
-        if not _reaches(adj, output_id, {node["id"]}):
-            raise ValueError("通知节点必须连接在输出节点之后")
+        if not any(node["id"] in adj[src] for src in prompt_ids | {output_id}):
+            raise ValueError("通知节点必须连接在输出节点或提示词节点之后")
     if _reaches(adj, output_id, prompt_ids):
         raise ValueError("输出节点必须在提示词节点之后")
     texts = [node["data"].get("text") for node in prompts]
@@ -751,7 +758,17 @@ def parse_workflow(
         },
         _factor_specs_in_topo_order(nodes, adj),
         _typed_specs_in_topo_order(nodes, adj, "data_api", _data_api_spec),
-        _typed_specs_in_topo_order(nodes, adj, "notify", _notify_spec),
+        _typed_specs_in_topo_order(
+            nodes,
+            adj,
+            "notify",
+            lambda node: {
+                **_notify_spec(node),
+                "input_types": sorted(
+                    {by_id[src]["type"] for src in adj if node["id"] in adj[src]}
+                ),
+            },
+        ),
     )
 
 
@@ -997,9 +1014,7 @@ def _format_data_api_success(
 
 def _params_without_date(params: dict[str, Any]) -> dict[str, Any]:
     return {
-        key: value
-        for key, value in params.items()
-        if str(key).casefold() != "date"
+        key: value for key, value in params.items() if str(key).casefold() != "date"
     }
 
 
@@ -1151,9 +1166,7 @@ def _collect_data_api_materials(
             # Never cascade into the separate precious-metal latest-date retry.
             continue
         dated_metal = (
-            method != "POST"
-            and precious_metal_factors_path(path)
-            and query.get("date")
+            method != "POST" and precious_metal_factors_path(path) and query.get("date")
         )
         first_error = (
             ""
@@ -1219,14 +1232,18 @@ def _send_workflow_node_notifications(
     task: dict[str, Any],
     content: str,
     run_id: int | None,
+    analysis_content: str | None = None,
+    output_path: str | None = None,
 ) -> str | None:
     """Send via notify nodes after a publishable draft. Failures become warnings."""
     from .notify import send_notification
+    from .share_routes import ensure_artifact_share
+    from .workflow_notifications import summarize_notification
 
     if not notify_nodes:
         return None
     notes: list[str] = []
-    body = _truncate_factor_text(str(content or "").strip(), 1500)
+    summaries: dict[str, str] = {}
     title = str(task.get("name") or "").strip() or "工作流通知"
     for spec in notify_nodes:
         channel = _as_optional_text(spec.get("channel"))
@@ -1234,12 +1251,38 @@ def _send_workflow_node_notifications(
             notes.append("通知节点未配置渠道，已跳过")
             continue
         try:
+            input_types = set(spec.get("input_types") or ["output"])
+            use_output = "output" in input_types
+            if use_output and "prompt" in input_types:
+                logger.warning(
+                    "workflow notify dual inputs: output takes priority run_id=%s node_id=%s",
+                    run_id,
+                    spec.get("id"),
+                )
+            source_content = content if use_output else (analysis_content or content)
+            if source_content not in summaries:
+                summaries[source_content] = summarize_notification(source_content)
+            summary = summaries[source_content]
+            body = summary
+            if use_output:
+                try:
+                    if not output_path or run_id is None:
+                        raise ValueError("产物路径或运行编号缺失")
+                    url = ensure_artifact_share(
+                        user_id, int(task["id"]), run_id, output_path
+                    )
+                    body += f"\n\n完整产物：{url}"
+                except Exception as exc:  # noqa: BLE001 - sharing must not block delivery
+                    logger.warning(
+                        "workflow artifact share failed run_id=%s: %s", run_id, exc
+                    )
+                    notes.append(f"产物分享链接生成失败：{exc}")
             result = send_notification(
                 int(user_id),
                 "workflow_notify",
                 {
                     "title": title,
-                    "body": body or "任务已完成，详见产物",
+                    "body": body,
                     "task_name": title,
                     "summary": body,
                 },
@@ -1252,9 +1295,7 @@ def _send_workflow_node_notifications(
         if not isinstance(result, dict) or not result.get("ok"):
             reason = ""
             if isinstance(result, dict):
-                reason = str(
-                    result.get("error") or result.get("reason") or ""
-                ).strip()
+                reason = str(result.get("error") or result.get("reason") or "").strip()
             notes.append(f"通知发送失败：{reason or '未知原因'}")
     return "\n".join(notes) if notes else None
 
@@ -1407,6 +1448,7 @@ def render_workflow_report(
                             f"修复轮未产出有效文档（{result.finish_reason}）"
                         )
                     draft = validate_workflow_report(repaired, contract)
+                context["_workflow_analysis_content"] = draft
             else:
                 if result.error or (
                     result.finish_reason not in {"stop", "completed"}
@@ -1620,6 +1662,8 @@ def run_workflow_task(
                 task=task,
                 content=content,
                 run_id=run_id,
+                analysis_content=context.get("_workflow_analysis_content"),
+                output_path=output_path,
             )
             if notify_warning:
                 warning = _join_warning(warning, notify_warning)

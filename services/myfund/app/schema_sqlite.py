@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """myfund SQLite DDL and SQL fragments."""
 
 SCHEMA = """
@@ -615,6 +614,17 @@ CREATE TABLE IF NOT EXISTS chat_message (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_chat_message_session ON chat_message(session_id, id);
+
+CREATE TABLE IF NOT EXISTS artifact_share (
+    token       TEXT PRIMARY KEY,
+    user_id     INTEGER NOT NULL,
+    task_id     INTEGER NOT NULL,
+    run_id      INTEGER NOT NULL,
+    rel_path    TEXT NOT NULL,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+    revoked_at  TEXT,
+    UNIQUE (user_id, task_id, run_id, rel_path)
+);
 
 CREATE TABLE IF NOT EXISTS chat_share (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

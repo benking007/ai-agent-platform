@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """myfund MySQL 8.0 DDL；业务时间保留字符串语义，执行租约使用 DATETIME。"""
 
 TS = "VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'))"
@@ -37,6 +36,7 @@ MYSQL_TABLES = [
     "chat_gate_config",
     "chat_job",
     "chat_share",
+    "artifact_share",
     "chat_message",
     "chat_session",
     "notification_outbox",
@@ -751,6 +751,18 @@ CREATE TABLE IF NOT EXISTS chat_message (
     KEY idx_chat_message_session (session_id, id),
     CONSTRAINT fk_chat_message_session FOREIGN KEY (session_id)
         REFERENCES chat_session(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS artifact_share (
+    token       CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    user_id     INT NOT NULL,
+    task_id     BIGINT NOT NULL,
+    run_id      BIGINT NOT NULL,
+    rel_path    VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+    created_at  DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    revoked_at  DATETIME(6) NULL,
+    PRIMARY KEY (token),
+    UNIQUE KEY uq_artifact_share_run_path (user_id, task_id, run_id, rel_path)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS chat_share (
