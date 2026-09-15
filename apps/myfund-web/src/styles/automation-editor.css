@@ -37,6 +37,7 @@
 .auto-editor-mode {
   display: inline-flex;
   flex-shrink: 0;
+  align-items: stretch;
   padding: 3px;
   border-radius: var(--radius-pill);
   background: var(--input-bg);
@@ -48,8 +49,11 @@
   color: var(--text-sub);
   font-size: 13px;
   font-weight: 500;
-  padding: 7px 14px;
+  padding: 7px 12px;
   border-radius: var(--radius-pill);
+  flex: 1 1 auto;
+  min-width: max-content;
+  white-space: nowrap;
 }
 
 .auto-editor-mode-btn.is-on {
@@ -194,6 +198,7 @@
 
   .auto-editor-mode-btn {
     flex: 1 1 0;
+    padding: 7px 8px;
   }
 
   .auto-editor-prompt-toolbar {
