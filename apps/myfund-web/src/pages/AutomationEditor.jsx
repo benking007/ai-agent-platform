@@ -12,6 +12,7 @@ import {
   EDITOR_MODE_PROMPT,
   EDITOR_MODE_WORKFLOW,
   buildAutomationCreatePayload,
+  resolveNewEditorMode,
   emptyWorkflowGraph,
   presetConditionsOf,
   symbolsToInput,
@@ -159,7 +160,9 @@ export default function AutomationEditor() {
   const { id } = useParams();
   const isEdit = Boolean(id);
   const { t } = useTranslation();
-  const [editorMode, setEditorMode] = useState(EDITOR_MODE_PROMPT);
+  const [editorMode, setEditorMode] = useState(() => (
+    isEdit ? EDITOR_MODE_PROMPT : resolveNewEditorMode(location.search)
+  ));
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [symbols, setSymbols] = useState('');
@@ -260,6 +263,11 @@ export default function AutomationEditor() {
       cancelled = true;
     };
   }, [id, t, timezone]);
+
+  useEffect(() => {
+    if (isEdit) return;
+    setEditorMode(resolveNewEditorMode(location.search));
+  }, [isEdit, location.search]);
 
   useEffect(() => {
     if (!id) {
@@ -523,22 +531,22 @@ export default function AutomationEditor() {
             <button
               type="button"
               role="tab"
-              aria-selected={editorMode === EDITOR_MODE_PROMPT}
-              className={`auto-editor-mode-btn${editorMode === EDITOR_MODE_PROMPT ? ' is-on' : ''}`}
-              onClick={() => setEditorMode(EDITOR_MODE_PROMPT)}
-              disabled={saveDisabled}
-            >
-              {t('autoEditor.modePrompt')}
-            </button>
-            <button
-              type="button"
-              role="tab"
               aria-selected={editorMode === EDITOR_MODE_WORKFLOW}
               className={`auto-editor-mode-btn${editorMode === EDITOR_MODE_WORKFLOW ? ' is-on' : ''}`}
               onClick={() => setEditorMode(EDITOR_MODE_WORKFLOW)}
               disabled={saveDisabled}
             >
               {t('autoEditor.modeWorkflow')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={editorMode === EDITOR_MODE_PROMPT}
+              className={`auto-editor-mode-btn${editorMode === EDITOR_MODE_PROMPT ? ' is-on' : ''}`}
+              onClick={() => setEditorMode(EDITOR_MODE_PROMPT)}
+              disabled={saveDisabled}
+            >
+              {t('autoEditor.modePrompt')}
             </button>
           </div>
           <div className="auto-editor-toolbar-main">

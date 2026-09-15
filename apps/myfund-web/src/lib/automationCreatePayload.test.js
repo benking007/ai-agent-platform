@@ -19,6 +19,7 @@ import {
   outputContractFromGraph,
   parseSymbols,
   presetConditionsOf,
+  resolveNewEditorMode,
   templatePromptOf,
   validateAutomationEditorDraft,
   validateAutomationEditorState,
@@ -458,6 +459,18 @@ describe('frozen autoEditor i18n keys', () => {
   });
 });
 
+describe('new editor mode default', () => {
+  it('defaults new automations to workflow unless URL mode is prompt', () => {
+    assert.equal(resolveNewEditorMode(), EDITOR_MODE_WORKFLOW);
+    assert.equal(resolveNewEditorMode(''), EDITOR_MODE_WORKFLOW);
+    assert.equal(resolveNewEditorMode('?foo=1'), EDITOR_MODE_WORKFLOW);
+    assert.equal(resolveNewEditorMode('?mode=workflow'), EDITOR_MODE_WORKFLOW);
+    assert.equal(resolveNewEditorMode('mode=prompt'), EDITOR_MODE_PROMPT);
+    assert.equal(resolveNewEditorMode('?mode=prompt'), EDITOR_MODE_PROMPT);
+    assert.equal(resolveNewEditorMode('?mode=PROMPT&x=1'), EDITOR_MODE_PROMPT);
+  });
+});
+
 describe('editor wiring', () => {
   it('opens a full-page editor route and binds the canvas contract', () => {
     const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8');
@@ -479,5 +492,9 @@ describe('editor wiring', () => {
     assert.match(dialog, /import NotifyChannelSelect from '\.\/NotifyChannelSelect\.jsx'/);
     assert.match(automations, /navigate\('\/automations\/new'\)/);
     assert.doesNotMatch(automations, /<AutomationCreateWizard/);
+    assert.match(editor, /isEdit \? EDITOR_MODE_PROMPT : resolveNewEditorMode\(location\.search\)/);
+    const modeTabs = editor.match(/className="auto-editor-mode"[\s\S]*?<\/div>/);
+    assert.ok(modeTabs);
+    assert.ok(modeTabs[0].indexOf('EDITOR_MODE_WORKFLOW') < modeTabs[0].indexOf('EDITOR_MODE_PROMPT'));
   });
 });

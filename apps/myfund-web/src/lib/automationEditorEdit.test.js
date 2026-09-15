@@ -7,6 +7,7 @@ import {
   EDITOR_MODE_WORKFLOW,
   buildAutomationCreatePayload,
   emptyWorkflowGraph,
+  resolveNewEditorMode,
   symbolsToInput,
 } from './automationCreatePayload.js';
 import { fromSchedule } from './automationUtils.js';
@@ -297,6 +298,41 @@ describe('edit-mode update payload', () => {
     assert.equal(Object.hasOwn(updated, 'params'), false);
     assert.equal(Object.hasOwn(updated, 'source'), false);
     assert.equal(Object.hasOwn(updated, 'template_id'), false);
+  });
+});
+
+describe('create default mode and tab order', () => {
+  it('defaults new automations to workflow', () => {
+    assert.equal(resolveNewEditorMode(), EDITOR_MODE_WORKFLOW);
+    assert.equal(resolveNewEditorMode('?mode=prompt'), EDITOR_MODE_PROMPT);
+    const editor = readFileSync(new URL('../pages/AutomationEditor.jsx', import.meta.url), 'utf8');
+    assert.match(editor, /isEdit \? EDITOR_MODE_PROMPT : resolveNewEditorMode\(location\.search\)/);
+    assert.match(editor, /if \(isEdit\) return;/);
+    assert.match(editor, /setEditorMode\(resolveNewEditorMode\(location\.search\)\)/);
+    assert.match(editor, /setEditorMode\(next\.editorMode\)/);
+  });
+
+  it('keeps prompt tasks in prompt mode when editing', () => {
+    const next = hydrateAutomationEditorState({
+      name: 'Prompt task',
+      task_type: 'CUSTOM',
+      source: 'custom',
+      prompt: 'Stay in prompt mode.',
+    });
+    assert.equal(next.editorMode, EDITOR_MODE_PROMPT);
+    const editor = readFileSync(new URL('../pages/AutomationEditor.jsx', import.meta.url), 'utf8');
+    assert.match(editor, /const next = hydrateAutomationEditorState\(task\);/);
+    assert.match(editor, /setEditorMode\(next\.editorMode\)/);
+  });
+
+  it('places the workflow tab to the left of the prompt tab', () => {
+    const editor = readFileSync(new URL('../pages/AutomationEditor.jsx', import.meta.url), 'utf8');
+    const modeTabs = editor.match(/className="auto-editor-mode"[\s\S]*?<\/div>/);
+    assert.ok(modeTabs);
+    const workflowIdx = modeTabs[0].indexOf('autoEditor.modeWorkflow');
+    const promptIdx = modeTabs[0].indexOf('autoEditor.modePrompt');
+    assert.ok(workflowIdx >= 0 && promptIdx > workflowIdx);
+    assert.ok(modeTabs[0].indexOf('EDITOR_MODE_WORKFLOW') < modeTabs[0].indexOf('EDITOR_MODE_PROMPT'));
   });
 });
 

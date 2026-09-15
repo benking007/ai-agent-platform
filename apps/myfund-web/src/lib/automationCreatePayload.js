@@ -7,6 +7,15 @@ import { normalizeOutputData } from './workflowGraph.js';
 export const EDITOR_MODE_PROMPT = 'prompt';
 export const EDITOR_MODE_WORKFLOW = 'workflow';
 
+/** New-automation default is workflow; an explicit `?mode=prompt|workflow` wins. */
+export function resolveNewEditorMode(search) {
+  const raw = search == null ? '' : String(search);
+  const params = new URLSearchParams(raw.startsWith('?') ? raw.slice(1) : raw);
+  const mode = String(params.get('mode') || '').trim().toLowerCase();
+  if (mode === EDITOR_MODE_PROMPT) return EDITOR_MODE_PROMPT;
+  return EDITOR_MODE_WORKFLOW;
+}
+
 export const WORKFLOW_NODE_TYPES = [
   'prompt',
   'data_api',
