@@ -250,9 +250,11 @@ class FieldIntegrationTests(unittest.TestCase):
                 "source",
                 "outputs",
                 "metadataMissing",
+                "internal",
             },
         )
         self.assertFalse(quote["metadataMissing"])
+        self.assertFalse(quote["internal"])
         self.assertEqual(quote["outputs"][2]["type"], "number")
         self.assertEqual([f["path"] for f in quote["outputs"]][-2:], ["a", "z"])
         self.assertTrue(items["metadata_free"]["metadataMissing"])

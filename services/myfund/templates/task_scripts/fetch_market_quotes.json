@@ -1,0 +1,4 @@
+{
+  "description": "需任务包基金持仓快照及应用行业映射；单传 symbol 不会拉取个股行情，不建议作为画布脚本。",
+  "internal": true
+}

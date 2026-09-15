@@ -33,6 +33,25 @@
 
 脚本库 `outputs` 先保留声明顺序和声明内容，再按路径排序追加未声明的发现字段；同一路径只保留首项。`metadataMissing` 仅根据原始元数据是否同时缺少有效的 paramsSchema 和 outputs 判断，缓存不改变该标记。试跑的 `scriptFields` 只取本次成功执行节点的真实字段，不合并声明或历史缓存；失败、跳过、被 watch_ids 过滤的节点不出现，成功但没有可发现字段的节点返回空数组。
 
+每项另返回布尔值 `internal`，仅元数据显式声明 `internal: true` 时为 true，缺省 false。该标记独立于 `metadataMissing` 和发现缓存；仅有内部标记与说明的脚本仍为 `metadataMissing: true`。API 保留内部条目供识别存量引用；画布选择器应过滤 `internal === true`。元数据随实际解析到的脚本读取，因此 `data/scripts/<key>/metadata.json` 与同名本地脚本优先于模板。此字段无需 DDL，未改变 `script_field_cache` 的任何语义。
+
+2026-09-15 对缺元数据的 14 个脚本逐个使用哨兵 `--task-id 0 --params JSON` 协议实测：`fetch_industry`、`fetch_multi` 可独立获取行情，补齐 paramsSchema 与实测 outputs；其余 12 个标记为 internal。完整参数、结果及理由见 [实测记录](examples/script-library-audit.json)。`fetch_multi` 的画布参数要求显式 `symbols`；自选数据库模式及扩展 data_plan 依然属于任务包能力。`fetch_fund_profiles` 虽支持显式代码，但当前依赖的应用模块在无数据库环境的哨兵中加载失败，暂作为内部脚本。
+
+[脚本库完整返回样例](examples/script-library.json) 由 API 处理函数生成，字段发现缓存使用空值以展示纯元数据契约：共 19 项，12 项 internal；fetch_industry 声明 27 个输出，fetch_multi 声明 25 个输出。两者的 --params 已由共用解析器支持，未修改脚本或任务包调用协议。
+
+定向验证（服务目录执行，4 个模块 / 55 个测试方法通过）：
+
+```bash
+MYFUND_TEST_REMOTE=0 DB_ENGINE=mysql MYFUND_DB_HOST=127.0.0.1 \
+MYFUND_DB_PORT=3306 MYFUND_DB_NAME=myfund_test_local ./run_tests.sh \
+  app/tests/test_script_library_metadata.py app/tests/test_script_fields.py \
+  app/tests/test_workflow_sentinels.py app/tests/test_fetch_multi_script.py
+```
+
+新增用例覆盖 14 项分类、实测字段类型与样例、完整 API 字段集合、缺省标记、缓存及本地脚本覆盖语义、12 个内部脚本的沙箱限制，以及 2 个公开脚本通过真实子进程和 SDK 重放 HTTP 数据的 --params 调用。Ruff check 与 format --check 在 3 个修改的 Python 文件上通过。
+
+边界：前端选择器位于 `apps/myfund-web`，不在此次修改范围内。此轮只修改 `services/myfund/**`，API 仍返回全部脚本，所以后端标记就绪不等于画布已经隐藏内部脚本；隐藏行为需要前端消费 internal。工作区中其他前端改动不属于本次交付。
+
 [真实接口返回样例](examples/script-field-discovery.json) 来自本地测试库及 `market_quote` 实际行情调用。scriptLibrary 节选该脚本一个条目，watchTest 保留完整响应。声明样例采自 2026-09-15 14:30:04，试跑采自 14:36:16，因此 last 分别为 1273.2 和 1271.9；这也体现了声明优先与试跑实时样例的区别。
 
 ## SDK（同一口径）
@@ -57,7 +76,7 @@ signal_state 主键 `(task_id,node_id,signal_key)`；signal_key 是 scriptKey/pa
 
 动作资格在派发前持久化。通知或 run 派发失败记录在 signal_history.result，冷却仍保留；进程在抢占后、派发前崩溃，也需等冷却结束再命中。这是防重复优先的行为，不承诺跨进程崩溃后恰好一次派发。
 
-- GET `/api/automations/script-library` → `{scripts:[{scriptKey,description,paramsSchema,source,outputs,metadataMissing}]}`，需登录。
+- GET `/api/automations/script-library` → `{scripts:[{scriptKey,description,paramsSchema,source,outputs,metadataMissing,internal}]}`，需登录。
 - GET `/api/automations/{task_id}/signals?limit=50&offset=0` → `{signals,total,limit,offset,states}`，仅任务所有者；limit 1–200。
 - POST `/api/automations/{task_id}/watch/test` → `{hit,results,materials,scriptFields}`，仅任务所有者；执行完整哨兵段并更新字段发现缓存，不建 run、不写信号状态/历史、不成稿、不通知。
 - notify_only 直接使用 send_notification 与可达 notify 节点渠道；无该节点时使用任务默认渠道。通知 idempotency_key 包含命中历史 ID，不调用 LLM 摘要。

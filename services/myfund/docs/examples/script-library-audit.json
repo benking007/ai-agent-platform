@@ -1,0 +1,357 @@
+{
+  "captured_at": "2026-09-15T07:08:34.417709+00:00",
+  "fin_data_base": "http://127.0.0.1:8000",
+  "method": "app.scripts_runner.run_script, _workflow_params; retry=0; timeout=55; no dry-run, no mock, no snapshot or DB credential injection",
+  "records": [
+    {
+      "scriptKey": "compute_alert",
+      "params": {},
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": false,
+        "error": "compute_alert task=0 date=\nTraceback (most recent call last):\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/compute_alert.py\", line 116, in <module>\n    raise SystemExit(main())\n                     ^^^^^^\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/compute_alert.py\", line 24, in main\n    from app.fund_lookthrough import (\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/fund_lookthrough.py\", line 19, in <module>\n    from .db import get_conn\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/db.py\", line 13, in <module>\n    from . import config\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/config.py\", line 275, in <module>\n    raise RuntimeError(\nRuntimeError: 拒绝启动：DB 目标 'myfund'@ 不是测试库且未放行。生产请设 MYFUND_ALLOW_PROD_DB_NAME=1；测试库名须含 _test / test_。"
+      },
+      "internal": true,
+      "conclusion": "需任务包基金估算快照及预警防抖状态，不建议作为画布脚本。"
+    },
+    {
+      "scriptKey": "compute_concentration",
+      "params": {},
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": false,
+        "error": "compute_concentration task=0 date= n=0\nTraceback (most recent call last):\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/compute_concentration.py\", line 41, in <module>\n    raise SystemExit(main())\n                     ^^^^^^\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/compute_concentration.py\", line 21, in main\n    from app.fund_lookthrough import concentration\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/fund_lookthrough.py\", line 19, in <module>\n    from .db import get_conn\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/db.py\", line 13, in <module>\n    from . import config\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/config.py\", line 275, in <module>\n    raise RuntimeError(\nRuntimeError: 拒绝启动：DB 目标 'myfund'@ 不是测试库且未放行。生产请设 MYFUND_ALLOW_PROD_DB_NAME=1；测试库名须含 _test / test_。"
+      },
+      "internal": true,
+      "conclusion": "需任务包基金持仓快照计算集中度，不建议作为画布脚本。"
+    },
+    {
+      "scriptKey": "compute_event",
+      "params": {},
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": true,
+        "data": {
+          "hit": false,
+          "detail": "触发词未命中",
+          "matched": []
+        }
+      },
+      "internal": true,
+      "conclusion": "需任务包行情或资讯快照判定事件；无快照时仅能判定时间窗，不建议作为画布脚本。"
+    },
+    {
+      "scriptKey": "compute_exposure",
+      "params": {},
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": false,
+        "error": "compute_exposure task=0 date= n=0\nTraceback (most recent call last):\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/compute_exposure.py\", line 111, in <module>\n    raise SystemExit(main())\n                     ^^^^^^\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/compute_exposure.py\", line 33, in main\n    from app.fund_lookthrough import (\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/fund_lookthrough.py\", line 19, in <module>\n    from .db import get_conn\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/db.py\", line 13, in <module>\n    from . import config\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/config.py\", line 275, in <module>\n    raise RuntimeError(\nRuntimeError: 拒绝启动：DB 目标 'myfund'@ 不是测试库且未放行。生产请设 MYFUND_ALLOW_PROD_DB_NAME=1；测试库名须含 _test / test_。"
+      },
+      "internal": true,
+      "conclusion": "需任务包基金持仓及行情快照计算暴露，不建议作为画布脚本。"
+    },
+    {
+      "scriptKey": "compute_overlap",
+      "params": {},
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": false,
+        "error": "compute_overlap task=0 date= n=0\nTraceback (most recent call last):\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/compute_overlap.py\", line 42, in <module>\n    raise SystemExit(main())\n                     ^^^^^^\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/compute_overlap.py\", line 21, in main\n    from app.fund_lookthrough import overlap_matrix, stock_exposure\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/fund_lookthrough.py\", line 19, in <module>\n    from .db import get_conn\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/db.py\", line 13, in <module>\n    from . import config\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/config.py\", line 275, in <module>\n    raise RuntimeError(\nRuntimeError: 拒绝启动：DB 目标 'myfund'@ 不是测试库且未放行。生产请设 MYFUND_ALLOW_PROD_DB_NAME=1；测试库名须含 _test / test_。"
+      },
+      "internal": true,
+      "conclusion": "需任务包基金持仓快照计算重叠度，不建议作为画布脚本。"
+    },
+    {
+      "scriptKey": "compute_style_drift",
+      "params": {},
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": false,
+        "error": "compute_style_drift task=0 date= n=0\nTraceback (most recent call last):\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/compute_style_drift.py\", line 29, in <module>\n    raise SystemExit(main())\n                     ^^^^^^\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/compute_style_drift.py\", line 20, in main\n    from app.fund_lookthrough import style_drift\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/fund_lookthrough.py\", line 19, in <module>\n    from .db import get_conn\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/db.py\", line 13, in <module>\n    from . import config\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/config.py\", line 275, in <module>\n    raise RuntimeError(\nRuntimeError: 拒绝启动：DB 目标 'myfund'@ 不是测试库且未放行。生产请设 MYFUND_ALLOW_PROD_DB_NAME=1；测试库名须含 _test / test_。"
+      },
+      "internal": true,
+      "conclusion": "需任务包基金档案快照计算风格漂移，不建议作为画布脚本。"
+    },
+    {
+      "scriptKey": "compute_threshold",
+      "params": {},
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": false,
+        "error": "usage: compute_threshold.py [-h] --task-id TASK_ID --date DATE [--dry-run]\n                            [--param PARAM]\ncompute_threshold.py: error: the following arguments are required: --date"
+      },
+      "internal": true,
+      "conclusion": "需任务包快照及 --date/--param 协议，不兼容哨兵 --params 调用，不建议作为画布脚本。"
+    },
+    {
+      "scriptKey": "fetch_estimates",
+      "params": {
+        "user_id": 1
+      },
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": false,
+        "error": "fetch_estimates task=0 date= dry=False\nTraceback (most recent call last):\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/fetch_estimates.py\", line 52, in <module>\n    raise SystemExit(main())\n                     ^^^^^^\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/fetch_estimates.py\", line 23, in main\n    from app.fund_lookthrough import estimate_sync, list_user_funds\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/fund_lookthrough.py\", line 19, in <module>\n    from .db import get_conn\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/db.py\", line 13, in <module>\n    from . import config\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/config.py\", line 275, in <module>\n    raise RuntimeError(\nRuntimeError: 拒绝启动：DB 目标 'myfund'@ 不是测试库且未放行。生产请设 MYFUND_ALLOW_PROD_DB_NAME=1；测试库名须含 _test / test_。"
+      },
+      "internal": true,
+      "conclusion": "需任务包基金快照或用户自选数据库上下文，当前哨兵沙箱无法加载所需应用配置，不建议作为画布脚本。"
+    },
+    {
+      "scriptKey": "fetch_fund_profiles",
+      "params": {
+        "codes": [
+          "000001"
+        ]
+      },
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": false,
+        "error": "fetch_fund_profiles task=0 date= n=1 full=False\nTraceback (most recent call last):\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/fetch_fund_profiles.py\", line 66, in <module>\n    raise SystemExit(main())\n                     ^^^^^^\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/fetch_fund_profiles.py\", line 45, in main\n    from app.fund_lookthrough import load_profile\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/fund_lookthrough.py\", line 19, in <module>\n    from .db import get_conn\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/db.py\", line 13, in <module>\n    from . import config\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/config.py\", line 275, in <module>\n    raise RuntimeError(\nRuntimeError: 拒绝启动：DB 目标 'myfund'@ 不是测试库且未放行。生产请设 MYFUND_ALLOW_PROD_DB_NAME=1；测试库名须含 _test / test_。"
+      },
+      "internal": true,
+      "conclusion": "支持显式基金代码，但依赖应用基金档案模块，当前哨兵沙箱无法加载所需应用配置，不建议作为画布脚本。"
+    },
+    {
+      "scriptKey": "fetch_industry",
+      "params": {
+        "symbol": "600519.SH",
+        "market": "A"
+      },
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": true,
+        "data": {
+          "symbol": "600519.SH",
+          "market": "A",
+          "quote": {
+            "symbol": "sh600519",
+            "name": "贵州茅台",
+            "last": 1272.75,
+            "prev_close": 1277.96,
+            "change": -5.21,
+            "change_percent": -0.41,
+            "time": "2026-09-15T15:06:49+08:00",
+            "source": "qt.gtimg.cn"
+          },
+          "last": 1272.75,
+          "change_percent": -0.41,
+          "news": {
+            "count": 10,
+            "records": [
+              {
+                "title": "一箭十星 朱雀二号改进型遥七运载火箭发射成功",
+                "summary": "【一箭十星 朱雀二号改进型遥七运载火箭发射成功】9月15日14时26分，朱雀二号改进型遥七运载火箭在东风商业航天创新试验区发射升空，将搭载的千帆极轨19组共10颗卫星顺利送入预定轨道，飞行试验任务取得圆满成功。",
+                "time": "2026-09-15 15:05:52"
+              },
+              {
+                "title": "欧股小幅低开 欧洲斯托克50指数开盘跌0.4%",
+                "summary": "【欧股小幅低开 欧洲斯托克50指数开盘跌0.4%】欧洲斯托克50指数开盘跌0.4%，德国DAX指数跌0.1%，英国富时100指数跌0.3%，法国CAC40指数跌0.4%。",
+                "time": "2026-09-15 15:03:55"
+              },
+              {
+                "title": "《求是》杂志发表习近平总书记重要文章《在加强基础研究座谈会上的讲话》",
+                "summary": "【《求是》杂志发表习近平总书记重要文章《在加强基础研究座谈会上的讲话》】文章强调，基础研究是整个科学体系的源头，是所有技术问题的总机关，是全球科技竞争的前沿阵地。衡量一个国家的科技实力，一个重要标准就是看基础研究水平。要成为世界科技强国，基础研究必须搞上去。党的十八大以来，党中央高度重视基础研究，通过优化科研布局、加大投入保障、创新体制机制等，推动我国基础研究水平显著提升。同时要看到，与世界科技强",
+                "time": "2026-09-15 15:02:33"
+              },
+              {
+                "title": "沪指跌0.54% 科创50指数涨1.55% 成交额仅1.62万亿",
+                "summary": "【收盘播报】沪指跌0.54%，深证成指跌0.72%，创业板指跌1.15%，科创50指数涨1.55%。成交额仅1.62万亿，风电设备、稀土、电子化学品涨幅居前，旅游及景区、一般零售、酒店餐饮跌幅居前。",
+                "time": "2026-09-15 15:00:36"
+              },
+              {
+                "title": "国内商品期货收盘 主力合约多数下跌",
+                "summary": "国内商品期货收盘，主力合约多数下跌。跌幅方面，欧线集运、丁二烯胶、玻璃、碳酸锂、PVC等跌超3%，纯碱、沪锡、生猪、红枣、鸡蛋等跌超2%，沪银跌近2%，橡胶、20号胶、工业硅、沪金、沪锌等跌超1%；涨幅方面，原油涨超5%，乙二醇涨超4%，燃油、短纤、低硫燃油、瓶片、沥青涨超2%，对二甲苯、PTA涨超1%。",
+                "time": "2026-09-15 15:00:31"
+              },
+              {
+                "title": "中国电信等在江西成立低空科技公司 注册资本6000万",
+                "summary": "【中国电信等在江西成立低空科技公司 注册资本6000万】天眼查App显示，近日，江西省智惠低空科技有限公司成立，法定代表人为李辉德，注册资本6000万人民币，经营范围包括通用航空服务、民用航空器维修、民用航空维修人员培训等。股东信息显示，该公司由九江市工业发展集团有限公司、中电信无人科技（江苏）有限公司共同持股。",
+                "time": "2026-09-15 14:59:12"
+              },
+              {
+                "title": "马来西亚9月1日至15日棕榈油出口量预计为49.616万吨",
+                "summary": "【马来西亚9月1日至15日棕榈油出口量预计为49.616万吨】AMSPEC农业数据显示，马来西亚9月1日至15日棕榈油出口量预计为49.616万吨，8月同期出口量为66.7257万吨。",
+                "time": "2026-09-15 14:53:48"
+              },
+              {
+                "title": "华为赛力斯合作模式生变 为系统性、结构性调整",
+                "summary": "【华为赛力斯合作模式生变 为系统性、结构性调整】9月15日，针对媒体有关华为与赛力斯合作模式将调整事宜，证券时报记者从知情人士获悉，双方模式确实将调整，但并非外界报道的一些方面工作由华为调整到赛力斯的简单调整，而是一个系统性、结构性的调整，调整初心是为了消费者获得更好的体验，同时也希望提振赛力斯业绩，让投资者获得更好的回报。",
+                "time": "2026-09-15 14:50:41"
+              },
+              {
+                "title": "越南VN指数上涨1%",
+                "summary": "越南VN指数上涨1%，报1806.25点。",
+                "time": "2026-09-15 14:48:54"
+              },
+              {
+                "title": "特朗普再画“分红”大饼 靠谱吗？",
+                "summary": "【特朗普再画“分红”大饼 靠谱吗？】根据选举日程，2026年国会选举将于11月初举行，目前正处于冲刺阶段，已有超过12个州启动邮寄选票的提前发放工作。选举将改选全部435个众议院席位、100个参议院席位中的35个。目前共和党在众议院仅持有不足10席的微弱多数，在参议院更是仅领先1席。只有共和党继续占据两院席位优势，特朗普的诸多主张才能落实成法律，否则未来两年可能成为碌碌无为的“跛脚鸭”总统。",
+                "time": "2026-09-15 14:48:02"
+              }
+            ],
+            "source": "aspd.news.global"
+          },
+          "fundamentals": {
+            "symbol": "600519.SH",
+            "end_date": "2026-06-30",
+            "roe": 17.9543,
+            "roa": 19.9688,
+            "gross_margin": 89.5552,
+            "net_margin": 50.7516,
+            "debt_to_assets": 15.1931,
+            "source": "/api/v1/tushare/fina/indicator",
+            "raw": {
+              "ts_code": "600519.SH",
+              "end_date": "20260630",
+              "ann_date": "20260815",
+              "eps": 35.57,
+              "dt_eps": 35.57,
+              "basic_eps_yoy": -1.686,
+              "bps": 200.9898,
+              "ocfps": 56.5489,
+              "cfps": 46.7053,
+              "gross_margin": 81229498398.6,
+              "grossprofit_margin": 89.5552,
+              "netprofit_margin": 50.7516,
+              "roe": 17.9543,
+              "roe_dt": 17.933,
+              "roe_waa": 16.75,
+              "roe_yearly": 35.9086,
+              "roe_yoy": -6.8713,
+              "roa": 19.9688,
+              "roa_yearly": 30.0436,
+              "ar_turn": 57047.0891,
+              "assets_turn": 0.3011,
+              "debt_to_assets": 15.1931,
+              "current_ratio": 5.5895,
+              "quick_ratio": 4.275,
+              "op_yoy": -2.163,
+              "or_yoy": 1.4699,
+              "tr_yoy": 1.3001,
+              "netprofit_yoy": -1.9516,
+              "dt_netprofit_yoy": -2.04,
+              "assets_yoy": 1.7167,
+              "eqt_yoy": 2.7043
+            }
+          }
+        }
+      },
+      "internal": false,
+      "conclusion": "无需任务包上下文，实测取得真实行情；补齐参数和输出元数据。"
+    },
+    {
+      "scriptKey": "fetch_market_quotes",
+      "params": {
+        "symbol": "600519.SH"
+      },
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": true,
+        "data": {
+          "quotes": [],
+          "industry_daily": [],
+          "errors": [],
+          "symbol": "600519.SH"
+        }
+      },
+      "internal": true,
+      "conclusion": "需任务包基金持仓快照及应用行业映射；单传 symbol 不会拉取个股行情，不建议作为画布脚本。"
+    },
+    {
+      "scriptKey": "fetch_multi",
+      "params": {
+        "symbols": [
+          "600519.SH"
+        ],
+        "market": "A"
+      },
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": true,
+        "data": {
+          "data_plan": {
+            "quotes": {
+              "symbols": [
+                "600519.SH"
+              ],
+              "markets": {
+                "600519.SH": "A"
+              }
+            },
+            "financials": false,
+            "research": false,
+            "news": false,
+            "moneyflow": false,
+            "kline": {
+              "enabled": false,
+              "window": "60d"
+            }
+          },
+          "files": {},
+          "quotes": [
+            {
+              "symbol": "sh600519",
+              "name": "贵州茅台",
+              "last": 1272.75,
+              "prev_close": 1277.96,
+              "change": -5.21,
+              "change_percent": -0.41,
+              "time": "2026-09-15T15:06:52+08:00",
+              "source": "qt.gtimg.cn",
+              "type": "stock",
+              "market": "A"
+            }
+          ],
+          "financials": [],
+          "research": [],
+          "news": {},
+          "moneyflow": [],
+          "kline": [],
+          "errors": [],
+          "data_errors": {
+            "financials": [],
+            "research": [],
+            "moneyflow": [],
+            "kline": [],
+            "news": []
+          },
+          "skipped": [],
+          "mode": "symbols",
+          "symbol": "sh600519",
+          "last": 1272.75
+        }
+      },
+      "internal": false,
+      "conclusion": "无需任务包上下文，实测取得真实行情；补齐参数和输出元数据。"
+    },
+    {
+      "scriptKey": "fetch_watchlist_funds",
+      "params": {
+        "user_id": 1
+      },
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": false,
+        "error": "fetch_watchlist_funds task=0 date= user=1 dry=False\nTraceback (most recent call last):\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/fetch_watchlist_funds.py\", line 36, in <module>\n    raise SystemExit(main())\n                     ^^^^^^\n  File \"/root/workspace/ai-agent-platform/services/myfund/templates/task_scripts/fetch_watchlist_funds.py\", line 26, in main\n    from app.fund_lookthrough import list_user_funds\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/fund_lookthrough.py\", line 19, in <module>\n    from .db import get_conn\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/db.py\", line 13, in <module>\n    from . import config\n  File \"/root/workspace/ai-agent-platform/services/myfund/app/config.py\", line 275, in <module>\n    raise RuntimeError(\nRuntimeError: 拒绝启动：DB 目标 'myfund'@ 不是测试库且未放行。生产请设 MYFUND_ALLOW_PROD_DB_NAME=1；测试库名须含 _test / test_。"
+      },
+      "internal": true,
+      "conclusion": "需用户自选数据库及应用配置上下文，当前哨兵沙箱不传数据库凭据，不建议作为画布脚本。"
+    },
+    {
+      "scriptKey": "render_report",
+      "params": {},
+      "protocol": "sentinel --task-id 0 --params JSON; no snapshot, no DB credentials",
+      "result": {
+        "ok": true,
+        "data": {
+          "hit": true,
+          "detail": "定时研报已生成",
+          "report": "# 定时研报\n\n数据截止： 15:06\n\n## 行情快照\n\n- （未取到行情）\n\n## 资讯\n\n- （未取到资讯）\n\n## 快照\n\n```json\n{}\n```\n"
+        }
+      },
+      "internal": true,
+      "conclusion": "需任务包行情、资讯或计算产物快照生成报告，不建议作为画布脚本。"
+    }
+  ]
+}

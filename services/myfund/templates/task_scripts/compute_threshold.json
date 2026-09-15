@@ -1,0 +1,4 @@
+{
+  "description": "需任务包快照及 --date/--param 协议，不兼容哨兵 --params 调用，不建议作为画布脚本。",
+  "internal": true
+}

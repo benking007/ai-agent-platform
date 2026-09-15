@@ -193,6 +193,7 @@ def script_library() -> list[dict]:
                     or f"脚本库引用：{key}（未提供参数说明）",
                     "paramsSchema": metadata.get("paramsSchema", {"type": "object"}),
                     "source": "library" if path.name == "main.py" else "template",
+                    "internal": metadata.get("internal", False) is True,
                     "outputs": merge_outputs(
                         metadata.get("outputs"), discovered.get(key, [])
                     ),

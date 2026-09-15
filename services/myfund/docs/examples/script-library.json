@@ -1,0 +1,914 @@
+{
+  "scripts": [
+    {
+      "scriptKey": "compute_alert",
+      "description": "需任务包基金估算快照及预警防抖状态，不建议作为画布脚本。",
+      "paramsSchema": {
+        "type": "object"
+      },
+      "source": "template",
+      "internal": true,
+      "outputs": [],
+      "metadataMissing": true
+    },
+    {
+      "scriptKey": "compute_concentration",
+      "description": "需任务包基金持仓快照计算集中度，不建议作为画布脚本。",
+      "paramsSchema": {
+        "type": "object"
+      },
+      "source": "template",
+      "internal": true,
+      "outputs": [],
+      "metadataMissing": true
+    },
+    {
+      "scriptKey": "compute_event",
+      "description": "需任务包行情或资讯快照判定事件；无快照时仅能判定时间窗，不建议作为画布脚本。",
+      "paramsSchema": {
+        "type": "object"
+      },
+      "source": "template",
+      "internal": true,
+      "outputs": [],
+      "metadataMissing": true
+    },
+    {
+      "scriptKey": "compute_exposure",
+      "description": "需任务包基金持仓及行情快照计算暴露，不建议作为画布脚本。",
+      "paramsSchema": {
+        "type": "object"
+      },
+      "source": "template",
+      "internal": true,
+      "outputs": [],
+      "metadataMissing": true
+    },
+    {
+      "scriptKey": "compute_overlap",
+      "description": "需任务包基金持仓快照计算重叠度，不建议作为画布脚本。",
+      "paramsSchema": {
+        "type": "object"
+      },
+      "source": "template",
+      "internal": true,
+      "outputs": [],
+      "metadataMissing": true
+    },
+    {
+      "scriptKey": "compute_style_drift",
+      "description": "需任务包基金档案快照计算风格漂移，不建议作为画布脚本。",
+      "paramsSchema": {
+        "type": "object"
+      },
+      "source": "template",
+      "internal": true,
+      "outputs": [],
+      "metadataMissing": true
+    },
+    {
+      "scriptKey": "compute_threshold",
+      "description": "需任务包快照及 --date/--param 协议，不兼容哨兵 --params 调用，不建议作为画布脚本。",
+      "paramsSchema": {
+        "type": "object"
+      },
+      "source": "template",
+      "internal": true,
+      "outputs": [],
+      "metadataMissing": true
+    },
+    {
+      "scriptKey": "fetch_estimates",
+      "description": "需任务包基金快照或用户自选数据库上下文，当前哨兵沙箱无法加载所需应用配置，不建议作为画布脚本。",
+      "paramsSchema": {
+        "type": "object"
+      },
+      "source": "template",
+      "internal": true,
+      "outputs": [],
+      "metadataMissing": true
+    },
+    {
+      "scriptKey": "fetch_fund_profiles",
+      "description": "支持显式基金代码，但依赖应用基金档案模块，当前哨兵沙箱无法加载所需应用配置，不建议作为画布脚本。",
+      "paramsSchema": {
+        "type": "object"
+      },
+      "source": "template",
+      "internal": true,
+      "outputs": [],
+      "metadataMissing": true
+    },
+    {
+      "scriptKey": "fetch_industry",
+      "description": "查询单标的行情、全球资讯及可用财务指标；财务指标取数失败时省略 fundamentals。",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "default": "000426.SZ",
+            "description": "证券代码，如 600519.SH"
+          },
+          "market": {
+            "type": "string",
+            "default": "A",
+            "enum": [
+              "A",
+              "HK",
+              "US"
+            ],
+            "description": "市场"
+          }
+        },
+        "additionalProperties": false
+      },
+      "source": "template",
+      "internal": false,
+      "outputs": [
+        {
+          "path": "symbol",
+          "type": "string",
+          "example": "600519.SH",
+          "label": "证券代码",
+          "unit": ""
+        },
+        {
+          "path": "market",
+          "type": "string",
+          "example": "A",
+          "label": "市场",
+          "unit": ""
+        },
+        {
+          "path": "quote",
+          "type": "object",
+          "example": "{\"symbol\": \"sh600519\", \"name\": \"贵州茅台\", \"last\": 1272.75, \"prev_close\": 1277.96, \"change\": -5.21, \"change_percent\": -0.41, \"time\": \"2026-09-15T15:06:49+08:00\", \"source\": \"qt.gtimg.cn\"}",
+          "label": "行情快照",
+          "unit": ""
+        },
+        {
+          "path": "quote.symbol",
+          "type": "string",
+          "example": "sh600519",
+          "label": "行情快照 · 证券代码",
+          "unit": ""
+        },
+        {
+          "path": "quote.name",
+          "type": "string",
+          "example": "贵州茅台",
+          "label": "行情快照 · 证券名称",
+          "unit": ""
+        },
+        {
+          "path": "quote.last",
+          "type": "number",
+          "example": "1272.75",
+          "label": "行情快照 · 最新价",
+          "unit": "报价币种（A股：元）"
+        },
+        {
+          "path": "quote.prev_close",
+          "type": "number",
+          "example": "1277.96",
+          "label": "行情快照 · 昨收价",
+          "unit": "报价币种（A股：元）"
+        },
+        {
+          "path": "quote.change",
+          "type": "number",
+          "example": "-5.21",
+          "label": "行情快照 · 涨跌额",
+          "unit": "报价币种（A股：元）"
+        },
+        {
+          "path": "quote.change_percent",
+          "type": "number",
+          "example": "-0.41",
+          "label": "行情快照 · 涨跌幅",
+          "unit": "%"
+        },
+        {
+          "path": "quote.time",
+          "type": "string",
+          "example": "2026-09-15T15:06:49+08:00",
+          "label": "行情快照 · 行情时间",
+          "unit": ""
+        },
+        {
+          "path": "quote.source",
+          "type": "string",
+          "example": "qt.gtimg.cn",
+          "label": "行情快照 · 数据来源",
+          "unit": ""
+        },
+        {
+          "path": "last",
+          "type": "number",
+          "example": "1272.75",
+          "label": "最新价",
+          "unit": "报价币种（A股：元）"
+        },
+        {
+          "path": "change_percent",
+          "type": "number",
+          "example": "-0.41",
+          "label": "涨跌幅",
+          "unit": "%"
+        },
+        {
+          "path": "news",
+          "type": "object",
+          "example": "{\"count\": 10, \"records\": [{\"title\": \"一箭十星 朱雀二号改进型遥七运载火箭发射成功\", \"summary\": \"【一箭十星 朱雀二号改进型遥七运载火箭发射成功】9月15日14时26分，朱雀二号改进型遥七运载火箭在东风商业航天创新试验区发射升空，将搭载的千帆极轨19组共10颗卫星顺利送入预定轨道，飞行试验任务取得圆满成功。\", \"time\": \"2026-09-1",
+          "label": "资讯",
+          "unit": ""
+        },
+        {
+          "path": "news.count",
+          "type": "number",
+          "example": "10",
+          "label": "资讯 · 资讯条数",
+          "unit": "条"
+        },
+        {
+          "path": "news.records",
+          "type": "object",
+          "example": "[{\"title\": \"一箭十星 朱雀二号改进型遥七运载火箭发射成功\", \"summary\": \"【一箭十星 朱雀二号改进型遥七运载火箭发射成功】9月15日14时26分，朱雀二号改进型遥七运载火箭在东风商业航天创新试验区发射升空，将搭载的千帆极轨19组共10颗卫星顺利送入预定轨道，飞行试验任务取得圆满成功。\", \"time\": \"2026-09-15 15:05:52\"}, {\"title\": \"",
+          "label": "资讯 · 资讯列表",
+          "unit": ""
+        },
+        {
+          "path": "news.source",
+          "type": "string",
+          "example": "aspd.news.global",
+          "label": "资讯 · 数据来源",
+          "unit": ""
+        },
+        {
+          "path": "fundamentals",
+          "type": "object",
+          "example": "{\"symbol\": \"600519.SH\", \"end_date\": \"2026-06-30\", \"roe\": 17.9543, \"roa\": 19.9688, \"gross_margin\": 89.5552, \"net_margin\": 50.7516, \"debt_to_assets\": 15.1931, \"source\": \"/api/v1/tushare/fina/indicator\",",
+          "label": "财务指标",
+          "unit": ""
+        },
+        {
+          "path": "fundamentals.symbol",
+          "type": "string",
+          "example": "600519.SH",
+          "label": "财务指标 · 证券代码",
+          "unit": ""
+        },
+        {
+          "path": "fundamentals.end_date",
+          "type": "string",
+          "example": "2026-06-30",
+          "label": "财务指标 · 报告期",
+          "unit": ""
+        },
+        {
+          "path": "fundamentals.roe",
+          "type": "number",
+          "example": "17.9543",
+          "label": "财务指标 · 净资产收益率",
+          "unit": "%"
+        },
+        {
+          "path": "fundamentals.roa",
+          "type": "number",
+          "example": "19.9688",
+          "label": "财务指标 · 总资产收益率",
+          "unit": "%"
+        },
+        {
+          "path": "fundamentals.gross_margin",
+          "type": "number",
+          "example": "89.5552",
+          "label": "财务指标 · 毛利率",
+          "unit": "%"
+        },
+        {
+          "path": "fundamentals.net_margin",
+          "type": "number",
+          "example": "50.7516",
+          "label": "财务指标 · 净利率",
+          "unit": "%"
+        },
+        {
+          "path": "fundamentals.debt_to_assets",
+          "type": "number",
+          "example": "15.1931",
+          "label": "财务指标 · 资产负债率",
+          "unit": "%"
+        },
+        {
+          "path": "fundamentals.source",
+          "type": "string",
+          "example": "/api/v1/tushare/fina/indicator",
+          "label": "财务指标 · 数据来源",
+          "unit": ""
+        },
+        {
+          "path": "fundamentals.raw",
+          "type": "object",
+          "example": "{\"ts_code\": \"600519.SH\", \"end_date\": \"20260630\", \"ann_date\": \"20260815\", \"eps\": 35.57, \"dt_eps\": 35.57, \"basic_eps_yoy\": -1.686, \"bps\": 200.9898, \"ocfps\": 56.5489, \"cfps\": 46.7053, \"gross_margin\": 812",
+          "label": "财务指标 · 财务原始记录",
+          "unit": ""
+        }
+      ],
+      "metadataMissing": false
+    },
+    {
+      "scriptKey": "fetch_kline",
+      "description": "查询单标的日K线；kline 为记录数组，不展开数组下标。",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "default": "000426.SZ",
+            "description": "证券代码，如 600519.SH"
+          },
+          "market": {
+            "type": "string",
+            "default": "A",
+            "enum": [
+              "A",
+              "HK",
+              "US"
+            ],
+            "description": "市场"
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 60,
+            "description": "最近交易日数量"
+          }
+        },
+        "additionalProperties": false
+      },
+      "source": "template",
+      "internal": false,
+      "outputs": [
+        {
+          "path": "symbol",
+          "type": "string",
+          "label": "证券代码",
+          "unit": "",
+          "example": ""
+        },
+        {
+          "path": "market",
+          "type": "string",
+          "label": "市场",
+          "unit": "",
+          "example": ""
+        },
+        {
+          "path": "kline",
+          "type": "object",
+          "label": "日K线记录",
+          "unit": "",
+          "example": ""
+        },
+        {
+          "path": "count",
+          "type": "number",
+          "label": "记录数",
+          "unit": "条",
+          "example": ""
+        }
+      ],
+      "metadataMissing": false
+    },
+    {
+      "scriptKey": "fetch_market_quotes",
+      "description": "需任务包基金持仓快照及应用行业映射；单传 symbol 不会拉取个股行情，不建议作为画布脚本。",
+      "paramsSchema": {
+        "type": "object"
+      },
+      "source": "template",
+      "internal": true,
+      "outputs": [],
+      "metadataMissing": true
+    },
+    {
+      "scriptKey": "fetch_moneyflow",
+      "description": "查询A股日级资金流；records 为记录数组，金额单位见 unit。",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "default": "000426.SZ",
+            "description": "证券代码，如 600519.SH"
+          },
+          "market": {
+            "type": "string",
+            "default": "A",
+            "enum": [
+              "A"
+            ],
+            "description": "仅支持A股资金流"
+          }
+        },
+        "additionalProperties": false
+      },
+      "source": "template",
+      "internal": false,
+      "outputs": [
+        {
+          "path": "symbol",
+          "type": "string",
+          "label": "证券代码",
+          "unit": "",
+          "example": ""
+        },
+        {
+          "path": "unit",
+          "type": "string",
+          "label": "金额单位",
+          "unit": "",
+          "example": ""
+        },
+        {
+          "path": "records",
+          "type": "object",
+          "label": "资金流记录",
+          "unit": "",
+          "example": ""
+        },
+        {
+          "path": "source",
+          "type": "string",
+          "label": "数据来源",
+          "unit": "",
+          "example": ""
+        }
+      ],
+      "metadataMissing": false
+    },
+    {
+      "scriptKey": "fetch_multi",
+      "description": "按显式证券代码列表查询行情；画布节点必须传 symbols，不支持依赖数据库的自选模式。last 为首个标的最新价；扩展数据类别需任务包 data_plan。",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "symbols": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "description": "证券代码列表，如 [\"600519.SH\", \"000001.SZ\"]"
+          },
+          "market": {
+            "type": "string",
+            "default": "A",
+            "enum": [
+              "A",
+              "HK",
+              "US"
+            ],
+            "description": "单标的市场；多标的按各证券代码推断市场，请使用带市场后缀的代码"
+          }
+        },
+        "required": [
+          "symbols"
+        ],
+        "additionalProperties": false
+      },
+      "source": "template",
+      "internal": false,
+      "outputs": [
+        {
+          "path": "data_plan",
+          "type": "object",
+          "example": "{\"quotes\": {\"symbols\": [\"600519.SH\"], \"markets\": {\"600519.SH\": \"A\"}}, \"financials\": false, \"research\": false, \"news\": false, \"moneyflow\": false, \"kline\": {\"enabled\": false, \"window\": \"60d\"}}",
+          "label": "数据计划",
+          "unit": ""
+        },
+        {
+          "path": "data_plan.quotes",
+          "type": "object",
+          "example": "{\"symbols\": [\"600519.SH\"], \"markets\": {\"600519.SH\": \"A\"}}",
+          "label": "数据计划 · 行情列表",
+          "unit": ""
+        },
+        {
+          "path": "data_plan.financials",
+          "type": "bool",
+          "example": "false",
+          "label": "数据计划 · 财务数据",
+          "unit": ""
+        },
+        {
+          "path": "data_plan.research",
+          "type": "bool",
+          "example": "false",
+          "label": "数据计划 · 研报数据",
+          "unit": ""
+        },
+        {
+          "path": "data_plan.news",
+          "type": "bool",
+          "example": "false",
+          "label": "数据计划 · 资讯",
+          "unit": ""
+        },
+        {
+          "path": "data_plan.moneyflow",
+          "type": "bool",
+          "example": "false",
+          "label": "数据计划 · 资金流数据",
+          "unit": ""
+        },
+        {
+          "path": "data_plan.kline",
+          "type": "object",
+          "example": "{\"enabled\": false, \"window\": \"60d\"}",
+          "label": "数据计划 · K线数据",
+          "unit": ""
+        },
+        {
+          "path": "files",
+          "type": "object",
+          "example": "{}",
+          "label": "任务输入文件",
+          "unit": ""
+        },
+        {
+          "path": "quotes",
+          "type": "object",
+          "example": "[{\"symbol\": \"sh600519\", \"name\": \"贵州茅台\", \"last\": 1272.75, \"prev_close\": 1277.96, \"change\": -5.21, \"change_percent\": -0.41, \"time\": \"2026-09-15T15:06:52+08:00\", \"source\": \"qt.gtimg.cn\", \"type\": \"stock\",",
+          "label": "行情列表",
+          "unit": ""
+        },
+        {
+          "path": "financials",
+          "type": "object",
+          "example": "[]",
+          "label": "财务数据",
+          "unit": ""
+        },
+        {
+          "path": "research",
+          "type": "object",
+          "example": "[]",
+          "label": "研报数据",
+          "unit": ""
+        },
+        {
+          "path": "news",
+          "type": "object",
+          "example": "{}",
+          "label": "资讯",
+          "unit": ""
+        },
+        {
+          "path": "moneyflow",
+          "type": "object",
+          "example": "[]",
+          "label": "资金流数据",
+          "unit": ""
+        },
+        {
+          "path": "kline",
+          "type": "object",
+          "example": "[]",
+          "label": "K线数据",
+          "unit": ""
+        },
+        {
+          "path": "errors",
+          "type": "object",
+          "example": "[]",
+          "label": "行情错误",
+          "unit": ""
+        },
+        {
+          "path": "data_errors",
+          "type": "object",
+          "example": "{\"financials\": [], \"research\": [], \"moneyflow\": [], \"kline\": [], \"news\": []}",
+          "label": "分类错误",
+          "unit": ""
+        },
+        {
+          "path": "data_errors.financials",
+          "type": "object",
+          "example": "[]",
+          "label": "分类错误 · 财务数据",
+          "unit": ""
+        },
+        {
+          "path": "data_errors.research",
+          "type": "object",
+          "example": "[]",
+          "label": "分类错误 · 研报数据",
+          "unit": ""
+        },
+        {
+          "path": "data_errors.moneyflow",
+          "type": "object",
+          "example": "[]",
+          "label": "分类错误 · 资金流数据",
+          "unit": ""
+        },
+        {
+          "path": "data_errors.kline",
+          "type": "object",
+          "example": "[]",
+          "label": "分类错误 · K线数据",
+          "unit": ""
+        },
+        {
+          "path": "data_errors.news",
+          "type": "object",
+          "example": "[]",
+          "label": "分类错误 · 资讯",
+          "unit": ""
+        },
+        {
+          "path": "skipped",
+          "type": "object",
+          "example": "[]",
+          "label": "跳过记录",
+          "unit": ""
+        },
+        {
+          "path": "mode",
+          "type": "string",
+          "example": "symbols",
+          "label": "取数模式",
+          "unit": ""
+        },
+        {
+          "path": "symbol",
+          "type": "string",
+          "example": "sh600519",
+          "label": "证券代码",
+          "unit": ""
+        },
+        {
+          "path": "last",
+          "type": "number",
+          "example": "1272.75",
+          "label": "最新价",
+          "unit": "报价币种（A股：元）"
+        }
+      ],
+      "metadataMissing": false
+    },
+    {
+      "scriptKey": "fetch_news",
+      "description": "查询东方财富7×24财经资讯。",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 20,
+            "description": "资讯条数，优先于 limit"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "资讯条数（兼容参数）"
+          }
+        },
+        "additionalProperties": false
+      },
+      "source": "template",
+      "internal": false,
+      "outputs": [
+        {
+          "path": "count",
+          "type": "number",
+          "label": "资讯条数",
+          "unit": "条",
+          "example": ""
+        },
+        {
+          "path": "records",
+          "type": "object",
+          "label": "资讯记录",
+          "unit": "",
+          "example": ""
+        },
+        {
+          "path": "source",
+          "type": "string",
+          "label": "数据来源",
+          "unit": "",
+          "example": ""
+        }
+      ],
+      "metadataMissing": false
+    },
+    {
+      "scriptKey": "fetch_quote",
+      "description": "查询单标的实时行情；pct 为 change_percent 的兼容别名。",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "default": "000426.SZ",
+            "description": "证券代码，如 600519.SH"
+          },
+          "market": {
+            "type": "string",
+            "default": "A",
+            "enum": [
+              "A",
+              "HK",
+              "US"
+            ],
+            "description": "市场"
+          }
+        },
+        "additionalProperties": false
+      },
+      "source": "template",
+      "internal": false,
+      "outputs": [
+        {
+          "path": "symbol",
+          "type": "string",
+          "label": "证券代码",
+          "unit": "",
+          "example": "sh600519"
+        },
+        {
+          "path": "name",
+          "type": "string",
+          "label": "证券名称",
+          "unit": "",
+          "example": "贵州茅台"
+        },
+        {
+          "path": "last",
+          "type": "number",
+          "label": "最新价",
+          "unit": "报价币种（A股：元）",
+          "example": "1273.2"
+        },
+        {
+          "path": "prev_close",
+          "type": "number",
+          "label": "昨收价",
+          "unit": "报价币种（A股：元）",
+          "example": "1277.96"
+        },
+        {
+          "path": "change",
+          "type": "number",
+          "label": "涨跌额",
+          "unit": "报价币种（A股：元）",
+          "example": "-4.76"
+        },
+        {
+          "path": "change_percent",
+          "type": "number",
+          "label": "涨跌幅",
+          "unit": "%",
+          "example": "-0.37"
+        },
+        {
+          "path": "time",
+          "type": "string",
+          "label": "行情时间",
+          "unit": "",
+          "example": "2026-09-15T14:30:04+08:00"
+        },
+        {
+          "path": "source",
+          "type": "string",
+          "label": "数据来源",
+          "unit": "",
+          "example": "qt.gtimg.cn"
+        },
+        {
+          "path": "pct",
+          "type": "number",
+          "label": "涨跌幅（兼容字段）",
+          "unit": "%",
+          "example": "-0.37"
+        }
+      ],
+      "metadataMissing": false
+    },
+    {
+      "scriptKey": "fetch_watchlist_funds",
+      "description": "需用户自选数据库及应用配置上下文，当前哨兵沙箱不传数据库凭据，不建议作为画布脚本。",
+      "paramsSchema": {
+        "type": "object"
+      },
+      "source": "template",
+      "internal": true,
+      "outputs": [],
+      "metadataMissing": true
+    },
+    {
+      "scriptKey": "market_quote",
+      "description": "查询单标的实时行情，返回 last/change_percent 等 tasksdk.quote 字段。供 data_script/watch 共用。",
+      "paramsSchema": {
+        "type": "object",
+        "required": [
+          "symbol"
+        ],
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "description": "如 600519.SH"
+          },
+          "market": {
+            "type": "string",
+            "default": "A",
+            "enum": [
+              "A",
+              "HK",
+              "US"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "source": "template",
+      "internal": false,
+      "outputs": [
+        {
+          "path": "symbol",
+          "type": "string",
+          "label": "证券代码",
+          "unit": "",
+          "example": "sh600519"
+        },
+        {
+          "path": "name",
+          "type": "string",
+          "label": "证券名称",
+          "unit": "",
+          "example": "贵州茅台"
+        },
+        {
+          "path": "last",
+          "type": "number",
+          "label": "最新价",
+          "unit": "报价币种（A股：元）",
+          "example": "1273.2"
+        },
+        {
+          "path": "prev_close",
+          "type": "number",
+          "label": "昨收价",
+          "unit": "报价币种（A股：元）",
+          "example": "1277.96"
+        },
+        {
+          "path": "change",
+          "type": "number",
+          "label": "涨跌额",
+          "unit": "报价币种（A股：元）",
+          "example": "-4.76"
+        },
+        {
+          "path": "change_percent",
+          "type": "number",
+          "label": "涨跌幅",
+          "unit": "%",
+          "example": "-0.37"
+        },
+        {
+          "path": "time",
+          "type": "string",
+          "label": "行情时间",
+          "unit": "",
+          "example": "2026-09-15T14:30:04+08:00"
+        },
+        {
+          "path": "source",
+          "type": "string",
+          "label": "数据来源",
+          "unit": "",
+          "example": "qt.gtimg.cn"
+        }
+      ],
+      "metadataMissing": false
+    },
+    {
+      "scriptKey": "render_report",
+      "description": "需任务包行情、资讯或计算产物快照生成报告，不建议作为画布脚本。",
+      "paramsSchema": {
+        "type": "object"
+      },
+      "source": "template",
+      "internal": true,
+      "outputs": [],
+      "metadataMissing": true
+    }
+  ]
+}
