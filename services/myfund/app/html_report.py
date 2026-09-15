@@ -12,6 +12,11 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from .artifact_charts import (
+    inject_chart_assets,
+    markdown_charts_to_html,
+    without_fenced_code,
+)
 from .validation_contracts import report_output_format
 
 REPORT_ROOT_CLASS = "mf-report"
@@ -129,7 +134,7 @@ def _unwrap_fence(text: str) -> str:
 
 
 def looks_like_html(text: str) -> bool:
-    return bool(_HTML_HINT_RE.search(str(text or "")))
+    return bool(_HTML_HINT_RE.search(without_fenced_code(str(text or ""))))
 
 
 def is_complete_html_report(text: str) -> bool:
@@ -206,7 +211,7 @@ def wrap_html_document(
         if meta_bits
         else ""
     )
-    return (
+    return inject_chart_assets(
         "<!DOCTYPE html>\n"
         '<html lang="zh-CN">\n'
         "<head>\n"
@@ -238,7 +243,7 @@ def render_html_report(
     """Normalize a Markdown body or HTML fragment into a complete document."""
     text = _unwrap_fence(content)
     if looks_like_html(text):
-        body = _extract_body(text)
+        body = markdown_charts_to_html(_extract_body(text))
         resolved_title = _extract_title(text, title)
     else:
         body = _markdown_to_html(text)

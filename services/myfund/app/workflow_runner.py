@@ -21,6 +21,7 @@ import httpx
 
 from . import config
 from .agent_runtime import run_agent_sync
+from .artifact_charts import CHART_OUTPUT_INSTRUCTIONS
 from .artifacts import write_artifact
 from .asset_identity import resolve_asset_identity
 from .automation_config import get_automation_config, get_workflow_config
@@ -1305,7 +1306,7 @@ def _output_instructions(contract: dict) -> str:
         "必须输出完整 HTML 文档："
         "使用 <html><body> 包裹（或 <article>/<section> 结构），"
         "标题用 <h1>/<h2>/<h3>，段落用 <p>，列表用 <ul>/<ol>/<li>，表格用 <table>；"
-        "禁止输出 Markdown 语法（# 标题、**加粗**、- 列表）；"
+        "除下述 chart 图表块外，禁止输出 Markdown 语法（# 标题、**加粗**、- 列表）；"
         "系统会用程序校验标签，非 HTML 将被判失败并要求重写。"
         if contract["format"] == "html"
         else "必须输出完整 Markdown 文档：使用 # 标题、**加粗**、- 列表；"
@@ -1314,8 +1315,8 @@ def _output_instructions(contract: dict) -> str:
     )
     return (
         f"输出格式：{contract['format']}。直接输出完整结论文档，"
-        f"不加代码围栏、不加 JSON 包装或过程说明。{format_instructions}\n"
-        f"补充要求：{contract['instructions']}"
+        f"不用代码围栏包裹整篇文档、不加 JSON 包装或过程说明。{format_instructions}\n"
+        f"补充要求：{contract['instructions']}\n\n{CHART_OUTPUT_INSTRUCTIONS}"
     )
 
 

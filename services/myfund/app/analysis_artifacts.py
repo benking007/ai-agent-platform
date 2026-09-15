@@ -6,6 +6,7 @@ import html
 import re
 from datetime import datetime, timezone
 
+from .artifact_charts import fenced_blocks, inject_chart_assets, render_chart_block
 from .artifacts import write_artifact
 from .automation_public_text import prepare_public_artifact_text
 
@@ -81,6 +82,25 @@ def _inline_html(value: str) -> str:
 
 
 def markdown_to_html(markdown: str) -> str:
+    """Convert fenced charts before the ordinary escaped Markdown renderer."""
+    text = str(markdown or "").replace("\r\n", "\n")
+    output: list[str] = []
+    previous = 0
+    for start, end, language, payload, closed in fenced_blocks(text):
+        if start > previous:
+            output.append(_markdown_text_to_html(text[previous:start]))
+        output.append(
+            render_chart_block(payload, closed=closed)
+            if language == "chart"
+            else f"<pre><code>{html.escape(payload)}</code></pre>"
+        )
+        previous = end
+    if previous < len(text):
+        output.append(_markdown_text_to_html(text[previous:]))
+    return "\n".join(output)
+
+
+def _markdown_text_to_html(markdown: str) -> str:
     """标准库实现的轻量 Markdown 转换器，输出已转义的 HTML 片段。"""
     lines = str(markdown or "").replace("\r\n", "\n").split("\n")
     out: list[str] = []
@@ -296,7 +316,7 @@ def _html_document(title: str, markdown: str) -> str:
       .analysis-footer { padding: 22px 4px 4px; color: #7a8497; font-size: 12px; text-align: center; }
       @media (max-width: 640px) { body { padding: 14px; } h1 { font-size: 24px; } .analysis-conclusion-banner, .analysis-section-card { padding: 17px; } .analysis-conclusion-banner p { font-size: 16px; } }
     """
-    return (
+    return inject_chart_assets(
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{html.escape(title)}</title><style>{css}</style></head><body>"

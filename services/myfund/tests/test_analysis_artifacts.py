@@ -115,6 +115,26 @@ class AnalysisArtifactsTests(unittest.TestCase):
                 "Let me write the final report.",
             )
 
+    def test_persists_chart_markdown_and_self_contained_html(self):
+        config.ARTIFACTS_ROOT = Path(_artifacts)
+        for kind in ("line", "bad"):
+            answer = (
+                "# 对比结论\n\n价格上升。\n\n```chart\n"
+                '{"type":"' + kind + '","title":"价格","categories":["甲","乙"],'
+                '"series":[{"name":"价格","data":[1,2]}],"source":"公开材料"}\n```'
+            )
+            result = generate_analysis_artifacts(7, 11, "价格对比", answer)
+            root = Path(_artifacts, "7", "artifacts")
+            self.assertIn("```chart", (root / result["md_rel"]).read_text())
+            document = (root / result["html_rel"]).read_text()
+            self.assertIn("价格上升", document)
+            if kind == "line":
+                self.assertIn('class="mf-chart"', document)
+                self.assertIn('id="mf-chart-renderer"', document)
+            else:
+                self.assertIn("<pre><code>", document)
+                self.assertNotIn("<script", document)
+
 
 if __name__ == "__main__":
     unittest.main()

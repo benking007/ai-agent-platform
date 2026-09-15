@@ -9,10 +9,16 @@ import sqlite3
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from .analysis_artifacts import markdown_to_html
+from .artifact_charts import (
+    STATIC_ROOT,
+    chart_script_csp,
+    inject_chart_assets,
+    markdown_charts_to_html,
+)
 from .artifacts import resolve_user_file, user_artifacts_dir
 from .auth import get_current_user
 from .db import get_conn
@@ -26,6 +32,21 @@ _TOKEN_BYTES = 12
 _TOKEN_LENGTH = 16
 _TOKEN_RETRIES = 8
 _DEFAULT_TITLE = "对话分享"
+
+
+@router.get("/share/static/vendor/echarts.min.js", include_in_schema=False)
+def get_chart_runtime():
+    """A fixed public asset path; no user-controlled filesystem paths."""
+    return FileResponse(
+        STATIC_ROOT / "vendor" / "echarts.min.js", media_type="text/javascript"
+    )
+
+
+@router.get("/share/static/artifact-charts.js", include_in_schema=False)
+def get_chart_renderer():
+    return FileResponse(
+        STATIC_ROOT / "artifact-charts.js", media_type="text/javascript"
+    )
 
 
 def ensure_artifact_share(
@@ -93,11 +114,20 @@ def get_public_artifact(token: str):
     }
     if path.suffix.lower() in {".md", ".markdown"}:
         body = markdown_to_html(content.decode("utf-8", errors="replace"))
-        return HTMLResponse(wrap_html_document(body, title=path.stem), headers=headers)
-    media_type = (
-        "text/html" if path.suffix.lower() in {".html", ".htm"} else "text/plain"
-    )
-    return Response(content, media_type=media_type, headers=headers)
+        document = wrap_html_document(body, title=path.stem)
+    elif path.suffix.lower() in {".html", ".htm"}:
+        original = content.decode("utf-8", errors="replace")
+        document = inject_chart_assets(markdown_charts_to_html(original))
+        if document == original and 'class="mf-chart"' not in document:
+            return Response(content, media_type="text/html", headers=headers)
+    else:
+        return Response(content, media_type="text/plain", headers=headers)
+    if 'class="mf-chart"' in document:
+        headers["Content-Security-Policy"] = (
+            "sandbox allow-scripts; default-src 'none'; "
+            "style-src 'unsafe-inline'; img-src https: data:; " + chart_script_csp()
+        )
+    return HTMLResponse(document, headers=headers)
 
 
 @router.post("/shares/artifact/{token}/close")
