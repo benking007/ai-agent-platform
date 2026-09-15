@@ -364,6 +364,82 @@ test('script picker marks metadataMissing without dropping the option', () => {
   assert.match(byType(tree, 'KeywordPicker').props.secondary(scripts[0]), /未提供参数\/字段说明/);
 });
 
+test('script picker groups available before other and keeps marked internal options', () => {
+  const scripts = [
+    {
+      key: 'compute_event', labelZh: '事件计算', labelEn: 'compute_event',
+      params: [], outputs: [], metadataMissing: true, internal: true, note: 'event',
+    },
+    {
+      key: 'plain', labelZh: '普通脚本', labelEn: 'plain',
+      params: [], outputs: [], metadataMissing: true, note: 'plain',
+    },
+    {
+      key: 'gold_spot', labelZh: '现货金', labelEn: 'Spot gold',
+      params: [], outputs: [{ path: 'close', type: 'number', label: '收盘价' }],
+      metadataMissing: false, note: 'gold',
+    },
+  ];
+  const tree = component('WorkflowNodeInspector')({
+    node: workflow.createNode('watch'),
+    scripts,
+  });
+  const picker = byType(tree, 'KeywordPicker');
+  assert.deepEqual(picker.props.items.map((item) => item.key), ['gold_spot', 'plain', 'compute_event']);
+  const internal = picker.props.items.find((item) => item.key === 'compute_event');
+  assert.ok(internal);
+  assert.equal(internal.internal, true);
+  assert.equal(picker.props.groupOf(internal), 'internal');
+  assert.equal(picker.props.groupLabel('available'), translate('workflowNode.scriptGroupAvailable'));
+  assert.equal(picker.props.groupLabel('other'), translate('workflowNode.scriptGroupOther'));
+  assert.equal(picker.props.groupLabel('internal'), translate('workflowNode.scriptGroupInternal'));
+  assert.equal(picker.props.optionClassName(internal), 'is-internal');
+  assert.match(picker.props.secondary(internal), /内部脚本·不建议用于画布/);
+  assert.match(picker.props.secondary(scripts[1]), /未提供参数\/字段说明/);
+});
+
+test('selecting an internal script shows the task-package hint and empty-field reason', () => {
+  const scripts = [{
+    key: 'compute_event', labelZh: '事件计算', labelEn: 'compute_event',
+    params: [], outputs: [], metadataMissing: true, internal: true, note: 'event',
+  }];
+  const tree = component('WorkflowNodeInspector')({
+    node: {
+      ...workflow.createNode('watch'),
+      data: { ...workflow.createNode('watch').data, scriptKey: 'compute_event' },
+    },
+    scripts,
+  });
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.scriptInternalHint')));
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateFieldNoOptionsInternal')));
+  assert.match(html(tree), /该脚本需任务包上下文/);
+});
+
+test('keyword picker renders group headers and internal warning class', () => {
+  const items = [
+    { key: 'gold_spot', labelZh: '现货金', labelEn: 'Spot gold', keywords: ['gold'] },
+    { key: 'compute_event', labelZh: '事件计算', labelEn: 'Event', keywords: ['event'], internal: true },
+  ];
+  const render = component('KeywordPicker');
+  const props = {
+    items,
+    label: '脚本',
+    groupOf: (item) => (item.internal ? 'internal' : 'available'),
+    groupLabel: (group) => (group === 'internal' ? translate('workflowNode.scriptGroupInternal') : translate('workflowNode.scriptGroupAvailable')),
+    optionClassName: (item) => (item.internal ? 'is-internal' : undefined),
+    secondary: (item) => (item.internal ? translate('workflowNode.scriptInternalMark') : item.key),
+  };
+  let tree = render(props);
+  find(tree, (element) => element.props?.role === 'combobox').props.onFocus();
+  tree = render(props);
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.scriptGroupAvailable')));
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.scriptGroupInternal')));
+  const internalOpt = find(tree, (element) => element.props?.className === 'is-internal');
+  assert.ok(internalOpt);
+  assert.equal(internalOpt.props.role, 'option');
+  assert.match(html(tree), /内部脚本·不建议用于画布/);
+});
+
 test('inspector merges this-run scriptFields into the field picker', () => {
   const scripts = [{
     key: 'gold_spot', labelZh: '现货金', labelEn: 'Spot gold',

@@ -3,7 +3,9 @@ import { useTranslation } from '../lib/i18n.js';
 import { searchKeywords } from '../lib/keywordSearch.js';
 
 /** Controlled selection; query text never becomes a catalog key. */
-export default function KeywordPicker({ items, value, onChange, label, secondary }) {
+export default function KeywordPicker({
+  items, value, onChange, label, secondary, groupOf, groupLabel, optionClassName,
+}) {
   const { t } = useTranslation();
   const id = useId();
   const input = useRef(null);
@@ -47,11 +49,22 @@ export default function KeywordPicker({ items, value, onChange, label, secondary
     <small id={`${id}-hint`}>{t('autoEditor.searchHint')}</small>
     {open && <div className="keyword-picker-dropdown">
       <ul id={`${id}-list`} role="listbox" aria-label={label}>
-        {results.map((item, index) => <li key={item.key} id={`${id}-option-${index}`} role="option"
-          aria-selected={active === index} onMouseDown={(event) => event.preventDefault()}
-          onMouseMove={() => setActive(index)} onClick={() => select(item)}>
-          <strong>{item.labelZh}</strong><span>{item.labelEn}</span><small>{secondary?.(item)}</small>
-        </li>)}
+        {results.flatMap((item, index) => {
+          const group = groupOf?.(item);
+          const prevGroup = index > 0 ? groupOf?.(results[index - 1]) : undefined;
+          const header = group && group !== prevGroup
+            ? <li key={`group:${group}`} role="presentation" className="keyword-picker-group">
+                {groupLabel?.(group) || group}
+              </li>
+            : null;
+          const option = <li key={item.key} id={`${id}-option-${index}`} role="option"
+            className={optionClassName?.(item) || undefined}
+            aria-selected={active === index} onMouseDown={(event) => event.preventDefault()}
+            onMouseMove={() => setActive(index)} onClick={() => select(item)}>
+            <strong>{item.labelZh}</strong><span>{item.labelEn}</span><small>{secondary?.(item)}</small>
+          </li>;
+          return header ? [header, option] : [option];
+        })}
       </ul>
       {!results.length && <p role="status">{t('autoEditor.searchEmpty')}</p>}
     </div>}

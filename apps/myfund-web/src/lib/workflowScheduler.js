@@ -447,9 +447,33 @@ export function normalizeScriptEntry(input) {
     params,
     outputs,
     metadataMissing: d.metadataMissing === true || d.metadata_missing === true,
+    internal: d.internal === true,
     timeoutSec: optionalPositiveInt(d.timeoutSec ?? d.timeout_sec),
     note: text(d.note ?? d.description),
   };
+}
+
+const SCRIPT_LIBRARY_GROUP_ORDER = Object.freeze({ available: 0, other: 1, internal: 2 });
+
+/** Canvas-ready: documented outputs exist and the catalog did not flag metadata as missing. */
+export function scriptHasFieldMetadata(script) {
+  if (!script || script.metadataMissing === true) return false;
+  return Array.isArray(script.outputs) && script.outputs.length > 0;
+}
+
+export function scriptLibraryGroup(script) {
+  if (script?.internal === true) return 'internal';
+  if (scriptHasFieldMetadata(script)) return 'available';
+  return 'other';
+}
+
+/** available (field metadata) → other non-internal → internal. Does not drop entries. */
+export function sortScriptLibraryOptions(scripts) {
+  const list = Array.isArray(scripts) ? scripts.slice() : [];
+  return list.sort((left, right) => (
+    (SCRIPT_LIBRARY_GROUP_ORDER[scriptLibraryGroup(left)] ?? 1)
+    - (SCRIPT_LIBRARY_GROUP_ORDER[scriptLibraryGroup(right)] ?? 1)
+  ));
 }
 
 export function normalizeScriptLibrary(input) {

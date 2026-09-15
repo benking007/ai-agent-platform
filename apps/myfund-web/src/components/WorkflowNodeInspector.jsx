@@ -13,6 +13,7 @@ import {
   DEFAULT_WATCH_ACTION, DEFAULT_WATCH_COOLDOWN_SEC, DEFAULT_WATCH_INTERVAL_SEC, GATE_ON_MISS,
   MIN_WATCH_INTERVAL_SEC, WATCH_ACTIONS, fetchScriptLibrary, gateOpLabelKey,
   scriptParamSpecs, collectGateFieldOptions, fieldTypeOf, resolveGateOps, listGateFieldPickerOptions,
+  scriptLibraryGroup, sortScriptLibraryOptions,
 } from '../lib/workflowScheduler.js';
 import {
   formValueFromParam, interfaceParamSpecs, mergeInterfaceParams, paramValueFromForm, splitInterfaceParams,
@@ -94,7 +95,7 @@ function InterfaceParamsForm({ api, params, onChange, t }) {
   </div>;
 }
 
-function GateFieldPicker({ value, options, onChange, label, t }) {
+function GateFieldPicker({ value, options, onChange, label, t, emptyHint }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [openQuery, setOpenQuery] = useState('');
@@ -114,7 +115,7 @@ function GateFieldPicker({ value, options, onChange, label, t }) {
         <input type="text" aria-label={label} value={textValue}
           onChange={(event) => onChange(event.target.value)} />
       </label>
-      <p className="workflow-designer-hint">{t('workflowNode.gateFieldNoOptions')}</p>
+      <p className="workflow-designer-hint">{emptyHint || t('workflowNode.gateFieldNoOptions')}</p>
     </>;
   }
   const choose = (item) => {
@@ -245,6 +246,19 @@ export default function WorkflowNodeInspector({
   const api = DATA_INTERFACES.find((item) => item.key === data.apiKey);
   const factor = DATA_FACTORS.find((item) => item.key === data.factorKey);
   const script = library.scripts.find((item) => item.key === data.scriptKey);
+  const scriptOptions = sortScriptLibraryOptions(library.scripts);
+  const scriptGroupLabel = (group) => t(
+    group === 'available' ? 'workflowNode.scriptGroupAvailable'
+      : group === 'internal' ? 'workflowNode.scriptGroupInternal'
+        : 'workflowNode.scriptGroupOther',
+  );
+  const scriptSecondary = (item) => {
+    const note = item.note || item.key;
+    const marks = [];
+    if (item.internal) marks.push(t('workflowNode.scriptInternalMark'));
+    if (item.metadataMissing) marks.push(t('workflowNode.scriptMetadataMissing'));
+    return [note, ...marks].filter(Boolean).join(' · ');
+  };
   const windows = factorWindows(factor);
   const choose = (prefix, item) => {
     const data = { ...node.data, [`${prefix}Key`]: item?.key || '', [`${prefix}Label`]: item?.label || '', [`${prefix}LabelEn`]: item?.labelEn || '' };
@@ -438,14 +452,14 @@ export default function WorkflowNodeInspector({
       {(node.type === 'data_script' || node.type === 'watch') && <>
         {library.unavailable && <p className="workflow-designer-hint">{t('workflowNode.scriptLibraryUnavailable')}</p>}
         {!library.unavailable && library.scripts.length === 0 && <p className="workflow-designer-hint">{t('workflowNode.scriptLibraryEmpty')}</p>}
-        <KeywordPicker items={library.scripts} label={t('workflowNode.fieldScript')}
+        <KeywordPicker items={scriptOptions} label={t('workflowNode.fieldScript')}
           value={{ key: node.data.scriptKey, label: script?.labelZh || node.data.scriptLabel, labelEn: script?.labelEn || node.data.scriptLabelEn }}
-          onChange={(item) => choose('script', item)} secondary={(item) => {
-            const note = item.note || item.key;
-            return item.metadataMissing
-              ? `${note}${note ? ' · ' : ''}${t('workflowNode.scriptMetadataMissing')}`
-              : note;
-          }} />
+          onChange={(item) => choose('script', item)}
+          groupOf={scriptLibraryGroup}
+          groupLabel={scriptGroupLabel}
+          optionClassName={(item) => item.internal ? 'is-internal' : undefined}
+          secondary={scriptSecondary} />
+        {script?.internal && <p className="workflow-designer-param-warn">{t('workflowNode.scriptInternalHint')}</p>}
         <ScriptParamsForm script={script} params={node.data.params} t={t} onChange={(params) => patch('params', params)} />
       </>}
       {node.type === 'data_script' && <>
@@ -469,6 +483,9 @@ export default function WorkflowNodeInspector({
         <GateFieldPicker
           value={typeof node.data.field === 'string' ? node.data.field : ''}
           options={fieldOptions} label={t('workflowNode.fieldGateField')} t={t}
+          emptyHint={script?.internal
+            ? t('workflowNode.gateFieldNoOptionsInternal')
+            : t('workflowNode.gateFieldNoOptions')}
           onChange={(next) => patch('field', next)}
         />
         <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateOp')}</span>

@@ -28,6 +28,9 @@ import {
   normalizeDataScriptData,
   normalizeGateData,
   normalizeScriptLibrary,
+  scriptHasFieldMetadata,
+  scriptLibraryGroup,
+  sortScriptLibraryOptions,
   normalizeSignals,
   normalizeWatchData,
   normalizeWatchTestResult,
@@ -123,6 +126,7 @@ test('script library and signals tolerate missing / alternate payloads', () => {
   ]);
   assert.deepEqual(scripts[0].outputs, []);
   assert.equal(scripts[0].metadataMissing, false);
+  assert.equal(scripts[0].internal, false);
   const documented = normalizeScriptLibrary([{
     key: 'gold',
     metadataMissing: true,
@@ -132,6 +136,7 @@ test('script library and signals tolerate missing / alternate payloads', () => {
   assert.deepEqual(documented.outputs, [
     { path: 'close', type: 'number', label: '收盘价', unit: 'USD', example: 2650 },
   ]);
+  assert.equal(normalizeScriptLibrary([{ key: 'compute_event', internal: true }])[0].internal, true);
   assert.deepEqual(normalizeSignals({ hits: [{ created_at: '2026-09-15', node_id: 'g1', reason: 'hit', count: 3 }] }), [
     { time: '2026-09-15', node: 'g1', reason: 'hit', count: 3 },
   ]);
@@ -216,6 +221,9 @@ test('scheduler i18n keys stay paired in zh/en', () => {
     'workflowNode.gateFieldNoOptions', 'workflowNode.gateFieldFromTest',
     'workflowNode.gateFieldCurrent',
     'workflowNode.gateOpStale', 'workflowNode.scriptMetadataMissing',
+    'workflowNode.scriptGroupAvailable', 'workflowNode.scriptGroupOther',
+    'workflowNode.scriptGroupInternal', 'workflowNode.scriptInternalMark',
+    'workflowNode.scriptInternalHint', 'workflowNode.gateFieldNoOptionsInternal',
     'workflowNode.watchTestUseField', 'workflowNode.watchTestFields',
     'workflowRun.missingScript', 'workflowRun.invalidWatchInterval', 'workflowRun.noHit',
     'automations.noHitRuns', 'automations.signalsTitle', 'automations.watchTest',
@@ -227,6 +235,32 @@ test('scheduler i18n keys stay paired in zh/en', () => {
       assert.ok(dictionaries[language][key].trim(), key);
     }
   }
+});
+
+test('sortScriptLibraryOptions orders available then other then internal without dropping', () => {
+  const available = {
+    key: 'gold_spot', metadataMissing: false,
+    outputs: [{ path: 'close', type: 'number', label: '收盘价' }],
+  };
+  const other = { key: 'plain', metadataMissing: true, outputs: [], internal: false };
+  const internal = { key: 'compute_event', metadataMissing: true, outputs: [], internal: true };
+  const internalWithFields = {
+    key: 'internal_rich', internal: true, metadataMissing: false,
+    outputs: [{ path: 'x', type: 'number' }],
+  };
+  assert.equal(scriptHasFieldMetadata(available), true);
+  assert.equal(scriptHasFieldMetadata(other), false);
+  assert.equal(scriptLibraryGroup(available), 'available');
+  assert.equal(scriptLibraryGroup(other), 'other');
+  assert.equal(scriptLibraryGroup(internal), 'internal');
+  assert.equal(scriptLibraryGroup(internalWithFields), 'internal');
+  const sorted = sortScriptLibraryOptions([internal, available, other, internalWithFields]);
+  assert.deepEqual(sorted.map((item) => item.key), ['gold_spot', 'plain', 'compute_event', 'internal_rich']);
+  assert.equal(sorted.some((item) => item.internal), true);
+  assert.equal(sortScriptLibraryOptions(null).length, 0);
+  const original = [internal, available];
+  sortScriptLibraryOptions(original);
+  assert.deepEqual(original.map((item) => item.key), ['compute_event', 'gold_spot']);
 });
 
 test('mergeGateFieldOptions unions library outputs with this-run scriptFields', () => {
