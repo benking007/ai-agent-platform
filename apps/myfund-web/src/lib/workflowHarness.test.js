@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import * as React from 'react';
+import { renderToString } from 'react-dom/server';
 import * as workflow from './workflowGraph.js';
 import * as workflowReadiness from './workflowReadiness.js';
 import * as workflowCanvasHost from './workflowCanvasHost.js';
@@ -59,12 +60,39 @@ function component(name, language = 'zh') {
       return require(id);
     },
   });
-  return (props) => { cursor = 0; return module.exports.default(props); };
+  // Expand local function children so tests can query native inputs without
+  // calling those components as functions in production (that caused React #310).
+  const expand = (node) => {
+    if (Array.isArray(node)) return node.map(expand);
+    if (!React.isValidElement(node)) return node;
+    if (typeof node.type === 'function') return expand(node.type(node.props));
+    const children = node.props?.children;
+    if (children == null) return node;
+    const next = React.Children.toArray(children).map(expand);
+    return React.cloneElement(node, undefined, ...next);
+  };
+  return (props) => { cursor = 0; return expand(module.exports.default(props)); };
 }
 
 function elements(root) {
   if (!React.isValidElement(root)) return [];
   return [root, ...React.Children.toArray(root.props.children).flatMap(elements)];
+}
+
+function html(tree) {
+  const sanitize = (node) => {
+    if (Array.isArray(node)) return node.map(sanitize);
+    if (!React.isValidElement(node)) return node;
+    const type = typeof node.type === 'string' && node.type[0] === node.type[0].toUpperCase()
+      ? 'div' : node.type;
+    const { children, ...props } = node.props || {};
+    const next = React.Children.toArray(children).map(sanitize);
+    return React.createElement(type, props, ...next);
+  };
+  const prev = console.error;
+  console.error = () => {};
+  try { return renderToString(sanitize(tree)); }
+  finally { console.error = prev; }
 }
 const find = (root, predicate) => elements(root).find(predicate);
 const byType = (root, type) => find(root, (element) => element.type === type);
@@ -274,6 +302,7 @@ test('scheduler inspectors expose frozen fields and empty script library', () =>
     node: { ...workflow.createNode('gate'), data: { field: '', op: '', value: '', onMiss: 'silent' } },
     onChange: (next) => { updated = next; },
   });
+  assert.match(html(tree), /aria-label="字段路径"/);
   labelOf(tree, 'workflowNode.fieldGateField').props.onChange({ target: { value: 'close' } });
   assert.equal(updated.data.field, 'close');
   assert.equal(updated.data.onMiss, 'silent');
@@ -309,9 +338,12 @@ test('gate field picker lists script outputs and keeps a stale operator', () => 
   let tree = render(props);
   const fieldInput = labelOf(tree, 'workflowNode.fieldGateField');
   assert.equal(fieldInput.props.role, 'combobox');
+  assert.match(html(tree), /role="combobox"/);
   fieldInput.props.onFocus?.();
   tree = render(props);
   assert.ok(elements(tree).some((element) => element.props?.children === '收盘价'));
+  assert.match(html(tree), /收盘价/);
+  assert.match(html(tree), /close/);
   const opSelect = labelOf(tree, 'workflowNode.fieldGateOp');
   const opValues = React.Children.toArray(opSelect.props.children).map((child) => child.props?.value);
   assert.ok(opValues.includes('gt'));
@@ -361,6 +393,45 @@ test('watch node without outputs falls back to a plain field input', () => {
   });
   assert.equal(labelOf(tree, 'workflowNode.fieldGateField').props.role, undefined);
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateFieldNoOptions')));
+  assert.match(html(tree), /当前脚本未提供可输出字段/);
+});
+
+test('inspector keeps rendering when switching across all node types', () => {
+  const source = readFileSync(new URL('../components/WorkflowNodeInspector.jsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /\{InterfaceParamsForm\(/);
+  assert.doesNotMatch(source, /\{GateFieldPicker\(/);
+  const render = component('WorkflowNodeInspector');
+  const scripts = [{
+    key: 'gold_spot', labelZh: '现货金', labelEn: 'Spot gold',
+    params: [], outputs: [{ path: 'last', type: 'number', label: '最新价' }],
+  }];
+  const nodes = [
+    workflow.createNode('prompt'),
+    { ...workflow.createNode('data_api'), data: { ...workflow.createNode('data_api').data, apiKey: 'aspd_quote_realtime' } },
+    workflow.createNode('data_factor'),
+    { ...workflow.createNode('data_script'), data: { ...workflow.createNode('data_script').data, scriptKey: 'gold_spot' } },
+    { ...workflow.createNode('gate'), data: { field: 'last', op: 'gt', value: '1', onMiss: 'silent' } },
+    { ...workflow.createNode('watch'), data: { ...workflow.createNode('watch').data, scriptKey: 'gold_spot', field: 'last' } },
+    workflow.createNode('output'),
+    { ...workflow.createNode('notify'), data: { channel: 'feishu' } },
+  ];
+  for (const node of nodes) {
+    const tree = render({ node, scripts, graph: { nodes, edges: [] } });
+    assert.equal(tree.type, 'section');
+    assert.equal(tree.props.className, 'workflow-designer-inspector');
+    assert.match(html(tree), /workflow-designer-inspector/);
+  }
+  const gateNode = { ...workflow.createNode('gate'), data: { field: 'last', op: '', value: '' } };
+  const gate = render({
+    node: gateNode,
+    scripts,
+    scriptFields: { [gateNode.id]: [{ path: 'last', type: 'number', example: 1 }] },
+  });
+  assert.match(html(gate), /role="combobox"/);
+  assert.match(html(gate), /最新价|last/);
+  const numberOps = labelOf(gate, 'workflowNode.fieldGateOp');
+  const opValues = React.Children.toArray(numberOps.props.children).map((child) => child.props?.value);
+  assert.deepEqual(opValues.filter(Boolean), ['gt', 'gte', 'lt', 'lte', 'eq', 'ne']);
 });
 
 test('sentinel panel lists this-run fields and apply writes the selected gate', async () => {

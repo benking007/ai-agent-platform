@@ -316,7 +316,7 @@ export default function WorkflowNodeInspector({
         {(api || node.data.legacyEndpoint) && <div className="workflow-designer-field workflow-designer-readonly">
           <span>{t('autoEditor.apiPathReadonly')}</span><code>{api ? `${api.method} ${api.path}` : node.data.legacyEndpoint}</code>
         </div>}
-        {InterfaceParamsForm({ api, params: node.data.params, t, onChange: (params) => patch('params', params) })}
+        <InterfaceParamsForm api={api} params={node.data.params} t={t} onChange={(params) => patch('params', params)} />
       </>}
       {node.type === 'data_factor' && <>
         <KeywordPicker items={DATA_FACTORS} label={t('autoEditor.factorField')}
@@ -450,11 +450,11 @@ export default function WorkflowNodeInspector({
         </label>
       </>}
       {(node.type === 'gate' || node.type === 'watch') && <>
-        {GateFieldPicker({
-          value: typeof node.data.field === 'string' ? node.data.field : '',
-          options: fieldOptions, label: t('workflowNode.fieldGateField'), t,
-          onChange: (next) => patch('field', next),
-        })}
+        <GateFieldPicker
+          value={typeof node.data.field === 'string' ? node.data.field : ''}
+          options={fieldOptions} label={t('workflowNode.fieldGateField')} t={t}
+          onChange={(next) => patch('field', next)}
+        />
         <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateOp')}</span>
           <select aria-label={t('workflowNode.fieldGateOp')} value={node.data.op || ''}
             aria-invalid={gateOps.stale || undefined}
