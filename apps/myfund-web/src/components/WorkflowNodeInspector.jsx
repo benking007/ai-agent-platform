@@ -13,7 +13,8 @@ import {
   DEFAULT_WATCH_ACTION, DEFAULT_WATCH_COOLDOWN_SEC, DEFAULT_WATCH_INTERVAL_SEC, GATE_ON_MISS,
   MIN_WATCH_INTERVAL_SEC, WATCH_ACTIONS, fetchScriptLibrary, gateOpLabelKey,
   scriptParamSpecs, collectGateFieldOptions, fieldTypeOf, resolveGateOps, listGateFieldPickerOptions,
-  scriptLibraryGroup, sortScriptLibraryOptions,
+  scriptLibraryGroup, sortScriptLibraryOptions, preferEnglishUi, gateFieldPickerDisplay,
+  formatGateFieldOptionLabel,
 } from '../lib/workflowScheduler.js';
 import {
   formValueFromParam, interfaceParamSpecs, mergeInterfaceParams, paramValueFromForm, splitInterfaceParams,
@@ -95,7 +96,7 @@ function InterfaceParamsForm({ api, params, onChange, t }) {
   </div>;
 }
 
-function GateFieldPicker({ value, options, onChange, label, t, emptyHint }) {
+function GateFieldPicker({ value, options, onChange, label, t, language, emptyHint }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [openQuery, setOpenQuery] = useState('');
@@ -154,20 +155,28 @@ function GateFieldPicker({ value, options, onChange, label, t, emptyHint }) {
       }} />
     {open && <div className="keyword-picker-dropdown">
       <ul id={`${id}-list`} role="listbox" aria-label={label}>
-        {shown.map((item, index) => <li key={item.path} id={`${id}-option-${index}`} role="option"
-          className={item.current ? 'is-current' : undefined}
-          aria-selected={active === index}
-          aria-current={item.current ? 'true' : undefined}
-          onMouseDown={(event) => event.preventDefault()}
-          onMouseMove={() => setActive(index)} onClick={() => choose(item)}>
-          <strong>{item.label}</strong>
-          <span>{item.path}</span>
-          <small>
-            {[item.type !== 'unknown' ? item.type : '', item.unit].filter(Boolean).join(' · ')}
-            {item.fromTest ? `${item.type !== 'unknown' || item.unit ? ' · ' : ''}${t('workflowNode.gateFieldFromTest')}` : ''}
-            {item.current ? `${item.type !== 'unknown' || item.unit || item.fromTest ? ' · ' : ''}${t('workflowNode.gateFieldCurrent')}` : ''}
-          </small>
-        </li>)}
+        {shown.map((item, index) => {
+          const names = gateFieldPickerDisplay(item, language);
+          const meta = [
+            item.type !== 'unknown' ? item.type : '',
+            item.unit,
+            item.fromTest ? t('workflowNode.gateFieldFromTest') : '',
+            item.current ? t('workflowNode.gateFieldCurrent') : '',
+          ].filter(Boolean).join(' · ');
+          return <li key={item.path} id={`${id}-option-${index}`} role="option"
+            className={item.current ? 'is-current' : undefined}
+            aria-label={formatGateFieldOptionLabel(item, language, t)}
+            aria-selected={active === index}
+            aria-current={item.current ? 'true' : undefined}
+            onMouseDown={(event) => event.preventDefault()}
+            onMouseMove={() => setActive(index)} onClick={() => choose(item)}>
+            <strong>{names.primary}</strong>
+            {names.secondary || names.path
+              ? <span>{[names.secondary, names.path].filter(Boolean).join(' · ')}</span>
+              : null}
+            {meta ? <small>{meta}</small> : null}
+          </li>;
+        })}
       </ul>
       {!shown.length && <p role="status">{t('workflowNode.gateFieldCustomHint')}</p>}
     </div>}
@@ -224,7 +233,7 @@ export default function WorkflowNodeInspector({
   node, onChange, onDelete, onDuplicate, canDuplicate = true, scripts, scriptsUnavailable,
   graph, scriptFields,
 }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const id = useId();
   const data = node?.data ?? {};
   const [library, setLibrary] = useState(() => ({
@@ -253,7 +262,7 @@ export default function WorkflowNodeInspector({
         : 'workflowNode.scriptGroupOther',
   );
   const scriptSecondary = (item) => {
-    const note = item.note || item.key;
+    const note = preferEnglishUi(language) ? (item.noteEn || item.note) : (item.note || item.noteEn);
     const marks = [];
     if (item.internal) marks.push(t('workflowNode.scriptInternalMark'));
     if (item.metadataMissing) marks.push(t('workflowNode.scriptMetadataMissing'));
@@ -482,7 +491,7 @@ export default function WorkflowNodeInspector({
       {(node.type === 'gate' || node.type === 'watch') && <>
         <GateFieldPicker
           value={typeof node.data.field === 'string' ? node.data.field : ''}
-          options={fieldOptions} label={t('workflowNode.fieldGateField')} t={t}
+          options={fieldOptions} label={t('workflowNode.fieldGateField')} t={t} language={language}
           emptyHint={script?.internal
             ? t('workflowNode.gateFieldNoOptionsInternal')
             : t('workflowNode.gateFieldNoOptions')}

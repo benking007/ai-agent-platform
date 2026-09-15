@@ -143,6 +143,74 @@ export function scriptLabelOf(data, lang = 'zh') {
   return text(d.scriptLabel).trim() || text(d.scriptLabelEn).trim() || text(d.scriptKey).trim();
 }
 
+export function preferEnglishUi(language) {
+  return language === 'en';
+}
+
+function distinctText(value, other) {
+  const next = text(value).trim();
+  return next && next !== text(other).trim() ? next : '';
+}
+
+/** Primary/secondary bilingual names. Empty sides are omitted; both missing → fallback. */
+export function bilingualNames({ zh, en, fallback } = {}, language = 'zh') {
+  const zhName = text(zh).trim();
+  const enName = text(en).trim();
+  const key = text(fallback).trim();
+  const distinctZh = distinctText(zhName, enName);
+  const distinctEn = distinctText(enName, zhName);
+  if (preferEnglishUi(language)) {
+    const primary = distinctEn || enName || key || zhName;
+    const secondary = distinctZh && distinctZh !== primary
+      ? distinctZh
+      : (!distinctEn && key && key !== primary ? key : '');
+    return { primary, secondary };
+  }
+  const primary = distinctZh || zhName || key || enName;
+  const secondary = distinctEn && distinctEn !== primary
+    ? distinctEn
+    : (!distinctEn && key && key !== primary ? key : '');
+  return { primary, secondary };
+}
+
+export function scriptPickerDisplay(script, language = 'zh') {
+  return bilingualNames({
+    zh: script?.labelZh ?? script?.title,
+    en: script?.labelEn ?? script?.titleEn,
+    fallback: script?.key ?? script?.scriptKey,
+  }, language);
+}
+
+export function formatScriptOptionLabel(script, language = 'zh', t) {
+  const { primary, secondary } = scriptPickerDisplay(script, language);
+  if (!secondary) return primary;
+  return typeof t === 'function'
+    ? String(t('workflowNode.bilingualPair', { primary, secondary })).trim()
+    : `${primary} ${secondary}`;
+}
+
+export function gateFieldPickerDisplay(field, language = 'zh') {
+  const path = text(field?.path).trim();
+  const names = bilingualNames({
+    zh: field?.label,
+    en: field?.labelEn,
+    fallback: '',
+  }, language);
+  const primary = names.primary || path;
+  const secondary = names.secondary && names.secondary !== path ? names.secondary : '';
+  const pathText = path && path !== primary && path !== secondary ? path : '';
+  return { primary, secondary, path: pathText };
+}
+
+export function formatGateFieldOptionLabel(field, language = 'zh', t) {
+  const { primary, secondary, path } = gateFieldPickerDisplay(field, language);
+  const names = [primary, secondary].filter(Boolean).join(' ');
+  if (!path) return names;
+  return typeof t === 'function'
+    ? String(t('workflowNode.fieldOptionLine', { names, path }))
+    : `${names} · ${path}`;
+}
+
 const OP_I18N = Object.freeze({
   eq: 'opEq',
   ne: 'opNe',
@@ -194,7 +262,7 @@ export function scriptOutputType(raw) {
 export function normalizeScriptOutput(input) {
   if (typeof input === 'string') {
     const path = input.trim();
-    return path ? { path, type: 'unknown', label: path, unit: '', example: '' } : null;
+    return path ? { path, type: 'unknown', label: path, labelEn: '', unit: '', example: '' } : null;
   }
   if (!record(input)) return null;
   const path = text(input.path ?? input.field ?? input.key ?? input.name).trim();
@@ -203,6 +271,7 @@ export function normalizeScriptOutput(input) {
     path,
     type: scriptOutputType(input.type),
     label: text(input.label ?? input.title).trim() || path,
+    labelEn: text(input.labelEn ?? input.label_en ?? input.titleEn ?? input.title_en).trim(),
     unit: text(input.unit).trim(),
     example: input.example == null ? '' : input.example,
   };
@@ -256,7 +325,7 @@ export function isGateValueTypeConflict(value, type) {
 
 export function applyTestFieldToGateData(data, field) {
   const current = record(data) ? { ...data } : {};
-  const nextField = normalizeScriptOutput(field) || { path: '', type: 'unknown', label: '', unit: '', example: '' };
+  const nextField = normalizeScriptOutput(field) || { path: '', type: 'unknown', label: '', labelEn: '', unit: '', example: '' };
   current.field = nextField.path;
   current.op = defaultGateOpForFieldType(nextField.type);
   if (isGateValueTypeConflict(current.value, nextField.type)) {
@@ -281,6 +350,7 @@ export function mergeGateFieldOptions({ outputs = [], testFields = [] } = {}) {
       ...(existing || normalized),
       type: existing && existing.type !== 'unknown' ? existing.type : normalized.type,
       label: existing?.label || normalized.label,
+      labelEn: existing?.labelEn || normalized.labelEn,
       unit: existing?.unit || normalized.unit,
       example: existing && existing.example !== '' && existing.example != null ? existing.example : normalized.example,
       fromTest: true,
@@ -294,7 +364,7 @@ export function searchGateFieldOptions(options, query = '') {
   const terms = String(query ?? '').normalize('NFKC').toLowerCase().trim().split(/\s+/).filter(Boolean);
   if (!terms.length) return list;
   return list.filter((item) => {
-    const fields = [item?.path, item?.label, item?.type, item?.unit]
+    const fields = [item?.path, item?.label, item?.labelEn, item?.type, item?.unit]
       .filter((value) => value != null)
       .map((value) => String(value).normalize('NFKC').toLowerCase());
     return terms.every((term) => fields.some((field) => field.includes(term)));
@@ -416,13 +486,16 @@ export function normalizeScriptEntry(input) {
   const d = record(input) ? input : {};
   const key = text(d.key ?? d.scriptKey ?? d.script_key ?? d.id).trim();
   if (!key) return null;
-  const labelZh = text(d.labelZh ?? d.label_zh ?? d.nameZh ?? d.name ?? d.label).trim() || key;
-  const labelEn = text(d.labelEn ?? d.label_en ?? d.nameEn ?? d.name_en).trim() || labelZh;
+  const labelZh = text(d.title ?? d.labelZh ?? d.label_zh ?? d.nameZh ?? d.name ?? d.label).trim() || key;
+  const labelEn = text(d.titleEn ?? d.title_en ?? d.labelEn ?? d.label_en ?? d.nameEn ?? d.name_en).trim();
+  const note = text(d.note ?? d.description);
+  const noteEn = text(d.noteEn ?? d.note_en ?? d.descriptionEn ?? d.description_en);
   const paramsRaw = Array.isArray(d.params) ? d.params
-    : Array.isArray(d.paramSchema) ? d.paramSchema
-      : Array.isArray(d.param_schema) ? d.param_schema
-        : Array.isArray(d.schema) ? d.schema
-          : [];
+    : Array.isArray(d.paramsSchema) ? d.paramsSchema
+      : Array.isArray(d.paramSchema) ? d.paramSchema
+        : Array.isArray(d.param_schema) ? d.param_schema
+          : Array.isArray(d.schema) ? d.schema
+            : [];
   const params = paramsRaw.filter(record).map((spec) => {
     const name = text(spec.name ?? spec.key ?? spec.id).trim();
     if (!name) return null;
@@ -433,7 +506,7 @@ export function normalizeScriptEntry(input) {
       description: text(spec.description ?? spec.hint ?? spec.help),
     };
   }).filter(Boolean);
-  const keywords = [key, labelZh, labelEn, text(d.note)]
+  const keywords = [key, labelZh, labelEn, note, noteEn]
     .concat(Array.isArray(d.keywords) ? d.keywords : [])
     .filter((item) => typeof item === 'string' && item.trim());
   const outputsRaw = Array.isArray(d.outputs) ? d.outputs : [];
@@ -449,7 +522,8 @@ export function normalizeScriptEntry(input) {
     metadataMissing: d.metadataMissing === true || d.metadata_missing === true,
     internal: d.internal === true,
     timeoutSec: optionalPositiveInt(d.timeoutSec ?? d.timeout_sec),
-    note: text(d.note ?? d.description),
+    note,
+    noteEn,
   };
 }
 

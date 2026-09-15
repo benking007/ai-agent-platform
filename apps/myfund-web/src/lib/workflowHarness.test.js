@@ -352,6 +352,39 @@ test('gate field picker lists script outputs and keeps a stale operator', () => 
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateOpStale')));
 });
 
+test('gate field picker option text includes bilingual names and path', () => {
+  const scripts = [{
+    key: 'market_quote', labelZh: '实时行情', labelEn: 'Market quote',
+    params: [],
+    outputs: [
+      { path: 'last', type: 'number', label: '最新价', labelEn: 'Last price', unit: '元' },
+      { path: 'close', type: 'number', label: '收盘价' },
+    ],
+    metadataMissing: false,
+  }];
+  for (const language of ['zh', 'en']) {
+    const node = {
+      ...workflow.createNode('watch'),
+      data: { ...workflow.createNode('watch').data, scriptKey: 'market_quote', field: 'last' },
+    };
+    const render = component('WorkflowNodeInspector', language);
+    const props = { node, scripts, scriptFields: {} };
+    labelOf(render(props), 'workflowNode.fieldGateField', language).props.onFocus?.();
+    const tree = render(props);
+    const last = find(tree, (element) => element.props?.role === 'option'
+      && String(element.props?.['aria-label'] || '').includes('Last price'));
+    assert.ok(last, language);
+    assert.equal(
+      last.props['aria-label'],
+      language === 'zh' ? '最新价 Last price · last' : 'Last price 最新价 · last',
+    );
+    const close = find(tree, (element) => element.props?.role === 'option'
+      && String(element.props?.['aria-label'] || '').includes('close'));
+    assert.ok(close, language);
+    assert.equal(close.props['aria-label'], '收盘价 · close');
+  }
+});
+
 test('script picker marks metadataMissing without dropping the option', () => {
   const scripts = [{
     key: 'legacy', labelZh: '旧脚本', labelEn: 'Legacy',
@@ -413,6 +446,28 @@ test('selecting an internal script shows the task-package hint and empty-field r
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.scriptInternalHint')));
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateFieldNoOptionsInternal')));
   assert.match(html(tree), /该脚本需任务包上下文/);
+});
+
+test('keyword picker option text follows language for bilingual script names', () => {
+  const items = [
+    { key: 'market_quote', labelZh: '实时行情', labelEn: 'Market quote', keywords: ['quote'] },
+    { key: 'gold_spot', labelZh: '现货金', labelEn: '', keywords: ['gold'] },
+  ];
+  for (const language of ['zh', 'en']) {
+    const render = component('KeywordPicker', language);
+    const props = { items, label: '脚本' };
+    find(render(props), (element) => element.props?.role === 'combobox').props.onFocus();
+    const tree = render(props);
+    const quote = find(tree, (element) => element.props?.role === 'option'
+      && String(element.props?.['aria-label'] || '').includes('market_quote') === false
+      && String(element.props?.['aria-label'] || '').includes(language === 'en' ? 'Market quote' : '实时行情'));
+    assert.ok(quote, language);
+    assert.equal(quote.props['aria-label'], language === 'zh' ? '实时行情 Market quote' : 'Market quote 实时行情');
+    const gold = find(tree, (element) => element.props?.role === 'option'
+      && String(element.props?.['aria-label'] || '').includes('现货金'));
+    assert.ok(gold, language);
+    assert.equal(gold.props['aria-label'], language === 'zh' ? '现货金 gold_spot' : 'gold_spot 现货金');
+  }
 });
 
 test('keyword picker renders group headers and internal warning class', () => {

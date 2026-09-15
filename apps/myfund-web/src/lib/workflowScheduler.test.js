@@ -46,6 +46,10 @@ import {
   listGateFieldPickerOptions,
   pinCurrentGateFieldOption,
   searchGateFieldOptions,
+  formatScriptOptionLabel,
+  formatGateFieldOptionLabel,
+  scriptPickerDisplay,
+  gateFieldPickerDisplay,
 } from './workflowScheduler.js';
 
 test('data_script / gate / watch normalize to frozen fields and safe defaults', () => {
@@ -134,7 +138,7 @@ test('script library and signals tolerate missing / alternate payloads', () => {
   }])[0];
   assert.equal(documented.metadataMissing, true);
   assert.deepEqual(documented.outputs, [
-    { path: 'close', type: 'number', label: '收盘价', unit: 'USD', example: 2650 },
+    { path: 'close', type: 'number', label: '收盘价', labelEn: '', unit: 'USD', example: 2650 },
   ]);
   assert.equal(normalizeScriptLibrary([{ key: 'compute_event', internal: true }])[0].internal, true);
   assert.deepEqual(normalizeSignals({ hits: [{ created_at: '2026-09-15', node_id: 'g1', reason: 'hit', count: 3 }] }), [
@@ -225,6 +229,7 @@ test('scheduler i18n keys stay paired in zh/en', () => {
     'workflowNode.scriptGroupInternal', 'workflowNode.scriptInternalMark',
     'workflowNode.scriptInternalHint', 'workflowNode.gateFieldNoOptionsInternal',
     'workflowNode.watchTestUseField', 'workflowNode.watchTestFields',
+    'workflowNode.bilingualPair', 'workflowNode.fieldOptionLine',
     'workflowRun.missingScript', 'workflowRun.invalidWatchInterval', 'workflowRun.noHit',
     'automations.noHitRuns', 'automations.signalsTitle', 'automations.watchTest',
     'common.expand', 'common.collapse',
@@ -346,6 +351,57 @@ test('applyTestFieldToGateData fills path, default op, and keeps compatible valu
   assert.equal(isGateValueTypeConflict('abc', 'number'), true);
   assert.equal(isGateValueTypeConflict('3.5', 'number'), false);
   assert.equal(isGateValueTypeConflict('', 'number'), false);
+});
+
+test('script option labels flip primary/secondary by language and fall back without throwing', () => {
+  const t = (language) => (key, values) => translate(key, values, language);
+  const quote = normalizeScriptLibrary([{
+    scriptKey: 'market_quote',
+    title: '实时行情',
+    titleEn: 'Market quote',
+    description: '拉取行情',
+    descriptionEn: 'Fetch quotes',
+    outputs: [{ path: 'last', type: 'number', label: '最新价', labelEn: 'Last price', unit: '元' }],
+  }])[0];
+  assert.equal(quote.labelZh, '实时行情');
+  assert.equal(quote.labelEn, 'Market quote');
+  assert.equal(quote.note, '拉取行情');
+  assert.equal(quote.noteEn, 'Fetch quotes');
+  assert.equal(formatScriptOptionLabel(quote, 'zh', t('zh')), '实时行情 Market quote');
+  assert.equal(formatScriptOptionLabel(quote, 'en', t('en')), 'Market quote 实时行情');
+  assert.deepEqual(scriptPickerDisplay(quote, 'zh'), { primary: '实时行情', secondary: 'Market quote' });
+  assert.deepEqual(scriptPickerDisplay(quote, 'en'), { primary: 'Market quote', secondary: '实时行情' });
+
+  const gold = normalizeScriptLibrary([{ scriptKey: 'gold_spot', title: '现货金' }])[0];
+  assert.equal(gold.labelEn, '');
+  assert.equal(formatScriptOptionLabel(gold, 'zh', t('zh')), '现货金 gold_spot');
+  assert.equal(formatScriptOptionLabel(gold, 'en', t('en')), 'gold_spot 现货金');
+
+  const keyOnly = normalizeScriptLibrary([{ scriptKey: 'plain_script' }])[0];
+  assert.equal(formatScriptOptionLabel(keyOnly, 'zh'), 'plain_script');
+  assert.equal(formatScriptOptionLabel(keyOnly, 'en'), 'plain_script');
+});
+
+test('field option labels include bilingual names and path; missing labelEn does not throw', () => {
+  const t = (language) => (key, values) => translate(key, values, language);
+  const last = {
+    path: 'last', type: 'number', label: '最新价', labelEn: 'Last price', unit: '元',
+  };
+  assert.equal(formatGateFieldOptionLabel(last, 'zh', t('zh')), '最新价 Last price · last');
+  assert.equal(formatGateFieldOptionLabel(last, 'en', t('en')), 'Last price 最新价 · last');
+  assert.deepEqual(gateFieldPickerDisplay(last, 'zh'), {
+    primary: '最新价', secondary: 'Last price', path: 'last',
+  });
+  assert.deepEqual(gateFieldPickerDisplay(last, 'en'), {
+    primary: 'Last price', secondary: '最新价', path: 'last',
+  });
+
+  const close = { path: 'close', type: 'number', label: '收盘价' };
+  assert.doesNotThrow(() => formatGateFieldOptionLabel(close, 'en', t('en')));
+  assert.equal(formatGateFieldOptionLabel(close, 'zh', t('zh')), '收盘价 · close');
+  assert.equal(formatGateFieldOptionLabel(close, 'en', t('en')), '收盘价 · close');
+  assert.equal(formatGateFieldOptionLabel({ path: 'flag' }, 'zh'), 'flag');
+  assert.deepEqual(searchGateFieldOptions([last], 'last price').map((item) => item.path), ['last']);
 });
 
 test('collectGateFieldOptions uses the selected script and merges test fields', () => {
