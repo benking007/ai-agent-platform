@@ -12,7 +12,7 @@ import {
 } from '../lib/time.js';
 import { languageOptions, useTranslation } from '../lib/i18n.js';
 import { buildProfilePatch } from '../lib/profilePayload.js';
-import { RECHARGE_TIERS, openRechargeCheckout } from '../lib/rechargeCheckout.js';
+import RechargeCheckoutModal from '../components/RechargeCheckoutModal.jsx';
 import '../styles/account.css';
 
 const AVATAR_COLORS = ['#111111', '#5B5BD6', '#0C7C86', '#B45309', '#B42318', '#8B5CF6', '#047857', '#DB2777'];
@@ -522,24 +522,7 @@ function PointsSection({ language, t, username }) {
       </section>
 
       {rechargeOpen && (
-        <div className="modal-overlay" onClick={() => setRechargeOpen(false)}>
-          <div className="modal-card account-recharge-modal" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
-            <div className="modal-header"><h2 className="modal-title">{t('account.rechargeTitle')}</h2><button type="button" className="modal-close" onClick={() => setRechargeOpen(false)} aria-label={t('common.close')}>×</button></div>
-            <p className="modal-desc">{t('account.rechargeDescription')}</p>
-            <div className="account-recharge-tiers">
-              {RECHARGE_TIERS.map((money) => (
-                <button
-                  key={money}
-                  type="button"
-                  className="btn-secondary account-recharge-tier"
-                  onClick={() => openRechargeCheckout(username, money)}
-                >
-                  {t('account.rechargeTier', { amount: money })}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
+        <RechargeCheckoutModal username={username} t={t} onClose={() => setRechargeOpen(false)} />
       )}
     </div>
   );
