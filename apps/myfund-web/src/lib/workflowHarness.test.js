@@ -404,7 +404,8 @@ test('scheduler inspectors expose frozen fields and empty script library', () =>
     node: { ...workflow.createNode('gate'), data: { field: '', op: '', value: '', onMiss: 'silent' } },
     onChange: (next) => { updated = next; },
   });
-  assert.match(html(tree), /aria-label="字段路径"/);
+  assert.match(html(tree), new RegExp(`aria-label="${translate('workflowNode.fieldGateField')}"`));
+  assert.equal(translate('workflowNode.fieldGateField'), '监测指标');
   labelOf(tree, 'workflowNode.fieldGateField').props.onChange({ target: { value: 'close' } });
   assert.equal(updated.data.field, 'close');
   assert.equal(updated.data.onMiss, 'silent');
@@ -440,6 +441,8 @@ test('gate field picker lists script outputs and keeps a stale operator', () => 
   let tree = render(props);
   const fieldInput = labelOf(tree, 'workflowNode.fieldGateField');
   assert.equal(fieldInput.props.role, 'combobox');
+  assert.equal(fieldInput.props.placeholder, translate('workflowNode.gateFieldSearchPlaceholder'));
+  assert.equal(fieldInput.props.placeholder, '搜索或输入监测指标');
   assert.match(html(tree), /role="combobox"/);
   fieldInput.props.onFocus?.();
   tree = render(props);
@@ -830,6 +833,9 @@ test('sentinel panel lists this-run fields and apply writes the selected gate', 
   await testButton.props.onClick();
   tree = render(props);
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.watchTestFields')));
+  assert.ok(elements(tree).some((element) => element.type === 'th'
+    && element.props?.children === translate('workflowNode.watchTestFieldPath')));
+  assert.ok(elements(tree).some((element) => element.type === 'th' && element.props?.children === '监测指标'));
   const useButton = find(tree, (element) => element.type === 'button'
     && element.props.children === translate('workflowNode.watchTestUseField'));
   useButton.props.onClick();
@@ -951,6 +957,27 @@ test('field picker groups by role, badges base/state, and hides meta', () => {
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleBadgeBase')));
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleBadgeState')));
   assert.equal(elements(tree).some((element) => String(element.props?.children || '').includes('as_of')), false);
+});
+
+test('gate field copy uses monitoring metric not field path', () => {
+  assert.equal(translate('workflowNode.fieldGateField', {}, 'zh'), '监测指标');
+  assert.equal(translate('workflowNode.gateFieldSearchPlaceholder', {}, 'zh'), '搜索或输入监测指标');
+  assert.equal(translate('workflowNode.watchTestFieldPath', {}, 'zh'), '监测指标');
+  assert.equal(translate('workflowNode.fieldGateField', {}, 'en'), 'Monitoring metric');
+  assert.equal(translate('workflowNode.gateFieldSearchPlaceholder', {}, 'en'), 'Search or type a monitoring metric');
+  assert.equal(translate('workflowNode.watchTestFieldPath', {}, 'en'), 'Monitoring metric');
+  assert.equal(dictionaries.zh['workflowNode.fieldGateField'], '监测指标');
+  assert.equal(dictionaries.en['workflowNode.fieldGateField'], 'Monitoring metric');
+  for (const language of ['zh', 'en']) {
+    const values = [
+      dictionaries[language]['workflowNode.fieldGateField'],
+      dictionaries[language]['workflowNode.gateFieldSearchPlaceholder'],
+      dictionaries[language]['workflowNode.watchTestFieldPath'],
+    ].join(' ');
+    assert.equal(values.includes('字段路径'), false);
+    assert.match(values, language === 'zh' ? /监测指标/ : /[Mm]onitoring metric/);
+    assert.equal(/field path/i.test(values), false);
+  }
 });
 
 test('watch hit action label is 执行工作流', () => {
