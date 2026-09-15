@@ -1,4 +1,7 @@
 {
+  "title": "阈值条件判定",
+  "titleEn": "Threshold conditions",
   "description": "需任务包快照及 --date/--param 协议，不兼容哨兵 --params 调用，不建议作为画布脚本。",
+  "descriptionEn": "Evaluate thresholds using task-package snapshots and the --date/--param protocol, which is incompatible with sentinel --params calls; not recommended as a canvas script.",
   "internal": true
 }

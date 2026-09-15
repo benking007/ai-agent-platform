@@ -1,4 +1,7 @@
 {
+  "title": "持仓风险敞口",
+  "titleEn": "Portfolio exposure",
   "description": "需任务包基金持仓及行情快照计算暴露，不建议作为画布脚本。",
+  "descriptionEn": "Calculate portfolio exposure from task-package fund holdings and quote snapshots; not recommended as a canvas script.",
   "internal": true
 }

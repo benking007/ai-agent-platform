@@ -1,5 +1,8 @@
 {
+  "title": "日线行情",
+  "titleEn": "Daily price history",
   "description": "查询单标的日K线；kline 为记录数组，不展开数组下标。",
+  "descriptionEn": "Fetch daily candlestick records for one security as a kline array without exposing array indices.",
   "paramsSchema": {
     "type": "object",
     "properties": {
@@ -33,28 +36,32 @@
       "type": "string",
       "label": "证券代码",
       "unit": "",
-      "example": ""
+      "example": "",
+      "labelEn": "Symbol"
     },
     {
       "path": "market",
       "type": "string",
       "label": "市场",
       "unit": "",
-      "example": ""
+      "example": "",
+      "labelEn": "Market"
     },
     {
       "path": "kline",
       "type": "object",
       "label": "日K线记录",
       "unit": "",
-      "example": ""
+      "example": "",
+      "labelEn": "Daily candlestick records"
     },
     {
       "path": "count",
       "type": "number",
       "label": "记录数",
       "unit": "条",
-      "example": ""
+      "example": "",
+      "labelEn": "Record count"
     }
   ]
 }

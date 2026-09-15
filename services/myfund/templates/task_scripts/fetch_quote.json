@@ -1,5 +1,8 @@
 {
+  "title": "证券行情",
+  "titleEn": "Security quote",
   "description": "查询单标的实时行情；pct 为 change_percent 的兼容别名。",
+  "descriptionEn": "Fetch a live quote for one security, with pct retained as a compatibility alias for change_percent.",
   "paramsSchema": {
     "type": "object",
     "properties": {
@@ -27,63 +30,72 @@
       "type": "string",
       "label": "证券代码",
       "unit": "",
-      "example": "sh600519"
+      "example": "sh600519",
+      "labelEn": "Symbol"
     },
     {
       "path": "name",
       "type": "string",
       "label": "证券名称",
       "unit": "",
-      "example": "贵州茅台"
+      "example": "贵州茅台",
+      "labelEn": "Security name"
     },
     {
       "path": "last",
       "type": "number",
       "label": "最新价",
       "unit": "报价币种（A股：元）",
-      "example": "1273.2"
+      "example": "1273.2",
+      "labelEn": "Last price"
     },
     {
       "path": "prev_close",
       "type": "number",
       "label": "昨收价",
       "unit": "报价币种（A股：元）",
-      "example": "1277.96"
+      "example": "1277.96",
+      "labelEn": "Previous close"
     },
     {
       "path": "change",
       "type": "number",
       "label": "涨跌额",
       "unit": "报价币种（A股：元）",
-      "example": "-4.76"
+      "example": "-4.76",
+      "labelEn": "Price change"
     },
     {
       "path": "change_percent",
       "type": "number",
       "label": "涨跌幅",
       "unit": "%",
-      "example": "-0.37"
+      "example": "-0.37",
+      "labelEn": "Change %"
     },
     {
       "path": "time",
       "type": "string",
       "label": "行情时间",
       "unit": "",
-      "example": "2026-09-15T14:30:04+08:00"
+      "example": "2026-09-15T14:30:04+08:00",
+      "labelEn": "Quote time"
     },
     {
       "path": "source",
       "type": "string",
       "label": "数据来源",
       "unit": "",
-      "example": "qt.gtimg.cn"
+      "example": "qt.gtimg.cn",
+      "labelEn": "Data source"
     },
     {
       "path": "pct",
       "type": "number",
       "label": "涨跌幅（兼容字段）",
       "unit": "%",
-      "example": "-0.37"
+      "example": "-0.37",
+      "labelEn": "Change % (compatibility alias)"
     }
   ]
 }

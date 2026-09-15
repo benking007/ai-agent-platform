@@ -1,4 +1,7 @@
 {
+  "title": "自选基金列表",
+  "titleEn": "Fund watchlist",
   "description": "需用户自选数据库及应用配置上下文，当前哨兵沙箱不传数据库凭据，不建议作为画布脚本。",
+  "descriptionEn": "Fetch a user fund watchlist using the database and application configuration, with database credentials unavailable in the current sentinel sandbox; not recommended as a canvas script.",
   "internal": true
 }

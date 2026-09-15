@@ -1,4 +1,7 @@
 {
+  "title": "事件条件判定",
+  "titleEn": "Event conditions",
   "description": "需任务包行情或资讯快照判定事件；无快照时仅能判定时间窗，不建议作为画布脚本。",
+  "descriptionEn": "Evaluate events using task-package quote or news snapshots, with only time-window checks available without snapshots; not recommended as a canvas script.",
   "internal": true
 }

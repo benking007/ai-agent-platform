@@ -1,4 +1,7 @@
 {
+  "title": "基金档案查询",
+  "titleEn": "Fund profiles",
   "description": "支持显式基金代码，但依赖应用基金档案模块，当前哨兵沙箱无法加载所需应用配置，不建议作为画布脚本。",
+  "descriptionEn": "Fetch fund profiles for explicit fund codes via the application fund profile module, whose required configuration cannot load in the current sentinel sandbox; not recommended as a canvas script.",
   "internal": true
 }

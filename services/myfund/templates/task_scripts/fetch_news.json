@@ -1,5 +1,8 @@
 {
+  "title": "财经资讯",
+  "titleEn": "Financial news",
   "description": "查询东方财富7×24财经资讯。",
+  "descriptionEn": "Fetch round-the-clock financial news from Eastmoney.",
   "paramsSchema": {
     "type": "object",
     "properties": {
@@ -23,21 +26,24 @@
       "type": "number",
       "label": "资讯条数",
       "unit": "条",
-      "example": ""
+      "example": "",
+      "labelEn": "News count"
     },
     {
       "path": "records",
       "type": "object",
       "label": "资讯记录",
       "unit": "",
-      "example": ""
+      "example": "",
+      "labelEn": "News items"
     },
     {
       "path": "source",
       "type": "string",
       "label": "数据来源",
       "unit": "",
-      "example": ""
+      "example": "",
+      "labelEn": "Data source"
     }
   ]
 }

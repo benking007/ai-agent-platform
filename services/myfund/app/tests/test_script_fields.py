@@ -245,7 +245,10 @@ class FieldIntegrationTests(unittest.TestCase):
             set(quote),
             {
                 "scriptKey",
+                "title",
+                "titleEn",
                 "description",
+                "descriptionEn",
                 "paramsSchema",
                 "source",
                 "outputs",
@@ -257,11 +260,27 @@ class FieldIntegrationTests(unittest.TestCase):
         self.assertFalse(quote["internal"])
         self.assertEqual(quote["outputs"][2]["type"], "number")
         self.assertEqual([f["path"] for f in quote["outputs"]][-2:], ["a", "z"])
+        declared = json.loads(
+            (
+                config.SERVICE_DIR / "templates/task_scripts/market_quote.json"
+            ).read_text()
+        )["outputs"]
+        self.assertEqual(quote["outputs"][:-2], declared)
+        self.assertEqual(
+            quote["outputs"][-2:],
+            [
+                {"path": "a", "type": "number", "example": "2", "labelEn": ""},
+                {"path": "z", "type": "number", "example": "1", "labelEn": ""},
+            ],
+        )
         self.assertTrue(items["metadata_free"]["metadataMissing"])
         self.assertEqual(items["metadata_free"]["outputs"][0]["type"], "bool")
         self.assertFalse(items["schema_only"]["metadataMissing"])
         self.assertEqual(items["schema_only"]["outputs"], [])
         self.assertFalse(items["outputs_only"]["metadataMissing"])
+        self.assertEqual(items["outputs_only"]["outputs"][0]["labelEn"], "")
+        for field in ("title", "titleEn", "descriptionEn"):
+            self.assertEqual(items["metadata_free"][field], "")
 
     def create_task(self):
         response = self.client.post(

@@ -1,5 +1,8 @@
 {
+  "title": "产业快照",
+  "titleEn": "Industry snapshot",
   "description": "查询单标的行情、全球资讯及可用财务指标；财务指标取数失败时省略 fundamentals。",
+  "descriptionEn": "Fetch a security quote, global news and available financial indicators, omitting fundamentals if financial data retrieval fails.",
   "internal": false,
   "paramsSchema": {
     "type": "object",
@@ -28,189 +31,216 @@
       "type": "string",
       "example": "600519.SH",
       "label": "证券代码",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Symbol"
     },
     {
       "path": "market",
       "type": "string",
       "example": "A",
       "label": "市场",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Market"
     },
     {
       "path": "quote",
       "type": "object",
       "example": "{\"symbol\": \"sh600519\", \"name\": \"贵州茅台\", \"last\": 1272.75, \"prev_close\": 1277.96, \"change\": -5.21, \"change_percent\": -0.41, \"time\": \"2026-09-15T15:06:49+08:00\", \"source\": \"qt.gtimg.cn\"}",
       "label": "行情快照",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Quote snapshot"
     },
     {
       "path": "quote.symbol",
       "type": "string",
       "example": "sh600519",
       "label": "行情快照 · 证券代码",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Quote snapshot · Symbol"
     },
     {
       "path": "quote.name",
       "type": "string",
       "example": "贵州茅台",
       "label": "行情快照 · 证券名称",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Quote snapshot · Security name"
     },
     {
       "path": "quote.last",
       "type": "number",
       "example": "1272.75",
       "label": "行情快照 · 最新价",
-      "unit": "报价币种（A股：元）"
+      "unit": "报价币种（A股：元）",
+      "labelEn": "Quote snapshot · Last price"
     },
     {
       "path": "quote.prev_close",
       "type": "number",
       "example": "1277.96",
       "label": "行情快照 · 昨收价",
-      "unit": "报价币种（A股：元）"
+      "unit": "报价币种（A股：元）",
+      "labelEn": "Quote snapshot · Previous close"
     },
     {
       "path": "quote.change",
       "type": "number",
       "example": "-5.21",
       "label": "行情快照 · 涨跌额",
-      "unit": "报价币种（A股：元）"
+      "unit": "报价币种（A股：元）",
+      "labelEn": "Quote snapshot · Price change"
     },
     {
       "path": "quote.change_percent",
       "type": "number",
       "example": "-0.41",
       "label": "行情快照 · 涨跌幅",
-      "unit": "%"
+      "unit": "%",
+      "labelEn": "Quote snapshot · Change %"
     },
     {
       "path": "quote.time",
       "type": "string",
       "example": "2026-09-15T15:06:49+08:00",
       "label": "行情快照 · 行情时间",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Quote snapshot · Quote time"
     },
     {
       "path": "quote.source",
       "type": "string",
       "example": "qt.gtimg.cn",
       "label": "行情快照 · 数据来源",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Quote snapshot · Data source"
     },
     {
       "path": "last",
       "type": "number",
       "example": "1272.75",
       "label": "最新价",
-      "unit": "报价币种（A股：元）"
+      "unit": "报价币种（A股：元）",
+      "labelEn": "Last price"
     },
     {
       "path": "change_percent",
       "type": "number",
       "example": "-0.41",
       "label": "涨跌幅",
-      "unit": "%"
+      "unit": "%",
+      "labelEn": "Change %"
     },
     {
       "path": "news",
       "type": "object",
       "example": "{\"count\": 10, \"records\": [{\"title\": \"一箭十星 朱雀二号改进型遥七运载火箭发射成功\", \"summary\": \"【一箭十星 朱雀二号改进型遥七运载火箭发射成功】9月15日14时26分，朱雀二号改进型遥七运载火箭在东风商业航天创新试验区发射升空，将搭载的千帆极轨19组共10颗卫星顺利送入预定轨道，飞行试验任务取得圆满成功。\", \"time\": \"2026-09-1",
       "label": "资讯",
-      "unit": ""
+      "unit": "",
+      "labelEn": "News items"
     },
     {
       "path": "news.count",
       "type": "number",
       "example": "10",
       "label": "资讯 · 资讯条数",
-      "unit": "条"
+      "unit": "条",
+      "labelEn": "News items · News count"
     },
     {
       "path": "news.records",
       "type": "object",
       "example": "[{\"title\": \"一箭十星 朱雀二号改进型遥七运载火箭发射成功\", \"summary\": \"【一箭十星 朱雀二号改进型遥七运载火箭发射成功】9月15日14时26分，朱雀二号改进型遥七运载火箭在东风商业航天创新试验区发射升空，将搭载的千帆极轨19组共10颗卫星顺利送入预定轨道，飞行试验任务取得圆满成功。\", \"time\": \"2026-09-15 15:05:52\"}, {\"title\": \"",
       "label": "资讯 · 资讯列表",
-      "unit": ""
+      "unit": "",
+      "labelEn": "News items · News items"
     },
     {
       "path": "news.source",
       "type": "string",
       "example": "aspd.news.global",
       "label": "资讯 · 数据来源",
-      "unit": ""
+      "unit": "",
+      "labelEn": "News items · Data source"
     },
     {
       "path": "fundamentals",
       "type": "object",
       "example": "{\"symbol\": \"600519.SH\", \"end_date\": \"2026-06-30\", \"roe\": 17.9543, \"roa\": 19.9688, \"gross_margin\": 89.5552, \"net_margin\": 50.7516, \"debt_to_assets\": 15.1931, \"source\": \"/api/v1/tushare/fina/indicator\",",
       "label": "财务指标",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Financial indicators"
     },
     {
       "path": "fundamentals.symbol",
       "type": "string",
       "example": "600519.SH",
       "label": "财务指标 · 证券代码",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Financial indicators · Symbol"
     },
     {
       "path": "fundamentals.end_date",
       "type": "string",
       "example": "2026-06-30",
       "label": "财务指标 · 报告期",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Financial indicators · Reporting period"
     },
     {
       "path": "fundamentals.roe",
       "type": "number",
       "example": "17.9543",
       "label": "财务指标 · 净资产收益率",
-      "unit": "%"
+      "unit": "%",
+      "labelEn": "Financial indicators · Return on equity (ROE)"
     },
     {
       "path": "fundamentals.roa",
       "type": "number",
       "example": "19.9688",
       "label": "财务指标 · 总资产收益率",
-      "unit": "%"
+      "unit": "%",
+      "labelEn": "Financial indicators · Return on assets (ROA)"
     },
     {
       "path": "fundamentals.gross_margin",
       "type": "number",
       "example": "89.5552",
       "label": "财务指标 · 毛利率",
-      "unit": "%"
+      "unit": "%",
+      "labelEn": "Financial indicators · Gross margin"
     },
     {
       "path": "fundamentals.net_margin",
       "type": "number",
       "example": "50.7516",
       "label": "财务指标 · 净利率",
-      "unit": "%"
+      "unit": "%",
+      "labelEn": "Financial indicators · Net margin"
     },
     {
       "path": "fundamentals.debt_to_assets",
       "type": "number",
       "example": "15.1931",
       "label": "财务指标 · 资产负债率",
-      "unit": "%"
+      "unit": "%",
+      "labelEn": "Financial indicators · Debt-to-assets ratio"
     },
     {
       "path": "fundamentals.source",
       "type": "string",
       "example": "/api/v1/tushare/fina/indicator",
       "label": "财务指标 · 数据来源",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Financial indicators · Data source"
     },
     {
       "path": "fundamentals.raw",
       "type": "object",
       "example": "{\"ts_code\": \"600519.SH\", \"end_date\": \"20260630\", \"ann_date\": \"20260815\", \"eps\": 35.57, \"dt_eps\": 35.57, \"basic_eps_yoy\": -1.686, \"bps\": 200.9898, \"ocfps\": 56.5489, \"cfps\": 46.7053, \"gross_margin\": 812",
       "label": "财务指标 · 财务原始记录",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Financial indicators · Raw financial records"
     }
   ]
 }

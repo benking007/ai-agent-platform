@@ -19,7 +19,6 @@ from app.automation import router
 from app.db import init_db
 from app.script_fields import cache_fields, discover_fields
 from app.scripts_runner import run_script
-from app.workflow_sentinels import script_library
 
 ROOT = config.SERVICE_DIR
 TEMPLATES = ROOT / "templates/task_scripts"
@@ -40,6 +39,13 @@ INTERNAL = {
     "render_report",
 }
 PUBLIC = {"fetch_industry", "fetch_multi"}
+AVAILABLE = PUBLIC | {
+    "market_quote",
+    "fetch_quote",
+    "fetch_kline",
+    "fetch_moneyflow",
+    "fetch_news",
+}
 
 
 class ScriptLibraryMetadataTests(unittest.TestCase):
@@ -52,6 +58,40 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
         app.include_router(router)
         app.dependency_overrides[get_current_user] = lambda: {"id": 1}
         cls.client = TestClient(app)
+        cls.addClassCleanup(cls.client.close)
+
+    def test_all_nineteen_scripts_have_bilingual_names_and_descriptions(self):
+        paths = {
+            path.stem: path
+            for path in TEMPLATES.glob("*.json")
+            if not path.name.endswith(".task.json")
+        }
+        self.assertEqual(set(paths), INTERNAL | AVAILABLE)
+        self.assertEqual(len(paths), 19)
+        for key, path in paths.items():
+            with self.subTest(script=key):
+                metadata = json.loads(path.read_text())
+                for field in ("title", "titleEn", "description", "descriptionEn"):
+                    self.assertIsInstance(metadata[field], str)
+                    self.assertTrue(metadata[field].strip())
+                self.assertRegex(metadata["title"], r"^[\u4e00-\u9fff]{4,8}$")
+                for field in ("titleEn", "descriptionEn"):
+                    self.assertRegex(metadata[field], r"^[A-Z]")
+                    self.assertNotRegex(metadata[field], r"[\u4e00-\u9fff]")
+                self.assertIs(metadata.get("internal", False), key in INTERNAL)
+
+    def test_all_available_outputs_have_bilingual_labels(self):
+        total = 0
+        for key in AVAILABLE:
+            with self.subTest(script=key):
+                metadata = json.loads((TEMPLATES / f"{key}.json").read_text())
+                self.assertTrue(metadata["outputs"])
+                for field in metadata["outputs"]:
+                    self.assertTrue(field["label"].strip())
+                    self.assertTrue(field["labelEn"].strip(), field["path"])
+                    self.assertNotRegex(field["labelEn"], r"[\u4e00-\u9fff]")
+                total += len(metadata["outputs"])
+        self.assertEqual(total, 80)
 
     def test_all_fourteen_scripts_have_explicit_eligibility(self):
         self.assertEqual(set(RECORDS), INTERNAL | PUBLIC)
@@ -80,7 +120,8 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                 self.assertEqual(len(fields), len(actual))
                 for field in fields:
                     self.assertEqual(
-                        set(field), {"path", "type", "label", "unit", "example"}
+                        set(field),
+                        {"path", "type", "label", "labelEn", "unit", "example"},
                     )
                     self.assertIn(field["type"], {"number", "string", "bool", "object"})
                     self.assertEqual(field["type"], actual[field["path"]]["type"])
@@ -93,19 +134,24 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
         multi = json.loads((TEMPLATES / "fetch_multi.json").read_text())
         self.assertEqual(multi["paramsSchema"]["required"], ["symbols"])
 
-    def test_endpoint_preserves_all_entries_and_adds_boolean_internal(self):
+    def test_endpoint_adds_bilingual_fields_and_preserves_existing_contract(self):
         response = self.client.get("/api/automations/script-library")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(set(response.json()), {"scripts"})
-        items = {item["scriptKey"]: item for item in response.json()["scripts"]}
-        self.assertTrue((INTERNAL | PUBLIC).issubset(items))
+        scripts = response.json()["scripts"]
+        items = {item["scriptKey"]: item for item in scripts}
+        self.assertEqual([item["scriptKey"] for item in scripts], sorted(items))
+        self.assertTrue((INTERNAL | AVAILABLE).issubset(items))
         for key, item in items.items():
             with self.subTest(script=key):
                 self.assertEqual(
                     set(item),
                     {
                         "scriptKey",
+                        "title",
+                        "titleEn",
                         "description",
+                        "descriptionEn",
                         "paramsSchema",
                         "outputs",
                         "metadataMissing",
@@ -114,7 +160,16 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                     },
                 )
                 self.assertIsInstance(item["internal"], bool)
-                if key in INTERNAL | PUBLIC:
+                if key in INTERNAL | AVAILABLE:
+                    metadata = json.loads((TEMPLATES / f"{key}.json").read_text())
+                    for field in ("title", "titleEn", "description", "descriptionEn"):
+                        self.assertEqual(item[field], metadata[field])
+                    self.assertEqual(
+                        item["paramsSchema"],
+                        metadata.get("paramsSchema", {"type": "object"}),
+                    )
+                    declared = metadata.get("outputs", [])
+                    self.assertEqual(item["outputs"][: len(declared)], declared)
                     self.assertIs(item["internal"], key in INTERNAL)
                     self.assertIs(item["metadataMissing"], key in INTERNAL)
                     self.assertEqual(item["source"], "template")
@@ -129,11 +184,20 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                 "absent": None,
                 "internal_only": {"internal": True},
                 "documented_internal": {
+                    "title": "模板脚本",
+                    "titleEn": "Template script",
+                    "descriptionEn": "Template description.",
                     "internal": True,
                     "paramsSchema": {"type": "object"},
                     "outputs": [{"path": "last", "type": "number"}],
                 },
                 "string_flag": {"internal": "false"},
+                "null_translations": {
+                    "title": None,
+                    "titleEn": None,
+                    "descriptionEn": None,
+                    "outputs": [{"path": "value", "labelEn": None}],
+                },
             }
             for key, value in metadata.items():
                 (templates / f"{key}.py").write_text("pass\n")
@@ -148,12 +212,33 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                     {
                         "internal": False,
                         "description": "本地脚本",
+                        "title": "本地脚本",
+                        "titleEn": "Local script",
+                        "descriptionEn": "Local library description.",
                         "paramsSchema": {"type": "object"},
+                        "outputs": [
+                            {
+                                "path": "last",
+                                "type": "number",
+                                "label": "最新价",
+                                "labelEn": "Last price",
+                            }
+                        ],
                     }
                 )
             )
             with patch.object(config, "SERVICE_DIR", root):
-                items = {item["scriptKey"]: item for item in script_library()}
+                response = self.client.get("/api/automations/script-library")
+                self.assertEqual(response.status_code, 200)
+                items = {item["scriptKey"]: item for item in response.json()["scripts"]}
+            for key in ("absent", "internal_only", "null_translations"):
+                for field in ("title", "titleEn", "descriptionEn"):
+                    self.assertEqual(items[key][field], "")
+            self.assertEqual(items["internal_only"]["outputs"][0]["labelEn"], "")
+            self.assertEqual(items["null_translations"]["outputs"][0]["labelEn"], "")
+            self.assertEqual(
+                items["absent"]["description"], "脚本库引用：absent（未提供参数说明）"
+            )
             self.assertTrue(items["internal_only"]["internal"])
             self.assertTrue(items["internal_only"]["metadataMissing"])
             self.assertEqual(items["internal_only"]["outputs"][0]["path"], "observed")
@@ -163,6 +248,15 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
             self.assertFalse(items["documented_internal"]["internal"])
             self.assertFalse(items["documented_internal"]["metadataMissing"])
             self.assertEqual(items["documented_internal"]["source"], "library")
+            self.assertEqual(items["documented_internal"]["title"], "本地脚本")
+            self.assertEqual(items["documented_internal"]["titleEn"], "Local script")
+            self.assertEqual(
+                items["documented_internal"]["descriptionEn"],
+                "Local library description.",
+            )
+            self.assertEqual(
+                items["documented_internal"]["outputs"][0]["labelEn"], "Last price"
+            )
 
     def test_internal_scripts_fail_or_have_no_useful_snapshot_in_sentinel(self):
         for key in INTERNAL:

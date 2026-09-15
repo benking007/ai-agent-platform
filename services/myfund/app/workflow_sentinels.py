@@ -189,14 +189,20 @@ def script_library() -> list[dict]:
             items.append(
                 {
                     "scriptKey": key,
+                    "title": metadata.get("title") or "",
+                    "titleEn": metadata.get("titleEn") or "",
                     "description": metadata.get("description")
                     or f"脚本库引用：{key}（未提供参数说明）",
+                    "descriptionEn": metadata.get("descriptionEn") or "",
                     "paramsSchema": metadata.get("paramsSchema", {"type": "object"}),
                     "source": "library" if path.name == "main.py" else "template",
                     "internal": metadata.get("internal", False) is True,
-                    "outputs": merge_outputs(
-                        metadata.get("outputs"), discovered.get(key, [])
-                    ),
+                    "outputs": [
+                        {**field, "labelEn": field.get("labelEn") or ""}
+                        for field in merge_outputs(
+                            metadata.get("outputs"), discovered.get(key, [])
+                        )
+                    ],
                     "metadataMissing": not metadata.get("paramsSchema")
                     and not metadata.get("outputs"),
                 }

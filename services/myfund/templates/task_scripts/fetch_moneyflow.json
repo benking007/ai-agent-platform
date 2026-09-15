@@ -1,5 +1,8 @@
 {
+  "title": "资金流向",
+  "titleEn": "Money flow",
   "description": "查询A股日级资金流；records 为记录数组，金额单位见 unit。",
+  "descriptionEn": "Fetch daily money flow records for an A-share security, with the amount unit specified in unit.",
   "paramsSchema": {
     "type": "object",
     "properties": {
@@ -25,28 +28,32 @@
       "type": "string",
       "label": "证券代码",
       "unit": "",
-      "example": ""
+      "example": "",
+      "labelEn": "Symbol"
     },
     {
       "path": "unit",
       "type": "string",
       "label": "金额单位",
       "unit": "",
-      "example": ""
+      "example": "",
+      "labelEn": "Amount unit"
     },
     {
       "path": "records",
       "type": "object",
       "label": "资金流记录",
       "unit": "",
-      "example": ""
+      "example": "",
+      "labelEn": "Money flow records"
     },
     {
       "path": "source",
       "type": "string",
       "label": "数据来源",
       "unit": "",
-      "example": ""
+      "example": "",
+      "labelEn": "Data source"
     }
   ]
 }

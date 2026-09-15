@@ -1,4 +1,7 @@
 {
+  "title": "基金风格漂移",
+  "titleEn": "Fund style drift",
   "description": "需任务包基金档案快照计算风格漂移，不建议作为画布脚本。",
+  "descriptionEn": "Calculate fund style drift from task-package fund profile snapshots; not recommended as a canvas script.",
   "internal": true
 }

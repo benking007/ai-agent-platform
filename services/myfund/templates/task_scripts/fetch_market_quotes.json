@@ -1,4 +1,7 @@
 {
+  "title": "持仓市场行情",
+  "titleEn": "Holdings market quotes",
   "description": "需任务包基金持仓快照及应用行业映射；单传 symbol 不会拉取个股行情，不建议作为画布脚本。",
+  "descriptionEn": "Fetch holdings market quotes using task-package fund holdings snapshots and application industry mappings, with symbol alone unable to fetch stock quotes; not recommended as a canvas script.",
   "internal": true
 }

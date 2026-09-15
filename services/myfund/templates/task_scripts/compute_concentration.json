@@ -1,4 +1,7 @@
 {
+  "title": "持仓集中度",
+  "titleEn": "Holdings concentration",
   "description": "需任务包基金持仓快照计算集中度，不建议作为画布脚本。",
+  "descriptionEn": "Calculate holdings concentration from task-package fund holdings snapshots; not recommended as a canvas script.",
   "internal": true
 }

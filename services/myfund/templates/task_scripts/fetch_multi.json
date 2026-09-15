@@ -1,5 +1,8 @@
 {
+  "title": "多标的行情",
+  "titleEn": "Multi-security quotes",
   "description": "按显式证券代码列表查询行情；画布节点必须传 symbols，不支持依赖数据库的自选模式。last 为首个标的最新价；扩展数据类别需任务包 data_plan。",
+  "descriptionEn": "Fetch quotes for an explicit symbols list with last taken from the first security; canvas nodes require symbols, database-backed watchlists are unsupported, and additional data categories require a task-package data_plan.",
   "internal": false,
   "paramsSchema": {
     "type": "object",
@@ -35,175 +38,200 @@
       "type": "object",
       "example": "{\"quotes\": {\"symbols\": [\"600519.SH\"], \"markets\": {\"600519.SH\": \"A\"}}, \"financials\": false, \"research\": false, \"news\": false, \"moneyflow\": false, \"kline\": {\"enabled\": false, \"window\": \"60d\"}}",
       "label": "数据计划",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Data plan"
     },
     {
       "path": "data_plan.quotes",
       "type": "object",
       "example": "{\"symbols\": [\"600519.SH\"], \"markets\": {\"600519.SH\": \"A\"}}",
       "label": "数据计划 · 行情列表",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Data plan · Quotes"
     },
     {
       "path": "data_plan.financials",
       "type": "bool",
       "example": "false",
       "label": "数据计划 · 财务数据",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Data plan · Financial data"
     },
     {
       "path": "data_plan.research",
       "type": "bool",
       "example": "false",
       "label": "数据计划 · 研报数据",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Data plan · Research reports"
     },
     {
       "path": "data_plan.news",
       "type": "bool",
       "example": "false",
       "label": "数据计划 · 资讯",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Data plan · News items"
     },
     {
       "path": "data_plan.moneyflow",
       "type": "bool",
       "example": "false",
       "label": "数据计划 · 资金流数据",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Data plan · Money flow"
     },
     {
       "path": "data_plan.kline",
       "type": "object",
       "example": "{\"enabled\": false, \"window\": \"60d\"}",
       "label": "数据计划 · K线数据",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Data plan · Candlestick data"
     },
     {
       "path": "files",
       "type": "object",
       "example": "{}",
       "label": "任务输入文件",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Task input files"
     },
     {
       "path": "quotes",
       "type": "object",
       "example": "[{\"symbol\": \"sh600519\", \"name\": \"贵州茅台\", \"last\": 1272.75, \"prev_close\": 1277.96, \"change\": -5.21, \"change_percent\": -0.41, \"time\": \"2026-09-15T15:06:52+08:00\", \"source\": \"qt.gtimg.cn\", \"type\": \"stock\",",
       "label": "行情列表",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Quotes"
     },
     {
       "path": "financials",
       "type": "object",
       "example": "[]",
       "label": "财务数据",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Financial data"
     },
     {
       "path": "research",
       "type": "object",
       "example": "[]",
       "label": "研报数据",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Research reports"
     },
     {
       "path": "news",
       "type": "object",
       "example": "{}",
       "label": "资讯",
-      "unit": ""
+      "unit": "",
+      "labelEn": "News items"
     },
     {
       "path": "moneyflow",
       "type": "object",
       "example": "[]",
       "label": "资金流数据",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Money flow"
     },
     {
       "path": "kline",
       "type": "object",
       "example": "[]",
       "label": "K线数据",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Candlestick data"
     },
     {
       "path": "errors",
       "type": "object",
       "example": "[]",
       "label": "行情错误",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Quote errors"
     },
     {
       "path": "data_errors",
       "type": "object",
       "example": "{\"financials\": [], \"research\": [], \"moneyflow\": [], \"kline\": [], \"news\": []}",
       "label": "分类错误",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Errors by category"
     },
     {
       "path": "data_errors.financials",
       "type": "object",
       "example": "[]",
       "label": "分类错误 · 财务数据",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Errors by category · Financial data"
     },
     {
       "path": "data_errors.research",
       "type": "object",
       "example": "[]",
       "label": "分类错误 · 研报数据",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Errors by category · Research reports"
     },
     {
       "path": "data_errors.moneyflow",
       "type": "object",
       "example": "[]",
       "label": "分类错误 · 资金流数据",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Errors by category · Money flow"
     },
     {
       "path": "data_errors.kline",
       "type": "object",
       "example": "[]",
       "label": "分类错误 · K线数据",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Errors by category · Candlestick data"
     },
     {
       "path": "data_errors.news",
       "type": "object",
       "example": "[]",
       "label": "分类错误 · 资讯",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Errors by category · News items"
     },
     {
       "path": "skipped",
       "type": "object",
       "example": "[]",
       "label": "跳过记录",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Skipped records"
     },
     {
       "path": "mode",
       "type": "string",
       "example": "symbols",
       "label": "取数模式",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Fetch mode"
     },
     {
       "path": "symbol",
       "type": "string",
       "example": "sh600519",
       "label": "证券代码",
-      "unit": ""
+      "unit": "",
+      "labelEn": "Symbol"
     },
     {
       "path": "last",
       "type": "number",
       "example": "1272.75",
       "label": "最新价",
-      "unit": "报价币种（A股：元）"
+      "unit": "报价币种（A股：元）",
+      "labelEn": "Last price"
     }
   ]
 }

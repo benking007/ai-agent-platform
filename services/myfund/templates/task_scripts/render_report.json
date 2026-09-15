@@ -1,4 +1,7 @@
 {
+  "title": "研报草稿生成",
+  "titleEn": "Report draft",
   "description": "需任务包行情、资讯或计算产物快照生成报告，不建议作为画布脚本。",
+  "descriptionEn": "Generate a report from task-package quote, news or computed-result snapshots; not recommended as a canvas script.",
   "internal": true
 }

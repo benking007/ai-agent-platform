@@ -1,4 +1,7 @@
 {
+  "title": "持仓重叠分析",
+  "titleEn": "Holdings overlap",
   "description": "需任务包基金持仓快照计算重叠度，不建议作为画布脚本。",
+  "descriptionEn": "Calculate holdings overlap from task-package fund holdings snapshots; not recommended as a canvas script.",
   "internal": true
 }
