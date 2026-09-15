@@ -213,6 +213,20 @@ CREATE INDEX IF NOT EXISTS idx_user_point_transaction_user
 CREATE INDEX IF NOT EXISTS idx_user_point_transaction_ref
     ON user_point_transaction(user_id, type, ref_id);
 
+CREATE TABLE IF NOT EXISTS payment_order (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ordernum    VARCHAR(191) NOT NULL COLLATE NOCASE UNIQUE,
+    user_id     BIGINT NULL,
+    money_raw   VARCHAR(64) NOT NULL,
+    money_yuan  DECIMAL(12,2) NULL,
+    title       VARCHAR(191) NULL,
+    points      BIGINT NULL,
+    status      VARCHAR(32) NOT NULL,
+    raw_payload TEXT NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- 投资组合以不可变快照保存持仓事实；portfolio 只保存当前快照指针和乐观锁版本。
 CREATE TABLE IF NOT EXISTS portfolio (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,

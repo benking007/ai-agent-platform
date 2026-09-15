@@ -53,6 +53,7 @@ MYSQL_TABLES = [
     "watchlist_item",
     "watchlist_group",
     "user_point_transaction",
+    "payment_order",
     "user_point_account",
     "user_memory",
     "automation_confirm",
@@ -309,6 +310,22 @@ CREATE TABLE IF NOT EXISTS user_point_transaction (
     KEY idx_user_point_transaction_ref (user_id, type, ref_id),
     UNIQUE KEY idx_user_point_tx_unique (user_id, type, ref_id),
     CONSTRAINT fk_upt_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS payment_order (
+    id          BIGINT NOT NULL AUTO_INCREMENT,
+    ordernum    VARCHAR(191) NOT NULL,
+    user_id     BIGINT NULL,
+    money_raw   VARCHAR(64) NOT NULL,
+    money_yuan  DECIMAL(12,2) NULL,
+    title       VARCHAR(191) NULL,
+    points      BIGINT NULL,
+    status      VARCHAR(32) NOT NULL,
+    raw_payload MEDIUMTEXT NULL,
+    created_at  {TS},
+    updated_at  {TS},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_payment_order_ordernum (ordernum)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS portfolio (

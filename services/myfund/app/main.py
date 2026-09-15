@@ -55,6 +55,7 @@ from .models import router as models_router
 from .notify import ADAPTER_REGISTRY, notification_retry_loop
 from .notify import router as notify_router
 from .package_view import router as package_view_router
+from .payment import router as payment_router
 from .proxy import close_http_client
 from .proxy import router as proxy_router
 from .scheduler import scheduler_loop
@@ -374,6 +375,7 @@ if _cors_origins:
 _MAINTENANCE_ALLOW_EXACT = frozenset(
     {
         "/api/health",
+        "/api/pay/callback",
         "/api/auth/login",
         "/api/auth/register",
         "/api/admin/maintenance",
@@ -431,6 +433,7 @@ def health():
 
 
 app.include_router(auth_router, prefix="/api")
+app.include_router(payment_router)
 app.include_router(user_router, prefix="/api")
 app.include_router(watchlist_router, prefix="/api")
 app.include_router(watchlist_search_router, prefix="/api")
