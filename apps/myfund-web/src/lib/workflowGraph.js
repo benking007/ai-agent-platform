@@ -13,10 +13,14 @@ import {
 export const NODE_TYPES = Object.freeze([
   'prompt', 'data_api', 'data_factor', 'data_script', 'gate', 'watch', 'output', 'notify',
 ]);
+/** Drag-source list. data_script / gate stay in NODE_TYPES so legacy graphs still render. */
+export const PALETTE_NODE_TYPES = Object.freeze(
+  NODE_TYPES.filter((type) => type !== 'data_script' && type !== 'gate'),
+);
 export const SINGLETON_NODE_TYPES = Object.freeze(['prompt', 'output']);
 
 export function canAddNode(graph, type) {
-  return NODE_TYPES.includes(type)
+  return PALETTE_NODE_TYPES.includes(type)
     && (!SINGLETON_NODE_TYPES.includes(type) || !graph.nodes.some((node) => node.type === type));
 }
 export const PORT_TYPES = Object.freeze(['dataset', 'factor', 'text', 'report']);

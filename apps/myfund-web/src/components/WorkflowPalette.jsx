@@ -1,5 +1,5 @@
 import { useTranslation } from '../lib/i18n.js';
-import { canAddNode, nodeLabelKey, NODE_TYPES, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
+import { canAddNode, nodeLabelKey, PALETTE_NODE_TYPES, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
 import '../styles/workflow-designer.css';
 
 export const NODE_ICONS = {
@@ -24,7 +24,7 @@ export default function WorkflowPalette({ graph, onAdd }) {
       <summary>{t('autoEditor.paletteTitle')}</summary>
       <p>{t('autoEditor.paletteHint')}</p>
       <div className="workflow-designer-palette-list">
-        {NODE_TYPES.map((type) => {
+        {PALETTE_NODE_TYPES.map((type) => {
           const disabled = !canAddNode(graph, type);
           return <button key={type} type="button" draggable={!disabled} disabled={disabled} data-node-type={type}
             title={disabled ? t('workflowNode.singletonHint') : undefined}

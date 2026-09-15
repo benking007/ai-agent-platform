@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canConnect, createNode, deserializeGraph, factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, layoutGraph, nodePorts, nodeSummary, normalizeFactorCondition, normalizeOutputData, NODE_TYPES, PORT_TYPES, screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, serializeGraph, unsupportedWindowReasonKey, validateGraph } from './workflowGraph.js';
+import { canAddNode, canConnect, createNode, deserializeGraph, factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, layoutGraph, nodePorts, nodeSummary, normalizeFactorCondition, normalizeOutputData, NODE_TYPES, PALETTE_NODE_TYPES, PORT_TYPES, screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, serializeGraph, unsupportedWindowReasonKey, validateGraph } from './workflowGraph.js';
 import { dictionaries, translate } from './i18n.js';
 import { factorWindows, matchesKeyword, searchKeywords } from './keywordSearch.js';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
@@ -9,6 +9,45 @@ import { DATA_FACTORS } from '../data/dataFactors.js';
 const node = (id, type = 'prompt', data = {}) => ({ ...createNode(type), id, data: { ...createNode(type).data, ...data } });
 const edge = (source, target, id = `${source}-${target}`) => ({ id, source, target });
 const codes = (issues) => issues.map((issue) => issue.code);
+
+test('palette hides data_script and gate without dropping them from NODE_TYPES', () => {
+  assert.deepEqual([...NODE_TYPES], [
+    'prompt', 'data_api', 'data_factor', 'data_script', 'gate', 'watch', 'output', 'notify',
+  ]);
+  assert.deepEqual([...PALETTE_NODE_TYPES], [
+    'prompt', 'data_api', 'data_factor', 'watch', 'output', 'notify',
+  ]);
+  assert.equal(PALETTE_NODE_TYPES.includes('data_script'), false);
+  assert.equal(PALETTE_NODE_TYPES.includes('gate'), false);
+  const empty = { nodes: [] };
+  assert.equal(canAddNode(empty, 'data_script'), false);
+  assert.equal(canAddNode(empty, 'gate'), false);
+  for (const type of PALETTE_NODE_TYPES) {
+    if (type === 'prompt' || type === 'output') continue;
+    assert.equal(canAddNode(empty, type), true, type);
+  }
+});
+
+test('deserializeGraph still restores data_script and gate with their ports', () => {
+  const restored = deserializeGraph({
+    nodes: [
+      { id: 's', type: 'data_script', data: { scriptKey: 'gold_spot', params: { symbol: 'XAU' } } },
+      { id: 'g', type: 'gate', data: { field: 'close', op: 'gt', value: 10, onMiss: 'silent' } },
+      { id: 'w', type: 'watch', data: { scriptKey: 'gold_spot', intervalSec: 300 } },
+    ],
+    edges: [{ id: 'e1', source: 's', target: 'g' }],
+  });
+  assert.deepEqual(restored.nodes.map((item) => item.type), ['data_script', 'gate', 'watch']);
+  assert.equal(restored.nodes[0].data.scriptKey, 'gold_spot');
+  assert.equal(restored.nodes[1].data.field, 'close');
+  assert.equal(restored.nodes[1].data.op, 'gt');
+  assert.deepEqual(nodePorts('data_script'), { inputs: ['dataset'], outputs: ['dataset'] });
+  assert.deepEqual(nodePorts('gate'), { inputs: ['dataset'], outputs: ['dataset', 'text'] });
+  assert.deepEqual(nodePorts('watch'), { inputs: ['dataset'], outputs: ['dataset', 'text'] });
+  assert.equal(validateGraph(restored).errors.some((issue) => issue.code === 'port_incompatible'), false);
+  assert.equal(canConnect({ nodes: [node('a', 'data_script'), node('b', 'gate')] }, 'a', 'b'), true);
+  assert.equal(canConnect({ nodes: [node('a', 'watch'), node('b', 'prompt')] }, 'a', 'b'), true);
+});
 
 test('all five factories have independent safe defaults and unique identities', () => {
   const nodes = NODE_TYPES.map((type) => createNode(type, { x: 10, y: 20 }));
