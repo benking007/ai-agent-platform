@@ -6,7 +6,7 @@
 
 - `data_script.data = {scriptKey, params, timeoutSec?, note?}`：先执行脚本，再执行既有因子和 data_api 取数。脚本 `data` 加入优先采纳材料；失败/缺失/超时作为材料失败说明，不单独阻断成稿。成功节点的 `hit=null`（没有判定条件）。
 - `gate.data = {field, op, value?, compareField?, onMiss:"silent"}`：按反向最短路径找最近的 data_script；同距离多个来源拒绝保存。字段路径 `a.b.c` 按字典键读取。常量比较保留原有类型，不强制转换；`op` 支持 eq/ne/gt/gte/lt/lte/contains/truthy，除 truthy 外需要 value 或 compareField。缺字段、类型不可比较、上游脚本失败都标记 `ok=false,hit=false`，附具体原因。字段比较规则见下节。
-- `watch.data = {scriptKey, params, intervalSec, field, op, value?, compareField?, cooldownSec?, action}`：intervalSec ≥60，cooldownSec 默认1800，可设0。action 为 trigger_run 或 notify_only。scriptLabel/scriptLabelEn 仅为可选展示信息，不执行、不参与信号身份。
+- `watch.data = {scriptKey, params, intervalSec, field, op, value?, compareField?, cooldownSec?, offHours?, action}`：intervalSec ≥60，cooldownSec 默认1800，可设0。action 为 trigger_run 或 notify_only。offHours 必须为布尔值，默认 false（仅交易时段执行），true 允许非交易时段执行。scriptLabel/scriptLabelEn 仅为可选展示信息，不执行、不参与信号身份。
 - run 内所有 gate/watch 判定须命中才能进入成稿段；遇到第一个不命中立即收束，后面的哨兵节点记录“已跳过”、durationMs=0。watch 调度轮询仅判定该监听源，命中后 trigger_run 重新执行完整图，因此行情变化或后续 gate 不命中仍可产生 no_hit。
 - `no_hit` 原样存入 automation_run.status，finished_at 正常更新，error=NULL，outcome_status=NULL，publishable=false，无 writer、计费、报告文件、artifact 或任何任务通知。审计目录/manifest/events 保留。GET runs / runs/lookup 与执行返回的 `sentinel_results` 包含 `{nodeId,ok,hit,reason,durationMs}`。
 - 含 watch 的任务由 watch interval 驱动，不再额外按任务级 schedule_value 起报告；多个 watch 各自轮询并各自冷却。共享 scheduler 的全局/用户并发额度，无新增常驻进程。watch 任务不因一次完整 run 完成而关闭。
@@ -111,6 +111,54 @@ screen_execute(conditions: dict | list, *, universe: dict | None = None,
 - 单标的读数直接复用工作流 `build_factor_insight`，注入 SDK HTTP 客户端。主端点 GET `/api/v1/tushare/factor/value`；沿用既有日期解析、市场分位及回退路径，返回 factor_insight/v1、insights、gaps 与来源。PEG5Y 的规范键为 `pegh5`，ROE 为 `roe_ttm`（输入 roe 会解析别名）。不会将单期 PEG 冒充 PEG5Y。
 - 全市场筛选直接复用工作流 `compile_screen_spec` / `PREDICATE_FIELD_REGISTRY`，POST `/api/v1/screen/execute`。FinDataClient.post 只允许此只读计算端点。目录读数与筛选字段是现有两种注册口径：并非目录中的每个因子都可筛选，例如 ROE 读数键 roe_ttm，而筛选键为 roe；不支持的筛选字段由编译器拒绝。
 - 默认/测试 Base URL 为 `http://127.0.0.1:8000`，支持白名单环境覆盖。未修改 fin-data。
+
+## 可读通知与试跑预览
+
+`compare()` 仍返回 `(ok, hit, reason)`，技术 reason 字符串、signal_history.reason 及冷却身份保持原契约。求值结果中的 watch/gate 另带 `detail`（实际取得脚本读数后生成）：`field,label,op,value,compareField,current,unit,kind`；kind 为 number/state/compare/contains/truthy。另外包含 options、compareLabel、compareCurrent、compareUnit、name，字段比较的两侧来自同一次脚本结果；gate 元数据来自最近上游 data_script。
+
+watch 结果额外提供 `notificationText`，`POST /api/automations/{task_id}/watch/test` 的 `results[]` 可直接用于前端预览；未命中时标题为“监控未命中”，失败/跳过且未取得读数时没有文案。notify_only 使用同一格式化函数生成纯文本正文，历史与日志保留技术 reason，不调用 LLM。
+
+标题优先用本次读数的 name，加上原样的 params.symbol；缺 name 时通过 security_master 精确查询规范化代码，不触发同步；查不到只显示原代码。fetch_multi、有 symbols 或无单个 symbol 时显示任务名。字段中文名、单位和枚举 options.label 按实际脚本的 outputs 读取：库 metadata.json 优先，模板同名 .json 回退；按路径与文件修改时间缓存，最多 256 项，文件修改自动失效。缺 label 回退字段名。数字（包括阈值整数）统一保留两位小数并追加单位；元数据“报价币种”映射为 A 股元、港股港元、美股美元。
+
+```text
+【监控命中】贵州茅台（600519.SH）
+指标：涨跌幅
+条件：小于 1.00%
+当前：-7.05%
+
+【监控命中】贵州茅台（600519.SH）
+指标：最新价
+条件：低于 二十日均线
+当前：1272.75元（二十日均线：1297.56元）
+
+【监控命中】贵州茅台（600519.SH）
+指标：MACD交叉
+条件：等于 金叉
+当前：金叉
+
+【监控命中】贵州茅台（600519.SH）
+指标：证券名称
+条件：包含 “茅台”
+当前：贵州茅台
+```
+
+## 交易时段守卫
+
+默认 `offHours=false`，在 evaluate_sentinels 的 watch 分支执行脚本之前检查，轮询及完整工作流调度均生效。`offHours=true` 绕过时段和交易日检查；此开关不改变信号身份、不清除原有冷却。试跑接口始终绕过守卫，无需打开开关，且仍不发通知或写信号历史。
+
+市场优先取 params.market（A/HK/US），否则复用脚本的 `_common.normalize_security` 从 params.symbol 推断；无法推断按 A 股处理。以下时间均为 Asia/Shanghai，包含精确开收盘时刻：
+
+| 市场 | 时段 |
+| --- | --- |
+| A 股 | 09:30–11:30 / 13:00–15:00 |
+| 港股 | 09:30–12:00 / 13:00–16:00 |
+| 美股 | 21:30–次日 04:00 |
+
+美股固定上述时段，简化不处理夏令时切换；午夜到 04:00 用前一日（开盘日）查交易日历，因此周六凌晨可属于周五交易日，周一凌晨属于周日。
+
+交易日历请求 fin-data `GET /api/v1/tushare/{stock|hk|us}/trade-cal?start_date=YYYYMMDD&end_date=YYYYMMDD`，读取 items 中匹配日期的 is_open。进程内按 `(market,date)` 缓存，最长 24 小时；每次查询清除早于昨天的日期，保留跨日美股需要的前一天。HTTP 超时 3 秒；接口失败、空数据或格式无效时记录日志，降级按对应交易日期的周一至周五判断，仍遵循盘中时段，失败结果仅缓存 60 秒再重试。
+
+非交易时段返回 `ok=true,hit=false,reason="非交易时段，已跳过（A 股 09:30-11:30 / 13:00-15:00）"`（其他市场替换括号说明），不执行该 watch 脚本、不比较、不通知。轮询可更新 last_checked_at，继续遵守轮询间隔；不更新 last_fired_at/fire_count、不新增 signal_history、不占用命中冷却。完整工作流沿用 no_hit 收束行为。
 
 ## 冷却与 API
 

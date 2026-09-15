@@ -19,6 +19,23 @@ _sync_running = False
 _retry_after = 0.0
 
 
+def lookup_security_name(symbol: str, market: str) -> str | None:
+    """Exact local lookup only: notifications must not start a catalog sync."""
+    from templates.task_scripts._common import normalize_security
+
+    try:
+        code, market = normalize_security(symbol, market)
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT name FROM security_master WHERE ts_code = ? AND market = ? LIMIT 1",
+                (code, market),
+            ).fetchone()
+        return row["name"] if row else None
+    except Exception:
+        logger.warning("watch security name lookup unavailable", exc_info=True)
+        return None
+
+
 def _stream_items(client, path, params):
     """Parse the items array incrementally, including non-paginated endpoints."""
     pending = ijson.sendable_list()

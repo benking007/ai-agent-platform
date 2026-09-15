@@ -50,6 +50,7 @@ def definition():
                             "op": "gt",
                             "value": 100,
                             "action": "trigger_run",
+                            "offHours": True,  # Field discovery is independent of sessions.
                         },
                     },
                     {

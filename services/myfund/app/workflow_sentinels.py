@@ -16,6 +16,8 @@ from typing import Any
 
 from . import config
 from .script_fields import cache_fields, cached_fields, discover_fields, merge_outputs
+from .watch_hours import watch_session
+from .watch_messages import comparison_detail, format_watch_message
 
 SENTINEL_TYPES = frozenset({"data_script", "gate", "watch"})
 OPS = frozenset({"eq", "ne", "gt", "gte", "lt", "lte", "contains", "truthy"})
@@ -70,6 +72,7 @@ def validate_node(node: dict) -> None:
             "value",
             "compareField",
             "cooldownSec",
+            "offHours",
             "action",
             "scriptLabel",
             "scriptLabelEn",
@@ -113,6 +116,8 @@ def validate_node(node: dict) -> None:
         raise ValueError("gate onMiss 必须为 silent")
     if kind == "watch" and data.get("action") not in {"trigger_run", "notify_only"}:
         raise ValueError("watch action 无效")
+    if kind == "watch" and not isinstance(data.get("offHours", False), bool):
+        raise ValueError("watch offHours 必须是布尔值")
     for key, minimum, default in [
         ("timeoutSec", 1, 60),
         ("intervalSec", 60, None),
@@ -359,6 +364,8 @@ def evaluate_sentinels(
     cancel_event=None,
     deadline=None,
     watch_ids: set[str] | None = None,
+    bypass_watch_hours: bool = False,
+    task_name: str = "",
 ) -> dict:
     graph = workflow_graph(definition)
     if graph is None:
@@ -367,6 +374,7 @@ def evaluate_sentinels(
     deadline = deadline or time.monotonic() + 180
     outputs, results, materials = {}, [], []
     script_fields = {}
+    nodes_by_id = {node["id"]: node for node in graph["nodes"]}
     proceed = True
     for node in ordered_nodes(graph):
         kind, key = node["type"], node["id"]
@@ -377,6 +385,7 @@ def evaluate_sentinels(
         if cancel.is_set():
             raise asyncio.CancelledError("工作流执行已取消")
         started = time.monotonic()
+        extra = {}
         if not proceed:
             results.append(
                 {
@@ -388,12 +397,38 @@ def evaluate_sentinels(
                 }
             )
             continue
+        if (
+            kind == "watch"
+            and not bypass_watch_hours
+            and not node["data"].get("offHours", False)
+        ):
+            allowed, reason = watch_session(node["data"]["params"])
+            if not allowed:
+                results.append(
+                    {
+                        "nodeId": key,
+                        "ok": True,
+                        "hit": False,
+                        "reason": reason,
+                        "durationMs": 0,
+                    }
+                )
+                proceed = False
+                continue
         if kind == "gate":
-            source = outputs.get(nearest_script(graph, key), {})
+            source_id = nearest_script(graph, key)
+            source = outputs.get(source_id, {})
             if not source.get("ok"):
                 ok, hit, reason = False, False, "上游脚本材料失败，无法判定"
             else:
                 ok, hit, reason = compare(source.get("data"), node["data"])
+                source_spec = nodes_by_id[source_id]["data"]
+                extra["detail"] = comparison_detail(
+                    source.get("data"),
+                    node["data"],
+                    source_spec["scriptKey"],
+                    source_spec["params"],
+                )
             proceed = hit
         else:
             result = execute_script(node, task_id, cancel, deadline)
@@ -415,6 +450,15 @@ def evaluate_sentinels(
             if kind == "watch":
                 if ok:
                     ok, hit, reason = compare(result.get("data"), node["data"])
+                    extra["detail"] = comparison_detail(
+                        result.get("data"),
+                        node["data"],
+                        node["data"]["scriptKey"],
+                        node["data"]["params"],
+                    )
+                    extra["notificationText"] = format_watch_message(
+                        task_name, node["data"], extra["detail"], hit=hit
+                    )
                 else:
                     hit = False
                 proceed = bool(hit)
@@ -425,6 +469,7 @@ def evaluate_sentinels(
                 "hit": hit,
                 "reason": reason,
                 "durationMs": round((time.monotonic() - started) * 1000, 3),
+                **extra,
             }
         )
     return {

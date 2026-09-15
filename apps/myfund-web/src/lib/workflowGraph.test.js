@@ -65,6 +65,7 @@ test('all five factories have independent safe defaults and unique identities', 
   assert.equal(byType.watch.data.intervalSec, 300);
   assert.equal(byType.watch.data.cooldownSec, 1800);
   assert.equal(byType.watch.data.action, 'trigger_run');
+  assert.equal(byType.watch.data.offHours, false);
   assert.equal(byType.output.data.format, 'markdown');
   assert.equal(byType.notify.data.channel, '');
   assert.equal(createNode('invalid').type, 'prompt');
@@ -488,7 +489,7 @@ test('scheduler node data round-trips without inline script fields', () => {
     nodes: [
       node('s', 'data_script', { scriptKey: 'gold_spot', params: { symbol: 'XAU' }, timeoutSec: 15, note: 'spot' }),
       node('g', 'gate', { field: 'close', op: 'gte', value: 100, onMiss: 'notify' }),
-      node('w', 'watch', { scriptKey: 'gold_spot', intervalSec: 90, field: 'close', op: 'gt', value: 1, action: 'notify_only' }),
+      node('w', 'watch', { scriptKey: 'gold_spot', intervalSec: 90, field: 'close', op: 'gt', value: 1, action: 'notify_only', offHours: true }),
     ],
     edges: [edge('s', 'g'), edge('g', 'w')],
   });
@@ -496,6 +497,7 @@ test('scheduler node data round-trips without inline script fields', () => {
   assert.equal(graph.nodes[1].data.onMiss, 'silent');
   assert.equal(graph.nodes[2].data.intervalSec, 90);
   assert.equal(graph.nodes[2].data.action, 'notify_only');
+  assert.equal(graph.nodes[2].data.offHours, true);
   assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
   assert.equal(canConnect({ nodes: [node('a', 'data_script'), node('b', 'gate')] }, 'a', 'b'), true);
   assert.equal(canConnect({ nodes: [node('a', 'gate'), node('b', 'prompt')] }, 'a', 'b'), true);

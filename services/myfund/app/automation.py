@@ -1451,7 +1451,9 @@ def test_workflow_watch(task_id: int, user: dict = Depends(get_current_user)):
     if workflow_graph(definition) is None:
         raise HTTPException(status_code=422, detail="任务没有 workflow 图")
     _validate_saved_workflow(definition)
-    return evaluate_sentinels(definition, task_id)
+    return evaluate_sentinels(
+        definition, task_id, bypass_watch_hours=True, task_name=row["name"]
+    )
 
 
 @router.get("/templates")

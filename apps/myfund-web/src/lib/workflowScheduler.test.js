@@ -5,6 +5,7 @@ import {
   DEFAULT_WATCH_ACTION,
   DEFAULT_WATCH_COOLDOWN_SEC,
   DEFAULT_WATCH_INTERVAL_SEC,
+  DEFAULT_WATCH_OFF_HOURS,
   GATE_ON_MISS,
   GATE_OPS,
   MIN_WATCH_INTERVAL_SEC,
@@ -103,6 +104,7 @@ test('data_script / gate / watch normalize to frozen fields and safe defaults', 
     value: '',
     cooldownSec: DEFAULT_WATCH_COOLDOWN_SEC,
     action: DEFAULT_WATCH_ACTION,
+    offHours: DEFAULT_WATCH_OFF_HOURS,
   });
   assert.deepEqual(normalizeWatchData({
     scriptKey: 'px',
@@ -113,6 +115,27 @@ test('data_script / gate / watch normalize to frozen fields and safe defaults', 
     cooldownSec: 90,
     action: 'notify_only',
   }).intervalSec, 45);
+});
+
+test('watch offHours defaults false, accepts true, missing legacy falls back, and save passes through', () => {
+  assert.equal(DEFAULT_WATCH_OFF_HOURS, false);
+  assert.equal(normalizeWatchData({}).offHours, false);
+  assert.equal(normalizeWatchData({ offHours: true }).offHours, true);
+  assert.equal(normalizeWatchData({ offHours: false }).offHours, false);
+  assert.equal(normalizeWatchData({ scriptKey: 'gold_spot', intervalSec: 90 }).offHours, false);
+  assert.equal(normalizeWatchData({ off_hours: true }).offHours, true);
+  assert.equal(normalizeWatchData({ offHours: 'true' }).offHours, false);
+  const saved = normalizeWatchData(normalizeWatchData({
+    scriptKey: 'px',
+    intervalSec: 120,
+    field: 'last',
+    op: 'gt',
+    value: 10,
+    cooldownSec: 90,
+    action: 'notify_only',
+    offHours: true,
+  }));
+  assert.equal(saved.offHours, true);
 });
 
 test('gate expression and watch card summary stay readable', () => {
@@ -338,6 +361,7 @@ test('scheduler i18n keys stay paired in zh/en', () => {
     'workflowNode.securitySearchPlaceholder', 'workflowNode.securitySearchEmpty',
     'workflowNode.securityRemove', 'workflowNode.marketAuto', 'workflowNode.marketManual',
     'workflowNode.paramsAdvancedHidden', 'workflowNode.actionTriggerRun',
+    'workflowNode.fieldOffHours', 'workflowNode.offHoursHint',
     'workflowNode.marketUseAuto', 'workflowNode.marketAutoHint',
     'workflowRun.missingScript', 'workflowRun.invalidWatchInterval', 'workflowRun.noHit',
     'automations.noHitRuns', 'automations.signalsTitle', 'automations.watchTest',

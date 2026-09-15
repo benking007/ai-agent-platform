@@ -9,6 +9,7 @@ import threading
 import time
 
 from .db import _is_mysql_conn, get_conn
+from .watch_messages import format_watch_message
 from .workflow_sentinels import evaluate_sentinels, signal_key, workflow_graph
 
 logger = logging.getLogger(__name__)
@@ -111,7 +112,7 @@ def _watch_tasks() -> list[dict]:
         ]
 
 
-def _poll_task(task: dict, cancel_event=None) -> list[tuple[dict, int, str]]:
+def _poll_task(task: dict, cancel_event=None) -> list[tuple[dict, int, dict]]:
     from .automation_runner import is_task_running
     from .workflow_runner import parse_workflow
 
@@ -128,20 +129,24 @@ def _poll_task(task: dict, cancel_event=None) -> list[tuple[dict, int, str]]:
             continue
         # Poll the source alone; trigger_run re-evaluates the complete graph.
         single = {"params": {"workflow": {**graph, "nodes": [node], "edges": []}}}
-        verdict = evaluate_sentinels(single, task["id"], cancel_event=cancel_event)
+        verdict = evaluate_sentinels(
+            single, task["id"], cancel_event=cancel_event, task_name=task["name"]
+        )
         result = verdict["results"][0]
         if not result["ok"] or not result["hit"]:
             continue
         history_id = claim_signal(task["id"], node, result["reason"])
         if history_id is not None:
-            fired.append((node, history_id, result["reason"]))
+            fired.append((node, history_id, result))
     return fired
 
 
-def _notify_watch(task: dict, node: dict, history_id: int, reason: str) -> dict:
+def _notify_watch(task: dict, node: dict, history_id: int, verdict: dict) -> dict:
     from .notify import send_notification
 
     graph = workflow_graph(task["definition"])
+    body = format_watch_message(task["name"], node["data"], verdict["detail"])
+    logger.info("workflow watch hit task_id=%s: %s", task["id"], verdict["reason"])
     # Resolve reachable notify channels, without invoking the LLM summarizer.
     reachable, stack = set(), [node["id"]]
     while stack:
@@ -162,7 +167,7 @@ def _notify_watch(task: dict, node: dict, history_id: int, reason: str) -> dict:
             send_notification(
                 int(task["user_id"]),
                 "workflow_watch",
-                {"title": task["name"], "body": reason},
+                {"title": task["name"], "body": body},
                 task_notify_channel=channel,
                 idempotency_key=f"watch-{history_id}-{channel}",
             )
@@ -179,7 +184,7 @@ async def poll_watches(*, semaphore=None, user_semaphores=None) -> None:
         cancel_event = threading.Event()
         try:
             fired = await asyncio.to_thread(_poll_task, task, cancel_event)
-            for node, history_id, reason in fired:
+            for node, history_id, verdict in fired:
                 try:
                     if node["data"]["action"] == "trigger_run":
                         result = await run_automation_task_async(
@@ -187,7 +192,7 @@ async def poll_watches(*, semaphore=None, user_semaphores=None) -> None:
                         )
                     else:
                         result = await asyncio.to_thread(
-                            _notify_watch, task, node, history_id, reason
+                            _notify_watch, task, node, history_id, verdict
                         )
                 except Exception as exc:  # noqa: BLE001 - persist failed delivery in signal history
                     result = {"error": str(exc)}

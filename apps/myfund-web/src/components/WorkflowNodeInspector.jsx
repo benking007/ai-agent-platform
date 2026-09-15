@@ -10,7 +10,7 @@ import {
   screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, unsupportedWindowReasonKey,
 } from '../lib/workflowGraph.js';
 import {
-  DEFAULT_WATCH_ACTION, DEFAULT_WATCH_COOLDOWN_SEC, DEFAULT_WATCH_INTERVAL_SEC, GATE_ON_MISS,
+  DEFAULT_WATCH_ACTION, DEFAULT_WATCH_COOLDOWN_SEC, DEFAULT_WATCH_INTERVAL_SEC, DEFAULT_WATCH_OFF_HOURS, GATE_ON_MISS,
   MIN_WATCH_INTERVAL_SEC, WATCH_ACTIONS, fetchScriptLibrary, gateOpLabelKey,
   scriptParamSpecs, collectGateFieldOptions, fieldTypeOf, resolveGateOps, listGateFieldPickerOptions,
   scriptLibraryGroup, sortScriptLibraryOptions, filterWatchScripts, preferEnglishUi, gateFieldPickerDisplay,
@@ -788,6 +788,15 @@ export default function WorkflowNodeInspector({
             }} />
         </label>
         <p className="workflow-designer-hint">{t('workflowNode.cooldownHint')}</p>
+        <label className="workflow-designer-field workflow-designer-check">
+          <span className="workflow-designer-check-row">
+            <input type="checkbox" aria-label={t('workflowNode.fieldOffHours')}
+              checked={(node.data.offHours ?? DEFAULT_WATCH_OFF_HOURS) === true}
+              onChange={(event) => patch('offHours', event.target.checked)} />
+            {t('workflowNode.fieldOffHours')}
+          </span>
+        </label>
+        <p className="workflow-designer-hint">{t('workflowNode.offHoursHint')}</p>
         <label className="workflow-designer-field"><span>{t('workflowNode.fieldWatchAction')}</span>
           <select aria-label={t('workflowNode.fieldWatchAction')}
             value={node.data.action || DEFAULT_WATCH_ACTION}

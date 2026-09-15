@@ -67,6 +67,7 @@ def graph(watch=True, gate=True):
                     "op": "gt",
                     "value": 100,
                     "action": "trigger_run",
+                    "offHours": True,  # Existing comparison tests run at any wall time.
                 },
             },
         )

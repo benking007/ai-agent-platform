@@ -11,6 +11,7 @@ export const MIN_WATCH_INTERVAL_SEC = 60;
 export const DEFAULT_WATCH_INTERVAL_SEC = 300;
 export const DEFAULT_WATCH_COOLDOWN_SEC = 1800;
 export const DEFAULT_WATCH_ACTION = 'trigger_run';
+export const DEFAULT_WATCH_OFF_HOURS = false;
 
 const GATE_OP_SET = new Set(GATE_OPS);
 const WATCH_ACTION_SET = new Set(WATCH_ACTIONS);
@@ -49,6 +50,10 @@ export function gateOpOf(raw) {
 export function watchActionOf(raw) {
   const action = text(raw).trim();
   return WATCH_ACTION_SET.has(action) ? action : DEFAULT_WATCH_ACTION;
+}
+
+export function watchOffHoursOf(raw) {
+  return raw === true;
 }
 
 export function optionalPositiveInt(raw) {
@@ -153,6 +158,7 @@ export function normalizeWatchData(input) {
     ...(value === undefined ? {} : { value }),
     cooldownSec: intOrDefault(d.cooldownSec ?? d.cooldown_sec, DEFAULT_WATCH_COOLDOWN_SEC),
     action: watchActionOf(d.action),
+    offHours: watchOffHoursOf(d.offHours ?? d.off_hours),
   };
 }
 

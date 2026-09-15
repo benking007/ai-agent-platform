@@ -1125,3 +1125,36 @@ test('hidden extra params show a readonly hint and survive save', () => {
   assert.equal(updated.data.params.leftover, 9);
 });
 
+test('watch inspector offHours checkbox defaults unchecked, checks true, missing legacy is false, and save passes through', () => {
+  let node = workflow.createNode('watch');
+  let updated;
+  const render = component('WorkflowNodeInspector');
+  const props = () => ({ node, onChange: (next) => { updated = next; } });
+  let tree = render(props());
+  const box = labelOf(tree, 'workflowNode.fieldOffHours');
+  assert.equal(box.props.type, 'checkbox');
+  assert.equal(box.props.checked, false);
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.offHoursHint')));
+  assert.equal(translate('workflowNode.fieldOffHours', {}, 'zh'), '非交易时段也执行');
+  assert.equal(translate('workflowNode.offHoursHint', {}, 'zh'), '默认仅在开市时段运行');
+  assert.equal(dictionaries.en['workflowNode.fieldOffHours'], 'Run outside market hours');
+  assert.equal(dictionaries.en['workflowNode.offHoursHint'], 'Runs during market hours only by default');
+
+  tree = render({
+    node: { ...workflow.createNode('watch'), data: { scriptKey: 'gold_spot', intervalSec: 90 } },
+    onChange: (next) => { updated = next; },
+  });
+  assert.equal(labelOf(tree, 'workflowNode.fieldOffHours').props.checked, false);
+
+  labelOf(tree, 'workflowNode.fieldOffHours').props.onChange({ target: { checked: true } });
+  assert.equal(updated.data.offHours, true);
+  node = updated;
+  tree = render(props());
+  assert.equal(labelOf(tree, 'workflowNode.fieldOffHours').props.checked, true);
+  assert.equal(workflow.deserializeGraph(workflow.serializeGraph({ nodes: [updated] })).nodes[0].data.offHours, true);
+
+  labelOf(tree, 'workflowNode.fieldOffHours').props.onChange({ target: { checked: false } });
+  assert.equal(updated.data.offHours, false);
+  assert.equal(workflow.deserializeGraph(workflow.serializeGraph({ nodes: [updated] })).nodes[0].data.offHours, false);
+});
+
