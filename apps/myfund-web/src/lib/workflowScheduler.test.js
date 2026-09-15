@@ -40,6 +40,8 @@ import {
   schedulerOwnReasons,
   scriptOutputType,
   scriptParamSpecs,
+  listGateFieldPickerOptions,
+  pinCurrentGateFieldOption,
   searchGateFieldOptions,
 } from './workflowScheduler.js';
 
@@ -212,6 +214,7 @@ test('scheduler i18n keys stay paired in zh/en', () => {
     'workflowNode.nodeDataScript', 'workflowNode.nodeGate', 'workflowNode.nodeWatch',
     'workflowNode.opContains', 'workflowNode.opTruthy',
     'workflowNode.gateFieldNoOptions', 'workflowNode.gateFieldFromTest',
+    'workflowNode.gateFieldCurrent',
     'workflowNode.gateOpStale', 'workflowNode.scriptMetadataMissing',
     'workflowNode.watchTestUseField', 'workflowNode.watchTestFields',
     'workflowRun.missingScript', 'workflowRun.invalidWatchInterval', 'workflowRun.noHit',
@@ -244,6 +247,8 @@ test('mergeGateFieldOptions unions library outputs with this-run scriptFields', 
   assert.equal(name.fromTest, true);
   assert.equal(name.type, 'string');
   assert.deepEqual(searchGateFieldOptions(merged, 'name').map((item) => item.path), ['name']);
+  assert.deepEqual(listGateFieldPickerOptions(merged, 'name', 'name').map((item) => item.path), ['name', 'close']);
+  assert.equal(listGateFieldPickerOptions(merged, 'name', 'name')[0].current, true);
   assert.deepEqual(flattenScriptFields({
     w1: [{ path: 'close', type: 'float', example: 1 }],
     w1dup: [{ path: 'close', type: 'number', example: 2 }],
@@ -267,6 +272,31 @@ test('gate operators converge by field type and keep unknown ops visible', () =>
   assert.equal(resolveGateOps('number', 'gt').stale, false);
   assert.equal(fieldTypeOf('close', [{ path: 'close', type: 'number' }]), 'number');
   assert.equal(fieldTypeOf('missing', [{ path: 'close', type: 'number' }]), 'unknown');
+});
+
+test('listGateFieldPickerOptions lists all on open, filters after typed change, and keeps a matching path from collapsing', () => {
+  const fields = [
+    { path: 'symbol', type: 'string', label: '代码' },
+    { path: 'name', type: 'string', label: '名称' },
+    { path: 'last', type: 'number', label: '最新价', unit: '元' },
+    { path: 'prev_close', type: 'number', label: '昨收' },
+    { path: 'change', type: 'number', label: '涨跌' },
+    { path: 'change_percent', type: 'number', label: '涨跌幅' },
+    { path: 'time', type: 'string', label: '时间' },
+    { path: 'source', type: 'string', label: '来源' },
+  ];
+  const opened = listGateFieldPickerOptions(fields, 'last', 'last');
+  assert.deepEqual(opened.map((item) => item.path), [
+    'last', 'symbol', 'name', 'prev_close', 'change', 'change_percent', 'time', 'source',
+  ]);
+  assert.equal(opened[0].current, true);
+  assert.equal(opened.filter((item) => item.current).length, 1);
+  assert.deepEqual(listGateFieldPickerOptions(fields, 'last', 'last').map((item) => item.path), opened.map((item) => item.path));
+  assert.deepEqual(listGateFieldPickerOptions(fields, '', 'last').map((item) => item.path), fields.map((item) => item.path));
+  assert.deepEqual(listGateFieldPickerOptions(fields, 'name', 'last').map((item) => item.path), ['name']);
+  assert.deepEqual(listGateFieldPickerOptions(fields, 'change', 'last').map((item) => item.path), ['change', 'change_percent']);
+  assert.deepEqual(pinCurrentGateFieldOption(fields, 'missing').map((item) => item.path), fields.map((item) => item.path));
+  assert.equal(pinCurrentGateFieldOption(fields, 'missing').every((item) => item.current === false), true);
 });
 
 test('applyTestFieldToGateData fills path, default op, and keeps compatible values', () => {

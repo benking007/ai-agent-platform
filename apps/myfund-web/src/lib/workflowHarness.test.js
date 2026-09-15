@@ -386,6 +386,80 @@ test('inspector merges this-run scriptFields into the field picker', () => {
   assert.ok(elements(tree).some((element) => String(element.props?.children || '').includes(translate('workflowNode.gateFieldFromTest'))));
 });
 
+function fieldPickerOptionPaths(tree) {
+  const list = find(tree, (element) => element.props?.role === 'listbox');
+  return React.Children.toArray(list?.props?.children || []).map((item) => {
+    const span = React.Children.toArray(item.props?.children || []).find((child) => child?.type === 'span');
+    return span?.props?.children;
+  });
+}
+
+test('gate field picker opens every option, filters after typing, and still accepts a custom path', () => {
+  const outputs = [
+    { path: 'symbol', type: 'string', label: '代码' },
+    { path: 'name', type: 'string', label: '名称' },
+    { path: 'last', type: 'number', label: '最新价', unit: '元' },
+    { path: 'prev_close', type: 'number', label: '昨收' },
+    { path: 'change', type: 'number', label: '涨跌' },
+    { path: 'change_percent', type: 'number', label: '涨跌幅' },
+    { path: 'time', type: 'string', label: '时间' },
+    { path: 'source', type: 'string', label: '来源' },
+  ];
+  const scripts = [{
+    key: 'gold_spot', labelZh: '现货金', labelEn: 'Spot gold',
+    params: [], outputs,
+  }];
+  let node = {
+    ...workflow.createNode('watch'),
+    data: { ...workflow.createNode('watch').data, scriptKey: 'gold_spot', field: 'last', op: 'gt', value: '1' },
+  };
+  const render = component('WorkflowNodeInspector');
+  const props = () => ({ node, scripts, onChange: (next) => { node = next; } });
+  let tree = render(props());
+  const field = () => labelOf(tree, 'workflowNode.fieldGateField');
+  field().props.onFocus?.();
+  tree = render(props());
+  assert.deepEqual(fieldPickerOptionPaths(tree), [
+    'last', 'symbol', 'name', 'prev_close', 'change', 'change_percent', 'time', 'source',
+  ]);
+  assert.equal(find(tree, (element) => element.props?.['aria-current'] === 'true')?.props?.className, 'is-current');
+  assert.match(html(tree), /当前/);
+  field().props.onChange({ target: { value: 'name' } });
+  tree = render(props());
+  assert.deepEqual(fieldPickerOptionPaths(tree), ['name']);
+  field().props.onChange({ target: { value: 'last' } });
+  tree = render(props());
+  assert.deepEqual(fieldPickerOptionPaths(tree), [
+    'last', 'symbol', 'name', 'prev_close', 'change', 'change_percent', 'time', 'source',
+  ]);
+  field().props.onKeyDown({
+    nativeEvent: { isComposing: false },
+    key: 'ArrowDown',
+    preventDefault() {},
+  });
+  tree = render(props());
+  field().props.onKeyDown({
+    nativeEvent: { isComposing: false },
+    key: 'Enter',
+    preventDefault() {},
+  });
+  tree = render(props());
+  assert.equal(node.data.field, 'symbol');
+  field().props.onFocus?.();
+  tree = render(props());
+  field().props.onChange({ target: { value: 'custom.path' } });
+  tree = render(props());
+  assert.equal(node.data.field, 'custom.path');
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateFieldCustomHint')));
+  field().props.onKeyDown({
+    nativeEvent: { isComposing: false },
+    key: 'Escape',
+    preventDefault() {},
+  });
+  tree = render(props());
+  assert.equal(find(tree, (element) => element.props?.role === 'listbox'), undefined);
+});
+
 test('watch node without outputs falls back to a plain field input', () => {
   const tree = component('WorkflowNodeInspector')({
     node: { ...workflow.createNode('watch'), data: { ...workflow.createNode('watch').data, scriptKey: 'empty' } },

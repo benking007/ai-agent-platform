@@ -262,6 +262,7 @@
 .keyword-picker-dropdown { position: absolute; top: 100%; left: 0; right: 0; z-index: 20; max-height: 260px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card-bg); box-shadow: var(--shadow-card); }
 .keyword-picker-dropdown ul { list-style: none; margin: 0; padding: 4px; }
 .keyword-picker-dropdown li { display: flex; flex-direction: column; gap: 3px; padding: 8px; border-radius: var(--radius-sm); cursor: pointer; overflow-wrap: anywhere; }
+.keyword-picker-dropdown li.is-current { box-shadow: inset 2px 0 0 var(--primary); }
 .keyword-picker-dropdown li[aria-selected='true'] { background: var(--primary-soft); outline: 1px solid var(--primary); outline-offset: -1px; }
 .keyword-picker-dropdown p { padding: 10px; }
 .workflow-designer-readonly code { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-sub); }

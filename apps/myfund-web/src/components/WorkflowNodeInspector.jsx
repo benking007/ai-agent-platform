@@ -12,7 +12,7 @@ import {
 import {
   DEFAULT_WATCH_ACTION, DEFAULT_WATCH_COOLDOWN_SEC, DEFAULT_WATCH_INTERVAL_SEC, GATE_ON_MISS,
   MIN_WATCH_INTERVAL_SEC, WATCH_ACTIONS, fetchScriptLibrary, gateOpLabelKey,
-  scriptParamSpecs, collectGateFieldOptions, fieldTypeOf, resolveGateOps, searchGateFieldOptions,
+  scriptParamSpecs, collectGateFieldOptions, fieldTypeOf, resolveGateOps, listGateFieldPickerOptions,
 } from '../lib/workflowScheduler.js';
 import {
   formValueFromParam, interfaceParamSpecs, mergeInterfaceParams, paramValueFromForm, splitInterfaceParams,
@@ -97,9 +97,17 @@ function InterfaceParamsForm({ api, params, onChange, t }) {
 function GateFieldPicker({ value, options, onChange, label, t }) {
   const id = useId();
   const [open, setOpen] = useState(false);
+  const [openQuery, setOpenQuery] = useState('');
   const [active, setActive] = useState(0);
   const textValue = typeof value === 'string' ? value : '';
-  const shown = searchGateFieldOptions(options, textValue);
+  const shown = listGateFieldPickerOptions(options, textValue, open ? openQuery : textValue);
+  const reveal = () => {
+    if (!open) {
+      setOpenQuery(textValue);
+      setActive(0);
+    }
+    setOpen(true);
+  };
   if (!options.length) {
     return <>
       <label className="workflow-designer-field"><span>{label}</span>
@@ -122,14 +130,19 @@ function GateFieldPicker({ value, options, onChange, label, t }) {
       placeholder={t('workflowNode.gateFieldSearchPlaceholder')}
       value={textValue} aria-expanded={open} aria-autocomplete="list"
       aria-controls={`${id}-list`}
-      onFocus={() => setOpen(true)}
-      onChange={(event) => { onChange(event.target.value); setOpen(true); setActive(0); }}
+      onFocus={reveal}
+      onChange={(event) => {
+        if (!open) setOpenQuery(textValue);
+        onChange(event.target.value);
+        setOpen(true);
+        setActive(0);
+      }}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape') { event.preventDefault(); setOpen(false); }
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();
-          setOpen(true);
+          reveal();
           const next = !open ? 0 : (active + (event.key === 'ArrowDown' ? 1 : -1) + shown.length) % (shown.length || 1);
           setActive(next);
         }
@@ -141,7 +154,9 @@ function GateFieldPicker({ value, options, onChange, label, t }) {
     {open && <div className="keyword-picker-dropdown">
       <ul id={`${id}-list`} role="listbox" aria-label={label}>
         {shown.map((item, index) => <li key={item.path} id={`${id}-option-${index}`} role="option"
+          className={item.current ? 'is-current' : undefined}
           aria-selected={active === index}
+          aria-current={item.current ? 'true' : undefined}
           onMouseDown={(event) => event.preventDefault()}
           onMouseMove={() => setActive(index)} onClick={() => choose(item)}>
           <strong>{item.label}</strong>
@@ -149,6 +164,7 @@ function GateFieldPicker({ value, options, onChange, label, t }) {
           <small>
             {[item.type !== 'unknown' ? item.type : '', item.unit].filter(Boolean).join(' · ')}
             {item.fromTest ? `${item.type !== 'unknown' || item.unit ? ' · ' : ''}${t('workflowNode.gateFieldFromTest')}` : ''}
+            {item.current ? `${item.type !== 'unknown' || item.unit || item.fromTest ? ' · ' : ''}${t('workflowNode.gateFieldCurrent')}` : ''}
           </small>
         </li>)}
       </ul>

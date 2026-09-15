@@ -301,6 +301,25 @@ export function searchGateFieldOptions(options, query = '') {
   });
 }
 
+export function pinCurrentGateFieldOption(options, currentPath = '') {
+  const list = (Array.isArray(options) ? options : []).map((item) => ({ ...item, current: false }));
+  const path = String(currentPath ?? '').trim();
+  if (!path) return list;
+  const index = list.findIndex((item) => item?.path === path);
+  if (index < 0) return list;
+  const current = { ...list[index], current: true };
+  return [current, ...list.filter((_, offset) => offset !== index)];
+}
+
+/** Open lists every option; filter only after the typed text leaves the open-time snapshot. */
+export function listGateFieldPickerOptions(options, query = '', openQuery = query) {
+  const list = Array.isArray(options) ? options : [];
+  const queryText = String(query ?? '');
+  const filtering = queryText !== String(openQuery ?? '');
+  const shown = filtering ? searchGateFieldOptions(list, queryText) : list.slice();
+  return pinCurrentGateFieldOption(shown, queryText);
+}
+
 export function fieldTypeOf(path, options) {
   const target = text(path).trim();
   if (!target) return 'unknown';
