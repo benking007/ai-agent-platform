@@ -472,6 +472,7 @@ export default function WorkflowNodeInspector({
   const selectedIsBase = isBaseField(selectedField);
   const selectedIsState = isStateField(selectedField);
   const selectedIsThreshold = !selectedIsBase && !selectedIsState;
+  const selectedFieldUnit = typeof selectedField?.unit === 'string' ? selectedField.unit.trim() : '';
   const compareFieldPath = typeof data.compareField === 'string' ? data.compareField : '';
   const compareMode = selectedIsThreshold && (Boolean(compareFieldPath.trim()) || preferCompare);
   const gateOps = selectedIsState
@@ -738,11 +739,17 @@ export default function WorkflowNodeInspector({
               {stateOptionLabel(selectedField, item.value, language) || String(item.value)}
             </option>)}
           </select>
-        </label> : !compareMode ? <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateValue')}</span>
-          <input type="text" aria-label={t('workflowNode.fieldGateValue')}
-            value={node.data.value == null ? '' : String(node.data.value)}
-            onChange={(event) => patch('value', event.target.value)} />
-        </label> : null}
+        </label> : !compareMode ? <>
+          <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateValue')}</span>
+            <div className="workflow-designer-value-row">
+              <input type="text" aria-label={t('workflowNode.fieldGateValue')}
+                value={node.data.value == null ? '' : String(node.data.value)}
+                onChange={(event) => patch('value', event.target.value)} />
+              {selectedFieldUnit ? <span className="workflow-designer-value-unit">{selectedFieldUnit}</span> : null}
+            </div>
+          </label>
+          {selectedFieldUnit === '%' && <p className="workflow-designer-hint">{t('workflowNode.gateValuePercentHint')}</p>}
+        </> : null}
         <div hidden={!compareMode || selectedIsState}>
           <GateFieldPicker
             value={compareFieldPath}

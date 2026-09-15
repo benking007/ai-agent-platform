@@ -21,7 +21,12 @@ from app.automation_runner import collect_due_tasks, run_automation_task
 from app.db import get_conn, init_db
 from app.tasksdk import FinDataClient, factor_catalog, factor_readings, screen_execute
 from app.workflow_runner import parse_workflow
-from app.workflow_sentinels import compare, evaluate_sentinels, script_library
+from app.workflow_sentinels import (
+    coerce_number_like,
+    compare,
+    evaluate_sentinels,
+    script_library,
+)
 from app.workflow_signals import claim_poll, claim_signal, list_signals, poll_watches
 
 
@@ -173,6 +178,161 @@ class SentinelTests(unittest.TestCase):
             compare({}, {"field": "missing", "op": "ne", "value": 1})[:2],
             (False, False),
         )
+
+    def test_number_like_constants_and_normalized_reason(self):
+        for value, normalized in [
+            ("1%", "1"),
+            ("1", "1"),
+            (1, "1"),
+            ("0.5", "0.5"),
+            (" 1.5 ", "1.5"),
+            ("1,234", "1234"),
+            ("1％", "1"),
+            (" +1,234.50％ ", "1234.5"),
+            ("-.25%", "-0.25"),
+            ("1e2", "100"),
+        ]:
+            for reading, hit in [(-0.41, True), (2000, False)]:
+                with self.subTest(value=value, reading=reading):
+                    spec = {"field": "change_percent", "op": "lt", "value": value}
+                    self.assertEqual(
+                        compare({"change_percent": reading}, spec),
+                        (
+                            True,
+                            hit,
+                            (
+                                f"change_percent lt {normalized}："
+                                f"{'命中' if hit else '未命中'}（读数 {reading}）"
+                            ),
+                        ),
+                    )
+                    self.assertEqual(spec["value"], value)
+
+    def test_number_like_all_six_operators_hit_and_miss(self):
+        for op, hit_value, miss_value in [
+            ("gt", "-0.5%", "0%"),
+            ("gte", "-0.41％", "0%"),
+            ("lt", "1%", "-0.5%"),
+            ("lte", "-0.41%", "-0.5%"),
+            ("eq", "-0.41%", "1%"),
+            ("ne", "1%", "-0.41%"),
+        ]:
+            for value, hit in [(hit_value, True), (miss_value, False)]:
+                with self.subTest(op=op, value=value):
+                    self.assertEqual(
+                        compare({"x": -0.41}, {"field": "x", "op": op, "value": value})[
+                            :2
+                        ],
+                        (True, hit),
+                    )
+
+    def test_invalid_numeric_constants_fail_for_all_six_operators(self):
+        for value in [
+            "abc",
+            "%",
+            "",
+            " ",
+            "％",
+            "1%%",
+            "NaN",
+            "Infinity",
+            "1e999",
+            True,
+            False,
+            None,
+            [],
+            {},
+            float("nan"),
+            float("inf"),
+        ]:
+            for op in ["gt", "gte", "lt", "lte", "eq", "ne"]:
+                with self.subTest(value=value, op=op):
+                    self.assertEqual(
+                        compare({"x": 1}, {"field": "x", "op": op, "value": value}),
+                        (
+                            False,
+                            False,
+                            f"字段 x 的期望值 {value!r} 不是有效数字，无法判定",
+                        ),
+                    )
+
+    def test_number_like_preserves_integer_precision_and_percent_scale(self):
+        for value in [9007199254740993, 10**400]:
+            with self.subTest(value=value):
+                self.assertEqual(coerce_number_like(value), value)
+                self.assertEqual(coerce_number_like(str(value)), value)
+                self.assertEqual(
+                    compare(
+                        {"x": value}, {"field": "x", "op": "eq", "value": str(value)}
+                    )[:2],
+                    (True, True),
+                )
+        self.assertEqual(coerce_number_like("1%"), 1)
+        self.assertEqual(coerce_number_like(0.5), 0.5)
+        self.assertEqual(coerce_number_like(" -0％ "), 0)
+
+    def test_non_numeric_readings_and_non_numeric_operators_unchanged(self):
+        for reading, op, value, expected in [
+            ("涨幅 1%", "contains", "1%", (True, True)),
+            ("涨幅 1%", "contains", "2%", (True, False)),
+            ("1%", "eq", "1%", (True, True)),
+            ("1%", "eq", "1", (True, False)),
+            ("1%", "ne", "1%", (True, False)),
+            ("1%", "ne", "1", (True, True)),
+            ("1", "eq", 1, (True, False)),
+            ("1", "ne", 1, (True, True)),
+            ("1", "lt", 1, (False, False)),
+            ("1", "contains", 1, (False, False)),
+            ("10", "lt", "2", (True, True)),
+            (True, "eq", "1%", (True, False)),
+            (True, "eq", 1, (True, True)),
+            (False, "ne", "0%", (True, True)),
+            (1, "truthy", "abc", (True, True)),
+            (0, "truthy", "abc", (True, False)),
+            (1, "contains", "1%", (False, False)),
+        ]:
+            with self.subTest(reading=reading, op=op, value=value):
+                result = compare(
+                    {"x": reading}, {"field": "x", "op": op, "value": value}
+                )
+                self.assertEqual(result[:2], expected)
+                if expected[0]:
+                    self.assertTrue(result[2].startswith(f"x {op} {value!r}："))
+                else:
+                    self.assertEqual(result[2], "字段 x 类型不匹配，无法判定")
+
+    def test_compare_field_does_not_accept_constant_number_like_formats(self):
+        spec = {"field": "x", "op": "ne", "compareField": "y", "value": "abc"}
+        for field in ["x", "y"]:
+            for value in ["1%", "1％", "1,234", True]:
+                with self.subTest(field=field, value=value):
+                    result = compare({"x": 1, "y": 2, field: value}, spec)
+                    self.assertEqual(result[:2], (False, False))
+                    self.assertIn(f"{field} 不可转为有限数值", result[2])
+        self.assertEqual(
+            compare({"x": "1", "y": " 1.5 "}, spec),
+            (True, True, "x ne y：命中（1 != 1.5）；compareField 优先，已忽略 value"),
+        )
+
+    def test_watch_and_gate_accept_percentage_constants(self):
+        d = definition()
+        for node in d["params"]["workflow"]["nodes"]:
+            if node["type"] in {"watch", "gate"}:
+                node["data"].update(field="change_percent", op="lt", value="1%")
+        parse_workflow(d)
+        with patch(
+            "app.workflow_sentinels.execute_script",
+            return_value={"ok": True, "data": {"change_percent": -0.41}},
+        ):
+            out = evaluate_sentinels(d, 1)
+        self.assertTrue(out["hit"])
+        for result in out["results"]:
+            if result["nodeId"] in {"w", "g"}:
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["hit"])
+                self.assertEqual(
+                    result["reason"], "change_percent lt 1：命中（读数 -0.41）"
+                )
 
     def test_script_failure_degrades_without_gate(self):
         with patch(

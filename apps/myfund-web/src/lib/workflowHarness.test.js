@@ -941,6 +941,83 @@ test('threshold last can switch from a fixed value to comparing ma20', () => {
   assert.equal(node.data.compareField, undefined);
 });
 
+function marketQuoteScripts(outputs) {
+  return [{
+    key: 'market_quote', labelZh: '实时行情', labelEn: 'Market quote',
+    params: [],
+    outputs,
+    metadataMissing: false,
+  }];
+}
+
+function watchNodeWithField(field, extra = {}) {
+  return {
+    ...workflow.createNode('watch'),
+    data: { ...workflow.createNode('watch').data, scriptKey: 'market_quote', field, op: 'lt', value: '1', ...extra },
+  };
+}
+
+test('fixed gate value shows field unit beside the input', () => {
+  let node = watchNodeWithField('last');
+  const scripts = marketQuoteScripts([
+    { path: 'last', type: 'number', label: '最新价', unit: '元' },
+    { path: 'change_percent', type: 'number', label: '涨跌幅', unit: '%' },
+  ]);
+  const render = component('WorkflowNodeInspector');
+  const props = () => ({ node, scripts, onChange: (next) => { node = next; } });
+  let tree = render(props());
+  const unit = find(tree, (element) => element.props?.className === 'workflow-designer-value-unit');
+  assert.ok(unit);
+  assert.equal(unit.props.children, '元');
+  assert.equal(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateValuePercentHint')), false);
+  labelOf(tree, 'workflowNode.fieldGateValue').props.onChange({ target: { value: '1%' } });
+  assert.equal(node.data.value, '1%');
+  tree = render(props());
+  assert.equal(labelOf(tree, 'workflowNode.fieldGateValue').props.value, '1%');
+  assert.equal(labelOf(tree, 'workflowNode.fieldGateValue').props['aria-invalid'], undefined);
+  const compareBtn = find(tree, (element) => element.type === 'button'
+    && element.props.children === translate('workflowNode.compareModeField'));
+  compareBtn.props.onClick();
+  tree = render(props());
+  assert.equal(find(tree, (element) => element.props?.className === 'workflow-designer-value-unit'), undefined);
+  assert.ok(labelOf(tree, 'workflowNode.fieldCompareField'));
+});
+
+test('percent field shows numeric fill hint under the expected value', () => {
+  const scripts = marketQuoteScripts([
+    { path: 'change_percent', type: 'number', label: '涨跌幅', unit: '%' },
+    { path: 'turnover_rate', type: 'number', label: '换手率', unit: '%' },
+  ]);
+  const render = component('WorkflowNodeInspector');
+  const tree = render({ node: watchNodeWithField('change_percent'), scripts });
+  const unit = find(tree, (element) => element.props?.className === 'workflow-designer-value-unit');
+  assert.ok(unit);
+  assert.equal(unit.props.children, '%');
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateValuePercentHint')));
+  assert.equal(translate('workflowNode.gateValuePercentHint', {}, 'zh'), '按数值填写，如 1 表示 1%');
+  assert.equal(translate('workflowNode.gateValuePercentHint', {}, 'en'), 'Enter a number, e.g. 1 means 1%');
+  assert.equal(dictionaries.zh['workflowNode.gateValuePercentHint'], '按数值填写，如 1 表示 1%');
+  assert.equal(dictionaries.en['workflowNode.gateValuePercentHint'], 'Enter a number, e.g. 1 means 1%');
+  const enTree = component('WorkflowNodeInspector', 'en')({
+    node: watchNodeWithField('turnover_rate'), scripts,
+  });
+  assert.ok(elements(enTree).some((element) => element.props?.children === translate('workflowNode.gateValuePercentHint', {}, 'en')));
+});
+
+test('gate value hides unit and percent hint when field has no unit', () => {
+  const scripts = marketQuoteScripts([
+    { path: 'last', type: 'number', label: '最新价' },
+    { path: 'close', type: 'number', label: '收盘价', unit: '' },
+  ]);
+  const render = component('WorkflowNodeInspector');
+  const last = render({ node: watchNodeWithField('last'), scripts });
+  assert.equal(find(last, (element) => element.props?.className === 'workflow-designer-value-unit'), undefined);
+  assert.equal(elements(last).some((element) => element.props?.children === translate('workflowNode.gateValuePercentHint')), false);
+  const close = render({ node: watchNodeWithField('close'), scripts });
+  assert.equal(find(close, (element) => element.props?.className === 'workflow-designer-value-unit'), undefined);
+  assert.equal(elements(close).some((element) => element.props?.children === translate('workflowNode.gateValuePercentHint')), false);
+});
+
 test('field picker groups by role, badges base/state, and hides meta', () => {
   const scripts = techSnapshotScripts();
   const node = {

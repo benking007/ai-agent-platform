@@ -261,6 +261,25 @@ def _compare_fields(data: Any, spec: dict) -> tuple[bool, bool, str]:
     )
 
 
+def coerce_number_like(value: Any) -> int | float:
+    """Parse finite numeric constants; percent suffixes keep the reading's scale."""
+    if isinstance(value, bool):
+        raise TypeError("boolean is not a numeric constant")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        value = value.strip().replace(",", "")
+        if value.endswith(("%", "％")):
+            value = value[:-1].strip()
+        try:
+            return int(value)
+        except ValueError:
+            value = float(value)
+    if not isinstance(value, float) or not math.isfinite(value):
+        raise ValueError("expected a finite numeric constant")
+    return value
+
+
 def compare(data: Any, spec: dict) -> tuple[bool, bool, str]:
     if "compareField" in spec:
         return _compare_fields(data, spec)
@@ -269,6 +288,8 @@ def compare(data: Any, spec: dict) -> tuple[bool, bool, str]:
         if not isinstance(current, dict) or part not in current:
             return False, False, f"字段 {spec['field']} 缺失，无法判定"
         current = current[part]
+    expected = spec.get("value")
+    expected_text = repr(expected)
     try:
         op = spec["op"]
         if op == "truthy":
@@ -284,13 +305,23 @@ def compare(data: Any, spec: dict) -> tuple[bool, bool, str]:
                 "lt": operator.lt,
                 "lte": operator.le,
             }[op]
-            hit = fn(current, spec["value"])
+            if isinstance(current, (int, float)) and not isinstance(current, bool):
+                try:
+                    expected = coerce_number_like(expected)
+                except (TypeError, ValueError, OverflowError):
+                    return (
+                        False,
+                        False,
+                        f"字段 {spec['field']} 的期望值 {expected!r} 不是有效数字，无法判定",
+                    )
+                expected_text = repr(expected).removesuffix(".0")
+            hit = fn(current, expected)
     except (TypeError, ValueError):
         return False, False, f"字段 {spec['field']} 类型不匹配，无法判定"
     return (
         True,
         bool(hit),
-        f"{spec['field']} {op} {spec.get('value')!r}：{'命中' if hit else '未命中'}（读数 {str(current)[:200]}）",
+        f"{spec['field']} {op} {expected_text}：{'命中' if hit else '未命中'}（读数 {str(current)[:200]}）",
     )
 
 
