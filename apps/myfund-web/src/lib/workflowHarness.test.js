@@ -498,6 +498,65 @@ test('script picker marks metadataMissing without dropping the option', () => {
   assert.match(byType(tree, 'KeywordPicker').props.secondary(scripts[0]), /未提供参数\/字段说明/);
 });
 
+test('watch inspector stays empty without a selected node', () => {
+  const tree = component('WorkflowNodeInspector')({});
+  assert.ok(elements(tree).some((element) => (
+    element.props?.children === translate('autoEditor.inspectorEmpty')
+  )));
+});
+
+test('watch script picker filters watchVisible and keeps current off-list value', () => {
+  const scripts = [
+    {
+      key: 'market_quote', labelZh: '实时行情', labelEn: 'Market quote',
+      params: [], outputs: [{ path: 'last', type: 'number' }], metadataMissing: false, watchVisible: true,
+    },
+    {
+      key: 'tech_snapshot', labelZh: '技术指标快照', labelEn: 'Tech snapshot',
+      params: [], outputs: [{ path: 'ma20', type: 'number' }], metadataMissing: false, watchVisible: true,
+    },
+    {
+      key: 'gold_spot', labelZh: '现货金', labelEn: 'Spot gold',
+      params: [], outputs: [{ path: 'close', type: 'number' }], metadataMissing: false, watchVisible: false,
+    },
+  ];
+  const watchTree = component('WorkflowNodeInspector')({
+    node: workflow.createNode('watch'),
+    scripts,
+  });
+  assert.deepEqual(
+    byType(watchTree, 'KeywordPicker').props.items.map((item) => item.key),
+    ['market_quote', 'tech_snapshot'],
+  );
+
+  const keepTree = component('WorkflowNodeInspector')({
+    node: {
+      ...workflow.createNode('watch'),
+      data: { ...workflow.createNode('watch').data, scriptKey: 'gold_spot', scriptLabel: '现货金' },
+    },
+    scripts,
+  });
+  const keepPicker = byType(keepTree, 'KeywordPicker');
+  assert.equal(keepPicker.props.value.key, 'gold_spot');
+  assert.equal(keepPicker.props.value.label, '现货金');
+  const retained = keepPicker.props.items.find((item) => item.key === 'gold_spot');
+  assert.ok(retained);
+  assert.equal(retained.watchClosed, true);
+  assert.match(keepPicker.props.secondary(retained), /已停止开放/);
+  assert.ok(elements(keepTree).some((element) => (
+    element.props?.children === translate('workflowNode.scriptWatchClosedHint')
+  )));
+
+  const scriptTree = component('WorkflowNodeInspector')({
+    node: workflow.createNode('data_script'),
+    scripts,
+  });
+  assert.deepEqual(
+    byType(scriptTree, 'KeywordPicker').props.items.map((item) => item.key),
+    ['market_quote', 'tech_snapshot', 'gold_spot'],
+  );
+});
+
 test('script picker groups available before other and keeps marked internal options', () => {
   const scripts = [
     {

@@ -47,6 +47,7 @@ AVAILABLE = PUBLIC | {
     "fetch_moneyflow",
     "fetch_news",
 }
+WATCH_VISIBLE = {"market_quote", "tech_snapshot"}
 
 
 class ScriptLibraryMetadataTests(unittest.TestCase):
@@ -80,6 +81,7 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                     self.assertRegex(metadata[field], r"^[A-Z]")
                     self.assertNotRegex(metadata[field], r"[\u4e00-\u9fff]")
                 self.assertIs(metadata.get("internal", False), key in INTERNAL)
+                self.assertIs(metadata["watchVisible"], key in WATCH_VISIBLE)
 
     def test_all_available_outputs_have_bilingual_labels(self):
         total = 0
@@ -143,6 +145,9 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
         items = {item["scriptKey"]: item for item in scripts}
         self.assertEqual([item["scriptKey"] for item in scripts], sorted(items))
         self.assertTrue((INTERNAL | AVAILABLE).issubset(items))
+        self.assertEqual(
+            {key for key, item in items.items() if item["watchVisible"]}, WATCH_VISIBLE
+        )
         for key, item in items.items():
             with self.subTest(script=key):
                 self.assertEqual(
@@ -158,9 +163,11 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                         "metadataMissing",
                         "source",
                         "internal",
+                        "watchVisible",
                     },
                 )
                 self.assertIsInstance(item["internal"], bool)
+                self.assertIs(item["watchVisible"], key in WATCH_VISIBLE)
                 if key in INTERNAL | AVAILABLE:
                     metadata = json.loads((TEMPLATES / f"{key}.json").read_text())
                     for field in ("title", "titleEn", "description", "descriptionEn"):
@@ -174,6 +181,44 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                     self.assertIs(item["internal"], key in INTERNAL)
                     self.assertIs(item["metadataMissing"], key in INTERNAL)
                     self.assertEqual(item["source"], "template")
+
+    def test_watch_visibility_defaults_and_library_metadata_precedence(self):
+        metadata = {
+            "missing_metadata": None,
+            "missing_field": {},
+            "visible": {"watchVisible": True},
+            "hidden": {"watchVisible": False},
+            "internal_visible": {"internal": True, "watchVisible": True},
+            "library_override": {"watchVisible": True},
+        }
+        for index, value in enumerate(
+            (None, "true", "false", "", 0, 1, 1.0, [], [True], {}, {"value": True})
+        ):
+            metadata[f"invalid_{index}"] = {"watchVisible": value}
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            root = Path(folder)
+            templates = root / "templates/task_scripts"
+            templates.mkdir(parents=True)
+            for key, value in metadata.items():
+                (templates / f"{key}.py").write_text("pass\n")
+                if value is not None:
+                    (templates / f"{key}.json").write_text(json.dumps(value))
+            library = root / "data/scripts/library_override"
+            library.mkdir(parents=True)
+            (library / "main.py").write_text("pass\n")
+            (library / "metadata.json").write_text('{"watchVisible": false}')
+            with patch.object(config, "SERVICE_DIR", root):
+                response = self.client.get("/api/automations/script-library")
+        self.assertEqual(response.status_code, 200)
+        items = {item["scriptKey"]: item for item in response.json()["scripts"]}
+        self.assertEqual(set(items), set(metadata))
+        for key, item in items.items():
+            with self.subTest(script=key):
+                self.assertIs(
+                    item["watchVisible"], key in {"visible", "internal_visible"}
+                )
+                self.assertIs(item["internal"], key == "internal_visible")
+        self.assertEqual(items["library_override"]["source"], "library")
 
     def test_internal_is_independent_of_missing_metadata_and_cached_fields(self):
         cache_fields("internal_only", discover_fields({"observed": 1}))

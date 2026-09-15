@@ -1,4 +1,5 @@
 {
+  "watchVisible": true,
   "title": "技术指标快照",
   "titleEn": "Technical snapshot",
   "description": "覆盖价格、均线、量能、MACD、KDJ、RSI、BOLL、换手率/量比、估值九类指标，历史不足及港美股不支持的 daily-basic 字段为 null。",

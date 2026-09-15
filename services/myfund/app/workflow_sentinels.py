@@ -213,6 +213,7 @@ def script_library() -> list[dict]:
                     "paramsSchema": metadata.get("paramsSchema", {"type": "object"}),
                     "source": "library" if path.name == "main.py" else "template",
                     "internal": metadata.get("internal", False) is True,
+                    "watchVisible": metadata.get("watchVisible") is True,
                     "outputs": [
                         {**field, "labelEn": field.get("labelEn") or ""}
                         for field in merge_outputs(

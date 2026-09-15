@@ -254,10 +254,13 @@ class FieldIntegrationTests(unittest.TestCase):
                 "outputs",
                 "metadataMissing",
                 "internal",
+                "watchVisible",
             },
         )
         self.assertFalse(quote["metadataMissing"])
         self.assertFalse(quote["internal"])
+        self.assertIs(quote["watchVisible"], True)
+        self.assertIs(items["metadata_free"]["watchVisible"], False)
         self.assertEqual(quote["outputs"][2]["type"], "number")
         self.assertEqual([f["path"] for f in quote["outputs"]][-2:], ["a", "z"])
         declared = json.loads(

@@ -1,4 +1,5 @@
 {
+  "watchVisible": true,
   "title": "实时行情",
   "titleEn": "Live quote",
   "description": "查询单标的实时行情，返回 last/change_percent 等 tasksdk.quote 字段。供 data_script/watch 共用。",

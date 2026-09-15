@@ -1,4 +1,5 @@
 {
+  "watchVisible": false,
   "title": "多标的行情",
   "titleEn": "Multi-security quotes",
   "description": "按显式证券代码列表查询行情；画布节点必须传 symbols，不支持依赖数据库的自选模式。last 为首个标的最新价；扩展数据类别需任务包 data_plan。",

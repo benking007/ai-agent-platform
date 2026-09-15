@@ -1,4 +1,5 @@
 {
+  "watchVisible": false,
   "title": "基金估值快照",
   "titleEn": "Fund estimate snapshots",
   "description": "需任务包基金快照或用户自选数据库上下文，当前哨兵沙箱无法加载所需应用配置，不建议作为画布脚本。",

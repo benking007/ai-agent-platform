@@ -32,6 +32,7 @@ import {
   scriptHasFieldMetadata,
   scriptLibraryGroup,
   sortScriptLibraryOptions,
+  filterWatchScripts,
   normalizeSignals,
   normalizeWatchData,
   normalizeWatchTestResult,
@@ -155,6 +156,9 @@ test('script library and signals tolerate missing / alternate payloads', () => {
     { path: 'close', type: 'number', label: '收盘价', labelEn: '', unit: 'USD', example: 2650, role: 'threshold', options: [] },
   ]);
   assert.equal(normalizeScriptLibrary([{ key: 'compute_event', internal: true }])[0].internal, true);
+  assert.equal(normalizeScriptLibrary([{ key: 'market_quote', watchVisible: true }])[0].watchVisible, true);
+  assert.equal(normalizeScriptLibrary([{ key: 'tech_snapshot', watch_visible: true }])[0].watchVisible, true);
+  assert.equal(Object.hasOwn(normalizeScriptLibrary([{ key: 'plain' }])[0], 'watchVisible'), false);
   assert.deepEqual(normalizeSignals({ hits: [{ created_at: '2026-09-15', node_id: 'g1', reason: 'hit', count: 3 }] }), [
     { time: '2026-09-15', node: 'g1', reason: 'hit', count: 3 },
   ]);
@@ -317,7 +321,8 @@ test('scheduler i18n keys stay paired in zh/en', () => {
     'workflowNode.gateOpStale', 'workflowNode.scriptMetadataMissing',
     'workflowNode.scriptGroupAvailable', 'workflowNode.scriptGroupOther',
     'workflowNode.scriptGroupInternal', 'workflowNode.scriptInternalMark',
-    'workflowNode.scriptInternalHint', 'workflowNode.gateFieldNoOptionsInternal',
+    'workflowNode.scriptInternalHint', 'workflowNode.scriptWatchClosed',
+    'workflowNode.scriptWatchClosedHint', 'workflowNode.gateFieldNoOptionsInternal',
     'workflowNode.watchTestUseField', 'workflowNode.watchTestFields',
     'workflowNode.bilingualPair', 'workflowNode.fieldOptionLine',
     'workflowNode.fieldRoleGroupThreshold', 'workflowNode.fieldRoleGroupBase',
@@ -343,6 +348,45 @@ test('scheduler i18n keys stay paired in zh/en', () => {
       assert.ok(dictionaries[language][key].trim(), key);
     }
   }
+});
+
+test('filterWatchScripts keeps whitelist, skips missing field, and retains current', () => {
+  const quote = { key: 'market_quote', watchVisible: true, labelZh: '实时行情' };
+  const tech = { key: 'tech_snapshot', watchVisible: true, labelZh: '技术指标快照' };
+  const gold = { key: 'gold_spot', watchVisible: false, labelZh: '现货金' };
+  assert.deepEqual(
+    filterWatchScripts([quote, tech, gold], '').map((item) => item.key),
+    ['market_quote', 'tech_snapshot'],
+  );
+  assert.equal(filterWatchScripts([quote, tech, gold], 'market_quote').some((item) => item.watchClosed), false);
+
+  const missingField = [{ key: 'a' }, { scriptKey: 'b' }, { key: 'c', watchVisible: 'yes' }];
+  assert.deepEqual(filterWatchScripts(missingField, 'a').map((item) => item.key || item.scriptKey), ['a', 'b', 'c']);
+  assert.deepEqual(filterWatchScripts(null, '').map((item) => item.key), []);
+  assert.deepEqual(filterWatchScripts(undefined, 'legacy').map((item) => item.key), []);
+
+  const retained = filterWatchScripts([quote, gold], 'gold_spot');
+  assert.deepEqual(retained.map((item) => item.key), ['gold_spot', 'market_quote']);
+  assert.equal(retained[0].watchClosed, true);
+  assert.equal(retained[0].labelZh, '现货金');
+
+  const snake = filterWatchScripts([
+    { script_key: 'market_quote', watch_visible: true },
+    { script_key: 'gold_spot', watch_visible: false },
+  ], 'gold_spot');
+  assert.deepEqual(snake.map((item) => item.key || item.script_key), ['gold_spot', 'market_quote']);
+  assert.equal(snake[0].watchClosed, true);
+
+  const unknown = filterWatchScripts([quote], 'legacy_script');
+  assert.equal(unknown[0].key, 'legacy_script');
+  assert.equal(unknown[0].watchClosed, true);
+  assert.deepEqual(unknown.slice(1).map((item) => item.key), ['market_quote']);
+
+  const mixed = filterWatchScripts([
+    { key: 'market_quote', watchVisible: true },
+    { key: 'plain', watchVisible: 'true' },
+  ], '');
+  assert.deepEqual(mixed.map((item) => item.key), ['market_quote']);
 });
 
 test('sortScriptLibraryOptions orders available then other then internal without dropping', () => {

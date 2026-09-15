@@ -866,6 +866,7 @@ export function normalizeScriptEntry(input) {
     .filter((item) => typeof item === 'string' && item.trim());
   const outputsRaw = Array.isArray(d.outputs) ? d.outputs : [];
   const outputs = outputsRaw.map(normalizeScriptOutput).filter(Boolean);
+  const watchVisibleRaw = d.watchVisible ?? d.watch_visible;
   return {
     key,
     labelZh,
@@ -879,6 +880,7 @@ export function normalizeScriptEntry(input) {
     timeoutSec: optionalPositiveInt(d.timeoutSec ?? d.timeout_sec),
     note,
     noteEn,
+    ...(typeof watchVisibleRaw === 'boolean' ? { watchVisible: watchVisibleRaw } : {}),
   };
 }
 
@@ -903,6 +905,49 @@ export function sortScriptLibraryOptions(scripts) {
     (SCRIPT_LIBRARY_GROUP_ORDER[scriptLibraryGroup(left)] ?? 1)
     - (SCRIPT_LIBRARY_GROUP_ORDER[scriptLibraryGroup(right)] ?? 1)
   ));
+}
+
+function scriptEntryKey(entry) {
+  return text(entry?.key ?? entry?.scriptKey ?? entry?.script_key ?? entry?.id).trim();
+}
+
+function watchVisibleFlag(entry) {
+  if (!record(entry)) return undefined;
+  const raw = entry.watchVisible ?? entry.watch_visible;
+  return typeof raw === 'boolean' ? raw : undefined;
+}
+
+/**
+ * Watch-node script picker.
+ * - If any entry has a boolean `watchVisible`, keep only `true`.
+ * - If the field is absent on every entry (backend not rolled out), do not filter.
+ * - Current selection outside the visible list is retained (legacy graphs).
+ */
+export function filterWatchScripts(entries, currentKey) {
+  const list = Array.isArray(entries) ? entries.filter((item) => item != null) : [];
+  const current = text(currentKey).trim();
+  const fieldPresent = list.some((item) => watchVisibleFlag(item) !== undefined);
+  const visible = fieldPresent
+    ? list.filter((item) => watchVisibleFlag(item) === true)
+    : list.slice();
+  if (!fieldPresent || !current) return visible;
+  if (visible.some((item) => scriptEntryKey(item) === current)) return visible;
+  const retained = list.find((item) => scriptEntryKey(item) === current);
+  const closed = retained
+    ? { ...retained, key: scriptEntryKey(retained) || current, watchClosed: true }
+    : {
+      key: current,
+      labelZh: current,
+      labelEn: '',
+      label: current,
+      keywords: [current],
+      params: [],
+      outputs: [],
+      metadataMissing: false,
+      internal: false,
+      watchClosed: true,
+    };
+  return [closed, ...visible];
 }
 
 export function normalizeScriptLibrary(input) {

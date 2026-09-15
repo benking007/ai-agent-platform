@@ -1,4 +1,5 @@
 {
+  "watchVisible": false,
   "title": "证券行情",
   "titleEn": "Security quote",
   "description": "查询单标的实时行情；pct 为 change_percent 的兼容别名。",

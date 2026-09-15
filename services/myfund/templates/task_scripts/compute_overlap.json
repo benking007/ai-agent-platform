@@ -1,4 +1,5 @@
 {
+  "watchVisible": false,
   "title": "持仓重叠分析",
   "titleEn": "Holdings overlap",
   "description": "需任务包基金持仓快照计算重叠度，不建议作为画布脚本。",

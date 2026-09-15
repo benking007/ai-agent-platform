@@ -1,4 +1,5 @@
 {
+  "watchVisible": false,
   "title": "基金估值预警",
   "titleEn": "Fund valuation alerts",
   "description": "需任务包基金估算快照及预警防抖状态，不建议作为画布脚本。",

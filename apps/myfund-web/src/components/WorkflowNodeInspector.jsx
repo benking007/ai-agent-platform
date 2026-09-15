@@ -13,7 +13,7 @@ import {
   DEFAULT_WATCH_ACTION, DEFAULT_WATCH_COOLDOWN_SEC, DEFAULT_WATCH_INTERVAL_SEC, GATE_ON_MISS,
   MIN_WATCH_INTERVAL_SEC, WATCH_ACTIONS, fetchScriptLibrary, gateOpLabelKey,
   scriptParamSpecs, collectGateFieldOptions, fieldTypeOf, resolveGateOps, listGateFieldPickerOptions,
-  scriptLibraryGroup, sortScriptLibraryOptions, preferEnglishUi, gateFieldPickerDisplay,
+  scriptLibraryGroup, sortScriptLibraryOptions, filterWatchScripts, preferEnglishUi, gateFieldPickerDisplay,
   formatGateFieldOptionLabel, isBaseField, isStateField, findGateField,
   gateOpsForField, fieldRoleGroupKey, fieldRoleGroupLabelKey, fieldRoleBadgeLabelKey,
   baseFieldOptions, applyBaseFieldRewrite, applyCompareMode, describeCondition, stateOptionLabel,
@@ -413,7 +413,13 @@ export default function WorkflowNodeInspector({
   const api = DATA_INTERFACES.find((item) => item.key === data.apiKey);
   const factor = DATA_FACTORS.find((item) => item.key === data.factorKey);
   const script = library.scripts.find((item) => item.key === data.scriptKey);
-  const scriptOptions = sortScriptLibraryOptions(library.scripts);
+  const scriptOptions = sortScriptLibraryOptions(
+    node?.type === 'watch'
+      ? filterWatchScripts(library.scripts, data.scriptKey)
+      : library.scripts,
+  );
+  const watchScriptClosed = node?.type === 'watch'
+    && scriptOptions.some((item) => item.key === data.scriptKey && item.watchClosed);
   const scriptGroupLabel = (group) => t(
     group === 'available' ? 'workflowNode.scriptGroupAvailable'
       : group === 'internal' ? 'workflowNode.scriptGroupInternal'
@@ -423,6 +429,7 @@ export default function WorkflowNodeInspector({
     const note = preferEnglishUi(language) ? (item.noteEn || item.note) : (item.note || item.noteEn);
     const marks = [];
     if (item.internal) marks.push(t('workflowNode.scriptInternalMark'));
+    if (item.watchClosed) marks.push(t('workflowNode.scriptWatchClosed'));
     if (item.metadataMissing) marks.push(t('workflowNode.scriptMetadataMissing'));
     return [note, ...marks].filter(Boolean).join(' · ');
   };
@@ -654,6 +661,7 @@ export default function WorkflowNodeInspector({
           groupLabel={scriptGroupLabel}
           optionClassName={(item) => item.internal ? 'is-internal' : undefined}
           secondary={scriptSecondary} />
+        {watchScriptClosed && <p className="workflow-designer-hint">{t('workflowNode.scriptWatchClosedHint')}</p>}
         {script?.internal && <p className="workflow-designer-param-warn">{t('workflowNode.scriptInternalHint')}</p>}
         <ScriptParamsForm script={script} params={node.data.params} t={t} onChange={(params) => patch('params', params)} />
       </>}
