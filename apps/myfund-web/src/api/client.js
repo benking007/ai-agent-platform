@@ -991,6 +991,9 @@ export const automationsApi = {
   packageTree: (id) => api.get(`/automations/${id}/package/tree`),
   packageFile: (id, path) =>
     api.get(`/automations/${id}/package/file?path=${encodeURIComponent(path)}`),
+  scriptLibrary: () => api.get('/automations/script-library'),
+  signals: (id) => api.get(`/automations/${encodeURIComponent(id)}/signals`),
+  testWatch: (id) => api.post(`/automations/${encodeURIComponent(id)}/watch/test`, {}),
 };
 
 // 产物文档（按用户隔离的 artifacts 目录）

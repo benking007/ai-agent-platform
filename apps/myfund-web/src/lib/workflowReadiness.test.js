@@ -153,7 +153,11 @@ test('createNode factories still deserialize into the same readiness rules', () 
 test('workflowRun i18n keys exist as zh/en pairs for every reason', () => {
   const reasons = [
     'missingApi', 'missingFactor', 'missingCondition', 'missingPrompt',
-    'missingFormat', 'missingChannel', 'isolated', 'linkInvalid', 'cycle',
+    'missingFormat', 'missingChannel', 'missingScript', 'missingGateField',
+    'missingGateOp', 'missingGateValue', 'missingWatchField', 'missingWatchOp',
+    'missingWatchValue', 'missingWatchInterval', 'invalidWatchInterval',
+    'missingWatchAction', 'missingUpstream', 'missingDownstream',
+    'isolated', 'linkInvalid', 'cycle',
     'ready', 'run', 'stop', 'noArtifact',
   ];
   for (const language of ['zh', 'en']) {
@@ -163,6 +167,31 @@ test('workflowRun i18n keys exist as zh/en pairs for every reason', () => {
       assert.ok(dictionaries[language][key].trim(), key);
     }
   }
+});
+
+test('scheduler nodes participate in readiness with explicit reasons', () => {
+  const script = node('s', 'data_script', { scriptKey: '' });
+  assert.ok(nodeReadiness(graphOf([script]), script).reasons.includes('missingScript'));
+  const watch = node('w', 'watch', {
+    scriptKey: 'gold', field: 'close', op: 'gt', value: 1, intervalSec: 10,
+  });
+  const watchReady = nodeReadiness(graphOf([watch]), watch);
+  assert.ok(watchReady.reasons.includes('invalidWatchInterval'));
+  assert.ok(watchReady.reasonKeys.includes('workflowRun.invalidWatchInterval'));
+  const gate = node('g', 'gate', { field: 'close', op: 'gte', value: 10, onMiss: 'silent' });
+  const promptNode = node('p', 'prompt', { text: 'hello' });
+  const outputNode = node('o', 'output', { format: 'markdown' });
+  const readyScript = node('s2', 'data_script', { scriptKey: 'gold_spot', params: {} });
+  const linked = graphOf(
+    [readyScript, gate, promptNode, outputNode],
+    [
+      { id: 'e1', source: 's2', target: 'g', sourceHandle: 'dataset', targetHandle: 'dataset' },
+      { id: 'e2', source: 'g', target: 'p', sourceHandle: 'dataset', targetHandle: 'dataset' },
+      { id: 'e3', source: 'p', target: 'o', sourceHandle: 'text', targetHandle: 'text' },
+    ],
+  );
+  assert.deepEqual(nodeReadiness(linked, readyScript).reasons, []);
+  assert.deepEqual(nodeReadiness(linked, gate).reasons, []);
 });
 
 test('deserializeGraph does not hide a caller-supplied missing format', () => {

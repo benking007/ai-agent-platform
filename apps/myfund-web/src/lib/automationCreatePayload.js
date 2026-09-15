@@ -11,6 +11,9 @@ export const WORKFLOW_NODE_TYPES = [
   'prompt',
   'data_api',
   'data_factor',
+  'data_script',
+  'gate',
+  'watch',
   'output',
   'notify',
 ];
@@ -95,6 +98,14 @@ export function defaultNodeData(type) {
   if (type === 'data_factor') return { factorKey: '', window: '' };
   if (type === 'output') return normalizeOutputData();
   if (type === 'notify') return { channel: '', template: '' };
+  if (type === 'data_script') return { scriptKey: '', params: {} };
+  if (type === 'gate') return { field: '', op: '', value: '', onMiss: 'silent' };
+  if (type === 'watch') {
+    return {
+      scriptKey: '', params: {}, intervalSec: 300, field: '', op: '', value: '',
+      cooldownSec: 1800, action: 'trigger_run',
+    };
+  }
   return {};
 }
 
@@ -153,6 +164,46 @@ export function assembleWorkflowPrompt(graph) {
       title || 'data_factor',
       key && `factor=${key}`,
       window && `window=${window}`,
+    ].filter(Boolean);
+    if (bits.length) parts.push(bits.join(' · '));
+  });
+
+  nodes.filter((node) => node?.type === 'data_script').forEach((node) => {
+    const data = node.data || {};
+    const key = String(data.scriptKey || '').trim();
+    const rawParams = data.params;
+    const paramsText = rawParams == null || rawParams === ''
+      ? ''
+      : (typeof rawParams === 'string' ? rawParams.trim() : JSON.stringify(rawParams));
+    const bits = [
+      'data_script',
+      key && `script=${key}`,
+      paramsText && `params=${paramsText}`,
+    ].filter(Boolean);
+    if (bits.length) parts.push(bits.join(' · '));
+  });
+
+  nodes.filter((node) => node?.type === 'gate').forEach((node) => {
+    const data = node.data || {};
+    const bits = [
+      'gate',
+      data.field && `field=${data.field}`,
+      data.op && `op=${data.op}`,
+      data.value != null && data.value !== '' && `value=${data.value}`,
+      'onMiss=silent',
+    ].filter(Boolean);
+    if (bits.length) parts.push(bits.join(' · '));
+  });
+
+  nodes.filter((node) => node?.type === 'watch').forEach((node) => {
+    const data = node.data || {};
+    const bits = [
+      'watch',
+      data.scriptKey && `script=${data.scriptKey}`,
+      data.intervalSec != null && `intervalSec=${data.intervalSec}`,
+      data.field && `field=${data.field}`,
+      data.op && `op=${data.op}`,
+      data.action && `action=${data.action}`,
     ].filter(Boolean);
     if (bits.length) parts.push(bits.join(' · '));
   });

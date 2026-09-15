@@ -4,6 +4,7 @@ import AppShell from '../components/AppShell.jsx';
 import AutomationTaskInfoDialog from '../components/AutomationTaskInfoDialog.jsx';
 import WorkflowArtifactPreview from '../components/WorkflowArtifactPreview.jsx';
 import WorkflowDesigner from '../components/WorkflowDesigner.jsx';
+import WorkflowSentinelPanel from '../components/WorkflowSentinelPanel.jsx';
 import { automationsApi, readCachedUser, templatesApi } from '../api/client.js';
 import { normalizeTemplate, TASK_TEMPLATES } from '../data/templates.js';
 import { localizeTemplate } from '../lib/templateCopy.js';
@@ -601,6 +602,7 @@ export default function AutomationEditor() {
         {!loadingTask && !loadError && editorMode === EDITOR_MODE_WORKFLOW && (
           <section className="auto-editor-workflow">
             <WorkflowDesigner value={graph} onChange={setGraph} />
+            {isEdit && id && <WorkflowSentinelPanel taskId={id} api={automationsApi} compact />}
           </section>
         )}
 

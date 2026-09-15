@@ -1,8 +1,18 @@
 import dagre from '@dagrejs/dagre';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
+import {
+  formatGateExpression,
+  formatWatchSummary,
+  normalizeDataScriptData,
+  normalizeGateData,
+  normalizeWatchData,
+  scriptLabelOf,
+} from './workflowScheduler.js';
 
-export const NODE_TYPES = Object.freeze(['prompt', 'data_api', 'data_factor', 'output', 'notify']);
+export const NODE_TYPES = Object.freeze([
+  'prompt', 'data_api', 'data_factor', 'data_script', 'gate', 'watch', 'output', 'notify',
+]);
 export const SINGLETON_NODE_TYPES = Object.freeze(['prompt', 'output']);
 
 export function canAddNode(graph, type) {
@@ -14,6 +24,9 @@ const ports = (inputs, outputs) => Object.freeze({ inputs: Object.freeze(inputs)
 const NODE_PORTS = Object.freeze({
   data_api: ports([], ['dataset']),
   data_factor: ports([], ['factor']),
+  data_script: ports([], ['dataset']),
+  gate: ports(['dataset'], ['dataset', 'text']),
+  watch: ports(['dataset'], ['dataset', 'text']),
   prompt: ports(['dataset', 'factor'], ['text']),
   output: ports(['text'], ['report']),
   notify: ports(['text', 'report'], []),
@@ -29,6 +42,16 @@ export const NODE_LABEL_KEYS = Object.freeze({
   prompt: 'nodePrompt', data_api: 'nodeDataApi', data_factor: 'nodeDataFactor',
   output: 'nodeOutput', notify: 'nodeNotify',
 });
+const SCHEDULER_LABEL_KEYS = Object.freeze({
+  data_script: 'workflowNode.nodeDataScript',
+  gate: 'workflowNode.nodeGate',
+  watch: 'workflowNode.nodeWatch',
+});
+
+export function nodeLabelKey(type) {
+  if (NODE_LABEL_KEYS[type]) return `autoEditor.${NODE_LABEL_KEYS[type]}`;
+  return SCHEDULER_LABEL_KEYS[type] || 'autoEditor.nodePrompt';
+}
 
 const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v, fallback = '') => typeof v === 'string' ? v : fallback;
@@ -191,6 +214,14 @@ export function nodeSummary(type, data, t, lang = 'zh') {
     case 'notify': return d.channel
       ? t('workflowNode.notifySummary', { channel: t(`settings.platform.${d.channel}`), shape: t('workflowNode.notifySummaryShape') })
       : empty;
+    case 'data_script': return scriptLabelOf(d, lang) || empty;
+    case 'gate': {
+      const expression = formatGateExpression(d, t);
+      return expression === '— —' ? empty : expression;
+    }
+    case 'watch': return scriptLabelOf(d, lang) || d.intervalSec
+      ? formatWatchSummary(d, t, lang)
+      : empty;
     default: return empty;
   }
 }
@@ -217,6 +248,9 @@ function dataOf(type, input) {
     }
     case 'output': return normalizeOutputData(d);
     case 'notify': return { channel: ['wechat', 'feishu', 'dingtalk', 'email', 'qq'].includes(d.channel) ? d.channel : '' };
+    case 'data_script': return normalizeDataScriptData(d);
+    case 'gate': return normalizeGateData(d);
+    case 'watch': return normalizeWatchData(d);
     default: return { text: text(d.text),
       ...(typeof d.templateId === 'string' ? { templateId: d.templateId } : {}),
       ...(Array.isArray(d.variables) ? { variables: jsonValue(d.variables) } : {}) };

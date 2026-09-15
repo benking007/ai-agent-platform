@@ -1,9 +1,21 @@
 import { useTranslation } from '../lib/i18n.js';
-import { canAddNode, NODE_LABEL_KEYS, NODE_TYPES, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
+import { canAddNode, nodeLabelKey, NODE_TYPES, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
 import '../styles/workflow-designer.css';
 
-export const NODE_ICONS = { prompt: '✎', data_api: '↔', data_factor: 'ƒ', output: '▤', notify: '♧' };
-const hints = { prompt: 'fieldText', data_api: 'searchHint', data_factor: 'searchHint', output: 'fieldFormat', notify: 'fieldChannel' };
+export const NODE_ICONS = {
+  prompt: '✎', data_api: '↔', data_factor: 'ƒ', data_script: '⌘',
+  gate: '⌥', watch: '◎', output: '▤', notify: '♧',
+};
+const HINT_KEYS = {
+  prompt: 'autoEditor.fieldText',
+  data_api: 'autoEditor.searchHint',
+  data_factor: 'autoEditor.searchHint',
+  data_script: 'workflowNode.hintDataScript',
+  gate: 'workflowNode.hintGate',
+  watch: 'workflowNode.hintWatch',
+  output: 'autoEditor.fieldFormat',
+  notify: 'autoEditor.fieldChannel',
+};
 
 export default function WorkflowPalette({ graph, onAdd }) {
   const { t } = useTranslation();
@@ -24,7 +36,7 @@ export default function WorkflowPalette({ graph, onAdd }) {
               event.dataTransfer.effectAllowed = 'copy';
             }}>
             <span className="workflow-designer-icon" aria-hidden="true">{NODE_ICONS[type]}</span>
-            <span><strong>{t(`autoEditor.${NODE_LABEL_KEYS[type]}`)}</strong><small>{t(`autoEditor.${hints[type]}`)}</small></span>
+            <span><strong>{t(nodeLabelKey(type))}</strong><small>{t(HINT_KEYS[type])}</small></span>
           </button>;
         })}
       </div>

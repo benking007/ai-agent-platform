@@ -9,6 +9,14 @@ import {
   selectArtifactPreviewKind,
 } from '../lib/artifactsLayout.js';
 import { runStatusLabel } from '../lib/automationUtils.js';
+import {
+  extractSentinelDecisions,
+  formatDurationMs,
+  isNoHitRun,
+  runDurationMs,
+  runHitMessage,
+  runSentinelReason,
+} from '../lib/workflowScheduler.js';
 import AutomationFeedback from './AutomationFeedback.jsx';
 import HtmlArtifactPreview from './HtmlArtifactPreview.jsx';
 import '../styles/workflow.css';
@@ -133,6 +141,11 @@ export default function AutomationRunDetailModal({
   const artifacts = Array.isArray(detail?.artifacts) ? detail.artifacts : [];
   const report = detail?.report || {};
   const previewKind = selectArtifactPreviewKind(preview?.path);
+  const sentinelDecisions = extractSentinelDecisions(detail);
+  const noHit = isNoHitRun(detail?.run || run);
+  const hitMessage = runHitMessage(detail?.run || run);
+  const noHitReason = runSentinelReason(detail?.run || run);
+  const noHitDuration = formatDurationMs(runDurationMs(detail?.run || run));
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -177,6 +190,29 @@ export default function AutomationRunDetailModal({
             </Suspense>}
           </div>
           <div id={`${viewId}-detail`} className="auto-run-detail-body workflow-panel" hidden={activeView !== 'detail'} ref={detailBody}>
+            {(noHit || sentinelDecisions.length > 0 || hitMessage) && (
+              <section className={`auto-run-section auto-sentinel-trace${noHit ? ' is-no-hit' : ''}`}>
+                <h3>{t('workflowRun.sentinelTrace')}</h3>
+                {noHit && <p className="auto-sentinel-hint">{t('workflowRun.noHit')}</p>}
+                {noHitReason && (
+                  <p><span className="field-label">{t('workflowRun.noHitReason')}</span> {noHitReason}</p>
+                )}
+                {noHitDuration && (
+                  <p><span className="field-label">{t('workflowRun.noHitDuration')}</span> {noHitDuration}</p>
+                )}
+                {hitMessage && (
+                  <p className="auto-run-hit-message"><span className="field-label">{t('workflowRun.hitMessage')}</span> {hitMessage}</p>
+                )}
+                {sentinelDecisions.map((decision, index) => (
+                  <article key={`${decision.nodeId}-${index}`} className={`auto-sentinel-decision${decision.hit ? ' is-hit' : ' is-miss'}`}>
+                    <strong>{decision.nodeName || decision.nodeType || t('workflowRun.sentinelTrace')}</strong>
+                    <span>{decision.hit ? t('workflowNode.watchTestHit') : t('workflowNode.watchTestMiss')}</span>
+                    {decision.reason && <p>{decision.reason}</p>}
+                    {decision.durationMs > 0 && <small>{formatDurationMs(decision.durationMs)}</small>}
+                  </article>
+                ))}
+              </section>
+            )}
             <section data-flow-section="input" tabIndex={-1} className={`auto-run-section${highlight === 'input' ? ' workflow-detail-highlight' : ''}`}>
               <h3>{t('automations.runOrchestratorInput')}</h3>
               <div className="field-label">{t('automations.runTaskPrompt')}</div>

@@ -23,6 +23,7 @@ import { normalizeFeedbackEnvelope } from '../lib/automationFeedback.js';
 import { useTranslation } from '../lib/i18n.js';
 import NotifyChannelSelect from './NotifyChannelSelect.jsx';
 import ScheduleFields from './ScheduleFields.jsx';
+import WorkflowSentinelPanel from './WorkflowSentinelPanel.jsx';
 
 function hydrateForm(row) {
   const sched = fromSchedule(row?.schedule_type, row?.schedule_value);
@@ -397,6 +398,10 @@ export default function AutomationDetailModal({
               </div>
             </section>
           )
+        )}
+
+        {!editing && (
+          <WorkflowSentinelPanel taskId={row.id} api={automationsApi} />
         )}
 
         {!editing && (

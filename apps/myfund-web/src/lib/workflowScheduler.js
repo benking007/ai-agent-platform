@@ -1,0 +1,481 @@
+/** Scheduler / sentinel workflow helpers. Field names are frozen with the backend contract. */
+
+export const SENTINEL_NODE_TYPES = Object.freeze(['data_script', 'gate', 'watch']);
+export const GATE_OPS = Object.freeze(['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains', 'truthy']);
+export const WATCH_ACTIONS = Object.freeze(['trigger_run', 'notify_only']);
+export const GATE_ON_MISS = 'silent';
+export const MIN_WATCH_INTERVAL_SEC = 60;
+export const DEFAULT_WATCH_INTERVAL_SEC = 300;
+export const DEFAULT_WATCH_COOLDOWN_SEC = 1800;
+export const DEFAULT_WATCH_ACTION = 'trigger_run';
+
+const GATE_OP_SET = new Set(GATE_OPS);
+const WATCH_ACTION_SET = new Set(WATCH_ACTIONS);
+const NO_HIT_STATUSES = new Set(['no_hit', 'nohit', 'silent']);
+
+const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const text = (value, fallback = '') => typeof value === 'string' ? value : fallback;
+
+function jsonValue(value, seen = new Set(), depth = 0) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'object' || seen.has(value) || depth > 40) return null;
+  seen.add(value);
+  const result = Array.isArray(value)
+    ? value.map((item) => jsonValue(item, seen, depth + 1))
+    : Object.fromEntries(Object.entries(value)
+      .filter(([key]) => !['__proto__', 'constructor', 'prototype'].includes(key))
+      .map(([key, item]) => [key, jsonValue(item, seen, depth + 1)]));
+  seen.delete(value);
+  return result;
+}
+
+export function isSentinelNodeType(type) {
+  return SENTINEL_NODE_TYPES.includes(type);
+}
+
+export function isGateOp(op) {
+  return GATE_OP_SET.has(String(op || '').trim());
+}
+
+export function gateOpOf(raw) {
+  const op = text(raw).trim();
+  return GATE_OP_SET.has(op) ? op : '';
+}
+
+export function watchActionOf(raw) {
+  const action = text(raw).trim();
+  return WATCH_ACTION_SET.has(action) ? action : DEFAULT_WATCH_ACTION;
+}
+
+export function optionalPositiveInt(raw) {
+  if (raw == null || raw === '') return undefined;
+  const number = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(number) || number <= 0) return undefined;
+  return Math.trunc(number);
+}
+
+export function intOrDefault(raw, fallback) {
+  if (raw == null || raw === '') return fallback;
+  const number = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(number)) return fallback;
+  return Math.trunc(number);
+}
+
+function paramsOf(raw) {
+  return record(raw) ? jsonValue(raw) || {} : {};
+}
+
+function gateValueOf(raw, op) {
+  if (op === 'truthy') {
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    return jsonValue(raw);
+  }
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'string') return raw;
+  const next = jsonValue(raw);
+  return next == null ? '' : next;
+}
+
+export function hasGateValue(data) {
+  const op = gateOpOf(data?.op);
+  if (op === 'truthy') return true;
+  const value = data?.value;
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'string') return value.trim() !== '';
+  return true;
+}
+
+export function normalizeDataScriptData(input) {
+  const d = record(input) ? input : {};
+  const timeoutSec = optionalPositiveInt(d.timeoutSec ?? d.timeout_sec);
+  const note = text(d.note).trim();
+  return {
+    scriptKey: text(d.scriptKey ?? d.script_key).trim(),
+    scriptLabel: text(d.scriptLabel ?? d.script_label),
+    scriptLabelEn: text(d.scriptLabelEn ?? d.script_label_en),
+    params: paramsOf(d.params),
+    ...(timeoutSec != null ? { timeoutSec } : {}),
+    ...(note ? { note } : {}),
+  };
+}
+
+export function normalizeGateData(input) {
+  const d = record(input) ? input : {};
+  const op = gateOpOf(d.op);
+  const value = gateValueOf(d.value, op);
+  return {
+    field: text(d.field).trim(),
+    op,
+    ...(value === undefined ? {} : { value }),
+    onMiss: GATE_ON_MISS,
+  };
+}
+
+export function normalizeWatchData(input) {
+  const d = record(input) ? input : {};
+  const script = normalizeDataScriptData(d);
+  const op = gateOpOf(d.op);
+  const value = gateValueOf(d.value, op);
+  const intervalPresent = d.intervalSec != null || d.interval_sec != null;
+  const intervalSec = intervalPresent
+    ? intOrDefault(d.intervalSec ?? d.interval_sec, Number.NaN)
+    : DEFAULT_WATCH_INTERVAL_SEC;
+  return {
+    scriptKey: script.scriptKey,
+    scriptLabel: script.scriptLabel,
+    scriptLabelEn: script.scriptLabelEn,
+    params: script.params,
+    intervalSec: Number.isFinite(intervalSec) ? intervalSec : DEFAULT_WATCH_INTERVAL_SEC,
+    field: text(d.field).trim(),
+    op,
+    ...(value === undefined ? {} : { value }),
+    cooldownSec: intOrDefault(d.cooldownSec ?? d.cooldown_sec, DEFAULT_WATCH_COOLDOWN_SEC),
+    action: watchActionOf(d.action),
+  };
+}
+
+export function scriptLabelOf(data, lang = 'zh') {
+  const d = record(data) ? data : {};
+  if (lang === 'en') return text(d.scriptLabelEn).trim() || text(d.scriptLabel).trim() || text(d.scriptKey).trim();
+  return text(d.scriptLabel).trim() || text(d.scriptLabelEn).trim() || text(d.scriptKey).trim();
+}
+
+const OP_I18N = Object.freeze({
+  eq: 'opEq',
+  ne: 'opNe',
+  gt: 'opGt',
+  gte: 'opGte',
+  lt: 'opLt',
+  lte: 'opLte',
+  contains: 'opContains',
+  truthy: 'opTruthy',
+});
+
+export function gateOpLabelKey(op) {
+  return OP_I18N[op] ? `workflowNode.${OP_I18N[op]}` : '';
+}
+
+export function formatGateExpression(data, t) {
+  const d = record(data) ? data : {};
+  const field = text(d.field).trim() || '—';
+  const op = gateOpOf(d.op);
+  const opLabel = op && typeof t === 'function' && gateOpLabelKey(op)
+    ? t(gateOpLabelKey(op))
+    : (op || '—');
+  if (op === 'truthy') return `${field} ${opLabel}`;
+  const value = d.value == null || d.value === '' ? '' : String(d.value);
+  return value ? `${field} ${opLabel} ${value}` : `${field} ${opLabel}`;
+}
+
+export function formatWatchSummary(data, t, lang = 'zh') {
+  const d = normalizeWatchData(data);
+  const name = scriptLabelOf(d, lang) || (typeof t === 'function' ? t('autoEditor.nodeSummaryEmpty') : '');
+  return `${name} · ${d.intervalSec}s / ${d.cooldownSec}s`;
+}
+
+export function scriptParamType(raw) {
+  const type = String(raw || '').trim().toLowerCase();
+  if (type === 'number' || type === 'int' || type === 'integer' || type === 'float') return 'number';
+  if (type === 'boolean' || type === 'bool') return 'boolean';
+  return 'string';
+}
+
+export function normalizeScriptEntry(input) {
+  const d = record(input) ? input : {};
+  const key = text(d.key ?? d.scriptKey ?? d.script_key ?? d.id).trim();
+  if (!key) return null;
+  const labelZh = text(d.labelZh ?? d.label_zh ?? d.nameZh ?? d.name ?? d.label).trim() || key;
+  const labelEn = text(d.labelEn ?? d.label_en ?? d.nameEn ?? d.name_en).trim() || labelZh;
+  const paramsRaw = Array.isArray(d.params) ? d.params
+    : Array.isArray(d.paramSchema) ? d.paramSchema
+      : Array.isArray(d.param_schema) ? d.param_schema
+        : Array.isArray(d.schema) ? d.schema
+          : [];
+  const params = paramsRaw.filter(record).map((spec) => {
+    const name = text(spec.name ?? spec.key ?? spec.id).trim();
+    if (!name) return null;
+    return {
+      name,
+      type: scriptParamType(spec.type),
+      required: spec.required === true,
+      description: text(spec.description ?? spec.hint ?? spec.help),
+    };
+  }).filter(Boolean);
+  const keywords = [key, labelZh, labelEn, text(d.note)]
+    .concat(Array.isArray(d.keywords) ? d.keywords : [])
+    .filter((item) => typeof item === 'string' && item.trim());
+  return {
+    key,
+    labelZh,
+    labelEn,
+    label: labelZh,
+    keywords,
+    params,
+    timeoutSec: optionalPositiveInt(d.timeoutSec ?? d.timeout_sec),
+    note: text(d.note ?? d.description),
+  };
+}
+
+export function normalizeScriptLibrary(input) {
+  const list = Array.isArray(input) ? input
+    : Array.isArray(input?.scripts) ? input.scripts
+      : Array.isArray(input?.items) ? input.items
+        : Array.isArray(input?.data) ? input.data
+          : [];
+  const seen = new Set();
+  const scripts = [];
+  for (const item of list) {
+    const script = normalizeScriptEntry(item);
+    if (!script || seen.has(script.key)) continue;
+    seen.add(script.key);
+    scripts.push(script);
+  }
+  return scripts;
+}
+
+export function scriptParamSpecs(script) {
+  return Array.isArray(script?.params) ? script.params : [];
+}
+
+async function defaultScriptLibraryFetcher() {
+  const headers = { Accept: 'application/json' };
+  try {
+    const token = globalThis.localStorage?.getItem('myfund_token');
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch {
+    /* ignore storage access */
+  }
+  const response = await fetch('/api/automations/script-library', { headers });
+  if (!response.ok) {
+    const error = new Error(String(response.status));
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
+}
+
+export async function fetchScriptLibrary(fetcher = defaultScriptLibraryFetcher) {
+  try {
+    const data = await fetcher();
+    return { scripts: normalizeScriptLibrary(data), unavailable: false };
+  } catch {
+    return { scripts: [], unavailable: true };
+  }
+}
+
+export function runStatusOf(run) {
+  if (run == null) return '';
+  if (typeof run === 'string' || typeof run === 'number') return String(run).trim().toLowerCase();
+  if (!record(run)) return '';
+  return String(run.outcome_status || run.status || '').trim().toLowerCase();
+}
+
+export function isNoHitRun(run) {
+  return NO_HIT_STATUSES.has(runStatusOf(run));
+}
+
+export function partitionRunsByHit(runs) {
+  const list = Array.isArray(runs) ? runs : [];
+  const hits = [];
+  const noHits = [];
+  for (const run of list) {
+    if (isNoHitRun(run)) noHits.push(run);
+    else hits.push(run);
+  }
+  return { hits, noHits };
+}
+
+export function formatDurationMs(ms) {
+  const number = Number(ms);
+  if (!Number.isFinite(number) || number < 0) return '';
+  if (number < 1000) return `${Math.round(number)}ms`;
+  const seconds = number / 1000;
+  return `${seconds >= 10 ? Math.round(seconds) : seconds.toFixed(1)}s`;
+}
+
+function firstText(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  }
+  return '';
+}
+
+export function runSentinelReason(run) {
+  const d = record(run) ? run : {};
+  return firstText(
+    d.reason,
+    d.sentinel_reason,
+    d.decision_reason,
+    d.gate_reason,
+    d.message,
+    d.detail,
+    record(d.sentinel) ? d.sentinel.reason : '',
+  );
+}
+
+export function runHitMessage(run) {
+  const d = record(run) ? run : {};
+  return firstText(d.hit_message, d.hitMessage, d.hit_text, record(d.sentinel) ? d.sentinel.message : '');
+}
+
+export function runDurationMs(run) {
+  const d = record(run) ? run : {};
+  return optionalPositiveInt(d.duration_ms ?? d.elapsed_ms ?? d.latency_ms ?? d.durationMs) ?? 0;
+}
+
+export function normalizeSentinelDecision(input) {
+  const d = record(input) ? input : {};
+  const nodeType = text(d.node_type ?? d.nodeType ?? d.type).trim();
+  const reason = firstText(d.reason, d.message, d.detail, d.explanation);
+  const hit = d.hit === true || d.matched === true || String(d.status || '').toLowerCase() === 'hit';
+  const durationMs = optionalPositiveInt(d.duration_ms ?? d.elapsed_ms ?? d.latency_ms ?? d.durationMs) ?? 0;
+  if (!reason && !nodeType && !d.node_id && !d.nodeId && !d.node) return null;
+  return {
+    nodeId: firstText(d.node_id, d.nodeId, d.id),
+    nodeType,
+    nodeName: firstText(d.node_name, d.nodeName, d.node, d.name, nodeType),
+    hit,
+    reason,
+    durationMs,
+    message: firstText(d.hit_message, d.hitMessage, d.message),
+  };
+}
+
+export function extractSentinelDecisions(detail) {
+  const root = record(detail) ? detail : {};
+  const buckets = [
+    root.sentinel,
+    root.sentinels,
+    root.watch,
+    root.watches,
+    root.decisions,
+    root.sentinel_trace,
+    record(root.run) ? root.run.sentinel : null,
+    record(root.run) ? root.run.sentinels : null,
+    record(root.run) ? root.run.watch : null,
+    record(root.orchestrator) ? root.orchestrator.sentinel : null,
+    record(root.orchestrator) ? root.orchestrator.sentinels : null,
+  ];
+  const items = [];
+  for (const bucket of buckets) {
+    if (Array.isArray(bucket)) items.push(...bucket);
+    else if (record(bucket)) items.push(bucket);
+  }
+  if (Array.isArray(root.gates)) {
+    for (const gate of root.gates) {
+      if (record(gate) && (gate.reason || gate.hit === true || gate.hit === false || gate.node_type === 'gate')) {
+        items.push(gate);
+      }
+    }
+  }
+  const seen = new Set();
+  const decisions = [];
+  for (const item of items) {
+    const decision = normalizeSentinelDecision(item);
+    if (!decision) continue;
+    const key = `${decision.nodeId}|${decision.nodeType}|${decision.reason}|${decision.durationMs}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    decisions.push(decision);
+  }
+  return decisions;
+}
+
+export function normalizeSignal(input) {
+  const d = record(input) ? input : {};
+  const time = firstText(d.time, d.ts, d.created_at, d.createdAt, d.at, d.timestamp);
+  const node = firstText(d.node, d.node_name, d.nodeName, d.node_id, d.nodeId, d.node_type, d.nodeType);
+  const reason = firstText(d.reason, d.message, d.detail);
+  const count = optionalPositiveInt(d.count ?? d.hits ?? d.hit_count) ?? 1;
+  if (!time && !node && !reason) return null;
+  return { time, node, reason, count };
+}
+
+export function normalizeSignals(input) {
+  const list = Array.isArray(input) ? input
+    : Array.isArray(input?.signals) ? input.signals
+      : Array.isArray(input?.items) ? input.items
+        : Array.isArray(input?.data) ? input.data
+          : Array.isArray(input?.hits) ? input.hits
+            : [];
+  return list.map(normalizeSignal).filter(Boolean);
+}
+
+export async function fetchAutomationSignals(taskId, fetcher) {
+  if (!taskId || typeof fetcher !== 'function') return { signals: [], unavailable: true };
+  try {
+    return { signals: normalizeSignals(await fetcher(taskId)), unavailable: false };
+  } catch {
+    return { signals: [], unavailable: true };
+  }
+}
+
+export function normalizeWatchTestResult(input) {
+  const root = record(input) ? input : {};
+  const d = record(root.result) ? root.result : root;
+  const hit = d.hit === true || d.matched === true || String(d.status || '').toLowerCase() === 'hit';
+  return {
+    hit,
+    reason: firstText(d.reason, d.message, d.detail, d.explanation),
+    durationMs: optionalPositiveInt(d.duration_ms ?? d.elapsed_ms ?? d.latency_ms ?? d.durationMs) ?? 0,
+    message: firstText(d.hit_message, d.hitMessage, d.message),
+    field: firstText(d.field),
+    value: d.value == null ? '' : String(d.value),
+  };
+}
+
+export async function runWatchTest(taskId, fetcher) {
+  if (!taskId || typeof fetcher !== 'function') return { unavailable: true, result: null, error: '' };
+  try {
+    return { unavailable: false, result: normalizeWatchTestResult(await fetcher(taskId)), error: '' };
+  } catch (err) {
+    const status = Number(err?.status);
+    if (status === 404 || status === 501) return { unavailable: true, result: null, error: '' };
+    return { unavailable: false, result: null, error: text(err?.message) };
+  }
+}
+
+export function schedulerOwnReasons(node) {
+  const type = node?.type;
+  const data = record(node?.data) ? node.data : {};
+  const reasons = [];
+  if (type === 'data_script') {
+    if (!text(data.scriptKey).trim()) reasons.push('missingScript');
+  }
+  if (type === 'gate') {
+    if (!text(data.field).trim()) reasons.push('missingGateField');
+    if (!gateOpOf(data.op)) reasons.push('missingGateOp');
+    else if (!hasGateValue(data)) reasons.push('missingGateValue');
+  }
+  if (type === 'watch') {
+    if (!text(data.scriptKey).trim()) reasons.push('missingScript');
+    if (!text(data.field).trim()) reasons.push('missingWatchField');
+    if (!gateOpOf(data.op)) reasons.push('missingWatchOp');
+    else if (!hasGateValue(data)) reasons.push('missingWatchValue');
+    const interval = data.intervalSec ?? data.interval_sec;
+    if (interval == null || interval === '') reasons.push('missingWatchInterval');
+    else if (!Number.isFinite(Number(interval)) || Number(interval) < MIN_WATCH_INTERVAL_SEC) {
+      reasons.push('invalidWatchInterval');
+    }
+    if (data.action != null && text(data.action).trim() && !WATCH_ACTION_SET.has(text(data.action).trim())) {
+      reasons.push('missingWatchAction');
+    }
+  }
+  return reasons;
+}
+
+export function schedulerLinkReasons(node, topology) {
+  const type = node?.type;
+  const id = node?.id;
+  const reasons = [];
+  if (!id || !isSentinelNodeType(type)) return reasons;
+  const incoming = (topology?.edges || []).some((edge) => edge.target === id);
+  const outgoing = (topology?.edges || []).some((edge) => edge.source === id);
+  if (type === 'gate' && !incoming) reasons.push('missingUpstream');
+  if ((type === 'gate' || type === 'watch') && !outgoing) reasons.push('missingDownstream');
+  return reasons;
+}

@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from '../lib/i18n.js';
 import NotifyChannelSelect from './NotifyChannelSelect.jsx';
 import KeywordPicker from './KeywordPicker.jsx';
@@ -6,9 +6,14 @@ import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
 import { factorWindows } from '../lib/keywordSearch.js';
 import {
-  factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, NODE_LABEL_KEYS,
+  factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, nodeLabelKey,
   screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, unsupportedWindowReasonKey,
 } from '../lib/workflowGraph.js';
+import {
+  DEFAULT_WATCH_ACTION, DEFAULT_WATCH_COOLDOWN_SEC, DEFAULT_WATCH_INTERVAL_SEC, GATE_ON_MISS,
+  GATE_OPS, MIN_WATCH_INTERVAL_SEC, WATCH_ACTIONS, fetchScriptLibrary, gateOpLabelKey,
+  scriptParamSpecs,
+} from '../lib/workflowScheduler.js';
 import {
   formValueFromParam, interfaceParamSpecs, mergeInterfaceParams, paramValueFromForm, splitInterfaceParams,
 } from '../lib/interfaceParams.js';
@@ -89,19 +94,83 @@ function InterfaceParamsForm({ api, params, onChange, t }) {
   </div>;
 }
 
+function ScriptParamsForm({ script, params, onChange, t }) {
+  const declared = scriptParamSpecs(script);
+  const { form, extra } = splitInterfaceParams(params, declared);
+  const commit = (nextForm, extraText) => onChange(mergeInterfaceParams({
+    form: nextForm, extraText, previousParams: params, declared,
+  }));
+  const setDeclared = (name, raw) => commit({ ...form, [name]: raw }, undefined);
+  const clearDeclared = (name) => commit({ ...form, [name]: '' }, undefined);
+  if (!script) return null;
+  return <div className="workflow-designer-params">
+    <p className="workflow-designer-hint">{t('workflowNode.paramsHint')}</p>
+    {declared.length === 0
+      ? <p className="workflow-designer-hint">{t('workflowNode.paramsEmpty')}</p>
+      : declared.map((spec) => {
+        const displayed = formValueFromParam(spec, form[spec.name]);
+        const empty = paramValueFromForm(spec, displayed) === undefined;
+        const control = spec.type === 'boolean' ? <select aria-label={spec.name} title={spec.description || undefined}
+          value={displayed} onChange={(event) => setDeclared(spec.name, event.target.value)}>
+            <option value="">—</option>
+            <option value="true">{t('workflowNode.boolTrue')}</option>
+            <option value="false">{t('workflowNode.boolFalse')}</option>
+          </select>
+          : <input type={spec.type === 'number' ? 'number' : 'text'} step={spec.type === 'number' ? 'any' : undefined}
+            aria-label={spec.name} title={spec.description || undefined} value={displayed}
+            onChange={(event) => setDeclared(spec.name, event.target.value)} />;
+        return <div key={spec.name} className="workflow-designer-param" title={spec.description || undefined}>
+          <div className="workflow-designer-param-head">
+            <span className="workflow-designer-param-name">{spec.name}</span>
+            <span className="workflow-designer-param-type">{spec.type}</span>
+            <span className={`workflow-designer-param-mark${spec.required ? ' is-required' : ''}`}>
+              {t(spec.required ? 'workflowNode.paramsRequired' : 'workflowNode.paramsOptional')}
+            </span>
+          </div>
+          <div className="workflow-designer-param-controls">
+            {control}
+            <button type="button" className="workflow-designer-param-clear"
+              aria-label={`${t('workflowNode.paramsClear')} ${spec.name}`}
+              onClick={() => clearDeclared(spec.name)}>{t('workflowNode.paramsClear')}</button>
+          </div>
+          {spec.required && empty && <p className="workflow-designer-param-warn">{t('workflowNode.paramsRequiredHint')}</p>}
+        </div>;
+      })}
+  </div>;
+}
+
 /** onChange receives the complete replacement node, onDelete/onDuplicate its id. */
-export default function WorkflowNodeInspector({ node, onChange, onDelete, onDuplicate, canDuplicate = true }) {
+export default function WorkflowNodeInspector({
+  node, onChange, onDelete, onDuplicate, canDuplicate = true, scripts, scriptsUnavailable,
+}) {
   const { t } = useTranslation();
   const id = useId();
   const data = node?.data ?? {};
+  const [library, setLibrary] = useState(() => ({
+    scripts: Array.isArray(scripts) ? scripts : [],
+    unavailable: Boolean(scriptsUnavailable),
+  }));
+  useEffect(() => {
+    if (Array.isArray(scripts)) {
+      setLibrary({ scripts, unavailable: Boolean(scriptsUnavailable) });
+      return undefined;
+    }
+    let cancelled = false;
+    fetchScriptLibrary().then((result) => {
+      if (!cancelled) setLibrary(result);
+    });
+    return () => { cancelled = true; };
+  }, [scripts, scriptsUnavailable]);
   const patch = (key, value) => onChange?.({ ...node, data: { ...node.data, [key]: value } });
   const api = DATA_INTERFACES.find((item) => item.key === data.apiKey);
   const factor = DATA_FACTORS.find((item) => item.key === data.factorKey);
+  const script = library.scripts.find((item) => item.key === data.scriptKey);
   const windows = factorWindows(factor);
   const choose = (prefix, item) => {
     const data = { ...node.data, [`${prefix}Key`]: item?.key || '', [`${prefix}Label`]: item?.label || '', [`${prefix}LabelEn`]: item?.labelEn || '' };
     if (prefix === 'api') { delete data.legacyEndpoint; delete data.endpoint; }
     if (prefix === 'factor') { delete data.window; delete data.condition; }
+    if (prefix === 'script') { data.params = {}; }
     onChange?.({ ...node, data });
   };
   const patchCondition = (part, nextValue) => {
@@ -128,6 +197,7 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
     gt: 'opGt', gte: 'opGte', lt: 'opLt', lte: 'opLte',
     eq: 'opEq', ne: 'opNe', between: 'opBetween',
     crosses_above: 'opCrossesAbove', crosses_below: 'opCrossesBelow',
+    contains: 'opContains', truthy: 'opTruthy',
   };
   const setConditionOp = (nextOp) => {
     const current = node.data.condition && typeof node.data.condition === 'object' ? { ...node.data.condition } : {};
@@ -165,7 +235,7 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
     </label>;
   };
   return <section className="workflow-designer-inspector" aria-label={t('autoEditor.inspectorTitle')}>
-    <h3>{node ? t(`autoEditor.${NODE_LABEL_KEYS[node.type]}`) : t('autoEditor.inspectorTitle')}</h3>
+    <h3>{node ? t(nodeLabelKey(node.type)) : t('autoEditor.inspectorTitle')}</h3>
     {!node ? <p>{t('autoEditor.inspectorEmpty')}</p> : <div key={node.id}>
       {node.type === 'prompt' && <>
         {field('text', 'fieldText', true)}
@@ -279,6 +349,87 @@ export default function WorkflowNodeInspector({ node, onChange, onDelete, onDupl
         </label>
         {field('supplement', 'outputSupplementLabel', true, 'outputSupplementPlaceholder')}
         <p>{t('autoEditor.outputSupplementHint')}</p>
+      </>}
+      {(node.type === 'data_script' || node.type === 'watch') && <>
+        {library.unavailable && <p className="workflow-designer-hint">{t('workflowNode.scriptLibraryUnavailable')}</p>}
+        {!library.unavailable && library.scripts.length === 0 && <p className="workflow-designer-hint">{t('workflowNode.scriptLibraryEmpty')}</p>}
+        <KeywordPicker items={library.scripts} label={t('workflowNode.fieldScript')}
+          value={{ key: node.data.scriptKey, label: script?.labelZh || node.data.scriptLabel, labelEn: script?.labelEn || node.data.scriptLabelEn }}
+          onChange={(item) => choose('script', item)} secondary={(item) => item.note || item.key} />
+        <ScriptParamsForm script={script} params={node.data.params} t={t} onChange={(params) => patch('params', params)} />
+      </>}
+      {node.type === 'data_script' && <>
+        <label className="workflow-designer-field"><span>{t('workflowNode.fieldTimeoutSec')}</span>
+          <input type="number" min="1" step="1" aria-label={t('workflowNode.fieldTimeoutSec')}
+            value={node.data.timeoutSec ?? ''}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (!value) { const next = { ...node.data }; delete next.timeoutSec; onChange?.({ ...node, data: next }); return; }
+              if (Number.isFinite(Number(value)) && Number(value) > 0) patch('timeoutSec', Number(value));
+            }} />
+        </label>
+        <p className="workflow-designer-hint">{t('workflowNode.timeoutHint')}</p>
+        <label className="workflow-designer-field"><span>{t('workflowNode.fieldNote')}</span>
+          <input type="text" aria-label={t('workflowNode.fieldNote')}
+            value={typeof node.data.note === 'string' ? node.data.note : ''}
+            onChange={(event) => patch('note', event.target.value)} />
+        </label>
+      </>}
+      {(node.type === 'gate' || node.type === 'watch') && <>
+        <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateField')}</span>
+          <input type="text" aria-label={t('workflowNode.fieldGateField')}
+            value={typeof node.data.field === 'string' ? node.data.field : ''}
+            onChange={(event) => patch('field', event.target.value)} />
+        </label>
+        <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateOp')}</span>
+          <select aria-label={t('workflowNode.fieldGateOp')} value={node.data.op || ''}
+            onChange={(event) => patch('op', event.target.value)}>
+            <option value="">—</option>
+            {GATE_OPS.map((op) => <option key={op} value={op}>{t(gateOpLabelKey(op) || `workflowNode.${op}`)}</option>)}
+          </select>
+        </label>
+        <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateValue')}</span>
+          <input type="text" aria-label={t('workflowNode.fieldGateValue')}
+            value={node.data.value == null ? '' : String(node.data.value)}
+            onChange={(event) => patch('value', event.target.value)} />
+        </label>
+        {node.data.op === 'truthy' && <p className="workflow-designer-hint">{t('workflowNode.gateValueOptional')}</p>}
+      </>}
+      {node.type === 'gate' && <label className="workflow-designer-field"><span>{t('workflowNode.fieldOnMiss')}</span>
+        <select aria-label={t('workflowNode.fieldOnMiss')} value={GATE_ON_MISS} disabled>
+          <option value={GATE_ON_MISS}>{t('workflowNode.onMissSilent')}</option>
+        </select>
+      </label>}
+      {node.type === 'watch' && <>
+        <label className="workflow-designer-field"><span>{t('workflowNode.fieldIntervalSec')}</span>
+          <input type="number" min={MIN_WATCH_INTERVAL_SEC} step="1" aria-label={t('workflowNode.fieldIntervalSec')}
+            value={node.data.intervalSec ?? DEFAULT_WATCH_INTERVAL_SEC}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value === '') { patch('intervalSec', ''); return; }
+              if (Number.isFinite(Number(value))) patch('intervalSec', Number(value));
+            }} />
+        </label>
+        <p className="workflow-designer-hint">{t('workflowNode.intervalHint')}</p>
+        <label className="workflow-designer-field"><span>{t('workflowNode.fieldCooldownSec')}</span>
+          <input type="number" min="0" step="1" aria-label={t('workflowNode.fieldCooldownSec')}
+            value={node.data.cooldownSec ?? DEFAULT_WATCH_COOLDOWN_SEC}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value === '') { patch('cooldownSec', DEFAULT_WATCH_COOLDOWN_SEC); return; }
+              if (Number.isFinite(Number(value))) patch('cooldownSec', Number(value));
+            }} />
+        </label>
+        <p className="workflow-designer-hint">{t('workflowNode.cooldownHint')}</p>
+        <label className="workflow-designer-field"><span>{t('workflowNode.fieldWatchAction')}</span>
+          <select aria-label={t('workflowNode.fieldWatchAction')}
+            value={node.data.action || DEFAULT_WATCH_ACTION}
+            onChange={(event) => patch('action', event.target.value)}>
+            {WATCH_ACTIONS.map((action) => <option key={action} value={action}>
+              {t(action === 'notify_only' ? 'workflowNode.actionNotifyOnly' : 'workflowNode.actionTriggerRun')}
+            </option>)}
+          </select>
+        </label>
       </>}
       {node.type === 'notify' && <fieldset>
         <legend>{t('autoEditor.fieldChannel')}</legend>

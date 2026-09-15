@@ -335,7 +335,7 @@ export function runStatusTone(status) {
   if (s === 'failed' || s === 'error' || s === 'fail') return 'failed';
   if (s === 'waiting_user' || s === 'waiting_proposal') return 'waiting';
   if (s === 'confirmed') return 'confirmed';
-  if (s === 'silent') return 'silent';
+  if (s === 'silent' || s === 'no_hit' || s === 'nohit') return 'silent';
   if (s === 'running' || s === 'pending') return 'running';
   return 'muted';
 }
@@ -346,7 +346,9 @@ export function runStatusLabel(status, translateLabel) {
     if (s === 'waiting_user') return translateLabel('automations.waitingConfirm');
     if (s === 'waiting_proposal') return translateLabel('chat.statusPending');
     if (s === 'confirmed') return translateLabel('automations.confirmed');
-    if (s === 'silent') return translateLabel('automations.silent');
+    if (s === 'silent' || s === 'no_hit' || s === 'nohit') {
+      return translateLabel('automations.noHit') || translateLabel('automations.silent');
+    }
     if (s === 'partial') return translateLabel('automations.partial');
     if (s === 'emergency') return translateLabel('automations.emergency');
     const tone = runStatusTone(status);
@@ -358,7 +360,7 @@ export function runStatusLabel(status, translateLabel) {
   if (s === 'waiting_user') return '待确认';
   if (s === 'waiting_proposal') return '待批准';
   if (s === 'confirmed') return '已确认';
-  if (s === 'silent') return '未命中';
+  if (s === 'silent' || s === 'no_hit' || s === 'nohit') return '未命中';
   if (s === 'partial') return '完成';
   if (s === 'emergency') return '紧急成稿';
   const tone = runStatusTone(status);

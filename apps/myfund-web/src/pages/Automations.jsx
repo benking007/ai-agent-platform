@@ -38,6 +38,13 @@ import {
   templateBadge,
   withExecutingFlag,
 } from '../lib/automationUtils.js';
+import {
+  formatDurationMs,
+  isNoHitRun,
+  runDurationMs,
+  runHitMessage,
+  runSentinelReason,
+} from '../lib/workflowScheduler.js';
 import '../styles/automations.css';
 
 export default function Automations() {
@@ -57,6 +64,7 @@ export default function Automations() {
   const [runsPage, setRunsPage] = useState(0);
   const [runsLoading, setRunsLoading] = useState(false);
   const [runsError, setRunsError] = useState('');
+  const [showNoHitRuns, setShowNoHitRuns] = useState(false);
   const [executingIds, setExecutingIds] = useState(() => new Set());
   const pollTimersRef = useRef([]);
 
@@ -462,6 +470,14 @@ export default function Automations() {
             )}
             {runs.length > 0 && (
               <div className="auto-table-card">
+                {runs.some((item) => isNoHitRun(item)) && (
+                  <div className="auto-nohit-bar">
+                    <span>{t('automations.noHitRunsCount', { count: runs.filter((item) => isNoHitRun(item)).length })}</span>
+                    <button type="button" className="btn-ghost" onClick={() => setShowNoHitRuns((value) => !value)}>
+                      {showNoHitRuns ? t('automations.hideNoHitRuns') : t('automations.showNoHitRuns')}
+                    </button>
+                  </div>
+                )}
                 <table className="auto-table">
                   <thead>
                     <tr>
@@ -473,18 +489,28 @@ export default function Automations() {
                     </tr>
                   </thead>
                   <tbody>
-                    {runs.map((run) => {
+                    {runs.filter((item) => showNoHitRuns || !isNoHitRun(item)).map((run) => {
                       const effectiveStatus = runEffectiveStatus(run);
                       const tone = runStatusTone(effectiveStatus);
                       const badge = templateBadge(run.task_type);
                       const waiting = isWaitingUser(run);
                       const waitingProposal = isWaitingProposal(run);
                       const needsAction = waiting || waitingProposal;
+                      const noHit = isNoHitRun(run);
+                      const reason = runSentinelReason(run);
+                      const duration = formatDurationMs(runDurationMs(run));
+                      const hitMessage = runHitMessage(run);
                       return (
-                        <tr key={run.id} className={needsAction ? (waitingProposal ? 'is-waiting-proposal' : 'is-waiting-user') : undefined}>
+                        <tr key={run.id} className={needsAction ? (waitingProposal ? 'is-waiting-proposal' : 'is-waiting-user') : (noHit ? 'is-no-hit' : undefined)}>
                           <td>
                             <div className="auto-run-name">{runTaskDisplayName(run, t)}</div>
                             {badge && <span className="auto-tpl-badge sm">{badge}</span>}
+                            {noHit && reason && (
+                              <div className="auto-run-nohit-reason">{t('workflowRun.noHitReason')}: {reason}{duration ? ` · ${duration}` : ''}</div>
+                            )}
+                            {hitMessage && (
+                              <div className="auto-run-hit-message">{t('workflowRun.hitMessage')}: {hitMessage}</div>
+                            )}
                           </td>
                           <td>{formatRunTime(run.started_at, resolveUserTimezone(readCachedUser()))}</td>
                           <td>

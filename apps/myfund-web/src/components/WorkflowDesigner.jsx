@@ -2,7 +2,8 @@ import { useMemo, useRef, useState } from 'react';
 import { Background, Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import { useTranslation } from '../lib/i18n.js';
 import { readWorkflowCanvasHost } from '../lib/workflowCanvasHost.js';
-import { canAddNode, canConnect, createNode, deserializeGraph, nodePorts, nodeSummary, NODE_HEIGHT, NODE_LABEL_KEYS, NODE_TYPES, NODE_WIDTH, validateGraph, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
+import { canAddNode, canConnect, createNode, deserializeGraph, nodeLabelKey, nodePorts, nodeSummary, NODE_HEIGHT, NODE_TYPES, NODE_WIDTH, validateGraph, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
+import { isSentinelNodeType } from '../lib/workflowScheduler.js';
 import { nodeReadiness, readinessSummary } from '../lib/workflowReadiness.js';
 import WorkflowPalette, { NODE_ICONS } from './WorkflowPalette.jsx';
 import WorkflowNodeInspector from './WorkflowNodeInspector.jsx';
@@ -28,7 +29,7 @@ function DocIcon() {
 function DesignerNode({ data, type, selected }) {
   const { t, language } = useTranslation();
   const host = readWorkflowCanvasHost();
-  const label = t(`autoEditor.${NODE_LABEL_KEYS[type]}`);
+  const label = t(nodeLabelKey(type));
   const summary = nodeSummary(type, data, t, language);
   const readiness = data.readiness || { ready: false, reasons: ['isolated'] };
   const reasonTitle = readiness.ready
@@ -44,7 +45,7 @@ function DesignerNode({ data, type, selected }) {
       <span className="workflow-port-label">{portLabel}</span>
     </Handle>;
   });
-  return <div className={`workflow-designer-node${selected ? ' is-selected' : ''}${host.running ? ' is-running' : ''}`}>
+  return <div className={`workflow-designer-node${selected ? ' is-selected' : ''}${host.running ? ' is-running' : ''}${isSentinelNodeType(type) ? ' is-sentinel' : ''}`}>
     <div className="workflow-node-chrome">
       <button type="button" className="workflow-node-edit nodrag nopan" title={t('workflowRun.editNode')}
         aria-label={t('workflowRun.editNode')}
@@ -198,7 +199,7 @@ export function WorkflowDesigner({ value, onChange }) {
       {linkRejected && <p className="workflow-designer-error" role="alert">{t('autoEditor.linkInvalid')}</p>}
       {issues.length > 0 && <ul className="workflow-designer-issues" aria-live="polite">
         {issues.map((issue) => <li key={`${issue.code}-${issue.edgeId || issue.nodeId || ''}`} role={issue.code === 'port_incompatible' ? 'alert' : undefined}>
-          {issue.nodeId && <strong>{t(`autoEditor.${NODE_LABEL_KEYS[graph.nodes.find((n) => n.id === issue.nodeId)?.type]}`)}: </strong>}
+          {issue.nodeId && <strong>{t(nodeLabelKey(graph.nodes.find((n) => n.id === issue.nodeId)?.type))}: </strong>}
           {issue.code === 'prompt_empty' ? `${t('autoEditor.fieldText')}: ${t('common.noData')}` : t(issue.messageKey)}
         </li>)}
       </ul>}

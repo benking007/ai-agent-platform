@@ -1,6 +1,7 @@
 import { DATA_FACTORS } from '../data/dataFactors.js';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import { deserializeGraph, isScreenSpecFactor, validateGraph } from './workflowGraph.js';
+import { schedulerLinkReasons, schedulerOwnReasons } from './workflowScheduler.js';
 
 export const READINESS_REASONS = Object.freeze([
   'missingApi',
@@ -9,6 +10,18 @@ export const READINESS_REASONS = Object.freeze([
   'missingPrompt',
   'missingFormat',
   'missingChannel',
+  'missingScript',
+  'missingGateField',
+  'missingGateOp',
+  'missingGateValue',
+  'missingWatchField',
+  'missingWatchOp',
+  'missingWatchValue',
+  'missingWatchInterval',
+  'invalidWatchInterval',
+  'missingWatchAction',
+  'missingUpstream',
+  'missingDownstream',
   'isolated',
   'linkInvalid',
   'cycle',
@@ -53,6 +66,7 @@ function ownReasons(node, factors) {
   if (type === 'prompt' && !String(data.text || '').trim()) reasons.push('missingPrompt');
   if (type === 'output' && data.format !== 'markdown' && data.format !== 'html') reasons.push('missingFormat');
   if (type === 'notify' && !String(data.channel || '').trim()) reasons.push('missingChannel');
+  reasons.push(...schedulerOwnReasons({ type, data }));
   return reasons;
 }
 
@@ -82,6 +96,7 @@ export function nodeReadiness(graph, node, factors = DATA_FACTORS) {
   if (current.id && topology.nodes.some((item) => item.id === current.id) && !linked.has(current.id)) {
     reasons.push('isolated');
   }
+  reasons.push(...schedulerLinkReasons(current, topology));
   if (current.id && nodeOnBadEdge(current.id, topology, validation)) reasons.push('linkInvalid');
   const unique = [...new Set(reasons)];
   return {

@@ -302,7 +302,11 @@ describe('status + runs helpers', () => {
     assert.equal(runStatusLabel('WAITING_PROPOSAL'), '待批准');
     assert.equal(runStatusTone('silent'), 'silent');
     assert.equal(runStatusLabel('silent'), '未命中');
+    assert.equal(runStatusTone('no_hit'), 'silent');
+    assert.equal(runStatusLabel('no_hit'), '未命中');
     assert.equal(isFinishedRunStatus('silent'), true);
+    assert.equal(isFinishedRunStatus('no_hit'), true);
+    assert.equal(runStatusLabel('no_hit', (key) => key === 'automations.noHit' ? '未命中' : key), '未命中');
   });
 
   it('detects waiting_user and normalizes pending / confirm payload', () => {

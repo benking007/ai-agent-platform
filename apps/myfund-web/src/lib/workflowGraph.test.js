@@ -12,14 +12,22 @@ const codes = (issues) => issues.map((issue) => issue.code);
 
 test('all five factories have independent safe defaults and unique identities', () => {
   const nodes = NODE_TYPES.map((type) => createNode(type, { x: 10, y: 20 }));
-  assert.equal(new Set(nodes.map((n) => n.id)).size, 5);
+  assert.equal(new Set(nodes.map((n) => n.id)).size, NODE_TYPES.length);
   assert.deepEqual(nodes.map((n) => n.type), [...NODE_TYPES]);
   assert.ok(nodes.every((n) => !Object.hasOwn(n.data, 'title') && n.position.x === 10));
-  assert.equal(nodes[0].data.text, '');
-  assert.deepEqual(nodes[1].data.params, {});
-  assert.equal(nodes[2].data.factorKey, '');
-  assert.equal(nodes[3].data.format, 'markdown');
-  assert.equal(nodes[4].data.channel, '');
+  const byType = Object.fromEntries(nodes.map((item) => [item.type, item]));
+  assert.equal(byType.prompt.data.text, '');
+  assert.deepEqual(byType.data_api.data.params, {});
+  assert.equal(byType.data_factor.data.factorKey, '');
+  assert.equal(byType.data_script.data.scriptKey, '');
+  assert.deepEqual(byType.data_script.data.params, {});
+  assert.equal(byType.gate.data.field, '');
+  assert.equal(byType.gate.data.onMiss, 'silent');
+  assert.equal(byType.watch.data.intervalSec, 300);
+  assert.equal(byType.watch.data.cooldownSec, 1800);
+  assert.equal(byType.watch.data.action, 'trigger_run');
+  assert.equal(byType.output.data.format, 'markdown');
+  assert.equal(byType.notify.data.channel, '');
   assert.equal(createNode('invalid').type, 'prompt');
 });
 
@@ -92,6 +100,9 @@ test('node summaries show localized selections and never use old titles or raw k
   assert.equal(nodeSummary('notify', { channel: 'feishu' }, en, 'en'), en('workflowNode.notifySummary', {
     channel: en('settings.platform.feishu'), shape: en('workflowNode.notifySummaryShape'),
   }));
+  assert.equal(nodeSummary('data_script', { scriptKey: 'gold_spot', scriptLabel: '现货金' }, t), '现货金');
+  assert.equal(nodeSummary('gate', { field: 'close', op: 'gt', value: 10 }, t), 'close 大于 10');
+  assert.equal(nodeSummary('watch', { scriptKey: 'gold_spot', scriptLabel: '现货金', intervalSec: 120, cooldownSec: 600 }, t), '现货金 · 120s / 600s');
 });
 
 test('serialization round trips every node data shape without UI fields', () => {
@@ -183,7 +194,14 @@ test('port definitions are immutable and unknown types have no ports', () => {
   assert.throws(() => nodePorts('prompt').inputs.push('report'), TypeError);
 });
 
-const allowedPairs = new Set(['data_api:prompt', 'data_factor:prompt', 'prompt:output', 'prompt:notify', 'output:notify']);
+const allowedPairs = new Set([
+  'data_api:prompt', 'data_api:gate', 'data_api:watch',
+  'data_factor:prompt',
+  'data_script:prompt', 'data_script:gate', 'data_script:watch',
+  'gate:prompt', 'gate:notify', 'gate:output', 'gate:watch', 'gate:gate',
+  'watch:prompt', 'watch:notify', 'watch:output', 'watch:gate', 'watch:watch',
+  'prompt:output', 'prompt:notify', 'output:notify',
+]);
 for (const source of NODE_TYPES) {
   test(`port compatibility matrix: ${source} to all five types`, () => {
     for (const target of NODE_TYPES) {
@@ -385,6 +403,25 @@ test('data_factor symbol is trimmed and round-tripped as a raw string', () => {
   assert.deepEqual(deserializeGraph(serializeGraph(graph)).nodes[0].data.symbol, '600519.SH');
   assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { symbol: '   ' })] }).nodes[0].data.symbol, undefined);
   assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { symbol: 600519 })] }).nodes[0].data.symbol, undefined);
+});
+
+test('scheduler node data round-trips without inline script fields', () => {
+  const graph = deserializeGraph({
+    nodes: [
+      node('s', 'data_script', { scriptKey: 'gold_spot', params: { symbol: 'XAU' }, timeoutSec: 15, note: 'spot' }),
+      node('g', 'gate', { field: 'close', op: 'gte', value: 100, onMiss: 'notify' }),
+      node('w', 'watch', { scriptKey: 'gold_spot', intervalSec: 90, field: 'close', op: 'gt', value: 1, action: 'notify_only' }),
+    ],
+    edges: [edge('s', 'g'), edge('g', 'w')],
+  });
+  assert.equal(graph.nodes[0].data.scriptKey, 'gold_spot');
+  assert.equal(graph.nodes[1].data.onMiss, 'silent');
+  assert.equal(graph.nodes[2].data.intervalSec, 90);
+  assert.equal(graph.nodes[2].data.action, 'notify_only');
+  assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
+  assert.equal(canConnect({ nodes: [node('a', 'data_script'), node('b', 'gate')] }, 'a', 'b'), true);
+  assert.equal(canConnect({ nodes: [node('a', 'gate'), node('b', 'prompt')] }, 'a', 'b'), true);
+  assert.equal(canConnect({ nodes: [node('a', 'watch'), node('b', 'notify')] }, 'a', 'b'), true);
 });
 
 test('layout is deterministic, finite, left-to-right, and preserves input', () => {

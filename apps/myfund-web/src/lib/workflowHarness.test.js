@@ -8,6 +8,7 @@ import * as React from 'react';
 import * as workflow from './workflowGraph.js';
 import * as workflowReadiness from './workflowReadiness.js';
 import * as workflowCanvasHost from './workflowCanvasHost.js';
+import * as workflowScheduler from './workflowScheduler.js';
 import * as keywordSearch from './keywordSearch.js';
 import * as interfaceParams from './interfaceParams.js';
 import * as interfaces from '../data/dataInterfaces.js';
@@ -25,6 +26,7 @@ function component(name, language = 'zh') {
     useMemo: (fn) => fn(),
     useRef: (current) => ({ current }),
     useId: () => 'test-field',
+    useEffect: (fn) => { fn(); },
     useState: (initial) => {
       const index = cursor++;
       if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial;
@@ -37,6 +39,7 @@ function component(name, language = 'zh') {
     '../lib/workflowGraph.js': workflow,
     '../lib/workflowReadiness.js': workflowReadiness,
     '../lib/workflowCanvasHost.js': workflowCanvasHost,
+    '../lib/workflowScheduler.js': workflowScheduler,
     '../lib/keywordSearch.js': keywordSearch,
     '../lib/interfaceParams.js': interfaceParams,
     '../data/dataInterfaces.js': interfaces,
@@ -244,6 +247,44 @@ test('data_api inspector fills declared params, keeps extras, and allows clear',
     node: { ...workflow.createNode('data_api'), data: { ...workflow.createNode('data_api').data, apiKey: 'aspd_health' } },
   });
   assert.ok(elements(empty).some((element) => element.props?.children === translate('workflowNode.paramsEmpty')));
+});
+
+test('scheduler inspectors expose frozen fields and empty script library', () => {
+  const render = component('WorkflowNodeInspector');
+  const scripts = [{
+    key: 'gold_spot', labelZh: '现货金', labelEn: 'Spot gold',
+    params: [{ name: 'symbol', type: 'string', required: true, description: '' }],
+  }];
+  let node = { ...workflow.createNode('data_script'), data: { ...workflow.createNode('data_script').data } };
+  let updated;
+  let tree = render({
+    node, scripts, scriptsUnavailable: false,
+    onChange: (next) => { updated = next; },
+  });
+  assert.equal(byType(tree, 'KeywordPicker').props.label, translate('workflowNode.fieldScript'));
+  const empty = component('WorkflowNodeInspector')({
+    node: workflow.createNode('data_script'), scripts: [], scriptsUnavailable: false,
+  });
+  assert.ok(elements(empty).some((element) => element.props?.children === translate('workflowNode.scriptLibraryEmpty')));
+  const unavailable = component('WorkflowNodeInspector')({
+    node: workflow.createNode('watch'), scripts: [], scriptsUnavailable: true,
+  });
+  assert.ok(elements(unavailable).some((element) => element.props?.children === translate('workflowNode.scriptLibraryUnavailable')));
+  tree = render({
+    node: { ...workflow.createNode('gate'), data: { field: '', op: '', value: '', onMiss: 'silent' } },
+    onChange: (next) => { updated = next; },
+  });
+  labelOf(tree, 'workflowNode.fieldGateField').props.onChange({ target: { value: 'close' } });
+  assert.equal(updated.data.field, 'close');
+  assert.equal(updated.data.onMiss, 'silent');
+  tree = render({
+    node: { ...workflow.createNode('watch'), data: { ...workflow.createNode('watch').data, scriptKey: 'gold_spot' } },
+    scripts,
+    onChange: (next) => { updated = next; },
+  });
+  labelOf(tree, 'workflowNode.fieldIntervalSec').props.onChange({ target: { value: '30' } });
+  assert.equal(updated.data.intervalSec, 30);
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.intervalHint')));
 });
 
 test('notify inspector explains auto-generated summary semantics', () => {
