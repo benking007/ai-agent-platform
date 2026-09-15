@@ -327,6 +327,8 @@ test('scheduler i18n keys stay paired in zh/en', () => {
     'workflowNode.compareModeFixed', 'workflowNode.compareModeField',
     'workflowNode.fieldCompareField', 'workflowNode.conditionHit',
     'workflowNode.conditionHitNoTarget', 'workflowNode.conditionHitPending',
+    'workflowNode.conditionValueUnset', 'workflowNode.conditionValueUnchosen',
+    'workflowNode.conditionCompareUnchosen',
     'workflowNode.conditionOpBelow', 'workflowNode.conditionOpAbove',
     'workflowNode.securitySearchPlaceholder', 'workflowNode.securitySearchEmpty',
     'workflowNode.securityRemove', 'workflowNode.marketAuto', 'workflowNode.marketManual',
@@ -621,4 +623,45 @@ test('compareField is a first-class condition and describeCondition speaks human
   );
   assert.match(describeCondition({ field: 'last', op: 'lt', compareField: 'ma20' }, fields, en, 'en'), /Hits when/);
   assert.equal(describeCondition({ field: '' }, fields, t, 'zh'), '');
+});
+
+test('describeCondition uses placeholders when value or compareField is missing', () => {
+  const t = (key, values) => translate(key, values, 'zh');
+  const en = (key, values) => translate(key, values, 'en');
+  const fields = normalizeScriptLibrary([{
+    key: 'tech_snapshot',
+    outputs: [
+      { path: 'last', type: 'number', label: '现价', labelEn: 'Last' },
+      { path: 'ma20', type: 'number', label: 'ma20', role: 'base' },
+      {
+        path: 'price_vs_ma20', type: 'string', label: '价格相对MA20', labelEn: 'Price vs MA20',
+        role: 'state',
+        options: [{ value: 'below', label: '低于 MA20', labelEn: 'Below MA20' }],
+      },
+    ],
+  }])[0].outputs;
+  assert.equal(
+    describeCondition({ field: 'last', op: 'lt', value: '' }, fields, t, 'zh'),
+    '当 现价(last) 小于 （未填） 时命中',
+  );
+  assert.equal(
+    describeCondition({ field: 'price_vs_ma20', op: 'eq' }, fields, t, 'zh'),
+    '当 价格相对MA20 等于 （未选） 时命中',
+  );
+  assert.equal(
+    describeCondition({ field: 'last', op: 'lt', compareField: '' }, fields, t, 'zh'),
+    '当 现价(last) 低于 （未选基准） 时命中',
+  );
+  assert.equal(
+    describeCondition({ field: 'last', op: 'lt', value: '' }, fields, en, 'en'),
+    'Hits when Last(last) Less than (not set)',
+  );
+  assert.equal(
+    describeCondition({ field: 'price_vs_ma20', op: 'eq' }, fields, en, 'en'),
+    'Hits when Price vs MA20 Equal (not chosen)',
+  );
+  assert.equal(
+    describeCondition({ field: 'last', op: 'lt', compareField: '' }, fields, en, 'en'),
+    'Hits when Last(last) below (baseline not chosen)',
+  );
 });

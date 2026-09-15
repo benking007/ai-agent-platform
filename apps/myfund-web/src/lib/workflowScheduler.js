@@ -699,6 +699,15 @@ export function stateOptionLabel(field, value, language = 'zh') {
   return text(hit.label).trim() || text(hit.labelEn).trim() || String(hit.value);
 }
 
+function hasCompareFieldKey(raw) {
+  return Boolean(raw) && (Object.prototype.hasOwnProperty.call(raw, 'compareField')
+    || Object.prototype.hasOwnProperty.call(raw, 'compare_field'));
+}
+
+function conditionPlaceholder(t, key, fallback) {
+  return typeof t === 'function' ? String(t(key)) : fallback;
+}
+
 export function describeCondition(data, options = [], t, language = 'zh') {
   const d = record(data) ? data : {};
   const fieldPath = text(d.field).trim();
@@ -707,7 +716,9 @@ export function describeCondition(data, options = [], t, language = 'zh') {
   const field = findGateField(fieldPath, fields) || { path: fieldPath, label: fieldPath, labelEn: '', role: 'threshold' };
   const subject = fieldSubjectLabel(field, language);
   const op = gateOpOf(d.op);
-  const opKey = conditionOpLabelKey(op, { compare: Boolean(compareFieldOf(d)) });
+  const comparePath = compareFieldOf(d);
+  const compareMode = !isStateField(field) && (Boolean(comparePath) || hasCompareFieldKey(d));
+  const opKey = conditionOpLabelKey(op, { compare: compareMode });
   const opLabel = op && typeof t === 'function' && opKey
     ? t(opKey)
     : op;
@@ -716,16 +727,22 @@ export function describeCondition(data, options = [], t, language = 'zh') {
       ? String(t('workflowNode.conditionHitPending', { subject })).trim()
       : subject;
   }
-  const comparePath = compareFieldOf(d);
   let target = '';
   if (comparePath) {
     const compare = findGateField(comparePath, fields) || { path: comparePath, label: comparePath, labelEn: '' };
     const names = gateFieldPickerDisplay(compare, language);
     target = names.primary || comparePath;
   } else if (op !== 'truthy') {
-    target = isStateField(field)
-      ? stateOptionLabel(field, d.value, language)
-      : (d.value == null || d.value === '' ? '' : String(d.value));
+    if (compareMode) {
+      target = conditionPlaceholder(t, 'workflowNode.conditionCompareUnchosen', '（未选基准）');
+    } else if (isStateField(field)) {
+      target = stateOptionLabel(field, d.value, language)
+        || conditionPlaceholder(t, 'workflowNode.conditionValueUnchosen', '（未选）');
+    } else {
+      target = (d.value == null || d.value === '')
+        ? conditionPlaceholder(t, 'workflowNode.conditionValueUnset', '（未填）')
+        : String(d.value);
+    }
   }
   if (typeof t === 'function') {
     if (!target) return String(t('workflowNode.conditionHitNoTarget', { subject, op: opLabel })).trim();
