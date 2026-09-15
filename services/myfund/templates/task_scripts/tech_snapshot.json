@@ -40,7 +40,8 @@
       "labelEn": "Last price",
       "type": "number",
       "unit": "报价币种（A股：元）",
-      "example": 1272.75
+      "example": 1272.75,
+      "role": "threshold"
     },
     {
       "path": "prev_close",
@@ -48,7 +49,8 @@
       "labelEn": "Previous close",
       "type": "number",
       "unit": "报价币种（A股：元）",
-      "example": 1277.96
+      "example": 1277.96,
+      "role": "base"
     },
     {
       "path": "change_percent",
@@ -56,7 +58,8 @@
       "labelEn": "Change percent",
       "type": "number",
       "unit": "%",
-      "example": -0.41
+      "example": -0.41,
+      "role": "threshold"
     },
     {
       "path": "price_source",
@@ -64,7 +67,8 @@
       "labelEn": "Price source",
       "type": "string",
       "unit": "",
-      "example": "realtime"
+      "example": "realtime",
+      "role": "meta"
     },
     {
       "path": "ma5",
@@ -72,7 +76,8 @@
       "labelEn": "MA 5",
       "type": "number",
       "unit": "报价币种",
-      "example": 1280.1
+      "example": 1280.1,
+      "role": "base"
     },
     {
       "path": "ma10",
@@ -80,7 +85,8 @@
       "labelEn": "MA 10",
       "type": "number",
       "unit": "报价币种",
-      "example": 1285.2
+      "example": 1285.2,
+      "role": "base"
     },
     {
       "path": "ma20",
@@ -88,7 +94,8 @@
       "labelEn": "MA 20",
       "type": "number",
       "unit": "报价币种",
-      "example": 1290.3
+      "example": 1290.3,
+      "role": "base"
     },
     {
       "path": "ma60",
@@ -96,7 +103,8 @@
       "labelEn": "MA 60",
       "type": "number",
       "unit": "报价币种",
-      "example": 1300.4
+      "example": 1300.4,
+      "role": "base"
     },
     {
       "path": "ma_align",
@@ -104,7 +112,25 @@
       "labelEn": "MA alignment",
       "type": "string",
       "unit": "",
-      "example": "bear"
+      "example": "bear",
+      "role": "state",
+      "options": [
+        {
+          "value": "golden",
+          "label": "多头排列",
+          "labelEn": "Bullish alignment"
+        },
+        {
+          "value": "bear",
+          "label": "空头排列",
+          "labelEn": "Bearish alignment"
+        },
+        {
+          "value": "mixed",
+          "label": "均线交织",
+          "labelEn": "Mixed alignment"
+        }
+      ]
     },
     {
       "path": "price_vs_ma20",
@@ -112,7 +138,20 @@
       "labelEn": "Price versus MA 20",
       "type": "string",
       "unit": "",
-      "example": "below"
+      "example": "below",
+      "role": "state",
+      "options": [
+        {
+          "value": "above",
+          "label": "高于 MA20",
+          "labelEn": "Above MA20"
+        },
+        {
+          "value": "below",
+          "label": "低于 MA20",
+          "labelEn": "Below MA20"
+        }
+      ]
     },
     {
       "path": "ma5_cross_ma20",
@@ -120,7 +159,25 @@
       "labelEn": "MA 5 crossing MA 20",
       "type": "string",
       "unit": "",
-      "example": "none"
+      "example": "none",
+      "role": "state",
+      "options": [
+        {
+          "value": "golden",
+          "label": "MA5 上穿 MA20",
+          "labelEn": "MA5 crosses above MA20"
+        },
+        {
+          "value": "dead",
+          "label": "MA5 下穿 MA20",
+          "labelEn": "MA5 crosses below MA20"
+        },
+        {
+          "value": "none",
+          "label": "未发生",
+          "labelEn": "No cross"
+        }
+      ]
     },
     {
       "path": "vol",
@@ -128,7 +185,8 @@
       "labelEn": "Latest daily volume",
       "type": "number",
       "unit": "手（统一100股；港股非交易所每手）",
-      "example": 16571.46
+      "example": 16571.46,
+      "role": "threshold"
     },
     {
       "path": "vol_ma5",
@@ -136,7 +194,8 @@
       "labelEn": "Five day average volume",
       "type": "number",
       "unit": "手（统一100股；港股非交易所每手）",
-      "example": 20000
+      "example": 20000,
+      "role": "base"
     },
     {
       "path": "vol_ratio_5d",
@@ -144,7 +203,8 @@
       "labelEn": "Five day volume ratio",
       "type": "number",
       "unit": "倍",
-      "example": 0.828573
+      "example": 0.828573,
+      "role": "threshold"
     },
     {
       "path": "vol_state",
@@ -152,7 +212,25 @@
       "labelEn": "Volume state",
       "type": "string",
       "unit": "",
-      "example": "normal"
+      "example": "normal",
+      "role": "state",
+      "options": [
+        {
+          "value": "heavy",
+          "label": "放量",
+          "labelEn": "Heavy volume"
+        },
+        {
+          "value": "light",
+          "label": "缩量",
+          "labelEn": "Light volume"
+        },
+        {
+          "value": "normal",
+          "label": "正常",
+          "labelEn": "Normal volume"
+        }
+      ]
     },
     {
       "path": "macd_dif",
@@ -160,7 +238,8 @@
       "labelEn": "MACD DIF",
       "type": "number",
       "unit": "报价币种",
-      "example": -4.1
+      "example": -4.1,
+      "role": "threshold"
     },
     {
       "path": "macd_dea",
@@ -168,7 +247,8 @@
       "labelEn": "MACD DEA",
       "type": "number",
       "unit": "报价币种",
-      "example": -3.2
+      "example": -3.2,
+      "role": "threshold"
     },
     {
       "path": "macd_hist",
@@ -176,7 +256,8 @@
       "labelEn": "MACD histogram",
       "type": "number",
       "unit": "报价币种",
-      "example": -1.8
+      "example": -1.8,
+      "role": "threshold"
     },
     {
       "path": "macd_cross",
@@ -184,7 +265,25 @@
       "labelEn": "MACD crossing",
       "type": "string",
       "unit": "",
-      "example": "none"
+      "example": "none",
+      "role": "state",
+      "options": [
+        {
+          "value": "golden",
+          "label": "金叉",
+          "labelEn": "Golden cross"
+        },
+        {
+          "value": "dead",
+          "label": "死叉",
+          "labelEn": "Death cross"
+        },
+        {
+          "value": "none",
+          "label": "未发生",
+          "labelEn": "No cross"
+        }
+      ]
     },
     {
       "path": "kdj_k",
@@ -192,7 +291,8 @@
       "labelEn": "KDJ K",
       "type": "number",
       "unit": "",
-      "example": 30.1
+      "example": 30.1,
+      "role": "threshold"
     },
     {
       "path": "kdj_d",
@@ -200,7 +300,8 @@
       "labelEn": "KDJ D",
       "type": "number",
       "unit": "",
-      "example": 35.2
+      "example": 35.2,
+      "role": "threshold"
     },
     {
       "path": "kdj_j",
@@ -208,7 +309,8 @@
       "labelEn": "KDJ J",
       "type": "number",
       "unit": "",
-      "example": 19.9
+      "example": 19.9,
+      "role": "threshold"
     },
     {
       "path": "kdj_cross",
@@ -216,7 +318,25 @@
       "labelEn": "KDJ crossing",
       "type": "string",
       "unit": "",
-      "example": "none"
+      "example": "none",
+      "role": "state",
+      "options": [
+        {
+          "value": "golden",
+          "label": "金叉",
+          "labelEn": "Golden cross"
+        },
+        {
+          "value": "dead",
+          "label": "死叉",
+          "labelEn": "Death cross"
+        },
+        {
+          "value": "none",
+          "label": "未发生",
+          "labelEn": "No cross"
+        }
+      ]
     },
     {
       "path": "rsi6",
@@ -224,7 +344,8 @@
       "labelEn": "RSI 6",
       "type": "number",
       "unit": "",
-      "example": 40.2
+      "example": 40.2,
+      "role": "threshold"
     },
     {
       "path": "rsi14",
@@ -232,7 +353,8 @@
       "labelEn": "RSI 14",
       "type": "number",
       "unit": "",
-      "example": 45.3
+      "example": 45.3,
+      "role": "threshold"
     },
     {
       "path": "boll_upper",
@@ -240,7 +362,8 @@
       "labelEn": "Bollinger upper band",
       "type": "number",
       "unit": "报价币种",
-      "example": 1320.5
+      "example": 1320.5,
+      "role": "base"
     },
     {
       "path": "boll_mid",
@@ -248,7 +371,8 @@
       "labelEn": "Bollinger middle band",
       "type": "number",
       "unit": "报价币种",
-      "example": 1290.3
+      "example": 1290.3,
+      "role": "base"
     },
     {
       "path": "boll_lower",
@@ -256,7 +380,8 @@
       "labelEn": "Bollinger lower band",
       "type": "number",
       "unit": "报价币种",
-      "example": 1260.1
+      "example": 1260.1,
+      "role": "base"
     },
     {
       "path": "boll_pos",
@@ -264,7 +389,30 @@
       "labelEn": "Bollinger position",
       "type": "string",
       "unit": "",
-      "example": "inside"
+      "example": "inside",
+      "role": "state",
+      "options": [
+        {
+          "value": "upper",
+          "label": "触及或超出上轨",
+          "labelEn": "At or above upper band"
+        },
+        {
+          "value": "mid",
+          "label": "在中轨",
+          "labelEn": "At middle band"
+        },
+        {
+          "value": "lower",
+          "label": "触及或超出下轨",
+          "labelEn": "At or below lower band"
+        },
+        {
+          "value": "inside",
+          "label": "轨内",
+          "labelEn": "Inside bands"
+        }
+      ]
     },
     {
       "path": "boll_break",
@@ -272,7 +420,25 @@
       "labelEn": "Bollinger breakout",
       "type": "string",
       "unit": "",
-      "example": "none"
+      "example": "none",
+      "role": "state",
+      "options": [
+        {
+          "value": "up",
+          "label": "向上突破上轨",
+          "labelEn": "Break above upper band"
+        },
+        {
+          "value": "down",
+          "label": "向下突破下轨",
+          "labelEn": "Break below lower band"
+        },
+        {
+          "value": "none",
+          "label": "未突破",
+          "labelEn": "No breakout"
+        }
+      ]
     },
     {
       "path": "turnover_rate",
@@ -280,7 +446,8 @@
       "labelEn": "Turnover rate",
       "type": "number",
       "unit": "%",
-      "example": 0.1326
+      "example": 0.1326,
+      "role": "threshold"
     },
     {
       "path": "volume_ratio",
@@ -288,7 +455,8 @@
       "labelEn": "Volume ratio",
       "type": "number",
       "unit": "倍",
-      "example": 0.64
+      "example": 0.64,
+      "role": "threshold"
     },
     {
       "path": "pe_ttm",
@@ -296,7 +464,8 @@
       "labelEn": "Trailing PE",
       "type": "number",
       "unit": "倍",
-      "example": 19.6178
+      "example": 19.6178,
+      "role": "threshold"
     },
     {
       "path": "pe",
@@ -304,7 +473,8 @@
       "labelEn": "PE",
       "type": "number",
       "unit": "倍",
-      "example": 19.4066
+      "example": 19.4066,
+      "role": "threshold"
     },
     {
       "path": "pb",
@@ -312,7 +482,8 @@
       "labelEn": "PB",
       "type": "number",
       "unit": "倍",
-      "example": 6.3583
+      "example": 6.3583,
+      "role": "threshold"
     },
     {
       "path": "total_mv",
@@ -320,7 +491,8 @@
       "labelEn": "Total market value",
       "type": "number",
       "unit": "万元（A股）",
-      "example": 159755428.1536
+      "example": 159755428.1536,
+      "role": "threshold"
     },
     {
       "path": "name",
@@ -328,7 +500,8 @@
       "labelEn": "Security name",
       "type": "string",
       "unit": "",
-      "example": "贵州茅台"
+      "example": "贵州茅台",
+      "role": "meta"
     },
     {
       "path": "as_of",
@@ -336,7 +509,8 @@
       "labelEn": "Price data timestamp",
       "type": "string",
       "unit": "",
-      "example": "2026-09-15T15:31:58+08:00"
+      "example": "2026-09-15T15:31:58+08:00",
+      "role": "meta"
     },
     {
       "path": "adj",
@@ -344,7 +518,8 @@
       "labelEn": "Adjustment basis",
       "type": "string",
       "unit": "",
-      "example": "none"
+      "example": "none",
+      "role": "meta"
     }
   ]
 }

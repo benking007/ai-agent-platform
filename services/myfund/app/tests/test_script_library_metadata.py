@@ -122,7 +122,7 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                 for field in fields:
                     self.assertEqual(
                         set(field),
-                        {"path", "type", "label", "labelEn", "unit", "example"},
+                        {"path", "type", "label", "labelEn", "unit", "example", "role"},
                     )
                     self.assertIn(field["type"], {"number", "string", "bool", "object"})
                     self.assertEqual(field["type"], actual[field["path"]]["type"])

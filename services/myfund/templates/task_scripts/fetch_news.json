@@ -38,7 +38,8 @@
       "label": "资讯条数",
       "unit": "条",
       "example": "",
-      "labelEn": "News count"
+      "labelEn": "News count",
+      "role": "threshold"
     },
     {
       "path": "records",
@@ -46,7 +47,8 @@
       "label": "资讯记录",
       "unit": "",
       "example": "",
-      "labelEn": "News items"
+      "labelEn": "News items",
+      "role": "meta"
     },
     {
       "path": "source",
@@ -54,7 +56,8 @@
       "label": "数据来源",
       "unit": "",
       "example": "",
-      "labelEn": "Data source"
+      "labelEn": "Data source",
+      "role": "meta"
     }
   ]
 }

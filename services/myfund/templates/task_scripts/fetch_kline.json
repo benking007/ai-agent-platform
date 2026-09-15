@@ -38,7 +38,8 @@
       "label": "证券代码",
       "unit": "",
       "example": "",
-      "labelEn": "Symbol"
+      "labelEn": "Symbol",
+      "role": "meta"
     },
     {
       "path": "market",
@@ -46,7 +47,8 @@
       "label": "市场",
       "unit": "",
       "example": "",
-      "labelEn": "Market"
+      "labelEn": "Market",
+      "role": "meta"
     },
     {
       "path": "kline",
@@ -54,7 +56,8 @@
       "label": "日K线记录",
       "unit": "",
       "example": "",
-      "labelEn": "Daily candlestick records"
+      "labelEn": "Daily candlestick records",
+      "role": "meta"
     },
     {
       "path": "count",
@@ -62,7 +65,8 @@
       "label": "记录数",
       "unit": "条",
       "example": "",
-      "labelEn": "Record count"
+      "labelEn": "Record count",
+      "role": "threshold"
     }
   ]
 }

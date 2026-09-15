@@ -40,7 +40,8 @@
       "example": "{\"quotes\": {\"symbols\": [\"600519.SH\"], \"markets\": {\"600519.SH\": \"A\"}}, \"financials\": false, \"research\": false, \"news\": false, \"moneyflow\": false, \"kline\": {\"enabled\": false, \"window\": \"60d\"}}",
       "label": "数据计划",
       "unit": "",
-      "labelEn": "Data plan"
+      "labelEn": "Data plan",
+      "role": "meta"
     },
     {
       "path": "data_plan.quotes",
@@ -48,7 +49,8 @@
       "example": "{\"symbols\": [\"600519.SH\"], \"markets\": {\"600519.SH\": \"A\"}}",
       "label": "数据计划 · 行情列表",
       "unit": "",
-      "labelEn": "Data plan · Quotes"
+      "labelEn": "Data plan · Quotes",
+      "role": "meta"
     },
     {
       "path": "data_plan.financials",
@@ -56,7 +58,8 @@
       "example": "false",
       "label": "数据计划 · 财务数据",
       "unit": "",
-      "labelEn": "Data plan · Financial data"
+      "labelEn": "Data plan · Financial data",
+      "role": "meta"
     },
     {
       "path": "data_plan.research",
@@ -64,7 +67,8 @@
       "example": "false",
       "label": "数据计划 · 研报数据",
       "unit": "",
-      "labelEn": "Data plan · Research reports"
+      "labelEn": "Data plan · Research reports",
+      "role": "meta"
     },
     {
       "path": "data_plan.news",
@@ -72,7 +76,8 @@
       "example": "false",
       "label": "数据计划 · 资讯",
       "unit": "",
-      "labelEn": "Data plan · News items"
+      "labelEn": "Data plan · News items",
+      "role": "meta"
     },
     {
       "path": "data_plan.moneyflow",
@@ -80,7 +85,8 @@
       "example": "false",
       "label": "数据计划 · 资金流数据",
       "unit": "",
-      "labelEn": "Data plan · Money flow"
+      "labelEn": "Data plan · Money flow",
+      "role": "meta"
     },
     {
       "path": "data_plan.kline",
@@ -88,7 +94,8 @@
       "example": "{\"enabled\": false, \"window\": \"60d\"}",
       "label": "数据计划 · K线数据",
       "unit": "",
-      "labelEn": "Data plan · Candlestick data"
+      "labelEn": "Data plan · Candlestick data",
+      "role": "meta"
     },
     {
       "path": "files",
@@ -96,7 +103,8 @@
       "example": "{}",
       "label": "任务输入文件",
       "unit": "",
-      "labelEn": "Task input files"
+      "labelEn": "Task input files",
+      "role": "meta"
     },
     {
       "path": "quotes",
@@ -104,7 +112,8 @@
       "example": "[{\"symbol\": \"sh600519\", \"name\": \"贵州茅台\", \"last\": 1272.75, \"prev_close\": 1277.96, \"change\": -5.21, \"change_percent\": -0.41, \"time\": \"2026-09-15T15:06:52+08:00\", \"source\": \"qt.gtimg.cn\", \"type\": \"stock\",",
       "label": "行情列表",
       "unit": "",
-      "labelEn": "Quotes"
+      "labelEn": "Quotes",
+      "role": "meta"
     },
     {
       "path": "financials",
@@ -112,7 +121,8 @@
       "example": "[]",
       "label": "财务数据",
       "unit": "",
-      "labelEn": "Financial data"
+      "labelEn": "Financial data",
+      "role": "meta"
     },
     {
       "path": "research",
@@ -120,7 +130,8 @@
       "example": "[]",
       "label": "研报数据",
       "unit": "",
-      "labelEn": "Research reports"
+      "labelEn": "Research reports",
+      "role": "meta"
     },
     {
       "path": "news",
@@ -128,7 +139,8 @@
       "example": "{}",
       "label": "资讯",
       "unit": "",
-      "labelEn": "News items"
+      "labelEn": "News items",
+      "role": "meta"
     },
     {
       "path": "moneyflow",
@@ -136,7 +148,8 @@
       "example": "[]",
       "label": "资金流数据",
       "unit": "",
-      "labelEn": "Money flow"
+      "labelEn": "Money flow",
+      "role": "meta"
     },
     {
       "path": "kline",
@@ -144,7 +157,8 @@
       "example": "[]",
       "label": "K线数据",
       "unit": "",
-      "labelEn": "Candlestick data"
+      "labelEn": "Candlestick data",
+      "role": "meta"
     },
     {
       "path": "errors",
@@ -152,7 +166,8 @@
       "example": "[]",
       "label": "行情错误",
       "unit": "",
-      "labelEn": "Quote errors"
+      "labelEn": "Quote errors",
+      "role": "meta"
     },
     {
       "path": "data_errors",
@@ -160,7 +175,8 @@
       "example": "{\"financials\": [], \"research\": [], \"moneyflow\": [], \"kline\": [], \"news\": []}",
       "label": "分类错误",
       "unit": "",
-      "labelEn": "Errors by category"
+      "labelEn": "Errors by category",
+      "role": "meta"
     },
     {
       "path": "data_errors.financials",
@@ -168,7 +184,8 @@
       "example": "[]",
       "label": "分类错误 · 财务数据",
       "unit": "",
-      "labelEn": "Errors by category · Financial data"
+      "labelEn": "Errors by category · Financial data",
+      "role": "meta"
     },
     {
       "path": "data_errors.research",
@@ -176,7 +193,8 @@
       "example": "[]",
       "label": "分类错误 · 研报数据",
       "unit": "",
-      "labelEn": "Errors by category · Research reports"
+      "labelEn": "Errors by category · Research reports",
+      "role": "meta"
     },
     {
       "path": "data_errors.moneyflow",
@@ -184,7 +202,8 @@
       "example": "[]",
       "label": "分类错误 · 资金流数据",
       "unit": "",
-      "labelEn": "Errors by category · Money flow"
+      "labelEn": "Errors by category · Money flow",
+      "role": "meta"
     },
     {
       "path": "data_errors.kline",
@@ -192,7 +211,8 @@
       "example": "[]",
       "label": "分类错误 · K线数据",
       "unit": "",
-      "labelEn": "Errors by category · Candlestick data"
+      "labelEn": "Errors by category · Candlestick data",
+      "role": "meta"
     },
     {
       "path": "data_errors.news",
@@ -200,7 +220,8 @@
       "example": "[]",
       "label": "分类错误 · 资讯",
       "unit": "",
-      "labelEn": "Errors by category · News items"
+      "labelEn": "Errors by category · News items",
+      "role": "meta"
     },
     {
       "path": "skipped",
@@ -208,7 +229,8 @@
       "example": "[]",
       "label": "跳过记录",
       "unit": "",
-      "labelEn": "Skipped records"
+      "labelEn": "Skipped records",
+      "role": "meta"
     },
     {
       "path": "mode",
@@ -216,7 +238,8 @@
       "example": "symbols",
       "label": "取数模式",
       "unit": "",
-      "labelEn": "Fetch mode"
+      "labelEn": "Fetch mode",
+      "role": "meta"
     },
     {
       "path": "symbol",
@@ -224,7 +247,8 @@
       "example": "sh600519",
       "label": "证券代码",
       "unit": "",
-      "labelEn": "Symbol"
+      "labelEn": "Symbol",
+      "role": "meta"
     },
     {
       "path": "last",
@@ -232,7 +256,8 @@
       "example": "1272.75",
       "label": "最新价",
       "unit": "报价币种（A股：元）",
-      "labelEn": "Last price"
+      "labelEn": "Last price",
+      "role": "threshold"
     }
   ]
 }

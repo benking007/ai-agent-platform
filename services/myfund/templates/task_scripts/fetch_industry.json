@@ -33,7 +33,8 @@
       "example": "600519.SH",
       "label": "证券代码",
       "unit": "",
-      "labelEn": "Symbol"
+      "labelEn": "Symbol",
+      "role": "meta"
     },
     {
       "path": "market",
@@ -41,7 +42,8 @@
       "example": "A",
       "label": "市场",
       "unit": "",
-      "labelEn": "Market"
+      "labelEn": "Market",
+      "role": "meta"
     },
     {
       "path": "quote",
@@ -49,7 +51,8 @@
       "example": "{\"symbol\": \"sh600519\", \"name\": \"贵州茅台\", \"last\": 1272.75, \"prev_close\": 1277.96, \"change\": -5.21, \"change_percent\": -0.41, \"time\": \"2026-09-15T15:06:49+08:00\", \"source\": \"qt.gtimg.cn\"}",
       "label": "行情快照",
       "unit": "",
-      "labelEn": "Quote snapshot"
+      "labelEn": "Quote snapshot",
+      "role": "meta"
     },
     {
       "path": "quote.symbol",
@@ -57,7 +60,8 @@
       "example": "sh600519",
       "label": "行情快照 · 证券代码",
       "unit": "",
-      "labelEn": "Quote snapshot · Symbol"
+      "labelEn": "Quote snapshot · Symbol",
+      "role": "meta"
     },
     {
       "path": "quote.name",
@@ -65,7 +69,8 @@
       "example": "贵州茅台",
       "label": "行情快照 · 证券名称",
       "unit": "",
-      "labelEn": "Quote snapshot · Security name"
+      "labelEn": "Quote snapshot · Security name",
+      "role": "meta"
     },
     {
       "path": "quote.last",
@@ -73,7 +78,8 @@
       "example": "1272.75",
       "label": "行情快照 · 最新价",
       "unit": "报价币种（A股：元）",
-      "labelEn": "Quote snapshot · Last price"
+      "labelEn": "Quote snapshot · Last price",
+      "role": "threshold"
     },
     {
       "path": "quote.prev_close",
@@ -81,7 +87,8 @@
       "example": "1277.96",
       "label": "行情快照 · 昨收价",
       "unit": "报价币种（A股：元）",
-      "labelEn": "Quote snapshot · Previous close"
+      "labelEn": "Quote snapshot · Previous close",
+      "role": "base"
     },
     {
       "path": "quote.change",
@@ -89,7 +96,8 @@
       "example": "-5.21",
       "label": "行情快照 · 涨跌额",
       "unit": "报价币种（A股：元）",
-      "labelEn": "Quote snapshot · Price change"
+      "labelEn": "Quote snapshot · Price change",
+      "role": "threshold"
     },
     {
       "path": "quote.change_percent",
@@ -97,7 +105,8 @@
       "example": "-0.41",
       "label": "行情快照 · 涨跌幅",
       "unit": "%",
-      "labelEn": "Quote snapshot · Change %"
+      "labelEn": "Quote snapshot · Change %",
+      "role": "threshold"
     },
     {
       "path": "quote.time",
@@ -105,7 +114,8 @@
       "example": "2026-09-15T15:06:49+08:00",
       "label": "行情快照 · 行情时间",
       "unit": "",
-      "labelEn": "Quote snapshot · Quote time"
+      "labelEn": "Quote snapshot · Quote time",
+      "role": "meta"
     },
     {
       "path": "quote.source",
@@ -113,7 +123,8 @@
       "example": "qt.gtimg.cn",
       "label": "行情快照 · 数据来源",
       "unit": "",
-      "labelEn": "Quote snapshot · Data source"
+      "labelEn": "Quote snapshot · Data source",
+      "role": "meta"
     },
     {
       "path": "last",
@@ -121,7 +132,8 @@
       "example": "1272.75",
       "label": "最新价",
       "unit": "报价币种（A股：元）",
-      "labelEn": "Last price"
+      "labelEn": "Last price",
+      "role": "threshold"
     },
     {
       "path": "change_percent",
@@ -129,7 +141,8 @@
       "example": "-0.41",
       "label": "涨跌幅",
       "unit": "%",
-      "labelEn": "Change %"
+      "labelEn": "Change %",
+      "role": "threshold"
     },
     {
       "path": "news",
@@ -137,7 +150,8 @@
       "example": "{\"count\": 10, \"records\": [{\"title\": \"一箭十星 朱雀二号改进型遥七运载火箭发射成功\", \"summary\": \"【一箭十星 朱雀二号改进型遥七运载火箭发射成功】9月15日14时26分，朱雀二号改进型遥七运载火箭在东风商业航天创新试验区发射升空，将搭载的千帆极轨19组共10颗卫星顺利送入预定轨道，飞行试验任务取得圆满成功。\", \"time\": \"2026-09-1",
       "label": "资讯",
       "unit": "",
-      "labelEn": "News items"
+      "labelEn": "News items",
+      "role": "meta"
     },
     {
       "path": "news.count",
@@ -145,7 +159,8 @@
       "example": "10",
       "label": "资讯 · 资讯条数",
       "unit": "条",
-      "labelEn": "News items · News count"
+      "labelEn": "News items · News count",
+      "role": "threshold"
     },
     {
       "path": "news.records",
@@ -153,7 +168,8 @@
       "example": "[{\"title\": \"一箭十星 朱雀二号改进型遥七运载火箭发射成功\", \"summary\": \"【一箭十星 朱雀二号改进型遥七运载火箭发射成功】9月15日14时26分，朱雀二号改进型遥七运载火箭在东风商业航天创新试验区发射升空，将搭载的千帆极轨19组共10颗卫星顺利送入预定轨道，飞行试验任务取得圆满成功。\", \"time\": \"2026-09-15 15:05:52\"}, {\"title\": \"",
       "label": "资讯 · 资讯列表",
       "unit": "",
-      "labelEn": "News items · News items"
+      "labelEn": "News items · News items",
+      "role": "meta"
     },
     {
       "path": "news.source",
@@ -161,7 +177,8 @@
       "example": "aspd.news.global",
       "label": "资讯 · 数据来源",
       "unit": "",
-      "labelEn": "News items · Data source"
+      "labelEn": "News items · Data source",
+      "role": "meta"
     },
     {
       "path": "fundamentals",
@@ -169,7 +186,8 @@
       "example": "{\"symbol\": \"600519.SH\", \"end_date\": \"2026-06-30\", \"roe\": 17.9543, \"roa\": 19.9688, \"gross_margin\": 89.5552, \"net_margin\": 50.7516, \"debt_to_assets\": 15.1931, \"source\": \"/api/v1/tushare/fina/indicator\",",
       "label": "财务指标",
       "unit": "",
-      "labelEn": "Financial indicators"
+      "labelEn": "Financial indicators",
+      "role": "meta"
     },
     {
       "path": "fundamentals.symbol",
@@ -177,7 +195,8 @@
       "example": "600519.SH",
       "label": "财务指标 · 证券代码",
       "unit": "",
-      "labelEn": "Financial indicators · Symbol"
+      "labelEn": "Financial indicators · Symbol",
+      "role": "meta"
     },
     {
       "path": "fundamentals.end_date",
@@ -185,7 +204,8 @@
       "example": "2026-06-30",
       "label": "财务指标 · 报告期",
       "unit": "",
-      "labelEn": "Financial indicators · Reporting period"
+      "labelEn": "Financial indicators · Reporting period",
+      "role": "meta"
     },
     {
       "path": "fundamentals.roe",
@@ -193,7 +213,8 @@
       "example": "17.9543",
       "label": "财务指标 · 净资产收益率",
       "unit": "%",
-      "labelEn": "Financial indicators · Return on equity (ROE)"
+      "labelEn": "Financial indicators · Return on equity (ROE)",
+      "role": "threshold"
     },
     {
       "path": "fundamentals.roa",
@@ -201,7 +222,8 @@
       "example": "19.9688",
       "label": "财务指标 · 总资产收益率",
       "unit": "%",
-      "labelEn": "Financial indicators · Return on assets (ROA)"
+      "labelEn": "Financial indicators · Return on assets (ROA)",
+      "role": "threshold"
     },
     {
       "path": "fundamentals.gross_margin",
@@ -209,7 +231,8 @@
       "example": "89.5552",
       "label": "财务指标 · 毛利率",
       "unit": "%",
-      "labelEn": "Financial indicators · Gross margin"
+      "labelEn": "Financial indicators · Gross margin",
+      "role": "threshold"
     },
     {
       "path": "fundamentals.net_margin",
@@ -217,7 +240,8 @@
       "example": "50.7516",
       "label": "财务指标 · 净利率",
       "unit": "%",
-      "labelEn": "Financial indicators · Net margin"
+      "labelEn": "Financial indicators · Net margin",
+      "role": "threshold"
     },
     {
       "path": "fundamentals.debt_to_assets",
@@ -225,7 +249,8 @@
       "example": "15.1931",
       "label": "财务指标 · 资产负债率",
       "unit": "%",
-      "labelEn": "Financial indicators · Debt-to-assets ratio"
+      "labelEn": "Financial indicators · Debt-to-assets ratio",
+      "role": "threshold"
     },
     {
       "path": "fundamentals.source",
@@ -233,7 +258,8 @@
       "example": "/api/v1/tushare/fina/indicator",
       "label": "财务指标 · 数据来源",
       "unit": "",
-      "labelEn": "Financial indicators · Data source"
+      "labelEn": "Financial indicators · Data source",
+      "role": "meta"
     },
     {
       "path": "fundamentals.raw",
@@ -241,7 +267,8 @@
       "example": "{\"ts_code\": \"600519.SH\", \"end_date\": \"20260630\", \"ann_date\": \"20260815\", \"eps\": 35.57, \"dt_eps\": 35.57, \"basic_eps_yoy\": -1.686, \"bps\": 200.9898, \"ocfps\": 56.5489, \"cfps\": 46.7053, \"gross_margin\": 812",
       "label": "财务指标 · 财务原始记录",
       "unit": "",
-      "labelEn": "Financial indicators · Raw financial records"
+      "labelEn": "Financial indicators · Raw financial records",
+      "role": "meta"
     }
   ]
 }

@@ -19,6 +19,14 @@ from .script_fields import cache_fields, cached_fields, discover_fields, merge_o
 
 SENTINEL_TYPES = frozenset({"data_script", "gate", "watch"})
 OPS = frozenset({"eq", "ne", "gt", "gte", "lt", "lte", "contains", "truthy"})
+NUMERIC_OPS = {
+    "eq": (operator.eq, "=="),
+    "ne": (operator.ne, "!="),
+    "gt": (operator.gt, ">"),
+    "gte": (operator.ge, ">="),
+    "lt": (operator.lt, "<"),
+    "lte": (operator.le, "<="),
+}
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
 
@@ -52,7 +60,7 @@ def validate_node(node: dict) -> None:
             "scriptLabel",
             "scriptLabelEn",
         },
-        "gate": {"field", "op", "value", "onMiss"},
+        "gate": {"field", "op", "value", "compareField", "onMiss"},
         "watch": {
             "scriptKey",
             "params",
@@ -60,6 +68,7 @@ def validate_node(node: dict) -> None:
             "field",
             "op",
             "value",
+            "compareField",
             "cooldownSec",
             "action",
             "scriptLabel",
@@ -84,7 +93,14 @@ def validate_node(node: dict) -> None:
             r"[^.\s]+(?:\.[^.\s]+)*", data["field"]
         ):
             raise ValueError(f"{kind} field 必填且必须是有效路径")
-        if data.get("op") not in OPS or (
+        if "compareField" in data:
+            if not isinstance(data["compareField"], str) or not re.fullmatch(
+                r"[^.\s]+(?:\.[^.\s]+)*", data["compareField"]
+            ):
+                raise ValueError(f"{kind} compareField 必须是有效路径")
+            if data.get("op") not in NUMERIC_OPS:
+                raise ValueError(f"{kind} compareField 仅支持 gt/gte/lt/lte/eq/ne")
+        elif data.get("op") not in OPS or (
             "value" not in data and data.get("op") != "truthy"
         ):
             raise ValueError(f"{kind} op/value 无效")
@@ -212,7 +228,41 @@ def script_library() -> list[dict]:
     return items
 
 
+def _compare_fields(data: Any, spec: dict) -> tuple[bool, bool, str]:
+    field, op, other = spec["field"], spec["op"], spec["compareField"]
+    prefix = f"{field} {op} {other}："
+    suffix = "；compareField 优先，已忽略 value" if "value" in spec else ""
+    numbers = []
+    for path in (field, other):
+        current = data
+        for part in path.split("."):
+            if not isinstance(current, dict) or part not in current:
+                return False, False, f"{prefix}读数缺失（{path} 缺失）{suffix}"
+            current = current[part]
+        if current is None or (isinstance(current, str) and not current.strip()):
+            return False, False, f"{prefix}读数缺失（{path} 为空）{suffix}"
+        try:
+            if isinstance(current, bool):
+                raise TypeError("boolean is not a numeric reading")
+            number = float(current)
+            if not math.isfinite(number):
+                raise ValueError("non-finite reading")
+        except (TypeError, ValueError, OverflowError):
+            return False, False, f"{prefix}读数无效（{path} 不可转为有限数值）{suffix}"
+        numbers.append(number)
+    fn, symbol = NUMERIC_OPS[op]
+    hit = fn(*numbers)
+    left, right = (str(number).removesuffix(".0") for number in numbers)
+    return (
+        True,
+        hit,
+        f"{prefix}{'命中' if hit else '未命中'}（{left} {symbol} {right}）{suffix}",
+    )
+
+
 def compare(data: Any, spec: dict) -> tuple[bool, bool, str]:
+    if "compareField" in spec:
+        return _compare_fields(data, spec)
     current = data
     for part in spec["field"].split("."):
         if not isinstance(current, dict) or part not in current:
@@ -354,12 +404,13 @@ def evaluate_sentinels(
 
 
 def signal_key(node: dict) -> str:
+    # Preserve legacy constant-condition keys; ignored values do not affect cooldown.
+    keys = ["scriptKey", "params", "field", "op", "value"]
+    if "compareField" in node["data"]:
+        keys[-1] = "compareField"
     return hashlib.sha256(
         json.dumps(
-            {
-                key: node["data"].get(key)
-                for key in ("scriptKey", "params", "field", "op", "value")
-            },
+            {key: node["data"].get(key) for key in keys},
             sort_keys=True,
             ensure_ascii=False,
             separators=(",", ":"),

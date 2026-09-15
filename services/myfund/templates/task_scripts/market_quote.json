@@ -33,7 +33,8 @@
       "label": "证券代码",
       "unit": "",
       "example": "sh600519",
-      "labelEn": "Symbol"
+      "labelEn": "Symbol",
+      "role": "meta"
     },
     {
       "path": "name",
@@ -41,7 +42,8 @@
       "label": "证券名称",
       "unit": "",
       "example": "贵州茅台",
-      "labelEn": "Security name"
+      "labelEn": "Security name",
+      "role": "meta"
     },
     {
       "path": "last",
@@ -49,7 +51,8 @@
       "label": "最新价",
       "unit": "报价币种（A股：元）",
       "example": "1273.2",
-      "labelEn": "Last price"
+      "labelEn": "Last price",
+      "role": "threshold"
     },
     {
       "path": "prev_close",
@@ -57,7 +60,8 @@
       "label": "昨收价",
       "unit": "报价币种（A股：元）",
       "example": "1277.96",
-      "labelEn": "Previous close"
+      "labelEn": "Previous close",
+      "role": "base"
     },
     {
       "path": "change",
@@ -65,7 +69,8 @@
       "label": "涨跌额",
       "unit": "报价币种（A股：元）",
       "example": "-4.76",
-      "labelEn": "Price change"
+      "labelEn": "Price change",
+      "role": "threshold"
     },
     {
       "path": "change_percent",
@@ -73,7 +78,8 @@
       "label": "涨跌幅",
       "unit": "%",
       "example": "-0.37",
-      "labelEn": "Change %"
+      "labelEn": "Change %",
+      "role": "threshold"
     },
     {
       "path": "time",
@@ -81,7 +87,8 @@
       "label": "行情时间",
       "unit": "",
       "example": "2026-09-15T14:30:04+08:00",
-      "labelEn": "Quote time"
+      "labelEn": "Quote time",
+      "role": "meta"
     },
     {
       "path": "source",
@@ -89,7 +96,8 @@
       "label": "数据来源",
       "unit": "",
       "example": "qt.gtimg.cn",
-      "labelEn": "Data source"
+      "labelEn": "Data source",
+      "role": "meta"
     }
   ]
 }

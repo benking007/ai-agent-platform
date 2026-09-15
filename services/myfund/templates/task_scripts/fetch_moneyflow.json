@@ -30,7 +30,8 @@
       "label": "证券代码",
       "unit": "",
       "example": "",
-      "labelEn": "Symbol"
+      "labelEn": "Symbol",
+      "role": "meta"
     },
     {
       "path": "unit",
@@ -38,7 +39,8 @@
       "label": "金额单位",
       "unit": "",
       "example": "",
-      "labelEn": "Amount unit"
+      "labelEn": "Amount unit",
+      "role": "meta"
     },
     {
       "path": "records",
@@ -46,7 +48,8 @@
       "label": "资金流记录",
       "unit": "",
       "example": "",
-      "labelEn": "Money flow records"
+      "labelEn": "Money flow records",
+      "role": "meta"
     },
     {
       "path": "source",
@@ -54,7 +57,8 @@
       "label": "数据来源",
       "unit": "",
       "example": "",
-      "labelEn": "Data source"
+      "labelEn": "Data source",
+      "role": "meta"
     }
   ]
 }

@@ -337,7 +337,9 @@ class TechSnapshotTests(unittest.TestCase):
         self.assertEqual({field["path"] for field in metadata["outputs"]}, set(data))
         for field in metadata["outputs"]:
             self.assertEqual(
-                set(field), {"path", "label", "labelEn", "type", "unit", "example"}
+                set(field),
+                {"path", "label", "labelEn", "type", "unit", "example", "role"}
+                | ({"options"} if field["role"] == "state" else set()),
             )
             self.assertTrue(field["label"])
             self.assertTrue(field["labelEn"])

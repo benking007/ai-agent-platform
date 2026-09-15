@@ -5,8 +5,8 @@
 仅定义中含 `params.workflow` 图的任务进入新增逻辑。保留现有图版本 `version=1, mode=workflow` 与 `parse_workflow` 的五元素返回契约。保存、修改或启用含图任务均校验节点配置、拓扑及边；未知节点返回明确的“不支持的节点类型”。图仍需提示词节点与一个输出节点。
 
 - `data_script.data = {scriptKey, params, timeoutSec?, note?}`：先执行脚本，再执行既有因子和 data_api 取数。脚本 `data` 加入优先采纳材料；失败/缺失/超时作为材料失败说明，不单独阻断成稿。成功节点的 `hit=null`（没有判定条件）。
-- `gate.data = {field, op, value, onMiss:"silent"}`：按反向最短路径找最近的 data_script；同距离多个来源拒绝保存。字段路径 `a.b.c` 按字典键读取，不做字符串/数字强制转换。`op` 支持 eq/ne/gt/gte/lt/lte/contains/truthy；truthy 不要求 value。缺字段、类型不可比较、上游脚本失败都标记 `ok=false,hit=false`，理由明确为“无法判定”。
-- `watch.data = {scriptKey, params, intervalSec, field, op, value, cooldownSec?, action}`：intervalSec ≥60，cooldownSec 默认1800，可设0。action 为 trigger_run 或 notify_only。scriptLabel/scriptLabelEn 仅为可选展示信息，不执行、不参与信号身份。
+- `gate.data = {field, op, value?, compareField?, onMiss:"silent"}`：按反向最短路径找最近的 data_script；同距离多个来源拒绝保存。字段路径 `a.b.c` 按字典键读取。常量比较保留原有类型，不强制转换；`op` 支持 eq/ne/gt/gte/lt/lte/contains/truthy，除 truthy 外需要 value 或 compareField。缺字段、类型不可比较、上游脚本失败都标记 `ok=false,hit=false`，附具体原因。字段比较规则见下节。
+- `watch.data = {scriptKey, params, intervalSec, field, op, value?, compareField?, cooldownSec?, action}`：intervalSec ≥60，cooldownSec 默认1800，可设0。action 为 trigger_run 或 notify_only。scriptLabel/scriptLabelEn 仅为可选展示信息，不执行、不参与信号身份。
 - run 内所有 gate/watch 判定须命中才能进入成稿段；遇到第一个不命中立即收束，后面的哨兵节点记录“已跳过”、durationMs=0。watch 调度轮询仅判定该监听源，命中后 trigger_run 重新执行完整图，因此行情变化或后续 gate 不命中仍可产生 no_hit。
 - `no_hit` 原样存入 automation_run.status，finished_at 正常更新，error=NULL，outcome_status=NULL，publishable=false，无 writer、计费、报告文件、artifact 或任何任务通知。审计目录/manifest/events 保留。GET runs / runs/lookup 与执行返回的 `sentinel_results` 包含 `{nodeId,ok,hit,reason,durationMs}`。
 - 含 watch 的任务由 watch interval 驱动，不再额外按任务级 schedule_value 起报告；多个 watch 各自轮询并各自冷却。共享 scheduler 的全局/用户并发额度，无新增常驻进程。watch 任务不因一次完整 run 完成而关闭。
@@ -25,7 +25,49 @@
 
 ### 输出声明与字段发现
 
-`market_quote`、`fetch_quote`、`fetch_kline`、`fetch_moneyflow`、`fetch_news` 均提供 `paramsSchema` 和 `outputs`。输出声明格式为 `{path,type,label,unit,example}`，相对脚本成功结果的 `data`，例如 `last`，不含 `data.` 前缀。
+`tech_snapshot`、`market_quote`、`fetch_quote`、`fetch_kline`、`fetch_moneyflow`、`fetch_news`、`fetch_industry`、`fetch_multi` 均提供 `paramsSchema` 和 `outputs`。输出声明格式为 `{path,type,label,labelEn,unit,example,role,options?}`，相对脚本成功结果的 `data`，例如 `last`，不含 `data.` 前缀。
+
+### 字段比较与语义分类
+
+watch 和 gate 共用 `compare` 求值，保存、修改、启用和 `POST /api/automations/{task_id}/watch/test` 均接受可选字符串 `compareField`。存在该键时只允许 gt/gte/lt/lte/eq/ne，不再要求 value。两侧均从同一份脚本结果 `data` 读取；gate 使用最近上游 data_script 的结果，watch 使用自身脚本结果，不读取缓存或其他节点读数。两侧允许数字及可转换的数值字符串，使用有限浮点数比较；布尔值、非数值、NaN、无穷、缺失、null 和空串均降级为 `ok=false,hit=false`，不抛出求值异常。有效但不满足条件时为 `ok=true,hit=false`。
+
+```json
+{"field":"last","op":"lt","compareField":"ma20","onMiss":"silent"}
+```
+
+reason 样例：
+
+- `last lt ma20：命中（1272.75 < 1297.563）`
+- `last lt ma20：未命中（1300 < 1297.563）`
+- `last lt ma20：读数缺失（ma20 为空）`
+- `last lt ma20：读数无效（last 不可转为有限数值）`
+- 二者共存：`last lt ma20：命中（1272.75 < 1297.563）；compareField 优先，已忽略 value`。即使比较字段缺失也不回退 value，原因仍附优先级说明。
+
+role 表示前端选项语义，不限制后端字段路径：threshold 可作为左侧阈值判定字段，base 只作为右侧比较对象，state 使用 options 选择枚举常量，meta 不进入选项。旧配置及字段发现缓存无 role 时，前端按 threshold 处理。script-library 已完整透传声明中的 role/options，缓存字段仍不补造这些元数据。前端合并试跑字段时应保留声明的 role/options；不得用无 role 的发现结果覆盖声明语义。
+
+| tech_snapshot role | 字段 |
+| --- | --- |
+| threshold（18） | last、change_percent、macd_dif、macd_dea、macd_hist、kdj_k、kdj_d、kdj_j、rsi6、rsi14、turnover_rate、volume_ratio、pe_ttm、pe、pb、total_mv、vol、vol_ratio_5d |
+| base（9） | ma5、ma10、ma20、ma60、vol_ma5、boll_upper、boll_mid、boll_lower、prev_close |
+| state（8） | price_vs_ma20、ma_align、ma5_cross_ma20、macd_cross、kdj_cross、boll_pos、boll_break、vol_state |
+| meta（4） | name、as_of、adj、price_source |
+
+8 个 state 字段均提供 `{value,label,labelEn}` 枚举。其它 7 个脚本：数值字段标 threshold，`prev_close`（含 `quote.prev_close`）标 base；标识、时间、来源、对象/数组和执行配置标 meta，没有封闭枚举的不添加 options。共 119 个声明字段（threshold 39、base 12、state 8、meta 60）。
+
+前端构建器实际位于 `apps/myfund-web`，超出本次 `services/myfund/**` 修改边界。此处交付后端契约与元数据，前端负责角色过滤、枚举显示、比较对象选择以及无 role 默认 threshold；本次不修改或验证前端实现。
+
+字段比较定向验证（服务目录执行，仅本地 `myfund_test_local`）：
+
+```bash
+MYFUND_TEST_REMOTE=0 DB_ENGINE=mysql MYFUND_DB_HOST=127.0.0.1 \
+MYFUND_DB_PORT=3306 MYFUND_DB_NAME=myfund_test_local ./run_tests.sh \
+  app/tests/test_workflow_compare_fields.py app/tests/test_workflow_sentinels.py \
+  app/tests/test_script_library_metadata.py app/tests/test_script_fields.py \
+  app/tests/test_workflow_runner.py tests/test_tech_snapshot.py \
+  app/tests/test_fetch_multi_script.py
+```
+
+覆盖 7 个模块、175 个测试方法，其中新增 12 个方法。首轮两个测试契约问题修正后，使用同一环境参数重跑 `app/tests/test_workflow_compare_fields.py app/tests/test_workflow_sentinels.py tests/test_tech_snapshot.py`，3 个模块 / 53 个方法全部通过，耗时 7 秒；其余 4 个模块 / 122 个方法首轮通过。Ruff check 和 format --check 在 4 个修改的 Python 文件上均通过。未 commit、push 或重启服务。
 
 哨兵段每个成功执行的 data_script/watch 直接从本次结果发现字段，不额外运行脚本。支持顶层与一层嵌套字典（`quote` 和 `quote.last`）；数组整体、字典和 null 归为 object，布尔值优先识别为 bool，其余为 number/string。样例为字符串，最多 200 字符；数组下标和更深层字段不展开，含点号或空白的字典键不作为可选路径。
 
@@ -72,7 +114,7 @@ screen_execute(conditions: dict | list, *, universe: dict | None = None,
 
 ## 冷却与 API
 
-signal_state 主键 `(task_id,node_id,signal_key)`；signal_key 是 scriptKey/params/field/op/value 的稳定 SHA256，不含展示信息、轮询间隔、冷却设置或动作。last_fired_at/last_checked_at/fired_at 均为 Unix 时间秒（UTC）。冷却在 `now >= last_fired_at + cooldownSec` 时结束。数据库事务先原子抢占、增加 fire_count，再写 signal_history；并发重复命中仅一个请求有动作资格。冷却内不写命中历史、不起 run、不通知。
+signal_state 主键 `(task_id,node_id,signal_key)`；常量比较的 signal_key 保留 scriptKey/params/field/op/value 的稳定 SHA256；字段比较使用 scriptKey/params/field/op/compareField，忽略被覆盖的 value，切换比较字段会生成新身份。不含展示信息、轮询间隔、冷却设置或动作。last_fired_at/last_checked_at/fired_at 均为 Unix 时间秒（UTC）。冷却在 `now >= last_fired_at + cooldownSec` 时结束。数据库事务先原子抢占、增加 fire_count，再写 signal_history；并发重复命中仅一个请求有动作资格。冷却内不写命中历史、不起 run、不通知。
 
 动作资格在派发前持久化。通知或 run 派发失败记录在 signal_history.result，冷却仍保留；进程在抢占后、派发前崩溃，也需等冷却结束再命中。这是防重复优先的行为，不承诺跨进程崩溃后恰好一次派发。
 
