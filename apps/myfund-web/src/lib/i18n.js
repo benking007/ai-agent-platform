@@ -47,6 +47,9 @@ const zh = {
   'common.expandDirectory': '展开目录',
   'common.collapseDirectory': '收起目录',
   'common.adjustWidth': '调节宽度',
+  'common.chartView': '图表视图',
+  'common.tableView': '表格视图',
+  'common.chartSource': '来源：{source}',
   'nav.newTask': '新任务',
   'nav.watchlist': '我的持仓',
   'nav.positions': '我的持仓',
@@ -961,6 +964,8 @@ const zh = {
   'artifacts.authExpired': '鉴权过期，请刷新重试',
   'artifacts.download': '下载',
   'artifacts.kindTabs': '产物类型',
+  'artifacts.chartView': '图表视图',
+  'artifacts.tableView': '表格视图',
   'knowledgeGraph.title': '知识图谱',
   'knowledgeGraph.subtitle': '从你的产物文档中生成知识图谱、可查看各个产品之间的关系与来源文档',
   'knowledgeGraph.stats.documents': '文档',
@@ -2242,6 +2247,8 @@ const zh = {
   'workflowRun.editNode': '编辑节点',
   'workflowRun.previewEmpty': '这次运行还没有可预览的产物正文',
   'workflowRun.previewLoadFailed': '产物预览加载失败',
+  'workflowRun.chartView': '图表视图',
+  'workflowRun.tableView': '表格视图',
 };
 
 const en = {
@@ -2258,6 +2265,7 @@ const en = {
   'common.page': 'Page {page}', 'common.total': '{count} items', 'common.closeDirectory': 'Close directory',
   'common.openDirectory': 'Open directory', 'common.expandDirectory': 'Expand directory',
   'common.collapseDirectory': 'Collapse directory', 'common.adjustWidth': 'Adjust width',
+  'common.chartView': 'Chart view', 'common.tableView': 'Table view', 'common.chartSource': 'Source: {source}',
   'nav.newTask': 'New task', 'nav.watchlist': 'Positions', 'nav.positions': 'Positions',
   'positions.title': 'My Positions', 'positions.subtitle': 'View your stock, fund, and gold positions in one place.',
   'positions.tabStock': 'Stocks', 'positions.tabFund': 'Funds', 'positions.tabGold': 'Gold',
@@ -2767,6 +2775,7 @@ const en = {
   'artifacts.readFailed': 'Could not read file', 'artifacts.notFound': 'Artifact not found: {path}',
   'artifacts.loadFailed': 'Failed to load', 'artifacts.authExpired': 'Session expired, please refresh and retry',
   'artifacts.download': 'Download', 'artifacts.kindTabs': 'Artifact types',
+  'artifacts.chartView': 'Chart view', 'artifacts.tableView': 'Table view',
   'knowledgeGraph.title': 'Knowledge graph',
   'knowledgeGraph.subtitle': 'Generate a knowledge graph from your artifact documents to explore relationships between products and their source documents',
   'knowledgeGraph.stats.documents': 'Documents',
@@ -3785,6 +3794,8 @@ const en = {
   'workflowRun.editNode': 'Edit node',
   'workflowRun.previewEmpty': 'This run has no artifact body to preview',
   'workflowRun.previewLoadFailed': 'Could not load the artifact preview',
+  'workflowRun.chartView': 'Chart view',
+  'workflowRun.tableView': 'Table view',
 };
 
 export const dictionaries = { zh, en };

@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { selectArtifactPreviewKind } from '../lib/artifactsLayout.js';
 import { detailHasArtifact, runRecordId } from '../lib/workflowCanvasRun.js';
 import { useTranslation } from '../lib/i18n.js';
 import HtmlArtifactPreview from './HtmlArtifactPreview.jsx';
+import MarkdownBody from './MarkdownBody.jsx';
 import '../styles/workflow-designer.css';
 
 function pickPreviewPath(detail) {
@@ -82,7 +81,7 @@ export default function WorkflowArtifactPreview({ api, run, onClose }) {
         )}
         {!loading && !error && kind === 'markdown' && (
           <div className="auto-prompt-block markdown-body">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{content || excerpt || ''}</ReactMarkdown>
+            <MarkdownBody>{content || excerpt || ''}</MarkdownBody>
           </div>
         )}
         {!loading && !error && kind === 'source' && (content || excerpt) && (

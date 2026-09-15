@@ -1,8 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import AppShell from '../components/AppShell.jsx';
+import MarkdownBody from '../components/MarkdownBody.jsx';
 import AutomationFeedback from '../components/AutomationFeedback.jsx';
 import HtmlArtifactPreview from '../components/HtmlArtifactPreview.jsx';
 import RunConfirmCard from '../components/RunConfirmCard.jsx';
@@ -235,9 +234,9 @@ function PreviewBody({ file, read, onImageError }) {
   if (isMarkdownArtifact(file?.name) || ARTIFACT_MD_EXTS.has(ext)) {
     return (
       <div className="art-preview-md markdown-body">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+        <MarkdownBody>
           {stripAskUserBlock(stripProposalBlock(read.content || ''))}
-        </ReactMarkdown>
+        </MarkdownBody>
       </div>
     );
   }
