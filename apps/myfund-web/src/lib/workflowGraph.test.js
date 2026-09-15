@@ -191,15 +191,18 @@ test('diamond DAG is valid and validation is nonmutating', () => {
 test('port definitions are immutable and unknown types have no ports', () => {
   assert.deepEqual(PORT_TYPES, ['dataset', 'factor', 'text', 'report']);
   assert.deepEqual(nodePorts('unknown'), { inputs: [], outputs: [] });
+  assert.deepEqual(nodePorts('data_script'), { inputs: ['dataset'], outputs: ['dataset'] });
+  assert.deepEqual(nodePorts('gate'), { inputs: ['dataset'], outputs: ['dataset', 'text'] });
+  assert.deepEqual(nodePorts('watch'), { inputs: ['dataset'], outputs: ['dataset', 'text'] });
   assert.throws(() => nodePorts('prompt').inputs.push('report'), TypeError);
 });
 
 const allowedPairs = new Set([
-  'data_api:prompt', 'data_api:gate', 'data_api:watch',
+  'data_api:prompt', 'data_api:gate', 'data_api:watch', 'data_api:data_script',
   'data_factor:prompt',
-  'data_script:prompt', 'data_script:gate', 'data_script:watch',
-  'gate:prompt', 'gate:notify', 'gate:output', 'gate:watch', 'gate:gate',
-  'watch:prompt', 'watch:notify', 'watch:output', 'watch:gate', 'watch:watch',
+  'data_script:prompt', 'data_script:gate', 'data_script:watch', 'data_script:data_script',
+  'gate:prompt', 'gate:notify', 'gate:output', 'gate:watch', 'gate:gate', 'gate:data_script',
+  'watch:prompt', 'watch:notify', 'watch:output', 'watch:gate', 'watch:watch', 'watch:data_script',
   'prompt:output', 'prompt:notify', 'output:notify',
 ]);
 for (const source of NODE_TYPES) {
@@ -243,7 +246,43 @@ test('legacy incompatible edges survive with render anchors and scoped errors', 
   assert.equal(graph.edges.length, 1);
   assert.equal(graph.edges[0].sourceHandle, 'legacy-output');
   assert.equal(graph.edges[0].targetHandle, 'legacy-input');
-  assert.ok(validateGraph(graph).errors.some((error) => error.code === 'port_incompatible' && error.edgeId === 'a-b' && error.messageKey === 'autoEditor.linkInvalid'));
+  // Empty-port sides skip type checks so render anchors do not invent a mismatch.
+  assert.equal(validateGraph(graph).errors.some((error) => error.code === 'port_incompatible'), false);
+  assert.equal(canConnect({ nodes: [node('a', 'notify'), node('b', 'data_api')] }, 'a', 'b'), false);
+});
+
+test('handle-less legacy edges are not type-mismatched when a side has empty ports', () => {
+  const emptySide = deserializeGraph({
+    nodes: [node('a', 'notify'), node('b', 'prompt', { text: 'Analyze' }), node('c', 'output')],
+    edges: [edge('a', 'b'), edge('b', 'c')],
+  });
+  assert.equal(emptySide.edges[0].sourceHandle, 'legacy-output');
+  assert.equal(validateGraph(emptySide).errors.some((error) => error.code === 'port_incompatible'), false);
+  const typedMismatch = deserializeGraph({
+    nodes: [node('a', 'data_factor'), node('b', 'output')],
+    edges: [edge('a', 'b')],
+  });
+  assert.ok(validateGraph(typedMismatch).errors.some((error) => (
+    error.code === 'port_incompatible' && error.edgeId === 'a-b' && error.messageKey === 'autoEditor.linkInvalid'
+  )));
+});
+
+test('watch to data_script to gate to prompt chain infers dataset handles', () => {
+  const graph = deserializeGraph({
+    nodes: [
+      node('w', 'watch'), node('s', 'data_script'), node('g', 'gate'),
+      node('p', 'prompt', { text: 'Analyze' }), node('o', 'output'), node('n', 'notify'),
+    ],
+    edges: [edge('w', 's'), edge('s', 'g'), edge('g', 'p'), edge('p', 'o'), edge('o', 'n')],
+  });
+  assert.equal(graph.edges[0].sourceHandle, 'dataset');
+  assert.equal(graph.edges[0].targetHandle, 'dataset');
+  assert.deepEqual(validateGraph(graph).errors, []);
+  assert.equal(canConnect({ nodes: [node('a', 'watch'), node('b', 'data_script')] }, 'a', 'b'), true);
+  assert.equal(canConnect({ nodes: [node('a', 'gate'), node('b', 'prompt')] }, 'a', 'b'), true);
+  assert.equal(canConnect({ nodes: [node('a', 'watch'), node('b', 'prompt')] }, 'a', 'b'), true);
+  assert.equal(canConnect({ nodes: [node('a', 'gate'), node('b', 'notify')] }, 'a', 'b'), true);
+  assert.equal(canConnect({ nodes: [node('a', 'watch'), node('b', 'notify')] }, 'a', 'b'), true);
 });
 
 test('selected catalog labels, exact handles and window strings round trip', () => {
@@ -422,6 +461,9 @@ test('scheduler node data round-trips without inline script fields', () => {
   assert.equal(canConnect({ nodes: [node('a', 'data_script'), node('b', 'gate')] }, 'a', 'b'), true);
   assert.equal(canConnect({ nodes: [node('a', 'gate'), node('b', 'prompt')] }, 'a', 'b'), true);
   assert.equal(canConnect({ nodes: [node('a', 'watch'), node('b', 'notify')] }, 'a', 'b'), true);
+  assert.equal(canConnect({ nodes: [node('a', 'watch'), node('b', 'data_script')] }, 'a', 'b'), true);
+  assert.equal(canConnect({ nodes: [node('a', 'gate'), node('b', 'notify')] }, 'a', 'b'), true);
+  assert.equal(canConnect({ nodes: [node('a', 'watch'), node('b', 'prompt')] }, 'a', 'b'), true);
 });
 
 test('layout is deterministic, finite, left-to-right, and preserves input', () => {

@@ -194,6 +194,35 @@ test('scheduler nodes participate in readiness with explicit reasons', () => {
   assert.deepEqual(nodeReadiness(linked, gate).reasons, []);
 });
 
+test('watch to data_script to gate to prompt to output to notify is all green', () => {
+  const watchNode = node('w', 'watch', {
+    scriptKey: 'gold_spot', field: 'close', op: 'gt', value: 1, intervalSec: 300, action: 'trigger_run',
+  });
+  const scriptNode = node('s', 'data_script', { scriptKey: 'gold_spot', params: {} });
+  const gateNode = node('g', 'gate', { field: 'close', op: 'gte', value: 10, onMiss: 'silent' });
+  const promptNode = node('p', 'prompt', { text: 'hello' });
+  const outputNode = node('o', 'output', { format: 'markdown' });
+  const notifyNode = node('n', 'notify', { channel: 'feishu' });
+  const g = graphOf(
+    [watchNode, scriptNode, gateNode, promptNode, outputNode, notifyNode],
+    [
+      { id: 'e1', source: 'w', target: 's' },
+      { id: 'e2', source: 's', target: 'g' },
+      { id: 'e3', source: 'g', target: 'p' },
+      { id: 'e4', source: 'p', target: 'o' },
+      { id: 'e5', source: 'o', target: 'n' },
+    ],
+  );
+  const summary = readinessSummary(g);
+  assert.equal(summary.allReady, true);
+  assert.equal(summary.readyCount, 6);
+  assert.equal(summary.notReadyCount, 0);
+  for (const id of ['w', 's', 'g', 'p', 'o', 'n']) {
+    assert.equal(summary.nodes[id].ready, true, id);
+    assert.deepEqual(summary.nodes[id].reasons, [], id);
+  }
+});
+
 test('deserializeGraph does not hide a caller-supplied missing format', () => {
   const raw = node('o', 'output', {});
   const graph = deserializeGraph(graphOf([raw]));

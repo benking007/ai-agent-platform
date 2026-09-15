@@ -24,7 +24,7 @@ const ports = (inputs, outputs) => Object.freeze({ inputs: Object.freeze(inputs)
 const NODE_PORTS = Object.freeze({
   data_api: ports([], ['dataset']),
   data_factor: ports([], ['factor']),
-  data_script: ports([], ['dataset']),
+  data_script: ports(['dataset'], ['dataset']),
   gate: ports(['dataset'], ['dataset', 'text']),
   watch: ports(['dataset'], ['dataset', 'text']),
   prompt: ports(['dataset', 'factor'], ['text']),
@@ -335,14 +335,26 @@ function hasCycle(graph) {
   return queue.length !== graph.nodes.length;
 }
 
-function compatiblePorts(graph, { source, target, sourceHandle, targetHandle }) {
+function isRenderAnchorHandle(handle) {
+  return handle === 'legacy-input' || handle === 'legacy-output';
+}
+
+function compatiblePorts(graph, { source, target, sourceHandle, targetHandle }, options = {}) {
   const parent = graph.nodes.find((node) => node.id === source);
   const child = graph.nodes.find((node) => node.id === target);
   if (!parent || !child || source === target) return false;
   const outputs = nodePorts(parent.type).outputs;
   const inputs = nodePorts(child.type).inputs;
+  // Render anchors are not port types. An empty side must not invent a mismatch.
+  const srcH = isRenderAnchorHandle(sourceHandle) ? '' : sourceHandle;
+  const tgtH = isRenderAnchorHandle(targetHandle) ? '' : targetHandle;
+  if (options.skipEmptyPorts) {
+    const sourceEmpty = !outputs.length && !srcH;
+    const targetEmpty = !inputs.length && !tgtH;
+    if (sourceEmpty || targetEmpty) return true;
+  }
   return outputs.some((port) => inputs.includes(port)
-    && (!sourceHandle || sourceHandle === port) && (!targetHandle || targetHandle === port));
+    && (!srcH || srcH === port) && (!tgtH || tgtH === port));
 }
 
 /** Accept node ids or a React Flow connection (including the exact handle ids). */
@@ -363,7 +375,9 @@ export function validateGraph(input) {
   if (!graph.nodes.length) errors.push(issue('empty', 'warnEmpty'));
   if (hasCycle(graph)) errors.push(issue('cycle', 'warnCycle'));
   for (const edge of graph.edges) {
-    if (!compatiblePorts(graph, edge)) errors.push({ ...issue('port_incompatible', 'linkInvalid', edge.target), edgeId: edge.id });
+    if (!compatiblePorts(graph, edge, { skipEmptyPorts: true })) {
+      errors.push({ ...issue('port_incompatible', 'linkInvalid', edge.target), edgeId: edge.id });
+    }
   }
   const linked = new Set(graph.edges.flatMap(({ source, target }) => [source, target]));
   const sources = new Set(graph.edges.map(({ source }) => source));
