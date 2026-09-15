@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
 import AutomationTaskInfoDialog from '../components/AutomationTaskInfoDialog.jsx';
+import WorkflowArtifactPreview from '../components/WorkflowArtifactPreview.jsx';
 import WorkflowDesigner from '../components/WorkflowDesigner.jsx';
 import { automationsApi, readCachedUser, templatesApi } from '../api/client.js';
 import { normalizeTemplate, TASK_TEMPLATES } from '../data/templates.js';
@@ -21,6 +22,20 @@ import { fromSchedule } from '../lib/automationUtils.js';
 import { normalizeNotifyChannel } from '../lib/channelUtils.js';
 import { useTranslation } from '../lib/i18n.js';
 import { resolveUserTimezone } from '../lib/time.js';
+import { bindWorkflowCanvasHost } from '../lib/workflowCanvasHost.js';
+import {
+  CANVAS_RUN_POLL_MS,
+  cancelErrorKey,
+  createdTaskId,
+  detailHasArtifact,
+  editorDirtySnapshot,
+  isCanvasRunActive,
+  isEditorDirty,
+  pickLatestRun,
+  previewRunRef,
+  runHasArtifact,
+  runRecordId,
+} from '../lib/workflowCanvasRun.js';
 import { createDefaultWorkflowGraph, deserializeGraph } from '../lib/workflowGraph.js';
 import '../styles/automations.css';
 import '../styles/automation-editor.css';
@@ -139,6 +154,7 @@ function taskInfoFromState(state) {
 
 export default function AutomationEditor() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { id } = useParams();
   const isEdit = Boolean(id);
   const { t } = useTranslation();
@@ -169,6 +185,13 @@ export default function AutomationEditor() {
   const [infoDraft, setInfoDraft] = useState(null);
   const [loadingTask, setLoadingTask] = useState(isEdit);
   const [loadError, setLoadError] = useState('');
+  const [runPending, setRunPending] = useState(false);
+  const [running, setRunning] = useState(Boolean(location.state?.canvasRunning));
+  const [hasArtifact, setHasArtifact] = useState(false);
+  const [latestRun, setLatestRun] = useState(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [runAfterSave, setRunAfterSave] = useState(false);
+  const snapshotRef = useRef('');
 
   const timezone = resolveUserTimezone(readCachedUser());
 
@@ -220,6 +243,7 @@ export default function AutomationEditor() {
         setConds(next.conds);
         setCustomCondition(next.customCondition);
         setTemplate(next.template);
+        snapshotRef.current = editorDirtySnapshot({ ...next, timezone });
         setError('');
       })
       .catch((err) => {
@@ -233,7 +257,74 @@ export default function AutomationEditor() {
     return () => {
       cancelled = true;
     };
-  }, [id, t]);
+  }, [id, t, timezone]);
+
+  useEffect(() => {
+    if (!id) {
+      setLatestRun(null);
+      setHasArtifact(false);
+      if (!location.state?.canvasRunning) setRunning(false);
+      return undefined;
+    }
+    let cancelled = false;
+    automationsApi.listRuns({ task_id: id, limit: 1 })
+      .then((data) => {
+        if (cancelled) return;
+        const run = pickLatestRun(data);
+        setLatestRun(run);
+        if (isCanvasRunActive(run)) setRunning(true);
+        if (runHasArtifact(run)) setHasArtifact(true);
+        else if (run && automationsApi.runDetail) {
+          return automationsApi.runDetail(runRecordId(run)).then((detail) => {
+            if (!cancelled) setHasArtifact(detailHasArtifact(detail) || runHasArtifact(run));
+          }).catch(() => {});
+        }
+        return undefined;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [id, location.state]);
+
+  useEffect(() => {
+    if (!id || !running) return undefined;
+    let cancelled = false;
+    let timer = 0;
+    const poll = async () => {
+      try {
+        const data = await automationsApi.listRuns({ task_id: id, limit: 1 });
+        if (cancelled) return;
+        const run = pickLatestRun(data);
+        setLatestRun(run);
+        const active = isCanvasRunActive(run);
+        if (!active) {
+          setRunning(false);
+          if (runHasArtifact(run)) {
+            setHasArtifact(true);
+            return;
+          }
+          if (run && automationsApi.runDetail) {
+            try {
+              const detail = await automationsApi.runDetail(runRecordId(run));
+              if (!cancelled) setHasArtifact(detailHasArtifact(detail) || runHasArtifact(run));
+            } catch {
+              /* keep previous artifact flag */
+            }
+          }
+          return;
+        }
+      } catch {
+        /* keep polling until unmount or terminal status */
+      }
+      if (!cancelled) timer = window.setTimeout(poll, CANVAS_RUN_POLL_MS);
+    };
+    timer = window.setTimeout(poll, CANVAS_RUN_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [id, running]);
 
   const goBack = () => navigate('/automations');
 
@@ -304,9 +395,10 @@ export default function AutomationEditor() {
     if (saving) return;
     setInfoOpen(false);
     setDialogError('');
+    setRunAfterSave(false);
   };
 
-  const openInfo = () => {
+  const openInfo = ({ thenRun = false } = {}) => {
     if (loadingTask || loadError) return;
     const state = collectState();
     const draft = validateAutomationEditorDraft(state);
@@ -316,11 +408,61 @@ export default function AutomationEditor() {
     }
     setError('');
     setDialogError('');
+    setRunAfterSave(Boolean(thenRun));
     setInfoDraft(taskInfoFromState(state));
     setInfoOpen(true);
   };
 
-  const submit = async (form) => {
+  const startRun = async (taskId) => {
+    if (!taskId || runPending) return false;
+    setRunPending(true);
+    try {
+      await automationsApi.run(taskId);
+      setRunning(true);
+      setToast(t('workflowRun.runStarted'));
+      return true;
+    } catch (err) {
+      setToast(err.message || t('workflowRun.runFailed'));
+      return false;
+    } finally {
+      setRunPending(false);
+    }
+  };
+
+  const requestCancel = async () => {
+    if (!id || runPending) return;
+    setRunPending(true);
+    try {
+      await automationsApi.cancel(id);
+    } catch (err) {
+      setToast(err.message || t(cancelErrorKey(err)));
+      if (Number(err?.status) === 409) setRunning(false);
+    } finally {
+      setRunPending(false);
+    }
+  };
+
+  const requestRun = () => {
+    if (runPending || saving || running || loadingTask || loadError) return;
+    const state = collectState();
+    const dirty = isEditorDirty(snapshotRef.current, state, { isNew: !isEdit });
+    if (!dirty) {
+      startRun(id);
+      return;
+    }
+    if (!String(state.name || '').trim()) {
+      openInfo({ thenRun: true });
+      return;
+    }
+    const check = validateAutomationEditorState(state);
+    if (!check.ok) {
+      openInfo({ thenRun: true });
+      return;
+    }
+    submit(taskInfoFromState(state), { stay: true });
+  };
+
+  const submit = async (form, options = {}) => {
     const state = collectState(form);
     const check = validateAutomationEditorState(state);
     if (!check.ok) {
@@ -330,11 +472,25 @@ export default function AutomationEditor() {
     applyTaskInfo(form);
     setSaving(true);
     setDialogError('');
+    const stay = Boolean(options.stay || runAfterSave);
     try {
+      let taskId = id;
       if (isEdit) {
         await automationsApi.update(id, buildAutomationUpdatePayload(state));
       } else {
-        await automationsApi.create(buildAutomationCreatePayload(state));
+        const created = await automationsApi.create(buildAutomationCreatePayload(state));
+        taskId = createdTaskId(created);
+      }
+      snapshotRef.current = editorDirtySnapshot(state);
+      if (stay || runAfterSave) {
+        setInfoOpen(false);
+        setRunAfterSave(false);
+        setSaving(false);
+        const savedLabel = isEdit ? t('automations.editSaveOk') : t('autoEditor.saveOk');
+        setToast(savedLabel);
+        if (taskId) await startRun(taskId);
+        if (!isEdit && taskId) navigate(`/automations/${encodeURIComponent(taskId)}/edit`, { replace: true, state: { canvasRunning: true } });
+        return;
       }
       const savedLabel = isEdit ? t('automations.editSaveOk') : t('autoEditor.saveOk');
       setToast(`${savedLabel} · ${t('autoEditor.savedRedirectHint')}`);
@@ -346,6 +502,15 @@ export default function AutomationEditor() {
   };
 
   const saveDisabled = saving || loadingTask || Boolean(loadError);
+
+  bindWorkflowCanvasHost({
+    running,
+    pending: runPending || saving,
+    hasArtifact,
+    onRun: requestRun,
+    onCancel: requestCancel,
+    onPreviewArtifact: () => setPreviewOpen(true),
+  });
 
   return (
     <AppShell>
@@ -380,7 +545,7 @@ export default function AutomationEditor() {
             <button type="button" className="btn-secondary" onClick={goBack} disabled={saving}>
               {t('autoEditor.cancel')}
             </button>
-            <button type="button" className="btn-primary" onClick={openInfo} disabled={saveDisabled}>
+            <button type="button" className="btn-primary" onClick={() => openInfo()} disabled={saveDisabled}>
               {saving ? t('autoEditor.saving') : t('autoEditor.save')}
             </button>
           </div>
@@ -447,6 +612,14 @@ export default function AutomationEditor() {
           onClose={closeInfo}
           onConfirm={submit}
         />
+
+        {previewOpen && latestRun && (
+          <WorkflowArtifactPreview
+            api={automationsApi}
+            run={previewRunRef(latestRun)}
+            onClose={() => setPreviewOpen(false)}
+          />
+        )}
 
         {toast && <div className="auto-toast">{toast}</div>}
       </div>

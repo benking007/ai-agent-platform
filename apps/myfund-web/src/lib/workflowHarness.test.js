@@ -6,6 +6,8 @@ import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import * as React from 'react';
 import * as workflow from './workflowGraph.js';
+import * as workflowReadiness from './workflowReadiness.js';
+import * as workflowCanvasHost from './workflowCanvasHost.js';
 import * as keywordSearch from './keywordSearch.js';
 import * as interfaceParams from './interfaceParams.js';
 import * as interfaces from '../data/dataInterfaces.js';
@@ -33,6 +35,8 @@ function component(name, language = 'zh') {
     react: hooks,
     '@xyflow/react': { ReactFlow: 'ReactFlow', Background: 'Background', Controls: 'Controls', Handle: 'Handle', Position: { Left: 'left', Right: 'right' } },
     '../lib/workflowGraph.js': workflow,
+    '../lib/workflowReadiness.js': workflowReadiness,
+    '../lib/workflowCanvasHost.js': workflowCanvasHost,
     '../lib/keywordSearch.js': keywordSearch,
     '../lib/interfaceParams.js': interfaceParams,
     '../data/dataInterfaces.js': interfaces,

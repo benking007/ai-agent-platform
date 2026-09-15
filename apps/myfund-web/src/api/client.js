@@ -960,6 +960,7 @@ export const automationsApi = {
   reject: (id, reason) => api.post(`/automations/${id}/reject`, reason ? { reason } : {}),
   rebuild: (id) => api.post(`/automations/${id}/rebuild`, {}),
   run: (id) => api.post(`/automations/${id}/run`, {}),
+  cancel: (id) => api.post(`/automations/${id}/cancel`, {}),
   generate: (payload) => api.post('/automations/generate', payload),
   listRuns: ({ task_id, limit, offset } = {}) => {
     const q = new URLSearchParams();

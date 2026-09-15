@@ -1,16 +1,39 @@
 import { useMemo, useRef, useState } from 'react';
 import { Background, Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import { useTranslation } from '../lib/i18n.js';
+import { readWorkflowCanvasHost } from '../lib/workflowCanvasHost.js';
 import { canAddNode, canConnect, createNode, deserializeGraph, nodePorts, nodeSummary, NODE_HEIGHT, NODE_LABEL_KEYS, NODE_TYPES, NODE_WIDTH, validateGraph, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
+import { nodeReadiness, readinessSummary } from '../lib/workflowReadiness.js';
 import WorkflowPalette, { NODE_ICONS } from './WorkflowPalette.jsx';
 import WorkflowNodeInspector from './WorkflowNodeInspector.jsx';
 import '@xyflow/react/dist/style.css';
 import '../styles/workflow-designer.css';
 
+function PlayIcon() {
+  return <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.4v11.2L13.6 8z" fill="currentColor" /></svg>;
+}
+
+function StopIcon() {
+  return <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.2" y="3.2" width="9.6" height="9.6" rx="1.2" fill="currentColor" /></svg>;
+}
+
+function PencilIcon() {
+  return <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.6 2.3a1.1 1.1 0 0 1 1.6 1.6l-8.1 8.1L3 13l1-2.1 7.6-8.6z" fill="currentColor" /></svg>;
+}
+
+function DocIcon() {
+  return <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 2.2h5.2L12 4.8v9H4.2V2.2zm5.1.3v2.6H11.8" fill="none" stroke="currentColor" strokeWidth="1.3" /></svg>;
+}
+
 function DesignerNode({ data, type, selected }) {
   const { t, language } = useTranslation();
+  const host = readWorkflowCanvasHost();
   const label = t(`autoEditor.${NODE_LABEL_KEYS[type]}`);
   const summary = nodeSummary(type, data, t, language);
+  const readiness = data.readiness || { ready: false, reasons: ['isolated'] };
+  const reasonTitle = readiness.ready
+    ? t('workflowRun.ready')
+    : (readiness.reasons || []).map((code) => t(`workflowRun.${code}`)).join('；');
   const renderPorts = (direction, types) => types.map((port, index) => {
     const portLabel = t(`autoEditor.port${port[0].toUpperCase()}${port.slice(1)}`);
     const title = `${t(direction === 'target' ? 'autoEditor.portInput' : 'autoEditor.portOutput')}: ${portLabel}`;
@@ -21,11 +44,27 @@ function DesignerNode({ data, type, selected }) {
       <span className="workflow-port-label">{portLabel}</span>
     </Handle>;
   });
-  return <div className={`workflow-designer-node${selected ? ' is-selected' : ''}`}>
+  return <div className={`workflow-designer-node${selected ? ' is-selected' : ''}${host.running ? ' is-running' : ''}`}>
+    <div className="workflow-node-chrome">
+      <button type="button" className="workflow-node-edit nodrag nopan" title={t('workflowRun.editNode')}
+        aria-label={t('workflowRun.editNode')}
+        onClick={(event) => { event.stopPropagation(); data.onEdit?.(); }}>
+        <PencilIcon />
+      </button>
+      <span className={`workflow-node-lamp ${readiness.ready ? 'is-green' : 'is-red'}`} title={reasonTitle} />
+    </div>
     {renderPorts('target', nodePorts(type).inputs)}
     {data.legacyInputs?.map((id) => <Handle key={id} id={id} type="target" position={Position.Left} isConnectable={false} className="workflow-port-legacy" />)}
     <strong><span aria-hidden="true">{NODE_ICONS[type]}</span> {label}</strong>
     <span className="workflow-node-summary" title={summary}>{summary}</span>
+    {type === 'output' && <button type="button"
+      className={`workflow-node-artifact nodrag nopan${host.hasArtifact ? '' : ' is-disabled'}`}
+      disabled={!host.hasArtifact}
+      title={host.hasArtifact ? t('workflowRun.artifactPreview') : t('workflowRun.noArtifact')}
+      aria-label={host.hasArtifact ? t('workflowRun.artifactPreview') : t('workflowRun.noArtifact')}
+      onClick={(event) => { event.stopPropagation(); if (host.hasArtifact) host.onPreviewArtifact?.(); }}>
+      <DocIcon />
+    </button>}
     {renderPorts('source', nodePorts(type).outputs)}
     {data.legacyOutputs?.map((id) => <Handle key={id} id={id} type="source" position={Position.Right} isConnectable={false} className="workflow-port-legacy" />)}
   </div>;
@@ -46,6 +85,10 @@ export function WorkflowDesigner({ value, onChange }) {
   const canvas = useRef(null);
   const selected = graph.nodes.find(({ id }) => id === selectedId);
   const validation = useMemo(() => validateGraph(graph), [graph]);
+  const summary = useMemo(() => readinessSummary(graph), [graph]);
+  const host = readWorkflowCanvasHost();
+  const [editingId, setEditingId] = useState(null);
+  const editing = graph.nodes.find(({ id }) => id === editingId);
   const emit = (next) => { setLinkRejected(false); onChange?.(deserializeGraph(next)); };
   const connectionEnded = (event, state) => {
     // React Flow does not invoke onConnect when its validity check rejects a drop.
@@ -66,8 +109,25 @@ export function WorkflowDesigner({ value, onChange }) {
       edges: graph.edges.filter((e) => !edgeIds.includes(e.id) && !nodeIds.includes(e.source) && !nodeIds.includes(e.target)) });
     if (nodeIds.includes(selectedId)) setSelectedId(null);
     if (edgeIds.includes(selectedEdgeId)) setSelectedEdgeId(null);
+    if (nodeIds.includes(editingId)) setEditingId(null);
+  };
+  const patchNode = (node) => emit({ ...graph, nodes: graph.nodes.map((n) => n.id === node.id ? node : n) });
+  const duplicateNode = (id) => {
+    const original = graph.nodes.find((n) => n.id === id);
+    if (!original || !canAddNode(graph, original.type)) return;
+    const node = createNode(original.type, { x: original.position.x + 32, y: original.position.y + 32 });
+    emit({ ...graph, nodes: [...graph.nodes, { ...node, data: original.data }] });
+    setSelectedId(node.id);
+    if (editingId === id) setEditingId(node.id);
+  };
+  const inspector = {
+    onChange: patchNode,
+    canDuplicate: selected ? canAddNode(graph, selected.type) : false,
+    onDelete: (id) => remove([id]),
+    onDuplicate: duplicateNode,
   };
   const issues = [...validation.errors, ...validation.warnings];
+  const runLabel = host.running ? t('workflowRun.stop') : t('workflowRun.run');
   return <div className="workflow-designer">
     <div className="workflow-designer-main">
       <div className="workflow-designer-canvas" ref={canvas}
@@ -82,9 +142,11 @@ export function WorkflowDesigner({ value, onChange }) {
           data: { ...node.data,
             legacyInputs: [...new Set(graph.edges.filter((edge) => edge.target === node.id && !nodePorts(node.type).inputs.includes(edge.targetHandle)).map((edge) => edge.targetHandle))],
             legacyOutputs: [...new Set(graph.edges.filter((edge) => edge.source === node.id && !nodePorts(node.type).outputs.includes(edge.sourceHandle)).map((edge) => edge.sourceHandle))],
+            readiness: summary.nodes[node.id] || nodeReadiness(graph, node),
+            onEdit: () => { setSelectedId(node.id); setSelectedEdgeId(null); setEditingId(node.id); },
           },
         }))}
-          edges={graph.edges.map((edge) => ({ ...edge, type: 'smoothstep', selected: edge.id === selectedEdgeId }))}
+          edges={graph.edges.map((edge) => ({ ...edge, type: 'smoothstep', selected: edge.id === selectedEdgeId, animated: Boolean(host.running) }))}
           nodeTypes={nodeTypes} onInit={setInstance} colorMode={theme}
           onNodesChange={(changes) => {
             const positions = new Map(changes.filter((c) => c.type === 'position' && c.position).map((c) => [c.id, c.position]));
@@ -119,6 +181,17 @@ export function WorkflowDesigner({ value, onChange }) {
           <Controls showInteractive={false} fitViewOptions={fitOptions} />
         </ReactFlow>
         {!graph.nodes.length && <div className="workflow-designer-empty">{t('autoEditor.canvasEmpty')}</div>}
+        <div className="workflow-designer-run-bar">
+          <button type="button" className={`workflow-designer-run-btn${host.running ? ' is-stop' : ''}`}
+            disabled={Boolean(host.pending)}
+            aria-busy={Boolean(host.pending)}
+            aria-label={runLabel}
+            title={runLabel}
+            onClick={() => { if (host.pending) return; if (host.running) host.onCancel?.(); else host.onRun?.(); }}>
+            {host.running ? <StopIcon /> : <PlayIcon />}
+            <span>{runLabel}</span>
+          </button>
+        </div>
         {selectedEdgeId && graph.edges.some((e) => e.id === selectedEdgeId) && <button type="button" className="workflow-designer-delete-edge"
           onClick={() => remove([], [selectedEdgeId])}>{t('common.delete')}</button>}
       </div>
@@ -132,16 +205,19 @@ export function WorkflowDesigner({ value, onChange }) {
     </div>
     <aside className="workflow-designer-sidebar">
       <WorkflowPalette graph={graph} onAdd={addNode} />
-      <WorkflowNodeInspector node={selected} onChange={(node) => emit({ ...graph, nodes: graph.nodes.map((n) => n.id === node.id ? node : n) })}
-        canDuplicate={selected ? canAddNode(graph, selected.type) : false}
-        onDelete={(id) => remove([id])} onDuplicate={(id) => {
-          const original = graph.nodes.find((n) => n.id === id);
-          if (!original || !canAddNode(graph, original.type)) return;
-          const node = createNode(original.type, { x: original.position.x + 32, y: original.position.y + 32 });
-          emit({ ...graph, nodes: [...graph.nodes, { ...node, data: original.data }] });
-          setSelectedId(node.id);
-        }} />
+      <WorkflowNodeInspector node={selected} onChange={inspector.onChange}
+        canDuplicate={inspector.canDuplicate}
+        onDelete={inspector.onDelete} onDuplicate={inspector.onDuplicate} />
     </aside>
+    {editing && <div className="workflow-node-edit-overlay" role="presentation" onClick={() => setEditingId(null)}>
+      <div className="workflow-node-edit-modal" role="dialog" aria-label={t('workflowRun.editNode')}
+        onClick={(event) => event.stopPropagation()}>
+        <WorkflowNodeInspector node={editing} onChange={inspector.onChange}
+          canDuplicate={canAddNode(graph, editing.type)}
+          onDelete={(id) => { inspector.onDelete(id); setEditingId(null); }}
+          onDuplicate={inspector.onDuplicate} />
+      </div>
+    </div>}
   </div>;
 }
 
