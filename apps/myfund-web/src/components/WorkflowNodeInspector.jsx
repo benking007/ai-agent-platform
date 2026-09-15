@@ -219,10 +219,11 @@ function InterfaceParamField({ spec, displayed, t, onChange, placeholder, market
   return control;
 }
 
-function DeclaredParamsForm({ declared, params, onChange, t }) {
+function DeclaredParamsForm({ declared, params, onChange, t, hideAdvanced = false }) {
   const { form, extra } = splitInterfaceParams(params, declared);
   const [marketManual, setMarketManual] = useState(false);
   const marketSpec = declared.find(isAutoMarketParam);
+  const hasExtra = Object.keys(extra).length > 0;
   const commit = (nextForm, extraText) => onChange(mergeInterfaceParams({
     form: nextForm, extraText, previousParams: params, declared,
   }));
@@ -271,11 +272,15 @@ function DeclaredParamsForm({ declared, params, onChange, t }) {
           {spec.required && empty && <p className="workflow-designer-param-warn">{t('workflowNode.paramsRequiredHint')}</p>}
         </div>;
       })}
-    <details className="workflow-designer-params-advanced" defaultOpen={Object.keys(extra).length > 0}>
-      <summary>{t('workflowNode.paramsAdvanced')}</summary>
-      <ParamsField value={extra} label={t('workflowNode.paramsAdvancedJson')}
-        onChange={(nextExtra) => commit(form, JSON.stringify(nextExtra))} />
-    </details>
+    {hideAdvanced
+      ? (hasExtra
+        ? <p className="workflow-designer-hint" role="status">{t('workflowNode.paramsAdvancedHidden')}</p>
+        : null)
+      : <details className="workflow-designer-params-advanced" defaultOpen={hasExtra}>
+          <summary>{t('workflowNode.paramsAdvanced')}</summary>
+          <ParamsField value={extra} label={t('workflowNode.paramsAdvancedJson')}
+            onChange={(nextExtra) => commit(form, JSON.stringify(nextExtra))} />
+        </details>}
   </div>;
 }
 
@@ -382,7 +387,7 @@ function GateFieldPicker({ value, options, onChange, label, t, language, emptyHi
 
 function ScriptParamsForm({ script, params, onChange, t }) {
   if (!script) return null;
-  return <DeclaredParamsForm declared={scriptParamSpecs(script)} params={params} onChange={onChange} t={t} />;
+  return <DeclaredParamsForm declared={scriptParamSpecs(script)} params={params} onChange={onChange} t={t} hideAdvanced />;
 }
 
 /** onChange receives the complete replacement node, onDelete/onDuplicate its id. */

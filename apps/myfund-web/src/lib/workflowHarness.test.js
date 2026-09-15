@@ -278,6 +278,7 @@ test('data_api inspector fills declared params, keeps extras, and allows clear',
   const props = () => ({ node, onChange: (next) => { updated = next; } });
   let tree = render(props());
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.paramsHint')));
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.paramsAdvanced')));
   const codes = find(tree, (element) => element.props['aria-label'] === 'codes');
   assert.equal(codes.props.value, '600519');
   codes.props.onChange({ target: { value: '000001' } });
@@ -950,5 +951,73 @@ test('field picker groups by role, badges base/state, and hides meta', () => {
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleBadgeBase')));
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleBadgeState')));
   assert.equal(elements(tree).some((element) => String(element.props?.children || '').includes('as_of')), false);
+});
+
+test('watch hit action label is 执行工作流', () => {
+  const render = component('WorkflowNodeInspector');
+  const tree = render({ node: workflow.createNode('watch') });
+  const actionSelect = find(tree, (element) => element.props?.['aria-label'] === translate('workflowNode.fieldWatchAction'));
+  const labels = React.Children.toArray(actionSelect.props.children).map((child) => child.props?.children);
+  assert.ok(labels.includes(translate('workflowNode.actionTriggerRun')));
+  assert.equal(translate('workflowNode.actionTriggerRun'), '执行工作流');
+  assert.equal(dictionaries.en['workflowNode.actionTriggerRun'], 'Execute workflow');
+  assert.equal(dictionaries.zh['workflowNode.actionTriggerRun'], '执行工作流');
+});
+
+test('script and watch hide the advanced params editor', () => {
+  const scripts = workflowScheduler.normalizeScriptLibrary([{
+    key: 'tech_snapshot',
+    paramsSchema: { type: 'object', properties: { symbol: { type: 'string' } } },
+  }]);
+  const render = component('WorkflowNodeInspector');
+  for (const type of ['data_script', 'watch']) {
+    const tree = render({
+      node: {
+        ...workflow.createNode(type),
+        data: { ...workflow.createNode(type).data, scriptKey: 'tech_snapshot', params: {} },
+      },
+      scripts,
+    });
+    assert.equal(elements(tree).some((element) => element.props?.children === translate('workflowNode.paramsAdvanced')), false);
+    assert.equal(elements(tree).some((element) => element.props?.children === translate('workflowNode.paramsAdvancedJson')), false);
+    assert.equal(elements(tree).some((element) => String(element.props?.className || '').includes('workflow-designer-params-advanced')), false);
+    assert.equal(elements(tree).some((element) => element.props?.children === translate('workflowNode.paramsAdvancedHidden')), false);
+  }
+});
+
+test('hidden extra params show a readonly hint and survive save', () => {
+  const scripts = workflowScheduler.normalizeScriptLibrary([{
+    key: 'tech_snapshot',
+    paramsSchema: { type: 'object', properties: { symbol: { type: 'string' } } },
+  }]);
+  let node = {
+    ...workflow.createNode('watch'),
+    data: { ...workflow.createNode('watch').data, scriptKey: 'tech_snapshot', params: { leftover: 9 } },
+  };
+  let updated;
+  const render = component('WorkflowNodeInspector');
+  const props = () => ({ node, scripts, onChange: (next) => { updated = next; } });
+  let tree = render(props());
+  assert.equal(elements(tree).some((element) => element.props?.children === translate('workflowNode.paramsAdvanced')), false);
+  assert.equal(elements(tree).some((element) => element.props?.children === translate('workflowNode.paramsAdvancedJson')), false);
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.paramsAdvancedHidden')));
+  find(tree, (element) => element.props['aria-label'] === 'symbol').props.onChange({ target: { value: '600519' } });
+  assert.equal(updated.data.params.symbol, '600519');
+  assert.equal(updated.data.params.leftover, 9);
+  node = updated;
+  tree = render(props());
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.paramsAdvancedHidden')));
+  const scriptTree = render({
+    node: {
+      ...workflow.createNode('data_script'),
+      data: { ...workflow.createNode('data_script').data, scriptKey: 'tech_snapshot', params: { leftover: 9 } },
+    },
+    scripts,
+    onChange: (next) => { updated = next; },
+  });
+  assert.ok(elements(scriptTree).some((element) => element.props?.children === translate('workflowNode.paramsAdvancedHidden')));
+  find(scriptTree, (element) => element.props['aria-label'] === 'symbol').props.onChange({ target: { value: '000001' } });
+  assert.equal(updated.data.params.symbol, '000001');
+  assert.equal(updated.data.params.leftover, 9);
 });
 

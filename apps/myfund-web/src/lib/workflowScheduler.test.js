@@ -337,6 +337,7 @@ test('scheduler i18n keys stay paired in zh/en', () => {
     'workflowNode.conditionOpBelow', 'workflowNode.conditionOpAbove',
     'workflowNode.securitySearchPlaceholder', 'workflowNode.securitySearchEmpty',
     'workflowNode.securityRemove', 'workflowNode.marketAuto', 'workflowNode.marketManual',
+    'workflowNode.paramsAdvancedHidden', 'workflowNode.actionTriggerRun',
     'workflowNode.marketUseAuto', 'workflowNode.marketAutoHint',
     'workflowRun.missingScript', 'workflowRun.invalidWatchInterval', 'workflowRun.noHit',
     'automations.noHitRuns', 'automations.signalsTitle', 'automations.watchTest',
