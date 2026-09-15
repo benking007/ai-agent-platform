@@ -40,6 +40,7 @@ INTERNAL = {
 }
 PUBLIC = {"fetch_industry", "fetch_multi"}
 AVAILABLE = PUBLIC | {
+    "tech_snapshot",
     "market_quote",
     "fetch_quote",
     "fetch_kline",
@@ -60,14 +61,14 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
         cls.client = TestClient(app)
         cls.addClassCleanup(cls.client.close)
 
-    def test_all_nineteen_scripts_have_bilingual_names_and_descriptions(self):
+    def test_all_twenty_scripts_have_bilingual_names_and_descriptions(self):
         paths = {
             path.stem: path
             for path in TEMPLATES.glob("*.json")
             if not path.name.endswith(".task.json")
         }
         self.assertEqual(set(paths), INTERNAL | AVAILABLE)
-        self.assertEqual(len(paths), 19)
+        self.assertEqual(len(paths), 20)
         for key, path in paths.items():
             with self.subTest(script=key):
                 metadata = json.loads(path.read_text())
@@ -91,7 +92,7 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                     self.assertTrue(field["labelEn"].strip(), field["path"])
                     self.assertNotRegex(field["labelEn"], r"[\u4e00-\u9fff]")
                 total += len(metadata["outputs"])
-        self.assertEqual(total, 80)
+        self.assertEqual(total, 119)
 
     def test_all_fourteen_scripts_have_explicit_eligibility(self):
         self.assertEqual(set(RECORDS), INTERNAL | PUBLIC)

@@ -1,0 +1,349 @@
+{
+  "title": "技术指标快照",
+  "titleEn": "Technical snapshot",
+  "description": "覆盖价格、均线、量能、MACD、KDJ、RSI、BOLL、换手率/量比、估值九类指标，历史不足及港美股不支持的 daily-basic 字段为 null。",
+  "descriptionEn": "Snapshot nine groups: price, moving averages, volume, MACD, KDJ, RSI, BOLL, turnover/volume ratio and valuation, with nulls for insufficient history or unsupported HK/US daily-basic fields.",
+  "paramsSchema": {
+    "type": "object",
+    "required": [
+      "symbol"
+    ],
+    "properties": {
+      "symbol": {
+        "type": "string",
+        "minLength": 1,
+        "description": "证券代码，如 600519.SH / 00700.HK / AAPL"
+      },
+      "market": {
+        "type": "string",
+        "default": "A",
+        "enum": [
+          "A",
+          "HK",
+          "US"
+        ]
+      },
+      "days": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 120,
+        "description": "最近交易日数量"
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "path": "last",
+      "label": "最新价",
+      "labelEn": "Last price",
+      "type": "number",
+      "unit": "报价币种（A股：元）",
+      "example": 1272.75
+    },
+    {
+      "path": "prev_close",
+      "label": "昨收价",
+      "labelEn": "Previous close",
+      "type": "number",
+      "unit": "报价币种（A股：元）",
+      "example": 1277.96
+    },
+    {
+      "path": "change_percent",
+      "label": "涨跌幅",
+      "labelEn": "Change percent",
+      "type": "number",
+      "unit": "%",
+      "example": -0.41
+    },
+    {
+      "path": "price_source",
+      "label": "价格来源",
+      "labelEn": "Price source",
+      "type": "string",
+      "unit": "",
+      "example": "realtime"
+    },
+    {
+      "path": "ma5",
+      "label": "五日均线",
+      "labelEn": "MA 5",
+      "type": "number",
+      "unit": "报价币种",
+      "example": 1280.1
+    },
+    {
+      "path": "ma10",
+      "label": "十日均线",
+      "labelEn": "MA 10",
+      "type": "number",
+      "unit": "报价币种",
+      "example": 1285.2
+    },
+    {
+      "path": "ma20",
+      "label": "二十日均线",
+      "labelEn": "MA 20",
+      "type": "number",
+      "unit": "报价币种",
+      "example": 1290.3
+    },
+    {
+      "path": "ma60",
+      "label": "六十日均线",
+      "labelEn": "MA 60",
+      "type": "number",
+      "unit": "报价币种",
+      "example": 1300.4
+    },
+    {
+      "path": "ma_align",
+      "label": "均线排列",
+      "labelEn": "MA alignment",
+      "type": "string",
+      "unit": "",
+      "example": "bear"
+    },
+    {
+      "path": "price_vs_ma20",
+      "label": "价格相对二十日均线",
+      "labelEn": "Price versus MA 20",
+      "type": "string",
+      "unit": "",
+      "example": "below"
+    },
+    {
+      "path": "ma5_cross_ma20",
+      "label": "五日穿越二十日均线",
+      "labelEn": "MA 5 crossing MA 20",
+      "type": "string",
+      "unit": "",
+      "example": "none"
+    },
+    {
+      "path": "vol",
+      "label": "最近日线成交量",
+      "labelEn": "Latest daily volume",
+      "type": "number",
+      "unit": "手（统一100股；港股非交易所每手）",
+      "example": 16571.46
+    },
+    {
+      "path": "vol_ma5",
+      "label": "五日平均成交量",
+      "labelEn": "Five day average volume",
+      "type": "number",
+      "unit": "手（统一100股；港股非交易所每手）",
+      "example": 20000
+    },
+    {
+      "path": "vol_ratio_5d",
+      "label": "五日相对成交量",
+      "labelEn": "Five day volume ratio",
+      "type": "number",
+      "unit": "倍",
+      "example": 0.828573
+    },
+    {
+      "path": "vol_state",
+      "label": "量能状态",
+      "labelEn": "Volume state",
+      "type": "string",
+      "unit": "",
+      "example": "normal"
+    },
+    {
+      "path": "macd_dif",
+      "label": "MACD快线",
+      "labelEn": "MACD DIF",
+      "type": "number",
+      "unit": "报价币种",
+      "example": -4.1
+    },
+    {
+      "path": "macd_dea",
+      "label": "MACD信号线",
+      "labelEn": "MACD DEA",
+      "type": "number",
+      "unit": "报价币种",
+      "example": -3.2
+    },
+    {
+      "path": "macd_hist",
+      "label": "MACD柱",
+      "labelEn": "MACD histogram",
+      "type": "number",
+      "unit": "报价币种",
+      "example": -1.8
+    },
+    {
+      "path": "macd_cross",
+      "label": "MACD交叉",
+      "labelEn": "MACD crossing",
+      "type": "string",
+      "unit": "",
+      "example": "none"
+    },
+    {
+      "path": "kdj_k",
+      "label": "KDJ的K值",
+      "labelEn": "KDJ K",
+      "type": "number",
+      "unit": "",
+      "example": 30.1
+    },
+    {
+      "path": "kdj_d",
+      "label": "KDJ的D值",
+      "labelEn": "KDJ D",
+      "type": "number",
+      "unit": "",
+      "example": 35.2
+    },
+    {
+      "path": "kdj_j",
+      "label": "KDJ的J值",
+      "labelEn": "KDJ J",
+      "type": "number",
+      "unit": "",
+      "example": 19.9
+    },
+    {
+      "path": "kdj_cross",
+      "label": "KDJ交叉",
+      "labelEn": "KDJ crossing",
+      "type": "string",
+      "unit": "",
+      "example": "none"
+    },
+    {
+      "path": "rsi6",
+      "label": "六日相对强弱",
+      "labelEn": "RSI 6",
+      "type": "number",
+      "unit": "",
+      "example": 40.2
+    },
+    {
+      "path": "rsi14",
+      "label": "十四日相对强弱",
+      "labelEn": "RSI 14",
+      "type": "number",
+      "unit": "",
+      "example": 45.3
+    },
+    {
+      "path": "boll_upper",
+      "label": "布林上轨",
+      "labelEn": "Bollinger upper band",
+      "type": "number",
+      "unit": "报价币种",
+      "example": 1320.5
+    },
+    {
+      "path": "boll_mid",
+      "label": "布林中轨",
+      "labelEn": "Bollinger middle band",
+      "type": "number",
+      "unit": "报价币种",
+      "example": 1290.3
+    },
+    {
+      "path": "boll_lower",
+      "label": "布林下轨",
+      "labelEn": "Bollinger lower band",
+      "type": "number",
+      "unit": "报价币种",
+      "example": 1260.1
+    },
+    {
+      "path": "boll_pos",
+      "label": "布林位置",
+      "labelEn": "Bollinger position",
+      "type": "string",
+      "unit": "",
+      "example": "inside"
+    },
+    {
+      "path": "boll_break",
+      "label": "布林突破",
+      "labelEn": "Bollinger breakout",
+      "type": "string",
+      "unit": "",
+      "example": "none"
+    },
+    {
+      "path": "turnover_rate",
+      "label": "换手率",
+      "labelEn": "Turnover rate",
+      "type": "number",
+      "unit": "%",
+      "example": 0.1326
+    },
+    {
+      "path": "volume_ratio",
+      "label": "量比",
+      "labelEn": "Volume ratio",
+      "type": "number",
+      "unit": "倍",
+      "example": 0.64
+    },
+    {
+      "path": "pe_ttm",
+      "label": "滚动市盈率",
+      "labelEn": "Trailing PE",
+      "type": "number",
+      "unit": "倍",
+      "example": 19.6178
+    },
+    {
+      "path": "pe",
+      "label": "市盈率",
+      "labelEn": "PE",
+      "type": "number",
+      "unit": "倍",
+      "example": 19.4066
+    },
+    {
+      "path": "pb",
+      "label": "市净率",
+      "labelEn": "PB",
+      "type": "number",
+      "unit": "倍",
+      "example": 6.3583
+    },
+    {
+      "path": "total_mv",
+      "label": "总市值",
+      "labelEn": "Total market value",
+      "type": "number",
+      "unit": "万元（A股）",
+      "example": 159755428.1536
+    },
+    {
+      "path": "name",
+      "label": "证券名称",
+      "labelEn": "Security name",
+      "type": "string",
+      "unit": "",
+      "example": "贵州茅台"
+    },
+    {
+      "path": "as_of",
+      "label": "现价数据时点",
+      "labelEn": "Price data timestamp",
+      "type": "string",
+      "unit": "",
+      "example": "2026-09-15T15:31:58+08:00"
+    },
+    {
+      "path": "adj",
+      "label": "复权口径",
+      "labelEn": "Adjustment basis",
+      "type": "string",
+      "unit": "",
+      "example": "none"
+    }
+  ]
+}
