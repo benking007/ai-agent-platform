@@ -67,6 +67,7 @@ from .time_semantics import format_utc_storage
 logger = logging.getLogger("myfund.automation")
 
 router = APIRouter(prefix="/api/automations", tags=["automations"])
+cancel_v1_router = APIRouter(prefix="/api/v1/automations", tags=["automations"])
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 
 TaskType = Annotated[str, Field(min_length=1, max_length=64)]
@@ -2025,6 +2026,25 @@ async def run_automation_now(task_id: int, user: dict = Depends(get_current_user
             "message": "任务已开始执行，请稍后查看执行结果",
         },
     )
+
+
+@cancel_v1_router.post("/{task_id}/cancel", status_code=202)
+@router.post("/{task_id}/cancel", status_code=202)
+def cancel_automation(task_id: int, user: Annotated[dict, Depends(get_current_user)]):
+    """Request cancellation; the worker owns terminal persistence and lease release."""
+    from .automation_runner import is_task_running, request_task_cancel
+
+    with get_conn() as conn:
+        _get_task_or_404(conn, task_id, user["id"])
+    if not is_task_running(task_id):
+        raise HTTPException(status_code=409, detail="任务未在运行")
+    try:
+        accepted = request_task_cancel(task_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    if not accepted:
+        raise HTTPException(status_code=409, detail="任务未在运行或已开始收口")
+    return {"status": "cancelling", "message": "已请求终止任务"}
 
 
 @router.post("/{task_id}/approve")

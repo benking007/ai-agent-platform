@@ -17,6 +17,7 @@ import time
 from collections.abc import Mapping
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
@@ -614,18 +615,51 @@ def _run_async_sync_with_timeout(
         cancel_event = threading.Event()
         ctx["_cancel_event"] = cancel_event
     _run_fence(ctx)
-    future: Future = Future()
 
     async def _once():
         ctx["_agent_task"] = asyncio.current_task()
         value = coroutine_factory(ctx)
         return await value if inspect.isawaitable(value) else value
 
+    return _run_sync_with_timeout(
+        lambda: asyncio.run(_once()),
+        context=ctx,
+        timeout_sec=timeout_sec,
+        role_key=role_key,
+    )
+
+
+def _wait_for_agent_future(future, ctx, worker, timeout_sec, role_key):
+    """Wake on cancellation even while the worker is awaiting HTTP or a tool."""
+    deadline = time.monotonic() + max(0.001, float(timeout_sec))
+    while True:
+        if ctx["_cancel_event"].is_set():
+            _cancel_join_and_revoke(ctx, worker, role_key=role_key)
+            raise asyncio.CancelledError("自动化执行已取消")
+        remaining = deadline - time.monotonic()
+        try:
+            return future.result(timeout=max(0, min(0.05, remaining)))
+        except FutureTimeoutError:
+            if future.done():
+                return future.result()
+            if remaining <= 0:
+                _cancel_join_and_revoke(ctx, worker, role_key=role_key)
+                raise _AutomationAgentTimeout from None
+
+
+def _run_sync_with_timeout(callback, *, context, timeout_sec, role_key):
+    """Run a synchronous phase with shared cancellation and bounded cleanup."""
+    ctx = context
+    if ctx["_cancel_event"].is_set():
+        raise asyncio.CancelledError("自动化执行已取消")
+    _run_fence(ctx)
+    future: Future = Future()
+
     def _worker() -> None:
         if not future.set_running_or_notify_cancel():
             return
         try:
-            result = asyncio.run(_once())
+            result = callback()
         except BaseException as exc:  # noqa: BLE001 - preserve worker failure
             future.set_exception(exc)
         else:
@@ -637,13 +671,7 @@ def _run_async_sync_with_timeout(
         daemon=True,
     )
     worker.start()
-    try:
-        return future.result(timeout=max(0.001, float(timeout_sec)))
-    except FutureTimeoutError as exc:
-        if future.done():
-            return future.result()
-        _cancel_join_and_revoke(ctx, worker, role_key=role_key)
-        raise _AutomationAgentTimeout from exc
+    return _wait_for_agent_future(future, ctx, worker, timeout_sec, role_key)
 
 
 def _run_agent_sync_with_timeout(
@@ -736,13 +764,8 @@ def _run_agent_sync_with_timeout(
     )
     worker.start()
     try:
-        return future.result(timeout=timeout_sec)
-    except FutureTimeoutError as exc:
-        # concurrent.futures.TimeoutError 与任务自身抛出的 TimeoutError 同名；
-        # 已完成的 future 交回原异常，避免改变 runtime 的既有错误重试语义。
-        if future.done():
-            return future.result()
-        _cancel_join_and_revoke(ctx, worker, role_key=role_key)
+        return _wait_for_agent_future(future, ctx, worker, timeout_sec, role_key)
+    except _AutomationAgentTimeout:
         logger.warning(
             "automation agent timeout role=%s timeout=%ss: "
             "cancel_event set, bounded cancellation join completed; "
@@ -750,12 +773,24 @@ def _run_agent_sync_with_timeout(
             role_key,
             f"{timeout_sec:g}",
         )
-        raise _AutomationAgentTimeout from exc
+        raise
 
 
 # task_id → 开始运行的 unix 时间戳；模块级防抖。
 _running: dict[int, float] = {}
 _running_lock = threading.Lock()
+
+
+@dataclass
+class _RunControl:
+    cancel_event: threading.Event
+    user_cancel_requested: bool = False
+    finishing: bool = False
+    run_id: int | None = None
+
+
+# Entries have the same lifetime as _running; all access uses _running_lock.
+_run_controls: dict[int, _RunControl] = {}
 _FINALIZATION_RETRY_LOCK = threading.Lock()
 # 租约存到期时间。默认 2h，可用 MYFUND_AUTOMATION_LEASE_SEC 覆盖。
 # executing 标志仍看 running 行，不跟租约窗口绑死。
@@ -1219,24 +1254,49 @@ def _release_db_lease(task_id: int) -> None:
         logger.warning("db lease release skipped task_id=%s: %s", task_id, exc)
 
 
-def try_acquire_task(task_id: int) -> bool:
+def try_acquire_task(task_id: int, cancel_event: threading.Event | None = None) -> bool:
     with _running_lock:
         if task_id in _running:
             return False
-    if not _try_db_lease(task_id):
-        return False
-    with _running_lock:
-        if task_id in _running:
-            _release_db_lease(task_id)
+        if not _try_db_lease(task_id):
             return False
         _running[task_id] = time.time()
+        _run_controls[task_id] = _RunControl(cancel_event or threading.Event())
         return True
 
 
 def release_task(task_id: int) -> None:
     with _running_lock:
+        # Keep the local guard until lease release, so an old run cannot clear
+        # a new run's lease between popping the registry and writing the DB.
+        _release_db_lease(task_id)
+        _run_controls.pop(task_id, None)
         _running.pop(task_id, None)
-    _release_db_lease(task_id)
+
+
+def request_task_cancel(task_id: int) -> bool:
+    """Idempotently signal this run, serialized with its terminal transition.
+
+    None of the run/lease cleanup happens on the request thread. A remote
+    process's DB lease is not evidence that its Event can be signalled here.
+    """
+    with _running_lock:
+        control = _run_controls.get(task_id)
+        if control is not None:
+            if control.finishing:
+                return False
+            control.user_cancel_requested = True
+            control.cancel_event.set()
+            return True
+    if is_task_running(task_id):
+        raise RuntimeError("任务运行于其他进程，当前进程无法终止，请重试")
+    return False
+
+
+def _user_cancel_requested(task_id: int) -> bool:
+    with _running_lock:
+        control = _run_controls.get(task_id)
+        return bool(control and control.user_cancel_requested)
 
 
 def is_task_running(task_id: int) -> bool:
@@ -1861,6 +1921,21 @@ def _enqueue_finalization_retry(payload: dict) -> None:
 
 def _finalize_run_safely(run_id: Optional[int], **payload) -> int:
     """Retry a transient DB disconnect, then durably queue the final state."""
+    with _running_lock:
+        control = _run_controls.get(payload.get("task_id"))
+        if control is not None and control.run_id == run_id and run_id is not None:
+            # This is the linearization point for cancel versus completion.
+            control.finishing = True
+            if control.user_cancel_requested:
+                payload.update(
+                    status="failed",
+                    error="用户终止",
+                    output_path=None,
+                    output_name=None,
+                    stage_failed="user_cancel",
+                    final_action="fail",
+                    outcome_status=None,
+                )
     payload = {"run_id": run_id, **payload}
     last_error: Exception | None = None
     for attempt in range(1, 3):
@@ -1922,6 +1997,24 @@ def _finalize_running_task_run_safely(
         logger.exception(
             "lookup running automation for finalization failed task_id=%s", task_id
         )
+        if run_id is not None and fallback_user_id:
+            # The owner already knows this run's identity. Retain the durable
+            # retry path even if the preliminary SELECT itself lost the DB.
+            # _update_run fences by task/run/status and preserves started_at.
+            return _finalize_run_safely(
+                run_id,
+                task_id=int(task_id),
+                user_id=int(fallback_user_id),
+                status="failed",
+                trigger=trigger,
+                started_at=_now_text(),
+                finished_at=_now_text(),
+                output_path=None,
+                output_name=None,
+                error=_summarize_error(error),
+                track="unified",
+                stage_failed=stage_failed,
+            )
         return None
     if row is None:
         return None
@@ -2386,7 +2479,8 @@ def _run_automation_task_unified(
     task = None
     task_name = None
     run_id: Optional[int] = None
-    if not try_acquire_task(task_id):
+    cancel_event = cancel_event or threading.Event()
+    if not try_acquire_task(task_id, cancel_event):
         return {"skipped": True}
     try:
         _replay_finalization_retries()
@@ -2409,6 +2503,12 @@ def _run_automation_task_unified(
             error=None,
             task_name=task_name,
         )
+        with _running_lock:
+            control = _run_controls.get(task_id)
+            if control is not None:
+                control.run_id = run_id
+        if cancel_event.is_set():
+            raise asyncio.CancelledError("自动化执行已取消")
         runner = run_task_with_scripts
         if task is not None and task.get("task_type") == "workflow":
             from .workflow_runner import run_workflow_task
@@ -2423,6 +2523,23 @@ def _run_automation_task_unified(
             started=started,
             cancel_event=cancel_event,
         )
+        if _user_cancel_requested(task_id):
+            _finalize_running_task_run_safely(
+                task_id,
+                run_id=run_id,
+                error="用户终止",
+                trigger=trigger,
+                fallback_user_id=uid,
+                stage_failed="user_cancel",
+            )
+            return {
+                **result,
+                "status": "failed",
+                "storage_status": "failed",
+                "error": "用户终止",
+                "output_path": None,
+                "output_name": None,
+            }
         _complete_one_off_task(
             task,
             trigger,
@@ -2430,22 +2547,37 @@ def _run_automation_task_unified(
         )
         return result
     except asyncio.CancelledError as exc:
-        error = _summarize_error(f"执行取消: {exc or '任务被取消'}")
-        run_id = _finalize_run_safely(
-            run_id,
-            task_id=task_id,
-            user_id=uid,
-            status="failed",
-            trigger=trigger,
-            started_at=started_at,
-            finished_at=_now_text(),
-            output_path=None,
-            output_name=None,
-            error=error,
-            task_name=task_name,
-            track="unified",
-            stage_failed="runner",
+        user_cancelled = _user_cancel_requested(task_id)
+        error = (
+            "用户终止"
+            if user_cancelled
+            else _summarize_error(f"执行取消: {exc or '任务被取消'}")
         )
+        if run_id is not None:
+            _finalize_running_task_run_safely(
+                task_id,
+                run_id=run_id,
+                error=error,
+                trigger=trigger,
+                fallback_user_id=uid,
+                stage_failed="user_cancel" if user_cancelled else "runner",
+            )
+        else:
+            run_id = _finalize_run_safely(
+                None,
+                task_id=task_id,
+                user_id=uid,
+                status="failed",
+                trigger=trigger,
+                started_at=started_at,
+                finished_at=_now_text(),
+                output_path=None,
+                output_name=None,
+                error=error,
+                task_name=task_name,
+                track="unified",
+                stage_failed="runner",
+            )
         result = {
             "skipped": False,
             "run_id": run_id,
@@ -2464,10 +2596,12 @@ def _run_automation_task_unified(
                 logger.exception(
                     "notify cancelled unified run failed task_id=%s", task_id
                 )
-        _complete_one_off_task(task, trigger, result)
+        if not user_cancelled:
+            _complete_one_off_task(task, trigger, result)
         return result
     except Exception as exc:
-        error = _summarize_error(f"执行异常: {exc}")
+        user_cancelled = _user_cancel_requested(task_id)
+        error = "用户终止" if user_cancelled else _summarize_error(f"执行异常: {exc}")
         run_id = _finalize_run_safely(
             run_id,
             task_id=task_id,
@@ -2501,7 +2635,8 @@ def _run_automation_task_unified(
             "output_path": None,
             "error": error,
         }
-        _complete_one_off_task(task, trigger, result)
+        if not user_cancelled:
+            _complete_one_off_task(task, trigger, result)
         return result
     finally:
         release_task(task_id)

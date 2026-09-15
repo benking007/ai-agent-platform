@@ -1442,6 +1442,8 @@ def run_workflow_task(
         _notify_run_result,
         _now_local,
         _now_text,
+        _run_sync_with_timeout,
+        _user_cancel_requested,
         automation_artifact_stem,
         charge_automation_run,
         resolve_automation_backend,
@@ -1511,20 +1513,30 @@ def run_workflow_task(
         cancel = cancel_event or threading.Event()
         deadline = time.monotonic() + settings.workflow_wall_timeout_sec
         stage = "factor"
-        factor_material = _collect_factor_materials(
-            factor_nodes,
-            objective,
-            cancel_event=cancel,
-            deadline=deadline,
-            tool_timeout_sec=_DEFAULT_TOOL_TIMEOUT_SEC,
+        factor_material = _run_sync_with_timeout(
+            lambda: _collect_factor_materials(
+                factor_nodes,
+                objective,
+                cancel_event=cancel,
+                deadline=deadline,
+                tool_timeout_sec=_DEFAULT_TOOL_TIMEOUT_SEC,
+            ),
+            context={"_cancel_event": cancel},
+            timeout_sec=max(0.001, deadline - time.monotonic()),
+            role_key="workflow-factor",
         )
         stage = "data_api"
-        api_material = _collect_data_api_materials(
-            data_api_nodes,
-            objective,
-            cancel_event=cancel,
-            deadline=deadline,
-            tool_timeout_sec=_DEFAULT_TOOL_TIMEOUT_SEC,
+        api_material = _run_sync_with_timeout(
+            lambda: _collect_data_api_materials(
+                data_api_nodes,
+                objective,
+                cancel_event=cancel,
+                deadline=deadline,
+                tool_timeout_sec=_DEFAULT_TOOL_TIMEOUT_SEC,
+            ),
+            context={"_cancel_event": cancel},
+            timeout_sec=max(0.001, deadline - time.monotonic()),
+            role_key="workflow-data-api",
         )
         context = {
             "user_id": uid,
@@ -1555,15 +1567,20 @@ def run_workflow_task(
             # Registry binding requires a dict from trusted runtime configuration.
             context["_automation_config"]["tool_groups"] = dict(tool_groups)
         stage = "render"
-        content, warning, usage, tool_names, llm_round_ms = render_workflow_report(
-            objective,
-            contract,
+        content, warning, usage, tool_names, llm_round_ms = _run_sync_with_timeout(
+            lambda: render_workflow_report(
+                objective,
+                contract,
+                context=context,
+                backend=backend,
+                settings=settings,
+                trace=trace,
+                factor_material=factor_material,
+                api_material=api_material,
+            ),
             context=context,
-            backend=backend,
-            settings=settings,
-            trace=trace,
-            factor_material=factor_material,
-            api_material=api_material,
+            timeout_sec=max(0.001, deadline - time.monotonic()),
+            role_key="workflow",
         )
         if context["_cancel_event"].is_set():
             raise asyncio.CancelledError("工作流执行已取消")
@@ -1608,6 +1625,7 @@ def run_workflow_task(
                 warning = _join_warning(warning, notify_warning)
                 status = "partial"
     except (Exception, asyncio.CancelledError) as exc:
+        status = "failed"
         error = str(exc) or "工作流执行已取消"
         logger.warning(
             "workflow failed run_id=%s stage=%s: %s",
@@ -1640,6 +1658,10 @@ def run_workflow_task(
             final_action=status,
             outcome_status=storage_status if status != "failed" else None,
         )
+        if _user_cancel_requested(task_id):
+            status = storage_status = "failed"
+            error = "用户终止"
+            output_path = output_name = None
         if root:
             try:
                 _update_manifest(

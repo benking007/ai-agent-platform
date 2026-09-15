@@ -9,7 +9,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -310,6 +313,58 @@ class SyntheticNotifyDefinitionTests(unittest.TestCase):
 
 
 class RunScriptTests(unittest.TestCase):
+    def test_cancel_stops_real_script_process_without_retry(self):
+        event = threading.Event()
+        processes = []
+        popen = subprocess.Popen
+
+        def capture_process(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            processes.append(process)
+            return process
+
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "wait.py"
+            started = script.with_suffix(".started")
+            script.write_text(
+                "from pathlib import Path\nimport subprocess, sys, time\n"
+                "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                "Path(__file__).with_suffix('.started').touch()\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            with (
+                patch(
+                    "app.scripts_runner.subprocess.Popen", side_effect=capture_process
+                ),
+                ThreadPoolExecutor(max_workers=1) as pool,
+            ):
+                future = pool.submit(
+                    run_script, str(script), {"_cancel_event": event, "retry": 2}
+                )
+                try:
+                    deadline = time.monotonic() + 3
+                    while not started.exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(started.exists())
+                    event.set()
+                    with self.assertRaises(asyncio.CancelledError):
+                        future.result(timeout=2)
+                    self.assertEqual(len(processes), 1)
+                    self.assertIsNotNone(processes[0].poll())
+                finally:
+                    event.set()
+
+    def test_script_with_cancel_event_still_returns_normal_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "ok.py"
+            script.write_text(
+                'print(\'{"ok":true,"data":{"value":42}}\')\n', encoding="utf-8"
+            )
+            result = run_script(str(script), {"_cancel_event": threading.Event()})
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["data"]["value"], 42)
+
     @patch("app.scripts_runner.subprocess.run")
     def test_success_parses_single_line_json(self, mock_run):
         mock_run.return_value = _Proc('{"ok":true,"data":{"last":10}}\n')
@@ -1277,7 +1332,8 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
             patch("app.automation_runner._load_task", return_value=None),
             patch("app.automation_runner._insert_run", return_value=88),
             patch(
-                "app.automation_runner._finalize_run_safely", return_value=88
+                "app.automation_runner._finalize_running_task_run_safely",
+                return_value=88,
             ) as finalize,
             patch("app.automation_runner.release_task") as release,
         ):
@@ -1286,7 +1342,14 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
         self.assertEqual(out["status"], "failed")
         self.assertEqual(out["run_id"], 88)
         self.assertIn("执行取消", out["error"])
-        self.assertEqual(finalize.call_args.kwargs["status"], "failed")
+        finalize.assert_called_once_with(
+            9007,
+            run_id=88,
+            error=out["error"],
+            trigger="manual",
+            fallback_user_id=0,
+            stage_failed="runner",
+        )
         release.assert_called_once_with(9007)
 
     @patch("app.automation_runner.invoke_agent")

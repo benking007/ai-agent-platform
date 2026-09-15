@@ -20,6 +20,7 @@ from .agents_files import router as agents_files_router
 from .artifacts import router as artifacts_router
 from .auth import router as auth_router
 from .auth import user_router
+from .automation import cancel_v1_router as automation_cancel_v1_router
 from .automation import router as automation_router
 from .automation_admin import (
     member_router as automation_member_router,
@@ -439,6 +440,7 @@ app.include_router(
     automation_member_router
 )  # 静态 /stats、/runs/failed、/runs/success 须先于 /{task_id}
 app.include_router(automation_router)  # 路由内已含 /api/automations 前缀
+app.include_router(automation_cancel_v1_router)
 app.include_router(automation_admin_router)
 app.include_router(fund_strategy_admin_router)
 app.include_router(factors_files_router)

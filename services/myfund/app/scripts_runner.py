@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -850,16 +851,58 @@ def run_script(script_path, args) -> dict:
     attempts = 1 + max(0, int(retry))
     last_error = "脚本失败"
     last_stdout_json: Optional[dict] = None
+    cancel_event = args.get("_cancel_event") if isinstance(args, dict) else None
     for _ in range(attempts):
         try:
-            proc = subprocess.run(
-                argv,
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec,
-                env=env,
-                check=False,
-            )
+            if cancel_event is None:
+                proc = subprocess.run(
+                    argv,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_sec,
+                    env=env,
+                    check=False,
+                )
+            else:
+                if cancel_event.is_set():
+                    raise asyncio.CancelledError("自动化脚本已取消")
+                with subprocess.Popen(
+                    argv,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=env,
+                    start_new_session=(os.name == "posix"),
+                ) as child:
+                    deadline = time.monotonic() + timeout_sec
+                    try:
+                        while True:
+                            if cancel_event.is_set():
+                                raise asyncio.CancelledError("自动化脚本已取消")
+                            remaining = deadline - time.monotonic()
+                            try:
+                                stdout, stderr = child.communicate(
+                                    timeout=max(0, min(0.05, remaining))
+                                )
+                                break
+                            except subprocess.TimeoutExpired:
+                                if remaining <= 0:
+                                    raise
+                    except BaseException:
+                        # Descendants can inherit the stdout/stderr pipes; killing
+                        # only the parent would leave communicate() blocked.
+                        if os.name == "posix":
+                            try:
+                                os.killpg(child.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                        elif child.poll() is None:
+                            child.kill()
+                        child.communicate()
+                        raise
+                    proc = subprocess.CompletedProcess(
+                        argv, child.returncode, stdout, stderr
+                    )
         except subprocess.TimeoutExpired:
             last_error = f"脚本超时（{timeout_sec}s）"
             logger.warning(
@@ -1591,6 +1634,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         _now_text,
         _strip_leading_process_text,
         _summarize_error,
+        _user_cancel_requested,
         automation_artifact_stem,
         automation_config_snapshot,
         charge_automation_run,
@@ -1628,9 +1672,9 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     prompt_context: dict[str, Any] = {}
     run_config_snapshot = automation_config_snapshot()
 
-    def _raise_if_cancelled() -> None:
+    def _raise_if_cancelled(reason: str | None = None) -> None:
         if cancel_event is not None and cancel_event.is_set():
-            raise asyncio.CancelledError("automation cancelled by service shutdown")
+            raise asyncio.CancelledError(reason or "自动化执行已取消")
 
     def _absorb_obs(result: Optional[dict]) -> None:
         nonlocal obs_fetch_calls, obs_final_action, obs_report_quality, obs_freshness
@@ -1665,6 +1709,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         pending_proposal: Optional[str] = None,
     ) -> dict:
         nonlocal current_run_id
+        _raise_if_cancelled()
         quality_score = obs_report_quality.get("quality_score")
         if not isinstance(quality_score, (int, float)) or isinstance(
             quality_score, bool
@@ -1703,6 +1748,8 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             report_quality_score=quality_score,
             report_quality_band=quality_band,
         )
+        if _user_cancel_requested(task_id):
+            raise asyncio.CancelledError("用户终止")
         if st in {"success", "partial"} and charge_result and charge_answer:
             charge_automation_run(
                 user_id=uid,
@@ -2166,6 +2213,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             {
                 "task_id": task_id,
                 "date": today,
+                "_cancel_event": cancel_event,
                 "_runtime_timeout_sec": (
                     judge_stage_timeout
                     if judge_stage_timeout is not None
@@ -2291,6 +2339,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 {
                     "task_id": task_id,
                     "date": today,
+                    "_cancel_event": cancel_event,
                     "_runtime_timeout_sec": judge_stage_timeout or timeout_sec,
                     "retry": retry,
                     "env": {
@@ -2405,7 +2454,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         role=role,
         tools_allowlist=allowlist,
     )
-    _raise_if_cancelled()
+    _raise_if_cancelled(result.get("error"))
     if fallback_warning:
         run_warning = (
             f"{run_warning}；{fallback_warning}" if run_warning else fallback_warning
