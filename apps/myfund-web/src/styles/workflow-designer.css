@@ -310,6 +310,21 @@
 }
 .workflow-designer-params-advanced { margin: 0 0 12px; }
 .workflow-designer-params-advanced summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
+.workflow-designer-security { min-width: 0; }
+.workflow-designer-security-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+.workflow-designer-security-tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px;
+  background: var(--primary-soft); color: var(--text-main);
+}
+.workflow-designer-security-tag button {
+  border: 0; background: transparent; cursor: pointer; color: var(--text-sub); padding: 0 2px;
+}
+.workflow-designer-market-auto {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0;
+}
+.workflow-designer-market-auto input,
+.workflow-designer-market-auto select { flex: 1; min-width: 0; }
 .workflow-designer :focus-visible, .workflow-designer-palette :focus-visible, .workflow-designer-inspector :focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;

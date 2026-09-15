@@ -19,6 +19,11 @@ import {
 import {
   formValueFromParam, interfaceParamSpecs, mergeInterfaceParams, paramValueFromForm, splitInterfaceParams,
 } from '../lib/interfaceParams.js';
+import {
+  addSecurityCodes, formatSecurityOption, inferMarketFromCode, isAutoMarketParam, isMultiSecurityParam,
+  isSecurityParam, linkedMarketUpdate, parseSecurityCodes, removeSecurityCode, resolveSecurityCode,
+  searchSecurities,
+} from '../lib/securityParams.js';
 import '../styles/workflow-designer.css';
 
 function ParamsField({ value, onChange, label }) {
@@ -42,36 +47,198 @@ function ParamsField({ value, onChange, label }) {
   </label>;
 }
 
-function InterfaceParamField({ spec, displayed, t, onChange, placeholder }) {
-  const title = spec.description || undefined;
-  if (spec.type === 'enum') {
-    return <select aria-label={spec.name} title={title} value={displayed}
-      onChange={(event) => onChange(event.target.value)}>
-      <option value="">—</option>
-      {(spec.enum || []).map((option) => <option key={String(option)} value={String(option)}>{String(option)}</option>)}
-    </select>;
-  }
-  if (spec.type === 'boolean') {
-    return <select aria-label={spec.name} title={title} value={displayed}
-      onChange={(event) => onChange(event.target.value)}>
-      <option value="">—</option>
-      <option value="true">{t('workflowNode.boolTrue')}</option>
-      <option value="false">{t('workflowNode.boolFalse')}</option>
-    </select>;
-  }
-  return <input type={spec.type === 'number' ? 'number' : 'text'} step={spec.type === 'number' ? 'any' : undefined}
-    aria-label={spec.name} title={title} placeholder={placeholder} value={displayed}
-    onChange={(event) => onChange(event.target.value)} />;
+function SecurityPicker({ spec, value, t, onChange, placeholder }) {
+  const id = useId();
+  const multi = isMultiSecurityParam(spec);
+  const selected = parseSecurityCodes(value);
+  const [query, setQuery] = useState(() => (multi ? '' : String(value || '')));
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const [items, setItems] = useState([]);
+  const [empty, setEmpty] = useState(false);
+  useEffect(() => {
+    if (!multi) setQuery(String(value || ''));
+  }, [multi, value]);
+  useEffect(() => {
+    const q = query.trim();
+    if (!q || typeof window === 'undefined') {
+      setItems([]);
+      setEmpty(false);
+      return undefined;
+    }
+    if (!multi && selected.length === 1 && selected[0] === q && inferMarketFromCode(q)) {
+      setItems([]);
+      setEmpty(false);
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      searchSecurities(q, 10).then((payload) => {
+        if (cancelled) return;
+        setItems(payload.items);
+        setEmpty(payload.items.length === 0);
+      });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [multi, query, value]);
+  const choose = (item) => {
+    const code = resolveSecurityCode(item);
+    if (!code) return;
+    if (multi) {
+      onChange(addSecurityCodes(value, code).join(','));
+      setQuery('');
+    } else {
+      onChange(code);
+      setQuery(code);
+    }
+    setOpen(false);
+    setActive(0);
+  };
+  const commitTyped = (raw) => {
+    if (multi) {
+      const parts = parseSecurityCodes(raw);
+      if (raw.includes(',') || raw.includes('，')) {
+        onChange(addSecurityCodes(value, parts).join(','));
+        setQuery('');
+        return;
+      }
+      setQuery(raw);
+      return;
+    }
+    onChange(raw);
+    setQuery(raw);
+  };
+  return <div className="keyword-picker workflow-designer-security" onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) {
+      setOpen(false);
+      if (multi && query.trim()) {
+        onChange(addSecurityCodes(value, query).join(','));
+        setQuery('');
+      }
+    }
+  }}>
+    {multi && selected.length > 0 && <div className="workflow-designer-security-tags">
+      {selected.map((code) => <span key={code} className="workflow-designer-security-tag">
+        {code}
+        <button type="button" aria-label={`${t('workflowNode.securityRemove')} ${code}`}
+          onClick={() => onChange(removeSecurityCode(value, code).join(','))}>×</button>
+      </span>)}
+    </div>}
+    <input id={id} role="combobox" autoComplete="off" type="text"
+      aria-label={spec.name} title={spec.description || undefined}
+      placeholder={placeholder || t('workflowNode.securitySearchPlaceholder')}
+      value={query}
+      aria-expanded={open} aria-autocomplete="list" aria-controls={`${id}-list`}
+      onFocus={() => setOpen(true)}
+      onChange={(event) => {
+        commitTyped(event.target.value);
+        setOpen(true);
+        setActive(0);
+      }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Escape') { event.preventDefault(); setOpen(false); }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          setOpen(true);
+          const next = !open ? 0 : (active + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % (items.length || 1);
+          setActive(next);
+        }
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          if (open && items[active]) choose(items[active]);
+          else if (multi && query.trim()) {
+            onChange(addSecurityCodes(value, query).join(','));
+            setQuery('');
+            setOpen(false);
+          }
+        }
+      }} />
+    {open && <div className="keyword-picker-dropdown">
+      <ul id={`${id}-list`} role="listbox" aria-label={spec.name}>
+        {items.map((item, index) => {
+          const label = formatSecurityOption(item);
+          const code = resolveSecurityCode(item);
+          return <li key={code || `${label}-${index}`} id={`${id}-option-${index}`} role="option"
+            aria-label={label} aria-selected={active === index}
+            onMouseDown={(event) => event.preventDefault()}
+            onMouseMove={() => setActive(index)} onClick={() => choose(item)}>
+            <strong>{item.name || code}</strong>
+            <span>{[code, item.market].filter(Boolean).join(' · ')}</span>
+          </li>;
+        })}
+      </ul>
+      {empty && <p role="status">{t('workflowNode.securitySearchEmpty')}</p>}
+    </div>}
+  </div>;
 }
 
-function InterfaceParamsForm({ api, params, onChange, t }) {
-  const declared = interfaceParamSpecs(api);
+function InterfaceParamField({ spec, displayed, t, onChange, placeholder, marketAuto, onToggleMarketManual }) {
+  const title = spec.description || undefined;
+  if (isSecurityParam(spec)) {
+    return <SecurityPicker spec={spec} value={displayed} t={t} onChange={onChange} placeholder={placeholder} />;
+  }
+  const enumSelect = spec.type === 'enum' ? <select aria-label={spec.name} title={title} value={displayed}
+    onChange={(event) => onChange(event.target.value)}>
+    <option value="">—</option>
+    {(spec.enum || []).map((option) => <option key={String(option)} value={String(option)}>{String(option)}</option>)}
+  </select> : null;
+  const boolSelect = spec.type === 'boolean' ? <select aria-label={spec.name} title={title} value={displayed}
+    onChange={(event) => onChange(event.target.value)}>
+    <option value="">—</option>
+    <option value="true">{t('workflowNode.boolTrue')}</option>
+    <option value="false">{t('workflowNode.boolFalse')}</option>
+  </select> : null;
+  const textInput = <input type={spec.type === 'number' ? 'number' : 'text'}
+    step={spec.type === 'number' ? 'any' : undefined}
+    aria-label={spec.name} title={title} placeholder={placeholder} value={displayed}
+    onChange={(event) => onChange(event.target.value)} />;
+  const control = enumSelect || boolSelect || textInput;
+  if (marketAuto) {
+    return <div className="workflow-designer-market-auto">
+      <input type="text" readOnly aria-label={spec.name} title={title} value={displayed} />
+      <span className="workflow-designer-param-type" title={t('workflowNode.marketAutoHint')}>
+        {t('workflowNode.marketAuto')}
+      </span>
+      <button type="button" className="workflow-designer-param-clear"
+        onClick={onToggleMarketManual}>{t('workflowNode.marketManual')}</button>
+    </div>;
+  }
+  if (isAutoMarketParam(spec) && onToggleMarketManual) {
+    return <div className="workflow-designer-market-auto">
+      {control}
+      <button type="button" className="workflow-designer-param-clear"
+        onClick={onToggleMarketManual}>{t('workflowNode.marketUseAuto')}</button>
+    </div>;
+  }
+  return control;
+}
+
+function DeclaredParamsForm({ declared, params, onChange, t }) {
   const { form, extra } = splitInterfaceParams(params, declared);
+  const [marketManual, setMarketManual] = useState(false);
+  const marketSpec = declared.find(isAutoMarketParam);
   const commit = (nextForm, extraText) => onChange(mergeInterfaceParams({
     form: nextForm, extraText, previousParams: params, declared,
   }));
-  const setDeclared = (name, raw) => commit({ ...form, [name]: raw }, undefined);
+  const setDeclared = (name, raw) => {
+    const nextForm = linkedMarketUpdate({
+      form: { ...form, [name]: raw }, declared, changedName: name, manual: marketManual,
+    });
+    commit(nextForm, undefined);
+  };
   const clearDeclared = (name) => commit({ ...form, [name]: '' }, undefined);
+  const toggleMarketMode = () => {
+    if (marketManual) {
+      setMarketManual(false);
+      commit(linkedMarketUpdate({ form, declared, manual: false }), undefined);
+      return;
+    }
+    setMarketManual(true);
+  };
   return <div className="workflow-designer-params">
     <p className="workflow-designer-hint">{t('workflowNode.paramsHint')}</p>
     {declared.length === 0
@@ -79,6 +246,7 @@ function InterfaceParamsForm({ api, params, onChange, t }) {
       : declared.map((spec) => {
         const displayed = formValueFromParam(spec, form[spec.name]);
         const empty = paramValueFromForm(spec, displayed) === undefined;
+        const marketAuto = Boolean(marketSpec && spec.name === marketSpec.name && !marketManual);
         return <div key={spec.name} className="workflow-designer-param" title={spec.description || undefined}>
           <div className="workflow-designer-param-head">
             <span className="workflow-designer-param-name">{spec.name}</span>
@@ -89,6 +257,10 @@ function InterfaceParamsForm({ api, params, onChange, t }) {
           </div>
           <div className="workflow-designer-param-controls">
             <InterfaceParamField spec={spec} displayed={displayed} t={t}
+              placeholder={spec.default !== undefined && spec.default !== null && spec.default !== ''
+                ? String(spec.default) : undefined}
+              marketAuto={marketAuto}
+              onToggleMarketManual={marketSpec && spec.name === marketSpec.name ? toggleMarketMode : undefined}
               onChange={(raw) => setDeclared(spec.name, raw)} />
             <button type="button" className="workflow-designer-param-clear"
               aria-label={`${t('workflowNode.paramsClear')} ${spec.name}`}
@@ -103,6 +275,10 @@ function InterfaceParamsForm({ api, params, onChange, t }) {
         onChange={(nextExtra) => commit(form, JSON.stringify(nextExtra))} />
     </details>
   </div>;
+}
+
+function InterfaceParamsForm({ api, params, onChange, t }) {
+  return <DeclaredParamsForm declared={interfaceParamSpecs(api)} params={params} onChange={onChange} t={t} />;
 }
 
 function GateFieldPicker({ value, options, onChange, label, t, language, emptyHint }) {
@@ -193,47 +369,8 @@ function GateFieldPicker({ value, options, onChange, label, t, language, emptyHi
 }
 
 function ScriptParamsForm({ script, params, onChange, t }) {
-  const declared = scriptParamSpecs(script);
-  const { form, extra } = splitInterfaceParams(params, declared);
-  const commit = (nextForm, extraText) => onChange(mergeInterfaceParams({
-    form: nextForm, extraText, previousParams: params, declared,
-  }));
-  const setDeclared = (name, raw) => commit({ ...form, [name]: raw }, undefined);
-  const clearDeclared = (name) => commit({ ...form, [name]: '' }, undefined);
   if (!script) return null;
-  return <div className="workflow-designer-params">
-    <p className="workflow-designer-hint">{t('workflowNode.paramsHint')}</p>
-    {declared.length === 0
-      ? <p className="workflow-designer-hint">{t('workflowNode.paramsEmpty')}</p>
-      : declared.map((spec) => {
-        const displayed = formValueFromParam(spec, form[spec.name]);
-        const empty = paramValueFromForm(spec, displayed) === undefined;
-        const placeholder = spec.default !== undefined && spec.default !== null && spec.default !== ''
-          ? String(spec.default) : undefined;
-        return <div key={spec.name} className="workflow-designer-param" title={spec.description || undefined}>
-          <div className="workflow-designer-param-head">
-            <span className="workflow-designer-param-name">{spec.name}</span>
-            <span className="workflow-designer-param-type">{spec.type}</span>
-            <span className={`workflow-designer-param-mark${spec.required ? ' is-required' : ''}`}>
-              {t(spec.required ? 'workflowNode.paramsRequired' : 'workflowNode.paramsOptional')}
-            </span>
-          </div>
-          <div className="workflow-designer-param-controls">
-            <InterfaceParamField spec={spec} displayed={displayed} t={t} placeholder={placeholder}
-              onChange={(raw) => setDeclared(spec.name, raw)} />
-            <button type="button" className="workflow-designer-param-clear"
-              aria-label={`${t('workflowNode.paramsClear')} ${spec.name}`}
-              onClick={() => clearDeclared(spec.name)}>{t('workflowNode.paramsClear')}</button>
-          </div>
-          {spec.required && empty && <p className="workflow-designer-param-warn">{t('workflowNode.paramsRequiredHint')}</p>}
-        </div>;
-      })}
-    <details className="workflow-designer-params-advanced" defaultOpen={Object.keys(extra).length > 0}>
-      <summary>{t('workflowNode.paramsAdvanced')}</summary>
-      <ParamsField value={extra} label={t('workflowNode.paramsAdvancedJson')}
-        onChange={(nextExtra) => commit(form, JSON.stringify(nextExtra))} />
-    </details>
-  </div>;
+  return <DeclaredParamsForm declared={scriptParamSpecs(script)} params={params} onChange={onChange} t={t} />;
 }
 
 /** onChange receives the complete replacement node, onDelete/onDuplicate its id. */

@@ -12,6 +12,7 @@ import * as workflowCanvasHost from './workflowCanvasHost.js';
 import * as workflowScheduler from './workflowScheduler.js';
 import * as keywordSearch from './keywordSearch.js';
 import * as interfaceParams from './interfaceParams.js';
+import * as securityParams from './securityParams.js';
 import * as interfaces from '../data/dataInterfaces.js';
 import * as factors from '../data/dataFactors.js';
 import { dictionaries, translate } from './i18n.js';
@@ -43,6 +44,7 @@ function component(name, language = 'zh') {
     '../lib/workflowScheduler.js': workflowScheduler,
     '../lib/keywordSearch.js': keywordSearch,
     '../lib/interfaceParams.js': interfaceParams,
+    '../lib/securityParams.js': securityParams,
     '../data/dataInterfaces.js': interfaces,
     '../data/dataFactors.js': factors,
     '../lib/i18n.js': { useTranslation: () => ({ t: (key, vars) => translate(key, vars, language), language, theme: 'light' }) },
@@ -308,11 +310,9 @@ test('script inspector renders JSON Schema params as typed controls', () => {
     && element.props?.children === translate('workflowNode.paramsRequired')
   )));
   const market = find(tree, (element) => element.props['aria-label'] === 'market');
-  assert.equal(market.type, 'select');
-  assert.deepEqual(
-    React.Children.toArray(market.props.children).map((child) => child.props?.value),
-    ['', 'A', 'HK', 'US'],
-  );
+  assert.equal(market.type, 'input');
+  assert.equal(market.props.readOnly, true);
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.marketAuto')));
   const days = find(tree, (element) => element.props['aria-label'] === 'days');
   assert.equal(days.type, 'input');
   assert.equal(days.props.type, 'number');
@@ -326,9 +326,27 @@ test('script inspector renders JSON Schema params as typed controls', () => {
   assert.equal(updated.data.params.leftover, 9);
   node = updated;
   tree = render(props());
-  find(tree, (element) => element.props['aria-label'] === 'market').props.onChange({ target: { value: 'HK' } });
+  find(tree, (element) => element.props['aria-label'] === 'symbol').props.onChange({ target: { value: '600519.SH' } });
+  assert.equal(updated.data.params.symbol, '600519.SH');
+  assert.equal(updated.data.params.market, 'A');
+  node = updated;
+  tree = render(props());
+  find(tree, (element) => element.props?.children === translate('workflowNode.marketManual')).props.onClick();
+  tree = render(props());
+  const marketSelect = find(tree, (element) => element.props['aria-label'] === 'market');
+  assert.equal(marketSelect.type, 'select');
+  assert.deepEqual(
+    React.Children.toArray(marketSelect.props.children).map((child) => child.props?.value),
+    ['', 'A', 'HK', 'US'],
+  );
+  marketSelect.props.onChange({ target: { value: 'HK' } });
   assert.equal(updated.data.params.market, 'HK');
   assert.equal(updated.data.params.leftover, 9);
+  node = updated;
+  tree = render(props());
+  find(tree, (element) => element.props['aria-label'] === 'symbol').props.onChange({ target: { value: '00700.HK' } });
+  assert.equal(updated.data.params.symbol, '00700.HK');
+  assert.equal(updated.data.params.market, 'HK');
   node = updated;
   tree = render(props());
   find(tree, (element) => element.props['aria-label'] === 'days').props.onChange({ target: { value: '90' } });

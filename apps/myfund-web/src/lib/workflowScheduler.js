@@ -303,6 +303,10 @@ function normalizeOneParamSpec(spec) {
   if (spec.minimum != null) item.minimum = spec.minimum;
   if (spec.maximum != null) item.maximum = spec.maximum;
   if (spec.maxLength != null) item.maxLength = spec.maxLength;
+  const format = text(spec.format).trim();
+  if (format) item.format = format;
+  const autoFrom = text(spec.autoFrom ?? spec.auto_from).trim();
+  if (autoFrom) item.autoFrom = autoFrom;
   return item;
 }
 
@@ -329,6 +333,8 @@ function normalizeJsonSchemaParams(schema) {
       minimum: prop.minimum,
       maximum: prop.maximum,
       maxLength: prop.maxLength,
+      format: prop.format,
+      autoFrom: prop.autoFrom ?? prop.auto_from,
     });
     if (spec) specs.push(spec);
   }

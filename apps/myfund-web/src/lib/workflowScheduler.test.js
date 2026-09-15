@@ -208,6 +208,22 @@ test('normalizeParamSpecs parses JSON Schema objects, enums, required, and array
   assert.equal(scriptParamSpecs(viaSchemaKey)[0].required, true);
 });
 
+test('normalizeParamSpecs keeps format=security and autoFrom=symbol', () => {
+  const specs = normalizeParamSpecs({
+    type: 'object',
+    required: ['symbol'],
+    properties: {
+      symbol: { type: 'string', format: 'security', description: '代码' },
+      market: { type: 'string', enum: ['A', 'HK', 'US'], autoFrom: 'symbol' },
+    },
+  });
+  assert.equal(specs.find((item) => item.name === 'symbol').format, 'security');
+  assert.equal(specs.find((item) => item.name === 'market').autoFrom, 'symbol');
+  assert.deepEqual(normalizeParamSpecs([{ name: 'ts_code', type: 'string', format: 'security' }])[0], {
+    name: 'ts_code', type: 'string', required: false, description: '', format: 'security',
+  });
+});
+
 test('fetch helpers stay empty on 404 / thrown fetchers', async () => {
   const missing = Object.assign(new Error('gone'), { status: 404 });
   assert.deepEqual(await fetchScriptLibrary(async () => { throw missing; }), { scripts: [], unavailable: true });
@@ -291,6 +307,9 @@ test('scheduler i18n keys stay paired in zh/en', () => {
     'workflowNode.scriptInternalHint', 'workflowNode.gateFieldNoOptionsInternal',
     'workflowNode.watchTestUseField', 'workflowNode.watchTestFields',
     'workflowNode.bilingualPair', 'workflowNode.fieldOptionLine',
+    'workflowNode.securitySearchPlaceholder', 'workflowNode.securitySearchEmpty',
+    'workflowNode.securityRemove', 'workflowNode.marketAuto', 'workflowNode.marketManual',
+    'workflowNode.marketUseAuto', 'workflowNode.marketAutoHint',
     'workflowRun.missingScript', 'workflowRun.invalidWatchInterval', 'workflowRun.noHit',
     'automations.noHitRuns', 'automations.signalsTitle', 'automations.watchTest',
     'common.expand', 'common.collapse',
