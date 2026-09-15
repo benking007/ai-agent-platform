@@ -278,6 +278,64 @@
 .keyword-picker-dropdown li.is-current { box-shadow: inset 2px 0 0 var(--primary); }
 .keyword-picker-dropdown li[aria-selected='true'] { background: var(--primary-soft); outline: 1px solid var(--primary); outline-offset: -1px; }
 .keyword-picker-dropdown p { padding: 10px; }
+.keyword-picker-dropdown .workflow-designer-role-badge {
+  display: inline-block;
+  margin-inline-start: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--gold-fg);
+  background: var(--gold-bg);
+}
+.workflow-designer-base-hint {
+  margin: -4px 0 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--gold-bg);
+  color: var(--text-sub);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.workflow-designer-base-hint button {
+  display: block;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card-bg);
+  color: var(--text-main);
+  cursor: pointer;
+  font: inherit;
+}
+.workflow-designer-compare-mode {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.workflow-designer-compare-mode button {
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--input-bg);
+  color: var(--text-main);
+  cursor: pointer;
+  font: inherit;
+}
+.workflow-designer-compare-mode button[aria-pressed='true'] {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}
+.workflow-designer-condition-echo {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft);
+  color: var(--text-main);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .workflow-designer-readonly code { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-sub); }
 .workflow-designer-node > .workflow-node-summary { min-width: 0; line-height: 1.5; }
 .workflow-designer-field select { cursor: pointer; color-scheme: inherit; }

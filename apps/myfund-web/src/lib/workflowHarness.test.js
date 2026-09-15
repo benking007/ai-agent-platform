@@ -605,10 +605,12 @@ test('inspector merges this-run scriptFields into the field picker', () => {
 
 function fieldPickerOptionPaths(tree) {
   const list = find(tree, (element) => element.props?.role === 'listbox');
-  return React.Children.toArray(list?.props?.children || []).map((item) => {
-    const span = React.Children.toArray(item.props?.children || []).find((child) => child?.type === 'span');
-    return span?.props?.children;
-  });
+  return React.Children.toArray(list?.props?.children || [])
+    .filter((item) => item?.props?.role === 'option')
+    .map((item) => {
+      const span = React.Children.toArray(item.props?.children || []).find((child) => child?.type === 'span');
+      return span?.props?.children;
+    });
 }
 
 test('gate field picker opens every option, filters after typing, and still accepts a custom path', () => {
@@ -758,5 +760,121 @@ test('sentinel panel lists this-run fields and apply writes the selected gate', 
   useButton.props.onClick();
   assert.equal(graph.nodes[0].data.field, 'last');
   assert.equal(graph.nodes[0].data.op, 'gt');
+});
+
+function techSnapshotScripts() {
+  return [{
+    key: 'tech_snapshot', labelZh: '技术指标快照', labelEn: 'Technical snapshot',
+    params: [], metadataMissing: false,
+    outputs: [
+      { path: 'last', type: 'number', label: '现价', labelEn: 'Last', role: 'threshold' },
+      { path: 'ma20', type: 'number', label: '二十日均线', labelEn: 'MA 20', role: 'base' },
+      {
+        path: 'price_vs_ma20', type: 'string', label: '价格相对MA20', labelEn: 'Price vs MA20',
+        role: 'state',
+        options: [
+          { value: 'below', label: '低于 MA20', labelEn: 'Below MA20' },
+          { value: 'above', label: '高于 MA20', labelEn: 'Above MA20' },
+        ],
+      },
+      { path: 'as_of', type: 'string', label: '时间', role: 'meta' },
+    ],
+  }];
+}
+
+test('base field shows rewrite hint and rewrites to last lt compareField', () => {
+  const scripts = techSnapshotScripts();
+  let node = {
+    ...workflow.createNode('watch'),
+    data: { ...workflow.createNode('watch').data, scriptKey: 'tech_snapshot', field: 'ma20', op: 'gt', value: '' },
+  };
+  const render = component('WorkflowNodeInspector');
+  const props = () => ({ node, scripts, onChange: (next) => { node = next; } });
+  let tree = render(props());
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.baseFieldHint')));
+  const rewrite = find(tree, (element) => element.type === 'button'
+    && String(element.props?.children || '').includes('现价'));
+  assert.ok(rewrite);
+  rewrite.props.onClick();
+  assert.equal(node.data.field, 'last');
+  assert.equal(node.data.op, 'lt');
+  assert.equal(node.data.compareField, 'ma20');
+  tree = render(props());
+  assert.ok(elements(tree).some((element) => String(element.props?.children || '').includes('当 现价(last) 低于')));
+});
+
+test('state field uses a semantic value dropdown and eq/ne operators', () => {
+  const scripts = techSnapshotScripts();
+  let node = {
+    ...workflow.createNode('watch'),
+    data: { ...workflow.createNode('watch').data, scriptKey: 'tech_snapshot', field: 'price_vs_ma20', op: 'eq', value: '' },
+  };
+  const render = component('WorkflowNodeInspector');
+  let tree = render({ node, scripts, onChange: (next) => { node = next; } });
+  const value = labelOf(tree, 'workflowNode.fieldGateValue');
+  assert.equal(value.type, 'select');
+  const values = React.Children.toArray(value.props.children).map((child) => child.props?.value);
+  assert.ok(values.includes('below'));
+  assert.ok(values.includes('above'));
+  const labels = React.Children.toArray(value.props.children).map((child) => child.props?.children);
+  assert.ok(labels.includes('低于 MA20'));
+  const opValues = React.Children.toArray(labelOf(tree, 'workflowNode.fieldGateOp').props.children)
+    .map((child) => child.props?.value)
+    .filter(Boolean);
+  assert.deepEqual(opValues, ['eq', 'ne']);
+  value.props.onChange({ target: { value: 'below' } });
+  tree = render({ node, scripts, onChange: (next) => { node = next; } });
+  assert.equal(node.data.value, 'below');
+  assert.ok(elements(tree).some((element) => String(element.props?.children || '').includes('低于 MA20')));
+});
+
+test('threshold last can switch from a fixed value to comparing ma20', () => {
+  const scripts = techSnapshotScripts();
+  let node = {
+    ...workflow.createNode('watch'),
+    data: { ...workflow.createNode('watch').data, scriptKey: 'tech_snapshot', field: 'last', op: 'lt', value: '70' },
+  };
+  const render = component('WorkflowNodeInspector');
+  const props = () => ({ node, scripts, onChange: (next) => { node = next; } });
+  let tree = render(props());
+  const compareBtn = find(tree, (element) => element.type === 'button'
+    && element.props.children === translate('workflowNode.compareModeField'));
+  assert.ok(compareBtn);
+  compareBtn.props.onClick();
+  tree = render(props());
+  assert.equal(node.data.value, undefined);
+  const compareField = labelOf(tree, 'workflowNode.fieldCompareField');
+  assert.equal(compareField.props.role, 'combobox');
+  compareField.props.onFocus?.();
+  tree = render(props());
+  const ma20 = find(tree, (element) => element.props?.role === 'option'
+    && String(element.props?.['aria-label'] || '').includes('ma20'));
+  assert.ok(ma20);
+  ma20.props.onClick();
+  tree = render(props());
+  assert.equal(node.data.compareField, 'ma20');
+  assert.ok(elements(tree).some((element) => String(element.props?.children || '').includes('当 现价(last) 低于')));
+  const fixedBtn = find(tree, (element) => element.type === 'button'
+    && element.props.children === translate('workflowNode.compareModeFixed'));
+  fixedBtn.props.onClick();
+  assert.equal(node.data.compareField, undefined);
+});
+
+test('field picker groups by role, badges base/state, and hides meta', () => {
+  const scripts = techSnapshotScripts();
+  const node = {
+    ...workflow.createNode('watch'),
+    data: { ...workflow.createNode('watch').data, scriptKey: 'tech_snapshot', field: 'last' },
+  };
+  const render = component('WorkflowNodeInspector');
+  const props = { node, scripts };
+  labelOf(render(props), 'workflowNode.fieldGateField').props.onFocus?.();
+  const tree = render(props);
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleGroupThreshold')));
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleGroupBase')));
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleGroupState')));
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleBadgeBase')));
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleBadgeState')));
+  assert.equal(elements(tree).some((element) => String(element.props?.children || '').includes('as_of')), false);
 });
 

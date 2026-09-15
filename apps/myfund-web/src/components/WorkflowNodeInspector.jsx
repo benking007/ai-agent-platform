@@ -14,7 +14,9 @@ import {
   MIN_WATCH_INTERVAL_SEC, WATCH_ACTIONS, fetchScriptLibrary, gateOpLabelKey,
   scriptParamSpecs, collectGateFieldOptions, fieldTypeOf, resolveGateOps, listGateFieldPickerOptions,
   scriptLibraryGroup, sortScriptLibraryOptions, preferEnglishUi, gateFieldPickerDisplay,
-  formatGateFieldOptionLabel,
+  formatGateFieldOptionLabel, isBaseField, isStateField, findGateField,
+  gateOpsForField, fieldRoleGroupKey, fieldRoleGroupLabelKey, fieldRoleBadgeLabelKey,
+  baseFieldOptions, applyBaseFieldRewrite, applyCompareMode, describeCondition, stateOptionLabel,
 } from '../lib/workflowScheduler.js';
 import {
   formValueFromParam, interfaceParamSpecs, mergeInterfaceParams, paramValueFromForm, splitInterfaceParams,
@@ -340,15 +342,23 @@ function GateFieldPicker({ value, options, onChange, label, t, language, emptyHi
       }} />
     {open && <div className="keyword-picker-dropdown">
       <ul id={`${id}-list`} role="listbox" aria-label={label}>
-        {shown.map((item, index) => {
+        {shown.flatMap((item, index) => {
+          const group = fieldRoleGroupKey(item);
+          const prevGroup = index > 0 ? fieldRoleGroupKey(shown[index - 1]) : undefined;
+          const header = group && group !== prevGroup
+            ? <li key={`group:${group}`} role="presentation" className="keyword-picker-group">
+                {t(fieldRoleGroupLabelKey(group))}
+              </li>
+            : null;
           const names = gateFieldPickerDisplay(item, language);
+          const badgeKey = fieldRoleBadgeLabelKey(item);
           const meta = [
             item.type !== 'unknown' ? item.type : '',
             item.unit,
             item.fromTest ? t('workflowNode.gateFieldFromTest') : '',
             item.current ? t('workflowNode.gateFieldCurrent') : '',
           ].filter(Boolean).join(' · ');
-          return <li key={item.path} id={`${id}-option-${index}`} role="option"
+          const option = <li key={item.path} id={`${id}-option-${index}`} role="option"
             className={item.current ? 'is-current' : undefined}
             aria-label={formatGateFieldOptionLabel(item, language, t)}
             aria-selected={active === index}
@@ -359,8 +369,10 @@ function GateFieldPicker({ value, options, onChange, label, t, language, emptyHi
             {names.secondary || names.path
               ? <span>{[names.secondary, names.path].filter(Boolean).join(' · ')}</span>
               : null}
+            {badgeKey ? <small className="workflow-designer-role-badge">{t(badgeKey)}</small> : null}
             {meta ? <small>{meta}</small> : null}
           </li>;
+          return header ? [header, option] : [option];
         })}
       </ul>
       {!shown.length && <p role="status">{t('workflowNode.gateFieldCustomHint')}</p>}
@@ -385,6 +397,7 @@ export default function WorkflowNodeInspector({
     scripts: Array.isArray(scripts) ? scripts : [],
     unavailable: Boolean(scriptsUnavailable),
   }));
+  const [preferCompare, setPreferCompare] = useState(false);
   useEffect(() => {
     if (Array.isArray(scripts)) {
       setLibrary({ scripts, unavailable: Boolean(scriptsUnavailable) });
@@ -441,8 +454,36 @@ export default function WorkflowNodeInspector({
   const fieldOptions = collectGateFieldOptions({
     node, graph, scripts: library.scripts, scriptFields,
   });
-  const selectedFieldType = fieldTypeOf(typeof data.field === 'string' ? data.field : '', fieldOptions);
-  const gateOps = resolveGateOps(selectedFieldType, data.op);
+  const selectedFieldPath = typeof data.field === 'string' ? data.field : '';
+  const selectedField = findGateField(selectedFieldPath, fieldOptions);
+  const selectedFieldType = fieldTypeOf(selectedFieldPath, fieldOptions);
+  const selectedIsBase = isBaseField(selectedField);
+  const selectedIsState = isStateField(selectedField);
+  const selectedIsThreshold = !selectedIsBase && !selectedIsState;
+  const compareFieldPath = typeof data.compareField === 'string' ? data.compareField : '';
+  const compareMode = selectedIsThreshold && (Boolean(compareFieldPath.trim()) || preferCompare);
+  const gateOps = selectedIsState
+    ? gateOpsForField(selectedField, data.op)
+    : resolveGateOps(selectedFieldType, data.op);
+  const stateOptions = selectedIsState && Array.isArray(selectedField?.options) ? selectedField.options : [];
+  const conditionEcho = describeCondition(data, fieldOptions, t, language);
+  const patchGate = (updates, removeKeys = []) => {
+    const next = { ...node.data, ...updates };
+    for (const key of removeKeys) delete next[key];
+    onChange?.({ ...node, data: next });
+  };
+  const setGateField = (nextPath) => {
+    const selected = findGateField(nextPath, fieldOptions);
+    const next = { ...node.data, field: nextPath };
+    if (isStateField(selected)) {
+      if (!['eq', 'ne'].includes(next.op)) next.op = 'eq';
+      delete next.compareField;
+      setPreferCompare(false);
+    } else if (isBaseField(selected)) {
+      setPreferCompare(false);
+    }
+    onChange?.({ ...node, data: next });
+  };
   const condition = data.condition && typeof data.condition === 'object' ? data.condition : {};
   const betweenPair = Array.isArray(condition.value) ? condition.value : [];
   const unsupportedReason = t(unsupportedWindowReasonKey(factor));
@@ -635,13 +676,23 @@ export default function WorkflowNodeInspector({
       </>}
       {(node.type === 'gate' || node.type === 'watch') && <>
         <GateFieldPicker
-          value={typeof node.data.field === 'string' ? node.data.field : ''}
+          value={selectedFieldPath}
           options={fieldOptions} label={t('workflowNode.fieldGateField')} t={t} language={language}
           emptyHint={script?.internal
             ? t('workflowNode.gateFieldNoOptionsInternal')
             : t('workflowNode.gateFieldNoOptions')}
-          onChange={(next) => patch('field', next)}
+          onChange={setGateField}
         />
+        {selectedIsBase && <div className="workflow-designer-base-hint">
+          <p>{t('workflowNode.baseFieldHint')}</p>
+          <button type="button" aria-label={t('workflowNode.baseFieldRewrite', { field: selectedFieldPath })}
+            onClick={() => {
+              setPreferCompare(false);
+              onChange?.({ ...node, data: applyBaseFieldRewrite(node.data, selectedFieldPath) });
+            }}>
+            {t('workflowNode.baseFieldRewrite', { field: selectedFieldPath })}
+          </button>
+        </div>}
         <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateOp')}</span>
           <select aria-label={t('workflowNode.fieldGateOp')} value={node.data.op || ''}
             aria-invalid={gateOps.stale || undefined}
@@ -651,12 +702,45 @@ export default function WorkflowNodeInspector({
           </select>
         </label>
         {gateOps.stale && <p className="workflow-designer-param-warn">{t('workflowNode.gateOpStale')}</p>}
-        <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateValue')}</span>
+        {selectedIsThreshold && <div className="workflow-designer-compare-mode" role="group"
+          aria-label={t('workflowNode.compareMode')}>
+          <button type="button" aria-pressed={!compareMode}
+            onClick={() => {
+              setPreferCompare(false);
+              onChange?.({ ...node, data: applyCompareMode(node.data, 'fixed') });
+            }}>{t('workflowNode.compareModeFixed')}</button>
+          <button type="button" aria-pressed={compareMode}
+            onClick={() => {
+              setPreferCompare(true);
+              onChange?.({ ...node, data: applyCompareMode(node.data, 'field', compareFieldPath) });
+            }}>{t('workflowNode.compareModeField')}</button>
+        </div>}
+        {selectedIsState && stateOptions.length > 0 ? <label className="workflow-designer-field">
+          <span>{t('workflowNode.fieldGateValue')}</span>
+          <select aria-label={t('workflowNode.fieldGateValue')}
+            value={node.data.value == null ? '' : String(node.data.value)}
+            onChange={(event) => patch('value', event.target.value)}>
+            <option value="">—</option>
+            {stateOptions.map((item) => <option key={String(item.value)} value={String(item.value)}>
+              {stateOptionLabel(selectedField, item.value, language) || String(item.value)}
+            </option>)}
+          </select>
+        </label> : !compareMode ? <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateValue')}</span>
           <input type="text" aria-label={t('workflowNode.fieldGateValue')}
             value={node.data.value == null ? '' : String(node.data.value)}
             onChange={(event) => patch('value', event.target.value)} />
-        </label>
+        </label> : null}
+        <div hidden={!compareMode || selectedIsState}>
+          <GateFieldPicker
+            value={compareFieldPath}
+            options={baseFieldOptions(fieldOptions)}
+            label={t('workflowNode.fieldCompareField')} t={t} language={language}
+            emptyHint={t('workflowNode.gateFieldNoOptions')}
+            onChange={(next) => patchGate({ compareField: next }, ['value'])}
+          />
+        </div>
         {node.data.op === 'truthy' && <p className="workflow-designer-hint">{t('workflowNode.gateValueOptional')}</p>}
+        {conditionEcho && <p className="workflow-designer-condition-echo" role="status">{conditionEcho}</p>}
       </>}
       {node.type === 'gate' && <label className="workflow-designer-field"><span>{t('workflowNode.fieldOnMiss')}</span>
         <select aria-label={t('workflowNode.fieldOnMiss')} value={GATE_ON_MISS} disabled>

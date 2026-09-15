@@ -4,6 +4,9 @@ export const SENTINEL_NODE_TYPES = Object.freeze(['data_script', 'gate', 'watch'
 export const GATE_OPS = Object.freeze(['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains', 'truthy']);
 export const WATCH_ACTIONS = Object.freeze(['trigger_run', 'notify_only']);
 export const GATE_ON_MISS = 'silent';
+export const FIELD_ROLES = Object.freeze(['threshold', 'base', 'state', 'meta']);
+export const DEFAULT_COMPARE_LAST_FIELD = 'last';
+export const FIELD_ROLE_GROUP_ORDER = Object.freeze({ threshold: 0, base: 1, state: 2, meta: 3 });
 export const MIN_WATCH_INTERVAL_SEC = 60;
 export const DEFAULT_WATCH_INTERVAL_SEC = 300;
 export const DEFAULT_WATCH_COOLDOWN_SEC = 1800;
@@ -82,6 +85,7 @@ function gateValueOf(raw, op) {
 export function hasGateValue(data) {
   const op = gateOpOf(data?.op);
   if (op === 'truthy') return true;
+  if (text(data?.compareField ?? data?.compare_field).trim()) return true;
   const value = data?.value;
   if (value === undefined || value === null) return false;
   if (typeof value === 'string') return value.trim() !== '';
@@ -102,9 +106,22 @@ export function normalizeDataScriptData(input) {
   };
 }
 
+function compareFieldOf(raw) {
+  return text(raw?.compareField ?? raw?.compare_field).trim();
+}
+
 export function normalizeGateData(input) {
   const d = record(input) ? input : {};
   const op = gateOpOf(d.op);
+  const compareField = compareFieldOf(d);
+  if (compareField) {
+    return {
+      field: text(d.field).trim(),
+      op,
+      compareField,
+      onMiss: GATE_ON_MISS,
+    };
+  }
   const value = gateValueOf(d.value, op);
   return {
     field: text(d.field).trim(),
@@ -118,7 +135,8 @@ export function normalizeWatchData(input) {
   const d = record(input) ? input : {};
   const script = normalizeDataScriptData(d);
   const op = gateOpOf(d.op);
-  const value = gateValueOf(d.value, op);
+  const compareField = compareFieldOf(d);
+  const value = compareField ? undefined : gateValueOf(d.value, op);
   const intervalPresent = d.intervalSec != null || d.interval_sec != null;
   const intervalSec = intervalPresent
     ? intOrDefault(d.intervalSec ?? d.interval_sec, Number.NaN)
@@ -131,6 +149,7 @@ export function normalizeWatchData(input) {
     intervalSec: Number.isFinite(intervalSec) ? intervalSec : DEFAULT_WATCH_INTERVAL_SEC,
     field: text(d.field).trim(),
     op,
+    ...(compareField ? { compareField } : {}),
     ...(value === undefined ? {} : { value }),
     cooldownSec: intOrDefault(d.cooldownSec ?? d.cooldown_sec, DEFAULT_WATCH_COOLDOWN_SEC),
     action: watchActionOf(d.action),
@@ -226,6 +245,18 @@ export function gateOpLabelKey(op) {
   return OP_I18N[op] ? `workflowNode.${OP_I18N[op]}` : '';
 }
 
+const CONDITION_COMPARE_OP_I18N = Object.freeze({
+  lt: 'conditionOpBelow',
+  lte: 'conditionOpBelowEq',
+  gt: 'conditionOpAbove',
+  gte: 'conditionOpAboveEq',
+});
+
+export function conditionOpLabelKey(op, { compare = false } = {}) {
+  if (compare && CONDITION_COMPARE_OP_I18N[op]) return `workflowNode.${CONDITION_COMPARE_OP_I18N[op]}`;
+  return gateOpLabelKey(op);
+}
+
 export function formatGateExpression(data, t) {
   const d = record(data) ? data : {};
   const field = text(d.field).trim() || '—';
@@ -234,6 +265,8 @@ export function formatGateExpression(data, t) {
     ? t(gateOpLabelKey(op))
     : (op || '—');
   if (op === 'truthy') return `${field} ${opLabel}`;
+  const compareField = compareFieldOf(d);
+  if (compareField) return `${field} ${opLabel} ${compareField}`;
   const value = d.value == null || d.value === '' ? '' : String(d.value);
   return value ? `${field} ${opLabel} ${value}` : `${field} ${opLabel}`;
 }
@@ -361,14 +394,58 @@ export function scriptOutputType(raw) {
   return 'unknown';
 }
 
+export function scriptOutputRole(raw) {
+  const role = String(record(raw) ? raw.role : raw || '').trim().toLowerCase();
+  return FIELD_ROLES.includes(role) ? role : 'threshold';
+}
+
+export function isBaseField(field) {
+  return scriptOutputRole(field) === 'base';
+}
+
+export function isStateField(field) {
+  return scriptOutputRole(field) === 'state';
+}
+
+export function isThresholdField(field) {
+  return scriptOutputRole(field) === 'threshold';
+}
+
+export function isMetaField(field) {
+  return scriptOutputRole(field) === 'meta';
+}
+
+export function normalizeStateOptions(input) {
+  if (!Array.isArray(input)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of input) {
+    if (!record(item)) continue;
+    const value = item.value;
+    if (value === undefined || value === null || value === '') continue;
+    const key = String(value);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      value,
+      label: text(item.label).trim(),
+      labelEn: text(item.labelEn ?? item.label_en).trim(),
+    });
+  }
+  return out;
+}
+
 export function normalizeScriptOutput(input) {
   if (typeof input === 'string') {
     const path = input.trim();
-    return path ? { path, type: 'unknown', label: path, labelEn: '', unit: '', example: '' } : null;
+    return path
+      ? { path, type: 'unknown', label: path, labelEn: '', unit: '', example: '', role: 'threshold', options: [] }
+      : null;
   }
   if (!record(input)) return null;
   const path = text(input.path ?? input.field ?? input.key ?? input.name).trim();
   if (!path) return null;
+  const role = scriptOutputRole(input);
   return {
     path,
     type: scriptOutputType(input.type),
@@ -376,6 +453,8 @@ export function normalizeScriptOutput(input) {
     labelEn: text(input.labelEn ?? input.label_en ?? input.titleEn ?? input.title_en).trim(),
     unit: text(input.unit).trim(),
     example: input.example == null ? '' : input.example,
+    role,
+    options: role === 'state' ? normalizeStateOptions(input.options) : [],
   };
 }
 
@@ -405,6 +484,22 @@ export function resolveGateOps(type, currentOp) {
   return { ops: allowed, stale };
 }
 
+export function gateOpsForField(field, currentOp) {
+  if (isStateField(field)) {
+    const allowed = ['eq', 'ne'];
+    const op = text(currentOp).trim();
+    const stale = Boolean(op && !allowed.includes(op));
+    if (stale) return { ops: [...allowed, op], stale: true };
+    return { ops: allowed, stale: false };
+  }
+  return resolveGateOps(field?.type, currentOp);
+}
+
+export function defaultGateOpForField(field) {
+  if (isStateField(field)) return 'eq';
+  return defaultGateOpForFieldType(field?.type);
+}
+
 function isEmptyGateValue(value) {
   return value === undefined || value === null || value === '';
 }
@@ -427,10 +522,13 @@ export function isGateValueTypeConflict(value, type) {
 
 export function applyTestFieldToGateData(data, field) {
   const current = record(data) ? { ...data } : {};
-  const nextField = normalizeScriptOutput(field) || { path: '', type: 'unknown', label: '', labelEn: '', unit: '', example: '' };
+  const nextField = normalizeScriptOutput(field) || {
+    path: '', type: 'unknown', label: '', labelEn: '', unit: '', example: '', role: 'threshold', options: [],
+  };
   current.field = nextField.path;
-  current.op = defaultGateOpForFieldType(nextField.type);
-  if (isGateValueTypeConflict(current.value, nextField.type)) {
+  current.op = defaultGateOpForField(nextField);
+  delete current.compareField;
+  if (isGateValueTypeConflict(current.value, nextField.type) || isStateField(nextField)) {
     if (current.op === 'truthy') delete current.value;
     else current.value = '';
   }
@@ -455,6 +553,8 @@ export function mergeGateFieldOptions({ outputs = [], testFields = [] } = {}) {
       labelEn: existing?.labelEn || normalized.labelEn,
       unit: existing?.unit || normalized.unit,
       example: existing && existing.example !== '' && existing.example != null ? existing.example : normalized.example,
+      role: existing ? scriptOutputRole(existing) : scriptOutputRole(normalized),
+      options: (existing?.options?.length ? existing.options : normalized.options) || [],
       fromTest: true,
     });
   }
@@ -483,13 +583,164 @@ export function pinCurrentGateFieldOption(options, currentPath = '') {
   return [current, ...list.filter((_, offset) => offset !== index)];
 }
 
+export function selectableGateFieldOptions(options, currentPath = '') {
+  const list = Array.isArray(options) ? options : [];
+  const current = String(currentPath ?? '').trim();
+  return list.filter((item) => !isMetaField(item) || item?.path === current);
+}
+
+export function sortGateFieldOptionsByRole(options) {
+  const list = Array.isArray(options) ? options.slice() : [];
+  return list.sort((left, right) => (
+    (FIELD_ROLE_GROUP_ORDER[scriptOutputRole(left)] ?? 0)
+    - (FIELD_ROLE_GROUP_ORDER[scriptOutputRole(right)] ?? 0)
+  ));
+}
+
+export function pinCurrentInRoleGroup(options, currentPath = '') {
+  const list = (Array.isArray(options) ? options : []).map((item) => ({ ...item, current: false }));
+  const path = String(currentPath ?? '').trim();
+  if (!path) return list;
+  const index = list.findIndex((item) => item?.path === path);
+  if (index < 0) return list;
+  const current = { ...list[index], current: true };
+  const role = scriptOutputRole(current);
+  const without = list.filter((_, offset) => offset !== index);
+  const start = without.findIndex((item) => scriptOutputRole(item) === role);
+  if (start < 0) {
+    const order = FIELD_ROLE_GROUP_ORDER[role] ?? 0;
+    const insertAt = without.findIndex((item) => (
+      (FIELD_ROLE_GROUP_ORDER[scriptOutputRole(item)] ?? 0) > order
+    ));
+    if (insertAt < 0) return [...without, current];
+    return [...without.slice(0, insertAt), current, ...without.slice(insertAt)];
+  }
+  return [...without.slice(0, start), current, ...without.slice(start)];
+}
+
+export function fieldRoleGroupKey(field) {
+  return scriptOutputRole(field);
+}
+
+export function fieldRoleGroupLabelKey(role) {
+  const key = scriptOutputRole(role);
+  if (key === 'base') return 'workflowNode.fieldRoleGroupBase';
+  if (key === 'state') return 'workflowNode.fieldRoleGroupState';
+  if (key === 'meta') return 'workflowNode.fieldRoleGroupMeta';
+  return 'workflowNode.fieldRoleGroupThreshold';
+}
+
+export function fieldRoleBadgeLabelKey(role) {
+  const key = scriptOutputRole(role);
+  if (key === 'base') return 'workflowNode.fieldRoleBadgeBase';
+  if (key === 'state') return 'workflowNode.fieldRoleBadgeState';
+  return '';
+}
+
+export function findGateField(path, options) {
+  const target = text(path).trim();
+  if (!target) return null;
+  return (Array.isArray(options) ? options : []).find((item) => item?.path === target) || null;
+}
+
+export function baseFieldOptions(options) {
+  return (Array.isArray(options) ? options : []).filter((item) => isBaseField(item));
+}
+
+export function rewriteBaseFieldAsLastCompare(basePath, lastPath = DEFAULT_COMPARE_LAST_FIELD) {
+  return {
+    field: text(lastPath).trim() || DEFAULT_COMPARE_LAST_FIELD,
+    op: 'lt',
+    compareField: text(basePath).trim(),
+  };
+}
+
+export function applyBaseFieldRewrite(data, basePath, lastPath = DEFAULT_COMPARE_LAST_FIELD) {
+  const current = record(data) ? { ...data } : {};
+  const next = rewriteBaseFieldAsLastCompare(basePath, lastPath);
+  current.field = next.field;
+  current.op = next.op;
+  current.compareField = next.compareField;
+  delete current.value;
+  return current;
+}
+
+export function applyCompareMode(data, mode, compareField = '') {
+  const current = record(data) ? { ...data } : {};
+  if (mode === 'field') {
+    const path = text(compareField || current.compareField).trim();
+    if (path) current.compareField = path;
+    else delete current.compareField;
+    delete current.value;
+    return current;
+  }
+  delete current.compareField;
+  if (current.value === undefined) current.value = '';
+  return current;
+}
+
+export function fieldSubjectLabel(field, language = 'zh') {
+  const path = text(field?.path).trim();
+  if (!field) return path;
+  const names = gateFieldPickerDisplay(field, language);
+  const label = names.primary;
+  if (isStateField(field)) return label || path;
+  if (label && path && label !== path) return `${label}(${path})`;
+  return label || path;
+}
+
+export function stateOptionLabel(field, value, language = 'zh') {
+  const options = Array.isArray(field?.options) ? field.options : [];
+  const hit = options.find((item) => String(item?.value) === String(value));
+  if (!hit) return value == null || value === '' ? '' : String(value);
+  if (preferEnglishUi(language)) {
+    return text(hit.labelEn).trim() || text(hit.label).trim() || String(hit.value);
+  }
+  return text(hit.label).trim() || text(hit.labelEn).trim() || String(hit.value);
+}
+
+export function describeCondition(data, options = [], t, language = 'zh') {
+  const d = record(data) ? data : {};
+  const fieldPath = text(d.field).trim();
+  if (!fieldPath) return '';
+  const fields = Array.isArray(options) ? options : [];
+  const field = findGateField(fieldPath, fields) || { path: fieldPath, label: fieldPath, labelEn: '', role: 'threshold' };
+  const subject = fieldSubjectLabel(field, language);
+  const op = gateOpOf(d.op);
+  const opKey = conditionOpLabelKey(op, { compare: Boolean(compareFieldOf(d)) });
+  const opLabel = op && typeof t === 'function' && opKey
+    ? t(opKey)
+    : op;
+  if (!opLabel) {
+    return typeof t === 'function'
+      ? String(t('workflowNode.conditionHitPending', { subject })).trim()
+      : subject;
+  }
+  const comparePath = compareFieldOf(d);
+  let target = '';
+  if (comparePath) {
+    const compare = findGateField(comparePath, fields) || { path: comparePath, label: comparePath, labelEn: '' };
+    const names = gateFieldPickerDisplay(compare, language);
+    target = names.primary || comparePath;
+  } else if (op !== 'truthy') {
+    target = isStateField(field)
+      ? stateOptionLabel(field, d.value, language)
+      : (d.value == null || d.value === '' ? '' : String(d.value));
+  }
+  if (typeof t === 'function') {
+    if (!target) return String(t('workflowNode.conditionHitNoTarget', { subject, op: opLabel })).trim();
+    return String(t('workflowNode.conditionHit', { subject, op: opLabel, target })).trim();
+  }
+  return target ? `当 ${subject} ${opLabel} ${target} 时命中` : `当 ${subject} ${opLabel} 时命中`;
+}
+
 /** Open lists every option; filter only after the typed text leaves the open-time snapshot. */
 export function listGateFieldPickerOptions(options, query = '', openQuery = query) {
-  const list = Array.isArray(options) ? options : [];
   const queryText = String(query ?? '');
+  const list = selectableGateFieldOptions(options, queryText);
   const filtering = queryText !== String(openQuery ?? '');
   const shown = filtering ? searchGateFieldOptions(list, queryText) : list.slice();
-  return pinCurrentGateFieldOption(shown, queryText);
+  return pinCurrentInRoleGroup(sortGateFieldOptionsByRole(shown), queryText);
 }
 
 export function fieldTypeOf(path, options) {

@@ -51,6 +51,19 @@ import {
   formatGateFieldOptionLabel,
   scriptPickerDisplay,
   gateFieldPickerDisplay,
+  scriptOutputRole,
+  isBaseField,
+  isStateField,
+  isMetaField,
+  describeCondition,
+  applyBaseFieldRewrite,
+  applyCompareMode,
+  baseFieldOptions,
+  selectableGateFieldOptions,
+  rewriteBaseFieldAsLastCompare,
+  gateOpsForField,
+  stateOptionLabel,
+  fieldSubjectLabel,
 } from './workflowScheduler.js';
 
 test('data_script / gate / watch normalize to frozen fields and safe defaults', () => {
@@ -139,7 +152,7 @@ test('script library and signals tolerate missing / alternate payloads', () => {
   }])[0];
   assert.equal(documented.metadataMissing, true);
   assert.deepEqual(documented.outputs, [
-    { path: 'close', type: 'number', label: '收盘价', labelEn: '', unit: 'USD', example: 2650 },
+    { path: 'close', type: 'number', label: '收盘价', labelEn: '', unit: 'USD', example: 2650, role: 'threshold', options: [] },
   ]);
   assert.equal(normalizeScriptLibrary([{ key: 'compute_event', internal: true }])[0].internal, true);
   assert.deepEqual(normalizeSignals({ hits: [{ created_at: '2026-09-15', node_id: 'g1', reason: 'hit', count: 3 }] }), [
@@ -307,6 +320,14 @@ test('scheduler i18n keys stay paired in zh/en', () => {
     'workflowNode.scriptInternalHint', 'workflowNode.gateFieldNoOptionsInternal',
     'workflowNode.watchTestUseField', 'workflowNode.watchTestFields',
     'workflowNode.bilingualPair', 'workflowNode.fieldOptionLine',
+    'workflowNode.fieldRoleGroupThreshold', 'workflowNode.fieldRoleGroupBase',
+    'workflowNode.fieldRoleGroupState', 'workflowNode.fieldRoleBadgeBase',
+    'workflowNode.fieldRoleBadgeState', 'workflowNode.baseFieldHint',
+    'workflowNode.baseFieldRewrite', 'workflowNode.compareMode',
+    'workflowNode.compareModeFixed', 'workflowNode.compareModeField',
+    'workflowNode.fieldCompareField', 'workflowNode.conditionHit',
+    'workflowNode.conditionHitNoTarget', 'workflowNode.conditionHitPending',
+    'workflowNode.conditionOpBelow', 'workflowNode.conditionOpAbove',
     'workflowNode.securitySearchPlaceholder', 'workflowNode.securitySearchEmpty',
     'workflowNode.securityRemove', 'workflowNode.marketAuto', 'workflowNode.marketManual',
     'workflowNode.marketUseAuto', 'workflowNode.marketAutoHint',
@@ -514,4 +535,90 @@ test('collectGateFieldOptions uses the selected script and merges test fields', 
   assert.deepEqual(collectGateFieldOptions({
     node: gate, graph: { nodes: [gate], edges: [] }, scripts, scriptFields: {},
   }), []);
+});
+
+test('output role defaults to threshold and keeps base/state/meta plus state options', () => {
+  const scripts = normalizeScriptLibrary([{
+    key: 'tech_snapshot',
+    outputs: [
+      { path: 'last', type: 'number', label: '最新价' },
+      { path: 'ma20', type: 'number', label: '二十日均线', role: 'base' },
+      {
+        path: 'price_vs_ma20', type: 'string', label: '价格相对MA20', role: 'state',
+        options: [
+          { value: 'below', label: '低于 MA20', labelEn: 'Below MA20' },
+          { value: 'above', label: '高于 MA20', labelEn: 'Above MA20' },
+        ],
+      },
+      { path: 'as_of', type: 'string', label: '时间', role: 'meta' },
+      { path: 'weird', type: 'number', role: 'unknown-role' },
+    ],
+  }])[0];
+  assert.equal(scriptOutputRole(scripts.outputs.find((item) => item.path === 'last')), 'threshold');
+  assert.equal(isBaseField(scripts.outputs.find((item) => item.path === 'ma20')), true);
+  assert.equal(isStateField(scripts.outputs.find((item) => item.path === 'price_vs_ma20')), true);
+  assert.equal(isMetaField(scripts.outputs.find((item) => item.path === 'as_of')), true);
+  assert.equal(scriptOutputRole(scripts.outputs.find((item) => item.path === 'weird')), 'threshold');
+  const state = scripts.outputs.find((item) => item.path === 'price_vs_ma20');
+  assert.deepEqual(state.options.map((item) => item.value), ['below', 'above']);
+  assert.equal(stateOptionLabel(state, 'below', 'zh'), '低于 MA20');
+  assert.equal(stateOptionLabel(state, 'below', 'en'), 'Below MA20');
+  assert.deepEqual(baseFieldOptions(scripts.outputs).map((item) => item.path), ['ma20']);
+  assert.deepEqual(selectableGateFieldOptions(scripts.outputs).map((item) => item.path), [
+    'last', 'ma20', 'price_vs_ma20', 'weird',
+  ]);
+  assert.deepEqual(selectableGateFieldOptions(scripts.outputs, 'as_of').map((item) => item.path), [
+    'last', 'ma20', 'price_vs_ma20', 'as_of', 'weird',
+  ]);
+  assert.ok(!listGateFieldPickerOptions(scripts.outputs, 'last', 'last').some((item) => item.path === 'as_of'));
+  assert.deepEqual(gateOpsForField(state, 'gt'), { ops: ['eq', 'ne', 'gt'], stale: true });
+  assert.deepEqual(gateOpsForField(state, 'eq'), { ops: ['eq', 'ne'], stale: false });
+});
+
+test('compareField is a first-class condition and describeCondition speaks human labels', () => {
+  const t = (key, values) => translate(key, values, 'zh');
+  const en = (key, values) => translate(key, values, 'en');
+  assert.deepEqual(normalizeGateData({
+    field: ' last ', op: 'lt', value: 70, compareField: ' ma20 ',
+  }), { field: 'last', op: 'lt', compareField: 'ma20', onMiss: GATE_ON_MISS });
+  assert.equal(hasGateValue({ op: 'lt', compareField: 'ma20' }), true);
+  assert.equal(hasGateValue({ op: 'lt', value: '' }), false);
+  assert.equal(normalizeWatchData({
+    scriptKey: 'tech', field: 'last', op: 'lt', value: 1, compare_field: 'ma20',
+  }).compareField, 'ma20');
+  assert.equal(normalizeWatchData({
+    scriptKey: 'tech', field: 'last', op: 'lt', value: 1, compare_field: 'ma20',
+  }).value, undefined);
+  assert.deepEqual(rewriteBaseFieldAsLastCompare('ma20'), {
+    field: 'last', op: 'lt', compareField: 'ma20',
+  });
+  assert.deepEqual(applyBaseFieldRewrite({ field: 'ma20', op: 'gt', value: 10 }, 'ma20'), {
+    field: 'last', op: 'lt', compareField: 'ma20',
+  });
+  assert.equal(applyCompareMode({ field: 'last', op: 'lt', compareField: 'ma20' }, 'fixed').compareField, undefined);
+  assert.equal(applyCompareMode({ field: 'last', op: 'lt', value: 70 }, 'field', 'ma20').value, undefined);
+  assert.equal(applyCompareMode({ field: 'last', op: 'lt', value: 70 }, 'field', 'ma20').compareField, 'ma20');
+
+  const fields = normalizeScriptLibrary([{
+    key: 'tech_snapshot',
+    outputs: [
+      { path: 'last', type: 'number', label: '现价', labelEn: 'Last' },
+      { path: 'ma20', type: 'number', label: 'ma20', role: 'base' },
+      { path: 'RSI14', type: 'number', label: 'RSI14', role: 'threshold' },
+      {
+        path: 'price_vs_ma20', type: 'string', label: '价格相对MA20', labelEn: 'Price vs MA20',
+        role: 'state',
+        options: [{ value: 'below', label: '低于 MA20', labelEn: 'Below MA20' }],
+      },
+    ],
+  }])[0].outputs;
+  assert.equal(fieldSubjectLabel(fields[0], 'zh'), '现价(last)');
+  assert.equal(describeCondition({ field: 'last', op: 'lt', compareField: 'ma20' }, fields, t, 'zh'), '当 现价(last) 低于 ma20 时命中');
+  assert.equal(describeCondition({ field: 'RSI14', op: 'gt', value: 70 }, fields, t, 'zh'), '当 RSI14 大于 70 时命中');
+  assert.equal(
+    describeCondition({ field: 'price_vs_ma20', op: 'eq', value: 'below' }, fields, t, 'zh'),
+    '当 价格相对MA20 等于 低于 MA20 时命中',
+  );
+  assert.match(describeCondition({ field: 'last', op: 'lt', compareField: 'ma20' }, fields, en, 'en'), /Hits when/);
+  assert.equal(describeCondition({ field: '' }, fields, t, 'zh'), '');
 });
