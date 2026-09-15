@@ -232,7 +232,16 @@
   max-height: min(80vh, 720px);
   overflow: auto;
 }
-.workflow-artifact-modal { width: min(720px, 100%); max-height: min(86vh, 860px); overflow: auto; }
+/* (0,2,0) beats .modal-card / .wl-dialog (0,1,0) regardless of CSS import order */
+.modal-card.workflow-artifact-modal {
+  width: min(80%, 100%);
+  max-width: 100%;
+  max-height: min(86vh, 860px);
+  overflow: auto;
+}
+@media (max-width: 720px) {
+  .modal-card.workflow-artifact-modal { width: 100%; }
+}
 @keyframes workflow-node-breathe {
   0%, 100% { box-shadow: var(--shadow-card); border-color: var(--border); }
   50% { box-shadow: 0 0 0 3px var(--primary-soft), var(--shadow-card); border-color: var(--primary-lighter); }
