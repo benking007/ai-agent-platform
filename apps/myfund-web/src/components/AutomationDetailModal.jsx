@@ -339,9 +339,6 @@ export default function AutomationDetailModal({
                 }));
               }}
             />
-            {!form.notifyChannel && (
-              <p className="auto-notify-warning">{t('automations.notifyMissingEditHint')}</p>
-            )}
             <div className="field-block">
               <label className="field-label" htmlFor="ad-prompt">{t('automations.prompt')}</label>
               <textarea
