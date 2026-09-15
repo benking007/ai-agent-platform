@@ -11,8 +11,8 @@ import {
 } from '../lib/workflowGraph.js';
 import {
   DEFAULT_WATCH_ACTION, DEFAULT_WATCH_COOLDOWN_SEC, DEFAULT_WATCH_INTERVAL_SEC, GATE_ON_MISS,
-  GATE_OPS, MIN_WATCH_INTERVAL_SEC, WATCH_ACTIONS, fetchScriptLibrary, gateOpLabelKey,
-  scriptParamSpecs,
+  MIN_WATCH_INTERVAL_SEC, WATCH_ACTIONS, fetchScriptLibrary, gateOpLabelKey,
+  scriptParamSpecs, collectGateFieldOptions, fieldTypeOf, resolveGateOps, searchGateFieldOptions,
 } from '../lib/workflowScheduler.js';
 import {
   formValueFromParam, interfaceParamSpecs, mergeInterfaceParams, paramValueFromForm, splitInterfaceParams,
@@ -94,6 +94,69 @@ function InterfaceParamsForm({ api, params, onChange, t }) {
   </div>;
 }
 
+function GateFieldPicker({ value, options, onChange, label, t }) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const textValue = typeof value === 'string' ? value : '';
+  const shown = searchGateFieldOptions(options, textValue);
+  if (!options.length) {
+    return <>
+      <label className="workflow-designer-field"><span>{label}</span>
+        <input type="text" aria-label={label} value={textValue}
+          onChange={(event) => onChange(event.target.value)} />
+      </label>
+      <p className="workflow-designer-hint">{t('workflowNode.gateFieldNoOptions')}</p>
+    </>;
+  }
+  const choose = (item) => {
+    onChange(item.path);
+    setOpen(false);
+    setActive(0);
+  };
+  return <div className="keyword-picker workflow-designer-field" onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }}>
+    <label htmlFor={id}>{label}</label>
+    <input id={id} role="combobox" autoComplete="off" aria-label={label}
+      placeholder={t('workflowNode.gateFieldSearchPlaceholder')}
+      value={textValue} aria-expanded={open} aria-autocomplete="list"
+      aria-controls={`${id}-list`}
+      onFocus={() => setOpen(true)}
+      onChange={(event) => { onChange(event.target.value); setOpen(true); setActive(0); }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Escape') { event.preventDefault(); setOpen(false); }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          setOpen(true);
+          const next = !open ? 0 : (active + (event.key === 'ArrowDown' ? 1 : -1) + shown.length) % (shown.length || 1);
+          setActive(next);
+        }
+        if (event.key === 'Enter' && open && shown[active]) {
+          event.preventDefault();
+          choose(shown[active]);
+        }
+      }} />
+    {open && <div className="keyword-picker-dropdown">
+      <ul id={`${id}-list`} role="listbox" aria-label={label}>
+        {shown.map((item, index) => <li key={item.path} id={`${id}-option-${index}`} role="option"
+          aria-selected={active === index}
+          onMouseDown={(event) => event.preventDefault()}
+          onMouseMove={() => setActive(index)} onClick={() => choose(item)}>
+          <strong>{item.label}</strong>
+          <span>{item.path}</span>
+          <small>
+            {[item.type !== 'unknown' ? item.type : '', item.unit].filter(Boolean).join(' · ')}
+            {item.fromTest ? `${item.type !== 'unknown' || item.unit ? ' · ' : ''}${t('workflowNode.gateFieldFromTest')}` : ''}
+          </small>
+        </li>)}
+      </ul>
+      {!shown.length && <p role="status">{t('workflowNode.gateFieldCustomHint')}</p>}
+    </div>}
+  </div>;
+}
+
 function ScriptParamsForm({ script, params, onChange, t }) {
   const declared = scriptParamSpecs(script);
   const { form, extra } = splitInterfaceParams(params, declared);
@@ -142,6 +205,7 @@ function ScriptParamsForm({ script, params, onChange, t }) {
 /** onChange receives the complete replacement node, onDelete/onDuplicate its id. */
 export default function WorkflowNodeInspector({
   node, onChange, onDelete, onDuplicate, canDuplicate = true, scripts, scriptsUnavailable,
+  graph, scriptFields,
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -190,6 +254,11 @@ export default function WorkflowNodeInspector({
   const symbolKind = factorSymbolKind(factor);
   const symbolField = symbolKind === 'metal' ? 'fieldSymbolMetal' : symbolKind === 'market' ? 'fieldSymbolMarket' : 'fieldSymbol';
   const symbolPlaceholder = `${symbolField}Placeholder`;
+  const fieldOptions = collectGateFieldOptions({
+    node, graph, scripts: library.scripts, scriptFields,
+  });
+  const selectedFieldType = fieldTypeOf(typeof data.field === 'string' ? data.field : '', fieldOptions);
+  const gateOps = resolveGateOps(selectedFieldType, data.op);
   const condition = data.condition && typeof data.condition === 'object' ? data.condition : {};
   const betweenPair = Array.isArray(condition.value) ? condition.value : [];
   const unsupportedReason = t(unsupportedWindowReasonKey(factor));
@@ -355,7 +424,12 @@ export default function WorkflowNodeInspector({
         {!library.unavailable && library.scripts.length === 0 && <p className="workflow-designer-hint">{t('workflowNode.scriptLibraryEmpty')}</p>}
         <KeywordPicker items={library.scripts} label={t('workflowNode.fieldScript')}
           value={{ key: node.data.scriptKey, label: script?.labelZh || node.data.scriptLabel, labelEn: script?.labelEn || node.data.scriptLabelEn }}
-          onChange={(item) => choose('script', item)} secondary={(item) => item.note || item.key} />
+          onChange={(item) => choose('script', item)} secondary={(item) => {
+            const note = item.note || item.key;
+            return item.metadataMissing
+              ? `${note}${note ? ' · ' : ''}${t('workflowNode.scriptMetadataMissing')}`
+              : note;
+          }} />
         <ScriptParamsForm script={script} params={node.data.params} t={t} onChange={(params) => patch('params', params)} />
       </>}
       {node.type === 'data_script' && <>
@@ -376,18 +450,20 @@ export default function WorkflowNodeInspector({
         </label>
       </>}
       {(node.type === 'gate' || node.type === 'watch') && <>
-        <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateField')}</span>
-          <input type="text" aria-label={t('workflowNode.fieldGateField')}
-            value={typeof node.data.field === 'string' ? node.data.field : ''}
-            onChange={(event) => patch('field', event.target.value)} />
-        </label>
+        {GateFieldPicker({
+          value: typeof node.data.field === 'string' ? node.data.field : '',
+          options: fieldOptions, label: t('workflowNode.fieldGateField'), t,
+          onChange: (next) => patch('field', next),
+        })}
         <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateOp')}</span>
           <select aria-label={t('workflowNode.fieldGateOp')} value={node.data.op || ''}
+            aria-invalid={gateOps.stale || undefined}
             onChange={(event) => patch('op', event.target.value)}>
             <option value="">—</option>
-            {GATE_OPS.map((op) => <option key={op} value={op}>{t(gateOpLabelKey(op) || `workflowNode.${op}`)}</option>)}
+            {gateOps.ops.map((op) => <option key={op} value={op}>{t(gateOpLabelKey(op) || `workflowNode.${op}`)}</option>)}
           </select>
         </label>
+        {gateOps.stale && <p className="workflow-designer-param-warn">{t('workflowNode.gateOpStale')}</p>}
         <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateValue')}</span>
           <input type="text" aria-label={t('workflowNode.fieldGateValue')}
             value={node.data.value == null ? '' : String(node.data.value)}

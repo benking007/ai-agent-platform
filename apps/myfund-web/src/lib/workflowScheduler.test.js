@@ -8,15 +8,23 @@ import {
   GATE_ON_MISS,
   GATE_OPS,
   MIN_WATCH_INTERVAL_SEC,
+  applyTestFieldToGateData,
+  collectGateFieldOptions,
+  defaultGateOpForFieldType,
   extractSentinelDecisions,
   fetchAutomationSignals,
   fetchScriptLibrary,
+  fieldTypeOf,
+  flattenScriptFields,
   formatDurationMs,
   formatGateExpression,
   formatWatchSummary,
+  gateOpsForFieldType,
   hasGateValue,
+  isGateValueTypeConflict,
   isNoHitRun,
   isSentinelNodeType,
+  mergeGateFieldOptions,
   normalizeDataScriptData,
   normalizeGateData,
   normalizeScriptLibrary,
@@ -24,12 +32,15 @@ import {
   normalizeWatchData,
   normalizeWatchTestResult,
   partitionRunsByHit,
+  resolveGateOps,
   runHitMessage,
   runSentinelReason,
   runWatchTest,
   schedulerLinkReasons,
   schedulerOwnReasons,
+  scriptOutputType,
   scriptParamSpecs,
+  searchGateFieldOptions,
 } from './workflowScheduler.js';
 
 test('data_script / gate / watch normalize to frozen fields and safe defaults', () => {
@@ -108,6 +119,17 @@ test('script library and signals tolerate missing / alternate payloads', () => {
   assert.deepEqual(scriptParamSpecs(scripts[0]), [
     { name: 'n', type: 'number', required: true, description: '' },
   ]);
+  assert.deepEqual(scripts[0].outputs, []);
+  assert.equal(scripts[0].metadataMissing, false);
+  const documented = normalizeScriptLibrary([{
+    key: 'gold',
+    metadataMissing: true,
+    outputs: [{ path: 'close', type: 'float', label: '收盘价', unit: 'USD', example: 2650 }],
+  }])[0];
+  assert.equal(documented.metadataMissing, true);
+  assert.deepEqual(documented.outputs, [
+    { path: 'close', type: 'number', label: '收盘价', unit: 'USD', example: 2650 },
+  ]);
   assert.deepEqual(normalizeSignals({ hits: [{ created_at: '2026-09-15', node_id: 'g1', reason: 'hit', count: 3 }] }), [
     { time: '2026-09-15', node: 'g1', reason: 'hit', count: 3 },
   ]);
@@ -124,7 +146,7 @@ test('fetch helpers stay empty on 404 / thrown fetchers', async () => {
   });
   assert.deepEqual(await runWatchTest('t1', async () => ({ hit: true, reason: 'close > 1', duration_ms: 80 })), {
     unavailable: false,
-    result: { hit: true, reason: 'close > 1', durationMs: 80, message: '', field: '', value: '' },
+    result: { hit: true, reason: 'close > 1', durationMs: 80, message: '', field: '', value: '', scriptFields: {} },
     error: '',
   });
 });
@@ -189,6 +211,9 @@ test('scheduler i18n keys stay paired in zh/en', () => {
   const keys = [
     'workflowNode.nodeDataScript', 'workflowNode.nodeGate', 'workflowNode.nodeWatch',
     'workflowNode.opContains', 'workflowNode.opTruthy',
+    'workflowNode.gateFieldNoOptions', 'workflowNode.gateFieldFromTest',
+    'workflowNode.gateOpStale', 'workflowNode.scriptMetadataMissing',
+    'workflowNode.watchTestUseField', 'workflowNode.watchTestFields',
     'workflowRun.missingScript', 'workflowRun.invalidWatchInterval', 'workflowRun.noHit',
     'automations.noHitRuns', 'automations.signalsTitle', 'automations.watchTest',
     'common.expand', 'common.collapse',
@@ -199,4 +224,94 @@ test('scheduler i18n keys stay paired in zh/en', () => {
       assert.ok(dictionaries[language][key].trim(), key);
     }
   }
+});
+
+test('mergeGateFieldOptions unions library outputs with this-run scriptFields', () => {
+  const merged = mergeGateFieldOptions({
+    outputs: [{ path: 'close', type: 'number', label: '收盘价', unit: 'USD', example: 10 }],
+    testFields: [
+      { path: 'close', type: 'number', example: 12.5 },
+      { path: 'name', type: 'string', example: 'XAU' },
+    ],
+  });
+  assert.equal(merged.length, 2);
+  const close = merged.find((item) => item.path === 'close');
+  const name = merged.find((item) => item.path === 'name');
+  assert.equal(close.fromTest, true);
+  assert.equal(close.label, '收盘价');
+  assert.equal(close.unit, 'USD');
+  assert.equal(close.example, 10);
+  assert.equal(name.fromTest, true);
+  assert.equal(name.type, 'string');
+  assert.deepEqual(searchGateFieldOptions(merged, 'name').map((item) => item.path), ['name']);
+  assert.deepEqual(flattenScriptFields({
+    w1: [{ path: 'close', type: 'float', example: 1 }],
+    w1dup: [{ path: 'close', type: 'number', example: 2 }],
+    w2: [{ path: 'ready', type: 'bool', example: true }],
+  }).map((item) => item.path), ['close', 'ready']);
+});
+
+test('gate operators converge by field type and keep unknown ops visible', () => {
+  assert.equal(scriptOutputType('float'), 'number');
+  assert.deepEqual(gateOpsForFieldType('number'), ['gt', 'gte', 'lt', 'lte', 'eq', 'ne']);
+  assert.deepEqual(gateOpsForFieldType('string'), ['eq', 'ne', 'contains']);
+  assert.deepEqual(gateOpsForFieldType('bool'), ['truthy']);
+  assert.deepEqual(gateOpsForFieldType('unknown'), [...GATE_OPS]);
+  assert.equal(defaultGateOpForFieldType('number'), 'gt');
+  assert.equal(defaultGateOpForFieldType('string'), 'contains');
+  assert.equal(defaultGateOpForFieldType('bool'), 'truthy');
+  const stale = resolveGateOps('number', 'contains');
+  assert.equal(stale.stale, true);
+  assert.ok(stale.ops.includes('contains'));
+  assert.ok(stale.ops.includes('gt'));
+  assert.equal(resolveGateOps('number', 'gt').stale, false);
+  assert.equal(fieldTypeOf('close', [{ path: 'close', type: 'number' }]), 'number');
+  assert.equal(fieldTypeOf('missing', [{ path: 'close', type: 'number' }]), 'unknown');
+});
+
+test('applyTestFieldToGateData fills path, default op, and keeps compatible values', () => {
+  assert.deepEqual(applyTestFieldToGateData({ field: 'old', op: 'eq', value: 8 }, {
+    path: 'close', type: 'number', example: 12,
+  }), { field: 'close', op: 'gt', value: 8 });
+  assert.deepEqual(applyTestFieldToGateData({ field: 'old', op: 'gt', value: 'not-a-number' }, {
+    path: 'name', type: 'string',
+  }), { field: 'name', op: 'contains', value: 'not-a-number' });
+  assert.deepEqual(applyTestFieldToGateData({ field: 'old', op: 'contains', value: 'abc' }, {
+    path: 'ready', type: 'bool',
+  }), { field: 'ready', op: 'truthy' });
+  assert.equal(isGateValueTypeConflict('abc', 'number'), true);
+  assert.equal(isGateValueTypeConflict('3.5', 'number'), false);
+  assert.equal(isGateValueTypeConflict('', 'number'), false);
+});
+
+test('collectGateFieldOptions uses the selected script and merges test fields', () => {
+  const scripts = normalizeScriptLibrary([{
+    key: 'gold_spot',
+    outputs: [{ path: 'close', type: 'number', label: 'Close' }],
+  }]);
+  const watch = {
+    id: 'w1',
+    type: 'watch',
+    data: { scriptKey: 'gold_spot', field: '', op: '' },
+  };
+  const options = collectGateFieldOptions({
+    node: watch,
+    graph: { nodes: [watch], edges: [] },
+    scripts,
+    scriptFields: { w1: [{ path: 'bid', type: 'number', example: 1 }] },
+  });
+  assert.deepEqual(options.map((item) => item.path).sort(), ['bid', 'close']);
+  assert.equal(options.find((item) => item.path === 'bid').fromTest, true);
+  const gate = { id: 'g1', type: 'gate', data: { field: '', op: '' } };
+  const scriptNode = { id: 's1', type: 'data_script', data: { scriptKey: 'gold_spot' } };
+  const fromUpstream = collectGateFieldOptions({
+    node: gate,
+    graph: { nodes: [scriptNode, gate], edges: [{ source: 's1', target: 'g1' }] },
+    scripts,
+    scriptFields: {},
+  });
+  assert.deepEqual(fromUpstream.map((item) => item.path), ['close']);
+  assert.deepEqual(collectGateFieldOptions({
+    node: gate, graph: { nodes: [gate], edges: [] }, scripts, scriptFields: {},
+  }), []);
 });

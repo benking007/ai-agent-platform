@@ -791,6 +791,22 @@ section.auto-notify-warning {
   text-align: left;
 }
 
+.auto-sentinel-fields {
+  margin: 0 0 12px;
+}
+
+.auto-sentinel-fields > strong {
+  display: block;
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.auto-sentinel-use-field {
+  padding: 4px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 @media (max-width: 767px) {
   .auto-create-condition-options {
     grid-template-columns: 1fr;

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from '../lib/i18n.js';
 import {
   fetchAutomationSignals,
+  flattenScriptFields,
   formatDurationMs,
   runWatchTest,
 } from '../lib/workflowScheduler.js';
@@ -11,12 +12,15 @@ export default function WorkflowSentinelPanel({
   taskId,
   api,
   compact = false,
+  onTestResult,
+  onUseField,
 }) {
   const { t } = useTranslation();
   const [signals, setSignals] = useState([]);
   const [signalsUnavailable, setSignalsUnavailable] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testState, setTestState] = useState({ unavailable: false, result: null, error: '' });
+  const [applyHint, setApplyHint] = useState(false);
 
   useEffect(() => {
     if (!taskId || typeof api?.signals !== 'function') {
@@ -38,8 +42,11 @@ export default function WorkflowSentinelPanel({
     setTesting(true);
     const next = await runWatchTest(taskId, (id) => api.testWatch(id));
     setTestState(next);
+    setApplyHint(false);
+    onTestResult?.(next.result);
     setTesting(false);
   };
+  const testFields = flattenScriptFields(testState.result?.scriptFields);
 
   return (
     <section className={`auto-sentinel-panel${compact ? ' is-compact' : ''}`} aria-label={t('automations.signalsTitle')}>
@@ -61,6 +68,43 @@ export default function WorkflowSentinelPanel({
           <strong>{testState.result.hit ? t('workflowNode.watchTestHit') : t('workflowNode.watchTestMiss')}</strong>
           {testState.result.reason && <span>{testState.result.reason}</span>}
           {testState.result.durationMs > 0 && <small>{formatDurationMs(testState.result.durationMs)}</small>}
+        </div>
+      )}
+      {testState.result && !testFields.length && (
+        <p className="auto-sentinel-hint">{t('workflowNode.watchTestNoFields')}</p>
+      )}
+      {testState.result && testFields.length > 0 && (
+        <div className="auto-sentinel-fields">
+          <strong>{t('workflowNode.watchTestFields')}</strong>
+          <table className="auto-sentinel-table">
+            <thead>
+              <tr>
+                <th>{t('workflowNode.watchTestFieldPath')}</th>
+                <th>{t('workflowNode.watchTestFieldType')}</th>
+                <th>{t('workflowNode.watchTestFieldExample')}</th>
+                {onUseField && <th>{t('common.actions')}</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {testFields.map((field) => (
+                <tr key={`${field.nodeId}-${field.path}`}>
+                  <td>{field.path}</td>
+                  <td>{field.type === 'unknown' ? '—' : field.type}</td>
+                  <td>{field.example === '' || field.example == null ? '—' : String(field.example)}</td>
+                  {onUseField && <td>
+                    <button
+                      type="button"
+                      className="btn-secondary auto-sentinel-use-field"
+                      onClick={() => setApplyHint(!onUseField(field))}
+                    >
+                      {t('workflowNode.watchTestUseField')}
+                    </button>
+                  </td>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {applyHint && <p className="auto-sentinel-hint">{t('workflowNode.watchTestUseFieldUnavailable')}</p>}
         </div>
       )}
       {!testState.result && !testState.unavailable && !testState.error && (

@@ -5,6 +5,8 @@ const defaults = () => ({
   onRun: undefined,
   onCancel: undefined,
   onPreviewArtifact: undefined,
+  scriptFields: {},
+  applyGateField: undefined,
 });
 
 let host = defaults();

@@ -183,6 +183,216 @@ export function scriptParamType(raw) {
   return 'string';
 }
 
+export function scriptOutputType(raw) {
+  const type = String(raw || '').trim().toLowerCase();
+  if (type === 'number' || type === 'int' || type === 'integer' || type === 'float' || type === 'double') return 'number';
+  if (type === 'string' || type === 'text') return 'string';
+  if (type === 'boolean' || type === 'bool') return 'bool';
+  return 'unknown';
+}
+
+export function normalizeScriptOutput(input) {
+  if (typeof input === 'string') {
+    const path = input.trim();
+    return path ? { path, type: 'unknown', label: path, unit: '', example: '' } : null;
+  }
+  if (!record(input)) return null;
+  const path = text(input.path ?? input.field ?? input.key ?? input.name).trim();
+  if (!path) return null;
+  return {
+    path,
+    type: scriptOutputType(input.type),
+    label: text(input.label ?? input.title).trim() || path,
+    unit: text(input.unit).trim(),
+    example: input.example == null ? '' : input.example,
+  };
+}
+
+export const GATE_OPS_BY_TYPE = Object.freeze({
+  number: Object.freeze(['gt', 'gte', 'lt', 'lte', 'eq', 'ne']),
+  string: Object.freeze(['eq', 'ne', 'contains']),
+  bool: Object.freeze(['truthy']),
+});
+
+export function gateOpsForFieldType(type) {
+  return GATE_OPS_BY_TYPE[scriptOutputType(type)] || GATE_OPS;
+}
+
+export function defaultGateOpForFieldType(type) {
+  const normalized = scriptOutputType(type);
+  if (normalized === 'number') return 'gt';
+  if (normalized === 'string') return 'contains';
+  if (normalized === 'bool') return 'truthy';
+  return 'eq';
+}
+
+export function resolveGateOps(type, currentOp) {
+  const allowed = [...gateOpsForFieldType(type)];
+  const op = text(currentOp).trim();
+  const stale = Boolean(op && !allowed.includes(op));
+  if (stale) allowed.push(op);
+  return { ops: allowed, stale };
+}
+
+function isEmptyGateValue(value) {
+  return value === undefined || value === null || value === '';
+}
+
+export function isGateValueTypeConflict(value, type) {
+  if (isEmptyGateValue(value)) return false;
+  const kind = scriptOutputType(type);
+  if (kind === 'number') {
+    if (typeof value === 'number') return !Number.isFinite(value);
+    if (typeof value === 'boolean') return true;
+    return !Number.isFinite(Number(String(value).trim()));
+  }
+  if (kind === 'bool') {
+    if (typeof value === 'boolean') return false;
+    const token = String(value).trim().toLowerCase();
+    return !['true', 'false', '1', '0', 'yes', 'no'].includes(token);
+  }
+  return false;
+}
+
+export function applyTestFieldToGateData(data, field) {
+  const current = record(data) ? { ...data } : {};
+  const nextField = normalizeScriptOutput(field) || { path: '', type: 'unknown', label: '', unit: '', example: '' };
+  current.field = nextField.path;
+  current.op = defaultGateOpForFieldType(nextField.type);
+  if (isGateValueTypeConflict(current.value, nextField.type)) {
+    if (current.op === 'truthy') delete current.value;
+    else current.value = '';
+  }
+  return current;
+}
+
+export function mergeGateFieldOptions({ outputs = [], testFields = [] } = {}) {
+  const byPath = new Map();
+  for (const item of Array.isArray(outputs) ? outputs : []) {
+    const normalized = normalizeScriptOutput(item);
+    if (!normalized) continue;
+    byPath.set(normalized.path, { ...normalized, fromTest: false });
+  }
+  for (const item of Array.isArray(testFields) ? testFields : []) {
+    const normalized = normalizeScriptOutput(item);
+    if (!normalized) continue;
+    const existing = byPath.get(normalized.path);
+    byPath.set(normalized.path, {
+      ...(existing || normalized),
+      type: existing && existing.type !== 'unknown' ? existing.type : normalized.type,
+      label: existing?.label || normalized.label,
+      unit: existing?.unit || normalized.unit,
+      example: existing && existing.example !== '' && existing.example != null ? existing.example : normalized.example,
+      fromTest: true,
+    });
+  }
+  return [...byPath.values()];
+}
+
+export function searchGateFieldOptions(options, query = '') {
+  const list = Array.isArray(options) ? options : [];
+  const terms = String(query ?? '').normalize('NFKC').toLowerCase().trim().split(/\s+/).filter(Boolean);
+  if (!terms.length) return list;
+  return list.filter((item) => {
+    const fields = [item?.path, item?.label, item?.type, item?.unit]
+      .filter((value) => value != null)
+      .map((value) => String(value).normalize('NFKC').toLowerCase());
+    return terms.every((term) => fields.some((field) => field.includes(term)));
+  });
+}
+
+export function fieldTypeOf(path, options) {
+  const target = text(path).trim();
+  if (!target) return 'unknown';
+  const hit = (Array.isArray(options) ? options : []).find((item) => item?.path === target);
+  return hit ? scriptOutputType(hit.type) : 'unknown';
+}
+
+export function normalizeScriptFieldsMap(input) {
+  if (!record(input)) return {};
+  const out = {};
+  for (const [nodeId, fields] of Object.entries(input)) {
+    if (!nodeId || ['__proto__', 'constructor', 'prototype'].includes(nodeId)) continue;
+    const list = (Array.isArray(fields) ? fields : []).map(normalizeScriptOutput).filter(Boolean);
+    if (list.length) out[nodeId] = list;
+  }
+  return out;
+}
+
+export function flattenScriptFields(scriptFields) {
+  const map = record(scriptFields) && !Array.isArray(scriptFields)
+    ? normalizeScriptFieldsMap(scriptFields)
+    : {};
+  const rows = [];
+  const seen = new Set();
+  for (const [nodeId, fields] of Object.entries(map)) {
+    for (const field of fields) {
+      if (!field.path || seen.has(field.path)) continue;
+      seen.add(field.path);
+      rows.push({ ...field, nodeId });
+    }
+  }
+  return rows;
+}
+
+export function upstreamScriptNodes(graph, nodeId) {
+  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+  const edges = Array.isArray(graph?.edges) ? graph.edges : [];
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const incoming = new Map(nodes.map((node) => [node.id, []]));
+  for (const edge of edges) {
+    if (!incoming.has(edge.target)) incoming.set(edge.target, []);
+    incoming.get(edge.target).push(edge.source);
+  }
+  const seen = new Set();
+  const queue = [...(incoming.get(nodeId) || [])];
+  const found = [];
+  while (queue.length) {
+    const id = queue.shift();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const node = byId.get(id);
+    if (!node) continue;
+    if (node.type === 'data_script' || node.type === 'watch') found.push(node);
+    queue.push(...(incoming.get(id) || []));
+  }
+  return found;
+}
+
+export function scriptOutputsForNode(node, graph, scripts) {
+  const list = Array.isArray(scripts) ? scripts : [];
+  const byKey = new Map(list.map((script) => [script.key, script]));
+  const keys = [];
+  if (node?.type === 'watch' || node?.type === 'data_script') {
+    const key = text(node.data?.scriptKey).trim();
+    if (key) keys.push(key);
+  }
+  if (node?.type === 'gate') {
+    for (const upstream of upstreamScriptNodes(graph, node.id)) {
+      const key = text(upstream.data?.scriptKey).trim();
+      if (key) keys.push(key);
+    }
+  }
+  const outputs = [];
+  const seen = new Set();
+  for (const key of keys) {
+    for (const item of byKey.get(key)?.outputs || []) {
+      const output = normalizeScriptOutput(item);
+      if (!output || seen.has(output.path)) continue;
+      seen.add(output.path);
+      outputs.push(output);
+    }
+  }
+  return outputs;
+}
+
+export function collectGateFieldOptions({ node, graph, scripts, scriptFields } = {}) {
+  return mergeGateFieldOptions({
+    outputs: scriptOutputsForNode(node, graph, scripts),
+    testFields: flattenScriptFields(scriptFields),
+  });
+}
+
 export function normalizeScriptEntry(input) {
   const d = record(input) ? input : {};
   const key = text(d.key ?? d.scriptKey ?? d.script_key ?? d.id).trim();
@@ -207,6 +417,8 @@ export function normalizeScriptEntry(input) {
   const keywords = [key, labelZh, labelEn, text(d.note)]
     .concat(Array.isArray(d.keywords) ? d.keywords : [])
     .filter((item) => typeof item === 'string' && item.trim());
+  const outputsRaw = Array.isArray(d.outputs) ? d.outputs : [];
+  const outputs = outputsRaw.map(normalizeScriptOutput).filter(Boolean);
   return {
     key,
     labelZh,
@@ -214,6 +426,8 @@ export function normalizeScriptEntry(input) {
     label: labelZh,
     keywords,
     params,
+    outputs,
+    metadataMissing: d.metadataMissing === true || d.metadata_missing === true,
     timeoutSec: optionalPositiveInt(d.timeoutSec ?? d.timeout_sec),
     note: text(d.note ?? d.description),
   };
@@ -425,6 +639,7 @@ export function normalizeWatchTestResult(input) {
     message: firstText(d.hit_message, d.hitMessage, d.message),
     field: firstText(d.field),
     value: d.value == null ? '' : String(d.value),
+    scriptFields: normalizeScriptFieldsMap(d.scriptFields ?? d.script_fields ?? root.scriptFields ?? root.script_fields),
   };
 }
 

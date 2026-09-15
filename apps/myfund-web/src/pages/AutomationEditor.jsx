@@ -23,7 +23,7 @@ import { fromSchedule } from '../lib/automationUtils.js';
 import { normalizeNotifyChannel } from '../lib/channelUtils.js';
 import { useTranslation } from '../lib/i18n.js';
 import { resolveUserTimezone } from '../lib/time.js';
-import { bindWorkflowCanvasHost } from '../lib/workflowCanvasHost.js';
+import { bindWorkflowCanvasHost, readWorkflowCanvasHost } from '../lib/workflowCanvasHost.js';
 import {
   CANVAS_RUN_POLL_MS,
   cancelErrorKey,
@@ -193,6 +193,7 @@ export default function AutomationEditor() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [runAfterSave, setRunAfterSave] = useState(false);
   const snapshotRef = useRef('');
+  const [scriptFields, setScriptFields] = useState({});
 
   const timezone = resolveUserTimezone(readCachedUser());
 
@@ -511,6 +512,7 @@ export default function AutomationEditor() {
     onRun: requestRun,
     onCancel: requestCancel,
     onPreviewArtifact: () => setPreviewOpen(true),
+    scriptFields,
   });
 
   return (
@@ -602,7 +604,9 @@ export default function AutomationEditor() {
         {!loadingTask && !loadError && editorMode === EDITOR_MODE_WORKFLOW && (
           <section className="auto-editor-workflow">
             <WorkflowDesigner value={graph} onChange={setGraph} />
-            {isEdit && id && <WorkflowSentinelPanel taskId={id} api={automationsApi} compact />}
+            {isEdit && id && <WorkflowSentinelPanel taskId={id} api={automationsApi} compact
+              onTestResult={(result) => setScriptFields(result?.scriptFields || {})}
+              onUseField={(field) => readWorkflowCanvasHost().applyGateField?.(field)} />}
           </section>
         )}
 

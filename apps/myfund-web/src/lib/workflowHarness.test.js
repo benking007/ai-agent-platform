@@ -292,3 +292,109 @@ test('notify inspector explains auto-generated summary semantics', () => {
   const tree = render({ node: { ...workflow.createNode('notify'), data: { channel: 'feishu' } } });
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.notifyContentHint')));
 });
+
+test('gate field picker lists script outputs and keeps a stale operator', () => {
+  const scripts = [{
+    key: 'gold_spot', labelZh: '现货金', labelEn: 'Spot gold',
+    params: [],
+    outputs: [{ path: 'close', type: 'number', label: '收盘价', unit: 'USD', example: 10 }],
+    metadataMissing: false,
+  }];
+  const node = {
+    ...workflow.createNode('watch'),
+    data: { ...workflow.createNode('watch').data, scriptKey: 'gold_spot', field: 'close', op: 'contains', value: 'x' },
+  };
+  const render = component('WorkflowNodeInspector');
+  const props = { node, scripts, scriptFields: {} };
+  let tree = render(props);
+  const fieldInput = labelOf(tree, 'workflowNode.fieldGateField');
+  assert.equal(fieldInput.props.role, 'combobox');
+  fieldInput.props.onFocus?.();
+  tree = render(props);
+  assert.ok(elements(tree).some((element) => element.props?.children === '收盘价'));
+  const opSelect = labelOf(tree, 'workflowNode.fieldGateOp');
+  const opValues = React.Children.toArray(opSelect.props.children).map((child) => child.props?.value);
+  assert.ok(opValues.includes('gt'));
+  assert.ok(opValues.includes('contains'));
+  assert.equal(opSelect.props['aria-invalid'], true);
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateOpStale')));
+});
+
+test('script picker marks metadataMissing without dropping the option', () => {
+  const scripts = [{
+    key: 'legacy', labelZh: '旧脚本', labelEn: 'Legacy',
+    params: [], outputs: [], metadataMissing: true, note: 'gold',
+  }];
+  const tree = component('WorkflowNodeInspector')({
+    node: { ...workflow.createNode('data_script'), data: { ...workflow.createNode('data_script').data } },
+    scripts,
+  });
+  assert.match(byType(tree, 'KeywordPicker').props.secondary(scripts[0]), /未提供参数\/字段说明/);
+});
+
+test('inspector merges this-run scriptFields into the field picker', () => {
+  const scripts = [{
+    key: 'gold_spot', labelZh: '现货金', labelEn: 'Spot gold',
+    params: [], outputs: [{ path: 'close', type: 'number', label: '收盘价' }],
+  }];
+  const render = component('WorkflowNodeInspector');
+  const node = {
+    ...workflow.createNode('watch'),
+    data: { ...workflow.createNode('watch').data, scriptKey: 'gold_spot' },
+  };
+  const props = {
+    node,
+    scripts,
+    scriptFields: { [node.id]: [{ path: 'bid', type: 'number', example: 1 }] },
+  };
+  let tree = render(props);
+  labelOf(tree, 'workflowNode.fieldGateField').props.onFocus?.();
+  tree = render(props);
+  assert.ok(elements(tree).some((element) => element.props?.children === '收盘价'));
+  assert.ok(elements(tree).some((element) => String(element.props?.children || '').includes(translate('workflowNode.gateFieldFromTest'))));
+});
+
+test('watch node without outputs falls back to a plain field input', () => {
+  const tree = component('WorkflowNodeInspector')({
+    node: { ...workflow.createNode('watch'), data: { ...workflow.createNode('watch').data, scriptKey: 'empty' } },
+    scripts: [{ key: 'empty', labelZh: '空', labelEn: 'Empty', params: [], outputs: [] }],
+  });
+  assert.equal(labelOf(tree, 'workflowNode.fieldGateField').props.role, undefined);
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateFieldNoOptions')));
+});
+
+test('sentinel panel lists this-run fields and apply writes the selected gate', async () => {
+  let graph = workflow.deserializeGraph({ nodes: [workflow.createNode('gate')] });
+  const designerRender = component('WorkflowDesigner');
+  const designerProps = () => ({ value: graph, onChange: (next) => { graph = next; } });
+  let designer = designerRender(designerProps());
+  byType(designer, 'ReactFlow').props.onNodeClick(null, graph.nodes[0]);
+  designer = designerRender(designerProps());
+  assert.equal(typeof workflowCanvasHost.readWorkflowCanvasHost().applyGateField, 'function');
+
+  const render = component('WorkflowSentinelPanel');
+  const props = {
+    taskId: 't1',
+    api: {
+      signals: async () => [],
+      testWatch: async () => ({
+        hit: true,
+        reason: 'ok',
+        scriptFields: { w1: [{ path: 'last', type: 'number', example: 9 }] },
+      }),
+    },
+    onUseField: (field) => workflowCanvasHost.readWorkflowCanvasHost().applyGateField?.(field),
+  };
+  let tree = render(props);
+  const testButton = find(tree, (element) => element.type === 'button'
+    && element.props.children === translate('automations.watchTest'));
+  await testButton.props.onClick();
+  tree = render(props);
+  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.watchTestFields')));
+  const useButton = find(tree, (element) => element.type === 'button'
+    && element.props.children === translate('workflowNode.watchTestUseField'));
+  useButton.props.onClick();
+  assert.equal(graph.nodes[0].data.field, 'last');
+  assert.equal(graph.nodes[0].data.op, 'gt');
+});
+

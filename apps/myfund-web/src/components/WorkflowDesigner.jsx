@@ -3,7 +3,7 @@ import { Background, Controls, Handle, Position, ReactFlow } from '@xyflow/react
 import { useTranslation } from '../lib/i18n.js';
 import { readWorkflowCanvasHost } from '../lib/workflowCanvasHost.js';
 import { canAddNode, canConnect, createNode, deserializeGraph, nodeLabelKey, nodePorts, nodeSummary, NODE_HEIGHT, NODE_TYPES, NODE_WIDTH, validateGraph, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
-import { isSentinelNodeType } from '../lib/workflowScheduler.js';
+import { applyTestFieldToGateData, isSentinelNodeType } from '../lib/workflowScheduler.js';
 import { nodeReadiness, readinessSummary } from '../lib/workflowReadiness.js';
 import WorkflowPalette, { NODE_ICONS } from './WorkflowPalette.jsx';
 import WorkflowNodeInspector from './WorkflowNodeInspector.jsx';
@@ -127,6 +127,12 @@ export function WorkflowDesigner({ value, onChange }) {
     onDelete: (id) => remove([id]),
     onDuplicate: duplicateNode,
   };
+  host.applyGateField = (field) => {
+    const target = editing || selected;
+    if (!target || (target.type !== 'gate' && target.type !== 'watch')) return false;
+    patchNode({ ...target, data: applyTestFieldToGateData(target.data, field) });
+    return true;
+  };
   const issues = [...validation.errors, ...validation.warnings];
   const runLabel = host.running ? t('workflowRun.stop') : t('workflowRun.run');
   return <div className="workflow-designer">
@@ -208,7 +214,8 @@ export function WorkflowDesigner({ value, onChange }) {
       <WorkflowPalette graph={graph} onAdd={addNode} />
       <WorkflowNodeInspector node={selected} onChange={inspector.onChange}
         canDuplicate={inspector.canDuplicate}
-        onDelete={inspector.onDelete} onDuplicate={inspector.onDuplicate} />
+        onDelete={inspector.onDelete} onDuplicate={inspector.onDuplicate}
+        graph={graph} scriptFields={host.scriptFields} />
     </aside>
     {editing && <div className="workflow-node-edit-overlay" role="presentation" onClick={() => setEditingId(null)}>
       <div className="workflow-node-edit-modal" role="dialog" aria-label={t('workflowRun.editNode')}
@@ -216,7 +223,8 @@ export function WorkflowDesigner({ value, onChange }) {
         <WorkflowNodeInspector node={editing} onChange={inspector.onChange}
           canDuplicate={canAddNode(graph, editing.type)}
           onDelete={(id) => { inspector.onDelete(id); setEditingId(null); }}
-          onDuplicate={inspector.onDuplicate} />
+          onDuplicate={inspector.onDuplicate}
+          graph={graph} scriptFields={host.scriptFields} />
       </div>
     </div>}
   </div>;
