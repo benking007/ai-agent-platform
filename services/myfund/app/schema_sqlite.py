@@ -959,3 +959,7 @@ CREATE TABLE IF NOT EXISTS gold_close_cache (
 from .workflow_signal_schema import signal_ddl
 
 SCHEMA += signal_ddl(False)
+
+from .script_field_schema import script_field_ddl
+
+SCHEMA += script_field_ddl(False)

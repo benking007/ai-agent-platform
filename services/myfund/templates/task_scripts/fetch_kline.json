@@ -1,0 +1,60 @@
+{
+  "description": "查询单标的日K线；kline 为记录数组，不展开数组下标。",
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "symbol": {
+        "type": "string",
+        "default": "000426.SZ",
+        "description": "证券代码，如 600519.SH"
+      },
+      "market": {
+        "type": "string",
+        "default": "A",
+        "enum": [
+          "A",
+          "HK",
+          "US"
+        ],
+        "description": "市场"
+      },
+      "days": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 60,
+        "description": "最近交易日数量"
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "path": "symbol",
+      "type": "string",
+      "label": "证券代码",
+      "unit": "",
+      "example": ""
+    },
+    {
+      "path": "market",
+      "type": "string",
+      "label": "市场",
+      "unit": "",
+      "example": ""
+    },
+    {
+      "path": "kline",
+      "type": "object",
+      "label": "日K线记录",
+      "unit": "",
+      "example": ""
+    },
+    {
+      "path": "count",
+      "type": "number",
+      "label": "记录数",
+      "unit": "条",
+      "example": ""
+    }
+  ]
+}

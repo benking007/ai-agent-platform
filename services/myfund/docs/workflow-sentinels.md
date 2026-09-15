@@ -19,9 +19,21 @@
 
 环境复用 `_script_base_env` 白名单；FIN_DATA_BASE_URL / MYFUND_FIN_DATA_BASE 在已有白名单内并经回归验证。固定 PYTHONPATH 包含服务根与 app，保证 `import tasksdk`；强制 MYFUND_DISABLE_DOTENV=1，脚本参数不能覆盖环境或导入路径。
 
-可选元数据：库脚本相邻 `metadata.json`，模板脚本同名 `.json`：`{description, paramsSchema}`。缺省 schema 是 object，说明标明未提供参数说明。现有旧协议模板需自行适配 --params，否则按脚本协议失败降级。
+可选元数据：库脚本相邻 `metadata.json`，模板脚本同名 `.json`：`{description, paramsSchema, outputs}`。缺省 schema 是 object，说明标明未提供参数说明。共用 `_common.add_common_args` 的模板以及 `fetch_quote` 同时接受 `--param` 和 `--params`，`--date` 可省略；原有任务包调用方式保持兼容。
 
 提供 `market_quote` 模板及参数 schema；[可直接用于 POST /api/automations 的样例](examples/watch-workflow.json) 使用它。`last>0` 仅作链路冒烟条件，可替换为业务阈值。
+
+### 输出声明与字段发现
+
+`market_quote`、`fetch_quote`、`fetch_kline`、`fetch_moneyflow`、`fetch_news` 均提供 `paramsSchema` 和 `outputs`。输出声明格式为 `{path,type,label,unit,example}`，相对脚本成功结果的 `data`，例如 `last`，不含 `data.` 前缀。
+
+哨兵段每个成功执行的 data_script/watch 直接从本次结果发现字段，不额外运行脚本。支持顶层与一层嵌套字典（`quote` 和 `quote.last`）；数组整体、字典和 null 归为 object，布尔值优先识别为 bool，其余为 number/string。样例为字符串，最多 200 字符；数组下标和更深层字段不展开，含点号或空白的字典键不作为可选路径。
+
+发现结果 upsert 至 `script_field_cache`，主键 `(script_key, path)`，更新 `type/sample/updated_at`，保留历史发现但本次未出现的路径。路径最长 128 字符；既有 65–128 字符 scriptKey 仍可执行并返回本次字段，但不写入限定为 64 字符的缓存，避免截断键发生碰撞。MySQL 使用大小写敏感排序规则。缓存读写异常记日志，不改变脚本结果和闸门判定。
+
+脚本库 `outputs` 先保留声明顺序和声明内容，再按路径排序追加未声明的发现字段；同一路径只保留首项。`metadataMissing` 仅根据原始元数据是否同时缺少有效的 paramsSchema 和 outputs 判断，缓存不改变该标记。试跑的 `scriptFields` 只取本次成功执行节点的真实字段，不合并声明或历史缓存；失败、跳过、被 watch_ids 过滤的节点不出现，成功但没有可发现字段的节点返回空数组。
+
+[真实接口返回样例](examples/script-field-discovery.json) 来自本地测试库及 `market_quote` 实际行情调用。scriptLibrary 节选该脚本一个条目，watchTest 保留完整响应。声明样例采自 2026-09-15 14:30:04，试跑采自 14:36:16，因此 last 分别为 1273.2 和 1271.9；这也体现了声明优先与试跑实时样例的区别。
 
 ## SDK（同一口径）
 
@@ -45,13 +57,15 @@ signal_state 主键 `(task_id,node_id,signal_key)`；signal_key 是 scriptKey/pa
 
 动作资格在派发前持久化。通知或 run 派发失败记录在 signal_history.result，冷却仍保留；进程在抢占后、派发前崩溃，也需等冷却结束再命中。这是防重复优先的行为，不承诺跨进程崩溃后恰好一次派发。
 
-- GET `/api/automations/script-library` → `{scripts:[{scriptKey,description,paramsSchema,source}]}`，需登录。
+- GET `/api/automations/script-library` → `{scripts:[{scriptKey,description,paramsSchema,source,outputs,metadataMissing}]}`，需登录。
 - GET `/api/automations/{task_id}/signals?limit=50&offset=0` → `{signals,total,limit,offset,states}`，仅任务所有者；limit 1–200。
-- POST `/api/automations/{task_id}/watch/test` → `{hit,results,materials}`，仅任务所有者；执行完整哨兵段，不建 run、不写信号状态/历史、不成稿、不通知。
+- POST `/api/automations/{task_id}/watch/test` → `{hit,results,materials,scriptFields}`，仅任务所有者；执行完整哨兵段并更新字段发现缓存，不建 run、不写信号状态/历史、不成稿、不通知。
 - notify_only 直接使用 send_notification 与可达 notify 节点渠道；无该节点时使用任务默认渠道。通知 idempotency_key 包含命中历史 ID，不调用 LLM 摘要。
 
 ## 数据库上线与验证
 
 MYSQL_SCHEMA / SQLite SCHEMA 已增加 signal_state、signal_history 和 automation_run.sentinel_results；init_db 接入幂等迁移，包括旧 automation_run.status CHECK 增补 no_hit。MariaDB 列内联 CHECK 使用 MODIFY COLUMN；MySQL 使用替换具名 CHECK。服务启动迁移需对应 DDL 权限，由父代理统一部署；本次只在 myfund_test_local 执行，未重启服务。
+
+`script_field_schema.py` 按相同模式向两份 SCHEMA 追加 `CREATE TABLE IF NOT EXISTS script_field_cache`；MySQL 同时登记 MYSQL_TABLES，使现有库缺表时经 init_db 自动补建。两库均验证补建后重复 init_db 保留缓存，SQLite 验证使用临时文件，不访问业务库。
 
 定向测试命令见交付消息。SDK 因子验证使用 mock HTTP 与现有真实形状的因子 payload；没有修改或验证 fin-data 生产服务。真实脚本子进程、超时、固定 SDK 路径、白名单环境与本地 MariaDB 冷却并发均有测试。

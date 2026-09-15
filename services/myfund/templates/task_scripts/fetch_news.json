@@ -1,0 +1,43 @@
+{
+  "description": "查询东方财富7×24财经资讯。",
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "page_size": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 20,
+        "description": "资讯条数，优先于 limit"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "资讯条数（兼容参数）"
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "path": "count",
+      "type": "number",
+      "label": "资讯条数",
+      "unit": "条",
+      "example": ""
+    },
+    {
+      "path": "records",
+      "type": "object",
+      "label": "资讯记录",
+      "unit": "",
+      "example": ""
+    },
+    {
+      "path": "source",
+      "type": "string",
+      "label": "数据来源",
+      "unit": "",
+      "example": ""
+    }
+  ]
+}

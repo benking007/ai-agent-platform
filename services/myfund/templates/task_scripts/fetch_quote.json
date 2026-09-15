@@ -1,0 +1,89 @@
+{
+  "description": "查询单标的实时行情；pct 为 change_percent 的兼容别名。",
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "symbol": {
+        "type": "string",
+        "default": "000426.SZ",
+        "description": "证券代码，如 600519.SH"
+      },
+      "market": {
+        "type": "string",
+        "default": "A",
+        "enum": [
+          "A",
+          "HK",
+          "US"
+        ],
+        "description": "市场"
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "path": "symbol",
+      "type": "string",
+      "label": "证券代码",
+      "unit": "",
+      "example": "sh600519"
+    },
+    {
+      "path": "name",
+      "type": "string",
+      "label": "证券名称",
+      "unit": "",
+      "example": "贵州茅台"
+    },
+    {
+      "path": "last",
+      "type": "number",
+      "label": "最新价",
+      "unit": "报价币种（A股：元）",
+      "example": "1273.2"
+    },
+    {
+      "path": "prev_close",
+      "type": "number",
+      "label": "昨收价",
+      "unit": "报价币种（A股：元）",
+      "example": "1277.96"
+    },
+    {
+      "path": "change",
+      "type": "number",
+      "label": "涨跌额",
+      "unit": "报价币种（A股：元）",
+      "example": "-4.76"
+    },
+    {
+      "path": "change_percent",
+      "type": "number",
+      "label": "涨跌幅",
+      "unit": "%",
+      "example": "-0.37"
+    },
+    {
+      "path": "time",
+      "type": "string",
+      "label": "行情时间",
+      "unit": "",
+      "example": "2026-09-15T14:30:04+08:00"
+    },
+    {
+      "path": "source",
+      "type": "string",
+      "label": "数据来源",
+      "unit": "",
+      "example": "qt.gtimg.cn"
+    },
+    {
+      "path": "pct",
+      "type": "number",
+      "label": "涨跌幅（兼容字段）",
+      "unit": "%",
+      "example": "-0.37"
+    }
+  ]
+}

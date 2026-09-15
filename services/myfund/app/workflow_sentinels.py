@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config
+from .script_fields import cache_fields, cached_fields, discover_fields, merge_outputs
 
 SENTINEL_TYPES = frozenset({"data_script", "gate", "watch"})
 OPS = frozenset({"eq", "ne", "gt", "gte", "lt", "lte", "contains", "truthy"})
@@ -170,6 +171,7 @@ def resolve_library_script(script_key: str) -> Path:
 
 def script_library() -> list[dict]:
     root = config.SERVICE_DIR
+    discovered = cached_fields()
     keys = {p.parent.name for p in (root / "data/scripts").glob("*/main.py")}
     keys.update(p.stem for p in (root / "templates/task_scripts").glob("*.py"))
     items = []
@@ -191,6 +193,11 @@ def script_library() -> list[dict]:
                     or f"脚本库引用：{key}（未提供参数说明）",
                     "paramsSchema": metadata.get("paramsSchema", {"type": "object"}),
                     "source": "library" if path.name == "main.py" else "template",
+                    "outputs": merge_outputs(
+                        metadata.get("outputs"), discovered.get(key, [])
+                    ),
+                    "metadataMissing": not metadata.get("paramsSchema")
+                    and not metadata.get("outputs"),
                 }
             )
         except (OSError, ValueError, TypeError, AttributeError):
@@ -266,10 +273,11 @@ def evaluate_sentinels(
 ) -> dict:
     graph = workflow_graph(definition)
     if graph is None:
-        return {"hit": True, "results": [], "materials": None}
+        return {"hit": True, "results": [], "materials": None, "scriptFields": {}}
     cancel = cancel_event or threading.Event()
     deadline = deadline or time.monotonic() + 180
     outputs, results, materials = {}, [], []
+    script_fields = {}
     proceed = True
     for node in ordered_nodes(graph):
         kind, key = node["type"], node["id"]
@@ -302,6 +310,9 @@ def evaluate_sentinels(
             result = execute_script(node, task_id, cancel, deadline)
             outputs[key] = result
             ok = result.get("ok") is True
+            if ok:
+                script_fields[key] = discover_fields(result.get("data"))
+                cache_fields(node["data"]["scriptKey"], script_fields[key])
             hit, reason = (
                 None,
                 "材料已取得"
@@ -331,6 +342,7 @@ def evaluate_sentinels(
         "hit": proceed,
         "results": results,
         "materials": "\n".join(materials) or None,
+        "scriptFields": script_fields,
     }
 
 

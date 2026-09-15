@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """拉取行情：调用 tasksdk.quote，stdout 仅一行 JSON。日志写 stderr。"""
+
 from __future__ import annotations
 
 import argparse
@@ -124,9 +124,9 @@ def _params(cli_params=None) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description="fetch quote via tasksdk")
     parser.add_argument("--task-id", required=True)
-    parser.add_argument("--date", required=True)
+    parser.add_argument("--date", default="")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--param", action="append", default=[])
+    parser.add_argument("--param", "--params", action="append", default=[])
     args = parser.parse_args()
     params = _params(args.param)
     symbol = str(params.get("symbol") or "000426.SZ")
@@ -145,7 +145,7 @@ def main() -> int:
             data["pct"] = data.get("change_percent")
         _emit(True, data=data)
         return 0
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - single-line script protocol
         _emit(False, error=str(exc))
         return 1
 

@@ -1,0 +1,152 @@
+{
+  "capturedAt": "2026-09-15T06:36:18.078027+00:00",
+  "database": "myfund_test_local",
+  "symbol": "600519.SH",
+  "scriptLibrary": {
+    "scripts": [
+      {
+        "scriptKey": "market_quote",
+        "description": "查询单标的实时行情，返回 last/change_percent 等 tasksdk.quote 字段。供 data_script/watch 共用。",
+        "paramsSchema": {
+          "type": "object",
+          "required": [
+            "symbol"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "如 600519.SH"
+            },
+            "market": {
+              "type": "string",
+              "default": "A",
+              "enum": [
+                "A",
+                "HK",
+                "US"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "source": "template",
+        "outputs": [
+          {
+            "path": "symbol",
+            "type": "string",
+            "label": "证券代码",
+            "unit": "",
+            "example": "sh600519"
+          },
+          {
+            "path": "name",
+            "type": "string",
+            "label": "证券名称",
+            "unit": "",
+            "example": "贵州茅台"
+          },
+          {
+            "path": "last",
+            "type": "number",
+            "label": "最新价",
+            "unit": "报价币种（A股：元）",
+            "example": "1273.2"
+          },
+          {
+            "path": "prev_close",
+            "type": "number",
+            "label": "昨收价",
+            "unit": "报价币种（A股：元）",
+            "example": "1277.96"
+          },
+          {
+            "path": "change",
+            "type": "number",
+            "label": "涨跌额",
+            "unit": "报价币种（A股：元）",
+            "example": "-4.76"
+          },
+          {
+            "path": "change_percent",
+            "type": "number",
+            "label": "涨跌幅",
+            "unit": "%",
+            "example": "-0.37"
+          },
+          {
+            "path": "time",
+            "type": "string",
+            "label": "行情时间",
+            "unit": "",
+            "example": "2026-09-15T14:30:04+08:00"
+          },
+          {
+            "path": "source",
+            "type": "string",
+            "label": "数据来源",
+            "unit": "",
+            "example": "qt.gtimg.cn"
+          }
+        ],
+        "metadataMissing": false
+      }
+    ]
+  },
+  "watchTest": {
+    "hit": true,
+    "results": [
+      {
+        "nodeId": "quote_watch",
+        "ok": true,
+        "hit": true,
+        "reason": "last gt 0：命中（读数 1271.9）",
+        "durationMs": 490.472
+      }
+    ],
+    "materials": "quote_watch：{\"symbol\": \"sh600519\", \"name\": \"贵州茅台\", \"last\": 1271.9, \"prev_close\": 1277.96, \"change\": -6.06, \"change_percent\": -0.47, \"time\": \"2026-09-15T14:36:16+08:00\", \"source\": \"qt.gtimg.cn\"}",
+    "scriptFields": {
+      "quote_watch": [
+        {
+          "path": "symbol",
+          "type": "string",
+          "example": "sh600519"
+        },
+        {
+          "path": "name",
+          "type": "string",
+          "example": "贵州茅台"
+        },
+        {
+          "path": "last",
+          "type": "number",
+          "example": "1271.9"
+        },
+        {
+          "path": "prev_close",
+          "type": "number",
+          "example": "1277.96"
+        },
+        {
+          "path": "change",
+          "type": "number",
+          "example": "-6.06"
+        },
+        {
+          "path": "change_percent",
+          "type": "number",
+          "example": "-0.47"
+        },
+        {
+          "path": "time",
+          "type": "string",
+          "example": "2026-09-15T14:36:16+08:00"
+        },
+        {
+          "path": "source",
+          "type": "string",
+          "example": "qt.gtimg.cn"
+        }
+      ]
+    }
+  }
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """任务脚本共用：stdout 单行 JSON、参数合并、tasksdk 加载。"""
+
 from __future__ import annotations
 
 import argparse
@@ -93,9 +93,9 @@ def load_snapshot() -> dict:
 
 def add_common_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument("--task-id", required=True)
-    parser.add_argument("--date", required=True)
+    parser.add_argument("--date", default="")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--param", action="append", default=[])
+    parser.add_argument("--param", "--params", action="append", default=[])
     return parser
 
 

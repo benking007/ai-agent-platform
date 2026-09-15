@@ -941,3 +941,8 @@ from .workflow_signal_schema import signal_ddl
 
 MYSQL_SCHEMA += signal_ddl(True)
 MYSQL_TABLES.extend(["signal_state", "signal_history"])
+
+from .script_field_schema import script_field_ddl
+
+MYSQL_SCHEMA += script_field_ddl(True)
+MYSQL_TABLES.append("script_field_cache")

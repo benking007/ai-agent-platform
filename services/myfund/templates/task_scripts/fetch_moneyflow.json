@@ -1,0 +1,52 @@
+{
+  "description": "查询A股日级资金流；records 为记录数组，金额单位见 unit。",
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "symbol": {
+        "type": "string",
+        "default": "000426.SZ",
+        "description": "证券代码，如 600519.SH"
+      },
+      "market": {
+        "type": "string",
+        "default": "A",
+        "enum": [
+          "A"
+        ],
+        "description": "仅支持A股资金流"
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "path": "symbol",
+      "type": "string",
+      "label": "证券代码",
+      "unit": "",
+      "example": ""
+    },
+    {
+      "path": "unit",
+      "type": "string",
+      "label": "金额单位",
+      "unit": "",
+      "example": ""
+    },
+    {
+      "path": "records",
+      "type": "object",
+      "label": "资金流记录",
+      "unit": "",
+      "example": ""
+    },
+    {
+      "path": "source",
+      "type": "string",
+      "label": "数据来源",
+      "unit": "",
+      "example": ""
+    }
+  ]
+}
