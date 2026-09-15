@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """拉取资讯：tasksdk.news，stdout 仅一行 JSON。"""
+
 from __future__ import annotations
 
 import argparse
 import sys
 
-from _common import add_common_args, emit, load_params, load_tasksdk
+from _common import add_common_args, emit, load_params, load_tasksdk, normalize_security
 
 
 def main() -> int:
@@ -21,6 +21,11 @@ def main() -> int:
     )
     sdk = load_tasksdk()
     try:
+        if params.get("symbol") is not None:
+            # The news feed is global; security context does not filter it.
+            params["symbol"], params["market"] = normalize_security(
+                params["symbol"], params.get("market")
+            )
         fn = getattr(sdk, "news", None)
         if fn is None:
             raise RuntimeError("tasksdk.news 不可用")
@@ -29,7 +34,7 @@ def main() -> int:
             data = {"records": data}
         emit(True, data=data)
         return 0
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - single-line script error protocol
         emit(False, error=str(exc))
         return 1
 

@@ -9,17 +9,18 @@
       "symbol": {
         "type": "string",
         "default": "000426.SZ",
-        "description": "证券代码，如 600519.SH"
+        "description": "证券代码，如 600519.SH",
+        "format": "security"
       },
       "market": {
         "type": "string",
-        "default": "A",
         "enum": [
           "A",
           "HK",
           "US"
         ],
-        "description": "市场"
+        "description": "市场",
+        "autoFrom": "symbol"
       },
       "days": {
         "type": "integer",

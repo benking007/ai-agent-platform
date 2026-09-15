@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """fin-data 代理：金融 API 由 fin-data 端点直接提供，本服务仅做透传 / 组合。
 
 基址取环境变量 FIN_DATA_BASE_URL（默认 http://127.0.0.1:8000），普通透传 httpx 超时 5s。
@@ -14,6 +13,7 @@ stock dossier 走三层可用性策略（上游聚合端点内部子查询慢，
 3) 每个原子请求独立 8s 超时、独立容错，任一失败只缺字段不整体失败；
    回退组装并发执行，总预算 30s，超预算返回已取得的字段。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from . import config
 from .auth import get_current_user
 from .http_pool import LoopBoundPool
+from .security_master import search_security_master
 
 _INTRADAY_PERIODS = {"1", "5", "15", "30", "60"}
 
@@ -313,7 +314,7 @@ def _prefixed_message(error_class: str, body: str) -> str:
     text = (body or "").strip()
     if not text:
         return prefix
-    if text.startswith(f"{prefix}：") or text.startswith(f"{prefix}:"):
+    if text.startswith((f"{prefix}：", f"{prefix}:")):
         return text
     return f"{prefix}：{text}"
 
@@ -444,9 +445,7 @@ def _upstream_error_body(status_code: int, data: object, text: str) -> dict[str,
         if "detail" in data:
             raw_detail = data["detail"]
             if not isinstance(raw_detail, Mapping) and (
-                data.get("error_code")
-                or data.get("error")
-                or data.get("code")
+                data.get("error_code") or data.get("error") or data.get("code")
             ):
                 raw_detail = data
         elif (
@@ -591,10 +590,13 @@ def _map_etf_items(data) -> list[dict]:
         out.append(
             {
                 "symbol": symbol,
-                "name": row.get("csname") or row.get("extname") or row.get("name") or "",
+                "name": row.get("csname")
+                or row.get("extname")
+                or row.get("name")
+                or "",
                 "ts_code": ts_code,
                 "market": exchange or "CN",
-                "type": "fund",
+                "type": "etf",
             }
         )
     return out
@@ -644,12 +646,22 @@ async def search_symbols(
     q: str = Query(..., min_length=1, max_length=64),
     limit: int = Query(10, ge=1, le=50),
 ):
-    """代理 fin-data 代码/名称反查：A 股 stock/basic + 场内 etf/basic + 港股 hk/basic。"""
+    """本地代码/名称模糊搜索；主数据未就绪时保留上游精确查询。"""
     raw = q.strip()
     if not raw:
         raise HTTPException(status_code=400, detail="q 不能为空")
-    body = re.sub(r"^(sh|sz|bj|hk|us)", "", raw, flags=re.I)
-    body = body.replace(".", "").strip()
+    local = await asyncio.to_thread(search_security_master, raw, limit)
+    if local is not None:
+        return {"q": raw, "source": "local", "items": local, "count": len(local)}
+    try:
+        return await _search_symbols_upstream(raw, limit)
+    except (HTTPException, httpx.HTTPError, ValueError):
+        return {"q": raw, "source": "tushare/stock/basic", "items": [], "count": 0}
+
+
+async def _search_symbols_upstream(raw: str, limit: int):
+    body = re.sub(r"^(sh|sz|bj|hk|us)", "", raw, flags=re.IGNORECASE)
+    body = re.sub(r"\.(SH|SZ|BJ|HK|US)$", "", body, flags=re.IGNORECASE).strip()
     items: list[dict] = []
     source = "tushare/stock/basic"
 
@@ -676,6 +688,8 @@ async def search_symbols(
             {"ts_code": f"{hk}.HK", "limit": 1},
         )
         items.extend(_map_basic_items(data))
+        for item in items:
+            item.update(type="hk", market="HK")
         source = "tushare/hk/basic"
     else:
         stock_limit = max(1, (limit + 1) // 2)
@@ -725,7 +739,9 @@ async def dossier_stock(code: str = Path(..., min_length=1, max_length=32)):
             "warnings": [f"回退组装异常: {exc!r}"],
         }
     # 回退原因写入 warnings，便于调用方识别降级来源
-    payload["warnings"].insert(0, f"{reason or 'composite 主路径不可用'}，已回退原子端点组装")
+    payload["warnings"].insert(
+        0, f"{reason or 'composite 主路径不可用'}，已回退原子端点组装"
+    )
     return payload
 
 
@@ -739,7 +755,9 @@ async def _try_composite(code: str) -> tuple[dict | None, str | None]:
     url = f"{config.FIN_DATA_BASE_URL}/api/v1/composite/stock-dossier"
     try:
         resp = await _client().get(
-            url, params={"code": code, "preset": "basic"}, timeout=_STOCK_DOSSIER_TIMEOUT
+            url,
+            params={"code": code, "preset": "basic"},
+            timeout=_STOCK_DOSSIER_TIMEOUT,
         )
     except httpx.ReadTimeout:
         return None, f"composite 主路径请求超时（>{_STOCK_DOSSIER_TIMEOUT:.0f}s）"
@@ -831,14 +849,21 @@ async def _fallback_dossier(code: str) -> dict:
 
     async def _quotes():
         return await _fetch_atomic(
-            client, "/api/v1/realtime/quotes", {"symbols": f"sh{symbol}"}, "行情", warnings
+            client,
+            "/api/v1/realtime/quotes",
+            {"symbols": f"sh{symbol}"},
+            "行情",
+            warnings,
         )
 
     async def _valuation():
         for ts_code in ts_codes:
             data = await _fetch_atomic(
-                client, "/api/v1/tushare/stock/daily-basic",
-                {"ts_code": ts_code}, f"估值({ts_code})", warnings,
+                client,
+                "/api/v1/tushare/stock/daily-basic",
+                {"ts_code": ts_code},
+                f"估值({ts_code})",
+                warnings,
             )
             if _has_data(data):
                 return data
@@ -849,16 +874,22 @@ async def _fallback_dossier(code: str) -> dict:
         # 先带 period=latest 试两个交易所
         for ts_code in ts_codes:
             data = await _fetch_atomic(
-                client, "/api/v1/tushare/fina/indicator",
-                {"ts_code": ts_code, "period": "latest"}, f"财务({ts_code})", warnings,
+                client,
+                "/api/v1/tushare/fina/indicator",
+                {"ts_code": ts_code, "period": "latest"},
+                f"财务({ts_code})",
+                warnings,
             )
             if _has_data(data):
                 return data
         # 带 period 未取到，再试省略 period（服务端取最近一期）
         for ts_code in ts_codes:
             data = await _fetch_atomic(
-                client, "/api/v1/tushare/fina/indicator",
-                {"ts_code": ts_code}, f"财务({ts_code})", warnings,
+                client,
+                "/api/v1/tushare/fina/indicator",
+                {"ts_code": ts_code},
+                f"财务({ts_code})",
+                warnings,
             )
             if _has_data(data):
                 return data
@@ -867,7 +898,11 @@ async def _fallback_dossier(code: str) -> dict:
 
     async def _moneyflow():
         return await _fetch_atomic(
-            client, "/api/v1/aspd/moneyflow/daily120", {"code": symbol}, "资金", warnings
+            client,
+            "/api/v1/aspd/moneyflow/daily120",
+            {"code": symbol},
+            "资金",
+            warnings,
         )
 
     quote = valuation = fina = moneyflow = None
@@ -899,8 +934,12 @@ async def dossier_fund(code: str = Path(..., min_length=1, max_length=32)):
     注意：fin-data 的 fund-dossier 端点已知 500，禁止使用，这里改为组合两个可用端点。
     """
     nav, basic = await asyncio.gather(
-        _proxy_get("/api/v1/tushare/fund/nav", {"ts_code": code}, timeout=_DOSSIER_TIMEOUT),
-        _proxy_get("/api/v1/tushare/fund/basic", {"ts_code": code}, timeout=_DOSSIER_TIMEOUT),
+        _proxy_get(
+            "/api/v1/tushare/fund/nav", {"ts_code": code}, timeout=_DOSSIER_TIMEOUT
+        ),
+        _proxy_get(
+            "/api/v1/tushare/fund/basic", {"ts_code": code}, timeout=_DOSSIER_TIMEOUT
+        ),
     )
     if isinstance(basic, dict) and basic.get("count", 0) == 0:
         # 场内 E 查不到时回退场外 O
@@ -927,17 +966,28 @@ async def moneyflow(
     if not symbol:
         raise HTTPException(status_code=400, detail="code 必须含 6 位 A 股代码")
     gran = (granularity or "daily").strip().lower()
-    path = "/api/v1/aspd/moneyflow/minute" if gran == "minute" else "/api/v1/aspd/moneyflow/daily120"
+    path = (
+        "/api/v1/aspd/moneyflow/minute"
+        if gran == "minute"
+        else "/api/v1/aspd/moneyflow/daily120"
+    )
     try:
         data = await _proxy_get(path, {"code": symbol}, timeout=20)
     except HTTPException:
         if gran == "minute":
-            data = await _proxy_get("/api/v1/aspd/moneyflow/daily120", {"code": symbol}, timeout=20)
+            data = await _proxy_get(
+                "/api/v1/aspd/moneyflow/daily120", {"code": symbol}, timeout=20
+            )
             if isinstance(data, dict):
                 data = {**data, "fallback_from": "minute_unavailable"}
         else:
             raise
-    return {"code": symbol, "granularity": gran, "source": f"fin-data{path}", "data": data}
+    return {
+        "code": symbol,
+        "granularity": gran,
+        "source": f"fin-data{path}",
+        "data": data,
+    }
 
 
 @router.get("/api/research")
@@ -954,7 +1004,11 @@ async def research(
         {"code": symbol, "max_pages": max_pages},
         timeout=20,
     )
-    return {"code": symbol, "source": "fin-data/api/v1/aspd/research/reports", "data": data}
+    return {
+        "code": symbol,
+        "source": "fin-data/api/v1/aspd/research/reports",
+        "data": data,
+    }
 
 
 @router.get("/api/news")
@@ -966,10 +1020,14 @@ async def news(
     """透传同花快讯或东财 7×24 全球资讯。"""
     src = (source or "flash").strip().lower()
     if src == "global":
-        data = await _proxy_get("/api/v1/aspd/news/global", {"limit": limit}, timeout=15)
+        data = await _proxy_get(
+            "/api/v1/aspd/news/global", {"limit": limit}, timeout=15
+        )
         return {"source": "fin-data/api/v1/aspd/news/global", "data": data}
     if q.strip():
-        data = await _proxy_get("/api/v1/sources/ths_flash/search", {"q": q.strip(), "limit": limit})
+        data = await _proxy_get(
+            "/api/v1/sources/ths_flash/search", {"q": q.strip(), "limit": limit}
+        )
         return {"source": "fin-data/api/v1/sources/ths_flash/search", "data": data}
     data = await _proxy_get("/api/v1/sources/ths_flash/latest", {"limit": limit})
     return {"source": "fin-data/api/v1/sources/ths_flash/latest", "data": data}
@@ -981,8 +1039,14 @@ async def fund_nav(
     limit: int = Query(5, ge=1, le=50),
 ):
     """透传公募/场内基金净值。"""
-    data = await _proxy_get("/api/v1/tushare/fund/nav", {"ts_code": ts_code, "limit": limit})
-    return {"ts_code": ts_code, "source": "fin-data/api/v1/tushare/fund/nav", "data": data}
+    data = await _proxy_get(
+        "/api/v1/tushare/fund/nav", {"ts_code": ts_code, "limit": limit}
+    )
+    return {
+        "ts_code": ts_code,
+        "source": "fin-data/api/v1/tushare/fund/nav",
+        "data": data,
+    }
 
 
 @router.get("/api/etf/daily")
@@ -991,5 +1055,11 @@ async def etf_daily(
     limit: int = Query(5, ge=1, le=50),
 ):
     """透传 ETF 日线。"""
-    data = await _proxy_get("/api/v1/tushare/etf/daily", {"ts_code": ts_code, "limit": limit})
-    return {"ts_code": ts_code, "source": "fin-data/api/v1/tushare/etf/daily", "data": data}
+    data = await _proxy_get(
+        "/api/v1/tushare/etf/daily", {"ts_code": ts_code, "limit": limit}
+    )
+    return {
+        "ts_code": ts_code,
+        "source": "fin-data/api/v1/tushare/etf/daily",
+        "data": data,
+    }

@@ -319,7 +319,7 @@ class TechSnapshotTests(unittest.TestCase):
             self.assertEqual(tech.fetch_json("/daily", {}), {})
         for params in (
             {"symbol": ""},
-            {"symbol": "x"},
+            {"symbol": "x!"},
             {"symbol": "600519.SH", "market": "CN"},
             {"symbol": "600519.SH", "days": 0},
             {"symbol": "600519.SH", "days": 1.5},

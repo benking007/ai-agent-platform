@@ -11,16 +11,17 @@
     "properties": {
       "symbol": {
         "type": "string",
-        "description": "如 600519.SH"
+        "description": "如 600519.SH",
+        "format": "security"
       },
       "market": {
         "type": "string",
-        "default": "A",
         "enum": [
           "A",
           "HK",
           "US"
-        ]
+        ],
+        "autoFrom": "symbol"
       }
     },
     "additionalProperties": false

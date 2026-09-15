@@ -1,6 +1,17 @@
 """myfund SQLite DDL and SQL fragments."""
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS security_master (
+    symbol VARCHAR(32),
+    ts_code VARCHAR(32) PRIMARY KEY,
+    name VARCHAR(64),
+    name_en VARCHAR(128) NULL,
+    market VARCHAR(32) NULL,
+    asset_type VARCHAR(16),
+    source VARCHAR(32),
+    updated_at DOUBLE
+);
+
 CREATE TABLE IF NOT EXISTS user (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     username      TEXT NOT NULL UNIQUE,

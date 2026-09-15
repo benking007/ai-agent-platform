@@ -54,6 +54,9 @@ class ProxyAuthApiTest(unittest.TestCase):
     def setUpClass(cls):
         init_db()
         cls.client = TestClient(app)
+        cls._sync_patch = patch("app.security_master.trigger_security_master_sync")
+        cls._sync_patch.start()
+        cls.addClassCleanup(cls._sync_patch.stop)
         res = cls.client.post(
             "/api/auth/register",
             json={"username": "proxy_tester", "password": "pass1234"},
@@ -102,7 +105,10 @@ class ProxyAuthApiTest(unittest.TestCase):
         async def fake_get(path, params, timeout=5.0):
             if path.endswith("/tushare/stock/basic"):
                 return {"items": []}
-            if path.endswith("/tushare/etf/basic") and params.get("ts_code") == "588200.SH":
+            if (
+                path.endswith("/tushare/etf/basic")
+                and params.get("ts_code") == "588200.SH"
+            ):
                 return {
                     "items": [
                         {
@@ -114,13 +120,15 @@ class ProxyAuthApiTest(unittest.TestCase):
                 }
             return {"items": []}
 
-        with patch("app.proxy._proxy_get", new_callable=AsyncMock, side_effect=fake_get):
+        with patch(
+            "app.proxy._proxy_get", new_callable=AsyncMock, side_effect=fake_get
+        ):
             res = self.client.get("/api/search?q=588200", headers=self.headers)
         self.assertEqual(res.status_code, 200, res.text)
         body = res.json()
         self.assertEqual(body["source"], "tushare/etf/basic")
         self.assertEqual(body["items"][0]["symbol"], "588200")
-        self.assertEqual(body["items"][0]["type"], "fund")
+        self.assertEqual(body["items"][0]["type"], "etf")
         self.assertIn("科创板芯片", body["items"][0]["name"])
 
     def test_search_name_includes_etf(self):
@@ -139,21 +147,23 @@ class ProxyAuthApiTest(unittest.TestCase):
                 }
             return {"items": []}
 
-        with patch("app.proxy._proxy_get", new_callable=AsyncMock, side_effect=fake_get):
-            res = self.client.get(
-                "/api/search?q=科创板芯片ETF", headers=self.headers
-            )
+        with patch(
+            "app.proxy._proxy_get", new_callable=AsyncMock, side_effect=fake_get
+        ):
+            res = self.client.get("/api/search?q=科创板芯片ETF", headers=self.headers)
         self.assertEqual(res.status_code, 200, res.text)
         symbols = [x["symbol"] for x in res.json()["items"]]
         self.assertIn("588200", symbols)
         etf = next(x for x in res.json()["items"] if x["symbol"] == "588200")
-        self.assertEqual(etf["type"], "fund")
+        self.assertEqual(etf["type"], "etf")
 
     def test_search_otc_fund_code_excluded(self):
         async def fake_get(path, params, timeout=5.0):
             return {"items": []}
 
-        with patch("app.proxy._proxy_get", new_callable=AsyncMock, side_effect=fake_get):
+        with patch(
+            "app.proxy._proxy_get", new_callable=AsyncMock, side_effect=fake_get
+        ):
             res = self.client.get("/api/search?q=005827", headers=self.headers)
         self.assertEqual(res.status_code, 200, res.text)
         self.assertEqual(res.json()["items"], [])

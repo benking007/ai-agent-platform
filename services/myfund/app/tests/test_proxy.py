@@ -1,11 +1,10 @@
-# -*- coding: utf-8 -*-
 """proxy.py 单元测试：_proxy_get 超时/降级/错误响应，辅助函数。"""
+
 from __future__ import annotations
 
 import asyncio
 import os
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -20,10 +19,10 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
 os.environ.setdefault("MYFUND_PROPOSAL_ENABLED", "0")
 
-import httpx  # noqa: E402
-from fastapi import HTTPException  # noqa: E402
+import httpx
+from fastapi import HTTPException
 
-from app.proxy import (  # noqa: E402
+from app.proxy import (
     _map_basic_items,
     _map_etf_items,
     _proxy_get,
@@ -45,7 +44,12 @@ class TestMapBasicItems(unittest.TestCase):
     def test_valid_items(self):
         data = {
             "items": [
-                {"ts_code": "600519.SH", "symbol": "600519", "name": "贵州茅台", "market": "主板"},
+                {
+                    "ts_code": "600519.SH",
+                    "symbol": "600519",
+                    "name": "贵州茅台",
+                    "market": "主板",
+                },
             ]
         }
         result = _map_basic_items(data)
@@ -89,11 +93,13 @@ class TestMapEtfItems(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["symbol"], "510300")
         self.assertEqual(result[0]["name"], "沪深300ETF")
-        self.assertEqual(result[0]["type"], "fund")
+        self.assertEqual(result[0]["type"], "etf")
         self.assertEqual(result[0]["market"], "SSE")
 
     def test_exchange_fallback_from_ts_code(self):
-        data = {"items": [{"ts_code": "159915.SZ", "symbol": "159915", "name": "创业板ETF"}]}
+        data = {
+            "items": [{"ts_code": "159915.SZ", "symbol": "159915", "name": "创业板ETF"}]
+        }
         result = _map_etf_items(data)
         self.assertEqual(result[0]["market"], "SZ")
 
@@ -158,7 +164,9 @@ class TestProxyGet(unittest.TestCase):
                 self.assertFalse(blob["retryable"])
                 self.assertIn("数据不存在", _detail_text(blob))
                 self.assertIn("not found", _detail_text(blob))
-                self.assertNotIn("参数/路径不合法，请修正后重试，勿原样重复", _detail_text(blob))
+                self.assertNotIn(
+                    "参数/路径不合法，请修正后重试，勿原样重复", _detail_text(blob)
+                )
 
         asyncio.run(run())
 
@@ -184,7 +192,9 @@ class TestProxyGet(unittest.TestCase):
                 self.assertFalse(blob["retryable"])
                 self.assertIn("业务规则", _detail_text(blob))
                 self.assertIn(body, _detail_text(blob))
-                self.assertNotIn("参数/路径不合法，请修正后重试，勿原样重复", _detail_text(blob))
+                self.assertNotIn(
+                    "参数/路径不合法，请修正后重试，勿原样重复", _detail_text(blob)
+                )
                 self.assertNotIn("上游不可用、可重试", _detail_text(blob))
 
         for status, body in cases:
@@ -192,7 +202,9 @@ class TestProxyGet(unittest.TestCase):
                 asyncio.run(run(status, body))
 
     def test_upstream_401_still_wrapped_as_502(self):
-        mock_resp = self._make_resp(401, {"detail": "unauthorized"}, text="unauthorized")
+        mock_resp = self._make_resp(
+            401, {"detail": "unauthorized"}, text="unauthorized"
+        )
 
         async def run():
             with patch("app.proxy._client") as mock_client:
@@ -206,12 +218,16 @@ class TestProxyGet(unittest.TestCase):
                 self.assertEqual(blob["upstream_status"], 401)
                 self.assertFalse(blob["retryable"])
                 self.assertIn("业务规则", _detail_text(blob))
-                self.assertNotIn("参数/路径不合法，请修正后重试，勿原样重复", _detail_text(blob))
+                self.assertNotIn(
+                    "参数/路径不合法，请修正后重试，勿原样重复", _detail_text(blob)
+                )
 
         asyncio.run(run())
 
     def test_upstream_5xx_raises_502(self):
-        mock_resp = self._make_resp(500, {"detail": "server error"}, text="server error")
+        mock_resp = self._make_resp(
+            500, {"detail": "server error"}, text="server error"
+        )
 
         async def run():
             with patch("app.proxy._client") as mock_client:
@@ -227,7 +243,9 @@ class TestProxyGet(unittest.TestCase):
                 self.assertTrue(blob["retryable"])
                 self.assertIn("上游不可用、可重试", _detail_text(blob))
                 self.assertIn("HTTP 500", _detail_text(blob))
-                self.assertNotIn("参数/路径不合法，请修正后重试，勿原样重复", _detail_text(blob))
+                self.assertNotIn(
+                    "参数/路径不合法，请修正后重试，勿原样重复", _detail_text(blob)
+                )
 
         asyncio.run(run())
 
@@ -290,7 +308,9 @@ class TestProxyGet(unittest.TestCase):
         self.assertEqual(payload["detail"], "缺参")
         self.assertIn("业务规则", payload["message"])
         self.assertIn("缺参", payload["message"])
-        self.assertNotIn("参数/路径不合法，请修正后重试，勿原样重复", payload["message"])
+        self.assertNotIn(
+            "参数/路径不合法，请修正后重试，勿原样重复", payload["message"]
+        )
 
         mock_resp = self._make_resp(
             400,

@@ -6,8 +6,58 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from typing import Any
+
+
+def normalize_security(symbol: str, market: str | None = None) -> tuple[str, str]:
+    """Return a Tushare code and A/HK/US market; explicit market takes priority.
+
+    A: six digits, optional SH/SZ/BJ prefix or suffix. HK: 1–5 digits,
+    optional HK prefix/suffix, padded to five digits. US: upper-case ticker,
+    optional .US suffix (removed); share classes such as BRK.B stay intact.
+    """
+    text = str(symbol if symbol is not None else "").strip().upper()
+    if not text:
+        raise ValueError("symbol is required")
+    match = re.fullmatch(r"(?:(SH|SZ|BJ|HK))?(\d{1,6})(?:\.(SH|SZ|BJ|HK))?", text)
+    suffix = ""
+    if match:
+        prefix, body, suffix = match.groups()
+        if prefix and suffix and prefix != suffix:
+            raise ValueError("conflicting symbol exchange")
+        suffix = suffix or prefix or ""
+        inferred = "HK" if suffix == "HK" or (not suffix and len(body) <= 5) else "A"
+    else:
+        body = text.removesuffix(".US")
+        inferred = "US"
+    selected = str(market or inferred).strip().upper()
+    if selected not in {"A", "HK", "US"}:
+        raise ValueError("market must be A/HK/US")
+    if selected == "A":
+        if not body.isascii() or not body.isdigit() or len(body) > 6:
+            raise ValueError("invalid A symbol")
+        body = body.zfill(6)
+        exchange = (
+            suffix
+            if suffix in {"SH", "SZ", "BJ"}
+            else (
+                "BJ"
+                if body.startswith(("4", "8", "92"))
+                else "SH"
+                if body.startswith(("5", "6", "9"))
+                else "SZ"
+            )
+        )
+        return f"{body}.{exchange}", selected
+    if selected == "HK":
+        if not body.isascii() or not body.isdigit() or len(body) > 5:
+            raise ValueError("invalid HK symbol")
+        return f"{body.zfill(5)}.HK", selected
+    if not re.fullmatch(r"[A-Z][A-Z0-9]*(?:[.\-][A-Z0-9]+)*", body):
+        raise ValueError("invalid US symbol")
+    return body, selected
 
 
 def emit(ok: bool, data=None, error: str | None = None) -> None:
@@ -50,7 +100,8 @@ def apply_cli_params(params: dict, raw_list) -> dict:
             continue
         if "=" in text:
             key, val = text.split("=", 1)
-            params[key.strip()] = _coerce(val)
+            key = key.strip()
+            params[key] = val.strip() if key in {"symbol", "symbols"} else _coerce(val)
     return params
 
 

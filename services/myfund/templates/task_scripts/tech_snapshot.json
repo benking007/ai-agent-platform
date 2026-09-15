@@ -12,16 +12,17 @@
       "symbol": {
         "type": "string",
         "minLength": 1,
-        "description": "证券代码，如 600519.SH / 00700.HK / AAPL"
+        "description": "证券代码，如 600519.SH / 00700.HK / AAPL",
+        "format": "security"
       },
       "market": {
         "type": "string",
-        "default": "A",
         "enum": [
           "A",
           "HK",
           "US"
-        ]
+        ],
+        "autoFrom": "symbol"
       },
       "days": {
         "type": "integer",

@@ -7,3 +7,4 @@ pyjwt==2.13.0
 httpx==0.28.1
 qrcode[pil]==8.2
 pymysql==1.2.0
+ijson==3.3.0

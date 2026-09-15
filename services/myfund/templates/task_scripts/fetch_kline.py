@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """拉取日 K：tasksdk.kline，stdout 仅一行 JSON。"""
+
 from __future__ import annotations
 
 import argparse
 import sys
 
-from _common import add_common_args, emit, load_params, load_tasksdk
+from _common import add_common_args, emit, load_params, load_tasksdk, normalize_security
 
 
 def main() -> int:
@@ -15,7 +15,6 @@ def main() -> int:
     args = parser.parse_args()
     params = load_params(args.param)
     symbol = str(params.get("symbol") or "000426.SZ")
-    market = str(params.get("market") or "A")
     days = int(params.get("days") or 60)
     print(
         f"fetch_kline task={args.task_id} date={args.date} symbol={symbol} dry={args.dry_run}",
@@ -23,12 +22,21 @@ def main() -> int:
     )
     sdk = load_tasksdk()
     try:
+        symbol, market = normalize_security(symbol, params.get("market"))
         rows = sdk.kline(symbol, market=market, days=days)
         if not isinstance(rows, list):
             rows = []
-        emit(True, data={"symbol": symbol, "market": market, "kline": rows, "count": len(rows)})
+        emit(
+            True,
+            data={
+                "symbol": symbol,
+                "market": market,
+                "kline": rows,
+                "count": len(rows),
+            },
+        )
         return 0
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - single-line script error protocol
         emit(False, error=str(exc))
         return 1
 

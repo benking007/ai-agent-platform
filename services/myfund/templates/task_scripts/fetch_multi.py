@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """Fetch all data selected by schema-v2 data_plan; stdout stays one-line JSON."""
 
 from __future__ import annotations
@@ -10,7 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-from _common import add_common_args, emit, load_params, load_tasksdk
+from _common import add_common_args, emit, load_params, load_tasksdk, normalize_security
 
 
 def _symbols(params: dict) -> list[str]:
@@ -103,7 +102,16 @@ def _data_plan(params: dict) -> dict:
     try:
         from app.data_plan import normalize_data_plan
 
-        return normalize_data_plan(env_plan, task=task, params=params)
+        plan = normalize_data_plan(env_plan, task=task, params=params)
+        raw_quotes = (env_plan or {}).get("quotes") or {}
+        explicit_markets = raw_quotes.get("markets") or {}
+        for symbol in plan["quotes"]["symbols"]:
+            explicit = explicit_markets.get(symbol) or params.get("market")
+            if explicit == "FUND":
+                continue
+            _, market = normalize_security(symbol, explicit)
+            plan["quotes"]["markets"][symbol] = market
+        return plan
     except ImportError:
         symbols = _symbols(params)
         return {
@@ -133,7 +141,9 @@ def _assets(params: dict, plan: dict) -> tuple[list[dict], bool, list[str]]:
                 {
                     "symbol": symbol,
                     "type": "stock",
-                    "market": str(markets.get(symbol) or params.get("market") or "A"),
+                    "market": normalize_security(
+                        symbol, markets.get(symbol) or params.get("market")
+                    )[1],
                 }
                 for symbol in symbols
             ],
@@ -156,7 +166,7 @@ def _window_days(plan: dict) -> int:
     kline = plan.get("kline") if isinstance(plan.get("kline"), dict) else {}
     text = str(kline.get("window") or "60d").strip().lower()
     try:
-        return max(1, min(3650, int(text[:-1] if text.endswith("d") else text)))
+        return max(1, min(3650, int(text.removesuffix("d"))))
     except (TypeError, ValueError):
         return 60
 
@@ -261,6 +271,10 @@ def main() -> int:
                 continue
 
             try:
+                if not watchlist_mode:
+                    symbol, market = normalize_security(symbol, market)
+                    kind = {"A": "stock", "HK": "hk", "US": "us"}[market]
+                    asset = {**asset, "symbol": symbol, "type": kind}
                 quotes.append(_enrich(sdk.quote(symbol, market=market), asset, market))
             except Exception as exc:  # noqa: BLE001 - partial batch failure
                 quote_errors.append(

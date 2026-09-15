@@ -8,6 +8,8 @@ import json
 import os
 import sys
 
+from _common import apply_cli_params, normalize_security
+
 
 def _emit(ok: bool, data=None, error: str | None = None) -> None:
     payload = {"ok": ok}
@@ -64,35 +66,8 @@ def _load_tasksdk():
     return _Mock()
 
 
-def _coerce(value: str):
-    text = value.strip()
-    if text.lower() in {"true", "false"}:
-        return text.lower() == "true"
-    try:
-        if "." in text:
-            return float(text)
-        return int(text)
-    except ValueError:
-        return text
-
-
 def _apply_cli_params(params: dict, raw_list) -> dict:
-    for item in raw_list or []:
-        text = str(item).strip()
-        if not text:
-            continue
-        if text.startswith("{"):
-            try:
-                extra = json.loads(text)
-            except (ValueError, TypeError):
-                continue
-            if isinstance(extra, dict):
-                params.update(extra)
-            continue
-        if "=" in text:
-            key, val = text.split("=", 1)
-            params[key.strip()] = _coerce(val)
-    return params
+    return apply_cli_params(params, raw_list)
 
 
 def _params(cli_params=None) -> dict:
@@ -130,13 +105,13 @@ def main() -> int:
     args = parser.parse_args()
     params = _params(args.param)
     symbol = str(params.get("symbol") or "000426.SZ")
-    market = str(params.get("market") or "A")
     print(
         f"fetch_quote task={args.task_id} date={args.date} symbol={symbol} dry={args.dry_run}",
         file=sys.stderr,
     )
     sdk = _load_tasksdk()
     try:
+        symbol, market = normalize_security(symbol, params.get("market"))
         data = sdk.quote(symbol, market=market)
         if not isinstance(data, dict):
             data = {"value": data, "symbol": symbol, "market": market}

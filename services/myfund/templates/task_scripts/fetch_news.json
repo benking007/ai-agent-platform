@@ -6,6 +6,17 @@
   "paramsSchema": {
     "type": "object",
     "properties": {
+      "symbol": {
+        "type": "string",
+        "format": "security",
+        "description": "可选证券上下文；规范化并校验，不过滤全市场快讯"
+      },
+      "market": {
+        "type": "string",
+        "enum": ["A", "HK", "US"],
+        "autoFrom": "symbol",
+        "description": "可选证券上下文的市场；省略时按代码推断"
+      },
       "page_size": {
         "type": "integer",
         "minimum": 1,

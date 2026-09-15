@@ -4,6 +4,7 @@ import argparse
 import json
 
 import tasksdk
+from _common import normalize_security
 
 
 def main():
@@ -13,7 +14,8 @@ def main():
     args = parser.parse_args()
     try:
         params = json.loads(args.params)
-        data = tasksdk.quote(params["symbol"], market=params.get("market", "A"))
+        symbol, market = normalize_security(params["symbol"], params.get("market"))
+        data = tasksdk.quote(symbol, market=market)
         result = {"ok": True, "data": data}
     except Exception as exc:  # noqa: BLE001 - single-line script protocol
         result = {"ok": False, "error": str(exc)}

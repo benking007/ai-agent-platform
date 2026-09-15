@@ -1,0 +1,249 @@
+"""Local security lookup and bounded-memory fin-data synchronization."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+
+import httpx
+import ijson
+
+from . import config
+from .db import _is_mysql_conn, get_conn
+
+logger = logging.getLogger(__name__)
+BATCH_SIZE = 500
+_sync_lock = threading.Lock()
+_sync_running = False
+_retry_after = 0.0
+
+
+def _stream_items(client, path, params):
+    """Parse the items array incrementally, including non-paginated endpoints."""
+    pending = ijson.sendable_list()
+    parser = ijson.items_coro(pending, "items.item", use_float=True)
+    try:
+        with client.stream("GET", path, params=params) as response:
+            response.raise_for_status()
+            for chunk in response.iter_bytes(chunk_size=16384):
+                try:
+                    parser.send(chunk)
+                finally:
+                    yield from pending
+                    pending.clear()
+        parser.close()
+    finally:
+        # On an interrupted stream close may itself report incomplete JSON.
+        try:
+            parser.close()
+        except ValueError:
+            pass
+
+
+def _map_row(row, kind, now):
+    if not isinstance(row, dict):
+        return None
+    code = str(row.get("ts_code") or row.get("symbol") or "").strip().upper()
+    if not code:
+        return None
+    market = {"stock": "A", "etf": "A", "hk": "HK", "us": "US"}[kind]
+    if kind == "us":
+        code = code.removesuffix(".US")
+        symbol = code
+    else:
+        symbol = code.split(".")[0]
+        if not symbol.isascii() or not symbol.isdigit():
+            return None
+        if kind == "hk":
+            symbol = symbol.zfill(5)
+            code = f"{symbol}.HK"
+        elif "." not in code:
+            exchange = str(row.get("exchange") or "").upper()
+            suffix = {"SSE": "SH", "SZSE": "SZ", "BSE": "BJ"}.get(exchange, exchange)
+            if suffix not in {"SH", "SZ", "BJ"}:
+                suffix = (
+                    "BJ"
+                    if symbol.startswith(("4", "8", "92"))
+                    else "SH"
+                    if symbol.startswith(("5", "6", "9"))
+                    else "SZ"
+                )
+            code = f"{symbol}.{suffix}"
+    name = str(
+        row.get("cnname")
+        or row.get("name")
+        or row.get("csname")
+        or row.get("fullname")
+        or row.get("extname")
+        or symbol
+    )
+    name_en = (
+        row.get("name_en")
+        or row.get("enname")
+        or row.get("fullname_en")
+        or (row.get("name") if row.get("cnname") else None)
+    )
+    source = f"tushare/{kind}/basic"
+    return (
+        symbol,
+        code,
+        name[:64],
+        str(name_en)[:128] if name_en else None,
+        market,
+        kind,
+        source,
+        now,
+    )
+
+
+def _upsert_batch(conn, batch):
+    sql = (
+        "INSERT INTO security_master "
+        "(symbol, ts_code, name, name_en, market, asset_type, source, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+    )
+    columns = (
+        "symbol",
+        "name",
+        "name_en",
+        "market",
+        "asset_type",
+        "source",
+        "updated_at",
+    )
+    if _is_mysql_conn(conn):
+        sql += "ON DUPLICATE KEY UPDATE " + ", ".join(
+            f"{c}=VALUES({c})" for c in columns
+        )
+    else:
+        sql += "ON CONFLICT(ts_code) DO UPDATE SET " + ", ".join(
+            f"{c}=excluded.{c}" for c in columns
+        )
+    conn.executemany(sql, batch)
+    conn.commit()
+
+
+def sync_security_master(conn):
+    """Upsert all four markets; commit at most 500 rows at a time.
+
+    Caller owns the connection. A failed source preserves previous batches and
+    existing data; other markets continue. US supports offset/page_limit;
+    stock/HK/ETF do not, so their responses are streamed instead of loaded whole.
+    """
+    stats = {"stock": 0, "hk": 0, "us": 0, "etf": 0, "errors": {}}
+    with httpx.Client(
+        base_url=config.FIN_DATA_BASE_URL.rstrip("/"), timeout=60
+    ) as client:
+        for kind, limit in (
+            ("stock", 15000),
+            ("hk", 15000),
+            ("us", 500),
+            ("etf", 5000),
+        ):
+            path = f"/api/v1/tushare/{kind}/basic"
+            batch = []
+            offset = 0
+            previous_first = None
+            try:
+                while True:
+                    params = {"limit": limit}
+                    if kind == "us":
+                        params.update(offset=offset, page_limit=limit)
+                    count = 0
+                    for row in _stream_items(client, path, params):
+                        count += 1
+                        if kind == "us" and count == 1 and isinstance(row, dict):
+                            first = row.get("ts_code") or row.get("symbol")
+                            if first and offset and first == previous_first:
+                                raise ValueError("us/basic ignored pagination offset")
+                            previous_first = first
+                        item = _map_row(row, kind, time.time())
+                        if item is None:
+                            continue
+                        batch.append(item)
+                        if len(batch) == BATCH_SIZE:
+                            _upsert_batch(conn, batch)
+                            stats[kind] += len(batch)
+                            batch.clear()
+                    if batch:
+                        _upsert_batch(conn, batch)
+                        stats[kind] += len(batch)
+                        batch.clear()
+                    if kind != "us" or count < limit:
+                        break
+                    offset += count
+            except Exception as exc:  # noqa: BLE001 - isolate source failures
+                conn.rollback()
+                stats["errors"][kind] = str(exc)
+                logger.warning("security master sync failed for %s: %s", kind, exc)
+    return stats
+
+
+def trigger_security_master_sync():
+    """Single background worker per process, with a cooldown after failure."""
+    global _sync_running
+    with _sync_lock:
+        if _sync_running or time.monotonic() < _retry_after:
+            return
+        _sync_running = True
+
+    def run():
+        global _sync_running, _retry_after
+        try:
+            with get_conn() as conn:
+                sync_security_master(conn)
+        except Exception:
+            logger.exception("security master background sync failed")
+        finally:
+            with _sync_lock:
+                _sync_running = False
+                _retry_after = time.monotonic() + 60
+
+    try:
+        threading.Thread(target=run, name="security-master-sync", daemon=True).start()
+    except Exception:
+        with _sync_lock:
+            _sync_running = False
+        logger.exception("cannot start security master sync")
+
+
+def search_security_master(q, limit):
+    """None means unavailable; [] means a ready catalog with no matches."""
+    try:
+        with get_conn() as conn:
+            if conn.execute("SELECT 1 FROM security_master LIMIT 1").fetchone() is None:
+                trigger_security_master_sync()
+                return None
+            exact = q.lower()
+            escaped = exact.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            prefix, contains = escaped + "%", "%" + escaped + "%"
+            rows = conn.execute(
+                "SELECT symbol, ts_code, name, market, asset_type AS type "
+                "FROM security_master WHERE "
+                "LOWER(symbol) LIKE ? ESCAPE '!' OR LOWER(ts_code) LIKE ? ESCAPE '!' "
+                "OR LOWER(name) LIKE ? ESCAPE '!' OR LOWER(name_en) LIKE ? ESCAPE '!' "
+                "ORDER BY CASE WHEN LOWER(symbol) = ? OR LOWER(ts_code) = ? THEN 0 "
+                "WHEN LOWER(symbol) LIKE ? ESCAPE '!' OR LOWER(ts_code) LIKE ? ESCAPE '!' THEN 1 "
+                "WHEN LOWER(name) LIKE ? ESCAPE '!' OR LOWER(name_en) LIKE ? ESCAPE '!' THEN 2 "
+                "ELSE 3 END, ts_code ASC LIMIT ?",
+                (
+                    prefix,
+                    prefix,
+                    contains,
+                    contains,
+                    exact,
+                    exact,
+                    prefix,
+                    prefix,
+                    prefix,
+                    prefix,
+                    limit,
+                ),
+            ).fetchall()
+            return [dict(row) for row in rows]
+    except Exception:
+        logger.warning(
+            "security master lookup unavailable; using upstream fallback", exc_info=True
+        )
+        return None

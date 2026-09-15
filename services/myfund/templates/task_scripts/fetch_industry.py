@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """产业链快照：行情 + 资讯（及可选 industry/fundamentals），stdout 仅一行 JSON。"""
+
 from __future__ import annotations
 
 import argparse
 import sys
 
-from _common import add_common_args, emit, load_params, load_tasksdk
+from _common import add_common_args, emit, load_params, load_tasksdk, normalize_security
 
 
 def main() -> int:
@@ -15,13 +15,13 @@ def main() -> int:
     args = parser.parse_args()
     params = load_params(args.param)
     symbol = str(params.get("symbol") or "000426.SZ")
-    market = str(params.get("market") or "A")
     print(
         f"fetch_industry task={args.task_id} date={args.date} symbol={symbol} dry={args.dry_run}",
         file=sys.stderr,
     )
     sdk = load_tasksdk()
     try:
+        symbol, market = normalize_security(symbol, params.get("market"))
         data = {"symbol": symbol, "market": market}
         industry_fn = getattr(sdk, "industry", None)
         if callable(industry_fn):
@@ -40,11 +40,11 @@ def main() -> int:
         if callable(funda_fn):
             try:
                 data["fundamentals"] = funda_fn(symbol, market=market)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - single-line script error protocol
                 print(f"fundamentals skip: {exc}", file=sys.stderr)
         emit(True, data=data)
         return 0
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - single-line script error protocol
         emit(False, error=str(exc))
         return 1
 

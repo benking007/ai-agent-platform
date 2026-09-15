@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
-from _common import add_common_args, emit, load_params
+from _common import add_common_args, emit, load_params, normalize_security
 
 FIELDS = [
     "last",
@@ -118,29 +118,12 @@ def ordered(payload):
     return [by_date[key] for key in sorted(by_date)]
 
 
-def codes(symbol, market):
-    text = symbol.strip().upper()
+def codes(symbol, market=None):
+    code, market = normalize_security(symbol, market)
     if market == "US":
-        if not re.fullmatch(r"[A-Z][A-Z0-9.\-]*", text):
-            raise ValueError("invalid US symbol")
-        return text, text
-    if market == "HK":
-        body = text.removeprefix("HK").removesuffix(".HK")
-        if not body.isdigit() or len(body) > 5:
-            raise ValueError("invalid HK symbol")
-        return f"{body.zfill(5)}.HK", str(int(body))
-    match = re.fullmatch(r"(?:(SH|SZ|BJ))?(\d{6})(?:\.(SH|SZ|BJ))?", text)
-    if not match:
-        raise ValueError("invalid A symbol")
-    prefix, body, suffix = match.groups()
-    if prefix and suffix and prefix != suffix:
-        raise ValueError("conflicting symbol exchange")
-    exchange = (
-        suffix
-        or prefix
-        or ("SH" if body[0] in "569" else "BJ" if body[0] in "48" else "SZ")
-    )
-    return f"{body}.{exchange}", exchange.lower() + body
+        return code, code
+    body, exchange = code.split(".")
+    return code, str(int(body)) if market == "HK" else exchange.lower() + body
 
 
 def iso_time(value, market):
@@ -281,11 +264,10 @@ def indicators(daily, last):
     return data
 
 
-def snapshot(symbol, market="A", days=120):
+def snapshot(symbol, market=None, days=120):
     if not isinstance(symbol, str) or not symbol.strip():
         raise ValueError("symbol is required")
-    if market not in {"A", "HK", "US"}:
-        raise ValueError("market must be A/HK/US")
+    symbol, market = normalize_security(symbol, market)
     if isinstance(days, bool) or not isinstance(days, int) or days < 1:
         raise ValueError("days must be a positive integer")
     code, realtime_code = codes(symbol, market)
@@ -382,7 +364,7 @@ def main():
     params = load_params(args.param)
     try:
         data = snapshot(
-            params.get("symbol"), params.get("market", "A"), params.get("days", 120)
+            params.get("symbol"), params.get("market"), params.get("days", 120)
         )
         emit(True, data=data)
         return 0

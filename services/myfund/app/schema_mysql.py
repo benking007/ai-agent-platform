@@ -75,6 +75,7 @@ MYSQL_TABLES = [
     "model",
     "quote_cache",
     "security_catalog",
+    "security_master",
     "fund_estimate_error",
     "fund_estimate_cache",
     "fund_nav_cache",
@@ -83,6 +84,18 @@ MYSQL_TABLES = [
 ]
 
 MYSQL_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS security_master (
+    symbol VARCHAR(32),
+    ts_code VARCHAR(32),
+    name VARCHAR(64),
+    name_en VARCHAR(128) NULL,
+    market VARCHAR(32) NULL,
+    asset_type VARCHAR(16),
+    source VARCHAR(32),
+    updated_at DOUBLE,
+    PRIMARY KEY (ts_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS `user` (
     id            BIGINT NOT NULL AUTO_INCREMENT,
     username      VARCHAR(191) NOT NULL,
