@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """tasksdk 稳定字段映射层。每个公开方法的 docstring 写明所用端点。"""
 
 from __future__ import annotations
@@ -649,7 +648,9 @@ def fund_holdings(
     rows = _rows(payload, "holdings", "items", "records")
     asof = None
     if isinstance(payload, dict):
-        asof = payload.get("quarter") or payload.get("end_date") or payload.get("period")
+        asof = (
+            payload.get("quarter") or payload.get("end_date") or payload.get("period")
+        )
     return {
         "code": raw,
         "holdings": rows,
@@ -723,3 +724,75 @@ __all__ = [
     "research",
 ]
 QUOTE_KEYS = _QUOTE_KEYS
+
+
+def factor_catalog(query: str = "") -> list[dict[str, Any]]:
+    """Same local callable catalogue as workflow data_factor; no HTTP request."""
+    from app.factor_catalog import load_factor_catalog
+
+    rows = load_factor_catalog()
+    needle = query.strip().casefold()
+    return [row for row in rows if not needle or needle in str(row).casefold()]
+
+
+def factor_readings(
+    symbol: str,
+    factors: list[str],
+    *,
+    trade_date: str | None = None,
+    window: Any = None,
+    client: FinDataClient | None = None,
+) -> dict[str, Any]:
+    """Same build_factor_insight as workflow, including PEG5Y and ROE percentiles.
+
+    Returns factor_insight/v1, including current/percentiles/gaps and provenance;
+    factor paths are resolved from the shared callable catalogue.
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.factor_insight import build_factor_insight
+
+    http = _client(client)
+
+    async def fetch(path, params):
+        return await asyncio.to_thread(http.get, path, params, source=path)
+
+    def run():
+        return asyncio.run(
+            build_factor_insight(
+                symbol, factors, trade_date=trade_date, window=window, fetcher=fetch
+            )
+        )
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return run()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(run).result()
+
+
+def screen_execute(
+    conditions: dict | list,
+    *,
+    universe: dict | None = None,
+    sort: dict | None = None,
+    limit: int = 100,
+    as_of: str | None = None,
+    client: FinDataClient | None = None,
+) -> dict[str, Any]:
+    """Compile shared ScreenSpec and POST /api/v1/screen/execute (read only)."""
+    from app.screen_spec import compile_screen_spec
+
+    spec = compile_screen_spec(
+        universe or {"mode": "screening", "asset_type": "stock"},
+        conditions,
+        sort=sort,
+        limit=limit,
+        as_of=as_of,
+    )
+    return _client(client).post("/api/v1/screen/execute", spec.model_dump(mode="json"))
+
+
+__all__ += ["factor_catalog", "factor_readings", "screen_execute"]

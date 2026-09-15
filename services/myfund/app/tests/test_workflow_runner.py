@@ -170,7 +170,7 @@ class GraphTests(unittest.TestCase):
     def test_unsupported_nodes(self):
         value = graph()
         value["nodes"].append({"id": "x", "type": "unknown", "data": {}})
-        with self.assertRaisesRegex(ValueError, "工作流首期仅支持 提示词/输出 节点"):
+        with self.assertRaisesRegex(ValueError, "工作流包含不支持的节点类型"):
             parse_workflow({"params": {"workflow": value}})
 
     def test_data_factor_parse_and_topo(self):
@@ -928,10 +928,20 @@ class WorkflowIntegrationTests(unittest.TestCase):
     def test_unsupported_graph_fails_before_agent(self):
         value = graph()
         value["nodes"].append({"id": "x", "type": "unknown", "data": {}})
-        task = self.create(params={"workflow": value})
+        task = self.create()
+        # Historical/corrupt definitions remain rejected at runtime; saves now validate.
+        with get_conn() as conn:
+            conn.execute(
+                "DELETE FROM strategy_binding WHERE automation_task_id = ?",
+                (task["id"],),
+            )
+            conn.execute(
+                "UPDATE automation_task SET definition = ? WHERE id = ?",
+                (json.dumps({"params": {"workflow": value}}), task["id"]),
+            )
         result = run_automation_task(task["id"], "manual")
         self.assertEqual(result["status"], "failed")
-        self.assertIn("工作流首期仅支持 提示词/输出 节点", result["error"])
+        self.assertIn("工作流包含不支持的节点类型", result["error"])
         self.agent.assert_not_called()
         self.assertTrue(Path(result["manifest_path"]).is_file())
 
@@ -1020,7 +1030,17 @@ class WorkflowIntegrationTests(unittest.TestCase):
     def test_missing_output_run_is_failed(self):
         value = graph()
         value["nodes"].pop()
-        task = self.create(params={"workflow": value})
+        task = self.create()
+        # Historical/corrupt definitions remain rejected at runtime; saves now validate.
+        with get_conn() as conn:
+            conn.execute(
+                "DELETE FROM strategy_binding WHERE automation_task_id = ?",
+                (task["id"],),
+            )
+            conn.execute(
+                "UPDATE automation_task SET definition = ? WHERE id = ?",
+                (json.dumps({"params": {"workflow": value}}), task["id"]),
+            )
         result = run_automation_task(task["id"], "manual")
         self.assertEqual(result["status"], "failed")
         self.assertIn("输出节点", result["error"])

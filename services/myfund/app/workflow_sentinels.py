@@ -1,0 +1,348 @@
+"""Library-backed workflow sentinels. No legacy task execution hooks."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import math
+import operator
+import re
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+from . import config
+
+SENTINEL_TYPES = frozenset({"data_script", "gate", "watch"})
+OPS = frozenset({"eq", "ne", "gt", "gte", "lt", "lte", "contains", "truthy"})
+KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+
+
+class NoHit(Exception):
+    """Successful silent terminal state, caught only by the workflow runner."""
+
+
+def workflow_graph(definition: Any) -> dict | None:
+    if isinstance(definition, str):
+        try:
+            definition = json.loads(definition)
+        except ValueError:
+            return None
+    params = definition.get("params") if isinstance(definition, dict) else None
+    graph = params.get("workflow") if isinstance(params, dict) else None
+    return graph if isinstance(graph, dict) else None
+
+
+def validate_node(node: dict) -> None:
+    kind, data = node["type"], node["data"]
+    if kind not in SENTINEL_TYPES:
+        return
+    if len(node["id"]) > 128:
+        raise ValueError("哨兵节点 id 最长 128 字符")
+    allowed = {
+        "data_script": {
+            "scriptKey",
+            "params",
+            "timeoutSec",
+            "note",
+            "scriptLabel",
+            "scriptLabelEn",
+        },
+        "gate": {"field", "op", "value", "onMiss"},
+        "watch": {
+            "scriptKey",
+            "params",
+            "intervalSec",
+            "field",
+            "op",
+            "value",
+            "cooldownSec",
+            "action",
+            "scriptLabel",
+            "scriptLabelEn",
+        },
+    }[kind]
+    if set(data) - allowed:
+        raise ValueError(f"{kind} 节点配置含不支持字段（禁止内联代码）")
+    if kind in {"data_script", "watch"}:
+        if not isinstance(data.get("scriptKey"), str) or not KEY_RE.fullmatch(
+            data["scriptKey"]
+        ):
+            raise ValueError(f"{kind} scriptKey 无效")
+        if not isinstance(data.get("params"), dict):
+            raise ValueError(f"{kind} params 必须是对象")
+        try:
+            json.dumps(data["params"], allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{kind} params 必须是 JSON 对象") from exc
+    if kind in {"gate", "watch"}:
+        if not isinstance(data.get("field"), str) or not re.fullmatch(
+            r"[^.\s]+(?:\.[^.\s]+)*", data["field"]
+        ):
+            raise ValueError(f"{kind} field 必填且必须是有效路径")
+        if data.get("op") not in OPS or (
+            "value" not in data and data.get("op") != "truthy"
+        ):
+            raise ValueError(f"{kind} op/value 无效")
+    if "value" in data:
+        try:
+            json.dumps(data["value"], allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{kind} value 必须是 JSON 值") from exc
+    if kind == "gate" and data.get("onMiss") != "silent":
+        raise ValueError("gate onMiss 必须为 silent")
+    if kind == "watch" and data.get("action") not in {"trigger_run", "notify_only"}:
+        raise ValueError("watch action 无效")
+    for key, minimum, default in [
+        ("timeoutSec", 1, 60),
+        ("intervalSec", 60, None),
+        ("cooldownSec", 0, 1800),
+    ]:
+        if key not in allowed:
+            continue
+        val = data.get(key, default)
+        if (
+            isinstance(val, bool)
+            or not isinstance(val, (int, float))
+            or not math.isfinite(val)
+            or val < minimum
+        ):
+            raise ValueError(f"{kind} {key} 必须 ≥ {minimum}")
+    if "note" in data and not isinstance(data["note"], str):
+        raise ValueError("data_script note 必须是文本")
+
+
+def ordered_nodes(graph: dict) -> list[dict]:
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    incoming = {key: 0 for key in nodes}
+    adj = {key: [] for key in nodes}
+    for edge in graph["edges"]:
+        adj[edge["source"]].append(edge["target"])
+        incoming[edge["target"]] += 1
+    queue = deque(key for key in nodes if not incoming[key])
+    out = []
+    while queue:
+        key = queue.popleft()
+        out.append(nodes[key])
+        for dest in adj[key]:
+            incoming[dest] -= 1
+            if not incoming[dest]:
+                queue.append(dest)
+    if len(out) != len(nodes):
+        raise ValueError("工作流连线无效：不能有环")
+    return out
+
+
+def nearest_script(graph: dict, node_id: str) -> str | None:
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    queue, seen = [node_id], {node_id}
+    while queue:
+        parents = {e["source"] for e in graph["edges"] if e["target"] in queue} - seen
+        matches = sorted(key for key in parents if nodes[key]["type"] == "data_script")
+        if len(matches) > 1:
+            raise ValueError("工作流连线无效：gate 最近上游 data_script 不唯一")
+        if matches:
+            return matches[0]
+        seen.update(parents)
+        queue = list(parents)
+    return None
+
+
+def resolve_library_script(script_key: str) -> Path:
+    if not KEY_RE.fullmatch(script_key):
+        raise ValueError("scriptKey 无效")
+    root = config.SERVICE_DIR / "data" / "scripts"
+    path = root / script_key / "main.py"
+    # Symlinks cannot escape either approved root.
+    if path.exists():
+        if not path.resolve().is_relative_to(root.resolve()):
+            raise ValueError("脚本路径越界")
+        return path
+    root = config.SERVICE_DIR / "templates" / "task_scripts"
+    path = root / f"{script_key}.py"
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError("脚本路径越界")
+    return path
+
+
+def script_library() -> list[dict]:
+    root = config.SERVICE_DIR
+    keys = {p.parent.name for p in (root / "data/scripts").glob("*/main.py")}
+    keys.update(p.stem for p in (root / "templates/task_scripts").glob("*.py"))
+    items = []
+    for key in sorted(keys):
+        try:
+            path = resolve_library_script(key)
+            metadata_path = (
+                path.with_name("metadata.json")
+                if path.name == "main.py"
+                else path.with_suffix(".json")
+            )
+            metadata = (
+                json.loads(metadata_path.read_text()) if metadata_path.is_file() else {}
+            )
+            items.append(
+                {
+                    "scriptKey": key,
+                    "description": metadata.get("description")
+                    or f"脚本库引用：{key}（未提供参数说明）",
+                    "paramsSchema": metadata.get("paramsSchema", {"type": "object"}),
+                    "source": "library" if path.name == "main.py" else "template",
+                }
+            )
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return items
+
+
+def compare(data: Any, spec: dict) -> tuple[bool, bool, str]:
+    current = data
+    for part in spec["field"].split("."):
+        if not isinstance(current, dict) or part not in current:
+            return False, False, f"字段 {spec['field']} 缺失，无法判定"
+        current = current[part]
+    try:
+        op = spec["op"]
+        if op == "truthy":
+            hit = bool(current)
+        elif op == "contains":
+            hit = spec["value"] in current
+        else:
+            fn = {
+                "eq": operator.eq,
+                "ne": operator.ne,
+                "gt": operator.gt,
+                "gte": operator.ge,
+                "lt": operator.lt,
+                "lte": operator.le,
+            }[op]
+            hit = fn(current, spec["value"])
+    except (TypeError, ValueError):
+        return False, False, f"字段 {spec['field']} 类型不匹配，无法判定"
+    return (
+        True,
+        bool(hit),
+        f"{spec['field']} {op} {spec.get('value')!r}：{'命中' if hit else '未命中'}（读数 {str(current)[:200]}）",
+    )
+
+
+def execute_script(
+    node: dict, task_id: int, cancel: threading.Event, deadline: float
+) -> dict:
+    from .scripts_runner import run_script
+
+    data = node["data"]
+    try:
+        path = resolve_library_script(data["scriptKey"])
+        if not path.is_file():
+            return {"ok": False, "error": "脚本缺失"}
+        remaining = deadline - time.monotonic()
+        if remaining < 1:
+            return {"ok": False, "error": "脚本超时：哨兵预算耗尽"}
+        return run_script(
+            path,
+            {
+                "task_id": task_id,
+                "_workflow_params": data["params"],
+                "_runtime_timeout_sec": min(data.get("timeoutSec", 60), remaining),
+                "_runtime_deadline": deadline,
+                "_cancel_event": cancel,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - a script failure degrades to material
+        return {"ok": False, "error": str(exc)}
+
+
+def evaluate_sentinels(
+    definition: dict,
+    task_id: int,
+    *,
+    cancel_event=None,
+    deadline=None,
+    watch_ids: set[str] | None = None,
+) -> dict:
+    graph = workflow_graph(definition)
+    if graph is None:
+        return {"hit": True, "results": [], "materials": None}
+    cancel = cancel_event or threading.Event()
+    deadline = deadline or time.monotonic() + 180
+    outputs, results, materials = {}, [], []
+    proceed = True
+    for node in ordered_nodes(graph):
+        kind, key = node["type"], node["id"]
+        if kind not in SENTINEL_TYPES or (
+            kind == "watch" and watch_ids is not None and key not in watch_ids
+        ):
+            continue
+        if cancel.is_set():
+            raise asyncio.CancelledError("工作流执行已取消")
+        started = time.monotonic()
+        if not proceed:
+            results.append(
+                {
+                    "nodeId": key,
+                    "ok": True,
+                    "hit": False,
+                    "reason": "上游未命中，已跳过",
+                    "durationMs": 0,
+                }
+            )
+            continue
+        if kind == "gate":
+            source = outputs.get(nearest_script(graph, key), {})
+            if not source.get("ok"):
+                ok, hit, reason = False, False, "上游脚本材料失败，无法判定"
+            else:
+                ok, hit, reason = compare(source.get("data"), node["data"])
+            proceed = hit
+        else:
+            result = execute_script(node, task_id, cancel, deadline)
+            outputs[key] = result
+            ok = result.get("ok") is True
+            hit, reason = (
+                None,
+                "材料已取得"
+                if ok
+                else f"脚本材料失败：{result.get('error', '返回无效')}",
+            )
+            materials.append(
+                f"{key}："
+                + (json.dumps(result.get("data"), ensure_ascii=False) if ok else reason)
+            )
+            if kind == "watch":
+                if ok:
+                    ok, hit, reason = compare(result.get("data"), node["data"])
+                else:
+                    hit = False
+                proceed = bool(hit)
+        results.append(
+            {
+                "nodeId": key,
+                "ok": ok,
+                "hit": hit,
+                "reason": reason,
+                "durationMs": round((time.monotonic() - started) * 1000, 3),
+            }
+        )
+    return {
+        "hit": proceed,
+        "results": results,
+        "materials": "\n".join(materials) or None,
+    }
+
+
+def signal_key(node: dict) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            {
+                key: node["data"].get(key)
+                for key in ("scriptKey", "params", "field", "op", "value")
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()

@@ -1,9 +1,9 @@
-# -*- coding: utf-8 -*-
 """自动化调度：asyncio 后台循环，每 30s 扫描 enabled 任务。
 
 无 APScheduler。存储与调度比较使用 aware UTC，日历型任务按任务时区计算。
 纯函数 next_run_for(task_row, last_run_at, now=None) 可单测。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +15,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from datetime import time as datetime_time
-from typing import Any, Optional, Union
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import config
@@ -66,6 +66,8 @@ def reset_breaker_for_tests() -> None:
     global _breaker_fails, _breaker_open_until
     _breaker_fails = 0
     _breaker_open_until = 0.0
+
+
 # interval 且从未跑过：避免进程重启后全部立即 due。
 _INTERVAL_NULL_LAST_COOLDOWN = timedelta(seconds=60)
 
@@ -80,20 +82,20 @@ def _as_mapping(task_row: Any) -> dict:
     if isinstance(task_row, dict):
         return task_row
     if hasattr(task_row, "keys"):
-        return {k: task_row[k] for k in task_row.keys()}
+        return {k: task_row[k] for k in task_row.keys()}  # noqa: SIM118 - sqlite Row membership requires keys()
     return {}
 
 
 def parse_dt(
-    raw: Union[str, datetime, None],
+    raw: str | datetime | None,
     *,
     naive_timezone=UTC,
-) -> Optional[datetime]:
+) -> datetime | None:
     """Parse stored timestamps as aware UTC; offsets are converted, never dropped."""
     return parse_timestamp(raw, naive_timezone=naive_timezone)
 
 
-def parse_interval(value: str) -> Optional[timedelta]:
+def parse_interval(value: str) -> timedelta | None:
     if not value:
         return None
     match = _INTERVAL_RE.match(value.strip())
@@ -110,7 +112,7 @@ def parse_interval(value: str) -> Optional[timedelta]:
     return timedelta(days=n)
 
 
-def parse_daily_hm(value: str) -> Optional[tuple[int, int]]:
+def parse_daily_hm(value: str) -> tuple[int, int] | None:
     match = _DAILY_RE.match((value or "").strip())
     if not match:
         return None
@@ -181,18 +183,12 @@ def _parse_cron_field(
             if base.count("-") != 1:
                 raise ValueError(f"{label}范围格式非法: {token}")
             start_raw, end_raw = base.split("-", 1)
-            start = _cron_int(
-                start_raw, label=label, minimum=minimum, maximum=maximum
-            )
-            end = _cron_int(
-                end_raw, label=label, minimum=minimum, maximum=maximum
-            )
+            start = _cron_int(start_raw, label=label, minimum=minimum, maximum=maximum)
+            end = _cron_int(end_raw, label=label, minimum=minimum, maximum=maximum)
             if start > end:
                 raise ValueError(f"{label}范围起点不得大于终点: {token}")
         else:
-            start = _cron_int(
-                base, label=label, minimum=minimum, maximum=maximum
-            )
+            start = _cron_int(base, label=label, minimum=minimum, maximum=maximum)
             end = maximum if separator else start
         values.update(range(start, end + 1, step))
     if sunday_alias and 7 in values:
@@ -224,7 +220,7 @@ def _cron_has_possible_date(expression: CronExpression) -> bool:
         for month in sorted(expression.months):
             for day in sorted(expression.days_of_month):
                 try:
-                    candidate = datetime(year, month, day)
+                    candidate = datetime(year, month, day)  # noqa: DTZ001 - calendar-only candidate; timezone is applied by the caller
                 except ValueError:
                     continue
                 if _cron_date_matches(expression, candidate):
@@ -232,7 +228,7 @@ def _cron_has_possible_date(expression: CronExpression) -> bool:
     return False
 
 
-def parse_cron(value: str, *, raise_on_error: bool = False) -> Optional[CronExpression]:
+def parse_cron(value: str, *, raise_on_error: bool = False) -> CronExpression | None:
     """Parse a numeric five-field cron subset; return None for invalid input."""
     try:
         parts = (value or "").strip().split()
@@ -289,7 +285,7 @@ def _plan_type(task_row: Any) -> str:
 
 
 ONCE_COMPLETION_STATUSES: dict[str, frozenset[str]] = {
-    "any_terminal": frozenset({"success", "partial", "silent", "failed"}),
+    "any_terminal": frozenset({"success", "partial", "silent", "failed", "no_hit"}),
     "success_only": frozenset({"success"}),
     "publishable": frozenset({"success", "partial"}),
 }
@@ -297,9 +293,11 @@ ONCE_COMPLETION_STATUSES: dict[str, frozenset[str]] = {
 
 def once_completion_policy(task_row: Any) -> str:
     """Return the stored once policy; missing/unknown legacy values keep old behavior."""
-    value = str(
-        _definition_value(task_row, "completion_policy") or "any_terminal"
-    ).strip().lower()
+    value = (
+        str(_definition_value(task_row, "completion_policy") or "any_terminal")
+        .strip()
+        .lower()
+    )
     return value if value in ONCE_COMPLETION_STATUSES else "any_terminal"
 
 
@@ -329,7 +327,7 @@ def _next_clock(
     now: datetime,
     hour: int,
     minute: int,
-    last: Optional[datetime],
+    last: datetime | None,
     tz: str = _DEFAULT_TIMEZONE,
 ) -> datetime:
     task_timezone = ZoneInfo(_resolve_timezone(tz))
@@ -358,11 +356,11 @@ def _next_clock(
 
 def _next_cron(
     now: datetime,
-    last: Optional[datetime],
+    last: datetime | None,
     expression: CronExpression,
     *,
     tz: str = _DEFAULT_TIMEZONE,
-) -> Optional[datetime]:
+) -> datetime | None:
     task_timezone = ZoneInfo(_resolve_timezone(tz))
     local_now = ensure_utc(now).astimezone(task_timezone)
     start_date = local_now.date()
@@ -374,7 +372,7 @@ def _next_cron(
                 continue
             for day in sorted(expression.days_of_month):
                 try:
-                    candidate_date = datetime(year, month, day)
+                    candidate_date = datetime(year, month, day)  # noqa: DTZ001 - calendar-only candidate; timezone is applied by the caller
                 except ValueError:
                     continue
                 if candidate_date.date() < start_date:
@@ -399,11 +397,11 @@ def _next_cron(
 
 def next_run_for(
     task_row: Any,
-    last_run_at: Union[str, datetime, None],
-    now: Optional[datetime] = None,
+    last_run_at: str | datetime | None,
+    now: datetime | None = None,
     *,
-    last_run_status: Optional[str] = None,
-) -> Optional[datetime]:
+    last_run_status: str | None = None,
+) -> datetime | None:
     """计算下一次应触发的 aware UTC 时刻。无法解析则返回 None（不触发）。
 
     daily: schedule_value='HH:MM'
@@ -423,7 +421,7 @@ def next_run_for(
     kind = (row.get("schedule_type") or "").strip()
     value = (row.get("schedule_value") or "").strip()
 
-    def boundary_result(value: Optional[datetime]) -> Optional[datetime]:
+    def boundary_result(value: datetime | None) -> datetime | None:
         if value is None or not legacy_naive_boundary:
             return value
         return value.astimezone(_SERVER_TIMEZONE).replace(tzinfo=None)
@@ -436,18 +434,14 @@ def next_run_for(
         hm = parse_daily_hm(value)
         if hm is None:
             return None
-        return boundary_result(
-            _next_clock(now, hm[0], hm[1], last, tz=task_timezone)
-        )
+        return boundary_result(_next_clock(now, hm[0], hm[1], last, tz=task_timezone))
 
     if kind == "interval":
         delta = parse_interval(value)
         if delta is None:
             return None
         if last is None:
-            created = parse_dt(
-                row.get("created_at"), naive_timezone=source_timezone
-            )
+            created = parse_dt(row.get("created_at"), naive_timezone=source_timezone)
             if created is not None:
                 candidate = created + delta
                 if candidate > now:
@@ -470,7 +464,7 @@ async def scheduler_loop() -> None:
     while True:
         try:
             await asyncio.sleep(interval)
-        except asyncio.CancelledError:
+        except asyncio.CancelledError:  # noqa: TRY203 - explicit cancellation propagation
             raise
         try:
             await _tick()
@@ -488,27 +482,32 @@ async def _tick() -> None:
     if breaker_is_open():
         logger.warning("automation upstream breaker open, skip this tick")
         return
+    from .workflow_signals import poll_watches
+
     due = await asyncio.to_thread(collect_due_tasks)
-    if not due:
-        return
     global_n = max(1, int(getattr(config, "AUTOMATION_TICK_CONCURRENCY", 4) or 4))
     user_n = max(1, int(getattr(config, "AUTOMATION_USER_CONCURRENCY", 2) or 2))
     sem = asyncio.Semaphore(global_n)
-    user_sems: dict[int, asyncio.Semaphore] = defaultdict(lambda: asyncio.Semaphore(user_n))
+    user_sems: dict[int, asyncio.Semaphore] = defaultdict(
+        lambda: asyncio.Semaphore(user_n)
+    )
 
     async def _run(item: dict):
         tid = int(item["id"])
         uid = int(item.get("user_id") or 0)
-        async with user_sems[uid]:
-            async with sem:
-                result = await run_automation_task_async(tid, "schedule")
-                record_tick_result(result)
-                return result
+        async with user_sems[uid], sem:
+            result = await run_automation_task_async(tid, "schedule")
+            record_tick_result(result)
+            return result
 
     results = await asyncio.gather(
-        *[_run(item) for item in due], return_exceptions=True
+        *[_run(item) for item in due],
+        poll_watches(semaphore=sem, user_semaphores=user_sems),
+        return_exceptions=True,
     )
-    for item, result in zip(due, results):
+    if isinstance(results[-1], BaseException):
+        logger.error("workflow watch scan failed: %s", results[-1])
+    for item, result in zip(due, results[:-1]):
         if not isinstance(result, BaseException):
             continue
         logger.error(

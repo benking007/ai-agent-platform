@@ -398,7 +398,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     task_name    TEXT,
     status       TEXT NOT NULL CHECK (status IN (
                      'success', 'partial', 'failed', 'running', 'waiting_user',
-                     'waiting_proposal', 'confirmed', 'silent'
+                     'waiting_proposal', 'confirmed', 'silent', 'no_hit'
                  )),
     trigger      TEXT NOT NULL DEFAULT 'schedule',
     started_at   TEXT,
@@ -407,6 +407,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     output_name  TEXT,
     error        TEXT,
     warning      TEXT,
+    sentinel_results TEXT,
     outcome_status TEXT CHECK (outcome_status IN ('success', 'partial', 'emergency')),
     report_quality_score REAL,
     report_quality_band TEXT,
@@ -812,7 +813,7 @@ _AUTOMATION_TASK_STATUSES_SQL = (
 _AUTOMATION_RUN_STATUSES_SQL = (
     "status TEXT NOT NULL CHECK (status IN ("
     "'success', 'partial', 'failed', 'running', 'waiting_user', "
-    "'waiting_proposal', 'confirmed', 'silent'))"
+    "'waiting_proposal', 'confirmed', 'silent', 'no_hit'))"
 )
 
 _NOTIFICATION_DDL = """
@@ -954,3 +955,7 @@ CREATE TABLE IF NOT EXISTS gold_close_cache (
     PRIMARY KEY (product, trade_date)
 );
 """
+
+from .workflow_signal_schema import signal_ddl
+
+SCHEMA += signal_ddl(False)

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """存储层：建表 + 连接工具。默认 MySQL，DB_ENGINE=sqlite 可回滚。"""
 
 import json
@@ -7,12 +6,12 @@ import os
 import sqlite3
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 from . import config
-from .db_engine import (  # noqa: F401
+from .db_engine import (
     IntegrityError,
     OperationalError,
     get_mysql_conn,
@@ -20,7 +19,6 @@ from .db_engine import (  # noqa: F401
 )
 from .schema_mysql import CHAT_JOB_MYSQL_DDL, MYSQL_SCHEMA, MYSQL_TABLES
 from .schema_sqlite import (
-    SCHEMA,
     _AUTOMATION_RUN_CONFIRM_COLUMNS,
     _AUTOMATION_RUN_STATUSES_SQL,
     _AUTOMATION_TASK_STATUSES_SQL,
@@ -29,6 +27,7 @@ from .schema_sqlite import (
     _FUND_CACHE_DDL,
     _NOTIFICATION_DDL,
     _USER_MEMORY_DDL,
+    SCHEMA,
 )
 
 
@@ -87,13 +86,30 @@ def table_columns(conn, table: str) -> set[str]:
 
 _EXPECTED_COLUMNS = {
     "automation_task": {
-        "id", "user_id", "name", "description", "task_type",
-        "schedule_type", "schedule_value", "symbols", "enabled", "created_at",
-        "status", "proposal", "clarification", "timezone", "approved_at",
+        "id",
+        "user_id",
+        "name",
+        "description",
+        "task_type",
+        "schedule_type",
+        "schedule_value",
+        "symbols",
+        "enabled",
+        "created_at",
+        "status",
+        "proposal",
+        "clarification",
+        "timezone",
+        "approved_at",
         "rejected_reason",
     },
     "message_channel": {
-        "id", "user_id", "channel_type", "config_json", "enabled", "created_at",
+        "id",
+        "user_id",
+        "channel_type",
+        "config_json",
+        "enabled",
+        "created_at",
     },
 }
 
@@ -144,9 +160,7 @@ def _migrate_user_columns(conn: sqlite3.Connection) -> None:
     if "role" not in cols:
         conn.execute("ALTER TABLE user ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
     if "enabled" not in cols:
-        conn.execute(
-            "ALTER TABLE user ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1"
-        )
+        conn.execute("ALTER TABLE user ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
     extra_columns = {
         "display_name": "TEXT",
         "avatar_type": "TEXT NOT NULL DEFAULT 'text'",
@@ -192,9 +206,7 @@ def _migrate_knowledge_relation_columns(conn: sqlite3.Connection) -> None:
         actual = {row[1] for row in rows}
         for name, declaration in columns.items():
             if name not in actual:
-                conn.execute(
-                    f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"
-                )
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
                 actual.add(name)
 
 
@@ -224,7 +236,7 @@ def _watchlist_item_needs_rebuild(conn: sqlite3.Connection) -> bool:
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='watchlist_item'"
     ).fetchone()
     sql = (sql_row[0] if sql_row else "") or ""
-    if "hk" not in sql or "UNIQUE (user_id, type, symbol)" in sql:
+    if "hk" not in sql or "UNIQUE (user_id, type, symbol)" in sql:  # noqa: SIM103 - legacy schema predicate
         return True
     return False
 
@@ -312,7 +324,9 @@ def _migrate_watchlist(conn: sqlite3.Connection) -> None:
     if _watchlist_item_needs_rebuild(conn):
         _rebuild_watchlist_item(conn)
     else:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(watchlist_item)").fetchall()}
+        cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(watchlist_item)").fetchall()
+        }
         if cols and "group_id" not in cols:
             conn.execute("ALTER TABLE watchlist_item ADD COLUMN group_id INTEGER")
         if cols and "exchange" not in cols:
@@ -372,7 +386,7 @@ def _mysql_truncate_all(conn) -> None:
     try:
         mysql_exec_multi(config, ";".join(parts) + ";")
         return
-    except Exception:
+    except Exception:  # noqa: BLE001 - preserve the legacy failure boundary
         conn.execute("SET FOREIGN_KEY_CHECKS = 0")
         for table in MYSQL_TABLES:
             conn.execute(f"TRUNCATE TABLE `{table}`")
@@ -383,7 +397,7 @@ _TEST_RESET_DONE = False
 _MYSQL_POST_DONE = False
 
 _chat_job_ensured = False
-_chat_job_columns_cache: Optional[set[str]] = None
+_chat_job_columns_cache: set[str] | None = None
 
 
 def _mysql_add_column_if_missing(conn, table: str, column: str, decl: str) -> None:
@@ -422,7 +436,9 @@ def _mysql_add_index_if_missing(
         "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?",
         (table, index_name),
     ).fetchone()
-    count = row["n"] if row is not None and "n" in row.keys() else (row[0] if row else 0)
+    count = (
+        row["n"] if row is not None and "n" in row.keys() else (row[0] if row else 0)  # noqa: SIM118 - sqlite Row membership requires keys()
+    )
     if int(count or 0) > 0:
         return
     safe_columns = ", ".join(f"`{name}`" for name in columns)
@@ -460,7 +476,9 @@ def _mysql_drop_automation_task_type_checks(conn) -> None:
             "AND tc.CONSTRAINT_TYPE = 'CHECK'"
         ).fetchall()
     except Exception:
-        logger.warning("读取 automation_task CHECK 约束失败，跳过自动迁移", exc_info=True)
+        logger.warning(
+            "读取 automation_task CHECK 约束失败，跳过自动迁移", exc_info=True
+        )
         return
     task_type_checks = []
     for row in rows:
@@ -496,7 +514,7 @@ def _mysql_drop_automation_task_type_checks(conn) -> None:
         try:
             conn.execute(f"ALTER TABLE `automation_task` DROP CHECK `{safe_name}`")
             continue
-        except Exception:
+        except Exception:  # noqa: S110, BLE001 - legacy migration supports older engines
             pass
         try:
             conn.execute(f"ALTER TABLE `automation_task` DROP CONSTRAINT `{safe_name}`")
@@ -645,6 +663,9 @@ def _migrate_mysql(conn) -> None:
         )
     _mysql_drop_automation_task_type_checks(conn)
     ensure_automation_run_warning_column(conn)
+    from .workflow_signal_schema import migrate_mysql
+
+    migrate_mysql(conn)
     conn.execute(
         "UPDATE chat_session SET updated_at = COALESCE(updated_at, created_at, NOW()) "
         "WHERE updated_at IS NULL OR updated_at = ''"
@@ -666,9 +687,7 @@ def _assert_reset_target_is_test_db() -> None:
     """
     db_name = (getattr(config, "MYFUND_DB_NAME", "") or "").strip().lower()
     if not db_name:
-        raise RuntimeError(
-            "MYFUND_TEST_RESET=1 但无法解析目标库名，拒绝 TRUNCATE/DROP"
-        )
+        raise RuntimeError("MYFUND_TEST_RESET=1 但无法解析目标库名，拒绝 TRUNCATE/DROP")
     if db_name in _TEST_DB_NAMES:
         return
     if db_name.endswith("_test") or db_name.startswith("test_"):
@@ -687,7 +706,11 @@ def init_db() -> None:
     SQLite：保留原 SCHEMA / 重建表迁移，供回滚。
     """
     if is_mysql():
-        global _TEST_RESET_DONE, _MYSQL_POST_DONE, _chat_job_ensured, _chat_job_columns_cache
+        global \
+            _TEST_RESET_DONE, \
+            _MYSQL_POST_DONE, \
+            _chat_job_ensured, \
+            _chat_job_columns_cache
         with get_conn() as conn:
             reset = os.getenv("MYFUND_TEST_RESET", "").strip().lower() in {
                 "1",
@@ -719,7 +742,11 @@ def init_db() -> None:
                     _chat_job_columns_cache = None
                 except OperationalError as exc:
                     code = str(exc).lower()
-                    if "denied" not in code and "1142" not in code and "1044" not in code:
+                    if (
+                        "denied" not in code
+                        and "1142" not in code
+                        and "1044" not in code
+                    ):
                         raise
                     if not _mysql_legacy_core_ready(conn):
                         raise
@@ -826,6 +853,8 @@ def init_db() -> None:
         _migrate_fund_estimate_columns(conn)
         _backfill_watchlist_groups(conn)
         _migrate_automation_runtime(conn)
+        if "sentinel_results" not in table_columns(conn, "automation_run"):
+            conn.execute("ALTER TABLE automation_run ADD COLUMN sentinel_results TEXT")
         _migrate_notification_tables(conn)
         _migrate_task_template_card_config(conn)
         _rebuild_automation_task_if_type_stale(conn)
@@ -854,9 +883,7 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
     sql = (sql_row[0] if sql_row else "") or ""
     if "building" in sql and "'failed'" in sql:
         return
-    cols = {
-        r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()
-    }
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()}
     if not cols or "status" not in cols:
         return
 
@@ -959,9 +986,7 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
     sql = (sql_row[0] if sql_row else "") or ""
     if "task_type in" not in sql.lower():
         return
-    cols = {
-        r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()
-    }
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()}
     if not cols or "task_type" not in cols:
         return
 
@@ -1059,7 +1084,7 @@ def ensure_automation_run_warning_column(conn) -> bool:
         ).fetchone()
         n = 0
         if row is not None:
-            n = row["n"] if hasattr(row, "keys") and "n" in row.keys() else row[0]
+            n = row["n"] if hasattr(row, "keys") and "n" in row.keys() else row[0]  # noqa: SIM118 - sqlite Row membership requires keys()
         if int(n or 0) > 0:
             return False
         tables = conn.execute(
@@ -1070,7 +1095,7 @@ def ensure_automation_run_warning_column(conn) -> bool:
         if tables is not None:
             tn = (
                 tables["n"]
-                if hasattr(tables, "keys") and "n" in tables.keys()
+                if hasattr(tables, "keys") and "n" in tables.keys()  # noqa: SIM118 - sqlite Row membership requires keys()
                 else tables[0]
             )
         if int(tn or 0) == 0:
@@ -1117,9 +1142,7 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()}
     for name, declaration in task_draft_columns.items():
         if cols and name not in cols:
-            conn.execute(
-                f"ALTER TABLE automation_task ADD COLUMN {name} {declaration}"
-            )
+            conn.execute(f"ALTER TABLE automation_task ADD COLUMN {name} {declaration}")
             cols.add(name)
     run_cols = {
         r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()
@@ -1217,12 +1240,11 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
         "waiting_user" in sql
         and "waiting_proposal" in sql
         and "silent" in sql
+        and "no_hit" in sql
         and "'partial'" in sql
     ):
         return
-    cols = {
-        r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()
-    }
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()}
     if not cols:
         return
 
@@ -1422,7 +1444,7 @@ def ensure_chat_job_table(conn, *, _force: bool = False) -> None:
     _chat_job_ensured = True
 
 
-def _row_to_mapping(row) -> Optional[dict[str, Any]]:
+def _row_to_mapping(row) -> dict[str, Any] | None:
     if row is None:
         return None
     if isinstance(row, dict):
@@ -1435,11 +1457,11 @@ def insert_chat_job(  # pylint: disable=too-many-arguments,too-many-positional-a
     conn,
     session_id_uuid: str,
     job_id: str,
-    prompt: Optional[str] = None,
-    model: Optional[str] = None,
-    mode: Optional[str] = None,
-    user_id: Optional[int] = None,
-    research_decision: Optional[dict[str, Any]] = None,
+    prompt: str | None = None,
+    model: str | None = None,
+    mode: str | None = None,
+    user_id: int | None = None,
+    research_decision: dict[str, Any] | None = None,
 ) -> None:
     """写入一条投递。session_id 为 session_uuid。"""
     ensure_chat_job_table(conn)
@@ -1499,8 +1521,8 @@ def finish_chat_job(
     conn,
     job_id: str,
     status: str,
-    result: Optional[str] = None,
-    error: Optional[str] = None,
+    result: str | None = None,
+    error: str | None = None,
 ) -> None:
     """终态回写 chat_job（done / failed / stopped）。"""
     ensure_chat_job_table(conn)
@@ -1519,8 +1541,8 @@ def finish_chat_job(
 
 
 def get_chat_job(
-    conn, job_id: str, user_id: Optional[int] = None
-) -> Optional[dict[str, Any]]:
+    conn, job_id: str, user_id: int | None = None
+) -> dict[str, Any] | None:
     """按 job_id 取一条投递；传入 user_id 时校验归属。"""
     ensure_chat_job_table(conn)
     row = conn.execute(
@@ -1536,7 +1558,7 @@ def get_chat_job(
     return mapping
 
 
-def get_latest_chat_job(conn, session_id_uuid: str) -> Optional[dict[str, Any]]:
+def get_latest_chat_job(conn, session_id_uuid: str) -> dict[str, Any] | None:
     """该 session 最近一条 chat_job（按 id 倒序）。"""
     ensure_chat_job_table(conn)
     row = conn.execute(
@@ -1574,8 +1596,7 @@ def ensure_chat_session_uuid_column(conn) -> None:
         else:
             conn.execute("ALTER TABLE chat_session ADD COLUMN session_uuid TEXT")
     rows = conn.execute(
-        "SELECT id FROM chat_session "
-        "WHERE session_uuid IS NULL OR session_uuid = ''"
+        "SELECT id FROM chat_session WHERE session_uuid IS NULL OR session_uuid = ''"
     ).fetchall()
     for row in rows:
         conn.execute(
@@ -1608,7 +1629,9 @@ def _ensure_fund_cache_tables(conn: sqlite3.Connection) -> None:
 
 def _migrate_fund_estimate_columns(conn: sqlite3.Connection) -> None:
     """老库补 bias/bias_n，并给误差表加 (code, date) 唯一约束。"""
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(fund_estimate_cache)").fetchall()}
+    cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(fund_estimate_cache)").fetchall()
+    }
     if cols and "bias" not in cols:
         conn.execute("ALTER TABLE fund_estimate_cache ADD COLUMN bias REAL")
     if cols and "bias_n" not in cols:
@@ -1661,7 +1684,9 @@ def _migrate_watchlist_item_columns(conn: sqlite3.Connection) -> None:
     if _watchlist_item_needs_rebuild(conn):
         _rebuild_watchlist_item(conn)
     else:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(watchlist_item)").fetchall()}
+        cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(watchlist_item)").fetchall()
+        }
         if cols and "group_id" not in cols:
             conn.execute("ALTER TABLE watchlist_item ADD COLUMN group_id INTEGER")
         if cols and "exchange" not in cols:

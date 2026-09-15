@@ -1,0 +1,1 @@
+{"description":"查询单标的实时行情，返回 last/change_percent 等 tasksdk.quote 字段。供 data_script/watch 共用。","paramsSchema":{"type":"object","required":["symbol"],"properties":{"symbol":{"type":"string","description":"如 600519.SH"},"market":{"type":"string","default":"A","enum":["A","HK","US"]}},"additionalProperties":false}}

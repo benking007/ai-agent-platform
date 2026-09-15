@@ -44,11 +44,20 @@ from .validation_contracts import report_artifact_relpath
 
 logger = logging.getLogger(__name__)
 SERVICE_DIR = Path(__file__).resolve().parent.parent
-UNSUPPORTED_NODES = "工作流首期仅支持 提示词/输出 节点"
+UNSUPPORTED_NODES = "工作流包含不支持的节点类型；支持 prompt/output/data_factor/data_api/notify/data_script/gate/watch"
 _ALLOWED_WORKFLOW_TYPES = frozenset(
-    {"prompt", "output", "data_factor", "data_api", "notify"}
+    {
+        "prompt",
+        "output",
+        "data_factor",
+        "data_api",
+        "notify",
+        "data_script",
+        "gate",
+        "watch",
+    }
 )
-_WORKFLOW_EDGE_ERROR = "工作流连线仅支持 数据接口/因子 → 提示词 → 输出 → 通知，以及 提示词 → 通知，不能有环或悬空引用"
+_WORKFLOW_EDGE_ERROR = "工作流连线无效：仅支持 数据接口/因子 → 提示词 → 输出 → 通知，以及 提示词 → 通知，不能有环或悬空引用"
 _SAFE_FIN_PATH_RE = re.compile(r"^/api/[A-Za-z0-9_./-]+$")
 _NOTIFY_CHANNELS = frozenset({"wechat", "feishu", "dingtalk", "email", "qq"})
 _A_SHARE_CODE_RE = re.compile(r"(?<!\d)(\d{6})(?:\.(SH|SZ))?(?!\d)", re.IGNORECASE)
@@ -639,6 +648,13 @@ def parse_workflow(
     - data_api / data_factor 是材料源，必须进入 prompt，执行阶段先行取数后注入 writer。
     - notify 是终端节点：允许 output / prompt → notify，成稿后统一发送。
     """
+    from .workflow_sentinels import (
+        SENTINEL_TYPES,
+        nearest_script,
+        ordered_nodes,
+        validate_node,
+    )
+
     params = definition.get("params") or {}
     graph = params.get("workflow") if isinstance(params, dict) else None
     if not isinstance(graph, dict) or graph.get("version") != 1:
@@ -659,6 +675,7 @@ def parse_workflow(
             raise ValueError("工作流节点 id 缺失或重复")
         if not isinstance(node.get("data"), dict):
             raise TypeError("工作流节点 data 必须是对象")
+        validate_node(node)
         by_id[node_id] = node
     prompts = [node for node in nodes if node["type"] == "prompt"]
     outputs = [node for node in nodes if node["type"] == "output"]
@@ -705,6 +722,19 @@ def parse_workflow(
             or api_to_prompt
             or output_to_notify
             or prompt_to_notify
+            or (src_type, dst_type)
+            in {
+                ("data_script", "prompt"),
+                ("data_script", "gate"),
+                ("data_script", "data_script"),
+                ("watch", "data_script"),
+                ("gate", "prompt"),
+                ("gate", "notify"),
+                ("gate", "gate"),
+                ("gate", "data_script"),
+                ("watch", "prompt"),
+                ("watch", "notify"),
+            }
         ):
             raise ValueError(_WORKFLOW_EDGE_ERROR)
         # One destination per type; prompt may branch to output and notify.
@@ -715,6 +745,12 @@ def parse_workflow(
         edge_signatures.add(signature)
         edge_ids.add(edge_id)
         adj[source].append(target)
+    ordered_nodes(graph)
+    for node in nodes:
+        if node["type"] == "gate" and nearest_script(graph, node["id"]) is None:
+            raise ValueError("工作流连线无效：gate 需要上游 data_script")
+        if node["type"] in SENTINEL_TYPES and not adj[node["id"]]:
+            raise ValueError("工作流连线无效：哨兵节点必须连接下游")
     prompt_ids = {node["id"] for node in prompts}
     prompts_to_output = {
         node_id for node_id in prompt_ids if output_id in adj.get(node_id, [])
@@ -733,7 +769,12 @@ def parse_workflow(
     for node in notifies:
         if adj.get(node["id"]):
             raise ValueError("通知节点必须是终端节点")
-        if not any(node["id"] in adj[src] for src in prompt_ids | {output_id}):
+        if not any(
+            node["id"] in adj[src]
+            for src in prompt_ids
+            | {output_id}
+            | {n["id"] for n in nodes if n["type"] in {"watch", "gate"}}
+        ):
             raise ValueError("通知节点必须连接在输出节点或提示词节点之后")
     if _reaches(adj, output_id, prompt_ids):
         raise ValueError("输出节点必须在提示词节点之后")
@@ -1492,6 +1533,7 @@ def run_workflow_task(
         resolve_automation_backend,
     )
     from .scripts_runner import notify_enabled
+    from .workflow_sentinels import NoHit, evaluate_sentinels
 
     started = started or _now_local()
     uid = int(user_id or 0)
@@ -1501,6 +1543,7 @@ def run_workflow_task(
     content = None
     notify_nodes: list[dict] = []
     usage, tool_names, llm_round_ms = {}, [], []
+    sentinel = {"results": [], "materials": None}
     status, stage = "failed", "load"
     try:
         task = _load_task(task_id)
@@ -1552,9 +1595,17 @@ def run_workflow_task(
         )
         if extra_prompt:
             objective += f"\n\n补充要求：{extra_prompt}"
-        backend = resolve_automation_backend()
         cancel = cancel_event or threading.Event()
         deadline = time.monotonic() + settings.workflow_wall_timeout_sec
+        stage = "sentinel"
+        sentinel = evaluate_sentinels(
+            definition, task_id, cancel_event=cancel, deadline=deadline
+        )
+        for result in sentinel["results"]:
+            trace.record_event({"kind": "workflow_sentinel", **result})
+        if not sentinel["hit"]:
+            raise NoHit()
+        backend = resolve_automation_backend()
         stage = "factor"
         factor_material = _run_sync_with_timeout(
             lambda: _collect_factor_materials(
@@ -1581,6 +1632,12 @@ def run_workflow_task(
             timeout_sec=max(0.001, deadline - time.monotonic()),
             role_key="workflow-data-api",
         )
+        if sentinel["materials"]:
+            api_material = "\n".join(
+                filter(
+                    None, [api_material, "脚本优先采纳材料：\n" + sentinel["materials"]]
+                )
+            )
         context = {
             "user_id": uid,
             "task_id": task_id,
@@ -1669,6 +1726,8 @@ def run_workflow_task(
             if notify_warning:
                 warning = _join_warning(warning, notify_warning)
                 status = "partial"
+    except NoHit:
+        status = "no_hit"
     except (Exception, asyncio.CancelledError) as exc:
         status = "failed"
         error = str(exc) or "工作流执行已取消"
@@ -1701,8 +1760,18 @@ def run_workflow_task(
             llm_round_ms=llm_round_ms,
             usage_breakdown={"workflow": usage},
             final_action=status,
-            outcome_status=storage_status if status != "failed" else None,
+            outcome_status=storage_status
+            if status in {"completed", "partial"}
+            else None,
         )
+        if sentinel["results"]:
+            from .db import get_conn
+
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE automation_run SET sentinel_results = ? WHERE id = ?",
+                    (json.dumps(sentinel["results"], ensure_ascii=False), run_id),
+                )
         if _user_cancel_requested(task_id):
             status = storage_status = "failed"
             error = "用户终止"
@@ -1712,7 +1781,10 @@ def run_workflow_task(
                 _update_manifest(
                     root,
                     lambda manifest: manifest.update(
-                        status=status, error=error, usage=usage
+                        status=status,
+                        error=error,
+                        usage=usage,
+                        sentinel_results=sentinel["results"],
                     ),
                 )
             except Exception:
@@ -1723,7 +1795,12 @@ def run_workflow_task(
             trace.record_event(
                 {"kind": "workflow_finished", "status": status, "error": error}
             )
-        if task and notify_enabled(task, None) and not notify_nodes:
+        if (
+            status != "no_hit"
+            and task
+            and notify_enabled(task, None)
+            and not notify_nodes
+        ):
             try:
                 _notify_run_result(
                     task,
@@ -1733,7 +1810,9 @@ def run_workflow_task(
                     output_name,
                     error,
                     warning=warning,
-                    outcome_status=storage_status if status != "failed" else None,
+                    outcome_status=storage_status
+                    if status in {"completed", "partial"}
+                    else None,
                 )
             except Exception:
                 logger.exception("workflow notification failed run_id=%s", run_id)
@@ -1742,6 +1821,7 @@ def run_workflow_task(
         "run_id": run_id,
         "status": status,
         "storage_status": storage_status,
+        "sentinel_results": sentinel["results"],
         "output_path": output_path,
         "output_name": output_name,
         "error": error,

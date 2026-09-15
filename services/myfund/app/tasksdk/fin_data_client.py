@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """fin-data HTTP 客户端（只读 GET）。
 
 BaseURL：``MYFUND_FIN_DATA_BASE``，缺省 ``http://127.0.0.1:8000``。
@@ -87,3 +86,15 @@ class FinDataClient:
         except httpx.HTTPError as exc:
             raise DataError(f"unreachable: {exc}", source=src) from exc
         return decode_response(resp, src)
+
+    def post(
+        self, path: str, body: dict[str, Any], *, source: str | None = None
+    ) -> Any:
+        """Read-only computation endpoint; scripts cannot post arbitrary mutations."""
+        if path != "/api/v1/screen/execute":
+            raise DataError("POST endpoint not allowed", source=path)
+        try:
+            resp = httpx.post(f"{self.base_url}{path}", json=body, timeout=self.timeout)
+        except httpx.HTTPError as exc:
+            raise DataError(str(exc), source=source or path) from exc
+        return decode_response(resp, source or path)

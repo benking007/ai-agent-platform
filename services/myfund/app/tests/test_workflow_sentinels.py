@@ -1,0 +1,613 @@
+"""Sentinel contracts, real library subprocess, DB cooldown and API integration."""
+
+import asyncio
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import httpx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app import config
+from app.auth import get_current_user
+from app.automation import router
+from app.automation_runner import collect_due_tasks, run_automation_task
+from app.db import get_conn, init_db
+from app.tasksdk import FinDataClient, factor_catalog, factor_readings, screen_execute
+from app.workflow_runner import parse_workflow
+from app.workflow_sentinels import compare, evaluate_sentinels, script_library
+from app.workflow_signals import claim_poll, claim_signal, list_signals, poll_watches
+
+
+def graph(watch=True, gate=True):
+    nodes = [
+        {
+            "id": "d",
+            "type": "data_script",
+            "data": {"scriptKey": "market_quote", "params": {"symbol": "600519.SH"}},
+        },
+        {"id": "p", "type": "prompt", "data": {"text": "分析行情并给出中文报告"}},
+        {"id": "o", "type": "output", "data": {"format": "markdown"}},
+    ]
+    edges = [("p", "o")]
+    if gate:
+        nodes.insert(
+            1,
+            {
+                "id": "g",
+                "type": "gate",
+                "data": {"field": "last", "op": "gt", "value": 100, "onMiss": "silent"},
+            },
+        )
+        edges += [("d", "g"), ("g", "p")]
+    else:
+        edges += [("d", "p")]
+    if watch:
+        nodes.insert(
+            0,
+            {
+                "id": "w",
+                "type": "watch",
+                "data": {
+                    "scriptKey": "market_quote",
+                    "params": {"symbol": "600519.SH"},
+                    "intervalSec": 60,
+                    "field": "last",
+                    "op": "gt",
+                    "value": 100,
+                    "action": "trigger_run",
+                },
+            },
+        )
+        edges += [("w", "d")]
+    return {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": nodes,
+        "edges": [
+            {"id": f"e{i}", "source": src, "target": dst}
+            for i, (src, dst) in enumerate(edges)
+        ],
+    }
+
+
+def definition(**kwargs):
+    return {"params": {"workflow": graph(**kwargs)}}
+
+
+class SentinelTests(unittest.TestCase):
+    def test_valid_graph_and_existing_return_contract(self):
+        self.assertEqual(len(parse_workflow(definition())), 5)
+
+    def test_shipped_watch_example(self):
+        example = json.loads(
+            (config.SERVICE_DIR / "docs/examples/watch-workflow.json").read_text()
+        )
+        parse_workflow(example)
+        self.assertEqual(
+            {node["type"] for node in example["params"]["workflow"]["nodes"]},
+            {"watch", "data_script", "gate", "prompt", "output", "notify"},
+        )
+
+    def test_bad_config(self):
+        for kind, data in [
+            ("data_script", {"scriptKey": "../secret"}),
+            ("data_script", {"code": "print(1)"}),
+            ("data_script", {"params": []}),
+            ("gate", {"onMiss": "notify"}),
+            ("gate", {"op": "between"}),
+            ("watch", {"intervalSec": 59}),
+            ("watch", {"cooldownSec": -1}),
+            ("watch", {"action": "exec"}),
+            ("gate", {"field": "a..b"}),
+        ]:
+            with self.subTest(kind=kind, data=data):
+                d = definition()
+                next(n for n in d["params"]["workflow"]["nodes"] if n["type"] == kind)[
+                    "data"
+                ].update(data)
+                with self.assertRaises(ValueError):
+                    parse_workflow(d)
+
+    def test_cycle_and_bad_edges(self):
+        d = definition()
+        d["params"]["workflow"]["edges"].append(
+            {"id": "bad", "source": "p", "target": "d"}
+        )
+        with self.assertRaisesRegex(ValueError, "工作流连线无效"):
+            parse_workflow(d)
+        d = definition()
+        d["params"]["workflow"]["edges"].append(
+            {"id": "bad", "source": "g", "target": "d"}
+        )
+        with self.assertRaisesRegex(ValueError, "工作流连线无效"):
+            parse_workflow(d)
+
+    def test_nearest_script_is_graph_ancestor(self):
+        d = definition(watch=False)
+        g = d["params"]["workflow"]
+        g["nodes"].insert(
+            1,
+            {
+                "id": "unrelated",
+                "type": "data_script",
+                "data": {"scriptKey": "other", "params": {}},
+            },
+        )
+        g["edges"].append({"id": "other", "source": "unrelated", "target": "p"})
+        with patch(
+            "app.workflow_sentinels.execute_script",
+            side_effect=lambda n, *a: {
+                "ok": True,
+                "data": {"last": 200 if n["id"] == "d" else 0},
+            },
+        ):
+            self.assertTrue(evaluate_sentinels(d, 1)["hit"])
+
+    def test_comparison_operators_and_missing(self):
+        for op, value in [
+            ("eq", 2),
+            ("ne", 3),
+            ("gt", 1),
+            ("gte", 2),
+            ("lt", 3),
+            ("lte", 2),
+            ("truthy", None),
+        ]:
+            self.assertEqual(
+                compare({"a": {"b": 2}}, {"field": "a.b", "op": op, "value": value})[
+                    :2
+                ],
+                (True, True),
+            )
+        self.assertTrue(
+            compare({"x": ["a"]}, {"field": "x", "op": "contains", "value": "a"})[1]
+        )
+        self.assertEqual(
+            compare({}, {"field": "missing", "op": "ne", "value": 1})[:2],
+            (False, False),
+        )
+
+    def test_script_failure_degrades_without_gate(self):
+        with patch(
+            "app.workflow_sentinels.execute_script",
+            return_value={"ok": False, "error": "timeout"},
+        ):
+            out = evaluate_sentinels(definition(watch=False, gate=False), 1)
+        self.assertTrue(out["hit"])
+        self.assertIn("脚本材料失败", out["materials"])
+        self.assertFalse(out["results"][0]["ok"])
+
+    def test_failed_script_cannot_satisfy_gate(self):
+        with patch(
+            "app.workflow_sentinels.execute_script",
+            return_value={"ok": False, "error": "missing"},
+        ):
+            out = evaluate_sentinels(definition(watch=False), 1)
+        self.assertFalse(out["hit"])
+        self.assertFalse(out["results"][1]["ok"])
+
+    def test_real_subprocess_sdk_env_and_params(self):
+        from app.scripts_runner import run_script
+
+        with tempfile.TemporaryDirectory(dir=config.SERVICE_DIR) as folder:
+            path = Path(folder) / "main.py"
+            path.write_text(
+                'import argparse,json,os,tasksdk\np=argparse.ArgumentParser()\np.add_argument("--task-id")\np.add_argument("--params")\na=p.parse_args()\nprint(json.dumps({"ok":True,"data":{"params":json.loads(a.params),"id":a.task_id,"base":tasksdk.FinDataClient().base_url,"secret":os.getenv("JWT_SECRET"),"dotenv":os.getenv("MYFUND_DISABLE_DOTENV")}}))\n'
+            )
+            with patch.dict(
+                os.environ,
+                {
+                    "MYFUND_FIN_DATA_BASE": "http://127.0.0.1:8000",
+                    "JWT_SECRET": "must-not-inherit",
+                },
+            ):
+                out = run_script(
+                    path,
+                    {
+                        "task_id": 123,
+                        "_workflow_params": {"x": "quoted '中文'"},
+                        "_cancel_event": threading.Event(),
+                        "retry": 0,
+                    },
+                )
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(
+                out["data"],
+                {
+                    "params": {"x": "quoted '中文'"},
+                    "id": "123",
+                    "base": "http://127.0.0.1:8000",
+                    "secret": None,
+                    "dotenv": "1",
+                },
+            )
+
+    def test_timeout_missing_and_strict_stdout(self):
+        from app.scripts_runner import run_script
+
+        with tempfile.TemporaryDirectory(dir=config.SERVICE_DIR) as folder:
+            path = Path(folder) / "main.py"
+            path.write_text("import time\ntime.sleep(10)\n")
+            args = {
+                "task_id": 1,
+                "_workflow_params": {},
+                "_runtime_timeout_sec": 1,
+                "_cancel_event": threading.Event(),
+                "retry": 0,
+            }
+            before = time.monotonic()
+            self.assertFalse(run_script(path, args)["ok"])
+            self.assertLess(time.monotonic() - before, 4)
+            path.write_text('print("log")\nprint(\'{"ok":true,"data":{}}\')\n')
+            self.assertFalse(run_script(path, args)["ok"])
+        d = definition(watch=False, gate=False)
+        d["params"]["workflow"]["nodes"][0]["data"]["scriptKey"] = "not_present_123"
+        self.assertIn("脚本缺失", evaluate_sentinels(d, 1)["materials"])
+
+    def test_library_has_schema(self):
+        row = next(
+            row for row in script_library() if row["scriptKey"] == "market_quote"
+        )
+        self.assertIn("symbol", row["paramsSchema"]["required"])
+
+
+class SignalIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO user (id, username, password_hash) VALUES (1, ?, ?)",
+                ("sentinel_test", "unused"),
+            )
+        app = FastAPI()
+        app.include_router(router)
+        app.dependency_overrides[get_current_user] = lambda: {"id": 1}
+        cls.client = TestClient(app)
+
+    def setUp(self):
+        with get_conn() as conn:
+            conn.execute("DELETE FROM signal_history")
+            conn.execute("DELETE FROM signal_state")
+            conn.execute("UPDATE automation_task SET enabled = 0")
+        self.tmp = tempfile.TemporaryDirectory(dir=config.SERVICE_DIR)
+        self.addCleanup(self.tmp.cleanup)
+        for name, value in [
+            ("ARTIFACTS_ROOT", Path(self.tmp.name)),
+            ("OBSERVABILITY_DIR", Path(self.tmp.name) / "obs"),
+        ]:
+            p = patch.object(config, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def create(self, **kwargs):
+        response = self.client.post(
+            "/api/automations",
+            json={
+                "name": "盯盘",
+                "task_type": "workflow",
+                "source": "workflow",
+                "schedule_type": "interval",
+                "schedule_value": "60s",
+                "params": definition(**kwargs)["params"],
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
+    def test_no_hit_persisted_and_no_writer_artifact_notification(self):
+        task = self.create(watch=False)
+        with (
+            patch(
+                "app.workflow_sentinels.execute_script",
+                return_value={"ok": True, "data": {"last": 1}},
+            ),
+            patch("app.workflow_runner.render_workflow_report") as writer,
+            patch("app.workflow_runner.write_artifact") as artifact,
+            patch("app.automation_runner._notify_run_result") as notify,
+            patch("app.notify.send_notification") as send,
+        ):
+            result = run_automation_task(task["id"], "manual")
+        self.assertEqual(result["status"], "no_hit", result)
+        for mock in [writer, artifact, notify, send]:
+            mock.assert_not_called()
+        run = self.client.get(
+            "/api/automations/runs/lookup", params={"run_id": result["run_id"]}
+        ).json()["run"]
+        self.assertEqual(run["status"], "no_hit")
+        self.assertFalse(run["publishable"])
+        self.assertIsNone(run["output_path"])
+        self.assertEqual(len(run["sentinel_results"]), 2)
+        self.assertIn("durationMs", run["sentinel_results"][1])
+
+    def test_hit_and_failure_material_reach_writer(self):
+        for ok in [True, False]:
+            task = self.create(watch=False, gate=False)
+            with (
+                patch(
+                    "app.workflow_sentinels.execute_script",
+                    return_value={"ok": ok, "data": {"last": 200}, "error": "超时"},
+                ),
+                patch(
+                    "app.workflow_runner.render_workflow_report",
+                    return_value=("# 行情\n数据需要继续观察。", None, {}, [], []),
+                ) as writer,
+                patch(
+                    "app.automation_runner.resolve_automation_backend",
+                    return_value="flash",
+                ),
+                patch("app.automation_runner.charge_automation_run"),
+                patch("app.automation_runner._notify_run_result"),
+            ):
+                result = run_automation_task(task["id"], "manual")
+            self.assertEqual(result["status"], "completed", result)
+            material = writer.call_args.kwargs["api_material"]
+            self.assertIn("200" if ok else "脚本材料失败", material)
+
+    def test_cooldown_interval_and_history(self):
+        task = self.create()
+        node = graph()["nodes"][0]
+        self.assertTrue(claim_poll(task["id"], node, 1000))
+        self.assertFalse(claim_poll(task["id"], node, 1030))
+        self.assertTrue(claim_poll(task["id"], node, 1060))
+        self.assertIsNotNone(claim_signal(task["id"], node, "hit", 1000))
+        self.assertIsNone(claim_signal(task["id"], node, "duplicate", 1100))
+        self.assertIsNotNone(claim_signal(task["id"], node, "hit again", 2800))
+        response = self.client.get(
+            f"/api/automations/{task['id']}/signals", params={"limit": 1, "offset": 1}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["total"], 2)
+        self.assertEqual(response.json()["signals"][0]["reason"], "hit")
+        self.assertEqual(response.json()["states"][0]["fire_count"], 2)
+
+    def test_concurrent_claim_has_one_winner(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        task = self.create()
+        node = graph()["nodes"][0]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(
+                pool.map(
+                    lambda _: claim_signal(task["id"], node, "hit", 1000), range(4)
+                )
+            )
+        self.assertEqual(sum(x is not None for x in results), 1)
+
+    def test_test_endpoint_is_read_only_and_owner_scoped(self):
+        task = self.create()
+        with (
+            patch(
+                "app.workflow_sentinels.execute_script",
+                return_value={"ok": True, "data": {"last": 200}},
+            ),
+            patch("app.workflow_runner.render_workflow_report") as writer,
+        ):
+            resp = self.client.post(f"/api/automations/{task['id']}/watch/test")
+        self.assertTrue(resp.json()["hit"], resp.text)
+        self.assertEqual(len(resp.json()["results"]), 3)
+        writer.assert_not_called()
+        self.assertEqual(list_signals(task["id"], 50, 0)["states"], [])
+        self.assertEqual(
+            self.client.get(
+                "/api/automations/runs", params={"task_id": task["id"]}
+            ).json()["total"],
+            0,
+        )
+        self.assertEqual(
+            self.client.get("/api/automations/9999999/signals").status_code, 404
+        )
+        self.assertEqual(
+            self.client.post("/api/automations/9999999/watch/test").status_code, 404
+        )
+        self.assertEqual(
+            self.client.get("/api/automations/script-library").status_code, 200
+        )
+
+    def test_save_and_enable_validate(self):
+        task = self.create()
+        d = definition()
+        d["params"]["workflow"]["nodes"][0]["data"]["intervalSec"] = 30
+        self.assertEqual(
+            self.client.patch(f"/api/automations/{task['id']}", json=d).status_code, 422
+        )
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE automation_task SET definition = ? WHERE id = ?",
+                (json.dumps(d), task["id"]),
+            )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/automations/{task['id']}", json={"enabled": True}
+            ).status_code,
+            422,
+        )
+
+    def test_watch_scheduler_trigger_and_dedup(self):
+        task = self.create()
+        self.assertNotIn(task["id"], [r["id"] for r in collect_due_tasks()])
+        with (
+            patch(
+                "app.workflow_sentinels.execute_script",
+                return_value={"ok": True, "data": {"last": 200}},
+            ),
+            patch(
+                "app.automation_runner.run_automation_task_async",
+                new_callable=AsyncMock,
+                return_value={"status": "completed"},
+            ) as run,
+        ):
+            asyncio.run(poll_watches())
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE signal_state SET last_checked_at = NULL WHERE task_id = ?",
+                    (task["id"],),
+                )
+            asyncio.run(poll_watches())
+        run.assert_awaited_once_with(task["id"], "watch")
+        self.assertEqual(list_signals(task["id"], 50, 0)["total"], 1)
+
+    def test_watch_miss_is_silent_without_history(self):
+        task = self.create()
+        with (
+            patch(
+                "app.workflow_sentinels.execute_script",
+                return_value={"ok": True, "data": {"last": 1}},
+            ),
+            patch("app.notify.send_notification") as notify,
+            patch(
+                "app.automation_runner.run_automation_task_async",
+                new_callable=AsyncMock,
+            ) as run,
+        ):
+            asyncio.run(poll_watches())
+        notify.assert_not_called()
+        run.assert_not_called()
+        self.assertEqual(list_signals(task["id"], 50, 0)["total"], 0)
+
+    def test_scheduler_tick_preserves_schedule_and_watch_triggers(self):
+        from app.scheduler import _tick
+
+        task = self.create()
+        with (
+            patch(
+                "app.workflow_sentinels.execute_script",
+                return_value={"ok": True, "data": {"last": 200}},
+            ),
+            patch(
+                "app.automation_runner.collect_due_tasks",
+                return_value=[{"id": 9999, "user_id": 1}],
+            ),
+            patch("app.build_service.expire_stale_builds"),
+            patch("app.scheduler.breaker_is_open", return_value=False),
+            patch(
+                "app.automation_runner.run_automation_task_async",
+                new_callable=AsyncMock,
+                return_value={"status": "success"},
+            ) as run,
+        ):
+            asyncio.run(_tick())
+        self.assertEqual(
+            {tuple(call.args) for call in run.await_args_list},
+            {(9999, "schedule"), (task["id"], "watch")},
+        )
+
+    def test_watch_notify_only(self):
+        task = self.create()
+        d = definition()
+        d["params"]["workflow"]["nodes"][0]["data"]["action"] = "notify_only"
+        self.assertEqual(
+            self.client.patch(
+                f"/api/automations/{task['id']}", json={"params": d["params"]}
+            ).status_code,
+            200,
+        )
+        with (
+            patch(
+                "app.workflow_sentinels.execute_script",
+                return_value={"ok": True, "data": {"last": 200}},
+            ),
+            patch("app.notify.send_notification", return_value={"ok": True}) as notify,
+            patch(
+                "app.automation_runner.run_automation_task_async",
+                new_callable=AsyncMock,
+            ) as run,
+        ):
+            asyncio.run(poll_watches())
+        notify.assert_called_once()
+        self.assertIn("命中", notify.call_args.args[2]["body"])
+        run.assert_not_called()
+
+
+class FactorSDKTests(unittest.TestCase):
+    def test_catalog_shared_and_readings_same_builder(self):
+        self.assertTrue(factor_catalog("PEG5Y"))
+        fake = FinDataClient("http://127.0.0.1:8000")
+        result = {
+            "insights": [
+                {"factor_key": "pegh5", "current": 0.5, "pct_rank_market": 0.8}
+            ]
+        }
+        with patch(
+            "app.factor_insight.build_factor_insight",
+            new_callable=AsyncMock,
+            return_value=result,
+        ) as build:
+            self.assertEqual(
+                factor_readings("600519.SH", ["pegh5"], client=fake), result
+            )
+        self.assertEqual(build.call_args.args, ("600519.SH", ["pegh5"]))
+        with patch.object(fake, "get", return_value={"items": []}) as get:
+            asyncio.run(
+                build.call_args.kwargs["fetcher"](
+                    "/api/v1/factors/test", {"ts_code": "600519.SH"}
+                )
+            )
+        get.assert_called_once()
+
+    def test_real_builder_preserves_peg5y_and_roe_percentiles(self):
+        fake = FinDataClient("http://127.0.0.1:8000")
+
+        def get(path, params, **kwargs):
+            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            return {
+                "source": "TS",
+                "as_of": "20260904",
+                "count": 5000,
+                "items": [
+                    {
+                        "ts_code": "600519.SH",
+                        "trade_date": "20260904",
+                        "factor_name": params["factor_name"],
+                        "factor_value": 0.5,
+                        "pct_rank": 0.8,
+                    }
+                ],
+            }
+
+        with patch.object(fake, "get", side_effect=get):
+            result = factor_readings(
+                "600519.SH", ["pegh5", "roe"], trade_date="20260904", client=fake
+            )
+        self.assertEqual(
+            [x["factor_key"] for x in result["insights"]], ["pegh5", "roe_ttm"]
+        )
+        self.assertEqual([x["pct_rank_market"] for x in result["insights"]], [0.8, 0.8])
+        self.assertEqual(result["gaps"], [])
+
+    def test_screen_compiles_and_posts_literal_base(self):
+        response = httpx.Response(200, json={"results": [], "coverage": {"matched": 0}})
+        conditions = [
+            {
+                "field_id": "roe",
+                "op": "gt",
+                "value": 10,
+                "window": "latest_quarter",
+                "unit": "percent",
+                "missing": "drop",
+            }
+        ]
+        with patch("httpx.post", return_value=response) as post:
+            out = screen_execute(
+                conditions, client=FinDataClient("http://127.0.0.1:8000")
+            )
+        self.assertEqual(out["coverage"]["matched"], 0)
+        self.assertEqual(
+            post.call_args.args[0], "http://127.0.0.1:8000/api/v1/screen/execute"
+        )
+        self.assertEqual(
+            post.call_args.kwargs["json"]["predicates"][0]["field_id"], "roe"
+        )
+
+    def test_sdk_post_rejects_other_endpoints(self):
+        from app.tasksdk import DataError
+
+        with self.assertRaises(DataError):
+            FinDataClient("http://127.0.0.1:8000").post("/api/delete", {})

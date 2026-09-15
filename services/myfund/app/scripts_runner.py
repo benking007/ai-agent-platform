@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 # pylint: disable=missing-function-docstring,too-many-locals,broad-exception-caught
 # pylint: disable=import-outside-toplevel
 """任务脚本化通用调度：读 task.json → 跑 pipeline → 按命中/harness 决策。
@@ -26,7 +25,7 @@ import urllib.request
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import config
@@ -148,7 +147,9 @@ def _record_automation_routing_shadow(
         )
 
 
-def _run_policy_value(snapshot: Mapping[str, Any], key: str, legacy_default: Any) -> Any:
+def _run_policy_value(
+    snapshot: Mapping[str, Any], key: str, legacy_default: Any
+) -> Any:
     if key in snapshot:
         return snapshot[key]
     logger.warning(
@@ -252,7 +253,7 @@ def _invoke_orchestrated_with_fallback(
             "final_action": "fail",
             "orchestration": {"state": "cancelled_closed"},
         }
-    except Exception as exc:  # noqa: BLE001 - fail closed at deterministic boundary
+    except Exception as exc:
         logger.exception("automation orchestrator failed; refusing legacy fallback")
         fallback_warning = f"编排层异常，已阻止旧路径回退：{exc}"[:500]
         result = {
@@ -484,7 +485,7 @@ def template_scripts_dir() -> Path:
     )
 
 
-def load_task_package(task_id) -> Optional[dict]:
+def load_task_package(task_id) -> dict | None:
     """读 task.json 并兼容忽略 v1 死字段；不存在或无法解析返回 None。
 
     schema v2 的执行字段为 pipeline / judge / needs_harness / harness_role /
@@ -708,7 +709,9 @@ def freeze_execution_package(pkg: dict | None, run_root: str | Path) -> dict:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
             raw_pipeline = package.get("pipeline")
-            required_scripts = list(raw_pipeline) if isinstance(raw_pipeline, list) else []
+            required_scripts = (
+                list(raw_pipeline) if isinstance(raw_pipeline, list) else []
+            )
             judge = package.get("judge")
             if isinstance(judge, str) and judge.strip():
                 required_scripts.append(judge)
@@ -793,7 +796,7 @@ def resolve_script(pkg: dict, stage: str) -> Path:
     return cand
 
 
-def _parse_script_json(stdout: str) -> Optional[dict]:
+def _parse_script_json(stdout: str) -> dict | None:
     if not stdout:
         return None
     for line in reversed(stdout.splitlines()):
@@ -823,6 +826,16 @@ def _script_argv(script_path: str, args: Any) -> tuple[list[str], int, int, dict
         env = args.get("env") or {}
         if isinstance(env, dict):
             extra_env = {str(k): str(v) for k, v in env.items()}
+        if "_workflow_params" in args:
+            argv.extend(
+                [
+                    "--task-id",
+                    str(args.get("task_id", "")),
+                    "--params",
+                    json.dumps(args["_workflow_params"], ensure_ascii=False),
+                ]
+            )
+            return argv, timeout_sec, retry, extra_env
         argv.extend(
             [
                 "--task-id",
@@ -850,9 +863,15 @@ def run_script(script_path, args) -> dict:
 
     attempts = 1 + max(0, int(retry))
     last_error = "脚本失败"
-    last_stdout_json: Optional[dict] = None
+    last_stdout_json: dict | None = None
     cancel_event = args.get("_cancel_event") if isinstance(args, dict) else None
     for _ in range(attempts):
+        if isinstance(args, dict) and args.get("_runtime_deadline") is not None:
+            remaining = args["_runtime_deadline"] - time.monotonic()
+            if remaining < 1:
+                last_error = "脚本超时：哨兵预算耗尽"
+                break
+            timeout_sec = min(timeout_sec, max(1, int(remaining)))
         try:
             if cancel_event is None:
                 proc = subprocess.run(
@@ -924,7 +943,22 @@ def run_script(script_path, args) -> dict:
             )
             continue
 
-        parsed = _parse_script_json(proc.stdout or "")
+        if isinstance(args, dict) and "_workflow_params" in args:
+            try:
+                lines = (proc.stdout or "").strip().splitlines()
+                parsed = json.loads(lines[0]) if len(lines) == 1 else None
+                json.dumps(parsed, allow_nan=False)
+                if (
+                    not isinstance(parsed, dict)
+                    or not isinstance(parsed.get("ok"), bool)
+                    or parsed["ok"]
+                    and "data" not in parsed
+                ):
+                    parsed = None
+            except ValueError:
+                parsed = None
+        else:
+            parsed = _parse_script_json(proc.stdout or "")
         if parsed is None:
             last_error = "无效 JSON"
             continue
@@ -933,7 +967,7 @@ def run_script(script_path, args) -> dict:
             last_error = str(parsed.get("error") or "脚本返回失败")
             continue
         data = parsed.get("data")
-        if data is None:
+        if data is None and not (isinstance(args, dict) and "_workflow_params" in args):
             data = {k: v for k, v in parsed.items() if k not in ("ok", "error")}
         return {"ok": True, "data": data, "stdout_json": parsed}
 
@@ -985,7 +1019,7 @@ def _param_symbols(params: dict) -> list:
     return []
 
 
-def _guess_quote_market(symbol: str, market: Optional[str]) -> str:
+def _guess_quote_market(symbol: str, market: str | None) -> str:
     """Resolve the legacy A / HK / US market labels through the shared rules."""
     identity = resolve_asset_identity(symbol, market=market, asset_kind="equity")
     return {"CN": "A", "HK": "HK", "US": "US"}.get(identity.market or "", "A")
@@ -1003,7 +1037,7 @@ def _prefixed_qt_code(symbol: str) -> str:
     return identity.output("realtime") if identity.reason == "explicit" else ""
 
 
-def _tencent_qt_code(symbol: str, market: Optional[str]) -> str:
+def _tencent_qt_code(symbol: str, market: str | None) -> str:
     """腾讯 qt 前缀：A 股 sh/sz（北交 bj）、港股 hk、美股 us。"""
     identity = resolve_asset_identity(symbol, market=market, asset_kind="equity")
     return identity.output("realtime")
@@ -1042,7 +1076,7 @@ def _parse_tencent_qt_body(text: str, code_to_symbol: dict) -> dict:
     return out
 
 
-def _fetch_fallback_quotes(symbols: list, market: Optional[str]) -> dict:
+def _fetch_fallback_quotes(symbols: list, market: str | None) -> dict:
     """腾讯 qt 直连兜底行情（无需 key）；失败返回空 dict。"""
     code_to_symbol: dict[str, str] = {}
     codes: list[str] = []
@@ -1067,7 +1101,7 @@ def _fetch_fallback_quotes(symbols: list, market: Optional[str]) -> dict:
         text = (
             raw.decode("gbk", errors="replace") if isinstance(raw, bytes) else str(raw)
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - preserve the legacy failure boundary
         logger.warning("fallback quotes failed url=%s err=%s", url, exc)
         return {}
     parsed = _parse_tencent_qt_body(text, code_to_symbol)
@@ -1076,14 +1110,14 @@ def _fetch_fallback_quotes(symbols: list, market: Optional[str]) -> dict:
     return parsed
 
 
-def _executor_allowlist(pkg: Optional[dict], task: Optional[dict]) -> list:
+def _executor_allowlist(pkg: dict | None, task: dict | None) -> list:
     from .automation_policy import executor_tools_for, resolve_spectrum
 
     spec = resolve_spectrum(pkg, task)
     return executor_tools_for(has_snapshot=True, fetch=spec.get("fetch"))
 
 
-def _parse_judge_result(answer: str) -> Optional[dict]:
+def _parse_judge_result(answer: str) -> dict | None:
     if not answer or not isinstance(answer, str):
         return None
     parsed = _parse_script_json(answer)
@@ -1110,7 +1144,7 @@ def _parse_judge_result(answer: str) -> Optional[dict]:
     return None
 
 
-def _judge_result_from_payload(payload: Any) -> Optional[dict]:
+def _judge_result_from_payload(payload: Any) -> dict | None:
     """从脚本输出/累计快照中读取 v2 continue 或兼容 v1 hit。"""
     if isinstance(payload, str):
         return _parse_judge_result(payload)
@@ -1146,7 +1180,7 @@ def _judge_result_from_payload(payload: Any) -> Optional[dict]:
 
 def _compose_script_error_prompt(  # pylint: disable=import-outside-toplevel
     task: dict,
-    extra_prompt: Optional[str],
+    extra_prompt: str | None,
     stage: str,
     error: str,
     run_injection: str,
@@ -1170,7 +1204,7 @@ def _compose_script_error_prompt(  # pylint: disable=import-outside-toplevel
 def _run_executor_after_script_error(  # pylint: disable=too-many-arguments,too-many-locals,import-outside-toplevel
     *,
     task: dict,
-    extra_prompt: Optional[str],
+    extra_prompt: str | None,
     pkg: dict,
     run_root: str | Path,
     stage: str,
@@ -1228,7 +1262,7 @@ def _run_executor_after_script_error(  # pylint: disable=too-many-arguments,too-
 
 def _compose_judge_error_prompt(
     task: dict,
-    extra_prompt: Optional[str],
+    extra_prompt: str | None,
     judge_error: str,
     judge_raw: str,
     run_injection: str,
@@ -1254,7 +1288,7 @@ def _compose_judge_error_prompt(
 def _run_executor_after_judge_error(  # pylint: disable=too-many-arguments
     *,
     task: dict,
-    extra_prompt: Optional[str],
+    extra_prompt: str | None,
     pkg: dict,
     run_root: str | Path,
     judge_error: str,
@@ -1409,7 +1443,7 @@ def _strip_script_fence(text: str) -> str:
     return "\n".join(lines).strip()
 
 
-def _pick_script_to_fix(pkg: dict) -> Optional[Path]:
+def _pick_script_to_fix(pkg: dict) -> Path | None:
     """优先 .last_output.json 的 stage，否则 pipeline 首个存在的脚本。"""
     pkg_dir = Path(str(pkg.get("_dir") or ""))
     scripts_dir = pkg_dir / "scripts"
@@ -1472,7 +1506,7 @@ def _allowed_template_scripts() -> set[str]:
     return {p.name for p in TEMPLATE_DIR.glob("*.py") if not p.name.startswith("_")}
 
 
-def _parse_fix_payload(text: str) -> Optional[dict]:
+def _parse_fix_payload(text: str) -> dict | None:
     raw = _strip_script_fence(text)
     if not raw:
         return None
@@ -1556,9 +1590,7 @@ def fix_task_script(task_id: int, warning: str) -> dict:  # pylint: disable=impo
             "backup": "",
             "error": "模型未产出可解析的 params JSON",
         }
-    new_params = sanitize_fix_params(
-        parsed.get("params"), current_params, package=pkg
-    )
+    new_params = sanitize_fix_params(parsed.get("params"), current_params, package=pkg)
     new_pipeline = None
     raw_pipe = parsed.get("pipeline")
     if isinstance(raw_pipe, list) and raw_pipe:
@@ -1611,10 +1643,10 @@ def fix_task_script(task_id: int, warning: str) -> dict:  # pylint: disable=impo
 def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-statements,too-many-branches,too-many-statements,import-outside-toplevel
     task_id: int,
     trigger: str,
-    extra_prompt: Optional[str] = None,
-    user_id: Optional[int] = None,
-    run_id: Optional[int] = None,
-    started: Optional[datetime] = None,
+    extra_prompt: str | None = None,
+    user_id: int | None = None,
+    run_id: int | None = None,
+    started: datetime | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict:
     """统一管线：task definition → pipeline → judge → Task Agent → final gate。
@@ -1657,17 +1689,17 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     obs_tool_names: list = []
     obs_fetch_calls = 0
     obs_llm_round_ms: list = []
-    obs_stage_failed: Optional[str] = None
+    obs_stage_failed: str | None = None
     obs_fallback_used = False
-    obs_spectrum: Optional[dict] = None
+    obs_spectrum: dict | None = None
     obs_orchestration: dict = {}
     obs_usage_breakdown: dict = {}
     obs_usage_by_model: dict = {}
-    obs_final_action: Optional[str] = None
+    obs_final_action: str | None = None
     obs_report_quality: dict = {}
-    obs_outcome_status: Optional[str] = None
+    obs_outcome_status: str | None = None
     obs_freshness: dict = {}
-    run_root: Optional[Path] = None
+    run_root: Path | None = None
     notify_allowed = True
     prompt_context: dict[str, Any] = {}
     run_config_snapshot = automation_config_snapshot()
@@ -1676,7 +1708,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         if cancel_event is not None and cancel_event.is_set():
             raise asyncio.CancelledError(reason or "自动化执行已取消")
 
-    def _absorb_obs(result: Optional[dict]) -> None:
+    def _absorb_obs(result: dict | None) -> None:
         nonlocal obs_fetch_calls, obs_final_action, obs_report_quality, obs_freshness
         if not isinstance(result, dict):
             return
@@ -1700,13 +1732,13 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
 
     def _finish(
         st: str,
-        err: Optional[str],
+        err: str | None,
         notify: bool,
-        warn: Optional[str] = None,
+        warn: str | None = None,
         *,
-        pending_question: Optional[str] = None,
-        pending_choices: Optional[str] = None,
-        pending_proposal: Optional[str] = None,
+        pending_question: str | None = None,
+        pending_choices: str | None = None,
+        pending_proposal: str | None = None,
     ) -> dict:
         nonlocal current_run_id
         _raise_if_cancelled()
@@ -1755,8 +1787,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 user_id=uid,
                 run_id=current_run_id,
                 model_key=str(
-                    charge_result.get("model")
-                    or run_config_snapshot.get("backend")
+                    charge_result.get("model") or run_config_snapshot.get("backend")
                 ),
                 usage=charge_result.get("usage"),
                 prompt=charge_prompt,
@@ -1843,9 +1874,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     task_contract_goal = str(
         task.get("prompt") or task.get("description") or task.get("name") or ""
     )
-    resolved_output_contract = _compile_output_contract(
-        task, pkg, task_contract_goal
-    )
+    resolved_output_contract = _compile_output_contract(task, pkg, task_contract_goal)
     validation_policy = validate_validation_contract(
         _run_policy_value(
             run_config_snapshot,
@@ -1897,9 +1926,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
 
         contract = orchestration_contract_ready(task, pkg)
         if not contract.get("ok"):
-            reasons = "；".join(
-                str(item) for item in contract.get("reasons") or []
-            )
+            reasons = "；".join(str(item) for item in contract.get("reasons") or [])
             return _finish(
                 "failed",
                 reasons or "空 pipeline 缺少编排契约",
@@ -1909,16 +1936,16 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         from .automation_runner import renew_task_lease
 
         renew_task_lease(int(task_id))
-    except Exception:  # noqa: BLE001 - lease renew must not abort the run
+    except Exception:
         logger.debug("task lease renew skipped task_id=%s", task_id, exc_info=True)
-    run_warning: Optional[str] = None
+    run_warning: str | None = None
 
     def _record_reduced_context_quality(
         content: str,
         *,
-        result: Optional[dict],
+        result: dict | None,
         prompt: str,
-        warning: Optional[str],
+        warning: str | None,
     ) -> dict:
         """Persist full score if present, otherwise evaluate reduced context."""
         task_goal = str(
@@ -1964,9 +1991,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                     unresolved_gaps,
                     finalization_method,
                     warn_below=int(
-                        _run_policy_value(
-                            run_config_snapshot, "quality_warn_below", 55
-                        )
+                        _run_policy_value(run_config_snapshot, "quality_warn_below", 55)
                     ),
                     observe_below=int(
                         _run_policy_value(
@@ -1987,7 +2012,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                     quality,
                     load_previous_quality_results(run_root, limit=5),
                 )
-        except Exception:  # noqa: BLE001 - quality is strictly non-gating
+        except Exception:
             logger.exception("advisory reduced-context quality preparation failed")
             quality = failed_quality_result(
                 task_goal=task_goal,
@@ -2008,7 +2033,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                     "unresolved_gaps": unresolved_gaps,
                 },
             )
-        except Exception:  # noqa: BLE001 - report/status/final action must survive
+        except Exception:
             logger.exception("advisory reduced-context quality persistence failed")
         return quality
 
@@ -2016,9 +2041,9 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         content: str,
         *,
         raw_content: str,
-        result: Optional[dict],
+        result: dict | None,
         prompt: str,
-        warning: Optional[str] = None,
+        warning: str | None = None,
     ) -> dict:
         """统一 final gate 后按输出契约写最终产物并成功收尾。"""
         nonlocal charge_result, charge_prompt, charge_answer
@@ -2045,9 +2070,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             )
             obs_final_action = "finalize_partial"
             obs_outcome_status = "emergency"
-        artifact_type = str(
-            resolved_output_contract.get("artifact_type") or "report"
-        )
+        artifact_type = str(resolved_output_contract.get("artifact_type") or "report")
         obs_freshness = (
             assess_news_report_freshness(
                 content,
@@ -2092,13 +2115,15 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 persisted,
                 "json"
                 if artifact_type == "structured"
-                else Path(report_artifact_relpath(resolved_output_contract)).suffix.lstrip("."),
+                else Path(
+                    report_artifact_relpath(resolved_output_contract)
+                ).suffix.lstrip("."),
                 task_id=int(task_id),
                 run_id=int(current_run_id),
             )
             output_path = str(artifact["path"])
             output_name = str(artifact["name"])
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - preserve the legacy failure boundary
             error = _summarize_error(f"产物写入失败: {exc}")
             return _finish("failed", error, notify=True)
         try:
@@ -2153,9 +2178,9 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         reason: Any,
         *,
         raw_content: str = "",
-        result: Optional[dict] = None,
+        result: dict | None = None,
         prompt: str = "",
-        warning: Optional[str] = None,
+        warning: str | None = None,
     ) -> dict:
         nonlocal obs_final_action, obs_outcome_status
         detail = _summarize_error(str(reason or "模型输出契约未满足"))
@@ -2241,7 +2266,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 result=result,
                 input_stage=_is_data_stage(str(stage)),
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - preserve the legacy failure boundary
             error = _summarize_error(f"阶段产物写入 manifest 失败: {exc}")
             obs_stage_failed = str(stage)
             return _finish("failed", error, notify=True)
@@ -2317,7 +2342,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             logger.debug("import .last_output.json skipped", exc_info=True)
 
     judge_config = pkg.get("judge")
-    judge_result: Optional[dict] = None
+    judge_result: dict | None = None
     judge_raw = ""
     judge_executed = False
     if judge_config:
@@ -2401,9 +2426,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             )
             return _finish_from_executor(exec_out, warning)
         if execution_error:
-            return _finish(
-                "failed", format_failed_notify(execution_error), notify=True
-            )
+            return _finish("failed", format_failed_notify(execution_error), notify=True)
         return _complete_contract_partial(contract_error)
     if judge_result is None:
         judge_result = {

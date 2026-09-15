@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """自动化任务执行：组装 prompt → 调 invoke_agent → 产物落盘 → 记 automation_run。
 
 backend 语义与原先一致：flash/pro；role 透传 creator/executor/summarize/judge。
@@ -20,7 +19,7 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from . import config
 from .agent_harness import (
@@ -41,9 +40,9 @@ from .agent_runtime import (
     run_agent_sync,
 )
 from .artifacts import write_artifact  # noqa: F401 - compatibility patch point
+from .automation_public_text import strip_leading_process_preamble
 from .db import get_conn, table_columns
 from .points import consume_points, estimate_usage_tokens_with_cache, normalize_usage
-from .automation_public_text import strip_leading_process_preamble
 from .report_quality import strip_process_preamble_before_heading
 from .time_semantics import display_timezone, format_utc_storage, utc_now
 from .validation_contracts import ARTIFACT_TYPES, validation_contract_defaults
@@ -67,7 +66,7 @@ class _AutomationAgentTimeout(Exception):
 _PLACEHOLDER_RE = re.compile(
     r"本轮已被取消|未完成|可回[「\"]?重试|等待重试|无结论|无法生成摘要"
     r"|先读技能正文|技能已读|现在批量拉取|数据已确认[：:]|读技能正文",
-    re.I,
+    re.IGNORECASE,
 )
 _LEADING_PROCESS_RE = re.compile(
     r"^(?:"
@@ -80,7 +79,7 @@ _LEADING_PROCESS_RE = re.compile(
     r"数据已确认|让我|现在(?:我|开始|撰写|生成|整理)|接下来我|下面我|"
     r"我(?:已经|已|先|会|将|需要|拿到|获取到|获得了|注意|核对)"
     r")",
-    re.I,
+    re.IGNORECASE,
 )
 INVALID_REPORT_ERROR = (
     "产物无效：执行未产出有效报告（输出为过程文本、占位说明或缺少报告结构），"
@@ -120,7 +119,7 @@ def _has_markdown_table(value: str) -> bool:
 
 
 def _is_valid_report(
-    text: Optional[str],
+    text: str | None,
     task_type: str | None = None,
     *,
     output_contract: Mapping[str, Any] | None = None,
@@ -164,7 +163,7 @@ def _is_valid_report(
 
 
 def _strip_leading_process_text(
-    text: Optional[str],
+    text: str | None,
     task_type: str | None = None,
     *,
     output_contract: Mapping[str, Any] | None = None,
@@ -291,9 +290,9 @@ def _distill_artifact(
         raw = original_raw
     has_heading = bool(_MARKDOWN_HEADING_RE.search(raw))
     artifact_policy = _artifact_validation_policy(validation_policy)
-    artifact_type = str(
-        (output_contract or {}).get("artifact_type") or "report"
-    ).strip().lower()
+    artifact_type = (
+        str((output_contract or {}).get("artifact_type") or "report").strip().lower()
+    )
     non_report = not _is_valid_report(
         raw,
         task_type,
@@ -814,11 +813,11 @@ def _now_local() -> datetime:
     return utc_now()
 
 
-def _now_text(dt: Optional[datetime] = None) -> str:
+def _now_text(dt: datetime | None = None) -> str:
     return format_utc_storage(dt)
 
 
-def _stamp(dt: Optional[datetime] = None) -> str:
+def _stamp(dt: datetime | None = None) -> str:
     value = dt or _now_local()
     if value.tzinfo is None:
         value = value.replace(tzinfo=display_timezone())
@@ -837,15 +836,15 @@ def _summarize_error(err: str) -> str:
 def invoke_agent(
     prompt: str,
     backend: str | None = None,
-    role: Optional[str] = None,
+    role: str | None = None,
     *,
-    user_id: Optional[int] = None,
-    context: Optional[dict] = None,
-    tools_allowlist: Optional[list] = None,
-    timeout_sec: Optional[float] = None,
-    max_iter: Optional[int] = None,
-    emit: Optional[str] = None,
-    mode: Optional[str] = None,
+    user_id: int | None = None,
+    context: dict | None = None,
+    tools_allowlist: list | None = None,
+    timeout_sec: float | None = None,
+    max_iter: int | None = None,
+    emit: str | None = None,
+    mode: str | None = None,
 ) -> dict:
     """同步调用自建 runtime，透传模型别名与 token usage。
 
@@ -1125,11 +1124,11 @@ def charge_automation_run(
     prompt: str,
     answer: str,
     *,
-    usage_by_model: Optional[dict] = None,
-) -> Optional[int]:
+    usage_by_model: dict | None = None,
+) -> int | None:
     """Charge one successful run, splitting orchestrated usage by model."""
     if isinstance(usage_by_model, dict) and usage_by_model:
-        balance: Optional[int] = None
+        balance: int | None = None
         for current_model, model_usage in sorted(usage_by_model.items()):
             normalized = normalize_usage(model_usage)
             if normalized is None:
@@ -1172,8 +1171,8 @@ def charge_automation_run(
 
 
 def charge_llm_result(
-    user_id: Optional[int], result: object, prompt: str, ref_id: str
-) -> Optional[int]:
+    user_id: int | None, result: object, prompt: str, ref_id: str
+) -> int | None:
     """对成功产出 answer 的辅助 LLM 调用计费；异常只记日志，不影响主流程。"""
     try:
         if user_id is None or not isinstance(result, dict):
@@ -1204,7 +1203,7 @@ def _lease_seconds() -> int:
     return _normalize_lease_seconds(_LEASE_SECONDS)
 
 
-def _lease_expiry_text(now: Optional[datetime] = None) -> str:
+def _lease_expiry_text(now: datetime | None = None) -> str:
     return _now_text((now or _now_local()) + timedelta(seconds=_lease_seconds()))
 
 
@@ -1340,12 +1339,12 @@ def _safe_artifact_stem(name: str) -> str:
     return raw[:80] or "任务"
 
 
-def automation_artifact_stem(task_name: str, now: Optional[datetime] = None) -> str:
+def automation_artifact_stem(task_name: str, now: datetime | None = None) -> str:
     """Historical artifact naming contract: task name + YYYYMMDD_HHMM."""
     return f"{_safe_artifact_stem(task_name)}_{_stamp(now)}"
 
 
-def _load_task(task_id: int) -> Optional[dict]:
+def _load_task(task_id: int) -> dict | None:
     with get_conn() as conn:
         row = conn.execute(
             "SELECT * FROM automation_task WHERE id = ?", (task_id,)
@@ -1360,7 +1359,7 @@ def _load_task(task_id: int) -> Optional[dict]:
     return hydrate_task_definition(task)
 
 
-def extract_ask_user(content: Optional[str]) -> Optional[dict]:
+def extract_ask_user(content: str | None) -> dict | None:
     """从产物文本提取第一个 {"ask_user":{...}}。裸块或 ``` 围栏均可。失败返回 None。"""
     if not content or not isinstance(content, str):
         return None
@@ -1399,7 +1398,7 @@ def extract_ask_user(content: Optional[str]) -> Optional[dict]:
     }
 
 
-def extract_proposal(content: Optional[str]) -> Optional[dict]:
+def extract_proposal(content: str | None) -> dict | None:
     """从产物文本提取第一个 {"proposal":{...}}。裸块或 ``` 围栏均可。失败返回 None。"""
     if not content or not isinstance(content, str):
         return None
@@ -1421,7 +1420,7 @@ def extract_proposal(content: Optional[str]) -> Optional[dict]:
     return inner
 
 
-def _slice_balanced_object(text: str, start: int) -> Optional[str]:
+def _slice_balanced_object(text: str, start: int) -> str | None:
     if start < 0 or start >= len(text) or text[start] != "{":
         return None
     depth = 0
@@ -1450,8 +1449,8 @@ def _slice_balanced_object(text: str, start: int) -> Optional[str]:
 
 def _read_output_content(
     user_id: int,
-    output_path: Optional[str],
-    output_name: Optional[str],
+    output_path: str | None,
+    output_name: str | None,
 ) -> str:
     """output_path 相对 data/workspaces 根；实际文件在 {root}/{user_id}/artifacts/{name}。"""
     root = Path(config.ARTIFACTS_ROOT)
@@ -1487,9 +1486,9 @@ def _read_output_content(
 
 def _pending_from_output(
     user_id: int,
-    output_path: Optional[str],
-    output_name: Optional[str],
-) -> Optional[dict]:
+    output_path: str | None,
+    output_name: str | None,
+) -> dict | None:
     return extract_ask_user(_read_output_content(user_id, output_path, output_name))
 
 
@@ -1559,11 +1558,11 @@ SILENT_ERROR = "条件未达成（silent）：无任务包命中/无产物，不
 def classify_report_outcome(
     *,
     status: str,
-    final_action: Optional[str] = None,
-    finalization_method: Optional[str] = None,
-    quality_band: Optional[str] = None,
+    final_action: str | None = None,
+    finalization_method: str | None = None,
+    quality_band: str | None = None,
     quality_to_outcome: bool = True,
-) -> Optional[str]:
+) -> str | None:
     """Map a publishable legacy-success run to its truthful quality outcome."""
     if str(status or "").lower() != "success":
         return None
@@ -1579,9 +1578,7 @@ def classify_report_outcome(
 
 
 # 保留该兜底以兼容尚未放开 silent 的旧库/异常 CHECK 约束。
-def _fallback_silent_status(
-    status: str, error: Optional[str]
-) -> tuple[str, Optional[str]]:
+def _fallback_silent_status(status: str, error: str | None) -> tuple[str, str | None]:
     if status != SILENT_STATUS:
         return status, error
     note = (error or "").strip() or SILENT_ERROR
@@ -1595,20 +1592,20 @@ def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
     status: str,
     trigger: str,
     started_at: str,
-    finished_at: Optional[str],
-    output_path: Optional[str],
-    output_name: Optional[str],
-    error: Optional[str],
-    task_name: Optional[str] = None,
-    pending_question: Optional[str] = None,
-    pending_choices: Optional[str] = None,
-    pending_proposal: Optional[str] = None,
-    warning: Optional[str] = None,
-    outcome_status: Optional[str] = None,
-    report_quality_score: Optional[float] = None,
-    report_quality_band: Optional[str] = None,
+    finished_at: str | None,
+    output_path: str | None,
+    output_name: str | None,
+    error: str | None,
+    task_name: str | None = None,
+    pending_question: str | None = None,
+    pending_choices: str | None = None,
+    pending_proposal: str | None = None,
+    warning: str | None = None,
+    outcome_status: str | None = None,
+    report_quality_score: float | None = None,
+    report_quality_band: str | None = None,
 ) -> int:
-    def _write(run_status: str, run_error: Optional[str]) -> int:
+    def _write(run_status: str, run_error: str | None) -> int:
         columns = [
             "task_id",
             "user_id",
@@ -1707,18 +1704,18 @@ def _update_run(  # pylint: disable=too-many-arguments,too-many-locals
     task_id: int,
     status: str,
     finished_at: str,
-    output_path: Optional[str] = None,
-    output_name: Optional[str] = None,
-    error: Optional[str] = None,
-    user_id: Optional[int] = None,
-    task_name: Optional[str] = None,
-    pending_question: Optional[str] = None,
-    pending_choices: Optional[str] = None,
-    pending_proposal: Optional[str] = None,
-    warning: Optional[str] = None,
-    outcome_status: Optional[str] = None,
-    report_quality_score: Optional[float] = None,
-    report_quality_band: Optional[str] = None,
+    output_path: str | None = None,
+    output_name: str | None = None,
+    error: str | None = None,
+    user_id: int | None = None,
+    task_name: str | None = None,
+    pending_question: str | None = None,
+    pending_choices: str | None = None,
+    pending_proposal: str | None = None,
+    warning: str | None = None,
+    outcome_status: str | None = None,
+    report_quality_score: float | None = None,
+    report_quality_band: str | None = None,
 ) -> None:
     """收尾更新；不改 started_at（保持实际执行开始时间）。"""
     assignments = [
@@ -1794,7 +1791,7 @@ def _update_run(  # pylint: disable=too-many-arguments,too-many-locals
 
 
 def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
-    run_id: Optional[int],
+    run_id: int | None,
     *,
     task_id: int,
     user_id: int,
@@ -1802,28 +1799,28 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
     trigger: str,
     started_at: str,
     finished_at: str,
-    output_path: Optional[str],
-    output_name: Optional[str],
-    error: Optional[str],
-    task_name: Optional[str] = None,
-    pending_question: Optional[str] = None,
-    pending_choices: Optional[str] = None,
-    pending_proposal: Optional[str] = None,
-    warning: Optional[str] = None,
-    tool_names: Optional[list] = None,
+    output_path: str | None,
+    output_name: str | None,
+    error: str | None,
+    task_name: str | None = None,
+    pending_question: str | None = None,
+    pending_choices: str | None = None,
+    pending_proposal: str | None = None,
+    warning: str | None = None,
+    tool_names: list | None = None,
     fetch_calls: int = 0,
-    llm_round_ms: Optional[list] = None,
-    track: Optional[str] = None,
-    stage_failed: Optional[str] = None,
+    llm_round_ms: list | None = None,
+    track: str | None = None,
+    stage_failed: str | None = None,
     fallback_used: bool = False,
-    spectrum: Optional[dict] = None,
-    orchestration: Optional[dict] = None,
-    usage_breakdown: Optional[dict] = None,
-    usage_by_model: Optional[dict] = None,
-    final_action: Optional[str] = None,
-    outcome_status: Optional[str] = None,
-    report_quality_score: Optional[float] = None,
-    report_quality_band: Optional[str] = None,
+    spectrum: dict | None = None,
+    orchestration: dict | None = None,
+    usage_breakdown: dict | None = None,
+    usage_by_model: dict | None = None,
+    final_action: str | None = None,
+    outcome_status: str | None = None,
+    report_quality_score: float | None = None,
+    report_quality_band: str | None = None,
 ) -> int:
     """有 run_id 则 update，否则 insert；同时写 jsonl。started_at 不覆盖。"""
     if run_id:
@@ -1912,14 +1909,13 @@ def _enqueue_finalization_retry(payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {**payload, "_queued_at": _now_text()}
     line = json.dumps(record, ensure_ascii=False, default=str)
-    with _FINALIZATION_RETRY_LOCK:
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+    with _FINALIZATION_RETRY_LOCK, path.open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
-def _finalize_run_safely(run_id: Optional[int], **payload) -> int:
+def _finalize_run_safely(run_id: int | None, **payload) -> int:
     """Retry a transient DB disconnect, then durably queue the final state."""
     with _running_lock:
         control = _run_controls.get(payload.get("task_id"))
@@ -1972,10 +1968,10 @@ def _finalize_running_task_run_safely(
     *,
     error: str,
     trigger: str,
-    run_id: Optional[int] = None,
+    run_id: int | None = None,
     fallback_user_id: int = 0,
     stage_failed: str = "runner",
-) -> Optional[int]:
+) -> int | None:
     """Close the latest still-running row for a task without touching terminals."""
     try:
         with get_conn() as conn:
@@ -1993,7 +1989,7 @@ def _finalize_running_task_run_safely(
                     "WHERE id = ? AND task_id = ? AND status = 'running'",
                     (int(run_id), int(task_id)),
                 ).fetchone()
-    except Exception:  # noqa: BLE001 - cancellation cleanup must not escape
+    except Exception:
         logger.exception(
             "lookup running automation for finalization failed task_id=%s", task_id
         )
@@ -2052,7 +2048,7 @@ def _replay_finalization_retries() -> None:
             try:
                 payload = json.loads(line)
                 if not isinstance(payload, dict):
-                    raise ValueError("retry payload must be an object")
+                    raise ValueError("retry payload must be an object")  # noqa: TRY004 - preserve the existing public error contract
                 payload.pop("_queued_at", None)
                 _finalize_run(**payload)
             except Exception as exc:  # noqa: BLE001 - keep for a later run
@@ -2153,7 +2149,7 @@ _STATUS_LABEL = {
 }
 
 
-def _is_valid_output(content: Optional[str], task_type: str | None = None) -> bool:
+def _is_valid_output(content: str | None, task_type: str | None = None) -> bool:
     """兼容旧调用名；新的自动化代码统一走 `_is_valid_report`。"""
     return _is_valid_report(content, task_type)
 
@@ -2167,7 +2163,7 @@ def _strip_md(text: str) -> str:
 
 
 def _extract_human_summary(
-    content: Optional[str], limit: int = 400, *, analysis_min_chars: int = 12
+    content: str | None, limit: int = 400, *, analysis_min_chars: int = 12
 ) -> str:
     """产物 → 人话摘要：优先「## 结论/总结」段；否则首个自然语言段落；剔除 JSON 块。"""
     if not content or not isinstance(content, str):
@@ -2177,19 +2173,19 @@ def _extract_human_summary(
         r"```(?:json)?\s*\{[^{}]*\"(?:ask_user|proposal)\".*?```",
         "",
         content,
-        flags=re.S,
+        flags=re.DOTALL,
     )
     cleaned = re.sub(
         r"\{\s*\"(?:ask_user|proposal)\".*?\}\s*\}?",
         "",
         cleaned,
-        flags=re.S,
+        flags=re.DOTALL,
     )
     # 结论段
     m = re.search(
         r"#+\s*(?:结论|总结|要点|结论摘要)\s*[:：]?\s*\n(.+?)(?=\n\s*#|\Z)",
         cleaned,
-        re.S,
+        re.DOTALL,
     )
     if m:
         text = _strip_md(m.group(1))
@@ -2198,7 +2194,7 @@ def _extract_human_summary(
     # 回退：首个达到 validation contract 最小长度的非标题非 JSON 行。
     for line in cleaned.splitlines():
         line = line.strip()
-        if not line or line.startswith("#") or line.startswith("{"):
+        if not line or line.startswith("#") or line.startswith("{"):  # noqa: PIE810 - legacy channel predicate
             continue
         if len(line) < max(1, int(analysis_min_chars)):
             continue
@@ -2207,9 +2203,9 @@ def _extract_human_summary(
 
 
 def _summarize_for_push(
-    content: Optional[str],
-    user_id: Optional[int] = None,
-    run_id: Optional[int] = None,
+    content: str | None,
+    user_id: int | None = None,
+    run_id: int | None = None,
 ) -> str:
     """调用 summarize 角色（大模型）从产物提炼 IM 推送摘要；失败回退截取。
 
@@ -2254,7 +2250,7 @@ def _summarize_for_push(
         artifact_policy = _artifact_validation_policy(
             get_automation_config().validation_contract
         )
-    except Exception:  # noqa: BLE001 - notification fallback must remain available
+    except Exception:
         logger.warning(
             "automation validation contract unavailable for summary; "
             "using legacy default",
@@ -2270,15 +2266,15 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
     task: dict,
     status: str,
     run_id: int,
-    output_path: Optional[str],
-    output_name: Optional[str],
-    error: Optional[str],
-    pending_question: Optional[str] = None,
-    pending_proposal: Optional[str] = None,
-    warning: Optional[str] = None,
-    outcome_status: Optional[str] = None,
-    report_quality_score: Optional[float] = None,
-    report_quality_band: Optional[str] = None,
+    output_path: str | None,
+    output_name: str | None,
+    error: str | None,
+    pending_question: str | None = None,
+    pending_proposal: str | None = None,
+    warning: str | None = None,
+    outcome_status: str | None = None,
+    report_quality_score: float | None = None,
+    report_quality_band: str | None = None,
 ) -> None:
     """任务收尾推送。失败不影响 run 结果。提案不推送 IM（用户到产物页批准）。
 
@@ -2364,7 +2360,7 @@ def _moving_average_periods(task: dict) -> tuple[int, ...]:
 
 
 def _snapshot_kline_options(
-    task: dict, data_plan: Optional[dict]
+    task: dict, data_plan: dict | None
 ) -> tuple[int, tuple[int, ...], dict[str, str]]:
     plan = data_plan if isinstance(data_plan, dict) else {}
     kline = plan.get("kline") if isinstance(plan.get("kline"), dict) else {}
@@ -2381,9 +2377,7 @@ def _snapshot_kline_options(
     )
 
 
-def _try_snapshot_injection(
-    task: dict, run_id, data_plan: Optional[dict] = None
-) -> str:
+def _try_snapshot_injection(task: dict, run_id, data_plan: dict | None = None) -> str:
     """数据快照接入：预取任务 symbols 的 K线快照落盘，返回给 executor 的注入文本。
 
     快照链路任何异常都不阻塞主流程（返回空串 → 回退 EXECUTOR_DATA_HINT 旧行为）。
@@ -2394,7 +2388,7 @@ def _try_snapshot_injection(
         _scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")
         if _scripts_dir not in sys.path:
             sys.path.insert(0, _scripts_dir)
-        import fetch_snapshot  # noqa: F401
+        import fetch_snapshot
 
         from .snapshot import build_snapshot_injection, list_task_snapshots
 
@@ -2448,11 +2442,16 @@ def _try_snapshot_injection(
         return ""
 
 
-def _complete_one_off_task(task: Optional[dict], trigger: str, result: dict) -> None:
+def _complete_one_off_task(task: dict | None, trigger: str, result: dict) -> None:
     """按任务定义的 completion policy 关闭单次计划。"""
     from .scheduler import once_completion_reached
 
     if not task or not once_completion_reached(task, result.get("status")):
+        return
+    from .workflow_sentinels import workflow_graph
+
+    graph = workflow_graph(task.get("definition"))
+    if graph and any(node.get("type") == "watch" for node in graph.get("nodes", [])):
         return
     try:
         with get_conn() as conn:
@@ -2468,8 +2467,8 @@ def _complete_one_off_task(task: Optional[dict], trigger: str, result: dict) -> 
 def _run_automation_task_unified(
     task_id: int,
     trigger: str = "schedule",
-    extra_prompt: Optional[str] = None,
-    user_id: Optional[int] = None,
+    extra_prompt: str | None = None,
+    user_id: int | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict:
     """统一执行入口：所有任务交给 scripts_runner 的单一管线。"""
@@ -2478,7 +2477,7 @@ def _run_automation_task_unified(
     uid = int(user_id) if user_id is not None else 0
     task = None
     task_name = None
-    run_id: Optional[int] = None
+    run_id: int | None = None
     cancel_event = cancel_event or threading.Event()
     if not try_acquire_task(task_id, cancel_event):
         return {"skipped": True}
@@ -2510,7 +2509,12 @@ def _run_automation_task_unified(
         if cancel_event.is_set():
             raise asyncio.CancelledError("自动化执行已取消")
         runner = run_task_with_scripts
-        if task is not None and task.get("task_type") == "workflow":
+        from .workflow_sentinels import workflow_graph
+
+        if task is not None and (
+            task.get("task_type") == "workflow"
+            or workflow_graph(task.get("definition")) is not None
+        ):
             from .workflow_runner import run_workflow_task
 
             runner = run_workflow_task
@@ -2599,7 +2603,7 @@ def _run_automation_task_unified(
         if not user_cancelled:
             _complete_one_off_task(task, trigger, result)
         return result
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - preserve the legacy failure boundary
         user_cancelled = _user_cancel_requested(task_id)
         error = "用户终止" if user_cancelled else _summarize_error(f"执行异常: {exc}")
         run_id = _finalize_run_safely(
@@ -2645,8 +2649,8 @@ def _run_automation_task_unified(
 def run_automation_task(
     task_id: int,
     trigger: str = "schedule",
-    extra_prompt: Optional[str] = None,
-    user_id: Optional[int] = None,
+    extra_prompt: str | None = None,
+    user_id: int | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict:
     """执行一条任务；有/无 task.json 均走统一管线。"""
@@ -2658,8 +2662,8 @@ def run_automation_task(
 async def run_automation_task_async(
     task_id: int,
     trigger: str,
-    extra_prompt: Optional[str] = None,
-    user_id: Optional[int] = None,
+    extra_prompt: str | None = None,
+    user_id: int | None = None,
 ) -> dict:
     """在线程中运行自动化，并把协程取消转换为 runtime 协作取消信号。"""
     cancel_event = threading.Event()
@@ -2695,7 +2699,7 @@ async def execute_task(
     task_id: int,
     trigger: str,
     user_id: int,
-    extra_prompt: Optional[str] = None,
+    extra_prompt: str | None = None,
 ) -> int:
     """调度 / 手动 run / confirm-rerun 共用执行入口。返回 run_id；跳过时返回 0。"""
     result = await run_automation_task_async(task_id, trigger, extra_prompt, user_id)
@@ -2708,7 +2712,7 @@ def schedule_execute_task(
     task_id: int,
     trigger: str,
     user_id: int,
-    extra_prompt: Optional[str] = None,
+    extra_prompt: str | None = None,
 ) -> None:
     """异步启动 execute_task。失败只记 run.failed，不向外抛。"""
 
@@ -2735,10 +2739,10 @@ def schedule_execute_task(
 def generate_task_prompt(
     name: str,
     description: str = "",
-    task_type: Optional[str] = None,
-    symbols: Optional[list[str]] = None,
-    user_id: Optional[int] = None,
-    request_id: Optional[str] = None,
+    task_type: str | None = None,
+    symbols: list[str] | None = None,
+    user_id: int | None = None,
+    request_id: str | None = None,
 ) -> str:
     """调 creator 生成自由任务 prompt；失败则本地建议模板降级。不落库。"""
     from .automation import render_task_prompt
@@ -2773,7 +2777,7 @@ def generate_task_prompt(
     return render_task_prompt(kind, name=name, description=description, symbols=symbols)
 
 
-def last_schedule_started_at(task_id: int) -> Optional[str]:
+def last_schedule_started_at(task_id: int) -> str | None:
     with get_conn() as conn:
         row = conn.execute(
             "SELECT started_at FROM automation_run "
@@ -2786,7 +2790,7 @@ def last_schedule_started_at(task_id: int) -> Optional[str]:
     return row["started_at"]
 
 
-def collect_due_tasks(now: Optional[datetime] = None) -> list[dict]:
+def collect_due_tasks(now: datetime | None = None) -> list[dict]:
     """扫描 enabled=1 任务，返回本拍应触发的 {id, user_id}。"""
     from .scheduler import _plan_type, next_run_for
 
@@ -2800,38 +2804,44 @@ def collect_due_tasks(now: Optional[datetime] = None) -> list[dict]:
             "    ORDER BY sr.id DESC LIMIT 1) AS last_schedule_started_at, "
             "  (SELECT started_at FROM automation_run tr "
             "    WHERE tr.task_id = t.id "
-            "      AND tr.status IN ('success', 'partial', 'silent', 'failed') "
+            "      AND tr.status IN ('success', 'partial', 'silent', 'failed', 'no_hit') "
             "    ORDER BY tr.id DESC LIMIT 1) AS last_terminal_started_at, "
             "  (SELECT status FROM automation_run tr "
             "    WHERE tr.task_id = t.id "
-            "      AND tr.status IN ('success', 'partial', 'silent', 'failed') "
+            "      AND tr.status IN ('success', 'partial', 'silent', 'failed', 'no_hit') "
             "    ORDER BY tr.id DESC LIMIT 1) AS last_terminal_status "
             "FROM automation_task t "
             "WHERE t.enabled = 1 AND IFNULL(t.status, 'active') = 'active'"
         ).fetchall()
     for row in rows:
         try:
+            from .workflow_sentinels import workflow_graph
+
+            graph = workflow_graph(dict(row).get("definition"))
+            if graph and any(
+                node.get("type") == "watch" for node in graph.get("nodes", [])
+            ):
+                continue
             task_id = int(row["id"])
             last_key = (
                 "last_terminal_started_at"
                 if _plan_type(row) == "once"
                 else "last_schedule_started_at"
             )
-            last = row[last_key] if last_key in row.keys() else None
+            last = row[last_key] if last_key in row.keys() else None  # noqa: SIM118 - sqlite Row membership requires keys()
             last_status = (
                 row["last_terminal_status"]
-                if _plan_type(row) == "once"
-                and "last_terminal_status" in row.keys()
+                if _plan_type(row) == "once" and "last_terminal_status" in row.keys()  # noqa: SIM118 - sqlite Row membership requires keys()
                 else None
             )
             nxt = next_run_for(row, last, now=now, last_run_status=last_status)
             if nxt is not None and now >= nxt:
                 due.append({"id": task_id, "user_id": int(row["user_id"] or 0)})
-        except Exception:
+        except Exception:  # noqa: S112, BLE001 - legacy scheduler skips malformed task rows
             continue
     return due
 
 
-def collect_due_task_ids(now: Optional[datetime] = None) -> list[int]:
+def collect_due_task_ids(now: datetime | None = None) -> list[int]:
     """扫描 enabled=1 任务，JOIN 最近 schedule run，返回本拍应触发的 task_id。"""
     return [int(item["id"]) for item in collect_due_tasks(now)]

@@ -1,4 +1,5 @@
-# -*- coding: utf-8 -*-
+# ruff: noqa: B008
+# FastAPI resolves Depends defaults when serving each request.
 """自动化任务 CRUD + 提案审批 + 立即运行 / 执行记录 / LLM 生成 prompt（需 JWT）。
 
 - GET    /api/automations                    我的任务列表（含 prompt 全文）
@@ -30,12 +31,13 @@ enabled 只接受 true/false（StrictBool，字符串 "true"/数字 1 一律 422
 symbols 为 JSON 字符串数组。
 调度由 app.scheduler 的 asyncio 循环执行（无 APScheduler）。
 """
+
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-from typing import Annotated, Any, List, Literal, Optional, Union
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -108,9 +110,7 @@ STATUSES = {
     "failed",
 }
 BUILDING_DETAIL = "任务构建中"
-_SKIP_ASYNC_BUILD = frozenset(
-    {"pending_approval", "draft", "rejected", "completed"}
-)
+_SKIP_ASYNC_BUILD = frozenset({"pending_approval", "draft", "rejected", "completed"})
 TERMINAL_STATUSES = {"rejected", "completed"}
 
 AUTOMATION_LIFECYCLE_SCHEMA_VERSION = 1
@@ -129,9 +129,7 @@ AUTOMATION_STATE_TRANSITIONS: dict[int, dict[str, frozenset[str]]] = {
         "completed": frozenset(),
     }
 }
-ALLOWED_TRANSITIONS = AUTOMATION_STATE_TRANSITIONS[
-    AUTOMATION_LIFECYCLE_SCHEMA_VERSION
-]
+ALLOWED_TRANSITIONS = AUTOMATION_STATE_TRANSITIONS[AUTOMATION_LIFECYCLE_SCHEMA_VERSION]
 RUNNABLE_STATUSES = frozenset({"active", "paused"})
 
 # 类型模板只保留展示元数据；分析维度由绑定 strategy revision 或当前
@@ -217,12 +215,14 @@ def render_task_prompt(
     *,
     name: str = "",
     description: str = "",
-    symbols: Optional[List[str]] = None,
-    template: Optional[str] = None,
+    symbols: list[str] | None = None,
+    template: str | None = None,
 ) -> str:
     """填充建议模板；显式存量 prompt 原样兼容，不校验标题或长度。"""
     explicit_template = bool((template or "").strip())
-    raw = (template or "").strip() or AGENT_PROMPTS.get(task_type) or DEFAULT_AGENT_PROMPT
+    raw = (
+        (template or "").strip() or AGENT_PROMPTS.get(task_type) or DEFAULT_AGENT_PROMPT
+    )
     if explicit_template:
         # 新 API 使用前端尖括号模板；内置模板执行时继续使用后端四段式 prompt。
         from .templates import is_frontend_default_prompt
@@ -244,15 +244,15 @@ class TaskUniverse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["snapshot", "dynamic", "screening"]
-    asset_type: Optional[str] = Field(default=None, max_length=32)
-    symbols: List[str] = Field(default_factory=list, max_length=200)
-    ref: Optional[str] = Field(default=None, max_length=128)
-    watchlist_id: Optional[int] = Field(default=None, ge=1)
+    asset_type: str | None = Field(default=None, max_length=32)
+    symbols: list[str] = Field(default_factory=list, max_length=200)
+    ref: str | None = Field(default=None, max_length=128)
+    watchlist_id: int | None = Field(default=None, ge=1)
     filters: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("symbols")
     @classmethod
-    def normalize_symbols(cls, value: List[str]) -> List[str]:
+    def normalize_symbols(cls, value: list[str]) -> list[str]:
         return [str(item).strip() for item in value if str(item).strip()]
 
 
@@ -262,13 +262,13 @@ class TaskEvaluation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: StrictBool = False
-    horizons: List[str] = Field(default_factory=list, max_length=8)
-    benchmark: Optional[str] = Field(default=None, max_length=64)
-    metrics: List[Union[str, dict[str, Any]]] = Field(default_factory=list, max_length=100)
+    horizons: list[str] = Field(default_factory=list, max_length=8)
+    benchmark: str | None = Field(default=None, max_length=64)
+    metrics: list[str | dict[str, Any]] = Field(default_factory=list, max_length=100)
 
     @field_validator("horizons")
     @classmethod
-    def normalize_horizons(cls, value: List[str]) -> List[str]:
+    def normalize_horizons(cls, value: list[str]) -> list[str]:
         out: list[str] = []
         for raw in value:
             item = str(raw or "").strip()
@@ -290,33 +290,31 @@ class TaskDraftSemantics(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    source: Optional[str] = Field(default=None, min_length=1, max_length=64)
-    template_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
-    plugin: Optional[str] = Field(default=None, min_length=1, max_length=128)
-    plan_type: Optional[Literal["repeat", "once"]] = None
-    lifecycle_schema_version: Optional[Literal[1]] = None
-    completion_policy: Optional[
-        Literal["any_terminal", "success_only", "publishable"]
-    ] = None
-    params: Optional[dict[str, Any]] = None
-    parameter_schema: Optional[dict[str, Any]] = None
-    conditions: Optional[Union[dict[str, Any], list[Any]]] = None
-    universe: Optional[TaskUniverse] = None
-    sort: Optional[dict[str, Any]] = None
-    labels: Optional[List[str]] = Field(default=None, max_length=16)
-    required_dimensions: Optional[List[str]] = Field(default=None, max_length=64)
-    optional_dimensions: Optional[List[str]] = Field(default=None, max_length=64)
-    metrics: Optional[List[Union[str, dict[str, Any]]]] = Field(
-        default=None, max_length=100
+    source: str | None = Field(default=None, min_length=1, max_length=64)
+    template_id: str | None = Field(default=None, min_length=1, max_length=64)
+    plugin: str | None = Field(default=None, min_length=1, max_length=128)
+    plan_type: Literal["repeat", "once"] | None = None
+    lifecycle_schema_version: Literal[1] | None = None
+    completion_policy: Literal["any_terminal", "success_only", "publishable"] | None = (
+        None
     )
-    output_contract: Optional[dict[str, Any]] = None
-    data_plan: Optional[dict[str, Any]] = None
-    evaluation: Optional[TaskEvaluation] = None
-    execution_profile: Optional[ExecutionProfileV1] = None
+    params: dict[str, Any] | None = None
+    parameter_schema: dict[str, Any] | None = None
+    conditions: dict[str, Any] | list[Any] | None = None
+    universe: TaskUniverse | None = None
+    sort: dict[str, Any] | None = None
+    labels: list[str] | None = Field(default=None, max_length=16)
+    required_dimensions: list[str] | None = Field(default=None, max_length=64)
+    optional_dimensions: list[str] | None = Field(default=None, max_length=64)
+    metrics: list[str | dict[str, Any]] | None = Field(default=None, max_length=100)
+    output_contract: dict[str, Any] | None = None
+    data_plan: dict[str, Any] | None = None
+    evaluation: TaskEvaluation | None = None
+    execution_profile: ExecutionProfileV1 | None = None
 
     @field_validator("source", "template_id", "plugin")
     @classmethod
-    def strip_optional_text(cls, value: Optional[str]) -> Optional[str]:
+    def strip_optional_text(cls, value: str | None) -> str | None:
         if value is None:
             return None
         text = str(value).strip()
@@ -324,7 +322,7 @@ class TaskDraftSemantics(BaseModel):
 
     @field_validator("required_dimensions", "optional_dimensions")
     @classmethod
-    def normalize_dimensions(cls, value: Optional[List[str]]) -> Optional[List[str]]:
+    def normalize_dimensions(cls, value: list[str] | None) -> list[str] | None:
         if value is None:
             return None
         out: list[str] = []
@@ -341,14 +339,14 @@ class AutomationCreate(TaskDraftSemantics):
     task_type: TaskType
     schedule_type: ScheduleType
     schedule_value: str = Field(min_length=1, max_length=256)
-    symbols: List[str] = Field(default_factory=list, max_length=200)
+    symbols: list[str] = Field(default_factory=list, max_length=200)
     enabled: StrictBool = True
-    status: Optional[TaskStatus] = None
-    proposal: Optional[dict] = None
-    clarification: Optional[list] = None
+    status: TaskStatus | None = None
+    proposal: dict | None = None
+    clarification: list | None = None
     timezone: str = Field(default="Asia/Shanghai", max_length=64)
-    prompt: Optional[str] = ""
-    notify_channel: Optional[str] = None
+    prompt: str | None = ""
+    notify_channel: str | None = None
 
     @field_validator("task_type")
     @classmethod
@@ -374,21 +372,21 @@ class AutomationCreate(TaskDraftSemantics):
 class AutomationPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     params: dict[str, Any] | None = None
-    name: Optional[str] = Field(default=None, min_length=1, max_length=128)
-    description: Optional[str] = Field(default=None, max_length=2000)
-    task_type: Optional[TaskType] = None
-    schedule_type: Optional[ScheduleType] = None
-    schedule_value: Optional[str] = Field(default=None, min_length=1, max_length=256)
-    symbols: Optional[List[str]] = Field(default=None, max_length=200)
-    enabled: Optional[StrictBool] = None
-    timezone: Optional[str] = Field(default=None, max_length=64)
-    prompt: Optional[str] = None
-    notify_channel: Optional[str] = None
-    status: Optional[TaskStatus] = None
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    description: str | None = Field(default=None, max_length=2000)
+    task_type: TaskType | None = None
+    schedule_type: ScheduleType | None = None
+    schedule_value: str | None = Field(default=None, min_length=1, max_length=256)
+    symbols: list[str] | None = Field(default=None, max_length=200)
+    enabled: StrictBool | None = None
+    timezone: str | None = Field(default=None, max_length=64)
+    prompt: str | None = None
+    notify_channel: str | None = None
+    status: TaskStatus | None = None
 
     @field_validator("task_type")
     @classmethod
-    def validate_task_type(cls, value: Optional[str]) -> Optional[str]:
+    def validate_task_type(cls, value: str | None) -> str | None:
         if value is None:
             return None
         text = str(value).strip()
@@ -399,19 +397,19 @@ class AutomationPatch(BaseModel):
 
 class AutomationRollback(BaseModel):
     version: int = Field(ge=1)
-    expected_current_version: Optional[int] = Field(default=None, ge=1)
+    expected_current_version: int | None = Field(default=None, ge=1)
     change_note: str = Field(default="", max_length=2048)
 
 
 class GenerateBody(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     description: str = Field(default="", max_length=2000)
-    task_type: Optional[TaskType] = None
-    symbols: Optional[List[str]] = Field(default=None, max_length=200)
+    task_type: TaskType | None = None
+    symbols: list[str] | None = Field(default=None, max_length=200)
 
     @field_validator("task_type")
     @classmethod
-    def validate_task_type(cls, value: Optional[str]) -> Optional[str]:
+    def validate_task_type(cls, value: str | None) -> str | None:
         if value is None:
             return None
         text = str(value).strip()
@@ -421,7 +419,7 @@ class GenerateBody(BaseModel):
 
 
 class RejectBody(BaseModel):
-    reason: Optional[str] = Field(default=None, max_length=500)
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class ConfirmBody(BaseModel):
@@ -441,7 +439,7 @@ class SupplementBody(BaseModel):
 class FixScriptBody(BaseModel):
     """可选指定某次 run；默认取该任务最近一次 run 的 warning。"""
 
-    run_id: Optional[int] = None
+    run_id: int | None = None
 
 
 class AutomationFeedbackCreate(BaseModel):
@@ -449,7 +447,7 @@ class AutomationFeedbackCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    helpful: Optional[StrictBool] = None
+    helpful: StrictBool | None = None
     comment: str = Field(default="", max_length=500)
 
     @model_validator(mode="after")
@@ -462,9 +460,7 @@ class AutomationFeedbackCreate(BaseModel):
 
 SUPPLEMENT_QUESTION = "【补充】"
 PROMPT_SUPPLEMENT_HEADING = "### 用户确认补充"
-CONFIRM_EXECUTED_NOTE = (
-    "以上确认已生效，任务已批准执行。后续运行请直接执行并输出分析结论，禁止再次提问或输出提案。"
-)
+CONFIRM_EXECUTED_NOTE = "以上确认已生效，任务已批准执行。后续运行请直接执行并输出分析结论，禁止再次提问或输出提案。"
 
 
 def append_prompt_entry(task_id: int, lines, conn=None, user_id=None) -> str:
@@ -521,7 +517,9 @@ def _parse_json(raw: Any, fallback):
 def _user_timezone(user: dict) -> str:
     """读取用户偏好中的时区；缺失或非法时使用服务器默认时区。"""
     preferences = _parse_json(user.get("preferences"), {})
-    raw_timezone = preferences.get("timezone") if isinstance(preferences, dict) else None
+    raw_timezone = (
+        preferences.get("timezone") if isinstance(preferences, dict) else None
+    )
     timezone = str(raw_timezone).strip() if raw_timezone is not None else ""
     if not timezone:
         return _DEFAULT_TIMEZONE
@@ -588,7 +586,7 @@ def validate_schedule_fields(
     return kind, value, tz
 
 
-def normalize_task_semantics(values: Optional[dict]) -> dict:
+def normalize_task_semantics(values: dict | None) -> dict:
     """只接收显式声明的 TaskDraft 字段；非法值直接报错，不做静默裁剪。"""
     raw = values if isinstance(values, dict) else {}
     picked = {key: raw[key] for key in TASK_DRAFT_SEMANTIC_FIELDS if key in raw}
@@ -671,7 +669,9 @@ def resolve_create_definition(body: AutomationCreate) -> dict:
     explicit = body.model_dump(
         include=set(TASK_DRAFT_SEMANTIC_FIELDS), exclude_none=True, mode="json"
     )
-    if isinstance(base.get("params"), dict) and isinstance(explicit.get("params"), dict):
+    if isinstance(base.get("params"), dict) and isinstance(
+        explicit.get("params"), dict
+    ):
         explicit["params"] = {**base["params"], **explicit["params"]}
     merged = normalize_task_semantics({**base, **explicit})
     merged.setdefault("source", "template" if template is not None else "custom")
@@ -715,7 +715,7 @@ def _parse_pending_choices(raw: Any) -> list:
     return parsed if isinstance(parsed, list) else []
 
 
-def _parse_pending_proposal(raw: Any) -> Optional[dict]:
+def _parse_pending_proposal(raw: Any) -> dict | None:
     parsed = _parse_json(raw, None)
     return parsed if isinstance(parsed, dict) else None
 
@@ -754,7 +754,9 @@ def _proposal_apply_fields(prop: dict) -> dict:
         raise HTTPException(status_code=422, detail=f"提案字段不合法: {exc}") from exc
     semantics.setdefault("source", "proposal")
     semantics.setdefault("plan_type", "repeat")
-    semantics.setdefault("lifecycle_schema_version", AUTOMATION_LIFECYCLE_SCHEMA_VERSION)
+    semantics.setdefault(
+        "lifecycle_schema_version", AUTOMATION_LIFECYCLE_SCHEMA_VERSION
+    )
     semantics.setdefault("completion_policy", "any_terminal")
     return {
         "name": name[:128],
@@ -772,7 +774,7 @@ def _proposal_apply_fields(prop: dict) -> dict:
 _RUN_API_SELECT = (
     "SELECT r.id, r.task_id, r.status, r.trigger, "
     "r.started_at, r.finished_at, r.output_path, r.output_name, r.error, r.warning, "
-    "r.outcome_status, r.report_quality_score, r.report_quality_band, "
+    "r.outcome_status, r.report_quality_score, r.report_quality_band, r.sentinel_results, "
     "r.created_at, r.pending_question, r.pending_choices, "
     "r.confirm_answer, r.confirmed_at, r.pending_proposal, r.proposal_status, "
     "t.task_type, "
@@ -789,7 +791,9 @@ def _run_row_to_api(row) -> dict:
     pending = None
     if status == "waiting_user":
         pending = {
-            "question": (row["pending_question"] if "pending_question" in keys else None)
+            "question": (
+                row["pending_question"] if "pending_question" in keys else None
+            )
             or "",
             "choices": _parse_pending_choices(
                 row["pending_choices"] if "pending_choices" in keys else None
@@ -812,7 +816,10 @@ def _run_row_to_api(row) -> dict:
     publishable = bool(
         status in {"success", "partial"}
         and str(outcome_status or "") != "emergency"
-        and ((row["output_name"] if "output_name" in keys else None) or (row["output_path"] if "output_path" in keys else None))
+        and (
+            (row["output_name"] if "output_name" in keys else None)
+            or (row["output_path"] if "output_path" in keys else None)
+        )
     )
     return {
         "id": row["id"],
@@ -829,6 +836,11 @@ def _run_row_to_api(row) -> dict:
         "warning": row["warning"] if "warning" in keys else None,
         "outcome_status": outcome_status,
         "publishable": publishable,
+        **(
+            {"sentinel_results": _parse_json(row["sentinel_results"], [])}
+            if "sentinel_results" in keys and row["sentinel_results"]
+            else {}
+        ),
         "report_quality_score": (
             row["report_quality_score"] if "report_quality_score" in keys else None
         ),
@@ -853,8 +865,8 @@ def _row_to_dict(row) -> dict:
     stored_symbols = _parse_json(row["symbols"] if "symbols" in keys else "[]", [])
     inferred_symbols = _creator_inferred_symbols(definition, stored_symbols)
     notify_channel = (
-        (row["notify_channel"] if "notify_channel" in keys else None) or None
-    )
+        row["notify_channel"] if "notify_channel" in keys else None
+    ) or None
     return {
         "id": row["id"],
         "name": row["name"],
@@ -864,13 +876,20 @@ def _row_to_dict(row) -> dict:
         "schedule_value": row["schedule_value"],
         "symbols": stored_symbols,
         "enabled": bool(row["enabled"]),
-        "status": row["status"] if "status" in keys else ("active" if row["enabled"] else "draft"),
+        "status": row["status"]
+        if "status" in keys
+        else ("active" if row["enabled"] else "draft"),
         "proposal": _parse_json(row["proposal"] if "proposal" in keys else "{}", {}),
-        "clarification": _parse_json(row["clarification"] if "clarification" in keys else "[]", []),
+        "clarification": _parse_json(
+            row["clarification"] if "clarification" in keys else "[]", []
+        ),
         "timezone": row["timezone"] if "timezone" in keys else "Asia/Shanghai",
         "approved_at": row["approved_at"] if "approved_at" in keys else None,
         "rejected_reason": row["rejected_reason"] if "rejected_reason" in keys else "",
-        "prompt": (row["prompt"] if "prompt" in keys and row["prompt"] is not None else "") or "",
+        "prompt": (
+            row["prompt"] if "prompt" in keys and row["prompt"] is not None else ""
+        )
+        or "",
         "notify_channel": notify_channel,
         "notify_configured": bool(notify_channel),
         "definition": definition,
@@ -886,8 +905,7 @@ def _row_to_dict(row) -> dict:
             or definition.get("template_id")
         ),
         "plugin": (
-            (row["plugin"] if "plugin" in keys else None)
-            or definition.get("plugin")
+            (row["plugin"] if "plugin" in keys else None) or definition.get("plugin")
         ),
         "plan_type": definition.get("plan_type") or "repeat",
         "lifecycle_schema_version": definition.get("lifecycle_schema_version")
@@ -901,7 +919,8 @@ def _row_to_dict(row) -> dict:
         "metrics": definition.get("metrics") or [],
         "output_contract": definition.get("output_contract") or {},
         "data_plan": definition.get("data_plan") or {},
-        "evaluation": definition.get("evaluation") or {
+        "evaluation": definition.get("evaluation")
+        or {
             "enabled": False,
             "horizons": [],
         },
@@ -911,9 +930,7 @@ def _row_to_dict(row) -> dict:
         ),
         "portfolio_id": row["portfolio_id"] if "portfolio_id" in keys else None,
         "definition_version": (
-            int(row["definition_version"] or 0)
-            if "definition_version" in keys
-            else 0
+            int(row["definition_version"] or 0) if "definition_version" in keys else 0
         ),
         "strategy_schema_version": STRATEGY_DEFINITION_SCHEMA_VERSION,
         "strategy_definition_hash": strategy_definition_fingerprint(task),
@@ -1018,9 +1035,7 @@ def _creator_inferred_symbols(
             confidence = float(node.get("confidence") or 0.0)
     if not candidates:
         return None
-    confirmed = {
-        str(item).strip() for item in (symbols or []) if str(item).strip()
-    }
+    confirmed = {str(item).strip() for item in (symbols or []) if str(item).strip()}
     pending = [item for item in candidates if item not in confirmed]
     return {
         "symbols": candidates,
@@ -1051,9 +1066,7 @@ def _definition_with_symbols(
         else {}
     )
     quotes = (
-        dict(raw_plan.get("quotes"))
-        if isinstance(raw_plan.get("quotes"), dict)
-        else {}
+        dict(raw_plan.get("quotes")) if isinstance(raw_plan.get("quotes"), dict) else {}
     )
     quotes["symbols"] = list(symbols)
     quotes["markets"] = {symbol: infer_market(symbol) for symbol in symbols}
@@ -1119,7 +1132,7 @@ def _raise_if_not_runnable(row) -> None:
         raise HTTPException(status_code=409, detail=f"当前状态不可执行: {status}")
 
 
-def lookup_template_prompt(template_id: Optional[str]) -> Optional[str]:
+def lookup_template_prompt(template_id: str | None) -> str | None:
     """按 template_id（通常等于 task_type）取模板预写 prompt。无则 None。"""
     key = (template_id or "").strip()
     if not key:
@@ -1145,31 +1158,31 @@ def insert_automation(
     task_type: str,
     schedule_type: str,
     schedule_value: str,
-    symbols: Optional[List[str]] = None,
+    symbols: list[str] | None = None,
     enabled: bool = True,
-    status: Optional[str] = None,
-    proposal: Optional[dict] = None,
-    clarification: Optional[list] = None,
+    status: str | None = None,
+    proposal: dict | None = None,
+    clarification: list | None = None,
     timezone: str = "Asia/Shanghai",
-    prompt: Optional[str] = None,
-    notify_channel: Optional[str] = None,
-    definition: Optional[dict] = None,
-    source: Optional[str] = None,
-    template_id: Optional[str] = None,
-    plugin: Optional[str] = None,
-    plan_type: Optional[str] = None,
-    lifecycle_schema_version: Optional[int] = None,
-    completion_policy: Optional[str] = None,
-    params: Optional[dict] = None,
-    conditions: Optional[Union[dict, list]] = None,
-    universe: Optional[dict] = None,
-    required_dimensions: Optional[List[str]] = None,
-    optional_dimensions: Optional[List[str]] = None,
-    metrics: Optional[list] = None,
-    output_contract: Optional[dict] = None,
-    data_plan: Optional[dict] = None,
-    evaluation: Optional[dict] = None,
-    execution_profile: Optional[dict] = None,
+    prompt: str | None = None,
+    notify_channel: str | None = None,
+    definition: dict | None = None,
+    source: str | None = None,
+    template_id: str | None = None,
+    plugin: str | None = None,
+    plan_type: str | None = None,
+    lifecycle_schema_version: int | None = None,
+    completion_policy: str | None = None,
+    params: dict | None = None,
+    conditions: dict | list | None = None,
+    universe: dict | None = None,
+    required_dimensions: list[str] | None = None,
+    optional_dimensions: list[str] | None = None,
+    metrics: list | None = None,
+    output_contract: dict | None = None,
+    data_plan: dict | None = None,
+    evaluation: dict | None = None,
+    execution_profile: dict | None = None,
 ) -> dict:
     """写入一条 automation_task，供 HTTP 创建与 chat 提案落库共用。"""
     task_type = str(task_type or "").strip()
@@ -1217,9 +1230,13 @@ def insert_automation(
         {key: value for key, value in semantic_overrides.items() if value is not None}
     )
     semantics = normalize_task_semantics(semantic_values)
-    semantics.setdefault("source", "template" if semantics.get("template_id") else "custom")
+    semantics.setdefault(
+        "source", "template" if semantics.get("template_id") else "custom"
+    )
     semantics.setdefault("plan_type", "repeat")
-    semantics.setdefault("lifecycle_schema_version", AUTOMATION_LIFECYCLE_SCHEMA_VERSION)
+    semantics.setdefault(
+        "lifecycle_schema_version", AUTOMATION_LIFECYCLE_SCHEMA_VERSION
+    )
     semantics.setdefault("completion_policy", "any_terminal")
     if "universe" not in semantics and symbols:
         semantics["universe"] = {
@@ -1232,6 +1249,7 @@ def insert_automation(
     resolved_definition = _definition_with_notify_channel(
         resolved_definition, notify_channel
     )
+    _validate_saved_workflow(resolved_definition)
     resolved_source = str(semantics.get("source") or "custom")
     resolved_template_id = semantics.get("template_id")
     resolved_plugin = semantics.get("plugin")
@@ -1337,7 +1355,9 @@ def list_automations(user: dict = Depends(get_current_user)):
                 (user["id"], cutoff),
             ).fetchall()
         }
-    return [{**_row_to_dict(r), "executing": r["id"] in executing_task_ids} for r in rows]
+    return [
+        {**_row_to_dict(r), "executing": r["id"] in executing_task_ids} for r in rows
+    ]
 
 
 @router.post("", status_code=201)
@@ -1350,9 +1370,15 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
 
     picked = pick_notify_channel(body.notify_channel, prompt)
     notify_channel = coerce_notify_channel(picked) if picked else None
-    skip_build = body.status in _SKIP_ASYNC_BUILD or body.task_type == "workflow"
-    status = body.status if skip_build else "building"
+    from .workflow_sentinels import workflow_graph
+
     definition = resolve_create_definition(body)
+    skip_build = (
+        body.status in _SKIP_ASYNC_BUILD
+        or body.task_type == "workflow"
+        or workflow_graph(definition) is not None
+    )
+    status = body.status if skip_build else "building"
     timezone = (
         body.timezone
         if "timezone" in getattr(body, "model_fields_set", set())
@@ -1382,6 +1408,52 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
     return created
 
 
+def _validate_saved_workflow(definition):
+    from .workflow_sentinels import workflow_graph
+
+    if workflow_graph(definition) is not None:
+        from .workflow_runner import parse_workflow
+
+        try:
+            parse_workflow(definition)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/script-library")
+def get_script_library(_user: dict = Depends(get_current_user)):
+    from .workflow_sentinels import script_library
+
+    return {"scripts": script_library()}
+
+
+@router.get("/{task_id}/signals")
+def get_workflow_signals(
+    task_id: int,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user: dict = Depends(get_current_user),
+):
+    from .workflow_signals import list_signals
+
+    with get_conn() as conn:
+        _get_task_or_404(conn, task_id, user["id"])
+    return list_signals(task_id, limit, offset)
+
+
+@router.post("/{task_id}/watch/test")
+def test_workflow_watch(task_id: int, user: dict = Depends(get_current_user)):
+    from .workflow_sentinels import evaluate_sentinels, workflow_graph
+
+    with get_conn() as conn:
+        row = _get_task_or_404(conn, task_id, user["id"])
+        definition = _row_to_dict(row)["definition"]
+    if workflow_graph(definition) is None:
+        raise HTTPException(status_code=422, detail="任务没有 workflow 图")
+    _validate_saved_workflow(definition)
+    return evaluate_sentinels(definition, task_id)
+
+
 @router.get("/templates")
 def list_templates(_user: dict = Depends(get_current_user)):
     """兼容旧自动化模板接口；新模板管理接口见 GET /api/templates。"""
@@ -1393,7 +1465,7 @@ def list_templates(_user: dict = Depends(get_current_user)):
 
 @router.get("/runs")
 def list_runs(
-    task_id: Optional[int] = None,
+    task_id: int | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     user: dict = Depends(get_current_user),
@@ -1419,8 +1491,8 @@ def list_runs(
 
 @router.get("/runs/lookup")
 def lookup_run(
-    run_id: Optional[int] = Query(default=None),
-    output_name: Optional[str] = Query(default=None),
+    run_id: int | None = Query(default=None),
+    output_name: str | None = Query(default=None),
     user: dict = Depends(get_current_user),
 ):
     """按 run_id 或产物名精确匹配本人最新一条 run（供产物预览待确认卡片）。"""
@@ -1435,8 +1507,7 @@ def lookup_run(
             ).fetchone()
         else:
             row = conn.execute(
-                _RUN_API_SELECT
-                + "WHERE r.user_id = ? AND r.output_name = ? "
+                _RUN_API_SELECT + "WHERE r.user_id = ? AND r.output_name = ? "
                 "ORDER BY r.id DESC LIMIT 1",
                 (user["id"], name),
             ).fetchone()
@@ -1451,7 +1522,9 @@ def lookup_run(
         )
 
         try:
-            content = _read_output_content(user["id"], row["output_path"], row["output_name"])
+            content = _read_output_content(
+                user["id"], row["output_path"], row["output_name"]
+            )
             ask = extract_ask_user(content) if content else None
             if ask and (ask.get("question") or "").strip():
                 with get_conn() as conn:
@@ -1520,9 +1593,7 @@ def submit_run_feedback(
             helpful=body.helpful,
             comment=body.comment,
         )
-        summary = list_task_feedback(
-            conn, task_id=task_id, user_id=user_id, limit=20
-        )
+        summary = list_task_feedback(conn, task_id=task_id, user_id=user_id, limit=20)
     return {"feedback": feedback, "created": created, **summary}
 
 
@@ -1611,7 +1682,6 @@ def delete_run(run_id: int, user: dict = Depends(get_current_user)):
             "DELETE FROM automation_run WHERE id = ? AND user_id = ?",
             (run_id, user["id"]),
         )
-    return None
 
 
 @router.post("/runs/{run_id}/confirm")
@@ -1708,7 +1778,7 @@ def decide_run_proposal(
             raise HTTPException(status_code=404, detail="执行记录不存在")
         if row["status"] != "waiting_proposal":
             raise HTTPException(status_code=409, detail="当前记录不待批准提案")
-        raw = row["pending_proposal"] if "pending_proposal" in row.keys() else None
+        raw = row["pending_proposal"] if "pending_proposal" in row.keys() else None  # noqa: SIM118 - sqlite Row membership requires keys()
         if body.action == "ignore":
             conn.execute(
                 "UPDATE automation_run SET status = 'confirmed', "
@@ -1832,7 +1902,7 @@ def decide_run_proposal(
     return {"ok": True, "applied": "created", "task_id": int(created["id"])}
 
 
-def _rerun_payload(rerun: bool, rerun_started: bool, skip_reason: Optional[str]):
+def _rerun_payload(rerun: bool, rerun_started: bool, skip_reason: str | None):
     """confirm / supplement 共用响应形状。"""
     payload = {"ok": True, "rerun_started": rerun_started}
     if skip_reason:
@@ -1892,7 +1962,7 @@ async def supplement_task(
 @router.post("/tasks/{task_id}/fix-script")
 def fix_task_script_api(  # pylint: disable=import-outside-toplevel,too-many-return-statements
     task_id: int,
-    body: Optional[FixScriptBody] = None,
+    body: FixScriptBody | None = None,
     user: dict = Depends(get_current_user),
 ):
     """按最近一次（或指定 run）预警，用 LLM 只改 task.json 参数/pipeline 引用。"""
@@ -1901,9 +1971,7 @@ def fix_task_script_api(  # pylint: disable=import-outside-toplevel,too-many-ret
             _get_task_or_404(conn, task_id, user["id"])
             from .automation_versions import ensure_initial_automation_task_version
 
-            ensure_initial_automation_task_version(
-                conn, task_id, int(user["id"])
-            )
+            ensure_initial_automation_task_version(conn, task_id, int(user["id"]))
             run_id = body.run_id if body is not None else None
             if run_id is not None:
                 row = conn.execute(
@@ -2014,9 +2082,7 @@ async def run_automation_now(task_id: int, user: dict = Depends(get_current_user
     from .background_tasks import BackgroundTaskRejected, spawn_background_task
 
     try:
-        spawn_background_task(
-            _run_manual(), name=f"automation-manual-{task_id}"
-        )
+        spawn_background_task(_run_manual(), name=f"automation-manual-{task_id}")
     except BackgroundTaskRejected as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
     return JSONResponse(
@@ -2104,7 +2170,7 @@ def rebuild_automation(task_id: int, user: dict = Depends(get_current_user)):
 @router.post("/{task_id}/reject")
 def reject_automation(
     task_id: int,
-    body: Optional[RejectBody] = None,
+    body: RejectBody | None = None,
     user: dict = Depends(get_current_user),
 ):
     """pending_approval → rejected；reason 可选。其它状态 409。"""
@@ -2128,9 +2194,12 @@ def reject_automation(
         ).fetchone()
         from .strategy_platform import sync_automation_strategy_from_task
 
-        if sync_automation_strategy_from_task(
-            conn, row, changed_fields={"status", "enabled"}
-        ) is not None:
+        if (
+            sync_automation_strategy_from_task(
+                conn, row, changed_fields={"status", "enabled"}
+            )
+            is not None
+        ):
             row = conn.execute(
                 "SELECT * FROM automation_task WHERE id = ?", (task_id,)
             ).fetchone()
@@ -2156,9 +2225,7 @@ def get_automation(task_id: int, user: dict = Depends(get_current_user)):
 
 
 @router.get("/{task_id}/versions")
-def list_automation_versions(
-    task_id: int, user: dict = Depends(get_current_user)
-):
+def list_automation_versions(task_id: int, user: dict = Depends(get_current_user)):
     """List immutable definition/task.json snapshots owned by the current user."""
     from .automation_versions import (
         ensure_initial_automation_task_version,
@@ -2241,9 +2308,7 @@ def rollback_automation(
                 )
             if body.version == current_version:
                 raise HTTPException(status_code=409, detail="目标已经是当前版本")
-            target = get_automation_task_version(
-                conn, task_id, user_id, body.version
-            )
+            target = get_automation_task_version(conn, task_id, user_id, body.version)
             content = target.get("content")
             if not isinstance(content, dict):
                 raise HTTPException(status_code=409, detail="历史版本内容损坏")
@@ -2283,9 +2348,7 @@ def rollback_automation(
                 task_id,
                 user_id,
                 created_by=f"user:{user_id}",
-                change_note=(
-                    body.change_note.strip() or f"回滚到 v{body.version}"
-                ),
+                change_note=(body.change_note.strip() or f"回滚到 v{body.version}"),
             )
             row = conn.execute(
                 "SELECT * FROM automation_task WHERE id = ? AND user_id = ?",
@@ -2309,9 +2372,7 @@ def rollback_automation(
 
 
 @router.post("/{task_id}/confirm-inferred-symbols")
-def confirm_inferred_symbols(
-    task_id: int, user: dict = Depends(get_current_user)
-):
+def confirm_inferred_symbols(task_id: int, user: dict = Depends(get_current_user)):
     """Confirm Creator-inferred symbols and activate quote prefetch for the task."""
     with get_conn() as conn:
         row = _get_task_or_404(conn, task_id, user["id"])
@@ -2328,7 +2389,9 @@ def confirm_inferred_symbols(
         ensure_initial_automation_task_version(conn, task_id, int(user["id"]))
         current = _row_to_dict(row)
         inferred = current.get("creator_inferred_symbols")
-        pending = inferred.get("pending_symbols") if isinstance(inferred, dict) else None
+        pending = (
+            inferred.get("pending_symbols") if isinstance(inferred, dict) else None
+        )
         if not pending:
             raise HTTPException(status_code=409, detail="没有待确认的 Creator 推断标的")
         symbols = list(current.get("symbols") or [])
@@ -2353,12 +2416,15 @@ def confirm_inferred_symbols(
         ).fetchone()
         from .strategy_platform import sync_automation_strategy_from_task
 
-        if sync_automation_strategy_from_task(
-            conn,
-            row,
-            changed_fields={"symbols"},
-            definition_fields=set(definition),
-        ) is not None:
+        if (
+            sync_automation_strategy_from_task(
+                conn,
+                row,
+                changed_fields={"symbols"},
+                definition_fields=set(definition),
+            )
+            is not None
+        ):
             row = conn.execute(
                 "SELECT * FROM automation_task WHERE id = ?", (task_id,)
             ).fetchone()
@@ -2502,9 +2568,8 @@ def patch_automation(
             updated_definition = _definition_with_notify_channel(
                 updated_definition, updates["notify_channel"]
             )
-            definition_fields.update(
-                {"notification_config", "creator_task_draft"}
-            )
+            definition_fields.update({"notification_config", "creator_task_draft"})
+        _validate_saved_workflow(updated_definition)
         if definition_fields:
             updates["definition"] = updated_definition
 
@@ -2528,12 +2593,15 @@ def patch_automation(
         ).fetchone()
         from .strategy_platform import sync_automation_strategy_from_task
 
-        if sync_automation_strategy_from_task(
-            conn,
-            row,
-            changed_fields=set(updates) - {"definition"},
-            definition_fields=definition_fields,
-        ) is not None:
+        if (
+            sync_automation_strategy_from_task(
+                conn,
+                row,
+                changed_fields=set(updates) - {"definition"},
+                definition_fields=definition_fields,
+            )
+            is not None
+        ):
             row = conn.execute(
                 "SELECT * FROM automation_task WHERE id = ?", (task_id,)
             ).fetchone()
@@ -2543,9 +2611,7 @@ def patch_automation(
             try:
                 from .build_planner import sync_task_package_symbols
 
-                package_changed = sync_task_package_symbols(
-                    task_id, updates["symbols"]
-                )
+                package_changed = sync_task_package_symbols(task_id, updates["symbols"])
             except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
                 logger.warning(
                     "sync edited symbols to task package failed task_id=%s: %s",
@@ -2579,4 +2645,3 @@ def delete_automation(task_id: int, user: dict = Depends(get_current_user)):
         row = _get_task_or_404(conn, task_id, user["id"])
         _raise_if_building(row)
         conn.execute("DELETE FROM automation_task WHERE id = ?", (task_id,))
-    return None

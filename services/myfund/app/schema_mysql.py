@@ -498,7 +498,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     task_name        TEXT NULL,
     status           VARCHAR(32) NOT NULL CHECK (status IN (
                        'success','partial','failed','running','waiting_user',
-                       'waiting_proposal','confirmed','silent'
+                       'waiting_proposal','confirmed','silent','no_hit'
                      )),
     `trigger`        VARCHAR(32) NOT NULL DEFAULT 'schedule',
     started_at       {TS_NULL},
@@ -507,6 +507,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     output_name      TEXT NULL,
     error            TEXT NULL,
     warning          TEXT NULL,
+    sentinel_results LONGTEXT NULL,
     outcome_status   VARCHAR(16) NULL CHECK (outcome_status IN (
                          'success','partial','emergency'
                        )),
@@ -931,3 +932,8 @@ CREATE TABLE IF NOT EXISTS knowledge_edge (
     KEY idx_knowledge_edge_user_source (user_id, source_kind, source_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 """
+
+from .workflow_signal_schema import signal_ddl
+
+MYSQL_SCHEMA += signal_ddl(True)
+MYSQL_TABLES.extend(["signal_state", "signal_history"])
