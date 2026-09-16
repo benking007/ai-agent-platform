@@ -83,6 +83,11 @@ SOURCE_COMMANDS = {
     "aspd_consensus_daily": [_PYTHON, "crawl/crawl_aspd_consensus.py", "--limit", "800"],
     "aspd_research_daily": [_PYTHON, "crawl/crawl_aspd_research.py", "--limit", "800"],
     "aspd_announcements_daily": [_PYTHON, "crawl/crawl_aspd_announcements.py", "--limit", "800"],
+    # tushare 公告离线沉淀（巨潮查询接口 403 后的公告主源）：
+    # 每天拉昨天+今天，全市场 1-2 次请求入库 text_announcement。
+    "tushare_announcements_daily": [
+        _PYTHON, "crawl/crawl_tushare_announcements.py", "--days", "2",
+    ],
     "aspd_f10_daily": [_PYTHON, "crawl/crawl_aspd_f10.py", "--limit", "200"],
     "health_probe_full": [_PYTHON, "strategies/health_probe.py", "--tier", "full"],
     "yahoo_cache_preheat": [_PYTHON, "strategies/yahoo_preheat.py"],
@@ -262,6 +267,12 @@ BUILTIN_CRON_TASKS = {
     "aspd_announcements_daily": {
         "label": "ASPD巨潮公告入库（每日19:00）",
         "cron_expr": "0 19 * * 0-4",
+        "enabled": 1,
+    },
+    # tushare 公告离线沉淀：巨潮 403 后的公告主源，18:00 收盘后拉昨日+今日
+    "tushare_announcements_daily": {
+        "label": "tushare公告离线沉淀（每日18:00）",
+        "cron_expr": "0 18 * * 0-4",
         "enabled": 1,
     },
     "aspd_f10_daily": {
