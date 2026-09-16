@@ -74,6 +74,7 @@ from app.automation_runner import run_automation_task  # noqa: E402
 from app.db import ensure_automation_run_warning_column, init_db  # noqa: E402
 from app.scripts_runner import (  # noqa: E402
     _SCRIPT_IMPORT_ALLOW,
+    SNAPSHOT_ENV_MAX_BYTES,
     _fetch_fallback_quotes,
     _is_data_stage,
     _sanitize_script_env,
@@ -84,6 +85,7 @@ from app.scripts_runner import (  # noqa: E402
     notify_enabled,
     run_script,
     run_task_with_scripts,
+    snapshot_env,
     task_definition_for_run,
     validate_fixed_script,
 )
@@ -545,6 +547,103 @@ class RunScriptTests(unittest.TestCase):
         self.assertEqual(out["data"]["disabled"], "1")
         self.assertNotEqual(out["data"]["jwt"], "leaked-from-dotenv")
         self.assertNotEqual(out["data"]["jwt"], "parent-secret")
+
+
+class SnapshotEnvTests(unittest.TestCase):
+    """P2-2：snapshot 超过单条环境变量上限时改走文件，不再触发 E2BIG。"""
+
+    _TEMPLATES = ROOT / "templates" / "task_scripts"
+
+    def test_small_snapshot_keeps_env_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = snapshot_env({"a": 1, "中": "文"}, tmp, tmp)
+        self.assertEqual(env, {"MYFUND_TASK_SNAPSHOT": '{"a": 1, "中": "文"}'})
+
+    def test_oversize_snapshot_spills_to_last_output_and_env_is_empty(self):
+        big = {"kline": [{"c": i, "pad": "x" * 100} for i in range(2000)]}
+        self.assertGreater(len(json.dumps(big)), SNAPSHOT_ENV_MAX_BYTES)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = snapshot_env(big, tmp, Path(tmp) / "run")
+            self.assertEqual(env["MYFUND_TASK_SNAPSHOT"], "")
+            spilled = Path(env["MYFUND_TASK_SNAPSHOT_FILE"])
+            self.assertEqual(spilled, Path(tmp) / ".last_output.json")
+            self.assertEqual(json.loads(spilled.read_text("utf-8")), big)
+
+    def test_oversize_without_pkg_dir_falls_back_to_run_root(self):
+        big = {"rows": ["y" * 1000] * 100}
+        with tempfile.TemporaryDirectory() as tmp:
+            run_root = Path(tmp) / "run"
+            env = snapshot_env(big, "", run_root)
+            self.assertEqual(env["MYFUND_TASK_SNAPSHOT"], "")
+            self.assertEqual(
+                Path(env["MYFUND_TASK_SNAPSHOT_FILE"]), run_root / "snapshot.json"
+            )
+            self.assertEqual(
+                json.loads((run_root / "snapshot.json").read_text("utf-8")), big
+            )
+
+    def _run_probe(self, tmp: Path, extra_env: dict) -> dict:
+        probe = tmp / "probe.py"
+        probe.write_text(
+            "import json, sys\n"
+            f"sys.path.insert(0, {str(self._TEMPLATES)!r})\n"
+            "from _common import load_snapshot\n"
+            "print(json.dumps(load_snapshot(), ensure_ascii=False))\n",
+            encoding="utf-8",
+        )
+        env = {"PATH": os.environ.get("PATH", ""), **extra_env}
+        proc = subprocess.run(
+            [sys.executable, str(probe)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def test_common_load_snapshot_reads_spilled_file_and_keeps_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp)
+            (pkg / ".last_output.json").write_text(
+                json.dumps({"from": "last_output", "only_last": 1}), encoding="utf-8"
+            )
+            spill = pkg / "snapshot.json"
+            spill.write_text(
+                json.dumps({"from": "file", "only_file": 2}), encoding="utf-8"
+            )
+            # 超限路径：env 为空，读文件并保留 .last_output.json 兜底键。
+            got = self._run_probe(
+                pkg,
+                {
+                    "MYFUND_TASK_DIR": str(pkg),
+                    "MYFUND_TASK_SNAPSHOT": "",
+                    "MYFUND_TASK_SNAPSHOT_FILE": str(spill),
+                },
+            )
+            self.assertEqual(got, {"from": "file", "only_last": 1, "only_file": 2})
+            # 常规路径：环境变量仍然最高优先级，与旧契约一致。
+            got = self._run_probe(
+                pkg,
+                {
+                    "MYFUND_TASK_DIR": str(pkg),
+                    "MYFUND_TASK_SNAPSHOT": json.dumps({"from": "env"}),
+                    "MYFUND_TASK_SNAPSHOT_FILE": str(spill),
+                },
+            )
+            self.assertEqual(got["from"], "env")
+            self.assertEqual(got["only_last"], 1)
+            self.assertEqual(got["only_file"], 2)
+
+    def test_oversize_snapshot_reaches_real_script_process(self):
+        """端到端：runner 构造的 env 能让 _common.load_snapshot() 拿回完整快照。"""
+        big = {"kline": [{"c": i} for i in range(20000)], "symbol": "600519.SH"}
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp)
+            env = snapshot_env(big, str(pkg), pkg / "run")
+            got = self._run_probe(pkg, {"MYFUND_TASK_DIR": str(pkg), **env})
+        self.assertEqual(got, big)
 
 
 class RunTaskWithScriptsTests(unittest.TestCase):

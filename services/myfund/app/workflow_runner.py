@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import re
 import threading
 import time
@@ -58,7 +59,28 @@ _ALLOWED_WORKFLOW_TYPES = frozenset(
     }
 )
 _WORKFLOW_EDGE_ERROR = "工作流连线无效：仅支持 数据接口/因子 → 提示词 → 输出 → 通知，以及 提示词 → 通知，不能有环或悬空引用"
-_SAFE_FIN_PATH_RE = re.compile(r"^/api/[A-Za-z0-9_./-]+$")
+# 数据接口节点只能触达 fin-data 的数据面：/api/v1/ 下、每段只含 [A-Za-z0-9_.-]
+# 且不是 "."/".." 的路径。httpx 会归一化 dot-segment，所以段级校验必须在拼 URL 前完成。
+_FIN_DATA_PREFIX = "/api/v1/"
+_FIN_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$")
+# 运维/调度/内部族：即便是 GET 也不是"数据接口"，fin-data 对 127.0.0.1 免鉴权，必须在这里挡住。
+_FIN_DENY_SEGMENTS = frozenset(
+    {"admin", "cron", "jobs", "mirror", "data-mirror", "quality", "internal", "debug"}
+)
+# 查询型 POST 白名单：只读计算、不改 fin-data 状态。导入/刷新/纸面交易/策略动作等 POST 一律拒绝。
+# 运维可用 MYFUND_WORKFLOW_FIN_POST_ALLOW（逗号分隔路径）临时放行新增的查询型端点。
+_FIN_POST_ALLOW_EXACT = frozenset(
+    {
+        "/api/v1/screen/execute",
+        "/api/v1/macro/query",
+        "/api/v1/composite/onepage/interpret",
+        "/api/v1/composite/fund-market-ai-pick",
+    }
+)
+_FIN_POST_ALLOW_PREFIXES = ("/api/v1/qieman/tools/",)
+_FIN_PATH_TRAVERSAL_ERROR = (
+    "数据接口 endpoint 含路径穿越或非法字符（..、//、空白、?、#）"
+)
 _NOTIFY_CHANNELS = frozenset({"wechat", "feishu", "dingtalk", "email", "qq"})
 _A_SHARE_CODE_RE = re.compile(r"(?<!\d)(\d{6})(?:\.(SH|SZ))?(?!\d)", re.IGNORECASE)
 _FACTOR_MATERIAL_PREFIX = "以下是工作流因子节点先行执行的优先采纳材料（请优先基于这些材料成稿，可按提示词补充调研）："
@@ -684,6 +706,10 @@ def parse_workflow(
     notifies = [node for node in nodes if node["type"] == "notify"]
     if not prompts or len(outputs) != 1:
         raise ValueError("工作流需要提示词节点和且仅有一个输出节点")
+    for node in data_apis:
+        for key in ("endpoint", "legacyEndpoint"):
+            if fin_path_has_traversal(_as_optional_text(node["data"].get(key))):
+                raise ValueError(_FIN_PATH_TRAVERSAL_ERROR)
     outgoing_used: set[tuple[str, str]] = set()
     edge_signatures: set[tuple[str, str | None, str, str | None]] = set()
     edge_ids: set[str] = set()
@@ -999,14 +1025,62 @@ def _collect_factor_materials(
     return "\n".join(lines)
 
 
+def fin_path_has_traversal(path: str) -> bool:
+    """保存期即拒绝的形状：目录里任何合法端点都不含这些字符。"""
+    text = str(path or "")
+    return (
+        ".." in text
+        or "//" in text[1:]
+        or any(ch.isspace() for ch in text)
+        or "?" in text
+        or "#" in text
+    )
+
+
+def _extra_post_allow() -> frozenset[str]:
+    raw = os.getenv("MYFUND_WORKFLOW_FIN_POST_ALLOW", "")
+    return frozenset(
+        item.strip() for item in raw.split(",") if item.strip().startswith("/")
+    )
+
+
+def fin_request_policy_error(path: str, method: str = "GET") -> str | None:
+    """数据接口节点对 fin-data 的请求策略；通过返回 None。
+
+    GET：/api/v1/ 下任意数据面路径（段级校验 + 归一化一致 + 排除运维族）。
+    POST：仅查询型白名单。这样既不影响目录里 400+ 个只读接口，也堵住
+    ``/api/../`` 归一化绕过与 cron/admin/纸面交易等写操作。
+    """
+    text = str(path or "").strip()
+    if not text.startswith(_FIN_DATA_PREFIX):
+        return "仅允许 /api/v1/ 下的数据接口"
+    if fin_path_has_traversal(text):
+        return "路径含穿越或非法字符"
+    if "{" in text or "}" in text:
+        return "模板参数未替换"
+    segments = text[1:].split("/")
+    if any(not _FIN_PATH_SEGMENT_RE.fullmatch(seg) for seg in segments):
+        return "路径段非法"
+    if httpx.URL(f"http://fin-data{text}").path != text:
+        return "路径归一化后不一致"
+    if _FIN_DENY_SEGMENTS.intersection(segments):
+        return "运维/调度类路径不属于数据接口"
+    if str(method or "GET").upper() == "POST" and not (
+        text in _FIN_POST_ALLOW_EXACT
+        or text.startswith(_FIN_POST_ALLOW_PREFIXES)
+        or text in _extra_post_allow()
+    ):
+        return "该 POST 端点不在查询型白名单"
+    return None
+
+
 def _safe_fin_path(spec: dict[str, Any]) -> str:
+    method = str(spec.get("method") or "GET").upper()
     for candidate in (spec.get("endpoint"), spec.get("legacyEndpoint")):
         text = _as_optional_text(candidate)
         if not text:
             continue
-        if "{" in text or "}" in text:
-            return ""
-        if _SAFE_FIN_PATH_RE.fullmatch(text):
+        if fin_request_policy_error(text, method) is None:
             return text
     return ""
 
@@ -1599,7 +1673,7 @@ def run_workflow_task(
         deadline = time.monotonic() + settings.workflow_wall_timeout_sec
         stage = "sentinel"
         sentinel = evaluate_sentinels(
-            definition, task_id, cancel_event=cancel, deadline=deadline
+            definition, task_id, cancel_event=cancel, deadline=deadline, user_id=uid
         )
         for result in sentinel["results"]:
             trace.record_event({"kind": "workflow_sentinel", **result})

@@ -253,7 +253,16 @@ def _load_model(backend_key: str) -> dict[str, Any]:
         raise LLMError(f"模型未找到: {key}", status_code=404)
     if not int(row["enabled"] or 0):
         raise LLMError(f"模型已禁用: {row['key']}", status_code=403)
-    api_key = str(row["api_key"] or "").strip()
+    from .secret_store import SecretDecryptError, decrypt_secret
+
+    try:
+        api_key = decrypt_secret(row["api_key"]).strip()
+    except SecretDecryptError as exc:
+        raise LLMError(
+            f"模型 {row['key']} 的 api_key 无法解密（MYFUND_KEY_ENC_KEY 已变更？）"
+            "，请在模型管理重新填写",
+            status_code=503,
+        ) from exc
     if not api_key:
         raise LLMError(f"模型 {row['key']} 未配置 api_key", status_code=503)
     base_url = str(row["base_url"] or "").strip().rstrip("/")

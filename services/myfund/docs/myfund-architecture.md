@@ -175,7 +175,13 @@ POST /api/chat → job（status running）→ AgentHarness(AgentRun/v1)
 
 建库：生产 / 测试库由运维预建；应用 `init_db()` 幂等 `CREATE TABLE IF NOT EXISTS`，不 DROP。
 **生产 schema 变更（新表/新列）走 `scripts/migrate_schema.py`（myfund 账号）**（2026-09-10 实测 myfund 具备 CREATE/ALTER、无 DROP/TRUNCATE；
-服务启动自动补列/建表通常可自愈，被拒时只告警不崩）。备份与回滚：每日备份 cron 见 `myfund-ops.md` §8
+服务启动自动补列/建表通常可自愈，被拒时只告警不崩）。
+**迁移台账（2026-09-16 起）**：`schema_migrations(name, applied_at, applied_by, note)` 记录 `migrations/*.sql`
+是否已在本库执行。新 schema 变更一律写 `migrations/YYYYMMDD_<topic>.sql`，不再往 `init_db` 里追加 `ADD COLUMN`；
+DBA 手工执行后用 `scripts/migrate_schema.py --mark-applied <文件名> --note <工单/执行人>` 登记，
+`--list-migrations` 逐文件看登记状态。MySQL 模式服务启动会对**未登记**文件打 WARNING（只提醒不执行，
+对纯 `ADD COLUMN`/`CREATE TABLE IF NOT EXISTS` 文件顺带探测对象是否已存在；`MYFUND_SKIP_MIGRATION_CHECK=1` 可关）。
+备份与回滚：每日备份 cron 见 `myfund-ops.md` §8
 （`backup/scripts/myfund_daily_backup.sh`，02:30）；回滚：`data/myfund.db.bak` + `.env` 改
 `DB_ENGINE=sqlite` + `systemctl restart myfund.service`（步骤见 `myfund-ops.md` §8）。
 

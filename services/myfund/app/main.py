@@ -377,6 +377,11 @@ _MAINTENANCE_ALLOW_EXACT = frozenset(
         "/api/health",
         "/api/pay/callback",
         "/api/auth/login",
+        # 生产登录强制图形码；不放行 captcha 则维护期间管理员也登不进来关维护。
+        "/api/auth/captcha",
+        "/api/auth/login/code",
+        "/api/auth/login/code/verify",
+        "/api/auth/me",
         "/api/auth/register",
         "/api/admin/maintenance",
         "/docs",
@@ -546,11 +551,10 @@ def _inject_share_head(html_text: str, escaped_title: str, page_url: str) -> str
     """Replace <title>, drop conflicting baseline meta, then insert one OG set."""
     if _TITLE_RE.search(html_text) is None or _HEAD_CLOSE_RE.search(html_text) is None:
         return html_text
-    titled = _TITLE_RE.sub(
-        f"<title>{escaped_title} · 麦复 myfund</title>",
-        html_text,
-        count=1,
-    )
+    # repl 用函数而不是字符串：标题里的反斜杠（Windows 路径、LaTeX、正则）会被
+    # re.sub 当作转义序列解析，\U / \g<…> 直接抛 re.error。
+    title_tag = f"<title>{escaped_title} · 麦复 myfund</title>"
+    titled = _TITLE_RE.sub(lambda _m: title_tag, html_text, count=1)
     stripped = _CONFLICTING_META_RE.sub("", titled)
     escaped_url = html.escape(page_url, quote=True)
     meta_block = (
@@ -562,7 +566,8 @@ def _inject_share_head(html_text: str, escaped_title: str, page_url: str) -> str
         f'<meta property="og:url" content="{escaped_url}">\n'
         f'<meta name="twitter:card" content="summary">\n'
     )
-    return _HEAD_CLOSE_RE.sub(meta_block + "</head>", stripped, count=1)
+    head_close = meta_block + "</head>"
+    return _HEAD_CLOSE_RE.sub(lambda _m: head_close, stripped, count=1)
 
 
 def _share_index_response(html_text: str | None):

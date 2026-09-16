@@ -537,6 +537,67 @@ class SignalIntegrationTests(unittest.TestCase):
         self.assertEqual(response.json()["signals"][0]["reason"], "hit")
         self.assertEqual(response.json()["states"][0]["fire_count"], 2)
 
+    def test_script_params_user_id_is_forced_to_task_owner(self):
+        """节点 params 里手填的 user_id 不能越权：服务端一律覆盖为任务归属人。"""
+        from app.workflow_sentinels import scoped_script_params
+
+        self.assertEqual(
+            scoped_script_params({"user_id": 7, "x": 1}, 1), {"user_id": 1, "x": 1}
+        )
+        self.assertEqual(scoped_script_params({"user_id": 7}, None), {})
+        self.assertEqual(scoped_script_params("bad", 3), {"user_id": 3})
+
+        task = self.create(watch=False, gate=False)
+        seen = []
+
+        def fake_run_script(path, args):
+            seen.append(args["_workflow_params"])
+            return {"ok": True, "data": {"last": 200}}
+
+        d = definition(watch=False, gate=False)
+        d["params"]["workflow"]["nodes"][0]["data"]["params"] = {
+            "symbol": "600519.SH",
+            "user_id": 7,
+        }
+        with patch("app.scripts_runner.run_script", side_effect=fake_run_script):
+            # 显式归属（运行/测试接口都会传）
+            evaluate_sentinels(d, task["id"], user_id=1)
+            # 未显式传归属时按 task_id 查库
+            evaluate_sentinels(d, task["id"])
+            # 任务不存在：不给 user_id，脚本拿不到任何人的自选
+            evaluate_sentinels(d, 9999999)
+        self.assertEqual(
+            seen,
+            [
+                {"symbol": "600519.SH", "user_id": 1},
+                {"symbol": "600519.SH", "user_id": 1},
+                {"symbol": "600519.SH"},
+            ],
+        )
+
+    def test_watch_test_endpoint_cannot_smuggle_user_id(self):
+        task = self.create(watch=False, gate=False)
+        with get_conn() as conn:
+            raw = conn.execute(
+                "SELECT definition FROM automation_task WHERE id = ?", (task["id"],)
+            ).fetchone()["definition"]
+            stored = json.loads(raw)
+            stored["params"]["workflow"]["nodes"][0]["data"]["params"]["user_id"] = 7
+            conn.execute(
+                "UPDATE automation_task SET definition = ? WHERE id = ?",
+                (json.dumps(stored), task["id"]),
+            )
+        seen = []
+
+        def fake_run_script(path, args):
+            seen.append(args["_workflow_params"])
+            return {"ok": True, "data": {"last": 200}}
+
+        with patch("app.scripts_runner.run_script", side_effect=fake_run_script):
+            resp = self.client.post(f"/api/automations/{task['id']}/watch/test")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(seen, [{"symbol": "600519.SH", "user_id": 1}])
+
     def test_concurrent_claim_has_one_winner(self):
         from concurrent.futures import ThreadPoolExecutor
 

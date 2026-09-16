@@ -144,10 +144,16 @@ def _migrate_chat_session_columns(conn: sqlite3.Connection) -> None:
     for col, decl in _CHAT_SESSION_EXTRA_COLUMNS.items():
         if col not in actual:
             conn.execute(f"ALTER TABLE chat_session ADD COLUMN {col} {decl}")
-    conn.execute(
-        "UPDATE chat_session SET updated_at = COALESCE(updated_at, created_at, datetime('now')) "
-        "WHERE updated_at IS NULL OR updated_at = ''"
-    )
+    # 先 LIMIT 1 探测再回填：无需回填时不做会加行锁的全表 UPDATE。
+    stale = conn.execute(
+        "SELECT 1 FROM chat_session WHERE updated_at IS NULL OR updated_at = '' LIMIT 1"
+    ).fetchone()
+    if stale is not None:
+        conn.execute(
+            "UPDATE chat_session SET updated_at = "
+            "COALESCE(updated_at, created_at, datetime('now')) "
+            "WHERE updated_at IS NULL OR updated_at = ''"
+        )
     ensure_chat_session_uuid_column(conn)
 
 
@@ -772,6 +778,8 @@ def init_db() -> None:
                 from .models import seed_default_models
 
                 seed_default_models(conn)
+                _encrypt_stored_secrets(conn)
+                _check_schema_migrations_ledger(conn, warn=not reset)
                 try:
                     from .agent_prompt_templates import (
                         seed_default_agent_prompt_templates,
@@ -865,12 +873,56 @@ def init_db() -> None:
         from .models import seed_default_models
 
         seed_default_models(conn)
+        _encrypt_stored_secrets(conn)
+        _check_schema_migrations_ledger(conn, warn=False)
         from .agent_prompt_templates import seed_default_agent_prompt_templates
 
         seed_default_agent_prompt_templates(conn)
         from .subagent_registry import seed_builtin_subagents
 
         seed_builtin_subagents(conn)
+
+
+def _check_schema_migrations_ledger(conn, *, warn: bool) -> None:
+    """建 schema_migrations 台账表；MySQL 生产启动时列出未登记的迁移文件打 WARNING。
+
+    只提醒不执行。生产服务账号按设计没有 CREATE 权限：台账表建不出来时只提示由 DBA
+    用 scripts/migrate_schema.py 建表，任何异常都不得阻断启动。
+    """
+    from .schema_migrations import (
+        ensure_schema_migrations_table,
+        is_permission_error,
+        warn_pending_migrations,
+    )
+
+    try:
+        ensure_schema_migrations_table(conn)
+    except Exception as exc:  # noqa: BLE001 - 台账是运维辅助
+        if is_permission_error(exc):
+            logger.warning(
+                "schema_migrations 台账表不存在且服务账号无 CREATE 权限；"
+                "请 DBA 运行 scripts/migrate_schema.py 建表，"
+                "再用 --mark-applied 登记已执行迁移"
+            )
+        else:
+            logger.warning("schema_migrations ledger table unavailable", exc_info=True)
+        return
+    if not warn:
+        return
+    try:
+        warn_pending_migrations(conn)
+    except Exception:  # noqa: BLE001
+        logger.warning("schema_migrations pending check skipped", exc_info=True)
+
+
+def _encrypt_stored_secrets(conn) -> None:
+    """MYFUND_KEY_ENC_KEY 已配置时把存量明文密钥转密文；失败只告警，不阻断启动。"""
+    try:
+        from .secret_store import migrate_plaintext_secrets
+
+        migrate_plaintext_secrets(conn)
+    except Exception:  # noqa: BLE001 - 读侧对明文透明，下次启动再试
+        logger.warning("stored secret encryption skipped", exc_info=True)
 
 
 def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
@@ -1595,14 +1647,20 @@ def ensure_chat_session_uuid_column(conn) -> None:
             )
         else:
             conn.execute("ALTER TABLE chat_session ADD COLUMN session_uuid TEXT")
-    rows = conn.execute(
-        "SELECT id FROM chat_session WHERE session_uuid IS NULL OR session_uuid = ''"
-    ).fetchall()
-    for row in rows:
-        conn.execute(
-            "UPDATE chat_session SET session_uuid = ? WHERE id = ?",
-            (str(uuid.uuid4()), row["id"]),
-        )
+    missing = conn.execute(
+        "SELECT 1 FROM chat_session WHERE session_uuid IS NULL OR session_uuid = '' "
+        "LIMIT 1"
+    ).fetchone()
+    if missing is not None:
+        rows = conn.execute(
+            "SELECT id FROM chat_session "
+            "WHERE session_uuid IS NULL OR session_uuid = ''"
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                "UPDATE chat_session SET session_uuid = ? WHERE id = ?",
+                (str(uuid.uuid4()), row["id"]),
+            )
     if _has_unique_session_uuid(conn):
         return
     if _is_mysql_conn(conn):
@@ -1659,17 +1717,28 @@ def _migrate_fund_estimate_columns(conn: sqlite3.Connection) -> None:
 def _ensure_point_tx_unique(conn: sqlite3.Connection) -> None:
     """去重后为 (user_id, type, ref_id) 建 UNIQUE，防双扣。
 
+    只有带 ref_id 的流水参与去重与唯一约束；ref_id 为 NULL/空串的流水
+    （admin_adjust 从不写 ref_id）彼此不是重复，任何时候都不能删。
     SQLite 用部分索引（忽略空 ref_id）；MySQL UNIQUE 允许多 NULL，
     空串仍受约束——应用层 ref_id 为空时写 NULL。
+    去重 DELETE 只在确有重复时执行：索引就位后每次启动只剩一次索引查询。
     """
-    conn.execute(
-        "DELETE FROM user_point_transaction WHERE id NOT IN ("
-        "  SELECT id FROM ("
-        "    SELECT MIN(id) AS id FROM user_point_transaction "
-        "    GROUP BY user_id, type, IFNULL(ref_id, '')"
-        "  ) _ptx"
-        ")"
-    )
+    duplicated = conn.execute(
+        "SELECT 1 FROM user_point_transaction "
+        "WHERE ref_id IS NOT NULL AND ref_id != '' "
+        "GROUP BY user_id, type, ref_id HAVING COUNT(*) > 1 LIMIT 1"
+    ).fetchone()
+    if duplicated is not None:
+        conn.execute(
+            "DELETE FROM user_point_transaction "
+            "WHERE ref_id IS NOT NULL AND ref_id != '' AND id NOT IN ("
+            "  SELECT id FROM ("
+            "    SELECT MIN(id) AS id FROM user_point_transaction "
+            "    WHERE ref_id IS NOT NULL AND ref_id != '' "
+            "    GROUP BY user_id, type, ref_id"
+            "  ) _ptx"
+            ")"
+        )
     if is_mysql():
         return
     conn.execute(

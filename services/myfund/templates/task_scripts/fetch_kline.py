@@ -15,7 +15,8 @@ def main() -> int:
     args = parser.parse_args()
     params = load_params(args.param)
     symbol = str(params.get("symbol") or "000426.SZ")
-    days = int(params.get("days") or 60)
+    # 与 fetch_kline.json 的 maximum 一致；单条环境变量/内存都不该被 days 撑爆。
+    days = max(1, min(int(params.get("days") or 60), 2000))
     print(
         f"fetch_kline task={args.task_id} date={args.date} symbol={symbol} dry={args.dry_run}",
         file=sys.stderr,

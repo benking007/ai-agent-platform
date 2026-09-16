@@ -487,6 +487,108 @@ class AuthEmailApiTests(unittest.TestCase):
         )
         self.assertEqual(r2.status_code, 400, r2.text)
 
+    # ---- P2-7：token_version 读写失败必须 fail-closed，而不是当 0 / 静默跳过 ----
+
+    def test_password_change_rolls_back_when_token_version_bump_fails(self):
+        email = "bumpfail@example.com"
+        self._register_verified(email, "OldPass123")
+        cid, ccode = self._captcha()
+        login = self.client.post(
+            "/api/auth/login",
+            json={
+                "email": email,
+                "password": "OldPass123",
+                "captcha_id": cid,
+                "captcha_text": ccode,
+            },
+        )
+        self.assertEqual(login.status_code, 200, login.text)
+        headers = {"Authorization": f"Bearer {login.json()['token']}"}
+
+        def _fail(*_a, **_k):
+            raise auth._token_version_unavailable(RuntimeError("pool exhausted"))
+
+        with patch.object(auth, "_bump_token_version", side_effect=_fail):
+            r = self.client.put(
+                "/api/user/password",
+                headers=headers,
+                json={"old_password": "OldPass123", "new_password": "NewPass456"},
+            )
+        # 递增失败要连密码更新一起回滚；用户拿到明确错误，
+        # 而非"改密成功但旧 token 仍有效"。
+        self.assertEqual(r.status_code, 503, r.text)
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT password_hash FROM user WHERE email=?", (email,)
+            ).fetchone()
+        self.assertTrue(auth.verify_password("OldPass123", row["password_hash"]))
+        # 旧 token 仍有效（因为什么都没变），这是一致的状态。
+        me = self.client.get("/api/auth/me", headers=headers)
+        self.assertEqual(me.status_code, 200)
+
+    def test_token_version_db_error_is_503_not_zero(self):
+        class _Conn:
+            def execute(self, *_a, **_k):
+                raise RuntimeError("connection pool exhausted")
+
+        with self.assertRaises(auth.HTTPException) as ctx:
+            auth._read_token_version(1, conn=_Conn())
+        self.assertEqual(ctx.exception.status_code, 503)
+        with self.assertRaises(auth.HTTPException) as ctx:
+            auth._bump_token_version(1, conn=_Conn())
+        self.assertEqual(ctx.exception.status_code, 503)
+
+    # ---- P2-9：IP 维度锁只针对"同 IP 打多个账号"，回环地址不参与 ----
+
+    def _wrong_login(self, email: str, client=None):
+        cid, ccode = self._captcha()
+        return (client or self.client).post(
+            "/api/auth/login",
+            json={
+                "email": email,
+                "password": "definitely-wrong",
+                "captcha_id": cid,
+                "captcha_text": ccode,
+            },
+        )
+
+    def test_single_account_failures_do_not_lock_shared_ip(self):
+        auth._login_failures.clear()
+        # TestClient 的 client.host 是 "testclient"，非回环，会参与 IP 维度。
+        victim = "victim-ip@example.com"
+        for _ in range(auth._LOGIN_FAIL_LIMIT):
+            self.assertEqual(self._wrong_login(victim).status_code, 401)
+        # 邮箱维度已锁
+        self.assertEqual(self._wrong_login(victim).status_code, 429)
+        # 同 IP 的另一个账号不受影响（旧逻辑此处会 429）
+        other = "bystander-ip@example.com"
+        self.assertEqual(self._wrong_login(other).status_code, 401)
+        entry = auth._login_failures.get("ip:testclient")
+        self.assertIsNotNone(entry)
+        self.assertFalse(entry.get("locked_until"))
+
+    def test_multi_account_spray_from_one_ip_is_locked(self):
+        auth._login_failures.clear()
+        for i in range(auth._LOGIN_FAIL_LIMIT):
+            email = f"spray-{i % auth._LOGIN_IP_LOCK_MIN_ACCOUNTS}@example.com"
+            self.assertEqual(self._wrong_login(email).status_code, 401)
+        # 第 9 个账号：邮箱维度未锁，但 IP 维度已锁
+        self.assertEqual(self._wrong_login("fresh-target@example.com").status_code, 429)
+        auth._login_failures.clear()
+
+    def test_loopback_client_skips_ip_dimension(self):
+        auth._login_failures.clear()
+        loopback = TestClient(app, client=("127.0.0.1", 50000))
+        for i in range(auth._LOGIN_FAIL_LIMIT):
+            email = f"loop-{i}@example.com"
+            self.assertEqual(self._wrong_login(email, client=loopback).status_code, 401)
+        # 8 个不同账号都失败了，但不应有任何 ip: 键，其他人照常可登录
+        self.assertFalse([k for k in auth._login_failures if k.startswith("ip:")])
+        self.assertEqual(
+            self._wrong_login("loop-new@example.com", client=loopback).status_code, 401
+        )
+        auth._login_failures.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

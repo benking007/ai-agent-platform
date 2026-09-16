@@ -25,7 +25,8 @@ _OPENAPI_TIMEOUT_SECONDS = 5.0
 
 _lock = threading.Lock()
 _spec_cache: dict[str, Any] | None = None
-_spec_cache_ts: float = 0.0
+# None 表示从未加载；不能用 0.0，time.monotonic() 在开机不久的主机上小于 TTL。
+_spec_cache_ts: float | None = None
 _spec_failed: bool = False
 
 
@@ -38,7 +39,7 @@ def _reset_for_tests() -> None:
     global _spec_cache, _spec_cache_ts, _spec_failed
     with _lock:
         _spec_cache = None
-        _spec_cache_ts = 0.0
+        _spec_cache_ts = None
         _spec_failed = False
 
 
@@ -77,7 +78,11 @@ def load_openapi_spec(force: bool = False) -> dict[str, Any] | None:
     global _spec_cache, _spec_cache_ts, _spec_failed
     now = time.monotonic()
     with _lock:
-        if not force and now - _spec_cache_ts < _OPENAPI_TTL_SECONDS:
+        if (
+            not force
+            and _spec_cache_ts is not None
+            and now - _spec_cache_ts < _OPENAPI_TTL_SECONDS
+        ):
             return _spec_cache
     spec = _fetch_openapi_spec()
     with _lock:

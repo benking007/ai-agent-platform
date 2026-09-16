@@ -149,7 +149,7 @@ function clearTimer(timerRef) {
   }
 }
 
-export default function useChatFlow({ preset = '', initialSessionId = null } = {}) {
+export default function useChatFlow({ initialSessionId = null } = {}) {
   const { pathname } = useLocation();
   const storageKey = `myfund_chat_session_${pathname}`;
   const { t } = useTranslation();
@@ -179,7 +179,6 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
   const mountedRef = useRef(true);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
-  const sentPreset = useRef(false);
   const loadedSession = useRef(false);
   // 同一 sessionId 只 resume 一次，避免与 handleSend 在途轮询重复
   const runningResumed = useRef(false);
@@ -524,15 +523,6 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
       }
     }
   };
-
-  useEffect(() => {
-    if (preset && !sentPreset.current) {
-      sentPreset.current = true;
-      handleSend(preset);
-    }
-    // 仅在进入页且带 q= 时自动发一次
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preset]);
 
   const handleStop = async () => {
     stoppingRef.current = true;

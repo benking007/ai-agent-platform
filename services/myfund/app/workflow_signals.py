@@ -130,7 +130,11 @@ def _poll_task(task: dict, cancel_event=None) -> list[tuple[dict, int, dict]]:
         # Poll the source alone; trigger_run re-evaluates the complete graph.
         single = {"params": {"workflow": {**graph, "nodes": [node], "edges": []}}}
         verdict = evaluate_sentinels(
-            single, task["id"], cancel_event=cancel_event, task_name=task["name"]
+            single,
+            task["id"],
+            cancel_event=cancel_event,
+            task_name=task["name"],
+            user_id=int(task["user_id"]) if task.get("user_id") is not None else None,
         )
         result = verdict["results"][0]
         if not result["ok"] or not result["hit"]:

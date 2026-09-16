@@ -20,6 +20,12 @@ CREATE/ALTER/INDEX/REFERENCES（无 DROP/TRUNCATE，详见 docs/myfund-ops.md §
   MYFUND_ALLOW_PROD_DB_NAME=1 MYFUND_DBA_HOST=$MYFUND_DB_HOST MYFUND_DBA_USER=$MYFUND_DB_USER \
   MYFUND_DBA_PASSWORD=$MYFUND_DB_PASSWORD .venv/bin/python scripts/migrate_schema.py --table fund_nav_return
 
+schema_migrations 台账（migrations/*.sql 是否已在本库执行；服务启动会对未登记文件打 WARNING）：
+  scripts/migrate_schema.py --list-migrations                 # 逐文件显示 已登记 / 未登记
+  scripts/migrate_schema.py --mark-applied 20260910_harness_badcase_scope.sql [...]
+  scripts/migrate_schema.py --unmark-applied <文件名>           # 登记错了才用
+  手工执行完 migrations/*.sql 后必须 --mark-applied 登记，不再把执行记录写在文件头注释里。
+
 安全边界（硬编码）：
   - 目标库名必须含 _test / test_ 或显式 MYFUND_ALLOW_PROD_DB_NAME=1，否则拒绝
   - 本脚本只做 DDL（CREATE/ALTER），绝不 TRUNCATE/DROP 数据表
@@ -43,6 +49,10 @@ _PROD_DB_ACKNOWLEDGED = os.getenv("MYFUND_ALLOW_PROD_DB_NAME") == "1"
 os.environ.setdefault("MYFUND_ALLOW_PROD_DB_NAME", "1")
 
 from app import config  # noqa: E402  # pylint: disable=wrong-import-position
+from app.schema_migrations import (  # noqa: E402
+    MYSQL_LEDGER_DDL,
+    list_migration_files,
+)
 from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES  # noqa: E402
 
 
@@ -66,6 +76,54 @@ def _guard_db_name(host: str, name: str) -> None:
     )
 
 
+def _ledger_command(cur, args, applied_by: str) -> int:
+    """schema_migrations 台账子命令：列出 / 登记 / 撤销登记。只写台账表，不碰业务表。"""
+    cur.execute(MYSQL_LEDGER_DDL)
+    files = list_migration_files()
+    known = set(files)
+
+    if args.mark_applied or args.unmark_applied:
+        names = [Path(n).name for n in (args.mark_applied or args.unmark_applied)]
+        unknown = [n for n in names if n not in known]
+        if unknown:
+            print(f"[migrate_schema] migrations/ 目录下没有: {', '.join(unknown)}")
+            return 2
+        for name in names:
+            if args.mark_applied:
+                cur.execute(
+                    "INSERT IGNORE INTO schema_migrations (name, applied_by, note) "
+                    "VALUES (%s, %s, %s)",
+                    (name, applied_by, args.note),
+                )
+                print(
+                    f"[migrate_schema] 已登记 {name}"
+                    if cur.rowcount
+                    else f"[migrate_schema] 早已登记 {name}"
+                )
+            else:
+                cur.execute("DELETE FROM schema_migrations WHERE name = %s", (name,))
+                print(
+                    f"[migrate_schema] 已撤销 {name}"
+                    if cur.rowcount
+                    else f"[migrate_schema] 本就未登记 {name}"
+                )
+
+    cur.execute("SELECT name, applied_at, applied_by FROM schema_migrations")
+    applied = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+    pending = 0
+    for name in files:
+        if name in applied:
+            when, who = applied[name]
+            print(f"  [applied] {name}  {when}  {who or ''}".rstrip())
+        else:
+            pending += 1
+            print(f"  [PENDING] {name}")
+    for name in sorted(set(applied) - known):
+        print(f"  [orphan ] {name}  (台账有、目录无)")
+    print(f"[migrate_schema] migrations: {len(files)}, 未登记: {pending}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="myfund schema 迁移（myfund 账号执行）")
     ap.add_argument("--table", default=None, help="只迁移单表（默认全量）")
@@ -74,6 +132,28 @@ def main() -> int:
         "--verify-only",
         action="store_true",
         help="只读校验策略平台表、关联列和索引，不执行 DDL",
+    )
+    ap.add_argument(
+        "--list-migrations",
+        action="store_true",
+        help="列出 migrations/*.sql 在 schema_migrations 台账中的登记状态，不执行 DDL",
+    )
+    ap.add_argument(
+        "--mark-applied",
+        nargs="+",
+        metavar="FILE",
+        help="把已手工执行的迁移文件登记到 schema_migrations（幂等），不执行 DDL",
+    )
+    ap.add_argument(
+        "--unmark-applied",
+        nargs="+",
+        metavar="FILE",
+        help="撤销登记（登记错了才用）",
+    )
+    ap.add_argument(
+        "--note",
+        default=None,
+        help="配合 --mark-applied：备注（如执行人/工单号）",
     )
     args = ap.parse_args()
 
@@ -220,6 +300,11 @@ def main() -> int:
                     issues.append(f"missing index: {table}.{index_name}")
         return issues
 
+    if args.list_migrations or args.mark_applied or args.unmark_applied:
+        rc = _ledger_command(cur, args, user)
+        conn.close()
+        return rc
+
     if args.verify_only:
         issues = strategy_schema_issues()
         conn.close()
@@ -232,6 +317,13 @@ def main() -> int:
         return 0
 
     existing = tables_now()
+    # 迁移台账表随全量迁移一起建（服务账号无 CREATE 权限时启动期建不出来）。
+    if not args.table and "schema_migrations" not in existing:
+        if args.dry_run:
+            print("[dry-run] CREATE TABLE schema_migrations（迁移台账）")
+        else:
+            cur.execute(MYSQL_LEDGER_DDL)
+            print("[migrate_schema] 建表 schema_migrations（迁移台账）")
     # 逐条执行 CREATE TABLE IF NOT EXISTS（从 MYSQL_SCHEMA 里摘出对应表的 DDL 片段）
     # MYSQL_SCHEMA 是整库拼接文本；这里按表名分割太脆，改为：缺的表用整库脚本执行（IF NOT EXISTS 幂等）。
     missing = [t for t in MYSQL_TABLES if t not in existing]

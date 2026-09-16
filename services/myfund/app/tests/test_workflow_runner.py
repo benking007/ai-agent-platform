@@ -1991,11 +1991,12 @@ class WorkflowIntegrationTests(unittest.TestCase):
             "app.workflow_runner._fin_get_json",
             new=AsyncMock(side_effect=AssertionError("should not fetch")),
         )
+        # 非 /api/v1/ 数据面路径：保存不拦（历史定义兼容），运行期降级且不发请求。
         self.assert_completed(
             self.create(
                 params={
                     "workflow": data_api_graph(
-                        endpoint="https://evil.example/x", api_key=""
+                        endpoint="/api/data-board/overview", api_key=""
                     )
                 }
             ),
@@ -2005,6 +2006,30 @@ class WorkflowIntegrationTests(unittest.TestCase):
         writer_prompt = self.calls[0][0]
         self.assertIn("未指定或非法接口路径", writer_prompt)
         self.assertIn(_DATA_API_ALL_FAILED, writer_prompt)
+
+    def test_data_api_traversal_path_rejected_at_save(self):
+        for endpoint in ("https://evil.example/x", "/api/../api/v1/cron/tasks/5/run"):
+            with self.subTest(endpoint=endpoint):
+                response = self.client.post(
+                    "/api/automations",
+                    json={
+                        "name": "工作流穿越路径",
+                        "task_type": "workflow",
+                        "source": "workflow",
+                        "schedule_type": "daily",
+                        "schedule_value": "08:30",
+                        "prompt": "x",
+                        "params": {
+                            "workflow": data_api_graph(endpoint=endpoint, api_key="")
+                        },
+                        "output_contract": {
+                            "artifact_type": "structured",
+                            "format": "html",
+                        },
+                    },
+                )
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertIn("路径穿越", response.text)
 
     def test_factor_and_data_api_materials_both_injected(self):
         self.patch(

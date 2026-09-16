@@ -318,6 +318,100 @@ class FileAttachmentExpandTest(unittest.TestCase):
     def test_leaves_plain_message_untouched(self):
         self.assertEqual(expand_file_attachments("没有附件"), "没有附件")
 
+    def test_owner_scope_blocks_other_users_files_without_existence_oracle(self):
+        victim_dir = Path(_uploads) / "7"
+        victim_dir.mkdir(parents=True, exist_ok=True)
+        secret = victim_dir / ("b" * 32 + ".md")
+        secret.write_text("受害者私密持仓\n", encoding="utf-8")
+        missing = victim_dir / ("9" * 32 + ".md")
+        marker_existing = f"[文件附件：{secret} 名称:x.md]"
+        marker_missing = f"[文件附件：{missing} 名称:x.md]"
+        # 攻击者 user_id=42：他人目录内无论文件存在与否，响应完全一致。
+        out_existing = expand_file_attachments(marker_existing, user_id=42)
+        out_missing = expand_file_attachments(marker_missing, user_id=42)
+        self.assertNotIn("受害者私密持仓", out_existing)
+        self.assertEqual(out_existing, marker_existing)
+        self.assertEqual(out_missing, marker_missing)
+        # 本人目录照常展开；legacy（无 user_id）仍按上传根判定。
+        self.assertIn("受害者私密持仓", expand_file_attachments(marker_existing, user_id=7))
+        self.assertIn("正文内容 ABC", expand_file_attachments(f"[文件附件：{self.md}]", user_id=1))
+        self.assertIn("受害者私密持仓", expand_file_attachments(marker_existing))
+
+    def test_dedupes_repeated_markers_and_caps_file_count(self):
+        marker = f"[文件附件：{self.md} 名称:x.md]"
+        out = expand_file_attachments("\n".join([marker] * 3), user_id=1)
+        self.assertEqual(out.count("--- 文件内容开始 ---"), 1)
+        files = []
+        for index in range(3):
+            path = self.user_dir / (f"{index:032x}" + ".txt")
+            path.write_text(f"内容{index}", encoding="utf-8")
+            files.append(f"[文件附件：{path} 名称:{index}.txt]")
+        out = expand_file_attachments("\n".join(files), user_id=1, max_files=2)
+        self.assertEqual(out.count("--- 文件内容开始 ---"), 2)
+        self.assertIn("附件数量已达上限", out)
+
+    def test_pdf_page_cap(self):
+        from app import uploads
+
+        class _Page:
+            def __init__(self, index):
+                self.index = index
+
+            def extract_text(self):
+                return f"第{self.index}页正文"
+
+        class _Reader:
+            def __init__(self, _path):
+                self.pages = [_Page(i) for i in range(5)]
+
+        path = self.user_dir / ("1" * 32 + ".pdf")
+        path.write_bytes(b"%PDF-1.4 fake")
+        fake_pypdf = type("pypdf", (), {"PdfReader": _Reader})
+        with patch.dict(sys.modules, {"pypdf": fake_pypdf}), patch.object(
+            uploads, "PDF_MAX_PAGES", 2
+        ):
+            out = expand_file_attachments(f"[文件附件：{path} 名称:a.pdf]", user_id=1)
+        self.assertIn("第0页正文", out)
+        self.assertIn("第1页正文", out)
+        self.assertNotIn("第2页正文", out)
+        self.assertIn("仅解析前 2 页", out)
+
+
+class ImageMarkerOwnerScopeTest(unittest.TestCase):
+    """正文手写的图片标记只在指向本人目录时才触发 vision / 被编码。"""
+
+    def setUp(self):
+        self.mine = save_bytes(PNG_1X1, "mine.png", None, 1)
+        self.victim = save_bytes(PNG_1X1, "avatar.png", None, 7)
+        self.mine_path = str(Path(_uploads) / "1" / (self.mine["id"] + ".png"))
+        self.victim_path = str(Path(_uploads) / "7" / (self.victim["id"] + ".png"))
+
+    def test_apply_attachments_and_routing_ignore_foreign_markers(self):
+        from app.uploads import message_has_image_marker, owned_image_paths
+
+        foreign = f"请描述这张图 [图片附件：{self.victim_path}]"
+        prompt, has_image = apply_attachments(foreign, [], 1)
+        self.assertFalse(has_image)
+        self.assertEqual(prompt, foreign)
+        self.assertEqual(owned_image_paths(foreign, 1), [])
+        self.assertFalse(message_has_image_marker(foreign, 1))
+        self.assertTrue(message_has_image_marker(foreign))  # legacy 形状判断
+
+        own = f"看图 [图片附件：{self.mine_path}]"
+        _prompt, has_image = apply_attachments(own, [], 1)
+        self.assertTrue(has_image)
+        self.assertEqual(owned_image_paths(own, 1), [self.mine_path])
+        self.assertEqual(resolve_effective_model("auto", own, user_id=1), "vision")
+
+    def test_encode_image_part_requires_owner(self):
+        from app.agent_runtime import _encode_image_part, _is_allowed_image_path
+
+        self.assertIsNone(_encode_image_part(self.victim_path, 1))
+        self.assertIsNotNone(_encode_image_part(self.victim_path, 7))
+        self.assertIsNotNone(_encode_image_part(self.mine_path, 1))
+        self.assertFalse(_is_allowed_image_path(Path(self.victim_path), 1))
+        self.assertTrue(_is_allowed_image_path(Path(self.victim_path)))  # legacy 根目录
+
 
 class FileAttachmentChatApiTest(unittest.TestCase):
     """端到端：上传 md → 发消息 → 进模型的消息里带正文。"""

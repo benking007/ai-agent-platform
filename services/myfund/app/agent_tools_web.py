@@ -25,6 +25,19 @@ from .facade_compat import resolve_facade_dependency
 WEB_SEARCH_MAX_CHARS = 4000
 WEB_SEARCH_SNIPPET_MAX = 220
 WEB_FETCH_MAX_CHARS = 6000
+# 响应体按字节流式读取并在此处截断：15s 读超时只约束两次收包间隔，
+# 一个快速流式返回的超大 URL 否则会先把内存吃满。
+WEB_FETCH_MAX_BYTES = 2 * 1024 * 1024
+_WEB_FETCH_TEXT_TYPES = (
+    "text/",
+    "application/xhtml",
+    "application/xml",
+    "application/json",
+    "application/ld+json",
+    "application/rss",
+    "application/atom",
+    "application/javascript",
+)
 WEB_SEARCH_MIN_INTERVAL = 0.8
 WEB_SEARCH_TIME_RANGES = ("none", "day", "week", "month", "year")
 WEB_SEARCH_CATEGORIES = ("general", "news", "it", "science")
@@ -71,15 +84,56 @@ def _err_text(msg: str) -> str:
     return msg
 
 
+_NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
+
+
 def _ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    # IPv4-mapped / NAT64 地址按内嵌的 IPv4 判定，否则 ::ffff:100.64.0.1 会被当成公网。
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        return _ip_blocked(mapped)
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_PREFIX:
+        return _ip_blocked(ipaddress.IPv4Address(ip.packed[-4:]))
+    # not is_global 一条覆盖 private/loopback/link-local/reserved 以及
+    # 100.64.0.0/10（RFC 6598，阿里云元数据 100.100.100.200 在此段）。
     return bool(
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
         or ip.is_reserved
         or ip.is_unspecified
     )
+
+
+def public_host_error(host: str, port: int | None = None) -> str | None:
+    """主机名/IP 只允许解析到公网地址；通过返回 None。供通知 webhook/SMTP 复用。"""
+
+    name = (host or "").strip().strip("[]")
+    if not name:
+        return "缺少主机"
+    low = name.lower()
+    if low in {"localhost", "localhost.localdomain"} or low.endswith(".localhost"):
+        return "禁止访问内网地址"
+    ip_blocked = _agent_tools_compat_attr("_ip_blocked", _ip_blocked)
+    try:
+        ip = ipaddress.ip_address(name)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        return "禁止访问内网地址" if ip_blocked(ip) else None
+    try:
+        infos = socket.getaddrinfo(name, port or None)
+    except OSError:
+        return "无法解析主机"
+    for info in infos:
+        try:
+            if ip_blocked(ipaddress.ip_address(info[4][0])):
+                return "禁止访问内网地址"
+        except ValueError:
+            continue
+    return None
 
 
 def public_http_url_error(url: str) -> str | None:
@@ -420,6 +474,9 @@ async def _h_web_fetch(args: dict) -> str:
     }
     current = url
     http_client = _agent_tools_compat_attr("httpx", httpx)
+    max_bytes = int(
+        _agent_tools_compat_attr("WEB_FETCH_MAX_BYTES", WEB_FETCH_MAX_BYTES)
+    )
     try:
         async with http_client.AsyncClient(
             timeout=http_client.Timeout(15.0, connect=5.0),
@@ -430,35 +487,74 @@ async def _h_web_fetch(args: dict) -> str:
                 hop_err = validate_url(current)
                 if hop_err:
                     return error_text(hop_err)
-                resp = await client.get(current)
-                if resp.status_code in {301, 302, 303, 307, 308}:
-                    loc = (resp.headers.get("location") or "").strip()
-                    if not loc:
-                        return error_text("抓取失败: 重定向无 Location")
-                    current = urljoin(current, loc)
-                    continue
-                if resp.status_code >= 400:
-                    return error_text(f"抓取失败: HTTP {resp.status_code}")
+                async with client.stream("GET", current) as resp:
+                    if resp.status_code in {301, 302, 303, 307, 308}:
+                        loc = (resp.headers.get("location") or "").strip()
+                        if not loc:
+                            return error_text("抓取失败: 重定向无 Location")
+                        current = urljoin(current, loc)
+                        continue
+                    if resp.status_code >= 400:
+                        return error_text(f"抓取失败: HTTP {resp.status_code}")
+                    type_err = _web_fetch_content_type_error(
+                        resp.headers.get("content-type") or ""
+                    )
+                    if type_err:
+                        return error_text(type_err)
+                    body, truncated = await _read_capped_body(resp, max_bytes)
+                    raw = body.decode(resp.encoding or "utf-8", errors="replace")
                 strip_html = _agent_tools_compat_attr("_strip_html", _strip_html)
-                text = strip_html(resp.text or "")
+                text = strip_html(raw)
                 if not text:
                     return error_text("抓取失败: 空页面")
                 max_chars = _agent_tools_compat_attr(
                     "WEB_FETCH_MAX_CHARS", WEB_FETCH_MAX_CHARS
                 )
-                if len(text) <= max_chars:
+                if len(text) <= max_chars and not truncated:
                     return text
-                note = f"…(已截断，原长{len(text)})"
+                if truncated:
+                    note = f"…(已截断，响应体超过 {max_bytes // 1024} KiB)"
+                else:
+                    note = f"…(已截断，原长{len(text)})"
                 return text[: max_chars - len(note)] + note
         return error_text("抓取失败: 重定向过多")
     except Exception as exc:  # noqa: BLE001
         return error_text(f"抓取失败: {exc}")
 
 
+def _web_fetch_content_type_error(content_type: str) -> str | None:
+    """非文本类型（图片/压缩包/视频…）不下载：strip_html 后只剩乱码，白耗带宽。"""
+    media = (content_type or "").split(";", 1)[0].strip().lower()
+    if not media:
+        return None
+    if media.startswith(_WEB_FETCH_TEXT_TYPES) or media.endswith(("+xml", "+json")):
+        return None
+    return f"抓取失败: 非文本内容 ({media})"
+
+
+async def _read_capped_body(resp: Any, max_bytes: int) -> tuple[bytes, bool]:
+    """流式读取响应体，最多 ``max_bytes`` 字节；返回 (bytes, 是否被截断)。
+
+    超限即停止读取并关闭连接，不等对端把整个响应体发完。
+    """
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in resp.aiter_bytes():
+        if not chunk:
+            continue
+        if total + len(chunk) > max_bytes:
+            chunks.append(chunk[: max_bytes - total])
+            return b"".join(chunks), True
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks), False
+
+
 _AGENT_TOOLS_FACADE_ORIGINALS.update(
     {
         "config": config,
         "httpx": httpx,
+        "WEB_FETCH_MAX_BYTES": WEB_FETCH_MAX_BYTES,
         "WEB_FETCH_MAX_CHARS": WEB_FETCH_MAX_CHARS,
         "WEB_SEARCH_CATEGORIES": WEB_SEARCH_CATEGORIES,
         "WEB_SEARCH_MAX_CHARS": WEB_SEARCH_MAX_CHARS,

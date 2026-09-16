@@ -72,7 +72,7 @@ class ArtifactShareTests(unittest.TestCase):
         self.assertEqual(self.client.get("/share/artifact/missing").status_code, 404)
         url = self.share()
         token = url.rsplit("/", 1)[-1]
-        close = f"/shares/artifact/{token}/close"
+        close = f"/api/shares/artifact/{token}/close"
         self.assertIn(self.client.post(close).status_code, (401, 403))
         self.app.dependency_overrides[get_current_user] = lambda: {"id": 2}
         self.assertEqual(self.client.post(close).status_code, 404)

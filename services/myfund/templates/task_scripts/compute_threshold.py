@@ -78,21 +78,28 @@ def _params(cli_params=None) -> dict:
     return params
 
 
+def _read_json_file(path: str) -> dict:
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.loads(fh.read())
+    except (ValueError, TypeError, OSError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _snapshot() -> dict:
+    # 优先级：.last_output.json < MYFUND_TASK_SNAPSHOT_FILE（超限时 runner 落盘）
+    # < MYFUND_TASK_SNAPSHOT 环境变量。
     snap = _load_json(os.environ.get("MYFUND_TASK_SNAPSHOT") or "{}")
     task_dir = os.environ.get("MYFUND_TASK_DIR") or ""
-    path = os.path.join(task_dir, ".last_output.json") if task_dir else ""
-    if path and os.path.isfile(path):
-        try:
-            with open(path, encoding="utf-8") as fh:
-                file_snap = json.loads(fh.read())
-            if isinstance(file_snap, dict):
-                merged = dict(file_snap)
-                merged.update(snap)
-                return merged
-        except (ValueError, TypeError, OSError):
-            pass
-    return snap
+    merged: dict = {}
+    if task_dir:
+        merged.update(_read_json_file(os.path.join(task_dir, ".last_output.json")))
+    merged.update(_read_json_file(os.environ.get("MYFUND_TASK_SNAPSHOT_FILE") or ""))
+    merged.update(snap)
+    return merged
 
 
 def _to_float(value: Any) -> float | None:

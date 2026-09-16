@@ -538,5 +538,87 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertTrue(pkg["params"]["full_holdings"])
 
 
+class DryRunFetchEnvTests(unittest.TestCase):
+    """P2-16：构建期试跑与运行期 run_script 共用同一份子进程环境白名单。"""
+
+    def test_dry_run_fetch_does_not_inherit_service_secrets(self):
+        from app.build_planner import _dry_run_fetch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "fetch_probe.py"
+            probe.write_text(
+                "import json, os\n"
+                "print(json.dumps({'ok': True, 'data': {"
+                "'jwt': os.environ.get('JWT_SECRET', ''), "
+                "'db': os.environ.get('MYFUND_DB_PASSWORD', ''), "
+                "'params': os.environ.get('MYFUND_TASK_PARAMS', ''), "
+                "'dotenv': os.environ.get('MYFUND_DISABLE_DOTENV', ''), "
+                "'pp': os.environ.get('PYTHONPATH', '')}}))\n",
+                encoding="utf-8",
+            )
+            from app.script_subprocess import spawn_task_script as real_spawn
+
+            captured: dict = {}
+
+            def _spy(argv, extra_env, timeout_sec):
+                proc = real_spawn(argv, extra_env, timeout_sec)
+                captured["stdout"] = proc.stdout
+                return proc
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {"JWT_SECRET": "parent-secret", "MYFUND_DB_PASSWORD": "pw"},
+                    clear=False,
+                ),
+                patch("app.build_planner.spawn_task_script", side_effect=_spy),
+            ):
+                out = _dry_run_fetch(probe, {"symbol": "600519.SH"}, 1)
+        self.assertTrue(out.get("ok"), out)
+        data = json.loads(captured["stdout"].strip().splitlines()[-1])["data"]
+        self.assertEqual(data["jwt"], "")
+        self.assertEqual(data["db"], "")
+        self.assertEqual(json.loads(data["params"])["symbol"], "600519.SH")
+        self.assertEqual(data["dotenv"], "1")
+        self.assertIn(str(ROOT), data["pp"])
+
+    def test_dry_run_fetch_timeout_kills_process_group(self):
+        from app.build_planner import _dry_run_fetch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "fetch_sleep.py"
+            probe.write_text(
+                "import subprocess, sys, time\n"
+                "child = subprocess.Popen("
+                "[sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                "open(sys.argv[-1], 'w').write(str(child.pid))\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            pid_file = Path(tmp) / "child.pid"
+            with patch("app.build_planner.spawn_task_script") as spawn:
+                from app.script_subprocess import spawn_task_script
+
+                spawn.side_effect = lambda argv, env, timeout_sec: spawn_task_script(
+                    argv + [str(pid_file)], env, 1
+                )
+                out = _dry_run_fetch(probe, {}, 1)
+            self.assertFalse(out["ok"])
+            self.assertIn("超时", out["error"])
+            grandchild = int(pid_file.read_text())
+        # 进程组已被整体 SIGKILL：孙进程不再存活。
+        import time
+
+        for _ in range(50):
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(grandchild, 9)
+            self.fail("grandchild survived dry-run timeout")
+
+
 if __name__ == "__main__":
     unittest.main()

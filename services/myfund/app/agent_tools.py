@@ -82,6 +82,7 @@ from .agent_tools_user_data_mcp import (
     shutdown_user_data_mcp,
 )
 from .agent_tools_web import (
+    WEB_FETCH_MAX_BYTES,
     WEB_FETCH_MAX_CHARS,
     WEB_SEARCH_CATEGORIES,
     WEB_SEARCH_MAX_CHARS,

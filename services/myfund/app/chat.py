@@ -79,6 +79,7 @@ from .uploads import (
     attachments_have_image,
     expand_file_attachments,
     message_has_image_marker,
+    owned_image_paths,
     resolve_upload_path,
     save_bytes,
 )
@@ -163,7 +164,7 @@ def resolve_effective_model(
     """显式模型优先；仅 auto 根据图片内容升级到已配置 vision 模型。"""
     has_image = attachments_have_image(
         attachments, user_id
-    ) or message_has_image_marker(message)
+    ) or message_has_image_marker(message, user_id)
     return resolve_model_route(model, has_vision=has_image, prompt=message).key
 
 
@@ -282,6 +283,24 @@ def _merge_chat_usage(primary: Any, extra: Any) -> dict[str, int]:
     merged["prompt_cache_hit_tokens"] = merged["cached_input_tokens"]
     merged["total_tokens"] = merged["input_tokens"] + merged["output_tokens"]
     return merged
+
+
+def _reported_billing_usage(usage: Any) -> dict[str, int] | None:
+    """Return provider-reported usage with non-zero tokens, else ``None``.
+
+    Partial/degraded answers are deterministic summaries rather than model
+    output, so they are only billed on what the provider actually reported;
+    character-based estimation is never applied to them.
+    """
+
+    normalized = normalize_usage(usage)
+    if not normalized:
+        return None
+    if int(normalized.get("input_tokens") or 0) <= 0 and (
+        int(normalized.get("output_tokens") or 0) <= 0
+    ):
+        return None
+    return normalized
 
 
 def _try_acquire_user_chat_slot(
@@ -1014,6 +1033,13 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             tool_calls=attempted_tools,
         )
         _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
+        billing_usage = _reported_billing_usage(payload.get("usage"))
+        if user_id is not None and billing_usage is not None:
+            # 降级摘要仍消耗了上游 token：只按提供方上报的真实用量计费；
+            # 全部 attempt 都没拿到响应（无 usage）时不计费。
+            charge_llm_result(
+                user_id, {**payload, "usage": billing_usage}, prompt, handle.job_id
+            )
         return JobOutcome(exit_code=0, payload=payload)
 
     assert result is not None
@@ -1303,12 +1329,29 @@ def _stored_session_symbols(raw: Any) -> list[str]:
     return validate_symbols(item for item in text.split(",") if item.strip())
 
 
+_chat_session_columns_checked = False
+
+
+def _reset_chat_session_columns_check() -> None:
+    """测试换库后重置进程内一次性标志。"""
+    global _chat_session_columns_checked
+    _chat_session_columns_checked = False
+
+
 def _ensure_chat_session_columns(conn) -> None:
-    """运行时兜底：会话管理列用 ALTER 补齐（有 chat_message 外键，不 DROP）。"""
+    """运行时兜底：会话管理列用 ALTER 补齐（有 chat_message 外键，不 DROP）。
+
+    init_db() 启动时已做过同样的事；这里只在进程内首个聊天请求再核对一次，
+    通过后不再在每次发消息/轮询里重复 PRAGMA、information_schema 与全表扫描。
+    """
+    global _chat_session_columns_checked
+    if _chat_session_columns_checked:
+        return
     from .db import _migrate_chat_session_columns
 
     _migrate_chat_session_columns(conn)
     ensure_chat_session_uuid_column(conn)
+    _chat_session_columns_checked = True
 
 
 def _ensure_chat_message_table(conn) -> None:
@@ -1907,7 +1950,10 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
 
     session_key = f"myfund-{session_uuid or session_pk}"
     prompt_message = _with_automations_context(user["id"], stored_message)
-    prompt_message = expand_file_attachments(prompt_message)
+    # PDF/Word/Excel 解析是同步 CPU 工作，放线程池，别占住事件循环。
+    prompt_message = await asyncio.to_thread(
+        expand_file_attachments, prompt_message, user_id=user["id"]
+    )
     with get_conn() as conn:
         chat_mode, mode_extra, research_decision = _resolve_session_mode(
             conn,
@@ -1935,9 +1981,8 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
                 ) from exc
             raise
     persona = _agent_persona_from_user(user)
-    from .agent_runtime import extract_image_paths
-
-    image_paths = extract_image_paths(stored_message)
+    # 只带本人目录内的图片；他人路径既不进 vision 路由也不会被编码。
+    image_paths = owned_image_paths(stored_message, user["id"])
     diagnosis_kwargs = {
         "session_key": session_key,
         "model": chat_model,
@@ -2304,11 +2349,15 @@ async def chat_job_status(
         except OSError:
             pass
 
+    # 计费主路径在 job 协程终态处（_run_chat_agent_job / 孤儿收口），这里只是
+    # 轮询兜底；consume_points 以 job_id 为 ref_id 幂等，重复调用不会双扣。
+    # partial 结果与主路径同规则：只按提供方上报的真实 usage 计费，不按字数估算。
+    billing_usage = _reported_billing_usage(usage) if terminal_partial else usage
     first_done = bool(
         status == "done"
         and session_status != "done"
         and job_id not in _charged_jobs
-        and not terminal_partial
+        and (not terminal_partial or billing_usage is not None)
     )
     if first_done and answer:
         from .automation_runner import charge_llm_result
@@ -2319,7 +2368,7 @@ async def chat_job_status(
             {
                 "ok": True,
                 "answer": answer,
-                "usage": usage,
+                "usage": billing_usage,
                 "model": job_model or "flash",
             },
             session_message,

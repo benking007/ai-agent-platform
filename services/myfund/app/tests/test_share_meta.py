@@ -208,6 +208,20 @@ class ShareMetaTests(unittest.TestCase):
         self.assertIsNotNone(page_title)
         self.assertNotIn("\n", page_title.group(1))
 
+    def test_title_with_backslashes_and_group_refs_is_literal(self) -> None:
+        """P2-4：标题含 \\U、\\d、\\g<0> 不得被 re.sub 当转义解析（曾 500）。"""
+        raw = r"C:\Users\me 的估值 \d+ \g<0> \1 结束"
+        self._insert_share("shareBackslash01", raw, "active")
+        self.conn.commit()
+        response = self._get_share("shareBackslash01")
+        self.assertEqual(response.status_code, 200, response.text)
+        html = response.text
+        expected = raw.replace("<", "&lt;").replace(">", "&gt;")
+        self.assertIn(f"<title>{expected} · 麦复 myfund</title>", html)
+        self.assertIn(f'<meta property="og:title" content="{expected}">', html)
+        self.assertIn("</head>", html)
+        self._assert_unique_share_metas(html)
+
     def test_overlong_title_is_truncated(self) -> None:
         raw = "测" * 200
         self._insert_share(LONG_TOKEN, raw, "active")
