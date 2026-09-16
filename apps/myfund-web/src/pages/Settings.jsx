@@ -339,7 +339,43 @@ function WechatBindPanel({ bind, busy, onRefresh, onClose }) {
   );
 }
 
-function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, emailErrors, feishuErrors, qqErrors, bind, feishuQr, onToggle, onOpenConfig, onCloseConfig, onChangeEmail, onChangeFeishu, onChangeQq, onSave, onTest, onRefreshBind, onSetDefault }) {
+function QqConnectPanel({ bind, busy, onRefresh, onClose }) {
+  const { t } = useTranslation();
+  const qrUrl = String(bind?.qr_url || '').trim();
+  const qrDataUrl = String(bind?.qr_data_url || '').trim();
+  const statusText = bind?.status === 'confirmed'
+    ? t('settings.qqConnectConfirmed')
+    : bind?.status === 'expired'
+      ? t('settings.qqConnectExpired')
+      : t('settings.qqConnectWait');
+  return (
+    <div className="ntf-form ntf-bind">
+      {bind?.error && <div className="ntf-field-error">{bind.error}</div>}
+      {qrDataUrl ? (
+        <img className="ntf-qr-img" src={qrDataUrl} alt={t('settings.qqQrAlt')} />
+      ) : qrUrl ? (
+        <div className="ntf-qr-fallback">
+          <div className="field-label">{t('settings.qrAddress')}</div>
+          <a className="ntf-qr-link" href={qrUrl} target="_blank" rel="noreferrer">
+            {qrUrl}
+          </a>
+        </div>
+      ) : null}
+      <div className="ntf-bind-status">{statusText}</div>
+      <p className="ntf-hint">{t('settings.qqConnectHint')}</p>
+      <div className="ntf-actions">
+        <button type="button" className="btn-primary" disabled={busy} onClick={onRefresh}>
+          {busy ? t('settings.processing') : bind?.status === 'expired' || bind?.error ? t('settings.getQrAgain') : t('settings.refreshQr')}
+        </button>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>
+          {t('common.close')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, emailErrors, feishuErrors, qqErrors, bind, feishuQr, qqBind, onToggle, onOpenConfig, onCloseConfig, onChangeEmail, onChangeFeishu, onChangeQq, onSave, onTest, onRefreshBind, onQqConnect, onQqConnectClose, onSetDefault }) {
   const { t } = useTranslation();
   const configured = isChannelConfigured(item);
   const status = channelStatus({ configured, configuring });
@@ -375,6 +411,11 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
 
       {!comingSoon && !configuring && (
         <div className="ntf-actions">
+          {item.kind === 'qq' && (
+            <button type="button" className="btn-secondary" disabled={busy} onClick={onQqConnect}>
+              {t('settings.qqConnect')}
+            </button>
+          )}
           <button type="button" className="btn-secondary" onClick={onOpenConfig}>
             {item.kind === 'wechat'
               ? (configured ? t('settings.rebind') : t('settings.bindWechat'))
@@ -430,6 +471,9 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
           onCancel={onCloseConfig}
         />
       )}
+      {item.kind === 'qq' && !configuring && qqBind?.channelId && qqBind.channelId === item.channelId && (
+        <QqConnectPanel bind={qqBind} busy={busy} onRefresh={onQqConnect} onClose={onQqConnectClose} />
+      )}
       {item.kind === 'wechat' && configuring && (
         <WechatBindPanel
           bind={bind}
@@ -475,6 +519,7 @@ export default function Settings() {
   const [feishuErrors, setFeishuErrors] = useState({});
   const [qqErrors, setQqErrors] = useState({});
   const [bindState, setBindState] = useState({ status: '', qr_url: '', qr_data_url: '', session: '', error: '', channelId: null, displayName: '' });
+  const [qqBind, setQqBind] = useState({ status: '', qr_url: '', qr_data_url: '', error: '', channelId: null, appId: '' });
   const [feishuQr, setFeishuQr] = useState({ authorize_url: '', qr_data_url: '', redirect_uri: '', status: '' });
   const [feishuPoll, setFeishuPoll] = useState({ channelId: null, status: '' });
   const [shares, setShares] = useState([]);
@@ -585,6 +630,29 @@ export default function Settings() {
   }, [bindState.channelId, bindState.status, load, t]);
 
   useEffect(() => {
+    if (!qqBind.channelId || qqBind.status !== 'wait') return undefined;
+    const timer = window.setInterval(async () => {
+      try {
+        const data = await channelsApi.qqConnectStatus(qqBind.channelId);
+        const next = String(data?.status || '');
+        setQqBind((prev) => ({
+          ...prev,
+          status: next || prev.status,
+          appId: data?.app_id || prev.appId,
+          qr_data_url: next === 'confirmed' ? '' : prev.qr_data_url,
+        }));
+        if (next === 'confirmed') {
+          showToast(t('settings.qqConnectConfirmed'));
+          load();
+        }
+      } catch {
+        // 轮询失败不打断，下一次再试
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [qqBind.channelId, qqBind.status, load, t]);
+
+  useEffect(() => {
     if (!feishuPoll.channelId || feishuPoll.status !== 'polling') return undefined;
     let n = 0;
     const timer = window.setInterval(async () => {
@@ -638,6 +706,39 @@ export default function Settings() {
         error: apiErrorText(err, t('settings.bindStartFailed')),
         channelId: item.channelId,
         displayName: '',
+      });
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const startQqConnect = async (item) => {
+    setQqBind({ status: 'loading', qr_url: '', qr_data_url: '', error: '', channelId: item.channelId, appId: '' });
+    setBusyId(item.id);
+    try {
+      let channelId = item.channelId;
+      if (!channelId) {
+        const created = await channelsApi.create({ platform: 'qq', config: {} });
+        channelId = created.id;
+        await load();
+      }
+      const started = await channelsApi.qqConnectStart(channelId);
+      setQqBind({
+        status: 'wait',
+        qr_url: started.qr_url || '',
+        qr_data_url: started.qr_data_url || '',
+        error: '',
+        channelId,
+        appId: '',
+      });
+    } catch (err) {
+      setQqBind({
+        status: 'error',
+        qr_url: '',
+        qr_data_url: '',
+        error: apiErrorText(err, t('settings.qqConnectFailed')),
+        channelId: item.channelId,
+        appId: '',
       });
     } finally {
       setBusyId('');
@@ -826,6 +927,7 @@ export default function Settings() {
                   qqErrors={qqErrors}
                   bind={bindState}
                   feishuQr={feishuQr}
+                  qqBind={qqBind}
                   onToggle={() => toggleEnabled(item)}
                   onOpenConfig={() => openConfig(item)}
                   onCloseConfig={() => {
@@ -840,6 +942,8 @@ export default function Settings() {
                   onSave={() => saveChannel(item)}
                   onTest={() => testChannel(item)}
                   onRefreshBind={() => startWechatBind(item)}
+                  onQqConnect={() => startQqConnect(item)}
+                  onQqConnectClose={() => setQqBind({ status: '', qr_url: '', qr_data_url: '', error: '', channelId: null, appId: '' })}
                   onSetDefault={() => setDefaultChannel(item)}
                 />
               ))}

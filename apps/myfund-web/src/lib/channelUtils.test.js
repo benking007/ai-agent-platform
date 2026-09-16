@@ -53,7 +53,7 @@ describe('catalog + merge', () => {
     assert.doesNotMatch(WECHAT_WINDOW_HINT, /绑定功能即将上线/);
     assert.match(WECHAT_QR_FALLBACK_HINT, /未能生成二维码/);
     assert.equal(PLATFORMS.find((p) => p.id === 'qq').kind, 'qq');
-    assert.match(QQ_CREDENTIAL_HINT, /官方机器人凭据/);
+    assert.match(QQ_CREDENTIAL_HINT, /扫码连接/);
     assert.equal(PLATFORMS.find((p) => p.id === 'qq').credentialHint, QQ_CREDENTIAL_HINT);
   });
 

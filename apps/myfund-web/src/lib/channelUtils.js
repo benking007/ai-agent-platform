@@ -6,7 +6,8 @@ export const WECHAT_WINDOW_HINT =
 export const WECHAT_QR_FALLBACK_HINT =
   '未能生成二维码图片。请复制下方地址，用微信打开或交给可扫码工具生成二维码。';
 
-export const QQ_CREDENTIAL_HINT = '需官方机器人凭据。在 q.qq.com 个人实名入驻后填写 AppID / ClientSecret / 群 openid。';
+export const QQ_CREDENTIAL_HINT =
+  '点「扫码连接」用手机 QQ 扫码即可（可当场创建机器人，自动获取 AppID / AppSecret）；也可手动填写群 openid。';
 
 export const FEISHU_OAUTH_HINT =
   '扫码授权后自动完成绑定。飞书开放平台「安全设置 → 重定向 URL」须填写后端回调地址（生产须公网 HTTPS）。';
@@ -84,7 +85,11 @@ export function isChannelConfigured(item) {
     return item.bindings.length > 0;
   }
   if (item.kind === 'qq') {
-    return item.bindings.length > 0 || Boolean(item.config_meta?.has_group_openid);
+    return (
+      item.bindings.length > 0 ||
+      Boolean(item.config_meta?.has_group_openid) ||
+      Boolean(item.config_meta?.has_user_openid)
+    );
   }
   return true;
 }

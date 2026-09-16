@@ -1035,6 +1035,8 @@ export const channelsApi = {
   test: (id) => api.post(`/channels/${encodeURIComponent(id)}/test`, {}),
   bindStart: (id) => api.post(`/channels/${encodeURIComponent(id)}/bind-start`, {}),
   bindStatus: (id) => api.get(`/channels/${encodeURIComponent(id)}/bind-status`),
+  qqConnectStart: (id) => api.post(`/channels/${encodeURIComponent(id)}/qq-connect/start`, {}),
+  qqConnectStatus: (id) => api.get(`/channels/${encodeURIComponent(id)}/qq-connect/status`),
   unbind: (id, bindingId) =>
     api.post(`/channels/${encodeURIComponent(id)}/unbind`, { binding_id: bindingId }),
 };

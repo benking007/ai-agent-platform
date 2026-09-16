@@ -85,8 +85,14 @@ ILINK_CHANNEL_VERSION = "1.0.0"
 QQ_TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
 QQ_API_BASE = "https://api.sgroup.qq.com"
 QQ_TOKEN_TTL_SEC = 2 * 60 * 60
-QQ_NO_GROUP_HINT = "未配置群 openid（groupOpenId），请先填写 QQ 官方机器人所在群的开放 ID"
+QQ_NO_GROUP_HINT = "未配置 QQ 接收目标（群 openid 或用户 openid），请扫码连接或手动填写"
 QQ_NO_CRED_HINT = "缺少 appId / clientSecret（通道配置或 MYFUND_QQ_APP_ID / MYFUND_QQ_CLIENT_SECRET）"
+QQ_CONNECT_HOST = "https://q.qq.com"
+QQ_CONNECT_QR_TMPL = (
+    "https://q.qq.com/qqbot/openclaw/connect.html?task_id={task_id}&source={source}&_wv=2"
+)
+QQ_CONNECT_SOURCE = "myfund"
+QQ_CONNECT_STATUS_MAP = {0: "wait", 1: "wait", 2: "confirmed", 3: "expired"}
 FEISHU_AUTHORIZE_URL = "https://open.feishu.cn/open-apis/authen/v1/authorize"
 FEISHU_OAUTH_TOKEN_URL = "https://open.feishu.cn/open-apis/authen/v2/oauth/token"
 FEISHU_APP_TOKEN_URL = "https://open.feishu.cn/open-apis/auth/v3/app_access_token/internal"
@@ -677,6 +683,69 @@ class DingtalkWebhookAdapter:
             return SendResult(ok=False, error=str(exc) or exc.__class__.__name__)
 
 
+def _qq_user_openid(cfg: Dict[str, Any]) -> str:
+    data = cfg or {}
+    return str(
+        data.get("userOpenId")
+        or data.get("user_openid")
+        or os.getenv("MYFUND_QQ_USER_OPENID")
+        or getattr(config, "MYFUND_QQ_USER_OPENID", "")
+        or ""
+    ).strip()
+
+
+def _qq_connect_create_task() -> Dict[str, str]:
+    """创建 QQ 官方扫码连接任务，返回 task_id 与本地随机 key（用于解密回传的密钥）。"""
+    key = base64.b64encode(os.urandom(32)).decode("ascii")
+    with httpx.Client(timeout=10.0) as client:
+        resp = client.post(f"{QQ_CONNECT_HOST}/lite/create_bind_task", json={"key": key})
+    if resp.status_code >= 400:
+        raise RuntimeError(f"create_bind_task HTTP {resp.status_code}")
+    body = resp.json() if resp.content else {}
+    if not isinstance(body, dict) or body.get("retcode") != 0:
+        raise RuntimeError(str((body or {}).get("msg") or "create_bind_task failed"))
+    task_id = str(((body.get("data") or {}).get("task_id")) or "").strip()
+    if not task_id:
+        raise RuntimeError("create_bind_task: missing task_id")
+    return {"task_id": task_id, "key": key}
+
+
+def _qq_connect_poll(task_id: str) -> Dict[str, Any]:
+    with httpx.Client(timeout=10.0) as client:
+        resp = client.post(
+            f"{QQ_CONNECT_HOST}/lite/poll_bind_result", json={"task_id": task_id}
+        )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"poll_bind_result HTTP {resp.status_code}")
+    body = resp.json() if resp.content else {}
+    if not isinstance(body, dict) or body.get("retcode") != 0:
+        raise RuntimeError(str((body or {}).get("msg") or "poll_bind_result failed"))
+    data = body.get("data") or {}
+    return {
+        "status": int(data.get("status") or 0),
+        "bot_appid": str(data.get("bot_appid") or ""),
+        "bot_encrypt_secret": str(data.get("bot_encrypt_secret") or ""),
+        "user_openid": str(data.get("user_openid") or ""),
+    }
+
+
+def _qq_connect_decrypt_secret(encrypted: str, key: str) -> str:
+    """AES-256-GCM 解密：blob = base64(前 12B nonce + ciphertext + 后 16B tag)，key = 本地随机 key。"""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # 延迟导入，缺依赖时仅扫码功能不可用
+
+    key_bytes = base64.b64decode(key)
+    blob = base64.b64decode(encrypted)
+    nonce, tag, ciphertext = blob[:12], blob[-16:], blob[12:-16]
+    plain = AESGCM(key_bytes).decrypt(nonce, ciphertext + tag, None)
+    return plain.decode("utf-8")
+
+
+def _qq_connect_qr_url(task_id: str) -> str:
+    return QQ_CONNECT_QR_TMPL.format(
+        task_id=urllib.parse.quote(task_id, safe=""), source=QQ_CONNECT_SOURCE
+    )
+
+
 def _qq_group_openid(cfg: Dict[str, Any], binding: Optional[Binding] = None) -> str:
     if binding and str(binding.platform_user_id or "").strip():
         return str(binding.platform_user_id).strip()
@@ -771,7 +840,15 @@ class QqOfficialAdapter:
     def _post_group_message(
         self, app_id: str, token: str, group_openid: str, text: str
     ) -> httpx.Response:
-        url = f"{QQ_API_BASE}/v2/groups/{group_openid}/messages"
+        return self._post_target_message(app_id, token, f"group:{group_openid}", text)
+
+    def _post_target_message(
+        self, app_id: str, token: str, target: str, text: str
+    ) -> httpx.Response:
+        """target = "group:<openid>" 或 "user:<openid>"（扫码连接默认给扫码人发单聊）。"""
+        kind, _, openid = target.partition(":")
+        path = "groups" if kind == "group" else "users"
+        url = f"{QQ_API_BASE}/v2/{path}/{openid}/messages"
         payload = {"msg_type": 0, "content": text}
         with httpx.Client(timeout=10.0) as client:
             return client.post(url, json=payload, headers=self._auth_headers(app_id, token))
@@ -784,16 +861,20 @@ class QqOfficialAdapter:
         if not app_id or not secret:
             return SendResult(ok=False, error=QQ_NO_CRED_HINT)
         group_openid = _qq_group_openid(cfg, binding)
-        if not group_openid:
+        target = f"group:{group_openid}" if group_openid else ""
+        if not target:
+            user_openid = _qq_user_openid(cfg)
+            target = f"user:{user_openid}" if user_openid else ""
+        if not target:
             return SendResult(ok=False, error=QQ_NO_GROUP_HINT)
         text = message.text() or message.title
         try:
             token = self.ensure_access_token(app_id, secret)
-            resp = self._post_group_message(app_id, token, group_openid, text)
+            resp = self._post_target_message(app_id, token, target, text)
             if resp.status_code == 401:
                 self.invalidate_token()
                 token = self.ensure_access_token(app_id, secret, force=True)
-                resp = self._post_group_message(app_id, token, group_openid, text)
+                resp = self._post_target_message(app_id, token, target, text)
             try:
                 body = resp.json()
             except Exception:
@@ -1251,6 +1332,10 @@ def _validate_config(platform: str, config: Dict[str, Any]) -> None:
     elif platform == "qq":
         app_id, secret = _qq_credentials(config)
         group = _qq_group_openid(config)
+        user = _qq_user_openid(config)
+        if not any((app_id, secret, group, user)):
+            # 允许空配置占位：前端「扫码连接」先建渠道、扫完再回填凭据。
+            return
         if not app_id:
             raise HTTPException(
                 status_code=422, detail="qq 通道需要 appId（或环境变量 MYFUND_QQ_APP_ID）"
@@ -1260,10 +1345,10 @@ def _validate_config(platform: str, config: Dict[str, Any]) -> None:
                 status_code=422,
                 detail="qq 通道需要 clientSecret（或环境变量 MYFUND_QQ_CLIENT_SECRET）",
             )
-        if not group:
+        if not group and not user:
             raise HTTPException(
                 status_code=422,
-                detail="qq 通道需要 groupOpenId（或环境变量 MYFUND_QQ_GROUP_OPENID）",
+                detail="qq 通道需要群 openid 或用户 openid（可扫码连接自动获取）",
             )
 
 
@@ -1307,13 +1392,17 @@ def config_meta(platform: str, config: Dict[str, Any]) -> Dict[str, Any]:
         }
     if platform == "qq":
         group = _qq_group_openid(config)
+        user = _qq_user_openid(config)
         return {
             "supported": True,
             "app_id": str(config.get("appId") or config.get("app_id") or ""),
             "has_client_secret": bool(config.get("clientSecret") or config.get("client_secret")),
             "group_openid": group,
             "has_group_openid": bool(group),
-            "recipient_count": 1 if group else 0,
+            "user_openid": user,
+            "has_user_openid": bool(user),
+            "connect_pending": bool(config.get("qq_connect_task_id")),
+            "recipient_count": 1 if (group or user) else 0,
             "has_webhook": False,
         }
     return {
@@ -2436,6 +2525,92 @@ def bind_status(channel_id: int, user: dict = Depends(get_current_user)):
             if qr_data_url:
                 out["qr_data_url"] = qr_data_url
         return out
+
+
+@router.post("/{channel_id}/qq-connect/start")
+def qq_connect_start(channel_id: int, user: dict = Depends(get_current_user)):
+    """QQ 官方扫码连接：生成二维码（q.qq.com 绑定任务），扫码即得 AppID/AppSecret。"""
+    with get_conn() as conn:
+        channel = _load_channel(conn, channel_id, user["id"])
+        if channel.platform != "qq":
+            raise HTTPException(status_code=400, detail="该渠道不是 QQ")
+        try:
+            task = _qq_connect_create_task()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=str(exc) or "创建 QQ 扫码任务失败"
+            ) from exc
+        cfg = dict(channel.config or {})
+        cfg["qq_connect_task_id"] = task["task_id"]
+        cfg["qq_connect_key"] = task["key"]
+        conn.execute(
+            "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+            "WHERE id = ?",
+            (json.dumps(cfg, ensure_ascii=False), channel.id),
+        )
+    qr_url = _qq_connect_qr_url(task["task_id"])
+    out: Dict[str, Any] = {"task_id": task["task_id"], "qr_url": qr_url}
+    qr_data_url = render_qr_data_url(qr_url)
+    if qr_data_url:
+        out["qr_data_url"] = qr_data_url
+    return out
+
+
+@router.get("/{channel_id}/qq-connect/status")
+def qq_connect_status(channel_id: int, user: dict = Depends(get_current_user)):
+    """轮询 QQ 扫码状态；确认后解密密钥并写入通道配置（同时拿到扫码人 user_openid）。"""
+    with get_conn() as conn:
+        channel = _load_channel(conn, channel_id, user["id"])
+        if channel.platform != "qq":
+            raise HTTPException(status_code=400, detail="该渠道不是 QQ")
+        cfg = dict(channel.config or {})
+        task_id = str(cfg.get("qq_connect_task_id") or "").strip()
+        key = str(cfg.get("qq_connect_key") or "").strip()
+        if not task_id or not key:
+            raise HTTPException(status_code=409, detail="尚未开始扫码连接")
+        try:
+            result = _qq_connect_poll(task_id)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=str(exc) or "查询 QQ 扫码状态失败"
+            ) from exc
+        status = QQ_CONNECT_STATUS_MAP.get(int(result.get("status") or 0), "wait")
+        if status != "confirmed":
+            if status == "expired":
+                cfg.pop("qq_connect_task_id", None)
+                cfg.pop("qq_connect_key", None)
+                conn.execute(
+                    "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+                    "WHERE id = ?",
+                    (json.dumps(cfg, ensure_ascii=False), channel.id),
+                )
+            return {"status": status}
+        app_id = str(result.get("bot_appid") or "").strip()
+        try:
+            secret = _qq_connect_decrypt_secret(
+                str(result.get("bot_encrypt_secret") or ""), key
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail="解析机器人密钥失败") from exc
+        if not app_id or not secret:
+            raise HTTPException(status_code=502, detail="扫码结果缺少机器人凭据")
+        user_openid = str(result.get("user_openid") or "").strip()
+        cfg["appId"] = app_id
+        cfg["clientSecret"] = secret
+        if user_openid:
+            cfg["userOpenId"] = user_openid
+        cfg.pop("qq_connect_task_id", None)
+        cfg.pop("qq_connect_key", None)
+        conn.execute(
+            "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+            "WHERE id = ?",
+            (json.dumps(cfg, ensure_ascii=False), channel.id),
+        )
+        return {
+            "status": "confirmed",
+            "app_id": app_id,
+            "user_openid": user_openid,
+        }
 
 
 @router.post("/{channel_id}/unbind")
