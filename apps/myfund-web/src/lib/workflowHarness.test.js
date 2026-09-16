@@ -20,7 +20,7 @@ import { dictionaries, translate } from './i18n.js';
 const require = createRequire(import.meta.url);
 
 // Exercise component callbacks without a browser; keep hook state across renders.
-function component(name, language = 'zh') {
+function component(name, language = 'zh', moduleOverrides = {}) {
   const states = [];
   let cursor = 0;
   const hooks = {
@@ -49,6 +49,7 @@ function component(name, language = 'zh') {
     '../data/dataFactors.js': factors,
     '../lib/i18n.js': { useTranslation: () => ({ t: (key, vars) => translate(key, vars, language), language, theme: 'light' }) },
     './WorkflowPalette.jsx': { __esModule: true, default: 'WorkflowPalette', NODE_ICONS: {} },
+    ...moduleOverrides,
   };
   const source = readFileSync(new URL(`../components/${name}.jsx`, import.meta.url), 'utf8');
   const { code } = transformSync(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
@@ -211,6 +212,113 @@ for (const language of ['zh', 'en']) {
     assert.equal(byType(card({ type: 'prompt', data: node.data }), 'strong').props.children.at(-1), 'Harness');
   });
 }
+
+// Task 121 data as supplied; no scriptKey is present, so host fields provide labels.
+const task121WatchData = {
+  params: { symbol: '000426.SZ', market: 'A' }, intervalSec: 60,
+  field: 'last', op: 'lte', compareField: 'boll_lower', cooldownSec: 1800,
+  action: 'trigger_run', offHours: false,
+};
+// Relevant output declarations from templates/task_scripts/tech_snapshot.json.
+const watchSummaryOutputs = [
+  { path: 'last', type: 'number', label: '最新价', labelEn: 'Last price', role: 'threshold' },
+  { path: 'boll_lower', type: 'number', label: '布林下轨', labelEn: 'Bollinger lower band', role: 'base' },
+];
+const watchConditionText = {
+  zh: '当 最新价(last) 低于或等于 布林下轨 时命中',
+  en: 'Hits when Last price(last) at or below Bollinger lower band',
+};
+const cardSummary = (card) => find(card, (element) => element.props.className?.split(' ').includes('workflow-node-summary'));
+const designerWithLibrary = (language, fetchScriptLibrary, extra = {}) => component('WorkflowDesigner', language, {
+  '../lib/workflowScheduler.js': { ...workflowScheduler, fetchScriptLibrary, ...extra },
+});
+
+for (const language of ['zh', 'en']) {
+  test(`${language}: watch card renders task 121 condition from host fields and retains timing`, () => {
+    workflowCanvasHost.bindWorkflowCanvasHost({ scriptFields: { watch121: watchSummaryOutputs } });
+    try {
+      const node = { ...workflow.createNode('watch'), data: task121WatchData };
+      const render = designerWithLibrary(language, async () => ({ scripts: [], unavailable: true }));
+      const flow = byType(render({ value: { nodes: [node] } }), 'ReactFlow');
+      const renderedNode = flow.props.nodes[0];
+      const summary = cardSummary(flow.props.nodeTypes.watch(renderedNode));
+      assert.equal(summary.props.children[0], watchConditionText[language]);
+      const legacy = workflow.nodeSummary('watch', node.data, (key, vars) => translate(key, vars, language), language);
+      assert.equal(summary.props.children[1].props.children.join(''), ` · ${legacy}`);
+      assert.equal(summary.props.title, `${watchConditionText[language]} · ${legacy}`);
+      assert.match(summary.props.className, /workflow-node-summary-condition/);
+      assert.match(html(summary), /60s \/ 1800s/);
+      assert.equal(renderedNode.width, 224);
+      assert.equal(renderedNode.height, 104);
+      assert.equal(Object.hasOwn(node.data, 'conditionFields'), false);
+    } finally {
+      workflowCanvasHost.resetWorkflowCanvasHost();
+    }
+  });
+
+  test(`${language}: watch card without condition fields keeps old summary; gate stays unchanged`, () => {
+    const render = designerWithLibrary(language, async () => ({ scripts: [], unavailable: true }));
+    const flow = byType(render({ value: { nodes: [] } }), 'ReactFlow');
+    const data = { ...task121WatchData, scriptLabel: '布林带监控', scriptLabelEn: 'Bollinger watch' };
+    const t = (key, vars) => translate(key, vars, language);
+    for (const conditionFields of [undefined, []]) {
+      const summary = cardSummary(flow.props.nodeTypes.watch({ type: 'watch', data: { ...data, conditionFields } }));
+      assert.equal(summary.props.children[0], workflow.nodeSummary('watch', data, t, language));
+      assert.equal(summary.props.title, summary.props.children[0]);
+      assert.equal(summary.props.className, 'workflow-node-summary');
+      assert.equal(byType(summary, 'small'), undefined);
+    }
+    const gate = cardSummary(flow.props.nodeTypes.gate({ type: 'gate', data: { ...data, conditionFields: watchSummaryOutputs } }));
+    assert.equal(gate.props.children[0], workflow.nodeSummary('gate', data, t, language));
+    assert.equal(gate.props.className, 'workflow-node-summary');
+  });
+}
+
+test('designer loads script library asynchronously and collects condition fields only for watch nodes', async () => {
+  workflowCanvasHost.resetWorkflowCanvasHost();
+  let resolveLibrary;
+  const pending = new Promise((resolve) => { resolveLibrary = resolve; });
+  const collectedTypes = [];
+  const render = designerWithLibrary('zh', () => pending, {
+    collectGateFieldOptions: (args) => {
+      collectedTypes.push(args.node.type);
+      return workflowScheduler.collectGateFieldOptions(args);
+    },
+  });
+  const watch = { ...workflow.createNode('watch'), data: {
+    ...task121WatchData, scriptKey: 'tech_snapshot', scriptLabel: '技术指标快照',
+  } };
+  const props = { value: { nodes: [watch, workflow.createNode('gate'), workflow.createNode('prompt')] } };
+  let flow = byType(render(props), 'ReactFlow');
+  assert.equal(flow.props.nodes[0].data.conditionFields.length, 0);
+  resolveLibrary(await workflowScheduler.fetchScriptLibrary(async () => ({ scripts: [
+    { key: 'tech_snapshot', title: '技术指标快照', titleEn: 'Technical snapshot', outputs: watchSummaryOutputs },
+  ] })));
+  await pending;
+  flow = byType(render(props), 'ReactFlow');
+  assert.equal(flow.props.nodes[0].data.conditionFields.length, 2);
+  assert.ok(flow.props.nodes.slice(1).every((node) => !Object.hasOwn(node.data, 'conditionFields')));
+  assert.deepEqual(collectedTypes, ['watch', 'watch']);
+  const summary = cardSummary(flow.props.nodeTypes.watch(flow.props.nodes[0]));
+  assert.equal(summary.props.children[0], watchConditionText.zh);
+  assert.equal(summary.props.title, `${watchConditionText.zh} · 技术指标快照 · 60s / 1800s`);
+});
+
+test('unavailable script library silently leaves watch cards on their legacy summary', async () => {
+  workflowCanvasHost.resetWorkflowCanvasHost();
+  const unavailable = workflowScheduler.fetchScriptLibrary(async () => { throw new Error('offline'); });
+  const render = designerWithLibrary('zh', () => unavailable);
+  const props = { value: { nodes: [{ ...workflow.createNode('watch'), data: {
+    ...task121WatchData, scriptKey: 'tech_snapshot', scriptLabel: '布林带监控',
+  } }] } };
+  render(props);
+  await unavailable;
+  const flow = byType(render(props), 'ReactFlow');
+  assert.equal(flow.props.nodes[0].data.conditionFields.length, 0);
+  const summary = cardSummary(flow.props.nodeTypes.watch(flow.props.nodes[0]));
+  assert.equal(summary.props.title, '布林带监控 · 60s / 1800s');
+  assert.equal(summary.props.className, 'workflow-node-summary');
+});
 
 const factorNode = (data) => ({ ...workflow.createNode('data_factor'), data: { ...workflow.createNode('data_factor').data, ...data } });
 const labelOf = (tree, key, language = 'zh') => find(tree, (element) => element.props['aria-label'] === translate(key, {}, language));
@@ -1157,4 +1265,3 @@ test('watch inspector offHours checkbox defaults unchecked, checks true, missing
   assert.equal(updated.data.offHours, false);
   assert.equal(workflow.deserializeGraph(workflow.serializeGraph({ nodes: [updated] })).nodes[0].data.offHours, false);
 });
-

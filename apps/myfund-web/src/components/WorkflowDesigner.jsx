@@ -1,9 +1,9 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Background, Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import { useTranslation } from '../lib/i18n.js';
 import { readWorkflowCanvasHost } from '../lib/workflowCanvasHost.js';
 import { canAddNode, canConnect, createNode, deserializeGraph, nodeLabelKey, nodePorts, nodeSummary, NODE_HEIGHT, NODE_TYPES, NODE_WIDTH, validateGraph, WORKFLOW_DRAG_TYPE } from '../lib/workflowGraph.js';
-import { applyTestFieldToGateData, isSentinelNodeType } from '../lib/workflowScheduler.js';
+import { applyTestFieldToGateData, collectGateFieldOptions, describeCondition, fetchScriptLibrary, isSentinelNodeType } from '../lib/workflowScheduler.js';
 import { nodeReadiness, readinessSummary } from '../lib/workflowReadiness.js';
 import WorkflowPalette, { NODE_ICONS } from './WorkflowPalette.jsx';
 import WorkflowNodeInspector from './WorkflowNodeInspector.jsx';
@@ -30,7 +30,11 @@ function DesignerNode({ data, type, selected }) {
   const { t, language } = useTranslation();
   const host = readWorkflowCanvasHost();
   const label = t(nodeLabelKey(type));
-  const summary = nodeSummary(type, data, t, language);
+  const legacySummary = nodeSummary(type, data, t, language);
+  const condition = type === 'watch' && data.conditionFields?.length
+    ? describeCondition(data, data.conditionFields, t, language) : '';
+  const summary = condition || legacySummary;
+  const summaryTitle = condition ? `${condition} · ${legacySummary}` : summary;
   const readiness = data.readiness || { ready: false, reasons: ['isolated'] };
   const reasonTitle = readiness.ready
     ? t('workflowRun.ready')
@@ -57,7 +61,10 @@ function DesignerNode({ data, type, selected }) {
     {renderPorts('target', nodePorts(type).inputs)}
     {data.legacyInputs?.map((id) => <Handle key={id} id={id} type="target" position={Position.Left} isConnectable={false} className="workflow-port-legacy" />)}
     <strong><span aria-hidden="true">{NODE_ICONS[type]}</span> {label}</strong>
-    <span className="workflow-node-summary" title={summary}>{summary}</span>
+    <span className={`workflow-node-summary${condition ? ' workflow-node-summary-condition' : ''}`} title={summaryTitle}>
+      {summary}
+      {condition && <small className="workflow-node-summary-meta"> · {legacySummary}</small>}
+    </span>
     {type === 'output' && <button type="button"
       className={`workflow-node-artifact nodrag nopan${host.hasArtifact ? '' : ' is-disabled'}`}
       disabled={!host.hasArtifact}
@@ -83,6 +90,14 @@ export function WorkflowDesigner({ value, onChange }) {
   const [selectedEdgeId, setSelectedEdgeId] = useState(null);
   const [instance, setInstance] = useState(null);
   const [linkRejected, setLinkRejected] = useState(false);
+  const [scriptLibrary, setScriptLibrary] = useState([]);
+  useEffect(() => {
+    let cancelled = false;
+    fetchScriptLibrary().then(({ scripts, unavailable }) => {
+      if (!cancelled) setScriptLibrary(unavailable ? [] : scripts);
+    });
+    return () => { cancelled = true; };
+  }, []);
   const canvas = useRef(null);
   const selected = graph.nodes.find(({ id }) => id === selectedId);
   const validation = useMemo(() => validateGraph(graph), [graph]);
@@ -147,6 +162,9 @@ export function WorkflowDesigner({ value, onChange }) {
         }}>
         <ReactFlow nodes={graph.nodes.map((node) => ({ ...node, width: NODE_WIDTH, height: NODE_HEIGHT, selected: node.id === selectedId,
           data: { ...node.data,
+            ...(node.type === 'watch' ? {
+              conditionFields: collectGateFieldOptions({ node, graph, scripts: scriptLibrary, scriptFields: host.scriptFields }),
+            } : {}),
             legacyInputs: [...new Set(graph.edges.filter((edge) => edge.target === node.id && !nodePorts(node.type).inputs.includes(edge.targetHandle)).map((edge) => edge.targetHandle))],
             legacyOutputs: [...new Set(graph.edges.filter((edge) => edge.source === node.id && !nodePorts(node.type).outputs.includes(edge.sourceHandle)).map((edge) => edge.sourceHandle))],
             readiness: summary.nodes[node.id] || nodeReadiness(graph, node),

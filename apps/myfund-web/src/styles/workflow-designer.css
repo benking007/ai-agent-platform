@@ -350,6 +350,17 @@
 }
 .workflow-designer-readonly code { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-sub); }
 .workflow-designer-node > .workflow-node-summary { min-width: 0; line-height: 1.5; }
+.workflow-designer-node > .workflow-node-summary-condition {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-height: 3em;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+.workflow-node-summary-meta { font-size: 10px; color: var(--text-sub); }
 .workflow-designer-field select { cursor: pointer; color-scheme: inherit; }
 .workflow-designer-canvas .workflow-port-dataset { background: var(--success); }
 .workflow-designer-canvas .workflow-port-factor { background: var(--gold); }
