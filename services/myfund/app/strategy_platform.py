@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, Mapping, Optional
 
@@ -119,6 +120,54 @@ def _require_tables(conn, *names: str) -> None:
 def _for_update(conn) -> str:
     """Use InnoDB row locking without emitting unsupported SQLite syntax."""
     return " FOR UPDATE" if hasattr(conn, "executescript_native") else ""
+
+
+def _next_revision_version(conn, strategy_id: int) -> int:
+    """按策略串行化分配 strategy_revision.version。
+
+    MySQL 默认 REPEATABLE READ：普通 SELECT MAX(version) 读的是事务开始时的快照，
+    看不到并发事务刚提交的新版本，两路同时保存就会撞 uq_strategy_revision_version。
+    所以先锁父行 strategy（FOR UPDATE）让同一策略的分配排队，再用锁定读取 MAX。
+    SQLite 没有 FOR UPDATE，用 no-op UPDATE 提前拿写锁即可。
+    """
+    sid = int(strategy_id)
+    if hasattr(conn, "executescript_native"):
+        conn.execute(
+            "SELECT id FROM strategy WHERE id = ? FOR UPDATE", (sid,)
+        ).fetchone()
+        row = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) AS version FROM strategy_revision "
+            "WHERE strategy_id = ? FOR UPDATE",
+            (sid,),
+        ).fetchone()
+    else:
+        conn.execute("UPDATE strategy SET updated_at = updated_at WHERE id = ?", (sid,))
+        row = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) AS version FROM strategy_revision "
+            "WHERE strategy_id = ?",
+            (sid,),
+        ).fetchone()
+    return int(row["version"] or 0) + 1
+
+
+def _insert_revision(
+    conn, strategy_id: int, sql: str, params_for: Any
+) -> tuple[int, int]:
+    """分配版本并插入；唯一键冲突时重新分配一次（锁之外的兜底）。返回 (id, version)。"""
+    last_error: Exception | None = None
+    for _attempt in range(3):
+        version = _next_revision_version(conn, strategy_id)
+        try:
+            cur = conn.execute(sql, params_for(version))
+        except sqlite3.IntegrityError as exc:
+            if "version" not in str(exc).lower():
+                raise
+            last_error = exc
+            continue
+        return int(cur.lastrowid), version
+    raise HTTPException(
+        status_code=409, detail="策略版本分配冲突，请重试"
+    ) from last_error
 
 
 def _canonical_decimal(value: Any, *, field_name: str) -> str:
@@ -308,18 +357,14 @@ def _project_automation_strategy(
         (strategy_id, definition_hash),
     ).fetchone()
     if revision_row is None:
-        version_row = conn.execute(
-            "SELECT COALESCE(MAX(version), 0) AS version FROM strategy_revision "
-            "WHERE strategy_id = ?",
-            (strategy_id,),
-        ).fetchone()
-        version = int(version_row["version"] or 0) + 1
-        cur = conn.execute(
+        revision_id, version = _insert_revision(
+            conn,
+            strategy_id,
             "INSERT INTO strategy_revision "
             "(strategy_id, user_id, version, definition_json, definition_hash, "
             "state, based_on_revision_id, created_by_type, change_note) "
             "VALUES (?, ?, ?, ?, ?, 'published', ?, 'automation_import', ?)",
-            (
+            lambda version: (
                 strategy_id,
                 user_id,
                 version,
@@ -329,7 +374,6 @@ def _project_automation_strategy(
                 "由自动化任务定义同步",
             ),
         )
-        revision_id = int(cur.lastrowid)
     else:
         revision_id = int(revision_row["id"])
         version = int(revision_row["version"])
@@ -1218,17 +1262,14 @@ def create_strategy_revision(
                 status_code=409,
                 detail={"message": "策略已被更新", "current_revision_id": current_id},
             )
-        version_row = conn.execute(
-            "SELECT COALESCE(MAX(version), 0) AS version FROM strategy_revision WHERE strategy_id = ?",
-            (strategy_id,),
-        ).fetchone()
-        version = int(version_row["version"] or 0) + 1
-        cur = conn.execute(
+        new_revision_id, _version = _insert_revision(
+            conn,
+            strategy_id,
             "INSERT INTO strategy_revision "
             "(strategy_id, user_id, version, definition_json, definition_hash, state, "
             "based_on_revision_id, created_by_type, change_note) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
+            lambda version: (
                 strategy_id,
                 user_id,
                 version,
@@ -1243,12 +1284,12 @@ def create_strategy_revision(
         changed = conn.execute(
             "UPDATE strategy SET current_revision_id = ?, updated_at = ? "
             "WHERE id = ? AND user_id = ? AND current_revision_id = ?",
-            (cur.lastrowid, _now(), strategy_id, user_id, current_id),
+            (new_revision_id, _now(), strategy_id, user_id, current_id),
         )
         if int(changed.rowcount or 0) != 1:
             raise HTTPException(status_code=409, detail="策略已被并发更新，请刷新后重试")
         revision = conn.execute(
-            "SELECT * FROM strategy_revision WHERE id = ?", (cur.lastrowid,)
+            "SELECT * FROM strategy_revision WHERE id = ?", (new_revision_id,)
         ).fetchone()
         return {"revision": _revision_dict(revision), "idempotent_replay": False}
 
