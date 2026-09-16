@@ -142,11 +142,13 @@ class DataApiParameterTests(unittest.TestCase):
             self.assertIn("参数由运行时推断：ts_code=600519.SH", material)
 
     def collect(self, params=None, objective="分析 600519.sh 当日行情", **kwargs):
+        method = kwargs.pop("method", "GET")
         spec = {
             "label": "行情",
-            "endpoint": "/api/v1/quote",
+            # POST 只放行查询型白名单端点；GET 为任意 /api/v1/ 数据面路径。
+            "endpoint": "/api/v1/macro/query" if method == "POST" else "/api/v1/quote",
             "params": params or {},
-            "method": kwargs.pop("method", "GET"),
+            "method": method,
         }
         return _collect_data_api_materials(
             [spec],
