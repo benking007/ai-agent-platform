@@ -19,7 +19,7 @@
 | **P1** | [P1-3](#p1-3) | 用户正文里手写的 `[图片附件：…]` / `[文件附件：…]` 仅校验"在上传根目录内"，**未限定到本人目录**：可让模型读取他人头像（路径可预测）、探测他人文件是否存在（09-01 P0-2 修复不完整，已 PoC 验证） |
 | **P1** | [P1-4](#p1-4) | `strategy_revision` 版本号 `SELECT MAX+1` 后 `INSERT`，并发下 MySQL 抛 `Duplicate entry`；仓库自带并发测试在 MariaDB 上稳定失败 |
 | **P1** | [P1-5](#p1-5) | 工作流 `data_script`/`watch` 节点的 `params` 原样传给模板脚本，`user_id` **不由服务端覆盖**：任一用户构造 `{"user_id": 受害者}` 再点 `/watch/test`，即可同步拿到他人自选股/自选基金全表（legacy 轨道有 `params["user_id"]=uid`，工作流轨道漏了） |
-| **P1** | [P1-6](#p1-6) | `init_db()` 每次启动执行 `DELETE FROM user_point_transaction …GROUP BY user_id,type,IFNULL(ref_id,'')`，而 `admin_adjust` 流水**从不写 `ref_id`** → 同一用户第二笔起的管理员调账流水在下次重启时被**静默删除**（余额不变，账本/审计不可逆丢失） |
+| **P1** | [P1-6](#p1-6) | `init_db()` 每次启动执行 `DELETE FROM user_point_transaction …GROUP BY user_id,type,IFNULL(ref_id,'')`，而 `admin_adjust` 流水**从不写 `ref_id`** → 同一用户第二笔起的管理员调账流水在下次重启时被**静默删除**（余额不变，账本/审计不可逆丢失）。**已在本 PR 止血**（见该条"修复记录"） |
 | P2 | [P2-1](#p2-1) | `expand_file_attachments` 在 `async def chat` 里同步解析 PDF/Word/Excel/antiword，**阻塞事件循环**；正文可重复同一标记约 100 次放大解析成本 |
 | P2 | [P2-2](#p2-2) | 任务链把整段 snapshot 塞进环境变量 `MYFUND_TASK_SNAPSHOT`，>128 KiB 触发 `E2BIG`（`Argument list too long`），`fetch_kline.days` 无上限即可触发 |
 | P2 | [P2-3](#p2-3) | `fin_data_openapi` 用 `time.monotonic()` + 初值 `0.0` 做 TTL：**主机重启后 1 小时内参数契约预检全部静默失效**（生产 systemd 开机自启正好命中） |
@@ -179,6 +179,13 @@
   ```
   MySQL 路径（`db.py:768`）执行的是同一条 DELETE。
 - **建议**：去重语句限定 `WHERE ref_id IS NOT NULL AND ref_id != ''`（与其后建的部分索引条件一致）；`admin_adjust` 写入 `ref_id = f"admin:{uuid4}"`；并把这类一次性数据修复移出 `init_db`，改成带台账的迁移（见 P2-10）。
+- **修复记录（本 PR，最小止血）**：
+  - `db.py` `_ensure_point_tx_unique`：去重的分组与 DELETE 都加 `WHERE ref_id IS NOT NULL AND ref_id != ''`，NULL/空 `ref_id` 的流水不再参与去重，任何情况下不会被删；DELETE 前先用一条走 `idx_user_point_transaction_ref` 索引的 `GROUP BY … HAVING COUNT(*) > 1 LIMIT 1` 探测，**确有历史重复才执行 DELETE**——索引就位后（现网即是）每次启动只剩一次只读查询，比原先无条件全表 DELETE 更轻。
+  - 未改 schema、未改任何接口与写入路径（`admin_adjust` 仍不写 `ref_id`，MySQL UNIQUE 允许多 NULL、SQLite 部分索引忽略空值，语义与之前一致）；`consume`/`grant` 的 `ref_id` 幂等防双扣不受影响。
+  - 回归测试 `tests/test_points_models_admin.py::test_10/test_11`：三笔调账连跑两次去重后流水与余额均不变（旧实现下该用例失败：3 → 1）；带 `ref_id` 的历史重复仍收敛到最早一条且不碰无 `ref_id` 行（SQLite 构造脏数据验证；MySQL 侧另用临时去掉 UNIQUE KEY 的手工 PoC 验证了 DELETE 语法与结果）。
+  - 验证：`tests.test_points_models_admin` / `test_db_mysql` / `test_points_aux_charge` / `test_user_profile` 在本机 MariaDB 与 SQLite 两种模式全部通过；MariaDB 非 reset 的 `init_db()`（生产启动路径）三笔 `admin_adjust` 完整保留。
+  - **已被删除的历史流水无法由代码恢复**：如需找回，只能从数据库备份或 binlog 中按 `type='admin_adjust'` 回放；余额本身未受影响，不需要修正 `user_point_account`。
+  - 后续（不在本次止血范围）：`admin_adjust` 补 `ref_id`、把一次性数据修复移出 `init_db`（P2-10）。
 
 ---
 
@@ -363,7 +370,7 @@
 
 ## 8. 建议处理顺序
 
-1. **P1-6**：一行 `WHERE ref_id IS NOT NULL AND ref_id != ''` 先止血——每次发版重启都在删账本，先停下来再谈其他。
+1. **P1-6**（已在本 PR 完成）：去重限定到带 `ref_id` 的流水并加"确有重复才 DELETE"的探测——每次发版重启都在删账本，先停下来再谈其他。
 2. **P1-3 + P1-5**：两个跨用户读取都是"服务端没把 `user_id` 钉死"：`apply_attachments` 剥掉用户正文标记 + 展开/编码限定到本人目录；`execute_script` 强制覆盖 `params["user_id"]`。
 3. **P1-1 + P1-2 + P2-14**：工作流节点复用 `validate_fin_data_path` 且默认 GET-only；通知 webhook 复用 `public_http_url_error`，复用前先把 `_ip_blocked` 改成 `not is_global`。中期给 myfund→fin-data 加 token、fin-data 关 localhost 免鉴权。
 4. **P2-12、P2-13**（前端，各几行）：删 `legacyToken` 分支；`q` 只预填不发送。这两条是纯粹的删代码。
