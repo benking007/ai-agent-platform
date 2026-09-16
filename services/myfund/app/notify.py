@@ -289,6 +289,56 @@ def _normalize_webhook_config(config: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _notify_private_targets_allowed() -> bool:
+    """内网部署（自建 SMTP 中继 / 内网 webhook 网关）显式放行；默认只允许公网目标。"""
+    return os.getenv("MYFUND_NOTIFY_ALLOW_PRIVATE_TARGETS", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def webhook_target_error(url: str) -> Optional[str]:
+    """通知 webhook 只能是指向公网主机的 http(s) URL；通过返回 None。
+
+    飞书/钉钉机器人地址都在公网；用户填的 URL 由服务器代为 POST，
+    不校验就是一条可打到 fin-data(127.0.0.1) / 云元数据的 SSRF。
+    """
+    raw = (url or "").strip()
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return "webhook 必须是 http(s) URL"
+    if parsed.username or parsed.password:
+        return "webhook 不能内嵌用户名口令"
+    if _notify_private_targets_allowed():
+        return None
+    if _host_is_private_target(parsed.hostname, parsed.port):
+        return "webhook 不能指向内网/本机地址"
+    return None
+
+
+def smtp_target_error(host: str, port: Optional[int] = None) -> Optional[str]:
+    """SMTP 主机同样只允许公网；内网中继请设 MYFUND_NOTIFY_ALLOW_PRIVATE_TARGETS=1。"""
+    name = (host or "").strip()
+    if not name:
+        return "缺少 smtpHost"
+    if _notify_private_targets_allowed():
+        return None
+    if _host_is_private_target(name, port):
+        return "smtpHost 不能指向内网/本机地址"
+    return None
+
+
+def _host_is_private_target(host: str, port: Optional[int]) -> bool:
+    """解析不了的主机不在这里拦（避免 DNS 抖动阻塞保存），交给真正发送时报错；
+    发送前会再校验一次，解析到内网即拒绝。"""
+    from .agent_tools_web import public_host_error
+
+    error = public_host_error(host, port)
+    return bool(error) and error != "无法解析主机"
+
+
 def _ilink_base_url() -> str:
     return (
         os.getenv("MYFUND_ILINK_BASE_URL")
@@ -460,6 +510,9 @@ class EmailAdapter:
             port = int(cfg.get("smtpPort") or (465 if use_ssl else 587))
         except (TypeError, ValueError):
             return SendResult(ok=False, error="smtpPort 非法")
+        target_error = smtp_target_error(host, port)
+        if target_error:
+            return SendResult(ok=False, error=target_error)
         auth_code = str(cfg.get("authCode") or "")
         msg = MIMEText(message.text(), "plain", "utf-8")
         msg["Subject"] = message.title or "麦复 通知"
@@ -611,6 +664,9 @@ class FeishuWebhookAdapter:
         webhook = _webhook_url(cfg)
         if not webhook:
             return SendResult(ok=False, error="缺少 webhook")
+        target_error = webhook_target_error(webhook)
+        if target_error:
+            return SendResult(ok=False, error=target_error)
         payload: Dict[str, Any] = {
             "msg_type": "text",
             "content": {"text": message.text() or message.title},
@@ -657,6 +713,9 @@ class DingtalkWebhookAdapter:
         webhook = _webhook_url(cfg)
         if not webhook:
             return SendResult(ok=False, error="缺少 webhook")
+        target_error = webhook_target_error(webhook)
+        if target_error:
+            return SendResult(ok=False, error=target_error)
         secret = str(cfg.get("secret") or "")
         url = webhook
         if secret:
@@ -1476,9 +1535,12 @@ def _validate_config(platform: str, config: Dict[str, Any]) -> None:
         port = config.get("smtpPort")
         if port is not None:
             try:
-                int(port)
+                port = int(port)
             except (TypeError, ValueError):
                 raise HTTPException(status_code=422, detail="smtpPort 非法") from None
+        smtp_error = smtp_target_error(str(config.get("smtpHost") or ""), port)
+        if smtp_error:
+            raise HTTPException(status_code=422, detail=smtp_error)
     elif platform == "feishu":
         app_id_probe, app_secret_probe = _feishu_credentials(config)
         if not _webhook_url(config) and not app_id_probe and not app_secret_probe:
@@ -1499,6 +1561,10 @@ def _validate_config(platform: str, config: Dict[str, Any]) -> None:
             raise HTTPException(
                 status_code=422, detail="feishu webhook 通道需要 webhook"
             )
+        else:
+            webhook_error = webhook_target_error(_webhook_url(config))
+            if webhook_error:
+                raise HTTPException(status_code=422, detail=webhook_error)
     elif platform == "dingtalk":
         mode = config.get("mode") or "webhook"
         if mode != "webhook":
@@ -1509,6 +1575,9 @@ def _validate_config(platform: str, config: Dict[str, Any]) -> None:
             raise HTTPException(
                 status_code=422, detail="dingtalk webhook 通道需要 webhook"
             )
+        webhook_error = webhook_target_error(_webhook_url(config))
+        if webhook_error:
+            raise HTTPException(status_code=422, detail=webhook_error)
     elif platform == "qq":
         app_id, secret = _qq_credentials(config)
         group = _qq_group_openid(config)

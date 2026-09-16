@@ -71,15 +71,56 @@ def _err_text(msg: str) -> str:
     return msg
 
 
+_NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
+
+
 def _ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    # IPv4-mapped / NAT64 地址按内嵌的 IPv4 判定，否则 ::ffff:100.64.0.1 会被当成公网。
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        return _ip_blocked(mapped)
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_PREFIX:
+        return _ip_blocked(ipaddress.IPv4Address(ip.packed[-4:]))
+    # not is_global 一条覆盖 private/loopback/link-local/reserved 以及
+    # 100.64.0.0/10（RFC 6598，阿里云元数据 100.100.100.200 在此段）。
     return bool(
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
         or ip.is_reserved
         or ip.is_unspecified
     )
+
+
+def public_host_error(host: str, port: int | None = None) -> str | None:
+    """主机名/IP 只允许解析到公网地址；通过返回 None。供通知 webhook/SMTP 复用。"""
+
+    name = (host or "").strip().strip("[]")
+    if not name:
+        return "缺少主机"
+    low = name.lower()
+    if low in {"localhost", "localhost.localdomain"} or low.endswith(".localhost"):
+        return "禁止访问内网地址"
+    ip_blocked = _agent_tools_compat_attr("_ip_blocked", _ip_blocked)
+    try:
+        ip = ipaddress.ip_address(name)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        return "禁止访问内网地址" if ip_blocked(ip) else None
+    try:
+        infos = socket.getaddrinfo(name, port or None)
+    except OSError:
+        return "无法解析主机"
+    for info in infos:
+        try:
+            if ip_blocked(ipaddress.ip_address(info[4][0])):
+                return "禁止访问内网地址"
+        except ValueError:
+            continue
+    return None
 
 
 def public_http_url_error(url: str) -> str | None:
