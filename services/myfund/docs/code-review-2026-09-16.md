@@ -2,7 +2,7 @@
 
 > 范围：`services/myfund`（FastAPI 后端）+ `apps/myfund-web`（React 前端）。
 > 基线：`main@a5b5a3d`。本轮**不重复** 09-01（`docs/code-review-2026-09-01.md`）与 09-08（`CODE_REVIEW_REPORT.md`）已列出的问题，
-> 重点放在两轮之后新增/大改的面（工作流数据接口节点、免登录分享、附件正文展开、Telegram/QQ/飞书通道、策略版本、支付回调），
+> 重点放在两轮之后新增/大改的面（工作流数据接口/脚本节点、免登录分享、附件正文展开、Telegram/QQ/飞书通道、策略版本、支付回调、积分账本与对话计费、前端登录态），
 > 并对上两轮 P0/P1 的修复做回归核对。
 
 ---
@@ -10,7 +10,7 @@
 ## 1. 结论（TL;DR）
 
 **整体基线仍然不错**：路径穿越、SQL 参数化、产物 CSP 沙箱、图表渲染契约、`web_fetch` SSRF 防护、脚本子进程最小环境等做得比多数同规模项目细。
-但本轮在"新增能力"上找到了 **4 个 P1**、**10 个 P2**，并确认上一轮有 **2 项修复没有真正落地**：
+但本轮在"新增能力"上找到了 **6 个 P1**、**16 个 P2**，并确认上一轮有 **2 项修复没有真正落地**：
 
 | 级别 | 编号 | 一句话 |
 |---|---|---|
@@ -18,6 +18,8 @@
 | **P1** | [P1-2](#p1-2) | 飞书/钉钉 webhook URL 与 SMTP host 由用户填写，**未做内网/回环校验**（`web_fetch` 已有的 `public_http_url_error` 没有复用），可 SSRF 到 fin-data / 元数据服务 |
 | **P1** | [P1-3](#p1-3) | 用户正文里手写的 `[图片附件：…]` / `[文件附件：…]` 仅校验"在上传根目录内"，**未限定到本人目录**：可让模型读取他人头像（路径可预测）、探测他人文件是否存在（09-01 P0-2 修复不完整，已 PoC 验证） |
 | **P1** | [P1-4](#p1-4) | `strategy_revision` 版本号 `SELECT MAX+1` 后 `INSERT`，并发下 MySQL 抛 `Duplicate entry`；仓库自带并发测试在 MariaDB 上稳定失败 |
+| **P1** | [P1-5](#p1-5) | 工作流 `data_script`/`watch` 节点的 `params` 原样传给模板脚本，`user_id` **不由服务端覆盖**：任一用户构造 `{"user_id": 受害者}` 再点 `/watch/test`，即可同步拿到他人自选股/自选基金全表（legacy 轨道有 `params["user_id"]=uid`，工作流轨道漏了） |
+| **P1** | [P1-6](#p1-6) | `init_db()` 每次启动执行 `DELETE FROM user_point_transaction …GROUP BY user_id,type,IFNULL(ref_id,'')`，而 `admin_adjust` 流水**从不写 `ref_id`** → 同一用户第二笔起的管理员调账流水在下次重启时被**静默删除**（余额不变，账本/审计不可逆丢失） |
 | P2 | [P2-1](#p2-1) | `expand_file_attachments` 在 `async def chat` 里同步解析 PDF/Word/Excel/antiword，**阻塞事件循环**；正文可重复同一标记约 100 次放大解析成本 |
 | P2 | [P2-2](#p2-2) | 任务链把整段 snapshot 塞进环境变量 `MYFUND_TASK_SNAPSHOT`，>128 KiB 触发 `E2BIG`（`Argument list too long`），`fetch_kline.days` 无上限即可触发 |
 | P2 | [P2-3](#p2-3) | `fin_data_openapi` 用 `time.monotonic()` + 初值 `0.0` 做 TTL：**主机重启后 1 小时内参数契约预检全部静默失效**（生产 systemd 开机自启正好命中） |
@@ -28,6 +30,12 @@
 | P2 | [P2-8](#p2-8) | `web_fetch` 无响应体大小上限，`resp.text` 全量读入后才截断 |
 | P2 | [P2-9](#p2-9) | 登录 IP 限流依赖 `request.client.host`；uvicorn 监听 127.0.0.1，是否拿到真实 IP 取决于反代是否传 `X-Forwarded-For`（仓库内无法确认）——若没有，则 8 次失败即**全站登录锁 5 分钟** |
 | P2 | [P2-10](#p2-10) | 迁移无台账：手工 SQL（执行记录写在注释里）+ 启动期 `ADD COLUMN` 双轨并行 |
+| P2 | [P2-11](#p2-11) | 对话扣点挂在**状态轮询端点**上：客户端拿到答案后不再轮询终态、或从会话历史读答案，就**不扣点**；`partial`（已耗 token 的降级结果）一律不计费 |
+| P2 | [P2-12](#p2-12) | 前端 `OAuthCallback.jsx` 仍接受 `?token=&username=&id=` 直接落登录态（后端早已只发一次性 `code`）→ **登录 CSRF / 会话固定**：诱导受害者点链接即以攻击者账号登录 |
+| P2 | [P2-13](#p2-13) | `/chat?q=…` 打开即自动发送：一条链接就能让已登录用户**替攻击者发出任意对话**（扣受害者点数、可携带附件标记 / `@auto` 命令） |
+| P2 | [P2-14](#p2-14) | `_ip_blocked` 漏掉 `100.64.0.0/10`（CGNAT / 阿里云元数据 `100.100.100.200`），`web_fetch` 可直达；P1-2 若照建议复用该函数会一并继承此缺口 |
+| P2 | [P2-15](#p2-15) | 聊天热路径每个请求都跑 `_ensure_chat_session_columns`：2 次 `information_schema` 判列 + 全表 `UPDATE chat_session … WHERE updated_at IS NULL` + 全表 `SELECT … WHERE session_uuid IS NULL` + 索引探测，且被调用两遍 |
+| P2 | [P2-16](#p2-16) | 构建期 `_dry_run_fetch` 用 `os.environ.copy()` 起子进程：DB 口令、`JWT_SECRET`、LLM key 全量下发，与 `run_script` 的白名单环境策略脱节（当前只跑固定模板，属纵深防御缺口） |
 
 回归核对（详见 §3）：09-01 的 P0-1/3/4/5 与 P1-1/7/8/9/16/22/23 均已落地；**P0-2 只修了一半、P1-31 只加了门禁没加加密**。
 
@@ -40,6 +48,7 @@
 - 通读上两轮报告，`git log --since=2026-09-08` 圈定变更热点后逐文件精读：`payment.py`、`points.py`、`auth.py`、`uploads.py`、`chat.py`（附件/门禁段）、`agent_runtime.py`（vision 编码段）、`share_routes.py`、`html_report.py`、`artifact_charts.py` + `static/artifact-charts.js`、`artifacts.py`、`scripts_runner.py`、`workflow_runner.py`、`notify.py`、`agent_tools*.py`、`db.py`、`db_engine.py`、`fin_data_openapi.py`、`strategy_platform.py`、`main.py`、`maintenance.py`；前端 `api/client.js`、`ChatStream.jsx`、`HtmlArtifactPreview.jsx`、`SkillsAdmin.jsx`、`lib/skillsAdmin.js`、`lib/highlight.js`、`Login.jsx`。
 - 对关键结论写了一次性 PoC（临时目录 + 直接调用函数，未起服务、未改仓库），见 §4 各条"复现"。
 - 用 AST 扫描 router 依赖注入，确认所有 `/api/**` 路由（除白名单）都挂了 `get_current_user` / 签名 QS。
+- 另按"脚本沙箱与工作流执行 / 通知渠道 / Agent 运行时 / 数据层 / 前端"五个切面做了并行专项复审；专项复审提出的每一条都回到源码逐行核实后才收录进 §4–§6，**未能独立核实的放在 §6.1 单列**，不计入 P1/P2 数量。
 
 ### 2.2 测试与静态检查
 
@@ -138,6 +147,39 @@
 - **影响**：同一自动化任务被两路同时保存（用户编辑 + 调度器同步 `automation_import`）时，一路 500；上层若没有重试，`strategy.current_revision_id` 与任务定义可能不一致。
 - **建议**：`INSERT ... SELECT COALESCE(MAX(version),0)+1 FROM strategy_revision WHERE strategy_id=?`（单语句原子）；或对 `strategy` 行先 `SELECT ... FOR UPDATE`（MySQL）/在 SQLite 用 `BEGIN IMMEDIATE`；再兜底捕获 `IntegrityError` 重试一次。
 
+<a id="p1-5"></a>
+### P1-5 工作流脚本节点 `params.user_id` 不由服务端覆盖 → 跨用户读自选股/基金
+
+- **位置**：
+  - `workflow_sentinels.py:50-93` `validate_node`：`data_script`/`watch` 的 `params` 只要求"是 JSON 对象"，键不受限。
+  - `workflow_sentinels.py:333-357` `execute_script`：`{"_workflow_params": data["params"], …}` 原样交给 `run_script`；`scripts_runner.py:829-837` 序列化为 `--params <json>`。
+  - `templates/task_scripts/_common.py:92-105, 108-125`：`--params` 里的 JSON 对象 `params.update(extra)` **覆盖**一切。
+  - `templates/task_scripts/fetch_multi.py:153-162`：无 `symbols` 时 `user_id = int(params.get("user_id"))` → `_watchlist_items(user_id)` 直查 `watchlist_item`；`fetch_watchlist_funds.py` 同模式（`list_user_funds(user_id)`）。
+  - 对照 legacy 轨道：`scripts_runner.py:1916-1917` `params["user_id"] = uid` 由服务端强制写入；工作流轨道没有等价代码。
+  - 出口：`workflow_sentinels.py:445-449, 474-479` 把脚本 `data` 整段 `json.dumps` 进 `materials` 并返回；`automation.py:1444-1456` `POST /api/automation/{task_id}/watch/test` **同步**调用 `evaluate_sentinels(bypass_watch_hours=True)` 并把返回值直接作为响应体（无租约、无限流）。
+  - `script_library()` 返回的 `internal`/`watchVisible`（`:220-221`）只是 UI 元数据，服务端不据此拒绝任何 `scriptKey`。
+- **影响**：任一登录用户保存一个 `data_script` 节点 `{"scriptKey": "fetch_multi", "params": {"user_id": 7}}`，请求一次 `/watch/test`，响应 `materials` 里就是用户 7 的全部自选（symbol/name/type/market/group_id，`fetch_multi.py:64-76` `_enrich` 会把这些字段合进每条行情）及其行情；`fetch_watchlist_funds`（元数据 `internal: true`，但服务端不拦）同理返回他人自选基金。正式调度运行时同样内容进入 LLM 报告与通知。用户 ID 自增，可枚举。本条为源码链路逐段确认（节点校验 → 参数透传 → 脚本读表 → 响应回传），未起 fin-data 做端到端复现。
+- **建议**：
+  - `execute_script` 服务端强制 `params = {**data["params"], "user_id": task.user_id}`（需要把 task 的 owner 传进 `evaluate_sentinels`），并在 `validate_node` 里拒绝 `params` 含 `user_id` 键。
+  - `resolve_library_script` 拒绝 `internal: true` / 非 `watchVisible` 的脚本被节点引用。
+  - `/watch/test` 复用 `try_acquire_task` 租约 + 每用户限流；脚本 `data` 进入响应前按 `outputs` 声明的字段裁剪，不要整段回传。
+
+<a id="p1-6"></a>
+### P1-6 每次启动删除无 `ref_id` 的积分流水 → `admin_adjust` 账本被静默清洗
+
+- **位置**：`db.py:1659-1679` `_ensure_point_tx_unique`：`DELETE FROM user_point_transaction WHERE id NOT IN (SELECT MIN(id) … GROUP BY user_id, type, IFNULL(ref_id, ''))`，随后（仅 SQLite）建部分唯一索引。调用点 `db.py:768`（MySQL，每次非 reset `init_db`）与 `:861`（SQLite），即**每次服务启动都执行**。
+- **问题**：文档字符串写的是"去重后建 UNIQUE，防双扣"，但去重键把 `NULL ref_id` 折叠成 `''`。`points.py:309-313` 的 `admin_adjust` 流水**不写 `ref_id`**（`consume`/`grant`/充值都有非空 `ref_id`，不受影响）。于是同一用户的第 2、3…笔管理员调账，在下一次重启时只剩 `MIN(id)` 那一笔。
+- **影响**：`user_point_account.balance` 已经改过，不会回滚，所以用户余额正确；但账本与余额对不上，`recharge_total`（`points.py:338-345` 按 `admin_adjust` 正向 delta 求和）少算，管理员补偿/扣罚的审计记录不可逆丢失。生产每次发版重启都在悄悄执行这条 DELETE。
+- **复现**（SQLite 临时库，直接调函数）：
+  ```
+  adjust_points(uid, +100) / (uid, -30) / (uid, +5)   # 三条 admin_adjust，ref_id 均为 NULL
+  before init_db: admin_adjust rows = 3 balance = 75
+  init_db()                                          # 非 reset 路径，等价于一次服务重启
+  after  init_db: admin_adjust rows = 1 balance = 75
+  ```
+  MySQL 路径（`db.py:768`）执行的是同一条 DELETE。
+- **建议**：去重语句限定 `WHERE ref_id IS NOT NULL AND ref_id != ''`（与其后建的部分索引条件一致）；`admin_adjust` 写入 `ref_id = f"admin:{uuid4}"`；并把这类一次性数据修复移出 `init_db`，改成带台账的迁移（见 P2-10）。
+
 ---
 
 ## 5. P2（建议近期处理）
@@ -213,6 +255,51 @@
 - **问题**：没有 `schema_migrations` 表，环境之间是否已执行只能靠人记；`init_db` 与手工 SQL 各管一部分列，哪些约束（如 `CHECK` 枚举、索引）只存在于其中一边无从机读校验。09-08 报告 CR-Q02 只提了 `db.py` 重复代码，没提台账。
 - **建议**：最小改动：加 `schema_migrations(name, applied_at)`，`init_db` 启动时列出**未应用**的 `migrations/*.sql` 打 WARNING（不自动执行也行）；新迁移一律写文件，不再往 `init_db` 里加 `ADD COLUMN`。
 
+<a id="p2-11"></a>
+### P2-11 对话扣点依赖客户端轮询到终态；`partial` 结果不计费
+
+- **位置**：`chat.py:2097-2327` `GET /api/chat/jobs/{job_id}`（`/api/chat/status` 同契约，`:2799`）：`first_done = status == "done" and session_status != "done" and job_id not in _charged_jobs and not terminal_partial`，满足才 `charge_llm_result(...)`（`:2307-2327`）。job 线程自身（`chat.py:977-1017` partial 收尾、`:1019-1035` 正常收尾）**不扣费**，只落盘 `usage`。
+- **问题**：
+  1. 计费动作放在只读的查询端点里，而且不是唯一的收尾路径。客户端发起对话后不轮询（关页签、脚本调用），`chat_session.status` 停在 `running`；等 job 心跳过期后再来一次查询，走的是 `finalize_orphan_chat_jobs`（`chat.py:2141-2159` → `chat_job_recovery.py:306-361`）：它从磁盘快照把答案 `finalize_chat_message` 进会话历史、把 `chat_session.status` 置 `done`，**全程没有 `charge_*`**（该文件无任何计费调用）；回到查询端点时 `session_status` 已是 `done`，`first_done=False`。结果：答案完整入库、用户可读，点数一分不扣。普通用户"关页签再回来"就会命中；脚本用户可以**稳定零成本使用模型**。
+  2. `payload["partial"] = True` 的降级结果（多次 attempt、超时后的摘要，真实消耗了 token）被显式排除在计费之外。
+  3. `_charged_jobs` 是进程内 set，多 worker 下靠 `session_status != "done"` 兜底——这里没有行锁，两个并发轮询可能都通过判断（`charge_llm_result` → `consume_points` 有 `ref_id` 幂等，所以不会双扣，但依赖的是下游幂等而非这里的判断）。
+- **建议**：把扣费移到 job 终态写入处（`_finalize` / 写 `status.json` 的地方，或 `chat_job_recovery` 的收尾），以 `job_id` 为 `ref_id` 幂等；`partial` 按实际 `usage` 计费；查询端点只读。
+
+<a id="p2-12"></a>
+### P2-12 前端 OAuth 回调仍接受 `?token=` 直接落登录态（登录 CSRF / 会话固定）
+
+- **位置**：`apps/myfund-web/src/pages/OAuthCallback.jsx:20-21, 45-52`：`legacyToken = params.get('token')` → `persistAuthSession({token, username: params.get('username'), id: Number(params.get('id')), …})` → `navigate('/')`。后端 `auth.py:1002-1026` 早已改为只在 302 里放一次性 `code`（09-01 P1-7 的修复），前端这段 legacy 分支没有同步删除。
+- **问题**：攻击者用自己的账号拿一个合法 JWT，构造 `https://<站点>/oauth/google/callback?token=<攻击者JWT>&username=<受害者昵称>&id=1`，诱导受害者点击。受害者浏览器无提示地进入**攻击者的账号**（页面右上角显示的是攻击者伪造的 `username`）。受害者随后上传的持仓截图、配置的模型 API key、聊天内容、绑定的通知渠道，全部落在攻击者可读的账号里。
+- **建议**：删掉 `legacyToken` 分支，只走 `code` 换 token；`persistAuthSession` 后用 `/api/auth/me` 的返回覆盖 `username/id`，不要信 URL 参数。
+
+<a id="p2-13"></a>
+### P2-13 `/chat?q=…` 打开即自动发送
+
+- **位置**：`apps/myfund-web/src/pages/Chat.jsx:10, 27`（`preset = searchParams.get('q')`）→ `hooks/useChatFlow.js:529-535`（`if (preset && !sentPreset.current) handleSend(preset)`），无任何用户确认。
+- **问题**：任何人给已登录用户发一个链接，对方点开就以自己的身份发出攻击者指定的消息：扣受害者点数；正文可带 `@auto …` 创建自动化任务（`chat_auto_command.py`）、带 [P1-3](#p1-3) 的附件标记、带指向外部的 `web_fetch` 请求（把受害者的服务器出口当代理）。GET 触发状态变更 + 计费，是典型的 CSRF 面。
+- **建议**：`q` 只预填输入框，不自动发送；如确需一键发送（分享"试试这个问题"场景），要求二次确认或加 same-origin 校验（`document.referrer` / 一次性 nonce）。
+
+<a id="p2-14"></a>
+### P2-14 `_ip_blocked` 漏掉 `100.64.0.0/10`
+
+- **位置**：`agent_tools_web.py:74-82`：`is_private or is_loopback or is_link_local or is_multicast or is_reserved or is_unspecified`。
+- **问题**：Python `ipaddress` 对 `100.64.0.0/10`（RFC 6598 共享地址）`is_private=False`、`is_global=False`（已验证 `100.64.0.1`、`100.100.100.200`）。阿里云 ECS 元数据服务就是 `http://100.100.100.200/latest/meta-data/`（含 RAM 角色临时凭据）；腾讯云是 `169.254.0.23`（已被 link-local 拦住）。若部署在阿里云或任何 CGNAT 内网，`web_fetch` 可直接读取。
+- **建议**：改为 `not ip.is_global`（一条即覆盖 private/loopback/link-local/reserved/shared/CGNAT/文档地址段），并保留现有 DNS 解析后再查的逻辑。P1-2 的修复若复用此函数，应先改这里。
+
+<a id="p2-15"></a>
+### P2-15 聊天热路径每请求做 schema 自检与全表扫描
+
+- **位置**：`chat.py:1306-1311` `_ensure_chat_session_columns` = `_migrate_chat_session_columns`（`db.py:138-151`：`PRAGMA table_info`/`information_schema` 判列 + `UPDATE chat_session SET updated_at=… WHERE updated_at IS NULL OR updated_at=''` + 内部再调一次 `ensure_chat_session_uuid_column`）+ 再显式调一次 `ensure_chat_session_uuid_column`（`db.py:1586-1620`：`table_columns` + `SELECT id FROM chat_session WHERE session_uuid IS NULL OR …` 全表 + `_has_unique_session_uuid` 索引探测）。调用点：`chat.py:1502, 1843, 2011, 2113, 2646, 2665`——包括每 1–2 s 一次的 job 状态轮询（`:2113`）。
+- **问题**：每个聊天请求约 6 条元数据/扫描语句，其中两条对 `chat_session` 做全表 `UPDATE`/`SELECT`（`updated_at`、`session_uuid` 都没有索引），MySQL 下 `UPDATE … WHERE col IS NULL` 会对扫过的行加锁，与正在写会话的事务互相等待。会话表增长到十万级后轮询端点会先慢下来。`init_db()` 启动时已经做过这两步（`db.py:223, 673, 797, 830`），运行期兜底属于重复。
+- **建议**：运行期只保留一个进程内 `once` 标志（首个请求检查一次，通过后不再执行），或干脆删掉运行期兜底；`ensure_chat_session_uuid_column` 的回填 `SELECT` 加 `LIMIT 1` 先探测再决定是否回填。
+
+<a id="p2-16"></a>
+### P2-16 构建期 `_dry_run_fetch` 子进程继承完整服务环境
+
+- **位置**：`build_planner.py:928-952`：`env = os.environ.copy()`，只追加 `PYTHONPATH` 与 `MYFUND_TASK_PARAMS/MYFUND_DATA_PLAN`，不经 `_script_base_env`/`_sanitize_script_env`，也不设 `MYFUND_DISABLE_DOTENV`。对照 `scripts_runner.py:855-862` 的运行期策略。
+- **问题**：子进程拿到 `MYFUND_DB_PASSWORD`、`JWT_SECRET`、`APP_SECRET`、LLM provider key、SMTP 口令等全部环境变量。当前 pipeline 只来自 `TYPE_SPECS` 固定模板（`build_planner.py:453, 483, 906-913`），`data/scripts` 库也由运维放置，因此**今天不可直接利用**；但这条路径与 `run_script` 的安全模型相互矛盾，未来任何一个模板脚本引入第三方依赖或被改成可配置，都会把全部密钥暴露给子进程。09-01 P0-3 的修复只覆盖了 `run_script`。
+- **建议**：抽一个 `spawn_task_script(argv, extra_env, timeout)` 统一入口，`_dry_run_fetch` 与 `run_script` 共用同一份环境白名单与 `start_new_session` + `killpg` 超时处理。
+
 ---
 
 ## 6. P3（择期）
@@ -229,6 +316,33 @@
 | P3-8 | `apps/myfund-web/src/lib/skillsAdmin.js:97-130` | `highlightByRules` 对每个未命中字符 `src.slice(j)` 再跑全部规则，O(n²)；大文件下每次按键重算，编辑器卡死（仅管理员页面） | 用带 `lastIndex` 的 sticky 正则（`/y`）或一次性 tokenizer |
 | P3-9 | 测试卫生 | ① 7 个 MySQL-only 测试用 `RuntimeError`/`assert` 而非 `skipTest`；② `app/tests/test_notify.py` 3 条断言已过期；③ `test_watch_messages_hours` 依赖 `st_mtime_ns` 变化，同秒写两次会 flake；④ 两次全量跑后 `/tmp` 留下 70+ 个 `myfund-*` 临时目录（`mkdtemp` 无 `addCleanup`） | 统一 `skipUnless(MYSQL)`；更新断言；缓存键加内容 hash；`TemporaryDirectory` + `addCleanup` |
 | P3-10 | 依赖 | `echarts 5.6.x`（前端 + 后端 vendored `static/vendor/echarts.min.js` 5.6.1）、`react-router 6.30` 均有 moderate 公告；当前用法均不触达漏洞面 | 下个前端迭代顺手升级；vendored 副本升级时同步更新 `chart_script_csp` 的 hash 会自动跟随（按内容计算） |
+| P3-11 | `config.py:263-278`、`scripts/migrate_sqlite_to_mysql.py:93-125` | 环境隔离门禁对 `127.*`/`localhost` 主机**完全放行**，而生产 MySQL 默认就在本机（`MYFUND_DB_HOST` 默认 `127.0.0.1`）：在生产主机上裸跑 `python -m unittest` / 任何脚本，默认库名 `myfund` 直接命中生产库；`_prod_like` 算出来没用上。迁移脚本对目标库逐表 `DELETE FROM`（`:125`）且 `--recreate` 会 `_mysql_drop_all`，没有二次确认 | 本机也要求非测试库名显式放行（`MYFUND_ALLOW_PROD_DB_NAME=1` 由 systemd 注入即可，不影响生产）；迁移脚本对非 `_test` 库名要求 `--yes-i-mean-<dbname>` |
+| P3-12 | `notify.py:2933-2990` | Telegram 连接向导轮询 `getUpdates` 并把**最新一条**私聊/群聊的 `chat.id` 写入渠道：绑定窗口内任何人向该 bot（`t.me/<username>` 可被搜到）发一句话就成为收件人；期间 `get_conn()` 一直持有连接做出网 HTTP（`:2935-2985`） | `/start <一次性 nonce>` 校验后再写 `chatId`；HTTP 调用移出 `with get_conn()` |
+| P3-13 | `notify.py:217-233, 2654-2684` | 飞书 OAuth `state = channel_id.hmac(channel_id)`，无 nonce/TTL/会话绑定，回调无 JWT：state 一旦出现在历史记录/日志中即可长期重放，把任意飞书账号绑到该渠道；也可反向诱导受害者把自己的 open_id 绑到攻击者渠道 | state 加随机 nonce + 过期时间，服务端一次性消费 |
+| P3-14 | `apps/myfund-web/package-lock.json` | 237 条 `resolved` 指向 `http://mirrors.tencentyun.com/...`（明文 HTTP、仅腾讯云内网可达）：其他环境 `npm ci` 直接失败或改写 lock；完整性目前只靠 `integrity` 字段 | `npm config set registry https://registry.npmjs.org && npm i --package-lock-only` 重生成 lock，镜像放 `.npmrc` 不进 lock |
+| P3-15 | `script_fields.py:29-32, 49-68`、`workflow_sentinels.py:438-439` | 脚本字段发现缓存按 `scriptKey` **全局**存 `sample[:200]`，`script_library()` 把它作为 `example` 返给所有用户；`fetch_multi` 自选模式下 A 用户的自选名称/行情片段会成为 B 用户看到的"示例" | 缓存改为按 `(user_id, scriptKey)`，或只存字段类型不存样例值 |
+| P3-16 | `apps/myfund-web/src/components/RechargeCheckoutModal.jsx:52-58` | 第三方收银台 `<iframe src={checkoutUrl}>` 无 `sandbox`/`allow` 限制（跨域本身隔离 DOM，主要是收银台方可发起顶层跳转/弹窗） | 加 `sandbox="allow-scripts allow-forms allow-same-origin allow-popups"`，按支付方要求最小化 |
+| P3-17 | `html_report.py:200-210` | `meta_bits` 每项已 `html.escape`，拼接后又整体 `html.escape` 一次 → 元信息里出现 `&amp;amp;`、`&amp;lt;` | 去掉外层 escape |
+
+### 6.1 专项复审提出、本轮未独立核实的项（供后续排查）
+
+以下来自五个切面的专项复审，位置信息已给到行级，但本轮没有时间逐条复现，**不计入上文 P1/P2 统计**：
+
+| 切面 | 位置 | 描述 |
+|---|---|---|
+| 工作流 | `workflow_runner.py:1599, 1670-1684` vs `agent_runtime.py:1536-1583`、`automation_runner.py:643-646` | render 阶段 `timeout_sec = deadline - now`（`deadline = now + 800`），声明的 300 s 收尾窗口被外层墙钟抹掉：主墙钟到期瞬间抛 `_AutomationAgentTimeout`，收尾轮永远跑不完，run 记 failed、无产物、token 已耗且不扣费。现有测试只断言配置透传（`test_workflow_runner.py:523, 1065`），未覆盖时序 |
+| 调度 | `scheduler.py:42-62` | 熔断器全进程单计数、冷却到期不重置：一个用户持续失败的任务可让本进程所有用户的到期任务被长期跳过 |
+| 调度 | `scripts_runner.py:1221, 1309` vs `:2458-2462` | 脚本/评审失败后的 LLM 修复阶段 `_agent_stage_context(run_root, task_id)` 未传 `cancel_event`，用户终止后该阶段继续消耗 token 与墙钟 |
+| 调度 | `automation_runner.py:1228-1253`、`main.py:187-196` | 租约续期/释放不校验持有者；启动时清空全部 `running` 与租约（单实例可接受，代码已注明；多实例会互相清锁） |
+| 调度 | `automation_runner.py:486-499, 667-673` | 超时后 daemon worker 仅 `join(grace)` 即撤 fence，factor/data_api 阶段的 httpx 协程继续跑到自然结束 |
+| 计费 | `automation.py:1999`、`workflow_notifications.py:63-90`、`workflow_runner.py:1703-1714` | `fix_task_script` 调 LLM 无 `user_id`；工作流通知摘要不计费；工作流仅成功后 `charge_automation_run`，failed/取消不扣 |
+| 通知 | `notify.py` 飞书/微信共享凭据模式 | 收件人 `open_id`/`recipient` 由用户渠道 `config` 提供而凭据是平台共享的：用户可借平台官方 bot 向任意 open_id 投递消息（垃圾/钓鱼面） |
+| Agent | `agent_tools_ifund_mcp.py` | MCP RPC 锁覆盖整个往返（含网络等待），同一 owner 的工具调用被完全串行化 |
+| Agent | `agent_runtime.py` system prompt 组装 | 用户可编辑的 persona 排在系统约束**之前**，削弱"先约束后角色"的注入防线 |
+| Agent | `models.py` `GET /api/models` | 向普通用户返回 `base_url` 与 `api_key_masked`（掩码），暴露上游供应商与 key 形态 |
+| 数据层 | `db.py` vs `migrations/20260910_harness_badcase_scope.sql` | `screen_badcase.record_source` 列只在手工 SQL 中出现，`init_db` 的 SQLite/MySQL DDL 未同步（P2-10 的具体实例） |
+| 前端 | `index.html` / vite 配置 | 无 CSP 响应头/`<meta http-equiv>`；仓库无 ESLint 配置（`npm run lint` 缺失），`dangerouslySetInnerHTML` 只能靠人工审 |
+| 前端 | `share_routes.py:112` 公共产物页 CSP | `sandbox; default-src 'none'` 未含 `frame-ancestors 'none'`（或 `X-Frame-Options`），分享页可被第三方站点 iframe 嵌入做点击劫持 |
 
 ---
 
@@ -241,18 +355,23 @@
 - **fin-data 参数契约预检**（`agent_tools.py:2716-2731`、`fin_data_param_contract.py`）：把上游 OpenAPI 当作运行期契约，是正确方向——只是 P1-1 的工作流节点和 P2-3 的缓存初值让它没完全生效。
 - **双引擎适配层**（`db_engine.py`）：会话 `time_zone='+00:00'`、`PIPES_AS_CONCAT`、字面量 `%` 转义、异常类型映射到 `sqlite3.*Error` 子类，细节到位。
 - **支付回调**（`payment.py`）：先 UPSERT 拿行锁再判重、`credited/duplicate` 幂等、`ex` 数字优先按 ID 解析、金额用 `Decimal` + PHP `intval` 语义对齐。
-- **文件签名 QS**：Bearer 优先、签名绑定用途、不再接受 `?token=` 长期 JWT（`auth.py:280-316`）。
+- **文件签名 QS**：Bearer 优先、签名绑定用途、不再接受 `?token=` 长期 JWT（`auth.py:280-316`）——前端遗留分支见 P2-12，后端这侧是干净的。
+- **工作流哨兵**：`resolve_library_script` 双根 `is_relative_to` 防穿越（`workflow_sentinels.py:176-190`），`gate/watch` 比较走 operator 表而不是 `eval`（`:24-31, 288`），节点配置白名单字段禁止内联代码（`:56-82`）；只差 P1-5 那一处 `user_id` 钉死。
+- **任务租约**：`_try_db_lease` 原子 `UPDATE … WHERE lease<=now` + `rowcount`，DB 不可用时拒绝无锁执行（`automation_runner.py:1210-1225`）；`release_task` 持锁下先释放 DB 租约防误清。
 
 ---
 
 ## 8. 建议处理顺序
 
-1. **P1-3**（半天）：`apply_attachments` 剥掉用户正文标记 + 展开/编码限定到本人目录。这是上一轮 P0 的收尾。
-2. **P1-1 + P1-2**（半天）：工作流节点复用 `validate_fin_data_path` 且默认 GET-only；通知 webhook 复用 `public_http_url_error`。中期给 myfund→fin-data 加 token、fin-data 关 localhost 免鉴权。
-3. **P2-3、P2-4、P2-5**（各 10 分钟级）：三处一行改动，分别恢复参数预检、修分享页 500、避免维护期锁死。
-4. **P1-4、P2-2**（1 小时）：版本号单语句原子分配；snapshot 不走环境变量。
-5. **P2-1、P2-8**（1 小时）：附件解析放线程 + 去重限次；`web_fetch` 流式限长。
-6. **P2-6、P2-7、P2-9、P2-10**：需要少量设计决定（加密格式、fail-closed 策略、反代核对、迁移台账），建议排进下个迭代。
+1. **P1-6**：一行 `WHERE ref_id IS NOT NULL AND ref_id != ''` 先止血——每次发版重启都在删账本，先停下来再谈其他。
+2. **P1-3 + P1-5**：两个跨用户读取都是"服务端没把 `user_id` 钉死"：`apply_attachments` 剥掉用户正文标记 + 展开/编码限定到本人目录；`execute_script` 强制覆盖 `params["user_id"]`。
+3. **P1-1 + P1-2 + P2-14**：工作流节点复用 `validate_fin_data_path` 且默认 GET-only；通知 webhook 复用 `public_http_url_error`，复用前先把 `_ip_blocked` 改成 `not is_global`。中期给 myfund→fin-data 加 token、fin-data 关 localhost 免鉴权。
+4. **P2-12、P2-13**（前端，各几行）：删 `legacyToken` 分支；`q` 只预填不发送。这两条是纯粹的删代码。
+5. **P2-3、P2-4、P2-5**（各 10 分钟级）：三处一行改动，分别恢复参数预检、修分享页 500、避免维护期锁死。
+6. **P2-11**：扣费移到 job 终态写入处并覆盖 partial / 孤儿恢复两条路径，这是收入侧最直接的漏洞。
+7. **P1-4、P2-2、P2-15**：版本号单语句原子分配；snapshot 不走环境变量；聊天热路径去掉每请求 schema 自检。
+8. **P2-1、P2-8、P2-16**：附件解析放线程 + 去重限次；`web_fetch` 流式限长；`_dry_run_fetch` 与 `run_script` 共用子进程入口。
+9. **P2-6、P2-7、P2-9、P2-10**：需要少量设计决定（加密格式、fail-closed 策略、反代核对、迁移台账），建议排进下个迭代；§6.1 的待复核项可在做 P2-10/工作流超时改造时顺带确认。
 
 ---
 
@@ -269,6 +388,16 @@ subprocess.run([sys.executable, "-c", "pass"], env=env)   # OSError: [Errno 7] A
 # re.sub 字符串 repl 解释反斜杠（P2-4）
 re.compile(r"<title>.*?</title>").sub(f"<title>{html.escape(r'C:\Users')}</title>", doc)
 # re.error: bad escape \U at position 9
+
+# 启动期 DELETE 清洗 admin_adjust 流水（P1-6，SQLite 临时库）
+adjust_points(uid, 100, "A"); adjust_points(uid, -30, "B"); adjust_points(uid, 5, "C")
+count_admin_adjust(uid)   # 3
+init_db()                 # 非 reset
+count_admin_adjust(uid)   # 1   （balance 仍为 75）
+
+# 共享地址段不在黑名单内（P2-14）
+ipaddress.ip_address("100.100.100.200").is_private   # False
+ipaddress.ip_address("100.100.100.200").is_global    # False  -> 应改用 not is_global
 ```
 
 ## 附录 B：本轮未发现问题、可以不再复查的点
