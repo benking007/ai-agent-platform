@@ -12,6 +12,7 @@ import base64
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -96,10 +97,15 @@ _oauth_code_lock = threading.Lock()
 _oauth_code_store: dict[str, dict] = {}  # one-time code -> {token, username, id, balance, expire}
 
 _login_fail_lock = threading.Lock()
-_login_failures: dict[str, dict] = {}  # email -> {count, locked_until}
+# key: email 或 "ip:<addr>" -> {count, locked_until, updated_at, accounts}
+_login_failures: dict[str, dict] = {}
 _LOGIN_FAIL_LIMIT = 8
 _LOGIN_LOCK_SECONDS = 300
 _LOGIN_FAILURE_WINDOW_SECONDS = 300
+# IP 维度只在"同一 IP 打多个账号"时才锁：单账号重试已由邮箱维度覆盖，
+# 共享出口（公司 NAT）里一个人输错密码不该连坐整个出口。
+_LOGIN_IP_LOCK_MIN_ACCOUNTS = 3
+_login_loopback_warned = False
 _AUTH_EPHEMERAL_STORE_MAX_ITEMS = 10_000
 _FILE_SIG_TTL = 300
 
@@ -133,14 +139,23 @@ def verify_password(password: str, stored: str) -> bool:
 # JWT
 # ---------------------------------------------------------------------------
 
+def _token_version_unavailable(exc: Exception) -> HTTPException:
+    # 数据库抖动时 fail-closed：宁可让登录/改密报 503，也不能把版本当 0 或静默
+    # 跳过吊销——否则改密后旧 token 会在故障窗口内继续有效。
+    logger.warning("token_version 读写失败，按不可用处理: %s", exc)
+    return HTTPException(status_code=503, detail="服务暂时不可用，请稍后重试")
+
+
 def _read_token_version(user_id: int, conn=None) -> int:
     def _run(c):
         try:
             row = c.execute(
                 "SELECT token_version FROM user WHERE id = ?", (int(user_id),)
             ).fetchone()
-        except Exception:
-            return 0
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _token_version_unavailable(exc) from exc
         if row is None:
             return 0
         try:
@@ -155,6 +170,8 @@ def _read_token_version(user_id: int, conn=None) -> int:
 
 
 def _bump_token_version(user_id: int, conn=None) -> None:
+    """改密/吊销时递增版本；失败必须抛出，让外层事务连同密码更新一起回滚。"""
+
     def _run(c):
         try:
             c.execute(
@@ -162,8 +179,10 @@ def _bump_token_version(user_id: int, conn=None) -> None:
                 "WHERE id = ?",
                 (int(user_id),),
             )
-        except Exception:
-            return
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _token_version_unavailable(exc) from exc
 
     if conn is not None:
         _run(conn)
@@ -679,7 +698,8 @@ def _login_is_locked(email: str) -> bool:
         return False
 
 
-def _login_record_failure(email: str) -> None:
+def _login_record_failure(email: str, account: str | None = None) -> None:
+    """记一次失败。``account`` 仅 IP 维度传入：记录该 IP 打过的账号集合。"""
     key = _login_lock_key(email)
     now = time.time()
     with _login_fail_lock:
@@ -698,9 +718,42 @@ def _login_record_failure(email: str) -> None:
             entry = {"count": 0, "locked_until": 0.0}
         entry["count"] = int(entry.get("count") or 0) + 1
         entry["updated_at"] = now
-        if entry["count"] >= _LOGIN_FAIL_LIMIT:
+        if account is not None:
+            accounts = entry.setdefault("accounts", set())
+            if len(accounts) < _LOGIN_IP_LOCK_MIN_ACCOUNTS:
+                accounts.add(_login_lock_key(account))
+        spread = len(entry.get("accounts") or ())
+        if entry["count"] >= _LOGIN_FAIL_LIMIT and (
+            account is None or spread >= _LOGIN_IP_LOCK_MIN_ACCOUNTS
+        ):
             entry["locked_until"] = now + _LOGIN_LOCK_SECONDS
         _login_failures[key] = entry
+
+
+def _login_client_ip(request: Request) -> str | None:
+    """参与 IP 维度限流的客户端地址；反代未透传真实 IP 时返回 None。
+
+    uvicorn 只在反代设置了 X-Forwarded-For 时才能拿到真实地址；否则所有请求的
+    client.host 都是 127.0.0.1，此时按 IP 锁等于一把锁锁全站，只能跳过。
+    """
+    global _login_loopback_warned
+    host = ((request.client.host if request.client else "") or "").strip()
+    if not host or host == "unknown":
+        return None
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if addr.is_loopback or addr.is_unspecified:
+        if not _login_loopback_warned:
+            _login_loopback_warned = True
+            logger.warning(
+                "登录请求 client.host=%s 为回环地址：反代未透传 X-Forwarded-For，"
+                "已跳过 IP 维度登录限流（邮箱维度仍生效）",
+                host,
+            )
+        return None
+    return host
 
 
 def _login_clear_failures(email: str) -> None:
@@ -716,8 +769,9 @@ def login(body: LoginIn, request: Request):
         raise HTTPException(status_code=400, detail="请输入邮箱")
     if "@" not in email:
         raise HTTPException(status_code=400, detail="仅支持邮箱登录")
-    client_ip = (request.client.host if request.client else "") or "unknown"
-    if _login_is_locked(email) or _login_is_locked(f"ip:{client_ip}"):
+    client_ip = _login_client_ip(request)
+    ip_key = f"ip:{client_ip}" if client_ip else None
+    if _login_is_locked(email) or (ip_key and _login_is_locked(ip_key)):
         raise HTTPException(status_code=429, detail="登录失败次数过多，请稍后再试")
     # 生产强制图形码；ALLOW_DEV_SECRET 下仍可选（兼容单测）。
     if not config.ALLOW_DEV_SECRET or body.captcha_id or body.captcha_text:
@@ -727,12 +781,14 @@ def login(body: LoginIn, request: Request):
         row = _lookup_by_email(conn, email)
     if row is None or not verify_password(body.password, row["password_hash"]):
         _login_record_failure(email)
-        _login_record_failure(f"ip:{client_ip}")
+        if ip_key:
+            _login_record_failure(ip_key, account=email)
         raise HTTPException(status_code=401, detail="邮箱或密码错误")
     if not bool(row["enabled"]):
         raise HTTPException(status_code=403, detail="账号已禁用")
     _login_clear_failures(email)
-    _login_clear_failures(f"ip:{client_ip}")
+    if ip_key:
+        _login_clear_failures(ip_key)
     token = create_token(row["id"], row["username"])
     return {
         "id": row["id"],
