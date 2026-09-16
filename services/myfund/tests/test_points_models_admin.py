@@ -610,6 +610,101 @@ class PointsModelsAdminApiTests(unittest.TestCase):
             {"input_tokens": 120, "output_tokens": 8, "cached_input_tokens": 90},
         )
 
+    def _ledger(self, user_id: int) -> tuple[list[tuple], int]:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT type, delta, ref_id FROM user_point_transaction "
+                "WHERE user_id = ? ORDER BY id",
+                (user_id,),
+            ).fetchall()
+            balance = conn.execute(
+                "SELECT balance FROM user_point_account WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()["balance"]
+        return [(r["type"], r["delta"], r["ref_id"]) for r in rows], int(balance)
+
+    def test_10_startup_dedup_keeps_admin_adjust_rows_without_ref_id(self):
+        """启动期按 (user_id, type, ref_id) 去重，不能删无 ref_id 的调账流水。"""
+        from app.db import _ensure_point_tx_unique
+        from app.points import adjust_points
+
+        target = self.client.post(
+            "/api/auth/register",
+            json={"username": "ledger_keep_user", "password": "pass1234"},
+        )
+        self.assert_status(target, 201)
+        target_id = target.json()["id"]
+        adjust_points(target_id, 100, "补偿 A")
+        adjust_points(target_id, -30, "扣罚 B")
+        adjust_points(target_id, 5, "补偿 C")
+
+        before_rows, before_balance = self._ledger(target_id)
+        self.assertEqual(
+            [row[:2] for row in before_rows],
+            [
+                ("grant", 10000),
+                ("admin_adjust", 100),
+                ("admin_adjust", -30),
+                ("admin_adjust", 5),
+            ],
+        )
+        self.assertTrue(all(row[2] is None for row in before_rows[1:]))
+        self.assertEqual(before_balance, 10075)
+
+        # 两次调用 == 两次服务重启；流水与余额都不能变。
+        for _ in range(2):
+            with get_conn() as conn:
+                _ensure_point_tx_unique(conn)
+        self.assertEqual(self._ledger(target_id), (before_rows, before_balance))
+
+    def test_11_startup_dedup_still_collapses_duplicate_ref_ids(self):
+        """去重仍对带 ref_id 的历史重复生效，且只保留最早一条。"""
+        from app.db import _ensure_point_tx_unique, is_mysql
+
+        if is_mysql():
+            self.skipTest("MySQL 的 UNIQUE KEY 在 DDL 内，构造不出重复 ref_id")
+        target = self.client.post(
+            "/api/auth/register",
+            json={"username": "ledger_dedup_user", "password": "pass1234"},
+        )
+        self.assert_status(target, 201)
+        target_id = target.json()["id"]
+        with get_conn() as conn:
+            conn.execute("DROP INDEX IF EXISTS idx_user_point_tx_unique")
+            for delta in (-7, -7, -9):
+                conn.execute(
+                    "INSERT INTO user_point_transaction "
+                    "(user_id, delta, type, points, ref_id) "
+                    "VALUES (?, ?, 'consume', ?, 'legacy-dup')",
+                    (target_id, delta, -delta),
+                )
+            for delta in (3, 4):
+                conn.execute(
+                    "INSERT INTO user_point_transaction (user_id, delta, type, note) "
+                    "VALUES (?, ?, 'admin_adjust', '无 ref_id')",
+                    (target_id, delta),
+                )
+        with get_conn() as conn:
+            _ensure_point_tx_unique(conn)
+        rows, _balance = self._ledger(target_id)
+        self.assertEqual(
+            rows,
+            [
+                ("grant", 10000, f"signup:{target_id}"),
+                ("consume", -7, "legacy-dup"),
+                ("admin_adjust", 3, None),
+                ("admin_adjust", 4, None),
+            ],
+        )
+        with get_conn() as conn:
+            indexes = {
+                row["name"]
+                for row in conn.execute(
+                    "PRAGMA index_list(user_point_transaction)"
+                ).fetchall()
+            }
+        self.assertIn("idx_user_point_tx_unique", indexes)
+
 
 if __name__ == "__main__":
     unittest.main()

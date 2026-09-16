@@ -1659,17 +1659,28 @@ def _migrate_fund_estimate_columns(conn: sqlite3.Connection) -> None:
 def _ensure_point_tx_unique(conn: sqlite3.Connection) -> None:
     """去重后为 (user_id, type, ref_id) 建 UNIQUE，防双扣。
 
+    只有带 ref_id 的流水参与去重与唯一约束；ref_id 为 NULL/空串的流水
+    （admin_adjust 从不写 ref_id）彼此不是重复，任何时候都不能删。
     SQLite 用部分索引（忽略空 ref_id）；MySQL UNIQUE 允许多 NULL，
     空串仍受约束——应用层 ref_id 为空时写 NULL。
+    去重 DELETE 只在确有重复时执行：索引就位后每次启动只剩一次索引查询。
     """
-    conn.execute(
-        "DELETE FROM user_point_transaction WHERE id NOT IN ("
-        "  SELECT id FROM ("
-        "    SELECT MIN(id) AS id FROM user_point_transaction "
-        "    GROUP BY user_id, type, IFNULL(ref_id, '')"
-        "  ) _ptx"
-        ")"
-    )
+    duplicated = conn.execute(
+        "SELECT 1 FROM user_point_transaction "
+        "WHERE ref_id IS NOT NULL AND ref_id != '' "
+        "GROUP BY user_id, type, ref_id HAVING COUNT(*) > 1 LIMIT 1"
+    ).fetchone()
+    if duplicated is not None:
+        conn.execute(
+            "DELETE FROM user_point_transaction "
+            "WHERE ref_id IS NOT NULL AND ref_id != '' AND id NOT IN ("
+            "  SELECT id FROM ("
+            "    SELECT MIN(id) AS id FROM user_point_transaction "
+            "    WHERE ref_id IS NOT NULL AND ref_id != '' "
+            "    GROUP BY user_id, type, ref_id"
+            "  ) _ptx"
+            ")"
+        )
     if is_mysql():
         return
     conn.execute(
