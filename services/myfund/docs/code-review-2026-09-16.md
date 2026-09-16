@@ -1,0 +1,280 @@
+# myfund 代码审查报告（第三轮，2026-09-16）
+
+> 范围：`services/myfund`（FastAPI 后端）+ `apps/myfund-web`（React 前端）。
+> 基线：`main@a5b5a3d`。本轮**不重复** 09-01（`docs/code-review-2026-09-01.md`）与 09-08（`CODE_REVIEW_REPORT.md`）已列出的问题，
+> 重点放在两轮之后新增/大改的面（工作流数据接口节点、免登录分享、附件正文展开、Telegram/QQ/飞书通道、策略版本、支付回调），
+> 并对上两轮 P0/P1 的修复做回归核对。
+
+---
+
+## 1. 结论（TL;DR）
+
+**整体基线仍然不错**：路径穿越、SQL 参数化、产物 CSP 沙箱、图表渲染契约、`web_fetch` SSRF 防护、脚本子进程最小环境等做得比多数同规模项目细。
+但本轮在"新增能力"上找到了 **4 个 P1**、**10 个 P2**，并确认上一轮有 **2 项修复没有真正落地**：
+
+| 级别 | 编号 | 一句话 |
+|---|---|---|
+| **P1** | [P1-1](#p1-1) | 工作流 `data_api` 节点 = 登录用户对 fin-data 的**任意路径 GET/POST 代理**；fin-data 对 127.0.0.1 免鉴权，可触发其 cron 任务运行、纸面交易导入等写操作 |
+| **P1** | [P1-2](#p1-2) | 飞书/钉钉 webhook URL 与 SMTP host 由用户填写，**未做内网/回环校验**（`web_fetch` 已有的 `public_http_url_error` 没有复用），可 SSRF 到 fin-data / 元数据服务 |
+| **P1** | [P1-3](#p1-3) | 用户正文里手写的 `[图片附件：…]` / `[文件附件：…]` 仅校验"在上传根目录内"，**未限定到本人目录**：可让模型读取他人头像（路径可预测）、探测他人文件是否存在（09-01 P0-2 修复不完整，已 PoC 验证） |
+| **P1** | [P1-4](#p1-4) | `strategy_revision` 版本号 `SELECT MAX+1` 后 `INSERT`，并发下 MySQL 抛 `Duplicate entry`；仓库自带并发测试在 MariaDB 上稳定失败 |
+| P2 | [P2-1](#p2-1) | `expand_file_attachments` 在 `async def chat` 里同步解析 PDF/Word/Excel/antiword，**阻塞事件循环**；正文可重复同一标记约 100 次放大解析成本 |
+| P2 | [P2-2](#p2-2) | 任务链把整段 snapshot 塞进环境变量 `MYFUND_TASK_SNAPSHOT`，>128 KiB 触发 `E2BIG`（`Argument list too long`），`fetch_kline.days` 无上限即可触发 |
+| P2 | [P2-3](#p2-3) | `fin_data_openapi` 用 `time.monotonic()` + 初值 `0.0` 做 TTL：**主机重启后 1 小时内参数契约预检全部静默失效**（生产 systemd 开机自启正好命中） |
+| P2 | [P2-4](#p2-4) | 免登录分享页 SSR 用 `re.sub(repl=字符串)` 注入标题，首条消息含反斜杠即 `re.error` → 500 |
+| P2 | [P2-5](#p2-5) | 维护模式放行名单缺 `/api/auth/captcha`，而生产登录强制图形码 → **维护期间无人能登录**（含管理员） |
+| P2 | [P2-6](#p2-6) | `MYFUND_KEY_ENC_KEY` 只是启动门禁，`model.api_key` 与通知通道密钥仍明文落库（09-01 P1-31 未真正落地） |
+| P2 | [P2-7](#p2-7) | `_read_token_version` 任何异常都返回 0 → 数据库抖动时 token 吊销校验被静默关闭 |
+| P2 | [P2-8](#p2-8) | `web_fetch` 无响应体大小上限，`resp.text` 全量读入后才截断 |
+| P2 | [P2-9](#p2-9) | 登录 IP 限流依赖 `request.client.host`；uvicorn 监听 127.0.0.1，是否拿到真实 IP 取决于反代是否传 `X-Forwarded-For`（仓库内无法确认）——若没有，则 8 次失败即**全站登录锁 5 分钟** |
+| P2 | [P2-10](#p2-10) | 迁移无台账：手工 SQL（执行记录写在注释里）+ 启动期 `ADD COLUMN` 双轨并行 |
+
+回归核对（详见 §3）：09-01 的 P0-1/3/4/5 与 P1-1/7/8/9/16/22/23 均已落地；**P0-2 只修了一半、P1-31 只加了门禁没加加密**。
+
+---
+
+## 2. 审查方法与客观信号
+
+### 2.1 方法
+
+- 通读上两轮报告，`git log --since=2026-09-08` 圈定变更热点后逐文件精读：`payment.py`、`points.py`、`auth.py`、`uploads.py`、`chat.py`（附件/门禁段）、`agent_runtime.py`（vision 编码段）、`share_routes.py`、`html_report.py`、`artifact_charts.py` + `static/artifact-charts.js`、`artifacts.py`、`scripts_runner.py`、`workflow_runner.py`、`notify.py`、`agent_tools*.py`、`db.py`、`db_engine.py`、`fin_data_openapi.py`、`strategy_platform.py`、`main.py`、`maintenance.py`；前端 `api/client.js`、`ChatStream.jsx`、`HtmlArtifactPreview.jsx`、`SkillsAdmin.jsx`、`lib/skillsAdmin.js`、`lib/highlight.js`、`Login.jsx`。
+- 对关键结论写了一次性 PoC（临时目录 + 直接调用函数，未起服务、未改仓库），见 §4 各条"复现"。
+- 用 AST 扫描 router 依赖注入，确认所有 `/api/**` 路由（除白名单）都挂了 `get_current_user` / 签名 QS。
+
+### 2.2 测试与静态检查
+
+| 项目 | 结果 | 备注 |
+|---|---|---|
+| 后端（本机 MariaDB `myfund_test_local`，`run_tests.sh`） | 模块级 **160 OK / 4 FAIL** | 4 个失败模块均为真实问题或测试陈旧：`tests.test_automation_versions`（→ P1-4）、`tests.test_fin_data_param_contract`（→ P2-3）、`app.tests.test_notify`（3 条断言未随 Telegram/QQ 特性更新）、`app.tests.test_watch_messages_hours`（`lru_cache` 以 `st_mtime_ns` 为键，同秒两次写入命中旧缓存，测试 flake） |
+| 后端（SQLite 模式） | 模块级 153 OK / 11 FAIL | 多出的 7 个失败是 MySQL-only 测试用 `RuntimeError`/`assert` 而不是 `skipTest` 退出 |
+| 前端 `npm test` | **756 / 756 通过** | |
+| `ruff check app`（无仓库配置，默认规则 + `S,B,BLE,DTZ`） | 1489 条（975 可自动修复） | 大头是 `UP045/UP006` 注解风格、`F401` 未用 import ×162、`RUF100` 无效 noqa ×168；`S608` 66 处 f-string SQL 抽查均为常量表/列名拼接，未见用户输入进 SQL 文本 |
+| `npm audit --omit=dev` | 3 moderate | `echarts <6.1.0`（GHSA-fgmj-fm8m-jvvx，仅 `lines` 系列 HTML tooltip；本项目只用 line/bar/pie/candlestick 且 `renderMode: "richText"`，**不受影响**）、`react-router 6.30`（`<Link>`/`navigate` 反斜杠 open redirect；`Login.jsx` 的 `from` 来自 `location.state` 而非 URL，**不受影响**） |
+
+---
+
+## 3. 上两轮 P0/P1 修复回归核对
+
+| 上轮编号 | 结论 | 依据 |
+|---|---|---|
+| P0-1 邮箱验证码不比对 | ✅ 已修 | `auth.py:398-419` `compare_digest` + 长度比对 |
+| **P0-2 vision 读任意本地图片** | ⚠️ **修了一半** | `agent_runtime.py:979-987` 只要求路径在 `UPLOAD_DIR` 下，未限定到 `uploads/{当前用户}/`。09-01 报告原文明确写了"他人目录"，但修复没覆盖 → 本轮 [P1-3](#p1-3) |
+| P0-3 `PYTHONPATH`/`LD_PRELOAD` 注入 | ✅ 已修 | `scripts_runner.py:175-187` 黑名单 + `:860` 最后强制 `PYTHONPATH`；`env` 现在由 runner 构造（`:2249-2258`），不再来自 `task.json` |
+| P0-4 LLM 直接写回 `.py` | ✅ 已修 | `fix_task_script`（`scripts_runner.py:1547-1640`）只改 `task.json` 的 `params`/`pipeline`，脚本只能从模板拷贝。遗留：`validate_fixed_script` 变成死代码（见 P3） |
+| P0-5 任务锁仅进程内 | ✅ 已修 | `automation_runner.py:1211-1239` `exec_lease_until` 条件 UPDATE 抢租约 |
+| P1-1 `ALLOW_LEGACY_REGISTER` 默认开 | ✅ | `config.py:90-92` 生产默认 False |
+| P1-7/P1-8 `?token=` 完整 JWT / 签名不绑用途 | ✅ | `auth.py:280-316` 仅 Bearer 或按接口绑定 `purpose` 的短时签名 |
+| P1-9 无 token_version | ✅（有缺口） | 已加列并校验，但读取失败静默为 0 → [P2-7](#p2-7) |
+| P1-16 `append_prompt_entry` 无归属 | ✅ | `automation.py:479-487` |
+| P1-22 每用户并发 job | ✅ | `chat.py` `_user_chat_slots` |
+| P1-23 完整 prompt 落盘 | ✅ | `chat.py:214-218` `_safe_prompt_for_log` |
+| **P1-31 `api_key` 明文** | ⚠️ **只加门禁没加加密** | `config.py:487-495` 生产无 `MYFUND_KEY_ENC_KEY` 拒绝启动，但整个 `app/` 没有任何地方用它加密；`models.py:214-263` 仍明文 INSERT/UPDATE → [P2-6](#p2-6) |
+
+---
+
+## 4. P1（建议本迭代处理）
+
+<a id="p1-1"></a>
+### P1-1 工作流 `data_api` 节点是对 fin-data 的任意路径 GET/POST 代理
+
+- **位置**：`workflow_runner.py:61`（`_SAFE_FIN_PATH_RE = ^/api/[A-Za-z0-9_./-]+$`）、`:275-299`（`_data_api_spec`，`endpoint/method/params` 全部取自用户保存的节点 `data`）、`:1002-1011`（`_safe_fin_path`）、`:477-502`（`_fin_post_json/_fin_get_json` 直接拼 `FIN_DATA_BASE_URL + path`，不带任何鉴权头）、`:1135-1262`（执行）。`parse_workflow`（`:642-814`）只校验图拓扑，不校验 `endpoint`。
+- **问题**：
+  1. 正则允许 `..`，而 httpx 0.28 会做 dot-segment 归一化：`/api/../admin/x` 实际请求 `/admin/x`（已验证）。即便不用 `..`，`/api/` 下所有路径都放行，包括 fin-data 的写接口。
+  2. 允许 `POST` + 任意 JSON body（`raw_params`）。
+  3. fin-data 的鉴权中间件对 `127.0.0.1` **完全放行**（`services/fin_data/app/http_security.py:57-60, 110-116`），而 `FIN_DATA_BASE_URL` 默认就是 `http://127.0.0.1:8000`（`config.py:69`、`.env.example:5`）。所以 myfund → fin-data 的每个请求都是"管理员"。
+  4. 与同仓库的 agent 工具 `fin_data_query` 形成明显不一致：后者有 `validate_fin_data_path`（`agent_tools.py:2716-2731`：仅 `/api/v1/`、禁 `..`/`//`、禁写操作词、GET-only）。工作流这条路绕开了全部限制。
+- **影响**：任一登录用户保存一个 `data_api` 节点 `{"endpoint": "/api/v1/cron/tasks/5/run", "method": "POST"}` 并运行工作流，即可触发 fin-data 的定时任务立即执行（`fin_data/routes/cron_routes.py:160-166`，无 body、无额外鉴权）；类似还有 `/api/v1/sentiment/refresh`（15–30 s 重算，DoS 放大）、`/api/v1/admin/stats/reset`、`/api/v1/paper-trade/positions/import|runs/execute`、`/api/v1/cron/tasks`（POST 建任务）等。响应会被截成 2000 字符回填到报告里，读侧也能拿到部分数据。
+- **复现**（不起服务）：
+  ```python
+  from app.workflow_runner import _safe_fin_path, _data_api_spec
+  spec = _data_api_spec({"id": "a", "data": {"endpoint": "/api/../api/v1/admin/stats/reset", "method": "POST"}})
+  _safe_fin_path(spec)   # -> '/api/../api/v1/admin/stats/reset'（放行）
+  # httpx 归一化后实际 URL: http://127.0.0.1:8000/api/v1/admin/stats/reset
+  ```
+- **建议**：
+  - 工作流节点复用 `validate_fin_data_path`（`/api/v1/` 前缀、禁 `..`、禁写操作词），并且**默认只允许 GET**；`POST` 仅对显式白名单（目前只有 `_SCREEN_EXECUTE_PATH = /api/v1/screen/execute` 有正当需求）放行。
+  - 保存工作流时（`parse_workflow`）就校验并拒绝非法 `endpoint`，不要等到运行期静默降级。
+  - 中期：myfund 调 fin-data 带 `X-Fin-Data-Token`，fin-data 侧关掉 localhost 免鉴权（或至少对写接口不免）。这也是 [P1-2](#p1-2) 的根治。
+
+<a id="p1-2"></a>
+### P1-2 通知 webhook / SMTP 目标未做 SSRF 校验
+
+- **位置**：`notify.py:277-289`（`_webhook_url`/`_normalize_webhook_config`）、`:1467-1535`（`_validate_config`，只检查非空）、`:611-625`（飞书 `client.post(webhook, json=payload)`）、`:656-673`（钉钉，还把 `?timestamp=&sign=` 拼在用户 URL 后）、`:441-488`（`EmailAdapter` 连接用户给的 `smtpHost:smtpPort`）。
+- **问题**：`agent_tools_web.py:85-118` 已经有一份完整的 `public_http_url_error`（禁 localhost、私网、link-local、DNS 解析后再查 IP），通知模块没有复用。用户可把 webhook 填成 `http://127.0.0.1:8000/api/v1/cron/tasks/5/run`、`http://169.254.169.254/...` 或内网任意地址，然后点"测试通道"（`/api/notify/channels/{id}/test`，`notify.py:2408`）让服务器替他 POST。
+- **影响**：配合 fin-data 的 localhost 免鉴权（同 P1-1），这是一个可触发状态变更的 SSRF；HTTP 状态码与 JSON 里的 `code/msg` 会回显到测试结果里（`SendResult.error`），可用来做内网探测。
+- **建议**：`_validate_config` 对 feishu/dingtalk 的 webhook 调 `public_http_url_error`，并额外限定 host 白名单（`open.feishu.cn`、`open.larksuite.com`、`oapi.dingtalk.com`）；SMTP host 至少禁回环/私网。`httpx.Client` 默认不跟随重定向，这点是对的，保持。
+
+<a id="p1-3"></a>
+### P1-3 用户正文里的附件标记只校验"上传根目录"，可跨用户读文件（P0-2 修复不完整）
+
+- **位置**：
+  - `uploads.py:253-287` `apply_attachments`：只**追加**服务端生成的标记，不清洗用户正文里已有的 `[图片附件：…]`/`[文件附件：…]`。
+  - `uploads.py:485-515` `expand_file_attachments(prompt)`：**没有 `user_id` 参数**，`resolved.relative_to(root)` 只到 `UPLOAD_DIR`。
+  - `agent_runtime.py:979-987` `_is_allowed_image_path`：同样只到 `UPLOAD_DIR`。
+  - `chat.py:1832-1836`：`has_image` 直接由 `message_has_image_marker(用户正文)` 决定；`:1910` 展开；`:1940` `extract_image_paths(stored_message)` 取图。
+  - `chat.py:174-183` 输入门禁正则不拦附件标记。
+- **前置条件**：攻击者需知道上传根的绝对路径。这一点**零成本**：自己上传一次，会话 `content` 里就带 `[图片附件：/abs/path/uploads/<自己id>/<hex>.png]`（前端 `ChatStream.jsx:103-130` 只是隐藏显示，API 原样返回）。用户 ID 是自增整数，头像固定名 `avatar.{png|jpg|jpeg|gif|webp}`（`uploads.py:172-186`），而头像接口本身是鉴权的（`auth.py:319-321` 短时签名）。
+- **影响**：
+  1. 发送 `请描述这张图 [图片附件：<root>/7/avatar.png]` → 模型收到用户 7 的头像（可能是真人照片）并描述。
+  2. `[文件附件：<root>/7/<32hex>.pdf]` → 若 id 已知（例如聊天分享/日志泄露），正文被展开进 prompt。
+  3. `[文件附件：<root>/N/avatar.png]` 返回文案随文件是否存在而不同（原样标记 vs "格式暂不支持自动解析"）→ 用户存在性/是否设头像的探测。
+- **复现**（临时 `MYFUND_UPLOAD_DIR`，直接调函数）：
+  ```
+  has_image marker accepted: True
+  image paths -> encode allowed: [('/tmp/poc-uploads/7/avatar.png', True)]   # 攻击者 user_id=42
+  expanded prompt contains victim text: True
+  existence oracle differs: True
+  ```
+- **建议**（任选其一，推荐同时做 a+b）：
+  - a. `apply_attachments` 先用 `FILE_MARK_RE`/`IMAGE_MARKER_RE` **剥掉用户正文中的一切附件标记**，只保留服务端从 `attachments[].id` 生成的标记；`has_image` 只由 `attachments` 决定。
+  - b. `expand_file_attachments(prompt, user_id=...)` 与 `_encode_image_part(path, user_id=...)`（`diagnosis_kwargs` 已带 `user_id`）把 containment 改成 `relative_to(_user_upload_dir(user_id))`。
+  - c. 顺手：不要把服务器绝对路径写进 `chat_session.message`；存 `uploads/<uid>/<hex>.ext` 相对路径即可，展开时再拼根目录。
+
+<a id="p1-4"></a>
+### P1-4 `strategy_revision` 版本分配竞态（MySQL 上稳定复现）
+
+- **位置**：`strategy_platform.py:311-332`（`SELECT COALESCE(MAX(version),0)+1` → `INSERT`）、`:1222` 同模式；`schema_mysql.py:401` `UNIQUE KEY uq_strategy_revision_version (strategy_id, version)`。
+- **证据**：`tests/test_automation_versions.py::test_concurrent_edits_allocate_monotonic_unique_versions` 在本机 MariaDB 上失败：`IntegrityError: (1062, "Duplicate entry '1-3' for key 'uq_strategy_revision_version'")`。这个测试的存在说明作者已经意识到并发要求，但实现没跟上。
+- **影响**：同一自动化任务被两路同时保存（用户编辑 + 调度器同步 `automation_import`）时，一路 500；上层若没有重试，`strategy.current_revision_id` 与任务定义可能不一致。
+- **建议**：`INSERT ... SELECT COALESCE(MAX(version),0)+1 FROM strategy_revision WHERE strategy_id=?`（单语句原子）；或对 `strategy` 行先 `SELECT ... FOR UPDATE`（MySQL）/在 SQLite 用 `BEGIN IMMEDIATE`；再兜底捕获 `IntegrityError` 重试一次。
+
+---
+
+## 5. P2（建议近期处理）
+
+<a id="p2-1"></a>
+### P2-1 附件正文展开在事件循环里同步执行，且可被重复标记放大
+
+- **位置**：`chat.py:1813, 1910`（`async def chat` 内直接调 `expand_file_attachments`）；`uploads.py:320-448`（pypdf / python-docx / openpyxl / xlrd / `subprocess.run(antiword, timeout=20)` 全是同步阻塞）；`uploads.py:466-482` `_inline_block` 先**全量**解析再按预算截断；`:509-512` 预算按输出块长度扣减，与解析成本无关。
+- **问题**：一份 20 MB 的 PDF（上限 `UPLOAD_MAX_BYTES`）或 .doc 会让整个 uvicorn worker 停摆数秒到 20 s；`message` 上限 8000 字符（`chat_schemas.py:28`）足够重复同一 `[文件附件：…]` 约 100 次，每次都重新解析（解析结果为空/失败时每次只消耗十几个字符的预算，60 000 字符预算拦不住），`antiword` 路径下最坏 100 × 20 s。这是登录用户就能打出来的单请求 DoS。
+- **建议**：`await asyncio.to_thread(expand_file_attachments, ...)` 或挪到 job 线程里；同一路径只解析一次（dict 缓存）；限制每条消息可展开的附件数（与 `attachments` 的 `max_length=8` 对齐）；PDF 限页数（如 ≤200 页）。
+
+<a id="p2-2"></a>
+### P2-2 `MYFUND_TASK_SNAPSHOT` 环境变量无大小上限 → `E2BIG`
+
+- **位置**：`scripts_runner.py:2249-2258, 2370-2380`（每个 stage 都把 `json.dumps(snapshot)` 放进 `env`）；`templates/task_scripts/_common.py:128-142` `load_snapshot()` 其实**已经**优先读 `MYFUND_TASK_DIR/.last_output.json`，env 只是兜底。
+- **问题**：Linux 单条环境变量上限 `MAX_ARG_STRLEN` = 128 KiB，超出时 `subprocess` 直接抛 `OSError: [Errno 7] Argument list too long`（本机验证 140 KiB 必现），`run_script` 归为 "脚本异常" 并重试同样失败 → 整条任务链失败。`fetch_kline.json` 的 `days` 只有 `minimum: 1` 没有 `maximum`，多标的 + 大 `days` 或 `fetch_multi`/看盘列表都可能超过。
+- **建议**：去掉 `MYFUND_TASK_SNAPSHOT`（脚本改为只读文件，`_common.py` 已支持），或超过 64 KiB 时只传文件路径；给 `days` 等数量型参数补 `maximum`。
+
+<a id="p2-3"></a>
+### P2-3 `fin_data_openapi` 缓存用 `time.monotonic()` 且初值为 0 → 重启后 1 小时内预检失效
+
+- **位置**：`fin_data_openapi.py:28`（`_spec_cache_ts = 0.0`）、`:78-86`（`now - _spec_cache_ts < 3600` 即命中"缓存"，返回 `_spec_cache = None`）。
+- **问题**：Linux 上 `time.monotonic()` 是开机以来的秒数。生产由 systemd 开机自启（`docs/myfund-ops.md`），主机重启后前 3600 s 内 `load_openapi_spec()` 永远返回 `None` 且**不发请求**，`endpoint_query_parameters` 全部返回 `None`，工具参数契约预检（09-16 刚上线的 `d96b6b8`）在这一小时内完全不生效。仓库测试 `tests/test_fin_data_param_contract.py::TestOpenApiCache` 两条失败就是它在低 uptime 机器上的表现。
+- **建议**：初值用 `None` 表示"从未加载"（`if _spec_cache_ts is None or now - _spec_cache_ts >= TTL`），或 `_spec_cache_ts = -inf`。
+
+<a id="p2-4"></a>
+### P2-4 免登录分享页标题含反斜杠 → `re.error` → 500
+
+- **位置**：`main.py:549-553, 565`（`_TITLE_RE.sub(f"<title>{escaped_title}…", …)`、`_HEAD_CLOSE_RE.sub(meta_block + "</head>", …)`，`repl` 是**字符串**）；标题来源 `share_routes.py:205-211`（用户首条消息前 40 字）。
+- **问题**：`html.escape` 不处理反斜杠；`re.sub` 的字符串 `repl` 会解释 `\U`、`\d`、`\g<…>` 等转义。已验证：`C:\Users\me 的估值` → `re.error: bad escape \U`。用户首句贴个 Windows 路径、LaTeX、正则，分享链接就全部 500。
+- **建议**：`repl` 改为 `lambda _m: text`，或直接用 `str.replace` 定位 `<title>`/`</head>`。
+
+<a id="p2-5"></a>
+### P2-5 维护模式放行名单不完整；一条分享路由绕过维护拦截
+
+- **位置**：`main.py:375-394` `_MAINTENANCE_ALLOW_EXACT` 有 `/api/auth/login`、`/api/auth/register`，**没有 `/api/auth/captcha`**；而 `auth.py:722-725` 生产（`ALLOW_DEV_SECRET=False`）登录**强制**图形码。
+- **影响**：开维护后，token 过期的管理员也无法登录去关维护（只能改库或用未过期的 token）。同类：`/api/auth/me`、`/api/auth/login/code`（邮箱码登录）也不在名单。
+- **同区块**：`share_routes.py:133` `POST /shares/artifact/{token}/close` 没有 `/api` 前缀，是唯一一个不受维护中间件与 `/api` 约定覆盖的鉴权写接口。
+- **建议**：放行 `/api/auth/captcha`、`/api/auth/me`、`/api/auth/login/code*`；把 close 路由改到 `/api/shares/...`（前端一处 `client.js` 同步）。
+
+<a id="p2-6"></a>
+### P2-6 `MYFUND_KEY_ENC_KEY` 只是启动门禁，密钥仍明文落库
+
+- **位置**：`config.py:94, 487-495`；`models.py:214-263`（`api_key` 明文 INSERT/UPDATE，读侧仅做展示掩码）；`notify.py` 通道 `config` JSON 中 `clientSecret`（QQ）、`botToken`（Telegram）、`authCode`（SMTP）、`secret`（webhook 签名）、飞书 `appSecret` 全部明文。
+- **问题**：09-01 P1-31 的整改是"生产强制加密口令"，实际只强制了**配置存在**。运维看到 `MYFUND_KEY_ENC_KEY` 必填会以为库里是密文，备份/慢日志/`raw_payload` 泄露时的实际风险与之前相同。
+- **建议**：真的用起来（AES-GCM 或 Fernet，前缀 `enc:` 区分新旧值，读侧透明解密，启动时一次性迁移）；覆盖 `model.api_key` 与 `notify_channel.config` 里的密钥字段。做不到就把门禁删掉，避免误导。
+
+<a id="p2-7"></a>
+### P2-7 `_read_token_version` 吞掉所有异常并返回 0
+
+- **位置**：`auth.py:136-149`。
+- **问题**：DB 抖动 / 连接池耗尽（`db_engine.py:599, 651` 会抛 `OperationalError("connection pool exhausted")`）时，函数返回 0；若签发时 `token_version` 也是 0（默认值），改密/吊销后的旧 token 在故障窗口内继续有效——失败开放（fail-open）。
+- **建议**：异常时 `raise HTTPException(503)`（fail-closed），或至少把默认改成"拒绝"。
+
+<a id="p2-8"></a>
+### P2-8 `web_fetch` 无响应体大小上限
+
+- **位置**：`agent_tools_web.py:407-455`：`resp = await client.get(current)` → `resp.text` 全量读入后再截到 `WEB_FETCH_MAX_CHARS`。
+- **问题**：15 s 读超时是"两次收包之间的间隔"不是总时长，一个快速流式返回的 GB 级 URL 会先把内存吃满。重定向、内网校验这部分反而做得很好。
+- **建议**：`client.stream()` + 按字节上限（如 2 MB）截断；检查 `Content-Length` / `Content-Type`。
+
+<a id="p2-9"></a>
+### P2-9 登录 IP 限流的真实性取决于反代配置（部署核对项）
+
+- **位置**：`auth.py:719-721, 729-730`（`ip:{client_ip}` 8 次 / 5 分钟锁）；`docs/myfund-ops.md:29` `uvicorn --host 127.0.0.1 --port 8010`。
+- **问题**：uvicorn 0.52 默认 `proxy_headers=True, forwarded_allow_ips=127.0.0.1`，**前提是反代设置了 `X-Forwarded-For`**。仓库里没有 nginx 配置可核对。若没设，所有人的 `client.host` 都是 `127.0.0.1`：任何人（需过图形码）连错 8 次密码，全站登录 429 五分钟，可无限续。
+- **建议**：核对 nginx `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`；在 `/api/health`（DEBUG 时）或启动日志里打印一次 `request.client.host` 便于自检；IP 维度锁只对"同 IP + 多账号"生效，避免单 IP 误锁全站。
+
+<a id="p2-10"></a>
+### P2-10 迁移无台账，双轨并行
+
+- **位置**：`migrations/*.sql`（执行记录写在文件头注释，如 `20260910_harness_badcase_scope.sql:7-8` "已执行记录: 2026-09-10 生产库 … 执行人: …"）；`db.py:701` `init_db()` 内数十处 `ADD COLUMN`/`information_schema` 判列。
+- **问题**：没有 `schema_migrations` 表，环境之间是否已执行只能靠人记；`init_db` 与手工 SQL 各管一部分列，哪些约束（如 `CHECK` 枚举、索引）只存在于其中一边无从机读校验。09-08 报告 CR-Q02 只提了 `db.py` 重复代码，没提台账。
+- **建议**：最小改动：加 `schema_migrations(name, applied_at)`，`init_db` 启动时列出**未应用**的 `migrations/*.sql` 打 WARNING（不自动执行也行）；新迁移一律写文件，不再往 `init_db` 里加 `ADD COLUMN`。
+
+---
+
+## 6. P3（择期）
+
+| # | 位置 | 问题 | 建议 |
+|---|---|---|---|
+| P3-1 | `scripts_runner.py:1352-1430` | `validate_fixed_script` + `_SCRIPT_IMPORT_ALLOW/_SCRIPT_BANNED_NAMES` 生产已无调用（仅测试引用），但 09-08 报告仍把它当作现存防护 | 删除或明确标注 legacy，避免后人误以为有 AST 沙箱 |
+| P3-2 | `scripts_runner.py:876-884` | 非 `cancel_event` 路径用 `subprocess.run(timeout=…)`，超时只杀直接子进程；子孙进程继承管道会让 `communicate()` 挂住（`cancel_event` 路径已用 `killpg` 处理） | 两条路径统一走 `Popen(start_new_session=True)` + `killpg` |
+| P3-3 | `db_engine.py:315-319` | `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING` → `INSERT IGNORE`：MySQL 会把 NOT NULL/截断/类型错误也降级为 warning 并写入脏行，语义比 SQLite 宽 | 改写为 `INSERT ... ON DUPLICATE KEY UPDATE id=id`，只吞唯一键冲突 |
+| P3-4 | `agent_tools_web.py` 全文、`chat_auto_command.py`、`facade_compat.py` | 为了让老测试 `patch("app.agent_tools.xxx")` 仍生效，生产代码里每个依赖都经 `_agent_tools_compat_attr(...)`/`resolve_facade_dependency(...)` 间接取；控制流不可静态追踪，IDE/ruff 也看不到 | 把 monkeypatch 目标改到新模块，或用依赖注入参数；测试兼容层不应留在运行路径 |
+| P3-5 | `auth.py:242-248` | `APP_SECRET` 为空时文件签名 HMAC 直接复用 `JWT_SECRET`（同一密钥两个用途） | 生产强制 `APP_SECRET`，或 HKDF 派生 |
+| P3-6 | `payment.py:138-153` | 验签失败的回调也会 INSERT `payment_order(status='sign_failed')`，无鉴权、无速率限制 → 可刷表 | 验签失败只写日志，或按 IP 限速 + 定期清理 |
+| P3-7 | `auth.py:818-821, 860-862` | `/login/code/verify`、`/reset` 无尝试计数（8 位数字 5 分钟窗口，暴力不现实但没有硬闸） | 同一 email 连错 5 次即焚 |
+| P3-8 | `apps/myfund-web/src/lib/skillsAdmin.js:97-130` | `highlightByRules` 对每个未命中字符 `src.slice(j)` 再跑全部规则，O(n²)；大文件下每次按键重算，编辑器卡死（仅管理员页面） | 用带 `lastIndex` 的 sticky 正则（`/y`）或一次性 tokenizer |
+| P3-9 | 测试卫生 | ① 7 个 MySQL-only 测试用 `RuntimeError`/`assert` 而非 `skipTest`；② `app/tests/test_notify.py` 3 条断言已过期；③ `test_watch_messages_hours` 依赖 `st_mtime_ns` 变化，同秒写两次会 flake；④ 两次全量跑后 `/tmp` 留下 70+ 个 `myfund-*` 临时目录（`mkdtemp` 无 `addCleanup`） | 统一 `skipUnless(MYSQL)`；更新断言；缓存键加内容 hash；`TemporaryDirectory` + `addCleanup` |
+| P3-10 | 依赖 | `echarts 5.6.x`（前端 + 后端 vendored `static/vendor/echarts.min.js` 5.6.1）、`react-router 6.30` 均有 moderate 公告；当前用法均不触达漏洞面 | 下个前端迭代顺手升级；vendored 副本升级时同步更新 `chart_script_csp` 的 hash 会自动跟随（按内容计算） |
+
+---
+
+## 7. 做得好的地方（值得保持）
+
+- **产物 HTML 双层沙箱**：服务端 CSP `sandbox; default-src 'none'`（公共分享 `share_routes.py:112`，鉴权产物 `artifacts.py:412-415`）+ 前端 `<iframe sandbox="allow-same-origin">` 无 `allow-scripts`；图表页只放行两个 vendored 脚本的 sha256（`artifact_charts.py:252-263`）。
+- **图表渲染契约**（`static/artifact-charts.js`）：严格 schema 校验（类型/长度/数值有限性/K 线高低约束）、`tooltip.renderMode: "richText"`、canvas 渲染——正好绕开了 echarts 这轮的 HTML tooltip XSS。
+- **脚本子进程最小环境**（`scripts_runner.py:189-214, 852-862`）：白名单继承 + 黑名单覆盖 + 最后强制 `PYTHONPATH` + `MYFUND_DISABLE_DOTENV`，比多数"沙箱"实在。
+- **`web_fetch`**：手动逐跳重定向、每跳都重新做内网校验（`agent_tools_web.py:429-439`）。
+- **fin-data 参数契约预检**（`agent_tools.py:2716-2731`、`fin_data_param_contract.py`）：把上游 OpenAPI 当作运行期契约，是正确方向——只是 P1-1 的工作流节点和 P2-3 的缓存初值让它没完全生效。
+- **双引擎适配层**（`db_engine.py`）：会话 `time_zone='+00:00'`、`PIPES_AS_CONCAT`、字面量 `%` 转义、异常类型映射到 `sqlite3.*Error` 子类，细节到位。
+- **支付回调**（`payment.py`）：先 UPSERT 拿行锁再判重、`credited/duplicate` 幂等、`ex` 数字优先按 ID 解析、金额用 `Decimal` + PHP `intval` 语义对齐。
+- **文件签名 QS**：Bearer 优先、签名绑定用途、不再接受 `?token=` 长期 JWT（`auth.py:280-316`）。
+
+---
+
+## 8. 建议处理顺序
+
+1. **P1-3**（半天）：`apply_attachments` 剥掉用户正文标记 + 展开/编码限定到本人目录。这是上一轮 P0 的收尾。
+2. **P1-1 + P1-2**（半天）：工作流节点复用 `validate_fin_data_path` 且默认 GET-only；通知 webhook 复用 `public_http_url_error`。中期给 myfund→fin-data 加 token、fin-data 关 localhost 免鉴权。
+3. **P2-3、P2-4、P2-5**（各 10 分钟级）：三处一行改动，分别恢复参数预检、修分享页 500、避免维护期锁死。
+4. **P1-4、P2-2**（1 小时）：版本号单语句原子分配；snapshot 不走环境变量。
+5. **P2-1、P2-8**（1 小时）：附件解析放线程 + 去重限次；`web_fetch` 流式限长。
+6. **P2-6、P2-7、P2-9、P2-10**：需要少量设计决定（加密格式、fail-closed 策略、反代核对、迁移台账），建议排进下个迭代。
+
+---
+
+## 附录 A：本轮验证用到的独立复现片段
+
+```python
+# httpx 0.28.1 dot-segment 归一化（P1-1）
+httpx.Request("GET", "http://fin:8000/api/../internal/x").url.raw_path   # b'/internal/x'
+
+# Linux 单条环境变量 > 128 KiB（P2-2）
+env = dict(os.environ); env["BIG"] = "x" * (140 * 1024)
+subprocess.run([sys.executable, "-c", "pass"], env=env)   # OSError: [Errno 7] Argument list too long
+
+# re.sub 字符串 repl 解释反斜杠（P2-4）
+re.compile(r"<title>.*?</title>").sub(f"<title>{html.escape(r'C:\Users')}</title>", doc)
+# re.error: bad escape \U at position 9
+```
+
+## 附录 B：本轮未发现问题、可以不再复查的点
+
+- `proxy.py` 全部为固定路径 + 用户输入仅进 query（与 09-01 结论一致）。
+- `holdings.py` OCR 上传：大小/类型/临时文件清理完备。
+- `payment.py` `ex` 按用户名解析：`username` 不可改且无删号流程，理论风险暂不成立。
+- 前端 `dangerouslySetInnerHTML` 两处（`SkillsAdmin.jsx:53`、`TaskSchedulerModal.jsx:254`）输入均经 `escapeHtml`；`react-markdown` 未启用 `rehype-raw`。
+- Telegram bot token 不会随 httpx 传输异常文本泄露（`str(exc)` 不含 URL，已验证）。
