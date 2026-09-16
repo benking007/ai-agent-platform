@@ -825,6 +825,20 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
 
     TOP_LIST = "/api/v1/tushare/flow/top-list"
     US_TYCR = "/api/v1/tushare/rate/us-tycr"
+    RATE_DATE_ENDPOINTS = (
+        "guangzhou",
+        "hibor",
+        "libor",
+        "lpr",
+        "shibor",
+        "shibor-quote",
+        "us-tbr",
+        "us-tltr",
+        "us-trltr",
+        "us-trycr",
+        "us-tycr",
+        "wenzhou",
+    )
     GGT_TOP10 = "/api/v1/tushare/hk/ggt/top10"
     RT_QUOTES = "/api/v1/realtime/quotes"
     UNDECLARED = "/api/v1/tushare/raw/st"
@@ -875,6 +889,64 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
             )
         mocked.assert_not_awaited()
         self.assertEqual(json.loads(text)["error"], "fin_data_param_contract")
+
+    async def test_rate_missing_dates_blocks_locally(self):
+        for endpoint in self.RATE_DATE_ENDPOINTS:
+            path = f"/api/v1/tushare/rate/{endpoint}"
+            with self.subTest(path=path):
+                with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+                    text = await invoke_tool(
+                        "fin_data_query", {"path": path, "params": {}}
+                    )
+                mocked.assert_not_awaited()
+                payload = json.loads(text)
+                self.assertEqual(payload["error"], "fin_data_param_contract")
+                self.assertEqual(payload["status"], 400)
+                self.assertIn("至少提供", payload["message"])
+
+    async def test_rate_yc_cb_missing_code_and_dates_blocks_locally(self):
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            text = await invoke_tool(
+                "fin_data_query",
+                {"path": "/api/v1/tushare/rate/yc-cb", "params": {}},
+            )
+        mocked.assert_not_awaited()
+        payload = json.loads(text)
+        self.assertEqual(payload["error"], "fin_data_param_contract")
+        self.assertEqual(payload["status"], 400)
+        self.assertIn("至少提供", payload["message"])
+        for name in ("ts_code", "trade_date", "start_date", "end_date"):
+            self.assertIn(name, payload["message"])
+
+    async def test_rate_any_single_date_is_proxied(self):
+        for endpoint in self.RATE_DATE_ENDPOINTS:
+            path = f"/api/v1/tushare/rate/{endpoint}"
+            for name in ("date", "start_date", "end_date"):
+                params = {name: "20260911"}
+                with self.subTest(path=path, params=params):
+                    with patch.object(
+                        at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+                    ) as mocked:
+                        text = await invoke_tool(
+                            "fin_data_query", {"path": path, "params": params}
+                        )
+                    mocked.assert_awaited_once()
+                    self.assertEqual(mocked.call_args.args[1][name], "20260911")
+                    self.assertTrue(json.loads(text)["ok"])
+
+    async def test_rate_yc_cb_any_single_code_or_date_passes(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        for name, value in (
+            ("ts_code", "1001.CB"),
+            ("trade_date", "20260911"),
+            ("start_date", "20260911"),
+            ("end_date", "20260911"),
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(
+                    param_contract_error("/api/v1/tushare/rate/yc-cb", {name: value})
+                )
 
     async def test_any_of_ggt_top10_missing_ts_code_and_trade_date(self):
         from app.fin_data_param_contract import param_contract_error

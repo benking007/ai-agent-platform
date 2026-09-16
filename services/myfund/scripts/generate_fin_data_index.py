@@ -111,6 +111,34 @@ PARAM_CONSTRAINT_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         }
         for endpoint in ("m", "pmi", "sf")
     },
+    # 来源：rate/us-trycr 等缺参调用触发上游 400；逐端点实测确认 13 条 any_of。
+    # rate 本轮只补参数描述，保留既有 purpose 和 example。
+    **{
+        f"/api/v1/tushare/rate/{endpoint}": {
+            name: {"description": "date / start_date / end_date 至少提供一个。"}
+            for name in ("date", "start_date", "end_date")
+        }
+        for endpoint in (
+            "guangzhou",
+            "hibor",
+            "libor",
+            "lpr",
+            "shibor",
+            "shibor-quote",
+            "us-tbr",
+            "us-tltr",
+            "us-trltr",
+            "us-trycr",
+            "us-tycr",
+            "wenzhou",
+        )
+    },
+    "/api/v1/tushare/rate/yc-cb": {
+        name: {
+            "description": "ts_code / trade_date / start_date / end_date 至少提供一个。"
+        }
+        for name in ("ts_code", "trade_date", "start_date", "end_date")
+    },
     "/api/v1/composite/gold-factors": {
         "factor": {
             "description": f"factor 合法值仅限：{' / '.join(_GOLD_FACTOR_ENUM)}。",
@@ -977,7 +1005,7 @@ def _semantic_purpose(
     notes = dict.fromkeys(
         patch["description"]
         for patch in PARAM_CONSTRAINT_PATCHES.get(route, {}).values()
-        if patch.get("description")
+        if patch.get("description") and not route.startswith("/api/v1/tushare/rate/")
     )
     for note in notes:
         if note not in purpose:
@@ -1059,7 +1087,11 @@ def _example_call(route: str, parameters: list[dict[str, Any]]) -> dict[str, Any
         }
         overrides = {
             **(PARAM_CONSTRAINT_OVERRIDES.get(route) or {}),
-            **(PARAM_CONSTRAINT_PATCHES.get(route) or {}),
+            **(
+                PARAM_CONSTRAINT_PATCHES.get(route) or {}
+                if not route.startswith("/api/v1/tushare/rate/")
+                else {}
+            ),
         }
         is_preferred_constraint = name in overrides and not any(
             key in params for key in overrides

@@ -469,6 +469,30 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
                         self.assertIn(constraints[0], params[name]["description"])
                     self.assertEqual(item["example"]["params"]["m"], "202604")
 
+    def test_rate_any_of_constraints_reach_search_parameter_descriptions(self):
+        catalog = load_catalog(force=True)
+        paths = [
+            item["path"]
+            for item in catalog["query_endpoints"]
+            if item["path"].startswith("/api/v1/tushare/rate/")
+        ]
+        self.assertEqual(len(paths), 13)
+        for path in paths:
+            with self.subTest(path=path):
+                search = json.loads(data_index_search_text(path, limit=20))
+                item = next(item for item in search["items"] if item["path"] == path)
+                params = {param["name"]: param for param in item["key_parameters"]}
+                names = (
+                    ("ts_code", "trade_date", "start_date", "end_date")
+                    if path.endswith("/yc-cb")
+                    else ("date", "start_date", "end_date")
+                )
+                for name in names:
+                    self.assertFalse(params[name]["required"])
+                    self.assertIn("至少提供一个", params[name]["description"])
+                    for alternative in names:
+                        self.assertIn(alternative, params[name]["description"])
+
     def test_constraint_patch_preserves_input_and_unrelated_parameters(self):
         parameters = [
             {"name": "factor", "required": False, "description": "x" * 360},

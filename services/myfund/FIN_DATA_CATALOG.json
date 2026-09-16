@@ -2,7 +2,7 @@
   "schema_version": 3,
   "generated_at": "2026-09-07T00:00:00+08:00",
   "inventory_verified_at": "2026-09-07",
-  "inventory_hash": "2f71c4990ad9",
+  "inventory_hash": "ec2b414b51dc",
   "render_policy": {
     "catalog_response_max_bytes": 2048,
     "data_index_search_max_items": 20
@@ -20122,21 +20122,21 @@
       ],
       "key_parameters": [
         {
-          "description": "日期，格式 YYYYMMDD",
+          "description": "日期，格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20191,21 +20191,21 @@
       ],
       "key_parameters": [
         {
-          "description": "日期，格式 YYYYMMDD",
+          "description": "日期，格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20260,21 +20260,21 @@
       ],
       "key_parameters": [
         {
-          "description": "日期，格式 YYYYMMDD",
+          "description": "日期，格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20336,21 +20336,21 @@
       ],
       "key_parameters": [
         {
-          "description": "日期，格式 YYYYMMDD",
+          "description": "日期，格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20405,21 +20405,21 @@
       ],
       "key_parameters": [
         {
-          "description": "日期 YYYYMMDD",
+          "description": "日期 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20474,21 +20474,21 @@
       ],
       "key_parameters": [
         {
-          "description": "日期，格式 YYYYMMDD",
+          "description": "日期，格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20550,21 +20550,21 @@
       ],
       "key_parameters": [
         {
-          "description": "日期，格式 YYYYMMDD",
+          "description": "日期，格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20626,21 +20626,21 @@
       ],
       "key_parameters": [
         {
-          "description": "日期，格式 YYYYMMDD",
+          "description": "日期，格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20702,21 +20702,21 @@
       ],
       "key_parameters": [
         {
-          "description": "日期，格式 YYYYMMDD",
+          "description": "日期，格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20779,21 +20779,21 @@
       ],
       "key_parameters": [
         {
-          "description": "日期，格式 YYYYMMDD",
+          "description": "日期，格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20855,21 +20855,21 @@
       ],
       "key_parameters": [
         {
-          "description": "日期，格式 YYYYMMDD；date / start_date / end_date 至少传一个",
+          "description": "日期，格式 YYYYMMDD；date / start_date / end_date 至少传一个 date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD；date / start_date / end_date 至少传一个",
+          "description": "起始日期（含），格式 YYYYMMDD；date / start_date / end_date 至少传一个 date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD；date / start_date / end_date 至少传一个",
+          "description": "结束日期（含），格式 YYYYMMDD；date / start_date / end_date 至少传一个 date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -20932,21 +20932,21 @@
       ],
       "key_parameters": [
         {
-          "description": "日期，格式 YYYYMMDD",
+          "description": "日期，格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -21001,7 +21001,7 @@
       ],
       "key_parameters": [
         {
-          "description": "收益率曲线编码，e.g. 1001.CB（10Y 国债，默认）",
+          "description": "收益率曲线编码，e.g. 1001.CB（10Y 国债，默认） ts_code / trade_date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "ts_code",
           "required": false,
@@ -21015,21 +21015,21 @@
           "type": "string"
         },
         {
-          "description": "交易日，格式 YYYYMMDD",
+          "description": "交易日，格式 YYYYMMDD ts_code / trade_date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD ts_code / trade_date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD ts_code / trade_date / start_date / end_date 至少提供一个。",
           "in": "query",
           "name": "end_date",
           "required": false,
