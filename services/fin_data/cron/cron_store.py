@@ -269,10 +269,11 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "0 19 * * 0-4",
         "enabled": 1,
     },
-    # tushare 公告离线沉淀：巨潮 403 后的公告主源，18:00 收盘后拉昨日+今日
+    # tushare 公告离线沉淀：巨潮 403 后的公告主源。
+    # 每天 17:30 拉当天（--days 2 顺带补昨日盘后公告，幂等 upsert，成本 2 次请求）。
     "tushare_announcements_daily": {
-        "label": "tushare公告离线沉淀（每日18:00）",
-        "cron_expr": "0 18 * * 0-4",
+        "label": "tushare公告离线沉淀（每日17:30）",
+        "cron_expr": "30 17 * * *",
         "enabled": 1,
     },
     "aspd_f10_daily": {
