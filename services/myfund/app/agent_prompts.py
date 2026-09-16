@@ -480,7 +480,12 @@ def resolve_system_prompt(
         )
     is_invest = r == "invest"
     persona_text = str(persona or "").strip() if is_invest else ""
-    persona_prefix = f"{persona_text}\n\n" if persona_text else ""
+    persona_prefix = (
+        "【用户对助手的人设设定（名字 / 自称 / 称呼 / 语气风格），"
+        f"请在回应中遵循】\n{persona_text}\n\n"
+        if persona_text
+        else ""
+    )
     return (
         f"{hard_rules_prefix}{persona_prefix}{load_agents_constraints('invest')}\n\n"
         f"{index_prefix}{INVEST_SYSTEM_PROMPT}"
