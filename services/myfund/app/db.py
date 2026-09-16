@@ -779,6 +779,7 @@ def init_db() -> None:
 
                 seed_default_models(conn)
                 _encrypt_stored_secrets(conn)
+                _check_schema_migrations_ledger(conn, warn=not reset)
                 try:
                     from .agent_prompt_templates import (
                         seed_default_agent_prompt_templates,
@@ -873,12 +874,45 @@ def init_db() -> None:
 
         seed_default_models(conn)
         _encrypt_stored_secrets(conn)
+        _check_schema_migrations_ledger(conn, warn=False)
         from .agent_prompt_templates import seed_default_agent_prompt_templates
 
         seed_default_agent_prompt_templates(conn)
         from .subagent_registry import seed_builtin_subagents
 
         seed_builtin_subagents(conn)
+
+
+def _check_schema_migrations_ledger(conn, *, warn: bool) -> None:
+    """建 schema_migrations 台账表；MySQL 生产启动时列出未登记的迁移文件打 WARNING。
+
+    只提醒不执行。生产服务账号按设计没有 CREATE 权限：台账表建不出来时只提示由 DBA
+    用 scripts/migrate_schema.py 建表，任何异常都不得阻断启动。
+    """
+    from .schema_migrations import (
+        ensure_schema_migrations_table,
+        is_permission_error,
+        warn_pending_migrations,
+    )
+
+    try:
+        ensure_schema_migrations_table(conn)
+    except Exception as exc:  # noqa: BLE001 - 台账是运维辅助
+        if is_permission_error(exc):
+            logger.warning(
+                "schema_migrations 台账表不存在且服务账号无 CREATE 权限；"
+                "请 DBA 运行 scripts/migrate_schema.py 建表，"
+                "再用 --mark-applied 登记已执行迁移"
+            )
+        else:
+            logger.warning("schema_migrations ledger table unavailable", exc_info=True)
+        return
+    if not warn:
+        return
+    try:
+        warn_pending_migrations(conn)
+    except Exception:  # noqa: BLE001
+        logger.warning("schema_migrations pending check skipped", exc_info=True)
 
 
 def _encrypt_stored_secrets(conn) -> None:
