@@ -41,8 +41,8 @@ from .time_semantics import format_utc_storage
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/channels", tags=["channels"])
 
-Platform = Literal["wechat", "feishu", "dingtalk", "email", "qq"]
-VALID_PLATFORMS = frozenset({"wechat", "feishu", "dingtalk", "email", "qq"})
+Platform = Literal["wechat", "feishu", "dingtalk", "email", "qq", "telegram"]
+VALID_PLATFORMS = frozenset({"wechat", "feishu", "dingtalk", "email", "qq", "telegram"})
 PLATFORM_PRIORITY = tuple(
     dict.fromkeys(
         (
@@ -71,6 +71,8 @@ NOTIFY_CHANNEL_ALIASES = {
     "mail": "email",
     "smtp": "email",
     "qq": "qq",
+    "telegram": "telegram",
+    "电报": "telegram",
 }
 MAX_DELIVERIES = 20
 _OUTBOX_WORKER_LOCK = threading.Lock()
@@ -93,6 +95,10 @@ QQ_CONNECT_QR_TMPL = (
 )
 QQ_CONNECT_SOURCE = "myfund"
 QQ_CONNECT_STATUS_MAP = {0: "wait", 1: "wait", 2: "confirmed", 3: "expired"}
+TELEGRAM_API_BASE = "https://api.telegram.org"
+TELEGRAM_MAX_TEXT = 4096
+TELEGRAM_NO_TOKEN_HINT = "缺少 Bot Token"
+TELEGRAM_NO_CHAT_HINT = "未识别会话（chat id），请先连接 Telegram"
 FEISHU_ACCOUNTS_URL = "https://accounts.feishu.cn"
 FEISHU_LARK_ACCOUNTS_URL = "https://accounts.larksuite.com"
 FEISHU_REGISTRATION_PATH = "/oauth/v1/app/registration"
@@ -687,6 +693,171 @@ class DingtalkWebhookAdapter:
             return SendResult(ok=False, error=str(exc) or exc.__class__.__name__)
 
 
+def _telegram_html_escape(text: str) -> str:
+    return (
+        str(text or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def _telegram_split_text(text: str, limit: int = TELEGRAM_MAX_TEXT) -> List[str]:
+    """按行切段，每段不超过 Telegram 文本上限；超长单行再硬切。"""
+    raw = str(text or "")
+    if len(raw) <= limit:
+        return [raw]
+    chunks: List[str] = []
+    current = ""
+
+    def _flush_line(line: str) -> None:
+        nonlocal current
+        if len(line) <= limit:
+            current = line
+            return
+        for start in range(0, len(line), limit):
+            piece = line[start : start + limit]
+            if start + limit < len(line):
+                chunks.append(piece)
+            else:
+                current = piece
+
+    for line in raw.split("\n"):
+        if not current:
+            _flush_line(line)
+            continue
+        if len(current) + 1 + len(line) <= limit:
+            current = f"{current}\n{line}"
+            continue
+        chunks.append(current)
+        current = ""
+        _flush_line(line)
+    if current:
+        chunks.append(current)
+    return chunks or [""]
+
+
+def _telegram_bot_token(cfg: Dict[str, Any]) -> str:
+    data = cfg or {}
+    return str(
+        data.get("botToken")
+        or data.get("bot_token")
+        or os.getenv("MYFUND_TELEGRAM_BOT_TOKEN")
+        or ""
+    ).strip()
+
+
+def _telegram_chat_id(cfg: Dict[str, Any], binding: Optional[Binding] = None) -> str:
+    data = cfg or {}
+    chat = str(data.get("chatId") or data.get("chat_id") or "").strip()
+    if chat:
+        return chat
+    if binding and str(binding.platform_user_id or "").strip():
+        return str(binding.platform_user_id).strip()
+    return str(os.getenv("MYFUND_TELEGRAM_CHAT_ID") or "").strip()
+
+
+def _telegram_human_error(status_code: int, body: Any) -> str:
+    desc = ""
+    err_code = status_code
+    if isinstance(body, dict):
+        desc = str(body.get("description") or body.get("error") or "")
+        raw_code = body.get("error_code")
+        if raw_code is not None:
+            try:
+                err_code = int(raw_code)
+            except (TypeError, ValueError):
+                err_code = status_code
+    if err_code == 401 or status_code == 401:
+        return "Bot Token 无效"
+    if err_code == 403 or status_code == 403:
+        return "机器人被拉黑或用户未开始会话"
+    if (err_code == 400 or status_code == 400) and "chat not found" in desc.lower():
+        return "会话不存在，请重新连接"
+    if err_code == 409 or status_code == 409:
+        return "机器人已设置 webhook，无法通过 getUpdates 读取"
+    return desc or f"telegram HTTP {status_code}"
+
+
+class TelegramAdapter:
+    def send(
+        self, channel: Channel, binding: Optional[Binding], message: Message
+    ) -> SendResult:
+        try:
+            cfg = channel.config or {}
+            token = _telegram_bot_token(cfg)
+            if not token:
+                return SendResult(ok=False, error=TELEGRAM_NO_TOKEN_HINT)
+            chat_id = _telegram_chat_id(cfg, binding)
+            if not chat_id:
+                return SendResult(ok=False, error=TELEGRAM_NO_CHAT_HINT)
+            text = _telegram_html_escape(message.text() or message.title)
+            chunks = _telegram_split_text(text)
+            last_status = 0
+            last_message_id: Any = None
+            with httpx.Client(timeout=10.0) as client:
+                for chunk in chunks:
+                    resp = client.post(
+                        f"{TELEGRAM_API_BASE}/bot{token}/sendMessage",
+                        json={
+                            "chat_id": chat_id,
+                            "text": chunk,
+                            "parse_mode": "HTML",
+                            "disable_web_page_preview": True,
+                        },
+                    )
+                    last_status = resp.status_code
+                    try:
+                        body = resp.json()
+                    except Exception:
+                        body = {"text": (resp.text or "")[:200]}
+                    failed = resp.status_code >= 400 or (
+                        isinstance(body, dict) and body.get("ok") is False
+                    )
+                    if failed:
+                        return SendResult(
+                            ok=False,
+                            error=_telegram_human_error(resp.status_code, body),
+                            detail={"status_code": resp.status_code},
+                        )
+                    if isinstance(body, dict):
+                        result = body.get("result") or {}
+                        if isinstance(result, dict):
+                            last_message_id = result.get("message_id")
+            return SendResult(
+                ok=True,
+                detail={"status_code": last_status, "message_id": last_message_id},
+            )
+        except Exception as exc:
+            return SendResult(ok=False, error=str(exc) or exc.__class__.__name__)
+
+
+def _telegram_latest_chat(updates: Any) -> Optional[tuple[int, Dict[str, Any]]]:
+    best_uid: Optional[int] = None
+    best_chat: Optional[Dict[str, Any]] = None
+    if not isinstance(updates, list):
+        return None
+    for upd in updates:
+        if not isinstance(upd, dict):
+            continue
+        msg = upd.get("message") or upd.get("edited_message") or upd.get("channel_post")
+        if not isinstance(msg, dict):
+            continue
+        chat = msg.get("chat")
+        if not isinstance(chat, dict) or chat.get("id") is None:
+            continue
+        try:
+            uid = int(upd.get("update_id"))
+        except (TypeError, ValueError):
+            uid = -1
+        if best_uid is None or uid >= best_uid:
+            best_uid = uid
+            best_chat = chat
+    if best_uid is None or best_chat is None:
+        return None
+    return best_uid, best_chat
+
+
 def _qq_user_openid(cfg: Dict[str, Any]) -> str:
     data = cfg or {}
     return str(
@@ -1245,6 +1416,7 @@ class AdapterRegistry:
             "dingtalk": DingtalkWebhookAdapter(),
             "wechat": WechatIlinkAdapter(),
             "qq": QqOfficialAdapter(),
+            "telegram": TelegramAdapter(),
         }
 
     def get(self, platform: str) -> Optional[ChannelAdapter]:
@@ -1358,6 +1530,9 @@ def _validate_config(platform: str, config: Dict[str, Any]) -> None:
                 status_code=422,
                 detail="qq 通道需要群 openid 或用户 openid（可扫码连接自动获取）",
             )
+    elif platform == "telegram":
+        # 连接分两步：先建渠道再填 token / 识别 chat，不拦截空配置。
+        return
 
 
 def config_meta(platform: str, config: Dict[str, Any]) -> Dict[str, Any]:
@@ -1411,6 +1586,18 @@ def config_meta(platform: str, config: Dict[str, Any]) -> Dict[str, Any]:
             "has_user_openid": bool(user),
             "connect_pending": bool(config.get("qq_connect_task_id")),
             "recipient_count": 1 if (group or user) else 0,
+            "has_webhook": False,
+        }
+    if platform == "telegram":
+        token = _telegram_bot_token(config)
+        chat_id = str(config.get("chatId") or config.get("chat_id") or "")
+        return {
+            "supported": True,
+            "bot_username": config.get("botUsername", ""),
+            "has_bot_token": bool(token),
+            "chat_id": chat_id,
+            "has_chat_id": bool(chat_id),
+            "recipient_count": 1 if chat_id else 0,
             "has_webhook": False,
         }
     return {
@@ -1587,7 +1774,7 @@ def coerce_notify_channel(value: Any) -> str:
         status_code=400,
         detail=(
             f"非法通知渠道: {text or '(空)'}，"
-            "可选 wechat / feishu / dingtalk / email / qq"
+            "可选 wechat / feishu / dingtalk / email / qq / telegram"
         ),
     )
 
@@ -1641,7 +1828,7 @@ def _channel_targets(
     bindings = _load_bindings(conn, channel.id)
     if channel.platform == "email":
         return list(bindings) or [None]
-    if channel.platform in ("feishu", "dingtalk", "wechat", "qq"):
+    if channel.platform in ("feishu", "dingtalk", "wechat", "qq", "telegram"):
         return [bindings[0] if bindings else None]
     return list(bindings) or [None]
 
@@ -2117,6 +2304,10 @@ class ChannelPatch(BaseModel):
 
 class UnbindBody(BaseModel):
     binding_id: int
+
+
+class TelegramConnectStart(BaseModel):
+    bot_token: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -2696,6 +2887,106 @@ def qq_connect_status(channel_id: int, user: dict = Depends(get_current_user)):
             "status": "confirmed",
             "app_id": app_id,
             "user_openid": user_openid,
+        }
+
+
+@router.post("/{channel_id}/telegram-connect/start")
+def telegram_connect_start(
+    channel_id: int,
+    body: Optional[TelegramConnectStart] = None,
+    user: dict = Depends(get_current_user),
+):
+    """Telegram 连接：校验 Bot Token，返回 t.me deeplink 供用户点开机器人。"""
+    with get_conn() as conn:
+        channel = _load_channel(conn, channel_id, user["id"])
+        if channel.platform != "telegram":
+            raise HTTPException(status_code=400, detail="该渠道不是 Telegram")
+        cfg = dict(channel.config or {})
+        if body is not None and body.bot_token:
+            cfg["botToken"] = str(body.bot_token).strip()
+        token = _telegram_bot_token(cfg)
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                resp = client.get(f"{TELEGRAM_API_BASE}/bot{token}/getMe")
+            data = resp.json() if resp.content else {}
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400, detail="Bot Token 无效或网络不通"
+            ) from exc
+        if resp.status_code >= 400 or not (isinstance(data, dict) and data.get("ok")):
+            raise HTTPException(status_code=400, detail="Bot Token 无效或网络不通")
+        username = str(((data.get("result") or {}).get("username") or "")).strip()
+        cfg["botToken"] = token
+        cfg["botUsername"] = username
+        conn.execute(
+            "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+            "WHERE id = ?",
+            (json.dumps(cfg, ensure_ascii=False), channel.id),
+        )
+    return {
+        "ok": True,
+        "bot_username": username,
+        "deeplink": f"https://t.me/{username}",
+    }
+
+
+@router.get("/{channel_id}/telegram-connect/status")
+def telegram_connect_status(channel_id: int, user: dict = Depends(get_current_user)):
+    """轮询 getUpdates，识别最新会话并写入 chatId。"""
+    with get_conn() as conn:
+        channel = _load_channel(conn, channel_id, user["id"])
+        if channel.platform != "telegram":
+            raise HTTPException(status_code=400, detail="该渠道不是 Telegram")
+        cfg = dict(channel.config or {})
+        token = _telegram_bot_token(cfg)
+        if not token:
+            raise HTTPException(status_code=409, detail="尚未配置 Bot Token")
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                resp = client.get(
+                    f"{TELEGRAM_API_BASE}/bot{token}/getUpdates",
+                    params={"limit": 100},
+                )
+            body = resp.json() if resp.content else {}
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=str(exc) or "查询 Telegram 会话失败"
+            ) from exc
+        webhook_conflict = resp.status_code == 409 or (
+            isinstance(body, dict) and int(body.get("error_code") or 0) == 409
+        )
+        if webhook_conflict:
+            return {
+                "status": "error",
+                "message": "该机器人已设置 webhook，请先删除 webhook 或改用其他机器人",
+            }
+        found = _telegram_latest_chat(body.get("result") if isinstance(body, dict) else None)
+        if found is None:
+            return {"status": "wait"}
+        update_id, chat = found
+        chat_id = str(chat["id"])
+        display_name = str(
+            chat.get("title") or chat.get("username") or chat.get("first_name") or ""
+        )
+        cfg["chatId"] = chat_id
+        cfg["chatTitle"] = display_name
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                client.get(
+                    f"{TELEGRAM_API_BASE}/bot{token}/getUpdates",
+                    params={"offset": update_id + 1},
+                )
+        except Exception:
+            logger.warning("telegram getUpdates offset consume failed", exc_info=True)
+        conn.execute(
+            "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+            "WHERE id = ?",
+            (json.dumps(cfg, ensure_ascii=False), channel.id),
+        )
+        return {
+            "status": "confirmed",
+            "chat_id": chat_id,
+            "display_name": display_name,
         }
 
 

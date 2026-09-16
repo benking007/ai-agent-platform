@@ -90,6 +90,13 @@ function PlatformIcon({ platform }) {
       </svg>
     );
   }
+  if (platform === 'telegram') {
+    return (
+      <svg {...common} stroke="currentColor" strokeWidth="1.5">
+        <path d="M3.2 8.6l11.4-4.6-2.8 10.4-3.4-3.2-3.2 1.6.8-3.6 6.4-5.4z" strokeLinejoin="round" />
+      </svg>
+    );
+  }
   return (
     <svg {...common} stroke="currentColor" strokeWidth="1.5">
       <circle cx="9" cy="9" r="5.4" />
@@ -339,6 +346,51 @@ function WechatBindPanel({ bind, busy, onRefresh, onClose }) {
   );
 }
 
+function TelegramConnectPanel({ state, busy, tokenValue, onTokenChange, onStart, onClose }) {
+  const { t } = useTranslation();
+  const deeplink = String(state?.deeplink || '').trim();
+  const statusText = state?.status === 'confirmed'
+    ? t('settings.telegramConnectConfirmed')
+    : state?.status === 'error'
+      ? (state?.error || t('settings.telegramConnectFailed'))
+      : state?.status === 'wait'
+        ? t('settings.telegramConnectWait')
+        : '';
+  return (
+    <div className="ntf-form ntf-bind">
+      {state?.error && state?.status !== 'error' && <div className="ntf-field-error">{state.error}</div>}
+      <div>
+        <label className="field-label" htmlFor="ntf-telegram-token">{t('settings.telegramTokenLabel')}</label>
+        <input
+          id="ntf-telegram-token"
+          className="input"
+          type="text"
+          placeholder={t('settings.telegramTokenPlaceholder')}
+          value={tokenValue}
+          onChange={(e) => onTokenChange(e.target.value)}
+        />
+      </div>
+      {deeplink ? (
+        <p className="ntf-hint">
+          {t('settings.telegramBotLinkLabel')}
+          <a className="ntf-qr-link" href={deeplink} target="_blank" rel="noreferrer">
+            {deeplink}
+          </a>
+        </p>
+      ) : null}
+      {statusText ? <div className="ntf-bind-status">{statusText}</div> : null}
+      <div className="ntf-actions">
+        <button type="button" className="btn-primary" disabled={busy} onClick={onStart}>
+          {busy ? t('settings.processing') : t('settings.telegramConnectStart')}
+        </button>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>
+          {t('common.close')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function ScanConnectPanel({ bind, busy, onRefresh, onClose, prefix = 'qq' }) {
   const { t } = useTranslation();
   const qrUrl = String(bind?.qr_url || '').trim();
@@ -376,7 +428,7 @@ function ScanConnectPanel({ bind, busy, onRefresh, onClose, prefix = 'qq' }) {
   );
 }
 
-function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, emailErrors, feishuErrors, qqErrors, bind, feishuQr, qqBind, feishuConnect, onToggle, onOpenConfig, onCloseConfig, onChangeEmail, onChangeFeishu, onChangeQq, onSave, onTest, onRefreshBind, onQqConnect, onQqConnectClose, onFeishuConnect, onFeishuConnectClose, onSetDefault }) {
+function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, emailErrors, feishuErrors, qqErrors, bind, feishuQr, qqBind, feishuConnect, telegramConnect, telegramToken, onToggle, onOpenConfig, onCloseConfig, onChangeEmail, onChangeFeishu, onChangeQq, onSave, onTest, onRefreshBind, onQqConnect, onQqConnectClose, onFeishuConnect, onFeishuConnectClose, onTelegramConnect, onTelegramTokenChange, onTelegramConnectStart, onTelegramConnectClose, onSetDefault }) {
   const { t } = useTranslation();
   const configured = isChannelConfigured(item);
   const status = channelStatus({ configured, configuring });
@@ -400,7 +452,7 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
         <span className={`ntf-badge${status === 'unconfigured' ? '' : ` is-${status}`}`}>{badge}</span>
       </div>
 
-      {(comingSoon || item.kind === 'wechat' || item.kind === 'qq' || item.id === 'feishu') && (
+      {(comingSoon || item.kind === 'wechat' || item.kind === 'qq' || item.id === 'feishu' || item.kind === 'telegram') && (
         <p className="ntf-hint">
           {item.kind === 'wechat'
             ? t('settings.wechatWindowHint')
@@ -408,7 +460,9 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
               ? t('settings.qqCredentialHint')
               : item.id === 'feishu'
                 ? t('settings.feishuCredentialHint')
-                : item.comingSoonText}
+                : item.kind === 'telegram'
+                  ? t('settings.telegramCredentialHint')
+                  : item.comingSoonText}
         </p>
       )}
 
@@ -422,6 +476,11 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
           {item.id === 'feishu' && (
             <button type="button" className="btn-secondary" disabled={busy} onClick={onFeishuConnect}>
               {t('settings.feishuConnect')}
+            </button>
+          )}
+          {item.kind === 'telegram' && (
+            <button type="button" className="btn-secondary" disabled={busy} onClick={onTelegramConnect}>
+              {t('settings.telegramConnect')}
             </button>
           )}
           <button type="button" className="btn-secondary" onClick={onOpenConfig}>
@@ -491,6 +550,16 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
           prefix="feishu"
         />
       )}
+      {item.kind === 'telegram' && !configuring && telegramConnect?.channelId && telegramConnect.channelId === item.channelId && (
+        <TelegramConnectPanel
+          state={telegramConnect}
+          busy={busy}
+          tokenValue={telegramToken}
+          onTokenChange={onTelegramTokenChange}
+          onStart={onTelegramConnectStart}
+          onClose={onTelegramConnectClose}
+        />
+      )}
       {item.kind === 'wechat' && configuring && (
         <WechatBindPanel
           bind={bind}
@@ -538,6 +607,16 @@ export default function Settings() {
   const [bindState, setBindState] = useState({ status: '', qr_url: '', qr_data_url: '', session: '', error: '', channelId: null, displayName: '' });
   const [qqBind, setQqBind] = useState({ status: '', qr_url: '', qr_data_url: '', error: '', channelId: null, appId: '' });
   const [feishuConnect, setFeishuConnect] = useState({ status: '', qr_url: '', qr_data_url: '', error: '', channelId: null });
+  const [telegramConnect, setTelegramConnect] = useState({
+    status: '',
+    bot_username: '',
+    deeplink: '',
+    chat_id: '',
+    display_name: '',
+    error: '',
+    channelId: null,
+  });
+  const [telegramToken, setTelegramToken] = useState('');
   const [feishuQr, setFeishuQr] = useState({ authorize_url: '', qr_data_url: '', redirect_uri: '', status: '' });
   const [feishuPoll, setFeishuPoll] = useState({ channelId: null, status: '' });
   const [shares, setShares] = useState([]);
@@ -693,6 +772,35 @@ export default function Settings() {
   }, [feishuConnect.channelId, feishuConnect.status, load, t]);
 
   useEffect(() => {
+    if (!telegramConnect.channelId || telegramConnect.status !== 'wait') return undefined;
+    const timer = window.setInterval(async () => {
+      try {
+        const data = await channelsApi.telegramConnectStatus(telegramConnect.channelId);
+        const next = String(data?.status || '');
+        if (next === 'confirmed') {
+          setTelegramConnect((prev) => ({
+            ...prev,
+            status: 'confirmed',
+            chat_id: data?.chat_id || prev.chat_id,
+            display_name: data?.display_name || prev.display_name,
+          }));
+          showToast(t('settings.telegramConnectConfirmed'));
+          load();
+        } else if (next === 'error') {
+          setTelegramConnect((prev) => ({
+            ...prev,
+            status: 'error',
+            error: data?.message || prev.error || t('settings.telegramConnectFailed'),
+          }));
+        }
+      } catch {
+        // 轮询失败不打断，下一次再试
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [telegramConnect.channelId, telegramConnect.status, load, t]);
+
+  useEffect(() => {
     if (!feishuPoll.channelId || feishuPoll.status !== 'polling') return undefined;
     let n = 0;
     const timer = window.setInterval(async () => {
@@ -816,6 +924,73 @@ export default function Settings() {
     }
   };
 
+  const emptyTelegramConnect = (channelId = null) => ({
+    status: '',
+    bot_username: '',
+    deeplink: '',
+    chat_id: '',
+    display_name: '',
+    error: '',
+    channelId,
+  });
+
+  const openTelegramConnect = async (item) => {
+    setBusyId(item.id);
+    try {
+      let channelId = item.channelId;
+      if (!channelId) {
+        const created = await channelsApi.create({ platform: 'telegram', config: {} });
+        channelId = created.id;
+        await load();
+      }
+      setTelegramConnect(emptyTelegramConnect(channelId));
+    } catch (err) {
+      const message = apiErrorText(err, t('settings.telegramConnectFailed'));
+      showToast(message);
+      setTelegramConnect({
+        ...emptyTelegramConnect(item.channelId),
+        status: 'error',
+        error: message,
+      });
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const startTelegramConnect = async (item) => {
+    setBusyId(item.id);
+    try {
+      let channelId = item.channelId || telegramConnect.channelId;
+      if (!channelId) {
+        const created = await channelsApi.create({ platform: 'telegram', config: {} });
+        channelId = created.id;
+        await load();
+      }
+      const started = await channelsApi.telegramConnectStart(channelId, telegramToken);
+      setTelegramConnect({
+        status: 'wait',
+        bot_username: started.bot_username || '',
+        deeplink: started.deeplink || '',
+        chat_id: '',
+        display_name: '',
+        error: '',
+        channelId,
+      });
+    } catch (err) {
+      setTelegramConnect({
+        status: 'error',
+        bot_username: '',
+        deeplink: '',
+        chat_id: '',
+        display_name: '',
+        error: apiErrorText(err, t('settings.telegramConnectFailed')),
+        channelId: item.channelId || telegramConnect.channelId,
+      });
+    } finally {
+      setBusyId('');
+    }
+  };
+
   const openConfig = (item) => {
     setOpenId(item.id);
     setEmailErrors({});
@@ -829,6 +1004,10 @@ export default function Settings() {
     }
     if (item.kind === 'qq') setQqForm(qqFormFromMeta(item.config_meta));
     if (item.kind === 'wechat') startWechatBind(item);
+    if (item.kind === 'telegram') {
+      setOpenId(null);
+      openTelegramConnect(item);
+    }
   };
 
   const saveChannel = async (item) => {
@@ -1000,6 +1179,8 @@ export default function Settings() {
                   feishuQr={feishuQr}
                   qqBind={qqBind}
                   feishuConnect={feishuConnect}
+                  telegramConnect={telegramConnect}
+                  telegramToken={telegramToken}
                   onToggle={() => toggleEnabled(item)}
                   onOpenConfig={() => openConfig(item)}
                   onCloseConfig={() => {
@@ -1018,6 +1199,21 @@ export default function Settings() {
                   onQqConnectClose={() => setQqBind({ status: '', qr_url: '', qr_data_url: '', error: '', channelId: null, appId: '' })}
                   onFeishuConnect={() => startFeishuConnect(item)}
                   onFeishuConnectClose={() => setFeishuConnect({ status: '', qr_url: '', qr_data_url: '', error: '', channelId: null })}
+                  onTelegramConnect={() => openTelegramConnect(item)}
+                  onTelegramTokenChange={setTelegramToken}
+                  onTelegramConnectStart={() => startTelegramConnect(item)}
+                  onTelegramConnectClose={() => {
+                    setTelegramConnect({
+                      status: '',
+                      bot_username: '',
+                      deeplink: '',
+                      chat_id: '',
+                      display_name: '',
+                      error: '',
+                      channelId: null,
+                    });
+                    setTelegramToken('');
+                  }}
                   onSetDefault={() => setDefaultChannel(item)}
                 />
               ))}

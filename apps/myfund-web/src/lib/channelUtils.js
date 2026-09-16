@@ -12,6 +12,9 @@ export const QQ_CREDENTIAL_HINT =
 export const FEISHU_OAUTH_HINT =
   '扫码授权后自动完成绑定。飞书开放平台「安全设置 → 重定向 URL」须填写后端回调地址（生产须公网 HTTPS）。';
 
+export const TELEGRAM_CREDENTIAL_HINT =
+  '在 Telegram 里用 @BotFather 创建机器人拿到 Bot Token，填进来后自动识别会话。';
+
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const BIND_STATUS_LABEL = {
@@ -40,6 +43,7 @@ export const PLATFORMS = [
   { id: 'dingtalk', name: '钉钉', kind: 'webhook' },
   { id: 'email', name: '邮件', kind: 'email' },
   { id: 'qq', name: 'QQ', kind: 'qq', credentialHint: QQ_CREDENTIAL_HINT },
+  { id: 'telegram', name: 'Telegram', kind: 'telegram', credentialHint: TELEGRAM_CREDENTIAL_HINT },
 ];
 
 export function normalizePlatform(raw) {
@@ -90,6 +94,9 @@ export function isChannelConfigured(item) {
       Boolean(item.config_meta?.has_group_openid) ||
       Boolean(item.config_meta?.has_user_openid)
     );
+  }
+  if (item.kind === 'telegram') {
+    return Boolean(item.config_meta?.has_chat_id);
   }
   return true;
 }

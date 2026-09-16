@@ -683,7 +683,7 @@ CREATE TABLE IF NOT EXISTS notification_channel (
     id         BIGINT NOT NULL AUTO_INCREMENT,
     user_id    BIGINT NOT NULL,
     platform   VARCHAR(32) NOT NULL CHECK (platform IN (
-                   'wechat','feishu','dingtalk','email','qq'
+                   'wechat','feishu','dingtalk','email','qq','telegram'
                )),
     enabled    TINYINT(1) NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     is_default TINYINT(1) NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),

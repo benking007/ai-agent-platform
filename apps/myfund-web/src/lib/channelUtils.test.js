@@ -1,9 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { dictionaries } from './i18n.js';
 import {
   EMAIL_RE,
   PLATFORMS,
   QQ_CREDENTIAL_HINT,
+  TELEGRAM_CREDENTIAL_HINT,
   WECHAT_QR_FALLBACK_HINT,
   WECHAT_WINDOW_HINT,
   addRecipient,
@@ -45,8 +47,8 @@ import {
 } from './channelUtils.js';
 
 describe('catalog + merge', () => {
-  it('keeps five platforms in UI order', () => {
-    assert.deepEqual(PLATFORMS.map((p) => p.id), ['wechat', 'feishu', 'dingtalk', 'email', 'qq']);
+  it('keeps six platforms in UI order', () => {
+    assert.deepEqual(PLATFORMS.map((p) => p.id), ['wechat', 'feishu', 'dingtalk', 'email', 'qq', 'telegram']);
     assert.equal(PLATFORMS.find((p) => p.id === 'wechat').kind, 'wechat');
     assert.equal(PLATFORMS.find((p) => p.id === 'dingtalk').kind, 'webhook');
     assert.match(WECHAT_WINDOW_HINT, /30 分钟激活窗口/);
@@ -55,6 +57,10 @@ describe('catalog + merge', () => {
     assert.equal(PLATFORMS.find((p) => p.id === 'qq').kind, 'qq');
     assert.match(QQ_CREDENTIAL_HINT, /扫码连接/);
     assert.equal(PLATFORMS.find((p) => p.id === 'qq').credentialHint, QQ_CREDENTIAL_HINT);
+    assert.equal(PLATFORMS.find((p) => p.id === 'telegram').kind, 'telegram');
+    assert.match(TELEGRAM_CREDENTIAL_HINT, /Bot Token/);
+    assert.equal(PLATFORMS.find((p) => p.id === 'telegram').credentialHint, TELEGRAM_CREDENTIAL_HINT);
+    assert.equal(PLATFORMS.find((p) => p.id === 'telegram').name, 'Telegram');
   });
 
   it('normalizes list envelopes and platform keys', () => {
@@ -65,11 +71,11 @@ describe('catalog + merge', () => {
     assert.deepEqual(normalizeChannelList(null), []);
   });
 
-  it('merges API rows onto the five-card catalog', () => {
+  it('merges API rows onto the six-card catalog', () => {
     const cards = mergeChannelCatalog([
       { id: 'c1', platform: 'email', enabled: true, bindings: [{ display_name: 'me@a.com' }], config_meta: { smtpHost: 'smtp.a.com' } },
     ]);
-    assert.equal(cards.length, 5);
+    assert.equal(cards.length, 6);
     const email = cards.find((c) => c.id === 'email');
     assert.equal(email.name, '邮件');
     assert.equal(email.channelId, 'c1');
@@ -102,6 +108,38 @@ describe('catalog + merge', () => {
       { id: 6, platform: 'feishu', enabled: true, bindings: [{ display_name: '李四' }], config_meta: { mode: 'app_oauth' } },
     ]).find((c) => c.id === 'feishu');
     assert.equal(isChannelConfigured(feishuOauthBound), true);
+    const telegramReady = mergeChannelCatalog([
+      { id: 7, platform: 'telegram', enabled: true, bindings: [], config_meta: { has_chat_id: true, chat_id: '123' } },
+    ]).find((c) => c.id === 'telegram');
+    assert.equal(isChannelConfigured(telegramReady), true);
+    const telegramEmpty = mergeChannelCatalog([
+      { id: 8, platform: 'telegram', enabled: false, bindings: [], config_meta: { has_bot_token: true, has_chat_id: false } },
+    ]).find((c) => c.id === 'telegram');
+    assert.equal(isChannelConfigured(telegramEmpty), false);
+    const telegramNoChannel = mergeChannelCatalog([]).find((c) => c.id === 'telegram');
+    assert.equal(isChannelConfigured(telegramNoChannel), false);
+  });
+
+  it('keeps telegram settings keys paired in zh/en', () => {
+    const keys = [
+      'settings.platform.telegram',
+      'settings.telegramConnect',
+      'settings.telegramCredentialHint',
+      'settings.telegramTokenLabel',
+      'settings.telegramTokenPlaceholder',
+      'settings.telegramConnectStart',
+      'settings.telegramConnectWait',
+      'settings.telegramConnectConfirmed',
+      'settings.telegramConnectFailed',
+      'settings.telegramBotLinkLabel',
+    ];
+    for (const key of keys) {
+      assert.equal(typeof dictionaries.zh[key], 'string', key);
+      assert.equal(typeof dictionaries.en[key], 'string', key);
+      assert.ok(dictionaries.zh[key].trim(), key);
+      assert.ok(dictionaries.en[key].trim(), key);
+    }
+    assert.equal(dictionaries.zh['settings.telegramCredentialHint'], TELEGRAM_CREDENTIAL_HINT);
   });
 });
 
@@ -290,6 +328,7 @@ describe('default channel + notify options', () => {
     assert.equal(platformDisplayName('dingtalk'), '钉钉');
     assert.equal(platformDisplayName('email'), '邮件');
     assert.equal(platformDisplayName('qq'), 'QQ');
+    assert.equal(platformDisplayName('telegram'), 'Telegram');
     assert.equal(platformDisplayName(''), '');
   });
 

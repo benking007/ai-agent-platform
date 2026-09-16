@@ -560,7 +560,7 @@ CREATE TABLE IF NOT EXISTS notification_channel (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id    INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
     platform   TEXT NOT NULL CHECK (platform IN (
-                   'wechat', 'feishu', 'dingtalk', 'email', 'qq'
+                   'wechat', 'feishu', 'dingtalk', 'email', 'qq', 'telegram'
                )),
     enabled    INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
@@ -846,7 +846,7 @@ CREATE TABLE IF NOT EXISTS notification_channel (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id    INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
     platform   TEXT NOT NULL CHECK (platform IN (
-                   'wechat', 'feishu', 'dingtalk', 'email', 'qq'
+                   'wechat', 'feishu', 'dingtalk', 'email', 'qq', 'telegram'
                )),
     enabled    INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),

@@ -1039,6 +1039,9 @@ export const channelsApi = {
   qqConnectStatus: (id) => api.get(`/channels/${encodeURIComponent(id)}/qq-connect/status`),
   feishuConnectStart: (id) => api.post(`/channels/${encodeURIComponent(id)}/feishu-connect/start`, {}),
   feishuConnectStatus: (id) => api.get(`/channels/${encodeURIComponent(id)}/feishu-connect/status`),
+  telegramConnectStart: (id, botToken) =>
+    api.post(`/channels/${encodeURIComponent(id)}/telegram-connect/start`, { bot_token: botToken }),
+  telegramConnectStatus: (id) => api.get(`/channels/${encodeURIComponent(id)}/telegram-connect/status`),
   unbind: (id, bindingId) =>
     api.post(`/channels/${encodeURIComponent(id)}/unbind`, { binding_id: bindingId }),
 };
