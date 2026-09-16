@@ -1673,7 +1673,7 @@ def run_workflow_task(
         deadline = time.monotonic() + settings.workflow_wall_timeout_sec
         stage = "sentinel"
         sentinel = evaluate_sentinels(
-            definition, task_id, cancel_event=cancel, deadline=deadline
+            definition, task_id, cancel_event=cancel, deadline=deadline, user_id=uid
         )
         for result in sentinel["results"]:
             trace.record_event({"kind": "workflow_sentinel", **result})

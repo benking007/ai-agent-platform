@@ -330,8 +330,40 @@ def compare(data: Any, spec: dict) -> tuple[bool, bool, str]:
     )
 
 
+def task_owner_id(task_id: int) -> int | None:
+    """任务归属人；查不到（或表不存在）返回 None。"""
+    from .db import get_conn
+
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT user_id FROM automation_task WHERE id = ?", (int(task_id),)
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - 无表/无库时按未知归属处理
+        return None
+    return int(row["user_id"]) if row is not None else None
+
+
+def scoped_script_params(params: Any, user_id: int | None) -> dict:
+    """脚本参数里的 user_id 只能是任务归属人，不接受节点配置里手填的值。
+
+    fetch_multi / fetch_watchlist_funds 等模板脚本用 params.user_id 直查自选表；
+    与 legacy 轨道 ``params["user_id"] = uid`` 对齐，归属未知时干脆不给 user_id。
+    """
+    scoped = dict(params) if isinstance(params, dict) else {}
+    if user_id is None:
+        scoped.pop("user_id", None)
+    else:
+        scoped["user_id"] = int(user_id)
+    return scoped
+
+
 def execute_script(
-    node: dict, task_id: int, cancel: threading.Event, deadline: float
+    node: dict,
+    task_id: int,
+    cancel: threading.Event,
+    deadline: float,
+    user_id: int | None = None,
 ) -> dict:
     from .scripts_runner import run_script
 
@@ -347,7 +379,7 @@ def execute_script(
             path,
             {
                 "task_id": task_id,
-                "_workflow_params": data["params"],
+                "_workflow_params": scoped_script_params(data["params"], user_id),
                 "_runtime_timeout_sec": min(data.get("timeoutSec", 60), remaining),
                 "_runtime_deadline": deadline,
                 "_cancel_event": cancel,
@@ -366,10 +398,13 @@ def evaluate_sentinels(
     watch_ids: set[str] | None = None,
     bypass_watch_hours: bool = False,
     task_name: str = "",
+    user_id: int | None = None,
 ) -> dict:
     graph = workflow_graph(definition)
     if graph is None:
         return {"hit": True, "results": [], "materials": None, "scriptFields": {}}
+    if user_id is None:
+        user_id = task_owner_id(task_id)
     cancel = cancel_event or threading.Event()
     deadline = deadline or time.monotonic() + 180
     outputs, results, materials = {}, [], []
@@ -431,7 +466,7 @@ def evaluate_sentinels(
                 )
             proceed = hit
         else:
-            result = execute_script(node, task_id, cancel, deadline)
+            result = execute_script(node, task_id, cancel, deadline, user_id)
             outputs[key] = result
             ok = result.get("ok") is True
             if ok:
