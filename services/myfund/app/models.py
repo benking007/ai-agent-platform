@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, StrictBool, field_validator
 from .auth import get_current_user
 from .db import get_conn
 from .model_routing import default_model_catalog
+from .secret_store import encrypt_secret, is_encrypted, try_decrypt_secret
 from .templates import get_admin_user
 
 router = APIRouter(prefix="/api/models", tags=["models"])
@@ -128,11 +129,21 @@ def _api_row(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+UNDECRYPTABLE_API_KEY_MASK = "••••（无法解密，请重新填写）"
+
+
 def _mask_api_key(value: Any) -> str:
-    """仅返回可展示的 API key 掩码，绝不把原始密钥放入 API 响应。"""
-    api_key = str(value or "")
-    if not api_key:
+    """仅返回可展示的 API key 掩码，绝不把原始密钥放入 API 响应。
+
+    ``value`` 可以是库里的密文（``enc:v1:``）或历史明文；掩码始终基于明文计算，
+    口令变更导致无法解密时给出明确提示，管理员重新填写即可覆盖。
+    """
+    stored = str(value or "")
+    if not stored:
         return ""
+    api_key = try_decrypt_secret(stored) if is_encrypted(stored) else stored
+    if api_key is None:
+        return UNDECRYPTABLE_API_KEY_MASK
     if len(api_key) <= 8:
         return "••••"
     return f"{api_key[:4]}***{api_key[-4:]}"
@@ -228,7 +239,7 @@ def _create_values(body: ModelCreate) -> dict[str, Any]:
     values["backend"] = (values.get("backend") or values["key"]).strip()
     values["provider"] = (values.get("provider") or "custom").strip()
     values["base_url"] = (values.get("base_url") or "").strip()
-    values["api_key"] = (values.get("api_key") or "").strip()
+    values["api_key"] = encrypt_secret((values.get("api_key") or "").strip())
     values["thinking_level"] = (values.get("thinking_level") or "high").strip()
     if not values["name"] or not values["backend"] or not values["provider"]:
         raise HTTPException(
@@ -311,7 +322,7 @@ def update_model(
             if "base_url" in updates and updates["base_url"] is not None:
                 updates["base_url"] = str(updates["base_url"]).strip()
             if "api_key" in updates and updates["api_key"] is not None:
-                updates["api_key"] = str(updates["api_key"]).strip()
+                updates["api_key"] = encrypt_secret(str(updates["api_key"]).strip())
 
             assignments = []
             args = []

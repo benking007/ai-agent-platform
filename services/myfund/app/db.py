@@ -778,6 +778,7 @@ def init_db() -> None:
                 from .models import seed_default_models
 
                 seed_default_models(conn)
+                _encrypt_stored_secrets(conn)
                 try:
                     from .agent_prompt_templates import (
                         seed_default_agent_prompt_templates,
@@ -871,12 +872,23 @@ def init_db() -> None:
         from .models import seed_default_models
 
         seed_default_models(conn)
+        _encrypt_stored_secrets(conn)
         from .agent_prompt_templates import seed_default_agent_prompt_templates
 
         seed_default_agent_prompt_templates(conn)
         from .subagent_registry import seed_builtin_subagents
 
         seed_builtin_subagents(conn)
+
+
+def _encrypt_stored_secrets(conn) -> None:
+    """MYFUND_KEY_ENC_KEY 已配置时把存量明文密钥转密文；失败只告警，不阻断启动。"""
+    try:
+        from .secret_store import migrate_plaintext_secrets
+
+        migrate_plaintext_secrets(conn)
+    except Exception:  # noqa: BLE001 - 读侧对明文透明，下次启动再试
+        logger.warning("stored secret encryption skipped", exc_info=True)
 
 
 def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:

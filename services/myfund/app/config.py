@@ -90,7 +90,8 @@ ALLOW_DEV_SECRET = _env_bool("MYFUND_ALLOW_DEV_SECRET", False)
 ALLOW_LEGACY_REGISTER = _env_bool(
     "MYFUND_ALLOW_LEGACY_REGISTER", True if ALLOW_DEV_SECRET else False
 )
-# model.api_key 对称加密口令；生产未配置则拒绝启动。
+# model.api_key 与通知通道密钥字段的对称加密口令（AES-256-GCM，见 secret_store.py）；
+# 生产未配置则拒绝启动。口令变更后旧密文不可解密，需在管理页重新填写。
 KEY_ENC_KEY = (os.getenv("MYFUND_KEY_ENC_KEY") or "").strip()
 # 普通对话门控的代码默认值。运行时由 chat_gate_config 按
 # env/进程覆盖 > DB > 以下默认值合并；保留 CHAT_* 常量兼容进程参数与既有测试。
@@ -487,12 +488,13 @@ def validate_runtime_config() -> None:
     if not KEY_ENC_KEY:
         if ALLOW_DEV_SECRET:
             logger.warning(
-                "未配置 MYFUND_KEY_ENC_KEY：model.api_key 仍明文落库"
+                "未配置 MYFUND_KEY_ENC_KEY：model.api_key 与通知通道密钥明文落库"
                 "（已由 MYFUND_ALLOW_DEV_SECRET=1 跳过）。"
             )
         else:
             raise RuntimeError(
-                "未配置 MYFUND_KEY_ENC_KEY，拒绝在生产启动（model.api_key 需加密落库）。"
+                "未配置 MYFUND_KEY_ENC_KEY，拒绝在生产启动"
+                "（model.api_key 与通知通道密钥需加密落库）。"
                 "本地开发可设 MYFUND_ALLOW_DEV_SECRET=1。"
             )
     _validate_db_credentials()

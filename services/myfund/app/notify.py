@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field, StrictBool
 from . import config
 from .auth import get_current_user
 from .db import get_conn
+from .secret_store import decrypt_config_secrets, encrypt_config_secrets
 from .time_semantics import format_utc_storage
 
 logger = logging.getLogger(__name__)
@@ -1497,15 +1498,21 @@ ADAPTER_REGISTRY = AdapterRegistry()
 
 
 def _parse_config(raw: Any) -> Dict[str, Any]:
+    """库里的 config JSON → 运行期明文 dict（密钥字段透明解密）。"""
     if isinstance(raw, dict):
-        return raw
+        return decrypt_config_secrets(raw)
     if not raw:
         return {}
     try:
         data = json.loads(raw)
     except (TypeError, json.JSONDecodeError):
         return {}
-    return data if isinstance(data, dict) else {}
+    return decrypt_config_secrets(data) if isinstance(data, dict) else {}
+
+
+def _dump_channel_config(config: Dict[str, Any]) -> str:
+    """运行期明文 dict → 落库 JSON；密钥字段按 MYFUND_KEY_ENC_KEY 加密（未配置则明文）。"""
+    return json.dumps(encrypt_config_secrets(config), ensure_ascii=False)
 
 
 def _email_recipients(config: Dict[str, Any]) -> List[str]:
@@ -2414,7 +2421,7 @@ def create_channel(body: ChannelCreate, user: dict = Depends(get_current_user)):
                     user["id"],
                     body.platform,
                     enabled,
-                    json.dumps(config, ensure_ascii=False),
+                    _dump_channel_config(config),
                 ),
             )
             channel_id = int(cur.lastrowid)
@@ -2459,7 +2466,7 @@ def patch_channel(
                 config = _normalize_webhook_config(config)
             _validate_config(channel.platform, config)
             sets.append("config = ?")
-            args.append(json.dumps(config, ensure_ascii=False))
+            args.append(_dump_channel_config(config))
             if channel.platform == "email":
                 _sync_email_bindings(conn, channel.id, _email_recipients(config))
             elif channel.platform == "qq":
@@ -2780,7 +2787,7 @@ def bind_start(channel_id: int, user: dict = Depends(get_current_user)):
         conn.execute(
             "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
             "WHERE id = ?",
-            (json.dumps(cfg, ensure_ascii=False), channel.id),
+            (_dump_channel_config(cfg), channel.id),
         )
     qr_data_url = render_qr_data_url(data["qr_url"])
     out: Dict[str, Any] = {"qr_url": data["qr_url"], "session": data["session"]}
@@ -2846,7 +2853,7 @@ def bind_status(channel_id: int, user: dict = Depends(get_current_user)):
             conn.execute(
                 "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
                 "WHERE id = ?",
-                (json.dumps(cfg, ensure_ascii=False), channel.id),
+                (_dump_channel_config(cfg), channel.id),
             )
             return {
                 "status": "confirmed",
@@ -2861,7 +2868,7 @@ def bind_status(channel_id: int, user: dict = Depends(get_current_user)):
             conn.execute(
                 "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
                 "WHERE id = ?",
-                (json.dumps(cfg, ensure_ascii=False), channel.id),
+                (_dump_channel_config(cfg), channel.id),
             )
             return {"status": status}
         out: Dict[str, Any] = {"status": status}
@@ -2892,7 +2899,7 @@ def qq_connect_start(channel_id: int, user: dict = Depends(get_current_user)):
         conn.execute(
             "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
             "WHERE id = ?",
-            (json.dumps(cfg, ensure_ascii=False), channel.id),
+            (_dump_channel_config(cfg), channel.id),
         )
     qr_url = _qq_connect_qr_url(task["task_id"])
     out: Dict[str, Any] = {"task_id": task["task_id"], "qr_url": qr_url}
@@ -2928,7 +2935,7 @@ def qq_connect_status(channel_id: int, user: dict = Depends(get_current_user)):
                 conn.execute(
                     "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
                     "WHERE id = ?",
-                    (json.dumps(cfg, ensure_ascii=False), channel.id),
+                    (_dump_channel_config(cfg), channel.id),
                 )
             return {"status": status}
         app_id = str(result.get("bot_appid") or "").strip()
@@ -2950,7 +2957,7 @@ def qq_connect_status(channel_id: int, user: dict = Depends(get_current_user)):
         conn.execute(
             "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
             "WHERE id = ?",
-            (json.dumps(cfg, ensure_ascii=False), channel.id),
+            (_dump_channel_config(cfg), channel.id),
         )
         return {
             "status": "confirmed",
@@ -2990,7 +2997,7 @@ def telegram_connect_start(
         conn.execute(
             "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
             "WHERE id = ?",
-            (json.dumps(cfg, ensure_ascii=False), channel.id),
+            (_dump_channel_config(cfg), channel.id),
         )
     return {
         "ok": True,
@@ -3050,7 +3057,7 @@ def telegram_connect_status(channel_id: int, user: dict = Depends(get_current_us
         conn.execute(
             "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
             "WHERE id = ?",
-            (json.dumps(cfg, ensure_ascii=False), channel.id),
+            (_dump_channel_config(cfg), channel.id),
         )
         return {
             "status": "confirmed",
@@ -3081,7 +3088,7 @@ def feishu_connect_start(channel_id: int, user: dict = Depends(get_current_user)
         conn.execute(
             "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
             "WHERE id = ?",
-            (json.dumps(cfg, ensure_ascii=False), channel.id),
+            (_dump_channel_config(cfg), channel.id),
         )
     qr_url = data["qr_url"]
     out: Dict[str, Any] = {
@@ -3125,7 +3132,7 @@ def feishu_connect_status(channel_id: int, user: dict = Depends(get_current_user
             conn.execute(
                 "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
                 "WHERE id = ?",
-                (json.dumps(cfg, ensure_ascii=False), channel.id),
+                (_dump_channel_config(cfg), channel.id),
             )
             return {"status": "wait"}
         if status in ("denied", "expired", "error"):
@@ -3134,7 +3141,7 @@ def feishu_connect_status(channel_id: int, user: dict = Depends(get_current_user
             conn.execute(
                 "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
                 "WHERE id = ?",
-                (json.dumps(cfg, ensure_ascii=False), channel.id),
+                (_dump_channel_config(cfg), channel.id),
             )
             return {
                 "status": "expired" if status == "expired" else status,
@@ -3161,7 +3168,7 @@ def feishu_connect_status(channel_id: int, user: dict = Depends(get_current_user
             conn.execute(
                 "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
                 "WHERE id = ?",
-                (json.dumps(cfg, ensure_ascii=False), channel.id),
+                (_dump_channel_config(cfg), channel.id),
             )
             if open_id:
                 _upsert_feishu_binding(conn, channel.id, open_id, "飞书用户")
@@ -3173,7 +3180,7 @@ def feishu_connect_status(channel_id: int, user: dict = Depends(get_current_user
         conn.execute(
             "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
             "WHERE id = ?",
-            (json.dumps(cfg, ensure_ascii=False), channel.id),
+            (_dump_channel_config(cfg), channel.id),
         )
         return {"status": "wait", "retry_in": interval}
 
