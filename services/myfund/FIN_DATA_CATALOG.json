@@ -2,7 +2,7 @@
   "schema_version": 3,
   "generated_at": "2026-09-07T00:00:00+08:00",
   "inventory_verified_at": "2026-09-07",
-  "inventory_hash": "fc113acc5c7b",
+  "inventory_hash": "2f71c4990ad9",
   "render_policy": {
     "catalog_response_max_bytes": 2048,
     "data_index_search_max_items": 20
@@ -6716,7 +6716,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Gold Extra History",
-      "purpose": "资金持仓与库存历史曲线：GLD/SLV/DXY/仓单 + 金银比/伦敦金银/TIPS/CFTC。",
+      "purpose": "资金持仓与库存历史曲线：GLD/SLV/DXY/仓单 + 金银比/伦敦金银/TIPS/CFTC。 days ≤365（天数上限 365）。",
       "use_cases": [
         "市场行情",
         "composite"
@@ -6732,7 +6732,7 @@
         },
         {
           "default": 90,
-          "description": "",
+          "description": "days ≤365（天数上限 365）。",
           "in": "query",
           "name": "days",
           "required": false,
@@ -6747,7 +6747,9 @@
       },
       "example": {
         "path": "/api/v1/composite/gold-extra-history",
-        "params": {}
+        "params": {
+          "days": 90
+        }
       },
       "semantic_source": "fin-data OpenAPI description"
     },
@@ -6765,9 +6767,10 @@
       "is_raw": false,
       "is_template": false,
       "name": "Gold Factors",
-      "purpose": "黄金六因子：进场信号 / 聪明钱 / 拥挤度 / 定价锚 / 溢价率 / 金银比。",
+      "purpose": "黄金六因子：进场信号 / 聪明钱 / 拥挤度 / 定价锚 / 溢价率 / 金银比。 factor 合法值仅限：gold_etf_entry / gold_smart_money / gold_crowding / gold_anchoring / gold_sge_premium / gold_gsr。",
       "use_cases": [
         "市场行情",
+        "ETF",
         "composite"
       ],
       "key_parameters": [
@@ -6779,11 +6782,19 @@
           "type": "string"
         },
         {
-          "description": "因子 key，如 gold_etf_entry",
+          "description": "因子 key，如 gold_etf_entry factor 合法值仅限：gold_etf_entry / gold_smart_money / gold_crowding / gold_anchoring / gold_sge_premium / gold_gsr。",
           "in": "query",
           "name": "factor",
           "required": false,
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "gold_etf_entry",
+            "gold_smart_money",
+            "gold_crowding",
+            "gold_anchoring",
+            "gold_sge_premium",
+            "gold_gsr"
+          ]
         }
       ],
       "returns": {
@@ -6794,7 +6805,9 @@
       },
       "example": {
         "path": "/api/v1/composite/gold-factors",
-        "params": {}
+        "params": {
+          "factor": "gold_etf_entry"
+        }
       },
       "semantic_source": "fin-data OpenAPI description"
     },
@@ -19631,7 +19644,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "货币供应量（月）",
-      "purpose": "货币供应量（cn_m，月度）。M0/M1/M2 + 同比环比。",
+      "purpose": "货币供应量（cn_m，月度）。M0/M1/M2 + 同比环比。 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
       "use_cases": [
         "宏观经济 / 国内宏观 / 金融 / 货币供应量",
         "宏观数据",
@@ -19639,25 +19652,28 @@
       ],
       "key_parameters": [
         {
-          "description": "月度 YYYYMM e.g. 202604（2026 年 4 月）",
+          "description": "月度 YYYYMM e.g. 202604（2026 年 4 月） 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
           "in": "query",
           "name": "m",
           "required": false,
-          "type": "string"
+          "type": "string",
+          "example": "202604"
         },
         {
-          "description": "开始月份，格式 YYYYMM",
+          "description": "开始月份，格式 YYYYMM 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
           "in": "query",
           "name": "start_m",
           "required": false,
-          "type": "string"
+          "type": "string",
+          "example": "202604"
         },
         {
-          "description": "结束月份，格式 YYYYMM",
+          "description": "结束月份，格式 YYYYMM 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
           "in": "query",
           "name": "end_m",
           "required": false,
-          "type": "string"
+          "type": "string",
+          "example": "202604"
         },
         {
           "description": "指定字段 e.g. 'month,m0,m1,m2'",
@@ -19684,6 +19700,7 @@
       "example": {
         "path": "/api/v1/tushare/macro/m",
         "params": {
+          "m": "202604",
           "limit": 500
         }
       },
@@ -19705,7 +19722,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "采购经理指数（PMI）",
-      "purpose": "采购经理指数（cn_pmi，月度）。",
+      "purpose": "采购经理指数（cn_pmi，月度）。 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
       "use_cases": [
         "宏观经济 / 国内宏观 / 景气度",
         "指数数据",
@@ -19714,25 +19731,28 @@
       ],
       "key_parameters": [
         {
-          "description": "月度 YYYYMM",
+          "description": "月度 YYYYMM 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
           "in": "query",
           "name": "m",
           "required": false,
-          "type": "string"
+          "type": "string",
+          "example": "202604"
         },
         {
-          "description": "开始月份，格式 YYYYMM",
+          "description": "开始月份，格式 YYYYMM 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
           "in": "query",
           "name": "start_m",
           "required": false,
-          "type": "string"
+          "type": "string",
+          "example": "202604"
         },
         {
-          "description": "结束月份，格式 YYYYMM",
+          "description": "结束月份，格式 YYYYMM 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
           "in": "query",
           "name": "end_m",
           "required": false,
-          "type": "string"
+          "type": "string",
+          "example": "202604"
         },
         {
           "description": "指定字段 e.g. 'month,pmi010000,pmi010400'",
@@ -19759,6 +19779,7 @@
       "example": {
         "path": "/api/v1/tushare/macro/pmi",
         "params": {
+          "m": "202604",
           "limit": 500
         }
       },
@@ -19780,7 +19801,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "社融增量（月度）",
-      "purpose": "社融增量（**sf_month**，月度。注意非 cn_sf）。",
+      "purpose": "社融增量（**sf_month**，月度。注意非 cn_sf）。 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
       "use_cases": [
         "宏观经济 / 国内宏观 / 金融 / 社会融资",
         "宏观数据",
@@ -19788,25 +19809,28 @@
       ],
       "key_parameters": [
         {
-          "description": "月份 YYYYMM，多个用逗号分隔",
+          "description": "月份 YYYYMM，多个用逗号分隔 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
           "in": "query",
           "name": "m",
           "required": false,
-          "type": "string"
+          "type": "string",
+          "example": "202604"
         },
         {
-          "description": "开始月份，格式 YYYYMM",
+          "description": "开始月份，格式 YYYYMM 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
           "in": "query",
           "name": "start_m",
           "required": false,
-          "type": "string"
+          "type": "string",
+          "example": "202604"
         },
         {
-          "description": "结束月份，格式 YYYYMM",
+          "description": "结束月份，格式 YYYYMM 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
           "in": "query",
           "name": "end_m",
           "required": false,
-          "type": "string"
+          "type": "string",
+          "example": "202604"
         },
         {
           "default": 500,
@@ -19826,6 +19850,7 @@
       "example": {
         "path": "/api/v1/tushare/macro/sf",
         "params": {
+          "m": "202604",
           "limit": 500
         }
       },

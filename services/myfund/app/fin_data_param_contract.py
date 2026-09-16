@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 
 # 数据驱动「至少其一」规则：openapi 无法表达 required 的端点。后续加条目只改此表。
 PARAM_CONTRACT_ANY_OF_RULES: dict[str, tuple[str, ...]] = {
+    "/api/v1/tushare/macro/m": ("m", "start_m", "end_m"),
+    "/api/v1/tushare/macro/pmi": ("m", "start_m", "end_m"),
+    "/api/v1/tushare/macro/sf": ("m", "start_m", "end_m"),
     "/api/v1/tushare/rate/us-tycr": ("date", "start_date", "end_date"),
     "/api/v1/tushare/hk/ggt/top10": ("ts_code", "trade_date"),
     "/api/v1/realtime/quotes": ("symbols", "codes"),
@@ -819,8 +822,8 @@ def _param_contract_error_inner(
 
     多传 / 未知参数名不再拦截，由 ignored_params / ignored_params_note 暴露。
     仍拦截：取值越界 / 格式 / 枚举、至少其一 / 二选一、catalog required。
-    声明源优先复用 catalog key_parameters；bounds 等来自 fin-data openapi.json
-    （TTL 缓存，失败回退 required-only，绝不阻断合法调用）。
+    声明源优先复用 catalog key_parameters（含显式 enum）；bounds 等来自
+    fin-data openapi.json（TTL 缓存，获取失败仍保留 catalog 基础契约）。
     预检前先做名称归一 + 同语义值归一（并回写可变 params），再按归一后的值校验。
     """
     present = _compat_present(path, params)
@@ -831,6 +834,18 @@ def _param_contract_error_inner(
     value_error = _value_and_rule_errors(path, present, supported, openapi_params)
     if value_error:
         return value_error
+    # OpenAPI 未必暴露业务枚举；仅消费 catalog 明确声明的 enum，不从描述
+    # 猜取值，也不扩大未知参数的拦截面。复用已有校验和前置兼容归一逻辑。
+    for item in declared or []:
+        name = item.get("name")
+        enum = item.get("enum")
+        if name in supported and name in present and isinstance(enum, list) and enum:
+            enum_error = _validate_param_value(name, present[name], {"enum": enum})
+            if enum_error:
+                return _contract_payload(
+                    message=enum_error,
+                    hint="请按提示改参数取值后再查，不要原样重试。",
+                )
     return _required_and_rule_errors(path, present, supported, declared)
 
 

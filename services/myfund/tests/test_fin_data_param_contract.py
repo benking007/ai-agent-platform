@@ -1084,6 +1084,84 @@ class TestFactorValueAnyOfRule(unittest.TestCase):
         )
 
 
+class TestBadcaseCatalogContracts(unittest.TestCase):
+    def tearDown(self):
+        fd_oa._reset_for_tests()
+
+    def test_monthly_macro_requires_any_month_and_keeps_unknown_params(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        fd_oa._inject_spec_for_tests(None)
+        for endpoint in ("m", "pmi", "sf"):
+            path = f"/api/v1/tushare/macro/{endpoint}"
+            for missing in ({"limit": 3}, {"m": "", "start_m": None, "limit": 3}):
+                with self.subTest(path=path, params=missing):
+                    error = param_contract_error(path, missing)
+                    self.assertIsNotNone(error)
+                    self.assertIn("至少提供 m / start_m / end_m 之一", error["message"])
+            for name in ("m", "start_m", "end_m"):
+                with self.subTest(path=path, name=name):
+                    self.assertIsNone(
+                        param_contract_error(
+                            path,
+                            {name: "202604", "limit": 3, "unknown_param": "anything"},
+                        )
+                    )
+
+    def test_gold_enum_from_catalog_works_with_or_without_openapi(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        allowed = (
+            "gold_etf_entry",
+            "gold_smart_money",
+            "gold_crowding",
+            "gold_anchoring",
+            "gold_sge_premium",
+            "gold_gsr",
+        )
+        for spec in (None, _BOUNDS_SPEC):
+            fd_oa._inject_spec_for_tests(spec)
+            with self.subTest(openapi_available=spec is not None):
+                error = param_contract_error(GOLD_FACTORS, {"factor": "gold_real_rate"})
+                self.assertIsNotNone(error)
+                for value in allowed:
+                    self.assertIn(value, error["message"])
+                    self.assertIsNone(
+                        param_contract_error(GOLD_FACTORS, {"factor": value})
+                    )
+                params = {"factor": " GOLD-CROWDING ", "unknown_param": "anything"}
+                self.assertIsNone(param_contract_error(GOLD_FACTORS, params))
+                self.assertEqual(params["factor"], "gold_crowding")
+                self.assertIsNone(param_contract_error(GOLD_FACTORS, {}))
+
+    def test_description_without_explicit_enum_does_not_restrict_values(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        fd_oa._inject_spec_for_tests(None)
+        with patch(
+            "app.fin_data_param_contract.endpoint_key_parameters",
+            return_value=[
+                {
+                    "name": "factor",
+                    "description": "仅限 gold_etf_entry",
+                    "required": False,
+                }
+            ],
+        ):
+            self.assertIsNone(param_contract_error(GOLD_FACTORS, {"factor": "other"}))
+
+    def test_gold_days_still_enforces_openapi_boundary(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        fd_oa._inject_spec_for_tests(_BOUNDS_SPEC)
+        error = param_contract_error(GOLD_EXTRA, {"metric": "gsr", "days": 1200})
+        self.assertIsNotNone(error)
+        self.assertIn("≤ 365", error["message"])
+        self.assertIsNone(
+            param_contract_error(GOLD_EXTRA, {"metric": "gsr", "days": 365})
+        )
+
+
 class TestDateTimeAndNameAliasContract(unittest.IsolatedAsyncioTestCase):
     """CR 三项：datetime 放行、别名先归一、异常限频 warning + 基础校验。"""
 

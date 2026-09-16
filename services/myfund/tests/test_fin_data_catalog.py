@@ -29,6 +29,7 @@ from app.fin_data_catalog import (
     catalog_runtime_metadata,
     catalog_text,
     data_index_search_payload,
+    data_index_search_text,
     endpoint_key_parameters,
     endpoint_policy_error,
     endpoint_record,
@@ -428,6 +429,63 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         self.assertIn(
             "/api/v1/realtime/conditions",
             PARAM_CONSTRAINT_OVERRIDES,
+        )
+
+    def test_badcase_constraints_reach_both_model_visible_tools(self):
+        expected = {
+            **{
+                f"/api/v1/tushare/macro/{endpoint}": [
+                    "至少提供 m/start_m/end_m 之一",
+                ]
+                for endpoint in ("m", "pmi", "sf")
+            },
+            "/api/v1/composite/gold-factors": [
+                "gold_etf_entry",
+                "gold_smart_money",
+                "gold_crowding",
+                "gold_anchoring",
+                "gold_sge_premium",
+                "gold_gsr",
+            ],
+            "/api/v1/composite/gold-extra-history": ["days ≤365"],
+        }
+        for path, constraints in expected.items():
+            with self.subTest(path=path):
+                search = json.loads(data_index_search_text(path, limit=20))
+                item = next(item for item in search["items"] if item["path"] == path)
+                descriptions = " ".join(
+                    param["description"] for param in item["key_parameters"]
+                )
+                text = catalog_text(keyword=path)
+                self.assertLessEqual(len(text.encode("utf-8")), 2048)
+                line = next(line for line in json.loads(text)["items"] if path in line)
+                for constraint in constraints:
+                    self.assertIn(constraint, descriptions)
+                    self.assertIn(constraint, line)
+                if "/macro/" in path:
+                    params = {p["name"]: p for p in item["key_parameters"]}
+                    for name in ("m", "start_m", "end_m"):
+                        self.assertFalse(params[name]["required"])
+                        self.assertIn(constraints[0], params[name]["description"])
+                    self.assertEqual(item["example"]["params"]["m"], "202604")
+
+    def test_constraint_patch_preserves_input_and_unrelated_parameters(self):
+        parameters = [
+            {"name": "factor", "required": False, "description": "x" * 360},
+            {"name": "date", "description": "日期"},
+        ]
+        original = deepcopy(parameters)
+        path = "/api/v1/composite/gold-factors"
+        patched = generator.apply_param_constraint_patches(path, parameters)
+        self.assertEqual(parameters, original)
+        self.assertEqual(patched[1], original[1])
+        self.assertIn("gold_gsr", patched[0]["description"])
+        self.assertEqual(len(patched[0]["enum"]), 6)
+        self.assertEqual(
+            generator.apply_param_constraint_patches(path, patched), patched
+        )
+        self.assertEqual(
+            generator.apply_param_constraint_patches("/unknown", parameters), original
         )
 
     def test_daily_basic_family_and_factor_value_use_fin_data_descriptions(self):

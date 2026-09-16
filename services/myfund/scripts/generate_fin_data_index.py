@@ -89,6 +89,60 @@ PARAM_CONSTRAINT_OVERRIDES: dict[str, dict[str, str]] = {
     },
 }
 
+# 来源：badcase 归因——月度宏观缺少至少其一参数（7 次）、黄金因子枚举
+# 猜错（3 次）、黄金历史 days=1200 超限（1 次）。补齐上游未暴露的业务契约，
+# 不改变 required 的单参数语义；description 同时供搜索详情和目录摘要使用。
+_GOLD_FACTOR_ENUM = [
+    "gold_etf_entry",
+    "gold_smart_money",
+    "gold_crowding",
+    "gold_anchoring",
+    "gold_sge_premium",
+    "gold_gsr",
+]
+PARAM_CONSTRAINT_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
+    **{
+        f"/api/v1/tushare/macro/{endpoint}": {
+            name: {
+                "description": "至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
+                "example": "202604",
+            }
+            for name in ("m", "start_m", "end_m")
+        }
+        for endpoint in ("m", "pmi", "sf")
+    },
+    "/api/v1/composite/gold-factors": {
+        "factor": {
+            "description": f"factor 合法值仅限：{' / '.join(_GOLD_FACTOR_ENUM)}。",
+            "enum": _GOLD_FACTOR_ENUM,
+        },
+    },
+    "/api/v1/composite/gold-extra-history": {
+        "days": {"description": "days ≤365（天数上限 365）。"},
+    },
+}
+
+
+def apply_param_constraint_patches(
+    route: str, parameters: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """追加业务契约，保留既有参数字段；约束文本不随原描述一起截断。"""
+    patches = PARAM_CONSTRAINT_PATCHES.get(route, {})
+    updated = []
+    for item in parameters:
+        param = dict(item)
+        patch = patches.get(str(param.get("name") or ""), {})
+        for key, value in patch.items():
+            if key == "description":
+                desc = str(param.get(key) or "").strip()
+                if value not in desc:
+                    param[key] = f"{desc} {value}".strip()
+            else:
+                param[key] = list(value) if isinstance(value, list) else value
+        updated.append(param)
+    return updated
+
+
 _GENERIC_USE_CASES = frozenset(
     {
         "市场行情",
@@ -918,6 +972,16 @@ def _semantic_purpose(
     extra = _purpose_constraint_note(route)
     if extra and extra not in purpose:
         purpose = f"{purpose} {extra}".strip()[:400]
+    # catalog_text 的紧凑条目只渲染 purpose，不展示 key_parameters；将补丁
+    # 约束去重后同步到摘要，沿用现有预算和文案结构，避免模型只见无效示例。
+    notes = dict.fromkeys(
+        patch["description"]
+        for patch in PARAM_CONSTRAINT_PATCHES.get(route, {}).values()
+        if patch.get("description")
+    )
+    for note in notes:
+        if note not in purpose:
+            purpose = f"{purpose} {note}"
     return purpose, source
 
 
@@ -993,7 +1057,10 @@ def _example_call(route: str, parameters: list[dict[str, Any]]) -> dict[str, Any
             "end_date",
             "limit",
         }
-        overrides = PARAM_CONSTRAINT_OVERRIDES.get(route) or {}
+        overrides = {
+            **(PARAM_CONSTRAINT_OVERRIDES.get(route) or {}),
+            **(PARAM_CONSTRAINT_PATCHES.get(route) or {}),
+        }
         is_preferred_constraint = name in overrides and not any(
             key in params for key in overrides
         )
@@ -1034,6 +1101,7 @@ def _semantic_metadata(
                 param["description"] = re.sub(r"\s+", " ", merged_desc)[:360]
             updated.append(param)
         parameters = updated
+    parameters = apply_param_constraint_patches(route, parameters)
     purpose, source = _semantic_purpose(route, title, category, record)
     source_tags = [str(value) for value in record.get("tags") or []]
     returns = record.get("response")
