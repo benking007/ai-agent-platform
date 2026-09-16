@@ -1037,6 +1037,8 @@ export const channelsApi = {
   bindStatus: (id) => api.get(`/channels/${encodeURIComponent(id)}/bind-status`),
   qqConnectStart: (id) => api.post(`/channels/${encodeURIComponent(id)}/qq-connect/start`, {}),
   qqConnectStatus: (id) => api.get(`/channels/${encodeURIComponent(id)}/qq-connect/status`),
+  feishuConnectStart: (id) => api.post(`/channels/${encodeURIComponent(id)}/feishu-connect/start`, {}),
+  feishuConnectStatus: (id) => api.get(`/channels/${encodeURIComponent(id)}/feishu-connect/status`),
   unbind: (id, bindingId) =>
     api.post(`/channels/${encodeURIComponent(id)}/unbind`, { binding_id: bindingId }),
 };

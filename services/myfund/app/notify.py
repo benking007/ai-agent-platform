@@ -93,6 +93,10 @@ QQ_CONNECT_QR_TMPL = (
 )
 QQ_CONNECT_SOURCE = "myfund"
 QQ_CONNECT_STATUS_MAP = {0: "wait", 1: "wait", 2: "confirmed", 3: "expired"}
+FEISHU_ACCOUNTS_URL = "https://accounts.feishu.cn"
+FEISHU_LARK_ACCOUNTS_URL = "https://accounts.larksuite.com"
+FEISHU_REGISTRATION_PATH = "/oauth/v1/app/registration"
+FEISHU_CONNECT_POLL_DEFAULT_SEC = 5
 FEISHU_AUTHORIZE_URL = "https://open.feishu.cn/open-apis/authen/v1/authorize"
 FEISHU_OAUTH_TOKEN_URL = "https://open.feishu.cn/open-apis/authen/v2/oauth/token"
 FEISHU_APP_TOKEN_URL = "https://open.feishu.cn/open-apis/auth/v3/app_access_token/internal"
@@ -1304,6 +1308,10 @@ def _validate_config(platform: str, config: Dict[str, Any]) -> None:
             except (TypeError, ValueError):
                 raise HTTPException(status_code=422, detail="smtpPort 非法") from None
     elif platform == "feishu":
+        app_id_probe, app_secret_probe = _feishu_credentials(config)
+        if not _webhook_url(config) and not app_id_probe and not app_secret_probe:
+            # 允许空配置占位：前端「扫码连接」先建渠道、扫完再回填应用凭据。
+            return
         mode = _feishu_mode(config)
         if mode == "app_oauth":
             app_id, app_secret = _feishu_credentials(config)
@@ -2326,6 +2334,84 @@ def exchange_feishu_user_token(
     return {"open_id": open_id, "name": name}
 
 
+def _feishu_connect_post(base_url: str, body: Dict[str, str]) -> Dict[str, Any]:
+    """飞书应用注册（device-code flow）：form-urlencoded POST；HTTP 400 也带业务状态，需解析 body。"""
+    with httpx.Client(timeout=15.0) as client:
+        resp = client.post(
+            f"{base_url}{FEISHU_REGISTRATION_PATH}",
+            content=urllib.parse.urlencode(body),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+    try:
+        data = resp.json()
+    except Exception:
+        return {"error": "invalid_response", "error_description": (resp.text or "")[:120]}
+    return data if isinstance(data, dict) else {"error": "invalid_response"}
+
+
+def _feishu_connect_begin() -> Dict[str, Any]:
+    """扫码创建飞书应用：返回 device_code / 二维码 URL / user_code。"""
+    res = _feishu_connect_post(
+        FEISHU_ACCOUNTS_URL,
+        {
+            "action": "begin",
+            "archetype": "PersonalAgent",
+            "auth_method": "client_secret",
+            "request_user_info": "open_id",
+        },
+    )
+    device_code = str(res.get("device_code") or "").strip()
+    qr_url = str(
+        res.get("verification_uri_complete") or res.get("verification_uri") or ""
+    ).strip()
+    if not device_code or not qr_url:
+        raise RuntimeError(str(res.get("error") or "飞书应用注册失败（缺少 device_code）"))
+    parsed = urllib.parse.urlparse(qr_url)
+    query = urllib.parse.parse_qs(parsed.query)
+    query["from"] = ["oc_onboard"]
+    query["tp"] = ["ob_cli_app"]
+    qr_url = parsed._replace(
+        query=urllib.parse.urlencode({k: v[0] for k, v in query.items()})
+    ).geturl()
+    return {
+        "device_code": device_code,
+        "qr_url": qr_url,
+        "user_code": str(res.get("user_code") or ""),
+        "interval": int(res.get("interval") or FEISHU_CONNECT_POLL_DEFAULT_SEC),
+    }
+
+
+def _feishu_connect_poll(device_code: str, domain: str = "feishu") -> Dict[str, Any]:
+    base = FEISHU_LARK_ACCOUNTS_URL if domain == "lark" else FEISHU_ACCOUNTS_URL
+    res = _feishu_connect_post(
+        base, {"action": "poll", "device_code": device_code, "tp": "ob_cli_app"}
+    )
+    user_info = res.get("user_info") or {}
+    if str(user_info.get("tenant_brand") or "") == "lark" and domain != "lark":
+        return {"status": "switch_domain", "domain": "lark"}
+    if res.get("client_id") and res.get("client_secret"):
+        return {
+            "status": "success",
+            "app_id": str(res.get("client_id") or ""),
+            "app_secret": str(res.get("client_secret") or ""),
+            "open_id": str(user_info.get("open_id") or ""),
+            "domain": domain,
+        }
+    error = str(res.get("error") or "")
+    if error in ("", "authorization_pending"):
+        return {"status": "wait"}
+    if error == "slow_down":
+        return {"status": "slow_down"}
+    if error == "access_denied":
+        return {"status": "denied"}
+    if error == "expired_token":
+        return {"status": "expired"}
+    return {
+        "status": "error",
+        "message": f"{error}: {res.get('error_description') or ''}".strip()[:160],
+    }
+
+
 def _feishu_bind_start(channel: Channel) -> Dict[str, Any]:
     mode = _feishu_mode(channel.config)
     if mode == "webhook":
@@ -2611,6 +2697,125 @@ def qq_connect_status(channel_id: int, user: dict = Depends(get_current_user)):
             "app_id": app_id,
             "user_openid": user_openid,
         }
+
+
+@router.post("/{channel_id}/feishu-connect/start")
+def feishu_connect_start(channel_id: int, user: dict = Depends(get_current_user)):
+    """飞书扫码连接：官方 device-code 流程，扫码即创建应用并回填 AppID/AppSecret。"""
+    with get_conn() as conn:
+        channel = _load_channel(conn, channel_id, user["id"])
+        if channel.platform != "feishu":
+            raise HTTPException(status_code=400, detail="该渠道不是飞书")
+        try:
+            data = _feishu_connect_begin()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=str(exc) or "飞书扫码初始化失败"
+            ) from exc
+        cfg = dict(channel.config or {})
+        cfg["feishu_connect_device_code"] = data["device_code"]
+        cfg["feishu_connect_domain"] = "feishu"
+        cfg["feishu_connect_interval"] = data["interval"]
+        cfg["feishu_connect_user_code"] = data["user_code"]
+        cfg["feishu_connect_next_poll_at"] = 0
+        conn.execute(
+            "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+            "WHERE id = ?",
+            (json.dumps(cfg, ensure_ascii=False), channel.id),
+        )
+    qr_url = data["qr_url"]
+    out: Dict[str, Any] = {
+        "qr_url": qr_url,
+        "user_code": data["user_code"],
+        "interval": data["interval"],
+    }
+    qr_data_url = render_qr_data_url(qr_url)
+    if qr_data_url:
+        out["qr_data_url"] = qr_data_url
+    return out
+
+
+@router.get("/{channel_id}/feishu-connect/status")
+def feishu_connect_status(channel_id: int, user: dict = Depends(get_current_user)):
+    """轮询飞书扫码状态；确认后写入 appId/appSecret/mode=app_oauth 并绑定扫码人 open_id。"""
+    with get_conn() as conn:
+        channel = _load_channel(conn, channel_id, user["id"])
+        if channel.platform != "feishu":
+            raise HTTPException(status_code=400, detail="该渠道不是飞书")
+        cfg = dict(channel.config or {})
+        device_code = str(cfg.get("feishu_connect_device_code") or "").strip()
+        domain = str(cfg.get("feishu_connect_domain") or "feishu")
+        if not device_code:
+            raise HTTPException(status_code=409, detail="尚未开始扫码连接")
+        interval = int(cfg.get("feishu_connect_interval") or FEISHU_CONNECT_POLL_DEFAULT_SEC)
+        now = time.time()
+        next_at = float(cfg.get("feishu_connect_next_poll_at") or 0)
+        if now < next_at:
+            return {"status": "wait", "retry_in": round(next_at - now, 1)}
+        try:
+            result = _feishu_connect_poll(device_code, domain)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=str(exc) or "查询飞书扫码状态失败"
+            ) from exc
+        status = str(result.get("status") or "wait")
+        if status == "switch_domain":
+            cfg["feishu_connect_domain"] = str(result.get("domain") or "lark")
+            cfg["feishu_connect_next_poll_at"] = now + interval
+            conn.execute(
+                "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+                "WHERE id = ?",
+                (json.dumps(cfg, ensure_ascii=False), channel.id),
+            )
+            return {"status": "wait"}
+        if status in ("denied", "expired", "error"):
+            cfg.pop("feishu_connect_device_code", None)
+            cfg.pop("feishu_connect_next_poll_at", None)
+            conn.execute(
+                "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+                "WHERE id = ?",
+                (json.dumps(cfg, ensure_ascii=False), channel.id),
+            )
+            return {
+                "status": "expired" if status == "expired" else status,
+                "message": str(result.get("message") or ""),
+            }
+        if status == "success":
+            app_id = str(result.get("app_id") or "").strip()
+            app_secret = str(result.get("app_secret") or "").strip()
+            open_id = str(result.get("open_id") or "").strip()
+            if not app_id or not app_secret:
+                raise HTTPException(status_code=502, detail="扫码结果缺少应用凭据")
+            cfg["appId"] = app_id
+            cfg["appSecret"] = app_secret
+            cfg["mode"] = "app_oauth"
+            cfg["accountDomain"] = str(result.get("domain") or "feishu")
+            for key in (
+                "feishu_connect_device_code",
+                "feishu_connect_domain",
+                "feishu_connect_interval",
+                "feishu_connect_user_code",
+                "feishu_connect_next_poll_at",
+            ):
+                cfg.pop(key, None)
+            conn.execute(
+                "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+                "WHERE id = ?",
+                (json.dumps(cfg, ensure_ascii=False), channel.id),
+            )
+            if open_id:
+                _upsert_feishu_binding(conn, channel.id, open_id, "飞书用户")
+            return {"status": "confirmed", "app_id": app_id, "open_id": open_id}
+        if status == "slow_down":
+            interval += 5
+        cfg["feishu_connect_interval"] = interval
+        cfg["feishu_connect_next_poll_at"] = now + interval
+        conn.execute(
+            "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+            "WHERE id = ?",
+            (json.dumps(cfg, ensure_ascii=False), channel.id),
+        )
+        return {"status": "wait", "retry_in": interval}
 
 
 @router.post("/{channel_id}/unbind")
