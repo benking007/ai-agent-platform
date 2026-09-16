@@ -238,6 +238,78 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         text = await invoke_tool("web_fetch", {"url": "http://127.0.0.1/"})
         self.assertIn("内网", text)
 
+    async def test_web_fetch_streams_and_caps_response_bytes(self):
+        """P2-8：响应体按字节上限流式截断；非文本类型直接拒绝；不读完 GB 级流。"""
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from app import agent_tools_web as web
+
+        sent = {"bytes": 0}
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_a):  # noqa: D401 - silence test server
+                pass
+
+            def do_GET(self):  # noqa: N802
+                if self.path == "/binary":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.end_headers()
+                    self.wfile.write(b"\x00" * 1024)
+                    return
+                if self.path == "/small":
+                    body = "<html><body><p>你好 world</p></body></html>".encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                # /huge：chunked 无限流，只有客户端主动断开才结束
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                chunk = b"<p>" + b"A" * 8189 + b"</p>"
+                try:
+                    for _ in range(4096):  # 最多 32 MiB，远大于上限
+                        self.wfile.write(f"{len(chunk):x}\r\n".encode())
+                        self.wfile.write(chunk + b"\r\n")
+                        self.wfile.flush()
+                        sent["bytes"] += len(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with (
+                patch.object(web, "public_http_url_error", return_value=None),
+                patch.object(web, "WEB_FETCH_MAX_BYTES", 64 * 1024),
+            ):
+                small = await web._h_web_fetch(
+                    {"url": f"http://127.0.0.1:{port}/small"}
+                )
+                self.assertEqual(small, "你好 world")
+
+                binary = await web._h_web_fetch(
+                    {"url": f"http://127.0.0.1:{port}/binary"}
+                )
+                self.assertIn("非文本内容", binary)
+
+                huge = await web._h_web_fetch({"url": f"http://127.0.0.1:{port}/huge"})
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIn("已截断", huge)
+        self.assertIn("KiB", huge)
+        self.assertLessEqual(len(huge), web.WEB_FETCH_MAX_CHARS)
+        # 服务端最多只多发了几个 chunk 就被断开，绝不是 32 MiB 全量。
+        self.assertLess(sent["bytes"], 1024 * 1024)
+
     async def test_agim_now(self):
         text = await invoke_tool("agim_now", {})
         payload = json.loads(text)
