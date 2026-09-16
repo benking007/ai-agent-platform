@@ -989,6 +989,53 @@ def _write_last_output(pkg_dir: str, snapshot: dict) -> None:
         logger.exception("write .last_output.json failed dir=%s", pkg_dir)
 
 
+# Linux 单条环境变量上限 MAX_ARG_STRLEN = 128 KiB，超出时 execve 直接 E2BIG。
+# 留一半余量：snapshot 超过阈值就只落盘，环境变量留空让脚本改读文件。
+SNAPSHOT_ENV_MAX_BYTES = 64 * 1024
+
+
+def snapshot_env(
+    snapshot: dict, pkg_dir: str, run_root: str | Path | None = None
+) -> dict[str, str]:
+    """把 stage 间累积的 snapshot 交给脚本子进程。
+
+    小于阈值时沿用 ``MYFUND_TASK_SNAPSHOT`` 环境变量（与旧脚本完全兼容）；
+    超过阈值时写到 ``<pkg_dir>/.last_output.json``（任务包内旧版 ``_common.py``
+    的 ``load_snapshot()`` 本就优先读它并用 env 覆盖，env 为空即等价于读文件），
+    同时以 ``MYFUND_TASK_SNAPSHOT_FILE`` 指向该文件供新脚本直接读取。
+    没有磁盘包目录时退回写到 run 工作区。
+    """
+    text = json.dumps(snapshot, ensure_ascii=False)
+    if len(text.encode("utf-8")) <= SNAPSHOT_ENV_MAX_BYTES:
+        return {"MYFUND_TASK_SNAPSHOT": text}
+    if pkg_dir:
+        dest = Path(pkg_dir) / ".last_output.json"
+    elif run_root:
+        dest = Path(run_root) / "snapshot.json"
+    else:
+        logger.warning(
+            "snapshot %d bytes exceeds env limit and no directory to spill; "
+            "passing empty snapshot",
+            len(text),
+        )
+        return {"MYFUND_TASK_SNAPSHOT": ""}
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(
+            json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        logger.exception("spill snapshot to file failed path=%s", dest)
+        return {"MYFUND_TASK_SNAPSHOT": ""}
+    logger.info(
+        "snapshot %d bytes exceeds %d; passed via file %s",
+        len(text),
+        SNAPSHOT_ENV_MAX_BYTES,
+        dest,
+    )
+    return {"MYFUND_TASK_SNAPSHOT": "", "MYFUND_TASK_SNAPSHOT_FILE": str(dest)}
+
+
 def _merge_snapshot(snapshot: dict, data: Any, stage: str) -> None:
     if isinstance(data, dict):
         snapshot.update(data)
@@ -2248,7 +2295,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 "retry": retry,
                 "env": {
                     "MYFUND_TASK_DIR": pkg_dir,
-                    "MYFUND_TASK_SNAPSHOT": json.dumps(snapshot, ensure_ascii=False),
+                    **snapshot_env(snapshot, pkg_dir, run_root),
                     "MYFUND_TASK_PARAMS": json.dumps(params, ensure_ascii=False),
                     "MYFUND_DATA_PLAN": json.dumps(
                         pkg.get("data_plan") or {}, ensure_ascii=False
@@ -2369,9 +2416,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                     "retry": retry,
                     "env": {
                         "MYFUND_TASK_DIR": pkg_dir,
-                        "MYFUND_TASK_SNAPSHOT": json.dumps(
-                            snapshot, ensure_ascii=False
-                        ),
+                        **snapshot_env(snapshot, pkg_dir, run_root),
                         "MYFUND_TASK_PARAMS": json.dumps(params, ensure_ascii=False),
                         "MYFUND_DATA_PLAN": json.dumps(
                             pkg.get("data_plan") or {}, ensure_ascii=False

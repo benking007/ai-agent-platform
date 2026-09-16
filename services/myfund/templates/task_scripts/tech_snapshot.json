@@ -28,6 +28,7 @@
       "days": {
         "type": "integer",
         "minimum": 1,
+        "maximum": 2000,
         "default": 120,
         "description": "最近交易日数量"
       }

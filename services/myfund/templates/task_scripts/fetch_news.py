@@ -14,7 +14,9 @@ def main() -> int:
     add_common_args(parser)
     args = parser.parse_args()
     params = load_params(args.param)
-    page_size = int(params.get("page_size") or params.get("limit") or 20)
+    page_size = max(
+        1, min(int(params.get("page_size") or params.get("limit") or 20), 200)
+    )
     print(
         f"fetch_news task={args.task_id} date={args.date} dry={args.dry_run}",
         file=sys.stderr,

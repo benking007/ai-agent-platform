@@ -8,7 +8,7 @@
 | stderr | 日志（框架透传） |
 | 退出码 | 0 成功；非 0 失败 |
 | 依赖 | 仅 **tasksdk + 标准库**。tasksdk 未部署时模板内置 mock，保证离线可跑 |
-| 环境变量 | `MYFUND_TASK_DIR` / `MYFUND_TASK_SNAPSHOT` / `MYFUND_TASK_PARAMS` |
+| 环境变量 | `MYFUND_TASK_DIR` / `MYFUND_TASK_SNAPSHOT` / `MYFUND_TASK_PARAMS`；snapshot 超过 64 KiB 时环境变量留空、改由 `MYFUND_TASK_SNAPSHOT_FILE` 指向落盘文件（`_common.load_snapshot()` 已兼容） |
 
 可选参数：`--dry-run`（试跑，无副作用）、`--param key=value`（覆盖环境/task.json 参数）。
 

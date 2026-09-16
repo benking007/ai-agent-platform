@@ -125,21 +125,32 @@ def load_params(cli_params=None) -> dict:
     return params
 
 
+def _read_json_file(path: str) -> dict:
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.loads(fh.read())
+    except (ValueError, TypeError, OSError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def load_snapshot() -> dict:
+    """前序 stage 累积的 snapshot。
+
+    runner 在 snapshot 小于阈值时经 ``MYFUND_TASK_SNAPSHOT`` 传入；超过环境
+    变量上限时只落盘并以 ``MYFUND_TASK_SNAPSHOT_FILE`` 指向文件。三者按
+    ``.last_output.json`` < 快照文件 < 环境变量 的优先级合并。
+    """
     snap = _load_json(os.environ.get("MYFUND_TASK_SNAPSHOT") or "{}")
     task_dir = os.environ.get("MYFUND_TASK_DIR") or ""
-    path = os.path.join(task_dir, ".last_output.json") if task_dir else ""
-    if path and os.path.isfile(path):
-        try:
-            with open(path, encoding="utf-8") as fh:
-                file_snap = json.loads(fh.read())
-            if isinstance(file_snap, dict):
-                merged = dict(file_snap)
-                merged.update(snap)
-                return merged
-        except (ValueError, TypeError, OSError):
-            pass
-    return snap
+    merged: dict = {}
+    if task_dir:
+        merged.update(_read_json_file(os.path.join(task_dir, ".last_output.json")))
+    merged.update(_read_json_file(os.environ.get("MYFUND_TASK_SNAPSHOT_FILE") or ""))
+    merged.update(snap)
+    return merged
 
 
 def add_common_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
