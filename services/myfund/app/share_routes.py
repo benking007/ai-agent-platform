@@ -130,8 +130,9 @@ def get_public_artifact(token: str):
     return HTMLResponse(document, headers=headers)
 
 
-@router.post("/shares/artifact/{token}/close")
+@router.post("/api/shares/artifact/{token}/close")
 def close_artifact_share(token: str, user: CurrentUser):
+    """鉴权写接口统一挂在 /api 下，受维护中间件与反代 /api 约定覆盖。"""
     with get_conn() as conn:
         row = conn.execute(
             "SELECT token FROM artifact_share WHERE token=? AND user_id=?",

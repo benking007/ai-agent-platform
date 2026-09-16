@@ -143,6 +143,36 @@ class MaintenanceModeTests(unittest.TestCase):
         nested = self.client.get("/api/admin/maintenance/x")
         self.assertNotEqual(nested.status_code, 503)
 
+    def test_middleware_allows_captcha_me_and_code_login_for_admin_recovery(self):
+        """生产登录强制图形码：维护期间 captcha / me / 邮箱码登录必须可达。"""
+        set_maintenance_mode(True)
+        captcha = self.client.get("/api/auth/captcha")
+        self.assertEqual(captcha.status_code, 200, captcha.text)
+        me = self.client.get("/api/auth/me")
+        self.assertIn(me.status_code, (401, 403), me.text)
+        code = self.client.post("/api/auth/login/code", json={"email": "x@example.com"})
+        self.assertNotEqual(code.status_code, 503)
+        verify = self.client.post(
+            "/api/auth/login/code/verify",
+            json={"email": "x@example.com", "code": "000000"},
+        )
+        self.assertNotEqual(verify.status_code, 503)
+        # 其它 auth 写接口仍被维护拦截。
+        self.assertEqual(
+            self.client.post("/api/auth/forgot", json={"email": "x@example.com"}).status_code,
+            503,
+        )
+
+    def test_artifact_share_close_lives_under_api_and_is_blocked_in_maintenance(self):
+        set_maintenance_mode(True)
+        self.assertEqual(
+            self.client.post("/api/shares/artifact/tok/close").status_code, 503
+        )
+        # 旧路径不再注册（落到 SPA 兜底 GET 路由，POST 为 405）。
+        self.assertIn(
+            self.client.post("/shares/artifact/tok/close").status_code, (404, 405)
+        )
+
     def test_middleware_off_restores_normal_api(self):
         """关闭后普通 API 恢复非 503。"""
         set_maintenance_mode(True)

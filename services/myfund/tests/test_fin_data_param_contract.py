@@ -794,6 +794,19 @@ class TestOpenApiCache(unittest.TestCase):
             self.assertIsNone(fd_oa.load_openapi_spec())
         self.assertEqual(fetch.call_count, 1)
 
+    def test_fresh_process_fetches_even_with_low_uptime(self):
+        """P2-3：monotonic() 在低 uptime 主机上小于 TTL，初值必须表示"未加载"。"""
+        fd_oa._reset_for_tests()
+        self.assertIsNone(fd_oa._spec_cache_ts)
+        spec = {"paths": {"/x": {"get": {"parameters": []}}}}
+        with (
+            patch.object(fd_oa.time, "monotonic", return_value=12.0),
+            patch.object(fd_oa, "_fetch_openapi_spec", return_value=spec) as fetch,
+        ):
+            self.assertIs(fd_oa.load_openapi_spec(), spec)
+            self.assertIs(fd_oa.load_openapi_spec(), spec)
+        self.assertEqual(fetch.call_count, 1)
+
     def test_endpoint_query_parameters_reads_bounds(self):
         spec = _spec_for(
             GOLD_ETF,
