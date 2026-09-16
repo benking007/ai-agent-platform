@@ -809,6 +809,21 @@ html[data-theme='dark'] .logo-domain {
   background: var(--input-bg);
 }
 
+.attach-chip-thumb-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  line-height: 0;
+  border-radius: 8px;
+  flex-shrink: 0;
+  cursor: zoom-in;
+}
+
+.attach-chip-thumb-btn:focus-visible {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: 2px;
+}
+
 .attach-chip-file {
   width: 32px;
   text-align: center;
@@ -2070,6 +2085,60 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   border-radius: 8px;
   display: block;
   background: var(--border);
+}
+
+.msg-attach-thumb-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  line-height: 0;
+  border-radius: 8px;
+  cursor: zoom-in;
+}
+
+.msg-attach-thumb-btn:focus-visible {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: 2px;
+}
+
+.chat-image-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 130;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: rgba(15, 23, 42, 0.72);
+  cursor: zoom-out;
+}
+
+.chat-image-preview-img {
+  max-width: min(92vw, 1200px);
+  max-height: 86vh;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  cursor: default;
+}
+
+.chat-image-preview-close {
+  position: absolute;
+  top: 18px;
+  right: 20px;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  font-size: 22px;
+  line-height: 1;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+}
+
+.chat-image-preview-close:hover {
+  background: rgba(255, 255, 255, 0.28);
 }
 
 .msg-attach-files {

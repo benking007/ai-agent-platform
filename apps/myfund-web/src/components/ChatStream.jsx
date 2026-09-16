@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import ImagePreviewDialog from './ImagePreviewDialog.jsx';
 import { extractAskUser, isAskUserAnswered } from '../lib/askUser.js';
 import { extractTodoItems, resolveTodoStepStates } from '../lib/todoPlan.js';
 import { formatTraceClock, totalDurationMs } from '../lib/traceTiming.js';
@@ -128,7 +129,7 @@ export function parseAttachmentMarkers(content) {
   return { text, images, files };
 }
 
-function AuthThumb({ fileId, alt, className }) {
+function AuthThumb({ fileId, alt, className, onOpen }) {
   const { t } = useTranslation();
   const [src, setSrc] = useState('');
   useEffect(() => {
@@ -146,8 +147,16 @@ function AuthThumb({ fileId, alt, className }) {
     };
   }, [fileId]);
   if (!src) return <span className="msg-attach-fallback">{alt || t('chat.image')}</span>;
-  return <img className={className || 'msg-attach-thumb'} src={src} alt={alt || ''} />;
+  return (
+    <img
+      className={className || 'msg-attach-thumb'}
+      src={src}
+      alt={alt || ''}
+      onClick={onOpen ? () => onOpen(src) : undefined}
+    />
+  );
 }
+
 
 function resolveUserMessageParts(message) {
   const parsed = parseAttachmentMarkers(message?.content);
@@ -168,14 +177,31 @@ function resolveUserMessageParts(message) {
 function UserMessageContent({ message, collapsed, measureRef }) {
   const { t } = useTranslation();
   const { images, files, text } = resolveUserMessageParts(message);
+  const [preview, setPreview] = useState(null);
   return (
     <div className="msg-user-card-content">
       {images.length > 0 && (
         <div className="msg-attach-row">
           {images.map((img, idx) => (
-            img.previewUrl
-              ? <img key={img.id || img.previewUrl || idx} className="msg-attach-thumb" src={img.previewUrl} alt={img.name || t('chat.image')} />
-              : <AuthThumb key={img.id || idx} fileId={img.id} alt={img.name || t('chat.image')} />
+            <button
+              type="button"
+              key={img.id || img.previewUrl || idx}
+              className="msg-attach-thumb-btn"
+              aria-label={t('chat.imagePreview')}
+              onClick={img.previewUrl
+                ? () => setPreview({ src: img.previewUrl, alt: img.name || t('chat.image') })
+                : undefined}
+            >
+              {img.previewUrl
+                ? <img className="msg-attach-thumb" src={img.previewUrl} alt={img.name || t('chat.image')} />
+                : (
+                  <AuthThumb
+                    fileId={img.id}
+                    alt={img.name || t('chat.image')}
+                    onOpen={(src) => setPreview({ src, alt: img.name || t('chat.image') })}
+                  />
+                )}
+            </button>
           ))}
         </div>
       )}
@@ -191,6 +217,13 @@ function UserMessageContent({ message, collapsed, measureRef }) {
           <div className={`msg-user-text${collapsed ? ' is-summary' : ''}`}>{text}</div>
           <div ref={measureRef} className="msg-user-text-measure" aria-hidden="true">{text}</div>
         </div>
+      ) : null}
+      {preview ? (
+        <ImagePreviewDialog
+          src={preview.src}
+          alt={preview.alt}
+          onClose={() => setPreview(null)}
+        />
       ) : null}
     </div>
   );

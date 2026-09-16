@@ -12,6 +12,7 @@ import { isImeComposing, shouldPlaceCaretOnEditorClick, shouldResetEditableText 
 import { removeFactorSegment } from '../lib/factorComposer.js';
 import { useTranslation } from '../lib/i18n.js';
 import { shouldOpenMenuUp } from '../lib/menuPlacement.js';
+import ImagePreviewDialog from './ImagePreviewDialog.jsx';
 
 // 与 .prompt-editor 的 max-height 保持一致：多行输入撑高的上限
 const PROMPT_MAX_HEIGHT = 220;
@@ -502,6 +503,7 @@ export default function CommandBar({
   const [attachments, setAttachments] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [attachError, setAttachError] = useState('');
+  const [imagePreview, setImagePreview] = useState(null);
   const menuRef = useRef(null);
   const imageInputRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -707,7 +709,14 @@ export default function CommandBar({
             return (
               <div key={key} className={`attach-chip${a.uploading ? ' is-uploading' : ''}`}>
                 {a.kind === 'image' && a.previewUrl ? (
-                  <img className="attach-chip-thumb" src={a.previewUrl} alt={a.name || t('chat.image')} />
+                  <button
+                    type="button"
+                    className="attach-chip-thumb-btn"
+                    aria-label={t('chat.imagePreview')}
+                    onClick={() => setImagePreview({ src: a.previewUrl, alt: a.name || t('chat.image') })}
+                  >
+                    <img className="attach-chip-thumb" src={a.previewUrl} alt={a.name || t('chat.image')} />
+                  </button>
                 ) : (
                   <>
                     <span className="attach-chip-file" aria-hidden="true">📁</span>
@@ -733,6 +742,13 @@ export default function CommandBar({
         </div>
       )}
       {attachError ? <div className="attach-error">{attachError}</div> : null}
+      {imagePreview ? (
+        <ImagePreviewDialog
+          src={imagePreview.src}
+          alt={imagePreview.alt}
+          onClose={() => setImagePreview(null)}
+        />
+      ) : null}
       <div
         className={`command-bar command-bar-${variant}${chipMode ? ' command-bar-chips' : ''}${compact ? ' command-bar-compact' : ''}`}
         onFocus={handleComposerFocus}
