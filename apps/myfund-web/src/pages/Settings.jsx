@@ -452,17 +452,21 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
         <span className={`ntf-badge${status === 'unconfigured' ? '' : ` is-${status}`}`}>{badge}</span>
       </div>
 
-      {(comingSoon || item.kind === 'wechat' || item.kind === 'qq' || item.id === 'feishu' || item.kind === 'telegram') && (
+      {(comingSoon || item.kind === 'wechat' || item.kind === 'qq' || item.id === 'feishu' || item.kind === 'telegram' || item.kind === 'email' || item.id === 'dingtalk') && (
         <p className="ntf-hint">
           {item.kind === 'wechat'
             ? t('settings.wechatWindowHint')
             : item.kind === 'qq'
               ? t('settings.qqCredentialHint')
-              : item.id === 'feishu'
-                ? t('settings.feishuCredentialHint')
-                : item.kind === 'telegram'
-                  ? t('settings.telegramCredentialHint')
-                  : item.comingSoonText}
+              : item.kind === 'email'
+                ? t('settings.emailCredentialHint')
+                : item.id === 'feishu'
+                  ? t('settings.feishuCredentialHint')
+                  : item.id === 'dingtalk'
+                    ? t('settings.dingtalkCredentialHint')
+                    : item.kind === 'telegram'
+                      ? t('settings.telegramCredentialHint')
+                      : item.comingSoonText}
         </p>
       )}
 
