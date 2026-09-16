@@ -262,10 +262,52 @@ class FileAttachmentExpandTest(unittest.TestCase):
         self.assertIn("[文件附件：/etc/hostname", out)
 
     def test_unsupported_extension_hint(self):
-        legacy = self.user_dir / ("d" * 32 + ".doc")
-        legacy.write_bytes(b"\xd0\xcf\x11\xe0legacy")
-        out = expand_file_attachments(f"[文件附件：{legacy} 名称:old.doc]")
+        legacy = self.user_dir / ("d" * 32 + ".rar")
+        legacy.write_bytes(b"Rar!\x1a\x07\x00packed")
+        out = expand_file_attachments(f"[文件附件：{legacy} 名称:pack.rar]")
         self.assertIn("暂不支持自动解析", out)
+        self.assertIn("md、txt、csv、tsv、json、pdf、doc、docx、xls、xlsx", out)
+
+    def test_xlsx_expands_via_openpyxl(self):
+        import openpyxl
+
+        path = self.user_dir / ("e" * 32 + ".xlsx")
+        workbook = openpyxl.Workbook()
+        sheet = workbook.active
+        sheet.title = "持仓"
+        sheet.append(["代码", "名称"])
+        sheet.append(["600519", "贵州茅台"])
+        workbook.save(path)
+        out = expand_file_attachments(f"[文件附件：{path} 名称:holdings.xlsx]")
+        self.assertIn("贵州茅台", out)
+        self.assertIn("[工作表] 持仓", out)
+
+    def test_xls_failure_degrades_gracefully(self):
+        path = self.user_dir / ("a" * 32 + ".xls")
+        path.write_bytes(b"not a real xls")
+        out = expand_file_attachments(f"[文件附件：{path} 名称:bad.xls]")
+        self.assertIn("解析失败", out)
+
+    def test_doc_uses_antiword_and_degrades_without_binary(self):
+        path = self.user_dir / ("f" * 32 + ".doc")
+        path.write_bytes(b"\xd0\xcf\x11\xe0fake doc")
+        with patch("app.uploads.shutil.which", return_value=None):
+            missing = expand_file_attachments(f"[文件附件：{path} 名称:a.doc]")
+        self.assertIn("antiword", missing)
+
+        fake = type("Proc", (), {"returncode": 0, "stdout": "DOC 正文内容".encode("utf-8")})()
+        with patch("app.uploads.shutil.which", return_value="/usr/bin/antiword"), patch(
+            "app.uploads.subprocess.run", return_value=fake
+        ):
+            ok = expand_file_attachments(f"[文件附件：{path} 名称:a.doc]")
+        self.assertIn("DOC 正文内容", ok)
+
+        bad = type("Proc", (), {"returncode": 1, "stdout": b""})()
+        with patch("app.uploads.shutil.which", return_value="/usr/bin/antiword"), patch(
+            "app.uploads.subprocess.run", return_value=bad
+        ):
+            failed = expand_file_attachments(f"[文件附件：{path} 名称:a.doc]")
+        self.assertIn("解析失败", failed)
 
     def test_truncates_beyond_budget(self):
         out = expand_file_attachments(

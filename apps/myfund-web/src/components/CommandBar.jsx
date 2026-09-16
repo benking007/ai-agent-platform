@@ -767,6 +767,7 @@ export default function CommandBar({
         <input
           ref={fileInputRef}
           type="file"
+          accept=".md,.txt,.csv,.tsv,.json,.pdf,.doc,.docx,.xls,.xlsx"
           hidden
           onChange={(e) => {
             addFiles(e.target.files, 'file');

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import subprocess
 import uuid
 from pathlib import Path
 from typing import Iterable, List, Optional
@@ -19,6 +21,8 @@ PUBLIC_AVATAR_URL = "/api/user/avatar"
 AVATAR_MAX_BYTES = 5 * 1024 * 1024
 FILE_EXTS = frozenset({"pdf", "txt", "md", "csv", "xlsx", "xls", "doc", "docx", "json", "tsv"})
 ALLOWED_EXTS = IMAGE_EXTS | FILE_EXTS
+# 对外可见的支持范围说明（错误提示用）
+SUPPORTED_FILE_LABEL = "md、txt、csv、tsv、json、pdf、doc、docx、xls、xlsx"
 UPLOAD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 IMAGE_MARKER_RE = re.compile(r"\[图片附件[:：]")
 CONTENT_TYPE_EXT = {
@@ -81,7 +85,10 @@ def classify_upload(
         guessed = CONTENT_TYPE_EXT.get((content_type or "").split(";")[0].strip().lower(), "")
         ext = guessed
     if ext not in ALLOWED_EXTS:
-        raise HTTPException(status_code=400, detail="不支持的文件类型")
+        raise HTTPException(
+            status_code=400,
+            detail=f"暂不支持该文件格式，仅支持图片与 {SUPPORTED_FILE_LABEL}",
+        )
     if data and ext in IMAGE_EXTS | {"pdf"}:
         sniffed = _sniff_ext(data)
         if sniffed is None:
@@ -380,6 +387,67 @@ def _extract_xlsx(path: Path) -> tuple[str, str]:
     return "\n\n".join(chunks), ""
 
 
+def _extract_xls(path: Path) -> tuple[str, str]:
+    """旧版 Excel（.xls）。xlrd 2.x 仅支持 xls，正好互补 openpyxl。"""
+    try:
+        import xlrd
+    except ImportError:  # pragma: no cover
+        return "", "Excel(xls) 解析组件缺失"
+    try:
+        book = xlrd.open_workbook(str(path), on_demand=True)
+    except Exception as exc:  # noqa: BLE001
+        return "", f"Excel(xls) 解析失败（{exc.__class__.__name__}）"
+    chunks: List[str] = []
+    try:
+        for sheet in book.sheets():
+            lines = [f"[工作表] {sheet.name}"]
+            for row_index in range(min(sheet.nrows, 200)):
+                cells = [
+                    str(sheet.cell_value(row_index, col)).strip()
+                    for col in range(sheet.ncols)
+                ]
+                if any(cells):
+                    lines.append(" | ".join(cells).rstrip(" |"))
+            if sheet.nrows > 200:
+                lines.append("…（该工作表仅展开前 200 行）")
+            chunks.append("\n".join(lines))
+    except Exception as exc:  # noqa: BLE001
+        return "", f"Excel(xls) 解析失败（{exc.__class__.__name__}）"
+    finally:
+        try:
+            book.release_resources()
+        except Exception:  # noqa: BLE001 - 释放失败不影响已解析内容
+            pass
+    return "\n\n".join(chunks), ""
+
+
+def _extract_doc(path: Path) -> tuple[str, str]:
+    """旧版 Word（.doc）：调用系统 antiword（apt install antiword）。"""
+    binary = shutil.which("antiword")
+    if not binary:
+        return "", "doc 解析组件缺失（服务器未安装 antiword），可另存为 docx 后重传"
+    command = [binary]
+    mapping = Path("/usr/share/antiword/UTF-8.txt")
+    if mapping.is_file():
+        command += ["-m", "UTF-8.txt"]
+    command.append(str(path))
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return "", "doc 解析超时"
+    except OSError:
+        return "", "doc 解析失败"
+    if proc.returncode != 0:
+        return "", "doc 解析失败（文件可能损坏或加密）"
+    text = proc.stdout.decode("utf-8", errors="replace")
+    return text, ""
+
+
 _EXTRACTORS = {
     "txt": _extract_text_file,
     "md": _extract_text_file,
@@ -389,8 +457,10 @@ _EXTRACTORS = {
     "pdf": _extract_pdf,
     "docx": _extract_docx,
     "xlsx": _extract_xlsx,
+    "xls": _extract_xls,
+    "doc": _extract_doc,
 }
-UNSUPPORTED_FILE_HINT = "doc、xls 等旧格式暂不支持自动解析，可另存为 docx / xlsx / pdf 后再传。"
+UNSUPPORTED_FILE_HINT = f"支持范围为 {SUPPORTED_FILE_LABEL}。"
 
 
 def _inline_block(path: Path, budget: int) -> str:
