@@ -285,6 +285,24 @@ def _merge_chat_usage(primary: Any, extra: Any) -> dict[str, int]:
     return merged
 
 
+def _reported_billing_usage(usage: Any) -> dict[str, int] | None:
+    """Return provider-reported usage with non-zero tokens, else ``None``.
+
+    Partial/degraded answers are deterministic summaries rather than model
+    output, so they are only billed on what the provider actually reported;
+    character-based estimation is never applied to them.
+    """
+
+    normalized = normalize_usage(usage)
+    if not normalized:
+        return None
+    if int(normalized.get("input_tokens") or 0) <= 0 and (
+        int(normalized.get("output_tokens") or 0) <= 0
+    ):
+        return None
+    return normalized
+
+
 def _try_acquire_user_chat_slot(
     user_id: int, max_concurrent_jobs: int | None = None
 ) -> bool:
@@ -1015,6 +1033,13 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             tool_calls=attempted_tools,
         )
         _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
+        billing_usage = _reported_billing_usage(payload.get("usage"))
+        if user_id is not None and billing_usage is not None:
+            # 降级摘要仍消耗了上游 token：只按提供方上报的真实用量计费；
+            # 全部 attempt 都没拿到响应（无 usage）时不计费。
+            charge_llm_result(
+                user_id, {**payload, "usage": billing_usage}, prompt, handle.job_id
+            )
         return JobOutcome(exit_code=0, payload=payload)
 
     assert result is not None
@@ -2324,11 +2349,15 @@ async def chat_job_status(
         except OSError:
             pass
 
+    # 计费主路径在 job 协程终态处（_run_chat_agent_job / 孤儿收口），这里只是
+    # 轮询兜底；consume_points 以 job_id 为 ref_id 幂等，重复调用不会双扣。
+    # partial 结果与主路径同规则：只按提供方上报的真实 usage 计费，不按字数估算。
+    billing_usage = _reported_billing_usage(usage) if terminal_partial else usage
     first_done = bool(
         status == "done"
         and session_status != "done"
         and job_id not in _charged_jobs
-        and not terminal_partial
+        and (not terminal_partial or billing_usage is not None)
     )
     if first_done and answer:
         from .automation_runner import charge_llm_result
@@ -2339,7 +2368,7 @@ async def chat_job_status(
             {
                 "ok": True,
                 "answer": answer,
-                "usage": usage,
+                "usage": billing_usage,
                 "model": job_model or "flash",
             },
             session_message,

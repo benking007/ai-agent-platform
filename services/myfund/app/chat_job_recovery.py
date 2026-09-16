@@ -199,17 +199,107 @@ def _snapshot_answer_usable_as_final(value: Any) -> str | None:
     return value
 
 
+def _orphan_billing_context(
+    conn,
+    row: Mapping[str, Any] | None,
+    *,
+    job_id: str,
+    session_pk: int,
+    disk: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Collect who/what to bill for an orphan answer that is about to be persisted.
+
+    ``chat_job`` carries ``user_id``/``prompt``/``model`` per submission; legacy
+    sessions without a ``chat_job`` row fall back to ``chat_session``. Looked up
+    per orphan so the startup-wide scan never has to load every prompt.
+    """
+
+    row = dict(row or {})
+    if row.get("user_id") is None or not row.get("prompt"):
+        found = conn.execute(
+            "SELECT user_id, prompt, model FROM chat_job WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if found is not None:
+            row.update(
+                {k: v for k, v in _row_dict(found).items() if row.get(k) is None}
+            )
+    user_id = row.get("user_id")
+    prompt = row.get("prompt")
+    if user_id is None or not prompt:
+        found = conn.execute(
+            "SELECT user_id, message FROM chat_session WHERE id = ?",
+            (int(session_pk),),
+        ).fetchone()
+        if found is not None:
+            session = _row_dict(found)
+            if user_id is None:
+                user_id = session.get("user_id")
+            if not prompt:
+                prompt = session.get("message")
+    if user_id is None:
+        return None
+    disk = disk or {}
+    model = row.get("model") or disk.get("model") or "flash"
+    usage = disk.get("usage") if isinstance(disk.get("usage"), dict) else None
+    if disk.get("partial"):
+        # 与 job 协程同规则：降级摘要只按提供方上报的真实用量计费，不按字数估算。
+        from .orchestration_core import normalize_usage
+
+        usage = normalize_usage(usage)
+        if not usage or (
+            int(usage.get("input_tokens") or 0) <= 0
+            and int(usage.get("output_tokens") or 0) <= 0
+        ):
+            return None
+    return {
+        "user_id": int(user_id),
+        "prompt": str(prompt or ""),
+        "model": str(model),
+        "usage": usage,
+    }
+
+
+def _charge_orphan_answer(
+    job_id: str, answer: str, billing: Mapping[str, Any] | None
+) -> None:
+    """Bill a recovered answer exactly like the job coroutine would have.
+
+    ``charge_llm_result`` is idempotent on ``ref_id=job_id``: if the coroutine
+    already charged before dying, this is a no-op; if it died first, the user
+    who now reads the persisted answer pays for it once.
+    """
+
+    if not billing:
+        return
+    from .automation_runner import charge_llm_result
+
+    charge_llm_result(
+        billing["user_id"],
+        {
+            "ok": True,
+            "answer": answer,
+            "usage": billing.get("usage"),
+            "model": billing.get("model") or "flash",
+        },
+        str(billing.get("prompt") or ""),
+        job_id,
+    )
+
+
 def _orphan_snapshot_persist_target(
     conn,
     job_id: str,
     row: Mapping[str, Any] | None,
     fallback_session_id: int | None,
-) -> tuple[str, int, str, list] | None:
+) -> tuple[str, int, str, list, dict[str, Any] | None] | None:
     """Return persist args when a running orphan snapshot already has a complete answer.
 
     Truncated snapshots (``…[truncated]`` or longer than
     ``CHAT_JOB_SNAPSHOT_ANSWER_MAX_CHARS``) are not treated as a successful
     final draft: skip persist, log error, leave the job on the failed/retry path.
+    The trailing element is the billing context (or ``None`` when the owner is
+    unknown) so the caller can charge the same answer it persists.
     """
 
     disk = _read_status(_status_path(job_id))
@@ -235,7 +325,14 @@ def _orphan_snapshot_persist_target(
     )
     if session_pk is None:
         return None
-    return (job_id, session_pk, answer, events_list)
+    try:
+        billing = _orphan_billing_context(
+            conn, row, job_id=job_id, session_pk=session_pk, disk=disk
+        )
+    except Exception:  # noqa: BLE001 - 计费上下文缺失不得阻断答案入库
+        logger.exception("orphan billing context lookup failed job_id=%s", job_id)
+        billing = None
+    return (job_id, session_pk, answer, events_list, billing)
 
 
 def finalize_orphan_chat_jobs(
@@ -261,7 +358,7 @@ def finalize_orphan_chat_jobs(
         str(key): int(value) for key, value in (fallback_session_ids or {}).items()
     }
     finalized: list[str] = []
-    pending_messages: list[tuple[str, int, str, list]] = []
+    pending_messages: list[tuple[str, int, str, list, dict[str, Any] | None]] = []
 
     with get_conn() as conn:
         if requested is None:
@@ -347,7 +444,7 @@ def finalize_orphan_chat_jobs(
     if pending_messages:
         from .chat_persistence import finalize_chat_message
 
-        for job_id, session_pk, content, events in pending_messages:
+        for job_id, session_pk, content, events, billing in pending_messages:
             try:
                 finalize_chat_message(
                     session_pk,
@@ -356,9 +453,10 @@ def finalize_orphan_chat_jobs(
                     job_id=job_id,
                 )
             except Exception:
-                logger.exception(
-                    "orphan assistant persist failed job_id=%s", job_id
-                )
+                logger.exception("orphan assistant persist failed job_id=%s", job_id)
+                continue
+            # 答案已入库可读，计费与之同步；charge_llm_result 内部吞异常并记日志。
+            _charge_orphan_answer(job_id, content, billing)
 
     return finalized
 
