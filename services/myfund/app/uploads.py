@@ -278,3 +278,168 @@ def apply_attachments(
     joined = "\n".join(lines)
     prompt = f"{prefix}\n\n{joined}" if prefix else joined
     return prompt, has_image
+
+
+# ---------------------------------------------------------------------------
+# 文件附件正文展开（给模型阅读，不进入存储与前端展示）
+# ---------------------------------------------------------------------------
+
+TEXT_INLINE_EXTS = frozenset({"txt", "md", "csv", "tsv", "json"})
+FILE_MARK_RE = re.compile(r"\[文件附件[:：]\s*([^\]\s]+)(?:\s+名称:([^\]]*))?\]")
+INLINE_MAX_CHARS = 60_000
+INLINE_TOTAL_MAX_CHARS = 120_000
+
+
+def _decode_text_bytes(raw: bytes) -> Optional[str]:
+    for encoding in ("utf-8", "gb18030", "latin-1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
+def _extract_text_file(path: Path) -> tuple[str, str]:
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return "", "文件读取失败"
+    text = _decode_text_bytes(raw)
+    if text is None:
+        return "", "文件编码无法识别"
+    return text, ""
+
+
+def _extract_pdf(path: Path) -> tuple[str, str]:
+    try:
+        from pypdf import PdfReader
+    except ImportError:  # pragma: no cover - 依赖缺失时降级为提示
+        return "", "PDF 解析组件缺失"
+    try:
+        reader = PdfReader(str(path))
+        pages: List[str] = []
+        for index, page in enumerate(reader.pages):
+            try:
+                page_text = page.extract_text() or ""
+            except Exception:  # noqa: BLE001 - 单页失败不放弃整份文件
+                page_text = ""
+            body = page_text.strip()
+            if body:
+                pages.append(f"[第{index + 1}页]\n{body}")
+        return "\n\n".join(pages), ""
+    except Exception as exc:  # noqa: BLE001
+        return "", f"PDF 解析失败（{exc.__class__.__name__}）"
+
+
+def _extract_docx(path: Path) -> tuple[str, str]:
+    try:
+        import docx
+    except ImportError:  # pragma: no cover
+        return "", "Word 解析组件缺失"
+    try:
+        document = docx.Document(str(path))
+        blocks = [p.text.strip() for p in document.paragraphs if p.text and p.text.strip()]
+        for table in document.tables:
+            for row in table.rows:
+                cells = [cell.text.strip() for cell in row.cells]
+                if any(cells):
+                    blocks.append(" | ".join(cells))
+        return "\n".join(blocks), ""
+    except Exception as exc:  # noqa: BLE001
+        return "", f"Word 解析失败（{exc.__class__.__name__}）"
+
+
+def _extract_xlsx(path: Path) -> tuple[str, str]:
+    try:
+        import openpyxl
+    except ImportError:  # pragma: no cover
+        return "", "Excel 解析组件缺失"
+    try:
+        workbook = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
+    except Exception as exc:  # noqa: BLE001
+        return "", f"Excel 解析失败（{exc.__class__.__name__}）"
+    chunks: List[str] = []
+    try:
+        for sheet in workbook.worksheets:
+            lines = [f"[工作表] {sheet.title}"]
+            for row in sheet.iter_rows(values_only=True):
+                cells = ["" if value is None else str(value) for value in row]
+                if any(cell.strip() for cell in cells):
+                    lines.append(" | ".join(cells).rstrip(" |"))
+                if len(lines) >= 201:
+                    lines.append("…（该工作表仅展开前 200 行）")
+                    break
+            chunks.append("\n".join(lines))
+    except Exception as exc:  # noqa: BLE001
+        return "", f"Excel 解析失败（{exc.__class__.__name__}）"
+    finally:
+        try:
+            workbook.close()
+        except Exception:  # noqa: BLE001 - 关闭失败不影响已解析内容
+            pass
+    return "\n\n".join(chunks), ""
+
+
+_EXTRACTORS = {
+    "txt": _extract_text_file,
+    "md": _extract_text_file,
+    "csv": _extract_text_file,
+    "tsv": _extract_text_file,
+    "json": _extract_text_file,
+    "pdf": _extract_pdf,
+    "docx": _extract_docx,
+    "xlsx": _extract_xlsx,
+}
+UNSUPPORTED_FILE_HINT = "doc、xls 等旧格式暂不支持自动解析，可另存为 docx / xlsx / pdf 后再传。"
+
+
+def _inline_block(path: Path, budget: int) -> str:
+    """把单个附件转成可注入 prompt 的文本块。"""
+    ext = path.suffix.lower().lstrip(".")
+    extractor = _EXTRACTORS.get(ext)
+    if extractor is None:
+        return f"（{ext or '该'} 格式暂不支持自动解析，仅提供文件名，{UNSUPPORTED_FILE_HINT}）"
+    text, error = extractor(path)
+    if error:
+        return f"（{error}，未能读取正文。）"
+    text = text.strip()
+    if not text:
+        return "（文件内容为空。）"
+    truncated = len(text) > budget
+    if truncated:
+        text = text[:budget]
+    tail = f"\n…（内容过长，仅展开前 {budget} 字符）" if truncated else ""
+    return f"--- 文件内容开始 ---\n{text}\n--- 文件内容结束 ---{tail}"
+
+
+def expand_file_attachments(prompt: str, *, max_chars: int = INLINE_MAX_CHARS) -> str:
+    """把 ``[文件附件：路径 名称:x]`` 标记展开为附带正文的文本，供模型直接阅读。
+
+    只展开 uploads 目录内的文件（防路径穿越）；解析失败或超预算时保留标记并附说明。
+    展开结果仅用于 LLM 侧 prompt，不写回存储与前端展示。
+    """
+    text = str(prompt or "")
+    if "[文件附件" not in text:
+        return text
+    root = ensure_upload_dir()
+    remaining = max(0, int(max_chars))
+
+    def _replace(match: "re.Match[str]") -> str:
+        nonlocal remaining
+        raw_path = (match.group(1) or "").strip()
+        name = (match.group(2) or "").strip() or Path(raw_path).name
+        marker = f"[文件附件：{raw_path} 名称:{name}]"
+        try:
+            resolved = Path(raw_path).resolve()
+            resolved.relative_to(root)
+        except (OSError, ValueError):
+            return marker
+        if not resolved.is_file():
+            return marker
+        if remaining <= 0:
+            return f"{marker}\n（附件总量已达上限，该文件未展开。）"
+        block = _inline_block(resolved, remaining)
+        remaining -= len(block)
+        return f"{marker}\n{block}"
+
+    return FILE_MARK_RE.sub(_replace, text)

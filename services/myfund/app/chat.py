@@ -77,6 +77,7 @@ from .scope_resolution import inject_scope_material, resolve_scope_from_message
 from .uploads import (
     apply_attachments,
     attachments_have_image,
+    expand_file_attachments,
     message_has_image_marker,
     resolve_upload_path,
     save_bytes,
@@ -1906,6 +1907,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
 
     session_key = f"myfund-{session_uuid or session_pk}"
     prompt_message = _with_automations_context(user["id"], stored_message)
+    prompt_message = expand_file_attachments(prompt_message)
     with get_conn() as conn:
         chat_mode, mode_extra, research_decision = _resolve_session_mode(
             conn,

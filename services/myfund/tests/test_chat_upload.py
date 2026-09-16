@@ -30,6 +30,7 @@ from app.main import app  # noqa: E402
 from app.uploads import (  # noqa: E402
     apply_attachments,
     classify_upload,
+    expand_file_attachments,
     resolve_upload_path,
     save_bytes,
 )
@@ -238,6 +239,93 @@ class UploadApiTest(unittest.TestCase):
             )
         self.assertEqual(res.status_code, 400, res.text)
         mocked.assert_not_called()
+
+
+class FileAttachmentExpandTest(unittest.TestCase):
+    """非图片附件：正文展开（仅进 LLM prompt）。"""
+
+    def setUp(self):
+        self.user_dir = Path(_uploads) / "1"
+        self.user_dir.mkdir(parents=True, exist_ok=True)
+        self.md = self.user_dir / ("c" * 32 + ".md")
+        self.md.write_text("# 标题\n\n正文内容 ABC\n", encoding="utf-8")
+
+    def test_expands_text_body(self):
+        out = expand_file_attachments(f"[文件附件：{self.md} 名称:glossary.md]")
+        self.assertIn("--- 文件内容开始 ---", out)
+        self.assertIn("正文内容 ABC", out)
+        self.assertIn("[文件附件：", out)
+
+    def test_blocks_path_outside_uploads(self):
+        out = expand_file_attachments("[文件附件：/etc/hostname 名称:host.txt]")
+        self.assertNotIn("文件内容开始", out)
+        self.assertIn("[文件附件：/etc/hostname", out)
+
+    def test_unsupported_extension_hint(self):
+        legacy = self.user_dir / ("d" * 32 + ".doc")
+        legacy.write_bytes(b"\xd0\xcf\x11\xe0legacy")
+        out = expand_file_attachments(f"[文件附件：{legacy} 名称:old.doc]")
+        self.assertIn("暂不支持自动解析", out)
+
+    def test_truncates_beyond_budget(self):
+        out = expand_file_attachments(
+            f"[文件附件：{self.md} 名称:x.md]", max_chars=6
+        )
+        self.assertIn("仅展开前 6 字符", out)
+
+    def test_leaves_plain_message_untouched(self):
+        self.assertEqual(expand_file_attachments("没有附件"), "没有附件")
+
+
+class FileAttachmentChatApiTest(unittest.TestCase):
+    """端到端：上传 md → 发消息 → 进模型的消息里带正文。"""
+
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        cls.client = TestClient(app)
+        res = cls.client.post(
+            "/api/auth/register",
+            json={"username": "file_expand_tester", "password": "pass1234"},
+        )
+        if res.status_code >= 400:
+            res = cls.client.post(
+                "/api/auth/login",
+                json={"username": "file_expand_tester", "password": "pass1234"},
+            )
+        cls.headers = {"Authorization": f"Bearer {res.json()['token']}"}
+
+    def test_chat_prompt_includes_file_body(self):
+        content = "# 词条\n\n久期 = duration\n".encode("utf-8")
+        up = self.client.post(
+            "/api/chat/upload",
+            headers=self.headers,
+            files={"file": ("glossary.md", io.BytesIO(content), "text/markdown")},
+        )
+        self.assertEqual(up.status_code, 200, up.text)
+        file_id = up.json()["id"]
+
+        captured: dict = {}
+
+        def fake_start(*args, **kwargs):
+            captured["message"] = args[0] if args else kwargs.get("message", "")
+            return {"job_id": "f" * 12, "log_path": "/tmp/fake", "model": "flash"}
+
+        with patch("app.chat.start_chat_job", side_effect=fake_start):
+            res = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={
+                    "message": "看看这个文件",
+                    "attachments": [
+                        {"id": file_id, "kind": "file", "name": "glossary.md"}
+                    ],
+                },
+            )
+        self.assertEqual(res.status_code, 202, res.text)
+        self.assertIn("文件内容开始", captured["message"])
+        self.assertIn("久期 = duration", captured["message"])
+        self.assertIn("[文件附件：", captured["message"])
 
 
 if __name__ == "__main__":
