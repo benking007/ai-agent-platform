@@ -25,6 +25,7 @@ ALLOWED_EXTS = IMAGE_EXTS | FILE_EXTS
 SUPPORTED_FILE_LABEL = "md、txt、csv、tsv、json、pdf、doc、docx、xls、xlsx"
 UPLOAD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 IMAGE_MARKER_RE = re.compile(r"\[图片附件[:：]")
+IMAGE_PATH_RE = re.compile(r"\[图片附件[:：]\s*([^\]\n]+)\]")
 CONTENT_TYPE_EXT = {
     "image/png": "png",
     "image/jpeg": "jpg",
@@ -230,8 +231,53 @@ def resolve_upload_path(file_id: str, user_id: int) -> Optional[Path]:
     return resolved
 
 
-def message_has_image_marker(message: str) -> bool:
-    return bool(IMAGE_MARKER_RE.search(message or ""))
+def resolve_owned_path(raw_path: str, user_id: Optional[int]) -> Optional[Path]:
+    """把正文里出现的绝对路径限定在 uploads/<user_id>/ 内，越界返回 None。
+
+    正文中的 ``[图片附件：…]``/``[文件附件：…]`` 任何人都能手写，路径归属必须由
+    服务端按当前用户校验。这里只做路径包含判断、不探测文件是否存在，因此
+    对他人目录的探测得到的响应与"文件不存在"一致，不泄露存在性。
+    user_id 为 None 时退回到上传根目录（仅供无用户语境的内部调用）。
+    """
+    text = str(raw_path or "").strip()
+    if not text:
+        return None
+    try:
+        resolved = Path(text).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    root = ensure_upload_dir()
+    base = root
+    if user_id is not None:
+        try:
+            base = _user_upload_dir(user_id).resolve()
+            base.relative_to(root)
+        except (TypeError, ValueError, OSError):
+            return None
+    try:
+        resolved.relative_to(base)
+    except ValueError:
+        return None
+    return resolved
+
+
+def owned_image_paths(message: str, user_id: Optional[int]) -> List[str]:
+    """正文里属于当前用户上传目录的图片标记路径（去重、保序）。"""
+    out: List[str] = []
+    for match in IMAGE_PATH_RE.finditer(message or ""):
+        raw = match.group(1).strip()
+        if not raw or raw in out:
+            continue
+        if resolve_owned_path(raw, user_id) is not None:
+            out.append(raw)
+    return out
+
+
+def message_has_image_marker(message: str, user_id: Optional[int] = None) -> bool:
+    """给了 user_id 则只认本人目录内的图片标记；否则仅按标记形状判断（legacy）。"""
+    if user_id is None:
+        return bool(IMAGE_MARKER_RE.search(message or ""))
+    return bool(owned_image_paths(message, user_id))
 
 
 def attachments_have_image(
@@ -259,7 +305,8 @@ def apply_attachments(
     路径只由服务端拼接，客户端不能传入任意 path。
     """
     text = message or ""
-    has_image = message_has_image_marker(text)
+    # 用户手写的标记只在指向本人目录时才算"带图"；他人路径不触发 vision 路由。
+    has_image = message_has_image_marker(text, user_id)
     if not attachments:
         return text, has_image
     lines: List[str] = []
@@ -295,6 +342,10 @@ TEXT_INLINE_EXTS = frozenset({"txt", "md", "csv", "tsv", "json"})
 FILE_MARK_RE = re.compile(r"\[文件附件[:：]\s*([^\]\s]+)(?:\s+名称:([^\]]*))?\]")
 INLINE_MAX_CHARS = 60_000
 INLINE_TOTAL_MAX_CHARS = 120_000
+# 单条消息最多展开的附件数（API 每条消息最多挂 8 个附件，留一倍余量），
+# 同一路径只解析一次；PDF 只读前 N 页——都是为了让解析成本与请求体大小成比例。
+INLINE_MAX_FILES = 16
+PDF_MAX_PAGES = 300
 
 
 def _decode_text_bytes(raw: bytes) -> Optional[str]:
@@ -325,7 +376,11 @@ def _extract_pdf(path: Path) -> tuple[str, str]:
     try:
         reader = PdfReader(str(path))
         pages: List[str] = []
+        total_pages = len(reader.pages)
         for index, page in enumerate(reader.pages):
+            if index >= PDF_MAX_PAGES:
+                pages.append(f"…（PDF 共 {total_pages} 页，仅解析前 {PDF_MAX_PAGES} 页）")
+                break
             try:
                 page_text = page.extract_text() or ""
             except Exception:  # noqa: BLE001 - 单页失败不放弃整份文件
@@ -482,32 +537,38 @@ def _inline_block(path: Path, budget: int) -> str:
     return f"--- 文件内容开始 ---\n{text}\n--- 文件内容结束 ---{tail}"
 
 
-def expand_file_attachments(prompt: str, *, max_chars: int = INLINE_MAX_CHARS) -> str:
+def expand_file_attachments(
+    prompt: str,
+    *,
+    max_chars: int = INLINE_MAX_CHARS,
+    user_id: Optional[int] = None,
+    max_files: int = INLINE_MAX_FILES,
+) -> str:
     """把 ``[文件附件：路径 名称:x]`` 标记展开为附带正文的文本，供模型直接阅读。
 
-    只展开 uploads 目录内的文件（防路径穿越）；解析失败或超预算时保留标记并附说明。
-    展开结果仅用于 LLM 侧 prompt，不写回存储与前端展示。
+    只展开当前用户上传目录内的文件（给 user_id 时；否则退回上传根，防路径穿越）；
+    越界、不存在、解析失败或超预算时保留标记并附说明。同一路径只展开一次，
+    最多展开 max_files 个。展开结果仅用于 LLM 侧 prompt，不写回存储与前端展示。
     """
     text = str(prompt or "")
     if "[文件附件" not in text:
         return text
-    root = ensure_upload_dir()
     remaining = max(0, int(max_chars))
+    expanded: set[Path] = set()
 
     def _replace(match: "re.Match[str]") -> str:
         nonlocal remaining
         raw_path = (match.group(1) or "").strip()
         name = (match.group(2) or "").strip() or Path(raw_path).name
         marker = f"[文件附件：{raw_path} 名称:{name}]"
-        try:
-            resolved = Path(raw_path).resolve()
-            resolved.relative_to(root)
-        except (OSError, ValueError):
+        resolved = resolve_owned_path(raw_path, user_id)
+        if resolved is None or resolved in expanded or not resolved.is_file():
             return marker
-        if not resolved.is_file():
-            return marker
+        if len(expanded) >= max(0, int(max_files)):
+            return f"{marker}\n（附件数量已达上限，该文件未展开。）"
         if remaining <= 0:
             return f"{marker}\n（附件总量已达上限，该文件未展开。）"
+        expanded.add(resolved)
         block = _inline_block(resolved, remaining)
         remaining -= len(block)
         return f"{marker}\n{block}"

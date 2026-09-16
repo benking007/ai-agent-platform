@@ -79,6 +79,7 @@ from .uploads import (
     attachments_have_image,
     expand_file_attachments,
     message_has_image_marker,
+    owned_image_paths,
     resolve_upload_path,
     save_bytes,
 )
@@ -163,7 +164,7 @@ def resolve_effective_model(
     """显式模型优先；仅 auto 根据图片内容升级到已配置 vision 模型。"""
     has_image = attachments_have_image(
         attachments, user_id
-    ) or message_has_image_marker(message)
+    ) or message_has_image_marker(message, user_id)
     return resolve_model_route(model, has_vision=has_image, prompt=message).key
 
 
@@ -1907,7 +1908,10 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
 
     session_key = f"myfund-{session_uuid or session_pk}"
     prompt_message = _with_automations_context(user["id"], stored_message)
-    prompt_message = expand_file_attachments(prompt_message)
+    # PDF/Word/Excel 解析是同步 CPU 工作，放线程池，别占住事件循环。
+    prompt_message = await asyncio.to_thread(
+        expand_file_attachments, prompt_message, user_id=user["id"]
+    )
     with get_conn() as conn:
         chat_mode, mode_extra, research_decision = _resolve_session_mode(
             conn,
@@ -1935,9 +1939,8 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
                 ) from exc
             raise
     persona = _agent_persona_from_user(user)
-    from .agent_runtime import extract_image_paths
-
-    image_paths = extract_image_paths(stored_message)
+    # 只带本人目录内的图片；他人路径既不进 vision 路由也不会被编码。
+    image_paths = owned_image_paths(stored_message, user["id"])
     diagnosis_kwargs = {
         "session_key": session_key,
         "model": chat_model,

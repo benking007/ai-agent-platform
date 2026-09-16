@@ -16,7 +16,6 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from . import config
 from .agent_prompts import (
     NO_TOOLS_ROLES,
     AgentsConstraintsError,
@@ -976,15 +975,23 @@ def extract_image_paths(
     return out
 
 
-def _is_allowed_image_path(path: Path) -> bool:
-    """仅允许编码上传目录内的图片，禁止用户原文注入任意本地路径。"""
+def _is_allowed_image_path(path: Path, user_id: int | None = None) -> bool:
+    """仅允许编码当前用户上传目录内的图片（无 user_id 时退回上传根）。
+
+    正文里的 ``[图片附件：路径]`` 任何人都能手写，不按 owner 限定就能让模型
+    读到别人的头像/截图。
+    """
+    from .uploads import resolve_owned_path
+
+    return resolve_owned_path(str(path), user_id) is not None
+
+
+def _context_user_id(context: dict | None) -> int | None:
+    raw = (context or {}).get("user_id") if isinstance(context, dict) else None
     try:
-        resolved = path.resolve()
-        root = Path(config.UPLOAD_DIR).resolve()
-        resolved.relative_to(root)
-        return True
-    except (OSError, ValueError):
-        return False
+        return int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _image_mime(path: Path) -> str:
@@ -997,9 +1004,9 @@ def _image_mime(path: Path) -> str:
     return "image/png"
 
 
-def _encode_image_part(path_s: str) -> dict[str, Any] | None:
+def _encode_image_part(path_s: str, user_id: int | None = None) -> dict[str, Any] | None:
     path = Path(path_s)
-    if not _is_allowed_image_path(path):
+    if not _is_allowed_image_path(path, user_id):
         logger.warning("vision image rejected (not under upload dir): %s", path_s)
         return None
     try:
@@ -1023,10 +1030,10 @@ def _encode_image_part(path_s: str) -> dict[str, Any] | None:
 
 
 def _user_message_content(
-    prompt: str, image_paths: list[str] | None
+    prompt: str, image_paths: list[str] | None, user_id: int | None = None
 ) -> str | list[dict[str, Any]]:
     paths = extract_image_paths(prompt, image_paths)
-    parts = [_encode_image_part(p) for p in paths]
+    parts = [_encode_image_part(p, user_id) for p in paths]
     encoded = [p for p in parts if p]
     if not encoded:
         return prompt
@@ -1862,7 +1869,13 @@ async def run_agent(
     usage = _empty_usage()
     tool_names: list[str] = []
     structured_emits: list[str] = []
-    resolved_images = extract_image_paths(user_prompt, image_paths)
+    owner_id = _context_user_id(context)
+    # 只有本人目录内的图片才参与 vision 路由与编码；他人路径按纯文本处理。
+    resolved_images = [
+        path
+        for path in extract_image_paths(user_prompt, image_paths)
+        if _is_allowed_image_path(Path(path), owner_id)
+    ]
 
     try:
         role_key = canonicalize_role(role)
@@ -2059,7 +2072,10 @@ async def run_agent(
         )
     )
     messages.append(
-        {"role": "user", "content": _user_message_content(user_prompt, resolved_images)}
+        {
+            "role": "user",
+            "content": _user_message_content(user_prompt, resolved_images, owner_id),
+        }
     )
     _append_resume_messages(messages, resume_observations)
     tool_names.extend(item["tool"] for item in resume_observations)
