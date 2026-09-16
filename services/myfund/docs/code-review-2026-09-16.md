@@ -39,6 +39,41 @@
 
 回归核对（详见 §3）：09-01 的 P0-1/3/4/5 与 P1-1/7/8/9/16/22/23 均已落地；**P0-2 只修了一半、P1-31 只加了门禁没加加密**。
 
+### 1.1 处置状态（2026-09-16，本 PR 第二批：P1、P2 全部处理）
+
+原则：**只堵漏洞、不改业务契约**。工作流照常能调 fin-data 数据接口、脚本节点照常读本人自选、通知通道照常发到飞书/钉钉/邮箱、
+历史数据（明文密钥、无 `ref_id` 流水、含 `user_id` 的旧节点定义）全部向后兼容。每条都附了回归测试。验证：MariaDB `run_tests.sh`
+**169 模块 167 OK**——仅剩 §2.2 里早已列出的两个存量失败模块（`app.tests.test_notify` 3 例陈旧断言、`app.tests.test_watch_messages_hours`
+1 例 mtime flake），在基线 `main@a5b5a3d` 上以同样方式失败，与本 PR 无关；§2.2 中另外两个失败模块（`test_automation_versions` → P1-4、
+`test_fin_data_param_contract` → P2-3）已随修复转绿。SQLite 模式除 MySQL-only 模块外同样通过；前端 `npm test` 756 用例 + `vite build` 通过；
+`ruff check app --select E,F --ignore UP009,E402,E501,F401,F841`（`scripts/verify.sh` 门禁）通过。
+
+| 编号 | 处置 | 关键改动 | 对业务的保护 / 兼容点 |
+|---|---|---|---|
+| P1-1 | ✅ | `workflow_runner.py`：GET 只放行 `/api/v1/` 下段级合法且归一化一致的路径，排除 `cron/admin/jobs/mirror/quality` 等运维族；POST 只放行查询型白名单（`screen/execute`、`macro/query`、`onepage/interpret`、`fund-market-ai-pick`、`qieman/tools/*`），`MYFUND_WORKFLOW_FIN_POST_ALLOW` 可扩 | 保存期只拒绝 `..`、`//`、空白、`?`、`#` 等穿越形状；`fin-data` 全部数据面 GET 与现有查询型 POST 不受影响；模板/非 v1 历史路径仍按原逻辑运行期降级，旧定义可打开可保存 |
+| P1-2 / P2-14 | ✅ | `agent_tools_web.public_host_error` + `_ip_blocked` 改 `not is_global`（补 `100.64/10`、IPv4-mapped、NAT64）；`notify._validate_config` 与发送前对飞书/钉钉 webhook、`smtpHost` 校验 | 公网目标不受影响；DNS 解析失败**不拦保存**（交给真实发送报错）；内网部署可设 `MYFUND_NOTIFY_ALLOW_PRIVATE_TARGETS=1` |
+| P1-3 / P2-1 | ✅ | `uploads.resolve_owned_path/owned_image_paths`：标记路径必须落在 `uploads/<user_id>/`；`expand_file_attachments(user_id)`、`_encode_image_part(user_id)`；chat 入口 `asyncio.to_thread` 解析、同路径只展开一次、单条 ≤16 个附件、PDF 只读前 300 页 | 本人附件的标记/展开/vision 行为不变；他人目录存在与否响应一致（不泄露存在性） |
+| P1-4 | ✅ | `strategy_platform._next_revision_version`：MySQL `SELECT strategy … FOR UPDATE` 串行化后锁定读 MAX；SQLite no-op UPDATE 拿写锁；`_insert_revision` 唯一键冲突最多重试 3 次 | 版本号语义不变（仍单调递增）；`test_concurrent_edits_allocate_monotonic_unique_versions` 在 MariaDB 稳定通过 |
+| P1-5 | ✅ | `workflow_sentinels.execute_script` 经 `scoped_script_params` 强制 `user_id = 任务归属人`（归属未知则删键）；`evaluate_sentinels(user_id=…)`，运行器/盯盘轮询/`watch/test` 三处显式传入，未传按 `task_id` 查表 | 节点保存**不拒绝**含 `user_id` 的历史定义；本人自选/基金脚本结果与之前一致 |
+| P1-6 | ✅（第一批） | 见该条"修复记录" | 不改 schema、不改写入路径 |
+| P2-2 | ✅ | `scripts_runner.snapshot_env`：snapshot > 64 KiB 改写 `.last_output.json` / `snapshot.json` 并传 `MYFUND_TASK_SNAPSHOT_FILE`；`_common.load_snapshot()` 按 文件 → `.last_output.json` → env 合并；`fetch_kline.days ≤ 2000`、`fetch_news.page_size ≤ 200` | 小 snapshot 仍走环境变量（旧任务包里复制的 `_common.py` 也能读 `.last_output.json`）；参数超上限**截断**而非报错 |
+| P2-3 | ✅ | `fin_data_openapi._spec_cache_ts` 初值 `None` | 缓存 TTL 语义不变；重启后首个请求即拉取 spec |
+| P2-4 | ✅ | `main.py` 分享页 `re.sub(repl=lambda …)` | 标题含 `\`、`\g<0>` 等原样输出（HTML 转义后） |
+| P2-5 | ✅ | 维护模式放行 `/api/auth/captcha`、`/api/auth/me`、`/api/auth/login/code*`；`POST /shares/artifact/{token}/close` → `/api/shares/artifact/{token}/close` | 前端 `client.js` 只调聊天分享的 `/api/shares/{token}/close`，artifact close 无前端调用方；旧路径 POST 返回 404/405 |
+| P2-6 | ✅ | `secret_store.py`（AES-256-GCM，前缀 `enc:v1:`）；`model.api_key` 与通道 `authCode/appSecret/botToken/secret/clientSecret` 写侧加密、读侧透明；`init_db` 一次性把存量明文转密文（幂等，失败只告警） | **未配置 `MYFUND_KEY_ENC_KEY` 时读写明文直通，本地开发不变**；历史明文继续可读；口令变更导致解密失败时 LLM 调用 503 并提示重填，列表掩码显示"无法解密"，重填即恢复 |
+| P2-7 | ✅ | `auth._read_token_version/_bump_token_version` 失败抛 503 并回滚改密 | DB 正常时零变化；仅 DB 故障窗口由"放行旧 token"变为"暂时拒绝" |
+| P2-8 | ✅ | `web_fetch` `client.stream()` + 2 MiB 字节上限 + 非文本 `Content-Type` 直接拒绝 | 文本页面抓取行为不变，超限截断并提示 |
+| P2-9 | ✅ | IP 维度锁只对"同 IP ≥3 个不同账号失败"生效；`client.host` 为回环/未指定地址时不参与 IP 维度并打一次 WARNING | 反代未传 `X-Forwarded-For` 时不再可能全站锁；单账号锁不变 |
+| P2-10 | ✅ | `schema_migrations.py` 台账表 + `init_db` 对未登记 `migrations/*.sql` 打 WARNING（MySQL 非重置启动；对纯 `ADD COLUMN`/`CREATE TABLE IF NOT EXISTS` 顺带探测对象是否存在）；`migrate_schema.py --list-migrations/--mark-applied/--unmark-applied` | **只提醒不执行**；服务账号无 CREATE 权限时一行提示不阻断；`MYFUND_SKIP_MIGRATION_CHECK=1` 可关；SQLite 不告警。上线后请 DBA 对 9 个历史迁移执行一次 `--mark-applied` |
+| P2-11 | ✅ | `_run_chat_agent_job` partial 收尾按上游**真实** usage 以 `job_id` 计费；`finalize_orphan_chat_jobs` 入库孤儿答案时同步计费；轮询端点保留为兜底 | `consume_points` 以 `job_id` 幂等，三条路径不会双扣；无真实 usage 的 partial（全部 attempt 在拿到响应前失败）**不按字数估算收费** |
+| P2-12 / P2-13 | ✅ | 前端删 `OAuthCallback` 的 `?token=` 分支，只走 `code` 换 token 并以 `/api/user/me` 为准；`/chat?q=` 只预填输入框并清掉 URL 参数 | Google 登录正常流程不变；"带问题跳转"仍可用，只是需用户点击发送 |
+| P2-15 | ✅ | `chat._ensure_chat_session_columns` 进程内只跑一次；`db.py` 回填前 `SELECT 1 … LIMIT 1` 探测 | 首个请求仍做自检，行为不变；轮询端点不再每次扫表 |
+| P2-16 | ✅ | `script_subprocess.spawn_task_script`：`build_planner._dry_run_fetch` 与 `run_script` 共用环境白名单 + `start_new_session`/`killpg` 超时 | 模板脚本只依赖 `MYFUND_TASK_*`/`PYTHONPATH`/`FIN_DATA_BASE_URL` 等白名单变量，构建期 dry-run 结果不变 |
+
+**上线核对项**（不改代码）：① 生产 `.env` 已有 `MYFUND_KEY_ENC_KEY`，首次启动会一次性加密存量密钥——**先备份**；之后不要更换口令（换了需重填全部 key）。
+② 启动日志会出现一次 `schema_migrations 台账有 9 个 … 未登记` WARNING，由 DBA 核对后 `scripts/migrate_schema.py --mark-applied <文件名> --note <执行记录>` 登记即消失。
+③ 若通知通道曾填内网 webhook/SMTP（自建网关），需设 `MYFUND_NOTIFY_ALLOW_PRIVATE_TARGETS=1`；若工作流依赖白名单外的 fin-data POST 接口，用 `MYFUND_WORKFLOW_FIN_POST_ALLOW` 追加。
+
 ---
 
 ## 2. 审查方法与客观信号
@@ -369,6 +404,10 @@
 ---
 
 ## 8. 建议处理顺序
+
+> 2026-09-16 更新：以下 1–9 项已在本 PR 全部完成（处置明细见 §1.1）；顺序保留作为后续同类问题的参考。
+> 尚未做、留待后续的中期项：myfund→fin-data 带 `X-Fin-Data-Token` 并在 fin-data 侧关闭 localhost 免鉴权（P1-1/P1-2 的根治）、
+> `admin_adjust` 补 `ref_id`、`/watch/test` 加租约与限流、§6 的 P3 与 §6.1 待复核项。
 
 1. **P1-6**（已在本 PR 完成）：去重限定到带 `ref_id` 的流水并加"确有重复才 DELETE"的探测——每次发版重启都在删账本，先停下来再谈其他。
 2. **P1-3 + P1-5**：两个跨用户读取都是"服务端没把 `user_id` 钉死"：`apply_attachments` 剥掉用户正文标记 + 展开/编码限定到本人目录；`execute_script` 强制覆盖 `params["user_id"]`。
