@@ -1304,12 +1304,29 @@ def _stored_session_symbols(raw: Any) -> list[str]:
     return validate_symbols(item for item in text.split(",") if item.strip())
 
 
+_chat_session_columns_checked = False
+
+
+def _reset_chat_session_columns_check() -> None:
+    """测试换库后重置进程内一次性标志。"""
+    global _chat_session_columns_checked
+    _chat_session_columns_checked = False
+
+
 def _ensure_chat_session_columns(conn) -> None:
-    """运行时兜底：会话管理列用 ALTER 补齐（有 chat_message 外键，不 DROP）。"""
+    """运行时兜底：会话管理列用 ALTER 补齐（有 chat_message 外键，不 DROP）。
+
+    init_db() 启动时已做过同样的事；这里只在进程内首个聊天请求再核对一次，
+    通过后不再在每次发消息/轮询里重复 PRAGMA、information_schema 与全表扫描。
+    """
+    global _chat_session_columns_checked
+    if _chat_session_columns_checked:
+        return
     from .db import _migrate_chat_session_columns
 
     _migrate_chat_session_columns(conn)
     ensure_chat_session_uuid_column(conn)
+    _chat_session_columns_checked = True
 
 
 def _ensure_chat_message_table(conn) -> None:

@@ -144,10 +144,16 @@ def _migrate_chat_session_columns(conn: sqlite3.Connection) -> None:
     for col, decl in _CHAT_SESSION_EXTRA_COLUMNS.items():
         if col not in actual:
             conn.execute(f"ALTER TABLE chat_session ADD COLUMN {col} {decl}")
-    conn.execute(
-        "UPDATE chat_session SET updated_at = COALESCE(updated_at, created_at, datetime('now')) "
-        "WHERE updated_at IS NULL OR updated_at = ''"
-    )
+    # 先 LIMIT 1 探测再回填：无需回填时不做会加行锁的全表 UPDATE。
+    stale = conn.execute(
+        "SELECT 1 FROM chat_session WHERE updated_at IS NULL OR updated_at = '' LIMIT 1"
+    ).fetchone()
+    if stale is not None:
+        conn.execute(
+            "UPDATE chat_session SET updated_at = "
+            "COALESCE(updated_at, created_at, datetime('now')) "
+            "WHERE updated_at IS NULL OR updated_at = ''"
+        )
     ensure_chat_session_uuid_column(conn)
 
 
@@ -1595,14 +1601,20 @@ def ensure_chat_session_uuid_column(conn) -> None:
             )
         else:
             conn.execute("ALTER TABLE chat_session ADD COLUMN session_uuid TEXT")
-    rows = conn.execute(
-        "SELECT id FROM chat_session WHERE session_uuid IS NULL OR session_uuid = ''"
-    ).fetchall()
-    for row in rows:
-        conn.execute(
-            "UPDATE chat_session SET session_uuid = ? WHERE id = ?",
-            (str(uuid.uuid4()), row["id"]),
-        )
+    missing = conn.execute(
+        "SELECT 1 FROM chat_session WHERE session_uuid IS NULL OR session_uuid = '' "
+        "LIMIT 1"
+    ).fetchone()
+    if missing is not None:
+        rows = conn.execute(
+            "SELECT id FROM chat_session "
+            "WHERE session_uuid IS NULL OR session_uuid = ''"
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                "UPDATE chat_session SET session_uuid = ? WHERE id = ?",
+                (str(uuid.uuid4()), row["id"]),
+            )
     if _has_unique_session_uuid(conn):
         return
     if _is_mysql_conn(conn):

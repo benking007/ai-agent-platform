@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import py_compile
 import shutil
 import subprocess
@@ -22,6 +21,7 @@ from typing import Any, Mapping, Optional
 from . import config
 from .data_plan import normalize_data_plan
 from .execution_profile import project_execution_profile
+from .script_subprocess import spawn_task_script
 from .time_semantics import display_timezone
 
 logger = logging.getLogger(__name__)
@@ -923,16 +923,16 @@ def _dry_run_fetch(
     *,
     data_plan: Mapping[str, Any] | None = None,
 ) -> dict:
-    """试跑 fetch 脚本（真实数据源，无副作用）。失败返回 {ok:False,error}。"""
+    """试跑 fetch 脚本（真实数据源，无副作用）。失败返回 {ok:False,error}。
+
+    与运行期 ``run_script`` 共用 ``spawn_task_script``：同一份环境白名单（不把
+    服务的 JWT / 数据库口令 / 模型密钥继承给脚本）与进程组超时清理。
+    """
     today = datetime.now(display_timezone()).strftime("%Y-%m-%d")
-    env = os.environ.copy()
-    service = str(config.SERVICE_DIR)
-    app_dir = str(config.SERVICE_DIR / "app")
-    env["PYTHONPATH"] = os.pathsep.join(
-        [service, app_dir, env.get("PYTHONPATH", "")]
-    ).rstrip(os.pathsep)
-    env["MYFUND_TASK_PARAMS"] = json.dumps(params, ensure_ascii=False)
-    env["MYFUND_DATA_PLAN"] = json.dumps(data_plan or {}, ensure_ascii=False)
+    extra_env = {
+        "MYFUND_TASK_PARAMS": json.dumps(params, ensure_ascii=False),
+        "MYFUND_DATA_PLAN": json.dumps(data_plan or {}, ensure_ascii=False),
+    }
     argv = [
         sys.executable,
         str(script_path),
@@ -943,14 +943,7 @@ def _dry_run_fetch(
         "--dry-run",
     ]
     try:
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            env=env,
-            check=False,
-        )
+        proc = spawn_task_script(argv, extra_env, timeout_sec=30)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "dry-run 超时"}
     except Exception as exc:

@@ -15,7 +15,6 @@ import logging
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -60,6 +59,14 @@ from .run_workspace import (
     record_report_quality,
     record_stage_output,
     write_run_report,
+)
+from .script_subprocess import (
+    BLOCKED_SCRIPT_ENV,
+    INHERITED_SCRIPT_ENV,
+    kill_process_group,
+    sanitize_script_env,
+    script_base_env,
+    script_subprocess_env,
 )
 from .strategy_contract import build_strategy_snapshot
 from .strategy_platform import portfolio_snapshot_for_run
@@ -171,48 +178,11 @@ FALLBACK_QUOTE_TIMEOUT_SEC = 8
 _DATA_STAGE_KEYWORDS = ("fetch", "quote", "market", "data", "snapshot")
 _TENCENT_QT_URL = "https://qt.gtimg.cn/q="
 _QT_LINE_RE = re.compile(r'v_([^=\s]+)="([^"]*)"')
-# task.json args.env 不得覆盖解释器/动态链接搜索路径。
-_BLOCKED_SCRIPT_ENV = frozenset(
-    {
-        "PATH",
-        "PYTHONPATH",
-        "PYTHONHOME",
-        "LD_PRELOAD",
-        "LD_LIBRARY_PATH",
-        "LD_AUDIT",
-        "DYLD_INSERT_LIBRARIES",
-        "DYLD_LIBRARY_PATH",
-        "DYLD_FRAMEWORK_PATH",
-    }
-)
-
-# 任务包中的脚本可能由模型生成。子进程默认继承整个服务环境会把 JWT、数据库
-# 密码和模型供应商密钥一并暴露给脚本。这里只保留运行与访问既定数据服务所需的
-# 最小集合；任务运行期参数仍通过 args.env 显式注入。
-_INHERITED_SCRIPT_ENV = frozenset(
-    {
-        "PATH",
-        "LANG",
-        "LC_ALL",
-        "LC_CTYPE",
-        "TZ",
-        "TMPDIR",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "REQUESTS_CA_BUNDLE",
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "NO_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "no_proxy",
-        "MYFUND_FIN_DATA_BASE",
-        "FIN_DATA_BASE_URL",
-        "MYFUND_IFUND_BASE",
-        # iFund 的任务专用凭证是脚本调用该数据服务所必需的；其它服务密钥不继承。
-        "MYFUND_IFUND_TOKEN",
-    }
-)
+# 环境白名单与子进程入口统一在 script_subprocess；这里保留旧名供既有引用/测试。
+_BLOCKED_SCRIPT_ENV = BLOCKED_SCRIPT_ENV
+_INHERITED_SCRIPT_ENV = INHERITED_SCRIPT_ENV
+_sanitize_script_env = sanitize_script_env
+_script_base_env = script_base_env
 
 
 def _invoke_orchestrated_with_fallback(
@@ -265,24 +235,6 @@ def _invoke_orchestrated_with_fallback(
             "orchestration": {"state": "failed_closed"},
         }
     return result, fallback_warning
-
-
-def _sanitize_script_env(extra_env: dict[str, str]) -> dict[str, str]:
-    """丢掉会改写解释器/加载路径的键，其余透传给脚本子进程。"""
-    return {
-        str(key): str(value)
-        for key, value in extra_env.items()
-        if str(key).upper() not in _BLOCKED_SCRIPT_ENV
-    }
-
-
-def _script_base_env(source: Mapping[str, str]) -> dict[str, str]:
-    """从服务环境构造任务脚本最小环境，避免无关凭证随子进程泄漏。"""
-    return {
-        key: str(source[key])
-        for key in _INHERITED_SCRIPT_ENV
-        if key in source and source[key] is not None
-    }
 
 
 def _agent_stage_context(
@@ -852,14 +804,7 @@ def _script_argv(script_path: str, args: Any) -> tuple[list[str], int, int, dict
 def run_script(script_path, args) -> dict:
     """subprocess 跑脚本；成功返回 {ok, data}，失败返回 {ok: False, error}。"""
     argv, timeout_sec, retry, extra_env = _script_argv(script_path, args)
-    env = _script_base_env(os.environ)
-    env.update(_sanitize_script_env(extra_env))
-    service = str(config.SERVICE_DIR)
-    app_dir = str(config.SERVICE_DIR / "app")
-    # 固定服务 PYTHONPATH，禁止 task.json env 覆盖。
-    env["PYTHONPATH"] = os.pathsep.join([service, app_dir])
-    # 子进程 import app.config 时禁止回读服务 .env，否则 JWT 等会打穿白名单。
-    env["MYFUND_DISABLE_DOTENV"] = "1"
+    env = script_subprocess_env(extra_env)
 
     attempts = 1 + max(0, int(retry))
     last_error = "脚本失败"
@@ -910,14 +855,7 @@ def run_script(script_path, args) -> dict:
                     except BaseException:
                         # Descendants can inherit the stdout/stderr pipes; killing
                         # only the parent would leave communicate() blocked.
-                        if os.name == "posix":
-                            try:
-                                os.killpg(child.pid, signal.SIGKILL)
-                            except ProcessLookupError:
-                                pass
-                        elif child.poll() is None:
-                            child.kill()
-                        child.communicate()
+                        kill_process_group(child)
                         raise
                     proc = subprocess.CompletedProcess(
                         argv, child.returncode, stdout, stderr
