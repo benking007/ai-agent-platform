@@ -9,6 +9,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Query
 
 from clients.aspd_cninfo_client import CninfoError, query_announcements
+from clients.aspd_local_announcements import query_local_announcements
 
 from ._common import bad_code_response, first_valid_code, log, service_unavailable
 
@@ -19,7 +20,9 @@ router = APIRouter()
 def aspd_announcements(
     code: str | None = Query(None, description="A 股代码 6 位数字"),
     symbol: str | None = Query(None, description="code 的兼容别名"),
-    org_id: str | None = Query(None, alias="orgId", description="旧版 orgId 参数兼容，如 gssz000001"),
+    org_id: str | None = Query(
+        None, alias="orgId", description="旧版 orgId 参数兼容，如 gssz000001"
+    ),
     page_size: int = Query(30, ge=1, le=100, description="每页条数 1-100"),
     page_num: int = Query(1, ge=1, le=50, description="页码"),
     se_date: str = Query("", description="日期区间 YYYY-MM-DD~YYYY-MM-DD，空=不限"),
@@ -36,6 +39,8 @@ def aspd_announcements(
             params=("code", "symbol", "orgId"),
         )
     code = ok
+    source = "cninfo"
+    fallback_reason = ""
     try:
         rows = query_announcements(
             code,
@@ -47,9 +52,27 @@ def aspd_announcements(
     except CninfoError as e:
         log.warning(
             "aspd.announcements.upstream_failed code=%s err=%s status=%s",
-            code, e, e.status_code,
+            code,
+            e,
+            e.status_code,
         )
-        return service_unavailable(str(e), source="cninfo.hisAnnouncement", url=e.url)
+        try:
+            rows = query_local_announcements(
+                code,
+                page_size=page_size,
+                page_num=page_num,
+                se_date=se_date,
+                search_key=search_key,
+            )
+        except Exception:  # noqa: BLE001 — 本地读库失败仍保持原有 503 契约
+            log.exception("aspd.announcements.local_failed code=%s", code)
+            rows = []
+        if not rows:
+            return service_unavailable(
+                str(e), source="cninfo.hisAnnouncement", url=e.url
+            )
+        source = "local"
+        fallback_reason = str(e)[:200]
 
     return {
         "code": code,
@@ -57,4 +80,6 @@ def aspd_announcements(
         "page_num": page_num,
         "count": len(rows),
         "records": rows,
+        "source": source,
+        "fallback_reason": fallback_reason,
     }
