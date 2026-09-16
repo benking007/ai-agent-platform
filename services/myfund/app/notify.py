@@ -324,6 +324,46 @@ def resolve_wechat_bot_token() -> Optional[str]:
     return _read_wechat_token_file(legacy)
 
 
+def wechat_credentials_path() -> Path:
+    """myfund 自己的凭据落盘路径（env 覆盖 > SERVICE_DIR/data/）。"""
+    override = (os.getenv("MYFUND_WECHAT_CREDENTIALS_PATH") or "").strip()
+    if override:
+        return Path(override)
+    return Path(getattr(config, "SERVICE_DIR", Path("."))) / "data" / "wechat-credentials.json"
+
+
+def save_wechat_bot_credentials(
+    bot_token: str, account_id: str = "", base_url: str = ""
+) -> Optional[Path]:
+    """把 iLink 扫码确认返回的 bot 凭据写入 myfund 自己的凭据文件。
+
+    绑定二维码就是 iLink 的登录二维码：扫码确认时一并刷新 bot_token，
+    通道掉线后用户重新扫码即可自愈，无需改环境变量或复用外部凭据。
+    """
+    token = (bot_token or "").strip()
+    if not token:
+        return None
+    payload: Dict[str, Any] = {
+        "bot_token": token,
+        "savedAt": datetime.now().isoformat(timespec="seconds"),
+    }
+    if account_id:
+        payload["accountId"] = account_id
+    if base_url:
+        payload["baseUrl"] = base_url
+    path = wechat_credentials_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+    except Exception:
+        logger.warning("wechat credentials save failed", exc_info=True)
+        return None
+    return path
+
+
 def _ilink_auth_headers(token: str) -> Dict[str, str]:
     uin = int.from_bytes(os.urandom(4), "big")
     return {
@@ -941,6 +981,13 @@ class WechatIlinkAdapter:
             uid = str(body.get("ilink_user_id") or "").strip()
             out["ilink_user_id"] = uid
             out["display_name"] = str(body.get("display_name") or uid)
+            # iLink 登录二维码确认时同时返回 bot 级凭据；带出来由调用方落盘，
+            # 使「扫码绑定」同时完成 bot 连接刷新（掉线后重扫即可自愈）。
+            bot_token = str(body.get("bot_token") or "").strip()
+            if bot_token:
+                out["bot_token"] = bot_token
+                out["ilink_bot_id"] = str(body.get("ilink_bot_id") or "").strip()
+                out["baseurl"] = str(body.get("baseurl") or "").strip()
         return out
 
     def send(
@@ -2351,6 +2398,12 @@ def bind_status(channel_id: int, user: dict = Depends(get_current_user)):
                 raise HTTPException(status_code=502, detail="iLink 未返回 ilink_user_id")
             name = str(data.get("display_name") or uid)
             _upsert_wechat_binding(conn, channel.id, uid, name)
+            # 同一张码同时是 iLink 登录码：把 bot 凭据落盘（best-effort）。
+            token_saved = save_wechat_bot_credentials(
+                str(data.get("bot_token") or ""),
+                str(data.get("ilink_bot_id") or ""),
+                str(data.get("baseurl") or ""),
+            )
             cfg = dict(channel.config or {})
             cfg["ilink_user_id"] = uid
             cfg.pop("qr_session", None)
@@ -2364,6 +2417,7 @@ def bind_status(channel_id: int, user: dict = Depends(get_current_user)):
                 "status": "confirmed",
                 "display_name": name,
                 "platform_user_id": uid,
+                "bot_credentials_saved": bool(token_saved),
             }
         if status == "expired":
             cfg = dict(channel.config or {})
