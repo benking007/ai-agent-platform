@@ -95,9 +95,16 @@ function hasValue(value) {
   return value !== undefined && value !== null && String(value).trim() !== '';
 }
 
+function isManualSchedule(raw) {
+  const planType = String(raw.plan_type ?? raw.planType ?? '').trim().toLowerCase();
+  const scheduleType = String(raw.schedule_type ?? raw.scheduleType ?? '').trim().toLowerCase();
+  return planType === 'manual' || scheduleType === 'none' || scheduleType === 'manual';
+}
+
 /** Return whether a template carries an actual schedule rather than only task metadata. */
 export function hasAutoSchedule(schedule = {}) {
   const raw = scheduleSource(schedule);
+  if (isManualSchedule(raw)) return false;
   return SCHEDULE_VALUE_KEYS.some((key) => hasValue(raw[key]));
 }
 
@@ -121,7 +128,10 @@ function frequencyFromRaw(raw, hint) {
  * The result deliberately keeps form values as strings so it can be bound to inputs.
  */
 export function getAutoScheduleDefaults(schedule = {}) {
-  const raw = scheduleSource(schedule);
+  const source = scheduleSource(schedule);
+  // Manual templates have no automatic schedule to prefill. Keep the existing
+  // draft shape and global defaults for callers that opt into creating one.
+  const raw = isManualSchedule(source) ? {} : source;
   const hint = raw.scheduleHint ?? raw.schedule_hint ?? '';
   const explicitType = String(raw.schedule_type ?? raw.scheduleType ?? '').trim().toLowerCase();
   const explicitValue = String(raw.schedule_value ?? raw.scheduleValue ?? '').trim();

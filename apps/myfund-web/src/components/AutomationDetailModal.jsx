@@ -157,7 +157,7 @@ export default function AutomationDetailModal({
     setSaving(true);
     setError('');
     try {
-      const { schedule_type, schedule_value } = toSchedule(
+      const { schedule_type, schedule_value, plan_type } = toSchedule(
         form.planType,
         form.freq,
         form.time,
@@ -170,6 +170,7 @@ export default function AutomationDetailModal({
         prompt: form.promptText,
         schedule_type,
         schedule_value,
+        plan_type: plan_type || form.planType,
         notify_channel: normalizeNotifyChannel(form.notifyChannel),
       });
       onUpdated?.(next);

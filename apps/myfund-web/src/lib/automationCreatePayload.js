@@ -419,7 +419,8 @@ export function validateAutomationEditorDraft(state = {}) {
 export function validateAutomationEditorState(state = {}) {
   const name = String(state.name || '').trim();
   if (!name) return { ok: false, errorKey: 'autoEditor.nameRequired' };
-  if ((state.freq || 'daily') === 'custom' && !String(state.cronExpr || '').trim()) {
+  if ((state.planType || 'repeat') === 'repeat'
+    && (state.freq || 'daily') === 'custom' && !String(state.cronExpr || '').trim()) {
     return { ok: false, errorKey: 'automations.cronRequired' };
   }
   return { ok: true, errorKey: '' };

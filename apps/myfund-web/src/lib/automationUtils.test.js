@@ -59,6 +59,17 @@ import {
 } from './automationUtils.js';
 
 describe('toSchedule / fromSchedule', () => {
+  it('round-trips manual schedules and ignores stale scheduling fields', () => {
+    const expected = { schedule_type: 'none', schedule_value: '', plan_type: 'manual' };
+    for (const freq of ['daily', 'weekly', '30m', 'hourly', 'custom']) {
+      assert.deepEqual(toSchedule('manual', freq, '09:30', ['2', '4'], '15 8 * * *'), expected);
+    }
+    const draft = fromSchedule('none', '');
+    assert.deepEqual(draft, {
+      planType: 'manual', freq: 'daily', time: '18:00', weekdays: ['1'], cronExpr: '0 8 * * *',
+    });
+    assert.deepEqual(toSchedule(draft.planType, draft.freq, draft.time, draft.weekdays, draft.cronExpr), expected);
+  });
   it('maps daily / interval / weekly / custom / once', () => {
     assert.deepEqual(toSchedule('repeat', 'daily', '18:00'), {
       schedule_type: 'daily',
@@ -139,6 +150,14 @@ describe('notification channel state', () => {
 });
 
 describe('scheduleText', () => {
+  it('renders manual schedules without timezone, with or without a translator', () => {
+    const row = { schedule_type: 'none', schedule_value: '', timezone: 'UTC' };
+    assert.equal(scheduleText(row), '不自动执行');
+    assert.equal(scheduleText(row, (...args) => {
+      assert.deepEqual(args, ['automations.manualSchedule']);
+      return 'Manual only';
+    }), 'Manual only');
+  });
   it('formats daily / interval with timezone', () => {
     assert.equal(
       scheduleText({ schedule_type: 'daily', schedule_value: '18:00' }),

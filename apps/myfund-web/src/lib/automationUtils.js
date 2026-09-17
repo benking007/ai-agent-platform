@@ -5,6 +5,7 @@ import { formatUserTime } from './time.js';
 export const PLAN_OPTIONS = [
   { value: 'repeat', label: '重复执行', labelKey: 'automations.repeat' },
   { value: 'once', label: '单次执行', labelKey: 'automations.once' },
+  { value: 'manual', label: '不自动执行', labelKey: 'automations.manual' },
 ];
 
 export const FREQ_OPTIONS = [
@@ -123,6 +124,9 @@ export function splitTime(time) {
 }
 
 export function toSchedule(planType, freq, time, weekdays, cronExpr) {
+  if (planType === 'manual') {
+    return { schedule_type: 'none', schedule_value: '', plan_type: 'manual' };
+  }
   const { hh, mm } = splitTime(time);
   if (planType === 'once') {
     return { schedule_type: 'daily', schedule_value: `${hh}:${mm}`, plan_type: 'once' };
@@ -150,6 +154,7 @@ export function fromSchedule(scheduleType, scheduleValue) {
     weekdays: ['1'],
     cronExpr: '0 8 * * *',
   };
+  if (type === 'none') return { ...base, planType: 'manual' };
   if (type === 'interval') {
     if (value === '30m') return { ...base, freq: '30m' };
     if (value === '1h') return { ...base, freq: 'hourly' };
@@ -176,6 +181,7 @@ export function fromSchedule(scheduleType, scheduleValue) {
 
 export function scheduleText(row = {}, translateLabel) {
   const tr = translateLabel || ((key, values) => {
+    if (key === 'automations.manualSchedule') return '不自动执行';
     if (key === 'automations.every30mSchedule') return `每 30 分钟 · ${values.timezone}`;
     if (key === 'automations.everyHourSchedule') return `每小时 · ${values.timezone}`;
     if (key === 'automations.everySchedule') return `每 ${values.value || '—'} · ${values.timezone}`;
@@ -185,6 +191,7 @@ export function scheduleText(row = {}, translateLabel) {
   const tz = row.timezone || DEFAULT_TZ;
   const type = row.schedule_type;
   const value = row.schedule_value;
+  if (type === 'none') return tr('automations.manualSchedule');
   if (type === 'interval') {
     if (value === '30m') return tr('automations.every30mSchedule', { timezone: tz });
     if (value === '1h') return tr('automations.everyHourSchedule', { timezone: tz });

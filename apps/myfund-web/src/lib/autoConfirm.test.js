@@ -54,6 +54,20 @@ describe('@auto metadata helpers', () => {
     assert.equal(hasAutoSchedule({ schedule: { schedule_value: '30m' } }), true);
   });
 
+  it('treats explicit manual schedules as absent, ignoring stale automatic fields', () => {
+    for (const marker of [
+      { plan_type: 'manual' }, { planType: 'manual' },
+      { schedule_type: 'none' }, { scheduleType: 'none' },
+      { schedule_type: 'manual' }, { scheduleType: ' MANUAL ' },
+    ]) {
+      const raw = { freq: 'custom', time: '18:00', cronExpr: '0 18 * * *', ...marker };
+      for (const schedule of [raw, { schedule: raw }]) {
+        assert.equal(hasAutoSchedule(schedule), false);
+        assert.deepEqual(getAutoScheduleDefaults(schedule), getAutoScheduleDefaults());
+      }
+    }
+  });
+
   it('maps form choices to the proposal schedule schema', () => {
     assert.deepEqual(buildAutoMeta({
       taskType: 'W4_PORTFOLIO_REVIEW',

@@ -16,7 +16,7 @@ export default function ScheduleFields({
 }) {
   const { t } = useTranslation();
   const showFreq = planType === 'repeat';
-  const showTime = planType === 'once' || freq === 'daily' || freq === 'weekly';
+  const showTime = planType === 'once' || (showFreq && (freq === 'daily' || freq === 'weekly'));
   const showWeekly = showFreq && freq === 'weekly';
   const showInterval30 = showFreq && freq === '30m';
   const showHourly = showFreq && freq === 'hourly';
@@ -50,6 +50,9 @@ export default function ScheduleFields({
           </select>
         </div>
       </div>
+      {planType === 'manual' && (
+        <p className="modal-help">{t('automations.manualHint')}</p>
+      )}
       {showFreq && (
         <div className="field-block">
           <label className="field-label" htmlFor={`${idPrefix}-freq`}>{t('automations.frequency')}</label>

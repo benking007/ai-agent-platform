@@ -133,6 +133,17 @@ function workflowGraph() {
 }
 
 describe('automationCreatePayload helpers', () => {
+  it('creates manual prompt and workflow tasks without requiring a hidden cron expression', () => {
+    for (const editorMode of [EDITOR_MODE_PROMPT, EDITOR_MODE_WORKFLOW]) {
+      const state = promptState({ editorMode, planType: 'manual', freq: 'custom', cronExpr: '', graph: workflowGraph() });
+      assert.deepEqual(validateAutomationEditorState(state), { ok: true, errorKey: '' });
+      const payload = buildAutomationCreatePayload(state);
+      assert.equal(payload.plan_type, 'manual');
+      assert.equal(payload.schedule_type, 'none');
+      assert.equal(payload.schedule_value, '');
+      assert.equal(validateAutomationEditorState({ ...state, planType: 'repeat' }).ok, false);
+    }
+  });
   it('omits dailyLimit from new watch node defaults and preserves configured caps in the payload', () => {
     const watch = createWorkflowNode('watch');
     assert.equal(Object.hasOwn(watch.data, 'dailyLimit'), false);

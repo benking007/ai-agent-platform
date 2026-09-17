@@ -21,6 +21,7 @@ const AUTOMATION_PATCH_FIELDS = [
   'task_type',
   'schedule_type',
   'schedule_value',
+  'plan_type',
   'symbols',
   'enabled',
   'timezone',
@@ -271,7 +272,7 @@ describe('edit-mode update payload', () => {
     assert.equal(updated.enabled, true);
     assert.ok(updated.params.workflow.nodes.length);
     assert.equal(Object.hasOwn(updated, 'source'), false);
-    assert.equal(Object.hasOwn(updated, 'plan_type'), false);
+    assert.equal(updated.plan_type, 'repeat');
     assert.equal(Object.hasOwn(updated, 'output_contract'), false);
     assert.deepEqual(Object.keys(updated).sort(), AUTOMATION_PATCH_FIELDS.filter((key) => Object.hasOwn(updated, key)).sort());
   });

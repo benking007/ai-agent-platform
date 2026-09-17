@@ -159,7 +159,7 @@ export default function AutomationCreateWizard({
       setError(t('automations.taskNameRequired'));
       return;
     }
-    if (freq === 'custom' && !String(cronExpr || '').trim()) {
+    if (planType === 'repeat' && freq === 'custom' && !String(cronExpr || '').trim()) {
       setError(t('automations.cronRequired'));
       return;
     }

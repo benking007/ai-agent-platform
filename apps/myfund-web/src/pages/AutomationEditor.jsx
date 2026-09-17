@@ -42,13 +42,14 @@ import { createDefaultWorkflowGraph, deserializeGraph } from '../lib/workflowGra
 import '../styles/automations.css';
 import '../styles/automation-editor.css';
 
-/** PATCH /automations/{id} forbids create-only extras such as source / plan_type / output_contract. */
+/** PATCH /automations/{id} forbids create-only extras such as source / output_contract. */
 export const AUTOMATION_PATCH_FIELDS = [
   'name',
   'description',
   'task_type',
   'schedule_type',
   'schedule_value',
+  'plan_type',
   'symbols',
   'enabled',
   'timezone',
