@@ -52,7 +52,7 @@
       "labelEn": "Verified pool size",
       "type": "integer",
       "example": 10,
-      "role": "state"
+      "role": "threshold"
     },
     {
       "path": "coverage.market_cap_verified",
@@ -60,7 +60,7 @@
       "labelEn": "Market cap verified",
       "type": "integer",
       "example": 30,
-      "role": "state"
+      "role": "threshold"
     },
     {
       "path": "selected.0.market_cap_yi",

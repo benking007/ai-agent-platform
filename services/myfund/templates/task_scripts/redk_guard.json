@@ -64,7 +64,7 @@
       "labelEn": "Action count",
       "type": "integer",
       "example": 1,
-      "role": "state"
+      "role": "threshold"
     },
     {
       "path": "checked_count",
@@ -72,7 +72,7 @@
       "labelEn": "Checked position count",
       "type": "integer",
       "example": 6,
-      "role": "state"
+      "role": "threshold"
     },
     {
       "path": "actions.0.rule",
@@ -80,7 +80,7 @@
       "labelEn": "First triggered rule",
       "type": "string",
       "example": "止盈一半",
-      "role": "state"
+      "role": "threshold"
     },
     {
       "path": "actions.0.returnPct",
