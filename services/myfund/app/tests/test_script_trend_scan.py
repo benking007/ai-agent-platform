@@ -14,6 +14,7 @@ from contextlib import redirect_stdout
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
@@ -881,13 +882,241 @@ class HKTests(unittest.TestCase):
         self.assertEqual(requests[0], requests[1])
 
 
+class CombinationFilterTests(unittest.TestCase):
+    # Explicit expected mappings keep schema and implementation drift visible.
+    OPTIONS: ClassVar = {
+        "filter_medium": {
+            "up": "medium_up",
+            "down": "medium_down",
+            "flat": "medium_flat",
+        },
+        "filter_recent": {
+            "strong": "recent_strong",
+            "weak": "recent_weak",
+            "unclear": "recent_unclear",
+        },
+        "filter_phase": {"ongoing": "phase_ongoing", "turn": "phase_new_turn"},
+        "filter_volprice": {
+            "strong": "vol_price_strong",
+            "weak": "vol_price_weak",
+            "neutral": "vol_price_neutral",
+        },
+        "filter_pattern": {
+            "first_redk": "pat_first_redk",
+            "breakout20": "pat_breakout20",
+            "breakdown_false": "pat_breakdown_false",
+            "reversal_up": "pat_reversal_up",
+            "reversal_down": "pat_reversal_down",
+            "pullback_trend": "pat_pullback_trend",
+            "oversold_fix": "pat_oversold_fix",
+            "weak_volume": "pat_weak_volume",
+        },
+    }
+
+    def run_pool(self, params=None, analyses=None):
+        params = params or {}
+        codes = (
+            ["00700.HK", "00939.HK", "01810.HK", "00005.HK", "02318.HK"]
+            if params.get("market") == "hk"
+            else ["000933.SZ", "300750.SZ", "600519.SH", "601899.SH", "002466.SZ"]
+        )
+        red = bars(
+            [50 + i for i in range(80)] + [130 - i / 10 for i in range(20)] + [135]
+        )
+        red[-1]["open"] = 134
+        series = [
+            bars(list(range(100, 201))),
+            bars(list(range(201, 100, -1))),
+            bars([100] * 101),
+            red,
+            bars([100] * 99),  # Insufficient history must not pass any filters.
+        ]
+        data = dict(zip(codes, analyses if analyses is not None else series))
+        p = scan.validate_params(
+            {"pool_type": "list", "pool_codes": ",".join(codes), **params}
+        )
+        analyzer = (
+            {"side_effect": lambda value, window: value}
+            if analyses is not None
+            else {"wraps": scan.analyze_bars}
+        )
+        with (
+            patch.object(scan, "analyze_bars", **analyzer),
+            patch.object(
+                scan, "load_bars", side_effect=lambda code, *a, **kw: data[code]
+            ),
+            patch.object(
+                scan,
+                "fetch_json",
+                return_value={
+                    "items": [{"ts_code": c, "name": f"Stock {c}"} for c in codes]
+                },
+            ),
+        ):
+            return scan.scan(
+                p, datetime(2025, 4, 11, 17, tzinfo=ZoneInfo("Asia/Shanghai"))
+            )
+
+    def test_all_any_returns_every_computable_stock_and_limit_only_caps_picks(self):
+        baseline = self.run_pool()
+        explicit = self.run_pool(dict.fromkeys(self.OPTIONS, "any"))
+        self.assertEqual(explicit, baseline)
+        self.assertEqual(baseline["eligible_size"], 4)
+        self.assertEqual(baseline["insufficient_count"], 1)
+        self.assertEqual(baseline["filtered_count"], 4)
+        self.assertEqual(baseline["filter_summary"], "未设置条件（全池）")
+        self.assertEqual(len(baseline["picks"]), 4)
+        self.assertGreater(baseline["filtered_count"], baseline["combo_triple"])
+        limited = self.run_pool({"limit": 1})
+        self.assertEqual(limited["filtered_count"], 4)
+        self.assertEqual(limited["picks"], baseline["picks"][:1])
+        for pick in baseline["picks"]:
+            self.assertTrue(pick["code"])
+            self.assertTrue(pick["name"])
+            self.assertEqual(len(pick["labels"]), 4)
+            self.assertEqual(pick["first_seen"], "2025-04-11")
+            self.assertTrue(pick["patterns"])
+
+    def test_each_single_filter_matches_full_pool_counter_in_cn_and_hk(self):
+        for market in ("cn", "hk"):
+            baseline = self.run_pool({"market": market})
+            for key, options in self.OPTIONS.items():
+                for value, tag in options.items():
+                    with self.subTest(market=market, key=key, value=value):
+                        result = self.run_pool({"market": market, key: value})
+                        expected = [
+                            p
+                            for p in baseline["picks"]
+                            if tag in p["labels"] or p["patterns"].get(tag, False)
+                        ]
+                        self.assertEqual(result["picks"], expected)
+                        self.assertEqual(result["filtered_count"], baseline[tag])
+                        self.assertTrue(
+                            result["filter_summary"].endswith(
+                                f" → 共 {baseline[tag]} 只"
+                            )
+                        )
+                        for counter in scan.COUNTS:
+                            self.assertEqual(result[counter], baseline[counter])
+
+    def test_multiple_conditions_and_compatible_triple(self):
+        result = self.run_pool(
+            {
+                "filter_medium": "up",
+                "filter_recent": "strong",
+                "filter_pattern": "first_redk",
+            }
+        )
+        self.assertEqual(result["filtered_count"], 1)
+        self.assertEqual(result["filtered_count"], result["combo_triple"])
+        self.assertEqual([p["code"] for p in result["picks"]], ["601899.SH"])
+        self.assertEqual(
+            result["filter_summary"],
+            "中期方向: 上升；近期走势: 偏强；形态信号: 下跌后首次红K → 共 1 只",
+        )
+
+    def test_all_five_conditions_are_required(self):
+        result = self.run_pool(
+            {
+                "filter_medium": "up",
+                "filter_recent": "strong",
+                "filter_phase": "ongoing",
+                "filter_volprice": "strong",
+                "filter_pattern": "breakout20",
+            }
+        )
+        self.assertEqual(result["filtered_count"], 2)
+        self.assertEqual(
+            result["filter_summary"],
+            "中期方向: 上升；近期走势: 偏强；变化过程: 持续中；"
+            "量价强弱: 偏强待确认；形态信号: 20日高点突破 → 共 2 只",
+        )
+        # Change each dimension in isolation: every one must constrain the result.
+        original = {
+            "filter_medium": "up",
+            "filter_recent": "strong",
+            "filter_phase": "ongoing",
+            "filter_volprice": "strong",
+            "filter_pattern": "breakout20",
+        }
+        for key, value in (
+            ("filter_medium", "down"),
+            ("filter_recent", "weak"),
+            ("filter_phase", "turn"),
+            ("filter_volprice", "weak"),
+            ("filter_pattern", "reversal_down"),
+        ):
+            with self.subTest(key=key):
+                empty = self.run_pool({**original, key: value})
+                self.assertEqual(empty["filtered_count"], 0)
+                self.assertEqual(empty["picks"], [])
+                self.assertTrue(empty["filter_summary"].endswith(" → 共 0 只"))
+
+    def test_every_pattern_uses_today_trigger_not_historical_event(self):
+        for value, tag in self.OPTIONS["filter_pattern"].items():
+            with self.subTest(pattern=value):
+                base = scan.analyze_bars(bars([100] * 101))
+                past = {
+                    **base,
+                    "events": [{"kind": tag, "first_seen": "2025-04-10"}],
+                }
+                today = {**base, "patterns": {**base["patterns"], tag: True}}
+                result = self.run_pool(
+                    {"filter_pattern": value}, [past, today, base, base, base]
+                )
+                self.assertEqual(result["filtered_count"], 1)
+                self.assertEqual(result[tag], 1)
+                self.assertEqual([p["code"] for p in result["picks"]], ["300750.SZ"])
+
+    def test_invalid_filters_fail_before_fetch(self):
+        for key in self.OPTIONS:
+            for invalid in ("invalid", "", "UP", None, 1, True, [], {}):
+                with self.subTest(key=key, invalid=invalid):
+                    out = io.StringIO()
+                    with (
+                        patch.object(sys, "argv", ["trend_scan", "--task-id", "0"]),
+                        patch.object(scan, "load_params", return_value={key: invalid}),
+                        patch.object(scan, "fetch_json") as fetch,
+                        redirect_stdout(out),
+                    ):
+                        self.assertEqual(scan.main(), 1)
+                    self.assertIn(key, json.loads(out.getvalue())["error"])
+                    fetch.assert_not_called()
+
+    def test_filter_schema_and_output_roles(self):
+        meta = json.loads((SCRIPTS / "trend_scan.json").read_text())
+        for key, options in self.OPTIONS.items():
+            prop = meta["paramsSchema"]["properties"][key]
+            self.assertEqual(prop["enum"], ["any", *options])
+            self.assertEqual(prop["default"], "any")
+            self.assertEqual(prop["enumNames"][0], "不限")
+            self.assertEqual(prop["enumNamesEn"][0], "Any")
+            self.assertEqual(prop["type"], "string")
+            self.assertTrue(prop["title"])
+            self.assertTrue(prop["titleEn"])
+            for names in ("enumNames", "enumNamesEn"):
+                self.assertEqual(len(prop[names]), len(prop["enum"]))
+        fields = {f["path"]: f for f in meta["outputs"]}
+        self.assertEqual(fields["filtered_count"]["role"], "threshold")
+        self.assertEqual(fields["filtered_count"]["type"], "integer")
+        self.assertEqual(fields["filter_summary"]["role"], "meta")
+        self.assertEqual(fields["filter_summary"]["type"], "string")
+
+
 class DataAndContractTests(unittest.TestCase):
     def test_triple_picks_limit_does_not_truncate_counts(self):
         closes = [50 + i for i in range(80)] + [130 - i / 10 for i in range(20)] + [135]
         data = bars(closes)
         data[-1]["open"] = 134
         p = scan.validate_params(
-            {"pool_type": "list", "pool_codes": "000933,300750", "limit": 1}
+            {
+                "pool_type": "list",
+                "pool_codes": "000933,300750",
+                "limit": 1,
+                "filter_medium": "up",
+                "filter_recent": "strong",
+                "filter_pattern": "first_redk",
+            }
         )
         with (
             patch.object(scan, "fetch_json", return_value={"items": []}),
@@ -897,6 +1126,8 @@ class DataAndContractTests(unittest.TestCase):
                 p, datetime(2025, 4, 11, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
             )
         self.assertEqual(result["combo_triple"], 2)
+        self.assertEqual(result["filtered_count"], 2)
+        self.assertTrue(result["filter_summary"].endswith(" → 共 2 只"))
         self.assertEqual(len(result["picks"]), 1)
         pick = result["picks"][0]
         self.assertEqual(pick["first_seen"], data[-1]["date"])
@@ -1035,7 +1266,7 @@ class DataAndContractTests(unittest.TestCase):
             self.assertEqual(sum(result[k] for k in group), 1)
         meta = json.loads((SCRIPTS / "trend_scan.json").read_text())
         self.assertEqual({f["path"] for f in meta["outputs"]}, set(result))
-        self.assertEqual(len(meta["outputs"]), 30)
+        self.assertEqual(len(meta["outputs"]), 32)
         self.assertTrue(meta["watchVisible"])
         for field in meta["outputs"]:
             self.assertTrue(field["label"])

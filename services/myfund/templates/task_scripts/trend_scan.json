@@ -2,8 +2,8 @@
   "watchVisible": true,
   "title": "趋势追踪扫描",
   "titleEn": "Trend scan",
-  "description": "扫描 A 股与港股五维趋势标签及当日形态，picks 为中期上升+近期偏强+首次红K交集。港股支持清单、自选池和全市场筛选。仅使用已收盘日线；未复权限制、资料不足和实际池来源显式披露。",
-  "descriptionEn": "Supports A-shares and HK stocks; HK pools: list, watchlist and screen. Scan five trend dimensions and daily pattern triggers. Picks intersect medium up, recent strong and first red candle. Completed daily bars only; unadjusted prices, insufficient data and actual pool sources are disclosed.",
+  "description": "扫描 A 股与港股五维趋势标签及当日形态，支持 5 维组合筛选（取交集），不限维度不参与过滤；计数保留全池口径，combo_triple 兼容保留。港股支持清单、自选池和全市场筛选。仅使用已收盘日线；未复权限制、资料不足和实际池来源显式披露。",
+  "descriptionEn": "Scan A-share and HK trend labels and daily pattern triggers with configurable five-dimensional AND filters. Any leaves a dimension unrestricted; tag counts and combo_triple retain full-pool scope. HK pools: list, watchlist and screen. Completed daily bars only; unadjusted prices, insufficient data and actual pool sources are disclosed.",
   "paramsSchema": {
     "type": "object",
     "properties": {
@@ -147,8 +147,8 @@
       "limit": {
         "type": "integer",
         "default": 30,
-        "description": "三重交集 picks 输出上限",
-        "descriptionEn": "Maximum triple-intersection picks",
+        "description": "五维筛选交集 picks 输出上限；不截断 filtered_count 或全池计数",
+        "descriptionEn": "Maximum filtered intersection picks; does not truncate filtered_count or full-pool counts",
         "minimum": 1,
         "maximum": 500,
         "title": "清单上限",
@@ -172,6 +172,148 @@
         "minimum": 0,
         "title": "最小市值(万元)",
         "titleEn": "Min cap (CNY 10k)"
+      },
+      "filter_medium": {
+        "type": "string",
+        "default": "any",
+        "title": "中期方向",
+        "titleEn": "Medium-term direction",
+        "enum": [
+          "any",
+          "up",
+          "down",
+          "flat"
+        ],
+        "enumNames": [
+          "不限",
+          "上升",
+          "下降",
+          "震荡"
+        ],
+        "enumNamesEn": [
+          "Any",
+          "Up",
+          "Down",
+          "Sideways"
+        ],
+        "description": "中期方向筛选，与其他已选维度取交集；不限不限制该维度",
+        "descriptionEn": "Medium-term direction filter, intersected with other selected dimensions; Any imposes no restriction"
+      },
+      "filter_recent": {
+        "type": "string",
+        "default": "any",
+        "title": "近期走势",
+        "titleEn": "Recent trend",
+        "enum": [
+          "any",
+          "strong",
+          "weak",
+          "unclear"
+        ],
+        "enumNames": [
+          "不限",
+          "偏强",
+          "偏弱",
+          "不明确"
+        ],
+        "enumNamesEn": [
+          "Any",
+          "Strong",
+          "Weak",
+          "Unclear"
+        ],
+        "description": "近期走势筛选，与其他已选维度取交集；不限不限制该维度",
+        "descriptionEn": "Recent trend filter, intersected with other selected dimensions; Any imposes no restriction"
+      },
+      "filter_phase": {
+        "type": "string",
+        "default": "any",
+        "title": "变化过程",
+        "titleEn": "Trend phase",
+        "enum": [
+          "any",
+          "ongoing",
+          "turn"
+        ],
+        "enumNames": [
+          "不限",
+          "持续中",
+          "新转向"
+        ],
+        "enumNamesEn": [
+          "Any",
+          "Ongoing",
+          "New turn"
+        ],
+        "description": "变化过程筛选，与其他已选维度取交集；不限不限制该维度",
+        "descriptionEn": "Trend phase filter, intersected with other selected dimensions; Any imposes no restriction"
+      },
+      "filter_volprice": {
+        "type": "string",
+        "default": "any",
+        "title": "量价强弱",
+        "titleEn": "Volume-price strength",
+        "enum": [
+          "any",
+          "strong",
+          "weak",
+          "neutral"
+        ],
+        "enumNames": [
+          "不限",
+          "偏强待确认",
+          "偏弱",
+          "震荡观察"
+        ],
+        "enumNamesEn": [
+          "Any",
+          "Strong, pending confirmation",
+          "Weak",
+          "Neutral, observe"
+        ],
+        "description": "量价强弱筛选，与其他已选维度取交集；不限不限制该维度",
+        "descriptionEn": "Volume-price strength filter, intersected with other selected dimensions; Any imposes no restriction"
+      },
+      "filter_pattern": {
+        "type": "string",
+        "default": "any",
+        "title": "形态信号",
+        "titleEn": "Pattern signal",
+        "enum": [
+          "any",
+          "first_redk",
+          "breakout20",
+          "breakdown_false",
+          "reversal_up",
+          "reversal_down",
+          "pullback_trend",
+          "oversold_fix",
+          "weak_volume"
+        ],
+        "enumNames": [
+          "不限",
+          "下跌后首次红K",
+          "20日高点突破",
+          "假突破",
+          "向上反转",
+          "向下反转",
+          "趋势回踩",
+          "超卖修复",
+          "上涨量能不足"
+        ],
+        "enumNamesEn": [
+          "Any",
+          "First red candle after decline",
+          "20-day high breakout",
+          "False breakout",
+          "Upward reversal",
+          "Downward reversal",
+          "Trend pullback",
+          "Oversold recovery",
+          "Weak volume on rise"
+        ],
+        "description": "形态信号筛选，与其他已选维度取交集；不限不限制该维度；仅匹配当日触发",
+        "descriptionEn": "Pattern signal filter, intersected with other selected dimensions; Any imposes no restriction; matches current-day triggers only"
       }
     },
     "additionalProperties": false
@@ -367,9 +509,23 @@
       "role": "threshold"
     },
     {
+      "path": "filtered_count",
+      "label": "当前条件交集命中数",
+      "labelEn": "Filtered intersection count",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "filter_summary",
+      "label": "筛选条件回显",
+      "labelEn": "Filter summary",
+      "type": "string",
+      "role": "meta"
+    },
+    {
       "path": "picks",
-      "label": "三重交集清单及标签生命周期",
-      "labelEn": "Triple picks with labels and event lifecycles",
+      "label": "五维筛选交集清单及标签生命周期",
+      "labelEn": "Filtered intersection picks with labels and event lifecycles",
       "type": "object",
       "role": "state"
     },

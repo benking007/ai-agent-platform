@@ -59,6 +59,53 @@ COUNTS = [
     "pat_weak_volume",
     "combo_triple",
 ]
+# Parameter value -> existing full-pool counter/tag and display name.
+FILTERS = {
+    "filter_medium": (
+        "中期方向",
+        {
+            "up": ("medium_up", "上升"),
+            "down": ("medium_down", "下降"),
+            "flat": ("medium_flat", "震荡"),
+        },
+    ),
+    "filter_recent": (
+        "近期走势",
+        {
+            "strong": ("recent_strong", "偏强"),
+            "weak": ("recent_weak", "偏弱"),
+            "unclear": ("recent_unclear", "不明确"),
+        },
+    ),
+    "filter_phase": (
+        "变化过程",
+        {
+            "ongoing": ("phase_ongoing", "持续中"),
+            "turn": ("phase_new_turn", "新转向"),
+        },
+    ),
+    "filter_volprice": (
+        "量价强弱",
+        {
+            "strong": ("vol_price_strong", "偏强待确认"),
+            "weak": ("vol_price_weak", "偏弱"),
+            "neutral": ("vol_price_neutral", "震荡观察"),
+        },
+    ),
+    "filter_pattern": (
+        "形态信号",
+        {
+            "first_redk": ("pat_first_redk", "下跌后首次红K"),
+            "breakout20": ("pat_breakout20", "20日高点突破"),
+            "breakdown_false": ("pat_breakdown_false", "假突破"),
+            "reversal_up": ("pat_reversal_up", "向上反转"),
+            "reversal_down": ("pat_reversal_down", "向下反转"),
+            "pullback_trend": ("pat_pullback_trend", "趋势回踩"),
+            "oversold_fix": ("pat_oversold_fix", "超卖修复"),
+            "weak_volume": ("pat_weak_volume", "上涨量能不足"),
+        },
+    ),
+}
 DEFAULTS = {
     "market": "cn",
     "pool_type": "auto",
@@ -72,6 +119,7 @@ DEFAULTS = {
     "window": 60,
     "limit": 30,
     "max_pool": 300,
+    **dict.fromkeys(FILTERS, "any"),
 }
 
 
@@ -145,6 +193,11 @@ def validate_params(raw):
     if not isinstance(raw, dict) or set(raw) - (set(DEFAULTS) | {"user_id"}):
         raise ValueError("unknown parameters")
     p = DEFAULTS | raw
+    for key, (_, options) in FILTERS.items():
+        if not isinstance(p[key], str):
+            raise TypeError(f"{key} must be a string")
+        if p[key] != "any" and p[key] not in options:
+            raise ValueError(f"invalid {key}: {p[key]}")
     if not isinstance(p["market"], str):
         raise TypeError("market must be a string")
     p["market"] = p["market"].strip().lower()
@@ -676,6 +729,11 @@ def analyze_bars(bars, window=60):
 
 def scan(p, now=None):
     market = p["market"]
+    selected = [
+        (options[p[key]][0], f"{title}: {options[p[key]][1]}")
+        for key, (title, options) in FILTERS.items()
+        if p[key] != "any"
+    ]
     now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
     now = now.astimezone(ZoneInfo("Asia/Shanghai"))
     end = now.date() if now.hour >= 15 else now.date() - timedelta(days=1)
@@ -693,7 +751,8 @@ def scan(p, now=None):
             f"{'hk/quote/daily' if market == 'hk' else 'stock-daily'} uses unadjusted OHLCV; corporate actions can distort tags",
             "first red-K ports validated lagged MA20 / >=5 below / rising-edge rule; draft new-low alternative is not used",
             "phase uses current vs T-20 medium equality; intervening switches are retained",
-            "pattern counts are today's triggers (false breakout = today's invalidation); picks are the triple intersection",
+            "pattern counts and filters use today's triggers (false breakout = today's invalidation); picks intersect the selected five-dimensional filters; any imposes no restriction",
+            "all tag counts and combo_triple use the eligible full pool; filtered_count is before the picks limit; picks.first_seen is the current scan observation date",
             "lifecycles are historical replays, late_registration=true; no persistent first-seen registry",
             "draft lifecycle conventions: box retest allows 0-2% above the box top; oversold repair confirms on a subsequent higher close and invalidates below its trigger low",
             "HK current-day bars are used only after 16:10 Asia/Shanghai (also on half-days)"
@@ -786,7 +845,9 @@ def scan(p, now=None):
             if pattern in counts:
                 counts[pattern] += int(hit)
         counts["combo_triple"] += int(r["combo_triple"])
-        if r["combo_triple"]:
+        if all(
+            tag in r["labels"] or r["patterns"].get(tag, False) for tag, _ in selected
+        ):
             picks.append(
                 {
                     **r,
@@ -813,6 +874,12 @@ def scan(p, now=None):
         "eligible_size": len(eligible),
         "insufficient_count": len(insufficient),
         **counts,
+        "filtered_count": len(picks),
+        "filter_summary": (
+            "；".join(label for _, label in selected) + f" → 共 {len(picks)} 只"
+            if selected
+            else "未设置条件（全池）"
+        ),
         "picks": sorted(picks, key=lambda r: r["code"])[: p["limit"]],
         "insufficient_pct": round(100 * len(insufficient) / len(stocks), 2),
         "summary": {
