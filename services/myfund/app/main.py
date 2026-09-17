@@ -288,6 +288,24 @@ async def lifespan(_app: FastAPI):
         "notification_retries",
     )
     _set_component_status("notification_retries", "ready")
+    qq_listener = None
+    try:
+        # Lazy import keeps this optional dependency out of the default startup path.
+        import os
+
+        if os.getenv("MYFUND_QQ_LISTENER", "").strip().lower() in {"on", "1"}:
+            from .qq_listener import run_qq_listener
+
+            qq_listener = monitor_runtime_task(
+                asyncio.create_task(run_qq_listener(), name="myfund-qq-listener"),
+                "qq_listener",
+            )
+            _set_component_status("qq_listener", "ready")
+        else:
+            _set_component_status("qq_listener", "disabled")
+    except Exception as exc:  # noqa: BLE001 - listener must not block the API
+        logger.warning("qq listener startup failed error_type=%s", type(exc).__name__)
+        _set_component_status("qq_listener", "degraded")
     wechat = ADAPTER_REGISTRY.get("wechat")
     if wechat is not None and hasattr(wechat, "start"):
         try:
@@ -307,6 +325,9 @@ async def lifespan(_app: FastAPI):
         # Reject new submissions before any other service component begins shutdown.
         set_chat_jobs_accepting(False)
         set_background_tasks_accepting(False)
+        if qq_listener is not None:
+            qq_listener.cancel()
+            await asyncio.gather(qq_listener, return_exceptions=True)
         try:
             await drain_chat_jobs()
         except Exception:  # noqa: BLE001 - continue closing remaining resources
