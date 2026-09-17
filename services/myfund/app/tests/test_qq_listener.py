@@ -148,7 +148,7 @@ class QQTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["thinking"], {"type": "disabled"})
 
     async def test_group_private_request_is_exact_refusal_without_llm(self):
-        for content in ("查询我的持仓", "给我最新通知", "show my portfolio", "点数"):
+        for content in ("查询我的持仓", "给我最新通知", "show my portfolio", "群主账户点数是多少"):
             self.listener.last_reply.clear()
             await self.handle(event(ref=content, content=content))
             self.assertEqual(self.bodies()[-1]["content"], qq.PRIVATE_REFUSAL)
@@ -156,8 +156,11 @@ class QQTests(unittest.IsolatedAsyncioTestCase):
         self.summary.assert_not_called()
 
     async def test_general_product_question_about_holdings_uses_llm(self):
-        await self.handle(event(content="如何添加持仓？"))
-        self.llm.assert_awaited_once()
+        for content in ("如何添加持仓？", "自选股是什么", "通知功能怎么用", "点数"):
+            self.listener.last_reply.clear()
+            await self.handle(event(ref=content, content=content))
+            self.llm.assert_awaited_once()
+            self.llm.reset_mock()
         self.summary.assert_not_called()
 
     async def test_c2c_owner_gets_only_bounded_summary(self):
