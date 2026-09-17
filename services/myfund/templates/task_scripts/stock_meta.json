@@ -1,0 +1,74 @@
+{
+  "watchVisible": false,
+  "title": "红K候选池核验",
+  "titleEn": "Red-K pool with market cap",
+  "description": "拉取连红K排行榜，逐票核验总市值与上市日期，剔除 ST/涨停/绿盘/小市值/次新，输出已核验的候选池与前 8 建议清单。",
+  "descriptionEn": "Fetch the consecutive red-K ranking, verify market cap and listing date per stock, drop ST/limit-up/red-down/small-cap/new listings, and output the verified pool with a top-8 shortlist.",
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "min_consecutive": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30,
+        "default": 2,
+        "description": "最少连红K天数（候选池门槛）"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 200,
+        "default": 30,
+        "description": "从榜单取前 N 只做核验"
+      },
+      "min_market_cap_wan": {
+        "type": "number",
+        "minimum": 0,
+        "default": 200000,
+        "description": "最小总市值（万元）；200000 = 20 亿元"
+      },
+      "min_list_days": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 3650,
+        "default": 60,
+        "description": "最少上市天数（次新剔除）"
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "path": "trade_date",
+      "label": "榜单交易日",
+      "labelEn": "Trade date",
+      "type": "string",
+      "example": "2026-09-16",
+      "role": "meta"
+    },
+    {
+      "path": "pool_count",
+      "label": "核验后候选数",
+      "labelEn": "Verified pool size",
+      "type": "integer",
+      "example": 10,
+      "role": "state"
+    },
+    {
+      "path": "coverage.market_cap_verified",
+      "label": "市值已核验只数",
+      "labelEn": "Market cap verified",
+      "type": "integer",
+      "example": 30,
+      "role": "state"
+    },
+    {
+      "path": "selected.0.market_cap_yi",
+      "label": "首位候选总市值(亿)",
+      "labelEn": "Top1 market cap (100M)",
+      "type": "number",
+      "example": 1296.09,
+      "role": "threshold"
+    }
+  ]
+}
