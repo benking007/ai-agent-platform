@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canAddNode, canConnect, createNode, deserializeGraph, factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, layoutGraph, nodePorts, nodeSummary, normalizeFactorCondition, normalizeOutputData, NODE_TYPES, PALETTE_NODE_TYPES, PORT_TYPES, screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, serializeGraph, unsupportedWindowReasonKey, validateGraph } from './workflowGraph.js';
+import { canAddNode, canConnect, createNode, deserializeGraph, factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, layoutGraph, nodeLabelKey, nodePorts, nodeSummary, normalizeFactorCondition, normalizeOutputData, NODE_TYPES, PALETTE_NODE_TYPES, PORT_TYPES, screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, serializeGraph, unsupportedWindowReasonKey, validateGraph } from './workflowGraph.js';
 import { dictionaries, translate } from './i18n.js';
 import { factorWindows, matchesKeyword, searchKeywords } from './keywordSearch.js';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
@@ -10,22 +10,28 @@ const node = (id, type = 'prompt', data = {}) => ({ ...createNode(type), id, dat
 const edge = (source, target, id = `${source}-${target}`) => ({ id, source, target });
 const codes = (issues) => issues.map((issue) => issue.code);
 
-test('palette hides data_script and gate without dropping them from NODE_TYPES', () => {
+test('palette includes data_script and hides gate without dropping it from NODE_TYPES', () => {
   assert.deepEqual([...NODE_TYPES], [
     'prompt', 'data_api', 'data_factor', 'data_script', 'gate', 'watch', 'output', 'notify',
   ]);
   assert.deepEqual([...PALETTE_NODE_TYPES], [
-    'prompt', 'data_api', 'data_factor', 'watch', 'output', 'notify',
+    'prompt', 'data_api', 'data_factor', 'data_script', 'watch', 'output', 'notify',
   ]);
-  assert.equal(PALETTE_NODE_TYPES.includes('data_script'), false);
+  assert.equal(PALETTE_NODE_TYPES.includes('data_script'), true);
   assert.equal(PALETTE_NODE_TYPES.includes('gate'), false);
   const empty = { nodes: [] };
-  assert.equal(canAddNode(empty, 'data_script'), false);
+  assert.equal(canAddNode(empty, 'data_script'), true);
   assert.equal(canAddNode(empty, 'gate'), false);
   for (const type of PALETTE_NODE_TYPES) {
     if (type === 'prompt' || type === 'output') continue;
     assert.equal(canAddNode(empty, type), true, type);
   }
+});
+
+test('data_script keeps its label key and uses the localized compute engine label', () => {
+  assert.equal(nodeLabelKey('data_script'), 'workflowNode.nodeDataScript');
+  assert.equal(translate(nodeLabelKey('data_script'), {}, 'zh'), '计算引擎');
+  assert.equal(translate(nodeLabelKey('data_script'), {}, 'en'), 'Compute engine');
 });
 
 test('deserializeGraph still restores data_script and gate with their ports', () => {

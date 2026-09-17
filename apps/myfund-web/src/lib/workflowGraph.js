@@ -13,9 +13,9 @@ import {
 export const NODE_TYPES = Object.freeze([
   'prompt', 'data_api', 'data_factor', 'data_script', 'gate', 'watch', 'output', 'notify',
 ]);
-/** Drag-source list. data_script / gate stay in NODE_TYPES so legacy graphs still render. */
+/** Drag-source list includes data_script; gate stays hidden but in NODE_TYPES for legacy graphs. */
 export const PALETTE_NODE_TYPES = Object.freeze(
-  NODE_TYPES.filter((type) => type !== 'data_script' && type !== 'gate'),
+  NODE_TYPES.filter((type) => type !== 'gate'),
 );
 export const SINGLETON_NODE_TYPES = Object.freeze(['prompt', 'output']);
 
