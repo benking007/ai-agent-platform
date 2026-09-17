@@ -16,7 +16,9 @@
         },
         "minItems": 1,
         "description": "证券代码列表，如 [\"600519.SH\", \"000001.SZ\"]",
-        "format": "security"
+        "format": "security",
+        "title": "证券代码列表",
+        "titleEn": "Symbols"
       },
       "market": {
         "type": "string",
@@ -26,7 +28,19 @@
           "US"
         ],
         "description": "可选市场；显式指定时优先，否则逐个按证券代码推断",
-        "autoFrom": "symbol"
+        "autoFrom": "symbol",
+        "title": "市场",
+        "titleEn": "Market",
+        "enumNames": [
+          "A股",
+          "港股",
+          "美股"
+        ],
+        "enumNamesEn": [
+          "A-shares",
+          "HK stocks",
+          "US stocks"
+        ]
       }
     },
     "required": [

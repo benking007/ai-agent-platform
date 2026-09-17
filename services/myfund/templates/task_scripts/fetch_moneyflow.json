@@ -11,7 +11,9 @@
         "type": "string",
         "default": "000426.SZ",
         "description": "证券代码，如 600519.SH",
-        "format": "security"
+        "format": "security",
+        "title": "证券代码",
+        "titleEn": "Symbol"
       },
       "market": {
         "type": "string",
@@ -19,7 +21,15 @@
           "A"
         ],
         "description": "仅支持A股资金流",
-        "autoFrom": "symbol"
+        "autoFrom": "symbol",
+        "title": "市场",
+        "titleEn": "Market",
+        "enumNames": [
+          "A股"
+        ],
+        "enumNamesEn": [
+          "A-shares"
+        ]
       }
     },
     "additionalProperties": false

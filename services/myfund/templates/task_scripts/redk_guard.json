@@ -12,7 +12,9 @@
         "minLength": 1,
         "default": "redk-short-wave",
         "description": "模拟盘策略名称",
-        "descriptionEn": "Paper-trading strategy name"
+        "descriptionEn": "Paper-trading strategy name",
+        "title": "策略名称",
+        "titleEn": "Strategy name"
       },
       "stop_loss_pct": {
         "type": "number",
@@ -20,7 +22,9 @@
         "maximum": 0,
         "default": -5,
         "description": "止损收益率阈值（%，含边界）",
-        "descriptionEn": "Stop-loss return threshold (%, inclusive)"
+        "descriptionEn": "Stop-loss return threshold (%, inclusive)",
+        "title": "止损阈值(%)",
+        "titleEn": "Stop loss (%)"
       },
       "take_profit_half_pct": {
         "type": "number",
@@ -28,7 +32,9 @@
         "maximum": 10000,
         "default": 10,
         "description": "止盈一半收益率阈值（%，含边界）",
-        "descriptionEn": "Half take-profit return threshold (%, inclusive)"
+        "descriptionEn": "Half take-profit return threshold (%, inclusive)",
+        "title": "半仓止盈(%)",
+        "titleEn": "Half take profit (%)"
       },
       "take_profit_all_pct": {
         "type": "number",
@@ -36,7 +42,9 @@
         "maximum": 10000,
         "default": 15,
         "description": "清仓止盈收益率阈值（%，含边界）",
-        "descriptionEn": "Full take-profit return threshold (%, inclusive)"
+        "descriptionEn": "Full take-profit return threshold (%, inclusive)",
+        "title": "清仓止盈(%)",
+        "titleEn": "Full take profit (%)"
       },
       "trailing_trigger_pct": {
         "type": "number",
@@ -44,7 +52,9 @@
         "maximum": 10000,
         "default": 8,
         "description": "启动移动止盈的历史最高收益率（%）",
-        "descriptionEn": "Peak return required to activate trailing take profit (%)"
+        "descriptionEn": "Peak return required to activate trailing take profit (%)",
+        "title": "追踪启动(%)",
+        "titleEn": "Trailing trigger (%)"
       },
       "trailing_drawdown_pct": {
         "type": "number",
@@ -52,7 +62,9 @@
         "maximum": 10000,
         "default": 3,
         "description": "从历史最高收益率回撤的百分点（含边界）",
-        "descriptionEn": "Drawdown from peak return in percentage points (inclusive)"
+        "descriptionEn": "Drawdown from peak return in percentage points (inclusive)",
+        "title": "回撤(百分点)",
+        "titleEn": "Drawdown (pp)"
       }
     },
     "additionalProperties": false

@@ -12,27 +12,35 @@
         "minimum": 1,
         "maximum": 30,
         "default": 2,
-        "description": "最少连红K天数（候选池门槛）"
+        "description": "最少连红K天数（候选池门槛）",
+        "title": "最少连红天数",
+        "titleEn": "Min consecutive red days"
       },
       "limit": {
         "type": "integer",
         "minimum": 1,
         "maximum": 200,
         "default": 30,
-        "description": "从榜单取前 N 只做核验"
+        "description": "从榜单取前 N 只做核验",
+        "title": "核验榜单条数",
+        "titleEn": "Ranking check count"
       },
       "min_market_cap_wan": {
         "type": "number",
         "minimum": 0,
         "default": 200000,
-        "description": "最小总市值（万元）；200000 = 20 亿元"
+        "description": "最小总市值（万元）；200000 = 20 亿元",
+        "title": "最小市值(万元)",
+        "titleEn": "Min cap (CNY 10k)"
       },
       "min_list_days": {
         "type": "integer",
         "minimum": 0,
         "maximum": 3650,
         "default": 60,
-        "description": "最少上市天数（次新剔除）"
+        "description": "最少上市天数（次新剔除）",
+        "title": "最少上市天数",
+        "titleEn": "Min listing days"
       }
     },
     "additionalProperties": false

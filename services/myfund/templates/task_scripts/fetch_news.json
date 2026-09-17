@@ -10,26 +10,44 @@
       "symbol": {
         "type": "string",
         "format": "security",
-        "description": "可选证券上下文；规范化并校验，不过滤全市场快讯"
+        "description": "可选证券上下文；规范化并校验，不过滤全市场快讯",
+        "title": "证券代码",
+        "titleEn": "Symbol"
       },
       "market": {
         "type": "string",
         "enum": ["A", "HK", "US"],
         "autoFrom": "symbol",
-        "description": "可选证券上下文的市场；省略时按代码推断"
+        "description": "可选证券上下文的市场；省略时按代码推断",
+        "title": "市场",
+        "titleEn": "Market",
+        "enumNames": [
+          "A股",
+          "港股",
+          "美股"
+        ],
+        "enumNamesEn": [
+          "A-shares",
+          "HK stocks",
+          "US stocks"
+        ]
       },
       "page_size": {
         "type": "integer",
         "minimum": 1,
         "maximum": 200,
         "default": 20,
-        "description": "资讯条数，优先于 limit"
+        "description": "资讯条数，优先于 limit",
+        "title": "资讯条数",
+        "titleEn": "News count"
       },
       "limit": {
         "type": "integer",
         "minimum": 1,
         "maximum": 200,
-        "description": "资讯条数（兼容参数）"
+        "description": "资讯条数（兼容参数）",
+        "title": "兼容资讯条数",
+        "titleEn": "Legacy news count"
       }
     },
     "additionalProperties": false

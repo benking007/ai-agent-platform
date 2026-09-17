@@ -11,7 +11,9 @@
         "type": "string",
         "default": "000426.SZ",
         "description": "证券代码，如 600519.SH",
-        "format": "security"
+        "format": "security",
+        "title": "证券代码",
+        "titleEn": "Symbol"
       },
       "market": {
         "type": "string",
@@ -21,14 +23,28 @@
           "US"
         ],
         "description": "市场",
-        "autoFrom": "symbol"
+        "autoFrom": "symbol",
+        "title": "市场",
+        "titleEn": "Market",
+        "enumNames": [
+          "A股",
+          "港股",
+          "美股"
+        ],
+        "enumNamesEn": [
+          "A-shares",
+          "HK stocks",
+          "US stocks"
+        ]
       },
       "days": {
         "type": "integer",
         "minimum": 1,
         "maximum": 2000,
         "default": 60,
-        "description": "最近交易日数量"
+        "description": "最近交易日数量",
+        "title": "交易日数",
+        "titleEn": "Trading days"
       }
     },
     "additionalProperties": false
