@@ -404,6 +404,89 @@ test('data_api inspector fills declared params, keeps extras, and allows clear',
   assert.ok(elements(empty).some((element) => element.props?.children === translate('workflowNode.paramsEmpty')));
 });
 
+for (const type of ['data_script', 'watch', 'data_api']) {
+  test(`${type}: parameter titles and enum labels follow language switches while edits retain keys and values`, () => {
+    const paramsSchema = {
+      type: 'object', required: ['pool_type'], properties: {
+        pool_type: {
+          type: 'string', title: '股票池', titleEn: 'Pool type', description: '选择股票池',
+          enum: ['auto', 'list'], enumNames: ['自动', '指定列表'], enumNamesEn: ['Automatic', 'List'],
+        },
+        count: { enum: [1, 2], title: '数量', titleEn: 'Count', enumNames: ['一', '二'], enumNamesEn: ['One', 'Two'] },
+        enabled: { enum: [true, false], enumNames: ['开启', '关闭'], enumNamesEn: ['Enabled', 'Disabled'] },
+      },
+    };
+    const scripts = workflowScheduler.normalizeScriptLibrary([{ key: 'localized', paramsSchema }]);
+    let node = {
+      ...workflow.createNode(type),
+      data: { ...workflow.createNode(type).data, scriptKey: 'localized', apiKey: 'aspd_quote_realtime', params: { pool_type: 'auto', extraFlag: 9 } },
+    };
+    let language = 'zh';
+    const render = component('WorkflowNodeInspector', language, {
+      '../lib/i18n.js': { useTranslation: () => ({ language, t: (key, vars) => translate(key, vars, language) }) },
+      '../lib/interfaceParams.js': { ...interfaceParams, interfaceParamSpecs: () => workflowScheduler.normalizeParamSpecs(paramsSchema) },
+    });
+    const props = () => ({ node, scripts, onChange: (next) => { node = next; } });
+    const field = (tree, name) => find(tree, (element) => element.props['aria-label'] === name);
+    for (const nextLanguage of ['zh', 'en', 'zh']) {
+      language = nextLanguage;
+      const tree = render(props());
+      const names = elements(tree).filter((element) => element.props.className === 'workflow-designer-param-name');
+      assert.equal(names[0].props.children, language === 'en' ? 'Pool type' : '股票池');
+      assert.equal(names[1].props.children, language === 'en' ? 'Count' : '数量');
+      const select = field(tree, 'pool_type');
+      assert.equal(select.type, 'select');
+      assert.equal(select.props.value, 'auto');
+      assert.equal(select.props.title, '选择股票池');
+      assert.equal(find(tree, (element) => element.props.className === 'workflow-designer-param').props.title, '选择股票池');
+      const options = elements(select).filter((element) => element.type === 'option');
+      assert.deepEqual(options.map((option) => option.props.value), ['', 'auto', 'list']);
+      assert.deepEqual(options.map((option) => option.props.children), language === 'en' ? ['—', 'Automatic', 'List'] : ['—', '自动', '指定列表']);
+      assert.ok(elements(tree).some((element) => element.props.className === 'workflow-designer-param-mark is-required'));
+      assert.equal(Boolean(find(tree, (element) => element.type === 'details')), type === 'data_api');
+    }
+    field(render(props()), 'pool_type').props.onChange({ target: { value: 'list' } });
+    assert.equal(node.data.params.pool_type, 'list');
+    field(render(props()), 'count').props.onChange({ target: { value: '2' } });
+    assert.equal(node.data.params.count, 2);
+    field(render(props()), 'enabled').props.onChange({ target: { value: 'false' } });
+    assert.equal(node.data.params.enabled, false);
+    assert.equal(node.data.params.extraFlag, 9);
+    assert.equal(Object.hasOwn(node.data.params, '股票池'), false);
+    assert.equal(Object.hasOwn(node.data.params, 'Pool type'), false);
+    field(render(props()), `${translate('workflowNode.paramsClear')} pool_type`).props.onClick();
+    assert.equal(Object.hasOwn(node.data.params, 'pool_type'), false);
+    assert.equal(node.data.params.extraFlag, 9);
+    assert.ok(find(render(props()), (element) => element.props.className === 'workflow-designer-param-warn'));
+  });
+}
+
+for (const language of ['zh', 'en']) {
+  test(`${language}: parameter labels fall back across languages and then to original names and enum values`, () => {
+    const params = [
+      { name: 'bare', enum: ['auto', 'list'] },
+      { name: 'zh_only', title: '仅中文', enum: ['auto', 'list'], enumNames: ['自动', '列表'] },
+      { name: 'en_only', titleEn: 'English only', enum: ['auto', 'list'], enumNamesEn: ['Automatic', 'List'] },
+      { name: 'blank', title: ' ', titleEn: '', enum: ['auto', 'list'], enumNames: ['', '列表'], enumNamesEn: ['Automatic', ''] },
+      { name: 'invalid', title: {}, titleEn: 42, enum: ['auto', 'list'], enumNames: ['错位'], enumNamesEn: ['Automatic', null] },
+    ];
+    const scripts = workflowScheduler.normalizeScriptLibrary([{ key: 'fallback', params }]);
+    const render = component('WorkflowNodeInspector', language);
+    const tree = render({ node: { ...workflow.createNode('data_script'), data: { scriptKey: 'fallback', params: {} } }, scripts });
+    const names = elements(tree).filter((element) => element.props.className === 'workflow-designer-param-name');
+    assert.deepEqual(names.map((element) => element.props.children), ['bare', '仅中文', 'English only', 'blank', 'invalid']);
+    const expected = [
+      ['auto', 'list'], ['自动', '列表'], ['Automatic', 'List'], ['Automatic', '列表'], ['auto', 'list'],
+    ];
+    params.forEach((spec, index) => {
+      const select = find(tree, (element) => element.props['aria-label'] === spec.name);
+      const options = elements(select).filter((element) => element.type === 'option');
+      assert.deepEqual(options.map((option) => option.props.value), ['', 'auto', 'list']);
+      assert.deepEqual(options.map((option) => option.props.children), ['—', ...expected[index]]);
+    });
+  });
+}
+
 test('script inspector renders JSON Schema params as typed controls', () => {
   const scripts = workflowScheduler.normalizeScriptLibrary([{
     key: 'tech_snapshot',

@@ -4,7 +4,7 @@
 Definitions: docs/trend-tracking-scan-design.md 1.1–1.5. The explicitly
 requested, validated first-red-K rule takes precedence over the draft's
 new-low alternative. Prices from stock-daily are unadjusted (reported).
-No database access or cache writes. Optional research cache shards are read
+Watchlist database reads only; no cache writes. Optional research cache shards are read
 and missing date ranges fetched, following backtest_combo_filters.py.
 """
 
@@ -132,7 +132,8 @@ def parse_codes(text):
 
 
 def validate_params(raw):
-    if not isinstance(raw, dict) or set(raw) - set(DEFAULTS):
+    # user_id is injected by the runner, not an editable schema parameter.
+    if not isinstance(raw, dict) or set(raw) - (set(DEFAULTS) | {"user_id"}):
         raise ValueError("unknown parameters")
     p = DEFAULTS | raw
     for key in ("pool_type", "pool_codes", "index_code", "industry_code", "top_by"):
@@ -149,6 +150,7 @@ def validate_params(raw):
         "industry",
         "leaders",
         "screen",
+        "watchlist",
     ):
         raise ValueError("invalid pool_type")
     if p["top_by"] not in ("consecutive", "red_days", "change"):
@@ -178,12 +180,48 @@ def validate_params(raw):
     return p
 
 
+def _watchlist_codes(user_id):
+    """Read this user's A-share entries and count excluded asset types/markets."""
+    try:
+        if isinstance(user_id, bool) or not isinstance(user_id, (int, str)):
+            raise TypeError
+        user_id = int(user_id)
+        if user_id <= 0:
+            raise ValueError
+    except (TypeError, ValueError) as exc:
+        raise ValueError("缺少 user_id，无法读取自选股") from exc
+
+    from app.db import get_conn
+
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT symbol, name, type, market FROM watchlist_item "
+            "WHERE user_id = ? ORDER BY id ASC",
+            (user_id,),
+        ).fetchall()
+    stocks = []
+    for row in rows:
+        item = dict(row)
+        if item["type"] == "stock" and item["market"] in {"CN", "A"}:
+            stocks.append({"ts_code": item["symbol"], "name": item["name"]})
+    return stocks, len(rows) - len(stocks)
+
+
 def resolve_pool(p):
     kind = p["pool_type"]
     limitations = []
     if kind == "list":
         rows = [{"ts_code": code} for code in parse_codes(p["pool_codes"])]
         source = "params.pool_codes"
+    elif kind == "watchlist":
+        rows, excluded_count = _watchlist_codes(p.get("user_id"))
+        source = "watchlist"
+        limitations.append(
+            f"watchlist_total={len(rows) + excluded_count}; "
+            f"watchlist_excluded={excluded_count}; "
+            f"watchlist_a_share_entries={len(rows)}; "
+            "仅保留 type=stock 且 market=CN/A 的自选条目"
+        )
     elif kind in ("auto", "top"):
         source = "/api/v1/kline/top"
         rows = fetch_json(source, {"by": p["top_by"], "limit": p["top_limit"]})["items"]
@@ -243,6 +281,8 @@ def resolve_pool(p):
             f"excluded non-A-share/invalid pool codes: {','.join(excluded)}"
         )
     if not stocks:
+        if kind == "watchlist":
+            raise ValueError(f"自选池无可用 A 股股票；{'; '.join(limitations)}")
         raise ValueError(f"empty pool: {source}")
     if len(stocks) > p["max_pool"]:
         limitations.append(

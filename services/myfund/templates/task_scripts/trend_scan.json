@@ -19,28 +19,57 @@
           "index",
           "industry",
           "leaders",
-          "screen"
+          "screen",
+          "watchlist"
+        ],
+        "title": "股票池",
+        "titleEn": "Stock pool",
+        "enumNames": [
+          "自动（连红K榜）",
+          "自定义清单",
+          "榜单",
+          "指数成分",
+          "行业成分",
+          "行业龙头",
+          "全市场筛选",
+          "自选池"
+        ],
+        "enumNamesEn": [
+          "Auto (red-K ranking)",
+          "Custom list",
+          "Ranking",
+          "Index constituents",
+          "Industry constituents",
+          "Industry leaders",
+          "Market screen",
+          "Watchlist"
         ]
       },
       "pool_codes": {
         "type": "string",
         "default": "",
         "description": "自定义代码，英文逗号分隔；如 000933,300750.SZ",
-        "descriptionEn": "Comma-separated A-share codes, e.g. 000933,300750.SZ"
+        "descriptionEn": "Comma-separated A-share codes, e.g. 000933,300750.SZ",
+        "title": "自定义代码",
+        "titleEn": "Custom codes"
       },
       "index_code": {
         "type": "string",
         "default": "000300.SH",
         "description": "指数代码；权重不可用时回退行业并提示",
         "descriptionEn": "Index code; unavailable weights fall back to industry with a limitation",
-        "pattern": "^\\d{6}\\.(SH|SZ|CSI|CI)$"
+        "pattern": "^\\d{6}\\.(SH|SZ|CSI|CI)$",
+        "title": "指数代码",
+        "titleEn": "Index code"
       },
       "industry_code": {
         "type": "string",
         "default": "",
         "description": "中信一级行业代码；指数回退未指定时用 CI005001.CI",
         "descriptionEn": "CITIC level-1 industry; index fallback defaults to CI005001.CI",
-        "pattern": "^(|CI\\d{6}\\.CI)$"
+        "pattern": "^(|CI\\d{6}\\.CI)$",
+        "title": "行业代码",
+        "titleEn": "Industry code"
       },
       "top_by": {
         "type": "string",
@@ -51,6 +80,18 @@
           "consecutive",
           "red_days",
           "change"
+        ],
+        "title": "榜单排序",
+        "titleEn": "Ranking order",
+        "enumNames": [
+          "连红天数",
+          "红K天数",
+          "30日涨幅"
+        ],
+        "enumNamesEn": [
+          "Consecutive red days",
+          "Red days",
+          "30-day change"
         ]
       },
       "top_limit": {
@@ -59,7 +100,9 @@
         "description": "榜单条数",
         "descriptionEn": "Ranking size",
         "minimum": 1,
-        "maximum": 500
+        "maximum": 500,
+        "title": "榜单条数",
+        "titleEn": "Ranking size"
       },
       "min_list_days": {
         "type": "integer",
@@ -67,7 +110,9 @@
         "description": "最少上市自然日；无法核验计入资料不足",
         "descriptionEn": "Minimum calendar days listed; unverified dates count as insufficient",
         "minimum": 0,
-        "maximum": 50000
+        "maximum": 50000,
+        "title": "最少上市天数",
+        "titleEn": "Min listing days"
       },
       "window": {
         "type": "integer",
@@ -75,7 +120,9 @@
         "description": "形态回算交易日窗口；另保留均线预热数据，完整扫描至少100日",
         "descriptionEn": "Pattern replay window in trading days; MA warmup retained, at least 100 bars required",
         "minimum": 60,
-        "maximum": 500
+        "maximum": 500,
+        "title": "计算窗口(日)",
+        "titleEn": "Window (days)"
       },
       "limit": {
         "type": "integer",
@@ -83,7 +130,9 @@
         "description": "三重交集 picks 输出上限",
         "descriptionEn": "Maximum triple-intersection picks",
         "minimum": 1,
-        "maximum": 500
+        "maximum": 500,
+        "title": "清单上限",
+        "titleEn": "Pick limit"
       },
       "max_pool": {
         "type": "integer",
@@ -91,14 +140,18 @@
         "description": "逐票过滤前池子上限；截断时明确提示",
         "descriptionEn": "Pool cap before per-stock filtering; truncation is reported",
         "minimum": 1,
-        "maximum": 500
+        "maximum": 500,
+        "title": "池子上限",
+        "titleEn": "Pool limit"
       },
       "min_market_cap_wan": {
         "type": "number",
         "default": 0,
         "description": "最小总市值（万元）；无法核验计入资料不足",
         "descriptionEn": "Minimum market cap in CNY 10,000; unverified values count as insufficient",
-        "minimum": 0
+        "minimum": 0,
+        "title": "最小市值(万元)",
+        "titleEn": "Min cap (CNY 10k)"
       }
     },
     "additionalProperties": false

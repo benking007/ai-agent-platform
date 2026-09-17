@@ -6,13 +6,15 @@ import io
 import json
 import math
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -483,6 +485,133 @@ class ParameterPoolTests(unittest.TestCase):
             scan.resolve_pool(scan.validate_params({}))
 
 
+class WatchlistTests(unittest.TestCase):
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row
+        self.addCleanup(self.conn.close)
+        self.conn.execute(
+            "CREATE TABLE watchlist_item "
+            "(id INTEGER PRIMARY KEY, user_id INTEGER, type TEXT, "
+            "symbol TEXT, name TEXT, market TEXT)"
+        )
+        self.conn.executemany(
+            "INSERT INTO watchlist_item (user_id, type, symbol, name, market) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                (15, "fund", "000001", "基金", "CN"),
+                (15, "hk", "00700", "港股", "HK"),
+                (15, "us", "AAPL", "美股", "US"),
+                (15, "stock", "600519", "贵州茅台", "CN"),
+                (15, "stock", "000933.SZ", "神火股份", "A"),
+                (15, "stock", "600519", "错误市场", "HK"),
+                (15, "stock", "000933", "未知市场", None),
+                (16, "stock", "300750", "其他用户", "CN"),
+            ],
+        )
+        self.conn.commit()
+        self.get_conn = Mock(return_value=self.conn)
+        self.enterContext(
+            patch.dict(sys.modules, {"app.db": SimpleNamespace(get_conn=self.get_conn)})
+        )
+
+    def test_scan_filters_assets_and_scopes_user(self):
+        with (
+            patch.object(scan, "fetch_json", return_value={"items": []}),
+            patch.object(scan, "load_bars", return_value=bars([100] * 100)) as load,
+        ):
+            result = scan.scan(
+                scan.validate_params({"pool_type": "watchlist", "user_id": "15"}),
+                datetime(2025, 4, 11, 16, tzinfo=ZoneInfo("Asia/Shanghai")),
+            )
+        self.assertEqual(result["actual_source"], "watchlist")
+        self.assertEqual(result["summary"]["actual_source"], "watchlist")
+        self.assertEqual(result["pool_size"], 2)
+        self.assertEqual(result["eligible_size"], 2)
+        self.assertEqual(result["insufficient_count"], 0)
+        self.assertEqual(
+            {call.args[0] for call in load.call_args_list}, {"600519.SH", "000933.SZ"}
+        )
+        disclosure = result["summary"]["limitations"][0]
+        self.assertIn("watchlist_total=7", disclosure)
+        self.assertIn("watchlist_excluded=5", disclosure)
+        self.assertIn("watchlist_a_share_entries=2", disclosure)
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM watchlist_item").fetchone()[0], 8
+        )
+
+    def test_max_pool_applies_after_asset_filtering(self):
+        stocks, source, limitations = scan.resolve_pool(
+            scan.validate_params(
+                {"pool_type": "watchlist", "user_id": 15, "max_pool": 1}
+            )
+        )
+        self.assertEqual(source, "watchlist")
+        self.assertEqual([s["code"] for s in stocks], ["600519.SH"])
+        self.assertEqual(stocks[0]["name"], "贵州茅台")
+        self.assertIn("watchlist_excluded=5", limitations[0])
+        self.assertIn("2 -> 1", limitations[-1])
+
+    def test_invalid_codes_and_duplicates_use_existing_pool_rules(self):
+        self.conn.executemany(
+            "INSERT INTO watchlist_item (user_id, type, symbol, name, market) "
+            "VALUES (15, 'stock', ?, '', 'CN')",
+            [("600519.SH",), ("AAPL",)],
+        )
+        self.conn.commit()
+        stocks, _, limitations = scan.resolve_pool(
+            scan.validate_params({"pool_type": "watchlist", "user_id": 15})
+        )
+        self.assertEqual(len(stocks), 2)
+        self.assertIn("watchlist_excluded=5", limitations[0])
+        self.assertIn("excluded non-A-share/invalid pool codes: AAPL", limitations)
+
+    def test_missing_or_invalid_user_id_emits_error_before_db_read(self):
+        for user_id in (None, "", "bad", 0, -1, True, 15.5):
+            with self.subTest(user_id=user_id):
+                out = io.StringIO()
+                params = {"pool_type": "watchlist"}
+                if user_id is not None:
+                    params["user_id"] = user_id
+                with (
+                    patch.object(sys, "argv", ["trend_scan", "--task-id", "0"]),
+                    patch.object(scan, "load_params", return_value=params),
+                    redirect_stdout(out),
+                ):
+                    self.assertEqual(scan.main(), 1)
+                envelope = json.loads(out.getvalue())
+                self.assertFalse(envelope["ok"])
+                self.assertIn("缺少 user_id", envelope["error"])
+        self.get_conn.assert_not_called()
+
+    def test_empty_and_non_a_only_watchlists_report_counts(self):
+        self.conn.execute(
+            "DELETE FROM watchlist_item WHERE user_id = 15 AND type = 'stock'"
+        )
+        self.conn.commit()
+        for user_id, total in ((15, 3), (999, 0)):
+            with (
+                self.subTest(user_id=user_id),
+                self.assertRaisesRegex(
+                    ValueError,
+                    f"自选池无可用 A 股股票.*watchlist_total={total}; watchlist_excluded={total}",
+                ),
+            ):
+                scan.resolve_pool(
+                    scan.validate_params({"pool_type": "watchlist", "user_id": user_id})
+                )
+
+    def test_runner_user_id_is_accepted_for_existing_pools(self):
+        stocks, source, _ = scan.resolve_pool(
+            scan.validate_params(
+                {"pool_type": "list", "pool_codes": "600519", "user_id": 15}
+            )
+        )
+        self.assertEqual(source, "params.pool_codes")
+        self.assertEqual(stocks[0]["code"], "600519.SH")
+        self.get_conn.assert_not_called()
+
+
 class DataAndContractTests(unittest.TestCase):
     def test_triple_picks_limit_does_not_truncate_counts(self):
         closes = [50 + i for i in range(80)] + [130 - i / 10 for i in range(20)] + [135]
@@ -653,6 +782,29 @@ class DataAndContractTests(unittest.TestCase):
         )
         for prop in meta["paramsSchema"]["properties"].values():
             self.assertTrue(prop["descriptionEn"])
+            self.assertTrue(prop["title"])
+            self.assertLessEqual(len(prop["title"]), 8)
+            self.assertTrue(prop["titleEn"])
+            if "enum" in prop:
+                for key in ("enumNames", "enumNamesEn"):
+                    self.assertEqual(len(prop[key]), len(prop["enum"]))
+                    self.assertTrue(all(isinstance(v, str) and v for v in prop[key]))
+        pool = meta["paramsSchema"]["properties"]["pool_type"]
+        self.assertEqual(
+            pool["enum"],
+            [
+                "auto",
+                "list",
+                "top",
+                "index",
+                "industry",
+                "leaders",
+                "screen",
+                "watchlist",
+            ],
+        )
+        self.assertEqual(pool["enumNames"][-1], "自选池")
+        self.assertEqual(pool["enumNamesEn"][-1], "Watchlist")
 
     def test_filters_fail_closed_and_equality_passes(self):
         result = self.run_mock_scan(

@@ -342,6 +342,17 @@ function normalizeOneParamSpec(spec) {
     description: text(spec.description ?? spec.hint ?? spec.help),
   };
   if (enums.length) item.enum = enums;
+  for (const key of ['title', 'titleEn']) {
+    if (typeof spec[key] === 'string' && spec[key].trim()) item[key] = spec[key].trim();
+  }
+  for (const key of ['enumNames', 'enumNamesEn']) {
+    const names = spec[key];
+    if (enums.length && Array.isArray(names) && names.length === spec.enum.length
+      && [...names].every((label) => typeof label === 'string')) {
+      // Keep labels aligned when the enum's existing normalization drops undefined values.
+      item[key] = names.filter((_, index) => spec.enum[index] !== undefined).map((label) => label.trim());
+    }
+  }
   if (spec.default !== undefined) item.default = spec.default;
   if (spec.minimum != null) item.minimum = spec.minimum;
   if (spec.maximum != null) item.maximum = spec.maximum;
@@ -370,6 +381,10 @@ function normalizeJsonSchemaParams(schema) {
       name,
       type: prop.type,
       enum: prop.enum,
+      title: prop.title,
+      titleEn: prop.titleEn,
+      enumNames: prop.enumNames,
+      enumNamesEn: prop.enumNamesEn,
       required: required.has(name),
       description,
       default: prop.default,

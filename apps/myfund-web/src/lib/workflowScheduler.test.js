@@ -274,6 +274,74 @@ test('normalizeParamSpecs parses JSON Schema objects, enums, required, and array
   assert.equal(scriptParamSpecs(viaSchemaKey)[0].required, true);
 });
 
+for (const shape of ['array', 'schema']) {
+  const normalize = (spec) => normalizeParamSpecs(shape === 'array'
+    ? [{ name: 'pool_type', ...spec }]
+    : { type: 'object', properties: { pool_type: spec } })[0];
+
+  test(`${shape}: normalizeParamSpecs preserves bilingual titles and enum names`, () => {
+    const spec = {
+      type: 'string', title: '股票池', titleEn: 'Pool type', description: '选择股票池',
+      enum: ['auto', 'list'], enumNames: ['自动', '指定列表'], enumNamesEn: ['Automatic', 'List'], default: 'auto',
+    };
+    const normalized = normalize(spec);
+    assert.deepEqual(normalized, {
+      name: 'pool_type', ...spec, type: 'enum', required: false,
+    });
+    assert.notEqual(normalized.enumNames, spec.enumNames);
+    assert.notEqual(normalized.enumNamesEn, spec.enumNamesEn);
+    assert.deepEqual(normalizeParamSpecs([normalized]), [normalized]);
+  });
+
+  test(`${shape}: normalizeParamSpecs rejects invalid label types and enum name lengths`, () => {
+    for (const invalid of [null, 3, {}, [], true]) {
+      const normalized = normalize({ title: invalid, titleEn: invalid });
+      assert.equal(Object.hasOwn(normalized, 'title'), false);
+      assert.equal(Object.hasOwn(normalized, 'titleEn'), false);
+    }
+    for (const invalid of [null, '自动', {}, [], ['自动'], ['自动', '列表', '多余'], ['自动', 1], ['自动', null], ['自动', {}], new Array(2)]) {
+      for (const key of ['enumNames', 'enumNamesEn']) {
+        const validKey = key === 'enumNames' ? 'enumNamesEn' : 'enumNames';
+        const normalized = normalize({ enum: ['auto', 'list'], [key]: invalid, [validKey]: ['A', 'B'] });
+        assert.equal(Object.hasOwn(normalized, key), false);
+        assert.deepEqual(normalized[validKey], ['A', 'B']);
+        assert.deepEqual(normalized.enum, ['auto', 'list']);
+      }
+    }
+    for (const enumValue of [undefined, [], 'auto']) {
+      const normalized = normalize({ enum: enumValue, enumNames: ['自动'], enumNamesEn: ['Automatic'] });
+      assert.equal(Object.hasOwn(normalized, 'enumNames'), false);
+      assert.equal(Object.hasOwn(normalized, 'enumNamesEn'), false);
+    }
+  });
+
+  test(`${shape}: normalizeParamSpecs keeps missing metadata optional and trims blank labels`, () => {
+    assert.deepEqual(normalize({ type: 'string', enum: ['auto', 'list'] }), {
+      name: 'pool_type', type: 'enum', required: false, description: '', enum: ['auto', 'list'],
+    });
+    const normalized = normalize({
+      title: '  ', titleEn: ' Pool type ', enum: ['auto', 'list'],
+      enumNames: [' 自动 ', '  '], enumNamesEn: ['Automatic', 'List'],
+    });
+    assert.equal(Object.hasOwn(normalized, 'title'), false);
+    assert.equal(normalized.titleEn, 'Pool type');
+    assert.deepEqual(normalized.enumNames, ['自动', '']);
+    assert.deepEqual(normalized.enumNamesEn, ['Automatic', 'List']);
+  });
+
+  test(`${shape}: normalizeParamSpecs keeps enum labels aligned when undefined values are removed`, () => {
+    const normalized = normalize({
+      enum: ['auto', undefined, 'list'],
+      enumNames: ['自动', '无效', '列表'], enumNamesEn: ['Automatic', 'Invalid', 'List'],
+    });
+    assert.deepEqual(normalized.enum, ['auto', 'list']);
+    assert.deepEqual(normalized.enumNames, ['自动', '列表']);
+    assert.deepEqual(normalized.enumNamesEn, ['Automatic', 'List']);
+    const mismatched = normalize({ enum: ['auto', undefined, 'list'], enumNames: ['自动', '无效'] });
+    assert.equal(Object.hasOwn(mismatched, 'enumNames'), false);
+  });
+}
+
 test('normalizeParamSpecs keeps format=security and autoFrom=symbol', () => {
   const specs = normalizeParamSpecs({
     type: 'object',

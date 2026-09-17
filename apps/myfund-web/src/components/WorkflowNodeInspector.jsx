@@ -178,15 +178,19 @@ function SecurityPicker({ spec, value, t, onChange, placeholder }) {
   </div>;
 }
 
-function InterfaceParamField({ spec, displayed, t, onChange, placeholder, marketAuto, onToggleMarketManual }) {
+function InterfaceParamField({ spec, displayed, t, language, onChange, placeholder, marketAuto, onToggleMarketManual }) {
   const title = spec.description || undefined;
+  const enumNames = language === 'en' ? spec.enumNamesEn : spec.enumNames;
+  const fallbackEnumNames = language === 'en' ? spec.enumNames : spec.enumNamesEn;
   if (isSecurityParam(spec)) {
     return <SecurityPicker spec={spec} value={displayed} t={t} onChange={onChange} placeholder={placeholder} />;
   }
   const enumSelect = spec.type === 'enum' ? <select aria-label={spec.name} title={title} value={displayed}
     onChange={(event) => onChange(event.target.value)}>
     <option value="">—</option>
-    {(spec.enum || []).map((option) => <option key={String(option)} value={String(option)}>{String(option)}</option>)}
+    {(spec.enum || []).map((option, index) => <option key={String(option)} value={String(option)}>
+      {enumNames?.[index] || fallbackEnumNames?.[index] || String(option)}
+    </option>)}
   </select> : null;
   const boolSelect = spec.type === 'boolean' ? <select aria-label={spec.name} title={title} value={displayed}
     onChange={(event) => onChange(event.target.value)}>
@@ -219,7 +223,7 @@ function InterfaceParamField({ spec, displayed, t, onChange, placeholder, market
   return control;
 }
 
-function DeclaredParamsForm({ declared, params, onChange, t, hideAdvanced = false }) {
+function DeclaredParamsForm({ declared, params, onChange, t, language, hideAdvanced = false }) {
   const { form, extra } = splitInterfaceParams(params, declared);
   const [marketManual, setMarketManual] = useState(false);
   const marketSpec = declared.find(isAutoMarketParam);
@@ -252,14 +256,16 @@ function DeclaredParamsForm({ declared, params, onChange, t, hideAdvanced = fals
         const marketAuto = Boolean(marketSpec && spec.name === marketSpec.name && !marketManual);
         return <div key={spec.name} className="workflow-designer-param" title={spec.description || undefined}>
           <div className="workflow-designer-param-head">
-            <span className="workflow-designer-param-name">{spec.name}</span>
+            <span className="workflow-designer-param-name">
+              {language === 'en' ? (spec.titleEn || spec.title || spec.name) : (spec.title || spec.titleEn || spec.name)}
+            </span>
             <span className="workflow-designer-param-type">{spec.type}</span>
             <span className={`workflow-designer-param-mark${spec.required ? ' is-required' : ''}`}>
               {t(spec.required ? 'workflowNode.paramsRequired' : 'workflowNode.paramsOptional')}
             </span>
           </div>
           <div className="workflow-designer-param-controls">
-            <InterfaceParamField spec={spec} displayed={displayed} t={t}
+            <InterfaceParamField spec={spec} displayed={displayed} t={t} language={language}
               placeholder={spec.default !== undefined && spec.default !== null && spec.default !== ''
                 ? String(spec.default) : undefined}
               marketAuto={marketAuto}
@@ -284,8 +290,8 @@ function DeclaredParamsForm({ declared, params, onChange, t, hideAdvanced = fals
   </div>;
 }
 
-function InterfaceParamsForm({ api, params, onChange, t }) {
-  return <DeclaredParamsForm declared={interfaceParamSpecs(api)} params={params} onChange={onChange} t={t} />;
+function InterfaceParamsForm({ api, params, onChange, t, language }) {
+  return <DeclaredParamsForm declared={interfaceParamSpecs(api)} params={params} onChange={onChange} t={t} language={language} />;
 }
 
 function GateFieldPicker({ value, options, onChange, label, t, language, emptyHint }) {
@@ -385,9 +391,9 @@ function GateFieldPicker({ value, options, onChange, label, t, language, emptyHi
   </div>;
 }
 
-function ScriptParamsForm({ script, params, onChange, t }) {
+function ScriptParamsForm({ script, params, onChange, t, language }) {
   if (!script) return null;
-  return <DeclaredParamsForm declared={scriptParamSpecs(script)} params={params} onChange={onChange} t={t} hideAdvanced />;
+  return <DeclaredParamsForm declared={scriptParamSpecs(script)} params={params} onChange={onChange} t={t} language={language} hideAdvanced />;
 }
 
 /** onChange receives the complete replacement node, onDelete/onDuplicate its id. */
@@ -554,7 +560,7 @@ export default function WorkflowNodeInspector({
         {(api || node.data.legacyEndpoint) && <div className="workflow-designer-field workflow-designer-readonly">
           <span>{t('autoEditor.apiPathReadonly')}</span><code>{api ? `${api.method} ${api.path}` : node.data.legacyEndpoint}</code>
         </div>}
-        <InterfaceParamsForm api={api} params={node.data.params} t={t} onChange={(params) => patch('params', params)} />
+        <InterfaceParamsForm api={api} params={node.data.params} t={t} language={language} onChange={(params) => patch('params', params)} />
       </>}
       {node.type === 'data_factor' && <>
         <KeywordPicker items={DATA_FACTORS} label={t('autoEditor.factorField')}
@@ -669,7 +675,7 @@ export default function WorkflowNodeInspector({
           secondary={scriptSecondary} />
         {watchScriptClosed && <p className="workflow-designer-hint">{t('workflowNode.scriptWatchClosedHint')}</p>}
         {script?.internal && <p className="workflow-designer-param-warn">{t('workflowNode.scriptInternalHint')}</p>}
-        <ScriptParamsForm script={script} params={node.data.params} t={t} onChange={(params) => patch('params', params)} />
+        <ScriptParamsForm script={script} params={node.data.params} t={t} language={language} onChange={(params) => patch('params', params)} />
       </>}
       {node.type === 'data_script' && <>
         <label className="workflow-designer-field"><span>{t('workflowNode.fieldTimeoutSec')}</span>
