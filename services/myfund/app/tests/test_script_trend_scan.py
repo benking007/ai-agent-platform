@@ -1,0 +1,715 @@
+"""Offline trend scanner tests: constructed bars, mocked GETs, no database writes."""
+
+import gzip
+import importlib.util
+import io
+import json
+import math
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS = ROOT / "templates/task_scripts"
+with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+    SPEC = importlib.util.spec_from_file_location(
+        "trend_scan_test", SCRIPTS / "trend_scan.py"
+    )
+    scan = importlib.util.module_from_spec(SPEC)
+    SPEC.loader.exec_module(scan)
+
+
+def bars(closes, volumes=None):
+    return [
+        {
+            "date": (date(2025, 1, 1) + timedelta(days=i)).isoformat(),
+            "open": c,
+            "close": c,
+            "high": c + 0.1,
+            "low": c - 0.1,
+            "vol": volumes[i] if volumes else 100.0,
+        }
+        for i, c in enumerate(closes)
+    ]
+
+
+def trigger(series):
+    values = [scan.trend_values(series, i) for i in range(len(series))]
+    rsi, j = scan.oscillators(series)
+    return scan.event_triggers(series, len(series) - 1, values, rsi, j)[0]
+
+
+def history(series):
+    return scan.pattern_history(
+        series, [scan.trend_values(series, i) for i in range(len(series))], 60
+    )
+
+
+class AlgorithmTests(unittest.TestCase):
+    def test_port_matches_verified_research_algorithms(self):
+        research = ROOT / "scripts/research"
+        with patch.object(sys, "path", [str(research), *sys.path]):
+            spec = importlib.util.spec_from_file_location(
+                "verified_combo", research / "backtest_combo_filters.py"
+            )
+            verified = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(verified)
+        for closes in (
+            [100] * 120,
+            list(range(100, 220)),
+            list(range(220, 100, -1)),
+            [100 + (i % 13) * 0.4 + i * 0.01 for i in range(120)],
+        ):
+            data = bars(closes)
+            for i, bar in enumerate(data):
+                bar["open"] += 0.05 if i % 2 else -0.05
+                self.assertEqual(
+                    scan.combined_condition(data, i),
+                    verified.base.combined_condition(data, i),
+                )
+                expected, actual = (
+                    verified.trend_values(data, i),
+                    scan.trend_values(data, i),
+                )
+                self.assertEqual(
+                    actual["medium"] == "medium_up", bool(expected["medium_up"])
+                )
+                self.assertEqual(
+                    actual["recent"] == "recent_strong", bool(expected["recent_strong"])
+                )
+                for key in ("ma5", "ma20", "ma60", "ma60_lag20", "past_ret5"):
+                    self.assertEqual(actual[key], expected[key])
+
+    def test_oversold_exact_rsi_and_j_boundaries(self):
+        data = bars([100] * 99 + [101])
+        data[-1]["open"] = 100
+        values = [scan.trend_values(data, i) for i in range(len(data))]
+        rsi, j = [50] * 100, [50] * 100
+        for previous_rsi, current_rsi, previous_j, expected in (
+            (29, 34, 0, True),
+            (29, 33.999, 0, False),
+            (30, 35, 0, False),
+            (30, 35, -0.001, True),
+        ):
+            with self.subTest(
+                previous_rsi=previous_rsi,
+                current_rsi=current_rsi,
+                previous_j=previous_j,
+            ):
+                rsi[-2:] = [previous_rsi, current_rsi]
+                j[-2] = previous_j
+                result = scan.event_triggers(data, 99, values, rsi, j)[0]
+                self.assertEqual(result["pat_oversold_fix"], expected)
+
+    def test_pullback_confirmation_and_three_percent_invalidation(self):
+        data = bars(list(range(100, 202)))
+        data[100]["low"] = scan.trend_values(data, 100)["ma20"]
+        event = next(e for e in history(data)[1] if e["kind"] == "pat_pullback_trend")
+        self.assertEqual(event["status"], "confirmed")
+        # Solve close = .97 * inclusive MA20, then cross the strict boundary.
+        boundary = 0.97 * sum(b["close"] for b in data[-20:-1]) / (20 - 0.97)
+        data[-1]["close"] = boundary + 0.00001
+        event = next(e for e in history(data)[1] if e["kind"] == "pat_pullback_trend")
+        self.assertNotEqual(event["status"], "invalidated")
+        data[-1]["close"] = boundary - 0.00001
+        event = next(e for e in history(data)[1] if e["kind"] == "pat_pullback_trend")
+        self.assertEqual(event["status"], "invalidated")
+
+    def test_ma_inclusive_and_lag20(self):
+        data = bars(list(range(1, 101)))
+        result = scan.trend_values(data, 99)
+        self.assertEqual(result["ma5"], 98)
+        self.assertEqual(result["ma20"], 90.5)
+        self.assertEqual(result["ma60"], 70.5)
+        self.assertEqual(result["ma60_lag20"], 50.5)
+        self.assertAlmostEqual(result["past_ret5"], 100 / 95 - 1)
+        self.assertIsNone(scan.trend_values(data, 78)["medium"])
+        self.assertEqual(scan.trend_values(data, 79)["medium"], "medium_up")
+
+    def test_medium_recent_and_volume_directions(self):
+        for closes, medium, recent, volume in [
+            (list(range(100, 200)), "medium_up", "recent_strong", "vol_price_strong"),
+            (list(range(200, 100, -1)), "medium_down", "recent_weak", "vol_price_weak"),
+            ([100] * 100, "medium_flat", "recent_unclear", "vol_price_neutral"),
+        ]:
+            with self.subTest(medium=medium):
+                result = scan.analyze_bars(bars(closes))
+                self.assertEqual(
+                    result["labels"], [medium, recent, "phase_ongoing", volume]
+                )
+
+    def test_flat_ma60_slope_is_not_up(self):
+        data = bars([10] * 40 + [8] * 40 + [10] * 20)
+        t = scan.trend_values(data, 99)
+        self.assertEqual(t["ma60"], t["ma60_lag20"])
+        self.assertGreater(t["ma20"], t["ma60"])
+        self.assertEqual(t["medium"], "medium_flat")
+
+    def test_zero_five_day_return_is_unclear(self):
+        data = bars([10] * 80 + [9] * 14 + [11] * 6)
+        t = scan.trend_values(data, 99)
+        self.assertGreater(t["ma5"], t["ma20"])
+        self.assertEqual(t["past_ret5"], 0)
+        self.assertEqual(t["recent"], "recent_unclear")
+
+    def test_phase_new_turn(self):
+        result = scan.analyze_bars(bars([100] * 80 + list(range(101, 121))))
+        self.assertIn("phase_new_turn", result["labels"])
+        self.assertTrue(result["transitions"])
+        self.assertEqual(
+            result["transitions"][0]["date"], bars([100] * 100)[80]["date"]
+        )
+
+    def test_volume_below_one_is_neutral(self):
+        data = bars(list(range(100, 200)))
+        data[-1]["vol"] = 99.99
+        self.assertIn("vol_price_neutral", scan.analyze_bars(data)["labels"])
+
+    def test_insufficient_never_neutral(self):
+        for length in (0, 59, 60, 79, 80, 99):
+            with (
+                self.subTest(length=length),
+                self.assertRaisesRegex(ValueError, "insufficient history"),
+            ):
+                scan.analyze_bars(bars([100] * length))
+        with self.assertRaisesRegex(ValueError, "insufficient volume"):
+            scan.analyze_bars(bars([100] * 100, [0] * 100))
+        with self.assertRaisesRegex(ValueError, "insufficient history"):
+            scan.analyze_bars(bars([100] * 100), 101)
+
+    def test_first_red_fixed_threshold_and_rising_edge(self):
+        data = bars([120] * 80 + [110] * 15 + [90] * 5 + [95])
+        data[-1]["open"] = 94
+        self.assertTrue(scan.combined_condition(data, 100))  # exactly five below
+        self.assertTrue(trigger(data)["pat_first_redk"])
+        data[-2]["close"] = 110  # four below
+        self.assertFalse(scan.combined_condition(data, 100))
+        data[-2]["close"] = 90
+        data[-1]["open"] = 95  # doji
+        self.assertFalse(trigger(data)["pat_first_redk"])
+        data[-1]["open"] = 94
+        data.append(
+            {**data[-1], "date": "2025-04-12", "open": 94, "close": 96, "high": 97}
+        )
+        self.assertTrue(scan.combined_condition(data, 101))
+        self.assertFalse(trigger(data)["pat_first_redk"])
+
+    def test_breakout_excludes_today_and_is_strict(self):
+        data = bars([100] * 99 + [100.1])
+        self.assertFalse(trigger(data)["pat_breakout20"])
+        data[-1]["close"] = 100.10001
+        self.assertTrue(trigger(data)["pat_breakout20"])
+        data[-1]["high"] = 1000
+        self.assertTrue(trigger(data)["pat_breakout20"])
+
+    def test_weak_volume_both_strict_boundaries(self):
+        data = bars([100] * 99 + [101.0001], [21] * 99 + [16])
+        self.assertFalse(trigger(data)["pat_weak_volume"])  # ratio == .8
+        data[-1]["vol"] = 15.99
+        self.assertTrue(trigger(data)["pat_weak_volume"])
+        data[-1]["close"] = 101  # exactly 1%
+        self.assertFalse(trigger(data)["pat_weak_volume"])
+
+    def test_reversal_cross_equality_and_volume(self):
+        up, down = bars([100] * 99 + [102]), bars([100] * 99 + [98])
+        self.assertTrue(trigger(up)["pat_reversal_up"])
+        self.assertTrue(trigger(down)["pat_reversal_down"])
+        up[-1]["vol"] = 99.99
+        self.assertFalse(trigger(up)["pat_reversal_up"])
+        self.assertFalse(trigger(bars([100] * 100))["pat_reversal_up"])
+        self.assertFalse(trigger(bars([100] * 100))["pat_reversal_down"])
+
+    def test_pullback_two_percent_inclusive(self):
+        data = bars(list(range(100, 200)))
+        ma = scan.trend_values(data, 99)["ma20"]
+        for factor, expected in (
+            (0.98, True),
+            (1.02, True),
+            (0.97999, False),
+            (1.02001, False),
+        ):
+            with self.subTest(factor=factor):
+                data[-1]["low"] = ma * factor
+                self.assertEqual(trigger(data)["pat_pullback_trend"], expected)
+        self.assertFalse(trigger(bars(list(range(200, 100, -1))))["pat_pullback_trend"])
+
+    def test_oversold_repair_requires_rsi_gain_and_red(self):
+        data = bars([150 - i * 0.5 for i in range(99)] + [104])
+        data[-1]["open"] = 101
+        self.assertTrue(trigger(data)["pat_oversold_fix"])
+        data[-1]["open"] = 104
+        self.assertFalse(trigger(data)["pat_oversold_fix"])
+        data[-1].update(open=100.99, close=101.001)
+        self.assertFalse(trigger(data)["pat_oversold_fix"])
+
+    def test_oscillator_initialization_and_flat_boundaries(self):
+        rsi, j = scan.oscillators(bars([100] * 100))
+        self.assertIsNone(rsi[5])
+        self.assertEqual(rsi[6], 50)
+        self.assertIsNone(j[7])
+        self.assertAlmostEqual(j[8], 50)
+        rsi, _ = scan.oscillators(bars(list(range(100, 200))))
+        self.assertEqual(rsi[-1], 100)
+
+    def test_breakout_lifecycle_and_false_break_three_day_boundary(self):
+        for age, expected in ((1, True), (3, True), (4, False)):
+            with self.subTest(age=age):
+                data = bars([100] * 100 + [102] + [102] * (age - 1) + [99])
+                data[100]["high"] = 104  # no repeated breakout while holding
+                latest, events, _ = history(data)
+                self.assertEqual(latest["pat_breakdown_false"], expected)
+                event = next(e for e in events if e["kind"] == "pat_breakout20")
+                self.assertEqual(event["status"], "invalidated")
+                if age > 1:
+                    self.assertEqual(event["confirmed_on"], data[101]["date"])
+                self.assertTrue(event["late_registration"])
+        data = bars([100] * 100 + [102, 102])
+        data[100]["high"] = 104
+        self.assertEqual(
+            next(e for e in history(data)[1] if e["kind"] == "pat_breakout20")[
+                "status"
+            ],
+            "confirmed",
+        )
+
+    def test_box_retest_and_lifecycle(self):
+        data = bars([100] * 100 + [102, 102, 102, 99])
+        data[100]["high"] = 104
+        data[101]["low"] = 100.1  # exact prior box high
+        self.assertTrue(history(data[:102])[0]["pat_box_retest"])
+        event = next(e for e in history(data[:103])[1] if e["kind"] == "pat_box_retest")
+        self.assertEqual(event["status"], "confirmed")
+        event = next(e for e in history(data)[1] if e["kind"] == "pat_box_retest")
+        self.assertEqual(event["status"], "invalidated")
+
+    def test_reversal_confirmed_second_day_then_invalidated(self):
+        for close, kind in ((102, "pat_reversal_up"), (98, "pat_reversal_down")):
+            data = bars([100] * 100 + [close, close])
+            event = next(e for e in history(data)[1] if e["kind"] == kind)
+            self.assertEqual(event["valid_days"], 2)
+            self.assertEqual(event["status"], "confirmed")
+            data.append(
+                {**data[-1], "date": "2025-04-13", "close": 90 if close > 100 else 110}
+            )
+            event = next(e for e in history(data)[1] if e["kind"] == kind)
+            self.assertEqual(event["status"], "invalidated")
+
+    def test_first_red_invalidated_only_below_trigger_low(self):
+        data = bars([120] * 80 + [110] * 15 + [90] * 5 + [95])
+        data[-1]["open"] = 94
+        data.append({**data[-1], "date": "2025-04-12"})
+        first = next(e for e in history(data)[1] if e["kind"] == "pat_first_redk")
+        self.assertEqual(first["status"], "confirmed")
+        data[-1]["low"] -= 0.001
+        first = next(e for e in history(data)[1] if e["kind"] == "pat_first_redk")
+        self.assertEqual(first["status"], "invalidated")
+
+    def test_weak_volume_released_on_recovery(self):
+        data = bars([100] * 100 + [102, 102], [100] * 100 + [10, 100])
+        event = next(e for e in history(data)[1] if e["kind"] == "pat_weak_volume")
+        self.assertEqual(event["status"], "released")
+
+    def test_no_future_leakage(self):
+        data = bars([100] * 100 + [102, 99])
+        original = scan.analyze_bars(data[:101])
+        scan.analyze_bars(data)
+        self.assertEqual(scan.analyze_bars(data[:101]), original)
+        self.assertTrue(original["patterns"]["pat_breakout20"])
+
+
+class ParameterPoolTests(unittest.TestCase):
+    def test_top_skips_funds_without_aborting_stock_scan(self):
+        rows = [
+            {"ts_code": "508009.SH"},
+            {"ts_code": "159649.SZ"},
+            {"ts_code": "000933.SZ"},
+        ]
+        with patch.object(scan, "fetch_json", return_value={"items": rows}):
+            pool, _, limitations = scan.resolve_pool(
+                scan.validate_params({"pool_type": "top"})
+            )
+        self.assertEqual([row["code"] for row in pool], ["000933.SZ"])
+        self.assertIn("508009.SH,159649.SZ", limitations[0])
+
+    def test_defaults(self):
+        self.assertEqual(scan.validate_params({}), scan.DEFAULTS)
+
+    def test_invalid_parameters(self):
+        invalid = [
+            {"pool_type": "bad"},
+            {"pool_type": "list"},
+            {"pool_type": "industry"},
+            {"pool_codes": 933},
+            {"top_by": "wrong"},
+            {"window": 59},
+            {"max_pool": 501},
+            {"max_pool": 0},
+            {"limit": True},
+            {"limit": 1.5},
+            {"top_limit": -1},
+            {"min_market_cap_wan": -1},
+            {"min_market_cap_wan": math.nan},
+            {"min_market_cap_wan": math.inf},
+            {"min_list_days": -1},
+            {"index_code": "bad"},
+            {"industry_code": "CI005001"},
+            {"unexpected": 1},
+        ]
+        for params in invalid:
+            with (
+                self.subTest(params=params),
+                self.assertRaises((ValueError, TypeError)),
+            ):
+                scan.validate_params(params)
+
+    def test_code_normalization_dedup(self):
+        self.assertEqual(
+            scan.parse_codes("000933, 000933.sz,600519,300750.SZ,920001"),
+            ["000933.SZ", "600519.SH", "300750.SZ", "920001.BJ"],
+        )
+        for value in (
+            "",
+            "933",
+            "600519.SZ",
+            "AAPL",
+            "000933,",
+            "510300",
+            "９２０００１",
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                scan.parse_codes(value)
+
+    def test_list_pool_cap(self):
+        rows, source, limits = scan.resolve_pool(
+            scan.validate_params(
+                {
+                    "pool_type": "list",
+                    "pool_codes": "000933,300750,600519",
+                    "max_pool": 2,
+                }
+            )
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(source, "params.pool_codes")
+        self.assertIn("3 -> 2", limits[0])
+
+    def test_auto_top_industry_leaders_screen_routes(self):
+        for kind, path, params, row in [
+            (
+                "auto",
+                "/api/v1/kline/top",
+                {"by": "consecutive", "limit": 100},
+                {"code": "000933"},
+            ),
+            (
+                "top",
+                "/api/v1/kline/top",
+                {"by": "consecutive", "limit": 100},
+                {"ts_code": "000933.SZ"},
+            ),
+            (
+                "industry",
+                scan.CI,
+                {"l1_code": "CI005001.CI", "limit": 1000},
+                {"ts_code": "000933.SZ", "l1_code": "CI005001.CI"},
+            ),
+            (
+                "leaders",
+                "/api/v1/industry-leaders/leaders",
+                {"limit": 500},
+                {"stock_code": "000933", "stock_name": "样本"},
+            ),
+            ("screen", scan.BASIC, {"limit": 6000}, {"ts_code": "000933.SZ"}),
+        ]:
+            with (
+                self.subTest(kind=kind),
+                patch.object(
+                    scan, "fetch_json", return_value={"items": [row]}
+                ) as fetch,
+            ):
+                rows, _, _ = scan.resolve_pool(
+                    scan.validate_params(
+                        {"pool_type": kind, "industry_code": "CI005001.CI"}
+                    )
+                )
+                self.assertEqual(rows[0]["code"], "000933.SZ")
+                fetch.assert_called_once_with(path, params)
+
+    def test_index_latest_snapshot_and_con_code(self):
+        rows = [
+            {
+                "index_code": "000300.SH",
+                "con_code": "000933.SZ",
+                "trade_date": "20260901",
+            },
+            {"con_code": "300750.SZ", "trade_date": "20260916"},
+        ]
+        with patch.object(scan, "fetch_json", return_value={"items": rows}):
+            pool, source, limitations = scan.resolve_pool(
+                scan.validate_params({"pool_type": "index"})
+            )
+        self.assertEqual([r["code"] for r in pool], ["300750.SZ"])
+        self.assertTrue(source.endswith("weight"))
+        self.assertFalse(limitations)
+
+    def test_index_fallback_on_empty_or_unavailable(self):
+        for first in ({"items": []}, RuntimeError("unavailable")):
+            with (
+                self.subTest(first=first),
+                patch.object(
+                    scan,
+                    "fetch_json",
+                    side_effect=[first, {"items": [{"ts_code": "000933.SZ"}]}],
+                ) as fetch,
+            ):
+                _, source, limitations = scan.resolve_pool(
+                    scan.validate_params({"pool_type": "index"})
+                )
+                self.assertIn("l1_code=CI005001.CI", source)
+                self.assertIn("not 000300.SH", limitations[0])
+                self.assertEqual(fetch.call_args.args[1]["l1_code"], "CI005001.CI")
+
+    def test_empty_pool_fails(self):
+        with (
+            patch.object(scan, "fetch_json", return_value={"items": []}),
+            self.assertRaisesRegex(ValueError, "empty pool"),
+        ):
+            scan.resolve_pool(scan.validate_params({}))
+
+
+class DataAndContractTests(unittest.TestCase):
+    def test_triple_picks_limit_does_not_truncate_counts(self):
+        closes = [50 + i for i in range(80)] + [130 - i / 10 for i in range(20)] + [135]
+        data = bars(closes)
+        data[-1]["open"] = 134
+        p = scan.validate_params(
+            {"pool_type": "list", "pool_codes": "000933,300750", "limit": 1}
+        )
+        with (
+            patch.object(scan, "fetch_json", return_value={"items": []}),
+            patch.object(scan, "load_bars", return_value=data),
+        ):
+            result = scan.scan(
+                p, datetime(2025, 4, 11, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
+            )
+        self.assertEqual(result["combo_triple"], 2)
+        self.assertEqual(len(result["picks"]), 1)
+        pick = result["picks"][0]
+        self.assertEqual(pick["first_seen"], data[-1]["date"])
+        self.assertEqual(pick["code"], "000933.SZ")
+        self.assertTrue(pick["name"])
+        self.assertIn("pat_first_redk", pick["label_summary"])
+        self.assertTrue(pick["events"])
+
+    def test_normalization_sort_and_compact_dates(self):
+        data = bars([100] * 2)
+        data[0]["trade_date"] = "20250101"
+        normalized = scan.normalize_bars(
+            data[::-1], "000933.SZ", date(2025, 1, 1), date(2025, 1, 2)
+        )
+        self.assertEqual([r["date"] for r in normalized], ["2025-01-01", "2025-01-02"])
+
+    def test_bad_bars_rejected_not_deleted(self):
+        for change in (
+            {"vol": None},
+            {"close": math.nan},
+            {"high": 90},
+            {"vol": -1},
+            {"ts_code": "600519.SH"},
+        ):
+            with (
+                self.subTest(change=change),
+                self.assertRaises((ValueError, TypeError)),
+            ):
+                scan.normalize_bars(
+                    [{**bars([100])[0], **change}],
+                    "000933.SZ",
+                    date(2025, 1, 1),
+                    date(2025, 1, 2),
+                )
+        with self.assertRaises(ValueError):
+            scan.normalize_bars(
+                bars([100]) * 2, "000933.SZ", date(2025, 1, 1), date(2025, 1, 2)
+            )
+
+    def test_cache_read_and_missing_range_without_write(self):
+        data = bars([100] * 3)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "000933.SZ.json.gz"
+            entry = {
+                "version": 1,
+                "ts_code": "000933.SZ",
+                "endpoint": scan.DAILY,
+                "adjustment": "none",
+                "start": "2025-01-01",
+                "end": "2025-01-02",
+                "bars": data[:2],
+            }
+            with gzip.open(path, "wt") as handle:
+                json.dump(entry, handle)
+            before = path.read_bytes()
+            with (
+                patch.dict(os.environ, {"MYFUND_TREND_CACHE_DIR": folder}),
+                patch.object(
+                    scan, "fetch_json", return_value={"items": data[2:]}
+                ) as fetch,
+            ):
+                result = scan.load_bars("000933.SZ", date(2025, 1, 1), date(2025, 1, 3))
+            self.assertEqual(len(result), 3)
+            self.assertEqual(fetch.call_args.args[1]["start_date"], "20250103")
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_retry_twice_timeout_and_pacing(self):
+        response = io.StringIO('{"items": []}')
+        with (
+            patch.object(
+                scan, "urlopen", side_effect=[OSError("x"), OSError("y"), response]
+            ) as request,
+            patch.object(scan, "pace_request") as pace,
+            patch.object(scan.time, "sleep"),
+        ):
+            self.assertEqual(scan.fetch_json("/test", {}), {"items": []})
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(pace.call_count, 3)
+        self.assertEqual(request.call_args.kwargs["timeout"], 10)
+        with (
+            patch.object(scan, "NEXT_REQUEST", 10.15),
+            patch.object(scan.time, "monotonic", return_value=10),
+            patch.object(scan.time, "sleep") as sleep,
+        ):
+            scan.pace_request()
+            self.assertAlmostEqual(sleep.call_args.args[0], 0.15)
+
+    def test_error_envelope_is_not_empty_success(self):
+        with (
+            patch.object(
+                scan,
+                "urlopen",
+                side_effect=lambda *a, **k: io.StringIO('{"error":"failed"}'),
+            ),
+            patch.object(scan, "pace_request"),
+            patch.object(scan.time, "sleep"),
+            self.assertRaises(RuntimeError),
+        ):
+            scan.fetch_json("/test", {})
+
+    def run_mock_scan(self, params=None, daily=None, basic=None):
+        p = scan.validate_params(
+            {"pool_type": "list", "pool_codes": "000933,300750", **(params or {})}
+        )
+        with (
+            patch.object(
+                scan,
+                "load_bars",
+                side_effect=daily or [bars(list(range(100, 200))), bars([100] * 99)],
+            ) as load,
+            patch.object(scan, "fetch_json", side_effect=basic or [{"items": []}]),
+        ):
+            result = scan.scan(
+                p, datetime(2025, 4, 11, 14, tzinfo=ZoneInfo("Asia/Shanghai"))
+            )
+        self.assertEqual(load.call_args.args[2], date(2025, 4, 10))
+        return result
+
+    def test_counts_coverage_and_contract(self):
+        result = self.run_mock_scan()
+        self.assertEqual(
+            (
+                result["pool_size"],
+                result["eligible_size"],
+                result["insufficient_count"],
+            ),
+            (2, 1, 1),
+        )
+        self.assertEqual(result["insufficient_pct"], 50)
+        for group in (
+            ("medium_up", "medium_down", "medium_flat"),
+            ("recent_strong", "recent_weak", "recent_unclear"),
+            ("phase_ongoing", "phase_new_turn"),
+            ("vol_price_strong", "vol_price_weak", "vol_price_neutral"),
+        ):
+            self.assertEqual(sum(result[k] for k in group), 1)
+        meta = json.loads((SCRIPTS / "trend_scan.json").read_text())
+        self.assertEqual({f["path"] for f in meta["outputs"]}, set(result))
+        self.assertEqual(len(meta["outputs"]), 29)
+        self.assertTrue(meta["watchVisible"])
+        for field in meta["outputs"]:
+            self.assertTrue(field["label"])
+            self.assertTrue(field["labelEn"])
+            self.assertIn(field["role"], ("threshold", "meta", "state"))
+            self.assertIn(field["type"], ("integer", "number", "string", "object"))
+        self.assertEqual(
+            next(f for f in meta["outputs"] if f["path"] == "picks")["type"], "object"
+        )
+        self.assertEqual(
+            {k: v["default"] for k, v in meta["paramsSchema"]["properties"].items()},
+            scan.DEFAULTS,
+        )
+        for prop in meta["paramsSchema"]["properties"].values():
+            self.assertTrue(prop["descriptionEn"])
+
+    def test_filters_fail_closed_and_equality_passes(self):
+        result = self.run_mock_scan(
+            {"min_market_cap_wan": 100},
+            daily=[bars([100] * 100)] * 2,
+            basic=[{"items": []}, {"items": [{"total_mv": 100}]}, {"items": []}],
+        )
+        self.assertEqual(result["eligible_size"], 1)
+        self.assertEqual(result["insufficient_count"], 1)
+        result = self.run_mock_scan(
+            {"min_market_cap_wan": 100},
+            daily=[bars([100] * 100)] * 2,
+            basic=[
+                {"items": []},
+                {"items": [{"total_mv": 99}]},
+                {"items": [{"total_mv": 100}]},
+            ],
+        )
+        self.assertEqual(len(result["summary"]["filtered"]), 1)
+        self.assertEqual(result["eligible_size"], 1)
+
+    def test_listing_filter_boundary_and_missing(self):
+        p = scan.validate_params(
+            {
+                "pool_type": "list",
+                "pool_codes": "000933,300750,600519",
+                "min_list_days": 100,
+            }
+        )
+        basic = [
+            {"ts_code": "000933.SZ", "list_date": "20250101"},
+            {"ts_code": "300750.SZ", "list_date": "20250102"},
+        ]
+        with (
+            patch.object(scan, "fetch_json", return_value={"items": basic}),
+            patch.object(scan, "load_bars", return_value=bars([100] * 100)),
+        ):
+            r = scan.scan(
+                p, datetime(2025, 4, 11, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
+            )
+        self.assertEqual(r["eligible_size"], 1)
+        self.assertEqual(r["insufficient_count"], 1)
+        self.assertEqual(len(r["summary"]["filtered"]), 1)
+
+    def test_main_single_line_json_success_and_invalid_params(self):
+        for params, status in (({}, 0), ({"limit": 0}, 1)):
+            out = io.StringIO()
+            with (
+                patch.object(sys, "argv", ["trend_scan", "--task-id", "0"]),
+                patch.object(scan, "load_params", return_value=params),
+                patch.object(scan, "scan", return_value={"pool_size": 20}),
+                redirect_stdout(out),
+            ):
+                self.assertEqual(scan.main(), status)
+            self.assertEqual(len(out.getvalue().splitlines()), 1)
+            self.assertEqual(json.loads(out.getvalue())["ok"], status == 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

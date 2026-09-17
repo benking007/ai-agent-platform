@@ -1,0 +1,311 @@
+{
+  "watchVisible": true,
+  "title": "趋势追踪扫描",
+  "titleEn": "Trend scan",
+  "description": "扫描五维趋势标签与当日形态触发，picks 为中期上升+近期偏强+首次红K交集。仅使用已收盘日线；未复权限制、资料不足和实际池来源显式披露。",
+  "descriptionEn": "Scan five trend dimensions and daily pattern triggers. Picks intersect medium up, recent strong and first red candle. Completed daily bars only; unadjusted prices, insufficient data and actual pool sources are disclosed.",
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "pool_type": {
+        "type": "string",
+        "default": "auto",
+        "description": "股票池；auto 使用连红K榜单",
+        "descriptionEn": "Pool type; auto uses the red-K ranking",
+        "enum": [
+          "auto",
+          "list",
+          "top",
+          "index",
+          "industry",
+          "leaders",
+          "screen"
+        ]
+      },
+      "pool_codes": {
+        "type": "string",
+        "default": "",
+        "description": "自定义代码，英文逗号分隔；如 000933,300750.SZ",
+        "descriptionEn": "Comma-separated A-share codes, e.g. 000933,300750.SZ"
+      },
+      "index_code": {
+        "type": "string",
+        "default": "000300.SH",
+        "description": "指数代码；权重不可用时回退行业并提示",
+        "descriptionEn": "Index code; unavailable weights fall back to industry with a limitation",
+        "pattern": "^\\d{6}\\.(SH|SZ|CSI|CI)$"
+      },
+      "industry_code": {
+        "type": "string",
+        "default": "",
+        "description": "中信一级行业代码；指数回退未指定时用 CI005001.CI",
+        "descriptionEn": "CITIC level-1 industry; index fallback defaults to CI005001.CI",
+        "pattern": "^(|CI\\d{6}\\.CI)$"
+      },
+      "top_by": {
+        "type": "string",
+        "default": "consecutive",
+        "description": "榜单排序：连红天数 / 红K天数 / 30日涨幅",
+        "descriptionEn": "Ranking by consecutive candles / red days / 30-day change",
+        "enum": [
+          "consecutive",
+          "red_days",
+          "change"
+        ]
+      },
+      "top_limit": {
+        "type": "integer",
+        "default": 100,
+        "description": "榜单条数",
+        "descriptionEn": "Ranking size",
+        "minimum": 1,
+        "maximum": 500
+      },
+      "min_list_days": {
+        "type": "integer",
+        "default": 0,
+        "description": "最少上市自然日；无法核验计入资料不足",
+        "descriptionEn": "Minimum calendar days listed; unverified dates count as insufficient",
+        "minimum": 0,
+        "maximum": 50000
+      },
+      "window": {
+        "type": "integer",
+        "default": 60,
+        "description": "形态回算交易日窗口；另保留均线预热数据，完整扫描至少100日",
+        "descriptionEn": "Pattern replay window in trading days; MA warmup retained, at least 100 bars required",
+        "minimum": 60,
+        "maximum": 500
+      },
+      "limit": {
+        "type": "integer",
+        "default": 30,
+        "description": "三重交集 picks 输出上限",
+        "descriptionEn": "Maximum triple-intersection picks",
+        "minimum": 1,
+        "maximum": 500
+      },
+      "max_pool": {
+        "type": "integer",
+        "default": 300,
+        "description": "逐票过滤前池子上限；截断时明确提示",
+        "descriptionEn": "Pool cap before per-stock filtering; truncation is reported",
+        "minimum": 1,
+        "maximum": 500
+      },
+      "min_market_cap_wan": {
+        "type": "number",
+        "default": 0,
+        "description": "最小总市值（万元）；无法核验计入资料不足",
+        "descriptionEn": "Minimum market cap in CNY 10,000; unverified values count as insufficient",
+        "minimum": 0
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "path": "as_of",
+      "label": "样本最新交易日",
+      "labelEn": "Latest sample trade date",
+      "type": "string",
+      "role": "meta"
+    },
+    {
+      "path": "pool_type",
+      "label": "请求池类型",
+      "labelEn": "Requested pool type",
+      "type": "string",
+      "role": "meta"
+    },
+    {
+      "path": "actual_source",
+      "label": "实际股票池来源",
+      "labelEn": "Actual pool source",
+      "type": "string",
+      "role": "meta"
+    },
+    {
+      "path": "pool_size",
+      "label": "池子只数",
+      "labelEn": "Pool size",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "eligible_size",
+      "label": "完整可计算只数",
+      "labelEn": "Eligible size",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "insufficient_count",
+      "label": "资料不足只数",
+      "labelEn": "Insufficient count",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "medium_up",
+      "label": "中期上升",
+      "labelEn": "Medium up",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "medium_down",
+      "label": "中期下降",
+      "labelEn": "Medium down",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "medium_flat",
+      "label": "中期震荡",
+      "labelEn": "Medium flat",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "recent_strong",
+      "label": "近期偏强",
+      "labelEn": "Recent strong",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "recent_weak",
+      "label": "近期偏弱",
+      "labelEn": "Recent weak",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "recent_unclear",
+      "label": "近期不明确",
+      "labelEn": "Recent unclear",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "phase_ongoing",
+      "label": "持续中",
+      "labelEn": "Ongoing",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "phase_new_turn",
+      "label": "新转向",
+      "labelEn": "New turn",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "vol_price_strong",
+      "label": "量价偏强待确认",
+      "labelEn": "Volume-price strong, pending",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "vol_price_weak",
+      "label": "量价偏弱",
+      "labelEn": "Volume-price weak",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "vol_price_neutral",
+      "label": "量价震荡观察",
+      "labelEn": "Volume-price neutral",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "pat_first_redk",
+      "label": "当日首次红K",
+      "labelEn": "First red candle today",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "pat_breakout20",
+      "label": "当日20日高点突破",
+      "labelEn": "20-day breakout today",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "pat_breakdown_false",
+      "label": "当日假突破失效",
+      "labelEn": "False breakout invalidation today",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "pat_reversal_up",
+      "label": "当日向上反转",
+      "labelEn": "Up reversal today",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "pat_reversal_down",
+      "label": "当日向下反转",
+      "labelEn": "Down reversal today",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "pat_pullback_trend",
+      "label": "当日趋势回踩",
+      "labelEn": "Trend pullback today",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "pat_oversold_fix",
+      "label": "当日超卖修复",
+      "labelEn": "Oversold repair today",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "pat_weak_volume",
+      "label": "当日上涨量能不足",
+      "labelEn": "Weak-volume rise today",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "combo_triple",
+      "label": "三重条件命中数",
+      "labelEn": "Triple intersection count",
+      "type": "integer",
+      "role": "threshold"
+    },
+    {
+      "path": "picks",
+      "label": "三重交集清单及标签生命周期",
+      "labelEn": "Triple picks with labels and event lifecycles",
+      "type": "object",
+      "role": "state"
+    },
+    {
+      "path": "insufficient_pct",
+      "label": "资料不足占比(%)",
+      "labelEn": "Insufficient share (%)",
+      "type": "number",
+      "role": "threshold"
+    },
+    {
+      "path": "summary",
+      "label": "来源、覆盖与限制明细",
+      "labelEn": "Source, coverage and limitations",
+      "type": "object",
+      "role": "meta"
+    }
+  ]
+}
