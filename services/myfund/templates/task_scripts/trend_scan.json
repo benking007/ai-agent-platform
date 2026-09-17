@@ -9,23 +9,26 @@
     "properties": {
       "market": {
         "type": "string",
-        "default": "cn",
+        "default": "auto",
         "title": "市场",
         "titleEn": "Market",
         "enum": [
+          "auto",
           "cn",
           "hk"
         ],
         "enumNames": [
+          "自动（A股+港股）",
           "A股",
           "港股"
         ],
         "enumNamesEn": [
+          "Auto (CN+HK)",
           "A-shares",
           "HK stocks"
         ],
-        "description": "市场；港股仅支持 list、watchlist、screen",
-        "descriptionEn": "Market; HK supports only list, watchlist and screen"
+        "description": "自动=按标的代码识别 A 股/港股并路由数据源；list、watchlist、screen 支持混合扫描，其他池仅 A 股；显式港股仅支持 list、watchlist、screen；预留美股扩展，暂未接入",
+        "descriptionEn": "Auto detects each symbol's CN/HK market and routes its data source; list, watchlist and screen support mixed scans, other pools are CN-only. Explicit HK supports list, watchlist and screen only. Reserved for future US expansion; US stocks are not supported yet."
       },
       "pool_type": {
         "type": "string",

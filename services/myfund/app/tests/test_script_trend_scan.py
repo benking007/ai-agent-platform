@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from contextlib import redirect_stdout
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -438,7 +439,11 @@ class ParameterPoolTests(unittest.TestCase):
             ):
                 rows, _, _ = scan.resolve_pool(
                     scan.validate_params(
-                        {"pool_type": kind, "industry_code": "CI005001.CI"}
+                        {
+                            "market": "cn",
+                            "pool_type": kind,
+                            "industry_code": "CI005001.CI",
+                        }
                     )
                 )
                 self.assertEqual(rows[0]["code"], "000933.SZ")
@@ -455,7 +460,7 @@ class ParameterPoolTests(unittest.TestCase):
         ]
         with patch.object(scan, "fetch_json", return_value={"items": rows}):
             pool, source, limitations = scan.resolve_pool(
-                scan.validate_params({"pool_type": "index"})
+                scan.validate_params({"market": "cn", "pool_type": "index"})
             )
         self.assertEqual([r["code"] for r in pool], ["300750.SZ"])
         self.assertTrue(source.endswith("weight"))
@@ -472,7 +477,7 @@ class ParameterPoolTests(unittest.TestCase):
                 ) as fetch,
             ):
                 _, source, limitations = scan.resolve_pool(
-                    scan.validate_params({"pool_type": "index"})
+                    scan.validate_params({"market": "cn", "pool_type": "index"})
                 )
                 self.assertIn("l1_code=CI005001.CI", source)
                 self.assertIn("not 000300.SH", limitations[0])
@@ -516,13 +521,67 @@ class WatchlistTests(unittest.TestCase):
             patch.dict(sys.modules, {"app.db": SimpleNamespace(get_conn=self.get_conn)})
         )
 
+    def test_default_auto_watchlist_mixes_stocks_and_excludes_funds_and_us(self):
+        self.conn.executemany(
+            "INSERT INTO watchlist_item (user_id, type, symbol, name, market) "
+            "VALUES (15, ?, ?, ?, ?)",
+            [
+                ("hk", "00939", "建设银行", None),
+                ("stock", "00100", "MINIMAX-W", "HK"),
+                ("hk", "00700.HK", "重复", "HK"),
+                ("fund", "02800", "港股基金", "HK"),
+            ],
+        )
+        self.conn.commit()
+        with (
+            patch.object(scan, "fetch_json", return_value={"items": []}),
+            patch.object(scan, "load_bars", return_value=bars([100] * 100)) as load,
+        ):
+            result = scan.scan(
+                scan.validate_params({"pool_type": "watchlist", "user_id": 15}),
+                datetime(2025, 4, 11, 17, tzinfo=ZoneInfo("Asia/Shanghai")),
+            )
+        self.assertEqual(result["market"], "auto")
+        self.assertEqual(result["pool_size"], 5)
+        self.assertEqual(result["filtered_count"], 5)
+        self.assertEqual(result["summary"]["cn_eligible"], 2)
+        self.assertEqual(result["summary"]["hk_eligible"], 3)
+        self.assertEqual(
+            {c.args[0]: c.kwargs.get("market", "cn") for c in load.call_args_list},
+            {
+                "600519.SH": "cn",
+                "000933.SZ": "cn",
+                "00700.HK": "hk",
+                "00939.HK": "hk",
+                "00100.HK": "hk",
+            },
+        )
+        disclosure = result["summary"]["limitations"][0]
+        self.assertIn("watchlist_total=11; watchlist_excluded=4", disclosure)
+        self.assertIn("watchlist_a_share_entries=2; watchlist_hk_entries=5", disclosure)
+        # Market metadata determines asset inclusion; canonical codes route the data.
+        # A mislabeled duplicate is deduplicated after code normalization.
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM watchlist_item").fetchone()[0], 12
+        )
+
+    def test_auto_empty_watchlist_discloses_supported_assets(self):
+        with self.assertRaisesRegex(
+            ValueError, "自选池无可用 A 股/港股股票.*watchlist_total=0"
+        ):
+            scan.resolve_pool(
+                scan.validate_params({"pool_type": "watchlist", "user_id": 999})
+            )
+
     def test_scan_filters_assets_and_scopes_user(self):
         with (
             patch.object(scan, "fetch_json", return_value={"items": []}),
             patch.object(scan, "load_bars", return_value=bars([100] * 100)) as load,
         ):
             result = scan.scan(
-                scan.validate_params({"pool_type": "watchlist", "user_id": "15"}),
+                scan.validate_params(
+                    {"market": "cn", "pool_type": "watchlist", "user_id": "15"}
+                ),
                 datetime(2025, 4, 11, 16, tzinfo=ZoneInfo("Asia/Shanghai")),
             )
         self.assertEqual(result["actual_source"], "watchlist")
@@ -598,7 +657,7 @@ class WatchlistTests(unittest.TestCase):
     def test_max_pool_applies_after_asset_filtering(self):
         stocks, source, limitations = scan.resolve_pool(
             scan.validate_params(
-                {"pool_type": "watchlist", "user_id": 15, "max_pool": 1}
+                {"market": "cn", "pool_type": "watchlist", "user_id": 15, "max_pool": 1}
             )
         )
         self.assertEqual(source, "watchlist")
@@ -615,7 +674,9 @@ class WatchlistTests(unittest.TestCase):
         )
         self.conn.commit()
         stocks, _, limitations = scan.resolve_pool(
-            scan.validate_params({"pool_type": "watchlist", "user_id": 15})
+            scan.validate_params(
+                {"market": "cn", "pool_type": "watchlist", "user_id": 15}
+            )
         )
         self.assertEqual(len(stocks), 2)
         self.assertIn("watchlist_excluded=5", limitations[0])
@@ -653,7 +714,9 @@ class WatchlistTests(unittest.TestCase):
                 ),
             ):
                 scan.resolve_pool(
-                    scan.validate_params({"pool_type": "watchlist", "user_id": user_id})
+                    scan.validate_params(
+                        {"market": "cn", "pool_type": "watchlist", "user_id": user_id}
+                    )
                 )
 
     def test_runner_user_id_is_accepted_for_existing_pools(self):
@@ -674,7 +737,7 @@ class HKTests(unittest.TestCase):
         )
 
     def test_market_and_code_normalization(self):
-        self.assertEqual(scan.validate_params({})["market"], "cn")
+        self.assertEqual(scan.validate_params({})["market"], "auto")
         self.assertEqual(self.params(market=" HK ")["market"], "hk")
         self.assertEqual(scan.validate_params({"market": " CN "})["market"], "cn")
         self.assertEqual(
@@ -694,7 +757,9 @@ class HKTests(unittest.TestCase):
             ):
                 self.params(market=market)
         with self.assertRaises(ValueError):
-            scan.validate_params({"pool_type": "list", "pool_codes": "00700.HK"})
+            scan.validate_params(
+                {"market": "cn", "pool_type": "list", "pool_codes": "00700.HK"}
+            )
 
     def test_unsupported_pools_emit_error_before_fetch(self):
         for kind in ("auto", "top", "index", "industry", "leaders"):
@@ -878,8 +943,256 @@ class HKTests(unittest.TestCase):
                 requests.append((fetch.call_args_list, load.call_args_list))
             fetch.assert_called_once_with(scan.BASIC, {"limit": 6000})
             self.assertFalse(load.call_args.kwargs)
+        self.assertEqual(results[0].pop("market"), "auto")
+        self.assertEqual(results[1].pop("market"), "cn")
+        results[0]["summary"].pop("fetch_ranges")
         self.assertEqual(results[0], results[1])
         self.assertEqual(requests[0], requests[1])
+
+
+class AutoMarketTests(unittest.TestCase):
+    def params(self, **extra):
+        return scan.validate_params(
+            {"pool_type": "list", "pool_codes": "000933,00700", **extra}
+        )
+
+    def test_mixed_code_identification_and_schema(self):
+        self.assertEqual(
+            scan.parse_codes("000933,00700,00700.HK,600519.SH,00939.hk", "auto"),
+            ["000933.SZ", "00700.HK", "600519.SH", "00939.HK"],
+        )
+        for code, market in (("000933", "cn"), ("00700", "hk"), ("00700.HK", "hk")):
+            self.assertEqual(scan.infer_market(code), market)
+        for code in ("AAPL", "700", "00700.SH", "600519.HK", "510300", "００７００"):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                self.params(pool_codes=code)
+        prop = json.loads((SCRIPTS / "trend_scan.json").read_text())["paramsSchema"][
+            "properties"
+        ]["market"]
+        self.assertEqual(prop["enum"], ["auto", "cn", "hk"])
+        self.assertEqual(prop["enumNames"], ["自动（A股+港股）", "A股", "港股"])
+        self.assertEqual(prop["enumNamesEn"], ["Auto (CN+HK)", "A-shares", "HK stocks"])
+        self.assertEqual(prop["default"], "auto")
+        self.assertEqual(prop["title"], "市场")
+
+    def test_mixed_daily_routes_and_independent_close_gates(self):
+        for hour, minute, cn_day, hk_day in (
+            (14, 59, 10, 10),
+            (15, 0, 11, 10),
+            (16, 9, 11, 10),
+            (16, 10, 11, 11),
+        ):
+            calls = []
+
+            def fetch(path, params, calls=calls):
+                calls.append((path, params))
+                if path in (scan.BASIC, scan.HK_BASIC):
+                    return {"items": []}
+                self.assertEqual(
+                    path,
+                    scan.HK_DAILY if params["ts_code"].endswith(".HK") else scan.DAILY,
+                )
+                return {"items": bars([100] * 100)}
+
+            with (
+                self.subTest(hour=hour, minute=minute),
+                tempfile.TemporaryDirectory() as folder,
+                patch.dict(os.environ, {"MYFUND_TREND_CACHE_DIR": folder}),
+                patch.object(scan, "fetch_json", side_effect=fetch),
+            ):
+                result = scan.scan(
+                    self.params(),
+                    datetime(
+                        2025, 4, 11, hour, minute, tzinfo=ZoneInfo("Asia/Shanghai")
+                    ),
+                )
+            self.assertEqual(result["eligible_size"], 2)
+            daily = {
+                path: params
+                for path, params in calls
+                if path in (scan.DAILY, scan.HK_DAILY)
+            }
+            self.assertEqual(daily[scan.DAILY]["end_date"], f"202504{cn_day}")
+            self.assertEqual(daily[scan.HK_DAILY]["end_date"], f"202504{hk_day}")
+            self.assertIn("limit", daily[scan.HK_DAILY])
+            self.assertNotIn("limit", daily[scan.DAILY])
+            self.assertEqual({p["market"] for p in result["picks"]}, {"cn", "hk"})
+            for market, day in (("cn", cn_day), ("hk", hk_day)):
+                self.assertEqual(result["summary"][f"{market}_eligible"], 1)
+                self.assertEqual(
+                    result["summary"]["fetch_ranges"][market]["end"], f"2025-04-{day}"
+                )
+
+    def test_auto_screen_combines_basics_and_only_cn_filters_market_cap(self):
+        calls = []
+
+        def fetch(path, params):
+            calls.append((path, params))
+            if path == scan.BASIC:
+                return {"items": [{"ts_code": "000933.SZ", "list_date": "20200101"}]}
+            if path == scan.HK_BASIC:
+                return {
+                    "items": [
+                        {"ts_code": "00700.HK", "list_date": "20200101"},
+                        {"ts_code": "00939.HK", "list_date": "20250410"},
+                    ]
+                }
+            self.assertEqual(path, "/api/v1/tushare/stock/daily-basic")
+            self.assertEqual(params["ts_code"], "000933.SZ")
+            return {"items": [{"total_mv": 99}]}
+
+        with (
+            patch.object(scan, "fetch_json", side_effect=fetch),
+            patch.object(scan, "load_bars", return_value=bars([100] * 100)),
+        ):
+            result = scan.scan(
+                self.params(
+                    pool_type="screen", min_market_cap_wan=100, min_list_days=100
+                ),
+                datetime(2025, 4, 11, 17, tzinfo=ZoneInfo("Asia/Shanghai")),
+            )
+        self.assertEqual(result["pool_size"], 3)
+        self.assertEqual(result["eligible_size"], 1)
+        self.assertEqual(result["picks"][0]["code"], "00700.HK")
+        self.assertEqual(result["summary"]["cn_filtered"], 1)
+        self.assertEqual(result["summary"]["hk_filtered"], 1)
+        self.assertEqual(result["summary"]["cn_eligible"], 0)
+        self.assertEqual(result["summary"]["hk_eligible"], 1)
+        self.assertEqual(
+            Counter(path for path, _ in calls),
+            Counter(
+                {
+                    scan.BASIC: 1,
+                    scan.HK_BASIC: 1,
+                    "/api/v1/tushare/stock/daily-basic": 1,
+                }
+            ),
+        )
+        self.assertIn((scan.HK_BASIC, scan.HK_BASIC_PARAMS), calls)
+        self.assertIn(scan.BASIC, result["actual_source"])
+        self.assertIn(scan.HK_BASIC, result["actual_source"])
+        self.assertIn(
+            "min_market_cap_wan filter skipped",
+            " ".join(result["summary"]["limitations"]),
+        )
+
+    def test_auto_screen_truncation_and_upstream_failure_are_explicit(self):
+        with patch.object(
+            scan,
+            "fetch_json",
+            side_effect=[
+                {"items": [{"ts_code": "000933.SZ"}]},
+                {"items": [{"ts_code": "00700.HK"}] * 15000},
+            ],
+        ):
+            stocks, _, limits = scan.resolve_pool(self.params(pool_type="screen"))
+        self.assertEqual(len(stocks), 2)
+        self.assertIn("hk/basic reached 15000; universe may be truncated", limits)
+        with (
+            patch.object(
+                scan,
+                "fetch_json",
+                side_effect=[{"items": []}, RuntimeError("hk unavailable")],
+            ),
+            self.assertRaisesRegex(RuntimeError, "hk unavailable"),
+        ):
+            scan.resolve_pool(self.params(pool_type="screen"))
+
+    def test_auto_screen_pool_cap_keeps_both_markets(self):
+        with patch.object(
+            scan,
+            "fetch_json",
+            side_effect=[
+                {"items": [{"ts_code": "000933.SZ"}, {"ts_code": "600519.SH"}]},
+                {"items": [{"ts_code": "00700.HK"}, {"ts_code": "00939.HK"}]},
+            ],
+        ):
+            stocks, _, limits = scan.resolve_pool(
+                self.params(pool_type="screen", max_pool=2)
+            )
+        self.assertEqual([s["code"] for s in stocks], ["000933.SZ", "00700.HK"])
+        self.assertIn("4 -> 2", " ".join(limits))
+
+    def test_auto_cn_only_pools_disclose_and_keep_cn_scope(self):
+        for kind in ("auto", "top", "index", "industry", "leaders"):
+            with (
+                self.subTest(kind=kind),
+                patch.object(
+                    scan,
+                    "fetch_json",
+                    return_value={
+                        "items": [
+                            {"ts_code": "000933.SZ"},
+                            {"ts_code": "00700.HK"},
+                        ]
+                    },
+                ),
+            ):
+                stocks, _, limits = scan.resolve_pool(
+                    self.params(pool_type=kind, industry_code="CI005001.CI")
+                )
+            self.assertEqual([s["code"] for s in stocks], ["000933.SZ"])
+            self.assertIn("该池仅 A 股", " ".join(limits))
+
+    def test_basic_failure_is_isolated_to_its_market(self):
+        with (
+            patch.object(
+                scan,
+                "fetch_json",
+                side_effect=[
+                    RuntimeError("cn unavailable"),
+                    {
+                        "items": [
+                            {
+                                "ts_code": "00700.HK",
+                                "name": "腾讯",
+                                "list_date": "20200101",
+                            }
+                        ]
+                    },
+                ],
+            ),
+            patch.object(scan, "load_bars", return_value=bars([100] * 100)),
+        ):
+            result = scan.scan(
+                self.params(min_list_days=100),
+                datetime(2025, 4, 11, 17, tzinfo=ZoneInfo("Asia/Shanghai")),
+            )
+        self.assertEqual(result["summary"]["cn_insufficient"], 1)
+        self.assertEqual(result["summary"]["hk_eligible"], 1)
+        self.assertEqual(result["picks"][0]["name"], "腾讯")
+
+    def test_mixed_filter_counts_precede_pick_limit(self):
+        with (
+            patch.object(scan, "fetch_json", return_value={"items": []}),
+            patch.object(
+                scan,
+                "load_bars",
+                side_effect=lambda code, *a, **kw: (
+                    bars(list(range(100, 200)))
+                    if code.endswith(".HK")
+                    else bars([100] * 100)
+                ),
+            ),
+        ):
+            result = scan.scan(
+                self.params(
+                    pool_codes="000933,00700,00939", filter_medium="up", limit=1
+                )
+            )
+        self.assertEqual(
+            (
+                result["pool_size"],
+                result["eligible_size"],
+                result["filtered_count"],
+                len(result["picks"]),
+            ),
+            (3, 3, 2, 1),
+        )
+        self.assertEqual(result["summary"]["cn_eligible"], 1)
+        self.assertEqual(result["summary"]["hk_eligible"], 2)
+        self.assertEqual(result["summary"]["hk_filtered_count"], 2)
+        self.assertEqual(result["summary"]["cn_filtered_count"], 0)
 
 
 class CombinationFilterTests(unittest.TestCase):
