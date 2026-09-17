@@ -540,6 +540,60 @@ class WatchlistTests(unittest.TestCase):
             self.conn.execute("SELECT COUNT(*) FROM watchlist_item").fetchone()[0], 8
         )
 
+    def test_hk_watchlist_accepts_type_or_market_and_rejects_invalid_codes(self):
+        self.conn.executemany(
+            "INSERT INTO watchlist_item (user_id, type, symbol, name, market) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                (15, "hk", "00939", "建设银行", None),
+                (15, "stock", "00100", "MINIMAX-W", "HK"),
+                (15, "hk", "00700.HK", "重复", "HK"),
+                (16, "hk", "01810", "其他用户", "HK"),
+            ],
+        )
+        self.conn.commit()
+        with (
+            patch.object(scan, "fetch_json", return_value={"items": []}),
+            patch.object(scan, "load_bars", return_value=bars([100] * 100)) as load,
+        ):
+            result = scan.scan(
+                scan.validate_params(
+                    {"market": "hk", "pool_type": "watchlist", "user_id": 15}
+                ),
+                datetime(2025, 4, 11, 17, tzinfo=ZoneInfo("Asia/Shanghai")),
+            )
+        self.assertEqual(result["market"], "hk")
+        self.assertEqual(result["pool_size"], 3)
+        self.assertEqual(result["eligible_size"], 3)
+        self.assertEqual(result["insufficient_count"], 0)
+        self.assertEqual(
+            {call.args[0] for call in load.call_args_list},
+            {"00700.HK", "00939.HK", "00100.HK"},
+        )
+        self.assertTrue(all(c.kwargs == {"market": "hk"} for c in load.call_args_list))
+        limitations = result["summary"]["limitations"]
+        self.assertIn("watchlist_total=10; watchlist_excluded=5", limitations[0])
+        self.assertIn("watchlist_hk_entries=5", limitations[0])
+        self.assertIn("excluded non-HK/invalid pool codes: 600519", limitations)
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM watchlist_item").fetchone()[0], 12
+        )
+
+    def test_hk_watchlist_empty_and_pool_limit(self):
+        stocks, _, limitations = scan.resolve_pool(
+            scan.validate_params(
+                {"market": "hk", "pool_type": "watchlist", "user_id": 15, "max_pool": 1}
+            )
+        )
+        self.assertEqual([s["code"] for s in stocks], ["00700.HK"])
+        self.assertIn("watchlist_excluded=5", limitations[0])
+        with self.assertRaisesRegex(ValueError, "自选池无可用 港股.*watchlist_total=0"):
+            scan.resolve_pool(
+                scan.validate_params(
+                    {"market": "hk", "pool_type": "watchlist", "user_id": 999}
+                )
+            )
+
     def test_max_pool_applies_after_asset_filtering(self):
         stocks, source, limitations = scan.resolve_pool(
             scan.validate_params(
@@ -610,6 +664,221 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual(source, "params.pool_codes")
         self.assertEqual(stocks[0]["code"], "600519.SH")
         self.get_conn.assert_not_called()
+
+
+class HKTests(unittest.TestCase):
+    def params(self, **extra):
+        return scan.validate_params(
+            {"market": "hk", "pool_type": "list", "pool_codes": "00700", **extra}
+        )
+
+    def test_market_and_code_normalization(self):
+        self.assertEqual(scan.validate_params({})["market"], "cn")
+        self.assertEqual(self.params(market=" HK ")["market"], "hk")
+        self.assertEqual(scan.validate_params({"market": " CN "})["market"], "cn")
+        self.assertEqual(
+            scan.parse_codes("00700, 00700.hk,00939.HK", "hk"),
+            ["00700.HK", "00939.HK"],
+        )
+        self.assertEqual(
+            scan.parse_codes("600519,000933.SZ"), ["600519.SH", "000933.SZ"]
+        )
+        for code in ("700", "600519", "00700.SH", "AAPL", "００７００", ""):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                self.params(pool_codes=code)
+        for market in ("us", "", None, 1):
+            with (
+                self.subTest(market=market),
+                self.assertRaises((ValueError, TypeError)),
+            ):
+                self.params(market=market)
+        with self.assertRaises(ValueError):
+            scan.validate_params({"pool_type": "list", "pool_codes": "00700.HK"})
+
+    def test_unsupported_pools_emit_error_before_fetch(self):
+        for kind in ("auto", "top", "index", "industry", "leaders"):
+            out = io.StringIO()
+            with (
+                self.subTest(kind=kind),
+                patch.object(sys, "argv", ["trend_scan", "--task-id", "0"]),
+                patch.object(
+                    scan,
+                    "load_params",
+                    return_value={"market": "hk", "pool_type": kind},
+                ),
+                patch.object(scan, "fetch_json") as fetch,
+                redirect_stdout(out),
+            ):
+                self.assertEqual(scan.main(), 1)
+            result = json.loads(out.getvalue())
+            self.assertFalse(result["ok"])
+            self.assertIn(f"market=hk 暂不支持 pool_type={kind}", result["error"])
+            fetch.assert_not_called()
+
+    def test_hk_daily_endpoint_limit_sort_and_cache_isolation(self):
+        data = bars([100] * 3)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "00700.HK.json.gz"
+            with gzip.open(path, "wt") as handle:
+                json.dump(
+                    {
+                        "version": 1,
+                        "endpoint": scan.DAILY,
+                        "ts_code": "00700.HK",
+                        "adjustment": "none",
+                        "start": "2025-01-01",
+                        "end": "2025-01-03",
+                        "bars": bars([200] * 3),
+                    },
+                    handle,
+                )
+            before = path.read_bytes()
+            with (
+                patch.dict(os.environ, {"MYFUND_TREND_CACHE_DIR": folder}),
+                patch.object(
+                    scan, "fetch_json", return_value={"items": data[::-1]}
+                ) as fetch,
+            ):
+                result = scan.load_bars(
+                    "00700.HK", date(2025, 1, 1), date(2025, 1, 3), market="hk"
+                )
+            self.assertEqual(result, data)
+            fetch.assert_called_once_with(
+                scan.HK_DAILY,
+                {
+                    "ts_code": "00700.HK",
+                    "start_date": "20250101",
+                    "end_date": "20250103",
+                    "limit": 3,
+                },
+            )
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_hk_screen_listing_filter_and_cap_disclosure(self):
+        rows = [
+            {"ts_code": "00700.HK", "name": "腾讯", "list_date": "20250101"},
+            {"ts_code": "00939.HK", "list_date": "20250102"},
+            {"ts_code": "00100.HK"},
+        ]
+        with (
+            patch.object(scan, "fetch_json", return_value={"items": rows}) as fetch,
+            patch.object(scan, "load_bars", return_value=bars([100] * 100)) as load,
+        ):
+            result = scan.scan(
+                self.params(
+                    pool_type="screen", min_list_days=100, min_market_cap_wan=1e10
+                ),
+                datetime(2025, 4, 11, 17, tzinfo=ZoneInfo("Asia/Shanghai")),
+            )
+        fetch.assert_called_once_with(
+            scan.HK_BASIC, {"list_status": "L", "limit": 15000}
+        )
+        self.assertEqual(result["actual_source"], scan.HK_BASIC)
+        self.assertEqual(
+            (
+                result["pool_size"],
+                result["eligible_size"],
+                result["insufficient_count"],
+            ),
+            (3, 1, 1),
+        )
+        self.assertEqual(
+            result["summary"]["filtered"],
+            [{"code": "00939.HK", "reason": "min_list_days"}],
+        )
+        self.assertIn(
+            "min_market_cap_wan filter skipped",
+            " ".join(result["summary"]["limitations"]),
+        )
+        load.assert_called_once()
+
+    def test_hk_screen_truncation_is_reported(self):
+        with patch.object(
+            scan,
+            "fetch_json",
+            return_value={"items": [{"ts_code": "00700.HK"}] * 15000},
+        ):
+            _, _, limitations = scan.resolve_pool(self.params(pool_type="screen"))
+        self.assertIn("hk/basic reached 15000; universe may be truncated", limitations)
+
+    def test_hk_missing_name_remains_empty_in_picks(self):
+        data = bars(
+            [50 + i for i in range(80)] + [130 - i / 10 for i in range(20)] + [135]
+        )
+        data[-1]["open"] = 134
+        for response in ({"items": []}, RuntimeError("unavailable")):
+            with (
+                self.subTest(response=response),
+                patch.object(scan, "fetch_json", side_effect=[response]),
+                patch.object(scan, "load_bars", return_value=data),
+            ):
+                result = scan.scan(self.params())
+            self.assertEqual(result["picks"][0]["name"], "")
+            self.assertIn(
+                "HK missing names=1; name remains empty",
+                result["summary"]["limitations"],
+            )
+
+    def test_hk_short_history_remains_insufficient(self):
+        with (
+            patch.object(scan, "fetch_json", return_value={"items": []}),
+            patch.object(scan, "load_bars", return_value=bars([100] * 99)),
+        ):
+            result = scan.scan(self.params())
+        self.assertEqual(
+            (result["eligible_size"], result["insufficient_count"]), (0, 1)
+        )
+        self.assertEqual(result["insufficient_pct"], 100)
+        self.assertEqual(
+            result["summary"]["insufficient"][0]["reason"],
+            "insufficient history: 99 < 100",
+        )
+        self.assertTrue(all(result[k] == 0 for k in scan.COUNTS))
+
+    def test_hk_close_gate_and_cn_unchanged(self):
+        for market, hour, minute, expected in (
+            ("hk", 15, 30, 10),
+            ("hk", 16, 9, 10),
+            ("hk", 16, 10, 11),
+            ("cn", 14, 59, 10),
+            ("cn", 15, 0, 11),
+        ):
+            with (
+                self.subTest(market=market, hour=hour, minute=minute),
+                patch.object(scan, "fetch_json", return_value={"items": []}),
+                patch.object(scan, "load_bars", return_value=bars([100] * 100)) as load,
+            ):
+                scan.scan(
+                    self.params(
+                        market=market,
+                        pool_codes="00700" if market == "hk" else "600519",
+                    ),
+                    datetime(
+                        2025, 4, 11, hour, minute, tzinfo=ZoneInfo("Asia/Shanghai")
+                    ),
+                )
+            self.assertEqual(load.call_args.args[2], date(2025, 4, expected))
+
+    def test_explicit_cn_matches_default_full_output_and_requests(self):
+        results, requests = [], []
+        for extra in ({}, {"market": "cn"}):
+            with (
+                patch.object(scan, "fetch_json", return_value={"items": []}) as fetch,
+                patch.object(scan, "load_bars", return_value=bars([100] * 100)) as load,
+            ):
+                results.append(
+                    scan.scan(
+                        scan.validate_params(
+                            {"pool_type": "list", "pool_codes": "600519", **extra}
+                        ),
+                        datetime(2025, 4, 11, 16, tzinfo=ZoneInfo("Asia/Shanghai")),
+                    )
+                )
+                requests.append((fetch.call_args_list, load.call_args_list))
+            fetch.assert_called_once_with(scan.BASIC, {"limit": 6000})
+            self.assertFalse(load.call_args.kwargs)
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(requests[0], requests[1])
 
 
 class DataAndContractTests(unittest.TestCase):
@@ -766,7 +1035,7 @@ class DataAndContractTests(unittest.TestCase):
             self.assertEqual(sum(result[k] for k in group), 1)
         meta = json.loads((SCRIPTS / "trend_scan.json").read_text())
         self.assertEqual({f["path"] for f in meta["outputs"]}, set(result))
-        self.assertEqual(len(meta["outputs"]), 29)
+        self.assertEqual(len(meta["outputs"]), 30)
         self.assertTrue(meta["watchVisible"])
         for field in meta["outputs"]:
             self.assertTrue(field["label"])

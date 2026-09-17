@@ -31,6 +31,9 @@ from _common import add_common_args, emit, load_params
 
 DAILY = "/api/v1/sources/tushare_finance/stock-daily"
 BASIC = "/api/v1/tushare/stock/basic"
+HK_DAILY = "/api/v1/tushare/hk/quote/daily"
+HK_BASIC = "/api/v1/tushare/hk/basic"
+HK_BASIC_PARAMS = {"list_status": "L", "limit": 15000}
 CI = "/api/v1/tushare/index/member/ci"
 LOCK = Lock()
 NEXT_REQUEST = 0.0
@@ -57,6 +60,7 @@ COUNTS = [
     "combo_triple",
 ]
 DEFAULTS = {
+    "market": "cn",
     "pool_type": "auto",
     "pool_codes": "",
     "index_code": "000300.SH",
@@ -108,8 +112,13 @@ def fetch_json(path, params, timeout=10):
     raise AssertionError("unreachable")
 
 
-def stock_code(value):
+def stock_code(value, market="cn"):
     text = str(value).strip().upper()
+    if market == "hk":
+        match = re.fullmatch(r"(\d{5})(?:\.HK)?", text, flags=re.ASCII)
+        if not match:
+            raise ValueError(f"invalid HK code: {text}")
+        return f"{match[1]}.HK"
     match = re.fullmatch(r"(\d{6})(?:\.(SH|SZ|BJ))?", text, flags=re.ASCII)
     if not match:
         raise ValueError(f"invalid A-share code: {text}")
@@ -125,10 +134,10 @@ def stock_code(value):
     return f"{body}.{exchange or inferred}"
 
 
-def parse_codes(text):
+def parse_codes(text, market="cn"):
     if not isinstance(text, str) or not text.strip():
         raise ValueError("pool_codes is required for list")
-    return list(dict.fromkeys(stock_code(part) for part in text.split(",")))
+    return list(dict.fromkeys(stock_code(part, market) for part in text.split(",")))
 
 
 def validate_params(raw):
@@ -136,6 +145,11 @@ def validate_params(raw):
     if not isinstance(raw, dict) or set(raw) - (set(DEFAULTS) | {"user_id"}):
         raise ValueError("unknown parameters")
     p = DEFAULTS | raw
+    if not isinstance(p["market"], str):
+        raise TypeError("market must be a string")
+    p["market"] = p["market"].strip().lower()
+    if p["market"] not in ("cn", "hk"):
+        raise ValueError("market must be cn or hk")
     for key in ("pool_type", "pool_codes", "index_code", "industry_code", "top_by"):
         if not isinstance(p[key], str):
             raise TypeError(
@@ -153,6 +167,11 @@ def validate_params(raw):
         "watchlist",
     ):
         raise ValueError("invalid pool_type")
+    if p["market"] == "hk" and p["pool_type"] not in ("list", "screen", "watchlist"):
+        raise ValueError(
+            f"market=hk 暂不支持 pool_type={p['pool_type']}; "
+            "supported pools: list, screen, watchlist"
+        )
     if p["top_by"] not in ("consecutive", "red_days", "change"):
         raise ValueError("invalid top_by")
     for key, low, high in (
@@ -176,12 +195,12 @@ def validate_params(raw):
     if p["pool_type"] == "industry" and not p["industry_code"]:
         raise ValueError("industry_code is required")
     if p["pool_type"] == "list":
-        parse_codes(p["pool_codes"])
+        parse_codes(p["pool_codes"], p["market"])
     return p
 
 
-def _watchlist_codes(user_id):
-    """Read this user's A-share entries and count excluded asset types/markets."""
+def _watchlist_codes(user_id, market="cn"):
+    """Read this user's selected market and count excluded asset types/markets."""
     try:
         if isinstance(user_id, bool) or not isinstance(user_id, (int, str)):
             raise TypeError
@@ -202,25 +221,36 @@ def _watchlist_codes(user_id):
     stocks = []
     for row in rows:
         item = dict(row)
-        if item["type"] == "stock" and item["market"] in {"CN", "A"}:
+        selected = (
+            item["type"] == "hk" or item["market"] == "HK"
+            if market == "hk"
+            else item["type"] == "stock" and item["market"] in {"CN", "A"}
+        )
+        if selected:
             stocks.append({"ts_code": item["symbol"], "name": item["name"]})
     return stocks, len(rows) - len(stocks)
 
 
 def resolve_pool(p):
     kind = p["pool_type"]
+    market = p["market"]
     limitations = []
     if kind == "list":
-        rows = [{"ts_code": code} for code in parse_codes(p["pool_codes"])]
+        rows = [{"ts_code": code} for code in parse_codes(p["pool_codes"], market)]
         source = "params.pool_codes"
     elif kind == "watchlist":
-        rows, excluded_count = _watchlist_codes(p.get("user_id"))
+        rows, excluded_count = _watchlist_codes(p.get("user_id"), market)
         source = "watchlist"
         limitations.append(
             f"watchlist_total={len(rows) + excluded_count}; "
             f"watchlist_excluded={excluded_count}; "
-            f"watchlist_a_share_entries={len(rows)}; "
-            "仅保留 type=stock 且 market=CN/A 的自选条目"
+            + (
+                f"watchlist_hk_entries={len(rows)}; "
+                "仅保留 type=hk 或 market=HK 的自选条目"
+                if market == "hk"
+                else f"watchlist_a_share_entries={len(rows)}; "
+                "仅保留 type=stock 且 market=CN/A 的自选条目"
+            )
         )
     elif kind in ("auto", "top"):
         source = "/api/v1/kline/top"
@@ -250,10 +280,14 @@ def resolve_pool(p):
         source = "/api/v1/industry-leaders/leaders"
         rows = fetch_json(source, {"limit": 500})["items"]
     else:
-        source = BASIC
-        rows = fetch_json(source, {"limit": 6000})["items"]
-        if len(rows) >= 6000:
-            limitations.append("stock/basic reached 6000; universe may be truncated")
+        source = HK_BASIC if market == "hk" else BASIC
+        params = HK_BASIC_PARAMS if market == "hk" else {"limit": 6000}
+        rows = fetch_json(source, params)["items"]
+        if len(rows) >= params["limit"]:
+            limitations.append(
+                f"{'hk/basic' if market == 'hk' else 'stock/basic'} reached "
+                f"{params['limit']}; universe may be truncated"
+            )
     stocks, excluded = {}, []
     for row in rows:
         # ci_index_member also has l1/l2/l3 codes: use only the stock identifier.
@@ -264,7 +298,7 @@ def resolve_pool(p):
             or row.get("code")
         )
         try:
-            code = stock_code(raw_code)
+            code = stock_code(raw_code, market)
         except ValueError:
             excluded.append(str(raw_code))
             continue
@@ -278,11 +312,12 @@ def resolve_pool(p):
         )
     if excluded:
         limitations.append(
-            f"excluded non-A-share/invalid pool codes: {','.join(excluded)}"
+            f"excluded non-{'HK' if market == 'hk' else 'A-share'}/invalid pool codes: {','.join(excluded)}"
         )
     if not stocks:
         if kind == "watchlist":
-            raise ValueError(f"自选池无可用 A 股股票；{'; '.join(limitations)}")
+            label = "港股" if market == "hk" else "A 股股票"
+            raise ValueError(f"自选池无可用 {label}；{'; '.join(limitations)}")
         raise ValueError(f"empty pool: {source}")
     if len(stocks) > p["max_pool"]:
         limitations.append(
@@ -318,7 +353,8 @@ def normalize_bars(items, code, start, end):
     return sorted(bars, key=lambda b: b["date"])
 
 
-def load_bars(code, start, end):
+def load_bars(code, start, end, market="cn"):
+    endpoint = HK_DAILY if market == "hk" else DAILY
     cache = Path(
         os.environ.get("MYFUND_TREND_CACHE_DIR")
         or Path(__file__).resolve().parents[2] / "scripts/research/out/kline_cache"
@@ -335,7 +371,7 @@ def load_bars(code, start, end):
             )
             if (
                 entry["version"] != 1
-                or entry["endpoint"] != DAILY
+                or entry["endpoint"] != endpoint
                 or entry["ts_code"] != code
                 or entry["adjustment"] != "none"
                 or left > right
@@ -356,11 +392,12 @@ def load_bars(code, start, end):
             merged, ranges = {}, [(start, end)]
     for left, right in ranges:
         rows = fetch_json(
-            DAILY,
+            endpoint,
             {
                 "ts_code": code,
                 "start_date": left.strftime("%Y%m%d"),
                 "end_date": right.strftime("%Y%m%d"),
+                **({"limit": (right - left).days + 1} if market == "hk" else {}),
             },
         )["items"]
         merged.update({b["date"]: b for b in normalize_bars(rows, code, left, right)})
@@ -638,45 +675,76 @@ def analyze_bars(bars, window=60):
 
 
 def scan(p, now=None):
+    market = p["market"]
     now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
     now = now.astimezone(ZoneInfo("Asia/Shanghai"))
     end = now.date() if now.hour >= 15 else now.date() - timedelta(days=1)
+    if market == "hk":
+        # Conservatively wait through the closing auction; half-days use the same gate.
+        end = (
+            now.date()
+            if (now.hour, now.minute) >= (16, 10)
+            else now.date() - timedelta(days=1)
+        )
     start = end - timedelta(days=max(200, (p["window"] + 40) * 2))
     stocks, source, limitations = resolve_pool(p)
     limitations.extend(
         [
-            "stock-daily uses unadjusted OHLCV; corporate actions can distort tags",
+            f"{'hk/quote/daily' if market == 'hk' else 'stock-daily'} uses unadjusted OHLCV; corporate actions can distort tags",
             "first red-K ports validated lagged MA20 / >=5 below / rising-edge rule; draft new-low alternative is not used",
             "phase uses current vs T-20 medium equality; intervening switches are retained",
             "pattern counts are today's triggers (false breakout = today's invalidation); picks are the triple intersection",
             "lifecycles are historical replays, late_registration=true; no persistent first-seen registry",
             "draft lifecycle conventions: box retest allows 0-2% above the box top; oversold repair confirms on a subsequent higher close and invalidates below its trigger low",
-            "CI member endpoint is CITIC, not CSI; only completed daily bars are evaluated",
+            "HK current-day bars are used only after 16:10 Asia/Shanghai (also on half-days)"
+            if market == "hk"
+            else "CI member endpoint is CITIC, not CSI; only completed daily bars are evaluated",
         ]
     )
     # One read supplies listing dates/names for all pools, avoiding N basic calls.
     basics = {}
     try:
-        basics = {
-            stock_code(r["ts_code"]): r
-            for r in fetch_json(BASIC, {"limit": 6000})["items"]
-        }
+        rows = (
+            stocks
+            if market == "hk" and p["pool_type"] == "screen"
+            else fetch_json(
+                HK_BASIC if market == "hk" else BASIC,
+                HK_BASIC_PARAMS if market == "hk" else {"limit": 6000},
+            )["items"]
+        )
+        basics = {stock_code(r["ts_code"], market): r for r in rows}
     except (RuntimeError, ValueError, KeyError):
         limitations.append(
-            "stock/basic unavailable; missing names fall back to code; required listing dates fail closed"
+            "hk/basic unavailable; missing names remain empty; required listing dates fail closed"
+            if market == "hk"
+            else "stock/basic unavailable; missing names fall back to code; required listing dates fail closed"
+        )
+    if market == "hk":
+        missing_names = sum(
+            not (s["name"] or basics.get(s["code"], {}).get("name")) for s in stocks
+        )
+        if missing_names:
+            limitations.append(f"HK missing names={missing_names}; name remains empty")
+        limitations.append(
+            "hk/basic has no market-cap field; min_market_cap_wan filter skipped "
+            f"(requested={p['min_market_cap_wan']})"
         )
 
     def process(stock):
         code = stock["code"]
         basic = basics.get(code, stock)
-        name = stock["name"] or basic.get("name") or code
+        name = stock["name"] or basic.get("name") or ("" if market == "hk" else code)
         try:
             if p["min_list_days"]:
                 listed = date.fromisoformat(str(basic.get("list_date", "")))
                 if (end - listed).days < p["min_list_days"]:
                     return "filtered", {"code": code, "reason": "min_list_days"}
-            bars = load_bars(code, start, end)
-            if p["min_market_cap_wan"]:
+            bars = (
+                load_bars(code, start, end, market="hk")
+                if market == "hk"
+                else load_bars(code, start, end)
+            )
+            if p["min_market_cap_wan"] and market == "cn":
                 if not bars:
                     raise ValueError("no daily bars for market-cap date")
                 day = bars[-1]["date"].replace("-", "")
@@ -738,6 +806,7 @@ def scan(p, now=None):
         )
     return {
         "as_of": max(dates, default=""),
+        "market": market,
         "pool_type": p["pool_type"],
         "actual_source": source,
         "pool_size": len(stocks),

@@ -2,16 +2,36 @@
   "watchVisible": true,
   "title": "趋势追踪扫描",
   "titleEn": "Trend scan",
-  "description": "扫描五维趋势标签与当日形态触发，picks 为中期上升+近期偏强+首次红K交集。仅使用已收盘日线；未复权限制、资料不足和实际池来源显式披露。",
-  "descriptionEn": "Scan five trend dimensions and daily pattern triggers. Picks intersect medium up, recent strong and first red candle. Completed daily bars only; unadjusted prices, insufficient data and actual pool sources are disclosed.",
+  "description": "扫描 A 股与港股五维趋势标签及当日形态，picks 为中期上升+近期偏强+首次红K交集。港股支持清单、自选池和全市场筛选。仅使用已收盘日线；未复权限制、资料不足和实际池来源显式披露。",
+  "descriptionEn": "Supports A-shares and HK stocks; HK pools: list, watchlist and screen. Scan five trend dimensions and daily pattern triggers. Picks intersect medium up, recent strong and first red candle. Completed daily bars only; unadjusted prices, insufficient data and actual pool sources are disclosed.",
   "paramsSchema": {
     "type": "object",
     "properties": {
+      "market": {
+        "type": "string",
+        "default": "cn",
+        "title": "市场",
+        "titleEn": "Market",
+        "enum": [
+          "cn",
+          "hk"
+        ],
+        "enumNames": [
+          "A股",
+          "港股"
+        ],
+        "enumNamesEn": [
+          "A-shares",
+          "HK stocks"
+        ],
+        "description": "市场；港股仅支持 list、watchlist、screen",
+        "descriptionEn": "Market; HK supports only list, watchlist and screen"
+      },
       "pool_type": {
         "type": "string",
         "default": "auto",
-        "description": "股票池；auto 使用连红K榜单",
-        "descriptionEn": "Pool type; auto uses the red-K ranking",
+        "description": "股票池；auto 使用连红K榜单；港股仅支持 list/watchlist/screen，其他组合报错",
+        "descriptionEn": "Pool type; auto uses the red-K ranking; HK supports list/watchlist/screen only; other combinations fail",
         "enum": [
           "auto",
           "list",
@@ -48,8 +68,8 @@
       "pool_codes": {
         "type": "string",
         "default": "",
-        "description": "自定义代码，英文逗号分隔；如 000933,300750.SZ",
-        "descriptionEn": "Comma-separated A-share codes, e.g. 000933,300750.SZ",
+        "description": "自定义代码，英文逗号分隔；如 000933,300750.SZ；港股如 00700,00939.HK",
+        "descriptionEn": "Comma-separated A-share codes, e.g. 000933,300750.SZ; HK: 00700,00939.HK",
         "title": "自定义代码",
         "titleEn": "Custom codes"
       },
@@ -147,8 +167,8 @@
       "min_market_cap_wan": {
         "type": "number",
         "default": 0,
-        "description": "最小总市值（万元）；无法核验计入资料不足",
-        "descriptionEn": "Minimum market cap in CNY 10,000; unverified values count as insufficient",
+        "description": "最小总市值（万元）；无法核验计入资料不足；港股基础列表无市值，此过滤跳过并披露",
+        "descriptionEn": "Minimum market cap in CNY 10,000; unverified values count as insufficient; HK basic has no market cap: filter skipped and disclosed",
         "minimum": 0,
         "title": "最小市值(万元)",
         "titleEn": "Min cap (CNY 10k)"
@@ -161,6 +181,13 @@
       "path": "as_of",
       "label": "样本最新交易日",
       "labelEn": "Latest sample trade date",
+      "type": "string",
+      "role": "meta"
+    },
+    {
+      "path": "market",
+      "label": "市场",
+      "labelEn": "Market",
       "type": "string",
       "role": "meta"
     },
