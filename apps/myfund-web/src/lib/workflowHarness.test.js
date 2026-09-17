@@ -700,7 +700,7 @@ test('script picker groups available before other and keeps marked internal opti
   assert.equal(picker.props.groupLabel('other'), translate('workflowNode.scriptGroupOther'));
   assert.equal(picker.props.groupLabel('internal'), translate('workflowNode.scriptGroupInternal'));
   assert.equal(picker.props.optionClassName(internal), 'is-internal');
-  assert.match(picker.props.secondary(internal), /内部计算引擎·不建议用于画布/);
+  assert.match(picker.props.secondary(internal), /内部脚本·不建议用于画布/);
   assert.match(picker.props.secondary(scripts[1]), /未提供参数\/字段说明/);
 });
 
@@ -718,7 +718,7 @@ test('selecting an internal script shows the task-package hint and empty-field r
   });
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.scriptInternalHint')));
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateFieldNoOptionsInternal')));
-  assert.match(html(tree), /该计算引擎需任务包上下文/);
+  assert.match(html(tree), /该脚本需任务包上下文/);
 });
 
 test('keyword picker option text follows language for bilingual script names', () => {
@@ -765,7 +765,7 @@ test('keyword picker renders group headers and internal warning class', () => {
   const internalOpt = find(tree, (element) => element.props?.className === 'is-internal');
   assert.ok(internalOpt);
   assert.equal(internalOpt.props.role, 'option');
-  assert.match(html(tree), /内部计算引擎·不建议用于画布/);
+  assert.match(html(tree), /内部脚本·不建议用于画布/);
 });
 
 test('inspector merges this-run scriptFields into the field picker', () => {
@@ -873,7 +873,7 @@ test('watch node without outputs falls back to a plain field input', () => {
   });
   assert.equal(labelOf(tree, 'workflowNode.fieldGateField').props.role, undefined);
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateFieldNoOptions')));
-  assert.match(html(tree), /当前计算引擎未提供可输出字段/);
+  assert.match(html(tree), /当前脚本未提供可输出字段/);
 });
 
 test('inspector keeps rendering when switching across all node types', () => {
