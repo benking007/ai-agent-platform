@@ -358,9 +358,9 @@
   overflow: hidden;
   white-space: normal;
   overflow-wrap: anywhere;
-  font-size: 11px;
+  font-size: 10px;
 }
-.workflow-node-summary-meta { font-size: 10px; color: var(--text-sub); }
+.workflow-node-summary-meta { font-size: inherit; color: var(--text-sub); }
 .workflow-designer-field select { cursor: pointer; color-scheme: inherit; }
 .workflow-designer-canvas .workflow-port-dataset { background: var(--success); }
 .workflow-designer-canvas .workflow-port-factor { background: var(--gold); }
