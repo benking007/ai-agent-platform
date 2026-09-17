@@ -225,6 +225,13 @@ function InterfaceParamField({ spec, displayed, t, language, onChange, placehold
 
 function DeclaredParamsForm({ declared, params, onChange, t, language, hideAdvanced = false }) {
   const { form, extra } = splitInterfaceParams(params, declared);
+  const effectiveValue = (name) => {
+    const value = Object.hasOwn(form, name) ? form[name] : undefined;
+    return value != null && !(typeof value === 'string' && value.trim() === '')
+      ? value : (declared.find((spec) => spec.name === name)?.default ?? '');
+  };
+  const visible = declared.filter((spec) => !spec.showWhen
+    || Object.entries(spec.showWhen).some(([dep, values]) => values.includes(effectiveValue(dep))));
   const [marketManual, setMarketManual] = useState(false);
   const marketSpec = declared.find(isAutoMarketParam);
   const hasExtra = Object.keys(extra).length > 0;
@@ -250,7 +257,7 @@ function DeclaredParamsForm({ declared, params, onChange, t, language, hideAdvan
     <p className="workflow-designer-hint">{t('workflowNode.paramsHint')}</p>
     {declared.length === 0
       ? <p className="workflow-designer-hint">{t('workflowNode.paramsEmpty')}</p>
-      : declared.map((spec) => {
+      : visible.map((spec) => {
         const displayed = formValueFromParam(spec, form[spec.name]);
         const empty = paramValueFromForm(spec, displayed) === undefined;
         const marketAuto = Boolean(marketSpec && spec.name === marketSpec.name && !marketManual);

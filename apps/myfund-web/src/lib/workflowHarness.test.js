@@ -487,6 +487,101 @@ for (const language of ['zh', 'en']) {
   });
 }
 
+for (const type of ['data_script', 'watch']) {
+  const trendScan = JSON.parse(readFileSync(new URL('../../../../services/myfund/templates/task_scripts/trend_scan.json', import.meta.url), 'utf8'));
+  const scripts = workflowScheduler.normalizeScriptLibrary([{ key: 'trend_scan', ...trendScan }]);
+  const field = (tree, name) => find(tree, (element) => element.props['aria-label'] === name);
+
+  test(`${type}: pool switches retain hidden values in onChange and restore them when shown`, () => {
+    let node = {
+      ...workflow.createNode(type),
+      data: { scriptKey: 'trend_scan', params: { pool_type: 'list', extraFlag: 9 } },
+    };
+    const render = component('WorkflowNodeInspector');
+    const props = () => ({ node, scripts, onChange: (next) => { node = next; } });
+    const change = (name, value) => field(render(props()), name).props.onChange({ target: { value } });
+    let tree = render(props());
+    assert.ok(field(tree, 'pool_codes'));
+    assert.equal(field(tree, 'index_code'), undefined);
+    change('pool_codes', '000933,300750.SZ');
+    change('pool_type', 'index');
+    tree = render(props());
+    assert.equal(field(tree, 'pool_codes'), undefined);
+    assert.ok(field(tree, 'index_code'));
+    assert.equal(node.data.params.pool_codes, '000933,300750.SZ');
+    change('index_code', '000905.SH');
+    assert.equal(node.data.params.pool_codes, '000933,300750.SZ');
+    change('pool_type', 'list');
+    tree = render(props());
+    assert.equal(field(tree, 'pool_codes').props.value, '000933,300750.SZ');
+    assert.equal(field(tree, 'index_code'), undefined);
+    assert.equal(node.data.params.index_code, '000905.SH');
+    change('pool_type', 'index');
+    assert.equal(field(render(props()), 'index_code').props.value, '000905.SH');
+    field(render(props()), `${translate('workflowNode.paramsClear')} index_code`).props.onClick();
+    assert.equal(Object.hasOwn(node.data.params, 'index_code'), false);
+    assert.equal(node.data.params.pool_codes, '000933,300750.SZ');
+    assert.equal(node.data.params.extraFlag, 9);
+  });
+
+  test(`${type}: trend scan visibility uses pool defaults and preserves unconditional params`, () => {
+    const render = component('WorkflowNodeInspector');
+    const conditional = ['pool_codes', 'index_code', 'industry_code', 'top_by', 'top_limit'];
+    const cases = [
+      [undefined, ['top_by', 'top_limit']], ['', ['top_by', 'top_limit']],
+      [null, ['top_by', 'top_limit']], ['  ', ['top_by', 'top_limit']],
+      ['auto', ['top_by', 'top_limit']], ['top', ['top_by', 'top_limit']],
+      ['list', ['pool_codes']], ['index', ['index_code']], ['industry', ['industry_code']],
+      ['leaders', []], ['screen', []], ['watchlist', []],
+    ];
+    for (const [poolType, visible] of cases) {
+      const tree = render({
+        node: { ...workflow.createNode(type), data: { scriptKey: 'trend_scan', params: { pool_type: poolType } } },
+        scripts,
+      });
+      for (const name of conditional) assert.equal(Boolean(field(tree, name)), visible.includes(name), `${poolType}: ${name}`);
+      for (const name of Object.keys(trendScan.paramsSchema.properties).filter((name) => !conditional.includes(name))) {
+        assert.ok(field(tree, name), `${poolType}: unconditional ${name}`);
+      }
+    }
+  });
+
+  test(`${type}: showWhen uses OR dependencies and only visible required params show warnings`, () => {
+    const scripts = workflowScheduler.normalizeScriptLibrary([{
+      key: 'conditional', watchVisible: true, params: [
+        { name: 'pool_type', enum: ['auto', 'list'], default: 'auto' },
+        { name: 'mode', enum: ['normal', 'custom'] },
+        { name: 'conditional_value', required: true, showWhen: { pool_type: ['list'], mode: ['custom'] } },
+        { name: 'missing_dependency', required: true, showWhen: { missing: ['list'] } },
+        { name: 'legacy_value' },
+      ],
+    }]);
+    let node = { ...workflow.createNode(type), data: { scriptKey: 'conditional', params: {} } };
+    const render = component('WorkflowNodeInspector');
+    const props = () => ({ node, scripts, onChange: (next) => { node = next; } });
+    const warnings = (tree) => elements(tree).filter((element) => element.props.className === 'workflow-designer-param-warn');
+    let tree = render(props());
+    assert.equal(field(tree, 'conditional_value'), undefined);
+    assert.equal(field(tree, 'missing_dependency'), undefined);
+    assert.ok(field(tree, 'legacy_value'));
+    assert.equal(warnings(tree).length, 0);
+    field(tree, 'mode').props.onChange({ target: { value: 'custom' } });
+    tree = render(props());
+    assert.ok(field(tree, 'conditional_value'));
+    assert.equal(warnings(tree).length, 1);
+    field(tree, 'pool_type').props.onChange({ target: { value: 'list' } });
+    field(render(props()), 'mode').props.onChange({ target: { value: 'normal' } });
+    tree = render(props());
+    assert.ok(field(tree, 'conditional_value'));
+    assert.equal(warnings(tree).length, 1);
+    field(tree, 'pool_type').props.onChange({ target: { value: 'auto' } });
+    tree = render(props());
+    assert.equal(field(tree, 'conditional_value'), undefined);
+    assert.equal(warnings(tree).length, 0);
+    assert.equal(elements(tree).some((element) => element.props.className === 'workflow-designer-param-mark is-required'), false);
+  });
+}
+
 test('script inspector renders JSON Schema params as typed controls', () => {
   const scripts = workflowScheduler.normalizeScriptLibrary([{
     key: 'tech_snapshot',

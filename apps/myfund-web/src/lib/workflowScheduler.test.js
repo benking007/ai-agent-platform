@@ -279,6 +279,36 @@ for (const shape of ['array', 'schema']) {
     ? [{ name: 'pool_type', ...spec }]
     : { type: 'object', properties: { pool_type: spec } })[0];
 
+  test(`${shape}: normalizeParamSpecs preserves valid showWhen dependencies`, () => {
+    for (const showWhen of [
+      { pool_type: ['list'] },
+      { pool_type: ['auto', 'top'], market: ['hk'] },
+      Object.assign(Object.create(null), { pool_type: ['index'] }),
+      {},
+    ]) {
+      const normalized = normalize({ showWhen });
+      assert.deepEqual(normalized.showWhen, { ...showWhen });
+      assert.notEqual(normalized.showWhen, showWhen);
+      for (const dep of Object.keys(showWhen)) assert.notEqual(normalized.showWhen[dep], showWhen[dep]);
+      assert.deepEqual(normalizeParamSpecs([normalized]), [normalized]);
+    }
+  });
+
+  test(`${shape}: normalizeParamSpecs ignores the entire invalid showWhen field`, () => {
+    const invalidValues = [
+      undefined, null, false, 1, 'list', [], new Date(), new Map(),
+      Object.create({ pool_type: ['list'] }),
+      { pool_type: 'list' }, { pool_type: [] }, { pool_type: [null] },
+      { pool_type: ['list', 1] }, { pool_type: [''] }, { pool_type: ['  '] },
+      { pool_type: new Array(1) }, { pool_type: ['list'], market: [] },
+    ];
+    for (const showWhen of invalidValues) {
+      assert.deepEqual(normalize({ type: 'string', showWhen }), {
+        name: 'pool_type', type: 'string', required: false, description: '',
+      });
+    }
+  });
+
   test(`${shape}: normalizeParamSpecs preserves bilingual titles and enum names`, () => {
     const spec = {
       type: 'string', title: '股票池', titleEn: 'Pool type', description: '选择股票池',

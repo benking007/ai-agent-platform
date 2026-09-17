@@ -66,6 +66,7 @@
         ]
       },
       "pool_codes": {
+        "showWhen": {"pool_type": ["list"]},
         "type": "string",
         "default": "",
         "description": "自定义代码，英文逗号分隔；如 000933,300750.SZ；港股如 00700,00939.HK",
@@ -74,6 +75,7 @@
         "titleEn": "Custom codes"
       },
       "index_code": {
+        "showWhen": {"pool_type": ["index"]},
         "type": "string",
         "default": "000300.SH",
         "description": "指数代码；权重不可用时回退行业并提示",
@@ -83,6 +85,7 @@
         "titleEn": "Index code"
       },
       "industry_code": {
+        "showWhen": {"pool_type": ["industry"]},
         "type": "string",
         "default": "",
         "description": "中信一级行业代码；指数回退未指定时用 CI005001.CI",
@@ -92,6 +95,7 @@
         "titleEn": "Industry code"
       },
       "top_by": {
+        "showWhen": {"pool_type": ["auto", "top"]},
         "type": "string",
         "default": "consecutive",
         "description": "榜单排序：连红天数 / 红K天数 / 30日涨幅",
@@ -115,6 +119,7 @@
         ]
       },
       "top_limit": {
+        "showWhen": {"pool_type": ["auto", "top"]},
         "type": "integer",
         "default": 100,
         "description": "榜单条数",

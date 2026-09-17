@@ -353,6 +353,13 @@ function normalizeOneParamSpec(spec) {
       item[key] = names.filter((_, index) => spec.enum[index] !== undefined).map((label) => label.trim());
     }
   }
+  const showWhen = spec.showWhen;
+  if (record(showWhen)
+    && [Object.prototype, null].includes(Object.getPrototypeOf(showWhen))
+    && Object.values(showWhen).every((values) => Array.isArray(values) && values.length > 0
+      && [...values].every((value) => typeof value === 'string' && value.trim().length > 0))) {
+    item.showWhen = Object.fromEntries(Object.entries(showWhen).map(([dep, values]) => [dep, [...values]]));
+  }
   if (spec.default !== undefined) item.default = spec.default;
   if (spec.minimum != null) item.minimum = spec.minimum;
   if (spec.maximum != null) item.maximum = spec.maximum;
@@ -385,6 +392,7 @@ function normalizeJsonSchemaParams(schema) {
       titleEn: prop.titleEn,
       enumNames: prop.enumNames,
       enumNamesEn: prop.enumNamesEn,
+      showWhen: prop.showWhen,
       required: required.has(name),
       description,
       default: prop.default,
