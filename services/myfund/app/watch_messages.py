@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 from functools import lru_cache
 from pathlib import Path
 
 from .watch_hours import infer_market
 
+logger = logging.getLogger(__name__)
+
 
 @lru_cache(maxsize=256)
-def _read_outputs(path: Path, mtime_ns: int) -> dict:
-    metadata = json.loads(path.read_text(encoding="utf-8"))
-    return {item["path"]: item for item in metadata.get("outputs", [])}
+def _read_metadata(path: Path, mtime_ns: int, size: int) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
-def output_metadata(script_key: str) -> dict:
+def script_metadata(script_key: str) -> dict:
     from .workflow_sentinels import resolve_library_script
 
     try:
@@ -25,9 +28,82 @@ def output_metadata(script_key: str) -> dict:
             if script.name == "main.py"
             else script.with_suffix(".json")
         )
-        return _read_outputs(path, path.stat().st_mtime_ns)
+        stat = path.stat()
+        metadata = _read_metadata(path, stat.st_mtime_ns, stat.st_size)
+        return metadata if isinstance(metadata, dict) else {}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {}
+
+
+def output_metadata(script_key: str) -> dict:
+    try:
+        return {
+            item["path"]: item
+            for item in script_metadata(script_key).get("outputs", [])
+            if isinstance(item, dict) and "path" in item
+        }
+    except TypeError:
+        return {}
+
+
+def format_direct_watch_message(script_key: str, data) -> str | None:
+    """Render declared direct templates using JSON paths only, never expressions."""
+    notify = script_metadata(script_key).get("notify")
+    if not isinstance(notify, dict):
+        return None
+    template = notify.get("template")
+    modes = notify.get("modes", ["harness"])
+    if (
+        not isinstance(modes, list)
+        or "direct" not in modes
+        or not isinstance(template, str)
+        or not template
+    ):
+        return None
+
+    def reading(source, path):
+        # Accept both actions[0].name and actions.0.name.
+        normalized = re.sub(r"\[(\d+)\]", r".\1", path)
+        try:
+            for part in normalized.split("."):
+                if isinstance(source, dict):
+                    source = source[part]
+                elif isinstance(source, list) and part.isdecimal():
+                    source = source[int(part)]
+                else:
+                    raise KeyError(path)
+            return source
+        except (KeyError, IndexError):
+            logger.warning(
+                "watch direct template missing field script=%s path=%s",
+                script_key,
+                path,
+            )
+            return None
+
+    def render(text, source, *, expand_actions=False):
+        def replace(match):
+            path = match.group(1)
+            if path == "actions" and expand_actions:
+                items = reading(source, str(notify.get("listField") or "actions"))
+                action_line = notify.get("actionLine")
+                if not isinstance(items, list) or not isinstance(action_line, str):
+                    logger.warning(
+                        "watch direct template invalid actions/actionLine script=%s",
+                        script_key,
+                    )
+                    return ""
+                return "\n".join(render(action_line, item) for item in items)
+            value = reading(source, path)
+            if value is None:
+                return ""
+            if isinstance(value, (dict, list)):
+                return json.dumps(value, ensure_ascii=False)
+            return str(value)
+
+        return re.sub(r"\{([^{}]+)\}", replace, text)
+
+    return render(template, data, expand_actions=True)
 
 
 def _reading(data, path):

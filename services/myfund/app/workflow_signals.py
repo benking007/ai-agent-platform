@@ -9,7 +9,7 @@ import threading
 import time
 
 from .db import _is_mysql_conn, get_conn
-from .watch_messages import format_watch_message
+from .watch_messages import format_direct_watch_message, format_watch_message
 from .workflow_sentinels import evaluate_sentinels, signal_key, workflow_graph
 
 logger = logging.getLogger(__name__)
@@ -127,16 +127,16 @@ def _poll_task(task: dict, cancel_event=None) -> list[tuple[dict, int, dict]]:
     for node in graph["nodes"]:
         if node["type"] != "watch" or not claim_poll(task["id"], node, time.time()):
             continue
-        # Poll the source alone; trigger_run re-evaluates the complete graph.
-        single = {"params": {"workflow": {**graph, "nodes": [node], "edges": []}}}
+        # Poll and triggered runs use the same single-source activation contract.
         verdict = evaluate_sentinels(
-            single,
+            definition,
             task["id"],
             cancel_event=cancel_event,
+            eligible={node["id"]},
             task_name=task["name"],
             user_id=int(task["user_id"]) if task.get("user_id") is not None else None,
         )
-        result = verdict["results"][0]
+        result = next(r for r in verdict["results"] if r["nodeId"] == node["id"])
         if not result["ok"] or not result["hit"]:
             continue
         history_id = claim_signal(task["id"], node, result["reason"])
@@ -149,7 +149,9 @@ def _notify_watch(task: dict, node: dict, history_id: int, verdict: dict) -> dic
     from .notify import send_notification
 
     graph = workflow_graph(task["definition"])
-    body = format_watch_message(task["name"], node["data"], verdict["detail"])
+    body = format_direct_watch_message(node["data"]["scriptKey"], verdict.get("data"))
+    if body is None:
+        body = format_watch_message(task["name"], node["data"], verdict["detail"])
     logger.info("workflow watch hit task_id=%s: %s", task["id"], verdict["reason"])
     # Resolve reachable notify channels, without invoking the LLM summarizer.
     reachable, stack = set(), [node["id"]]
@@ -192,7 +194,7 @@ async def poll_watches(*, semaphore=None, user_semaphores=None) -> None:
                 try:
                     if node["data"]["action"] == "trigger_run":
                         result = await run_automation_task_async(
-                            int(task["id"]), "watch"
+                            int(task["id"]), "watch", watch_node_id=node["id"]
                         )
                     else:
                         result = await asyncio.to_thread(

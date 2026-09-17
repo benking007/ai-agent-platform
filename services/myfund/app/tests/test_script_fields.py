@@ -356,7 +356,7 @@ class FieldIntegrationTests(unittest.TestCase):
             "app.workflow_sentinels.execute_script",
             return_value={"ok": True, "data": {"last": 200}},
         ) as execute:
-            result = evaluate_sentinels(definition(), 1, watch_ids=set())
+            result = evaluate_sentinels(definition(), 1, eligible={"d"})
         execute.assert_called_once()
         self.assertEqual(set(result["scriptFields"]), {"d"})
         self.assertEqual(evaluate_sentinels({}, 1)["scriptFields"], {})

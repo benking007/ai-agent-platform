@@ -2470,6 +2470,7 @@ def _run_automation_task_unified(
     extra_prompt: str | None = None,
     user_id: int | None = None,
     cancel_event: threading.Event | None = None,
+    watch_node_id: str | None = None,
 ) -> dict:
     """统一执行入口：所有任务交给 scripts_runner 的单一管线。"""
     started = _now_local()
@@ -2509,6 +2510,7 @@ def _run_automation_task_unified(
         if cancel_event.is_set():
             raise asyncio.CancelledError("自动化执行已取消")
         runner = run_task_with_scripts
+        workflow_kwargs = {}
         from .workflow_sentinels import workflow_graph
 
         if task is not None and (
@@ -2518,6 +2520,7 @@ def _run_automation_task_unified(
             from .workflow_runner import run_workflow_task
 
             runner = run_workflow_task
+            workflow_kwargs["watch_node_id"] = watch_node_id
         result = runner(
             task_id,
             trigger,
@@ -2526,6 +2529,7 @@ def _run_automation_task_unified(
             run_id=run_id,
             started=started,
             cancel_event=cancel_event,
+            **workflow_kwargs,
         )
         if _user_cancel_requested(task_id):
             _finalize_running_task_run_safely(
@@ -2652,10 +2656,11 @@ def run_automation_task(
     extra_prompt: str | None = None,
     user_id: int | None = None,
     cancel_event: threading.Event | None = None,
+    watch_node_id: str | None = None,
 ) -> dict:
     """执行一条任务；有/无 task.json 均走统一管线。"""
     return _run_automation_task_unified(
-        task_id, trigger, extra_prompt, user_id, cancel_event
+        task_id, trigger, extra_prompt, user_id, cancel_event, watch_node_id
     )
 
 
@@ -2664,6 +2669,7 @@ async def run_automation_task_async(
     trigger: str,
     extra_prompt: str | None = None,
     user_id: int | None = None,
+    watch_node_id: str | None = None,
 ) -> dict:
     """在线程中运行自动化，并把协程取消转换为 runtime 协作取消信号。"""
     cancel_event = threading.Event()
@@ -2675,6 +2681,7 @@ async def run_automation_task_async(
             extra_prompt,
             user_id,
             cancel_event,
+            **({"watch_node_id": watch_node_id} if watch_node_id is not None else {}),
         ),
         name=f"automation-worker-{trigger}-{task_id}",
     )
@@ -2818,8 +2825,12 @@ def collect_due_tasks(now: datetime | None = None) -> list[dict]:
             from .workflow_sentinels import workflow_graph
 
             graph = workflow_graph(dict(row).get("definition"))
-            if graph and any(
-                node.get("type") == "watch" for node in graph.get("nodes", [])
+            from .workflow_runner import has_data_branch
+
+            if (
+                graph
+                and not has_data_branch(graph)
+                and any(node.get("type") == "watch" for node in graph.get("nodes", []))
             ):
                 continue
             task_id = int(row["id"])

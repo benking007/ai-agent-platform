@@ -481,7 +481,15 @@ class WatchApiTests(unittest.TestCase):
 
     def test_scheduled_workflow_records_no_hit_without_script_or_notification(self):
         d = watch_definition()
-        d["params"]["workflow"]["nodes"][0]["data"]["action"] = "trigger_run"
+        workflow = d["params"]["workflow"]
+        # 双触发规则：含数据支线的混合图在定时触发时会跳过 watch；本用例验证纯监听图
+        # 在非交易时段的定时运行仍记录 no_hit，故收敛为 watch → prompt → output。
+        workflow["nodes"] = [n for n in workflow["nodes"] if n["type"] != "data_script"]
+        workflow["edges"] = [
+            {"id": "e0", "source": "w", "target": "p"},
+            {"id": "e1", "source": "p", "target": "o"},
+        ]
+        workflow["nodes"][0]["data"]["action"] = "trigger_run"
         task = self.create(d)
         reason = "非交易时段，已跳过（A 股 09:30-11:30 / 13:00-15:00）"
         with (

@@ -1583,6 +1583,67 @@ def render_workflow_report(
     return draft, warning, usage, tool_names, llm_round_ms
 
 
+def has_data_branch(graph: dict) -> bool:
+    """Detect data sources or a root-to-prompt/output path avoiding watches."""
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    if any(
+        node["type"] in {"data_script", "data_api", "data_factor"}
+        for node in nodes.values()
+    ):
+        return True
+    children = {key: [] for key in nodes}
+    targets = set()
+    for edge in graph["edges"]:
+        children[edge["source"]].append(edge["target"])
+        targets.add(edge["target"])
+    pending = list(nodes.keys() - targets)
+    seen = set()
+    while pending:
+        key = pending.pop()
+        if key in seen or nodes[key]["type"] == "watch":
+            continue
+        seen.add(key)
+        if nodes[key]["type"] in {"prompt", "output"}:
+            return True
+        pending.extend(children[key])
+    return False
+
+
+def workflow_activation(
+    definition: dict, trigger: str, watch_node_id: str | None = None
+) -> tuple[set[str] | None, dict]:
+    from .workflow_sentinels import SENTINEL_TYPES, workflow_graph
+
+    graph = workflow_graph(definition)
+    sentinels = [n for n in graph["nodes"] if n["type"] in SENTINEL_TYPES]
+    materials = [
+        n["id"] for n in graph["nodes"] if n["type"] in {"data_api", "data_factor"}
+    ]
+    eligible = None
+    if trigger == "watch":
+        if not any(
+            n["id"] == watch_node_id and n["type"] == "watch" for n in sentinels
+        ):
+            raise ValueError("watch 触发必须指定有效的 watch_node_id")
+        eligible = {watch_node_id}
+    elif trigger in {"schedule", "manual"} and has_data_branch(graph):
+        eligible = {n["id"] for n in sentinels if n["type"] != "watch"}
+    return eligible, {
+        "trigger": trigger,
+        "watchNodeId": watch_node_id,
+        "eligible": [
+            n["id"] for n in sentinels if eligible is None or n["id"] in eligible
+        ],
+        "materialEligible": [] if trigger == "watch" else materials,
+        "skipped": [
+            n["id"]
+            for n in sentinels
+            if eligible is not None and n["id"] not in eligible
+        ]
+        + (materials if trigger == "watch" else []),
+    }
+
+
 def run_workflow_task(
     task_id: int,
     trigger: str,
@@ -1591,6 +1652,7 @@ def run_workflow_task(
     run_id: int | None = None,
     started: datetime | None = None,
     cancel_event: threading.Event | None = None,
+    watch_node_id: str | None = None,
 ) -> dict[str, Any]:
     """Load the latest definition, render, persist, notify and finalize the run."""
     from .automation_runner import (
@@ -1618,6 +1680,7 @@ def run_workflow_task(
     notify_nodes: list[dict] = []
     usage, tool_names, llm_round_ms = {}, [], []
     sentinel = {"results": [], "materials": None}
+    activation = None
     status, stage = "failed", "load"
     try:
         task = _load_task(task_id)
@@ -1661,6 +1724,10 @@ def run_workflow_task(
         objective, contract, factor_nodes, data_api_nodes, notify_nodes = (
             parse_workflow(definition)
         )
+        eligible, activation = workflow_activation(definition, trigger, watch_node_id)
+        trace.record_event({"kind": "workflow_activation", **activation})
+        if trigger == "watch":
+            factor_nodes, data_api_nodes = [], []
         root = create_run_workspace(
             uid,
             task_id,
@@ -1673,12 +1740,30 @@ def run_workflow_task(
         deadline = time.monotonic() + settings.workflow_wall_timeout_sec
         stage = "sentinel"
         sentinel = evaluate_sentinels(
-            definition, task_id, cancel_event=cancel, deadline=deadline, user_id=uid
+            definition,
+            task_id,
+            cancel_event=cancel,
+            deadline=deadline,
+            user_id=uid,
+            eligible=eligible,
+            task_name=task.get("name") or "",
         )
         for result in sentinel["results"]:
             trace.record_event({"kind": "workflow_sentinel", **result})
         if not sentinel["hit"]:
             raise NoHit()
+        if trigger == "watch":
+            event = next(r for r in sentinel["results"] if r["nodeId"] == watch_node_id)
+            sentinel["materials"] = "\n".join(
+                filter(
+                    None,
+                    [
+                        sentinel["materials"],
+                        json.dumps(event.get("detail"), ensure_ascii=False),
+                        event.get("notificationText"),
+                    ],
+                )
+            )
         backend = resolve_automation_backend()
         stage = "factor"
         factor_material = _run_sync_with_timeout(
@@ -1838,13 +1923,19 @@ def run_workflow_task(
             if status in {"completed", "partial"}
             else None,
         )
-        if sentinel["results"]:
+        if sentinel["results"] or activation is not None:
             from .db import get_conn
 
+            # Keep the public list of node results; add the run summary once.
+            stored_results = [dict(result) for result in sentinel["results"]]
+            if activation is not None:
+                if not stored_results:
+                    stored_results.append({"kind": "workflow_activation"})
+                stored_results[0]["activation"] = activation
             with get_conn() as conn:
                 conn.execute(
                     "UPDATE automation_run SET sentinel_results = ? WHERE id = ?",
-                    (json.dumps(sentinel["results"], ensure_ascii=False), run_id),
+                    (json.dumps(stored_results, ensure_ascii=False), run_id),
                 )
         if _user_cancel_requested(task_id):
             status = storage_status = "failed"

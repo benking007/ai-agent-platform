@@ -681,7 +681,7 @@ class SignalIntegrationTests(unittest.TestCase):
                     (task["id"],),
                 )
             asyncio.run(poll_watches())
-        run.assert_awaited_once_with(task["id"], "watch")
+        run.assert_awaited_once_with(task["id"], "watch", watch_node_id="w")
         self.assertEqual(list_signals(task["id"], 50, 0)["total"], 1)
 
     def test_watch_miss_is_silent_without_history(self):

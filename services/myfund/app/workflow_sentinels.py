@@ -395,7 +395,7 @@ def evaluate_sentinels(
     *,
     cancel_event=None,
     deadline=None,
-    watch_ids: set[str] | None = None,
+    eligible: set[str] | None = None,
     bypass_watch_hours: bool = False,
     task_name: str = "",
     user_id: int | None = None,
@@ -413,9 +413,18 @@ def evaluate_sentinels(
     proceed = True
     for node in ordered_nodes(graph):
         kind, key = node["type"], node["id"]
-        if kind not in SENTINEL_TYPES or (
-            kind == "watch" and watch_ids is not None and key not in watch_ids
-        ):
+        if kind not in SENTINEL_TYPES:
+            continue
+        if eligible is not None and key not in eligible:
+            results.append(
+                {
+                    "nodeId": key,
+                    "ok": True,
+                    "skipped": True,
+                    "reason": "未激活（触发源不匹配）",
+                    "durationMs": 0,
+                }
+            )
             continue
         if cancel.is_set():
             raise asyncio.CancelledError("工作流执行已取消")
@@ -484,6 +493,7 @@ def evaluate_sentinels(
             )
             if kind == "watch":
                 if ok:
+                    extra["data"] = result.get("data")
                     ok, hit, reason = compare(result.get("data"), node["data"])
                     extra["detail"] = comparison_detail(
                         result.get("data"),

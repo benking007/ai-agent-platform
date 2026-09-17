@@ -1,0 +1,115 @@
+{
+  "watchVisible": true,
+  "title": "红K持仓风控",
+  "titleEn": "Red-K position guard",
+  "description": "检查指定策略的在持仓位，按止损、清仓止盈、移动止盈、止盈一半的优先级输出风控提醒。阈值单位为百分数；仅提醒，不下单。",
+  "descriptionEn": "Check open positions for a strategy and emit alerts in priority order: stop loss, full take profit, trailing take profit, then half take profit. Thresholds are percentages; alerts only, no orders.",
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "strategy": {
+        "type": "string",
+        "minLength": 1,
+        "default": "redk-short-wave",
+        "description": "模拟盘策略名称",
+        "descriptionEn": "Paper-trading strategy name"
+      },
+      "stop_loss_pct": {
+        "type": "number",
+        "minimum": -100,
+        "maximum": 0,
+        "default": -5,
+        "description": "止损收益率阈值（%，含边界）",
+        "descriptionEn": "Stop-loss return threshold (%, inclusive)"
+      },
+      "take_profit_half_pct": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 10000,
+        "default": 10,
+        "description": "止盈一半收益率阈值（%，含边界）",
+        "descriptionEn": "Half take-profit return threshold (%, inclusive)"
+      },
+      "take_profit_all_pct": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 10000,
+        "default": 15,
+        "description": "清仓止盈收益率阈值（%，含边界）",
+        "descriptionEn": "Full take-profit return threshold (%, inclusive)"
+      },
+      "trailing_trigger_pct": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 10000,
+        "default": 8,
+        "description": "启动移动止盈的历史最高收益率（%）",
+        "descriptionEn": "Peak return required to activate trailing take profit (%)"
+      },
+      "trailing_drawdown_pct": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 10000,
+        "default": 3,
+        "description": "从历史最高收益率回撤的百分点（含边界）",
+        "descriptionEn": "Drawdown from peak return in percentage points (inclusive)"
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "path": "action_count",
+      "label": "触发风控只数",
+      "labelEn": "Action count",
+      "type": "integer",
+      "example": 1,
+      "role": "state"
+    },
+    {
+      "path": "checked_count",
+      "label": "检查持仓只数",
+      "labelEn": "Checked position count",
+      "type": "integer",
+      "example": 6,
+      "role": "state"
+    },
+    {
+      "path": "actions.0.rule",
+      "label": "首只触发规则",
+      "labelEn": "First triggered rule",
+      "type": "string",
+      "example": "止盈一半",
+      "role": "state"
+    },
+    {
+      "path": "actions.0.returnPct",
+      "label": "首只触发持仓收益率(%)",
+      "labelEn": "First triggered position return (%)",
+      "type": "number",
+      "example": 11.25,
+      "role": "threshold"
+    },
+    {
+      "path": "strategy",
+      "label": "策略名称",
+      "labelEn": "Strategy name",
+      "type": "string",
+      "example": "redk-short-wave",
+      "role": "meta"
+    },
+    {
+      "path": "as_of",
+      "label": "检查时间",
+      "labelEn": "Checked at",
+      "type": "string",
+      "example": "2026-09-17T10:00:00+08:00",
+      "role": "meta"
+    }
+  ],
+  "notify": {
+    "modes": ["direct", "harness"],
+    "template": "【红K持仓风控】策略 {strategy}，检查 {checkedCount} 只，{count} 只触发\n{actions}",
+    "actionLine": "- {name}({code}) {rule}：{returnPct}%（买入 {buy_price} → 现价 {latest_price}）{suggestion}"
+  }
+}

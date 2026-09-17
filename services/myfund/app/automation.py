@@ -73,7 +73,7 @@ cancel_v1_router = APIRouter(prefix="/api/v1/automations", tags=["automations"])
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 
 TaskType = Annotated[str, Field(min_length=1, max_length=64)]
-ScheduleType = Literal["cron", "interval", "daily"]
+ScheduleType = Literal["cron", "interval", "daily", "none"]
 TaskStatus = Literal[
     "draft",
     "pending_approval",
@@ -98,7 +98,7 @@ TASK_TYPES = {
     "F2_EST_ALERT",
     "F3_LOOKTHROUGH",
 }
-SCHEDULE_TYPES = {"cron", "interval", "daily"}
+SCHEDULE_TYPES = {"cron", "interval", "daily", "none"}
 STATUSES = {
     "draft",
     "pending_approval",
@@ -293,7 +293,7 @@ class TaskDraftSemantics(BaseModel):
     source: str | None = Field(default=None, min_length=1, max_length=64)
     template_id: str | None = Field(default=None, min_length=1, max_length=64)
     plugin: str | None = Field(default=None, min_length=1, max_length=128)
-    plan_type: Literal["repeat", "once"] | None = None
+    plan_type: Literal["repeat", "once", "manual"] | None = None
     lifecycle_schema_version: Literal[1] | None = None
     completion_policy: Literal["any_terminal", "success_only", "publishable"] | None = (
         None
@@ -338,7 +338,7 @@ class AutomationCreate(TaskDraftSemantics):
     description: str = Field(default="", max_length=2000)
     task_type: TaskType
     schedule_type: ScheduleType
-    schedule_value: str = Field(min_length=1, max_length=256)
+    schedule_value: str = Field(default="", max_length=256)
     symbols: list[str] = Field(default_factory=list, max_length=200)
     enabled: StrictBool = True
     status: TaskStatus | None = None
@@ -361,6 +361,7 @@ class AutomationCreate(TaskDraftSemantics):
         schedule_type, schedule_value, timezone = validate_schedule_fields(
             self.schedule_type, self.schedule_value, self.timezone
         )
+        validate_plan_schedule(self.plan_type, schedule_type)
         # 绕过 validate_assignment 的 fields_set 记账：默认 timezone 仍须让创建路由
         # 识别为“调用方未传”，从而继承用户资料时区。
         object.__setattr__(self, "schedule_type", schedule_type)
@@ -376,7 +377,8 @@ class AutomationPatch(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     task_type: TaskType | None = None
     schedule_type: ScheduleType | None = None
-    schedule_value: str | None = Field(default=None, min_length=1, max_length=256)
+    schedule_value: str | None = Field(default=None, max_length=256)
+    plan_type: Literal["repeat", "once", "manual"] | None = None
     symbols: list[str] | None = Field(default=None, max_length=200)
     enabled: StrictBool | None = None
     timezone: str | None = Field(default=None, max_length=64)
@@ -553,6 +555,17 @@ TASK_DRAFT_SEMANTIC_FIELDS = (
 )
 
 
+def validate_plan_schedule(plan_type: str | None, schedule_type: str) -> None:
+    if (plan_type == "manual") != (schedule_type == "none"):
+        raise ValueError("plan_type=manual 必须与 schedule_type=none 配套使用")
+
+
+def _stored_schedule_type(schedule_type: str) -> str:
+    # Existing SQLite/MySQL CHECK constraints only permit the three legacy kinds.
+    # manual lives in definition and disables scheduling; none is the API value.
+    return "interval" if schedule_type == "none" else schedule_type
+
+
 def validate_schedule_fields(
     schedule_type: str, schedule_value: str, timezone: str = _DEFAULT_TIMEZONE
 ) -> tuple[str, str, str]:
@@ -563,7 +576,9 @@ def validate_schedule_fields(
     value = str(schedule_value or "").strip()
     if kind not in SCHEDULE_TYPES:
         raise ValueError(f"不支持的 schedule_type: {kind or '空'}")
-    if kind == "daily":
+    if kind == "none":
+        value = ""
+    elif kind == "daily":
         parsed = parse_daily_hm(value)
         if parsed is None:
             raise ValueError("daily 调度必须是有效的 HH:MM（00:00-23:59）")
@@ -572,7 +587,7 @@ def validate_schedule_fields(
         interval = parse_interval(value)
         if interval is None or interval.total_seconds() <= 0:
             raise ValueError("interval 调度必须是大于 0 的间隔，如 30m、1h")
-    else:
+    elif kind == "cron":
         try:
             parse_cron(value, raise_on_error=True)
         except ValueError as exc:
@@ -733,7 +748,7 @@ def _proposal_apply_fields(prop: dict) -> dict:
         or not task_type
         or len(task_type) > 64
         or schedule_type not in SCHEDULE_TYPES
-        or not schedule_value
+        or (not schedule_value and schedule_type != "none")
     ):
         raise HTTPException(status_code=422, detail="提案字段不合法")
     raw_symbols = prop.get("symbols")
@@ -750,6 +765,7 @@ def _proposal_apply_fields(prop: dict) -> dict:
             schedule_type, schedule_value, timezone
         )
         semantics = normalize_task_semantics(prop)
+        validate_plan_schedule(semantics.get("plan_type"), schedule_type)
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"提案字段不合法: {exc}") from exc
     semantics.setdefault("source", "proposal")
@@ -858,6 +874,8 @@ def _run_row_to_api(row) -> dict:
 
 def _row_to_dict(row) -> dict:
     """sqlite Row → API dict（symbols/proposal 反序列化、enabled 转 bool）。"""
+    from .scheduler import _plan_type
+
     keys = row.keys() if hasattr(row, "keys") else []
     task = hydrate_task_definition(row)
     definition = task.get("definition")
@@ -872,7 +890,9 @@ def _row_to_dict(row) -> dict:
         "name": row["name"],
         "description": row["description"],
         "task_type": row["task_type"],
-        "schedule_type": row["schedule_type"],
+        "schedule_type": "none"
+        if definition.get("plan_type") == "manual"
+        else row["schedule_type"],
         "schedule_value": row["schedule_value"],
         "symbols": stored_symbols,
         "enabled": bool(row["enabled"]),
@@ -907,7 +927,7 @@ def _row_to_dict(row) -> dict:
         "plugin": (
             (row["plugin"] if "plugin" in keys else None) or definition.get("plugin")
         ),
-        "plan_type": definition.get("plan_type") or "repeat",
+        "plan_type": _plan_type(row),
         "lifecycle_schema_version": definition.get("lifecycle_schema_version")
         or AUTOMATION_LIFECYCLE_SCHEMA_VERSION,
         "completion_policy": definition.get("completion_policy") or "any_terminal",
@@ -1230,6 +1250,7 @@ def insert_automation(
         {key: value for key, value in semantic_overrides.items() if value is not None}
     )
     semantics = normalize_task_semantics(semantic_values)
+    validate_plan_schedule(semantics.get("plan_type"), schedule_type)
     semantics.setdefault(
         "source", "template" if semantics.get("template_id") else "custom"
     )
@@ -1265,7 +1286,7 @@ def insert_automation(
                 name.strip(),
                 (description or "").strip(),
                 task_type,
-                schedule_type,
+                _stored_schedule_type(schedule_type),
                 schedule_value,
                 json.dumps(symbols or [], ensure_ascii=False),
                 1 if enabled else 0,
@@ -1829,7 +1850,7 @@ def decide_run_proposal(
                     fields["name"],
                     fields["description"],
                     fields["task_type"],
-                    fields["schedule_type"],
+                    _stored_schedule_type(fields["schedule_type"]),
                     fields["schedule_value"],
                     json.dumps(fields["symbols"], ensure_ascii=False),
                     fields["timezone"],
@@ -2551,6 +2572,26 @@ def patch_automation(
         current = _row_to_dict(row)
         updated_definition = current["definition"]
         definition_fields: set[str] = set()
+        if "plan_type" in updates:
+            updated_definition = {
+                **updated_definition,
+                "plan_type": updates.pop("plan_type") or "repeat",
+            }
+            definition_fields.add("plan_type")
+        if (
+            definition_fields
+            or {"schedule_type", "schedule_value", "timezone"} & updates.keys()
+        ):
+            try:
+                kind, value, timezone = validate_schedule_fields(
+                    updates.get("schedule_type", current["schedule_type"]),
+                    updates.get("schedule_value", current["schedule_value"]),
+                    updates.get("timezone", current["timezone"]),
+                )
+                validate_plan_schedule(updated_definition.get("plan_type"), kind)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            updates.update(schedule_type=kind, schedule_value=value, timezone=timezone)
         if "params" in updates:
             semantics = normalize_task_semantics(
                 {"params": updates.pop("params") or {}}
@@ -2582,7 +2623,9 @@ def patch_automation(
         set_sql, values = [], []
         for key, val in updates.items():
             set_sql.append(f"{key} = ?")
-            if key in ("symbols", "proposal", "clarification", "definition"):
+            if key == "schedule_type":
+                val = _stored_schedule_type(val)
+            elif key in ("symbols", "proposal", "clarification", "definition"):
                 val = json.dumps(val, ensure_ascii=False)
             elif key == "enabled":
                 val = 1 if val else 0

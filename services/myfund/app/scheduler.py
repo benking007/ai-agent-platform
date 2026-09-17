@@ -281,7 +281,8 @@ def _definition_value(task_row: Any, key: str) -> Any:
 
 
 def _plan_type(task_row: Any) -> str:
-    return str(_definition_value(task_row, "plan_type") or "").strip().lower()
+    value = str(_definition_value(task_row, "plan_type") or "").strip().lower()
+    return value if value in {"repeat", "once", "manual"} else "repeat"
 
 
 ONCE_COMPLETION_STATUSES: dict[str, frozenset[str]] = {
@@ -409,6 +410,8 @@ def next_run_for(
     cron: 数字五段式，支持每段的通配、列表、范围与步长；DOM+DOW 为 AND
     """
     row = _as_mapping(task_row)
+    if _plan_type(row) == "manual" or row.get("schedule_type") == "none":
+        return None
     task_timezone = _resolve_timezone(row.get("timezone"))
     # Naive ``now`` is accepted only for the old in-process call contract and
     # means the former server timezone, including its peer inputs and return
