@@ -103,6 +103,7 @@ test('data_script / gate / watch normalize to frozen fields and safe defaults', 
     op: '',
     value: '',
     cooldownSec: DEFAULT_WATCH_COOLDOWN_SEC,
+    dailyLimit: 0,
     action: DEFAULT_WATCH_ACTION,
     offHours: DEFAULT_WATCH_OFF_HOURS,
   });
@@ -115,6 +116,18 @@ test('data_script / gate / watch normalize to frozen fields and safe defaults', 
     cooldownSec: 90,
     action: 'notify_only',
   }).intervalSec, 45);
+});
+
+test('watch dailyLimit defaults to unlimited and normalizes integers within 0–100', () => {
+  for (const [raw, expected] of [
+    [undefined, 0], [null, 0], ['', 0], ['  ', 0], [0, 0], ['0', 0],
+    [1, 1], ['12', 12], [12.8, 12], ['12.8', 12], [100, 100],
+    [101, 100], [-1, 0], ['invalid', 0], [NaN, 0], [Infinity, 0],
+  ]) {
+    const parsed = normalizeWatchData({ dailyLimit: raw });
+    assert.equal(parsed.dailyLimit, expected, String(raw));
+    assert.equal(normalizeWatchData(parsed).dailyLimit, expected);
+  }
 });
 
 test('watch offHours defaults false, accepts true, missing legacy falls back, and save passes through', () => {
@@ -148,6 +161,19 @@ test('gate expression and watch card summary stay readable', () => {
   assert.equal(hasGateValue({ op: 'truthy' }), true);
   assert.equal(hasGateValue({ op: 'gt', value: '' }), false);
   assert.equal(hasGateValue({ op: 'eq', value: 0 }), true);
+});
+
+test('watch summary shows daily caps in both languages and omits unlimited caps', () => {
+  const data = { scriptKey: 'gold_spot', scriptLabel: '现货金', scriptLabelEn: 'Spot gold', intervalSec: 120, cooldownSec: 600 };
+  for (const lang of ['zh', 'en']) {
+    const t = (key) => translate(key, {}, lang);
+    const base = `${lang === 'en' ? 'Spot gold' : '现货金'} · 120s / 600s`;
+    for (const dailyLimit of [undefined, '', 0]) {
+      assert.equal(formatWatchSummary({ ...data, dailyLimit }, t, lang), base);
+    }
+    assert.equal(formatWatchSummary({ ...data, dailyLimit: 5 }, t, lang),
+      `${base}${lang === 'en' ? ' · daily 5' : ' · 日限 5 次'}`);
+  }
 });
 
 test('script library and signals tolerate missing / alternate payloads', () => {
@@ -362,6 +388,7 @@ test('scheduler i18n keys stay paired in zh/en', () => {
     'workflowNode.securityRemove', 'workflowNode.marketAuto', 'workflowNode.marketManual',
     'workflowNode.paramsAdvancedHidden', 'workflowNode.actionTriggerRun',
     'workflowNode.fieldOffHours', 'workflowNode.offHoursHint',
+    'workflowNode.watchDailyLimit', 'workflowNode.watchDailyLimitHint',
     'workflowNode.marketUseAuto', 'workflowNode.marketAutoHint',
     'workflowRun.missingScript', 'workflowRun.invalidWatchInterval', 'workflowRun.noHit',
     'automations.noHitRuns', 'automations.signalsTitle', 'automations.watchTest',

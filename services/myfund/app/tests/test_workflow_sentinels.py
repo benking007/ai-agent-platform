@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -20,6 +21,7 @@ from app.automation import router
 from app.automation_runner import collect_due_tasks, run_automation_task
 from app.db import get_conn, init_db
 from app.tasksdk import FinDataClient, factor_catalog, factor_readings, screen_execute
+from app.watch_hours import SHANGHAI
 from app.workflow_runner import parse_workflow
 from app.workflow_sentinels import (
     coerce_number_like,
@@ -119,6 +121,19 @@ class SentinelTests(unittest.TestCase):
                     "data"
                 ].update(data)
                 with self.assertRaises(ValueError):
+                    parse_workflow(d)
+
+    def test_daily_limit_validation(self):
+        for value in (0, 1, 100):
+            with self.subTest(value=value):
+                d = definition()
+                d["params"]["workflow"]["nodes"][0]["data"]["dailyLimit"] = value
+                parse_workflow(d)
+        for value in (101, -1, "x", "1", 1.0, True, False, None, 10**400):
+            with self.subTest(value=value):
+                d = definition()
+                d["params"]["workflow"]["nodes"][0]["data"]["dailyLimit"] = value
+                with self.assertRaisesRegex(ValueError, "dailyLimit"):
                     parse_workflow(d)
 
     def test_cycle_and_bad_edges(self):
@@ -536,6 +551,115 @@ class SignalIntegrationTests(unittest.TestCase):
         self.assertEqual(response.json()["total"], 2)
         self.assertEqual(response.json()["signals"][0]["reason"], "hit")
         self.assertEqual(response.json()["states"][0]["fire_count"], 2)
+
+    def test_daily_limit_blocks_without_history_or_state_update(self):
+        task = self.create()
+        node = graph()["nodes"][0]
+        node["data"].update(dailyLimit=2, cooldownSec=0)
+        now = datetime(2026, 9, 17, 12, tzinfo=SHANGHAI).timestamp()
+        for i in range(2):
+            self.assertIsNotNone(claim_signal(task["id"], node, "hit", now + i))
+        before = list_signals(task["id"], 50, 0)
+        with self.assertLogs("app.workflow_signals", level="INFO") as logs:
+            self.assertIsNone(claim_signal(task["id"], node, "limited", now + 2))
+        self.assertEqual(list_signals(task["id"], 50, 0), before)
+        self.assertEqual(before["total"], 2)
+        self.assertIn(f"task_id={task['id']} node_id=w daily_count=2", logs.output[0])
+
+    def test_daily_limit_resets_at_shanghai_midnight(self):
+        task = self.create()
+        node = graph()["nodes"][0]
+        node["data"].update(dailyLimit=1, cooldownSec=0)
+        midnight = datetime(2026, 9, 18, tzinfo=SHANGHAI).timestamp()
+        self.assertIsNotNone(claim_signal(task["id"], node, "today", midnight - 2))
+        self.assertIsNone(claim_signal(task["id"], node, "limited", midnight - 1))
+        self.assertIsNotNone(claim_signal(task["id"], node, "tomorrow", midnight))
+        self.assertIsNone(claim_signal(task["id"], node, "limited again", midnight + 1))
+        self.assertEqual(list_signals(task["id"], 50, 0)["total"], 2)
+
+    def test_daily_limit_counts_across_conditions_but_isolates_tasks_and_nodes(self):
+        task, other_task = self.create(), self.create()
+        node = graph()["nodes"][0]
+        node["data"].update(dailyLimit=1, cooldownSec=0)
+        now = datetime(2026, 9, 17, 12, tzinfo=SHANGHAI).timestamp()
+        self.assertIsNotNone(claim_signal(task["id"], node, "hit", now))
+        node["data"]["value"] = 200
+        self.assertIsNone(claim_signal(task["id"], node, "edited condition", now + 1))
+        self.assertIsNotNone(
+            claim_signal(other_task["id"], node, "other task", now + 1)
+        )
+        node["id"] = "another-watch"
+        self.assertIsNotNone(claim_signal(task["id"], node, "other watch", now + 1))
+        self.assertEqual(list_signals(task["id"], 50, 0)["total"], 2)
+
+    def test_missing_or_zero_daily_limit_is_unlimited_and_preserves_cooldown(self):
+        for limit in (None, 0):
+            with self.subTest(limit=limit):
+                task = self.create()
+                node = graph()["nodes"][0]
+                node["data"]["cooldownSec"] = 60
+                if limit is not None:
+                    node["data"]["dailyLimit"] = limit
+                now = datetime(2026, 9, 17, 12, tzinfo=SHANGHAI).timestamp()
+                for i in range(101):
+                    self.assertIsNotNone(
+                        claim_signal(task["id"], node, "hit", now + i * 60)
+                    )
+                self.assertIsNone(
+                    claim_signal(task["id"], node, "cooldown", now + 6001)
+                )
+                self.assertEqual(list_signals(task["id"], 1, 0)["total"], 101)
+
+    def test_daily_limit_api_validation(self):
+        task = self.create()
+        for value in (0, 100, 101, -1, "x", True, 1.0, None):
+            with self.subTest(value=value):
+                d = definition()
+                d["params"]["workflow"]["nodes"][0]["data"]["dailyLimit"] = value
+                response = self.client.patch(f"/api/automations/{task['id']}", json=d)
+                self.assertEqual(
+                    response.status_code,
+                    200 if type(value) is int and 0 <= value <= 100 else 422,
+                    response.text,
+                )
+
+    def test_daily_limit_concurrent_claims(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        task = self.create()
+        node = graph()["nodes"][0]
+        node["data"].update(dailyLimit=2, cooldownSec=0)
+        now = datetime(2026, 9, 17, 12, tzinfo=SHANGHAI).timestamp()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(
+                pool.map(lambda _: claim_signal(task["id"], node, "hit", now), range(4))
+            )
+        self.assertEqual(sum(x is not None for x in results), 2)
+        self.assertEqual(list_signals(task["id"], 50, 0)["total"], 2)
+
+    def test_daily_limit_poll_is_silent(self):
+        task = self.create()
+        d = definition()
+        node = d["params"]["workflow"]["nodes"][0]
+        node["data"].update(dailyLimit=1, cooldownSec=0, action="notify_only")
+        response = self.client.patch(f"/api/automations/{task['id']}", json=d)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIsNotNone(claim_signal(task["id"], node, "already fired"))
+        with (
+            patch(
+                "app.workflow_sentinels.execute_script",
+                return_value={"ok": True, "data": {"last": 200}},
+            ),
+            patch("app.notify.send_notification") as notify,
+            patch(
+                "app.automation_runner.run_automation_task_async",
+                new_callable=AsyncMock,
+            ) as run,
+        ):
+            asyncio.run(poll_watches())
+        notify.assert_not_called()
+        run.assert_not_called()
+        self.assertEqual(list_signals(task["id"], 50, 0)["total"], 1)
 
     def test_script_params_user_id_is_forced_to_task_owner(self):
         """节点 params 里手填的 user_id 不能越权：服务端一律覆盖为任务归属人。"""

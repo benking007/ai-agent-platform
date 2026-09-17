@@ -11,7 +11,7 @@ import {
 } from '../lib/workflowGraph.js';
 import {
   DEFAULT_WATCH_ACTION, DEFAULT_WATCH_COOLDOWN_SEC, DEFAULT_WATCH_INTERVAL_SEC, DEFAULT_WATCH_OFF_HOURS, GATE_ON_MISS,
-  MIN_WATCH_INTERVAL_SEC, WATCH_ACTIONS, fetchScriptLibrary, gateOpLabelKey,
+  MIN_WATCH_INTERVAL_SEC, WATCH_ACTIONS, fetchScriptLibrary, gateOpLabelKey, intOrDefault,
   scriptParamSpecs, collectGateFieldOptions, fieldTypeOf, resolveGateOps, listGateFieldPickerOptions,
   scriptLibraryGroup, sortScriptLibraryOptions, filterWatchScripts, preferEnglishUi, gateFieldPickerDisplay,
   formatGateFieldOptionLabel, isBaseField, isStateField, findGateField,
@@ -788,6 +788,16 @@ export default function WorkflowNodeInspector({
             }} />
         </label>
         <p className="workflow-designer-hint">{t('workflowNode.cooldownHint')}</p>
+        <label className="workflow-designer-field"><span>{t('workflowNode.watchDailyLimit')}</span>
+          <input type="number" min="0" max="100" step="1" aria-label={t('workflowNode.watchDailyLimit')}
+            aria-describedby={`${id}-daily-limit-hint`}
+            value={node.data.dailyLimit || ''}
+            onChange={(event) => {
+              const value = event.target.value;
+              patch('dailyLimit', value === '' ? undefined : Math.min(100, Math.max(0, intOrDefault(value, 0))));
+            }} />
+        </label>
+        <p id={`${id}-daily-limit-hint`} className="workflow-designer-hint">{t('workflowNode.watchDailyLimitHint')}</p>
         <label className="workflow-designer-field workflow-designer-check">
           <span className="workflow-designer-check-row">
             <input type="checkbox" aria-label={t('workflowNode.fieldOffHours')}

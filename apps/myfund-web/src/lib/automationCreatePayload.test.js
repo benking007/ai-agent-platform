@@ -133,6 +133,18 @@ function workflowGraph() {
 }
 
 describe('automationCreatePayload helpers', () => {
+  it('omits dailyLimit from new watch node defaults and preserves configured caps in the payload', () => {
+    const watch = createWorkflowNode('watch');
+    assert.equal(Object.hasOwn(watch.data, 'dailyLimit'), false);
+    for (const dailyLimit of [0, 7, 100]) {
+      watch.data.dailyLimit = dailyLimit;
+      const payload = buildWorkflowModePayload(promptState({ graph: {
+        version: 1, mode: 'workflow', nodes: [watch], edges: [],
+      } }));
+      assert.equal(payload.params.workflow.nodes[0].data.dailyLimit, dailyLimit);
+    }
+  });
+
   it('parses symbols from text and arrays', () => {
     assert.deepEqual(parseSymbols('600519, 000001'), ['600519', '000001']);
     assert.deepEqual(parseSymbols(['  AAPL ', '', 'TSLA']), ['AAPL', 'TSLA']);

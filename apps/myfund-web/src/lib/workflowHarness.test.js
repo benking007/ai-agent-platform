@@ -1233,6 +1233,33 @@ test('hidden extra params show a readonly hint and survive save', () => {
   assert.equal(updated.data.params.leftover, 9);
 });
 
+for (const language of ['zh', 'en']) {
+  test(`${language}: watch daily cap supports numeric edits, clearing, bounds, and save/reload`, () => {
+    let node = workflow.createNode('watch');
+    const render = component('WorkflowNodeInspector', language);
+    const label = translate('workflowNode.watchDailyLimit', {}, language);
+    const field = (tree) => find(tree, (element) => element.props['aria-label'] === label);
+    const props = () => ({ node, onChange: (next) => { node = next; } });
+    let tree = render(props());
+    assert.equal(field(tree).props.type, 'number');
+    assert.equal(field(tree).props.min, '0');
+    assert.equal(field(tree).props.max, '100');
+    assert.equal(field(tree).props.step, '1');
+    assert.equal(field(tree).props.value, '');
+    const hint = find(tree, (element) => element.props.id === field(tree).props['aria-describedby']);
+    assert.equal(hint.props.children, translate('workflowNode.watchDailyLimitHint', {}, language));
+    for (const [input, expected] of [['7', 7], ['100', 100], ['101', 100], ['3.8', 3], ['-1', 0], ['0', 0], ['5', 5], ['', undefined]]) {
+      field(tree).props.onChange({ target: { value: input } });
+      assert.equal(node.data.dailyLimit, expected);
+      node = workflow.deserializeGraph(workflow.serializeGraph({ nodes: [node] })).nodes[0];
+      assert.equal(node.data.dailyLimit, expected ?? 0);
+      tree = render(props());
+      assert.equal(field(tree).props.value, expected || '');
+    }
+    assert.equal(field(render({ node: workflow.createNode('gate') })), undefined);
+  });
+}
+
 test('watch inspector offHours checkbox defaults unchecked, checks true, missing legacy is false, and save passes through', () => {
   let node = workflow.createNode('watch');
   let updated;

@@ -72,6 +72,7 @@ def validate_node(node: dict) -> None:
             "value",
             "compareField",
             "cooldownSec",
+            "dailyLimit",
             "offHours",
             "action",
             "scriptLabel",
@@ -122,9 +123,19 @@ def validate_node(node: dict) -> None:
         ("timeoutSec", 1, 60),
         ("intervalSec", 60, None),
         ("cooldownSec", 0, 1800),
+        ("dailyLimit", 0, None),
     ]:
         if key not in allowed:
             continue
+        if key == "dailyLimit":
+            if key not in data:
+                continue
+            if (
+                isinstance(data[key], bool)
+                or not isinstance(data[key], int)
+                or not 0 <= data[key] <= 100
+            ):
+                raise ValueError("watch dailyLimit 必须是 0–100 的整数")
         val = data.get(key, default)
         if (
             isinstance(val, bool)

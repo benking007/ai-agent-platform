@@ -49,6 +49,14 @@ test('deserializeGraph still restores data_script and gate with their ports', ()
   assert.equal(canConnect({ nodes: [node('a', 'watch'), node('b', 'prompt')] }, 'a', 'b'), true);
 });
 
+test('watch dailyLimit survives graph parsing and serialization, including legacy and cleared caps', () => {
+  for (const [dailyLimit, expected] of [[undefined, 0], ['', 0], [0, 0], ['7', 7], [100, 100], [101, 100]]) {
+    const graph = deserializeGraph({ nodes: [node('w', 'watch', { dailyLimit })], edges: [] });
+    assert.equal(graph.nodes[0].data.dailyLimit, expected);
+    assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
+  }
+});
+
 test('all five factories have independent safe defaults and unique identities', () => {
   const nodes = NODE_TYPES.map((type) => createNode(type, { x: 10, y: 20 }));
   assert.equal(new Set(nodes.map((n) => n.id)).size, NODE_TYPES.length);

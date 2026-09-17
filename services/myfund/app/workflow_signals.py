@@ -7,8 +7,10 @@ import json
 import logging
 import threading
 import time
+from datetime import datetime
 
 from .db import _is_mysql_conn, get_conn
+from .watch_hours import SHANGHAI
 from .watch_messages import format_direct_watch_message, format_watch_message
 from .workflow_sentinels import evaluate_sentinels, signal_key, workflow_graph
 
@@ -56,22 +58,49 @@ def claim_signal(
     """Atomic conditional update: only the winner writes history and may act."""
     now = time.time() if now is None else now
     key = signal_key(node)
+    daily_limit = node["data"].get("dailyLimit")
+    sql = (
+        "UPDATE signal_state SET last_fired_at = ?, last_reason = ?, fire_count = fire_count + 1 "
+        "WHERE task_id = ? AND node_id = ? AND signal_key = ? "
+        "AND (last_fired_at IS NULL OR last_fired_at <= ?)"
+    )
+    params = (
+        now,
+        reason,
+        task_id,
+        node["id"],
+        key,
+        now - node["data"].get("cooldownSec", 1800),
+    )
+    if daily_limit:
+        day_start = (
+            datetime.fromtimestamp(now, SHANGHAI)
+            .replace(hour=0, minute=0, second=0, microsecond=0)
+            .timestamp()
+        )
+        # A condition edit changes signal_key, but shares this watch's daily quota.
+        daily_count_sql = (
+            "SELECT COUNT(*) AS n FROM signal_history "
+            "WHERE task_id = ? AND node_id = ? AND fired_at >= ?"
+        )
+        daily_params = (task_id, node["id"], day_start)
+        sql += f" AND ({daily_count_sql}) < ?"
+        params += (*daily_params, daily_limit)
     with get_conn() as conn:
         _ensure_state(conn, task_id, node["id"], key)
-        cur = conn.execute(
-            "UPDATE signal_state SET last_fired_at = ?, last_reason = ?, fire_count = fire_count + 1 "
-            "WHERE task_id = ? AND node_id = ? AND signal_key = ? "
-            "AND (last_fired_at IS NULL OR last_fired_at <= ?)",
-            (
-                now,
-                reason,
-                task_id,
-                node["id"],
-                key,
-                now - node["data"].get("cooldownSec", 1800),
-            ),
-        )
+        cur = conn.execute(sql, params)
         if cur.rowcount != 1:
+            if daily_limit:
+                daily_count = conn.execute(daily_count_sql, daily_params).fetchone()[
+                    "n"
+                ]
+                if daily_count >= daily_limit:
+                    logger.info(
+                        "workflow watch daily limit reached task_id=%s node_id=%s daily_count=%s",
+                        task_id,
+                        node["id"],
+                        daily_count,
+                    )
             return None
         cur = conn.execute(
             "INSERT INTO signal_history (task_id, node_id, signal_key, fired_at, reason, action) VALUES (?, ?, ?, ?, ?, ?)",

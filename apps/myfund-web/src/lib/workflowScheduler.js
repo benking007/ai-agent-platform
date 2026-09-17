@@ -157,6 +157,7 @@ export function normalizeWatchData(input) {
     ...(compareField ? { compareField } : {}),
     ...(value === undefined ? {} : { value }),
     cooldownSec: intOrDefault(d.cooldownSec ?? d.cooldown_sec, DEFAULT_WATCH_COOLDOWN_SEC),
+    dailyLimit: Math.min(100, Math.max(0, intOrDefault(d.dailyLimit, 0))),
     action: watchActionOf(d.action),
     offHours: watchOffHoursOf(d.offHours ?? d.off_hours),
   };
@@ -280,7 +281,10 @@ export function formatGateExpression(data, t) {
 export function formatWatchSummary(data, t, lang = 'zh') {
   const d = normalizeWatchData(data);
   const name = scriptLabelOf(d, lang) || (typeof t === 'function' ? t('autoEditor.nodeSummaryEmpty') : '');
-  return `${name} · ${d.intervalSec}s / ${d.cooldownSec}s`;
+  const dailyLimit = d.dailyLimit > 0
+    ? (lang === 'en' ? ` · daily ${d.dailyLimit}` : ` · 日限 ${d.dailyLimit} 次`)
+    : '';
+  return `${name} · ${d.intervalSec}s / ${d.cooldownSec}s${dailyLimit}`;
 }
 
 export function scriptParamType(raw) {
