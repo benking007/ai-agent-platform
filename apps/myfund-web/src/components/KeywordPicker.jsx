@@ -11,7 +11,7 @@ function BilingualName({ zh, en, fallback, language, strong = true }) {
 
 /** Controlled selection; query text never becomes a catalog key. */
 export default function KeywordPicker({
-  items, value, onChange, label, secondary, groupOf, groupLabel, optionClassName,
+  items, value, onChange, label, secondary, groupOf, groupLabel, optionClassName, footer, limit = 20,
 }) {
   const { t, language } = useTranslation();
   const id = useId();
@@ -19,7 +19,7 @@ export default function KeywordPicker({
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
-  const results = searchKeywords(items, query);
+  const results = searchKeywords(items, query, limit);
   const select = (item) => {
     onChange?.({ key: item.key, label: item.labelZh, labelEn: item.labelEn });
     setQuery(''); setOpen(false); setActive(0);
@@ -83,6 +83,7 @@ export default function KeywordPicker({
         })}
       </ul>
       {!results.length && <p role="status">{t('autoEditor.searchEmpty')}</p>}
+      {footer}
     </div>}
   </div>;
 }

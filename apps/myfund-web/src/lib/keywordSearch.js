@@ -6,8 +6,9 @@ export function matchesKeyword(item, query = '') {
   return terms.every((term) => fields.some((field) => field.includes(term)));
 }
 
-export function searchKeywords(items, query = '') {
-  return (Array.isArray(items) ? items : []).filter((item) => matchesKeyword(item, query)).slice(0, 20);
+export function searchKeywords(items, query = '', limit = 20) {
+  const list = (Array.isArray(items) ? items : []).filter((item) => matchesKeyword(item, query));
+  return list.slice(0, limit);
 }
 
 export function factorWindows(item) {

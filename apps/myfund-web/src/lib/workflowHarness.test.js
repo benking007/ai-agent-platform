@@ -867,7 +867,7 @@ test('gate field picker option text includes bilingual names and path', () => {
   }
 });
 
-test('script picker marks metadataMissing without dropping the option', () => {
+test('script picker keeps metadataMissing options without showing the system-gap mark', () => {
   const scripts = [{
     key: 'legacy', labelZh: '旧脚本', labelEn: 'Legacy',
     params: [], outputs: [], metadataMissing: true, note: 'gold',
@@ -876,7 +876,9 @@ test('script picker marks metadataMissing without dropping the option', () => {
     node: { ...workflow.createNode('data_script'), data: { ...workflow.createNode('data_script').data } },
     scripts,
   });
-  assert.match(byType(tree, 'KeywordPicker').props.secondary(scripts[0]), /未提供参数\/字段说明/);
+  const picker = byType(tree, 'KeywordPicker');
+  assert.ok(picker.props.items.some((item) => item.key === 'legacy'));
+  assert.doesNotMatch(picker.props.secondary(scripts[0]) || '', /未提供参数\/字段说明/);
 });
 
 test('watch inspector stays empty without a selected node', () => {
@@ -938,7 +940,7 @@ test('watch script picker filters watchVisible and keeps current off-list value'
   );
 });
 
-test('script picker groups available before other and keeps marked internal options', () => {
+test('script picker hides internal scripts until the debug toggle is opened', () => {
   const scripts = [
     {
       key: 'compute_event', labelZh: '事件计算', labelEn: 'compute_event',
@@ -954,22 +956,33 @@ test('script picker groups available before other and keeps marked internal opti
       metadataMissing: false, note: 'gold',
     },
   ];
-  const tree = component('WorkflowNodeInspector')({
-    node: workflow.createNode('watch'),
-    scripts,
-  });
-  const picker = byType(tree, 'KeywordPicker');
-  assert.deepEqual(picker.props.items.map((item) => item.key), ['gold_spot', 'plain', 'compute_event']);
-  const internal = picker.props.items.find((item) => item.key === 'compute_event');
-  assert.ok(internal);
-  assert.equal(internal.internal, true);
+  const render = component('WorkflowNodeInspector');
+  const props = { node: workflow.createNode('watch'), scripts };
+  let tree = render(props);
+  let picker = byType(tree, 'KeywordPicker');
+  assert.deepEqual(picker.props.items.map((item) => item.key), ['gold_spot', 'plain']);
+  assert.equal(picker.props.items.some((item) => item.internal), false);
+  const internal = scripts[0];
   assert.equal(picker.props.groupOf(internal), 'internal');
   assert.equal(picker.props.groupLabel('available'), translate('workflowNode.scriptGroupAvailable'));
   assert.equal(picker.props.groupLabel('other'), translate('workflowNode.scriptGroupOther'));
   assert.equal(picker.props.groupLabel('internal'), translate('workflowNode.scriptGroupInternal'));
   assert.equal(picker.props.optionClassName(internal), 'is-internal');
   assert.match(picker.props.secondary(internal), /内部脚本·不建议用于画布/);
-  assert.match(picker.props.secondary(scripts[1]), /未提供参数\/字段说明/);
+  assert.doesNotMatch(picker.props.secondary(internal), /未提供参数\/字段说明/);
+  assert.doesNotMatch(picker.props.secondary(scripts[1]), /未提供参数\/字段说明/);
+  const toggle = picker.props.footer;
+  assert.ok(toggle);
+  assert.equal(toggle.props.children, translate('workflowNode.showInternalScripts'));
+  assert.equal(toggle.props['aria-pressed'], false);
+  toggle.props.onClick();
+  tree = render(props);
+  picker = byType(tree, 'KeywordPicker');
+  assert.deepEqual(picker.props.items.map((item) => item.key), ['gold_spot', 'plain', 'compute_event']);
+  const shown = picker.props.items.find((item) => item.key === 'compute_event');
+  assert.ok(shown);
+  assert.equal(shown.internal, true);
+  assert.equal(picker.props.footer.props['aria-pressed'], true);
 });
 
 test('selecting an internal script shows the task-package hint and empty-field reason', () => {
@@ -1034,6 +1047,7 @@ test('keyword picker renders group headers and internal warning class', () => {
   assert.ok(internalOpt);
   assert.equal(internalOpt.props.role, 'option');
   assert.match(html(tree), /内部脚本·不建议用于画布/);
+  assert.doesNotMatch(html(tree), /未提供参数\/字段说明/);
 });
 
 test('inspector merges this-run scriptFields into the field picker', () => {

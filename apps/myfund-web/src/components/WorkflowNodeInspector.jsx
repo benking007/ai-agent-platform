@@ -466,6 +466,7 @@ export default function WorkflowNodeInspector({
     unavailable: Boolean(scriptsUnavailable),
   }));
   const [preferCompare, setPreferCompare] = useState(false);
+  const [showInternalScripts, setShowInternalScripts] = useState(false);
   useEffect(() => {
     if (Array.isArray(scripts)) {
       setLibrary({ scripts, unavailable: Boolean(scriptsUnavailable) });
@@ -481,13 +482,17 @@ export default function WorkflowNodeInspector({
   const api = DATA_INTERFACES.find((item) => item.key === data.apiKey);
   const factor = DATA_FACTORS.find((item) => item.key === data.factorKey);
   const script = library.scripts.find((item) => item.key === data.scriptKey);
-  const scriptOptions = sortScriptLibraryOptions(
+  const scriptCatalog = sortScriptLibraryOptions(
     node?.type === 'watch'
       ? filterWatchScripts(library.scripts, data.scriptKey)
       : library.scripts,
   );
   const watchScriptClosed = node?.type === 'watch'
-    && scriptOptions.some((item) => item.key === data.scriptKey && item.watchClosed);
+    && scriptCatalog.some((item) => item.key === data.scriptKey && item.watchClosed);
+  const hasInternalScripts = scriptCatalog.some((item) => item.internal);
+  const scriptOptions = showInternalScripts
+    ? scriptCatalog
+    : scriptCatalog.filter((item) => !item.internal);
   const scriptGroupLabel = (group) => t(
     group === 'available' ? 'workflowNode.scriptGroupAvailable'
       : group === 'internal' ? 'workflowNode.scriptGroupInternal'
@@ -498,7 +503,6 @@ export default function WorkflowNodeInspector({
     const marks = [];
     if (item.internal) marks.push(t('workflowNode.scriptInternalMark'));
     if (item.watchClosed) marks.push(t('workflowNode.scriptWatchClosed'));
-    if (item.metadataMissing) marks.push(t('workflowNode.scriptMetadataMissing'));
     return [note, ...marks].filter(Boolean).join(' · ');
   };
   const windows = factorWindows(factor);
@@ -734,7 +738,16 @@ export default function WorkflowNodeInspector({
           groupOf={scriptLibraryGroup}
           groupLabel={scriptGroupLabel}
           optionClassName={(item) => item.internal ? 'is-internal' : undefined}
-          secondary={scriptSecondary} />
+          secondary={scriptSecondary}
+          limit={Math.max(scriptOptions.length, 20)}
+          footer={hasInternalScripts ? (
+            <button type="button" className="keyword-picker-internal-toggle"
+              aria-pressed={showInternalScripts}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setShowInternalScripts((open) => !open)}>
+              {t('workflowNode.showInternalScripts')}
+            </button>
+          ) : null} />
         {watchScriptClosed && <p className="workflow-designer-hint">{t('workflowNode.scriptWatchClosedHint')}</p>}
         {script?.internal && <p className="workflow-designer-param-warn">{t('workflowNode.scriptInternalHint')}</p>}
         <ScriptParamsForm script={script} params={node.data.params} t={t} language={language} onChange={(params) => patch('params', params)} />

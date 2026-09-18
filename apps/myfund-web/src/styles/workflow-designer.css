@@ -281,11 +281,47 @@
 .workflow-designer-error { padding: 8px; border-radius: var(--radius-sm); background: var(--danger-bg); color: var(--danger); }
 .keyword-picker { position: relative; min-width: 0; }
 .keyword-picker > small, .keyword-picker small { color: var(--text-sub); }
+.keyword-picker > small {
+  display: block;
+  position: relative;
+  z-index: 1;
+  line-height: 1.45;
+  padding: 0 1px 2px;
+}
 .keyword-picker-chip { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--primary-soft); }
 .keyword-picker-chip > span { min-width: 0; flex: 1; }
 .keyword-picker-chip small { display: inline; margin-inline-start: 6px; }
 .keyword-picker-chip button { flex-shrink: 0; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card-bg); color: var(--text-main); cursor: pointer; }
-.keyword-picker-dropdown { position: absolute; top: 100%; left: 0; right: 0; z-index: 20; max-height: 260px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card-bg); box-shadow: var(--shadow-card); }
+.keyword-picker-dropdown {
+  position: relative;
+  z-index: 20;
+  max-height: 260px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card-bg);
+  box-shadow: var(--shadow-card);
+}
+.keyword-picker-internal-toggle {
+  display: block;
+  position: sticky;
+  bottom: 0;
+  width: 100%;
+  margin: 0;
+  padding: 8px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text-sub);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+.keyword-picker-internal-toggle[aria-pressed='true'] { font-weight: 600; }
 .keyword-picker-dropdown ul { list-style: none; margin: 0; padding: 4px; }
 .keyword-picker-dropdown li { display: flex; flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 8px; row-gap: 2px; padding: 6px 8px; border-radius: var(--radius-sm); cursor: pointer; overflow-wrap: anywhere; }
 .keyword-picker-dropdown li > span { color: var(--text-sub); }
