@@ -70,9 +70,11 @@ function ownReasons(node, factors) {
   return reasons;
 }
 
+const BAD_EDGE_CODES = new Set(['port_incompatible', 'edge_not_allowed']);
+
 function nodeOnBadEdge(nodeId, topology, validation) {
   return validation.errors.some((issue) => {
-    if (issue.code !== 'port_incompatible') return false;
+    if (!BAD_EDGE_CODES.has(issue.code)) return false;
     if (issue.nodeId === nodeId) return true;
     const edge = topology.edges.find((item) => item.id === issue.edgeId);
     return Boolean(edge && (edge.source === nodeId || edge.target === nodeId));

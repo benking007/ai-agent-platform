@@ -2,7 +2,7 @@
 
 import { toSchedule } from './automationUtils.js';
 import { normalizeNotifyChannel } from './channelUtils.js';
-import { normalizeOutputData } from './workflowGraph.js';
+import { NODE_TYPES, defaultNodeData, normalizeOutputData } from './workflowGraph.js';
 
 export const EDITOR_MODE_PROMPT = 'prompt';
 export const EDITOR_MODE_WORKFLOW = 'workflow';
@@ -15,17 +15,6 @@ export function resolveNewEditorMode(search) {
   if (mode === EDITOR_MODE_PROMPT) return EDITOR_MODE_PROMPT;
   return EDITOR_MODE_WORKFLOW;
 }
-
-export const WORKFLOW_NODE_TYPES = [
-  'prompt',
-  'data_api',
-  'data_factor',
-  'data_script',
-  'gate',
-  'watch',
-  'output',
-  'notify',
-];
 
 export const EMPTY_WORKFLOW_GRAPH = {
   version: 1,
@@ -101,25 +90,12 @@ export function cloneWorkflowGraph(graph) {
   };
 }
 
-export function defaultNodeData(type) {
-  if (type === 'prompt') return { text: '' };
-  if (type === 'data_api') return { endpoint: '', endpointParams: '' };
-  if (type === 'data_factor') return { factorKey: '', window: '' };
-  if (type === 'output') return normalizeOutputData();
-  if (type === 'notify') return { channel: '', template: '' };
-  if (type === 'data_script') return { scriptKey: '', params: {} };
-  if (type === 'gate') return { field: '', op: '', value: '', onMiss: 'silent' };
-  if (type === 'watch') {
-    return {
-      scriptKey: '', params: {}, intervalSec: 300, field: '', op: '', value: '',
-      cooldownSec: 1800, action: 'trigger_run',
-    };
-  }
-  return {};
-}
-
+/**
+ * Deterministic-id node factory (ids like `prompt-1`) for fixtures and tests. Node data comes from
+ * the canvas schema in workflowGraph.js so there is exactly one default shape per node type.
+ */
 export function createWorkflowNode(type, index = 0) {
-  const kind = WORKFLOW_NODE_TYPES.includes(type) ? type : 'prompt';
+  const kind = NODE_TYPES.includes(type) ? type : 'prompt';
   const i = Math.max(0, Number(index) || 0);
   return {
     id: `${kind}-${i + 1}`,

@@ -196,7 +196,7 @@ test('palette lists only PALETTE_NODE_TYPES, including data_script and omitting 
 for (const language of ['zh', 'en']) {
   test(`${language}: Harness titles and prompt field are localized; hidden template metadata survives editing`, () => {
     assert.equal(dictionaries[language]['autoEditor.nodePrompt'], 'Harness');
-    assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 102);
+    assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 103);
     const node = { ...workflow.createNode('prompt'), data: { text: '', templateId: 'legacy-template', variables: ['symbol'] } };
     let updated;
     const tree = component('WorkflowNodeInspector', language)({ node, canDuplicate: false, onDuplicate() {}, onChange: (next) => { updated = next; } });

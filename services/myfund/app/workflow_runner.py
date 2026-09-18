@@ -42,22 +42,14 @@ from .run_workspace import (
 )
 from .screen_spec import PREDICATE_FIELD_REGISTRY, compile_screen_spec
 from .validation_contracts import report_artifact_relpath
+from .workflow import contract as _contract
+from .workflow.registry import edge_allowed
 
 logger = logging.getLogger(__name__)
 SERVICE_DIR = Path(__file__).resolve().parent.parent
 UNSUPPORTED_NODES = "工作流包含不支持的节点类型；支持 prompt/output/data_factor/data_api/notify/data_script/gate/watch"
-_ALLOWED_WORKFLOW_TYPES = frozenset(
-    {
-        "prompt",
-        "output",
-        "data_factor",
-        "data_api",
-        "notify",
-        "data_script",
-        "gate",
-        "watch",
-    }
-)
+# 节点类型、连线规则、输出格式、通知渠道均来自 contracts/workflow-node-contract.json。
+_ALLOWED_WORKFLOW_TYPES = _contract.ALLOWED_NODE_TYPES
 _WORKFLOW_EDGE_ERROR = "工作流连线无效：仅支持 数据接口/因子 → 提示词 → 输出 → 通知，以及 提示词 → 通知，不能有环或悬空引用"
 # 数据接口节点只能触达 fin-data 的数据面：/api/v1/ 下、每段只含 [A-Za-z0-9_.-]
 # 且不是 "."/".." 的路径。httpx 会归一化 dot-segment，所以段级校验必须在拼 URL 前完成。
@@ -81,7 +73,7 @@ _FIN_POST_ALLOW_PREFIXES = ("/api/v1/qieman/tools/",)
 _FIN_PATH_TRAVERSAL_ERROR = (
     "数据接口 endpoint 含路径穿越或非法字符（..、//、空白、?、#）"
 )
-_NOTIFY_CHANNELS = frozenset({"wechat", "feishu", "dingtalk", "email", "qq"})
+_NOTIFY_CHANNELS = _contract.NOTIFY_CHANNELS
 _A_SHARE_CODE_RE = re.compile(r"(?<!\d)(\d{6})(?:\.(SH|SZ))?(?!\d)", re.IGNORECASE)
 _FACTOR_MATERIAL_PREFIX = "以下是工作流因子节点先行执行的优先采纳材料（请优先基于这些材料成稿，可按提示词补充调研）："
 _FACTOR_SYSTEM_EXTRA = (
@@ -679,9 +671,9 @@ def parse_workflow(
 
     params = definition.get("params") or {}
     graph = params.get("workflow") if isinstance(params, dict) else None
-    if not isinstance(graph, dict) or graph.get("version") != 1:
+    if not isinstance(graph, dict) or graph.get("version") != _contract.GRAPH_VERSION:
         raise ValueError("工作流图缺失或版本无效")
-    if graph.get("mode") != "workflow":
+    if graph.get("mode") != _contract.GRAPH_MODE:
         raise ValueError("工作流 mode 必须为 workflow")
     nodes, edges = graph.get("nodes"), graph.get("edges")
     if not isinstance(nodes, list) or not nodes or not isinstance(edges, list):
@@ -737,31 +729,8 @@ def parse_workflow(
             raise ValueError(_WORKFLOW_EDGE_ERROR)
         src_type = by_id[source]["type"]
         dst_type = by_id[target]["type"]
-        prompt_to_output = src_type == "prompt" and target == output_id
-        factor_to_prompt = src_type == "data_factor" and dst_type == "prompt"
-        api_to_prompt = src_type == "data_api" and dst_type == "prompt"
-        output_to_notify = src_type == "output" and dst_type == "notify"
-        prompt_to_notify = src_type == "prompt" and dst_type == "notify"
-        if not (
-            prompt_to_output
-            or factor_to_prompt
-            or api_to_prompt
-            or output_to_notify
-            or prompt_to_notify
-            or (src_type, dst_type)
-            in {
-                ("data_script", "prompt"),
-                ("data_script", "gate"),
-                ("data_script", "data_script"),
-                ("watch", "data_script"),
-                ("gate", "prompt"),
-                ("gate", "notify"),
-                ("gate", "gate"),
-                ("gate", "data_script"),
-                ("watch", "prompt"),
-                ("watch", "notify"),
-            }
-        ):
+        # 输出节点唯一（上文已校验），故 dst_type == "output" 等价于 target == output_id。
+        if not edge_allowed(src_type, dst_type):
             raise ValueError(_WORKFLOW_EDGE_ERROR)
         # One destination per type; prompt may branch to output and notify.
         outgoing_key = (source, dst_type)
@@ -812,7 +781,7 @@ def parse_workflow(
     if not isinstance(historical, dict):
         historical = {}
     fmt = output.get("format", historical.get("format", "markdown"))
-    if fmt not in {"markdown", "html"}:
+    if fmt not in _contract.OUTPUT_FORMATS:
         raise ValueError("工作流输出 format 仅支持 markdown/html")
     instructions = output.get("supplement", historical.get("instructions", ""))
     if not isinstance(instructions, str):

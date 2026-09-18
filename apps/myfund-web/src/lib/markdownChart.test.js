@@ -282,7 +282,7 @@ describe('chart copy keys', () => {
     }
     assert.equal(dictionaries.zh['common.chartView'], '图表视图');
     assert.equal(dictionaries.en['common.tableView'], 'Table view');
-    assert.equal(Object.keys(dictionaries.zh).filter((key) => key.startsWith('autoEditor.')).length, 102);
-    assert.equal(Object.keys(dictionaries.en).filter((key) => key.startsWith('autoEditor.')).length, 102);
+    assert.equal(Object.keys(dictionaries.zh).filter((key) => key.startsWith('autoEditor.')).length, 103);
+    assert.equal(Object.keys(dictionaries.en).filter((key) => key.startsWith('autoEditor.')).length, 103);
   });
 });
