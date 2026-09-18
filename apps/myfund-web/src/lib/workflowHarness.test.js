@@ -186,13 +186,53 @@ test('non-singleton nodes remain repeatable and unknown node types are rejected'
   assert.equal(workflow.canAddNode(graph, 'branch'), false);
 });
 
+const GROUPED_PALETTE_TYPES = [
+  'product', 'indicator', 'trigger',
+  'data_api', 'data_factor',
+  'data_script', 'watch',
+  'prompt',
+  'output', 'notify',
+];
+const PALETTE_NODE_TITLES_ZH = [
+  '产品', '指标', '触发', '数据接口', '数据因子', '计算引擎', '监听器', 'Harness', '输出', '通知',
+];
+const PALETTE_HINTS_ZH = {
+  product: '选一只产品来监控',
+  indicator: '选指标、设条件',
+  trigger: '设检查频率',
+  data_api: '取行情、估值、财报数据',
+  data_factor: '取因子数据（量化指标）',
+  data_script: '用脚本算出指标',
+  gate: '满足条件才放行',
+  watch: '盯住指标，命中就提醒',
+  branch: '按条件走不同分支',
+  prompt: '定义 AI 怎么汇报',
+  output: '生成报告',
+  notify: '推送到指定渠道',
+};
+const PALETTE_HINTS_EN = {
+  product: 'Choose a product to watch',
+  indicator: 'Pick a metric and set conditions',
+  trigger: 'Set how often to check',
+  data_api: 'Fetch quotes, valuation, filings',
+  data_factor: 'Fetch factor data (quant metrics)',
+  data_script: 'Compute a metric with a script',
+  gate: 'Continue only when conditions pass',
+  watch: 'Watch a metric and alert on hit',
+  branch: 'Take different paths by condition',
+  prompt: 'Define how AI reports',
+  output: 'Generate a report',
+  notify: 'Push to a chosen channel',
+};
+
 test('palette lists only PALETTE_NODE_TYPES, including data_script and omitting gate/branch', () => {
   const render = component('WorkflowPalette');
   const tree = render({ graph: { nodes: [] }, onAdd() {} });
   const types = elements(tree)
     .filter((element) => element.props?.['data-node-type'])
     .map((element) => element.props['data-node-type']);
-  assert.deepEqual(types, [...workflow.PALETTE_NODE_TYPES]);
+  assert.deepEqual(types, GROUPED_PALETTE_TYPES);
+  assert.deepEqual(new Set(types), new Set(workflow.PALETTE_NODE_TYPES));
   assert.equal(types.includes('data_script'), true);
   assert.equal(types.includes('gate'), false);
   assert.equal(types.includes('branch'), false);
@@ -201,10 +241,52 @@ test('palette lists only PALETTE_NODE_TYPES, including data_script and omitting 
   assert.doesNotMatch(markup, /<strong>脚本<\/strong>|<strong>判定闸门<\/strong>|<strong>分支<\/strong>/);
 });
 
+test('palette renders five groups, visible node titles, and verb-led hints', () => {
+  const tree = component('WorkflowPalette')({ graph: { nodes: [] }, onAdd() {} });
+  const groups = elements(tree).filter((element) => element.props?.['data-palette-group']);
+  assert.deepEqual(groups.map((element) => element.props['data-palette-group']), [
+    'monitor', 'data', 'computeWatch', 'ai', 'output',
+  ]);
+  const markup = html(tree);
+  for (const title of ['监控三步', '取数据', '计算与监听', '智能处理', '结果输出']) {
+    assert.match(markup, new RegExp(title));
+  }
+  for (const title of PALETTE_NODE_TITLES_ZH) {
+    assert.match(markup, new RegExp(`<strong>${title}</strong>`));
+  }
+  assert.match(markup, /点击节点即可添加到画布/);
+  assert.match(markup, /选一只产品来监控/);
+  assert.match(markup, /取行情、估值、财报数据/);
+  assert.match(markup, /取因子数据（量化指标）/);
+  assert.match(markup, /用脚本算出指标/);
+  assert.match(markup, /定义 AI 怎么汇报/);
+  assert.match(markup, /生成报告/);
+  assert.doesNotMatch(markup, /输入关键词，使用/);
+  assert.equal(dictionaries.zh['autoEditor.searchHint'], '输入关键词，使用 ↑ ↓ 和 Enter 选择');
+  assert.equal(dictionaries.en['autoEditor.searchHint'], 'Type keywords; use ↑ ↓ and Enter to select');
+  const hintKeys = {
+    product: 'flow.product.hint', indicator: 'flow.indicator.hint', trigger: 'flow.trigger.hint',
+    prompt: 'workflowNode.hintPrompt', data_api: 'workflowNode.hintDataApi',
+    data_factor: 'workflowNode.hintDataFactor', data_script: 'workflowNode.hintDataScript',
+    gate: 'workflowNode.hintGate', watch: 'workflowNode.hintWatch', branch: 'workflowNode.hintBranch',
+    output: 'workflowNode.hintOutput', notify: 'workflowNode.hintNotify',
+  };
+  assert.equal(Object.keys(hintKeys).length, 12);
+  assert.equal(Object.keys(PALETTE_HINTS_ZH).length, 12);
+  for (const [type, key] of Object.entries(hintKeys)) {
+    assert.equal(dictionaries.zh[key], PALETTE_HINTS_ZH[type], key);
+    assert.equal(dictionaries.en[key], PALETTE_HINTS_EN[type], key);
+  }
+  const source = readFileSync(new URL('../components/WorkflowPalette.jsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /autoEditor\.searchHint/);
+  assert.match(source, /workflowNode\.hintDataApi/);
+  assert.match(source, /workflowNode\.hintDataFactor/);
+});
+
 for (const language of ['zh', 'en']) {
   test(`${language}: Harness titles and prompt field are localized; hidden template metadata survives editing`, () => {
     assert.equal(dictionaries[language]['autoEditor.nodePrompt'], 'Harness');
-    assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 103);
+    assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 108);
     const node = { ...workflow.createNode('prompt'), data: { text: '', templateId: 'legacy-template', variables: ['symbol'] } };
     let updated;
     const tree = component('WorkflowNodeInspector', language)({ node, canDuplicate: false, onDuplicate() {}, onChange: (next) => { updated = next; } });

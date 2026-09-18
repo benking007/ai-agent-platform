@@ -359,7 +359,7 @@ describe('edit-mode wiring and copy', () => {
         assert.equal(typeof dictionaries[language][full], 'string', full);
         assert.ok(dictionaries[language][full].trim(), full);
       }
-      assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 103);
+      assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 108);
     }
   });
 });

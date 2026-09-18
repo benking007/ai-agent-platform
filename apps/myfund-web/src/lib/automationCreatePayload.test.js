@@ -471,7 +471,7 @@ describe('frozen autoEditor i18n keys', () => {
     assert.equal(keys.length, 21);
     for (const language of ['zh', 'en']) {
       for (const key of keys) assert.ok(dictionaries[language][`autoEditor.${key}`]?.trim());
-      assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 103);
+      assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 108);
     }
   });
 
