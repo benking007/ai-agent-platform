@@ -12,7 +12,7 @@
 | 想了解现状怎么跑 | [automation-architecture.md](automation-architecture.md)（现状事实，含节点表/冻结契约） | [workflow-sentinels.md](workflow-sentinels.md)（哨兵/脚本库实现级契约） |
 | 想判断架构能不能撑住未来 | [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md)（评估 + 目标架构 + 路线） | [strategy-platform-architecture.md](strategy-platform-architecture.md)（平台级领域模型） |
 | 要加脚本/因子/接口/节点 | [workflow-extension-guide.md](workflow-extension-guide.md) | [templates/task_scripts/README.md](../templates/task_scripts/README.md)、[factor-library-taxonomy.md](factor-library-taxonomy.md) |
-| 要改契约 | [adr/README.md](adr/README.md) → 写 ADR | `tests/test_workflow_contract_parity.py`（机器表述） |
+| 要改契约 | [adr/README.md](adr/README.md) → 写 ADR | `contracts/workflow-node-contract.json`（契约本体，改后运行 `apps/myfund-web/scripts/sync-workflow-contract.mjs`）；`tests/test_workflow_contract_parity.py`、`tests/test_workflow_node_registry.py`、`tests/test_workflow_catalog_drift.py`（机器表述） |
 | 要排查一次 run | [automation-observability.md](automation-observability.md) | `automation_run.sentinel_results`、run 工作区 `manifest.json`/trace |
 
 ---
@@ -28,11 +28,12 @@
 | [automation-architecture.md](automation-architecture.md) | 现行 | 节点体系、执行链路、监听源、条件模型、脚本库、通知、数据模型、冻结契约 | 2026-09-15 阶段总结；§7.1 脚本计数 2026-09-18 已修正 |
 | [workflow-sentinels.md](workflow-sentinels.md) | 现行 | 哨兵三节点运行契约、脚本协议、字段发现、比较语义、冷却、时段守卫、API | 实现级；含验证命令 |
 | [workflow-dual-trigger.md](workflow-dual-trigger.md) | 现行（已实现） | 激活集合、`plan_type=manual`、脚本 `notify.modes` 直接通知模板 | 头部状态 2026-09-18 已改为「已实现」并标位置 |
-| [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md) | 评估 | 设想 vs 现状、逐维成熟度、目标架构（NodeSpec/Capability/Material/HarnessBinding/GraphSchema v2）、Phase 0–4 路线、治理 | 本轮新增 |
+| [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md) | 评估 | 设想 vs 现状、逐维成熟度、目标架构（NodeSpec/Capability/Material/HarnessBinding/GraphSchema v2）、Phase 0–4 路线、治理 | §7 记录进度：Phase 0 完成，Phase 1-A/1-B 完成 |
 | [workflow-extension-guide.md](workflow-extension-guide.md) | 现行 | 加脚本/因子/接口/节点/改契约的一站式步骤与验收 | 本轮新增 |
 | [examples/watch-workflow.json](examples/watch-workflow.json) 等 | 现行 | 可直接 POST 的样例、脚本库返回样例、实测记录 | |
 | [artifact-output-contract.md](artifact-output-contract.md) | 现行 | 成稿输出与 chart 块契约 | Harness 节点输出侧 |
-| [adr/](adr/README.md) | 现行 | 架构决策记录 | 本轮新增；ADR-0001 节点契约单一事实源 |
+| [adr/](adr/README.md) | 现行 | 架构决策记录 | ADR-0001 节点契约单一事实源（已完整落地） |
+| `../contracts/workflow-node-contract.json` | 现行（运行时输入） | 节点类型/端口/连线规则/哨兵词表/默认值/渠道/格式的唯一真相 | 后端导入期加载；前端由脚本生成副本 `src/lib/workflowContract.js` |
 
 ### 2.2 能力层（脚本 / 因子 / 数据接口）
 
@@ -79,9 +80,11 @@
 | 术语 | 含义 | 代码位置 |
 |---|---|---|
 | 工作流 / 图 | `definition.params.workflow = {version: 1, mode: "workflow", nodes, edges}` | `workflow_runner.parse_workflow` |
-| 节点类型 | `prompt / output / data_api / data_factor / data_script / gate / watch / notify` | `workflow_runner._ALLOWED_WORKFLOW_TYPES`，前端 `workflowGraph.NODE_TYPES` |
-| 端口类型 | `dataset / factor / text / report`（前端连线判定依据） | `workflowGraph.PORT_TYPES/NODE_PORTS` |
-| 哨兵 | `data_script / gate / watch`，不调 LLM，决定 run 是否进入成稿 | `workflow_sentinels.SENTINEL_TYPES` |
+| 节点类型 | `prompt / output / data_api / data_factor / data_script / gate / watch / notify` | `contracts/workflow-node-contract.json` → 后端 `app/workflow/contract.NODE_TYPES`、前端 `workflowGraph.NODE_TYPES`（均派生） |
+| 端口类型 | `dataset / factor / text / report`（画布落线的视觉语义；能否运行看 `accepts_from`） | 契约 `port_types` / `node_types.*.ports` → `workflowGraph.nodePorts` |
+| 连线规则 | 目标节点 `accepts_from` 声明接受哪些上游类型；15 组合法、9 组仅端口兼容 | 契约 `accepts_from` → 后端 `app/workflow/registry.edge_allowed`、前端 `workflowGraph.edgeAllowed` |
+| 节点注册表 | 契约实例化的 `NodeSpec`（身份/类别/端口/上游），Phase 1-C 起承接 validate/plan/execute | `app/workflow/registry.REGISTRY` |
+| 哨兵 | `data_script / gate / watch`，不调 LLM，决定 run 是否进入成稿 | 契约 `sentinel.types` → `workflow_sentinels.SENTINEL_TYPES` |
 | 激活集合 | 按触发源（watch/schedule/manual）决定本次 run 参与的哨兵与材料节点 | `workflow_runner.workflow_activation` |
 | 材料 | 因子/接口/脚本结果注入 Harness 节点的内容；现为文本行，目标为类型化 `Material` | `_collect_*_materials` |
 | **Harness 节点** | 画布 `prompt` 节点，UI 名「Harness」，成稿指令载体 | `i18n autoEditor.nodePrompt` |
@@ -101,7 +104,8 @@
 |---|---|---|---|---|
 | `definition.schema_version = 1` | `automation_task.definition` 顶层 | 定义信封（`source/plan_type/params/output_contract/…`） | `automation.py` 建定义时写入 | 无迁移器（只增字段） |
 | `definition.lifecycle_schema_version = 1` | 同上 | 完成策略（`completion_policy`） | `automation.py` | 无 |
-| `params.workflow.version = 1` | 图 | 节点/边结构 | `parse_workflow`（`!= 1` 拒绝） | **无**；前端 `deserializeGraph` 隐式容忍旧字段；目标 v2 + 迁移器（Phase 3） |
+| `params.workflow.version = 1` | 图 | 节点/边结构 | `parse_workflow`（`!= contract.graph.version` 拒绝） | **无**；前端 `deserializeGraph` 隐式容忍旧字段；目标 v2 + 迁移器（Phase 3） |
+| `workflow-node-contract.json schema_version = 1` | `contracts/` | 节点契约文件自身的结构版本 | `app/workflow/contract.validate_contract`（不在支持集即 `ContractError`） | 结构变更时递增，加载器按版本分支 |
 | `task.json schema_version = 2` | `data/tasks/<id>/task.json` | 旧轨任务包 | `scripts_runner` 读取器 | v1 字段被显式忽略 |
 | `AUTOMATION_VERSION_SCHEMA = 1` | `automation_task_version` 表 | 任务定义快照 | `automation_versions.py` | — |
 | `strategy_revision.definition_hash` | `strategy_revision` 表 | 不可变修订身份 | `strategy_platform.content_fingerprint` | 内容变则新 revision |
