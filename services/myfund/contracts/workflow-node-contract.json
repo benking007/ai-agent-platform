@@ -85,6 +85,24 @@
     },
     "script_default_timeout_sec": 60
   },
+  "data_api": {
+    "$comment": "data_api 节点对 fin-data 的请求策略（ADR-0002：工作流可见面 = 策略可运行面）。后端 app/workflow/fin_policy.py 与前端 src/lib/finRequestPolicy.js 各自派生同一判定；前端目录只展示策略放行的条目。模板段 {name} 由节点 params 同名值绑定后再过策略；缺失时按 path_param_inference 从任务目标/当日推断。",
+    "path_prefix": "/api/v1/",
+    "path_segment_pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+    "path_param_pattern": "^\\{([a-z][a-z0-9_]*)(?::[a-z]+)?\\}$",
+    "deny_segments": ["admin", "cron", "jobs", "mirror", "data-mirror", "quality", "internal", "debug"],
+    "post_allow_exact": [
+      "/api/v1/screen/execute",
+      "/api/v1/macro/query",
+      "/api/v1/composite/onepage/interpret",
+      "/api/v1/composite/fund-market-ai-pick"
+    ],
+    "post_allow_prefixes": ["/api/v1/qieman/tools/"],
+    "path_param_inference": {
+      "security": ["ts_code", "symbol", "code", "stock_code"],
+      "date": ["date", "trade_date", "start_date", "end_date"]
+    }
+  },
   "notify_channels": ["wechat", "feishu", "dingtalk", "email", "qq"],
   "output_formats": ["markdown", "html"]
 }

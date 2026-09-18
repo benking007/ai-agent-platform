@@ -77,6 +77,44 @@ class ContractSingleSourceTests(unittest.TestCase):
         )
         self.assertEqual(contract_module.GRAPH_VERSION, CONTRACT["graph"]["version"])
 
+    def test_data_api_policy_constants_mirror_the_json_contract(self):
+        from app.workflow import fin_policy
+        from app.workflow_runner import (
+            _FIN_DATA_PREFIX,
+            _FIN_DENY_SEGMENTS,
+            _FIN_POST_ALLOW_EXACT,
+            _FIN_POST_ALLOW_PREFIXES,
+        )
+
+        section = CONTRACT["data_api"]
+        self.assertEqual(fin_policy.PATH_PREFIX, section["path_prefix"])
+        self.assertEqual(_FIN_DATA_PREFIX, section["path_prefix"])
+        self.assertEqual(set(_FIN_DENY_SEGMENTS), set(section["deny_segments"]))
+        self.assertEqual(set(_FIN_POST_ALLOW_EXACT), set(section["post_allow_exact"]))
+        self.assertEqual(
+            tuple(_FIN_POST_ALLOW_PREFIXES), tuple(section["post_allow_prefixes"])
+        )
+        self.assertEqual(fin_policy.SEGMENT_RE.pattern, section["path_segment_pattern"])
+        self.assertEqual(
+            fin_policy.PATH_PARAM_RE.pattern, section["path_param_pattern"]
+        )
+        self.assertEqual(
+            set(fin_policy.SECURITY_PARAM_NAMES),
+            set(section["path_param_inference"]["security"]),
+        )
+        self.assertEqual(
+            set(fin_policy.DATE_PARAM_NAMES),
+            set(section["path_param_inference"]["date"]),
+        )
+        # 前端镜像必须从契约副本派生，而不是再抄一份常量。
+        policy_js = (WEB_SRC / "lib" / "finRequestPolicy.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("from './workflowContract.js'", policy_js)
+        self.assertIn("WORKFLOW_NODE_CONTRACT.data_api", policy_js)
+        for literal in ('"/api/v1/screen/execute"', "'/api/v1/screen/execute'"):
+            self.assertNotIn(literal, policy_js, "POST 白名单不应在前端再写一份")
+
     def test_frontend_copy_is_byte_synced_with_the_json_contract(self):
         self.assertEqual(_frontend_contract_copy(), CONTRACT)
         self.assertTrue(SYNC_SCRIPT.exists(), "同步脚本缺失")

@@ -284,6 +284,34 @@ class ContractValidationTests(unittest.TestCase):
             ),
             "unsupported schema version": lambda r: r.update({"schema_version": 99}),
             "duplicate op": lambda r: r["sentinel"]["ops"].append("eq"),
+            # data_api 策略节（ADR-0002）
+            "data_api prefix without trailing slash": lambda r: r["data_api"].update(
+                {"path_prefix": "/api/v1"}
+            ),
+            "post allowlist outside prefix": lambda r: r["data_api"][
+                "post_allow_exact"
+            ].append("/flash/latest"),
+            "post allowlist with template": lambda r: r["data_api"][
+                "post_allow_exact"
+            ].append("/api/v1/x/{id}"),
+            "post prefix without trailing slash": lambda r: r["data_api"][
+                "post_allow_prefixes"
+            ].append("/api/v1/tools"),
+            "deny segment not a segment": lambda r: r["data_api"][
+                "deny_segments"
+            ].append("a/b"),
+            "invalid segment regex": lambda r: r["data_api"].update(
+                {"path_segment_pattern": "["}
+            ),
+            "param regex without capture group": lambda r: r["data_api"].update(
+                {"path_param_pattern": "^\\{[a-z]+\\}$"}
+            ),
+            "unknown inference category": lambda r: r["data_api"][
+                "path_param_inference"
+            ].update({"sector": ["sector_id"]}),
+            "inference name in two categories": lambda r: r["data_api"][
+                "path_param_inference"
+            ]["date"].append("code"),
         }
         for name, mutate in cases.items():
             with self.subTest(case=name), self.assertRaises(ContractError):

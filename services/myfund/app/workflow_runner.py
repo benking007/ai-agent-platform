@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import math
-import os
 import re
 import threading
 import time
@@ -43,6 +42,7 @@ from .run_workspace import (
 from .screen_spec import PREDICATE_FIELD_REGISTRY, compile_screen_spec
 from .validation_contracts import report_artifact_relpath
 from .workflow import contract as _contract
+from .workflow import fin_policy as _fin_policy
 from .workflow.registry import edge_allowed
 
 logger = logging.getLogger(__name__)
@@ -51,25 +51,15 @@ UNSUPPORTED_NODES = "工作流包含不支持的节点类型；支持 prompt/out
 # 节点类型、连线规则、输出格式、通知渠道均来自 contracts/workflow-node-contract.json。
 _ALLOWED_WORKFLOW_TYPES = _contract.ALLOWED_NODE_TYPES
 _WORKFLOW_EDGE_ERROR = "工作流连线无效：仅支持 数据接口/因子 → 提示词 → 输出 → 通知，以及 提示词 → 通知，不能有环或悬空引用"
-# 数据接口节点只能触达 fin-data 的数据面：/api/v1/ 下、每段只含 [A-Za-z0-9_.-]
-# 且不是 "."/".." 的路径。httpx 会归一化 dot-segment，所以段级校验必须在拼 URL 前完成。
-_FIN_DATA_PREFIX = "/api/v1/"
-_FIN_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$")
-# 运维/调度/内部族：即便是 GET 也不是"数据接口"，fin-data 对 127.0.0.1 免鉴权，必须在这里挡住。
-_FIN_DENY_SEGMENTS = frozenset(
-    {"admin", "cron", "jobs", "mirror", "data-mirror", "quality", "internal", "debug"}
-)
-# 查询型 POST 白名单：只读计算、不改 fin-data 状态。导入/刷新/纸面交易/策略动作等 POST 一律拒绝。
-# 运维可用 MYFUND_WORKFLOW_FIN_POST_ALLOW（逗号分隔路径）临时放行新增的查询型端点。
-_FIN_POST_ALLOW_EXACT = frozenset(
-    {
-        "/api/v1/screen/execute",
-        "/api/v1/macro/query",
-        "/api/v1/composite/onepage/interpret",
-        "/api/v1/composite/fund-market-ai-pick",
-    }
-)
-_FIN_POST_ALLOW_PREFIXES = ("/api/v1/qieman/tools/",)
+# 数据接口节点只能触达 fin-data 的数据面；策略参数与判定见 app/workflow/fin_policy.py
+# （契约 data_api 节派生，前端同构）。这里保留旧名供既有调用方/测试引用。
+_FIN_DATA_PREFIX = _fin_policy.PATH_PREFIX
+_FIN_PATH_SEGMENT_RE = _fin_policy.SEGMENT_RE
+_FIN_DENY_SEGMENTS = _fin_policy.DENY_SEGMENTS
+_FIN_POST_ALLOW_EXACT = _fin_policy.POST_ALLOW_EXACT
+_FIN_POST_ALLOW_PREFIXES = _fin_policy.POST_ALLOW_PREFIXES
+fin_path_has_traversal = _fin_policy.fin_path_has_traversal
+fin_request_policy_error = _fin_policy.fin_request_policy_error
 _FIN_PATH_TRAVERSAL_ERROR = (
     "数据接口 endpoint 含路径穿越或非法字符（..、//、空白、?、#）"
 )
@@ -994,64 +984,38 @@ def _collect_factor_materials(
     return "\n".join(lines)
 
 
-def fin_path_has_traversal(path: str) -> bool:
-    """保存期即拒绝的形状：目录里任何合法端点都不含这些字符。"""
-    text = str(path or "")
-    return (
-        ".." in text
-        or "//" in text[1:]
-        or any(ch.isspace() for ch in text)
-        or "?" in text
-        or "#" in text
-    )
+def _resolve_fin_path(
+    spec: dict[str, Any], params: dict[str, Any] | None = None
+) -> _fin_policy.BoundPath | None:
+    """按 endpoint → legacyEndpoint 顺序找第一条能过策略的路径；模板段先用 params 绑定。
 
-
-def _extra_post_allow() -> frozenset[str]:
-    raw = os.getenv("MYFUND_WORKFLOW_FIN_POST_ALLOW", "")
-    return frozenset(
-        item.strip() for item in raw.split(",") if item.strip().startswith("/")
-    )
-
-
-def fin_request_policy_error(path: str, method: str = "GET") -> str | None:
-    """数据接口节点对 fin-data 的请求策略；通过返回 None。
-
-    GET：/api/v1/ 下任意数据面路径（段级校验 + 归一化一致 + 排除运维族）。
-    POST：仅查询型白名单。这样既不影响目录里 400+ 个只读接口，也堵住
-    ``/api/../`` 归一化绕过与 cron/admin/纸面交易等写操作。
+    返回 ``BoundPath``：``ok`` 为真表示可请求；``missing``/``invalid`` 非空表示模板段
+    缺实参或实参非法（调用方决定推断或降级）；返回 None 表示没有任何候选路径可用。
     """
-    text = str(path or "").strip()
-    if not text.startswith(_FIN_DATA_PREFIX):
-        return "仅允许 /api/v1/ 下的数据接口"
-    if fin_path_has_traversal(text):
-        return "路径含穿越或非法字符"
-    if "{" in text or "}" in text:
-        return "模板参数未替换"
-    segments = text[1:].split("/")
-    if any(not _FIN_PATH_SEGMENT_RE.fullmatch(seg) for seg in segments):
-        return "路径段非法"
-    if httpx.URL(f"http://fin-data{text}").path != text:
-        return "路径归一化后不一致"
-    if _FIN_DENY_SEGMENTS.intersection(segments):
-        return "运维/调度类路径不属于数据接口"
-    if str(method or "GET").upper() == "POST" and not (
-        text in _FIN_POST_ALLOW_EXACT
-        or text.startswith(_FIN_POST_ALLOW_PREFIXES)
-        or text in _extra_post_allow()
-    ):
-        return "该 POST 端点不在查询型白名单"
-    return None
-
-
-def _safe_fin_path(spec: dict[str, Any]) -> str:
     method = str(spec.get("method") or "GET").upper()
+    source = params if isinstance(params, dict) else spec.get("params")
+    unbound: _fin_policy.BoundPath | None = None
     for candidate in (spec.get("endpoint"), spec.get("legacyEndpoint")):
         text = _as_optional_text(candidate)
         if not text:
             continue
-        if fin_request_policy_error(text, method) is None:
-            return text
-    return ""
+        bound = _fin_policy.bind_fin_path_template(text, source)
+        if not bound.ok:
+            # 模板形状可绑定、只是缺实参：记住第一条，交给调用方推断。
+            if (
+                unbound is None
+                and _fin_policy.fin_request_runnable_violation(text, method) is None
+            ):
+                unbound = bound
+            continue
+        if _fin_policy.fin_request_policy_violation(bound.path, method) is None:
+            return bound
+    return unbound
+
+
+def _safe_fin_path(spec: dict[str, Any]) -> str:
+    bound = _resolve_fin_path(spec)
+    return bound.path if bound is not None and bound.ok else ""
 
 
 def _query_params(params: dict[str, Any]) -> dict[str, Any]:
@@ -1081,10 +1045,16 @@ def _data_api_failure_line(spec: dict, reason: str) -> str:
 
 
 def _format_data_api_success(
-    spec: dict, payload: Any, *, as_of_note: str = "", inferred: dict | None = None
+    spec: dict,
+    payload: Any,
+    *,
+    as_of_note: str = "",
+    inferred: dict | None = None,
+    path: str | None = None,
 ) -> str:
     label = str(spec.get("label") or spec.get("apiKey") or "数据接口")
-    path = _safe_fin_path(spec) or spec.get("endpoint") or ""
+    if path is None:
+        path = _safe_fin_path(spec) or spec.get("endpoint") or ""
     prefix = f"数据接口 {label}"
     if path:
         prefix = f"{prefix}（{path}）"
@@ -1140,17 +1110,25 @@ def _data_api_missing_params(exc: BaseException | None) -> dict[str, str]:
 
 
 def _infer_data_api_params(
-    missing: dict[str, str], params: dict[str, Any], objective: str
+    missing: dict[str, str],
+    params: dict[str, Any],
+    objective: str,
+    *,
+    allow_path: bool = False,
 ) -> dict[str, str]:
+    """按契约 ``data_api.path_param_inference`` 的名字表推断缺失参数。
+
+    ``allow_path`` 仅在本地绑定模板段时为真：fin-data 对具体路径报的 loc=path 缺失
+    没有可替换的槽位，仍旧交给分析阶段处理。
+    """
     inferred = {}
     for name, location in sorted(missing.items()):
         value = params.get(name)
         if value is not None and not (isinstance(value, str) and not value.strip()):
             continue
-        # Safe workflow endpoints are concrete paths, with no replaceable slots.
-        if location != "query":
+        if location != "query" and not (allow_path and location == "path"):
             continue
-        if name in {"ts_code", "symbol", "code", "stock_code"}:
+        if name in _fin_policy.SECURITY_PARAM_NAMES:
             target = _extract_ts_code_from_prompt(objective)
             if target and name == "ts_code":
                 # Only ts_code requires an exchange suffix; preserve other aliases.
@@ -1159,20 +1137,56 @@ def _infer_data_api_params(
                 ).output("ts_code")
             if target:
                 inferred[name] = target
-        elif name in {"date", "trade_date", "start_date", "end_date"}:
+        elif name in _fin_policy.DATE_PARAM_NAMES:
             inferred[name] = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
     return inferred
 
 
-def _data_api_missing_line(spec: dict, missing: dict[str, str]) -> str:
+def _data_api_missing_line(
+    spec: dict, missing: dict[str, str], *, path: str | None = None
+) -> str:
     label = spec.get("label") or spec.get("apiKey") or "未知"
     method = str(spec.get("method") or "GET").upper()
     names = "、".join(sorted(missing))
+    shown = _safe_fin_path(spec) if path is None else path
     return (
-        f"接口 {label}（{method} {_safe_fin_path(spec)}）缺少必填参数：{names}；"
+        f"接口 {label}（{method} {shown}）缺少必填参数：{names}；"
         "本次未注入材料。若该数据对结论必要，请在分析阶段自行调用 "
         "fin_data_query 获取（参数按任务上下文决定）"
     )
+
+
+def _bind_data_api_path(
+    spec: dict, raw_params: dict[str, Any], objective: str
+) -> tuple[_fin_policy.BoundPath | None, dict[str, str], str | None]:
+    """把节点 endpoint 解析为可请求路径：模板段先用 params 绑定，缺失则推断。
+
+    返回 ``(bound, inferred, failure_line)``：``failure_line`` 非空即降级为一行材料说明。
+    """
+    bound = _resolve_fin_path(spec, raw_params)
+    if bound is None:
+        return None, {}, _data_api_failure_line(spec, "未指定或非法接口路径")
+    if bound.ok:
+        return bound, {}, None
+    if bound.invalid:
+        names = "、".join(bound.invalid)
+        return None, {}, _data_api_failure_line(spec, f"路径参数值非法：{names}")
+    inferred = _infer_data_api_params(
+        dict.fromkeys(bound.missing, "path"), raw_params, objective, allow_path=True
+    )
+    still_missing = [name for name in bound.missing if name not in inferred]
+    if still_missing:
+        return (
+            None,
+            {},
+            _data_api_missing_line(
+                spec, dict.fromkeys(still_missing, "path"), path=bound.template
+            ),
+        )
+    rebound = _resolve_fin_path(spec, {**raw_params, **inferred})
+    if rebound is None or not rebound.ok:
+        return None, {}, _data_api_failure_line(spec, "未指定或非法接口路径")
+    return rebound, inferred, None
 
 
 def _collect_data_api_materials(
@@ -1195,12 +1209,21 @@ def _collect_data_api_materials(
             lines.append(_data_api_failure_line(spec, "超出墙钟超时"))
             failures += 1
             continue
-        path = _safe_fin_path(spec)
-        if not path:
-            lines.append(_data_api_failure_line(spec, "未指定或非法接口路径"))
+        node_params = spec.get("params") if isinstance(spec.get("params"), dict) else {}
+        bound, path_inferred, bind_failure = _bind_data_api_path(
+            spec, node_params, objective
+        )
+        if bind_failure is not None or bound is None:
+            lines.append(
+                bind_failure or _data_api_failure_line(spec, "未指定或非法接口路径")
+            )
             failures += 1
             continue
-        raw_params = spec.get("params") if isinstance(spec.get("params"), dict) else {}
+        path = bound.path
+        # 绑定进路径的参数不再进查询串/请求体；推断出的路径实参一并记入材料说明。
+        raw_params = _fin_policy.query_params_without_bound(
+            {**node_params, **path_inferred}, bound.bound
+        )
         method = str(spec.get("method") or "GET").upper()
         query = _query_params(raw_params)
         payload = None
@@ -1243,10 +1266,15 @@ def _collect_data_api_materials(
                     payload = None
                 if payload is not None:
                     lines.append(
-                        _format_data_api_success(spec, payload, inferred=inferred)
+                        _format_data_api_success(
+                            spec,
+                            payload,
+                            inferred={**path_inferred, **inferred},
+                            path=path,
+                        )
                     )
                     continue
-            lines.append(_data_api_missing_line(spec, missing))
+            lines.append(_data_api_missing_line(spec, missing, path=path))
             failures += 1
             # Never cascade into the separate precious-metal latest-date retry.
             continue
@@ -1285,7 +1313,11 @@ def _collect_data_api_materials(
                     as_of = precious_payload_as_of(payload)
                     lines.append(
                         _format_data_api_success(
-                            spec, payload, as_of_note=as_of or "最新可用日"
+                            spec,
+                            payload,
+                            as_of_note=as_of or "最新可用日",
+                            inferred=path_inferred,
+                            path=path,
                         )
                     )
                     continue
@@ -1297,7 +1329,9 @@ def _collect_data_api_materials(
             lines.append(_data_api_failure_line(spec, "返回无效"))
             failures += 1
             continue
-        lines.append(_format_data_api_success(spec, payload))
+        lines.append(
+            _format_data_api_success(spec, payload, inferred=path_inferred, path=path)
+        )
     if not lines:
         return None
     if failures == len(lines):

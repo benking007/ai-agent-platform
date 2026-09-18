@@ -1,13 +1,14 @@
-"""前端目录漂移守护（Phase 0-C）：dataFactors.js / dataInterfaces.js 必须能追溯到后端真相。
+"""前端目录漂移守护（Phase 0-C → Phase 2-A）：dataFactors.js / dataInterfaces.js 必须能追溯到后端真相。
 
 两个前端目录都自称「自动抽取」，但生成脚本不在仓内；这里把它们钉在可审计的后端来源上：
 
 - 因子：``data/factors/factor_catalog.json`` ∪ ``screen_spec.PREDICATE_FIELD_REGISTRY``。
   可筛选字段的 ops / windows / units / source 必须与注册表逐项一致。
-- 数据接口：``scripts/fin_data_openapi_baseline.json``（fin-data 路由快照）。前端条目不得
-  虚构；工作流策略放行的每条数据面路由都必须在前端可选；前端可选但运行期必被
-  ``fin_request_policy_error`` 拒绝的条目只允许两类已知漂移（路径模板未替换、非查询型
-  POST），数量钉死——生成器再跑一次不能悄悄扩大这块「点得到、跑不通」的面。
+- 数据接口：``scripts/fin_data_openapi_baseline.json``（fin-data 路由快照）是清单真相；
+  ``dataInterfaces.js`` 不得虚构。画布上**可选**的子集由前端 ``finRequestPolicy.js`` 按契约
+  ``data_api`` 节派生（ADR-0002「工作流可见面 = 策略可运行面」），必须与后端
+  ``app.workflow.fin_policy`` 对同一路由集合给出逐条相同的结论——Phase 0 的「已知不可调用
+  账本」因此归零并删除。
 
 前端模块是 ES module，用 node 导出为 JSON 读取；没有 node 的环境跳过（与 test_ifund_mcp 同策略）。
 """
@@ -22,24 +23,41 @@ import unittest
 from pathlib import Path
 
 from app.screen_spec import PREDICATE_FIELD_REGISTRY
-from app.workflow_runner import fin_request_policy_error
+from app.workflow import fin_policy
 
 SERVICE_DIR = Path(__file__).resolve().parents[1]
 WEB_DIR = SERVICE_DIR.parents[1] / "apps" / "myfund-web"
 FACTOR_CATALOG = SERVICE_DIR / "data" / "factors" / "factor_catalog.json"
 OPENAPI_BASELINE = SERVICE_DIR / "scripts" / "fin_data_openapi_baseline.json"
 
-TEMPLATE_REASON = "模板参数未替换"
-POST_REASON = "该 POST 端点不在查询型白名单"
-PREFIX_REASON = "仅允许 /api/v1/ 下的数据接口"
-# 已知漂移账本：前端目录里工作流运行期必然拒绝的条目数（合计 43 / 481）。只能减少；
-# 增加必须先改生成器或策略。三类的处置见 docs/workflow-architecture-review §7 Phase 2。
-KNOWN_UNCALLABLE = {
-    TEMPLATE_REASON: 17,  # /api/v1/kline/stock/{code} 一类：后端不替换路径模板
-    POST_REASON: 18,  # 导入/刷新/纸面交易/策略动作等写操作 POST
-    PREFIX_REASON: 8,  # /flash/*、/onepage：fin-data 挂在 /api/v1/ 之外的只读路由
-}
 _TYPED_PARAM_RE = re.compile(r"\{(\w+):\w+\}")
+# 两端策略必须同判的对抗样本（形状覆盖每一个违规码）。
+ADVERSARIAL_PATHS = (
+    "/api/../api/v1/admin/stats/reset",
+    "/api/v1/../cron/tasks/5/run",
+    "/api/v1/./composite/a-share-overview",
+    "/api/v1//composite/a-share-overview",
+    "/api/v1/composite/a-share-overview/",
+    "/api/v1/composite/a-share-overview?x=1",
+    "/api/v1/composite/a-share-overview#frag",
+    "/api/v1/composite/a share",
+    "/api/v1/composite/%2e%2e/admin",
+    "/api/v1/kline/stock/{code}",
+    "/api/v1/x/{a}b",
+    "/api/v1/x/{A}",
+    "/api/v1/cron/tasks/{task_id}",
+    "/api/v1/paper-trade/positions/{position_id}/close",
+    "/api/v1/qieman/tools/{tool_name}",
+    "/api/data-board/overview",
+    "/flash/latest",
+    "/flash/{flash_id:int}",
+    "/onepage",
+    "https://evil.example/api/v1/x",
+    "",
+    "/api/v1/screen/execute",
+    "/api/v1/sentiment/refresh",
+    "/api/v1/quote",
+)
 
 
 def _normalize_path(path: str) -> str:
@@ -47,14 +65,22 @@ def _normalize_path(path: str) -> str:
     return _TYPED_PARAM_RE.sub(r"{\1}", path)
 
 
-def _dump_frontend_catalogs() -> dict:
+def _dump_frontend(pairs: list[list[str]]) -> dict:
     script = (
         "import { DATA_INTERFACES } from './src/data/dataInterfaces.js';"
         "import { DATA_FACTORS } from './src/data/dataFactors.js';"
-        "console.log(JSON.stringify({ interfaces: DATA_INTERFACES, factors: DATA_FACTORS }));"
+        "import { WORKFLOW_DATA_INTERFACES, finRequestPolicyViolation, finRequestRunnableViolation }"
+        " from './src/lib/finRequestPolicy.js';"
+        "const pairs = JSON.parse(process.argv[1]);"
+        "console.log(JSON.stringify({"
+        " interfaces: DATA_INTERFACES, factors: DATA_FACTORS,"
+        " visible: WORKFLOW_DATA_INTERFACES.map((item) => item.key),"
+        " verdicts: pairs.map(([method, path]) => [finRequestPolicyViolation(path, method),"
+        " finRequestRunnableViolation(path, method)]),"
+        "}));"
     )
     proc = subprocess.run(
-        ["node", "--input-type=module", "-e", script],
+        ["node", "--input-type=module", "-e", script, json.dumps(pairs)],
         cwd=WEB_DIR,
         capture_output=True,
         text=True,
@@ -68,18 +94,23 @@ def _dump_frontend_catalogs() -> dict:
 class FrontendCatalogDriftTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        dumped = _dump_frontend_catalogs()
-        cls.interfaces = dumped["interfaces"]
-        cls.factors = {item["key"]: item for item in dumped["factors"]}
-        cls.catalog = {
-            item["factor_key"]: item
-            for item in json.loads(FACTOR_CATALOG.read_text(encoding="utf-8"))
-        }
         baseline = json.loads(OPENAPI_BASELINE.read_text(encoding="utf-8"))["paths"]
         cls.baseline_pairs = {
             (method.upper(), path)
             for path, record in baseline.items()
             for method in record.get("methods", [])
+        }
+        cls.parity_pairs = sorted(cls.baseline_pairs) + [
+            (method, path) for path in ADVERSARIAL_PATHS for method in ("GET", "POST")
+        ]
+        dumped = _dump_frontend([list(pair) for pair in cls.parity_pairs])
+        cls.interfaces = dumped["interfaces"]
+        cls.visible_keys = dumped["visible"]
+        cls.verdicts = dumped["verdicts"]
+        cls.factors = {item["key"]: item for item in dumped["factors"]}
+        cls.catalog = {
+            item["factor_key"]: item
+            for item in json.loads(FACTOR_CATALOG.read_text(encoding="utf-8"))
         }
 
     # ---- factors -------------------------------------------------------------------
@@ -126,33 +157,111 @@ class FrontendCatalogDriftTests(unittest.TestCase):
         phantom = set(self._frontend_pairs()) - self.baseline_pairs
         self.assertEqual(phantom, set(), "前端目录含 fin-data 基线中不存在的路由")
 
-    def test_every_policy_allowed_baseline_route_is_selectable_in_the_frontend(self):
-        frontend = set(self._frontend_pairs())
-        missing = {
-            (method, path)
-            for method, path in self.baseline_pairs - frontend
-            if method in {"GET", "POST"}
-            and fin_request_policy_error(path, method) is None
-        }
-        self.assertEqual(missing, set(), "策略放行的数据面路由未出现在前端目录")
-
-    def test_uncallable_frontend_entries_match_the_known_drift_ledger(self):
-        rejected: dict[str, list[str]] = {}
-        for (method, path), item in self._frontend_pairs().items():
-            reason = fin_request_policy_error(path, method)
-            if reason is not None:
-                rejected.setdefault(reason, []).append(item["key"])
-        self.assertEqual(
-            {reason: len(keys) for reason, keys in rejected.items()},
-            KNOWN_UNCALLABLE,
-            "运行期拒绝类别或数量变化：先改生成器/策略，再更新账本",
-        )
-
     def test_frontend_method_field_is_a_supported_verb(self):
         # 画布只把 POST 写进节点 data.method；其余一律按 GET 调用，因此目录不能出现别的动词。
         self.assertEqual(
             {str(item["method"]).upper() for item in self.interfaces}, {"GET", "POST"}
         )
+
+    def test_policy_mirror_agrees_with_backend_on_every_route_and_adversarial_shape(
+        self,
+    ):
+        """前端 finRequestPolicy.js 与后端 fin_policy 对 fin-data 全部路由 × {GET, POST}
+        以及对抗样本逐条同判（策略码与可运行面码都比）。"""
+        mismatches = []
+        for (method, path), (policy_js, runnable_js) in zip(
+            self.parity_pairs, self.verdicts, strict=True
+        ):
+            policy_py = fin_policy.fin_request_policy_violation(path, method)
+            runnable_py = fin_policy.fin_request_runnable_violation(path, method)
+            if (policy_py, runnable_py) != (policy_js, runnable_js):
+                mismatches.append(
+                    (method, path, (policy_py, runnable_py), (policy_js, runnable_js))
+                )
+        self.assertEqual(mismatches, [], "两端策略结论不一致")
+        self.assertGreater(len(self.parity_pairs), 500)
+
+    def test_workflow_visible_interfaces_are_exactly_the_runnable_face(self):
+        """ADR-0002：画布可选 == 后端可运行（含可绑定模板）；不可调用账本归零。"""
+        expected = [
+            item["key"]
+            for item in self.interfaces
+            if fin_policy.fin_request_runnable_violation(item["path"], item["method"])
+            is None
+        ]
+        self.assertEqual(self.visible_keys, expected)
+        hidden = [
+            (
+                item["method"],
+                item["path"],
+                fin_policy.fin_request_runnable_violation(item["path"], item["method"]),
+            )
+            for item in self.interfaces
+            if item["key"] not in set(self.visible_keys)
+        ]
+        # 下架的只能是三类：/api/v1/ 之外（/flash/*、/onepage）、写操作 POST、运维族。
+        self.assertEqual(
+            {code for _method, _path, code in hidden} <= {"prefix", "post", "deny"},
+            True,
+            hidden,
+        )
+        self.assertGreater(len(self.visible_keys), 400)
+
+    def test_every_runnable_baseline_route_is_selectable_in_the_frontend(self):
+        visible_pairs = {
+            (str(item["method"]).upper(), _normalize_path(item["path"]))
+            for item in self.interfaces
+            if item["key"] in set(self.visible_keys)
+        }
+        missing = {
+            (method, path)
+            for method, path in self.baseline_pairs - visible_pairs
+            if method in {"GET", "POST"}
+            and fin_policy.fin_request_runnable_violation(path, method) is None
+        }
+        self.assertEqual(missing, set(), "策略可运行的数据面路由未出现在画布可选目录")
+
+    def test_visible_templates_declare_their_path_params_for_the_inspector(self):
+        """可选的模板条目，其路径参数必须出现在参数表（in=path），否则检查器无处填值。"""
+        params_module = WEB_DIR / "src" / "data" / "dataInterfaceParams.js"
+        proc = subprocess.run(
+            [
+                "node",
+                "--input-type=module",
+                "-e",
+                (
+                    "import { DATA_INTERFACE_PARAMS } from './src/data/dataInterfaceParams.js';"
+                    "console.log(JSON.stringify(DATA_INTERFACE_PARAMS));"
+                ),
+            ],
+            cwd=WEB_DIR,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        )
+        declared = json.loads(proc.stdout)
+        self.assertTrue(params_module.exists())
+        visible = set(self.visible_keys)
+        checked = 0
+        for item in self.interfaces:
+            if item["key"] not in visible:
+                continue
+            slots = fin_policy.path_template_params(item["path"])
+            if not slots:
+                continue
+            checked += 1
+            with self.subTest(path=item["path"]):
+                specs = declared.get(
+                    f"{item['method']} {_normalize_path(item['path'])}"
+                )
+                self.assertIsNotNone(specs, "参数表缺少该模板路由")
+                path_params = {
+                    spec["name"]: spec for spec in specs if spec.get("in") == "path"
+                }
+                self.assertEqual(set(path_params), set(slots))
+                self.assertTrue(all(spec["required"] for spec in path_params.values()))
+        self.assertGreater(checked, 10)
 
 
 if __name__ == "__main__":

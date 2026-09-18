@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -129,8 +130,62 @@ def validate_contract(raw: dict[str, Any]) -> None:
         and sentinel["script_default_timeout_sec"] > 0,
         "sentinel.script_default_timeout_sec 必须是正整数",
     )
+    _validate_data_api(raw.get("data_api"))
     _str_list(raw.get("notify_channels"), "notify_channels")
     _str_list(raw.get("output_formats"), "output_formats")
+
+
+def _validate_data_api(section: Any) -> None:
+    _require(isinstance(section, dict), "data_api 必须是对象")
+    prefix = section.get("path_prefix")
+    _require(
+        isinstance(prefix, str) and prefix.startswith("/") and prefix.endswith("/"),
+        "data_api.path_prefix 必须以 / 开头并以 / 结尾",
+    )
+    for key in ("path_segment_pattern", "path_param_pattern"):
+        pattern = section.get(key)
+        _require(isinstance(pattern, str) and pattern, f"data_api.{key} 缺失")
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ContractError(
+                f"workflow-node-contract: data_api.{key} 非法正则: {exc}"
+            ) from exc
+    _require(
+        re.compile(section["path_param_pattern"]).groups == 1,
+        "data_api.path_param_pattern 必须恰好捕获参数名一个分组",
+    )
+    segment_re = re.compile(section["path_segment_pattern"])
+    for seg in _str_list(section.get("deny_segments"), "data_api.deny_segments"):
+        _require(
+            bool(segment_re.fullmatch(seg)),
+            f"data_api.deny_segments.{seg} 不是合法路径段",
+        )
+    for key in ("post_allow_exact", "post_allow_prefixes"):
+        for path in _str_list(section.get(key), f"data_api.{key}"):
+            _require(
+                path.startswith(prefix), f"data_api.{key} 条目必须位于 path_prefix 之下"
+            )
+            _require(
+                "{" not in path and "}" not in path, f"data_api.{key} 条目不得含模板段"
+            )
+    _require(
+        all(path.endswith("/") for path in section["post_allow_prefixes"]),
+        "data_api.post_allow_prefixes 条目必须以 / 结尾",
+    )
+    inference = section.get("path_param_inference")
+    _require(
+        isinstance(inference, dict) and inference, "data_api.path_param_inference 缺失"
+    )
+    seen: set[str] = set()
+    for kind, names in inference.items():
+        _require(
+            kind in {"security", "date"},
+            f"data_api.path_param_inference.{kind} 未知推断类别",
+        )
+        items = set(_str_list(names, f"data_api.path_param_inference.{kind}"))
+        _require(not (items & seen), "data_api.path_param_inference 参数名跨类别重复")
+        seen |= items
 
 
 def load_contract(path: Path = CONTRACT_PATH) -> dict[str, Any]:
@@ -170,5 +225,15 @@ WATCH_MIN_INTERVAL_SEC: int = CONTRACT["sentinel"]["watch"]["min_interval_sec"]
 WATCH_DEFAULT_COOLDOWN_SEC: int = CONTRACT["sentinel"]["watch"]["default_cooldown_sec"]
 WATCH_DAILY_LIMIT_MAX: int = CONTRACT["sentinel"]["watch"]["daily_limit_max"]
 SCRIPT_DEFAULT_TIMEOUT_SEC: int = CONTRACT["sentinel"]["script_default_timeout_sec"]
+FIN_PATH_PREFIX: str = CONTRACT["data_api"]["path_prefix"]
+FIN_PATH_SEGMENT_PATTERN: str = CONTRACT["data_api"]["path_segment_pattern"]
+FIN_PATH_PARAM_PATTERN: str = CONTRACT["data_api"]["path_param_pattern"]
+FIN_DENY_SEGMENTS = frozenset(CONTRACT["data_api"]["deny_segments"])
+FIN_POST_ALLOW_EXACT = frozenset(CONTRACT["data_api"]["post_allow_exact"])
+FIN_POST_ALLOW_PREFIXES: tuple[str, ...] = CONTRACT["data_api"]["post_allow_prefixes"]
+FIN_SECURITY_PARAM_NAMES = frozenset(
+    CONTRACT["data_api"]["path_param_inference"]["security"]
+)
+FIN_DATE_PARAM_NAMES = frozenset(CONTRACT["data_api"]["path_param_inference"]["date"])
 NOTIFY_CHANNELS = frozenset(CONTRACT["notify_channels"])
 OUTPUT_FORMATS = frozenset(CONTRACT["output_formats"])
