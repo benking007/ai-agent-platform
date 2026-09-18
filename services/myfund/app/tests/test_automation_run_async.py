@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """POST /{task_id}/run 异步受理：202 立即返回 / 409 运行中 / 后台执行。"""
+
 from __future__ import annotations
 
 import asyncio
@@ -408,7 +409,7 @@ class ManualRunAcceptedTests(unittest.TestCase):
 
         with (
             patch(
-                "app.workflow_runner.run_agent_sync",
+                "app.workflow.harness.run_agent_sync",
                 return_value=AgentResult(
                     answer="# 市场结论\n\n市场温和上涨，仍需关注波动。",
                     finish_reason="stop",
@@ -451,9 +452,10 @@ class ManualRunAcceptedTests(unittest.TestCase):
 
     def test_run_409_when_already_running_skips_runner(self):
         created = self._create(name="409运行中")
-        with patch("app.automation_runner.is_task_running", return_value=True), patch(
-            "app.automation_runner.run_automation_task"
-        ) as mock_run:
+        with (
+            patch("app.automation_runner.is_task_running", return_value=True),
+            patch("app.automation_runner.run_automation_task") as mock_run,
+        ):
             res = self.client.post(
                 f"/api/automations/{created['id']}/run", headers=self.headers
             )
@@ -471,12 +473,15 @@ class ManualRunAcceptedTests(unittest.TestCase):
         def finalize_running(*_args, **_kwargs):
             finalized.set()
 
-        with patch(
-            "app.automation_runner.run_automation_task", side_effect=cancelled_run
-        ), patch(
-            "app.automation_runner._finalize_running_task_run_safely",
-            side_effect=finalize_running,
-        ) as finalize:
+        with (
+            patch(
+                "app.automation_runner.run_automation_task", side_effect=cancelled_run
+            ),
+            patch(
+                "app.automation_runner._finalize_running_task_run_safely",
+                side_effect=finalize_running,
+            ) as finalize,
+        ):
             res = self.client.post(
                 f"/api/automations/{created['id']}/run", headers=self.headers
             )
@@ -485,9 +490,7 @@ class ManualRunAcceptedTests(unittest.TestCase):
 
         self.assertEqual(finalize.call_args.args, (created["id"],))
         self.assertEqual(finalize.call_args.kwargs["trigger"], "manual")
-        self.assertEqual(
-            finalize.call_args.kwargs["stage_failed"], "manual_background"
-        )
+        self.assertEqual(finalize.call_args.kwargs["stage_failed"], "manual_background")
         self.assertIn("执行取消", finalize.call_args.kwargs["error"])
 
     def test_run_404_unknown_task(self):

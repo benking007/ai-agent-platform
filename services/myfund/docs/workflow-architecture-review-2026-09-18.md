@@ -14,19 +14,19 @@
 
 | 维度 | 一句话判断 | 成熟度（现状 → 目标） |
 |---|---|---|
-| 模块化可插拔节点 | **未满足**。8 种节点类型硬编码在前后端约 10–12 处，没有节点注册表/SPI；新增一种节点要横跨两端手工接线 | L1 → L3 |
+| 模块化可插拔节点 | **后端 SPI 已落地，前端检查器仍硬编码**。契约驱动 `nodes/<type>.py` 自动发现；新增后端类型 = 契约一条 + 一个模块。执行仍是四段管线，不是沿边流动 | L2 → L3 |
 | 算法脚本接入 | **基本满足**，是当前最成熟的扩展点：文件即插件、JSON 元数据、字段自动发现、进程隔离。缺版本、缺契约守护、双轨（旧任务包）并存 | L2+ → L3 |
 | 因子接入 | **部分满足**。目录 JSON 化、可分组；但读数与筛选两套口径、无版本、标的解析依赖 prompt 正则、前端目录为手工补齐的快照 | L2 → L3 |
 | API 数据接入 | **部分满足**。GET 数据面已放开、POST 白名单可运维放行；但目录有三份事实源且前端快照无生成脚本，参数缺失靠正则猜 | L2- → L3 |
 | Harness 解析机制 | **未满足**。Harness 节点＝纯文本 prompt + 材料文本拼接 + 输出格式契约；材料→输出的分派规则写在自然语言里，无变量绑定、无结构化输出、无分支节点 | L1 → L3 |
 | 图契约与版本演进 | **薄弱**。`version` 钉死为 1、无迁移器；四套互不关联的版本号；前端两套节点工厂已漂移；图另有一份文本投影 | L1 → L3 |
-| 执行内核与可观测 | **够用但不通用**。固定四段管线而非 DAG 执行器；节点间无端口级数据流；无节点级重试/并行；trace 与 sentinel_results 可观测性尚好 | L1+ → L3 |
+| 执行内核与可观测 | **阶段内核 + 节点级结果已落地，仍非通用 DAG**。固定四段；无端口级数据流/并行/重试策略；`NodeResult` 落 manifest 与 `workflow_node` trace（[ADR-0003](adr/0003-workflow-node-results-in-manifest.md)），DB 仍只用 `sentinel_results` | L2 → L3 |
 
 **核心判断**：当前系统是一条**面向「盯数据 → 判条件 → 成稿 → 推送」这一种形态高度优化的固定管线**，节点是这条管线上的**配置槽位**而不是可组合的执行单元。它把这一形态做得很扎实（降级不阻断、成本可控、冷却/时段守卫齐全），但**不具备**「任意节点相连即可运作」的组合能力。要走向设想中的架构，需要补的不是更多节点类型，而是三样底座：**节点 SPI + 能力注册表 + 类型化数据流**，再在其上把 Harness 从「一段提示词」升级为「有显式绑定和结构化输出的成稿节点」。
 
 **推荐路线**：先做零行为变化的「契约固化」（Phase 0），再抽节点内核（Phase 1），再统一能力注册表（Phase 2），最后做类型化数据流与 Harness 绑定层（Phase 3）。每阶段都有可验证的验收标准与回退方式，详见 §7。
 
-**进度（2026-09-18）**：Phase 0 全部完成；Phase 1 的 1-A（后端 `NodeSpec` 注册表 + 契约判边）与 1-B（前端 `canConnect` 遵守契约）完成，1-C（节点模块化分派 + 内核壳）待做。契约本体在 `services/myfund/contracts/workflow-node-contract.json`，改它先写 ADR。
+**进度（2026-09-18）**：Phase 0 全部完成；Phase 1 的 1-A / 1-B / **1-C 全部**完成（图结构层 + 节点模块自动发现 + 阶段内核 + `NodeResult` 落 manifest，专用 DB 表按 [ADR-0003](adr/0003-workflow-node-results-in-manifest.md) 推迟）；Phase 2-A 完成。契约本体在 `services/myfund/contracts/workflow-node-contract.json`，改它先写 ADR。
 
 ---
 
@@ -55,29 +55,32 @@
 
 ## 3. 现状架构画像
 
-### 3.1 运行时：固定四段管线
+### 3.1 运行时：固定四段管线（Phase 1-C 后由内核执行）
 
 ```
-run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py:1647
- ├─ parse_workflow(definition) ─ 图校验 + 抽出 5 元组             :664-840
- │     (objective 文本, output 契约, factor specs, api specs, notify specs)
- ├─ workflow_activation(trigger) ─ 激活集合（watch/schedule/manual）   :1612-1644
- ├─ ① 哨兵段  evaluate_sentinels() ─ data_script/gate/watch 线性求值   sentinels.py:403-536
- │     单一 proceed 变量；首个未命中 → NoHit → run=no_hit
- ├─ ② 材料段  _collect_factor_materials() → 文本                       :945-1025
- │            _collect_data_api_materials() → 文本                      :1209-1336
- ├─ ③ 成稿段  render_workflow_report() ─ writer(带只读工具) → humanizer  :1438-1583
- │            材料文本前缀拼接进 objective；程序校验 markdown/html
- ├─ ④ 收尾段  validate → write_artifact → charge → notify 节点推送        :1846-1887
- └─ finally   _finalize_run_safely + sentinel_results 落库 + manifest      :1900-1983
+run_workflow_task(...)                                          workflow_runner.py（编排壳）
+ ├─ compile_workflow(definition) → WorkflowPlan                     plan.py
+ │     图结构 graph.py；产品规则按 NodeHandler 分派到 nodes/<type>.py
+ ├─ workflow_activation(trigger)                                    activation.py
+ ├─ WorkflowKernel                                                  kernel.py
+ │     ① 哨兵   evaluate_sentinels → NodeResult(stage=sentinel)
+ │     ② 材料   按 material_types() 逐类 handler.collect → NodeResult(stage=material)
+ │     ③ 成稿   harness.render_workflow_report → NodeResult(stage=harness)
+ │     ④ 通知   notify.send_outcomes → NodeResult(stage=notify)
+ ├─ persist / charge / 旧轨通知                                     runner 副作用
+ └─ finally   sentinel_results 落库（形状不变）
+              + manifest.node_results + workflow_node trace          ADR-0003
+              + 未跑到的节点补 skipped/unreached
 ```
 
-**特征**：
+**相对评估基线的变化**：阶段顺序仍是固定四段（Phase 3 才换成通用拓扑执行器）；图在执行期仍不沿边流动。变化在于节点行为不再写在 runner 的 if-ladder 里，且每个节点每次 run 都有结构化结果。
 
-1. 阶段顺序、阶段内节点顺序（拓扑序）都由代码决定，图只决定「哪些槽位有内容」。
-2. `parse_workflow` 把图**降维**成 5 元组后，后续阶段就不再看图；因此「边」在执行期几乎没有语义（只在校验期用于合法性与拓扑排序）。
-3. 材料统一为文本，成稿段唯一入口是 LLM；没有任何节点能消费另一个节点的**结构化**结果，除了 `gate` 对最近脚本的字段读取。
-4. 双轨并存：`automation_runner.py:2516-2522` 按 `task_type == "workflow"` 或存在图选择 `run_workflow_task`，否则走旧的 `run_task_with_scripts`（任务包 `task.json` + `build_planner.TYPE_SPECS` 10 种类型，`build_planner.py:32`）。两轨共用脚本库与 `automation_run`，无互转。
+**仍成立的特征**：
+
+1. 阶段顺序、阶段内节点顺序（拓扑序）都由代码决定，图主要决定「哪些槽位有内容」。
+2. `parse_workflow` 仍把图投影成 5 元组给旧调用方；执行期消费的是 `WorkflowPlan`（每节点一份 spec），不再回头读原始节点。
+3. 材料统一为文本，成稿段唯一入口是 LLM；没有任何节点能消费另一个节点的**结构化**结果，除了 `gate` 对最近脚本的字段读取。`NodeResult.payload` 只用于可观测，不喂下游。
+4. 双轨并存：`automation_runner.py` 按 `task_type == "workflow"` 或存在图选择 `run_workflow_task`，否则走旧的 `run_task_with_scripts`。
 
 ### 3.2 控制面：节点知识的分布
 
@@ -93,7 +96,7 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 | 节点摘要/标签 | — | `workflowGraph.js:197-231`、`i18n.js`（`workflowNode.*` 288 键） |
 | 图 → 文本投影 | — | `automationCreatePayload.js:142-228 assembleWorkflowPrompt`（写入 `task.prompt`） |
 
-结论：**同一份知识平均散布在 3–5 处**，没有单一事实源；两端各自维护、靠人对齐。本 PR 新增的 `tests/test_workflow_contract_parity.py` 是第一道机器守护（见 §8.1）。
+结论（基线）：**同一份知识平均散布在 3–5 处**，没有单一事实源。Phase 0–1 之后：类型/端口/连线/哨兵词表以契约 JSON 为唯一真相；节点行为在 `app/workflow/nodes/<type>.py`；检查器 UI 仍按类型分支。守护见 §8.1。
 
 ### 3.3 数据面：三类能力、三种接法
 
@@ -101,7 +104,7 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 |---|---|---|---|---|
 | 脚本 | 文件系统扫描 + `<key>.json`/`metadata.json`（`workflow_sentinels.py:204-245`）；字段发现 `script_field_cache` | `data_script` / `watch` | 子进程 `run_script`（`scripts_runner.py`）| 无（无 hash、无 version） |
 | 因子 | `data/factors/factor_catalog.json` 131 条（`factor_catalog.py:16-18`）+ 代码内 `PREDICATE_FIELD_REGISTRY` 26 条（`screen_spec.py:119`） | `data_factor`（带 `condition` 时转全市场筛选） | `build_factor_insight` / `POST /api/v1/screen/execute` | `factor_key` 稳定，无 version；目录级 fingerprint 仅用于管理页 |
-| 数据接口 | `FIN_DATA_CATALOG.json`（schema_version 3，243 endpoints，`generate_fin_data_index.py` 生成）；前端 `dataInterfaces.js` 481 条快照（无生成脚本）；运行时 `fin_data_openapi.py` 取参数 | `data_api` | `_fin_get_json` / `_fin_post_json` + 路径策略 | 后端目录有 `inventory_hash`；前端无 |
+| 数据接口 | `FIN_DATA_CATALOG.json`（schema_version 3，243 endpoints，`generate_fin_data_index.py` 生成）；前端 `dataInterfaces.js` 481 条快照（无生成脚本）；运行时 `fin_data_openapi.py` 取参数 | `data_api` | `app.workflow.fin_client` + `fin_policy` | 后端目录有 `inventory_hash`；前端无 |
 
 三类能力**形态相似**（key、参数 schema、输出字段、来源、权限、时效）但被三套代码、三种目录、三种节点分别处理——这是 `strategy-platform-architecture.md` §4.3 已经预见的「能力注册表」尚未落地的直接体现。
 
@@ -111,20 +114,22 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 
 评分口径见 §5 成熟度模型。每维给出：现状证据 → 满足度 → 差距 → 风险。
 
-### 4.1 模块化可插拔节点 —— L1
+### 4.1 模块化可插拔节点 —— L2（基线 L1；Phase 1-C 后）
 
-**证据**
+**证据（基线）**
 
 - 类型集合三处硬编码（§3.2）；`gate` 已从面板隐藏但仍在类型集合中「二等公民」式存在（`workflowGraph.js:17-19 PALETTE_NODE_TYPES`）。
 - 执行期没有按类型分派的注册表：哨兵段是 `if kind == "gate": … else: …`（`workflow_sentinels.py:473-520`），材料段是两个专用收集函数，成稿/通知是固定调用。
-- 新增一种节点类型的改动面（实测盘点）：后端 `workflow_runner.py`（类型集合、边矩阵、执行分支）+ `workflow_sentinels.py`（若类哨兵）；前端 `workflowGraph.js`（类型/端口/默认数据/摘要）、`automationCreatePayload.js`（重复类型表/默认数据/文本投影）、`WorkflowNodeInspector.jsx`、`workflowReadiness.js`、`workflowScheduler.js`（若类哨兵）、`i18n.js` 中英两份、3 个测试文件 —— **约 10–12 个文件，无注册钩子**。
-- 两套前端节点工厂已经漂移：`automationCreatePayload.defaultNodeData('data_api')` 仍产出 `{endpoint, endpointParams}`（`:104-118`），而画布工厂 `workflowGraph.dataOf` 产出 `{apiKey, endpoint?, params}`（`:236-243`）。
+- 新增一种节点类型的改动面（基线盘点）：后端 `workflow_runner.py` + `workflow_sentinels.py`；前端约 10–12 个文件，无注册钩子。
+- 两套前端节点工厂已经漂移（Phase 0 已删 `automationCreatePayload` 的第二份类型表）。
 
-**满足度**：低。可以「配置」8 种节点，不能「插拔」第 9 种。
+**本轮进展（Phase 1-C）**：后端 SPI 已落地。`nodes/__init__.py` 按契约 `node_types` 自动导入 `nodes/<type>.py` 的 `HANDLER`（`type` 必须与文件名一致，缺模块/类型不匹配在导入期报错）。`plan.compile_workflow` 只通过 `validate_node / validate_linked / compile` 与节点打交道；`kernel` 按 `category == material` 自动纳入取数，不再点名因子/数据接口。前端检查器仍是 `WorkflowNodeInspector` 的类型分支，schema 驱动 UI 仍待。
 
-**差距**：缺 `NodeSpec` 契约（类型、端口 schema、配置 schema、校验、执行、UI 提示）与注册表；缺以端口类型为唯一依据的连线规则（现在是后端类型对 + 前端端口两套）。
+**满足度**：中。可以「插」第 9 种**后端**节点（契约 + 一个模块 + 黄金样本），还不能「连上就沿边运作」，也不能只加 JSON 就出现在检查器里。
 
-**风险**：每次加节点都是跨端手工接线，漏一处即前后端不一致（现已有漂移实例）；`gate` 的隐藏说明团队已开始用「隐藏」而不是「组合」来控制复杂度。
+**差距**：前端 `lib/workflow/nodes/<type>.js`（配置 schema/摘要）；执行期沿边的端口数据流（Phase 3）；试验节点 `note` 尚未落地（1-C 验收第 3 条，前端未跟上故本轮不做）。
+
+**风险**：前端检查器与后端 SPI 不同步时，新类型能保存/运行但画布无法配置。新增类型的清单以扩展指南 §4 为准。
 
 ### 4.2 算法脚本接入 —— L2+
 
@@ -219,18 +224,19 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 
 **风险**：高。任何契约演进（新端口类型、新节点字段）今天都只能「兼容地塞进 v1」，兼容分支会持续累积在 `dataOf`/`deserializeGraph`/`validate_node` 里。
 
-### 4.7 执行内核与可观测 —— L1+
+### 4.7 执行内核与可观测 —— L2（基线 L1+；Phase 1-C 后）
 
-**证据**
+**证据（基线）**
 
-- 执行是固定阶段序列（§3.1）；节点级没有重试策略（脚本有 `run_script` 的重试、data_api 有缺参重试、贵金属有日期重试，均为专用逻辑）；材料节点顺序执行，无并行；无节点级缓存。
-- 哨兵段单一 `proceed`（`workflow_sentinels.py:424, 487, 520`）—— 激活集合（`workflow_activation`）已把「定时 run 被 watch 掐断」的问题绕过，但没有改变线性模型。
-- 可观测：`automation_run.sentinel_results`（节点级 `{nodeId, ok, hit, reason, durationMs, detail}` + 激活摘要）、run 工作区 `manifest.json` 与 trace 事件（`workflow_activation`/`workflow_sentinel`/`workflow_stage`/`workflow_finished`）。**这是现状里最好的部分**，但只覆盖哨兵与阶段粒度，材料节点的成功/失败只在文本里。
-- 测试：404 个方法覆盖工作流/脚本，但**没有前后端契约一致性测试**（本 PR 补第一份）。
+- 执行是固定阶段序列（§3.1）；节点级没有通用重试策略（脚本 / data_api / 贵金属各有专用逻辑）；材料节点顺序执行，无并行；无节点级缓存。
+- 哨兵段单一 `proceed`；激活集合已把「定时 run 被 watch 掐断」绕过，未改变线性模型。
+- 可观测：`automation_run.sentinel_results`、run 工作区 `manifest.json` 与 trace（`workflow_activation` / `workflow_sentinel` / `workflow_stage` / `workflow_finished`）。材料节点的成功/失败只在文本里。
 
-**满足度**：中低。可靠、可追溯，但不可组合。
+**本轮进展**：`app/workflow/kernel.py` 是阶段执行器（仍四段）。每个节点每次 run 一条 `NodeResult`，即时写 `workflow_node` trace，run 结束写入 `manifest.json` 的 `node_results` 与返回值；未跑到的节点补 `skipped/unreached`。[ADR-0003](adr/0003-workflow-node-results-in-manifest.md) 明确**不**新增 DB 表，`sentinel_results` 形状不变。payload 超 4000 字符省略。
 
-**差距**：通用拓扑执行器（节点级 `timeout/retry/on_error/skip` 策略、独立材料节点可并行）；节点级结果表 `node_results`（结构化 payload、as_of、能力版本）；从 manifest 可确定性重放。
+**满足度**：中。可靠、可按节点追溯，但仍不可组合（无沿边数据流、无并行、无通用拓扑）。
+
+**差距**：通用拓扑执行器（节点级 `timeout/retry/on_error/skip`、独立材料并行）；`node_results` 表（列表过滤 / 重放，Phase 3）；从 manifest 可确定性重放。
 
 ---
 
@@ -248,13 +254,13 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 
 | 维度 | 现状 | 目标 | 关键跃迁动作 |
 |---|---|---|---|
-| 节点 | L1 | L3 | NodeSpec 注册表 + 端口类型唯一连线规则 + 前端 schema 驱动检查器 |
+| 节点 | L2 | L3 | 前端 schema 驱动检查器；试验节点验证「契约 + 一模块」；端口级数据流 |
 | 脚本 | L2+ | L3 | 元数据 JSON Schema 化 + 内容 hash 入 run 快照 + 服务端强制 `watchVisible/internal` |
 | 因子 | L2 | L3 | 谓词注册表并入目录 + `version` + 生成器 |
 | 数据接口 | L2- | L3 | 单一目录 + 生成器 + 前端运行时拉取 + 条目带 allowlist 状态 |
 | Harness | L1 | L3 | 绑定层 + 结构化输出 + 分支节点 + 策略可选 |
 | 契约版本 | L1 | L3 | GraphSchema v2 + 迁移器 + 版本族谱表 |
-| 执行内核 | L1+ | L3 | 通用拓扑执行器 + 节点级结果表 + 重放 |
+| 执行内核 | L2 | L3 | 通用拓扑执行器 + 节点级结果表（ADR-0003 推迟）+ 重放 |
 
 ---
 
@@ -387,21 +393,21 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 - **回退**：纯测试/文档/去重，直接 revert。
 - **不做**：不改运行时分支、不改 API 响应（`data_api.method` 持久化只影响目录标为 POST 的端点，此前它们必然 405）。
 
-### Phase 1 节点内核抽取 — **1-A / 1-B 已完成，1-C 第一刀已完成，其余待做**
+### Phase 1 节点内核抽取 — **已完成**（1-A / 1-B / 1-C；`node_results` 表按 ADR-0003 推迟）
 
 - **目标**：后端出现 `NodeRegistry`，`parse_workflow`/`evaluate_sentinels`/材料收集改为按 `NodeSpec` 分派；行为等价。
 - **改动面**：
   - ✅ **1-A** `app/workflow/registry.py`：契约实例化为 `NodeSpec`（身份/类别/端口/`accepts_from`），`edge_allowed()` 成为后端唯一判边点；`parse_workflow` 的 15 对内联矩阵已删除。`tests/test_workflow_node_registry.py` 以被替换的内联矩阵为基准做 8×8 穷举等价，并钉住 9 组「端口兼容但契约拒绝」配对。
   - ✅ **1-B** 前端 `canConnect` 同时遵守端口兼容与 `edgeAllowed()`；`validateGraph` 对历史图中的此类边给出 `edge_not_allowed`/`autoEditor.linkNotAllowed`；`workflowReadiness` 将其视为坏边。「前端能连、保存 422」的 9 组配对归零。
-  - ✅ **1-C 第一刀（图结构层）** `app/workflow/graph.py`：`parse_graph_nodes`（信封 + 节点形状）→ 产品层只看节点的规则 → `link_graph_edges`（连线形状、契约判边、同类型出边唯一、邻接、拓扑序）两步解析，报错先后次序与旧实现一致；`topological_order` 成为全仓唯一 Kahn 实现（`workflow_sentinels.ordered_nodes` 与 spec 排序都经由它，删除了 runner 内两份重复拓扑/可达代码）。`parse_workflow` 只剩产品规则与 spec 装配。**黄金样本**：`tests/fixtures/workflow/golden/*.json` 49 份（含材料逆序、双提示词、legacyEndpoint、旧信封回退、每条规则至少一个反例），`tests/test_workflow_parse_golden.py` 逐字节比对 5 元组 / 异常类型 / 文案；`tests/test_workflow_graph_layer.py` 以 300 个随机 DAG 证明新拓扑序与两份历史实现逐位一致。
+  - ✅ **1-C 第一刀（图结构层）** `app/workflow/graph.py`：`parse_graph_nodes` → 产品层只看节点的规则 → `link_graph_edges` 两步解析，报错先后次序与旧实现一致；`topological_order` 成为全仓唯一 Kahn 实现。**黄金样本**：49 份，`tests/test_workflow_parse_golden.py` 逐字节比对。
   - ✅ **1-C 顺带（策略层）** `app/workflow/fin_policy.py`：data_api 请求策略与路径模板绑定从 runner 抽出（见 Phase 2-A）。
-  - ☐ **1-C 其余** `nodes/{prompt,…,notify}.py` 按类型分派 `validate/plan/execute`；`kernel.py`（阶段执行器，先保持四段顺序）；`workflow_runner.py` 缩为编排壳；`node_results` 表（双 DDL + `migrations/*.sql` 登记）。
+  - ✅ **1-C 第二刀（节点模块 + 内核壳）** `app/workflow/nodes/<type>.py`：契约驱动自动发现 `HANDLER`（`validate_node` / `validate_linked` / `compile` / `collect`）；`plan.compile_workflow` 产出 `WorkflowPlan`；`kernel.WorkflowKernel` 按固定四段执行并记录 `NodeResult`；`workflow_runner.py` 缩为 I/O 编排壳（兼容导出保留旧名字）。`node_results` **先落 manifest.json + `workflow_node` trace + 返回值**，不新增 DB 表（[ADR-0003](adr/0003-workflow-node-results-in-manifest.md)）。
 - **验收**：
-  1. 现有工作流/脚本测试全绿（✅）；1-C「黄金 run 样本」：`parse_workflow` 5 元组 ✅（49 份），`sentinel_results` / materials 文本（随 kernel 落地追加）。
-  2. ✅ 边合法性由契约 `accepts_from` 判定，与旧矩阵在全部 8×8 类型对上结论一致（穷举测试）。
-  3. 新增一个**试验节点**（如 `note`：无执行、仅注释）只需新增 1 个后端模块 + 1 个前端模块 + 契约 JSON 一条（1-C 完成后可验）。
-- **回退**：`MYFUND_WORKFLOW_KERNEL=legacy` 开关切回旧路径一个版本周期后删除（kernel）；1-A/1-B/graph.py 为等价替换，直接 revert。
-- **不做**：不改数据流形态（材料仍为文本投影），不改前端检查器结构。
+  1. 现有工作流/脚本测试全绿；`parse_workflow` 5 元组黄金样本 49 份 ✅；材料文本 / `sentinel_results` 既有断言 ✅；`node_results` 三处一致（返回值 / manifest / trace）✅（`tests/test_workflow_kernel.py`、`app/tests/test_workflow_runner.py`、`tests/test_workflow_dual_trigger.py`）。
+  2. ✅ 边合法性由契约 `accepts_from` 判定，与旧矩阵在全部 8×8 类型对上结论一致。
+  3. ◐ 新增试验节点（如 `note`）只需后端 1 个模块 + 契约 JSON 一条——**后端已具备**（导入期发现 + kernel 按 category 纳入）；前端检查器尚未 schema 化，本轮不做试验节点，避免画布无法配置。
+- **回退**：节点/内核为等价抽取，直接 revert；manifest 多出的 `node_results` 键无消费者时被忽略。未做 `MYFUND_WORKFLOW_KERNEL=legacy` 开关（抽取后旧路径已不存在，开关会变成第二份实现）。
+- **不做**：不改数据流形态（材料仍为文本投影），不改前端检查器结构，不建 `node_results` 表。
 
 ### Phase 2 能力注册表 — **2-A 已完成（数据接口面），其余待做**
 
@@ -447,6 +453,8 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 | `tests/test_workflow_catalog_drift.py` | `dataFactors.js` == `factor_catalog ∪ PREDICATE_FIELD_REGISTRY`（含可筛选字段 ops/windows/units 逐项）；`dataInterfaces.js` ⊆ fin-data 路由基线；前端 `finRequestPolicy.js` 与后端 `fin_policy` 对全部路由 × {GET, POST} + 对抗样本逐条同判；画布可选集合 == 后端可运行子集，隐藏项只能是 `prefix/post/deny`；策略可运行的路由全部可选；可选模板路由的槽位都在参数表里声明为 `in=path` |
 | `tests/test_workflow_parse_golden.py` + `tests/fixtures/workflow/golden/` | `parse_workflow` 对 49 份样本（合法 5 元组 / 非法异常类型与文案）逐字节等价；图结构层任何重构都必须过这一关 |
 | `tests/test_workflow_graph_layer.py` | 图层自身：拓扑序与两份历史 Kahn 实现在随机 DAG 上逐位一致；两步解析的报错次序；邻接不可变 |
+| `tests/test_workflow_nodes_registry.py` | 契约每种类型都有 `nodes/<type>.py` 且 `HANDLER.type` 匹配；缺模块 / 类型不匹配导入期失败；`material_types()` 顺序；`compile_workflow` 投影 == `parse_workflow` |
+| `tests/test_workflow_kernel.py` | 阶段执行器：未激活 / 少返回 / 未跑到三种补记；payload 上限；材料装配顺序；trace 失败不阻断 |
 | `app/tests/test_workflow_fin_path_binding.py` | 路径模板绑定：缺失 / 非法值 / 推断 / 绑定值过策略 / POST 请求体去除绑定名 / 绑定后查询串 422 仍走既有重试 |
 | `apps/myfund-web/src/lib/workflowContract.test.js` + `workflowGraph.test.js` + `finRequestPolicy.test.js` | 生成副本逐字节 == 同步脚本输出；前端全部常量派生自副本；`canConnect`/`edgeAllowed` 15 允 9 拒矩阵；策略镜像与可运行面派生 |
 
@@ -476,7 +484,7 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 
 | # | 风险/决策 | 说明 | 建议 |
 |---|---|---|---|
-| 1 | 内核重构与业务迭代冲突 | `workflow_runner.py` 是热点文件，Phase 1 期间新特性会与抽取冲突 | Phase 1 以「先搬后改」方式在 1–2 个 PR 内完成，其间冻结对 `workflow_runner.py` 的功能性改动 |
+| 1 | 内核重构与业务迭代冲突 | `workflow_runner.py` 曾是热点文件 | Phase 1-C 后 runner 已是编排壳（~370 行），节点/阶段改动落在 `app/workflow/`；功能性改动不再往 runner 堆 |
 | 2 | 是否保留旧任务包轨道 | 双轨共用脚本库，旧轨 `TYPE_SPECS` 10 类仍有存量任务 | 不迁移旧轨；Phase 2 后新脚本只保证工作流轨契约，旧轨进入维护态并在文档标注 |
 | 3 | 前端目录改运行时拉取 vs 生成器 | 运行时拉取减少漂移但增加首屏依赖；目录生成器不在仓内 | Phase 0 以漂移守护 + 账本兜底（已落地）；Phase 2 决定「收生成器进仓」或「运行时拉取」 |
 | 4 | `branch` 节点会不会重新引入复杂度 | 面向小白的产品定位与「隐藏 gate」的既有决策 | `branch` 默认从面板隐藏、由模板/创建器生成；进阶用户可开 |

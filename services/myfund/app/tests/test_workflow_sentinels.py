@@ -485,7 +485,7 @@ class SignalIntegrationTests(unittest.TestCase):
                 "app.workflow_sentinels.execute_script",
                 return_value={"ok": True, "data": {"last": 1}},
             ),
-            patch("app.workflow_runner.render_workflow_report") as writer,
+            patch("app.workflow.harness.render_workflow_report") as writer,
             patch("app.workflow_runner.write_artifact") as artifact,
             patch("app.automation_runner._notify_run_result") as notify,
             patch("app.notify.send_notification") as send,
@@ -520,7 +520,7 @@ class SignalIntegrationTests(unittest.TestCase):
                     return_value={"ok": ok, "data": {"last": 200}, "error": "超时"},
                 ),
                 patch(
-                    "app.workflow_runner.render_workflow_report",
+                    "app.workflow.harness.render_workflow_report",
                     return_value=("# 行情\n数据需要继续观察。", None, {}, [], []),
                 ) as writer,
                 patch(
@@ -532,7 +532,10 @@ class SignalIntegrationTests(unittest.TestCase):
             ):
                 result = run_automation_task(task["id"], "manual")
             self.assertEqual(result["status"], "completed", result)
-            material = writer.call_args.kwargs["api_material"]
+            # 脚本材料追加在最后一类材料（数据接口）正文之后送达 writer。
+            materials = writer.call_args.kwargs["materials"]
+            material = materials[-1][1]
+            self.assertIn("脚本优先采纳材料：", material)
             self.assertIn("200" if ok else "脚本材料失败", material)
 
     def test_cooldown_interval_and_history(self):
@@ -742,7 +745,7 @@ class SignalIntegrationTests(unittest.TestCase):
                 "app.workflow_sentinels.execute_script",
                 return_value={"ok": True, "data": {"last": 200}},
             ),
-            patch("app.workflow_runner.render_workflow_report") as writer,
+            patch("app.workflow.harness.render_workflow_report") as writer,
         ):
             resp = self.client.post(f"/api/automations/{task['id']}/watch/test")
         self.assertTrue(resp.json()["hit"], resp.text)

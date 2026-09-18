@@ -23,9 +23,18 @@ from app.automation_runner import (
 from app.db import get_conn, init_db
 from app.scheduler import _plan_type, next_run_for
 from app.watch_messages import format_direct_watch_message
-from app.workflow_runner import has_data_branch, workflow_activation
+from app.workflow.activation import has_data_branch, workflow_activation
+from app.workflow.nodes import data_api as data_api_node
 from app.workflow_sentinels import evaluate_sentinels
 from app.workflow_signals import _notify_watch, _poll_task, _watch_tasks, poll_watches
+
+
+def api_material(writer):
+    """kernel 以 (表头, 正文, 系统补充) 列表喂 writer；取数据接口那一段正文。"""
+    materials = writer.call_args.kwargs["materials"]
+    return {prefix: text for prefix, text, _ in materials}[
+        data_api_node.MATERIAL_PREFIX
+    ]
 
 
 def definition(*, mixed=True, second_watch=False):
@@ -249,13 +258,13 @@ class DualTriggerIntegrationTests(unittest.TestCase):
         with (
             patch("app.workflow_sentinels.execute_script", side_effect=execute),
             patch(
-                "app.workflow_runner._collect_factor_materials", return_value=None
+                "app.workflow.nodes.data_factor.collect_outcomes", return_value=[]
             ) as factors,
             patch(
-                "app.workflow_runner._collect_data_api_materials", return_value=None
+                "app.workflow.nodes.data_api.collect_outcomes", return_value=[]
             ) as apis,
             patch(
-                "app.workflow_runner.render_workflow_report",
+                "app.workflow.harness.render_workflow_report",
                 return_value=("# 报告\n这是根据本次材料生成的报告。", None, {}, [], []),
             ) as writer,
             patch(
@@ -286,8 +295,19 @@ class DualTriggerIntegrationTests(unittest.TestCase):
         self.assertEqual(summary["skipped"], ["w"])
         self.assertEqual(len(factors.call_args.args[0]), 1)
         self.assertEqual(len(apis.call_args.args[0]), 1)
-        self.assertIn('"source": "d"', writer.call_args.kwargs["api_material"])
-        self.assertNotIn("监控命中", writer.call_args.kwargs["api_material"])
+        self.assertIn('"source": "d"', api_material(writer))
+        self.assertNotIn("监控命中", api_material(writer))
+        # 每个节点每次 run 至少一条结构化结果；材料节点被打桩成空结果 → failed。
+        by_node = {item["node_id"]: item for item in result["node_results"]}
+        self.assertEqual(set(by_node), {"w", "p", "o", "d", "g", "f", "a"})
+        self.assertEqual(by_node["w"]["status"], "skipped")
+        self.assertEqual(by_node["d"]["stage"], "sentinel")
+        self.assertEqual(by_node["g"]["status"], "ok")
+        self.assertEqual(by_node["f"]["status"], "failed")
+        self.assertEqual(by_node["p"]["stage"], "harness")
+        self.assertEqual(by_node["o"]["status"], "ok")
+        manifest = json.loads(Path(result["manifest_path"]).read_text())
+        self.assertEqual(manifest["node_results"], result["node_results"])
         trace_files = list((Path(self.tmp.name) / "artifacts").rglob("*.jsonl"))
         events = [
             json.loads(line)
@@ -309,12 +329,21 @@ class DualTriggerIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "completed", result)
         self.assertEqual(stored[0]["activation"]["eligible"], ["w"])
-        self.assertEqual(factors.call_args.args[0], [])
-        self.assertEqual(apis.call_args.args[0], [])
-        material = writer.call_args.kwargs["api_material"]
+        # watch 触发：材料节点整类未激活，收集器根本不被调用。
+        factors.assert_not_called()
+        apis.assert_not_called()
+        material = api_material(writer)
         self.assertIn('"source": "w"', material)
         self.assertIn("监控命中", material)
         self.assertNotIn('"source": "d"', material)
+        by_node = {item["node_id"]: item for item in result["node_results"]}
+        for node_id in ("a", "f"):
+            self.assertEqual(by_node[node_id]["status"], "skipped")
+            self.assertEqual(by_node[node_id]["stage"], "material")
+            self.assertEqual(by_node[node_id]["reason"], "未激活（触发源不匹配）")
+        self.assertEqual(by_node["d"]["status"], "skipped")
+        self.assertEqual(by_node["w"]["status"], "ok")
+        self.assertTrue(by_node["w"]["hit"])
 
     def test_watch_recheck_miss_does_not_render_or_collect(self):
         result, stored, factors, apis, writer = self.run_task(
@@ -324,6 +353,14 @@ class DualTriggerIntegrationTests(unittest.TestCase):
         self.assertEqual(stored[0]["activation"]["eligible"], ["w"])
         for mock in (factors, apis, writer):
             mock.assert_not_called()
+        # 未命中：后续阶段的节点补 skipped，说明 run 停在哨兵阶段。
+        by_node = {item["node_id"]: item for item in result["node_results"]}
+        self.assertEqual(set(by_node), {"w", "p", "o", "d", "g", "f", "a"})
+        self.assertFalse(by_node["w"]["hit"])
+        for node_id in ("p", "o", "f", "a"):
+            self.assertEqual(by_node[node_id]["status"], "skipped")
+            self.assertEqual(by_node[node_id]["stage"], "unreached")
+            self.assertIn("no_hit", by_node[node_id]["reason"])
 
     def test_pure_watch_schedule_run_still_no_hit(self):
         result, stored, _, _, writer = self.run_task(
@@ -498,7 +535,7 @@ class DualTriggerIntegrationTests(unittest.TestCase):
                 return_value=(False, "非交易时段"),
             ),
             patch("app.workflow_sentinels.execute_script") as script,
-            patch("app.workflow_runner.render_workflow_report") as writer,
+            patch("app.workflow.harness.render_workflow_report") as writer,
             patch("app.notify.send_notification") as send,
         ):
             result = run_automation_task(task["id"], "schedule")

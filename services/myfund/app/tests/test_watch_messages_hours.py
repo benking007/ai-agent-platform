@@ -498,7 +498,7 @@ class WatchApiTests(unittest.TestCase):
             patch.object(config, "OBSERVABILITY_DIR", Path(tmp) / "obs"),
             patch("app.workflow_sentinels.watch_session", return_value=(False, reason)),
             patch("app.workflow_sentinels.execute_script") as script,
-            patch("app.workflow_runner.render_workflow_report") as writer,
+            patch("app.workflow.harness.render_workflow_report") as writer,
             patch("app.notify.send_notification") as send,
         ):
             result = run_automation_task(task["id"], "schedule")

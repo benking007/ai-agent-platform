@@ -154,7 +154,7 @@ class CollectWithPathTemplateTests(unittest.TestCase):
         def client(**kwargs):
             return client_type(transport=httpx.MockTransport(handler), **kwargs)
 
-        with patch("app.workflow_runner.httpx.AsyncClient", side_effect=client):
+        with patch("app.workflow.fin_client.httpx.AsyncClient", side_effect=client):
             material = _collect_data_api_materials(
                 [spec],
                 objective,
