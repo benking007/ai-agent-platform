@@ -1,0 +1,126 @@
+# 自动化工作流文档地图
+
+> 目的：工作流相关文档散在十余个文件里，且有历史稿、设计稿、现状稿混杂。本页是唯一入口：按「读什么、状态、负责回答的问题」组织，并固化术语与版本号族谱。
+> 维护规则：新增/退役任何工作流相关文档，必须在本页登记；状态变化（设计 → 已实现 → 归档）同步更新。
+
+---
+
+## 1. 阅读路径
+
+| 你是谁 | 先读 | 再读 |
+|---|---|---|
+| 想了解现状怎么跑 | [automation-architecture.md](automation-architecture.md)（现状事实，含节点表/冻结契约） | [workflow-sentinels.md](workflow-sentinels.md)（哨兵/脚本库实现级契约） |
+| 想判断架构能不能撑住未来 | [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md)（评估 + 目标架构 + 路线） | [strategy-platform-architecture.md](strategy-platform-architecture.md)（平台级领域模型） |
+| 要加脚本/因子/接口/节点 | [workflow-extension-guide.md](workflow-extension-guide.md) | [templates/task_scripts/README.md](../templates/task_scripts/README.md)、[factor-library-taxonomy.md](factor-library-taxonomy.md) |
+| 要改契约 | [adr/README.md](adr/README.md) → 写 ADR | `tests/test_workflow_contract_parity.py`（机器表述） |
+| 要排查一次 run | [automation-observability.md](automation-observability.md) | `automation_run.sentinel_results`、run 工作区 `manifest.json`/trace |
+
+---
+
+## 2. 文档清单与状态
+
+状态：**现行**＝描述当前代码；**设计**＝已定稿待实现或部分实现；**评估**＝判断与路线；**旧轨**＝任务包轨道（仍在运行，维护态）；**归档**＝历史，不再对应代码。
+
+### 2.1 工作流新轨道（图）
+
+| 文档 | 状态 | 回答什么 | 备注 |
+|---|---|---|---|
+| [automation-architecture.md](automation-architecture.md) | 现行 | 节点体系、执行链路、监听源、条件模型、脚本库、通知、数据模型、冻结契约 | 2026-09-15 阶段总结；§7.1 脚本计数 2026-09-18 已修正 |
+| [workflow-sentinels.md](workflow-sentinels.md) | 现行 | 哨兵三节点运行契约、脚本协议、字段发现、比较语义、冷却、时段守卫、API | 实现级；含验证命令 |
+| [workflow-dual-trigger.md](workflow-dual-trigger.md) | 现行（已实现） | 激活集合、`plan_type=manual`、脚本 `notify.modes` 直接通知模板 | 头部状态 2026-09-18 已改为「已实现」并标位置 |
+| [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md) | 评估 | 设想 vs 现状、逐维成熟度、目标架构（NodeSpec/Capability/Material/HarnessBinding/GraphSchema v2）、Phase 0–4 路线、治理 | 本轮新增 |
+| [workflow-extension-guide.md](workflow-extension-guide.md) | 现行 | 加脚本/因子/接口/节点/改契约的一站式步骤与验收 | 本轮新增 |
+| [examples/watch-workflow.json](examples/watch-workflow.json) 等 | 现行 | 可直接 POST 的样例、脚本库返回样例、实测记录 | |
+| [artifact-output-contract.md](artifact-output-contract.md) | 现行 | 成稿输出与 chart 块契约 | Harness 节点输出侧 |
+| [adr/](adr/README.md) | 现行 | 架构决策记录 | 本轮新增；ADR-0001 节点契约单一事实源 |
+
+### 2.2 能力层（脚本 / 因子 / 数据接口）
+
+| 文档 | 状态 | 回答什么 |
+|---|---|---|
+| [templates/task_scripts/README.md](../templates/task_scripts/README.md) | 现行 | 脚本运行协议、环境变量、内置脚本说明 |
+| [factor-system.md](factor-system.md) | 现行（v0.1 设计已多数落地） | 因子链路（Tushare → fin-data → myfund）、清洗规范、`#因子` 协议、管理页 |
+| [factor-library-taxonomy.md](factor-library-taxonomy.md) | 现行 | 因子四维分类、分组、检索、工作流/子代理引用 |
+| [myfund-factor-library.md](myfund-factor-library.md) | 现行 | 因子库清单 |
+| [factor-vs-conditions-review.md](factor-vs-conditions-review.md) | 评估 | 因子与条件筛选的边界 |
+| [fin-data-endpoints.md](fin-data-endpoints.md) | 现行 | fin-data 端点说明 |
+| `FIN_DATA_CATALOG.json` + `scripts/generate_fin_data_index.py` | 现行 | 后端数据接口目录与生成器 |
+| `apps/myfund-web/src/data/dataInterfaces.js` / `dataFactors.js` / `dataInterfaceParams.js` | 现行（快照） | 前端目录；前两者仓内无生成脚本（Phase 0 待办），第三者由 `apps/myfund-web/scripts/extract-interface-params.mjs` 生成 |
+
+### 2.3 旧轨（任务包）
+
+| 文档 | 状态 | 说明 |
+|---|---|---|
+| [automation-task-schema-v2.md](automation-task-schema-v2.md) | 旧轨 | `data/tasks/<id>/task.json` 契约（`pipeline/judge/needs_harness`）。**不是工作流图的 v2**；与 `params.workflow.version` 无关 |
+| `app/build_planner.py TYPE_SPECS` | 旧轨 | 10 种任务类型的默认管线 |
+| [automation-creator-optimization-requirements.md](automation-creator-optimization-requirements.md) | 旧轨/创建器 | 创建器（prompt → 任务包）质量要求 |
+
+### 2.4 代理运行与「Harness 配置」（与画布 Harness 节点同名异义）
+
+| 文档 | 状态 | 说明 |
+|---|---|---|
+| [harness-config-design-20260906.md](harness-config-design-20260906.md) | 现行 | 管理页「Harness 配置」：主/子代理运行参数、工具组 |
+| [harness-automation-stability.md](harness-automation-stability.md) | 现行 | 代理运行守卫与双轨风险 |
+| [harness-intent-keywords-audit.md](harness-intent-keywords-audit.md) | 归档（部分） | 对话意图关键词审计；screen 路径已退役 |
+| [agent-harness-architecture-review.md](agent-harness-architecture-review.md) | 评估 | `agent_harness.py` 控制面评审 |
+| [orchestrator-design.md](orchestrator-design.md)、[main-agent-led-orchestration-requirements.md](main-agent-led-orchestration-requirements.md) | 现行 | 主/子代理编排（旧轨成稿段与对话共用） |
+
+### 2.5 归档
+
+| 文档 | 说明 |
+|---|---|
+| [efg-roadmap.md](efg-roadmap.md) | screen 路线已退役；保留其「阶段名漂移」教训（PR/flag 双标签） |
+| [screen-routing-guide-dedup-design.md](screen-routing-guide-dedup-design.md)、[d-stage-spec.md](d-stage-spec.md)、[conditions-screen-product-plan.md](conditions-screen-product-plan.md) | 与 efg 同族的历史设计 |
+
+---
+
+## 3. 术语表
+
+| 术语 | 含义 | 代码位置 |
+|---|---|---|
+| 工作流 / 图 | `definition.params.workflow = {version: 1, mode: "workflow", nodes, edges}` | `workflow_runner.parse_workflow` |
+| 节点类型 | `prompt / output / data_api / data_factor / data_script / gate / watch / notify` | `workflow_runner._ALLOWED_WORKFLOW_TYPES`，前端 `workflowGraph.NODE_TYPES` |
+| 端口类型 | `dataset / factor / text / report`（前端连线判定依据） | `workflowGraph.PORT_TYPES/NODE_PORTS` |
+| 哨兵 | `data_script / gate / watch`，不调 LLM，决定 run 是否进入成稿 | `workflow_sentinels.SENTINEL_TYPES` |
+| 激活集合 | 按触发源（watch/schedule/manual）决定本次 run 参与的哨兵与材料节点 | `workflow_runner.workflow_activation` |
+| 材料 | 因子/接口/脚本结果注入 Harness 节点的内容；现为文本行，目标为类型化 `Material` | `_collect_*_materials` |
+| **Harness 节点** | 画布 `prompt` 节点，UI 名「Harness」，成稿指令载体 | `i18n autoEditor.nodePrompt` |
+| **Harness 配置** | 管理页：主/子代理运行参数（墙钟/轮次/预算）与工具组开关；与画布无关 | `harness_admin.py`、`HarnessConfig.jsx` |
+| **AgentHarness** | 代理运行控制面：身份、执行模式、事件相关 | `agent_harness.py` |
+| 能力（Capability） | 脚本/因子/数据接口/工具的统一抽象（目标态，`strategy-platform-architecture.md` §4.3） | 待建 |
+| 字段角色 | 脚本输出字段用途：`threshold / base / state / meta` | 脚本 `outputs[].role` |
+| 冷却 / 信号身份 | `signal_state` 按 `(task, node, signal_key)` 的 CAS 触发限制 | `workflow_signals` |
+| 旧轨 / 任务包 | `data/tasks/<id>/task.json` + `TYPE_SPECS`，`run_task_with_scripts` 执行 | `scripts_runner.py`、`build_planner.py` |
+| strategy revision | 任务定义的不可变修订，`definition_hash = content_fingerprint(definition)`；绑定后运行时以 revision 为准 | `strategy_platform.py` |
+
+---
+
+## 4. 版本号族谱（谁管什么）
+
+| 版本号 | 位置 | 管什么 | 谁校验 | 迁移方式 |
+|---|---|---|---|---|
+| `definition.schema_version = 1` | `automation_task.definition` 顶层 | 定义信封（`source/plan_type/params/output_contract/…`） | `automation.py` 建定义时写入 | 无迁移器（只增字段） |
+| `definition.lifecycle_schema_version = 1` | 同上 | 完成策略（`completion_policy`） | `automation.py` | 无 |
+| `params.workflow.version = 1` | 图 | 节点/边结构 | `parse_workflow`（`!= 1` 拒绝） | **无**；前端 `deserializeGraph` 隐式容忍旧字段；目标 v2 + 迁移器（Phase 3） |
+| `task.json schema_version = 2` | `data/tasks/<id>/task.json` | 旧轨任务包 | `scripts_runner` 读取器 | v1 字段被显式忽略 |
+| `AUTOMATION_VERSION_SCHEMA = 1` | `automation_task_version` 表 | 任务定义快照 | `automation_versions.py` | — |
+| `strategy_revision.definition_hash` | `strategy_revision` 表 | 不可变修订身份 | `strategy_platform.content_fingerprint` | 内容变则新 revision |
+| `FIN_DATA_CATALOG.json schema_version = 3` + `inventory_hash` | 后端数据接口目录 | 目录结构与内容 | `fin_data_catalog.load_catalog` | 生成器再生 |
+| `AgentRun/v1`、`SubagentRun/v1` | `agent_harness.py` | 代理运行事件/身份 | — | — |
+
+目标态新增：`graph_schema_version`（图）、`NodeSpec.schema_version`（节点类型）、`Capability.version + content_hash`（能力实例），并把上表收敛为「信封 / 图 / 节点类型 / 能力 / 快照 / 修订」六类（评估 §6.2(e)）。
+
+---
+
+## 5. 关键 API 速查（工作流相关）
+
+| 方法 | 路径 | 用途 | 文档 |
+|---|---|---|---|
+| GET | `/api/automations/script-library` | 脚本库（元数据 + 字段发现） | workflow-sentinels §冷却与 API |
+| GET | `/api/automations/{id}/signals` | 命中信号状态与历史 | 同上 |
+| POST | `/api/automations/{id}/watch/test` | 监听试跑（不建 run/不通知/不占冷却/不受时段限制） | 同上 |
+| POST | `/api/automations` / PUT `/api/automations/{id}` | 保存含图任务（保存期 `parse_workflow` 校验，422 文案见 `workflow_runner.py`） | automation-architecture §12 |
+| POST | `/api/automations/{id}/run` · `/cancel` | 手动运行 / 终止 | 同上 |
+| GET | `/api/automations/runs` · `/runs/{run_id}/strategy` | 运行列表 / 冻结策略快照 | automation-observability |
+| GET | `/api/admin/factors` | 因子目录（管理） | factor-library-taxonomy §3 |
+| GET | `/api/admin/harness-config` | 「Harness 配置」聚合（代理运行参数，非画布） | harness-config-design |
