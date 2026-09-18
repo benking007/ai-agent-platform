@@ -1430,6 +1430,7 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
 
 
 def _validate_saved_workflow(definition):
+    from .workflow.migrate import persist_migrated_graph
     from .workflow_sentinels import workflow_graph
 
     if workflow_graph(definition) is not None:
@@ -1439,6 +1440,7 @@ def _validate_saved_workflow(definition):
             parse_workflow(definition)
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        persist_migrated_graph(definition)
 
 
 @router.get("/script-library")
@@ -1446,6 +1448,32 @@ def get_script_library(_user: dict = Depends(get_current_user)):
     from .workflow_sentinels import script_library
 
     return {"scripts": script_library()}
+
+
+@router.get("/workflow/node-catalog")
+def get_workflow_node_catalog(_user: dict = Depends(get_current_user)):
+    from .workflow.contract import load_contract
+
+    raw = load_contract()
+    return {
+        "schema_version": raw["schema_version"],
+        "graph": raw["graph"],
+        "node_types": raw["node_types"],
+    }
+
+
+@router.get("/workflow/capability-catalog")
+def get_workflow_capability_catalog(
+    kind: str | None = Query(default=None),
+    _user: dict = Depends(get_current_user),
+):
+    from .workflow.capabilities import list_capabilities
+
+    try:
+        items = list_capabilities(kind=kind)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"kind": kind or "all", "items": [item.as_dict() for item in items]}
 
 
 @router.get("/{task_id}/signals")

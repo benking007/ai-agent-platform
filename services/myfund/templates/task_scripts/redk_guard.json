@@ -1,4 +1,5 @@
 {
+  "version": "1.0.0",
   "watchVisible": true,
   "title": "红K持仓风控",
   "titleEn": "Red-K position guard",
@@ -120,7 +121,10 @@
     }
   ],
   "notify": {
-    "modes": ["direct", "harness"],
+    "modes": [
+      "direct",
+      "harness"
+    ],
     "template": "【红K持仓风控】策略 {strategy}，检查 {checkedCount} 只，{count} 只触发\n{actions}",
     "actionLine": "- {name}({code}) {rule}：{returnPct}%（买入 {buy_price} → 现价 {latest_price}）{suggestion}"
   }

@@ -127,19 +127,23 @@ export function normalizeGateData(input) {
   const op = gateOpOf(d.op);
   const compareField = compareFieldOf(d);
   if (compareField) {
+    const sourceNodeId = text(d.sourceNodeId).trim();
     return {
       field: text(d.field).trim(),
       op,
       compareField,
       onMiss: GATE_ON_MISS,
+      ...(sourceNodeId ? { sourceNodeId } : {}),
     };
   }
   const value = gateValueOf(d.value, op);
+  const sourceNodeId = text(d.sourceNodeId).trim();
   return {
     field: text(d.field).trim(),
     op,
     ...(value === undefined ? {} : { value }),
     onMiss: GATE_ON_MISS,
+    ...(sourceNodeId ? { sourceNodeId } : {}),
   };
 }
 
@@ -1242,10 +1246,10 @@ export function schedulerLinkReasons(node, topology) {
   const type = node?.type;
   const id = node?.id;
   const reasons = [];
-  if (!id || !isSentinelNodeType(type)) return reasons;
+  if (!id || (!isSentinelNodeType(type) && type !== 'branch')) return reasons;
   const incoming = (topology?.edges || []).some((edge) => edge.target === id);
   const outgoing = (topology?.edges || []).some((edge) => edge.source === id);
   if (type === 'gate' && !incoming) reasons.push('missingUpstream');
-  if ((type === 'gate' || type === 'watch') && !outgoing) reasons.push('missingDownstream');
+  if ((type === 'gate' || type === 'watch' || type === 'branch') && !outgoing) reasons.push('missingDownstream');
   return reasons;
 }

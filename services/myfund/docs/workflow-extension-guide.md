@@ -12,7 +12,7 @@
 |---|---|---|---|
 | 一段取数/计算逻辑，供监听源或脚本节点调用 | 脚本（Capability: script） | 低：两个文件，不改代码 | §1 |
 | 一个可读数的因子 | 因子（Capability: factor） | 中：改目录 JSON + fin-data 支持 | §2 |
-| 一个可全市场筛选的因子 | 因子（screenable） | 中高：目录 + 代码注册表 + 前端快照 | §2 |
+| 一个可全市场筛选的因子 | 因子（screenable） | 中：`screenable_fields.json` + fin-data 支持 + 再生前端快照 | §2 |
 | 让 `data_api` 节点能调某个 fin-data GET 接口 | 数据接口 | 低：目录再生 | §3 |
 | 让 `data_api` 节点能调某个 fin-data POST 接口 | 数据接口 + 策略 | 中：白名单/环境放行 | §3 |
 | 一种新的节点类型 | 节点 | 中高：契约 + 后端 1 模块 + 前端检查器/文案 | §4 |
@@ -64,19 +64,21 @@
    **契约要点**（由 `tests/test_workflow_contract_parity.py` 守护）：
    - `role ∈ {threshold, base, state, meta}`；`state` 必须带双语 `options`；`object/array` 类型必须是 `meta`；
    - `watchVisible: true` 的脚本必须有 `paramsSchema` 与非空 `outputs`；`internal: true` 不得 `watchVisible`；
+   - 建议写 `"version": "1.0.0"`（缺省亦为 1.0.0）；内容 hash 自动进 run 的 `NodeResult.capability`；
    - 数值参数给 `maximum`，并在脚本内 clamp（P2-2 教训：超大参数会把快照撑爆）。
 4. **可选**：`notify: {"modes": ["direct", "harness"], "template": "…", "actionLine": "…"}` 声明直接通知模板（参考 `redk_guard.json`，机制见 `workflow-dual-trigger.md` §5）。
 5. **验收**：
-   - `./run_tests.sh app/tests/test_script_library_metadata.py app/tests/test_script_fields.py tests/test_workflow_contract_parity.py`
-   - 手工：`GET /api/automations/script-library` 能看到条目；建一个含 `watch` 的任务后 `POST /api/automations/{id}/watch/test` 返回 `scriptFields`；
-   - 若脚本需要出现在监听源下拉，把 `watchVisible` 改为 `true`（无需改代码）。
+   - `./run_tests.sh app/tests/test_script_library_metadata.py app/tests/test_script_fields.py tests/test_workflow_contract_parity.py tests/test_workflow_phase23.py`
+   - 手工：`GET /api/automations/script-library` 与 `GET /api/automations/workflow/capability-catalog?kind=script` 能看到条目；建一个含 `watch` 的任务后 `POST /api/automations/{id}/watch/test` 返回 `scriptFields`；
+   - 若脚本需要出现在监听源下拉，把 `watchVisible` 改为 `true`（无需改代码）。**保存期强制**：非 `watchVisible` 的脚本不能配在 `watch` 节点上（422）。
 6. **同步文档**：`automation-architecture.md` §7.1 脚本计数；若新增字段角色/枚举，§6.2。
 
-### 1.2 目标态（Phase 2 后）
+### 1.2 目标态（Phase 2 后，已落地部分）
 
-- 元数据多一个 `version`，内容 hash 自动进 run 快照；
-- `watchVisible/internal` 合并为 `exposure`，服务端保存期强制；
-- 脚本以 `script:<key>` 出现在能力目录，前端不再内置任何脚本清单。
+- ✅ 元数据 `version`，内容 hash 自动进 run 快照（`capability@version#hash`）；
+- ✅ 保存期强制 `exposure.watch`（由 `watchVisible` 派生）；`internal` 仍是独立字段；
+- ✅ 脚本以 `script:<key>` 出现在 `capability-catalog`；前端脚本下拉仍走 `script-library`（不是内置清单）。
+- 仍待：元数据 JSON Schema 化、旧轨进入维护态。
 
 ---
 
@@ -89,22 +91,22 @@
 1. 在 `services/myfund/data/factors/factor_catalog.json` 加一条，必填字段见 `app/factor_catalog.py` `_REQUIRED_FIELDS`（`factor_key/display_name/display_name_en/category/subcategory/scope/coverage/source/enabled…`）。`factor_key` 一旦发布不可改名。
 2. 保证 fin-data 能提供：Tushare 因子走 `/api/v1/tushare/factor/value`；本地/复合因子按 `source` 走对应路径（`app/factor_insight.py` `build_factor_insight`）。
 3. 想让对话/子代理也能「#因子」召回：补 `intent_keywords`、`aliases`；分组按 `category/subcategory` 自动归入 `factor_group:*`（`factor-library-taxonomy.md` §2）。
-4. **前端**：同步 `apps/myfund-web/src/data/dataFactors.js`（仓内无生成脚本，手工加条目：`labelZh/labelEn` = `display_name*` 去 `#` 前缀，`source` = `factor_catalog/<source>`）。漏同步会被 `tests/test_workflow_catalog_drift.py` 抓住（前端键集必须等于目录 ∪ 谓词注册表）。
-5. 验收：`./run_tests.sh tests/test_factor_catalog_taxonomy.py tests/test_factor_insight.py app/tests/test_workflow_runner.py`；画布 `data_factor` 选到该因子并试跑。
+4. **前端**：`cd apps/myfund-web && node scripts/generate-data-factors.mjs`（由 `factor_catalog.json ∪ screenable_fields.json` 生成 `src/data/dataFactors.js`）。漏同步会被 `tests/test_workflow_catalog_drift.py` 的 `--check` 抓住（前端键集必须等于目录 ∪ 谓词注册表）。
+5. 验收：`./run_tests.sh tests/test_factor_catalog_taxonomy.py tests/test_factor_insight.py app/tests/test_workflow_runner.py tests/test_workflow_catalog_drift.py`；画布 `data_factor` 选到该因子并试跑。
 
 **可筛选（`data_factor` 带 `condition` → 全市场筛选）**
 
-6. 在 `app/screen_spec.py` `PREDICATE_FIELD_REGISTRY` 注册谓词字段（`source/windows/units/ops`），并确认 fin-data `POST /api/v1/screen/execute` 支持（`services/fin_data/services/screen_executor.py` 同源副本需同步）。
-7. `dataFactors.js` 同步为 `source: screen_spec/<registry.source>` 条目并填 `ops/units/window/valueType/enumOptions`（手工）。同一个键同时在目录与注册表时**以注册表为准**（`rsi` 曾因此丢失筛选能力）；漂移守护会逐项比对 ops/windows/units。
-8. 验收：`tests/test_factor_screen.py`、`app/tests/test_workflow_runner.py`（screen 分支）、`tests/test_workflow_catalog_drift.py`。
+6. 在 `services/myfund/data/factors/screenable_fields.json` 加一条（`factor_key/source/windows/units/ops`），`PREDICATE_FIELD_REGISTRY` 由此派生，不必改 `screen_spec.py`。并确认 fin-data `POST /api/v1/screen/execute` 支持（`services/fin_data/services/screen_executor.py` 同源副本需同步）。
+7. 再跑 `node scripts/generate-data-factors.mjs`。同一个键同时在目录与可筛选表时**以可筛选表为准**（`rsi` 曾因此丢失筛选能力）；漂移守护会逐项比对 ops/windows/units。
+8. 验收：`tests/test_factor_screen.py`、`app/tests/test_workflow_runner.py`（screen 分支）、`tests/test_workflow_catalog_drift.py`、`tests/test_workflow_phase23.py`。
 
 **注意**：读数键与筛选键可能不同（如 `roe_ttm` / `roe`），文档里要把两者都写清。
 
-### 2.2 目标态（Phase 2 后）
+### 2.2 目标态（Phase 2 后，已落地部分）
 
-- 谓词注册并入目录条目（`screenable/windows/ops/units`），`PREDICATE_FIELD_REGISTRY` 由目录派生或有一致性测试；
-- 目录条目带 `version`；前端目录由生成器产出或运行时拉取 `capability-catalog?kind=factor`；
-- 节点上的标的显式绑定（图级 `inputs.symbol`），不再从 prompt 正则抽码。
+- ✅ 谓词注册独立为 `screenable_fields.json`，`PREDICATE_FIELD_REGISTRY` 由目录派生；
+- ◐ 目录条目 `version` 缺省 1.0.0（Capability stamp）；前端因子目录由生成器产出，亦可 `capability-catalog?kind=factor`；
+- 仍待：节点上的标的显式绑定（图级 `inputs.symbol` 已可声明，缺省仍从 prompt 正则抽码）。
 
 ---
 
@@ -136,8 +138,8 @@
 
 ### 3.2 目标态（Phase 2 后续）
 
-- 一份目录、一个生成器、两端消费；条目带 `params_schema/side_effect/freshness`（`allowlisted` 已由策略派生实现）；
-- 参数绑定走 Harness/图级变量（`{{vars.symbol}}`），模板槽位与查询参数统一由绑定层填充，不再正则推断。
+- ✅ Capability 适配：`data_api:<METHOD>:<path>`，`side_effect` 运行期派生（GET=read；策略拒绝的 POST=write），`exposure.canvas` = 策略可运行；
+- 仍待：一份目录、一个生成器、两端消费；参数绑定走 Harness/图级变量（`{{vars.symbol}}` 已可在 template 里用）。
 
 ---
 
@@ -160,7 +162,7 @@
 | 前端 | `components/WorkflowNodeInspector.jsx` | 新增 `node.type === '<type>'` 分支（schema 驱动检查器尚未落地） |
 | 前端 | `lib/workflowReadiness.js`（及 `workflowScheduler.js` 若类哨兵） | 就绪原因 |
 | 前端 | `lib/i18n.js` | 中英两份 `workflowNode.*`/`autoEditor.*` 键（注意几处测试钉住了 `autoEditor.*` 键数） |
-| 测试 | `tests/test_workflow_node_registry.py` | `LEGACY_INLINE_MATRIX`/`PORT_ONLY_PAIRS` 是 8×8 基准：新增类型后按新契约更新期望，并在样例图里覆盖新配对 |
+| 测试 | `tests/test_workflow_node_registry.py` | `LEGACY_INLINE_MATRIX`/`PORT_ONLY_PAIRS` 是全类型对基准：新增类型后按新契约更新期望，并在样例图里覆盖新配对。改 `LINKED_RULE_PRECEDENCE` 的既有组顺序会改黄金样本，只允许往第一组**追加** |
 | 测试 | `tests/test_workflow_nodes_registry.py`、`tests/test_workflow_parse_golden.py`（有意变更用 `MYFUND_REGEN_GOLDEN=1` 重写并在 PR 解释 diff）、`tests/test_workflow_kernel.py`、`app/tests/test_workflow_runner.py`、`lib/workflowGraph.test.js`、`lib/workflowReadiness.test.js` | 发现 / 黄金样本 / 内核 / 行为 |
 | 文档 | `automation-architecture.md` §3/§14、ADR | 节点表、冻结契约、决策记录（新增类型**必须**有 ADR） |
 
@@ -174,9 +176,9 @@
 - 前端 `npm test`、`npm run build`；
 - 一条样例任务 JSON 放入 `docs/examples/`。
 
-### 4.3 目标态（Phase 3 / 前端 schema 化之后）
+### 4.3 目标态（前端 schema 化之后）
 
-新增节点＝契约 JSON 一条 + `app/workflow/nodes/<type>.py`（**已实现**）+ 前端 `lib/workflow/nodes/<type>.js`（配置表单 schema/摘要，待做）+ ADR。执行期沿边流动与 `note` 这类无执行节点要等通用拓扑执行器。
+新增节点＝契约 JSON 一条 + `app/workflow/nodes/<type>.py`（**已实现**）+ 前端 `lib/workflow/nodes/<type>.js`（配置表单 schema/摘要，待做）+ ADR。`branch` 已按「面板隐藏、不进 sentinel.types」落地。沿边 payload 与 `note` 这类无执行节点仍待。
 
 ---
 
@@ -185,15 +187,15 @@
 1. 先写 ADR（`docs/adr/`，状态「提议」），说明动机、兼容策略、回退。
 2. 改 `contracts/workflow-node-contract.json` 一处，然后 `node apps/myfund-web/scripts/sync-workflow-contract.mjs` 重新生成前端副本并一并提交。两端常量都是派生的，不要再去改 `workflow_sentinels.OPS`、`workflowScheduler.GATE_OPS` 之类——那些名字还在，但只是契约的投影。例外：新增操作符若需要运算实现，还要在 `workflow_sentinels.NUMERIC_OPS` 补运算（启动期会与 `compare_field_ops` 互检）。
 3. 更新 `tests/test_workflow_node_registry.py` 的基准矩阵与 `workflowGraph.test.js` 的 `allowedPairs`（它们是「冻结」的机器表述）；`test_workflow_contract_parity.py` 无需改，它只比对两端与 JSON 是否同源。
-4. 图版本变更：在迁移器落地（Phase 3）之前**不要**改 `version`；只能做向后兼容的可选字段新增，并在 `deserializeGraph`/`validate_node` 同步容忍。
+4. 图版本变更：信封 `params.workflow.version` **不要**改（仍为 1）。图演进走 `graph_schema_version` + `migrate_graph`（[ADR-0005](adr/0005-workflow-graph-v2-branch-binding.md)）；前端 `deserializeGraph` 容忍 `graph_schema_version` / `inputs`。
 5. 同步 `automation-architecture.md` §6/§14 与 `workflow-sentinels.md`。
 
 ---
 
 ## 6. 常见误区
 
-- **把路由写进 prompt**：现状只能如此（见评估 §4.5），但要意识到这是权宜；Phase 3 提供 `branch` 节点。
-- **依赖正则抽码**：`data_factor`/`data_api` 缺标的时会从 prompt 抽第一个 6 位码，多标的或港美股会静默出错；节点上显式填 `symbol/ts_code`。
+- **把路由写进 prompt**：可用隐藏的 `branch` 节点按 trigger 选择下游 Harness（见 `docs/examples/branch-workflow.json`）；检查器只读展示 cases。
+- **依赖正则抽码**：`data_factor`/`data_api` 缺标的时会从 prompt 抽第一个 6 位码，多标的或港美股会静默出错；节点上显式填 `symbol/ts_code`，或声明图级 `inputs`。
 - **只改前端目录**：画布可选集合由策略派生（`WORKFLOW_DATA_INTERFACES`），改清单不会让被策略拒绝的端点出现；要放行请改契约 `data_api` 节。`tests/test_workflow_catalog_drift.py` 会对两端策略逐路由比对并要求「可选 == 可运行」。
 - **在前端或后端单独改 fin-data 请求策略**：两端都是契约 `data_api` 节的投影；单边改动会被漂移测试的逐路由比对抓住。
 - **直接改 `workflowContract.js`**：它是生成文件，测试会逐字节比对；只改 JSON 再跑同步脚本。

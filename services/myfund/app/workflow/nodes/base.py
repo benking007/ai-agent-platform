@@ -6,7 +6,7 @@
 与节点打交道，不再对类型写 if-ladder：
 
 - ``validate_node(node)``            保存期、连线前：节点自身字段/取值（哨兵字段、路径穿越）。
-- ``validate_linked(node, graph)``   保存期、连线后：节点在图里的位置约束（gate 需上游脚本、
+- ``validate_linked(node, graph)``   保存期、连线后：节点在图里的位置约束（gate 需上游脚本或材料、
                                      提示词必须连输出、材料必须进提示词……）。
 - ``compile(node, graph)``           保存期：节点配置 → 运行期 spec（纯数据 dict）。
 - ``collect(specs, ...)``            运行期（材料类）：批量取数 → ``MaterialOutcome`` 列表。

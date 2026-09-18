@@ -4,7 +4,7 @@ import '../styles/workflow-designer.css';
 
 export const NODE_ICONS = {
   prompt: '✎', data_api: '↔', data_factor: 'ƒ', data_script: '⌘',
-  gate: '⌥', watch: '◎', output: '▤', notify: '♧',
+  gate: '⌥', watch: '◎', branch: '⑂', output: '▤', notify: '♧',
 };
 const HINT_KEYS = {
   prompt: 'autoEditor.fieldText',
@@ -13,6 +13,7 @@ const HINT_KEYS = {
   data_script: 'workflowNode.hintDataScript',
   gate: 'workflowNode.hintGate',
   watch: 'workflowNode.hintWatch',
+  branch: 'workflowNode.hintBranch',
   output: 'autoEditor.fieldFormat',
   notify: 'autoEditor.fieldChannel',
 };

@@ -462,6 +462,9 @@ test('scheduler readiness reasons cover missing config and watch interval', () =
 test('scheduler i18n keys stay paired in zh/en', () => {
   const keys = [
     'workflowNode.nodeDataScript', 'workflowNode.nodeGate', 'workflowNode.nodeWatch',
+    'workflowNode.nodeBranch', 'workflowNode.hintBranch', 'workflowNode.branchSummary',
+    'workflowNode.fieldBranchCases', 'workflowNode.branchHiddenHint',
+    'workflowNode.promptTemplateHint',
     'workflowNode.opContains', 'workflowNode.opTruthy',
     'workflowNode.gateFieldNoOptions', 'workflowNode.gateFieldFromTest',
     'workflowNode.gateFieldCurrent',

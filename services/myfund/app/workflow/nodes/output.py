@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .. import binding as _binding
 from .. import contract as _contract
 from ..graph import EDGE_ERROR
 from .base import NodeHandler
@@ -32,11 +33,20 @@ def compile_contract(
     instructions = output.get("supplement", historical.get("instructions", ""))
     if not isinstance(instructions, str):
         raise TypeError(SUPPLEMENT_TYPE)
-    return {"artifact_type": "report", "format": fmt, "instructions": instructions}
+    contract = {"artifact_type": "report", "format": fmt, "instructions": instructions}
+    schema = output.get("schema")
+    if schema is not None:
+        contract["schema"] = _binding.validate_output_schema_shape(schema)
+    return contract
 
 
 class OutputHandler(NodeHandler):
     type = "output"
+
+    def validate_node(self, node: Mapping[str, Any]) -> None:
+        schema = (node.get("data") or {}).get("schema")
+        if schema is not None:
+            _binding.validate_output_schema_shape(schema)
 
     def validate_linked(self, node: Mapping[str, Any], graph: Any) -> None:
         # 当前契约下 output 只被 notify 接受、notify 无出边，这两条在连线校验后
@@ -50,11 +60,14 @@ class OutputHandler(NodeHandler):
 
     def compile(self, node: Mapping[str, Any], graph: Any) -> dict[str, Any]:
         data = node["data"]
-        return {
+        spec = {
             "id": str(node.get("id") or ""),
             "format": data.get("format"),
             "supplement": data.get("supplement"),
         }
+        if data.get("schema") is not None:
+            spec["schema"] = data.get("schema")
+        return spec
 
 
 HANDLER = OutputHandler()

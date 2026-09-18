@@ -65,7 +65,7 @@ def validate_node(node: dict) -> None:
             "scriptLabel",
             "scriptLabelEn",
         },
-        "gate": {"field", "op", "value", "compareField", "onMiss"},
+        "gate": {"field", "op", "value", "compareField", "onMiss", "sourceNodeId"},
         "watch": {
             "scriptKey",
             "params",
@@ -118,6 +118,15 @@ def validate_node(node: dict) -> None:
             raise ValueError(f"{kind} value 必须是 JSON 值") from exc
     if kind == "gate" and data.get("onMiss") != _contract.GATE_ON_MISS:
         raise ValueError("gate onMiss 必须为 silent")
+    if (
+        kind == "gate"
+        and "sourceNodeId" in data
+        and (
+            not isinstance(data.get("sourceNodeId"), str)
+            or not data["sourceNodeId"].strip()
+        )
+    ):
+        raise ValueError("gate sourceNodeId 必须是节点 id")
     if kind == "watch" and data.get("action") not in _contract.WATCH_ACTIONS:
         raise ValueError("watch action 无效")
     if kind == "watch" and not isinstance(data.get("offHours", False), bool):
@@ -175,6 +184,47 @@ def nearest_script(graph: dict, node_id: str) -> str | None:
         seen.update(parents)
         queue = list(parents)
     return None
+
+
+_MATERIAL_ANCESTOR_TYPES = frozenset({"data_script", "data_api", "data_factor"})
+
+
+def nearest_material_ancestor(graph: dict, node_id: str) -> str | None:
+    """Phase 3：gate 可回退到最近的材料/脚本祖先（同层不唯一则报错）。"""
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    queue, seen = [node_id], {node_id}
+    while queue:
+        parents = {e["source"] for e in graph["edges"] if e["target"] in queue} - seen
+        matches = sorted(
+            key for key in parents if nodes.get(key, {}).get("type") in _MATERIAL_ANCESTOR_TYPES
+        )
+        if len(matches) > 1:
+            raise ValueError("工作流连线无效：gate 最近上游材料不唯一")
+        if matches:
+            return matches[0]
+        seen.update(parents)
+        queue = list(parents)
+    return None
+
+
+def _comparable_material(payload: Any, field: str) -> Any:
+    """材料 payload 可能包一层 ``data``（与脚本 stdout 同形）；字段已在顶层则不拆。"""
+    if not isinstance(payload, dict):
+        return payload
+    first = field.split(".", 1)[0] if field else ""
+    if first and first in payload:
+        return payload
+    nested = payload.get("data")
+    return nested if isinstance(nested, dict) else payload
+
+
+def resolve_gate_source(graph: dict, node: dict) -> str | None:
+    explicit = (node.get("data") or {}).get("sourceNodeId")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    return nearest_script(graph, node["id"]) or nearest_material_ancestor(
+        graph, node["id"]
+    )
 
 
 def resolve_library_script(script_key: str) -> Path:
@@ -403,6 +453,7 @@ def evaluate_sentinels(
     bypass_watch_hours: bool = False,
     task_name: str = "",
     user_id: int | None = None,
+    material_payloads: dict | None = None,
 ) -> dict:
     graph = workflow_graph(definition)
     if graph is None:
@@ -414,6 +465,7 @@ def evaluate_sentinels(
     outputs, results, materials = {}, [], []
     script_fields = {}
     nodes_by_id = {node["id"]: node for node in graph["nodes"]}
+    payloads = material_payloads or {}
     proceed = True
     for node in ordered_nodes(graph):
         kind, key = node["type"], node["id"]
@@ -464,18 +516,37 @@ def evaluate_sentinels(
                 proceed = False
                 continue
         if kind == "gate":
-            source_id = nearest_script(graph, key)
-            source = outputs.get(source_id, {})
-            if not source.get("ok"):
-                ok, hit, reason = False, False, "上游脚本材料失败，无法判定"
-            else:
-                ok, hit, reason = compare(source.get("data"), node["data"])
-                source_spec = nodes_by_id[source_id]["data"]
+            source_id = resolve_gate_source(graph, node)
+            source_node = nodes_by_id.get(source_id or "")
+            source_type = (source_node or {}).get("type")
+            if source_type == "data_script":
+                source = outputs.get(source_id, {})
+                if not source.get("ok"):
+                    ok, hit, reason = False, False, "上游脚本材料失败，无法判定"
+                else:
+                    ok, hit, reason = compare(source.get("data"), node["data"])
+                    source_spec = source_node["data"]
+                    extra["detail"] = comparison_detail(
+                        source.get("data"),
+                        node["data"],
+                        source_spec["scriptKey"],
+                        source_spec["params"],
+                    )
+            elif source_id in payloads:
+                payload = _comparable_material(
+                    payloads[source_id], str((node.get("data") or {}).get("field") or "")
+                )
+                ok, hit, reason = compare(payload, node["data"])
                 extra["detail"] = comparison_detail(
-                    source.get("data"),
-                    node["data"],
-                    source_spec["scriptKey"],
-                    source_spec["params"],
+                    payload, node["data"], source_type or "", {}
+                )
+            else:
+                ok, hit, reason = (
+                    False,
+                    False,
+                    "上游脚本材料失败，无法判定"
+                    if source_type in {None, "data_script"}
+                    else "上游材料尚未就绪，无法判定",
                 )
             proceed = hit
         else:

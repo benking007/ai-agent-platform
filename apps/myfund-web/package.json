@@ -8,7 +8,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test src/lib/*.test.js src/api/*.test.js"
+    "test": "node --test src/lib/*.test.js src/api/*.test.js",
+    "sync-workflow-contract": "node scripts/sync-workflow-contract.mjs",
+    "sync-data-factors": "node scripts/generate-data-factors.mjs"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.1",

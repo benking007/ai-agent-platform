@@ -1,0 +1,679 @@
+{
+  "$comment": "可筛选因子目录（Phase 2）。PREDICATE_FIELD_REGISTRY 由此派生；新增可筛选因子只改本文件（及如需读数再改 factor_catalog.json）。",
+  "schema_version": 1,
+  "fields": [
+    {
+      "factor_key": "amplitude_5d",
+      "source": "kline_local",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "5d"
+      ],
+      "units": [
+        "percent"
+      ],
+      "labelZh": "5日振幅",
+      "labelEn": "Amplitude 5D",
+      "unit_label": "百分比",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "close",
+      "source": "kline_local",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between",
+        "crosses_above",
+        "crosses_below"
+      ],
+      "windows": [
+        "1d"
+      ],
+      "units": [
+        "yuan"
+      ],
+      "labelZh": "收盘价",
+      "labelEn": "Close",
+      "unit_label": "元",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "close_vs_ema",
+      "source": "factor_library",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between",
+        "crosses_above",
+        "crosses_below"
+      ],
+      "windows": [
+        "21d"
+      ],
+      "units": [
+        "ratio"
+      ],
+      "labelZh": "收盘价相对EMA",
+      "labelEn": "Close vs EMA",
+      "unit_label": "比值",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "close_vs_high",
+      "source": "kline_local",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between",
+        "crosses_above",
+        "crosses_below"
+      ],
+      "windows": [
+        "20d"
+      ],
+      "units": [
+        "ratio"
+      ],
+      "labelZh": "收盘价相对区间高点",
+      "labelEn": "Close vs High",
+      "unit_label": "比值",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "close_vs_ma",
+      "source": "factor_library",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between",
+        "crosses_above",
+        "crosses_below"
+      ],
+      "windows": [
+        "20d",
+        "60d",
+        "120d",
+        "250d"
+      ],
+      "units": [
+        "ratio"
+      ],
+      "labelZh": "收盘价相对均线",
+      "labelEn": "Close vs MA",
+      "unit_label": "比值",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "consecutive_up_days",
+      "source": "kline_local",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "5d",
+        "10d",
+        "20d",
+        "30d"
+      ],
+      "units": [
+        "count"
+      ],
+      "labelZh": "连涨天数",
+      "labelEn": "Consecutive Up Days",
+      "unit_label": "个",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "drawdown",
+      "source": "factor_library",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "20d",
+        "60d",
+        "120d",
+        "250d",
+        "3y",
+        "5y"
+      ],
+      "units": [
+        "percent",
+        "ratio"
+      ],
+      "labelZh": "回撤",
+      "labelEn": "Drawdown",
+      "unit_label": "百分比/比值",
+      "valueType": "number",
+      "unsupportedWindows": [
+        "3y",
+        "5y"
+      ],
+      "unsupportedReason": "unsupportedDrawdownLong"
+    },
+    {
+      "factor_key": "free_cash_flow",
+      "source": "financial",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "ttm"
+      ],
+      "units": [
+        "yuan",
+        "wan_yuan"
+      ],
+      "labelZh": "自由现金流",
+      "labelEn": "Free Cash Flow",
+      "unit_label": "元/万元",
+      "valueType": "number",
+      "supported": false,
+      "unsupportedWindows": [
+        "ttm"
+      ],
+      "unsupportedReason": "unsupportedFreeCashFlow"
+    },
+    {
+      "factor_key": "is_multi_ma_bullish",
+      "source": "factor_library",
+      "ops": [
+        "eq",
+        "ne"
+      ],
+      "windows": [
+        "60d",
+        "120d",
+        "250d"
+      ],
+      "units": [
+        "boolean"
+      ],
+      "labelZh": "均线多头排列",
+      "labelEn": "Multi MA Bullish",
+      "unit_label": "布尔",
+      "valueType": "boolean",
+      "enumOptions": [
+        {
+          "value": true,
+          "labelZh": "是",
+          "labelEn": "Yes"
+        },
+        {
+          "value": false,
+          "labelZh": "否",
+          "labelEn": "No"
+        }
+      ]
+    },
+    {
+      "factor_key": "ma5_vs_ma60",
+      "source": "factor_library",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "60d"
+      ],
+      "units": [
+        "percent"
+      ],
+      "labelZh": "MA5相对MA60",
+      "labelEn": "MA5 vs MA60",
+      "unit_label": "百分比",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "ma_slope",
+      "source": "factor_library",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "60d"
+      ],
+      "units": [
+        "percent"
+      ],
+      "labelZh": "均线斜率",
+      "labelEn": "MA Slope",
+      "unit_label": "百分比",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "main_net_inflow",
+      "source": "moneyflow",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "1d",
+        "5d",
+        "10d",
+        "20d"
+      ],
+      "units": [
+        "yuan",
+        "wan_yuan"
+      ],
+      "labelZh": "主力净流入",
+      "labelEn": "Main Net Inflow",
+      "unit_label": "元/万元",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "main_net_inflow_pct",
+      "source": "moneyflow",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "1d",
+        "5d",
+        "10d",
+        "20d"
+      ],
+      "units": [
+        "percent"
+      ],
+      "labelZh": "主力净流入占比",
+      "labelEn": "Main Net Inflow %",
+      "unit_label": "百分比",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "netprofit_growth_yoy",
+      "source": "financial",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "latest_quarter",
+        "ttm"
+      ],
+      "units": [
+        "percent"
+      ],
+      "labelZh": "净利润同比",
+      "labelEn": "Net Profit YoY Growth",
+      "unit_label": "百分比",
+      "valueType": "number",
+      "unsupportedWindows": [
+        "ttm"
+      ],
+      "unsupportedReason": "unsupportedTtmReport"
+    },
+    {
+      "factor_key": "pe_percentile",
+      "source": "factor_library",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "3y",
+        "5y"
+      ],
+      "units": [
+        "percentile"
+      ],
+      "labelZh": "PE历史分位",
+      "labelEn": "PE Percentile",
+      "unit_label": "分位",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "pe_ttm",
+      "source": "financial",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "ttm"
+      ],
+      "units": [
+        "ratio"
+      ],
+      "labelZh": "市盈率TTM",
+      "labelEn": "PE TTM",
+      "unit_label": "比值",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "price_change_pct",
+      "source": "kline_local",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "1d",
+        "5d",
+        "10d",
+        "20d",
+        "30d",
+        "60d"
+      ],
+      "units": [
+        "percent"
+      ],
+      "labelZh": "区间涨跌幅",
+      "labelEn": "Price Change %",
+      "unit_label": "百分比",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "profit_growth_acceleration",
+      "source": "financial",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "latest_quarter"
+      ],
+      "units": [
+        "percentage_point"
+      ],
+      "labelZh": "利润增速加速度",
+      "labelEn": "Profit Growth Acceleration",
+      "unit_label": "百分点",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "realtime_price_change_pct",
+      "source": "realtime_conditions",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "realtime"
+      ],
+      "units": [
+        "percent"
+      ],
+      "labelZh": "实时涨跌幅",
+      "labelEn": "Realtime Price Change %",
+      "unit_label": "百分比",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "realtime_volume_ratio",
+      "source": "realtime_conditions",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "realtime"
+      ],
+      "units": [
+        "ratio"
+      ],
+      "labelZh": "实时量比",
+      "labelEn": "Realtime Volume Ratio",
+      "unit_label": "比值",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "revenue_growth_acceleration",
+      "source": "financial",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "latest_quarter"
+      ],
+      "units": [
+        "percentage_point"
+      ],
+      "labelZh": "营收增速加速度",
+      "labelEn": "Revenue Growth Acceleration",
+      "unit_label": "百分点",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "revenue_growth_yoy",
+      "source": "financial",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "latest_quarter",
+        "ttm"
+      ],
+      "units": [
+        "percent"
+      ],
+      "labelZh": "营收同比",
+      "labelEn": "Revenue YoY Growth",
+      "unit_label": "百分比",
+      "valueType": "number",
+      "unsupportedWindows": [
+        "ttm"
+      ],
+      "unsupportedReason": "unsupportedTtmReport"
+    },
+    {
+      "factor_key": "roe",
+      "source": "financial",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "latest_quarter",
+        "ttm"
+      ],
+      "units": [
+        "percent"
+      ],
+      "labelZh": "净资产收益率ROE",
+      "labelEn": "ROE",
+      "unit_label": "百分比",
+      "valueType": "number",
+      "unsupportedWindows": [
+        "ttm"
+      ],
+      "unsupportedReason": "unsupportedTtmReport"
+    },
+    {
+      "factor_key": "rsi",
+      "source": "factor_library",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "14d"
+      ],
+      "units": [
+        "score"
+      ],
+      "labelZh": "RSI",
+      "labelEn": "RSI",
+      "unit_label": "分数",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "turnover_rate",
+      "source": "factor_library",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "1d",
+        "5d",
+        "10d",
+        "20d"
+      ],
+      "units": [
+        "percent"
+      ],
+      "labelZh": "换手率",
+      "labelEn": "Turnover Rate",
+      "unit_label": "百分比",
+      "valueType": "number"
+    },
+    {
+      "factor_key": "volume_ratio",
+      "source": "kline_local",
+      "ops": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "ne",
+        "between"
+      ],
+      "windows": [
+        "5d",
+        "10d",
+        "20d",
+        "30d",
+        "60d"
+      ],
+      "units": [
+        "ratio"
+      ],
+      "labelZh": "量比",
+      "labelEn": "Volume Ratio",
+      "unit_label": "比值",
+      "valueType": "number"
+    }
+  ]
+}

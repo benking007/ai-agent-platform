@@ -1,4 +1,5 @@
 {
+  "version": "1.0.0",
   "watchVisible": false,
   "title": "财经资讯",
   "titleEn": "Financial news",
@@ -16,7 +17,11 @@
       },
       "market": {
         "type": "string",
-        "enum": ["A", "HK", "US"],
+        "enum": [
+          "A",
+          "HK",
+          "US"
+        ],
         "autoFrom": "symbol",
         "description": "可选证券上下文的市场；省略时按代码推断",
         "title": "市场",

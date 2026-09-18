@@ -13,6 +13,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from pathlib import Path
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -111,150 +112,40 @@ class PredicateFieldRegistration:
     units: frozenset[str]
 
 
-_CMP = frozenset({"gt", "gte", "lt", "lte", "eq", "ne", "between"})
-_CROSS_CMP = frozenset({*_CMP, "crosses_above", "crosses_below"})
+SCREENABLE_FIELDS_PATH = (
+    Path(__file__).resolve().parent.parent / "data" / "factors" / "screenable_fields.json"
+)
 
-# This is the only authority for field -> source routing and field-specific
-# op/window/unit capabilities.  Keep aliases and presets outside this table.
-PREDICATE_FIELD_REGISTRY: dict[str, PredicateFieldRegistration] = {
-    # 以 as_of 为准，取不含当日的前 5 个交易日区间振幅：
-    # (区间最高 - 区间最低) / 区间前一日收盘 * 100，用于表达平台整理（低振幅）。
-    "amplitude_5d": PredicateFieldRegistration(
-        "kline_local", _CMP, frozenset({"5d"}), frozenset({"percent"})
-    ),
-    "close": PredicateFieldRegistration(
-        "kline_local", _CROSS_CMP, frozenset({"1d"}), frozenset({"yuan"})
-    ),
-    "close_vs_ema": PredicateFieldRegistration(
-        "factor_library",
-        _CROSS_CMP,
-        frozenset({"21d"}),
-        frozenset({"ratio"}),
-    ),
-    "close_vs_high": PredicateFieldRegistration(
-        "kline_local", _CROSS_CMP, frozenset({"20d"}), frozenset({"ratio"})
-    ),
-    "close_vs_ma": PredicateFieldRegistration(
-        "factor_library",
-        _CROSS_CMP,
-        frozenset({"20d", "60d", "120d", "250d"}),
-        frozenset({"ratio"}),
-    ),
-    "consecutive_up_days": PredicateFieldRegistration(
-        "kline_local",
-        _CMP,
-        frozenset({"5d", "10d", "20d", "30d"}),
-        frozenset({"count"}),
-    ),
-    "drawdown": PredicateFieldRegistration(
-        "factor_library",
-        _CMP,
-        frozenset({"20d", "60d", "120d", "250d", "3y", "5y"}),
-        frozenset({"percent", "ratio"}),
-    ),
-    "free_cash_flow": PredicateFieldRegistration(
-        "financial", _CMP, frozenset({"ttm"}), frozenset({"yuan", "wan_yuan"})
-    ),
-    "is_multi_ma_bullish": PredicateFieldRegistration(
-        "factor_library",
-        frozenset({"eq", "ne"}),
-        frozenset({"60d", "120d", "250d"}),
-        frozenset({"boolean"}),
-    ),
-    "ma5_vs_ma60": PredicateFieldRegistration(
-        "factor_library", _CMP, frozenset({"60d"}), frozenset({"percent"})
-    ),
-    "ma_slope": PredicateFieldRegistration(
-        "factor_library", _CMP, frozenset({"60d"}), frozenset({"percent"})
-    ),
-    "main_net_inflow": PredicateFieldRegistration(
-        "moneyflow",
-        _CMP,
-        frozenset({"1d", "5d", "10d", "20d"}),
-        frozenset({"yuan", "wan_yuan"}),
-    ),
-    "main_net_inflow_pct": PredicateFieldRegistration(
-        "moneyflow",
-        _CMP,
-        frozenset({"1d", "5d", "10d", "20d"}),
-        frozenset({"percent"}),
-    ),
-    "netprofit_growth_yoy": PredicateFieldRegistration(
-        "financial",
-        _CMP,
-        frozenset({"latest_quarter", "ttm"}),
-        frozenset({"percent"}),
-    ),
-    "pe_percentile": PredicateFieldRegistration(
-        "factor_library",
-        _CMP,
-        frozenset({"3y", "5y"}),
-        frozenset({"percentile"}),
-    ),
-    "pe_ttm": PredicateFieldRegistration(
-        "financial", _CMP, frozenset({"ttm"}), frozenset({"ratio"})
-    ),
-    "price_change_pct": PredicateFieldRegistration(
-        "kline_local",
-        _CMP,
-        frozenset({"1d", "5d", "10d", "20d", "30d", "60d"}),
-        frozenset({"percent"}),
-    ),
-    "profit_growth_acceleration": PredicateFieldRegistration(
-        "financial",
-        _CMP,
-        frozenset({"latest_quarter"}),
-        frozenset({"percentage_point"}),
-    ),
-    "realtime_price_change_pct": PredicateFieldRegistration(
-        "realtime_conditions",
-        _CMP,
-        frozenset({"realtime"}),
-        frozenset({"percent"}),
-    ),
-    "realtime_volume_ratio": PredicateFieldRegistration(
-        "realtime_conditions",
-        _CMP,
-        frozenset({"realtime"}),
-        frozenset({"ratio"}),
-    ),
-    "revenue_growth_acceleration": PredicateFieldRegistration(
-        "financial",
-        _CMP,
-        frozenset({"latest_quarter"}),
-        frozenset({"percentage_point"}),
-    ),
-    "revenue_growth_yoy": PredicateFieldRegistration(
-        "financial",
-        _CMP,
-        frozenset({"latest_quarter", "ttm"}),
-        frozenset({"percent"}),
-    ),
-    "roe": PredicateFieldRegistration(
-        "financial",
-        _CMP,
-        frozenset({"latest_quarter", "ttm"}),
-        frozenset({"percent"}),
-    ),
-    "rsi": PredicateFieldRegistration(
-        "factor_library",
-        _CMP,
-        frozenset({"14d"}),
-        frozenset({"score"}),
-    ),
-    "turnover_rate": PredicateFieldRegistration(
-        "factor_library",
-        _CMP,
-        frozenset({"1d", "5d", "10d", "20d"}),
-        frozenset({"percent"}),
-    ),
-    "volume_ratio": PredicateFieldRegistration(
-        "kline_local",
-        _CMP,
-        frozenset({"5d", "10d", "20d", "30d", "60d"}),
-        frozenset({"ratio"}),
-    ),
-}
+
+def _load_predicate_field_registry(
+    path: Path = SCREENABLE_FIELDS_PATH,
+) -> dict[str, PredicateFieldRegistration]:
+    """谓词注册从可筛选目录派生：新增可筛选因子只改 ``screenable_fields.json``。"""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    fields = raw.get("fields") if isinstance(raw, dict) else raw
+    if not isinstance(fields, list) or not fields:
+        raise RuntimeError(f"可筛选因子目录无效：{path}")
+    registry: dict[str, PredicateFieldRegistration] = {}
+    for item in fields:
+        if not isinstance(item, dict):
+            raise TypeError("可筛选因子目录条目必须是对象")
+        key = str(item.get("factor_key") or "").strip()
+        source = str(item.get("source") or "").strip()
+        if not key or not source:
+            raise RuntimeError("可筛选因子目录条目缺少 factor_key/source")
+        registry[key] = PredicateFieldRegistration(
+            source,  # type: ignore[arg-type]
+            frozenset(str(op) for op in item.get("ops") or ()),
+            frozenset(str(window) for window in item.get("windows") or ()),
+            frozenset(str(unit) for unit in item.get("units") or ()),
+        )
+    return registry
+
+
+# 字段 → 源/操作符/窗口/单位的唯一权威；由 data/factors/screenable_fields.json 派生。
+PREDICATE_FIELD_REGISTRY: dict[str, PredicateFieldRegistration] = (
+    _load_predicate_field_registry()
+)
 
 
 def predicate_source(field_id: str) -> str:
@@ -797,12 +688,12 @@ __all__ = [
     "MAX_SCREEN_OUTPUT_LABELS",
     "MAX_SCREEN_PREDICATES",
     "PREDICATE_FIELD_REGISTRY",
-    "china_trading_as_of",
     "PredicateFieldRegistration",
     "ScreenPredicateV1",
     "ScreenSortV1",
     "ScreenSpecCompileError",
     "ScreenSpecV1",
+    "china_trading_as_of",
     "compile_screen_spec",
     "normalize_screen_output_labels",
     "predicate_source",

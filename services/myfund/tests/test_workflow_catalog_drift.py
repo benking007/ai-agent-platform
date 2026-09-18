@@ -143,6 +143,17 @@ class FrontendCatalogDriftTests(unittest.TestCase):
                 self.assertEqual(windows, set(reg.windows))
                 self.assertIn(fe.get("valueType"), {"number", "boolean", "enum"})
 
+    def test_frontend_factor_snapshot_matches_the_in_repo_generator(self):
+        proc = subprocess.run(
+            ["node", "scripts/generate-data-factors.mjs", "--check"],
+            cwd=WEB_DIR,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
     # ---- data interfaces -----------------------------------------------------------
 
     def _frontend_pairs(self) -> dict[tuple[str, str], dict]:

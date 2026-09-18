@@ -51,11 +51,19 @@ LEGACY_INLINE_MATRIX = frozenset(
         ("gate", "data_script"),
         ("watch", "prompt"),
         ("watch", "notify"),
+        # Phase 3：gate 可读材料；branch 选择下游 Harness。
+        ("data_api", "gate"),
+        ("data_factor", "gate"),
+        ("data_script", "branch"),
+        ("gate", "branch"),
+        ("watch", "branch"),
+        ("data_api", "branch"),
+        ("data_factor", "branch"),
+        ("branch", "prompt"),
     }
 )
 PORT_ONLY_PAIRS = frozenset(
     {
-        ("data_api", "gate"),
         ("data_api", "watch"),
         ("data_api", "data_script"),
         ("data_script", "watch"),
@@ -64,6 +72,12 @@ PORT_ONLY_PAIRS = frozenset(
         ("watch", "output"),
         ("watch", "gate"),
         ("watch", "watch"),
+        ("branch", "output"),
+        ("branch", "notify"),
+        ("branch", "data_script"),
+        ("branch", "gate"),
+        ("branch", "watch"),
+        ("branch", "branch"),
     }
 )
 
@@ -131,6 +145,10 @@ class RegistryEquivalenceTests(unittest.TestCase):
                 "notify",
             ),
         )
+        self.assertFalse(REGISTRY["gate"].palette)
+        self.assertFalse(REGISTRY["branch"].palette)
+        self.assertEqual(REGISTRY["branch"].category, "harness")
+        self.assertEqual(REGISTRY["prompt"].category, "harness")
         for name in ("data_script", "gate", "watch"):
             self.assertEqual(REGISTRY[name].category, "sentinel")
         for name in ("data_api", "data_factor"):
@@ -177,6 +195,7 @@ class RegistryEquivalenceTests(unittest.TestCase):
             ("s2", "data_script", _minimal_data("data_script")),
             ("g1", "gate", _minimal_data("gate")),
             ("g2", "gate", _minimal_data("gate")),
+            ("br", "branch", _minimal_data("branch")),
             ("p", "prompt", {"text": "写一段"}),
             ("o", "output", {"format": "markdown"}),
             ("n", "notify", {"channel": "email"}),
@@ -195,6 +214,14 @@ class RegistryEquivalenceTests(unittest.TestCase):
             ("g1", "n"),
             ("g2", "s2"),
             ("s2", "p"),
+            ("api", "g1"),
+            ("fac", "g1"),
+            ("s1", "br"),
+            ("g1", "br"),
+            ("w", "br"),
+            ("api", "br"),
+            ("fac", "br"),
+            ("br", "p"),
             ("p", "o"),
             ("p", "n"),
             ("o", "n"),
@@ -202,7 +229,7 @@ class RegistryEquivalenceTests(unittest.TestCase):
         kinds = {nid: kind for nid, kind, _ in nodes}
         used_pairs = {(kinds[a], kinds[b]) for a, b in edges}
         self.assertEqual(
-            used_pairs, LEGACY_INLINE_MATRIX, "样例图应覆盖全部 15 组合法配对"
+            used_pairs, LEGACY_INLINE_MATRIX, "样例图应覆盖全部合法配对"
         )
         objective, contract, factors, apis, notifies = parse_workflow(
             _graph(nodes, edges)
@@ -235,6 +262,13 @@ def _minimal_data(kind: str) -> dict:
         return {"factorKey": "pe_ttm"}
     if kind == "notify":
         return {"channel": "email"}
+    if kind == "branch":
+        return {
+            "cases": [
+                {"when": {"trigger": "watch"}, "target": "p"},
+                {"when": {"default": True}, "target": "p"},
+            ]
+        }
     raise AssertionError(kind)
 
 
@@ -273,6 +307,9 @@ class ContractValidationTests(unittest.TestCase):
             "sentinel type not sentinel category": lambda r: r["sentinel"][
                 "types"
             ].append("prompt"),
+            "orphan sentinel category": lambda r: r["node_types"]["output"].update(
+                {"category": "sentinel"}
+            ),
             "compare ops outside ops": lambda r: r["sentinel"][
                 "compare_field_ops"
             ].append("regex"),

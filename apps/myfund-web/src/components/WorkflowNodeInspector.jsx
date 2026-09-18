@@ -560,6 +560,9 @@ export default function WorkflowNodeInspector({
     {!node ? <p>{t('autoEditor.inspectorEmpty')}</p> : <div key={node.id}>
       {node.type === 'prompt' && <>
         {field('text', 'fieldText', true)}
+        {typeof node.data.template === 'string' && node.data.template.trim()
+          ? <p className="workflow-designer-hint">{t('workflowNode.promptTemplateHint')}</p>
+          : null}
       </>}
       {node.type === 'data_api' && <>
         <KeywordPicker items={WORKFLOW_DATA_INTERFACES} label={t('autoEditor.interfaceField')}
@@ -781,6 +784,13 @@ export default function WorkflowNodeInspector({
           <option value={GATE_ON_MISS}>{t('workflowNode.onMissSilent')}</option>
         </select>
       </label>}
+      {node.type === 'branch' && <>
+        <p className="workflow-designer-hint">{t('workflowNode.branchHiddenHint')}</p>
+        <label className="workflow-designer-field"><span>{t('workflowNode.fieldBranchCases')}</span>
+          <textarea rows={6} readOnly aria-label={t('workflowNode.fieldBranchCases')}
+            value={JSON.stringify(Array.isArray(node.data.cases) ? node.data.cases : [], null, 2)} />
+        </label>
+      </>}
       {node.type === 'watch' && <>
         <label className="workflow-designer-field"><span>{t('workflowNode.fieldIntervalSec')}</span>
           <input type="number" min={MIN_WATCH_INTERVAL_SEC} step="1" aria-label={t('workflowNode.fieldIntervalSec')}
