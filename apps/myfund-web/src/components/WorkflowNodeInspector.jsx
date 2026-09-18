@@ -483,7 +483,6 @@ export default function WorkflowNodeInspector({
     unavailable: Boolean(scriptsUnavailable),
   }));
   const [preferCompare, setPreferCompare] = useState(false);
-  const [showInternalScripts, setShowInternalScripts] = useState(false);
   useEffect(() => {
     if (Array.isArray(scripts)) {
       setLibrary({ scripts, unavailable: Boolean(scriptsUnavailable) });
@@ -506,10 +505,7 @@ export default function WorkflowNodeInspector({
   );
   const watchScriptClosed = node?.type === 'watch'
     && scriptCatalog.some((item) => item.key === data.scriptKey && item.watchClosed);
-  const hasInternalScripts = scriptCatalog.some((item) => item.internal);
-  const scriptOptions = showInternalScripts
-    ? scriptCatalog
-    : scriptCatalog.filter((item) => !item.internal);
+  const scriptOptions = scriptCatalog.filter((item) => !item.internal);
   const scriptGroupLabel = (group) => t(
     group === 'available' ? 'workflowNode.scriptGroupAvailable'
       : group === 'internal' ? 'workflowNode.scriptGroupInternal'
@@ -753,15 +749,7 @@ export default function WorkflowNodeInspector({
           groupLabel={scriptGroupLabel}
           optionClassName={(item) => item.internal ? 'is-internal' : undefined}
           secondary={scriptSecondary}
-          limit={Math.max(scriptOptions.length, 20)}
-          footer={hasInternalScripts ? (
-            <button type="button" className="keyword-picker-internal-toggle"
-              aria-pressed={showInternalScripts}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setShowInternalScripts((open) => !open)}>
-              {t('workflowNode.showInternalScripts')}
-            </button>
-          ) : null} />
+          limit={Math.max(scriptOptions.length, 20)} />
         {watchScriptClosed && <p className="workflow-designer-hint">{t('workflowNode.scriptWatchClosedHint')}</p>}
         {script?.internal && <p className="workflow-designer-param-warn">{t('workflowNode.scriptInternalHint')}</p>}
         <ScriptParamsForm script={script} params={node.data.params} t={t} language={language} onChange={(params) => patch('params', params)} />

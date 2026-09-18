@@ -968,7 +968,7 @@ test('watch script picker filters watchVisible and keeps current off-list value'
   );
 });
 
-test('script picker hides internal scripts until the debug toggle is opened', () => {
+test('script picker never lists internal scripts and has no system-script toggle', () => {
   const scripts = [
     {
       key: 'compute_event', labelZh: '事件计算', labelEn: 'compute_event',
@@ -986,31 +986,15 @@ test('script picker hides internal scripts until the debug toggle is opened', ()
   ];
   const render = component('WorkflowNodeInspector');
   const props = { node: workflow.createNode('watch'), scripts };
-  let tree = render(props);
-  let picker = byType(tree, 'KeywordPicker');
+  const tree = render(props);
+  const picker = byType(tree, 'KeywordPicker');
   assert.deepEqual(picker.props.items.map((item) => item.key), ['gold_spot', 'plain']);
   assert.equal(picker.props.items.some((item) => item.internal), false);
-  const internal = scripts[0];
-  assert.equal(picker.props.groupOf(internal), 'internal');
+  assert.equal(picker.props.footer, undefined);
+  assert.doesNotMatch(html(tree), /显示系统脚本|系统任务专用|系统脚本/);
   assert.equal(picker.props.groupLabel('available'), translate('workflowNode.scriptGroupAvailable'));
   assert.equal(picker.props.groupLabel('other'), translate('workflowNode.scriptGroupOther'));
-  assert.equal(picker.props.groupLabel('internal'), translate('workflowNode.scriptGroupInternal'));
-  assert.equal(picker.props.optionClassName(internal), 'is-internal');
-  assert.match(picker.props.secondary(internal), /内部脚本·不建议用于画布/);
-  assert.doesNotMatch(picker.props.secondary(internal), /未提供参数\/字段说明/);
   assert.doesNotMatch(picker.props.secondary(scripts[1]), /未提供参数\/字段说明/);
-  const toggle = picker.props.footer;
-  assert.ok(toggle);
-  assert.equal(toggle.props.children, translate('workflowNode.showInternalScripts'));
-  assert.equal(toggle.props['aria-pressed'], false);
-  toggle.props.onClick();
-  tree = render(props);
-  picker = byType(tree, 'KeywordPicker');
-  assert.deepEqual(picker.props.items.map((item) => item.key), ['gold_spot', 'plain', 'compute_event']);
-  const shown = picker.props.items.find((item) => item.key === 'compute_event');
-  assert.ok(shown);
-  assert.equal(shown.internal, true);
-  assert.equal(picker.props.footer.props['aria-pressed'], true);
 });
 
 test('selecting an internal script shows the task-package hint and empty-field reason', () => {
@@ -1025,9 +1009,21 @@ test('selecting an internal script shows the task-package hint and empty-field r
     },
     scripts,
   });
+  const picker = byType(tree, 'KeywordPicker');
+  assert.equal(picker.props.value.key, 'compute_event');
+  assert.equal(picker.props.value.label, '事件计算');
+  assert.equal(picker.props.items.some((item) => item.internal || item.key === 'compute_event'), false);
+  assert.equal(picker.props.footer, undefined);
+  const chipTree = component('KeywordPicker')({
+    items: picker.props.items,
+    value: picker.props.value,
+    label: '脚本',
+  });
+  assert.match(html(chipTree), /事件计算/);
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.scriptInternalHint')));
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateFieldNoOptionsInternal')));
-  assert.match(html(tree), /该脚本需任务包上下文/);
+  assert.match(html(tree), /该脚本供系统后台任务使用/);
+  assert.doesNotMatch(html(tree), /显示系统脚本|系统任务专用/);
 });
 
 test('keyword picker option text follows language for bilingual script names', () => {
@@ -1074,7 +1070,7 @@ test('keyword picker renders group headers and internal warning class', () => {
   const internalOpt = find(tree, (element) => element.props?.className === 'is-internal');
   assert.ok(internalOpt);
   assert.equal(internalOpt.props.role, 'option');
-  assert.match(html(tree), /内部脚本·不建议用于画布/);
+  assert.match(html(tree), /系统任务专用/);
   assert.doesNotMatch(html(tree), /未提供参数\/字段说明/);
 });
 
