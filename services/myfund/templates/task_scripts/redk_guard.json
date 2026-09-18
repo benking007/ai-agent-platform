@@ -3,8 +3,8 @@
   "watchVisible": true,
   "title": "红K持仓风控",
   "titleEn": "Red-K position guard",
-  "description": "检查指定策略的在持仓位，按止损、清仓止盈、移动止盈、止盈一半的优先级输出风控提醒。阈值单位为百分数；仅提醒，不下单。",
-  "descriptionEn": "Check open positions for a strategy and emit alerts in priority order: stop loss, full take profit, trailing take profit, then half take profit. Thresholds are percentages; alerts only, no orders.",
+  "description": "检查指定策略的在持仓位，按止损、清仓止盈、移动止盈、止盈一半的优先级输出风控提醒。仅提醒，不下单。",
+  "descriptionEn": "Check open positions for a strategy and emit risk alerts in priority order: stop loss, full take profit, trailing take profit, then half take profit. Alerts only, no orders.",
   "paramsSchema": {
     "type": "object",
     "properties": {

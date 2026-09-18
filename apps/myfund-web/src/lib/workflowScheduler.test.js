@@ -477,7 +477,8 @@ test('scheduler i18n keys stay paired in zh/en', () => {
     'workflowNode.watchTestUseField', 'workflowNode.watchTestFields',
     'workflowNode.bilingualPair', 'workflowNode.fieldOptionLine',
     'workflowNode.fieldRoleGroupThreshold', 'workflowNode.fieldRoleGroupBase',
-    'workflowNode.fieldRoleGroupState', 'workflowNode.fieldRoleBadgeBase',
+    'workflowNode.fieldRoleGroupState', 'workflowNode.fieldRoleGroupMeta',
+    'workflowNode.fieldRoleBadgeBase',
     'workflowNode.fieldRoleBadgeState', 'workflowNode.baseFieldHint',
     'workflowNode.baseFieldRewrite', 'workflowNode.compareMode',
     'workflowNode.compareModeFixed', 'workflowNode.compareModeField',
@@ -683,13 +684,13 @@ test('script option labels flip primary/secondary by language and fall back with
   assert.equal(formatScriptOptionLabel(keyOnly, 'en'), 'plain_script');
 });
 
-test('field option labels include bilingual names and path; missing labelEn does not throw', () => {
+test('field option labels include bilingual names without path; missing labelEn does not throw', () => {
   const t = (language) => (key, values) => translate(key, values, language);
   const last = {
     path: 'last', type: 'number', label: '最新价', labelEn: 'Last price', unit: '元',
   };
-  assert.equal(formatGateFieldOptionLabel(last, 'zh', t('zh')), '最新价 Last price · last');
-  assert.equal(formatGateFieldOptionLabel(last, 'en', t('en')), 'Last price 最新价 · last');
+  assert.equal(formatGateFieldOptionLabel(last, 'zh', t('zh')), '最新价 Last price');
+  assert.equal(formatGateFieldOptionLabel(last, 'en', t('en')), 'Last price 最新价');
   assert.deepEqual(gateFieldPickerDisplay(last, 'zh'), {
     primary: '最新价', secondary: 'Last price', path: 'last',
   });
@@ -699,8 +700,8 @@ test('field option labels include bilingual names and path; missing labelEn does
 
   const close = { path: 'close', type: 'number', label: '收盘价' };
   assert.doesNotThrow(() => formatGateFieldOptionLabel(close, 'en', t('en')));
-  assert.equal(formatGateFieldOptionLabel(close, 'zh', t('zh')), '收盘价 · close');
-  assert.equal(formatGateFieldOptionLabel(close, 'en', t('en')), '收盘价 · close');
+  assert.equal(formatGateFieldOptionLabel(close, 'zh', t('zh')), '收盘价');
+  assert.equal(formatGateFieldOptionLabel(close, 'en', t('en')), '收盘价');
   assert.equal(formatGateFieldOptionLabel({ path: 'flag' }, 'zh'), 'flag');
   assert.deepEqual(searchGateFieldOptions([last], 'last price').map((item) => item.path), ['last']);
 });

@@ -3,8 +3,8 @@
   "watchVisible": false,
   "title": "资金流向",
   "titleEn": "Money flow",
-  "description": "查询A股日级资金流；records 为记录数组，金额单位见 unit。",
-  "descriptionEn": "Fetch daily money flow records for an A-share security, with the amount unit specified in unit.",
+  "description": "查询A股日级资金流向。",
+  "descriptionEn": "Fetch daily money flow for an A-share security.",
   "paramsSchema": {
     "type": "object",
     "properties": {

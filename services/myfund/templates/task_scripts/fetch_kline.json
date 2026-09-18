@@ -3,8 +3,8 @@
   "watchVisible": false,
   "title": "日线行情",
   "titleEn": "Daily price history",
-  "description": "查询单标的日K线；kline 为记录数组，不展开数组下标。",
-  "descriptionEn": "Fetch daily candlestick records for one security as a kline array without exposing array indices.",
+  "description": "查询单标的日K线。",
+  "descriptionEn": "Fetch daily candlesticks for one security.",
   "paramsSchema": {
     "type": "object",
     "properties": {

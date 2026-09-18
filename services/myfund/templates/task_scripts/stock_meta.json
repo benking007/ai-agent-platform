@@ -3,8 +3,8 @@
   "watchVisible": false,
   "title": "红K候选池核验",
   "titleEn": "Red-K pool with market cap",
-  "description": "拉取连红K排行榜，逐票核验总市值与上市日期，剔除 ST/涨停/绿盘/小市值/次新，输出已核验的候选池与前 8 建议清单。",
-  "descriptionEn": "Fetch the consecutive red-K ranking, verify market cap and listing date per stock, drop ST/limit-up/red-down/small-cap/new listings, and output the verified pool with a top-8 shortlist.",
+  "description": "拉取连红K排行榜，剔除 ST、涨停、绿盘、小市值和次新，输出已核验候选池与建议清单。",
+  "descriptionEn": "Fetch the consecutive red-K ranking, drop ST, limit-up, down-day, small-cap and newly listed names, and output a verified pool with a shortlist.",
   "paramsSchema": {
     "type": "object",
     "properties": {

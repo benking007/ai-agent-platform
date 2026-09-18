@@ -3,8 +3,8 @@
   "watchVisible": false,
   "title": "多标的行情",
   "titleEn": "Multi-security quotes",
-  "description": "按显式证券代码列表查询行情；画布节点必须传 symbols，不支持依赖数据库的自选模式。last 为首个标的最新价；扩展数据类别需任务包 data_plan。",
-  "descriptionEn": "Fetch quotes for an explicit symbols list with last taken from the first security; canvas nodes require symbols, database-backed watchlists are unsupported, and additional data categories require a task-package data_plan.",
+  "description": "查询指定证券列表的行情；last 为首个标的最新价。",
+  "descriptionEn": "Fetch quotes for a specified securities list; last is the first security's latest price.",
   "internal": false,
   "paramsSchema": {
     "type": "object",

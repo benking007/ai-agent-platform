@@ -242,12 +242,11 @@ export function gateFieldPickerDisplay(field, language = 'zh') {
 }
 
 export function formatGateFieldOptionLabel(field, language = 'zh', t) {
-  const { primary, secondary, path } = gateFieldPickerDisplay(field, language);
-  const names = [primary, secondary].filter(Boolean).join(' ');
-  if (!path) return names;
+  const { primary, secondary } = gateFieldPickerDisplay(field, language);
+  if (!secondary) return primary;
   return typeof t === 'function'
-    ? String(t('workflowNode.fieldOptionLine', { names, path }))
-    : `${names} · ${path}`;
+    ? String(t('workflowNode.bilingualPair', { primary, secondary })).trim()
+    : `${primary} ${secondary}`;
 }
 
 const OP_I18N = Object.freeze({

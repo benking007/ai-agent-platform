@@ -3,8 +3,8 @@
   "watchVisible": false,
   "title": "证券行情",
   "titleEn": "Security quote",
-  "description": "查询单标的实时行情；pct 为 change_percent 的兼容别名。",
-  "descriptionEn": "Fetch a live quote for one security, with pct retained as a compatibility alias for change_percent.",
+  "description": "查询单标的实时行情。",
+  "descriptionEn": "Fetch a live quote for one security.",
   "paramsSchema": {
     "type": "object",
     "properties": {

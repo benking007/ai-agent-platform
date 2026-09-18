@@ -19,7 +19,7 @@ import {
   scriptParamSpecs, collectGateFieldOptions, fieldTypeOf, resolveGateOps, listGateFieldPickerOptions,
   scriptLibraryGroup, sortScriptLibraryOptions, filterWatchScripts, preferEnglishUi, gateFieldPickerDisplay,
   formatGateFieldOptionLabel, isBaseField, isStateField, findGateField,
-  gateOpsForField, fieldRoleGroupKey, fieldRoleGroupLabelKey, fieldRoleBadgeLabelKey,
+  gateOpsForField, fieldRoleGroupKey, fieldRoleGroupLabelKey,
   baseFieldOptions, applyBaseFieldRewrite, applyCompareMode, describeCondition, stateOptionLabel,
 } from '../lib/workflowScheduler.js';
 import {
@@ -31,6 +31,14 @@ import {
   searchSecurities,
 } from '../lib/securityParams.js';
 import '../styles/workflow-designer.css';
+
+function interfacePickerNote(item, language, maxChars = 48) {
+  const raw = preferEnglishUi(language) ? (item?.noteEn || item?.note) : (item?.note || item?.noteEn);
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  const chars = [...text];
+  return chars.length > maxChars ? `${chars.slice(0, maxChars).join('')}…` : text;
+}
 
 function ParamsField({ value, onChange, label }) {
   const canonical = JSON.stringify(value || {}, null, 2);
@@ -373,9 +381,7 @@ function GateFieldPicker({ value, options, onChange, label, t, language, emptyHi
               </li>
             : null;
           const names = gateFieldPickerDisplay(item, language);
-          const badgeKey = fieldRoleBadgeLabelKey(item);
           const meta = [
-            item.type !== 'unknown' ? item.type : '',
             item.unit,
             item.fromTest ? t('workflowNode.gateFieldFromTest') : '',
             item.current ? t('workflowNode.gateFieldCurrent') : '',
@@ -388,10 +394,7 @@ function GateFieldPicker({ value, options, onChange, label, t, language, emptyHi
             onMouseDown={(event) => event.preventDefault()}
             onMouseMove={() => setActive(index)} onClick={() => choose(item)}>
             <strong>{names.primary}</strong>
-            {names.secondary || names.path
-              ? <span>{[names.secondary, names.path].filter(Boolean).join(' · ')}</span>
-              : null}
-            {badgeKey ? <small className="workflow-designer-role-badge">{t(badgeKey)}</small> : null}
+            {names.secondary ? <span>{names.secondary}</span> : null}
             {meta ? <small>{meta}</small> : null}
           </li>;
           return header ? [header, option] : [option];
@@ -621,10 +624,7 @@ export default function WorkflowNodeInspector({
       {node.type === 'data_api' && <>
         <KeywordPicker items={WORKFLOW_DATA_INTERFACES} label={t('autoEditor.interfaceField')}
           value={{ key: node.data.apiKey, label: api?.labelZh || node.data.apiLabel, labelEn: api?.labelEn || node.data.apiLabelEn }}
-          onChange={(item) => choose('api', item)} secondary={(item) => `${item.method} ${item.path}`} />
-        {(api || node.data.legacyEndpoint) && <div className="workflow-designer-field workflow-designer-readonly">
-          <span>{t('autoEditor.apiPathReadonly')}</span><code>{api ? `${api.method} ${api.path}` : node.data.legacyEndpoint}</code>
-        </div>}
+          onChange={(item) => choose('api', item)} secondary={(item) => interfacePickerNote(item, language)} />
         <InterfaceParamsForm api={api} params={node.data.params} t={t} language={language} onChange={(params) => patch('params', params)} />
       </>}
       {node.type === 'data_factor' && <>

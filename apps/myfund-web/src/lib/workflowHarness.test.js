@@ -494,6 +494,24 @@ test('data_api inspector fills declared params, keeps extras, and allows clear',
   assert.ok(elements(empty).some((element) => element.props?.children === translate('workflowNode.paramsEmpty')));
 });
 
+test('data_api picker shows a note instead of the HTTP path', () => {
+  const api = interfaces.DATA_INTERFACES.find((item) => item.key === 'aspd_quote_realtime');
+  const render = component('WorkflowNodeInspector');
+  const tree = render({
+    node: {
+      ...workflow.createNode('data_api'),
+      data: { ...workflow.createNode('data_api').data, apiKey: api.key },
+    },
+  });
+  const picker = byType(tree, 'KeywordPicker');
+  const extra = picker.props.secondary(api);
+  assert.match(extra, /通达信实时盘口/);
+  assert.doesNotMatch(extra, /GET\s+\//);
+  assert.doesNotMatch(extra, /\/api\/v1\//);
+  assert.equal(elements(tree).some((element) => element.props?.children === translate('autoEditor.apiPathReadonly')), false);
+  assert.doesNotMatch(html(tree), /GET\s+\/api\/v1\//);
+});
+
 for (const type of ['data_script', 'watch', 'data_api']) {
   test(`${type}: parameter titles and enum labels follow language switches while edits retain keys and values`, () => {
     const paramsSchema = {
@@ -834,7 +852,7 @@ test('gate field picker lists script outputs and keeps a stale operator', () => 
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.gateOpStale')));
 });
 
-test('gate field picker option text includes bilingual names and path', () => {
+test('gate field picker option text includes bilingual names without path', () => {
   const scripts = [{
     key: 'market_quote', labelZh: '实时行情', labelEn: 'Market quote',
     params: [],
@@ -858,12 +876,17 @@ test('gate field picker option text includes bilingual names and path', () => {
     assert.ok(last, language);
     assert.equal(
       last.props['aria-label'],
-      language === 'zh' ? '最新价 Last price · last' : 'Last price 最新价 · last',
+      language === 'zh' ? '最新价 Last price' : 'Last price 最新价',
     );
+    const lastHtml = html(last);
+    assert.doesNotMatch(lastHtml, /\blast\b/);
+    assert.doesNotMatch(lastHtml, /\bnumber\b/);
+    assert.match(lastHtml, /元/);
     const close = find(tree, (element) => element.props?.role === 'option'
-      && String(element.props?.['aria-label'] || '').includes('close'));
+      && String(element.props?.['aria-label'] || '').includes('收盘价'));
     assert.ok(close, language);
-    assert.equal(close.props['aria-label'], '收盘价 · close');
+    assert.equal(close.props['aria-label'], '收盘价');
+    assert.doesNotMatch(html(close), /\bclose\b/);
   }
 });
 
@@ -1072,13 +1095,13 @@ test('inspector merges this-run scriptFields into the field picker', () => {
   assert.ok(elements(tree).some((element) => String(element.props?.children || '').includes(translate('workflowNode.gateFieldFromTest'))));
 });
 
-function fieldPickerOptionPaths(tree) {
+function fieldPickerOptionLabels(tree) {
   const list = find(tree, (element) => element.props?.role === 'listbox');
   return React.Children.toArray(list?.props?.children || [])
     .filter((item) => item?.props?.role === 'option')
     .map((item) => {
-      const span = React.Children.toArray(item.props?.children || []).find((child) => child?.type === 'span');
-      return span?.props?.children;
+      const strong = React.Children.toArray(item.props?.children || []).find((child) => child?.type === 'strong');
+      return strong?.props?.children;
     });
 }
 
@@ -1107,18 +1130,18 @@ test('gate field picker opens every option, filters after typing, and still acce
   const field = () => labelOf(tree, 'workflowNode.fieldGateField');
   field().props.onFocus?.();
   tree = render(props());
-  assert.deepEqual(fieldPickerOptionPaths(tree), [
-    'last', 'symbol', 'name', 'prev_close', 'change', 'change_percent', 'time', 'source',
+  assert.deepEqual(fieldPickerOptionLabels(tree), [
+    '最新价', '代码', '名称', '昨收', '涨跌', '涨跌幅', '时间', '来源',
   ]);
   assert.equal(find(tree, (element) => element.props?.['aria-current'] === 'true')?.props?.className, 'is-current');
   assert.match(html(tree), /当前/);
   field().props.onChange({ target: { value: 'name' } });
   tree = render(props());
-  assert.deepEqual(fieldPickerOptionPaths(tree), ['name']);
+  assert.deepEqual(fieldPickerOptionLabels(tree), ['名称']);
   field().props.onChange({ target: { value: 'last' } });
   tree = render(props());
-  assert.deepEqual(fieldPickerOptionPaths(tree), [
-    'last', 'symbol', 'name', 'prev_close', 'change', 'change_percent', 'time', 'source',
+  assert.deepEqual(fieldPickerOptionLabels(tree), [
+    '最新价', '代码', '名称', '昨收', '涨跌', '涨跌幅', '时间', '来源',
   ]);
   field().props.onKeyDown({
     nativeEvent: { isComposing: false },
@@ -1320,7 +1343,7 @@ test('threshold last can switch from a fixed value to comparing ma20', () => {
   compareField.props.onFocus?.();
   tree = render(props());
   const ma20 = find(tree, (element) => element.props?.role === 'option'
-    && String(element.props?.['aria-label'] || '').includes('ma20'));
+    && String(element.props?.['aria-label'] || '').includes('二十日均线'));
   assert.ok(ma20);
   ma20.props.onClick();
   tree = render(props());
@@ -1409,7 +1432,7 @@ test('gate value hides unit and percent hint when field has no unit', () => {
   assert.equal(elements(close).some((element) => element.props?.children === translate('workflowNode.gateValuePercentHint')), false);
 });
 
-test('field picker groups by role, badges base/state, and hides meta', () => {
+test('field picker groups by role in plain language, hides badges and meta', () => {
   const scripts = techSnapshotScripts();
   const node = {
     ...workflow.createNode('watch'),
@@ -1422,8 +1445,14 @@ test('field picker groups by role, badges base/state, and hides meta', () => {
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleGroupThreshold')));
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleGroupBase')));
   assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleGroupState')));
-  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleBadgeBase')));
-  assert.ok(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleBadgeState')));
+  assert.equal(translate('workflowNode.fieldRoleGroupBase', {}, 'zh'), '比较基准');
+  assert.equal(translate('workflowNode.fieldRoleGroupState', {}, 'zh'), '状态字段');
+  assert.equal(translate('workflowNode.fieldRoleGroupMeta', {}, 'zh'), '其他');
+  assert.equal(translate('workflowNode.fieldRoleGroupBase', {}, 'en'), 'Compare against');
+  assert.equal(translate('workflowNode.fieldRoleGroupState', {}, 'en'), 'State fields');
+  assert.equal(translate('workflowNode.fieldRoleGroupMeta', {}, 'en'), 'Other');
+  assert.equal(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleBadgeBase')), false);
+  assert.equal(elements(tree).some((element) => element.props?.children === translate('workflowNode.fieldRoleBadgeState')), false);
   assert.equal(elements(tree).some((element) => String(element.props?.children || '').includes('as_of')), false);
 });
 

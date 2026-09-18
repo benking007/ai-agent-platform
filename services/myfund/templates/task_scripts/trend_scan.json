@@ -3,8 +3,8 @@
   "watchVisible": true,
   "title": "趋势追踪扫描",
   "titleEn": "Trend scan",
-  "description": "扫描 A 股与港股五维趋势标签及当日形态，支持 5 维组合筛选（取交集），不限维度不参与过滤；计数保留全池口径，combo_triple 兼容保留。港股支持清单、自选池和全市场筛选。仅使用已收盘日线；未复权限制、资料不足和实际池来源显式披露。",
-  "descriptionEn": "Scan A-share and HK trend labels and daily pattern triggers with configurable five-dimensional AND filters. Any leaves a dimension unrestricted; tag counts and combo_triple retain full-pool scope. HK pools: list, watchlist and screen. Completed daily bars only; unadjusted prices, insufficient data and actual pool sources are disclosed.",
+  "description": "扫描 A 股与港股的五维趋势标签及当日形态，支持组合筛选。",
+  "descriptionEn": "Scan A-share and HK five-dimensional trend labels and daily patterns, with combined filters.",
   "paramsSchema": {
     "type": "object",
     "properties": {
