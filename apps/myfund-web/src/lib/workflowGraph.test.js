@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { canAddNode, canConnect, createNode, deserializeGraph, edgeAllowed, factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, layoutGraph, nodeLabelKey, nodePorts, nodeSummary, normalizeFactorCondition, normalizeOutputData, NODE_TYPES, PALETTE_NODE_TYPES, PORT_TYPES, screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, serializeGraph, unsupportedWindowReasonKey, validateGraph } from './workflowGraph.js';
 import { WORKFLOW_NODE_CONTRACT as CONTRACT } from './workflowContract.js';
 import { dictionaries, translate } from './i18n.js';
-import { factorWindows, matchesKeyword, searchKeywords } from './keywordSearch.js';
+import { factorWindows, formatFactorWindow, matchesKeyword, searchKeywords } from './keywordSearch.js';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
 
@@ -459,6 +459,33 @@ test('factor window choices split catalog alternatives and preserve numeric lega
   assert.equal(deserializeGraph({ nodes: [node('a', 'data_factor', { window: 14 })] }).nodes[0].data.window, 14);
 });
 
+test('formatFactorWindow localizes Nd/Ny/words/combos and falls back', () => {
+  assert.equal(formatFactorWindow('14d', 'zh'), '14 天');
+  assert.equal(formatFactorWindow('14d', 'en'), '14d');
+  assert.equal(formatFactorWindow('3y', 'zh'), '3 年');
+  assert.equal(formatFactorWindow('3y', 'en'), '3y');
+  assert.equal(formatFactorWindow('daily', 'zh'), '每日');
+  assert.equal(formatFactorWindow('daily', 'en'), 'Daily');
+  assert.equal(formatFactorWindow('weekly', 'zh'), '每周');
+  assert.equal(formatFactorWindow('weekly', 'en'), 'Weekly');
+  assert.equal(formatFactorWindow('quarterly', 'zh'), '季度');
+  assert.equal(formatFactorWindow('quarterly', 'en'), 'Quarterly');
+  assert.equal(formatFactorWindow('ttm', 'zh'), '滚动一年');
+  assert.equal(formatFactorWindow('ttm', 'en'), 'TTM');
+  assert.equal(formatFactorWindow('latest_quarter', 'zh'), '最新季度');
+  assert.equal(formatFactorWindow('latest_quarter', 'en'), 'Latest quarter');
+  assert.equal(formatFactorWindow('realtime', 'zh'), '实时');
+  assert.equal(formatFactorWindow('realtime', 'en'), 'Real-time');
+  assert.equal(formatFactorWindow('14d/daily', 'zh'), '14 天 / 每日');
+  assert.equal(formatFactorWindow('14d/daily', 'en'), '14d / Daily');
+  assert.equal(formatFactorWindow('latest_quarter/ttm', 'zh'), '最新季度 / 滚动一年');
+  assert.equal(formatFactorWindow('20d/60d/3y', 'en'), '20d / 60d / 3y');
+  assert.equal(formatFactorWindow('weird', 'zh'), 'weird');
+  assert.equal(formatFactorWindow('weird', 'en'), 'weird');
+  assert.equal(formatFactorWindow('14d/unknown', 'zh'), '14 天 / unknown');
+  assert.equal(formatFactorWindow(null, 'zh'), '');
+});
+
 test('data_factor condition is normalized and invalid payloads are dropped', () => {
   const graph = deserializeGraph({
     nodes: [node('a', 'data_factor', { factorKey: 'volume_ratio', condition: { op: 'gt', value: '2.5', sort: 'desc' } })],
@@ -495,6 +522,12 @@ test('workflowNode condition i18n keys stay paired', () => {
     assert.ok(dictionaries.zh[key].trim(), key);
     assert.ok(dictionaries.en[key].trim(), key);
   });
+  assert.equal(dictionaries.zh['autoEditor.windowLabel'], '计算周期（可选）');
+  assert.equal(dictionaries.en['autoEditor.windowLabel'], 'Calculation period (optional)');
+  assert.equal(dictionaries.zh['autoEditor.fieldWindow'], '计算周期');
+  assert.equal(dictionaries.en['autoEditor.fieldWindow'], 'Calculation period');
+  assert.equal(dictionaries.zh['workflowNode.unsupportedWindow'], '该周期 fin-data 当前不支持');
+  assert.equal(dictionaries.en['workflowNode.unsupportedWindow'], 'This period is not currently supported by fin-data');
 });
 
 test('screen_spec factors expose ops metadata and hide condition for insight fields', () => {

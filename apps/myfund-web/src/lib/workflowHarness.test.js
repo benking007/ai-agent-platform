@@ -452,9 +452,23 @@ test('inspector disables unsupported windows and uses boolean value control', ()
   const options = React.Children.toArray(windowSelect.props.children);
   const threeY = options.find((option) => option.props.value === '3y');
   const twoFifty = options.find((option) => option.props.value === '250d');
+  assert.equal(threeY.props.value, '3y');
+  assert.equal(twoFifty.props.value, '250d');
   assert.equal(threeY.props.disabled, true);
-  assert.match(String(threeY.props.children), /暂不支持/);
+  assert.equal(String(threeY.props.children), `3 年${translate('workflowNode.unsupportedSuffix')}`);
   assert.equal(twoFifty.props.disabled, false);
+  assert.equal(String(twoFifty.props.children), '250 天');
+  assert.ok(elements(drawdown).some((element) => element.props?.children === translate('autoEditor.windowLabel')));
+  const drawdownEn = component('WorkflowNodeInspector', 'en')({ node: factorNode({ factorKey: 'drawdown', window: '250d' }) });
+  const enSelect = find(drawdownEn, (element) => element.type === 'select' && Array.isArray(element.props.children)
+    && React.Children.toArray(element.props.children).some((child) => child.props?.value === '3y'));
+  const enThreeY = React.Children.toArray(enSelect.props.children).find((option) => option.props.value === '3y');
+  assert.equal(enThreeY.props.value, '3y');
+  assert.equal(String(enThreeY.props.children), `3y${translate('workflowNode.unsupportedSuffix', {}, 'en')}`);
+  assert.ok(elements(drawdownEn).some((element) => element.props?.children === translate('autoEditor.windowLabel', {}, 'en')));
+  const factorPicker = byType(drawdown, 'KeywordPicker');
+  const drawdownItem = factors.DATA_FACTORS.find((item) => item.key === 'drawdown');
+  assert.match(factorPicker.props.secondary(drawdownItem), /20 天 \/ 60 天 \/ 120 天 \/ 250 天 \/ 3 年 \/ 5 年/);
   const fcf = render({ node: factorNode({ factorKey: 'free_cash_flow' }) });
   assert.ok(elements(fcf).some((element) => element.props?.children === translate('workflowNode.unsupportedFreeCashFlow')));
   let node = factorNode({ factorKey: 'is_multi_ma_bullish', condition: { op: 'eq' } });
@@ -1702,7 +1716,11 @@ test('prompt AI button traverses upstream context, shows loading, suppresses dou
   assert.equal(loading.props.children, translate('flow.prompt.generating'));
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), {
     node_id: 'prompt', locale: 'zh',
-    context: { product: graph.nodes[0].data, indicator: graph.nodes[1].data, trigger: graph.nodes[2].data },
+    context: { upstream: [
+      { type: 'trigger', ...graph.nodes[2].data },
+      { type: 'indicator', ...graph.nodes[1].data },
+      { type: 'product', ...graph.nodes[0].data },
+    ] },
   });
   resolve({ draft: '汇报茅台的当前读数，未取得则标注未核实。' });
   await pending;
@@ -1750,8 +1768,26 @@ test('prompt AI errors and empty responses preserve text and allow retry', async
   }
 });
 
+test('prompt AI button is enabled when only a data_script upstream is complete', () => {
+  const graph = {
+    nodes: [
+      { id: 'script', type: 'data_script', data: { scriptKey: 'tech_snapshot' } },
+      { id: 'prompt', type: 'prompt', data: { text: '' } },
+    ],
+    edges: [{ source: 'script', target: 'prompt' }],
+  };
+  const tree = component('WorkflowNodeInspector', 'zh')({ node: graph.nodes[1], graph, scripts: [] });
+  assert.equal(draftButton(tree).props.disabled, false);
+});
+
 test('prompt AI button is disabled with a hint when upstream settings are absent or invalid', async () => {
-  for (const change of [(graph) => { graph.edges = []; }, (graph) => { graph.nodes[1].data.value2 = 0; }]) {
+  for (const change of [
+    (graph) => { graph.edges = []; },
+    (graph) => {
+      graph.edges = [{ source: 'indicator', target: 'prompt' }];
+      graph.nodes[1].data.value2 = 0;
+    },
+  ]) {
     const graph = promptDraftFixture();
     change(graph);
     const render = component('WorkflowNodeInspector', 'zh', {
@@ -1784,14 +1820,40 @@ test('prompt AI ignores late responses after text or upstream settings change', 
   }
 });
 
-test('prompt context ignores disconnected and downstream nodes, rejects ambiguous upstreams and terminates on cycles', () => {
+test('prompt context ignores disconnected and downstream nodes, collects all valid upstreams and terminates on cycles', () => {
+  const products = (ctx) => (ctx?.upstream || []).filter((item) => item.type === 'product').map((item) => item.symbol);
   const graph = promptDraftFixture();
   graph.nodes.push({ id: 'other', type: 'product', data: { symbol: '000001.SZ' } });
-  assert.equal(workflowPromptDraft.promptDraftContext(graph, 'prompt').product.symbol, '600519.SH');
+  assert.deepEqual(products(workflowPromptDraft.promptDraftContext(graph, 'prompt')), ['600519.SH']);
   graph.edges.push({ source: 'prompt', target: 'other' });
-  assert.equal(workflowPromptDraft.promptDraftContext(graph, 'prompt').product.symbol, '600519.SH');
+  assert.deepEqual(products(workflowPromptDraft.promptDraftContext(graph, 'prompt')), ['600519.SH']);
   graph.edges.push({ source: 'other', target: 'prompt' });
   assert.equal(workflowPromptDraft.promptDraftContext(graph, 'prompt'), null);
   graph.edges = graph.edges.filter((edge) => edge.source !== 'prompt');
+  assert.deepEqual(products(workflowPromptDraft.promptDraftContext(graph, 'prompt')).sort(), ['000001.SZ', '600519.SH']);
+});
+
+test('prompt context collects data_script and other data-emitting upstreams', () => {
+  const graph = {
+    nodes: [
+      { id: 'script', type: 'data_script', data: { scriptKey: 'tech_snapshot', scriptLabel: '技术指标快照' } },
+      { id: 'prompt', type: 'prompt', data: { text: '' } },
+    ],
+    edges: [{ source: 'script', target: 'prompt' }],
+  };
+  assert.deepEqual(workflowPromptDraft.promptDraftContext(graph, 'prompt'), {
+    upstream: [{ type: 'data_script', scriptKey: 'tech_snapshot', label: '技术指标快照' }],
+  });
+  graph.nodes[0].data.scriptKey = '';
   assert.equal(workflowPromptDraft.promptDraftContext(graph, 'prompt'), null);
+});
+
+test('Harness prompt textarea uses a dedicated 648px min-height class', () => {
+  const css = readFileSync(new URL('../styles/workflow-designer.css', import.meta.url), 'utf8');
+  assert.match(css, /\.workflow-designer-prompt-text\s*\{[^}]*min-height:\s*648px;/);
+  const tree = component('WorkflowNodeInspector', 'zh')({
+    node: { id: 'prompt', type: 'prompt', data: { text: '' } },
+    graph: { nodes: [{ id: 'prompt', type: 'prompt', data: { text: '' } }], edges: [] },
+  });
+  assert.equal(byType(tree, 'textarea').props.className, 'workflow-designer-prompt-text');
 });

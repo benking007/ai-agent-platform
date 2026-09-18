@@ -8,7 +8,7 @@ import KeywordPicker from './KeywordPicker.jsx';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import { WORKFLOW_DATA_INTERFACES } from '../lib/finRequestPolicy.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
-import { factorWindows } from '../lib/keywordSearch.js';
+import { factorWindows, formatFactorWindow } from '../lib/keywordSearch.js';
 import {
   factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, nodeLabelKey,
   screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, unsupportedWindowReasonKey,
@@ -612,20 +612,20 @@ export default function WorkflowNodeInspector({
     current.value = pair;
     onChange?.({ ...node, data: { ...node.data, condition: current } });
   };
-  const field = (key, label, multiline = false, placeholder) => {
+  const field = (key, label, multiline = false, placeholder, className) => {
     const value = node.data[key] ?? '';
     const props = { value: typeof value === 'string' ? value : JSON.stringify(value, null, 2), 'aria-label': t(`autoEditor.${label}`),
       placeholder: placeholder ? t(`autoEditor.${placeholder}`) : undefined,
       onChange: (event) => patch(key, event.target.value) };
     return <label className="workflow-designer-field"><span>{t(`autoEditor.${label}`)}</span>
-      {multiline ? <textarea rows={5} {...props} /> : <input type="text" {...props} />}
+      {multiline ? <textarea rows={5} {...props} className={className} /> : <input type="text" {...props} />}
     </label>;
   };
   return <section className="workflow-designer-inspector" aria-label={t('autoEditor.inspectorTitle')}>
     <h3>{node ? t(nodeLabelKey(node.type)) : t('autoEditor.inspectorTitle')}</h3>
     {!node ? <p>{t('autoEditor.inspectorEmpty')}</p> : <div key={node.id}>
       {node.type === 'prompt' && <>
-        {field('text', 'fieldText', true)}
+        {field('text', 'fieldText', true, undefined, 'workflow-designer-prompt-text')}
         <PromptDraftControls key={node.id} node={node} graph={graph} onChange={onChange} t={t} language={language} />
         {typeof node.data.template === 'string' && node.data.template.trim()
           ? <p className="workflow-designer-hint">{t('workflowNode.promptTemplateHint')}</p>
@@ -641,7 +641,10 @@ export default function WorkflowNodeInspector({
         <KeywordPicker items={DATA_FACTORS} label={t('autoEditor.factorField')}
           value={{ key: node.data.factorKey, label: factor?.labelZh || node.data.factorLabel, labelEn: factor?.labelEn || node.data.factorLabelEn }}
           onChange={(item) => choose('factor', item)} secondary={(item) => {
-            const bits = [item.window, item.unit].filter(Boolean);
+            const bits = [
+              item.window ? formatFactorWindow(item.window, language) : item.window,
+              item.unit,
+            ].filter(Boolean);
             if (item.supported === false) bits.push(t('workflowNode.unsupportedSuffix').trim());
             return bits.join(' · ');
           }} />
@@ -651,9 +654,10 @@ export default function WorkflowNodeInspector({
             <option value="">—</option>
             {[...new Set([...windows, ...(node.data.window != null ? [String(node.data.window)] : [])])].map((window) => {
               const blocked = isUnsupportedFactorWindow(factor, window);
+              const label = formatFactorWindow(window, language);
               return <option key={window} value={window} disabled={blocked}
                 title={blocked ? unsupportedReason : undefined}>
-                {blocked ? `${window}${t('workflowNode.unsupportedSuffix')}` : window}
+                {blocked ? `${label}${t('workflowNode.unsupportedSuffix')}` : label}
               </option>;
             })}
           </select> : <input type="number" min="1" step="1" value={node.data.window ?? ''}

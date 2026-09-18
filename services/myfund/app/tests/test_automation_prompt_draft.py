@@ -13,9 +13,17 @@ from app.auth import get_current_user
 from app.automation import router
 
 CONTEXT = {
-    "product": {"symbol": "600519.SH", "name": "贵州茅台"},
-    "indicator": {"field": "last", "op": "between", "value": 1200, "value2": 1400},
-    "trigger": {"intervalSec": 60, "dailyLimit": 3, "offHours": False},
+    "upstream": [
+        {"type": "product", "symbol": "600519.SH", "name": "贵州茅台"},
+        {
+            "type": "indicator",
+            "field": "last",
+            "op": "between",
+            "value": 1200,
+            "value2": 1400,
+        },
+        {"type": "trigger", "intervalSec": 60, "dailyLimit": 3, "offHours": False},
+    ]
 }
 
 
@@ -58,6 +66,12 @@ class PromptDraftTests(unittest.TestCase):
             "/api/automations/prompt-draft", json={"context": CONTEXT, **updates}
         )
 
+    def material(self):
+        return json.loads(self.llm.call_args.args[1][1]["content"])
+
+    def upstream_of(self, kind):
+        return [item for item in self.material()["upstream"] if item["type"] == kind]
+
     def test_generate_uses_chat_model_and_charges_provider_usage(self):
         response = self.post(node_id="prompt-1")
         self.assertEqual(response.status_code, 200, response.text)
@@ -73,13 +87,14 @@ class PromptDraftTests(unittest.TestCase):
             "≤300",
             "不要输出与监控无关的行情分析",
             "不执行监控",
+            "形成分析意图",
         ):
             self.assertIn(clause, messages[0]["content"])
-        material = json.loads(messages[1]["content"])
-        self.assertEqual(material["indicator"], CONTEXT["indicator"])
-        self.assertEqual(material["product"], CONTEXT["product"])
-        self.assertEqual(material["trigger"], CONTEXT["trigger"])
-        self.assertIn("unit", material["indicator_definition"])
+        material = self.material()
+        self.assertEqual(self.upstream_of("indicator")[0]["field"], "last")
+        self.assertEqual(self.upstream_of("product")[0]["symbol"], "600519.SH")
+        self.assertEqual(self.upstream_of("trigger")[0]["intervalSec"], 60)
+        self.assertIn("unit", self.upstream_of("indicator")[0]["indicator_definition"])
         args = self.charge.call_args.args
         self.assertEqual(args[0], 7)
         self.assertEqual(args[1]["usage"], self.llm.return_value["usage"])
@@ -87,6 +102,7 @@ class PromptDraftTests(unittest.TestCase):
         self.assertIn(messages[0]["content"], args[2])
         self.assertTrue(args[3].startswith("prompt-draft-"))
         self.db.assert_not_called()
+        self.assertIn("upstream", material)
 
     def test_english_and_unique_billing_references(self):
         self.assertEqual(self.post(locale="en").status_code, 200)
@@ -122,14 +138,32 @@ class PromptDraftTests(unittest.TestCase):
 
     def test_invalid_context_rejected_before_llm(self):
         bad_range = copy.deepcopy(CONTEXT)
-        bad_range["indicator"]["value2"] = 1000
+        for item in bad_range["upstream"]:
+            if item["type"] == "indicator":
+                item["value2"] = 1000
         for context in (
             {},
-            {"product": {}},
-            {"product": {"symbol": "x" * 9000}},
+            {"upstream": []},
+            {"upstream": [{"type": "product"}]},
+            {"upstream": [{"type": "product", "symbol": "x" * 9000}]},
             bad_range,
-            {"indicator": {"field": "unknown", "op": "gt", "value": 1}},
-            {"trigger": {"intervalSec": 1, "dailyLimit": 3, "offHours": False}},
+            {
+                "upstream": [
+                    {"type": "indicator", "field": "unknown", "op": "gt", "value": 1}
+                ]
+            },
+            {
+                "upstream": [
+                    {
+                        "type": "trigger",
+                        "intervalSec": 1,
+                        "dailyLimit": 3,
+                        "offHours": False,
+                    }
+                ]
+            },
+            {"upstream": [{"type": "not_a_real_type", "scriptKey": "x"}]},
+            {"product": CONTEXT["upstream"][0]},
         ):
             with self.subTest(context=context):
                 self.assertEqual(self.post(context=context).status_code, 422)
@@ -138,8 +172,28 @@ class PromptDraftTests(unittest.TestCase):
 
     def test_partial_context_is_supported(self):
         self.assertEqual(
-            self.post(context={"product": CONTEXT["product"]}).status_code, 200
+            self.post(
+                context={"upstream": [{"type": "product", "symbol": "600519.SH"}]}
+            ).status_code,
+            200,
         )
+
+    def test_data_script_upstream_includes_output_fields(self):
+        response = self.post(
+            context={
+                "upstream": [{"type": "data_script", "scriptKey": "tech_snapshot"}]
+            }
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        script = self.upstream_of("data_script")[0]
+        self.assertEqual(script["scriptKey"], "tech_snapshot")
+        paths = {field["path"] for field in script["outputs"]}
+        self.assertIn("last", paths)
+        last = next(field for field in script["outputs"] if field["path"] == "last")
+        self.assertEqual(last["label"], "最新价")
+        self.assertEqual(last["labelEn"], "Last price")
+        self.assertEqual(last["role"], "threshold")
+        self.assertEqual(script.get("scriptTitle"), "技术指标快照")
 
     def test_model_failure_is_structured_and_does_not_leak_details(self):
         self.llm.side_effect = RuntimeError("secret upstream credentials")

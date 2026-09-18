@@ -11,7 +11,7 @@
 }
 .workflow-designer *, .workflow-designer-palette *, .workflow-designer-inspector * { box-sizing: border-box; }
 .workflow-designer-main, .workflow-designer-sidebar { min-width: 0; }
-.workflow-designer-sidebar { display: flex; flex-direction: column; gap: var(--gap); }
+.workflow-designer-sidebar { display: flex; flex-direction: column; gap: var(--gap); overflow: visible; }
 .workflow-designer-palette p, .workflow-designer-inspector p {
   margin: 0 0 10px;
   font-size: 12px;
@@ -95,6 +95,7 @@
   border-radius: var(--radius);
   background: var(--card-bg);
   color: var(--text-main);
+  overflow: visible;
   overflow-wrap: anywhere;
 }
 .workflow-designer-palette summary { font-weight: 600; cursor: pointer; }
@@ -163,6 +164,11 @@
   font: inherit;
 }
 .workflow-designer-inspector textarea { resize: vertical; }
+.workflow-designer-prompt-text {
+  min-height: 648px;
+  resize: vertical;
+  overflow-y: auto;
+}
 .workflow-designer-inspector [aria-invalid='true'] { border-color: var(--danger); outline: 1px solid var(--danger); }
 .workflow-designer-inspector fieldset { min-width: 0; margin: 0 0 12px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .workflow-designer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
