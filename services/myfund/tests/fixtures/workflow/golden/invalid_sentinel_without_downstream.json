@@ -1,0 +1,67 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "w",
+            "type": "watch",
+            "data": {
+              "scriptKey": "market_quote",
+              "params": {
+                "symbol": "600519.SH"
+              },
+              "intervalSec": 60,
+              "field": "last",
+              "op": "gt",
+              "value": 0,
+              "cooldownSec": 1800,
+              "action": "trigger_run"
+            }
+          },
+          {
+            "id": "a",
+            "type": "data_api",
+            "data": {
+              "endpoint": "/api/v1/x",
+              "params": {}
+            }
+          },
+          {
+            "id": "p",
+            "type": "prompt",
+            "data": {
+              "text": "报告"
+            }
+          },
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "markdown"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "a-p",
+            "source": "a",
+            "target": "p"
+          },
+          {
+            "id": "p-o",
+            "source": "p",
+            "target": "o"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "ok": false,
+    "error_type": "ValueError",
+    "message": "工作流连线无效：哨兵节点必须连接下游"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "markdown"
+            }
+          }
+        ],
+        "edges": []
+      }
+    }
+  },
+  "expected": {
+    "ok": false,
+    "error_type": "ValueError",
+    "message": "工作流需要提示词节点和且仅有一个输出节点"
+  }
+}

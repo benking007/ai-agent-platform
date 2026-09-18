@@ -1,0 +1,17 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [],
+        "edges": []
+      }
+    }
+  },
+  "expected": {
+    "ok": false,
+    "error_type": "ValueError",
+    "message": "工作流 nodes/edges 无效"
+  }
+}

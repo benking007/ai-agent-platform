@@ -10,7 +10,6 @@ import operator
 import re
 import threading
 import time
-from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -153,24 +152,14 @@ def validate_node(node: dict) -> None:
 
 
 def ordered_nodes(graph: dict) -> list[dict]:
+    """哨兵执行顺序 = 图层唯一的 Kahn 拓扑序（``app.workflow.graph.topological_order``）。"""
+    from .workflow.graph import topological_order
+
     nodes = {n["id"]: n for n in graph["nodes"]}
-    incoming = {key: 0 for key in nodes}
-    adj = {key: [] for key in nodes}
+    adj: dict[str, list[str]] = {key: [] for key in nodes}
     for edge in graph["edges"]:
         adj[edge["source"]].append(edge["target"])
-        incoming[edge["target"]] += 1
-    queue = deque(key for key in nodes if not incoming[key])
-    out = []
-    while queue:
-        key = queue.popleft()
-        out.append(nodes[key])
-        for dest in adj[key]:
-            incoming[dest] -= 1
-            if not incoming[dest]:
-                queue.append(dest)
-    if len(out) != len(nodes):
-        raise ValueError("工作流连线无效：不能有环")
-    return out
+    return [nodes[key] for key in topological_order(nodes, adj)]
 
 
 def nearest_script(graph: dict, node_id: str) -> str | None:

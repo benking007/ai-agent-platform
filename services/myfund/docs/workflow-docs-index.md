@@ -13,6 +13,8 @@
 | 想判断架构能不能撑住未来 | [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md)（评估 + 目标架构 + 路线） | [strategy-platform-architecture.md](strategy-platform-architecture.md)（平台级领域模型） |
 | 要加脚本/因子/接口/节点 | [workflow-extension-guide.md](workflow-extension-guide.md) | [templates/task_scripts/README.md](../templates/task_scripts/README.md)、[factor-library-taxonomy.md](factor-library-taxonomy.md) |
 | 要改契约 | [adr/README.md](adr/README.md) → 写 ADR | `contracts/workflow-node-contract.json`（契约本体，改后运行 `apps/myfund-web/scripts/sync-workflow-contract.mjs`）；`tests/test_workflow_contract_parity.py`、`tests/test_workflow_node_registry.py`、`tests/test_workflow_catalog_drift.py`（机器表述） |
+| 要改 `parse_workflow` / 图结构层 | [workflow-extension-guide.md](workflow-extension-guide.md) §4 | `app/workflow/graph.py`（信封/节点/连线/拓扑）、`tests/test_workflow_parse_golden.py` + `tests/fixtures/workflow/golden/`（49 份黄金样本，有意变更用 `MYFUND_REGEN_GOLDEN=1` 重写）、`tests/test_workflow_graph_layer.py` |
+| 要放行/下架一个 fin-data 接口 | [adr/0002](adr/0002-workflow-data-api-visible-face-equals-runnable-face.md) → [workflow-extension-guide.md](workflow-extension-guide.md) §3 | 契约 `data_api` 节 → `app/workflow/fin_policy.py` / `src/lib/finRequestPolicy.js`（两端派生）；`tests/test_workflow_catalog_drift.py`（逐路由同判）、`app/tests/test_workflow_fin_path_binding.py`（模板绑定） |
 | 要排查一次 run | [automation-observability.md](automation-observability.md) | `automation_run.sentinel_results`、run 工作区 `manifest.json`/trace |
 
 ---
@@ -25,15 +27,15 @@
 
 | 文档 | 状态 | 回答什么 | 备注 |
 |---|---|---|---|
-| [automation-architecture.md](automation-architecture.md) | 现行 | 节点体系、执行链路、监听源、条件模型、脚本库、通知、数据模型、冻结契约 | 2026-09-15 阶段总结；§7.1 脚本计数 2026-09-18 已修正 |
+| [automation-architecture.md](automation-architecture.md) | 现行 | 节点体系、执行链路、监听源、条件模型、脚本库、通知、数据模型、冻结契约 | 2026-09-15 阶段总结；§7.1 脚本计数 2026-09-18 已修正；§8 补 `data_api` 请求策略与模板绑定，§14 补第 11 条 |
 | [workflow-sentinels.md](workflow-sentinels.md) | 现行 | 哨兵三节点运行契约、脚本协议、字段发现、比较语义、冷却、时段守卫、API | 实现级；含验证命令 |
 | [workflow-dual-trigger.md](workflow-dual-trigger.md) | 现行（已实现） | 激活集合、`plan_type=manual`、脚本 `notify.modes` 直接通知模板 | 头部状态 2026-09-18 已改为「已实现」并标位置 |
-| [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md) | 评估 | 设想 vs 现状、逐维成熟度、目标架构（NodeSpec/Capability/Material/HarnessBinding/GraphSchema v2）、Phase 0–4 路线、治理 | §7 记录进度：Phase 0 完成，Phase 1-A/1-B 完成 |
+| [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md) | 评估 | 设想 vs 现状、逐维成熟度、目标架构（NodeSpec/Capability/Material/HarnessBinding/GraphSchema v2）、Phase 0–4 路线、治理 | §7 记录进度：Phase 0 完成；Phase 1-A/1-B 完成，1-C 第一刀（图结构层 `graph.py` + 黄金样本）完成；Phase 2-A（数据接口可见面 = 可运行面）完成 |
 | [workflow-extension-guide.md](workflow-extension-guide.md) | 现行 | 加脚本/因子/接口/节点/改契约的一站式步骤与验收 | 本轮新增 |
 | [examples/watch-workflow.json](examples/watch-workflow.json) 等 | 现行 | 可直接 POST 的样例、脚本库返回样例、实测记录 | |
 | [artifact-output-contract.md](artifact-output-contract.md) | 现行 | 成稿输出与 chart 块契约 | Harness 节点输出侧 |
-| [adr/](adr/README.md) | 现行 | 架构决策记录 | ADR-0001 节点契约单一事实源（已完整落地） |
-| `../contracts/workflow-node-contract.json` | 现行（运行时输入） | 节点类型/端口/连线规则/哨兵词表/默认值/渠道/格式的唯一真相 | 后端导入期加载；前端由脚本生成副本 `src/lib/workflowContract.js` |
+| [adr/](adr/README.md) | 现行 | 架构决策记录 | ADR-0001 节点契约单一事实源（已完整落地）；ADR-0002 数据接口可见面 = 策略可运行面（已落地） |
+| `../contracts/workflow-node-contract.json` | 现行（运行时输入） | 节点类型/端口/连线规则/哨兵词表/默认值/渠道/格式/`data_api` 请求策略的唯一真相 | 后端导入期加载（`app/workflow/contract.py`、`fin_policy.py`）；前端由脚本生成副本 `src/lib/workflowContract.js`，`finRequestPolicy.js` 再由副本派生 |
 
 ### 2.2 能力层（脚本 / 因子 / 数据接口）
 
@@ -46,7 +48,7 @@
 | [factor-vs-conditions-review.md](factor-vs-conditions-review.md) | 评估 | 因子与条件筛选的边界 |
 | [fin-data-endpoints.md](fin-data-endpoints.md) | 现行 | fin-data 端点说明 |
 | `FIN_DATA_CATALOG.json` + `scripts/generate_fin_data_index.py` | 现行 | 后端数据接口目录与生成器 |
-| `apps/myfund-web/src/data/dataInterfaces.js` / `dataFactors.js` / `dataInterfaceParams.js` | 现行（快照） | 前端目录；前两者仓内无生成脚本（Phase 0 待办），第三者由 `apps/myfund-web/scripts/extract-interface-params.mjs` 生成 |
+| `apps/myfund-web/src/data/dataInterfaces.js` / `dataFactors.js` / `dataInterfaceParams.js` | 现行（快照） | 前端目录；前两者仓内无生成脚本（Phase 2 待办，漂移由 `tests/test_workflow_catalog_drift.py` 守护），第三者由 `apps/myfund-web/scripts/extract-interface-params.mjs` 生成。`dataInterfaces.js` 是 fin-data **全量清单**，画布可选的是 `src/lib/finRequestPolicy.js` 按策略派生的 `WORKFLOW_DATA_INTERFACES` |
 
 ### 2.3 旧轨（任务包）
 
@@ -84,6 +86,10 @@
 | 端口类型 | `dataset / factor / text / report`（画布落线的视觉语义；能否运行看 `accepts_from`） | 契约 `port_types` / `node_types.*.ports` → `workflowGraph.nodePorts` |
 | 连线规则 | 目标节点 `accepts_from` 声明接受哪些上游类型；15 组合法、9 组仅端口兼容 | 契约 `accepts_from` → 后端 `app/workflow/registry.edge_allowed`、前端 `workflowGraph.edgeAllowed` |
 | 节点注册表 | 契约实例化的 `NodeSpec`（身份/类别/端口/上游），Phase 1-C 起承接 validate/plan/execute | `app/workflow/registry.REGISTRY` |
+| 图结构层 | 信封解析、节点/连线形状、契约判边、邻接、拓扑序（全仓唯一 Kahn）；产品规则不在此层 | `app/workflow/graph.parse_graph_nodes / link_graph_edges / topological_order` |
+| 黄金样本 | `parse_workflow` 对 49 份定义的 5 元组 / 异常逐字节记录，重构等价性护栏 | `tests/fixtures/workflow/golden/*.json`、`tests/test_workflow_parse_golden.py` |
+| 请求策略 / 可运行面 | `data_api` 路径与方法的放行判定（违规码 `prefix/traversal/template/segment/normalize/deny/post`）；「可运行面」= 具体路径过策略，或可绑定模板按占位值过策略 | 契约 `data_api` 节 → `app/workflow/fin_policy.py`、`src/lib/finRequestPolicy.js` |
+| 路径模板绑定 | `{code}` 等整段模板由节点 `params` 同名值替换，绑定名从查询串剔除，缺失可推断（标的码 / 当日） | `fin_policy.bind_fin_path_template`、`workflow_runner._bind_data_api_path` |
 | 哨兵 | `data_script / gate / watch`，不调 LLM，决定 run 是否进入成稿 | 契约 `sentinel.types` → `workflow_sentinels.SENTINEL_TYPES` |
 | 激活集合 | 按触发源（watch/schedule/manual）决定本次 run 参与的哨兵与材料节点 | `workflow_runner.workflow_activation` |
 | 材料 | 因子/接口/脚本结果注入 Harness 节点的内容；现为文本行，目标为类型化 `Material` | `_collect_*_materials` |

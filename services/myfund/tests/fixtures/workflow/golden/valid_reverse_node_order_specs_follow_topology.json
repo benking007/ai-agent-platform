@@ -1,0 +1,129 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "markdown"
+            }
+          },
+          {
+            "id": "p",
+            "type": "prompt",
+            "data": {
+              "text": "报告"
+            }
+          },
+          {
+            "id": "f2",
+            "type": "data_factor",
+            "data": {
+              "factorKey": "pegh5"
+            }
+          },
+          {
+            "id": "f1",
+            "type": "data_factor",
+            "data": {
+              "factorKey": "pe_ttm",
+              "condition": {
+                "op": "gt",
+                "value": 1
+              }
+            }
+          },
+          {
+            "id": "a2",
+            "type": "data_api",
+            "data": {
+              "endpoint": "/api/v1/b",
+              "params": {}
+            }
+          },
+          {
+            "id": "a1",
+            "type": "data_api",
+            "data": {
+              "endpoint": "/api/v1/a",
+              "params": {}
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "p-o",
+            "source": "p",
+            "target": "o"
+          },
+          {
+            "id": "a1-p",
+            "source": "a1",
+            "target": "p"
+          },
+          {
+            "id": "f1-p",
+            "source": "f1",
+            "target": "p"
+          },
+          {
+            "id": "a2-p",
+            "source": "a2",
+            "target": "p"
+          },
+          {
+            "id": "f2-p",
+            "source": "f2",
+            "target": "p"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "ok": true,
+    "result": [
+      "报告",
+      {
+        "artifact_type": "report",
+        "format": "markdown",
+        "instructions": ""
+      },
+      [
+        {
+          "factorKey": "pegh5",
+          "label": "pegh5"
+        },
+        {
+          "factorKey": "pe_ttm",
+          "label": "pe_ttm",
+          "condition": {
+            "op": "gt",
+            "value": 1
+          }
+        }
+      ],
+      [
+        {
+          "apiKey": "",
+          "label": "a2",
+          "endpoint": "/api/v1/b",
+          "params": {},
+          "method": "GET"
+        },
+        {
+          "apiKey": "",
+          "label": "a1",
+          "endpoint": "/api/v1/a",
+          "params": {},
+          "method": "GET"
+        }
+      ],
+      []
+    ]
+  }
+}

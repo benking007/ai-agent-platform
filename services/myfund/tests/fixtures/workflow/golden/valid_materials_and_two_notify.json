@@ -1,0 +1,214 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "api_get",
+            "type": "data_api",
+            "data": {
+              "apiKey": "kline_stock",
+              "apiLabel": "红K线",
+              "endpoint": "/api/v1/kline/stock/{code}",
+              "params": {
+                "code": "600519",
+                "limit": 30
+              }
+            }
+          },
+          {
+            "id": "api_post",
+            "type": "data_api",
+            "data": {
+              "apiKey": "macro_query",
+              "endpoint": "/api/v1/macro/query",
+              "method": "POST",
+              "params": {
+                "question": "CPI"
+              }
+            }
+          },
+          {
+            "id": "api_legacy",
+            "type": "data_api",
+            "data": {
+              "apiKey": "old",
+              "legacyEndpoint": "/api/v1/tushare/stock/daily",
+              "params": {},
+              "method": "put"
+            }
+          },
+          {
+            "id": "f_screen",
+            "type": "data_factor",
+            "data": {
+              "factorKey": "pe_ttm",
+              "factorLabel": "PE",
+              "condition": {
+                "op": "lt",
+                "value": 20,
+                "unit": "ratio"
+              }
+            }
+          },
+          {
+            "id": "f_catalog",
+            "type": "data_factor",
+            "data": {
+              "factorKey": "pegh5",
+              "window": 20,
+              "symbol": "600519.SH"
+            }
+          },
+          {
+            "id": "p",
+            "type": "prompt",
+            "data": {
+              "text": "  综合材料写报告  "
+            }
+          },
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "html",
+              "supplement": "配图表"
+            }
+          },
+          {
+            "id": "n1",
+            "type": "notify",
+            "data": {
+              "channel": "feishu"
+            }
+          },
+          {
+            "id": "n2",
+            "type": "notify",
+            "data": {
+              "channel": "EMAIL"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "api_get-p",
+            "source": "api_get",
+            "target": "p",
+            "sourceHandle": "dataset",
+            "targetHandle": "dataset"
+          },
+          {
+            "id": "api_post-p",
+            "source": "api_post",
+            "target": "p"
+          },
+          {
+            "id": "api_legacy-p",
+            "source": "api_legacy",
+            "target": "p"
+          },
+          {
+            "id": "f_screen-p",
+            "source": "f_screen",
+            "target": "p"
+          },
+          {
+            "id": "f_catalog-p",
+            "source": "f_catalog",
+            "target": "p"
+          },
+          {
+            "id": "p-o",
+            "source": "p",
+            "target": "o"
+          },
+          {
+            "id": "o-n1",
+            "source": "o",
+            "target": "n1"
+          },
+          {
+            "id": "p-n2",
+            "source": "p",
+            "target": "n2"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "ok": true,
+    "result": [
+      "综合材料写报告",
+      {
+        "artifact_type": "report",
+        "format": "html",
+        "instructions": "配图表"
+      },
+      [
+        {
+          "factorKey": "pe_ttm",
+          "label": "PE",
+          "condition": {
+            "op": "lt",
+            "value": 20
+          }
+        },
+        {
+          "factorKey": "pegh5",
+          "label": "pegh5",
+          "window": 20,
+          "symbol": "600519.SH"
+        }
+      ],
+      [
+        {
+          "apiKey": "kline_stock",
+          "label": "红K线",
+          "endpoint": "/api/v1/kline/stock/{code}",
+          "params": {
+            "code": "600519",
+            "limit": 30
+          },
+          "method": "GET"
+        },
+        {
+          "apiKey": "macro_query",
+          "label": "macro_query",
+          "endpoint": "/api/v1/macro/query",
+          "params": {
+            "question": "CPI"
+          },
+          "method": "POST"
+        },
+        {
+          "apiKey": "old",
+          "label": "old",
+          "endpoint": "",
+          "params": {},
+          "method": "GET",
+          "legacyEndpoint": "/api/v1/tushare/stock/daily"
+        }
+      ],
+      [
+        {
+          "id": "n2",
+          "channel": "email",
+          "input_types": [
+            "prompt"
+          ]
+        },
+        {
+          "id": "n1",
+          "channel": "feishu",
+          "input_types": [
+            "output"
+          ]
+        }
+      ]
+    ]
+  }
+}

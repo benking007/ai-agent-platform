@@ -1,0 +1,80 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "p2",
+            "type": "prompt",
+            "data": {
+              "text": "第二段"
+            }
+          },
+          {
+            "id": "a",
+            "type": "data_api",
+            "data": {
+              "endpoint": "/api/v1/x",
+              "params": {}
+            }
+          },
+          {
+            "id": "p1",
+            "type": "prompt",
+            "data": {
+              "text": "第一段\n"
+            }
+          },
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "markdown"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "a-p2",
+            "source": "a",
+            "target": "p2"
+          },
+          {
+            "id": "p1-o",
+            "source": "p1",
+            "target": "o"
+          },
+          {
+            "id": "p2-o",
+            "source": "p2",
+            "target": "o"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "ok": true,
+    "result": [
+      "第二段\n\n第一段",
+      {
+        "artifact_type": "report",
+        "format": "markdown",
+        "instructions": ""
+      },
+      [],
+      [
+        {
+          "apiKey": "",
+          "label": "a",
+          "endpoint": "/api/v1/x",
+          "params": {},
+          "method": "GET"
+        }
+      ],
+      []
+    ]
+  }
+}

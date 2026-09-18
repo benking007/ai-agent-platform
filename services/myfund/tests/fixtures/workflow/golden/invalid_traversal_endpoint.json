@@ -1,0 +1,50 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "a",
+            "type": "data_api",
+            "data": {
+              "endpoint": "/api/../api/v1/cron/tasks/5/run"
+            }
+          },
+          {
+            "id": "p",
+            "type": "prompt",
+            "data": {
+              "text": "报告"
+            }
+          },
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "markdown"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "a-p",
+            "source": "a",
+            "target": "p"
+          },
+          {
+            "id": "p-o",
+            "source": "p",
+            "target": "o"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "ok": false,
+    "error_type": "ValueError",
+    "message": "数据接口 endpoint 含路径穿越或非法字符（..、//、空白、?、#）"
+  }
+}

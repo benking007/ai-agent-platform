@@ -1,0 +1,64 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "w",
+            "type": "watch",
+            "data": {
+              "scriptKey": "market_quote",
+              "intervalSec": 5
+            }
+          },
+          {
+            "id": "a",
+            "type": "data_api",
+            "data": {
+              "endpoint": "/api/v1/x",
+              "params": {}
+            }
+          },
+          {
+            "id": "p",
+            "type": "prompt",
+            "data": {
+              "text": "报告"
+            }
+          },
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "markdown"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "w-p",
+            "source": "w",
+            "target": "p"
+          },
+          {
+            "id": "a-p",
+            "source": "a",
+            "target": "p"
+          },
+          {
+            "id": "p-o",
+            "source": "p",
+            "target": "o"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "ok": false,
+    "error_type": "ValueError",
+    "message": "watch params 必须是对象"
+  }
+}

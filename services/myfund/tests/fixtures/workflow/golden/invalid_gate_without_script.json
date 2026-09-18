@@ -1,0 +1,66 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "g",
+            "type": "gate",
+            "data": {
+              "field": "last",
+              "op": "gt",
+              "value": 0,
+              "onMiss": "silent"
+            }
+          },
+          {
+            "id": "a",
+            "type": "data_api",
+            "data": {
+              "endpoint": "/api/v1/x",
+              "params": {}
+            }
+          },
+          {
+            "id": "p",
+            "type": "prompt",
+            "data": {
+              "text": "报告"
+            }
+          },
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "markdown"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "g-p",
+            "source": "g",
+            "target": "p"
+          },
+          {
+            "id": "a-p",
+            "source": "a",
+            "target": "p"
+          },
+          {
+            "id": "p-o",
+            "source": "p",
+            "target": "o"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "ok": false,
+    "error_type": "ValueError",
+    "message": "工作流连线无效：gate 需要上游 data_script"
+  }
+}

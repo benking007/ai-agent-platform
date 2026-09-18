@@ -47,6 +47,53 @@ test('data_api is green when a catalog interface is selected and linked', () => 
   assert.deepEqual(nodeReadiness(g, apiNode).reasons, []);
 });
 
+function linkedApiGraph(apiData) {
+  const apiNode = node('api', 'data_api', apiData);
+  const promptNode = node('p', 'prompt', { text: 'hello' });
+  const outputNode = node('o', 'output', { format: 'markdown' });
+  const g = graphOf(
+    [apiNode, promptNode, outputNode],
+    [
+      { id: 'e1', source: 'api', target: 'p', sourceHandle: 'dataset', targetHandle: 'dataset' },
+      { id: 'e2', source: 'p', target: 'o', sourceHandle: 'text', targetHandle: 'text' },
+    ],
+  );
+  return nodeReadiness(g, apiNode);
+}
+
+test('data_api outside the runnable policy surface is red with apiNotRunnable', () => {
+  // Legacy nodes that picked /flash/*, /onepage or a write-style POST before ADR-0002 hid them.
+  for (const data of [
+    { apiKey: 'api_latest', endpoint: '/flash/latest' },
+    { apiKey: 'onepage_page', endpoint: '/onepage' },
+    { apiKey: 'sentiment_refresh', endpoint: '/api/v1/sentiment/refresh', method: 'POST' },
+    { apiKey: 'x', endpoint: '/api/v1/cron/tasks' },
+    { apiKey: 'api_source_latest', endpoint: '/api/v1/sources/{source_id}/latest', params: { source_id: 'admin' } },
+    { apiKey: 'kline_stock', endpoint: '/api/v1/kline/stock/{code}', params: { code: '../x' } },
+  ]) {
+    const result = linkedApiGraph(data);
+    assert.deepEqual(result.reasons, ['apiNotRunnable'], JSON.stringify(data));
+    assert.ok(result.reasonKeys.includes('workflowRun.apiNotRunnable'));
+  }
+  // A policed legacyEndpoint rescues the node, mirroring the backend fallback order.
+  assert.deepEqual(linkedApiGraph({ apiKey: 'api_latest', endpoint: '/flash/latest', legacyEndpoint: '/api/v1/realtime/quotes' }).reasons, []);
+});
+
+test('data_api templates are green when slots are bound or inferable, red otherwise', () => {
+  assert.deepEqual(linkedApiGraph({ apiKey: 'kline_stock', endpoint: '/api/v1/kline/stock/{code}', params: { code: '600519' } }).reasons, []);
+  // code is inferred from the task objective at run time.
+  assert.deepEqual(linkedApiGraph({ apiKey: 'kline_stock', endpoint: '/api/v1/kline/stock/{code}', params: {} }).reasons, []);
+  assert.deepEqual(linkedApiGraph({ apiKey: 'api_source_latest', endpoint: '/api/v1/sources/{source_id}/latest', params: { source_id: 'ths_flash' } }).reasons, []);
+  const missing = linkedApiGraph({ apiKey: 'api_source_latest', endpoint: '/api/v1/sources/{source_id}/latest', params: { limit: 20 } });
+  assert.deepEqual(missing.reasons, ['missingPathParam']);
+  assert.ok(missing.reasonKeys.includes('workflowRun.missingPathParam'));
+  // Two slots: one inferable, one not → still the non-inferable one blocks.
+  assert.deepEqual(
+    linkedApiGraph({ apiKey: 'api_source_item', endpoint: '/api/v1/sources/{source_id}/item/{item_id}', params: { source_id: 'ths_flash' } }).reasons,
+    ['missingPathParam'],
+  );
+});
+
 test('data_factor is red without factorKey', () => {
   const factorNode = node('f', 'data_factor', { factorKey: '' });
   const result = nodeReadiness(graphOf([factorNode]), factorNode);
@@ -152,7 +199,7 @@ test('createNode factories still deserialize into the same readiness rules', () 
 
 test('workflowRun i18n keys exist as zh/en pairs for every reason', () => {
   const reasons = [
-    'missingApi', 'missingFactor', 'missingCondition', 'missingPrompt',
+    'missingApi', 'apiNotRunnable', 'missingPathParam', 'missingFactor', 'missingCondition', 'missingPrompt',
     'missingFormat', 'missingChannel', 'missingScript', 'missingGateField',
     'missingGateOp', 'missingGateValue', 'missingWatchField', 'missingWatchOp',
     'missingWatchValue', 'missingWatchInterval', 'invalidWatchInterval',

@@ -110,29 +110,34 @@
 
 ## 3. 让 `data_api` 节点用上一个 fin-data 接口
 
-### 3.1 现在怎么做
+### 3.1 现在怎么做（Phase 2-A 之后，见 [ADR-0002](adr/0002-workflow-data-api-visible-face-equals-runnable-face.md)）
+
+**心智模型**：`dataInterfaces.js` 是 fin-data 的**全量清单**；画布上能选的是清单里**通过请求策略**的子集（`src/lib/finRequestPolicy.js` 的 `WORKFLOW_DATA_INTERFACES`），策略参数来自契约 `contracts/workflow-node-contract.json` 的 `data_api` 节，后端 `app/workflow/fin_policy.py` 用同一份参数判定。所以「能选」与「能跑」是同一个集合，你只需让路由进入清单并满足策略。
 
 **GET 数据面接口**
 
-1. 路径必须满足 `/api/v1/` 前缀、每段只含 `[A-Za-z0-9_.-]`、不含 `admin/cron/jobs/mirror/data-mirror/quality/internal/debug` 段（`app/workflow_runner.py` `fin_request_policy_error`）。满足即可运行，不需改代码。
+1. 路径满足契约 `data_api`：`/api/v1/` 前缀、每段匹配 `path_segment_pattern`、不含 `deny_segments`（`admin/cron/jobs/mirror/data-mirror/quality/internal/debug`）。满足即可运行，不需改代码。
 2. 让它「可选」：
    - 后端目录：`python scripts/generate_fin_data_index.py`（更新 `FIN_DATA_CATALOG.json`，供代理工具与策略用）；
-   - 前端目录：更新 `apps/myfund-web/src/data/dataInterfaces.js`（`key/labelZh/labelEn/keywords/method/path/note`；仓内无生成脚本）。`method` 必须写对：画布会把目录里的 `POST` 持久化到节点 `data.method`，后端据此选 `_fin_post_json`；写成 GET 的 POST 端点运行期会 405。参数控件来自 `dataInterfaceParams.js`（`apps/myfund-web/scripts/extract-interface-params.mjs` 从 OpenAPI 生成）。
-   - 该路由必须存在于 `scripts/fin_data_openapi_baseline.json`（fin-data 路由快照；新路由先刷新基线），否则 `tests/test_workflow_catalog_drift.py` 判为虚构条目。反过来，策略放行的路由若不在前端目录，同一测试也会失败。
-3. 缺参行为：fin-data 返回 422 缺 `ts_code/symbol/date` 等时，运行时会从 prompt 抽码/取当日重试一次（`_infer_data_api_params`）；**不要依赖它**，在节点 `params` 里显式填。
+   - 前端清单：更新 `apps/myfund-web/src/data/dataInterfaces.js`（`key/labelZh/labelEn/keywords/method/path/note`；仓内无生成脚本）。`method` 必须写对：画布会把清单里的 `POST` 持久化到节点 `data.method`，后端据此选 `_fin_post_json`。参数控件来自 `dataInterfaceParams.js`（`apps/myfund-web/scripts/extract-interface-params.mjs` 从 OpenAPI 生成），**路径参数（`in=path`）也在其中**，检查器会把它们渲染为必填项。
+   - 该路由必须存在于 `scripts/fin_data_openapi_baseline.json`（fin-data 路由快照；新路由先刷新基线），否则 `tests/test_workflow_catalog_drift.py` 判为虚构条目。反过来，策略可运行的路由若不在清单，同一测试也会失败。
+3. **模板路径**（`/api/v1/kline/stock/{code}`）：直接可用。运行期 `bind_fin_path_template` 用节点 `params.code` 替换 `{code}`，并把 `code` 从查询串里拿掉；实参必须是合法路径段。缺 `ts_code/symbol/code/stock_code` 时从任务目标抽码、缺 `date/trade_date/start_date/end_date` 时取当日（名字表在契约 `path_param_inference`）；其它槽位（`source_id/leader_id/tool_name/filename/…`）必须显式填，否则前端亮 `missingPathParam`、运行期一行「缺少必填参数」说明且不发请求。
+4. 查询串缺参：fin-data 返回 422 缺 `ts_code/…` 时运行时同样推断并重试一次（`_infer_data_api_params`）；**不要依赖它**，在节点 `params` 里显式填。
 
 **POST 查询型接口**
 
-4. 只读、不改 fin-data 状态的 POST 才可放行。方式：
-   - 临时：生产 env 加 `MYFUND_WORKFLOW_FIN_POST_ALLOW=/api/v1/xxx,/api/v1/yyy`；
-   - 长期：加入 `_FIN_POST_ALLOW_EXACT`/`_FIN_POST_ALLOW_PREFIXES` 并补 `app/tests/test_workflow_fin_path_policy.py` 用例。
-5. 验收：`./run_tests.sh app/tests/test_workflow_fin_path_policy.py app/tests/test_workflow_data_api_params.py tests/test_workflow_catalog_drift.py`。若新增的是**运行期必拒**的条目（路径模板、非查询 POST、非 `/api/v1/` 前缀），漂移测试的账本 `KNOWN_UNCALLABLE` 会报数量变化——这是有意的：先想清楚为什么要让用户选一个跑不通的接口。
+5. 只读、不改 fin-data 状态的 POST 才可放行：写入契约 `data_api.post_allow_exact`（或 `post_allow_prefixes`），`node apps/myfund-web/scripts/sync-workflow-contract.mjs` 重新生成前端副本，补 `app/tests/test_workflow_fin_path_policy.py` 用例。生产应急可用 `MYFUND_WORKFLOW_FIN_POST_ALLOW=/api/v1/xxx,/api/v1/yyy`，但前端目录**不会**因此显示它——应急阀不是产品配置。
+6. 验收：`./run_tests.sh app/tests/test_workflow_fin_path_policy.py app/tests/test_workflow_fin_path_binding.py app/tests/test_workflow_data_api_params.py tests/test_workflow_catalog_drift.py tests/test_workflow_contract_parity.py` + `cd apps/myfund-web && npm test`。漂移测试会把两端策略对 fin-data 全部路由逐条比对——任何一端单独改规则都会在这里失败。
 
-### 3.2 目标态（Phase 2 后）
+**不要做的事**
 
-- 一份目录、一个生成器、两端消费；条目带 `method/params_schema/allowlisted/side_effect/freshness`；
-- 前端按 `allowlisted` 置灰 POST 端点，「能选不能跑」归零；
-- 参数绑定走 Harness/图级变量，不再正则推断。
+- 不要为 `/flash/*`、`/onepage` 之类 `/api/v1/` 之外的路由开前缀例外（ADR-0002 第 4 条）：快讯走 `GET /api/v1/composite/a-share-news` 或 `GET /api/v1/sources/{source_id}/latest`；一页纸数据走 `POST /api/v1/composite/onepage/interpret`。
+- 不要手工从 `dataInterfaces.js` 删条目来「隐藏」接口：隐藏由策略派生；删条目会让「策略可运行的路由必须可选」测试失败。
+
+### 3.2 目标态（Phase 2 后续）
+
+- 一份目录、一个生成器、两端消费；条目带 `params_schema/side_effect/freshness`（`allowlisted` 已由策略派生实现）；
+- 参数绑定走 Harness/图级变量（`{{vars.symbol}}`），模板槽位与查询参数统一由绑定层填充，不再正则推断。
 
 ---
 
@@ -147,7 +152,7 @@
 | 层 | 文件 | 改什么 |
 |---|---|---|
 | 契约 | `contracts/workflow-node-contract.json` + 同步生成 `apps/myfund-web/src/lib/workflowContract.js` | 类型条目；若类哨兵还要进 `sentinel.types` |
-| 后端 | `app/workflow_runner.py` | `parse_workflow` 中该类型特有的结构约束（如「必须连到 prompt」）与执行阶段（`run_workflow_task`，新增收集/执行函数）。类型集合与边合法性已由契约派生，不用碰 |
+| 后端 | `app/workflow_runner.py` | `parse_workflow` 中该类型特有的**产品规则**（如「必须连到 prompt」）与执行阶段（`run_workflow_task`，新增收集/执行函数）。信封 / 节点形状 / 连线合法性 / 邻接 / 拓扑序在 `app/workflow/graph.py`，由契约派生，不用碰；改了 `parse_workflow` 要跑 `tests/test_workflow_parse_golden.py`（49 份黄金样本，有意变更用 `MYFUND_REGEN_GOLDEN=1` 重写并在 PR 解释 diff） |
 | 后端 | `app/workflow_sentinels.py` | 若类哨兵：`validate_node` 字段白名单、`evaluate_sentinels` 分支 |
 | 后端 | `app/workflow_signals.py` / `workflow_notifications.py` | 若参与轮询/通知 |
 | 前端 | `lib/workflowGraph.js` | `NODE_LABEL_KEYS`、`dataOf`（默认 data 形状，唯一一处）、`nodeSummary` |
@@ -167,7 +172,7 @@
 
 ### 4.3 目标态（Phase 1-C 后）
 
-新增节点＝契约 JSON 一条（已实现）+ `app/workflow/nodes/<type>.py`（在 `NodeSpec` 上实现 `validate/plan/execute`，`parse_workflow` 与执行器按类型分派，不再在中心函数加分支）+ 前端 `lib/workflow/nodes/<type>.js`（配置表单 schema/摘要）+ ADR。
+新增节点＝契约 JSON 一条（已实现）+ `app/workflow/nodes/<type>.py`（在 `NodeSpec` 上实现 `validate/plan/execute`，`parse_workflow` 与执行器按类型分派，不再在中心函数加分支）+ 前端 `lib/workflow/nodes/<type>.js`（配置表单 schema/摘要）+ ADR。图结构层 `app/workflow/graph.py` 已先行落地（第一刀）：节点模块只需消费 `WorkflowGraph.of_type / successors / reaches / predecessor_types / specs_in_order`，不必再各自遍历 `nodes/edges`。
 
 ---
 
@@ -185,7 +190,8 @@
 
 - **把路由写进 prompt**：现状只能如此（见评估 §4.5），但要意识到这是权宜；Phase 3 提供 `branch` 节点。
 - **依赖正则抽码**：`data_factor`/`data_api` 缺标的时会从 prompt 抽第一个 6 位码，多标的或港美股会静默出错；节点上显式填 `symbol/ts_code`。
-- **只改前端目录**：前端能选的 POST 端点后端可能拒绝；先看 `fin_request_policy_error`。`tests/test_workflow_catalog_drift.py` 的账本会把「能选不能跑」的数量钉死。
+- **只改前端目录**：画布可选集合由策略派生（`WORKFLOW_DATA_INTERFACES`），改清单不会让被策略拒绝的端点出现；要放行请改契约 `data_api` 节。`tests/test_workflow_catalog_drift.py` 会对两端策略逐路由比对并要求「可选 == 可运行」。
+- **在前端或后端单独改 fin-data 请求策略**：两端都是契约 `data_api` 节的投影；单边改动会被漂移测试的逐路由比对抓住。
 - **直接改 `workflowContract.js`**：它是生成文件，测试会逐字节比对；只改 JSON 再跑同步脚本。
 - **前端 `canConnect` 放行了、后端 422**：Phase 1-B 起两端同读契约 `accepts_from`，若再出现说明有人在一端硬编码了规则。
 - **给 `object` 字段标 `state`**：契约测试会拒绝；数组/字典一律 `meta`。

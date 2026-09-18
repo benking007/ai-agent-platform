@@ -1,0 +1,10 @@
+{
+  "definition": {
+    "params": []
+  },
+  "expected": {
+    "ok": false,
+    "error_type": "ValueError",
+    "message": "工作流图缺失或版本无效"
+  }
+}

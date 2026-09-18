@@ -1,10 +1,15 @@
 import { DATA_FACTORS } from '../data/dataFactors.js';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
+import {
+  bindFinPathTemplate, finRequestPolicyViolation, finRequestRunnableViolation, isInferablePathParam,
+} from './finRequestPolicy.js';
 import { deserializeGraph, isScreenSpecFactor, validateGraph } from './workflowGraph.js';
 import { schedulerLinkReasons, schedulerOwnReasons } from './workflowScheduler.js';
 
 export const READINESS_REASONS = Object.freeze([
   'missingApi',
+  'apiNotRunnable',
+  'missingPathParam',
   'missingFactor',
   'missingCondition',
   'missingPrompt',
@@ -41,6 +46,28 @@ function apiEndpoint(data) {
   return String(data?.endpoint || data?.path || data?.legacyEndpoint || listed?.path || '').trim();
 }
 
+/**
+ * data_api 运行面检查，镜像后端 _resolve_fin_path：endpoint / legacyEndpoint 任一能（绑定后）过策略即可运行；
+ * 模板段缺实参且无法由任务目标/当日推断时为 missingPathParam。
+ */
+function apiRunReasons(data) {
+  const method = String(data?.method || 'GET').toUpperCase();
+  const candidates = [data?.endpoint, data?.path, data?.legacyEndpoint, apiEndpoint(data)]
+    .map((value) => String(value || '').trim()).filter(Boolean);
+  if (candidates.length === 0) return [];
+  let missing = null;
+  for (const candidate of candidates) {
+    if (finRequestRunnableViolation(candidate, method) !== null) continue;
+    const bound = bindFinPathTemplate(candidate, data?.params);
+    if (bound.path && finRequestPolicyViolation(bound.path, method) === null) return [];
+    if (!bound.path && bound.invalid.length === 0 && missing === null) {
+      missing = bound.missing.filter((name) => !isInferablePathParam(name));
+      if (missing.length === 0) return [];
+    }
+  }
+  return [missing === null ? 'apiNotRunnable' : 'missingPathParam'];
+}
+
 function hasCondition(data) {
   const cond = data?.condition && typeof data.condition === 'object' ? data.condition : {};
   const op = String(cond.op || '').trim();
@@ -56,7 +83,10 @@ function ownReasons(node, factors) {
   const type = node?.type;
   const data = node?.data && typeof node.data === 'object' ? node.data : {};
   const reasons = [];
-  if (type === 'data_api' && !apiEndpoint(data)) reasons.push('missingApi');
+  if (type === 'data_api') {
+    if (!apiEndpoint(data)) reasons.push('missingApi');
+    else reasons.push(...apiRunReasons(data));
+  }
   if (type === 'data_factor') {
     if (!String(data.factorKey || '').trim()) reasons.push('missingFactor');
     else if (isScreenSpecFactor(factorOf(data.factorKey, factors)) && !hasCondition(data)) {

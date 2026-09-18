@@ -3,6 +3,7 @@ import { useTranslation } from '../lib/i18n.js';
 import NotifyChannelSelect from './NotifyChannelSelect.jsx';
 import KeywordPicker from './KeywordPicker.jsx';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
+import { WORKFLOW_DATA_INTERFACES } from '../lib/finRequestPolicy.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
 import { factorWindows } from '../lib/keywordSearch.js';
 import {
@@ -561,7 +562,7 @@ export default function WorkflowNodeInspector({
         {field('text', 'fieldText', true)}
       </>}
       {node.type === 'data_api' && <>
-        <KeywordPicker items={DATA_INTERFACES} label={t('autoEditor.interfaceField')}
+        <KeywordPicker items={WORKFLOW_DATA_INTERFACES} label={t('autoEditor.interfaceField')}
           value={{ key: node.data.apiKey, label: api?.labelZh || node.data.apiLabel, labelEn: api?.labelEn || node.data.apiLabelEn }}
           onChange={(item) => choose('api', item)} secondary={(item) => `${item.method} ${item.path}`} />
         {(api || node.data.legacyEndpoint) && <div className="workflow-designer-field workflow-designer-readonly">
