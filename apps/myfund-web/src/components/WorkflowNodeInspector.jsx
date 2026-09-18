@@ -18,7 +18,7 @@ import {
   MIN_WATCH_INTERVAL_SEC, WATCH_ACTIONS, fetchScriptLibrary, gateOpLabelKey, intOrDefault,
   scriptParamSpecs, collectGateFieldOptions, fieldTypeOf, resolveGateOps, listGateFieldPickerOptions,
   scriptLibraryGroup, sortScriptLibraryOptions, filterWatchScripts, preferEnglishUi, gateFieldPickerDisplay,
-  formatGateFieldOptionLabel, isBaseField, isStateField, findGateField,
+  gateFieldPickerEcho, formatGateFieldOptionLabel, isBaseField, isStateField, findGateField,
   gateOpsForField, fieldRoleGroupKey, fieldRoleGroupLabelKey,
   baseFieldOptions, applyBaseFieldRewrite, applyCompareMode, describeCondition, stateOptionLabel,
 } from '../lib/workflowScheduler.js';
@@ -318,19 +318,27 @@ function GateFieldPicker({ value, options, onChange, label, t, language, emptyHi
   const [open, setOpen] = useState(false);
   const [openQuery, setOpenQuery] = useState('');
   const [active, setActive] = useState(0);
-  const textValue = typeof value === 'string' ? value : '';
-  const shown = listGateFieldPickerOptions(options, textValue, open ? openQuery : textValue);
+  const [draft, setDraft] = useState(null);
+  const pathValue = typeof value === 'string' ? value : '';
+  const echo = gateFieldPickerEcho(pathValue, options, language);
+  const textValue = draft !== null ? draft : echo;
+  const filterQuery = draft !== null ? draft : pathValue;
+  const shown = listGateFieldPickerOptions(options, filterQuery, open ? openQuery : filterQuery);
   const reveal = () => {
     if (!open) {
-      setOpenQuery(textValue);
+      setOpenQuery(filterQuery);
       setActive(0);
     }
     setOpen(true);
   };
+  const finishEdit = () => {
+    setOpen(false);
+    setDraft(null);
+  };
   if (!options.length) {
     return <>
       <label className="workflow-designer-field"><span>{label}</span>
-        <input type="text" aria-label={label} value={textValue}
+        <input type="text" aria-label={label} value={pathValue}
           onChange={(event) => onChange(event.target.value)} />
       </label>
       <p className="workflow-designer-hint">{emptyHint || t('workflowNode.gateFieldNoOptions')}</p>
@@ -338,21 +346,27 @@ function GateFieldPicker({ value, options, onChange, label, t, language, emptyHi
   }
   const choose = (item) => {
     onChange(item.path);
+    setDraft(null);
     setOpen(false);
     setActive(0);
   };
   return <div className="keyword-picker workflow-designer-field" onBlur={(event) => {
-    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+    if (!event.currentTarget.contains(event.relatedTarget)) finishEdit();
   }}>
     <label htmlFor={id}>{label}</label>
     <input id={id} role="combobox" autoComplete="off" aria-label={label}
       placeholder={t('workflowNode.gateFieldSearchPlaceholder')}
       value={textValue} aria-expanded={open} aria-autocomplete="list"
       aria-controls={`${id}-list`}
-      onFocus={reveal}
+      onFocus={(event) => {
+        reveal();
+        event?.target?.select?.();
+      }}
       onChange={(event) => {
-        if (!open) setOpenQuery(textValue);
-        onChange(event.target.value);
+        const next = event.target.value;
+        if (!open) setOpenQuery(filterQuery);
+        setDraft(next);
+        onChange(next);
         setOpen(true);
         setActive(0);
       }}

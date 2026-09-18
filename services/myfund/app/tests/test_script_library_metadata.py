@@ -99,7 +99,7 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                     self.assertTrue(field["labelEn"].strip(), field["path"])
                     self.assertNotRegex(field["labelEn"], r"[\u4e00-\u9fff]")
                 total += len(metadata["outputs"])
-        self.assertEqual(total, 161)
+        self.assertEqual(total, 165)
 
     def test_all_fourteen_scripts_have_explicit_eligibility(self):
         self.assertEqual(set(RECORDS), INTERNAL | PUBLIC)

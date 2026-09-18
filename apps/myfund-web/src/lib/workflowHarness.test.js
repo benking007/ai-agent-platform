@@ -316,8 +316,8 @@ const watchSummaryOutputs = [
   { path: 'boll_lower', type: 'number', label: '布林下轨', labelEn: 'Bollinger lower band', role: 'base' },
 ];
 const watchConditionText = {
-  zh: '当 最新价(last) 低于或等于 布林下轨 时命中',
-  en: 'Hits when Last price(last) at or below Bollinger lower band',
+  zh: '当 最新价 低于或等于 布林下轨 时命中',
+  en: 'Hits when Last price at or below Bollinger lower band',
 };
 const cardSummary = (card) => find(card, (element) => element.props.className?.split(' ').includes('workflow-node-summary'));
 const designerWithLibrary = (language, fetchScriptLibrary, extra = {}) => component('WorkflowDesigner', language, {
@@ -843,7 +843,8 @@ test('gate field picker lists script outputs and keeps a stale operator', () => 
   tree = render(props);
   assert.ok(elements(tree).some((element) => element.props?.children === '收盘价'));
   assert.match(html(tree), /收盘价/);
-  assert.match(html(tree), /close/);
+  assert.equal(labelOf(tree, 'workflowNode.fieldGateField').props.value, '收盘价');
+  assert.doesNotMatch(labelOf(tree, 'workflowNode.fieldGateField').props.value, /close/);
   const opSelect = labelOf(tree, 'workflowNode.fieldGateOp');
   const opValues = React.Children.toArray(opSelect.props.children).map((child) => child.props?.value);
   assert.ok(opValues.includes('gt'));
@@ -887,6 +888,10 @@ test('gate field picker option text includes bilingual names without path', () =
     assert.ok(close, language);
     assert.equal(close.props['aria-label'], '收盘价');
     assert.doesNotMatch(html(close), /\bclose\b/);
+    assert.equal(
+      labelOf(tree, 'workflowNode.fieldGateField', language).props.value,
+      language === 'zh' ? '最新价' : 'Last price',
+    );
   }
 });
 
@@ -1156,6 +1161,7 @@ test('gate field picker opens every option, filters after typing, and still acce
   });
   tree = render(props());
   assert.equal(node.data.field, 'symbol');
+  assert.equal(field().props.value, '代码');
   field().props.onFocus?.();
   tree = render(props());
   field().props.onChange({ target: { value: 'custom.path' } });
@@ -1295,7 +1301,8 @@ test('base field shows rewrite hint and rewrites to last lt compareField', () =>
   assert.equal(node.data.op, 'lt');
   assert.equal(node.data.compareField, 'ma20');
   tree = render(props());
-  assert.ok(elements(tree).some((element) => String(element.props?.children || '').includes('当 现价(last) 低于')));
+  assert.ok(elements(tree).some((element) => String(element.props?.children || '').includes('当 现价 低于')));
+  assert.ok(!elements(tree).some((element) => String(element.props?.children || '').includes('现价(last)')));
 });
 
 test('state field uses a semantic value dropdown and eq/ne operators', () => {
@@ -1348,7 +1355,7 @@ test('threshold last can switch from a fixed value to comparing ma20', () => {
   ma20.props.onClick();
   tree = render(props());
   assert.equal(node.data.compareField, 'ma20');
-  assert.ok(elements(tree).some((element) => String(element.props?.children || '').includes('当 现价(last) 低于')));
+  assert.ok(elements(tree).some((element) => String(element.props?.children || '').includes('当 现价 低于')));
   const fixedBtn = find(tree, (element) => element.type === 'button'
     && element.props.children === translate('workflowNode.compareModeFixed'));
   fixedBtn.props.onClick();

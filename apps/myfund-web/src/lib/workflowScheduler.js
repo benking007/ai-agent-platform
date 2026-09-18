@@ -241,6 +241,14 @@ export function gateFieldPickerDisplay(field, language = 'zh') {
   return { primary, secondary, path: pathText };
 }
 
+/** Closed picker echo: human name when the stored path matches a known field. */
+export function gateFieldPickerEcho(value, options, language = 'zh') {
+  const path = typeof value === 'string' ? value : '';
+  const field = findGateField(path, options);
+  if (!field) return path;
+  return gateFieldPickerDisplay(field, language).primary || path;
+}
+
 export function formatGateFieldOptionLabel(field, language = 'zh', t) {
   const { primary, secondary } = gateFieldPickerDisplay(field, language);
   if (!secondary) return primary;
@@ -727,11 +735,7 @@ export function applyCompareMode(data, mode, compareField = '') {
 export function fieldSubjectLabel(field, language = 'zh') {
   const path = text(field?.path).trim();
   if (!field) return path;
-  const names = gateFieldPickerDisplay(field, language);
-  const label = names.primary;
-  if (isStateField(field)) return label || path;
-  if (label && path && label !== path) return `${label}(${path})`;
-  return label || path;
+  return gateFieldPickerDisplay(field, language).primary || path;
 }
 
 export function stateOptionLabel(field, value, language = 'zh') {

@@ -53,6 +53,7 @@ import {
   formatGateFieldOptionLabel,
   scriptPickerDisplay,
   gateFieldPickerDisplay,
+  gateFieldPickerEcho,
   scriptOutputRole,
   isBaseField,
   isStateField,
@@ -813,8 +814,12 @@ test('compareField is a first-class condition and describeCondition speaks human
       },
     ],
   }])[0].outputs;
-  assert.equal(fieldSubjectLabel(fields[0], 'zh'), '现价(last)');
-  assert.equal(describeCondition({ field: 'last', op: 'lt', compareField: 'ma20' }, fields, t, 'zh'), '当 现价(last) 低于 ma20 时命中');
+  assert.equal(fieldSubjectLabel(fields[0], 'zh'), '现价');
+  assert.equal(fieldSubjectLabel(fields[0], 'en'), 'Last');
+  assert.equal(gateFieldPickerEcho('last', fields, 'zh'), '现价');
+  assert.equal(gateFieldPickerEcho('last', fields, 'en'), 'Last');
+  assert.equal(gateFieldPickerEcho('custom.path', fields, 'zh'), 'custom.path');
+  assert.equal(describeCondition({ field: 'last', op: 'lt', compareField: 'ma20' }, fields, t, 'zh'), '当 现价 低于 ma20 时命中');
   assert.equal(describeCondition({ field: 'RSI14', op: 'gt', value: 70 }, fields, t, 'zh'), '当 RSI14 大于 70 时命中');
   assert.equal(
     describeCondition({ field: 'price_vs_ma20', op: 'eq', value: 'below' }, fields, t, 'zh'),
@@ -841,7 +846,7 @@ test('describeCondition uses placeholders when value or compareField is missing'
   }])[0].outputs;
   assert.equal(
     describeCondition({ field: 'last', op: 'lt', value: '' }, fields, t, 'zh'),
-    '当 现价(last) 小于 （未填） 时命中',
+    '当 现价 小于 （未填） 时命中',
   );
   assert.equal(
     describeCondition({ field: 'price_vs_ma20', op: 'eq' }, fields, t, 'zh'),
@@ -849,11 +854,11 @@ test('describeCondition uses placeholders when value or compareField is missing'
   );
   assert.equal(
     describeCondition({ field: 'last', op: 'lt', compareField: '' }, fields, t, 'zh'),
-    '当 现价(last) 低于 （未选基准） 时命中',
+    '当 现价 低于 （未选基准） 时命中',
   );
   assert.equal(
     describeCondition({ field: 'last', op: 'lt', value: '' }, fields, en, 'en'),
-    'Hits when Last(last) Less than (not set)',
+    'Hits when Last Less than (not set)',
   );
   assert.equal(
     describeCondition({ field: 'price_vs_ma20', op: 'eq' }, fields, en, 'en'),
@@ -861,6 +866,6 @@ test('describeCondition uses placeholders when value or compareField is missing'
   );
   assert.equal(
     describeCondition({ field: 'last', op: 'lt', compareField: '' }, fields, en, 'en'),
-    'Hits when Last(last) below (baseline not chosen)',
+    'Hits when Last below (baseline not chosen)',
   );
 });

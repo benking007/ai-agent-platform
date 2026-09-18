@@ -118,6 +118,38 @@
       "type": "string",
       "example": "2026-09-17T10:00:00+08:00",
       "role": "meta"
+    },
+    {
+      "path": "actions",
+      "label": "动作列表",
+      "labelEn": "Action list",
+      "type": "object",
+      "example": [],
+      "role": "meta"
+    },
+    {
+      "path": "checkedCount",
+      "label": "检查持仓数",
+      "labelEn": "Checked position count",
+      "type": "integer",
+      "example": 6,
+      "role": "threshold"
+    },
+    {
+      "path": "count",
+      "label": "触发数量",
+      "labelEn": "Triggered count",
+      "type": "integer",
+      "example": 1,
+      "role": "threshold"
+    },
+    {
+      "path": "positions",
+      "label": "持仓明细",
+      "labelEn": "Position details",
+      "type": "object",
+      "example": [],
+      "role": "meta"
     }
   ],
   "notify": {
