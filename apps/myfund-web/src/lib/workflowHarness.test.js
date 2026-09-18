@@ -177,9 +177,10 @@ test('non-singleton nodes remain repeatable and unknown node types are rejected'
   assert.equal(workflow.canAddNode(graph, 'unknown'), false);
   assert.equal(workflow.canAddNode(graph, 'data_script'), true);
   assert.equal(workflow.canAddNode(graph, 'gate'), false);
+  assert.equal(workflow.canAddNode(graph, 'branch'), false);
 });
 
-test('palette lists only PALETTE_NODE_TYPES, including data_script and omitting gate', () => {
+test('palette lists only PALETTE_NODE_TYPES, including data_script and omitting gate/branch', () => {
   const render = component('WorkflowPalette');
   const tree = render({ graph: { nodes: [] }, onAdd() {} });
   const types = elements(tree)
@@ -188,9 +189,10 @@ test('palette lists only PALETTE_NODE_TYPES, including data_script and omitting 
   assert.deepEqual(types, [...workflow.PALETTE_NODE_TYPES]);
   assert.equal(types.includes('data_script'), true);
   assert.equal(types.includes('gate'), false);
+  assert.equal(types.includes('branch'), false);
   const markup = html(tree);
   assert.match(markup, /<strong>计算引擎<\/strong>/);
-  assert.doesNotMatch(markup, /<strong>脚本<\/strong>|<strong>判定闸门<\/strong>/);
+  assert.doesNotMatch(markup, /<strong>脚本<\/strong>|<strong>判定闸门<\/strong>|<strong>分支<\/strong>/);
 });
 
 for (const language of ['zh', 'en']) {

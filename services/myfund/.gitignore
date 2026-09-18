@@ -1,3 +1,7 @@
-data/
+data/*
+!data/factors/
+data/factors/*
+!data/factors/*.json
 logs/
 *.pid
+.venv/

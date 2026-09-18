@@ -54,27 +54,29 @@ myfund 自动化的目标：**让用户用"搭积木"的方式，把"盯什么�
 
 ## 3. 节点体系
 
-节点类型共 8 种（契约 `node_types`；前端 `workflowGraph.NODE_TYPES`、后端 `app.workflow.contract.NODE_TYPES` 均派生）。行为在 `app/workflow/nodes/<type>.py`。
+节点类型共 9 种（契约 `node_types`；前端 `workflowGraph.NODE_TYPES`、后端 `app.workflow.contract.NODE_TYPES` 均派生）。行为在 `app/workflow/nodes/<type>.py`。`gate` 与 `branch` 的 `palette=false`。
 
 | 节点 | 语义 | 输入端口 | 输出端口 | 消耗 LLM | 对小白开放 |
 |---|---|---|---|---|---|
-| `prompt`（Harness 提示词） | 写作指令与目标，每个图必须有 1 个 | dataset / factor | text | — | 是 |
-| `output`（输出） | 产物契约（格式、报告），**恰好 1 个** | text | report | — | 是 |
+| `prompt`（Harness 提示词） | 写作指令与目标；图至少 1 个（UI 单例，API 允许多个） | dataset / factor | text | — | 是 |
+| `output`（输出） | 产物契约（格式、报告、可选 schema），**恰好 1 个** | text | report | — | 是 |
 | `data_api`（数据接口） | 调 fin-data 接口取数，作为优先材料 | — | dataset | 否 | 是 |
 | `data_factor`（数据因子） | 读因子读数，**最先执行、优先采纳** | — | factor | 否 | 是 |
-| `data_script`（脚本） | 运行脚本库脚本，stdout JSON 注入材料 | dataset | dataset | 否 | **否（隐藏）** |
-| `gate`（判定闸门） | run 内条件判定，未命中 → `no_hit` | dataset | dataset / text | 否 | **否（隐藏）** |
+| `data_script`（脚本） | 运行脚本库脚本，stdout JSON 注入材料 | dataset | dataset | 否 | 是（面板可见） |
+| `gate`（判定闸门） | run 内条件判定，未命中 → `no_hit`；可读最近脚本或任意上游材料 | dataset / factor | dataset / text | 否 | **否（隐藏）** |
 | `watch`（监听源） | 调度器轮询 + 条件判定 + 命中动作 | dataset | dataset / text | 否 | 是 |
+| `branch`（分支） | 按 trigger / default 选择下游 Harness | dataset / factor | dataset / text | 否 | **否（隐藏）** |
 | `notify`（通知） | 成稿后推送（摘要 + 链接 / 仅摘要） | text / report | — | 否 | 是 |
 
 **图级硬约束**（保存/建任务校验，违反直接拒绝）：
 
-- 必须有 1 个 `prompt` 节点、**恰好 1 个 `output` 节点**；
-- `gate` 必须有上游 `data_script`（"上游最近脚本不唯一"也会报错）；
-- 合法边（白名单）：`data_script→prompt/gate/data_script`、`watch→data_script/prompt/notify`、`gate→prompt/notify/gate/data_script`、`data_api→prompt`、`data_factor→prompt`、`prompt→output/notify`、`output→notify`；
-- 同一节点到同一类型节点只能有一条出边；所有提示词节点必须连到输出节点；哨兵节点必须有下游；不能有环；边按四元组签名去重。
+- 必须有至少 1 个 `prompt` 节点、**恰好 1 个 `output` 节点**；
+- `gate` 必须有上游脚本或材料节点（先判最近 `data_script`，「不唯一」文案不变；否则任意 `data_api` / `data_factor` / `data_script`；都没有时仍报「gate 需要上游 data_script」）；
+- 合法边以契约 `accepts_from` 为准（含 `data_api/data_factor→gate`、`*→branch`、`branch→prompt`）；
+- 同一节点到同一类型节点只能有一条出边（**`branch` 除外**，可扇出到多个 prompt）；所有提示词节点必须连到输出节点；哨兵节点必须有下游；不能有环；边按四元组签名去重。
+- `watch` 只能引用 `exposure.watch=true`（`watchVisible`）的脚本。
 
-**小白视角**：节点面板只显示 6 项——Harness（提示词）、数据接口、数据因子、监听源、输出、通知。`data_script` 与 `gate` 从面板、拖放、复制入口全部隐藏（`PALETTE_NODE_TYPES`），但运行时与老任务不受影响。
+**小白视角**：节点面板显示 7 项——Harness（提示词）、数据接口、数据因子、计算引擎（脚本）、监听源、输出、通知。`gate` 与 `branch` 从面板、拖放、复制入口全部隐藏（`PALETTE_NODE_TYPES`），但运行时与老任务不受影响。
 
 ---
 
@@ -91,12 +93,12 @@ myfund 自动化的目标：**让用户用"搭积木"的方式，把"盯什么�
 `evaluate_sentinels()`（`app/workflow_sentinels.py`）按拓扑顺序处理三类节点，由 `WorkflowKernel.run_sentinels` 调用：
 
 1. `data_script`：执行脚本 → 输出 JSON 作为该节点的读数集；
-2. `gate`：读取**上游最近 data_script** 的读数做判定；
+2. `gate`：读取**上游最近 data_script**（若有），否则比较上游材料 payload；
 3. `watch`：仅在轮询路径执行（run 内不重复触发）。
 
 未命中时：`gate` 返回 `hit=false` → 该 run 直接进入 `no_hit`，**不调用 writer、不产生产物、不发通知**；前端运行列表默认折叠这类记录。
 
-编排：`app/workflow_runner.run_workflow_task` 只负责装载任务、工作区、计费、落盘；四段执行在 `app/workflow/kernel.py`（哨兵 → 材料 → 成稿 → 通知）。材料类按契约 `category == material` 自动纳入（因子先于数据接口）。每个节点每次 run 至少一条 `NodeResult`，写入 `manifest.json` 的 `node_results` 与 trace `workflow_node`；`automation_run.sentinel_results` 形状不变（[ADR-0003](adr/0003-workflow-node-results-in-manifest.md)）。
+编排：`app/workflow_runner.run_workflow_task` 只负责装载任务、工作区、计费、落盘；执行在 `app/workflow/kernel.py` 按拓扑波次进行（v1 图 ≡ 哨兵 → 材料 → 成稿 → 通知；材料→gate 时材料波前移）。材料类按契约 `category == material` 自动纳入（因子先于数据接口）。每个节点每次 run 至少一条 `NodeResult`（可含 `capability` stamp），写入 `manifest.json` 的 `node_results` 与 trace `workflow_node`；`automation_run.sentinel_results` 形状不变（[ADR-0003](adr/0003-workflow-node-results-in-manifest.md)）。`gate` 读取最近上游脚本，否则任意上游材料 payload。
 
 ### 4.3 run 状态（`automation_run.status`）
 
@@ -268,9 +270,9 @@ waiting_proposal / confirmed / silent / no_hit
 
 ## 10. 前端编辑器（`apps/myfund-web`）
 
-- **画布**：React Flow；节点面板 6 项（见 §3）；就绪灯＝配置完整性 + 连线合法性；播放＝先保存再运行；终止＝取消接口；未命中记录默认折叠。
-- **检查器**：按节点类型渲染；参数区按 `paramsSchema` 渲染（含证券代码可搜索选择器、市场自动推断、单位提示、百分比填写指引）；条件区含字段分组、基准引导、语义下拉、人话回显。
-- **已隐藏项**（对小白）：脚本/判定闸门节点入口、"自定义参数（高级）"区。
+- **画布**：React Flow；节点面板 7 项（见 §3）；就绪灯＝配置完整性 + 连线合法性；播放＝先保存再运行；终止＝取消接口；未命中记录默认折叠。
+- **检查器**：按节点类型渲染；参数区按 `paramsSchema` 渲染（含证券代码可搜索选择器、市场自动推断、单位提示、百分比填写指引）；条件区含字段分组、基准引导、语义下拉、人话回显。`branch` 只读展示 cases。
+- **已隐藏项**（对小白）：判定闸门 / 分支节点入口、"自定义参数（高级）"区。
 - **试跑**：字段表 + 「用此字段」一键填入；结果与真实通知一致。
 - **运行视图**：运行列表（状态/耗时/触发来源）、执行结果（未命中折叠）、任务详情「命中信号」面板。
 - **图表**：产物中的 ```chart JSON 块渲染为折线/柱/饼/K线（分享页自包含内联 echarts，禁 CDN）。
@@ -294,7 +296,7 @@ waiting_proposal / confirmed / silent / no_hit
 ```json
 {
   "schema_version": 1, "source": "workflow", "plan_type": "repeat",
-  "params": {"workflow": {"version": 1, "mode": "workflow", "nodes": [], "edges": []}},
+      "params": {"workflow": {"version": 1, "graph_schema_version": 2, "mode": "workflow", "inputs": {}, "nodes": [], "edges": []}},
   "output_contract": {"format": "markdown"},
   "lifecycle_schema_version": 1, "completion_policy": "any_terminal"
 }
@@ -313,6 +315,8 @@ waiting_proposal / confirmed / silent / no_hit
 | POST | `/api/automations/{task_id}/watch/test` | 监听试跑（不建 run / 不通知 / 不占冷却 / 不受时段限制） |
 | GET | `/api/automations/runs` | 运行列表（含 no_hit 折叠展示所需字段） |
 | POST | `/api/automations/{task_id}/run` `…/cancel` | 手动运行 / 终止 |
+| GET | `/api/automations/workflow/node-catalog` | 节点类型契约投影 |
+| GET | `/api/automations/workflow/capability-catalog?kind=` | 脚本 / 因子 / 数据接口能力目录 |
 | GET | `/api/search?q=&limit=` | 标的模糊搜索（本地主数据） |
 
 ---
@@ -329,20 +333,22 @@ waiting_proposal / confirmed / silent / no_hit
 
 ## 14. 冻结契约清单（改动前必读）
 
-1. 工作流图必须含 1 个 prompt、恰好 1 个 output；`gate` 必须有上游 `data_script`。
+1. 工作流图必须含至少 1 个 prompt、恰好 1 个 output；`gate` 必须有上游脚本或材料节点（无上游时文案仍为「gate 需要上游 data_script」）。
 2. 监听源轮询 ≥ 60 秒；冷却默认 1800 秒；信号身份含条件本身。
 3. 命中动作取值 `trigger_run` / `notify_only`；文案「执行工作流」/「仅通知」。
 4. 交易时段守卫默认开启（`offHours=false`）；试跑不受限。
 5. 字段 role ∈ {threshold, base, state, meta}；`state` 必须给双语 `options`。
 6. 期望值宽容解析：百分比字段读数即百分数（`1` = `1%`）。
 7. 通知：节点渠道为空 → 跳过；任务指定未启用渠道 → 失败，不静默降级。
-8. 监听源脚本白名单由 `watchVisible` 控制（当前 2 个）；脚本节点保持全量以兼容老任务。
+8. 监听源脚本白名单由 `watchVisible` / `exposure.watch` 控制，**保存期强制**；脚本节点保持全量以兼容老任务。
 9. 图表块契约：`{"type":"line|bar|pie|candlestick", "categories":[...], "series":[{"name","data"}], ...}`；非法/解析失败降级为代码块，不报错。
 10. 分享页自包含（禁 CDN，内联 echarts + CSP 脚本哈希白名单）。
-11. `data_api` 请求策略（前缀 / 拒绝段 / POST 白名单 / 段与模板正则 / 可推断参数名）以契约 `data_api` 节为准；画布可选接口 == 后端可运行子集（[ADR-0002](adr/0002-workflow-data-api-visible-face-equals-runnable-face.md)）；`/api/v1/` 之外的路由不开前缀例外。
-12. 每个节点每次 run 至少一条 `NodeResult`（`ok`/`failed`/`skipped`），落 `manifest.json` 的 `node_results` 与 `workflow_node` trace；`automation_run.sentinel_results` 仍只承载哨兵结果（[ADR-0003](adr/0003-workflow-node-results-in-manifest.md)）。
+11. `data_api` 请求策略（前缀 / 拒绝段 / POST 白名单 / 段与模板正则 / 可推断参数名）以契约 `data_api` 节为准；画布可选接口 == 后端可运行子集（[ADR-0002](adr/0002-workflow-data-api-visible-face-equals-runnable-face.md)）；`/api/v1/` 之外的路由不开前缀例外；**不放行** `/flash/*`、`/onepage`。
+12. 每个节点每次 run 至少一条 `NodeResult`（`ok`/`failed`/`skipped`），落 `manifest.json` 的 `node_results` 与 `workflow_node` trace；可含 `capability` stamp；`automation_run.sentinel_results` 仍只承载哨兵结果（[ADR-0003](adr/0003-workflow-node-results-in-manifest.md)）。**不**新增 `node_results` DB 表。
+13. 能力注册表：脚本 / 因子 / 数据接口统一为 `Capability{key, version, content_hash, stamp}`；谓词字段以 `data/factors/screenable_fields.json` 为真相（[ADR-0004](adr/0004-workflow-capability-registry.md)）。
+14. 图信封 `version` 保持 1；实例字段 `graph_schema_version=2` 读取处迁移、保存写回。`branch` 与 `gate` 一样从面板隐藏，且不列入 `sentinel.types`（[ADR-0005](adr/0005-workflow-graph-v2-branch-binding.md)）。
 
-> 守护规则（[ADR-0001](adr/0001-workflow-node-contract-single-source.md)）：本清单中的条目必须在 `tests/test_workflow_contract_parity.py`（或同类文件）有对应断言，无断言不得称「冻结」。节点类型集合、端口、连线规则（`accepts_from`）、哨兵操作符/动作/角色、watch 轮询下限与冷却默认、通知渠道、输出格式的**机器表述**是 `contracts/workflow-node-contract.json`，前后端常量均由它派生（后端 `app/workflow/contract.py`，前端生成副本 `src/lib/workflowContract.js`）。目前已守护：第 1 条的类型集合/连线规则（`tests/test_workflow_node_registry.py` 8×8 穷举）与保存期报错文案/次序（`tests/test_workflow_parse_golden.py` 49 份黄金样本）、第 2 条的 60 秒下限与 1800 秒默认、第 3 条动作取值、第 5 条字段 role 与 `state` 双语 `options`（另补：`object/array` 类型字段必为 `meta`）、第 8 条 `watchVisible` 脚本必有 `paramsSchema/outputs` 且不得 `internal`、第 11 条的两端逐路由同判（`tests/test_workflow_catalog_drift.py`）、第 12 条的节点结果三处一致（`tests/test_workflow_kernel.py`、`app/tests/test_workflow_runner.py`）。修改任一条目先写 ADR，再改契约 JSON 并重新生成前端副本。
+> 守护规则（[ADR-0001](adr/0001-workflow-node-contract-single-source.md)）：本清单中的条目必须在 `tests/test_workflow_contract_parity.py`（或同类文件）有对应断言，无断言不得称「冻结」。节点类型集合、端口、连线规则（`accepts_from`）、哨兵操作符/动作/角色、watch 轮询下限与冷却默认、通知渠道、输出格式的**机器表述**是 `contracts/workflow-node-contract.json`，前后端常量均由它派生（后端 `app/workflow/contract.py`，前端生成副本 `src/lib/workflowContract.js`）。目前已守护：第 1 条的类型集合/连线规则（`tests/test_workflow_node_registry.py` 9×9 穷举）与保存期报错文案/次序（`tests/test_workflow_parse_golden.py` 黄金样本）、第 2 条的 60 秒下限与 1800 秒默认、第 3 条动作取值、第 5 条字段 role 与 `state` 双语 `options`（另补：`object/array` 类型字段必为 `meta`）、第 8 条 `watchVisible` 脚本必有 `paramsSchema/outputs` 且不得 `internal`（保存期强制见 `tests/test_workflow_phase23.py`）、第 11 条的两端逐路由同判（`tests/test_workflow_catalog_drift.py`）、第 12 条的节点结果三处一致（`tests/test_workflow_kernel.py`、`app/tests/test_workflow_runner.py`）、第 13 条能力 stamp / 谓词目录（`tests/test_workflow_phase23.py`、`test_workflow_catalog_drift.py`）、第 14 条 v2 迁移与 branch 隐藏（同 phase23 + 前端 `PALETTE_NODE_TYPES`）。修改任一条目先写 ADR，再改契约 JSON 并重新生成前端副本。
 
 ---
 
@@ -355,7 +361,7 @@ waiting_proposal / confirmed / silent / no_hit
 - **组合条件**：一个闸门判一个条件；"与/或"组合可通过多节点串联，后续可评估并入单节点。
 - **样例任务**：`115`（盯盘-命中）、`116`（盯盘-未命中）、`117`（跌破 1300 仅通知）为停用状态的样板，可保留作参考或删除。
 - **双触发（已实现，2026-09-17/18）**：激活集合（`workflow_activation`）、`plan_type=manual`/`schedule_type=none`、脚本 `notify.modes` 直接通知模板，见 [workflow-dual-trigger.md](workflow-dual-trigger.md)。
-- **架构级路线**：节点 SPI / 能力注册表 / 类型化材料流 / Harness 绑定层 / 图 v2 迁移，按 Phase 0–3 推进，见 [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md) §6–§7。Phase 0 / 1 / 2-A 已完成；`node_results` 表按 [ADR-0003](adr/0003-workflow-node-results-in-manifest.md) 推迟到 Phase 3。上述「组合条件」「多标的」在该路线中分别对应 `branch` 节点与图级 `inputs` 绑定。
+- **架构级路线**：节点 SPI / 能力注册表 / 类型化材料流 / Harness 绑定层 / 图 v2 迁移，按 Phase 0–3 推进，见 [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md) §6–§7。Phase 0 / 1 / 2 / 3 已完成；`node_results` 表按 [ADR-0003](adr/0003-workflow-node-results-in-manifest.md) 在 Phase 3 之后仍推迟。上述「组合条件」「多标的」在该路线中分别对应 `branch` 节点与图级 `inputs` 绑定。
 
 ---
 

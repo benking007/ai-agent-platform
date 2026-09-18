@@ -15,7 +15,7 @@ import { WORKFLOW_NODE_CONTRACT as CONTRACT } from './workflowContract.js';
 // Contract key order is the palette order.
 const NODE_SPECS = CONTRACT.node_types;
 export const NODE_TYPES = Object.freeze(Object.keys(NODE_SPECS));
-/** Drag-source list; gate stays hidden but in NODE_TYPES for legacy graphs. */
+/** Drag-source list; gate / branch stay hidden but remain in NODE_TYPES for loaded graphs. */
 export const PALETTE_NODE_TYPES = Object.freeze(
   NODE_TYPES.filter((type) => NODE_SPECS[type].palette),
 );
@@ -54,6 +54,7 @@ const SCHEDULER_LABEL_KEYS = Object.freeze({
   data_script: 'workflowNode.nodeDataScript',
   gate: 'workflowNode.nodeGate',
   watch: 'workflowNode.nodeWatch',
+  branch: 'workflowNode.nodeBranch',
 });
 
 export function nodeLabelKey(type) {
@@ -192,10 +193,23 @@ export function normalizeOutputData(input) {
   const supplement = [text(d.supplement), template, legacy !== template ? legacy : '', text(d.style),
     chapters.length ? `章节：${chapters.join(' → ')}` : '']
     .filter((item) => item.trim()).join('\n');
+  const schema = record(d.schema) ? jsonValue(d.schema) : undefined;
   return {
     format: OUTPUT_FORMATS.includes(d.format) ? d.format : OUTPUT_FORMATS[0],
     supplement,
+    ...(schema ? { schema } : {}),
   };
+}
+
+export function normalizeBranchData(input) {
+  const d = record(input) ? input : {};
+  const cases = Array.isArray(d.cases)
+    ? d.cases.filter(record).map((item) => ({
+      when: record(item.when) ? jsonValue(item.when) : {},
+      target: text(item.target).trim(),
+    })).filter((item) => item.target)
+    : [];
+  return { cases };
 }
 
 export function nodeSummary(type, data, t, lang = 'zh') {
@@ -230,6 +244,10 @@ export function nodeSummary(type, data, t, lang = 'zh') {
     case 'watch': return scriptLabelOf(d, lang) || d.intervalSec
       ? formatWatchSummary(d, t, lang)
       : empty;
+    case 'branch': {
+      const cases = Array.isArray(d.cases) ? d.cases.filter(record) : [];
+      return cases.length ? t('workflowNode.branchSummary', { count: String(cases.length) }) : empty;
+    }
     default: return empty;
   }
 }
@@ -262,9 +280,12 @@ function dataOf(type, input) {
     case 'data_script': return normalizeDataScriptData(d);
     case 'gate': return normalizeGateData(d);
     case 'watch': return normalizeWatchData(d);
+    case 'branch': return normalizeBranchData(d);
     default: return { text: text(d.text),
       ...(typeof d.templateId === 'string' ? { templateId: d.templateId } : {}),
-      ...(Array.isArray(d.variables) ? { variables: jsonValue(d.variables) } : {}) };
+      ...(Array.isArray(d.variables) ? { variables: jsonValue(d.variables) } : {}),
+      ...(typeof d.template === 'string' && d.template.trim() ? { template: d.template } : {}),
+      ...(record(d.materials_policy) ? { materials_policy: jsonValue(d.materials_policy) } : {}) };
   }
 }
 
@@ -326,7 +347,16 @@ export function deserializeGraph(input) {
         targetHandle: text(edge.targetHandle) || inferred || nodePorts(targetNode.type).inputs[0] || 'legacy-input',
       }];
     });
-  return { version: 1, mode: 'workflow', nodes, edges };
+  const graphSchemaVersion = Number.isInteger(raw.graph_schema_version) ? raw.graph_schema_version : undefined;
+  const inputs = record(raw.inputs) ? jsonValue(raw.inputs) : undefined;
+  return {
+    version: 1,
+    mode: 'workflow',
+    ...(graphSchemaVersion != null ? { graph_schema_version: graphSchemaVersion } : {}),
+    ...(inputs ? { inputs } : {}),
+    nodes,
+    edges,
+  };
 }
 
 /** Persist as JSON text; deserializeGraph also accepts the object form. */
@@ -409,7 +439,9 @@ export function validateGraph(input) {
   const sources = new Set(graph.edges.map(({ source }) => source));
   for (const node of graph.nodes) {
     if (!linked.has(node.id)) warnings.push(issue('isolated', 'warnIsolated', node.id));
-    if (node.type === 'prompt' && !node.data.text.trim()) warnings.push(issue('prompt_empty', 'warnEmpty', node.id));
+    if (node.type === 'prompt' && !node.data.text.trim() && !text(node.data.template).trim()) {
+      warnings.push(issue('prompt_empty', 'warnEmpty', node.id));
+    }
   }
   if (!graph.nodes.some((n) => ['output', 'notify'].includes(n.type) && !sources.has(n.id))) {
     warnings.push(issue('no_output', 'warnNoOutput'));

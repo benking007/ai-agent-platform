@@ -1,0 +1,80 @@
+{
+  "name": "双触发分支示例",
+  "task_type": "workflow",
+  "source": "workflow",
+  "schedule_type": "interval",
+  "schedule_value": "60s",
+  "enabled": true,
+  "params": {
+    "workflow": {
+      "version": 1,
+      "graph_schema_version": 2,
+      "mode": "workflow",
+      "inputs": {
+        "symbol": { "required": true, "value": "600519.SH" }
+      },
+      "nodes": [
+        {
+          "id": "w",
+          "type": "watch",
+          "data": {
+            "scriptKey": "market_quote",
+            "params": { "symbol": "600519.SH" },
+            "intervalSec": 60,
+            "field": "last",
+            "op": "gt",
+            "value": 0,
+            "cooldownSec": 1800,
+            "action": "trigger_run"
+          }
+        },
+        {
+          "id": "s",
+          "type": "data_script",
+          "data": {
+            "scriptKey": "market_quote",
+            "params": { "symbol": "600519.SH" },
+            "timeoutSec": 15,
+            "note": "定时路径取数"
+          }
+        },
+        {
+          "id": "b",
+          "type": "branch",
+          "spec_version": 1,
+          "data": {
+            "cases": [
+              { "when": { "trigger": "watch" }, "target": "pw" },
+              { "when": { "default": true }, "target": "ps" }
+            ]
+          }
+        },
+        {
+          "id": "pw",
+          "type": "prompt",
+          "data": {
+            "text": "监听命中：根据最新行情给出 600519.SH 的中文简报，保留价格、时间和来源。"
+          }
+        },
+        {
+          "id": "ps",
+          "type": "prompt",
+          "data": {
+            "template": "定时巡检：请基于 {{materials.s.rendered}} 分析 {{vars.symbol}}，给出中文简报。"
+          }
+        },
+        { "id": "o", "type": "output", "data": { "format": "markdown" } },
+        { "id": "n", "type": "notify", "data": { "channel": "feishu" } }
+      ],
+      "edges": [
+        { "id": "wb", "source": "w", "target": "b" },
+        { "id": "sb", "source": "s", "target": "b" },
+        { "id": "bpw", "source": "b", "target": "pw" },
+        { "id": "bps", "source": "b", "target": "ps" },
+        { "id": "pwo", "source": "pw", "target": "o" },
+        { "id": "pso", "source": "ps", "target": "o" },
+        { "id": "on", "source": "o", "target": "n" }
+      ]
+    }
+  }
+}

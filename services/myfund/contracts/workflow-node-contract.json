@@ -12,7 +12,7 @@
       "singleton": true,
       "palette": true,
       "ports": { "inputs": ["dataset", "factor"], "outputs": ["text"] },
-      "accepts_from": ["data_api", "data_factor", "data_script", "gate", "watch"]
+      "accepts_from": ["data_api", "data_factor", "data_script", "gate", "watch", "branch"]
     },
     "data_api": {
       "category": "material",
@@ -39,8 +39,8 @@
       "category": "sentinel",
       "singleton": false,
       "palette": false,
-      "ports": { "inputs": ["dataset"], "outputs": ["dataset", "text"] },
-      "accepts_from": ["data_script", "gate"]
+      "ports": { "inputs": ["dataset", "factor"], "outputs": ["dataset", "text"] },
+      "accepts_from": ["data_script", "gate", "data_api", "data_factor"]
     },
     "watch": {
       "category": "sentinel",
@@ -48,6 +48,13 @@
       "palette": true,
       "ports": { "inputs": ["dataset"], "outputs": ["dataset", "text"] },
       "accepts_from": []
+    },
+    "branch": {
+      "category": "sentinel",
+      "singleton": false,
+      "palette": false,
+      "ports": { "inputs": ["dataset", "factor"], "outputs": ["dataset", "text"] },
+      "accepts_from": ["data_script", "gate", "watch", "data_api", "data_factor"]
     },
     "output": {
       "category": "sink",

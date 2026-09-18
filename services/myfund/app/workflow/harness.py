@@ -48,11 +48,14 @@ def validate_workflow_report(content: str, contract: dict) -> str:
         text = fenced.group(1).strip()
     if not text:
         raise ValueError("工作流未产出结论文档")
+    has_schema = isinstance(contract.get("schema"), dict) and bool(contract.get("schema"))
     try:
         json.loads(text)
     except ValueError:
         pass
     else:
+        if has_schema:
+            return text
         raise ValueError("工作流产物不能是纯 JSON")
     visible = re.sub(
         r"<(script|style)\b[^>]*>.*?</\1\s*>", "", text, flags=re.IGNORECASE | re.DOTALL

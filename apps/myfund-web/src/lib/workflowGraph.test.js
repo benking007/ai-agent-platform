@@ -11,18 +11,20 @@ const node = (id, type = 'prompt', data = {}) => ({ ...createNode(type), id, dat
 const edge = (source, target, id = `${source}-${target}`) => ({ id, source, target });
 const codes = (issues) => issues.map((issue) => issue.code);
 
-test('palette includes data_script and hides gate without dropping it from NODE_TYPES', () => {
+test('palette includes data_script and hides gate/branch without dropping them from NODE_TYPES', () => {
   assert.deepEqual([...NODE_TYPES], [
-    'prompt', 'data_api', 'data_factor', 'data_script', 'gate', 'watch', 'output', 'notify',
+    'prompt', 'data_api', 'data_factor', 'data_script', 'gate', 'watch', 'branch', 'output', 'notify',
   ]);
   assert.deepEqual([...PALETTE_NODE_TYPES], [
     'prompt', 'data_api', 'data_factor', 'data_script', 'watch', 'output', 'notify',
   ]);
   assert.equal(PALETTE_NODE_TYPES.includes('data_script'), true);
   assert.equal(PALETTE_NODE_TYPES.includes('gate'), false);
+  assert.equal(PALETTE_NODE_TYPES.includes('branch'), false);
   const empty = { nodes: [] };
   assert.equal(canAddNode(empty, 'data_script'), true);
   assert.equal(canAddNode(empty, 'gate'), false);
+  assert.equal(canAddNode(empty, 'branch'), false);
   for (const type of PALETTE_NODE_TYPES) {
     if (type === 'prompt' || type === 'output') continue;
     assert.equal(canAddNode(empty, type), true, type);
@@ -49,7 +51,7 @@ test('deserializeGraph still restores data_script and gate with their ports', ()
   assert.equal(restored.nodes[1].data.field, 'close');
   assert.equal(restored.nodes[1].data.op, 'gt');
   assert.deepEqual(nodePorts('data_script'), { inputs: ['dataset'], outputs: ['dataset'] });
-  assert.deepEqual(nodePorts('gate'), { inputs: ['dataset'], outputs: ['dataset', 'text'] });
+  assert.deepEqual(nodePorts('gate'), { inputs: ['dataset', 'factor'], outputs: ['dataset', 'text'] });
   assert.deepEqual(nodePorts('watch'), { inputs: ['dataset'], outputs: ['dataset', 'text'] });
   assert.equal(validateGraph(restored).errors.some((issue) => issue.code === 'port_incompatible'), false);
   assert.equal(canConnect({ nodes: [node('a', 'data_script'), node('b', 'gate')] }, 'a', 'b'), true);
@@ -81,6 +83,7 @@ test('all five factories have independent safe defaults and unique identities', 
   assert.equal(byType.watch.data.cooldownSec, 1800);
   assert.equal(byType.watch.data.action, 'trigger_run');
   assert.equal(byType.watch.data.offHours, false);
+  assert.deepEqual(byType.branch.data.cases, []);
   assert.equal(byType.output.data.format, 'markdown');
   assert.equal(byType.notify.data.channel, '');
   assert.equal(createNode('invalid').type, 'prompt');
@@ -247,7 +250,7 @@ test('port definitions are immutable and unknown types have no ports', () => {
   assert.deepEqual(PORT_TYPES, ['dataset', 'factor', 'text', 'report']);
   assert.deepEqual(nodePorts('unknown'), { inputs: [], outputs: [] });
   assert.deepEqual(nodePorts('data_script'), { inputs: ['dataset'], outputs: ['dataset'] });
-  assert.deepEqual(nodePorts('gate'), { inputs: ['dataset'], outputs: ['dataset', 'text'] });
+  assert.deepEqual(nodePorts('gate'), { inputs: ['dataset', 'factor'], outputs: ['dataset', 'text'] });
   assert.deepEqual(nodePorts('watch'), { inputs: ['dataset'], outputs: ['dataset', 'text'] });
   assert.throws(() => nodePorts('prompt').inputs.push('report'), TypeError);
 });
@@ -255,18 +258,20 @@ test('port definitions are immutable and unknown types have no ports', () => {
 // The 15 pairings the backend `parse_workflow` accepts (contract `accepts_from`). Ports alone
 // would also admit the 9 pairs below; canConnect must refuse those so saving never 422s.
 const allowedPairs = new Set([
-  'data_api:prompt',
-  'data_factor:prompt',
-  'data_script:prompt', 'data_script:gate', 'data_script:data_script',
-  'gate:prompt', 'gate:notify', 'gate:gate', 'gate:data_script',
-  'watch:prompt', 'watch:notify', 'watch:data_script',
+  'data_api:prompt', 'data_api:gate', 'data_api:branch',
+  'data_factor:prompt', 'data_factor:gate', 'data_factor:branch',
+  'data_script:prompt', 'data_script:gate', 'data_script:data_script', 'data_script:branch',
+  'gate:prompt', 'gate:notify', 'gate:gate', 'gate:data_script', 'gate:branch',
+  'watch:prompt', 'watch:notify', 'watch:data_script', 'watch:branch',
+  'branch:prompt',
   'prompt:output', 'prompt:notify', 'output:notify',
 ]);
 const portOnlyPairs = new Set([
-  'data_api:gate', 'data_api:watch', 'data_api:data_script',
+  'data_api:watch', 'data_api:data_script',
   'data_script:watch',
   'gate:output', 'gate:watch',
   'watch:output', 'watch:gate', 'watch:watch',
+  'branch:output', 'branch:notify', 'branch:data_script', 'branch:gate', 'branch:watch', 'branch:branch',
 ]);
 for (const source of NODE_TYPES) {
   test(`link matrix: ${source} to every node type follows the contract`, () => {
@@ -278,7 +283,7 @@ for (const source of NODE_TYPES) {
   });
 }
 
-test('the contract copy carries exactly the 15 allowed pairs', () => {
+test('the contract copy carries exactly the allowed pairs', () => {
   const fromContract = new Set(Object.entries(CONTRACT.node_types)
     .flatMap(([target, spec]) => spec.accepts_from.map((source) => `${source}:${target}`)));
   assert.deepEqual([...fromContract].sort(), [...allowedPairs].sort());
@@ -583,4 +588,48 @@ test('layout is deterministic, finite, left-to-right, and preserves input', () =
   assert.deepEqual(next, layoutGraph(graph));
   assert.deepEqual(graph, before);
   assert.deepEqual(layoutGraph(null).nodes, []);
+});
+
+test('branch stays hidden, restores cases, and can fan out to two prompts', () => {
+  assert.equal(nodeLabelKey('branch'), 'workflowNode.nodeBranch');
+  assert.equal(translate(nodeLabelKey('branch'), {}, 'zh'), '分支');
+  assert.equal(translate(nodeLabelKey('branch'), {}, 'en'), 'Branch');
+  assert.deepEqual(nodePorts('branch'), { inputs: ['dataset', 'factor'], outputs: ['dataset', 'text'] });
+  const restored = deserializeGraph({
+    graph_schema_version: 2,
+    inputs: { symbol: { required: true, value: '600519.SH' } },
+    nodes: [
+      { id: 'b', type: 'branch', data: { cases: [
+        { when: { trigger: 'watch' }, target: 'pw' },
+        { when: { default: true }, target: 'ps' },
+      ] } },
+      { id: 'pw', type: 'prompt', data: { text: 'watch path' } },
+      { id: 'ps', type: 'prompt', data: { template: '分析 {{vars.symbol}}' } },
+    ],
+    edges: [edge('b', 'pw'), edge('b', 'ps')],
+  });
+  assert.equal(restored.graph_schema_version, 2);
+  assert.equal(restored.inputs.symbol.value, '600519.SH');
+  assert.equal(restored.nodes[0].data.cases.length, 2);
+  assert.equal(restored.nodes[2].data.template, '分析 {{vars.symbol}}');
+  assert.deepEqual(deserializeGraph(serializeGraph(restored)), restored);
+  assert.equal(canConnect({ nodes: [node('a', 'watch'), node('b', 'branch')] }, 'a', 'b'), true);
+  assert.equal(canConnect({ nodes: [node('a', 'data_factor'), node('b', 'gate')] }, 'a', 'b'), true);
+  assert.equal(canConnect({ nodes: [node('a', 'data_api'), node('b', 'gate')] }, 'a', 'b'), true);
+  const twoPrompts = { nodes: [node('b', 'branch'), node('p1', 'prompt'), node('p2', 'prompt')] };
+  assert.equal(canConnect(twoPrompts, 'b', 'p1'), true);
+  assert.equal(canConnect({ ...twoPrompts, edges: [edge('b', 'p1')] }, 'b', 'p2'), true);
+});
+
+test('output schema and prompt template survive round trip', () => {
+  const graph = deserializeGraph({
+    nodes: [
+      node('p', 'prompt', { template: '基于 {{materials.a.rendered}}', text: '' }),
+      node('o', 'output', { format: 'markdown', schema: { type: 'object', required: ['title'] } }),
+    ],
+  });
+  assert.equal(graph.nodes[0].data.template, '基于 {{materials.a.rendered}}');
+  assert.deepEqual(graph.nodes[1].data.schema, { type: 'object', required: ['title'] });
+  assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
+  assert.equal(validateGraph(graph).warnings.some((issue) => issue.code === 'prompt_empty'), false);
 });

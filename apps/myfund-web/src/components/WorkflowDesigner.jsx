@@ -49,7 +49,7 @@ function DesignerNode({ data, type, selected }) {
       <span className="workflow-port-label">{portLabel}</span>
     </Handle>;
   });
-  return <div className={`workflow-designer-node${selected ? ' is-selected' : ''}${host.running ? ' is-running' : ''}${isSentinelNodeType(type) ? ' is-sentinel' : ''}`}>
+  return <div className={`workflow-designer-node${selected ? ' is-selected' : ''}${host.running ? ' is-running' : ''}${isSentinelNodeType(type) || type === 'branch' ? ' is-sentinel' : ''}`}>
     <div className="workflow-node-chrome">
       <button type="button" className="workflow-node-edit nodrag nopan" title={t('workflowRun.editNode')}
         aria-label={t('workflowRun.editNode')}

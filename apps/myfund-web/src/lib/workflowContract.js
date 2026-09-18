@@ -42,7 +42,8 @@ export const WORKFLOW_NODE_CONTRACT = deepFreeze({
         "data_factor",
         "data_script",
         "gate",
-        "watch"
+        "watch",
+        "branch"
       ]
     },
     "data_api": {
@@ -93,7 +94,8 @@ export const WORKFLOW_NODE_CONTRACT = deepFreeze({
       "palette": false,
       "ports": {
         "inputs": [
-          "dataset"
+          "dataset",
+          "factor"
         ],
         "outputs": [
           "dataset",
@@ -102,7 +104,9 @@ export const WORKFLOW_NODE_CONTRACT = deepFreeze({
       },
       "accepts_from": [
         "data_script",
-        "gate"
+        "gate",
+        "data_api",
+        "data_factor"
       ]
     },
     "watch": {
@@ -119,6 +123,28 @@ export const WORKFLOW_NODE_CONTRACT = deepFreeze({
         ]
       },
       "accepts_from": []
+    },
+    "branch": {
+      "category": "sentinel",
+      "singleton": false,
+      "palette": false,
+      "ports": {
+        "inputs": [
+          "dataset",
+          "factor"
+        ],
+        "outputs": [
+          "dataset",
+          "text"
+        ]
+      },
+      "accepts_from": [
+        "data_script",
+        "gate",
+        "watch",
+        "data_api",
+        "data_factor"
+      ]
     },
     "output": {
       "category": "sink",

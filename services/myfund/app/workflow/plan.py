@@ -31,7 +31,7 @@ HARNESS_CARDINALITY = "工作流需要提示词节点和且仅有一个输出节
 # 历史报错优先级：哨兵（gate 上游脚本 / 必须有下游）→ 提示词 → 因子 → 数据接口 → 输出 → 通知。
 # 同组内按节点在定义里的输入顺序。改动这里会改变多缺陷图的首条报错，需先更新黄金样本。
 LINKED_RULE_PRECEDENCE: tuple[tuple[str, ...], ...] = (
-    ("data_script", "gate", "watch"),
+    ("data_script", "gate", "watch", "branch"),
     ("prompt",),
     ("data_factor",),
     ("data_api",),

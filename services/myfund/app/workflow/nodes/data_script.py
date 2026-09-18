@@ -27,6 +27,7 @@ def sentinel_spec(node: Mapping[str, Any]) -> dict[str, Any]:
         "compareField",
         "intervalSec",
         "action",
+        "sourceNodeId",
     ):
         if key in data:
             spec[key] = data[key]

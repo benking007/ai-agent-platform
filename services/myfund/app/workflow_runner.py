@@ -1,8 +1,8 @@
-"""工作流轨道的编排壳：装载任务 → 编译图 → 内核四段执行 → 落盘 / 计费 / 收尾。
+"""工作流轨道的编排壳：装载任务 → 编译图 → 按拓扑波次执行 → 落盘 / 计费 / 收尾。
 
 Phase 1-C 之后本模块只负责 I/O 副作用与 run 生命周期（DB run 行、运行工作区、trace、
-计费、旧轨通知），节点行为与阶段执行分别在 ``app/workflow/nodes/`` 与
-``app/workflow/kernel.py``。文件末尾的「兼容导出」保留旧名字给既有调用方与测试，
+计费、旧轨通知），节点行为在 ``app/workflow/nodes/``，阶段顺序由 ``app/workflow/schedule``
+给出。文件末尾的「兼容导出」保留旧名字给既有调用方与测试，
 新代码请直接从 ``app.workflow.*`` 导入。
 """
 
@@ -37,8 +37,8 @@ from .workflow import kernel as _kernel
 from .workflow import plan as _plan
 from .workflow.nodes import data_api as _data_api
 from .workflow.nodes import data_factor as _data_factor
-from .workflow.nodes import material_types
 from .workflow.nodes import notify as _notify
+from .workflow.schedule import iter_runner_stages
 
 logger = logging.getLogger(__name__)
 SERVICE_DIR = Path(__file__).resolve().parent.parent
@@ -152,23 +152,32 @@ def run_workflow_task(
             ),
         )
         stage = "sentinel"
-        kernel.run_sentinels(eligible=eligible, definition=definition)
-        if trigger == "watch":
-            kernel.attach_watch_event(watch_node_id)
         backend = resolve_automation_backend()
-        for node_type in material_types():
-            stage = _kernel.material_stage_name(node_type)
-            kernel.collect_material_type(
-                node_type, objective, active=trigger != "watch"
-            )
-        stage = "render"
-        rendered = kernel.render(objective, backend=backend)
-        content, warning = rendered.content, rendered.warning
-        usage, tool_names, llm_round_ms = (
-            rendered.usage,
-            rendered.tool_names,
-            rendered.llm_round_ms,
-        )
+        rendered = None
+        for step in iter_runner_stages(plan, trigger=trigger):
+            if step.kind == "notify":
+                continue
+            stage = step.stage_name
+            if step.kind == "sentinels":
+                kernel.run_sentinels(eligible=eligible, definition=definition)
+                if trigger == "watch":
+                    kernel.attach_watch_event(watch_node_id)
+            elif step.kind == "material" and step.node_type:
+                kernel.collect_material_type(
+                    step.node_type, objective, active=step.active
+                )
+            elif step.kind == "render":
+                rendered = kernel.render(
+                    objective, backend=backend, trigger=trigger
+                )
+                content, warning = rendered.content, rendered.warning
+                usage, tool_names, llm_round_ms = (
+                    rendered.usage,
+                    rendered.tool_names,
+                    rendered.llm_round_ms,
+                )
+        if rendered is None:
+            raise RuntimeError("工作流未进入成稿阶段")
         stage = "persist"
         content = _harness.validate_workflow_report(content, contract)
         persisted = prepare_persisted_report(

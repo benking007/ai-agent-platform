@@ -1,10 +1,11 @@
-"""工作流内核（Phase 1-C 第二刀）：按阶段执行 ``WorkflowPlan``，产出结构化 ``NodeResult``。
+"""工作流内核：按拓扑波次执行 ``WorkflowPlan``，产出结构化 ``NodeResult``。
 
-阶段顺序仍是固定四段（哨兵 → 材料 → 成稿 → 通知），与抽取前的 ``run_workflow_task``
-一致；Phase 3 才换成通用拓扑执行器。变化在于：
+v1 图（材料不作为哨兵上游）塌缩后的波次等于抽取前的四段
+（哨兵 → 材料 → 成稿 → 通知）；材料→gate / branch 的新图会把材料波插到
+依赖它的哨兵之前。``workflow_runner`` 按 ``iter_runner_stages`` 调用本模块。
 
 - 每个节点在每次 run 都留下一条 ``NodeResult``（status / duration / reason / rendered /
-  payload），随 ``workflow_node`` trace 事件即时写入 events.jsonl，并在 run 结束时整体
+  payload / capability stamp），随 ``workflow_node`` trace 事件即时写入 events.jsonl，并在 run 结束时整体
   落到 manifest.json 的 ``node_results``（ADR-0003）。``automation_run.sentinel_results``
   的 DB 契约不变，仍由哨兵阶段原样产出。
 - 材料节点按契约 ``category == material`` 自动纳入，不再在编排壳里点名因子 / 数据接口。
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import harness as _harness
+from .capabilities import capability_stamp, resolve_node_capability
 from .nodes import HANDLERS, MaterialOutcome, material_types
 from .nodes import notify as _notify_node
 from .plan import NodePlan, WorkflowPlan
@@ -144,6 +146,10 @@ class WorkflowKernel:
     # ------------------------------------------------------------ 记录
 
     def record(self, result: NodeResult) -> NodeResult:
+        if "capability" not in result.extra:
+            stamp = self._capability_stamp(result.node_id)
+            if stamp:
+                result.extra["capability"] = stamp
         self.node_results.append(result)
         try:
             self.ctx.trace.record_event({"kind": "workflow_node", **result.as_dict()})
@@ -182,6 +188,30 @@ class WorkflowKernel:
             )
         return added
 
+    def _capability_stamp(self, node_id: str) -> str | None:
+        plan = next((item for item in self.plan.nodes if item.node_id == node_id), None)
+        if plan is None:
+            return None
+        return capability_stamp(resolve_node_capability(plan.type, plan.spec))
+
+    def material_payloads(self) -> dict[str, Any]:
+        return {
+            result.node_id: result.payload
+            for result in self.node_results
+            if result.stage == STAGE_MATERIAL
+            and result.status == STATUS_OK
+            and result.payload is not None
+        }
+
+    def material_records(self) -> dict[str, dict[str, Any]]:
+        records: dict[str, dict[str, Any]] = {}
+        for result in self.node_results:
+            records[result.node_id] = {
+                "rendered": result.rendered,
+                "payload": result.payload,
+            }
+        return records
+
     # ------------------------------------------------------------ 哨兵阶段
 
     def run_sentinels(
@@ -198,6 +228,7 @@ class WorkflowKernel:
             user_id=self.ctx.user_id,
             eligible=eligible,
             task_name=self.ctx.task_name,
+            material_payloads=self.material_payloads(),
         )
         types = {plan.node_id: plan.type for plan in self.plan.nodes}
         for result in self.sentinel["results"]:
@@ -363,15 +394,96 @@ class WorkflowKernel:
                 )
             items.append((handler.material_prefix, text, handler.material_system_extra))
         if not types and sentinel_text:
-            # 契约没有任何材料类型时脚本材料仍需送达 writer（防御分支，现契约不会走到）。
             items.append(("", SENTINEL_MATERIAL_HEADER + sentinel_text, ""))
-        return items
+        return self._apply_material_budget(items)
+
+    def _apply_material_budget(
+        self, items: list[tuple[str, str, str]]
+    ) -> list[tuple[str, str, str]]:
+        from . import binding as _binding
+
+        policy = {}
+        for plan in self.plan.of_type("prompt"):
+            if isinstance(plan.spec.get("materials_policy"), dict):
+                policy = plan.spec["materials_policy"]
+                break
+        if not policy:
+            return items
+        max_chars = int(policy.get("max_tokens") or policy.get("max_chars") or 0)
+        if max_chars <= 0:
+            return items
+        truncate = str(policy.get("truncate") or "tail")
+        budgeted: list[tuple[str, str, str]] = []
+        for prefix, text, extra in items:
+            clipped, meta = _binding.apply_material_budget(
+                text, max_chars=max_chars, truncate=truncate
+            )
+            if meta:
+                try:
+                    self.ctx.trace.record_event(
+                        {
+                            "kind": "workflow_material_budget",
+                            "prefix": prefix[:40],
+                            **meta,
+                        }
+                    )
+                except Exception:
+                    logger.exception("material budget trace failed run_id=%s", self.ctx.run_id)
+            budgeted.append((prefix, clipped, extra))
+        return budgeted
 
     # ------------------------------------------------------------ 成稿阶段
 
-    def render(self, objective: str, *, backend: str) -> HarnessOutcome:
-        from ..automation_runner import _run_sync_with_timeout
+    def resolve_runtime_objective(self, fallback: str, *, trigger: str) -> tuple[str, str | None]:
+        """有 branch 时只取命中路径的提示词；有 template 时做绑定替换。"""
+        from . import binding as _binding
+        from .nodes.branch import select_prompt_id
 
+        selected_id = None
+        branches = self.plan.of_type("branch")
+        prompt_by_id = {plan.node_id: plan for plan in self.plan.of_type("prompt")}
+        if branches:
+            selected_id = select_prompt_id(branches[0].spec, trigger=trigger)
+        vars_map = self._graph_vars()
+        materials = self.material_records()
+
+        def render_spec(spec: dict[str, Any]) -> str:
+            template = spec.get("template")
+            if isinstance(template, str) and template.strip():
+                return _binding.render_template(
+                    template, materials=materials, vars=vars_map
+                ).strip()
+            return str(spec.get("text") or "").strip()
+
+        if selected_id and selected_id in prompt_by_id:
+            body = render_spec(prompt_by_id[selected_id].spec)
+            return (body or fallback, selected_id)
+        if any(plan.spec.get("template") for plan in self.plan.of_type("prompt")):
+            bodies = [
+                render_spec(plan.spec)
+                for plan in self.plan.of_type("prompt")
+                if render_spec(plan.spec)
+            ]
+            return ("\n\n".join(bodies) or fallback, selected_id)
+        return fallback, selected_id
+
+    def _graph_vars(self) -> dict[str, Any]:
+        raw = self.plan.graph.raw if self.plan.graph else {}
+        declared = raw.get("inputs") if isinstance(raw, dict) else {}
+        values: dict[str, Any] = {}
+        if isinstance(declared, dict):
+            for name, spec in declared.items():
+                if isinstance(spec, dict) and "value" in spec:
+                    values[name] = spec["value"]
+        return values
+
+    def render(self, objective: str, *, backend: str, trigger: str = "manual") -> HarnessOutcome:
+        from ..automation_runner import _run_sync_with_timeout
+        from . import binding as _binding
+
+        objective, selected_prompt_id = self.resolve_runtime_objective(
+            objective, trigger=trigger
+        )
         contract = self.plan.contract
         self.agent_context = _harness.build_agent_context(
             user_id=self.ctx.user_id,
@@ -404,11 +516,21 @@ class WorkflowKernel:
             )
             if context["_cancel_event"].is_set():
                 raise asyncio.CancelledError(_harness.CANCELLED_MESSAGE)
+            schema = contract.get("schema")
+            if isinstance(schema, dict) and schema:
+                try:
+                    parsed = json.loads(str(content or ""))
+                except ValueError as exc:
+                    raise ValueError(
+                        _binding.SCHEMA_OUTPUT_INVALID.format(reason="不是 JSON")
+                    ) from exc
+                _binding.validate_against_schema(parsed, schema)
         except BaseException as exc:
             self._record_harness(
                 status=STATUS_FAILED,
                 started=started,
                 reason=str(exc) or type(exc).__name__,
+                selected_prompt_id=selected_prompt_id,
             )
             raise
         self._record_harness(
@@ -424,7 +546,19 @@ class WorkflowKernel:
                 "format": contract["format"],
                 "chars": len(str(content or "")),
             },
+            selected_prompt_id=selected_prompt_id,
         )
+        for plan in self.plan.of_type("branch"):
+            self.record(
+                NodeResult(
+                    node_id=plan.node_id,
+                    type="branch",
+                    stage=STAGE_HARNESS,
+                    status=STATUS_OK,
+                    duration_ms=round((time.monotonic() - started) * 1000, 3),
+                    extra={"selected_prompt_id": selected_prompt_id},
+                )
+            )
         return HarnessOutcome(
             content=content,
             warning=warning,
@@ -442,19 +576,21 @@ class WorkflowKernel:
         reason: str,
         prompt_payload: Any = None,
         output_payload: Any = None,
+        selected_prompt_id: str | None = None,
     ) -> None:
         """成稿是一次 LLM 运行覆盖全部提示词节点与输出节点；各节点记录同一时长与状态。"""
         duration = round((time.monotonic() - started) * 1000, 3)
         for plan in self.plan.of_type("prompt"):
+            skipped = bool(selected_prompt_id and plan.node_id != selected_prompt_id)
             self.record(
                 NodeResult(
                     node_id=plan.node_id,
                     type=plan.type,
                     stage=STAGE_HARNESS,
-                    status=status,
+                    status=STATUS_SKIPPED if skipped else status,
                     duration_ms=duration,
-                    reason=reason,
-                    payload=prompt_payload,
+                    reason="未选中的分支路径" if skipped else reason,
+                    payload=None if skipped else prompt_payload,
                 )
             )
         for plan in self.plan.of_type("output"):

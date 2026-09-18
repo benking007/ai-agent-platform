@@ -14,19 +14,19 @@
 
 | 维度 | 一句话判断 | 成熟度（现状 → 目标） |
 |---|---|---|
-| 模块化可插拔节点 | **后端 SPI 已落地，前端检查器仍硬编码**。契约驱动 `nodes/<type>.py` 自动发现；新增后端类型 = 契约一条 + 一个模块。执行仍是四段管线，不是沿边流动 | L2 → L3 |
-| 算法脚本接入 | **基本满足**，是当前最成熟的扩展点：文件即插件、JSON 元数据、字段自动发现、进程隔离。缺版本、缺契约守护、双轨（旧任务包）并存 | L2+ → L3 |
-| 因子接入 | **部分满足**。目录 JSON 化、可分组；但读数与筛选两套口径、无版本、标的解析依赖 prompt 正则、前端目录为手工补齐的快照 | L2 → L3 |
-| API 数据接入 | **部分满足**。GET 数据面已放开、POST 白名单可运维放行；但目录有三份事实源且前端快照无生成脚本，参数缺失靠正则猜 | L2- → L3 |
-| Harness 解析机制 | **未满足**。Harness 节点＝纯文本 prompt + 材料文本拼接 + 输出格式契约；材料→输出的分派规则写在自然语言里，无变量绑定、无结构化输出、无分支节点 | L1 → L3 |
-| 图契约与版本演进 | **薄弱**。`version` 钉死为 1、无迁移器；四套互不关联的版本号；前端两套节点工厂已漂移；图另有一份文本投影 | L1 → L3 |
-| 执行内核与可观测 | **阶段内核 + 节点级结果已落地，仍非通用 DAG**。固定四段；无端口级数据流/并行/重试策略；`NodeResult` 落 manifest 与 `workflow_node` trace（[ADR-0003](adr/0003-workflow-node-results-in-manifest.md)），DB 仍只用 `sentinel_results` | L2 → L3 |
+| 模块化可插拔节点 | **后端 SPI 已落地，前端检查器仍硬编码**。契约驱动 `nodes/<type>.py` 自动发现；第 9 种 `branch` 已按「契约 + 一模块、面板隐藏」接入。执行是拓扑波次（v1 图 ≡ 四段），不是沿边 payload | L2 → L3 |
+| 算法脚本接入 | **基本满足且已版本化**。文件即插件、JSON 元数据、`version` + content hash 进 run 快照、保存期强制 `exposure.watch`。双轨（旧任务包）仍并存 | L2+ → L3 |
+| 因子接入 | **目录化可筛选字段已落地**。`PREDICATE_FIELD_REGISTRY` 由 `screenable_fields.json` 派生；前端 `dataFactors.js` 由仓内生成器产出。读数与筛选仍是两套口径，标的仍可从 prompt 抽码 | L2+ → L3 |
+| API 数据接入 | **可见面 = 可运行面（2-A）+ Capability 适配**。`side_effect`/`exposure.canvas` 运行期派生，不改 `FIN_DATA_CATALOG.json`。前端接口清单仍是快照，参数缺失仍可正则推断 | L2 → L3 |
+| Harness 解析机制 | **绑定层与分支已落地，检查器仍文本**。可选 `{{materials.*}}`/`{{vars.*}}`、`output.schema`、隐藏 `branch`；未声明 template 的节点保持原文拼接 | L2 → L3 |
+| 图契约与版本演进 | **v2 迁移器已落地**。信封 `version` 仍为 1；`graph_schema_version=2` + `inputs` + `spec_version` 读取处升级、保存写回。版本族谱已写入文档地图 | L2 → L3 |
+| 执行内核与可观测 | **拓扑波次 + 节点级结果已落地，仍非通用 DAG**。v1 顺序 ≡ 四段；材料→gate 时材料波前移。`NodeResult` 含 capability stamp，落 manifest / trace（[ADR-0003](adr/0003-workflow-node-results-in-manifest.md)），DB 表仍推迟 | L2+ → L3 |
 
 **核心判断**：当前系统是一条**面向「盯数据 → 判条件 → 成稿 → 推送」这一种形态高度优化的固定管线**，节点是这条管线上的**配置槽位**而不是可组合的执行单元。它把这一形态做得很扎实（降级不阻断、成本可控、冷却/时段守卫齐全），但**不具备**「任意节点相连即可运作」的组合能力。要走向设想中的架构，需要补的不是更多节点类型，而是三样底座：**节点 SPI + 能力注册表 + 类型化数据流**，再在其上把 Harness 从「一段提示词」升级为「有显式绑定和结构化输出的成稿节点」。
 
 **推荐路线**：先做零行为变化的「契约固化」（Phase 0），再抽节点内核（Phase 1），再统一能力注册表（Phase 2），最后做类型化数据流与 Harness 绑定层（Phase 3）。每阶段都有可验证的验收标准与回退方式，详见 §7。
 
-**进度（2026-09-18）**：Phase 0 全部完成；Phase 1 的 1-A / 1-B / **1-C 全部**完成（图结构层 + 节点模块自动发现 + 阶段内核 + `NodeResult` 落 manifest，专用 DB 表按 [ADR-0003](adr/0003-workflow-node-results-in-manifest.md) 推迟）；Phase 2-A 完成。契约本体在 `services/myfund/contracts/workflow-node-contract.json`，改它先写 ADR。
+**进度（2026-09-18）**：Phase 0 / 1 / **2 / 3 全部完成**（能力注册表 + GraphSchema v2 / `branch` / HarnessBinding / 拓扑波次）。`node_results` 表按 [ADR-0003](adr/0003-workflow-node-results-in-manifest.md) 在 Phase 3 之后仍推迟。契约本体在 `services/myfund/contracts/workflow-node-contract.json`，改它先写 ADR。`/flash/*`、`/onepage` 仍不放行。
 
 ---
 
@@ -73,13 +73,13 @@ run_workflow_task(...)                                          workflow_runner.
               + 未跑到的节点补 skipped/unreached
 ```
 
-**相对评估基线的变化**：阶段顺序仍是固定四段（Phase 3 才换成通用拓扑执行器）；图在执行期仍不沿边流动。变化在于节点行为不再写在 runner 的 if-ladder 里，且每个节点每次 run 都有结构化结果。
+**相对评估基线的变化**：Phase 3 后执行顺序由拓扑波次决定；无材料→哨兵边的 v1 图塌缩后仍是四段（哨兵 → 材料 → 成稿 → 通知）。材料→gate / branch 时材料波插到依赖它的哨兵之前。`evaluate_sentinels` 仍是一次调用。图在执行期仍不沿边流动 payload。
 
 **仍成立的特征**：
 
-1. 阶段顺序、阶段内节点顺序（拓扑序）都由代码决定，图主要决定「哪些槽位有内容」。
-2. `parse_workflow` 仍把图投影成 5 元组给旧调用方；执行期消费的是 `WorkflowPlan`（每节点一份 spec），不再回头读原始节点。
-3. 材料统一为文本，成稿段唯一入口是 LLM；没有任何节点能消费另一个节点的**结构化**结果，除了 `gate` 对最近脚本的字段读取。`NodeResult.payload` 只用于可观测，不喂下游。
+1. 阶段内节点顺序（拓扑序）由代码决定；波次按契约 `category` 优先级拆分。
+2. `parse_workflow` 仍把图投影成 5 元组给旧调用方；执行期消费的是 `WorkflowPlan`（每节点一份 spec），不再回头读原始节点。读取处 `migrate_graph` 升级到 `graph_schema_version=2`，不改调用方 definition。
+3. 默认材料仍为文本投影；声明了 `prompt.data.template` 时按白名单变量绑定。`gate` 可读最近脚本，否则任意上游 Material。`NodeResult.payload` 主要用于可观测，gate 比较时会读它。
 4. 双轨并存：`automation_runner.py` 按 `task_type == "workflow"` 或存在图选择 `run_workflow_task`，否则走旧的 `run_task_with_scripts`。
 
 ### 3.2 控制面：节点知识的分布
@@ -102,9 +102,9 @@ run_workflow_task(...)                                          workflow_runner.
 
 | 能力 | 目录/注册表 | 节点 | 运行时入口 | 版本/指纹 |
 |---|---|---|---|---|
-| 脚本 | 文件系统扫描 + `<key>.json`/`metadata.json`（`workflow_sentinels.py:204-245`）；字段发现 `script_field_cache` | `data_script` / `watch` | 子进程 `run_script`（`scripts_runner.py`）| 无（无 hash、无 version） |
-| 因子 | `data/factors/factor_catalog.json` 131 条（`factor_catalog.py:16-18`）+ 代码内 `PREDICATE_FIELD_REGISTRY` 26 条（`screen_spec.py:119`） | `data_factor`（带 `condition` 时转全市场筛选） | `build_factor_insight` / `POST /api/v1/screen/execute` | `factor_key` 稳定，无 version；目录级 fingerprint 仅用于管理页 |
-| 数据接口 | `FIN_DATA_CATALOG.json`（schema_version 3，243 endpoints，`generate_fin_data_index.py` 生成）；前端 `dataInterfaces.js` 481 条快照（无生成脚本）；运行时 `fin_data_openapi.py` 取参数 | `data_api` | `app.workflow.fin_client` + `fin_policy` | 后端目录有 `inventory_hash`；前端无 |
+| 脚本 | 文件系统扫描 + `<key>.json`/`metadata.json`（`workflow_sentinels.py`）；字段发现 `script_field_cache`；Capability `script:<key>` | `data_script` / `watch` | 子进程 `run_script` | `version`（缺省 1.0.0）+ content hash；stamp 进 NodeResult |
+| 因子 | `data/factors/factor_catalog.json` ∪ `screenable_fields.json`；`PREDICATE_FIELD_REGISTRY` 由后者派生 | `data_factor`（带 `condition` 时转全市场筛选） | `build_factor_insight` / `POST /api/v1/screen/execute` | `factor_key` + 缺省 version 1.0.0；目录级 fingerprint 仍用于管理页 |
+| 数据接口 | OpenAPI 基线 × `fin_policy`；`FIN_DATA_CATALOG.json` 不改结构 | `data_api` | `app.workflow.fin_client` + `fin_policy` | `side_effect`/`exposure.canvas` 运行期派生；version = `1.0.0+inventory_hash` |
 
 三类能力**形态相似**（key、参数 schema、输出字段、来源、权限、时效）但被三套代码、三种目录、三种节点分别处理——这是 `strategy-platform-architecture.md` §4.3 已经预见的「能力注册表」尚未落地的直接体现。
 
@@ -255,12 +255,12 @@ run_workflow_task(...)                                          workflow_runner.
 | 维度 | 现状 | 目标 | 关键跃迁动作 |
 |---|---|---|---|
 | 节点 | L2 | L3 | 前端 schema 驱动检查器；试验节点验证「契约 + 一模块」；端口级数据流 |
-| 脚本 | L2+ | L3 | 元数据 JSON Schema 化 + 内容 hash 入 run 快照 + 服务端强制 `watchVisible/internal` |
-| 因子 | L2 | L3 | 谓词注册表并入目录 + `version` + 生成器 |
-| 数据接口 | L2- | L3 | 单一目录 + 生成器 + 前端运行时拉取 + 条目带 allowlist 状态 |
-| Harness | L1 | L3 | 绑定层 + 结构化输出 + 分支节点 + 策略可选 |
-| 契约版本 | L1 | L3 | GraphSchema v2 + 迁移器 + 版本族谱表 |
-| 执行内核 | L2 | L3 | 通用拓扑执行器 + 节点级结果表（ADR-0003 推迟）+ 重放 |
+| 脚本 | L2+（version + stamp + 保存期 watch 强制已落地） | L3 | 元数据 JSON Schema 化；旧轨进入维护态 |
+| 因子 | L2+（谓词目录 + 生成器已落地） | L3 | 读数/筛选口径合一；图级 `inputs.symbol` 取代 prompt 抽码 |
+| 数据接口 | L2（Capability 适配 + 可见面=可运行面） | L3 | 单一目录生成器；前端运行时拉取 |
+| Harness | L2（绑定 / schema / branch 已落地） | L3 | 检查器可编辑 template；策略可选 |
+| 契约版本 | L2（v2 迁移器已落地，信封 version 仍为 1） | L3 | 信封与图版本收敛；NodeSpec.schema_version 随类型走 |
+| 执行内核 | L2+（拓扑波次；ADR-0003 表仍推迟） | L3 | 节点级 retry/并行策略；`node_results` 表 |
 
 ---
 
@@ -297,7 +297,7 @@ run_workflow_task(...)                                          workflow_runner.
 
 ### 6.2 扩展点契约草案
 
-以下为契约**形状**。NodeSpec 的身份/端口/连线部分已作为 `contracts/workflow-node-contract.json` 落地（Phase 0/1-A）；`validate/plan/execute` 钩子、Capability、Material、HarnessBinding、GraphSchema v2 仍是草案。
+以下为契约**形状**。NodeSpec 的身份/端口/连线部分已作为 `contracts/workflow-node-contract.json` 落地（Phase 0/1-A）；`validate/plan/compile/collect` 钩子（Phase 1-C）、Capability（Phase 2，[ADR-0004](adr/0004-workflow-capability-registry.md)）、HarnessBinding / GraphSchema v2 / `branch`（Phase 3，[ADR-0005](adr/0005-workflow-graph-v2-branch-binding.md)）已落地。仍待：前端 schema 驱动检查器、沿边 payload、`node_results` 表。
 
 **(a) NodeSpec —— 节点 SPI**
 
@@ -409,30 +409,36 @@ run_workflow_task(...)                                          workflow_runner.
 - **回退**：节点/内核为等价抽取，直接 revert；manifest 多出的 `node_results` 键无消费者时被忽略。未做 `MYFUND_WORKFLOW_KERNEL=legacy` 开关（抽取后旧路径已不存在，开关会变成第二份实现）。
 - **不做**：不改数据流形态（材料仍为文本投影），不改前端检查器结构，不建 `node_results` 表。
 
-### Phase 2 能力注册表 — **2-A 已完成（数据接口面），其余待做**
+### Phase 2 能力注册表 — **已完成**（2-A + registry；[ADR-0004](adr/0004-workflow-capability-registry.md)）
 
 - **目标**：脚本/因子/数据接口统一为 `Capability`；前端目录改为运行时拉取或由同一生成器产出；run 快照记录能力版本与 hash。
 - **改动面**：
   - ✅ **2-A 数据接口：可见面 = 可运行面**（[ADR-0002](adr/0002-workflow-data-api-visible-face-equals-runnable-face.md)）。请求策略参数（前缀 / 拒绝段 / POST 白名单 / 段与模板正则 / 可推断参数名）进入契约 `data_api` 节；后端 `app/workflow/fin_policy.py` 与前端 `src/lib/finRequestPolicy.js` 由同一 JSON 派生同构判定（违规码对齐）；`WORKFLOW_DATA_INTERFACES` = 清单中可运行子集，检查器选择列表只展示它。**路径模板绑定**：`{code}` 等整段模板由节点 `params` 同名值替换（绑定名不再进查询串），缺 `ts_code/symbol/code/stock_code` 从任务目标抽码、缺日期取当日，绑定后的具体路径再过一遍策略。结果：清单 481 → 画布可选 454（下架 27 = 写操作 POST 19 + `/flash/*`、`/onepage` 8，用户决策不放行），18 条模板路由中 16 条可运行（另 2 条本身就是写操作 POST / `/flash/` 路由）；就绪灯新增 `apiNotRunnable`（历史图指向下架接口）与 `missingPathParam`（槽位缺且不可推断）。Phase 0-C 的「已知不可调用账本」删除，改为 `tests/test_workflow_catalog_drift.py` 对 fin-data 全部路由 × {GET, POST} + 对抗样本做两端逐条同判。
-  - ☐ `app/capabilities/{registry,script_provider,factor_provider,data_api_provider}.py`；`GET /api/automations/workflow/capability-catalog?kind=`；脚本 `metadata.json` 加 `version`；因子目录并入 `screenable/windows/ops/units`（`PREDICATE_FIELD_REGISTRY` 变为从目录生成或校验一致）；`FIN_DATA_CATALOG.json` 条目带 `side_effect`；服务端保存期强制 `exposure.watch`。
+  - ✅ `app/workflow/capabilities/{registry,script_provider,factor_provider,data_api_provider}.py`；`GET /api/automations/workflow/capability-catalog?kind=` 与 `GET /api/automations/workflow/node-catalog`；脚本元数据加 `version`（缺省 1.0.0）；`PREDICATE_FIELD_REGISTRY` 由 `data/factors/screenable_fields.json` 派生；前端 `scripts/generate-data-factors.mjs`（CI `--check`）；`side_effect` 由方法与策略运行期派生（**不回写** `FIN_DATA_CATALOG.json`）；保存期强制 `exposure.watch`。
 - **验收**：
-  1. 前端不再内置任何能力目录快照（或快照由生成器产出且 CI diff 为空）。
-  2. `manifest.json` 含每节点 `capability@version#hash`；同一 revision 在能力升级后重放能解释差异。
+  1. ✅ 因子快照由仓内生成器产出且 CI `--check`；接口清单仍是 OpenAPI 基线快照（有意保留，避免本阶段重写 fin-data 目录）。
+  2. ✅ `NodeResult.capability` 为 `key@version#hash`；解析失败不阻断 run。
   3. ✅ 「前端能选、后端拒绝」的端点数为 0——不是靠「目录带状态置灰」，而是可选集合直接由策略派生，并由逐路由同判测试守护。
-  4. 新增一个可筛选因子只改目录 JSON（谓词注册从目录派生）。
+  4. ✅ 新增一个可筛选因子只改 `screenable_fields.json`（谓词注册从目录派生）。
 - **回退**：Provider 层只读适配现有文件，删掉即回到 Phase 1；2-A 的 `fin_policy.py` 是纯函数层，runner 以旧名再导出，revert 即回到账本状态。
-- **不做**：不引入插件签名/审批（L4）；不为 `/api/v1/` 之外的路由开前缀例外。
+- **不做**：不引入插件签名/审批（L4）；不为 `/api/v1/` 之外的路由开前缀例外；不放行 `/flash/*`、`/onepage`。
 
-### Phase 3 类型化数据流 + Harness 绑定
+### Phase 3 类型化数据流 + Harness 绑定 — **已完成**（[ADR-0005](adr/0005-workflow-graph-v2-branch-binding.md)；`node_results` 表仍按 ADR-0003 推迟）
 
 - **目标**：材料成为结构化 `Material`，`gate` 可读任意上游，Harness 有显式绑定与结构化输出，新增 `branch` 节点承载路由。
-- **改动面**：`kernel.py` 通用拓扑执行（独立材料节点并行、节点级策略）；`HarnessBinding` 模板引擎（白名单变量语法，保存期解析）；`output.schema` 可选 JSON Schema 校验；`branch` 节点（按 Material 字段/哨兵结果选择下游 Harness）；GraphSchema v2 + 迁移器 + v1 黄金样本。
+- **改动面**：
+  - ✅ 拓扑波次：就绪集按 category 优先级拆波；v1 图顺序 ≡ sentinel → factor → data_api → render → notify；材料→gate 时材料波前移。`evaluate_sentinels` 仍一次调用。
+  - ✅ `HarnessBinding`：可选 `prompt.data.template`，白名单 `{{materials.<id>.rendered}}` / `{{materials.<id>.payload.<path>}}` / `{{vars.<name>}}`，保存期解析失败 422。未声明 template 保持原文拼接。`materials_policy` 未设置时不套默认预算。
+  - ✅ 可选 `output.schema`（JSON Schema 子集）；有 schema 时允许纯 JSON 产物。
+  - ✅ `branch` 节点（`palette=false`，不进 `sentinel.types`），按 `cases[].when.trigger` / 唯一 `default` 选择下游 prompt。允许对 prompt 扇出。UI 单例仍禁止从面板再拖一个 prompt。
+  - ✅ GraphSchema v2：信封 `version` 仍为 1；`graph_schema_version=2` + `inputs` + `spec_version`；读取处深拷贝升级，保存写回。
+  - ✅ `gate`：先 `nearest_script`（「不唯一」文案不变），否则任意上游 Material；两者都没有时仍报「gate 需要上游 data_script」。
 - **验收**：
-  1. 任务 122 类「一张图两种触发」可用 `branch` 表达，两条路径分别有独立 Harness，prose 中不再需要写分派规则；两触发路径各有确定性测试。
-  2. 模板变量缺失在保存期 422；材料超预算时按策略裁剪并在 trace 记录。
-  3. 通用执行器对旧 v1 图（迁移后）输出与 Phase 1 黄金样本等价。
-- **回退**：v2 读取失败时以 v1 兼容路径运行并告警；`branch` 未使用的图不受影响。
-- **不做**：不做循环/迭代节点；不做用户自定义代码节点（安全边界见 2026-09-16 代码审查 P1-6/P2-16）。
+  1. ✅ 任务 122 类「一张图两种触发」可用 `branch` 表达（`docs/examples/branch-workflow.json`）；`select_prompt_id` 按 trigger 测通。
+  2. ✅ 模板变量缺失在保存期 422；材料超预算时按策略裁剪并在 trace 记录（仅当声明了 `materials_policy`）。
+  3. ✅ 通用执行器对旧 v1 图输出与 Phase 1 黄金样本等价（`tests/test_workflow_parse_golden.py`）；信封不被 migrate 就地改写。
+- **回退**：revert 本分支。已保存的 v2 图在旧代码里多出被忽略的旁路字段；`branch` 会被旧代码判为不支持节点。
+- **不做**：不做循环/迭代节点；不做用户自定义代码节点（安全边界见 2026-09-16 代码审查 P1-6/P2-16）；不建 `node_results` 表；不引入第二套 legacy kernel 开关。
 
 ### Phase 4 生态化（方向，不在本轮承诺）
 
@@ -450,7 +456,8 @@ run_workflow_task(...)                                          workflow_runner.
 |---|---|
 | `tests/test_workflow_contract_parity.py` | 后端模块常量 == JSON；前端生成副本 `workflowContract.js` == JSON；前端模块必须 import 副本而非字面量；`automationCreatePayload.js` 不得再有第二份类型表；脚本元数据：`role` 合法、`state` 必有双语 `options`、`object/array` 必为 `meta`、`watchVisible` 必有 `paramsSchema`/`outputs`、`internal` 不得 `watchVisible` |
 | `tests/test_workflow_node_registry.py` | 契约结构自检（未知上游/端口、哨兵类别、默认值越界等 9 类缺陷必报错）；`edge_allowed` 与被替换的内联矩阵 8×8 逐对等价；9 组「端口兼容但契约拒绝」配对钉死；`parse_workflow` 对全部 15 组合法配对的样例图放行、对 9 组拒绝 |
-| `tests/test_workflow_catalog_drift.py` | `dataFactors.js` == `factor_catalog ∪ PREDICATE_FIELD_REGISTRY`（含可筛选字段 ops/windows/units 逐项）；`dataInterfaces.js` ⊆ fin-data 路由基线；前端 `finRequestPolicy.js` 与后端 `fin_policy` 对全部路由 × {GET, POST} + 对抗样本逐条同判；画布可选集合 == 后端可运行子集，隐藏项只能是 `prefix/post/deny`；策略可运行的路由全部可选；可选模板路由的槽位都在参数表里声明为 `in=path` |
+| `tests/test_workflow_phase23.py` | 能力 stamp / 谓词目录派生 / watch 保存期强制；v2 迁移不改入参；HarnessBinding 保存期 422；branch 扇出；v1 波次 ≡ 四段；gate 任意上游材料 |
+| `tests/test_workflow_catalog_drift.py` | `dataFactors.js` == `factor_catalog ∪ PREDICATE_FIELD_REGISTRY`（含可筛选字段 ops/windows/units 逐项）且与 `generate-data-factors.mjs --check` 一致；`dataInterfaces.js` ⊆ fin-data 路由基线；前端 `finRequestPolicy.js` 与后端 `fin_policy` 对全部路由 × {GET, POST} + 对抗样本逐条同判；画布可选集合 == 后端可运行子集，隐藏项只能是 `prefix/post/deny`；策略可运行的路由全部可选；可选模板路由的槽位都在参数表里声明为 `in=path` |
 | `tests/test_workflow_parse_golden.py` + `tests/fixtures/workflow/golden/` | `parse_workflow` 对 49 份样本（合法 5 元组 / 非法异常类型与文案）逐字节等价；图结构层任何重构都必须过这一关 |
 | `tests/test_workflow_graph_layer.py` | 图层自身：拓扑序与两份历史 Kahn 实现在随机 DAG 上逐位一致；两步解析的报错次序；邻接不可变 |
 | `tests/test_workflow_nodes_registry.py` | 契约每种类型都有 `nodes/<type>.py` 且 `HANDLER.type` 匹配；缺模块 / 类型不匹配导入期失败；`material_types()` 顺序；`compile_workflow` 投影 == `parse_workflow` |
@@ -509,7 +516,7 @@ run_workflow_task(...)                                          workflow_runner.
 | `myfund-architecture.md` §3.4 | 只画了旧轨（scripts_runner → orchestrator），未提工作流轨道 | 本 PR 加一段指向 |
 | 缺失 | 没有「如何新增节点/脚本/因子/数据接口」的一站式指南 | 本 PR 新增 `workflow-extension-guide.md` |
 | 缺失 | 没有 ADR 机制、没有文档地图 | 本 PR 新增 `adr/` 与 `workflow-docs-index.md` |
-| 缺失 | 前端 `dataInterfaces.js`/`dataFactors.js` 生成脚本不在仓内 | 以 `tests/test_workflow_catalog_drift.py` 兜底（Phase 0-C）；收生成器进仓列入 Phase 2 |
+| 缺失 | 前端 `dataInterfaces.js` 生成脚本不在仓内 | 以 `tests/test_workflow_catalog_drift.py` 兜底；`dataFactors.js` 生成器已收进仓（Phase 2） |
 
 ## 附录 B. 术语表（摘录，完整见文档地图）
 
