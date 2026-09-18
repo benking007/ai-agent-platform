@@ -535,7 +535,7 @@
       "label": "五维筛选交集清单及标签生命周期",
       "labelEn": "Filtered intersection picks with labels and event lifecycles",
       "type": "object",
-      "role": "state"
+      "role": "meta"
     },
     {
       "path": "insufficient_pct",

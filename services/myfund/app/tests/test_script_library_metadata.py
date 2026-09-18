@@ -42,12 +42,17 @@ PUBLIC = {"fetch_industry", "fetch_multi"}
 AVAILABLE = PUBLIC | {
     "tech_snapshot",
     "market_quote",
+    "trend_scan",
+    "redk_guard",
+    "stock_meta",
     "fetch_quote",
     "fetch_kline",
     "fetch_moneyflow",
     "fetch_news",
 }
-WATCH_VISIBLE = {"market_quote", "tech_snapshot"}
+WATCH_VISIBLE = {"market_quote", "tech_snapshot", "trend_scan", "redk_guard"}
+# 4–8 字的中文短标题；允许产品术语中的字母/数字（如「红K」）。
+TITLE_RE = r"^[\u4e00-\u9fff][\u4e00-\u9fffA-Za-z0-9]{3,7}$"
 
 
 class ScriptLibraryMetadataTests(unittest.TestCase):
@@ -62,21 +67,21 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
         cls.client = TestClient(app)
         cls.addClassCleanup(cls.client.close)
 
-    def test_all_twenty_scripts_have_bilingual_names_and_descriptions(self):
+    def test_all_scripts_have_bilingual_names_and_descriptions(self):
         paths = {
             path.stem: path
             for path in TEMPLATES.glob("*.json")
             if not path.name.endswith(".task.json")
         }
         self.assertEqual(set(paths), INTERNAL | AVAILABLE)
-        self.assertEqual(len(paths), 20)
+        self.assertEqual(len(paths), 23)
         for key, path in paths.items():
             with self.subTest(script=key):
                 metadata = json.loads(path.read_text())
                 for field in ("title", "titleEn", "description", "descriptionEn"):
                     self.assertIsInstance(metadata[field], str)
                     self.assertTrue(metadata[field].strip())
-                self.assertRegex(metadata["title"], r"^[\u4e00-\u9fff]{4,8}$")
+                self.assertRegex(metadata["title"], TITLE_RE)
                 for field in ("titleEn", "descriptionEn"):
                     self.assertRegex(metadata[field], r"^[A-Z]")
                     self.assertNotRegex(metadata[field], r"[\u4e00-\u9fff]")
@@ -94,7 +99,7 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                     self.assertTrue(field["labelEn"].strip(), field["path"])
                     self.assertNotRegex(field["labelEn"], r"[\u4e00-\u9fff]")
                 total += len(metadata["outputs"])
-        self.assertEqual(total, 119)
+        self.assertEqual(total, 161)
 
     def test_all_fourteen_scripts_have_explicit_eligibility(self):
         self.assertEqual(set(RECORDS), INTERNAL | PUBLIC)
