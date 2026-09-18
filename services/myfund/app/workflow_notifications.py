@@ -60,6 +60,16 @@ def sentence_summary(content: str) -> str:
     return "".join(sentences)
 
 
+def prompt_notification_body(content: str) -> str:
+    """Use the prompt's LLM answer directly, with the existing plain-text size cap."""
+    text = _plain_text(content)
+    if not text:
+        raise ValueError("提示词未产出有效正文，已跳过通知")
+    if len(text) <= SUMMARY_LIMIT:
+        return text
+    return sentence_summary(text[:SUMMARY_LIMIT]) or text[: SUMMARY_LIMIT - 1] + "…"
+
+
 def summarize_notification(content: str) -> str:
     from .automation_runner import resolve_automation_backend
 

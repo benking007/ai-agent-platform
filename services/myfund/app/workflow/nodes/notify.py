@@ -55,7 +55,10 @@ def send_outcomes(
     """逐节点投递；每个节点的 warning 片段收进 ``notes``，由 ``join_notes`` 拼回旧文案。"""
     from ...notify import send_notification
     from ...share_routes import ensure_artifact_share
-    from ...workflow_notifications import summarize_notification
+    from ...workflow_notifications import (
+        prompt_notification_body,
+        summarize_notification,
+    )
 
     outcomes: list[NotifyOutcome] = []
     if not notify_nodes:
@@ -75,19 +78,21 @@ def send_outcomes(
             continue
         try:
             input_types = set(spec.get("input_types") or ["output"])
-            use_output = "output" in input_types
-            if use_output and "prompt" in input_types:
+            use_prompt = "prompt" in input_types
+            use_output = "output" in input_types and not use_prompt
+            if "output" in input_types and use_prompt:
                 logger.warning(
-                    "workflow notify dual inputs: output takes priority run_id=%s node_id=%s",
+                    "workflow notify dual inputs: prompt takes priority run_id=%s node_id=%s",
                     run_id,
                     spec.get("id"),
                 )
             outcome.source = "output" if use_output else "prompt"
-            source_content = content if use_output else (analysis_content or content)
-            if source_content not in summaries:
-                summaries[source_content] = summarize_notification(source_content)
-            summary = summaries[source_content]
-            body = summary
+            if use_prompt:
+                body = prompt_notification_body(analysis_content or "")
+            else:
+                if content not in summaries:
+                    summaries[content] = summarize_notification(content)
+                body = summaries[content]
             if use_output:
                 try:
                     if not output_path or run_id is None:

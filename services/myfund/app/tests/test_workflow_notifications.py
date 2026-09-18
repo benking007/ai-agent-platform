@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from app.workflow_notifications import (
     FALLBACK_SUMMARY,
+    prompt_notification_body,
     sentence_summary,
     summarize_notification,
 )
@@ -98,3 +99,57 @@ class WorkflowSummaryTests(unittest.TestCase):
     def test_ellipsis_is_not_a_complete_sentence(self):
         self.assertEqual(sentence_summary("市场上涨。后续风险还有..."), "市场上涨。")
         self.assertEqual(sentence_summary("后续风险还有……"), "")
+
+
+class PromptNotificationTests(unittest.TestCase):
+    def test_short_llm_answer_is_used_verbatim_after_plain_text_formatting(self):
+        self.assertEqual(
+            prompt_notification_body("**现价**1300元，条件满足。"),
+            "现价1300元，条件满足。",
+        )
+        self.assertEqual(prompt_notification_body("未核实"), "未核实")
+
+    def test_long_answer_retains_complete_sentences_or_uses_ellipsis(self):
+        sentence = "当前读数为1300元。"
+        self.assertEqual(prompt_notification_body(sentence * 50), sentence * 4)
+        self.assertEqual(prompt_notification_body("长" * 300), "长" * 199 + "…")
+        self.assertEqual(prompt_notification_body("长" * 200), "长" * 200)
+
+    def test_missing_prompt_output_never_sends_raw_content(self):
+        from app.workflow.nodes.notify import send_outcomes
+
+        with patch("app.notify.send_notification") as send:
+            outcomes = send_outcomes(
+                [{"id": "n", "channel": "feishu", "input_types": ["prompt"]}],
+                user_id=7,
+                task={"id": 42},
+                content="原始材料，不能当作成稿发送。",
+                run_id=9,
+                analysis_content=None,
+            )
+        send.assert_not_called()
+        self.assertEqual(outcomes[0].status, "failed")
+        self.assertIn("提示词未产出有效正文", outcomes[0].reason)
+
+    def test_direct_watch_notification_keeps_summary_path(self):
+        from app.workflow.nodes.notify import send_outcomes
+
+        with (
+            patch("app.notify.send_notification", return_value={"ok": True}) as send,
+            patch(
+                "app.workflow_notifications.summarize_notification",
+                return_value="原有摘要。",
+            ) as summary,
+        ):
+            outcomes = send_outcomes(
+                [{"id": "n", "channel": "email", "input_types": ["watch"]}],
+                user_id=7,
+                task={"id": 42, "name": "价格提醒"},
+                content="直连哨兵材料。",
+                run_id=9,
+            )
+        summary.assert_called_once_with("直连哨兵材料。")
+        self.assertEqual(outcomes[0].status, "ok")
+        payload = send.call_args.args[2]
+        self.assertEqual(payload["title"], "价格提醒")
+        self.assertEqual(payload["body"], "原有摘要。")

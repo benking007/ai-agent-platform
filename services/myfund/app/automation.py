@@ -52,6 +52,7 @@ from pydantic import (
 )
 
 from .auth import get_current_user
+from .automation_prompt_draft import PromptDraftBody, generate_prompt_draft
 from .db import get_conn
 from .execution_profile import (
     EXECUTION_PROFILE_FIELD,
@@ -2073,6 +2074,12 @@ def fix_task_script_api(  # pylint: disable=import-outside-toplevel,too-many-ret
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.exception("fix-script failed task_id=%s", task_id)
         raise HTTPException(status_code=500, detail=str(exc)[:300]) from exc
+
+
+@router.post("/prompt-draft")
+async def prompt_draft(body: PromptDraftBody, user: dict = Depends(get_current_user)):
+    """Generate an editable instruction without saving or executing a workflow."""
+    return await generate_prompt_draft(body, int(user["id"]))
 
 
 @router.post("/generate")

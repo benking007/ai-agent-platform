@@ -10,6 +10,7 @@ import * as workflow from './workflowGraph.js';
 import * as workflowReadiness from './workflowReadiness.js';
 import * as workflowCanvasHost from './workflowCanvasHost.js';
 import * as workflowScheduler from './workflowScheduler.js';
+import * as workflowPromptDraft from './workflowPromptDraft.js';
 import * as keywordSearch from './keywordSearch.js';
 import * as interfaceParams from './interfaceParams.js';
 import * as securityParams from './securityParams.js';
@@ -26,7 +27,11 @@ function component(name, language = 'zh', moduleOverrides = {}) {
   const hooks = {
     ...React,
     useMemo: (fn) => fn(),
-    useRef: (current) => ({ current }),
+    useRef: (current) => {
+      const index = cursor++;
+      if (!(index in states)) states[index] = { current };
+      return states[index];
+    },
     useId: () => 'test-field',
     useEffect: (fn) => { fn(); },
     useState: (initial) => {
@@ -42,6 +47,7 @@ function component(name, language = 'zh', moduleOverrides = {}) {
     '../lib/workflowReadiness.js': workflowReadiness,
     '../lib/workflowCanvasHost.js': workflowCanvasHost,
     '../lib/workflowScheduler.js': workflowScheduler,
+    '../lib/workflowPromptDraft.js': workflowPromptDraft,
     '../lib/keywordSearch.js': keywordSearch,
     '../lib/interfaceParams.js': interfaceParams,
     '../lib/securityParams.js': securityParams,
@@ -1533,4 +1539,131 @@ test('product delegates to the existing security search and saves only symbol', 
   assert.equal(picker.props.placeholder, t('flow.product.placeholder'));
   picker.props.onChange('00700.HK');
   assert.deepEqual(JSON.parse(JSON.stringify(node.data)), { symbol: '00700.HK' });
+});
+
+function promptDraftFixture(text = '') {
+  const types = ['product', 'indicator', 'trigger', 'prompt'];
+  const nodes = types.map((type) => ({ id: type, type, data: {} }));
+  nodes[0].data = { symbol: '600519.SH' };
+  nodes[1].data = { field: 'last', op: 'between', value: 1200, value2: 1400 };
+  nodes[2].data = { intervalSec: 60, dailyLimit: 3, offHours: false };
+  nodes[3].data = { text };
+  return { nodes, edges: nodes.slice(1).map((node, i) => ({ source: nodes[i].id, target: node.id })) };
+}
+const draftButton = (tree) => find(tree, (element) => element.type === 'button' && Object.hasOwn(element.props, 'aria-busy'));
+
+test('prompt AI button traverses upstream context, shows loading, suppresses double click and fills textarea', async () => {
+  const graph = promptDraftFixture();
+  let resolve;
+  const calls = [];
+  const render = component('WorkflowNodeInspector', 'zh', {
+    '../lib/workflowPromptDraft.js': { ...workflowPromptDraft, requestPromptDraft: (payload) => {
+      calls.push(payload);
+      return new Promise((done) => { resolve = done; });
+    } },
+  });
+  const props = { node: graph.nodes[3], graph, scripts: [], onChange: (node) => { props.node = node; } };
+  const button = draftButton(render(props));
+  assert.equal(button.props.disabled, false);
+  const pending = button.props.onClick();
+  await button.props.onClick();
+  assert.equal(calls.length, 1);
+  const loading = draftButton(render(props));
+  assert.equal(loading.props.disabled, true);
+  assert.equal(loading.props['aria-busy'], true);
+  assert.equal(loading.props.children, translate('flow.prompt.generating'));
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), {
+    node_id: 'prompt', locale: 'zh',
+    context: { product: graph.nodes[0].data, indicator: graph.nodes[1].data, trigger: graph.nodes[2].data },
+  });
+  resolve({ draft: '汇报茅台的当前读数，未取得则标注未核实。' });
+  await pending;
+  const tree = render(props);
+  assert.equal(byType(tree, 'textarea').props.value, '汇报茅台的当前读数，未取得则标注未核实。');
+  assert.equal(draftButton(tree).props.disabled, false);
+});
+
+test('prompt AI overwrite can be cancelled or confirmed and replaces a hidden template', async () => {
+  const graph = promptDraftFixture('原有正文');
+  graph.nodes[3].data.template = '旧模板';
+  let accepted = false;
+  let requests = 0;
+  const confirmations = [];
+  const render = component('WorkflowNodeInspector', 'en', {
+    '../lib/workflowPromptDraft.js': { ...workflowPromptDraft,
+      confirmPromptOverwrite: (message) => { confirmations.push(message); return accepted; },
+      requestPromptDraft: async (payload) => { requests += 1; assert.equal(payload.locale, 'en'); return { draft: 'Report verified readings only.' }; },
+    },
+  });
+  const props = { node: graph.nodes[3], graph, scripts: [], onChange: (node) => { props.node = node; } };
+  await draftButton(render(props)).props.onClick();
+  assert.equal(requests, 0);
+  assert.equal(props.node.data.text, '原有正文');
+  accepted = true;
+  await draftButton(render(props)).props.onClick();
+  assert.equal(requests, 1);
+  assert.equal(props.node.data.text, 'Report verified readings only.');
+  assert.equal(props.node.data.template, undefined);
+  assert.deepEqual(confirmations, Array(2).fill(translate('flow.prompt.overwriteConfirm', {}, 'en')));
+});
+
+test('prompt AI errors and empty responses preserve text and allow retry', async () => {
+  for (const fail of [async () => { throw new Error('backend secret'); }, async () => ({ draft: '' })]) {
+    const graph = promptDraftFixture('已有正文');
+    const render = component('WorkflowNodeInspector', 'zh', {
+      '../lib/workflowPromptDraft.js': { ...workflowPromptDraft, confirmPromptOverwrite: () => true, requestPromptDraft: fail },
+    });
+    const props = { node: graph.nodes[3], graph, scripts: [], onChange: () => assert.fail('must retain existing text') };
+    await draftButton(render(props)).props.onClick();
+    const tree = render(props);
+    assert.equal(find(tree, (element) => element.props.role === 'alert').props.children, translate('flow.prompt.genFailed'));
+    assert.equal(draftButton(tree).props.disabled, false);
+    assert.equal(byType(tree, 'textarea').props.value, '已有正文');
+  }
+});
+
+test('prompt AI button is disabled with a hint when upstream settings are absent or invalid', async () => {
+  for (const change of [(graph) => { graph.edges = []; }, (graph) => { graph.nodes[1].data.value2 = 0; }]) {
+    const graph = promptDraftFixture();
+    change(graph);
+    const render = component('WorkflowNodeInspector', 'zh', {
+      '../lib/workflowPromptDraft.js': { ...workflowPromptDraft, requestPromptDraft: () => assert.fail('no request') },
+    });
+    const tree = render({ node: graph.nodes[3], graph, scripts: [] });
+    assert.equal(draftButton(tree).props.disabled, true);
+    assert.ok(elements(tree).some((element) => element.props.children === translate('flow.prompt.noUpstream')));
+    await draftButton(tree).props.onClick();
+  }
+});
+
+test('prompt AI ignores late responses after text or upstream settings change', async () => {
+  for (const change of [(props) => { props.node = { ...props.node, data: { text: '用户刚输入' } }; },
+    (props) => { props.graph.nodes[0].data = { symbol: '000001.SZ' }; }]) {
+    const graph = promptDraftFixture();
+    let resolve;
+    const render = component('WorkflowNodeInspector', 'zh', {
+      '../lib/workflowPromptDraft.js': { ...workflowPromptDraft, requestPromptDraft: () => new Promise((done) => { resolve = done; }) },
+    });
+    const props = { node: graph.nodes[3], graph, scripts: [], onChange: () => assert.fail('late response must not overwrite') };
+    const pending = draftButton(render(props)).props.onClick();
+    change(props);
+    render(props);
+    resolve({ draft: '过期草稿' });
+    await pending;
+    const tree = render(props);
+    assert.equal(find(tree, (element) => element.props.role === 'alert').props.children, translate('flow.prompt.contextChanged'));
+    assert.equal(draftButton(tree).props.disabled, false);
+  }
+});
+
+test('prompt context ignores disconnected and downstream nodes, rejects ambiguous upstreams and terminates on cycles', () => {
+  const graph = promptDraftFixture();
+  graph.nodes.push({ id: 'other', type: 'product', data: { symbol: '000001.SZ' } });
+  assert.equal(workflowPromptDraft.promptDraftContext(graph, 'prompt').product.symbol, '600519.SH');
+  graph.edges.push({ source: 'prompt', target: 'other' });
+  assert.equal(workflowPromptDraft.promptDraftContext(graph, 'prompt').product.symbol, '600519.SH');
+  graph.edges.push({ source: 'other', target: 'prompt' });
+  assert.equal(workflowPromptDraft.promptDraftContext(graph, 'prompt'), null);
+  graph.edges = graph.edges.filter((edge) => edge.source !== 'prompt');
+  assert.equal(workflowPromptDraft.promptDraftContext(graph, 'prompt'), null);
 });

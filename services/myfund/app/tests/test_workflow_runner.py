@@ -2195,7 +2195,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.notify.assert_not_called()
         self.assertIsNone(result["warning"])
 
-    def test_direct_notify_saved_graph_and_writer_summary(self):
+    def test_direct_notify_saved_graph_uses_prompt_llm_output(self):
         value = notify_graph()
         value["edges"][-1]["source"] = "p"
         task = self.create(params={"workflow": value})
@@ -2209,11 +2209,8 @@ class WorkflowIntegrationTests(unittest.TestCase):
         send = self.patch("app.notify.send_notification", return_value={"ok": True})
         result = run_automation_task(task["id"], "manual")
         self.assertEqual(result["status"], "completed", result)
-        self.assertEqual(
-            self.summary_llm.call_args.args[1][1]["content"],
-            "# 分析\n分析阶段独有结论。",
-        )
-        self.assertEqual(send.call_args.args[2]["body"], "市场温和上涨。仍需关注波动。")
+        self.summary_llm.assert_not_called()
+        self.assertEqual(send.call_args.args[2]["body"], "分析阶段独有结论。")
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) AS n FROM artifact_share WHERE run_id=?",
@@ -2221,7 +2218,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["n"], 0)
 
-    def test_dual_notify_prefers_final_output_and_logs(self):
+    def test_dual_notify_prefers_prompt_llm_output_and_logs(self):
         value = notify_graph()
         value["edges"].append({"id": "pn", "source": "p", "target": "n"})
         self.agent.side_effect = [
@@ -2234,16 +2231,28 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 self.create(params={"workflow": value})["id"], "manual"
             )
         self.assertEqual(result["status"], "completed", result)
-        self.assertIn("output takes priority", " ".join(logs.output))
-        self.assertEqual(
-            self.summary_llm.call_args.args[1][1]["content"],
-            "# 成稿\n编辑之后成稿结论。",
-        )
-        self.assertIn(
-            "完整产物：https://myfund.work/share/artifact/",
-            send.call_args.args[2]["body"],
-        )
+        self.assertIn("prompt takes priority", " ".join(logs.output))
+        self.summary_llm.assert_not_called()
+        self.assertEqual(send.call_args.args[2]["body"], "分析阶段独有结论。")
         send.assert_called_once()
+
+    def test_prompt_notify_truncates_mock_llm_output_at_whole_sentence(self):
+        value = notify_graph()
+        value["edges"][-1]["source"] = "p"
+        sentence = "当前读数为1300元，介于1200元和1400元之间，条件满足。"
+        self.agent.side_effect = [
+            AgentResult(answer="# 汇报\n" + sentence * 20, finish_reason="stop"),
+            AgentResult(answer="# 成稿\n不应发送的产物内容。", finish_reason="stop"),
+        ]
+        send = self.patch("app.notify.send_notification", return_value={"ok": True})
+        result = run_automation_task(
+            self.create(params={"workflow": value})["id"], "manual"
+        )
+        self.assertEqual(result["status"], "completed", result)
+        body = send.call_args.args[2]["body"]
+        self.assertEqual(body, sentence * min(4, 200 // len(sentence)))
+        self.assertLessEqual(len(body), 200)
+        self.summary_llm.assert_not_called()
 
     def test_notify_node_failure_does_not_block_draft(self):
         send = self.patch(

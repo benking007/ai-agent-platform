@@ -6,6 +6,12 @@ export const DEFAULT_LANGUAGE = 'zh';
 export const DEFAULT_THEME = 'light';
 
 const zh = {
+  "flow.prompt.generate": "AI 自动生成",
+  "flow.prompt.generating": "正在生成…",
+  "flow.prompt.overwriteConfirm": "将覆盖现有内容？",
+  "flow.prompt.genFailed": "生成失败，请稍后重试。",
+  "flow.prompt.noUpstream": "请先连接并完善上游产品、指标或触发配置。",
+  "flow.prompt.contextChanged": "配置或正文已修改，请重新生成。",
   "flow.product.label": "产品",
   "flow.product.hint": "监控哪只产品？",
   "flow.product.placeholder": "输入代码或名称，如 600519 / 茅台",
@@ -2296,7 +2302,7 @@ const zh = {
   'workflowNode.paramsAdvanced': '自定义参数（高级）',
   'workflowNode.paramsAdvancedJson': '声明之外的参数（JSON 对象）',
   'workflowNode.paramsAdvancedHidden': '存在历史自定义参数（已隐藏）',
-  'workflowNode.notifyContentHint': '通知内容为自动生成的约 200 字摘要，不会发送整篇产物。来自「输出」的通知会附带免登录可打开的产物链接。来自 Harness 的通知只推摘要、不带链接。',
+  'workflowNode.notifyContentHint': '来自 Harness 的通知使用 AI 生成的正文，最多 200 字，不带链接；同时连接 Harness 和输出时优先使用 Harness 正文。仅来自「输出」的通知使用摘要，并附带免登录可打开的产物链接。',
   'workflowNode.notifySummary': '{channel} · {shape}',
   'workflowNode.notifySummaryShape': '摘要',
   'workflowNode.nodeDataScript': '计算引擎',
@@ -2470,6 +2476,12 @@ const zh = {
 };
 
 const en = {
+  "flow.prompt.generate": "Generate with AI",
+  "flow.prompt.generating": "Generating…",
+  "flow.prompt.overwriteConfirm": "Replace the existing content?",
+  "flow.prompt.genFailed": "Generation failed. Please try again.",
+  "flow.prompt.noUpstream": "Connect and complete upstream product, indicator or trigger settings first.",
+  "flow.prompt.contextChanged": "Settings or text changed. Please generate again.",
   "flow.product.label": "Product",
   "flow.product.hint": "Choose a security to monitor",
   "flow.product.placeholder": "Enter a code or name, e.g. 600519 / Moutai",
@@ -4027,7 +4039,7 @@ const en = {
   'workflowNode.paramsAdvanced': 'Custom parameters (advanced)',
   'workflowNode.paramsAdvancedJson': 'Parameters beyond the declared list (JSON object)',
   'workflowNode.paramsAdvancedHidden': 'Historical custom parameters exist (hidden)',
-  'workflowNode.notifyContentHint': 'Notification content is an auto-generated summary of about 200 words; the full artifact is not sent. Notifications from Output include a login-free artifact link. Notifications from Harness include the summary only, without a link.',
+  'workflowNode.notifyContentHint': 'Notifications from Harness use its AI-generated text, up to 200 characters, without a link. Harness takes priority when both Harness and Output are connected. Output-only notifications use a summary and include a login-free artifact link.',
   'workflowNode.notifySummary': '{channel} · {shape}',
   'workflowNode.notifySummaryShape': 'Summary',
   'workflowNode.nodeDataScript': 'Compute engine',

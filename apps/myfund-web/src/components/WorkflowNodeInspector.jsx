@@ -1,6 +1,7 @@
 import WorkflowSimpleChainPanel from './WorkflowSimpleChainPanel.jsx';
 import { DISPLAY_NODE_TYPES } from '../lib/workflowSimpleChain.js';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { confirmPromptOverwrite, promptDraftContext, requestPromptDraft } from '../lib/workflowPromptDraft.js';
 import { useTranslation } from '../lib/i18n.js';
 import NotifyChannelSelect from './NotifyChannelSelect.jsx';
 import KeywordPicker from './KeywordPicker.jsx';
@@ -406,6 +407,52 @@ function ScriptParamsForm({ script, params, onChange, t, language }) {
   return <DeclaredParamsForm declared={scriptParamSpecs(script)} params={params} onChange={onChange} t={t} language={language} hideAdvanced />;
 }
 
+function PromptDraftControls({ node, graph, onChange, t, language }) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const context = promptDraftContext(graph, node.id);
+  const fingerprint = JSON.stringify([node.id, node.data, context, language]);
+  const current = useRef(fingerprint);
+  const busy = useRef(false);
+  current.current = fingerprint;
+  useEffect(() => {
+    current.current = fingerprint;
+    return () => { current.current = null; };
+  }, []);
+  const generate = async () => {
+    if (!context || busy.current) return;
+    if ((node.data.text?.trim() || node.data.template?.trim())
+      && !confirmPromptOverwrite(t('flow.prompt.overwriteConfirm'))) return;
+    busy.current = true;
+    setLoading(true);
+    setError('');
+    try {
+      const result = await requestPromptDraft({ node_id: node.id, context, locale: language === 'en' ? 'en' : 'zh' });
+      if (current.current !== fingerprint) {
+        if (current.current !== null) setError(t('flow.prompt.contextChanged'));
+        return;
+      }
+      if (typeof result?.draft !== 'string' || !result.draft.trim()) throw new Error('empty draft');
+      const data = { ...node.data, text: result.draft.trim() };
+      // A saved template otherwise takes precedence over the visible text at runtime.
+      delete data.template;
+      onChange?.({ ...node, data });
+    } catch {
+      if (current.current === fingerprint) setError(t('flow.prompt.genFailed'));
+    } finally {
+      busy.current = false;
+      if (current.current !== null) setLoading(false);
+    }
+  };
+  return <>
+    <button type="button" disabled={loading || !context} aria-busy={loading} onClick={generate}>
+      {t(loading ? 'flow.prompt.generating' : 'flow.prompt.generate')}
+    </button>
+    {!context && <p className="workflow-designer-hint">{t('flow.prompt.noUpstream')}</p>}
+    {error && <p className="workflow-designer-hint" role="alert">{error}</p>}
+  </>;
+}
+
 /** onChange receives the complete replacement node, onDelete/onDuplicate its id. */
 export default function WorkflowNodeInspector({
   node, onChange, onDelete, onDuplicate, canDuplicate = true, scripts, scriptsUnavailable,
@@ -562,6 +609,7 @@ export default function WorkflowNodeInspector({
     {!node ? <p>{t('autoEditor.inspectorEmpty')}</p> : <div key={node.id}>
       {node.type === 'prompt' && <>
         {field('text', 'fieldText', true)}
+        <PromptDraftControls key={node.id} node={node} graph={graph} onChange={onChange} t={t} language={language} />
         {typeof node.data.template === 'string' && node.data.template.trim()
           ? <p className="workflow-designer-hint">{t('workflowNode.promptTemplateHint')}</p>
           : null}
