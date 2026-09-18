@@ -25,3 +25,4 @@
 | 编号 | 标题 | 状态 | 日期 |
 |---|---|---|---|
 | [0001](0001-workflow-node-contract-single-source.md) | 工作流节点契约以单一事实源表述并由测试守护 | 采纳（已完整落地） | 2026-09-18 |
+| [0002](0002-workflow-data-api-visible-face-equals-runnable-face.md) | 数据接口可见面 = 策略可运行面；策略参数入契约；模板路径按节点参数绑定 | 采纳（已落地） | 2026-09-18 |

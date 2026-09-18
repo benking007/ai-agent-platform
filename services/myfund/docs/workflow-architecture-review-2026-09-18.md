@@ -387,31 +387,35 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 - **回退**：纯测试/文档/去重，直接 revert。
 - **不做**：不改运行时分支、不改 API 响应（`data_api.method` 持久化只影响目录标为 POST 的端点，此前它们必然 405）。
 
-### Phase 1 节点内核抽取 — **1-A / 1-B 已完成，1-C 待做**
+### Phase 1 节点内核抽取 — **1-A / 1-B 已完成，1-C 第一刀已完成，其余待做**
 
 - **目标**：后端出现 `NodeRegistry`，`parse_workflow`/`evaluate_sentinels`/材料收集改为按 `NodeSpec` 分派；行为等价。
 - **改动面**：
   - ✅ **1-A** `app/workflow/registry.py`：契约实例化为 `NodeSpec`（身份/类别/端口/`accepts_from`），`edge_allowed()` 成为后端唯一判边点；`parse_workflow` 的 15 对内联矩阵已删除。`tests/test_workflow_node_registry.py` 以被替换的内联矩阵为基准做 8×8 穷举等价，并钉住 9 组「端口兼容但契约拒绝」配对。
   - ✅ **1-B** 前端 `canConnect` 同时遵守端口兼容与 `edgeAllowed()`；`validateGraph` 对历史图中的此类边给出 `edge_not_allowed`/`autoEditor.linkNotAllowed`；`workflowReadiness` 将其视为坏边。「前端能连、保存 422」的 9 组配对归零。
-  - ☐ **1-C** `nodes/{prompt,…,notify}.py` 按类型分派 `validate/plan/execute`；`graph.py`（校验/拓扑/迁移壳）；`kernel.py`（阶段执行器，先保持四段顺序）；`workflow_runner.py` 缩为编排壳；`node_results` 表（双 DDL + `migrations/*.sql` 登记）。
+  - ✅ **1-C 第一刀（图结构层）** `app/workflow/graph.py`：`parse_graph_nodes`（信封 + 节点形状）→ 产品层只看节点的规则 → `link_graph_edges`（连线形状、契约判边、同类型出边唯一、邻接、拓扑序）两步解析，报错先后次序与旧实现一致；`topological_order` 成为全仓唯一 Kahn 实现（`workflow_sentinels.ordered_nodes` 与 spec 排序都经由它，删除了 runner 内两份重复拓扑/可达代码）。`parse_workflow` 只剩产品规则与 spec 装配。**黄金样本**：`tests/fixtures/workflow/golden/*.json` 49 份（含材料逆序、双提示词、legacyEndpoint、旧信封回退、每条规则至少一个反例），`tests/test_workflow_parse_golden.py` 逐字节比对 5 元组 / 异常类型 / 文案；`tests/test_workflow_graph_layer.py` 以 300 个随机 DAG 证明新拓扑序与两份历史实现逐位一致。
+  - ✅ **1-C 顺带（策略层）** `app/workflow/fin_policy.py`：data_api 请求策略与路径模板绑定从 runner 抽出（见 Phase 2-A）。
+  - ☐ **1-C 其余** `nodes/{prompt,…,notify}.py` 按类型分派 `validate/plan/execute`；`kernel.py`（阶段执行器，先保持四段顺序）；`workflow_runner.py` 缩为编排壳；`node_results` 表（双 DDL + `migrations/*.sql` 登记）。
 - **验收**：
-  1. 现有工作流/脚本测试全绿（1-A/1-B ✅），1-C 追加「黄金 run 样本」：对固定材料输入，`parse_workflow` 5 元组、`sentinel_results`、materials 文本逐字节相等。
+  1. 现有工作流/脚本测试全绿（✅）；1-C「黄金 run 样本」：`parse_workflow` 5 元组 ✅（49 份），`sentinel_results` / materials 文本（随 kernel 落地追加）。
   2. ✅ 边合法性由契约 `accepts_from` 判定，与旧矩阵在全部 8×8 类型对上结论一致（穷举测试）。
   3. 新增一个**试验节点**（如 `note`：无执行、仅注释）只需新增 1 个后端模块 + 1 个前端模块 + 契约 JSON 一条（1-C 完成后可验）。
-- **回退**：`MYFUND_WORKFLOW_KERNEL=legacy` 开关切回旧路径一个版本周期后删除（1-C）；1-A/1-B 为等价替换，直接 revert。
+- **回退**：`MYFUND_WORKFLOW_KERNEL=legacy` 开关切回旧路径一个版本周期后删除（kernel）；1-A/1-B/graph.py 为等价替换，直接 revert。
 - **不做**：不改数据流形态（材料仍为文本投影），不改前端检查器结构。
 
-### Phase 2 能力注册表
+### Phase 2 能力注册表 — **2-A 已完成（数据接口面），其余待做**
 
 - **目标**：脚本/因子/数据接口统一为 `Capability`；前端目录改为运行时拉取或由同一生成器产出；run 快照记录能力版本与 hash。
-- **改动面**：`app/capabilities/{registry,script_provider,factor_provider,data_api_provider}.py`；`GET /api/automations/workflow/capability-catalog?kind=`；脚本 `metadata.json` 加 `version`；因子目录并入 `screenable/windows/ops/units`（`PREDICATE_FIELD_REGISTRY` 变为从目录生成或校验一致）；`FIN_DATA_CATALOG.json` 条目带 `allowlisted`/`side_effect`；服务端保存期强制 `exposure.watch`。
+- **改动面**：
+  - ✅ **2-A 数据接口：可见面 = 可运行面**（[ADR-0002](adr/0002-workflow-data-api-visible-face-equals-runnable-face.md)）。请求策略参数（前缀 / 拒绝段 / POST 白名单 / 段与模板正则 / 可推断参数名）进入契约 `data_api` 节；后端 `app/workflow/fin_policy.py` 与前端 `src/lib/finRequestPolicy.js` 由同一 JSON 派生同构判定（违规码对齐）；`WORKFLOW_DATA_INTERFACES` = 清单中可运行子集，检查器选择列表只展示它。**路径模板绑定**：`{code}` 等整段模板由节点 `params` 同名值替换（绑定名不再进查询串），缺 `ts_code/symbol/code/stock_code` 从任务目标抽码、缺日期取当日，绑定后的具体路径再过一遍策略。结果：清单 481 → 画布可选 454（下架 27 = 写操作 POST 19 + `/flash/*`、`/onepage` 8，用户决策不放行），18 条模板路由中 16 条可运行（另 2 条本身就是写操作 POST / `/flash/` 路由）；就绪灯新增 `apiNotRunnable`（历史图指向下架接口）与 `missingPathParam`（槽位缺且不可推断）。Phase 0-C 的「已知不可调用账本」删除，改为 `tests/test_workflow_catalog_drift.py` 对 fin-data 全部路由 × {GET, POST} + 对抗样本做两端逐条同判。
+  - ☐ `app/capabilities/{registry,script_provider,factor_provider,data_api_provider}.py`；`GET /api/automations/workflow/capability-catalog?kind=`；脚本 `metadata.json` 加 `version`；因子目录并入 `screenable/windows/ops/units`（`PREDICATE_FIELD_REGISTRY` 变为从目录生成或校验一致）；`FIN_DATA_CATALOG.json` 条目带 `side_effect`；服务端保存期强制 `exposure.watch`。
 - **验收**：
   1. 前端不再内置任何能力目录快照（或快照由生成器产出且 CI diff 为空）。
   2. `manifest.json` 含每节点 `capability@version#hash`；同一 revision 在能力升级后重放能解释差异。
-  3. 「前端能选、后端拒绝」的端点数为 0（目录带状态，前端按状态置灰）。Phase 0-C 账本给出了起点：43 条 = 路径模板未替换 17（需要节点级路径参数绑定，或生成器排除）+ 非查询型 POST 18（生成器按 `side_effect` 排除）+ `/flash/*`、`/onepage` 8（fin-data 挂在 `/api/v1/` 之外的只读路由；是否放行属策略决策，需 ADR）。
+  3. ✅ 「前端能选、后端拒绝」的端点数为 0——不是靠「目录带状态置灰」，而是可选集合直接由策略派生，并由逐路由同判测试守护。
   4. 新增一个可筛选因子只改目录 JSON（谓词注册从目录派生）。
-- **回退**：Provider 层只读适配现有文件，删掉即回到 Phase 1。
-- **不做**：不引入插件签名/审批（L4）。
+- **回退**：Provider 层只读适配现有文件，删掉即回到 Phase 1；2-A 的 `fin_policy.py` 是纯函数层，runner 以旧名再导出，revert 即回到账本状态。
+- **不做**：不引入插件签名/审批（L4）；不为 `/api/v1/` 之外的路由开前缀例外。
 
 ### Phase 3 类型化数据流 + Harness 绑定
 
@@ -440,8 +444,11 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 |---|---|
 | `tests/test_workflow_contract_parity.py` | 后端模块常量 == JSON；前端生成副本 `workflowContract.js` == JSON；前端模块必须 import 副本而非字面量；`automationCreatePayload.js` 不得再有第二份类型表；脚本元数据：`role` 合法、`state` 必有双语 `options`、`object/array` 必为 `meta`、`watchVisible` 必有 `paramsSchema`/`outputs`、`internal` 不得 `watchVisible` |
 | `tests/test_workflow_node_registry.py` | 契约结构自检（未知上游/端口、哨兵类别、默认值越界等 9 类缺陷必报错）；`edge_allowed` 与被替换的内联矩阵 8×8 逐对等价；9 组「端口兼容但契约拒绝」配对钉死；`parse_workflow` 对全部 15 组合法配对的样例图放行、对 9 组拒绝 |
-| `tests/test_workflow_catalog_drift.py` | `dataFactors.js` == `factor_catalog ∪ PREDICATE_FIELD_REGISTRY`（含可筛选字段 ops/windows/units 逐项）；`dataInterfaces.js` ⊆ fin-data 路由基线；策略放行的路由全部可选；运行期必拒条目账本 |
-| `apps/myfund-web/src/lib/workflowContract.test.js` + `workflowGraph.test.js` | 生成副本逐字节 == 同步脚本输出；前端全部常量派生自副本；`canConnect`/`edgeAllowed` 15 允 9 拒矩阵 |
+| `tests/test_workflow_catalog_drift.py` | `dataFactors.js` == `factor_catalog ∪ PREDICATE_FIELD_REGISTRY`（含可筛选字段 ops/windows/units 逐项）；`dataInterfaces.js` ⊆ fin-data 路由基线；前端 `finRequestPolicy.js` 与后端 `fin_policy` 对全部路由 × {GET, POST} + 对抗样本逐条同判；画布可选集合 == 后端可运行子集，隐藏项只能是 `prefix/post/deny`；策略可运行的路由全部可选；可选模板路由的槽位都在参数表里声明为 `in=path` |
+| `tests/test_workflow_parse_golden.py` + `tests/fixtures/workflow/golden/` | `parse_workflow` 对 49 份样本（合法 5 元组 / 非法异常类型与文案）逐字节等价；图结构层任何重构都必须过这一关 |
+| `tests/test_workflow_graph_layer.py` | 图层自身：拓扑序与两份历史 Kahn 实现在随机 DAG 上逐位一致；两步解析的报错次序；邻接不可变 |
+| `app/tests/test_workflow_fin_path_binding.py` | 路径模板绑定：缺失 / 非法值 / 推断 / 绑定值过策略 / POST 请求体去除绑定名 / 绑定后查询串 422 仍走既有重试 |
+| `apps/myfund-web/src/lib/workflowContract.test.js` + `workflowGraph.test.js` + `finRequestPolicy.test.js` | 生成副本逐字节 == 同步脚本输出；前端全部常量派生自副本；`canConnect`/`edgeAllowed` 15 允 9 拒矩阵；策略镜像与可运行面派生 |
 
 规则：**任何进入 `automation-architecture.md` §14「冻结契约清单」的条目，必须在上述文件或同类文件有对应断言**；无断言不得称「冻结」。改契约 JSON 后必须 `node scripts/sync-workflow-contract.mjs` 再提交，否则 parity 测试与 `--check` 都会失败。
 

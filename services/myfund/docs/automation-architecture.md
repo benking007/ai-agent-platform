@@ -230,6 +230,7 @@ waiting_proposal / confirmed / silent / no_hit
 
 - **fin-data**（本地 127.0.0.1:8000）：行情（realtime quotes、日线、daily-basic）、因子库、交易日历等均由此取用。
 - **因子链路**：`data_factor` 节点最先执行、读数作"优先采纳材料"；tasksdk 提供 `factor_catalog` / `factor_readings` / `screen_execute`（选股走 `/api/v1/screen/execute`）。
+- **`data_api` 请求策略与可运行面**（[ADR-0002](adr/0002-workflow-data-api-visible-face-equals-runnable-face.md)）：节点只能请求 `/api/v1/` 下的数据面路径（段级校验、归一化一致、排除 `admin/cron/jobs/mirror/data-mirror/quality/internal/debug` 段；POST 仅查询型白名单）。策略参数写在契约 `contracts/workflow-node-contract.json` 的 `data_api` 节，后端 `app/workflow/fin_policy.py` 与前端 `src/lib/finRequestPolicy.js` 由同一份派生同构判定，因此画布可选的接口（`WORKFLOW_DATA_INTERFACES`，454 条）就是运行期能跑的集合；`/flash/*`、`/onepage` 等挂在 `/api/v1/` 之外的路由与写操作 POST 不放行。**模板路径**（`/api/v1/kline/stock/{code}`）由节点 `params` 同名值绑定，`ts_code/symbol/code/stock_code` 缺失时从任务目标抽码、日期类缺失时取当日，其余槽位必须显式填写（前端就绪灯 `missingPathParam`）。
 - **证券主数据**（`security_master`）：A 股 5562、港股 2786、美股 24179、ETF 1658（约 3.4 万行）；由 fin-data 各 `*/basic` 拉取，流式分批 upsert，空表时后台惰性同步（约 22 秒），失败降级到原查询路径。
 - **标的搜索**：`GET /api/search?q=&limit=` 本地模糊匹配——排序为「代码精确 > 代码前缀 > 名称前缀 > 名称包含」，支持中文名/英文名/带或不带后缀的代码，中英美三市（`茅台`→贵州茅台 600519.SH；`AAPL`→苹果）。
 
@@ -336,8 +337,9 @@ waiting_proposal / confirmed / silent / no_hit
 8. 监听源脚本白名单由 `watchVisible` 控制（当前 2 个）；脚本节点保持全量以兼容老任务。
 9. 图表块契约：`{"type":"line|bar|pie|candlestick", "categories":[...], "series":[{"name","data"}], ...}`；非法/解析失败降级为代码块，不报错。
 10. 分享页自包含（禁 CDN，内联 echarts + CSP 脚本哈希白名单）。
+11. `data_api` 请求策略（前缀 / 拒绝段 / POST 白名单 / 段与模板正则 / 可推断参数名）以契约 `data_api` 节为准；画布可选接口 == 后端可运行子集（[ADR-0002](adr/0002-workflow-data-api-visible-face-equals-runnable-face.md)）；`/api/v1/` 之外的路由不开前缀例外。
 
-> 守护规则（[ADR-0001](adr/0001-workflow-node-contract-single-source.md)）：本清单中的条目必须在 `tests/test_workflow_contract_parity.py`（或同类文件）有对应断言，无断言不得称「冻结」。节点类型集合、端口、连线规则（`accepts_from`）、哨兵操作符/动作/角色、watch 轮询下限与冷却默认、通知渠道、输出格式的**机器表述**是 `contracts/workflow-node-contract.json`，前后端常量均由它派生（后端 `app/workflow/contract.py`，前端生成副本 `src/lib/workflowContract.js`）。目前已守护：第 1 条的类型集合/连线规则（`tests/test_workflow_node_registry.py` 8×8 穷举）、第 2 条的 60 秒下限与 1800 秒默认、第 3 条动作取值、第 5 条字段 role 与 `state` 双语 `options`（另补：`object/array` 类型字段必为 `meta`）、第 8 条 `watchVisible` 脚本必有 `paramsSchema/outputs` 且不得 `internal`。修改任一条目先写 ADR，再改契约 JSON 并重新生成前端副本。
+> 守护规则（[ADR-0001](adr/0001-workflow-node-contract-single-source.md)）：本清单中的条目必须在 `tests/test_workflow_contract_parity.py`（或同类文件）有对应断言，无断言不得称「冻结」。节点类型集合、端口、连线规则（`accepts_from`）、哨兵操作符/动作/角色、watch 轮询下限与冷却默认、通知渠道、输出格式的**机器表述**是 `contracts/workflow-node-contract.json`，前后端常量均由它派生（后端 `app/workflow/contract.py`，前端生成副本 `src/lib/workflowContract.js`）。目前已守护：第 1 条的类型集合/连线规则（`tests/test_workflow_node_registry.py` 8×8 穷举）与保存期报错文案/次序（`tests/test_workflow_parse_golden.py` 49 份黄金样本）、第 2 条的 60 秒下限与 1800 秒默认、第 3 条动作取值、第 5 条字段 role 与 `state` 双语 `options`（另补：`object/array` 类型字段必为 `meta`）、第 8 条 `watchVisible` 脚本必有 `paramsSchema/outputs` 且不得 `internal`、第 11 条的两端逐路由同判（`tests/test_workflow_catalog_drift.py`）。修改任一条目先写 ADR，再改契约 JSON 并重新生成前端副本。
 
 ---
 
