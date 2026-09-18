@@ -3,6 +3,7 @@
 > 阶段性总结文档。记录截至 2026-09-15 的自动化体系设计、冻结契约、实现位置与运维要点。
 > 读者：项目协作者、后续维护者。
 > 代码位置：`services/myfund`（后端，FastAPI，systemd `myfund.service`，127.0.0.1:8010）、`apps/myfund-web`（前端，构建产物由后端直接读取）。
+> 本文描述**现状事实**；架构评估、目标架构与分阶段路线见 [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md)，扩展步骤见 [workflow-extension-guide.md](workflow-extension-guide.md)，全部工作流文档入口见 [workflow-docs-index.md](workflow-docs-index.md)。
 
 ---
 
@@ -190,14 +191,15 @@ waiting_proposal / confirmed / silent / no_hit
 
 ## 7. 脚本库
 
-### 7.1 组成（20 个脚本）
+### 7.1 组成（23 个脚本，2026-09-18 核对）
 
-- **可用脚本 8 个**：`market_quote`（实时行情）、`tech_snapshot`（技术指标快照）、`fetch_quote`、`fetch_kline`、`fetch_moneyflow`、`fetch_news`、`fetch_industry`、`fetch_multi`；
+- **可用脚本 11 个**：`market_quote`（实时行情）、`tech_snapshot`（技术指标快照）、`trend_scan`（趋势五维扫描）、`redk_guard`（持仓风控，含直接通知模板）、`stock_meta`、`fetch_quote`、`fetch_kline`、`fetch_moneyflow`、`fetch_news`、`fetch_industry`、`fetch_multi`；
 - **内部脚本 12 个**（`internal: true`）：依赖任务包快照/产物（`compute_*` 七个、`render_report`、`fetch_estimates`、`fetch_fund_profiles`、`fetch_watchlist_funds`、`fetch_market_quotes`），画布上置底并标注"内部脚本·不建议用于画布"，仅为兼容老任务保留可选。
+- 计数与元数据契约由 `tests/test_workflow_contract_parity.py` 守护（每个 `.py` 必须有同名 `.json`；`internal` 与 `watchVisible` 互斥）。
 
 ### 7.2 监听源白名单
 
-- 脚本元数据 `watchVisible`（默认 `false`）：当前仅 `market_quote` 与 `tech_snapshot` 为 `true`。
+- 脚本元数据 `watchVisible`（默认 `false`）：当前 `market_quote`、`tech_snapshot`、`trend_scan`、`redk_guard` 为 `true`。
 - `GET /api/automations/script-library` 透传该字段；监听源下拉只列白名单脚本。
 - 兼容：当前已选中但不在白名单的脚本仍显示当前值（标注「已停止开放」），不清空、不报错。
 - 放开某个脚本：改其 `.json` 的 `watchVisible` 即可，无需改代码。
@@ -335,6 +337,8 @@ waiting_proposal / confirmed / silent / no_hit
 9. 图表块契约：`{"type":"line|bar|pie|candlestick", "categories":[...], "series":[{"name","data"}], ...}`；非法/解析失败降级为代码块，不报错。
 10. 分享页自包含（禁 CDN，内联 echarts + CSP 脚本哈希白名单）。
 
+> 守护规则（[ADR-0001](adr/0001-workflow-node-contract-single-source.md)）：本清单中的条目必须在 `tests/test_workflow_contract_parity.py`（或同类文件）有对应断言，无断言不得称「冻结」。目前已守护：第 1 条的节点类型集合与哨兵子集（前后端一致）、第 3 条动作取值、第 5 条字段 role 与 `state` 双语 `options`（另补：`object/array` 类型字段必为 `meta`）、第 8 条 `watchVisible` 脚本必有 `paramsSchema/outputs` 且不得 `internal`。修改任一条目先写 ADR。
+
 ---
 
 ## 15. 已知边界与后续路线
@@ -345,6 +349,8 @@ waiting_proposal / confirmed / silent / no_hit
 - **美股夏令时**：首版固定 21:30–04:00，未处理 DST 切换。
 - **组合条件**：一个闸门判一个条件；"与/或"组合可通过多节点串联，后续可评估并入单节点。
 - **样例任务**：`115`（盯盘-命中）、`116`（盯盘-未命中）、`117`（跌破 1300 仅通知）为停用状态的样板，可保留作参考或删除。
+- **双触发（已实现，2026-09-17/18）**：激活集合（`workflow_activation`）、`plan_type=manual`/`schedule_type=none`、脚本 `notify.modes` 直接通知模板，见 [workflow-dual-trigger.md](workflow-dual-trigger.md)。
+- **架构级路线**：节点 SPI / 能力注册表 / 类型化材料流 / Harness 绑定层 / 图 v2 迁移，按 Phase 0–3 推进，见 [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md) §6–§7；上述「组合条件」「多标的」在该路线中分别对应 `branch` 节点与图级 `inputs` 绑定。
 
 ---
 

@@ -1,8 +1,9 @@
 # 工作流双触发架构设计（周期定时 + 监听触发共存）
 
-状态：设计定稿（2026-09-17），待实现
+状态：设计定稿（2026-09-17），**已实现**（2026-09-18 核对）——激活集合 `workflow_activation` / `evaluate_sentinels(eligible=…)`（`app/workflow_runner.py`、`app/workflow_sentinels.py`），`plan_type=manual` + `schedule_type=none`（`app/automation.py`、`app/scheduler.py next_run_for`），脚本 `notify.modes/template/actionLine`（`templates/task_scripts/redk_guard.json`）。§2「现状机制」描述的是实现前基线，仅作对照。
 适用：myfund 自动化工作流（services/myfund），通用机制，不绑定具体策略
 首个消费者：任务 122「红K短波 · 周三选股扫描」+ 新增 `redk_guard` 持仓风控脚本
+架构定位：本设计用「激活集合」绕过了哨兵链线性 + 单一 `proceed` 的限制，但没有改变线性模型；路由规则仍写在 prompt 里（§3.4）。通用化方向（`branch` 节点、类型化材料）见 [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md) §4.5/§7 Phase 3。
 
 ---
 

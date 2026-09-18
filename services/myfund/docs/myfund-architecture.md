@@ -127,6 +127,12 @@ POST /api/chat → job（status running）→ AgentHarness(AgentRun/v1)
 `GET /api/automations/runs/{run_id}/strategy` 由本人审计。旧 run 没有快照时明确返回 404，
 不使用当前任务定义伪造历史状态。
 
+上图是**旧任务包轨道**。含 `definition.params.workflow` 图（或 `task_type=workflow`）的任务走
+**工作流轨道**：`automation_runner` 分流到 `workflow_runner.run_workflow_task`，按
+「哨兵（脚本/闸门/监听源）→ 材料（因子/数据接口）→ Harness 成稿 → 通知」执行，不经过 orchestrator。
+两轨共用脚本库与 `automation_run`。工作流轨道的现状、契约、评估与路线统一从
+`docs/workflow-docs-index.md` 进入。
+
 ## 4. 存储（MySQL 33 表，双引擎）
 
 生产默认 **阿里云 RDS MySQL 8.0.28**，库名 `myfund`。DDL 权威源：`app/schema_mysql.py`（`MYSQL_TABLES` 33 张，含应用配置/审计表）。迁移前曾用本机 SQLite；现 SQLite 仅作回滚和隔离测试。
