@@ -12,11 +12,13 @@
 """
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import re
 import tempfile
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -142,6 +144,31 @@ def _artifact_kind(rel: str) -> str:
     return ANALYSIS_KIND if top_level == ANALYSIS_DIR else AUTOMATION_KIND
 
 
+# 进程退出时给在途的知识摄取线程一个有界的收尾窗口。它们是 daemon 线程，正在
+# pymysql / httpx（libcrypto）里做原生 I/O 时被解释器终结会直接 segfault
+# （tests.test_analysis_artifacts 曾以 1/3 概率在退出时崩溃）；DB 查询级的
+# 摄取在这个窗口内能正常结束，超时的仍按 daemon 语义放弃，不阻塞退出。
+KNOWLEDGE_INGEST_EXIT_GRACE_SEC = 5.0
+_INGEST_THREADS: set[threading.Thread] = set()
+_INGEST_THREADS_LOCK = threading.Lock()
+
+
+def _join_ingest_threads_at_exit(
+    timeout_sec: float = KNOWLEDGE_INGEST_EXIT_GRACE_SEC,
+) -> None:
+    with _INGEST_THREADS_LOCK:
+        pending = [thread for thread in _INGEST_THREADS if thread.is_alive()]
+    deadline = time.monotonic() + max(0.0, timeout_sec)
+    for thread in pending:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        thread.join(timeout=remaining)
+
+
+atexit.register(_join_ingest_threads_at_exit)
+
+
 def _trigger_knowledge_ingest(
     user_id: int,
     rel_path: str,
@@ -180,12 +207,18 @@ def _trigger_knowledge_ingest(
                 rel_path,
                 exc_info=True,
             )
+        finally:
+            with _INGEST_THREADS_LOCK:
+                _INGEST_THREADS.discard(threading.current_thread())
 
-    threading.Thread(
+    thread = threading.Thread(
         target=worker,
         name=f"knowledge-ingest-{int(user_id)}",
         daemon=True,
-    ).start()
+    )
+    with _INGEST_THREADS_LOCK:
+        _INGEST_THREADS.add(thread)
+    thread.start()
 
 
 def write_artifact(
