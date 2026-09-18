@@ -43,14 +43,15 @@ from .screen_spec import PREDICATE_FIELD_REGISTRY, compile_screen_spec
 from .validation_contracts import report_artifact_relpath
 from .workflow import contract as _contract
 from .workflow import fin_policy as _fin_policy
+from .workflow import graph as _graph
 from .workflow.registry import edge_allowed
 
 logger = logging.getLogger(__name__)
 SERVICE_DIR = Path(__file__).resolve().parent.parent
-UNSUPPORTED_NODES = "工作流包含不支持的节点类型；支持 prompt/output/data_factor/data_api/notify/data_script/gate/watch"
+UNSUPPORTED_NODES = _graph.UNSUPPORTED_NODES
 # 节点类型、连线规则、输出格式、通知渠道均来自 contracts/workflow-node-contract.json。
 _ALLOWED_WORKFLOW_TYPES = _contract.ALLOWED_NODE_TYPES
-_WORKFLOW_EDGE_ERROR = "工作流连线无效：仅支持 数据接口/因子 → 提示词 → 输出 → 通知，以及 提示词 → 通知，不能有环或悬空引用"
+_WORKFLOW_EDGE_ERROR = _graph.EDGE_ERROR
 # 数据接口节点只能触达 fin-data 的数据面；策略参数与判定见 app/workflow/fin_policy.py
 # （契约 data_api 节派生，前端同构）。这里保留旧名供既有调用方/测试引用。
 _FIN_DATA_PREFIX = _fin_policy.PATH_PREFIX
@@ -648,120 +649,55 @@ def parse_workflow(
 ) -> tuple[str, dict, list[dict], list[dict], list[dict]]:
     """Validate the v1 graph; return prompt, contract, factor / data_api / notify specs.
 
+    图结构（信封、节点/连线形状、契约允许的连线、邻接、拓扑序）由
+    ``app.workflow.graph`` 负责；这里只剩产品规则与 spec 装配。
+
     图语义：
     - data_api / data_factor 是材料源，必须进入 prompt，执行阶段先行取数后注入 writer。
     - notify 是终端节点：允许 output / prompt → notify，成稿后统一发送。
     """
-    from .workflow_sentinels import (
-        SENTINEL_TYPES,
-        nearest_script,
-        ordered_nodes,
-        validate_node,
-    )
+    from .workflow_sentinels import SENTINEL_TYPES, nearest_script, validate_node
 
-    params = definition.get("params") or {}
-    graph = params.get("workflow") if isinstance(params, dict) else None
-    if not isinstance(graph, dict) or graph.get("version") != _contract.GRAPH_VERSION:
-        raise ValueError("工作流图缺失或版本无效")
-    if graph.get("mode") != _contract.GRAPH_MODE:
-        raise ValueError("工作流 mode 必须为 workflow")
-    nodes, edges = graph.get("nodes"), graph.get("edges")
-    if not isinstance(nodes, list) or not nodes or not isinstance(edges, list):
-        raise ValueError("工作流 nodes/edges 无效")
-    by_id: dict[str, dict] = {}
-    for node in nodes:
-        if not isinstance(node, dict):
-            raise TypeError("工作流节点无效")
-        if node.get("type") not in _ALLOWED_WORKFLOW_TYPES:
-            raise ValueError(UNSUPPORTED_NODES)
-        node_id = node.get("id")
-        if not isinstance(node_id, str) or not node_id.strip() or node_id in by_id:
-            raise ValueError("工作流节点 id 缺失或重复")
-        if not isinstance(node.get("data"), dict):
-            raise TypeError("工作流节点 data 必须是对象")
-        validate_node(node)
-        by_id[node_id] = node
-    prompts = [node for node in nodes if node["type"] == "prompt"]
-    outputs = [node for node in nodes if node["type"] == "output"]
-    factors = [node for node in nodes if node["type"] == "data_factor"]
-    data_apis = [node for node in nodes if node["type"] == "data_api"]
-    notifies = [node for node in nodes if node["type"] == "notify"]
+    parsed = _graph.parse_graph_nodes(definition, validate_node=validate_node)
+    prompts = parsed.of_type("prompt")
+    outputs = parsed.of_type("output")
     if not prompts or len(outputs) != 1:
         raise ValueError("工作流需要提示词节点和且仅有一个输出节点")
-    for node in data_apis:
+    for node in parsed.of_type("data_api"):
         for key in ("endpoint", "legacyEndpoint"):
             if fin_path_has_traversal(_as_optional_text(node["data"].get(key))):
                 raise ValueError(_FIN_PATH_TRAVERSAL_ERROR)
-    outgoing_used: set[tuple[str, str]] = set()
-    edge_signatures: set[tuple[str, str | None, str, str | None]] = set()
-    edge_ids: set[str] = set()
-    adj: dict[str, list[str]] = {node_id: [] for node_id in by_id}
+    graph = _graph.link_graph_edges(parsed, edge_allowed=edge_allowed)
+    raw_graph = graph.raw
     output_id = outputs[0]["id"]
-    for edge in edges:
-        if not isinstance(edge, dict):
-            raise TypeError("工作流连线无效")
-        source, target, edge_id = edge.get("source"), edge.get("target"), edge.get("id")
-        if not all(isinstance(v, str) and v for v in (source, target, edge_id)):
-            raise ValueError("工作流连线 id/source/target 缺失")
-        source_handle, target_handle = (
-            edge.get("sourceHandle"),
-            edge.get("targetHandle"),
-        )
-        if any(
-            h is not None and not isinstance(h, str)
-            for h in (source_handle, target_handle)
-        ):
-            raise ValueError("工作流连线端口无效")
-        signature = (source, source_handle, target, target_handle)
-        if edge_id in edge_ids or signature in edge_signatures:
-            raise ValueError("工作流连线重复")
-        if source not in by_id or target not in by_id:
-            raise ValueError(_WORKFLOW_EDGE_ERROR)
-        src_type = by_id[source]["type"]
-        dst_type = by_id[target]["type"]
-        # 输出节点唯一（上文已校验），故 dst_type == "output" 等价于 target == output_id。
-        if not edge_allowed(src_type, dst_type):
-            raise ValueError(_WORKFLOW_EDGE_ERROR)
-        # One destination per type; prompt may branch to output and notify.
-        outgoing_key = (source, dst_type)
-        if outgoing_key in outgoing_used:
-            raise ValueError("工作流同一节点到同类型节点只能有一条出边")
-        outgoing_used.add(outgoing_key)
-        edge_signatures.add(signature)
-        edge_ids.add(edge_id)
-        adj[source].append(target)
-    ordered_nodes(graph)
-    for node in nodes:
-        if node["type"] == "gate" and nearest_script(graph, node["id"]) is None:
+    for node in graph.nodes:
+        if node["type"] == "gate" and nearest_script(raw_graph, node["id"]) is None:
             raise ValueError("工作流连线无效：gate 需要上游 data_script")
-        if node["type"] in SENTINEL_TYPES and not adj[node["id"]]:
+        if node["type"] in SENTINEL_TYPES and not graph.successors(node["id"]):
             raise ValueError("工作流连线无效：哨兵节点必须连接下游")
     prompt_ids = {node["id"] for node in prompts}
     prompts_to_output = {
-        node_id for node_id in prompt_ids if output_id in adj.get(node_id, [])
+        node_id for node_id in prompt_ids if output_id in graph.successors(node_id)
     }
     if prompts_to_output != prompt_ids:
         raise ValueError("所有提示词节点必须连接到输出节点")
-    for node in factors:
-        if not _reaches(adj, node["id"], prompt_ids):
+    for node in parsed.of_type("data_factor"):
+        if not graph.reaches(node["id"], prompt_ids):
             raise ValueError("因子节点必须连接到提示词节点")
-    for node in data_apis:
-        if not _reaches(adj, node["id"], prompt_ids):
+    for node in parsed.of_type("data_api"):
+        if not graph.reaches(node["id"], prompt_ids):
             raise ValueError("数据接口节点必须连接到提示词节点")
+    notifies = parsed.of_type("notify")
     notify_ids = {node["id"] for node in notifies}
-    if adj.get(output_id) and set(adj[output_id]) - notify_ids:
+    if graph.successors(output_id) and set(graph.successors(output_id)) - notify_ids:
         raise ValueError(_WORKFLOW_EDGE_ERROR)
+    notify_upstreams = prompt_ids | {output_id} | graph.ids_of_type("watch", "gate")
     for node in notifies:
-        if adj.get(node["id"]):
+        if graph.successors(node["id"]):
             raise ValueError("通知节点必须是终端节点")
-        if not any(
-            node["id"] in adj[src]
-            for src in prompt_ids
-            | {output_id}
-            | {n["id"] for n in nodes if n["type"] in {"watch", "gate"}}
-        ):
+        if not any(node["id"] in graph.successors(src) for src in notify_upstreams):
             raise ValueError("通知节点必须连接在输出节点或提示词节点之后")
-    if _reaches(adj, output_id, prompt_ids):
+    if graph.reaches(output_id, prompt_ids):
         raise ValueError("输出节点必须在提示词节点之后")
     texts = [node["data"].get("text") for node in prompts]
     if any(not isinstance(text, str) or not text.strip() for text in texts):
@@ -783,17 +719,13 @@ def parse_workflow(
             "format": fmt,
             "instructions": instructions,
         },
-        _factor_specs_in_topo_order(nodes, adj),
-        _typed_specs_in_topo_order(nodes, adj, "data_api", _data_api_spec),
-        _typed_specs_in_topo_order(
-            nodes,
-            adj,
+        graph.specs_in_order("data_factor", _factor_spec),
+        graph.specs_in_order("data_api", _data_api_spec),
+        graph.specs_in_order(
             "notify",
             lambda node: {
                 **_notify_spec(node),
-                "input_types": sorted(
-                    {by_id[src]["type"] for src in adj if node["id"] in adj[src]}
-                ),
+                "input_types": sorted(graph.predecessor_types(node["id"])),
             },
         ),
     )
