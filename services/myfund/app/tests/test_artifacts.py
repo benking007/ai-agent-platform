@@ -378,5 +378,42 @@ class ArtifactsTests(unittest.TestCase):
         self.assertEqual(missing.status_code, 404, missing.text)
 
 
+class KnowledgeIngestExitGraceTests(unittest.TestCase):
+    """知识摄取线程是 daemon；退出钩子必须在有界窗口内等它们收尾，且不阻塞退出。"""
+
+    def test_exit_hook_joins_in_flight_ingest_threads(self):
+        import threading
+        from unittest.mock import patch
+
+        from app import artifacts
+
+        release = threading.Event()
+        finished = threading.Event()
+
+        def slow_ingest(*_args, **_kwargs):
+            release.wait(5)
+            finished.set()
+            return {"status": "done"}
+
+        with patch("app.knowledge.ingest_markdown_doc", side_effect=slow_ingest):
+            artifacts._trigger_knowledge_ingest(7, "a.md", Path("/nonexistent/a.md"))
+            with artifacts._INGEST_THREADS_LOCK:
+                self.assertEqual(
+                    [t.name for t in artifacts._INGEST_THREADS if t.is_alive()],
+                    ["knowledge-ingest-7"],
+                )
+            # 未放行时钩子只等到超时即返回，不会挂住进程退出。
+            artifacts._join_ingest_threads_at_exit(timeout_sec=0.05)
+            self.assertFalse(finished.is_set())
+            release.set()
+            artifacts._join_ingest_threads_at_exit(timeout_sec=5)
+        self.assertTrue(finished.is_set())
+        with artifacts._INGEST_THREADS_LOCK:
+            self.assertFalse(any(t.is_alive() for t in artifacts._INGEST_THREADS))
+            self.assertEqual(artifacts._INGEST_THREADS, set())
+        # 没有在途线程时钩子必须立即空跑返回。
+        artifacts._join_ingest_threads_at_exit(timeout_sec=0)
+
+
 if __name__ == "__main__":
     unittest.main()

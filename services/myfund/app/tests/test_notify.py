@@ -660,13 +660,34 @@ class NotifyApiTests(unittest.TestCase):
         )
         self.assertEqual(missing.status_code, 404)
 
-    def test_create_qq_requires_credentials(self):
+    def test_create_qq_empty_config_is_a_connect_placeholder(self):
+        # 扫码连接先建渠道、扫完再回填凭据：空配置放行，且未处于连接中。
         res = self.client.post(
             "/api/channels",
             headers=self.headers,
             json={"platform": "qq", "config": {}},
         )
-        self.assertEqual(res.status_code, 422, res.text)
+        self.assertEqual(res.status_code, 201, res.text)
+        meta = res.json()["config_meta"]
+        self.assertFalse(meta["has_client_secret"])
+        self.assertFalse(meta["connect_pending"])
+        self.assertEqual(meta["recipient_count"], 0)
+
+    def test_create_qq_partial_credentials_rejected(self):
+        # 一旦填了任一凭据就必须完整：缺 clientSecret / 缺接收目标各自 422。
+        for cfg, hint in (
+            ({"appId": "qq-app-id"}, "clientSecret"),
+            ({"appId": "qq-app-id", "clientSecret": "s"}, "openid"),
+            ({"clientSecret": "s"}, "appId"),
+        ):
+            with self.subTest(cfg=cfg):
+                res = self.client.post(
+                    "/api/channels",
+                    headers=self.headers,
+                    json={"platform": "qq", "config": cfg},
+                )
+                self.assertEqual(res.status_code, 422, res.text)
+                self.assertIn(hint, res.text)
 
     def test_create_qq_redacts_secret_and_binds_group(self):
         res = self.client.post(
@@ -1530,8 +1551,10 @@ class NotifyDecisionTests(unittest.TestCase):
         self.assertEqual(extract_notify_channel("推送到丁丁"), "dingtalk")
         self.assertEqual(extract_notify_channel("通知渠道邮箱"), "email")
         self.assertEqual(extract_notify_channel("推送到QQ"), "qq")
+        self.assertEqual(extract_notify_channel("推送到电报"), "telegram")
+        self.assertEqual(extract_notify_channel("通知渠道 Telegram"), "telegram")
         self.assertIsNone(extract_notify_channel("用微信提醒我"))
-        self.assertIsNone(extract_notify_channel("推送到电报"))
+        self.assertIsNone(extract_notify_channel("推送到短信"))
         self.assertIsNone(extract_notify_channel(""))
         self.assertEqual(
             pick_notify_channel("email", "正文里写了推送到微信"),
@@ -1658,11 +1681,12 @@ class NotifyDecisionTests(unittest.TestCase):
                 "schedule_type": "daily",
                 "schedule_value": "08:30",
                 "prompt": "## 目标\n\n## 任务内容\n\n## 自检方式\n\n## 输出约束\n",
-                "notify_channel": "telegram",
+                "notify_channel": "sms",
             },
         )
         self.assertEqual(bad.status_code, 400, bad.text)
         self.assertIn("非法通知渠道", bad.text)
+        self.assertIn("telegram", bad.text)
 
         patched = self.client.patch(
             f"/api/automations/{tid}",
