@@ -241,11 +241,45 @@ class BranchAndScheduleTests(unittest.TestCase):
         plan = compile_workflow(self.branch_definition())
         self.assertEqual(len(plan.of_type("prompt")), 2)
         self.assertEqual(len(plan.of_type("branch")), 1)
+        self.assertEqual(plan.of_type("branch")[0].category, "harness")
         from app.workflow.nodes.branch import select_prompt_id
 
         spec = plan.of_type("branch")[0].spec
         self.assertEqual(select_prompt_id(spec, trigger="watch"), "pw")
         self.assertEqual(select_prompt_id(spec, trigger="schedule"), "ps")
+
+    def test_branch_collapses_into_the_harness_wave(self):
+        plan = compile_workflow(self.branch_definition())
+        self.assertTrue(is_classic_v1_pipeline(plan))
+        self.assertEqual(
+            tuple(wave.category for wave in schedule_waves(plan)),
+            ("sentinel", "harness", "sink"),
+        )
+        self.assertEqual(classic_stage_names(plan), ("sentinel", "render"))
+        harness = next(wave for wave in schedule_waves(plan) if wave.category == "harness")
+        self.assertEqual(set(harness.types), {"branch", "prompt"})
+
+    def test_material_into_branch_does_not_split_sentinel_waves(self):
+        definition = _graph(
+            [
+                ("a", "data_api", {"endpoint": "/api/v1/quote", "params": {}}),
+                (
+                    "b",
+                    "branch",
+                    {"cases": [{"when": {"default": True}, "target": "p"}]},
+                ),
+                ("p", "prompt", {"text": "写一段"}),
+                ("o", "output", {"format": "markdown"}),
+            ],
+            [("a", "b"), ("b", "p"), ("p", "o")],
+        )
+        plan = compile_workflow(definition)
+        self.assertTrue(is_classic_v1_pipeline(plan))
+        self.assertEqual(
+            tuple(wave.category for wave in schedule_waves(plan)),
+            ("material", "harness", "sink"),
+        )
+        self.assertEqual(classic_stage_names(plan), ("data_api", "render"))
 
     def test_branch_fanout_is_allowed_where_other_types_are_not(self):
         with self.assertRaisesRegex(ValueError, EDGE_FANOUT):

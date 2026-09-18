@@ -1,7 +1,7 @@
 """工作流内核：按拓扑波次执行 ``WorkflowPlan``，产出结构化 ``NodeResult``。
 
 v1 图（材料不作为哨兵上游）塌缩后的波次等于抽取前的四段
-（哨兵 → 材料 → 成稿 → 通知）；材料→gate / branch 的新图会把材料波插到
+（哨兵 → 材料 → 成稿 → 通知）；材料→gate 的新图会把材料波插到
 依赖它的哨兵之前。``workflow_runner`` 按 ``iter_runner_stages`` 调用本模块。
 
 - 每个节点在每次 run 都留下一条 ``NodeResult``（status / duration / reason / rendered /

@@ -83,9 +83,12 @@ def validate_contract(raw: dict[str, Any]) -> None:
     _require(isinstance(sentinel, dict), "sentinel 必须是对象")
     sentinel_types = set(_str_list(sentinel.get("types"), "sentinel.types"))
     _require(sentinel_types <= set(node_types), "sentinel.types 引用了未知节点类型")
+    listed_sentinels = {
+        name for name, spec in node_types.items() if spec.get("category") == "sentinel"
+    }
     _require(
-        all(node_types[name]["category"] == "sentinel" for name in sentinel_types),
-        "sentinel.types 必须都是 category=sentinel",
+        listed_sentinels == sentinel_types,
+        "category=sentinel 必须与 sentinel.types 一致",
     )
     ops = set(_str_list(sentinel.get("ops"), "sentinel.ops"))
     _require(

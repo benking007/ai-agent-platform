@@ -73,7 +73,7 @@ run_workflow_task(...)                                          workflow_runner.
               + 未跑到的节点补 skipped/unreached
 ```
 
-**相对评估基线的变化**：Phase 3 后执行顺序由拓扑波次决定；无材料→哨兵边的 v1 图塌缩后仍是四段（哨兵 → 材料 → 成稿 → 通知）。材料→gate / branch 时材料波插到依赖它的哨兵之前。`evaluate_sentinels` 仍是一次调用。图在执行期仍不沿边流动 payload。
+**相对评估基线的变化**：Phase 3 后执行顺序由拓扑波次决定；无材料→哨兵边的 v1 图塌缩后仍是四段（哨兵 → 材料 → 成稿 → 通知）。材料→gate 时材料波插到依赖它的哨兵之前；`branch` 是 harness，材料→branch 不拆哨兵波。`evaluate_sentinels` 仍是一次调用。图在执行期仍不沿边流动 payload。
 
 **仍成立的特征**：
 
@@ -430,7 +430,7 @@ run_workflow_task(...)                                          workflow_runner.
   - ✅ 拓扑波次：就绪集按 category 优先级拆波；v1 图顺序 ≡ sentinel → factor → data_api → render → notify；材料→gate 时材料波前移。`evaluate_sentinels` 仍一次调用。
   - ✅ `HarnessBinding`：可选 `prompt.data.template`，白名单 `{{materials.<id>.rendered}}` / `{{materials.<id>.payload.<path>}}` / `{{vars.<name>}}`，保存期解析失败 422。未声明 template 保持原文拼接。`materials_policy` 未设置时不套默认预算。
   - ✅ 可选 `output.schema`（JSON Schema 子集）；有 schema 时允许纯 JSON 产物。
-  - ✅ `branch` 节点（`palette=false`，不进 `sentinel.types`），按 `cases[].when.trigger` / 唯一 `default` 选择下游 prompt。允许对 prompt 扇出。UI 单例仍禁止从面板再拖一个 prompt。
+  - ✅ `branch` 节点（`palette=false`，`category=harness`，不进 `sentinel.types`），按 `cases[].when.trigger` / 唯一 `default` 选择下游 prompt。允许对 prompt 扇出。UI 单例仍禁止从面板再拖一个 prompt。
   - ✅ GraphSchema v2：信封 `version` 仍为 1；`graph_schema_version=2` + `inputs` + `spec_version`；读取处深拷贝升级，保存写回。
   - ✅ `gate`：先 `nearest_script`（「不唯一」文案不变），否则任意上游 Material；两者都没有时仍报「gate 需要上游 data_script」。
 - **验收**：
@@ -455,8 +455,8 @@ run_workflow_task(...)                                          workflow_runner.
 | 文件 | 守什么 |
 |---|---|
 | `tests/test_workflow_contract_parity.py` | 后端模块常量 == JSON；前端生成副本 `workflowContract.js` == JSON；前端模块必须 import 副本而非字面量；`automationCreatePayload.js` 不得再有第二份类型表；脚本元数据：`role` 合法、`state` 必有双语 `options`、`object/array` 必为 `meta`、`watchVisible` 必有 `paramsSchema`/`outputs`、`internal` 不得 `watchVisible` |
-| `tests/test_workflow_node_registry.py` | 契约结构自检（未知上游/端口、哨兵类别、默认值越界等 9 类缺陷必报错）；`edge_allowed` 与被替换的内联矩阵 8×8 逐对等价；9 组「端口兼容但契约拒绝」配对钉死；`parse_workflow` 对全部 15 组合法配对的样例图放行、对 9 组拒绝 |
-| `tests/test_workflow_phase23.py` | 能力 stamp / 谓词目录派生 / watch 保存期强制；v2 迁移不改入参；HarnessBinding 保存期 422；branch 扇出；v1 波次 ≡ 四段；gate 任意上游材料 |
+| `tests/test_workflow_node_registry.py` | 契约结构自检（未知上游/端口、哨兵类别必须与 `sentinel.types` 互逆、默认值越界等缺陷必报错）；`edge_allowed` 与被替换的内联矩阵逐对等价；端口兼容但契约拒绝的配对钉死；`parse_workflow` 对全部合法配对的样例图放行 |
+| `tests/test_workflow_phase23.py` | 能力 stamp / 谓词目录派生 / watch 保存期强制；v2 迁移不改入参；HarnessBinding 保存期 422；branch 为 harness 并与 prompt 塌缩成稿波；v1 波次 ≡ 四段；gate 任意上游材料 |
 | `tests/test_workflow_catalog_drift.py` | `dataFactors.js` == `factor_catalog ∪ PREDICATE_FIELD_REGISTRY`（含可筛选字段 ops/windows/units 逐项）且与 `generate-data-factors.mjs --check` 一致；`dataInterfaces.js` ⊆ fin-data 路由基线；前端 `finRequestPolicy.js` 与后端 `fin_policy` 对全部路由 × {GET, POST} + 对抗样本逐条同判；画布可选集合 == 后端可运行子集，隐藏项只能是 `prefix/post/deny`；策略可运行的路由全部可选；可选模板路由的槽位都在参数表里声明为 `in=path` |
 | `tests/test_workflow_parse_golden.py` + `tests/fixtures/workflow/golden/` | `parse_workflow` 对 49 份样本（合法 5 元组 / 非法异常类型与文案）逐字节等价；图结构层任何重构都必须过这一关 |
 | `tests/test_workflow_graph_layer.py` | 图层自身：拓扑序与两份历史 Kahn 实现在随机 DAG 上逐位一致；两步解析的报错次序；邻接不可变 |

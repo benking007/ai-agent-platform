@@ -591,6 +591,9 @@ test('layout is deterministic, finite, left-to-right, and preserves input', () =
 });
 
 test('branch stays hidden, restores cases, and can fan out to two prompts', () => {
+  assert.equal(CONTRACT.node_types.branch.category, 'harness');
+  assert.equal(CONTRACT.node_types.branch.palette, false);
+  assert.equal(CONTRACT.sentinel.types.includes('branch'), false);
   assert.equal(nodeLabelKey('branch'), 'workflowNode.nodeBranch');
   assert.equal(translate(nodeLabelKey('branch'), {}, 'zh'), '分支');
   assert.equal(translate(nodeLabelKey('branch'), {}, 'en'), 'Branch');

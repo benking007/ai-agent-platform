@@ -147,6 +147,8 @@ class RegistryEquivalenceTests(unittest.TestCase):
         )
         self.assertFalse(REGISTRY["gate"].palette)
         self.assertFalse(REGISTRY["branch"].palette)
+        self.assertEqual(REGISTRY["branch"].category, "harness")
+        self.assertEqual(REGISTRY["prompt"].category, "harness")
         for name in ("data_script", "gate", "watch"):
             self.assertEqual(REGISTRY[name].category, "sentinel")
         for name in ("data_api", "data_factor"):
@@ -305,6 +307,9 @@ class ContractValidationTests(unittest.TestCase):
             "sentinel type not sentinel category": lambda r: r["sentinel"][
                 "types"
             ].append("prompt"),
+            "orphan sentinel category": lambda r: r["node_types"]["output"].update(
+                {"category": "sentinel"}
+            ),
             "compare ops outside ops": lambda r: r["sentinel"][
                 "compare_field_ops"
             ].append("regex"),

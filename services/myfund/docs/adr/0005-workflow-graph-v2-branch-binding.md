@@ -11,7 +11,7 @@
 ## 决策
 
 1. **信封 `version` 仍为 1**（契约 `graph.version`）。新增实例字段 `graph_schema_version=2`、图级 `inputs`、节点 `spec_version`。`migrate_graph` 在读取处深拷贝升级，**不改调用方的 definition**；保存路径 `persist_migrated_graph` 写回。
-2. **`branch` 节点**：按 `cases[].when.trigger` / 唯一 `default` 选择下游 prompt。`palette=false`（与 gate 相同，由模板/创建器写入）。**不**列入 `sentinel.types`（不参与 `evaluate_sentinels`）。允许对同类型（prompt）扇出。UI 单例仍禁止从面板再拖一个 prompt；保存/API 允许一张图多个 prompt。
+2. **`branch` 节点**：按 `cases[].when.trigger` / 唯一 `default` 选择下游 prompt。`palette=false`（与 gate 相同，由模板/创建器写入）。契约 **`category=harness`**（执行记在成稿阶段），**不**列入 `sentinel.types`（不参与 `evaluate_sentinels`；`category==sentinel` 与 `sentinel.types` 必须一致）。允许对同类型（prompt）扇出。UI 单例仍禁止从面板再拖一个 prompt；保存/API 允许一张图多个 prompt。
 3. **`gate` 任意上游 Material**：先 `nearest_script`（「不唯一」文案不变），否则 `nearest_material_ancestor`（data_api / data_factor / data_script）。两者都没有时仍报「gate 需要上游 data_script」。运行期可从 `material_payloads` 比较；缺脚本时失败文案仍是「上游脚本材料失败，无法判定」。
 4. **HarnessBinding**：可选 `prompt.data.template`，只认 `{{materials.<id>.rendered}}` / `{{materials.<id>.payload.<path>}}` / `{{vars.<name>}}`。保存期解析失败 422。未声明 `template` 的节点保持原文拼接。`materials_policy` 未设置时**不**套默认 8000 字符预算（避免改变 v1 材料长度）。
 5. **`output.schema`**：可选 JSON Schema 子集（type / required / properties / items）。有 schema 时允许纯 JSON 产物（`harness.validate_workflow_report`）。

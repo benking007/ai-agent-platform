@@ -50,7 +50,7 @@
       "accepts_from": []
     },
     "branch": {
-      "category": "sentinel",
+      "category": "harness",
       "singleton": false,
       "palette": false,
       "ports": { "inputs": ["dataset", "factor"], "outputs": ["dataset", "text"] },

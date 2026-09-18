@@ -125,7 +125,7 @@ export const WORKFLOW_NODE_CONTRACT = deepFreeze({
       "accepts_from": []
     },
     "branch": {
-      "category": "sentinel",
+      "category": "harness",
       "singleton": false,
       "palette": false,
       "ports": {

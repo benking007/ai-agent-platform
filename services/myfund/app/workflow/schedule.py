@@ -2,7 +2,9 @@
 
 v1 图（材料不作为哨兵上游）塌缩后的波次顺序等于既有四段：
 sentinel → material(data_factor 再 data_api) → harness → sink。
-材料→gate / branch 的新图会把材料波插到依赖它的哨兵之前。
+材料→gate 的新图会把材料波插到依赖它的哨兵之前。
+branch 的契约 category 是 harness（不进 sentinel.types），材料→branch
+只是材料波之后接成稿波，不会拆出第二波哨兵。
 """
 
 from __future__ import annotations

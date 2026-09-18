@@ -23,6 +23,7 @@ from app.automation_config import WorkflowConfig, get_workflow_config
 from app.automation_runner import run_automation_task
 from app.db import get_conn, init_db
 from app.html_report import is_complete_html_report
+from app.workflow.migrate import GRAPH_SCHEMA_V2, migrate_graph
 from app.workflow_runner import (
     _DATA_API_ALL_FAILED,
     _DATA_API_MATERIAL_PREFIX,
@@ -644,6 +645,9 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         task = response.json()
         self.assertEqual(task["status"], "active")
+        saved = ((task.get("definition") or {}).get("params") or {}).get("workflow")
+        if isinstance(saved, dict):
+            self.assertEqual(saved.get("graph_schema_version"), GRAPH_SCHEMA_V2)
         self.build.assert_not_called()
         return task
 
@@ -942,7 +946,8 @@ class WorkflowIntegrationTests(unittest.TestCase):
             f"/api/automations/{task['id']}", json={"params": params}
         )
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["definition"]["params"], params)
+        stored = response.json()["definition"]["params"]
+        self.assertEqual(stored["workflow"], migrate_graph(params["workflow"]))
         self.assertEqual(response.json()["prompt"], task["prompt"])
         self.assert_completed(task, "html")
         self.assertEqual(self.calls[2][0], "改为分析市场波动")
