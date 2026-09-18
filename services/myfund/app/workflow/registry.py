@@ -1,8 +1,8 @@
 """节点注册表：契约里的每种节点类型实例化为一个 ``NodeSpec``。
 
-Phase 1-A 只承接「身份 + 端口 + 连线合法性」。后续阶段在 ``NodeSpec`` 上增加
-``validate / plan / execute`` 钩子时，``parse_workflow`` 与执行器按类型分派到此处，
-而不是继续在中心矩阵与 if-ladder 里长分支。
+Phase 1-A 承接「身份 + 端口 + 连线合法性」。Phase 1-C 的校验 / 编译 / 取数钩子在
+``app.workflow.nodes`` 的 ``NodeHandler`` 上，不往 ``NodeSpec`` 堆行为——注册表保持
+纯数据，执行器按类型问 ``HANDLERS[type]``。
 """
 
 from __future__ import annotations

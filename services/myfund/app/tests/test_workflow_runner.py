@@ -618,7 +618,9 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 usage={"input_tokens": 100, "output_tokens": 50},
             )
 
-        self.agent = self.patch("app.workflow_runner.run_agent_sync", side_effect=agent)
+        self.agent = self.patch(
+            "app.workflow.harness.run_agent_sync", side_effect=agent
+        )
 
     def patch(self, target, **kwargs):
         patcher = patch(target, **kwargs)
@@ -666,7 +668,34 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn("workflow_finished", events)
         self.assertIn('"track": "workflow"', (self.root / "obs/runs.jsonl").read_text())
         self.old.assert_not_called()
+        self.assert_node_results(task, result, manifest, events)
         return result
+
+    def assert_node_results(self, task, result, manifest, events):
+        """每个节点每次 run 至少一条 NodeResult：返回值、manifest 与 trace 三处一致。"""
+        node_results = result["node_results"]
+        self.assertEqual(manifest["node_results"], node_results)
+        definition = task["definition"]["params"]["workflow"]
+        expected_ids = {node["id"] for node in definition["nodes"]}
+        self.assertEqual({item["node_id"] for item in node_results}, expected_ids)
+        types = {node["id"]: node["type"] for node in definition["nodes"]}
+        traced = [
+            json.loads(line)
+            for line in events.splitlines()
+            if '"kind": "workflow_node"' in line
+        ]
+        self.assertEqual(len(traced), len(node_results))
+        for item in node_results:
+            self.assertEqual(item["type"], types[item["node_id"]])
+            self.assertIn(item["status"], {"ok", "failed", "skipped"})
+            self.assertIn(item["stage"], {"sentinel", "material", "harness", "notify"})
+            self.assertGreaterEqual(item["duration_ms"], 0)
+            self.assertTrue(item["produced_at"])
+        # 成稿是一次 LLM 运行：提示词与输出节点共享同一时长与 ok 状态。
+        harness = [item for item in node_results if item["stage"] == "harness"]
+        self.assertEqual({item["type"] for item in harness}, {"prompt", "output"})
+        self.assertEqual(len({item["duration_ms"] for item in harness}), 1)
+        self.assertTrue(all(item["status"] == "ok" for item in harness))
 
     def test_markdown_completed_with_legacy_structured_contract(self):
         self.assert_completed(self.create(), "markdown")
@@ -1133,7 +1162,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             with (
                 self.subTest(groups_type=type(groups).__name__),
                 patch(
-                    "app.workflow_runner.get_automation_config",
+                    "app.workflow.harness.get_automation_config",
                     return_value=SimpleNamespace(tool_groups=groups),
                 ),
                 patch(
@@ -1180,10 +1209,10 @@ class WorkflowIntegrationTests(unittest.TestCase):
             with (
                 self.subTest(settings=settings),
                 patch(
-                    "app.workflow_runner.get_automation_config", return_value=settings
+                    "app.workflow.harness.get_automation_config", return_value=settings
                 ),
                 patch(
-                    "app.workflow_runner.render_workflow_report",
+                    "app.workflow.harness.render_workflow_report",
                     return_value=("# 市场结论\n\n材料已核验。", None, {}, [], []),
                 ) as render,
             ):
@@ -1219,7 +1248,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             "信号: 强弱中性 | source=tushare 数据日期：2026-09-12"
         )
         insight = self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(return_value=_insight_payload(material)),
         )
         self.assert_completed(
@@ -1240,7 +1269,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_factor_symbol_overrides_prompt_extract(self):
         insight = self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(return_value=_insight_payload()),
         )
         self.assert_completed(
@@ -1263,7 +1292,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             return _insight_payload("RSI 读数可用")
 
         self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(side_effect=fake),
         )
         self.assert_completed(
@@ -1285,7 +1314,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_all_factor_failures_degrade_without_blocking(self):
         self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(side_effect=RuntimeError("boom")),
         )
         self.assert_completed(
@@ -1300,7 +1329,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_no_factor_nodes_omit_factor_material(self):
         insight = self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(side_effect=AssertionError("should not fetch")),
         )
         self.assert_completed(self.create(), "markdown")
@@ -1315,7 +1344,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_factor_missing_ts_code_degrades(self):
         insight = self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(side_effect=AssertionError("should not fetch")),
         )
         self.assert_completed(
@@ -1331,7 +1360,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_insight_call_forwards_node_window(self):
         insight = self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(return_value=_insight_payload()),
         )
         self.assert_completed(
@@ -1343,7 +1372,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_market_and_metal_factors_skip_a_share_extract(self):
         insight = self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(return_value=_insight_payload("市场宽度可读")),
         )
         self.assert_completed(
@@ -1474,7 +1503,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 ],
             }
 
-        self.patch("app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=fake))
+        self.patch("app.workflow.fin_client.get_json", new=AsyncMock(side_effect=fake))
         self.assert_completed(
             self.create(
                 params={
@@ -1499,7 +1528,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
         async def fake(_path, _params=None, **_kwargs):
             raise HTTPException(status_code=404, detail="无该日因子数据")
 
-        self.patch("app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=fake))
+        self.patch("app.workflow.fin_client.get_json", new=AsyncMock(side_effect=fake))
         self.assert_completed(
             self.create(
                 params={
@@ -1526,7 +1555,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             calls.append((path, dict(params or {})))
             raise HTTPException(status_code=404, detail="无该日因子数据")
 
-        self.patch("app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=fake))
+        self.patch("app.workflow.fin_client.get_json", new=AsyncMock(side_effect=fake))
         self.assert_completed(
             self.create(
                 params={
@@ -1564,11 +1593,11 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_screen_factor_material_injected(self):
         insight = self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(side_effect=AssertionError("insight should not run")),
         )
         screen = self.patch(
-            "app.workflow_runner._fin_post_json",
+            "app.workflow.fin_client.post_json",
             new=AsyncMock(return_value=self._screen_payload()),
         )
         self.assert_completed(
@@ -1611,11 +1640,11 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_between_screen_predicate_and_summary(self):
         insight = self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(side_effect=AssertionError("insight should not run")),
         )
         screen = self.patch(
-            "app.workflow_runner._fin_post_json",
+            "app.workflow.fin_client.post_json",
             new=AsyncMock(return_value=self._screen_payload()),
         )
         self.assert_completed(
@@ -1642,7 +1671,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_screen_default_window_avoids_unsupported_ttm(self):
         screen = self.patch(
-            "app.workflow_runner._fin_post_json",
+            "app.workflow.fin_client.post_json",
             new=AsyncMock(return_value=self._screen_payload(matched=0, results=[])),
         )
         self.assert_completed(
@@ -1665,11 +1694,11 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_screen_skips_field_with_no_supported_window(self):
         insight = self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(side_effect=AssertionError("insight should not run")),
         )
         screen = self.patch(
-            "app.workflow_runner._fin_post_json",
+            "app.workflow.fin_client.post_json",
             new=AsyncMock(side_effect=AssertionError("screen should not run")),
         )
         self.assert_completed(
@@ -1698,7 +1727,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_screen_skips_unsupported_field_keeps_other_predicates(self):
         screen = self.patch(
-            "app.workflow_runner._fin_post_json",
+            "app.workflow.fin_client.post_json",
             new=AsyncMock(return_value=self._screen_payload()),
         )
         self.assert_completed(
@@ -1737,11 +1766,11 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_free_cash_flow_without_condition_stays_insight(self):
         insight = self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(return_value=_insight_payload("自由现金流可读")),
         )
         screen = self.patch(
-            "app.workflow_runner._fin_post_json",
+            "app.workflow.fin_client.post_json",
             new=AsyncMock(side_effect=AssertionError("screen should not run")),
         )
         self.assert_completed(
@@ -1767,11 +1796,11 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_screen_http_failure_degrades_without_blocking(self):
         self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(side_effect=AssertionError("insight should not run")),
         )
         self.patch(
-            "app.workflow_runner._fin_post_json",
+            "app.workflow.fin_client.post_json",
             new=AsyncMock(side_effect=TimeoutError("slow")),
         )
         self.assert_completed(
@@ -1796,7 +1825,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_screen_no_hit_does_not_block(self):
         self.patch(
-            "app.workflow_runner._fin_post_json",
+            "app.workflow.fin_client.post_json",
             new=AsyncMock(return_value=self._screen_payload(matched=0, results=[])),
         )
         self.assert_completed(
@@ -1820,11 +1849,11 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_mixed_screen_and_insight_keep_topo_order(self):
         insight = self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(return_value=_insight_payload("RSI 读数可用")),
         )
         screen = self.patch(
-            "app.workflow_runner._fin_post_json",
+            "app.workflow.fin_client.post_json",
             new=AsyncMock(return_value=self._screen_payload()),
         )
         self.assert_completed(
@@ -1854,11 +1883,11 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_rsi_without_condition_stays_insight(self):
         insight = self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(return_value=_insight_payload()),
         )
         screen = self.patch(
-            "app.workflow_runner._fin_post_json",
+            "app.workflow.fin_client.post_json",
             new=AsyncMock(side_effect=AssertionError("screen should not run")),
         )
         self.assert_completed(
@@ -1870,7 +1899,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
     def test_data_api_material_injected_before_writer(self):
         payload = {"last": 1688.0, "name": "贵州茅台"}
         fetch = self.patch(
-            "app.workflow_runner._fin_get_json",
+            "app.workflow.fin_client.get_json",
             new=AsyncMock(return_value=payload),
         )
         self.assert_completed(
@@ -1895,7 +1924,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_data_api_failure_degrades_without_blocking(self):
         self.patch(
-            "app.workflow_runner._fin_get_json",
+            "app.workflow.fin_client.get_json",
             new=AsyncMock(side_effect=TimeoutError("slow")),
         )
         self.assert_completed(
@@ -1922,7 +1951,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             ),
         )
         fetch = self.patch(
-            "app.workflow_runner._fin_get_json",
+            "app.workflow.fin_client.get_json",
             new=AsyncMock(side_effect=[error, {"last": 1688}]),
         )
         self.assert_completed(
@@ -1951,7 +1980,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             ),
         )
         fetch = self.patch(
-            "app.workflow_runner._fin_get_json", new=AsyncMock(side_effect=error)
+            "app.workflow.fin_client.get_json", new=AsyncMock(side_effect=error)
         )
         self.assert_completed(
             self.create(params={"workflow": data_api_graph()}), "markdown"
@@ -1968,7 +1997,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             return {"last": 10}
 
         self.patch(
-            "app.workflow_runner._fin_get_json",
+            "app.workflow.fin_client.get_json",
             new=AsyncMock(side_effect=fake),
         )
         extra = {
@@ -1988,7 +2017,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_data_api_invalid_path_degrades(self):
         fetch = self.patch(
-            "app.workflow_runner._fin_get_json",
+            "app.workflow.fin_client.get_json",
             new=AsyncMock(side_effect=AssertionError("should not fetch")),
         )
         # 非 /api/v1/ 数据面路径：保存不拦（历史定义兼容），运行期降级且不发请求。
@@ -2033,11 +2062,11 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_factor_and_data_api_materials_both_injected(self):
         self.patch(
-            "app.workflow_runner.build_factor_insight",
+            "app.workflow.nodes.data_factor.build_factor_insight",
             new=AsyncMock(return_value=_insight_payload("RSI 读数可用")),
         )
         self.patch(
-            "app.workflow_runner._fin_get_json",
+            "app.workflow.fin_client.get_json",
             new=AsyncMock(return_value={"last": 1}),
         )
         value = factor_graph()
@@ -2062,6 +2091,84 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn("通达信实时盘口", writer_prompt)
         self.assertIn(_FACTOR_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
         self.assertIn(_DATA_API_SYSTEM_EXTRA, self.calls[0][1]["system_extra"])
+
+    def test_node_results_capture_material_outcomes_per_node(self):
+        """材料节点各自留下结构化结果：成功带 payload/rendered，失败带 reason，通知带渠道。"""
+        self.patch(
+            "app.workflow.nodes.data_factor.build_factor_insight",
+            new=AsyncMock(side_effect=RuntimeError("factor upstream down")),
+        )
+        self.patch(
+            "app.workflow.fin_client.get_json",
+            new=AsyncMock(return_value={"last": 1688, "name": "贵州茅台"}),
+        )
+        send = self.patch("app.notify.send_notification", return_value={"ok": True})
+        value = factor_graph()
+        value["nodes"] += [
+            {
+                "id": "a",
+                "type": "data_api",
+                "data": {
+                    "apiKey": "aspd_quote_realtime",
+                    "apiLabel": "通达信实时盘口",
+                    "endpoint": "/api/v1/aspd/quote/realtime",
+                    "params": {"ts_code": "600519.SH"},
+                },
+            },
+            {"id": "n", "type": "notify", "data": {"channel": "feishu"}},
+        ]
+        value["edges"] += [
+            {"id": "ea", "source": "a", "target": "p"},
+            {"id": "en", "source": "o", "target": "n"},
+        ]
+        result = self.assert_completed(
+            self.create(params={"workflow": value}), "markdown"
+        )
+        by_node = {item["node_id"]: item for item in result["node_results"]}
+        factor = by_node["f"]
+        self.assertEqual((factor["stage"], factor["status"]), ("material", "failed"))
+        self.assertEqual(factor["reason"], "factor upstream down")
+        self.assertEqual(factor["rendered"], "因子 RSI 取数失败：factor upstream down")
+        api = by_node["a"]
+        self.assertEqual((api["stage"], api["status"]), ("material", "ok"))
+        self.assertEqual(api["payload"], {"last": 1688, "name": "贵州茅台"})
+        self.assertEqual(api["path"], "/api/v1/aspd/quote/realtime")
+        self.assertTrue(api["rendered"].startswith("数据接口 通达信实时盘口"))
+        self.assertEqual(api["reason"], "")
+        notify = by_node["n"]
+        self.assertEqual((notify["stage"], notify["status"]), ("notify", "ok"))
+        self.assertEqual(notify["channel"], "feishu")
+        self.assertEqual(notify["source"], "output")
+        self.assertIn("https://myfund.work/share/artifact/", notify["share_url"])
+        send.assert_called_once()
+        self.assertEqual(by_node["p"]["payload"]["llm_rounds"], 0)
+        self.assertEqual(by_node["o"]["payload"]["format"], "markdown")
+        self.assertGreater(by_node["o"]["payload"]["chars"], 0)
+        # 结构化结果不改变旧的哨兵结果契约（这张图没有哨兵）。
+        self.assertEqual(result["sentinel_results"], [])
+
+    def test_node_results_mark_unreached_nodes_when_harness_fails(self):
+        self.agent.side_effect = [
+            AgentResult(answer="# 市场结论\n市场温和上涨。", finish_reason="stop")
+            for _ in range(2)
+        ]
+        value = notify_graph("feishu", fmt="html")
+        result = run_automation_task(
+            self.create("html", params={"workflow": value})["id"], "manual"
+        )
+        self.assertEqual(result["status"], "failed")
+        by_node = {item["node_id"]: item for item in result["node_results"]}
+        self.assertEqual(set(by_node), {"p", "o", "n"})
+        for node_id in ("p", "o"):
+            self.assertEqual(by_node[node_id]["stage"], "harness")
+            self.assertEqual(by_node[node_id]["status"], "failed")
+            self.assertEqual(by_node[node_id]["reason"], "工作流产物不是 HTML 文档")
+        self.assertEqual(by_node["n"]["status"], "skipped")
+        self.assertEqual(by_node["n"]["stage"], "unreached")
+        self.assertIn("render", by_node["n"]["reason"])
+        manifest = json.loads(Path(result["manifest_path"]).read_text())
+        self.assertEqual(manifest["node_results"], result["node_results"])
+        self.assertEqual(manifest["status"], "failed")
 
     def test_notify_node_sends_via_service(self):
         send = self.patch(
@@ -2117,7 +2224,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             AgentResult(answer="# 成稿\n编辑之后成稿结论。", finish_reason="stop"),
         ]
         send = self.patch("app.notify.send_notification", return_value={"ok": True})
-        with self.assertLogs("app.workflow_runner", level="WARNING") as logs:
+        with self.assertLogs("app.workflow.nodes.notify", level="WARNING") as logs:
             result = run_automation_task(
                 self.create(params={"workflow": value})["id"], "manual"
             )
@@ -2169,7 +2276,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             side_effect=RuntimeError("share unavailable"),
         )
         send = self.patch("app.notify.send_notification", return_value={"ok": True})
-        with self.assertLogs("app.workflow_runner", level="WARNING"):
+        with self.assertLogs("app.workflow.nodes.notify", level="WARNING"):
             result = run_automation_task(
                 self.create(params={"workflow": notify_graph()})["id"], "manual"
             )

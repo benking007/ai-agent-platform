@@ -61,7 +61,9 @@ class DataApiParameterTests(unittest.TestCase):
 
                 with (
                     self.subTest(code=code, params=params),
-                    patch("app.workflow_runner.httpx.AsyncClient", side_effect=client),
+                    patch(
+                        "app.workflow.fin_client.httpx.AsyncClient", side_effect=client
+                    ),
                 ):
                     material = _collect_data_api_materials(
                         [
@@ -93,7 +95,7 @@ class DataApiParameterTests(unittest.TestCase):
             )
             with (
                 self.subTest(explicit=explicit),
-                patch("app.workflow_runner._fin_get_json", fetch),
+                patch("app.workflow.fin_client.get_json", fetch),
             ):
                 material = self.collect(params, objective="分析 600519 贵州茅台")
             self.assertEqual(fetch.await_count, 2)
@@ -130,7 +132,7 @@ class DataApiParameterTests(unittest.TestCase):
 
             with (
                 self.subTest(method=method),
-                patch("app.workflow_runner.httpx.AsyncClient", side_effect=client),
+                patch("app.workflow.fin_client.httpx.AsyncClient", side_effect=client),
             ):
                 material = self.collect({"limit": 10}, method=method)
             self.assertEqual(len(requests), 2)
@@ -206,7 +208,7 @@ class DataApiParameterTests(unittest.TestCase):
                 {"last": 1688, "long": "x" * 3000},
             ]
         )
-        with patch("app.workflow_runner._fin_get_json", fetch):
+        with patch("app.workflow.fin_client.get_json", fetch):
             material = self.collect()
         self.assertEqual(fetch.await_count, 2)
         self.assertEqual(fetch.call_args.args[1], {"ts_code": "600519.SH"})
@@ -229,8 +231,8 @@ class DataApiParameterTests(unittest.TestCase):
         )
         fetch = AsyncMock(side_effect=[validation_error(*names), {"ok": True}])
         with (
-            patch("app.workflow_runner._fin_get_json", fetch),
-            patch("app.workflow_runner.datetime") as clock,
+            patch("app.workflow.fin_client.get_json", fetch),
+            patch("app.workflow.nodes.data_api.datetime") as clock,
         ):
             clock.now.side_effect = lambda tz: instant.astimezone(tz)
             material = self.collect()
@@ -252,7 +254,7 @@ class DataApiParameterTests(unittest.TestCase):
         }
         original = copy.deepcopy(params)
         fetch = AsyncMock(side_effect=[validation_error(*params), {"ok": True}])
-        with patch("app.workflow_runner._fin_get_json", fetch):
+        with patch("app.workflow.fin_client.get_json", fetch):
             material = self.collect(params)
         self.assertEqual(params, original)
         self.assertEqual(
@@ -269,7 +271,7 @@ class DataApiParameterTests(unittest.TestCase):
             (["sector_id"], "分析 600519.SH"),
         ):
             fetch = AsyncMock(side_effect=validation_error(*names))
-            with patch("app.workflow_runner._fin_get_json", fetch):
+            with patch("app.workflow.fin_client.get_json", fetch):
                 material = self.collect(objective=objective)
             self.assertEqual(fetch.await_count, 1)
             self.assertIn(
@@ -292,7 +294,7 @@ class DataApiParameterTests(unittest.TestCase):
             None,
         ):
             fetch = AsyncMock(side_effect=[validation_error("ts_code"), second])
-            with patch("app.workflow_runner._fin_get_json", fetch):
+            with patch("app.workflow.fin_client.get_json", fetch):
                 material = self.collect()
             self.assertEqual(fetch.await_count, 2)
             self.assertIn("fin_data_query", material)
@@ -308,7 +310,7 @@ class DataApiParameterTests(unittest.TestCase):
             (validation_error("code", error_type="int_parsing"), "上游错误"),
         ):
             fetch = AsyncMock(side_effect=error)
-            with patch("app.workflow_runner._fin_get_json", fetch):
+            with patch("app.workflow.fin_client.get_json", fetch):
                 material = self.collect()
             self.assertEqual(fetch.await_count, 1)
             self.assertEqual(
@@ -319,7 +321,7 @@ class DataApiParameterTests(unittest.TestCase):
         fetch = AsyncMock(
             side_effect=[validation_error("ts_code", status=400), {"ok": True}]
         )
-        with patch("app.workflow_runner._fin_post_json", fetch):
+        with patch("app.workflow.fin_client.post_json", fetch):
             material = self.collect({"limit": 10}, method="POST")
         self.assertEqual(fetch.await_count, 2)
         self.assertEqual(fetch.call_args.args[1], {"limit": 10})
@@ -330,7 +332,7 @@ class DataApiParameterTests(unittest.TestCase):
 
     def test_missing_path_hands_off_without_guessing_path_position(self):
         fetch = AsyncMock(side_effect=validation_error("ts_code", location="path"))
-        with patch("app.workflow_runner._fin_get_json", fetch):
+        with patch("app.workflow.fin_client.get_json", fetch):
             material = self.collect()
         self.assertEqual(fetch.await_count, 1)
         self.assertIn("缺少必填参数：ts_code", material)
@@ -338,9 +340,9 @@ class DataApiParameterTests(unittest.TestCase):
 
     def test_no_api_nodes_does_not_infer_or_fetch(self):
         with (
-            patch("app.workflow_runner._extract_ts_code_from_prompt") as extract,
-            patch("app.workflow_runner.datetime") as clock,
-            patch("app.workflow_runner._fin_get_json") as fetch,
+            patch("app.workflow.nodes.data_api.extract_ts_code") as extract,
+            patch("app.workflow.nodes.data_api.datetime") as clock,
+            patch("app.workflow.fin_client.get_json") as fetch,
         ):
             self.assertIsNone(
                 _collect_data_api_materials(
@@ -360,20 +362,19 @@ class DataApiParameterTests(unittest.TestCase):
 
         with (
             patch(
-                "app.workflow_runner._fin_get_json", AsyncMock(side_effect=fail)
+                "app.workflow.fin_client.get_json", AsyncMock(side_effect=fail)
             ) as fetch,
             self.assertRaises(asyncio.CancelledError),
         ):
             self.collect(cancel_event=cancel)
         self.assertEqual(fetch.await_count, 1)
-        ticks = iter([0])
+        # 首次请求之后墙钟越过 deadline：不再重试，交给分析阶段。
+        fetch = AsyncMock(side_effect=validation_error("ts_code"))
         with (
+            patch("app.workflow.fin_client.get_json", fetch),
             patch(
-                "app.workflow_runner._fin_get_json",
-                AsyncMock(side_effect=validation_error("ts_code")),
-            ) as fetch,
-            patch(
-                "app.workflow_runner.time.monotonic", side_effect=lambda: next(ticks, 2)
+                "app.workflow.nodes.data_api.time.monotonic",
+                side_effect=lambda: 2 if fetch.await_count else 0,
             ),
         ):
             material = self.collect(deadline=1)

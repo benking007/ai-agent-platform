@@ -15,7 +15,7 @@
 | 一个可全市场筛选的因子 | 因子（screenable） | 中高：目录 + 代码注册表 + 前端快照 | §2 |
 | 让 `data_api` 节点能调某个 fin-data GET 接口 | 数据接口 | 低：目录再生 | §3 |
 | 让 `data_api` 节点能调某个 fin-data POST 接口 | 数据接口 + 策略 | 中：白名单/环境放行 | §3 |
-| 一种新的节点类型 | 节点 | 高：约 10–12 个文件跨前后端 | §4 |
+| 一种新的节点类型 | 节点 | 中高：契约 + 后端 1 模块 + 前端检查器/文案 | §4 |
 | 改条件操作符/字段角色/端口类型 | 契约 | 高：契约 + 两端 + ADR | §5 |
 
 ---
@@ -141,38 +141,42 @@
 
 ---
 
-## 4. 新增一种节点类型（现状：L1，慎重）
+## 4. 新增一种节点类型（现状：后端 L2 / 前端 L1，慎重）
 
 先问三个问题：能否用现有节点组合表达？能否作为脚本（§1）表达？是否必须让它在执行期有独立语义？只有第三个答案为「是」才加节点。
 
-### 4.1 现在必须触碰的文件（Phase 0/1-A 之后）
+### 4.1 现在必须触碰的文件（Phase 1-C 之后）
 
 **起点是契约**：在 `services/myfund/contracts/workflow-node-contract.json` 的 `node_types` 加一条（`category/singleton/palette/ports/accepts_from`；键顺序即面板顺序），然后 `cd apps/myfund-web && node scripts/sync-workflow-contract.mjs` 重新生成前端副本。类型集合、端口、连线合法性、面板/单例属性从此自动跟随，**不再改任何字面量表或边矩阵**。
 
 | 层 | 文件 | 改什么 |
 |---|---|---|
-| 契约 | `contracts/workflow-node-contract.json` + 同步生成 `apps/myfund-web/src/lib/workflowContract.js` | 类型条目；若类哨兵还要进 `sentinel.types` |
-| 后端 | `app/workflow_runner.py` | `parse_workflow` 中该类型特有的**产品规则**（如「必须连到 prompt」）与执行阶段（`run_workflow_task`，新增收集/执行函数）。信封 / 节点形状 / 连线合法性 / 邻接 / 拓扑序在 `app/workflow/graph.py`，由契约派生，不用碰；改了 `parse_workflow` 要跑 `tests/test_workflow_parse_golden.py`（49 份黄金样本，有意变更用 `MYFUND_REGEN_GOLDEN=1` 重写并在 PR 解释 diff） |
-| 后端 | `app/workflow_sentinels.py` | 若类哨兵：`validate_node` 字段白名单、`evaluate_sentinels` 分支 |
+| 契约 | `contracts/workflow-node-contract.json` + 同步生成 `apps/myfund-web/src/lib/workflowContract.js` | 类型条目；若类哨兵还要进 `sentinel.types`；材料类设 `category: material` |
+| 后端 | `app/workflow/nodes/<type>.py` | **必做**：定义 `HANDLER`（`NodeHandler` 子类实例，`type` 与文件名一致）。覆盖需要的钩子：`validate_node`（连线前字段）、`validate_linked`（图内位置）、`compile`（→ 运行期 spec）、材料类再覆盖 `collect`/`join` 与 `material_prefix`/`material_system_extra`/`material_order`。`nodes/__init__.py` 按契约自动发现，缺模块或 `type` 不匹配在导入期报错。图结构层 `graph.py` 不用碰；产品规则不要写回 `plan.py`/`workflow_runner.py` |
+| 后端 | `app/workflow/plan.py` 的 `LINKED_RULE_PRECEDENCE` | 仅当新类型的图内约束必须插进既有报错优先级时改（会改变多缺陷图的首条 422，需重写黄金样本） |
+| 后端 | `app/workflow_sentinels.py` | 若类哨兵且需要新的字段白名单 / 求值语义（现有三种哨兵已委托 `validate_node`） |
 | 后端 | `app/workflow_signals.py` / `workflow_notifications.py` | 若参与轮询/通知 |
 | 前端 | `lib/workflowGraph.js` | `NODE_LABEL_KEYS`、`dataOf`（默认 data 形状，唯一一处）、`nodeSummary` |
-| 前端 | `components/WorkflowNodeInspector.jsx` | 新增 `node.type === '<type>'` 分支 |
+| 前端 | `components/WorkflowNodeInspector.jsx` | 新增 `node.type === '<type>'` 分支（schema 驱动检查器尚未落地） |
 | 前端 | `lib/workflowReadiness.js`（及 `workflowScheduler.js` 若类哨兵） | 就绪原因 |
 | 前端 | `lib/i18n.js` | 中英两份 `workflowNode.*`/`autoEditor.*` 键（注意几处测试钉住了 `autoEditor.*` 键数） |
 | 测试 | `tests/test_workflow_node_registry.py` | `LEGACY_INLINE_MATRIX`/`PORT_ONLY_PAIRS` 是 8×8 基准：新增类型后按新契约更新期望，并在样例图里覆盖新配对 |
-| 测试 | `app/tests/test_workflow_runner.py`、`lib/workflowGraph.test.js`（`allowedPairs`/`portOnlyPairs`）、`lib/workflowReadiness.test.js` | 行为用例 |
+| 测试 | `tests/test_workflow_nodes_registry.py`、`tests/test_workflow_parse_golden.py`（有意变更用 `MYFUND_REGEN_GOLDEN=1` 重写并在 PR 解释 diff）、`tests/test_workflow_kernel.py`、`app/tests/test_workflow_runner.py`、`lib/workflowGraph.test.js`、`lib/workflowReadiness.test.js` | 发现 / 黄金样本 / 内核 / 行为 |
 | 文档 | `automation-architecture.md` §3/§14、ADR | 节点表、冻结契约、决策记录（新增类型**必须**有 ADR） |
+
+打桩请指向定义模块（`app.workflow.nodes.<type>`、`app.workflow.fin_client`、`app.workflow.harness`），不要打 `app.workflow_runner` 上已搬走的名字。
 
 ### 4.2 验收
 
-- `node scripts/sync-workflow-contract.mjs --check` 退出码 0；`tests/test_workflow_contract_parity.py`、`tests/test_workflow_node_registry.py`、`workflowContract.test.js` 通过；
-- `parse_workflow` 对含新节点的最小合法图返回正确 5 元组，对每种非法连线返回明确 422 文案；
+- `node scripts/sync-workflow-contract.mjs --check` 退出码 0；`tests/test_workflow_contract_parity.py`、`tests/test_workflow_node_registry.py`、`tests/test_workflow_nodes_registry.py`、`workflowContract.test.js` 通过；
+- `parse_workflow` 对含新节点的最小合法图返回正确 5 元组，对每种非法连线返回明确 422 文案；黄金样本全绿；
+- 一次 run 的 `manifest.json` / 返回值里该节点有 `NodeResult`（[ADR-0003](adr/0003-workflow-node-results-in-manifest.md)）；
 - 前端 `npm test`、`npm run build`；
 - 一条样例任务 JSON 放入 `docs/examples/`。
 
-### 4.3 目标态（Phase 1-C 后）
+### 4.3 目标态（Phase 3 / 前端 schema 化之后）
 
-新增节点＝契约 JSON 一条（已实现）+ `app/workflow/nodes/<type>.py`（在 `NodeSpec` 上实现 `validate/plan/execute`，`parse_workflow` 与执行器按类型分派，不再在中心函数加分支）+ 前端 `lib/workflow/nodes/<type>.js`（配置表单 schema/摘要）+ ADR。图结构层 `app/workflow/graph.py` 已先行落地（第一刀）：节点模块只需消费 `WorkflowGraph.of_type / successors / reaches / predecessor_types / specs_in_order`，不必再各自遍历 `nodes/edges`。
+新增节点＝契约 JSON 一条 + `app/workflow/nodes/<type>.py`（**已实现**）+ 前端 `lib/workflow/nodes/<type>.js`（配置表单 schema/摘要，待做）+ ADR。执行期沿边流动与 `note` 这类无执行节点要等通用拓扑执行器。
 
 ---
 
@@ -195,4 +199,5 @@
 - **直接改 `workflowContract.js`**：它是生成文件，测试会逐字节比对；只改 JSON 再跑同步脚本。
 - **前端 `canConnect` 放行了、后端 422**：Phase 1-B 起两端同读契约 `accepts_from`，若再出现说明有人在一端硬编码了规则。
 - **给 `object` 字段标 `state`**：契约测试会拒绝；数组/字典一律 `meta`。
+- **在 `workflow_runner` 上打桩已搬走的名字**：`_fin_get_json` / `build_factor_insight` / `render_workflow_report` 等定义已在 `app.workflow.*`；兼容导出只给 import，patch 必须指向定义模块。
 - **直接改 `automation_task.definition` 列**：绑定 strategy revision 的任务运行时以 revision 为准，必须走保存 API 或 `sync_automation_strategy_from_task`。

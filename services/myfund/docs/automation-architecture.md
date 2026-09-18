@@ -54,7 +54,7 @@ myfund 自动化的目标：**让用户用"搭积木"的方式，把"盯什么�
 
 ## 3. 节点体系
 
-节点类型共 8 种（`lib/workflowGraph.js` 的 `NODE_TYPES`；后端白名单见 `app/workflow_runner.py`）。
+节点类型共 8 种（契约 `node_types`；前端 `workflowGraph.NODE_TYPES`、后端 `app.workflow.contract.NODE_TYPES` 均派生）。行为在 `app/workflow/nodes/<type>.py`。
 
 | 节点 | 语义 | 输入端口 | 输出端口 | 消耗 LLM | 对小白开放 |
 |---|---|---|---|---|---|
@@ -88,13 +88,15 @@ myfund 自动化的目标：**让用户用"搭积木"的方式，把"盯什么�
 
 ### 4.2 哨兵阶段（run 内，最先执行）
 
-`evaluate_sentinels()`（`app/workflow_sentinels.py`）按拓扑顺序处理三类节点：
+`evaluate_sentinels()`（`app/workflow_sentinels.py`）按拓扑顺序处理三类节点，由 `WorkflowKernel.run_sentinels` 调用：
 
 1. `data_script`：执行脚本 → 输出 JSON 作为该节点的读数集；
 2. `gate`：读取**上游最近 data_script** 的读数做判定；
 3. `watch`：仅在轮询路径执行（run 内不重复触发）。
 
 未命中时：`gate` 返回 `hit=false` → 该 run 直接进入 `no_hit`，**不调用 writer、不产生产物、不发通知**；前端运行列表默认折叠这类记录。
+
+编排：`app/workflow_runner.run_workflow_task` 只负责装载任务、工作区、计费、落盘；四段执行在 `app/workflow/kernel.py`（哨兵 → 材料 → 成稿 → 通知）。材料类按契约 `category == material` 自动纳入（因子先于数据接口）。每个节点每次 run 至少一条 `NodeResult`，写入 `manifest.json` 的 `node_results` 与 trace `workflow_node`；`automation_run.sentinel_results` 形状不变（[ADR-0003](adr/0003-workflow-node-results-in-manifest.md)）。
 
 ### 4.3 run 状态（`automation_run.status`）
 
@@ -338,8 +340,9 @@ waiting_proposal / confirmed / silent / no_hit
 9. 图表块契约：`{"type":"line|bar|pie|candlestick", "categories":[...], "series":[{"name","data"}], ...}`；非法/解析失败降级为代码块，不报错。
 10. 分享页自包含（禁 CDN，内联 echarts + CSP 脚本哈希白名单）。
 11. `data_api` 请求策略（前缀 / 拒绝段 / POST 白名单 / 段与模板正则 / 可推断参数名）以契约 `data_api` 节为准；画布可选接口 == 后端可运行子集（[ADR-0002](adr/0002-workflow-data-api-visible-face-equals-runnable-face.md)）；`/api/v1/` 之外的路由不开前缀例外。
+12. 每个节点每次 run 至少一条 `NodeResult`（`ok`/`failed`/`skipped`），落 `manifest.json` 的 `node_results` 与 `workflow_node` trace；`automation_run.sentinel_results` 仍只承载哨兵结果（[ADR-0003](adr/0003-workflow-node-results-in-manifest.md)）。
 
-> 守护规则（[ADR-0001](adr/0001-workflow-node-contract-single-source.md)）：本清单中的条目必须在 `tests/test_workflow_contract_parity.py`（或同类文件）有对应断言，无断言不得称「冻结」。节点类型集合、端口、连线规则（`accepts_from`）、哨兵操作符/动作/角色、watch 轮询下限与冷却默认、通知渠道、输出格式的**机器表述**是 `contracts/workflow-node-contract.json`，前后端常量均由它派生（后端 `app/workflow/contract.py`，前端生成副本 `src/lib/workflowContract.js`）。目前已守护：第 1 条的类型集合/连线规则（`tests/test_workflow_node_registry.py` 8×8 穷举）与保存期报错文案/次序（`tests/test_workflow_parse_golden.py` 49 份黄金样本）、第 2 条的 60 秒下限与 1800 秒默认、第 3 条动作取值、第 5 条字段 role 与 `state` 双语 `options`（另补：`object/array` 类型字段必为 `meta`）、第 8 条 `watchVisible` 脚本必有 `paramsSchema/outputs` 且不得 `internal`、第 11 条的两端逐路由同判（`tests/test_workflow_catalog_drift.py`）。修改任一条目先写 ADR，再改契约 JSON 并重新生成前端副本。
+> 守护规则（[ADR-0001](adr/0001-workflow-node-contract-single-source.md)）：本清单中的条目必须在 `tests/test_workflow_contract_parity.py`（或同类文件）有对应断言，无断言不得称「冻结」。节点类型集合、端口、连线规则（`accepts_from`）、哨兵操作符/动作/角色、watch 轮询下限与冷却默认、通知渠道、输出格式的**机器表述**是 `contracts/workflow-node-contract.json`，前后端常量均由它派生（后端 `app/workflow/contract.py`，前端生成副本 `src/lib/workflowContract.js`）。目前已守护：第 1 条的类型集合/连线规则（`tests/test_workflow_node_registry.py` 8×8 穷举）与保存期报错文案/次序（`tests/test_workflow_parse_golden.py` 49 份黄金样本）、第 2 条的 60 秒下限与 1800 秒默认、第 3 条动作取值、第 5 条字段 role 与 `state` 双语 `options`（另补：`object/array` 类型字段必为 `meta`）、第 8 条 `watchVisible` 脚本必有 `paramsSchema/outputs` 且不得 `internal`、第 11 条的两端逐路由同判（`tests/test_workflow_catalog_drift.py`）、第 12 条的节点结果三处一致（`tests/test_workflow_kernel.py`、`app/tests/test_workflow_runner.py`）。修改任一条目先写 ADR，再改契约 JSON 并重新生成前端副本。
 
 ---
 
@@ -352,7 +355,7 @@ waiting_proposal / confirmed / silent / no_hit
 - **组合条件**：一个闸门判一个条件；"与/或"组合可通过多节点串联，后续可评估并入单节点。
 - **样例任务**：`115`（盯盘-命中）、`116`（盯盘-未命中）、`117`（跌破 1300 仅通知）为停用状态的样板，可保留作参考或删除。
 - **双触发（已实现，2026-09-17/18）**：激活集合（`workflow_activation`）、`plan_type=manual`/`schedule_type=none`、脚本 `notify.modes` 直接通知模板，见 [workflow-dual-trigger.md](workflow-dual-trigger.md)。
-- **架构级路线**：节点 SPI / 能力注册表 / 类型化材料流 / Harness 绑定层 / 图 v2 迁移，按 Phase 0–3 推进，见 [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md) §6–§7；上述「组合条件」「多标的」在该路线中分别对应 `branch` 节点与图级 `inputs` 绑定。
+- **架构级路线**：节点 SPI / 能力注册表 / 类型化材料流 / Harness 绑定层 / 图 v2 迁移，按 Phase 0–3 推进，见 [workflow-architecture-review-2026-09-18.md](workflow-architecture-review-2026-09-18.md) §6–§7。Phase 0 / 1 / 2-A 已完成；`node_results` 表按 [ADR-0003](adr/0003-workflow-node-results-in-manifest.md) 推迟到 Phase 3。上述「组合条件」「多标的」在该路线中分别对应 `branch` 节点与图级 `inputs` 绑定。
 
 ---
 

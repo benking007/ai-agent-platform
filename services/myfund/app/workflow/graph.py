@@ -2,8 +2,8 @@
 
 只回答「图长什么样」：信封解析、节点 / 连线形状校验、连线是否被契约允许、邻接、
 可达、拓扑序。**产品规则**（需要几个提示词 / 输出、材料必须进提示词、通知是终端、
-gate 需要上游脚本……）仍留在 ``workflow_runner.parse_workflow``，之后按 ``NodeSpec``
-分派到节点模块。
+gate 需要上游脚本……）在 ``app.workflow.plan``，按 ``NodeHandler`` 分派到
+``nodes/<type>.py``。
 
 解析分两步，中间留给产品层做「只看节点」的校验，以保持既有报错先后次序
 （``tests/test_workflow_parse_golden.py`` 逐字节钉死）：

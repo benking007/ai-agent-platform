@@ -1,0 +1,523 @@
+"""工作流内核（Phase 1-C 第二刀）：按阶段执行 ``WorkflowPlan``，产出结构化 ``NodeResult``。
+
+阶段顺序仍是固定四段（哨兵 → 材料 → 成稿 → 通知），与抽取前的 ``run_workflow_task``
+一致；Phase 3 才换成通用拓扑执行器。变化在于：
+
+- 每个节点在每次 run 都留下一条 ``NodeResult``（status / duration / reason / rendered /
+  payload），随 ``workflow_node`` trace 事件即时写入 events.jsonl，并在 run 结束时整体
+  落到 manifest.json 的 ``node_results``（ADR-0003）。``automation_run.sentinel_results``
+  的 DB 契约不变，仍由哨兵阶段原样产出。
+- 材料节点按契约 ``category == material`` 自动纳入，不再在编排壳里点名因子 / 数据接口。
+
+I/O 副作用（DB run 行、产物落盘、计费、旧轨通知）留在 ``workflow_runner.run_workflow_task``。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from . import harness as _harness
+from .nodes import HANDLERS, MaterialOutcome, material_types
+from .nodes import notify as _notify_node
+from .plan import NodePlan, WorkflowPlan
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_TOOL_TIMEOUT_SEC = 120.0
+PAYLOAD_JSON_LIMIT = 4000
+STATUS_OK = "ok"
+STATUS_FAILED = "failed"
+STATUS_SKIPPED = "skipped"
+STAGE_SENTINEL = "sentinel"
+STAGE_MATERIAL = "material"
+STAGE_HARNESS = "harness"
+STAGE_NOTIFY = "notify"
+STAGE_UNREACHED = "unreached"
+HANDLER_NO_OUTCOME = "材料节点未返回结果"
+NOT_REACHED_REASON = "未执行：run 在 {stage} 阶段结束（{status}）"
+# 哨兵阶段先于材料阶段，脚本材料按旧文案追加在数据接口材料之后。
+SENTINEL_MATERIAL_HEADER = "脚本优先采纳材料：\n"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _bounded_payload(
+    payload: Any, limit: int = PAYLOAD_JSON_LIMIT
+) -> tuple[Any, str | None]:
+    """结构化 payload 进 node_results 前受大小上限约束；超限只留说明。"""
+    if payload is None:
+        return None, None
+    try:
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return None, "payload 不可序列化"
+    if len(text) > limit:
+        return None, f"payload 超过 {limit} 字符（{len(text)}），已省略"
+    return payload, None
+
+
+@dataclass
+class NodeResult:
+    node_id: str
+    type: str
+    stage: str
+    status: str
+    duration_ms: float = 0.0
+    reason: str = ""
+    rendered: str | None = None
+    payload: Any = None
+    payload_omitted: str | None = None
+    as_of: str | None = None
+    produced_at: str = field(default_factory=_now_iso)
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def as_dict(self) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "node_id": self.node_id,
+            "type": self.type,
+            "stage": self.stage,
+            "status": self.status,
+            "duration_ms": self.duration_ms,
+            "reason": self.reason,
+            "rendered": self.rendered,
+            "payload": self.payload,
+            "as_of": self.as_of,
+            "produced_at": self.produced_at,
+        }
+        if self.payload_omitted:
+            record["payload_omitted"] = self.payload_omitted
+        record.update(self.extra)
+        return record
+
+
+@dataclass
+class RunContext:
+    """一次 run 的运行期环境；由编排壳装配，内核只读。"""
+
+    user_id: int
+    task_id: int
+    run_id: int | None
+    run_root: Path
+    trace: Any
+    settings: Any
+    cancel_event: threading.Event
+    deadline: float
+    task_name: str = ""
+    tool_timeout_sec: float = DEFAULT_TOOL_TIMEOUT_SEC
+
+    def remaining_sec(self) -> float:
+        return max(0.001, self.deadline - time.monotonic())
+
+
+@dataclass
+class HarnessOutcome:
+    content: str
+    warning: str | None
+    usage: dict[str, int]
+    tool_names: list[str]
+    llm_round_ms: list[float]
+    analysis_content: str | None
+
+
+class WorkflowKernel:
+    """阶段执行器：每个阶段一个方法，编排壳按固定顺序调用。"""
+
+    def __init__(self, plan: WorkflowPlan, ctx: RunContext) -> None:
+        self.plan = plan
+        self.ctx = ctx
+        self.node_results: list[NodeResult] = []
+        self.sentinel: dict[str, Any] = {"hit": True, "results": [], "materials": None}
+        # 材料类型 → 拼好的文本投影（None 表示该类型没有节点或未激活）。
+        self.materials: dict[str, str | None] = {}
+        self.agent_context: dict[str, Any] | None = None
+
+    # ------------------------------------------------------------ 记录
+
+    def record(self, result: NodeResult) -> NodeResult:
+        self.node_results.append(result)
+        try:
+            self.ctx.trace.record_event({"kind": "workflow_node", **result.as_dict()})
+        except Exception:
+            logger.exception(
+                "workflow_node trace failed node_id=%s run_id=%s",
+                result.node_id,
+                self.ctx.run_id,
+            )
+        return result
+
+    def node_results_json(self) -> list[dict[str, Any]]:
+        return [result.as_dict() for result in self.node_results]
+
+    def finalize_missing(self, *, stage: str, status: str) -> list[NodeResult]:
+        """run 收尾：没留下任何结果的节点补一条 ``skipped``，保证每个节点每次 run 至少一条。
+
+        哨兵未命中、图校验后失败、成稿失败等都会让后续阶段整体不执行；补记的
+        ``reason`` 说明 run 停在了哪个阶段，方便前端按节点着色而不必反推。
+        """
+        seen = {result.node_id for result in self.node_results}
+        added: list[NodeResult] = []
+        for plan in self.plan.nodes:
+            if plan.node_id in seen:
+                continue
+            added.append(
+                self.record(
+                    NodeResult(
+                        node_id=plan.node_id,
+                        type=plan.type,
+                        stage=STAGE_UNREACHED,
+                        status=STATUS_SKIPPED,
+                        reason=NOT_REACHED_REASON.format(stage=stage, status=status),
+                    )
+                )
+            )
+        return added
+
+    # ------------------------------------------------------------ 哨兵阶段
+
+    def run_sentinels(
+        self, *, eligible: set[str] | None, definition: dict
+    ) -> dict[str, Any]:
+        """执行脚本 / gate / watch；未命中抛 ``NoHit``。``sentinel_results`` 形状不变。"""
+        from ..workflow_sentinels import NoHit, evaluate_sentinels
+
+        self.sentinel = evaluate_sentinels(
+            definition,
+            self.ctx.task_id,
+            cancel_event=self.ctx.cancel_event,
+            deadline=self.ctx.deadline,
+            user_id=self.ctx.user_id,
+            eligible=eligible,
+            task_name=self.ctx.task_name,
+        )
+        types = {plan.node_id: plan.type for plan in self.plan.nodes}
+        for result in self.sentinel["results"]:
+            self.ctx.trace.record_event({"kind": "workflow_sentinel", **result})
+            node_id = str(result.get("nodeId") or "")
+            payload, omitted = _bounded_payload(
+                result.get("detail") or result.get("data")
+            )
+            if result.get("skipped"):
+                status = STATUS_SKIPPED
+            elif result.get("ok") is False:
+                status = STATUS_FAILED
+            else:
+                status = STATUS_OK
+            self.record(
+                NodeResult(
+                    node_id=node_id,
+                    type=types.get(node_id, "sentinel"),
+                    stage=STAGE_SENTINEL,
+                    status=status,
+                    duration_ms=float(result.get("durationMs") or 0),
+                    reason=str(result.get("reason") or ""),
+                    payload=payload,
+                    payload_omitted=omitted,
+                    extra={"hit": result.get("hit")},
+                )
+            )
+        if not self.sentinel["hit"]:
+            raise NoHit()
+        return self.sentinel
+
+    def attach_watch_event(self, watch_node_id: str | None) -> None:
+        """watch 触发：把命中事件的明细与通知文案并入脚本材料（与抽取前一致）。"""
+        event = next(
+            r for r in self.sentinel["results"] if r["nodeId"] == watch_node_id
+        )
+        self.sentinel["materials"] = "\n".join(
+            filter(
+                None,
+                [
+                    self.sentinel["materials"],
+                    json.dumps(event.get("detail"), ensure_ascii=False),
+                    event.get("notificationText"),
+                ],
+            )
+        )
+
+    # ------------------------------------------------------------ 材料阶段
+
+    def collect_material_type(
+        self, node_type: str, objective: str, *, active: bool = True
+    ) -> str | None:
+        """一类材料节点的取数与文本投影；``active=False``（watch 触发）整类记为跳过。
+
+        取数跑在 ``_run_sync_with_timeout`` 里，role_key 沿用旧值，保证墙钟与取消语义不变。
+        """
+        from ..automation_runner import _run_sync_with_timeout
+
+        plans = self.plan.of_type(node_type)
+        if not active:
+            for plan in plans:
+                self.record(
+                    NodeResult(
+                        node_id=plan.node_id,
+                        type=node_type,
+                        stage=STAGE_MATERIAL,
+                        status=STATUS_SKIPPED,
+                        reason="未激活（触发源不匹配）",
+                    )
+                )
+            self.materials[node_type] = None
+            return None
+        handler = HANDLERS[node_type]
+        specs = [plan.spec for plan in plans]
+        outcomes: list[MaterialOutcome] = _run_sync_with_timeout(
+            lambda: handler.collect(
+                specs,
+                objective,
+                cancel_event=self.ctx.cancel_event,
+                deadline=self.ctx.deadline,
+                tool_timeout_sec=self.ctx.tool_timeout_sec,
+            ),
+            context={"_cancel_event": self.ctx.cancel_event},
+            timeout_sec=self.ctx.remaining_sec(),
+            role_key=MATERIAL_ROLE_KEYS.get(node_type, f"workflow-{node_type}"),
+        )
+        self._record_material_outcomes(node_type, plans, outcomes)
+        text = handler.join(outcomes) if outcomes else None
+        self.materials[node_type] = text
+        return text
+
+    def collect_materials(
+        self, objective: str, *, active: bool = True
+    ) -> dict[str, str | None]:
+        """按 ``material_types()`` 顺序逐类取数；返回 {类型: 文本投影}。"""
+        for node_type in material_types():
+            self.collect_material_type(node_type, objective, active=active)
+        return self.materials
+
+    def _record_material_outcomes(
+        self, node_type: str, plans: list[NodePlan], outcomes: list[MaterialOutcome]
+    ) -> None:
+        """按位置把 outcome 记到节点上；handler 少给的节点记失败，多给的忽略（材料层只降级不阻断）。"""
+        outcomes = list(outcomes or [])
+        if len(outcomes) != len(plans):
+            logger.warning(
+                "material handler %s returned %d outcomes for %d nodes run_id=%s",
+                node_type,
+                len(outcomes),
+                len(plans),
+                self.ctx.run_id,
+            )
+        for index, plan in enumerate(plans):
+            if index >= len(outcomes):
+                self.record(
+                    NodeResult(
+                        node_id=plan.node_id,
+                        type=node_type,
+                        stage=STAGE_MATERIAL,
+                        status=STATUS_FAILED,
+                        reason=HANDLER_NO_OUTCOME,
+                    )
+                )
+                continue
+            outcome = outcomes[index]
+            payload, omitted = _bounded_payload(outcome.payload)
+            extra: dict[str, Any] = {}
+            if outcome.merged_into is not None and 0 <= outcome.merged_into < len(
+                plans
+            ):
+                extra["merged_into"] = plans[outcome.merged_into].node_id
+            if outcome.inferred:
+                extra["inferred"] = dict(outcome.inferred)
+            if outcome.path:
+                extra["path"] = outcome.path
+            self.record(
+                NodeResult(
+                    node_id=plan.node_id,
+                    type=node_type,
+                    stage=STAGE_MATERIAL,
+                    status=STATUS_OK if outcome.ok else STATUS_FAILED,
+                    duration_ms=outcome.duration_ms,
+                    reason=outcome.reason,
+                    rendered=outcome.line,
+                    payload=payload,
+                    payload_omitted=omitted,
+                    as_of=outcome.as_of,
+                    extra=extra,
+                )
+            )
+
+    def harness_materials(self) -> list[tuple[str, str, str]]:
+        """按材料类型顺序装配 (表头, 正文, 系统补充)；脚本材料追加到最后一类之后。"""
+        items: list[tuple[str, str, str]] = []
+        types = material_types()
+        sentinel_text = self.sentinel.get("materials") or ""
+        for node_type in types:
+            handler = HANDLERS[node_type]
+            text = self.materials.get(node_type) or ""
+            if node_type == types[-1] and sentinel_text:
+                text = "\n".join(
+                    filter(None, [text, SENTINEL_MATERIAL_HEADER + sentinel_text])
+                )
+            items.append((handler.material_prefix, text, handler.material_system_extra))
+        if not types and sentinel_text:
+            # 契约没有任何材料类型时脚本材料仍需送达 writer（防御分支，现契约不会走到）。
+            items.append(("", SENTINEL_MATERIAL_HEADER + sentinel_text, ""))
+        return items
+
+    # ------------------------------------------------------------ 成稿阶段
+
+    def render(self, objective: str, *, backend: str) -> HarnessOutcome:
+        from ..automation_runner import _run_sync_with_timeout
+
+        contract = self.plan.contract
+        self.agent_context = _harness.build_agent_context(
+            user_id=self.ctx.user_id,
+            task_id=self.ctx.task_id,
+            run_id=self.ctx.run_id,
+            run_root=self.ctx.run_root,
+            trace=self.ctx.trace,
+            cancel_event=self.ctx.cancel_event,
+            deadline=self.ctx.deadline,
+            contract=contract,
+            settings=self.ctx.settings,
+            tool_timeout_sec=self.ctx.tool_timeout_sec,
+        )
+        context = self.agent_context
+        started = time.monotonic()
+        try:
+            content, warning, usage, tool_names, llm_round_ms = _run_sync_with_timeout(
+                lambda: _harness.render_workflow_report(
+                    objective,
+                    contract,
+                    context=context,
+                    backend=backend,
+                    settings=self.ctx.settings,
+                    trace=self.ctx.trace,
+                    materials=self.harness_materials(),
+                ),
+                context=context,
+                timeout_sec=self.ctx.remaining_sec(),
+                role_key="workflow",
+            )
+            if context["_cancel_event"].is_set():
+                raise asyncio.CancelledError(_harness.CANCELLED_MESSAGE)
+        except BaseException as exc:
+            self._record_harness(
+                status=STATUS_FAILED,
+                started=started,
+                reason=str(exc) or type(exc).__name__,
+            )
+            raise
+        self._record_harness(
+            status=STATUS_OK,
+            started=started,
+            reason=warning or "",
+            prompt_payload={
+                "usage": dict(usage),
+                "tool_calls": len(tool_names),
+                "llm_rounds": len(llm_round_ms),
+            },
+            output_payload={
+                "format": contract["format"],
+                "chars": len(str(content or "")),
+            },
+        )
+        return HarnessOutcome(
+            content=content,
+            warning=warning,
+            usage=usage,
+            tool_names=tool_names,
+            llm_round_ms=llm_round_ms,
+            analysis_content=context.get("_workflow_analysis_content"),
+        )
+
+    def _record_harness(
+        self,
+        *,
+        status: str,
+        started: float,
+        reason: str,
+        prompt_payload: Any = None,
+        output_payload: Any = None,
+    ) -> None:
+        """成稿是一次 LLM 运行覆盖全部提示词节点与输出节点；各节点记录同一时长与状态。"""
+        duration = round((time.monotonic() - started) * 1000, 3)
+        for plan in self.plan.of_type("prompt"):
+            self.record(
+                NodeResult(
+                    node_id=plan.node_id,
+                    type=plan.type,
+                    stage=STAGE_HARNESS,
+                    status=status,
+                    duration_ms=duration,
+                    reason=reason,
+                    payload=prompt_payload,
+                )
+            )
+        for plan in self.plan.of_type("output"):
+            self.record(
+                NodeResult(
+                    node_id=plan.node_id,
+                    type=plan.type,
+                    stage=STAGE_HARNESS,
+                    status=status,
+                    duration_ms=duration,
+                    reason=reason,
+                    payload=output_payload,
+                )
+            )
+
+    # ------------------------------------------------------------ 通知阶段
+
+    def notify(
+        self,
+        *,
+        task: dict[str, Any],
+        content: str,
+        output_path: str | None,
+        analysis_content: str | None,
+    ) -> str | None:
+        specs = self.plan.specs("notify")
+        if not specs or not content:
+            return None
+        outcomes = _notify_node.send_outcomes(
+            specs,
+            user_id=self.ctx.user_id,
+            task=task,
+            content=content,
+            run_id=self.ctx.run_id,
+            analysis_content=analysis_content,
+            output_path=output_path,
+        )
+        for plan, outcome in zip(self.plan.of_type("notify"), outcomes, strict=True):
+            extra: dict[str, Any] = {
+                "channel": outcome.channel,
+                "source": outcome.source,
+            }
+            if outcome.share_url:
+                extra["share_url"] = outcome.share_url
+            self.record(
+                NodeResult(
+                    node_id=plan.node_id,
+                    type="notify",
+                    stage=STAGE_NOTIFY,
+                    status=outcome.status,
+                    duration_ms=outcome.duration_ms,
+                    reason=outcome.reason,
+                    extra=extra,
+                )
+            )
+        return _notify_node.join_notes(outcomes)
+
+
+# 旧编排壳留下的两个名字：role_key 给 `_run_sync_with_timeout` 命名线程与分桶度量，
+# stage 名写进 automation_run.stage_failed。新材料类型自动派生，不必登记。
+MATERIAL_ROLE_KEYS = {"data_factor": "workflow-factor", "data_api": "workflow-data-api"}
+MATERIAL_STAGE_NAMES = {"data_factor": "factor", "data_api": "data_api"}
+
+
+def material_stage_name(node_type: str) -> str:
+    return MATERIAL_STAGE_NAMES.get(node_type, node_type)
