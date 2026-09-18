@@ -1,0 +1,73 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "a",
+            "type": "data_api",
+            "data": {
+              "apiKey": "realtime_quotes",
+              "endpoint": "/api/v1/realtime/quotes",
+              "params": {
+                "codes": "600519"
+              }
+            }
+          },
+          {
+            "id": "p",
+            "type": "prompt",
+            "data": {
+              "text": "写行情简报"
+            }
+          },
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "markdown"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "a-p",
+            "source": "a",
+            "target": "p"
+          },
+          {
+            "id": "p-o",
+            "source": "p",
+            "target": "o"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "ok": true,
+    "result": [
+      "写行情简报",
+      {
+        "artifact_type": "report",
+        "format": "markdown",
+        "instructions": ""
+      },
+      [],
+      [
+        {
+          "apiKey": "realtime_quotes",
+          "label": "realtime_quotes",
+          "endpoint": "/api/v1/realtime/quotes",
+          "params": {
+            "codes": "600519"
+          },
+          "method": "GET"
+        }
+      ],
+      []
+    ]
+  }
+}

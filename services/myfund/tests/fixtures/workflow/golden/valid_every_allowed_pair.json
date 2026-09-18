@@ -1,0 +1,218 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "api",
+            "type": "data_api",
+            "data": {
+              "endpoint": "/api/v1/realtime/quotes",
+              "params": {}
+            }
+          },
+          {
+            "id": "fac",
+            "type": "data_factor",
+            "data": {
+              "factorKey": "pe_ttm"
+            }
+          },
+          {
+            "id": "w",
+            "type": "watch",
+            "data": {
+              "scriptKey": "market_quote",
+              "params": {},
+              "intervalSec": 60,
+              "field": "last",
+              "op": "gt",
+              "value": 1,
+              "cooldownSec": 1800,
+              "action": "trigger_run"
+            }
+          },
+          {
+            "id": "s1",
+            "type": "data_script",
+            "data": {
+              "scriptKey": "market_quote",
+              "params": {}
+            }
+          },
+          {
+            "id": "s2",
+            "type": "data_script",
+            "data": {
+              "scriptKey": "market_quote",
+              "params": {}
+            }
+          },
+          {
+            "id": "g1",
+            "type": "gate",
+            "data": {
+              "field": "last",
+              "op": "gt",
+              "value": 1,
+              "onMiss": "silent"
+            }
+          },
+          {
+            "id": "g2",
+            "type": "gate",
+            "data": {
+              "field": "last",
+              "op": "gt",
+              "value": 1,
+              "onMiss": "silent"
+            }
+          },
+          {
+            "id": "p",
+            "type": "prompt",
+            "data": {
+              "text": "写一段"
+            }
+          },
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "markdown"
+            }
+          },
+          {
+            "id": "n",
+            "type": "notify",
+            "data": {
+              "channel": "email"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "api-p",
+            "source": "api",
+            "target": "p"
+          },
+          {
+            "id": "fac-p",
+            "source": "fac",
+            "target": "p"
+          },
+          {
+            "id": "w-s1",
+            "source": "w",
+            "target": "s1"
+          },
+          {
+            "id": "w-p",
+            "source": "w",
+            "target": "p"
+          },
+          {
+            "id": "w-n",
+            "source": "w",
+            "target": "n"
+          },
+          {
+            "id": "s1-s2",
+            "source": "s1",
+            "target": "s2"
+          },
+          {
+            "id": "s1-g1",
+            "source": "s1",
+            "target": "g1"
+          },
+          {
+            "id": "s1-p",
+            "source": "s1",
+            "target": "p"
+          },
+          {
+            "id": "g1-g2",
+            "source": "g1",
+            "target": "g2"
+          },
+          {
+            "id": "g1-p",
+            "source": "g1",
+            "target": "p"
+          },
+          {
+            "id": "g1-n",
+            "source": "g1",
+            "target": "n"
+          },
+          {
+            "id": "g2-s2",
+            "source": "g2",
+            "target": "s2"
+          },
+          {
+            "id": "s2-p",
+            "source": "s2",
+            "target": "p"
+          },
+          {
+            "id": "p-o",
+            "source": "p",
+            "target": "o"
+          },
+          {
+            "id": "p-n",
+            "source": "p",
+            "target": "n"
+          },
+          {
+            "id": "o-n",
+            "source": "o",
+            "target": "n"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "ok": true,
+    "result": [
+      "写一段",
+      {
+        "artifact_type": "report",
+        "format": "markdown",
+        "instructions": ""
+      },
+      [
+        {
+          "factorKey": "pe_ttm",
+          "label": "pe_ttm"
+        }
+      ],
+      [
+        {
+          "apiKey": "",
+          "label": "api",
+          "endpoint": "/api/v1/realtime/quotes",
+          "params": {},
+          "method": "GET"
+        }
+      ],
+      [
+        {
+          "id": "n",
+          "channel": "email",
+          "input_types": [
+            "gate",
+            "output",
+            "prompt",
+            "watch"
+          ]
+        }
+      ]
+    ]
+  }
+}

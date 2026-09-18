@@ -1,0 +1,47 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "a",
+            "type": "data_api",
+            "data": {
+              "endpoint": "/api/v1/x",
+              "params": {}
+            }
+          },
+          {
+            "id": "p",
+            "type": "prompt",
+            "data": {
+              "text": "报告"
+            }
+          },
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "markdown"
+            }
+          }
+        ],
+        "edges": [
+          "a-p",
+          {
+            "id": "p-o",
+            "source": "p",
+            "target": "o"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "ok": false,
+    "error_type": "TypeError",
+    "message": "工作流连线无效"
+  }
+}

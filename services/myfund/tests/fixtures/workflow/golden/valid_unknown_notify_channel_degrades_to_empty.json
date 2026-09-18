@@ -1,0 +1,88 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "a",
+            "type": "data_api",
+            "data": {
+              "endpoint": "/api/v1/x",
+              "params": {}
+            }
+          },
+          {
+            "id": "p",
+            "type": "prompt",
+            "data": {
+              "text": "报告"
+            }
+          },
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "markdown"
+            }
+          },
+          {
+            "id": "n",
+            "type": "notify",
+            "data": {
+              "channel": "sms"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "a-p",
+            "source": "a",
+            "target": "p"
+          },
+          {
+            "id": "p-o",
+            "source": "p",
+            "target": "o"
+          },
+          {
+            "id": "o-n",
+            "source": "o",
+            "target": "n"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "ok": true,
+    "result": [
+      "报告",
+      {
+        "artifact_type": "report",
+        "format": "markdown",
+        "instructions": ""
+      },
+      [],
+      [
+        {
+          "apiKey": "",
+          "label": "a",
+          "endpoint": "/api/v1/x",
+          "params": {},
+          "method": "GET"
+        }
+      ],
+      [
+        {
+          "id": "n",
+          "channel": "",
+          "input_types": [
+            "output"
+          ]
+        }
+      ]
+    ]
+  }
+}

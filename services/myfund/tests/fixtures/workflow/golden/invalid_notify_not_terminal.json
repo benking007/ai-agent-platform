@@ -1,0 +1,75 @@
+{
+  "definition": {
+    "params": {
+      "workflow": {
+        "version": 1,
+        "mode": "workflow",
+        "nodes": [
+          {
+            "id": "a",
+            "type": "data_api",
+            "data": {
+              "endpoint": "/api/v1/x",
+              "params": {}
+            }
+          },
+          {
+            "id": "p",
+            "type": "prompt",
+            "data": {
+              "text": "报告"
+            }
+          },
+          {
+            "id": "o",
+            "type": "output",
+            "data": {
+              "format": "markdown"
+            }
+          },
+          {
+            "id": "n",
+            "type": "notify",
+            "data": {
+              "channel": "email"
+            }
+          },
+          {
+            "id": "n2",
+            "type": "notify",
+            "data": {
+              "channel": "feishu"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "a-p",
+            "source": "a",
+            "target": "p"
+          },
+          {
+            "id": "p-o",
+            "source": "p",
+            "target": "o"
+          },
+          {
+            "id": "o-n",
+            "source": "o",
+            "target": "n"
+          },
+          {
+            "id": "n-n2",
+            "source": "n",
+            "target": "n2"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "ok": false,
+    "error_type": "ValueError",
+    "message": "工作流连线无效：仅支持 数据接口/因子 → 提示词 → 输出 → 通知，以及 提示词 → 通知，不能有环或悬空引用"
+  }
+}
