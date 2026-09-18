@@ -43,7 +43,8 @@ export const WORKFLOW_NODE_CONTRACT = deepFreeze({
         "data_script",
         "gate",
         "watch",
-        "branch"
+        "branch",
+        "trigger"
       ]
     },
     "data_api": {
@@ -179,6 +180,129 @@ export const WORKFLOW_NODE_CONTRACT = deepFreeze({
         "gate",
         "watch"
       ]
+    },
+    "product": {
+      "label": "产品",
+      "labelEn": "Product",
+      "category": "material",
+      "singleton": false,
+      "palette": true,
+      "lowering": "tech_snapshot_chain",
+      "ports": {
+        "inputs": [],
+        "outputs": [
+          "dataset"
+        ]
+      },
+      "accepts_from": [],
+      "data_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "symbol"
+        ],
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "indicator": {
+      "label": "指标",
+      "labelEn": "Indicator",
+      "category": "material",
+      "singleton": false,
+      "palette": true,
+      "lowering": "tech_snapshot_chain",
+      "ports": {
+        "inputs": [
+          "dataset"
+        ],
+        "outputs": [
+          "dataset"
+        ]
+      },
+      "accepts_from": [
+        "product"
+      ],
+      "data_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "field",
+          "op",
+          "value"
+        ],
+        "properties": {
+          "field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "gt",
+              "gte",
+              "lt",
+              "lte",
+              "eq",
+              "ne",
+              "between",
+              "not_between"
+            ]
+          },
+          "value": {},
+          "value2": {}
+        }
+      }
+    },
+    "trigger": {
+      "label": "触发",
+      "labelEn": "Trigger",
+      "category": "material",
+      "singleton": false,
+      "palette": true,
+      "lowering": "tech_snapshot_chain",
+      "ports": {
+        "inputs": [
+          "dataset"
+        ],
+        "outputs": [
+          "dataset"
+        ]
+      },
+      "accepts_from": [
+        "indicator"
+      ],
+      "data_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "intervalSec",
+          "dailyLimit",
+          "offHours"
+        ],
+        "properties": {
+          "intervalSec": {
+            "type": "integer",
+            "minimum": 60
+          },
+          "dailyLimit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "offHours": {
+            "type": "boolean"
+          },
+          "cooldownSec": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
     }
   },
   "sentinel": {
@@ -195,7 +319,9 @@ export const WORKFLOW_NODE_CONTRACT = deepFreeze({
       "lt",
       "lte",
       "contains",
-      "truthy"
+      "truthy",
+      "between",
+      "not_between"
     ],
     "compare_field_ops": [
       "eq",
@@ -212,7 +338,9 @@ export const WORKFLOW_NODE_CONTRACT = deepFreeze({
         "lt",
         "lte",
         "eq",
-        "ne"
+        "ne",
+        "between",
+        "not_between"
       ],
       "string": [
         "eq",

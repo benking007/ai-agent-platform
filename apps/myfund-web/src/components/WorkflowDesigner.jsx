@@ -38,7 +38,7 @@ function DesignerNode({ data, type, selected }) {
   const readiness = data.readiness || { ready: false, reasons: ['isolated'] };
   const reasonTitle = readiness.ready
     ? t('workflowRun.ready')
-    : (readiness.reasons || []).map((code) => t(`workflowRun.${code}`)).join('；');
+    : (readiness.reasons || []).map((code) => t(code.startsWith('flow.') ? code : `workflowRun.${code}`)).join('；');
   const renderPorts = (direction, types) => types.map((port, index) => {
     const portLabel = t(`autoEditor.port${port[0].toUpperCase()}${port.slice(1)}`);
     const title = `${t(direction === 'target' ? 'autoEditor.portInput' : 'autoEditor.portOutput')}: ${portLabel}`;

@@ -1091,7 +1091,7 @@ test('inspector keeps rendering when switching across all node types', () => {
   assert.match(html(gate), /最新价|last/);
   const numberOps = labelOf(gate, 'workflowNode.fieldGateOp');
   const opValues = React.Children.toArray(numberOps.props.children).map((child) => child.props?.value);
-  assert.deepEqual(opValues.filter(Boolean), ['gt', 'gte', 'lt', 'lte', 'eq', 'ne']);
+  assert.deepEqual(opValues.filter(Boolean), ['gt', 'gte', 'lt', 'lte', 'eq', 'ne', 'between', 'not_between']);
 });
 
 test('sentinel panel lists this-run fields and apply writes the selected gate', async () => {
@@ -1472,4 +1472,65 @@ test('watch inspector offHours checkbox defaults unchecked, checks true, missing
   labelOf(tree, 'workflowNode.fieldOffHours').props.onChange({ target: { checked: false } });
   assert.equal(updated.data.offHours, false);
   assert.equal(workflow.deserializeGraph(workflow.serializeGraph({ nodes: [updated] })).nodes[0].data.offHours, false);
+});
+
+test('three-node indicator controls switch groups, numeric ranges and bilingual enums', () => {
+  for (const language of ['zh', 'en']) {
+    const render = component('WorkflowSimpleChainPanel', language);
+    const t = (key, vars) => translate(key, vars, language);
+    let node = { ...workflow.createNode('indicator'), data: { field: 'last', op: 'gte', value: 1300 } };
+    const props = () => ({ node, t, language, onChange: (next) => { node = next; } });
+    const control = (tree, key) => elements(tree).find((element) => element.props['aria-label'] === t(key));
+    let tree = render(props());
+    assert.equal(control(tree, 'flow.indicator.value').props.type, 'number');
+    control(tree, 'flow.indicator.condition').props.onChange({ target: { value: 'between' } });
+    tree = render(props());
+    control(tree, 'flow.indicator.lower').props.onChange({ target: { value: '1200' } });
+    tree = render(props());
+    control(tree, 'flow.indicator.upper').props.onChange({ target: { value: '1400' } });
+    assert.equal(node.data.value2, 1400);
+    tree = render(props());
+    control(tree, 'flow.indicator.group').props.onChange({ target: { value: 'average' } });
+    tree = render(props());
+    control(tree, 'flow.indicator.label').props.onChange({ target: { value: 'ma_align' } });
+    tree = render(props());
+    assert.equal(node.data.op, 'eq');
+    assert.equal(node.data.value2, undefined);
+    assert.equal(control(tree, 'flow.indicator.value').type, 'select');
+    assert.equal(React.Children.toArray(control(tree, 'flow.indicator.condition').props.children).length, 2);
+    const markup = html(tree);
+    assert.doesNotMatch(markup, /flow\.|脚本|字段路径|运算符|消息模板/);
+  }
+});
+
+test('three-node trigger controls preserve seconds when changing units and support zero limits', () => {
+  const render = component('WorkflowSimpleChainPanel');
+  let node = workflow.createNode('trigger');
+  const t = (key, vars) => translate(key, vars, 'zh');
+  const props = () => ({ node, t, language: 'zh', onChange: (next) => { node = next; } });
+  const control = (tree, key) => elements(tree).find((element) => element.props['aria-label'] === t(key));
+  let tree = render(props());
+  control(tree, 'flow.trigger.unit').props.onChange({ target: { value: '60' } });
+  tree = render(props());
+  assert.equal(control(tree, 'flow.trigger.interval').props.value, 1);
+  control(tree, 'flow.trigger.interval').props.onChange({ target: { value: '2' } });
+  assert.equal(node.data.intervalSec, 120);
+  tree = render(props());
+  control(tree, 'flow.trigger.dailyLimit').props.onChange({ target: { value: '0' } });
+  tree = render(props());
+  control(tree, 'flow.trigger.offHours').props.onChange({ target: { checked: true } });
+  assert.equal(node.data.dailyLimit, 0);
+  assert.equal(node.data.offHours, true);
+  assert.equal(elements(tree).find((element) => element.type === 'details').props.open, undefined);
+});
+
+test('product delegates to the existing security search and saves only symbol', () => {
+  const render = component('WorkflowSimpleChainPanel');
+  let node = workflow.createNode('product');
+  const t = (key, vars) => translate(key, vars, 'en');
+  const tree = render({ node, t, language: 'en', SecurityPicker: 'SecurityPicker', onChange: (next) => { node = next; } });
+  const picker = byType(tree, 'SecurityPicker');
+  assert.equal(picker.props.placeholder, t('flow.product.placeholder'));
+  picker.props.onChange('00700.HK');
+  assert.deepEqual(JSON.parse(JSON.stringify(node.data)), { symbol: '00700.HK' });
 });

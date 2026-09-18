@@ -10,7 +10,8 @@ from __future__ import annotations
 from importlib import import_module
 from types import MappingProxyType
 
-from ..contract import NODE_TYPES
+from ..contract import EXECUTABLE_NODE_TYPES as NODE_TYPES
+from ..contract import LOWERED_NODE_TYPES
 from .base import MaterialOutcome, NodeHandler, join_material_lines
 
 __all__ = [
@@ -60,7 +61,11 @@ def material_types() -> tuple[str, ...]:
     """
     from ..registry import REGISTRY
 
-    ordered = [spec.type for spec in REGISTRY.values() if spec.category == "material"]
+    ordered = [
+        spec.type
+        for spec in REGISTRY.values()
+        if spec.category == "material" and spec.type not in LOWERED_NODE_TYPES
+    ]
     return tuple(
         sorted(
             ordered,

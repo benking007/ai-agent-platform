@@ -29,8 +29,14 @@ NUMERIC_OPS = {
     "gte": (operator.ge, ">="),
     "lt": (operator.lt, "<"),
     "lte": (operator.le, "<="),
+    "between": (lambda x, bounds: bounds[0] <= x <= bounds[1], "between"),
+    "not_between": (lambda x, bounds: not bounds[0] <= x <= bounds[1], "not_between"),
 }
-if frozenset(NUMERIC_OPS) != _contract.COMPARE_FIELD_OPS:
+RANGE_OPS = frozenset({"between", "not_between"})
+if (
+    frozenset(NUMERIC_OPS) - RANGE_OPS != _contract.COMPARE_FIELD_OPS
+    or not RANGE_OPS <= OPS
+):
     raise RuntimeError("NUMERIC_OPS 与契约 sentinel.compare_field_ops 不一致")
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
@@ -47,7 +53,16 @@ def workflow_graph(definition: Any) -> dict | None:
             return None
     params = definition.get("params") if isinstance(definition, dict) else None
     graph = params.get("workflow") if isinstance(params, dict) else None
-    return graph if isinstance(graph, dict) else None
+    from .workflow.lowering import lower_graph
+
+    if not isinstance(graph, dict):
+        return None
+    try:
+        return lower_graph(graph)
+    except (ValueError, TypeError):
+        # This reader also probes graph presence before save validation. Keep
+        # invalid drafts visible so strict compilation reports the usual 422.
+        return graph
 
 
 def validate_node(node: dict) -> None:
@@ -65,7 +80,15 @@ def validate_node(node: dict) -> None:
             "scriptLabel",
             "scriptLabelEn",
         },
-        "gate": {"field", "op", "value", "compareField", "onMiss", "sourceNodeId"},
+        "gate": {
+            "field",
+            "op",
+            "value",
+            "value2",
+            "compareField",
+            "onMiss",
+            "sourceNodeId",
+        },
         "watch": {
             "scriptKey",
             "params",
@@ -73,6 +96,7 @@ def validate_node(node: dict) -> None:
             "field",
             "op",
             "value",
+            "value2",
             "compareField",
             "cooldownSec",
             "dailyLimit",
@@ -105,12 +129,18 @@ def validate_node(node: dict) -> None:
                 r"[^.\s]+(?:\.[^.\s]+)*", data["compareField"]
             ):
                 raise ValueError(f"{kind} compareField 必须是有效路径")
-            if data.get("op") not in NUMERIC_OPS:
+            if data.get("op") not in _contract.COMPARE_FIELD_OPS:
                 raise ValueError(f"{kind} compareField 仅支持 gt/gte/lt/lte/eq/ne")
         elif data.get("op") not in OPS or (
             "value" not in data and data.get("op") != "truthy"
         ):
             raise ValueError(f"{kind} op/value 无效")
+    if data.get("op") in RANGE_OPS:
+        bounds = (data.get("value"), data.get("value2"))
+        if any(type(v) not in (int, float) or not math.isfinite(v) for v in bounds):
+            raise ValueError(f"{kind} value/value2 必须是有限数值")
+        if bounds[0] > bounds[1]:
+            raise ValueError(f"{kind} value 必须 ≤ value2")
     if "value" in data:
         try:
             json.dumps(data["value"], allow_nan=False)
@@ -196,7 +226,9 @@ def nearest_material_ancestor(graph: dict, node_id: str) -> str | None:
     while queue:
         parents = {e["source"] for e in graph["edges"] if e["target"] in queue} - seen
         matches = sorted(
-            key for key in parents if nodes.get(key, {}).get("type") in _MATERIAL_ANCESTOR_TYPES
+            key
+            for key in parents
+            if nodes.get(key, {}).get("type") in _MATERIAL_ANCESTOR_TYPES
         )
         if len(matches) > 1:
             raise ValueError("工作流连线无效：gate 最近上游材料不唯一")
@@ -353,6 +385,18 @@ def compare(data: Any, spec: dict) -> tuple[bool, bool, str]:
         op = spec["op"]
         if op == "truthy":
             hit = bool(current)
+        elif op in RANGE_OPS:
+            bounds = (spec.get("value"), spec.get("value2"))
+            if (
+                any(
+                    type(v) not in (int, float) or not math.isfinite(v)
+                    for v in (*bounds, current)
+                )
+                or bounds[0] > bounds[1]
+            ):
+                return False, False, "区间读数或边界无效，无法判定"
+            hit = NUMERIC_OPS[op][0](current, bounds)
+            expected_text = f"[{bounds[0]}, {bounds[1]}]"
         elif op == "contains":
             hit = spec["value"] in current
         else:
@@ -534,7 +578,8 @@ def evaluate_sentinels(
                     )
             elif source_id in payloads:
                 payload = _comparable_material(
-                    payloads[source_id], str((node.get("data") or {}).get("field") or "")
+                    payloads[source_id],
+                    str((node.get("data") or {}).get("field") or ""),
                 )
                 ok, hit, reason = compare(payload, node["data"])
                 extra["detail"] = comparison_detail(
@@ -576,9 +621,24 @@ def evaluate_sentinels(
                         node["data"]["scriptKey"],
                         node["data"]["params"],
                     )
-                    extra["notificationText"] = format_watch_message(
-                        task_name, node["data"], extra["detail"], hit=hit
-                    )
+                    if node["data"]["op"] in RANGE_OPS:
+                        # The legacy notification formatter only supports binary ops.
+                        # Round 1 chains always trigger the existing prompt harness.
+                        detail = extra["detail"]
+                        detail["value2"] = node["data"]["value2"]
+                        bounds = (
+                            f"{detail['value']} ~ {detail['value2']} {detail['unit']}"
+                        )
+                        verb = "介于" if node["data"]["op"] == "between" else "不介于"
+                        extra["notificationText"] = (
+                            f"【{'监控命中' if hit else '监控未命中'}】{task_name}\n"
+                            f"指标：{detail['label']}\n条件：{verb} {bounds}\n"
+                            f"当前：{detail['current']} {detail['unit']}"
+                        )
+                    else:
+                        extra["notificationText"] = format_watch_message(
+                            task_name, node["data"], extra["detail"], hit=hit
+                        )
                 else:
                     hit = False
                 proceed = bool(hit)
@@ -605,6 +665,8 @@ def signal_key(node: dict) -> str:
     keys = ["scriptKey", "params", "field", "op", "value"]
     if "compareField" in node["data"]:
         keys[-1] = "compareField"
+    elif node["data"].get("op") in RANGE_OPS:
+        keys.append("value2")
     return hashlib.sha256(
         json.dumps(
             {key: node["data"].get(key) for key in keys},

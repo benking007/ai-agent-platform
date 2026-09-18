@@ -61,6 +61,26 @@ def validate_contract(raw: dict[str, Any]) -> None:
         where = f"node_types.{name}"
         _require(isinstance(spec, dict), f"{where} 必须是对象")
         _require(spec.get("category") in NODE_CATEGORIES, f"{where}.category 非法")
+        if "lowering" in spec:
+            _require(
+                spec["lowering"] == "tech_snapshot_chain", f"{where}.lowering 未知策略"
+            )
+            schema = spec.get("data_schema")
+            _require(
+                isinstance(schema, dict)
+                and schema.get("type") == "object"
+                and schema.get("additionalProperties") is False
+                and isinstance(schema.get("properties"), dict),
+                f"{where}.data_schema 缺失或无效",
+            )
+            required = _str_list(
+                schema.get("required"), f"{where}.data_schema.required"
+            )
+            _require(
+                set(required) <= set(schema["properties"]),
+                f"{where}.required 引用了未知项",
+            )
+
         _require(
             isinstance(spec.get("singleton"), bool), f"{where}.singleton 必须是布尔"
         )
@@ -218,6 +238,12 @@ PORT_TYPES: tuple[str, ...] = CONTRACT["port_types"]
 # 顺序即前端面板顺序；集合形式供成员判断。
 NODE_TYPES: tuple[str, ...] = tuple(CONTRACT["node_types"])
 ALLOWED_NODE_TYPES = frozenset(NODE_TYPES)
+LOWERED_NODE_TYPES = frozenset(
+    name for name in NODE_TYPES if CONTRACT["node_types"][name].get("lowering")
+)
+EXECUTABLE_NODE_TYPES = tuple(
+    name for name in NODE_TYPES if name not in LOWERED_NODE_TYPES
+)
 SENTINEL_TYPES = frozenset(CONTRACT["sentinel"]["types"])
 OPS = frozenset(CONTRACT["sentinel"]["ops"])
 COMPARE_FIELD_OPS = frozenset(CONTRACT["sentinel"]["compare_field_ops"])

@@ -69,7 +69,8 @@ class ContractSingleSourceTests(unittest.TestCase):
         self.assertEqual(set(SENTINEL_TYPES), set(CONTRACT["sentinel"]["types"]))
         self.assertEqual(set(OPS), set(CONTRACT["sentinel"]["ops"]))
         self.assertEqual(
-            set(NUMERIC_OPS), set(CONTRACT["sentinel"]["compare_field_ops"])
+            set(NUMERIC_OPS) - {"between", "not_between"},
+            set(CONTRACT["sentinel"]["compare_field_ops"]),
         )
         self.assertEqual(set(_NOTIFY_CHANNELS), set(CONTRACT["notify_channels"]))
         self.assertEqual(

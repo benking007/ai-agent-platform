@@ -51,6 +51,6 @@
   "expected": {
     "ok": false,
     "error_type": "ValueError",
-    "message": "工作流包含不支持的节点类型；支持 prompt/output/data_factor/data_api/notify/data_script/gate/watch/branch"
+    "message": "工作流包含不支持的节点类型；支持 prompt/output/data_factor/data_api/notify/data_script/gate/watch/branch/product/indicator/trigger"
   }
 }

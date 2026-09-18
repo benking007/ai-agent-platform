@@ -142,6 +142,7 @@ export function normalizeGateData(input) {
     field: text(d.field).trim(),
     op,
     ...(value === undefined ? {} : { value }),
+    ...(['between', 'not_between'].includes(op) && d.value2 !== undefined ? { value2: d.value2 } : {}),
     onMiss: GATE_ON_MISS,
     ...(sourceNodeId ? { sourceNodeId } : {}),
   };
@@ -167,6 +168,7 @@ export function normalizeWatchData(input) {
     op,
     ...(compareField ? { compareField } : {}),
     ...(value === undefined ? {} : { value }),
+    ...(['between', 'not_between'].includes(op) && d.value2 !== undefined ? { value2: d.value2 } : {}),
     cooldownSec: intOrDefault(d.cooldownSec ?? d.cooldown_sec, DEFAULT_WATCH_COOLDOWN_SEC),
     dailyLimit: Math.min(MAX_WATCH_DAILY_LIMIT, Math.max(0, intOrDefault(d.dailyLimit, 0))),
     action: watchActionOf(d.action),
@@ -260,6 +262,7 @@ const OP_I18N = Object.freeze({
 });
 
 export function gateOpLabelKey(op) {
+  if (['between', 'not_between'].includes(op)) return `flow.indicator.${op}`;
   return OP_I18N[op] ? `workflowNode.${OP_I18N[op]}` : '';
 }
 
@@ -285,7 +288,8 @@ export function formatGateExpression(data, t) {
   if (op === 'truthy') return `${field} ${opLabel}`;
   const compareField = compareFieldOf(d);
   if (compareField) return `${field} ${opLabel} ${compareField}`;
-  const value = d.value == null || d.value === '' ? '' : String(d.value);
+  const value = d.value == null || d.value === '' ? '' : String(d.value)
+    + (['between', 'not_between'].includes(op) ? ` ~ ${d.value2 ?? ''}` : '');
   return value ? `${field} ${opLabel} ${value}` : `${field} ${opLabel}`;
 }
 

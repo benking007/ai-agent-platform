@@ -1,3 +1,4 @@
+import { DISPLAY_NODE_TYPES, displayDataValid, displayLinksValid } from './workflowSimpleChain.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import {
@@ -130,11 +131,15 @@ export function nodeReadiness(graph, node, factors = DATA_FACTORS) {
   }
   reasons.push(...schedulerLinkReasons(current, topology));
   if (current.id && nodeOnBadEdge(current.id, topology, validation)) reasons.push('linkInvalid');
+  if (DISPLAY_NODE_TYPES.includes(current.type)) {
+    if (!displayDataValid(current.type, current.data)) reasons.push(`flow.${current.type}.invalid`);
+    if (!displayLinksValid(current, topology)) reasons.push(`flow.${current.type}.links`);
+  }
   const unique = [...new Set(reasons)];
   return {
     ready: unique.length === 0,
     reasons: unique,
-    reasonKeys: unique.map((code) => `workflowRun.${code}`),
+    reasonKeys: unique.map((code) => code.startsWith('flow.') ? code : `workflowRun.${code}`),
   };
 }
 

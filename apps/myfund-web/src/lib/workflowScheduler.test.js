@@ -597,7 +597,7 @@ test('mergeGateFieldOptions unions library outputs with this-run scriptFields', 
 
 test('gate operators converge by field type and keep unknown ops visible', () => {
   assert.equal(scriptOutputType('float'), 'number');
-  assert.deepEqual(gateOpsForFieldType('number'), ['gt', 'gte', 'lt', 'lte', 'eq', 'ne']);
+  assert.deepEqual(gateOpsForFieldType('number'), ['gt', 'gte', 'lt', 'lte', 'eq', 'ne', 'between', 'not_between']);
   assert.deepEqual(gateOpsForFieldType('string'), ['eq', 'ne', 'contains']);
   assert.deepEqual(gateOpsForFieldType('bool'), ['truthy']);
   assert.deepEqual(gateOpsForFieldType('unknown'), [...GATE_OPS]);

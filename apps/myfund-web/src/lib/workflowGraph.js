@@ -1,3 +1,4 @@
+import { DISPLAY_NODE_TYPES, displayNodeData, indicatorSummary } from './workflowSimpleChain.js';
 import dagre from '@dagrejs/dagre';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
@@ -51,6 +52,7 @@ export const NODE_LABEL_KEYS = Object.freeze({
   output: 'nodeOutput', notify: 'nodeNotify',
 });
 const SCHEDULER_LABEL_KEYS = Object.freeze({
+  product: 'flow.product.label', indicator: 'flow.indicator.label', trigger: 'flow.trigger.label',
   data_script: 'workflowNode.nodeDataScript',
   gate: 'workflowNode.nodeGate',
   watch: 'workflowNode.nodeWatch',
@@ -219,6 +221,9 @@ export function nodeSummary(type, data, t, lang = 'zh') {
     ? item?.labelEn || d[`${prefix}LabelEn`] || item?.labelZh || d[`${prefix}Label`]
     : item?.labelZh || d[`${prefix}Label`];
   switch (type) {
+    case 'product': return d.symbol || t('flow.product.hint');
+    case 'indicator': return indicatorSummary(d, t, lang);
+    case 'trigger': return t('flow.trigger.summary', { seconds: d.intervalSec, limit: d.dailyLimit === 0 ? t('flow.trigger.noLimit') : d.dailyLimit });
     case 'prompt': {
       const chars = Array.from(text(d.text).trim().replace(/\s+/g, ' '));
       return chars.length ? `${chars.slice(0, 32).join('')}${chars.length > 32 ? '…' : ''}` : empty;
@@ -254,6 +259,7 @@ export function nodeSummary(type, data, t, lang = 'zh') {
 
 function dataOf(type, input) {
   const d = record(input) ? input : {};
+  if (DISPLAY_NODE_TYPES.includes(type)) return displayNodeData(type, d);
   switch (type) {
     case 'data_api': {
       const api = interfacesByKey.get(text(d.apiKey));

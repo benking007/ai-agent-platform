@@ -62,6 +62,9 @@ LEGACY_INLINE_MATRIX = frozenset(
         ("branch", "prompt"),
     }
 )
+SIMPLE_PAIRS = frozenset(
+    {("product", "indicator"), ("indicator", "trigger"), ("trigger", "prompt")}
+)
 PORT_ONLY_PAIRS = frozenset(
     {
         ("data_api", "watch"),
@@ -111,9 +114,10 @@ class RegistryEquivalenceTests(unittest.TestCase):
         for src, dst in itertools.product(_ALLOWED_WORKFLOW_TYPES, repeat=2):
             with self.subTest(edge=f"{src}->{dst}"):
                 self.assertIs(
-                    edge_allowed(src, dst), (src, dst) in LEGACY_INLINE_MATRIX
+                    edge_allowed(src, dst),
+                    (src, dst) in LEGACY_INLINE_MATRIX | SIMPLE_PAIRS,
                 )
-        self.assertEqual(ALLOWED_EDGES, LEGACY_INLINE_MATRIX)
+        self.assertEqual(ALLOWED_EDGES, LEGACY_INLINE_MATRIX | SIMPLE_PAIRS)
 
     def test_unknown_types_are_never_connectable(self):
         self.assertFalse(edge_allowed("prompt", "unknown"))
@@ -126,7 +130,14 @@ class RegistryEquivalenceTests(unittest.TestCase):
             for src, dst in itertools.product(_ALLOWED_WORKFLOW_TYPES, repeat=2)
             if port_compatible(src, dst)
         }
-        self.assertEqual(compatible - ALLOWED_EDGES, PORT_ONLY_PAIRS)
+        self.assertEqual(
+            {
+                pair
+                for pair in compatible - ALLOWED_EDGES
+                if not set(pair) & contract_module.LOWERED_NODE_TYPES
+            },
+            PORT_ONLY_PAIRS,
+        )
         # 反向不成立的组合必须为空：契约允许的边一定端口兼容，否则前端画不出来。
         self.assertEqual(ALLOWED_EDGES - compatible, set())
 
@@ -143,6 +154,9 @@ class RegistryEquivalenceTests(unittest.TestCase):
                 "watch",
                 "output",
                 "notify",
+                "product",
+                "indicator",
+                "trigger",
             ),
         )
         self.assertFalse(REGISTRY["gate"].palette)
@@ -228,9 +242,7 @@ class RegistryEquivalenceTests(unittest.TestCase):
         ]
         kinds = {nid: kind for nid, kind, _ in nodes}
         used_pairs = {(kinds[a], kinds[b]) for a, b in edges}
-        self.assertEqual(
-            used_pairs, LEGACY_INLINE_MATRIX, "样例图应覆盖全部合法配对"
-        )
+        self.assertEqual(used_pairs, LEGACY_INLINE_MATRIX, "样例图应覆盖全部合法配对")
         objective, contract, factors, apis, notifies = parse_workflow(
             _graph(nodes, edges)
         )
@@ -295,6 +307,15 @@ class ContractValidationTests(unittest.TestCase):
 
     def test_structural_defects_are_rejected(self):
         cases = {
+            "unknown lowering": lambda r: r["node_types"]["product"].update(
+                {"lowering": "unknown"}
+            ),
+            "missing display schema": lambda r: r["node_types"]["product"].pop(
+                "data_schema"
+            ),
+            "invalid display required": lambda r: r["node_types"]["product"][
+                "data_schema"
+            ]["required"].append("missing"),
             "unknown upstream": lambda r: r["node_types"]["prompt"][
                 "accepts_from"
             ].append("ghost"),

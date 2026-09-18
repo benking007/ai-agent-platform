@@ -28,7 +28,7 @@ from . import contract as _contract
 from .migrate import migrate_graph
 
 # 文案里的类型顺序是历史对外文案，不跟契约键序（面板顺序）走；集合内容由测试与契约对齐。
-UNSUPPORTED_NODES = "工作流包含不支持的节点类型；支持 prompt/output/data_factor/data_api/notify/data_script/gate/watch/branch"
+UNSUPPORTED_NODES = "工作流包含不支持的节点类型；支持 prompt/output/data_factor/data_api/notify/data_script/gate/watch/branch/product/indicator/trigger"
 EDGE_ERROR = "工作流连线无效：仅支持 数据接口/因子 → 提示词 → 输出 → 通知，以及 提示词 → 通知，不能有环或悬空引用"
 GRAPH_MISSING = "工作流图缺失或版本无效"
 GRAPH_MODE = "工作流 mode 必须为 workflow"
@@ -143,13 +143,20 @@ class WorkflowGraph(GraphNodes):
 
 
 def parse_graph_nodes(
-    definition: Mapping[str, Any] | None, *, validate_node: NodeValidator
+    definition: Mapping[str, Any] | None,
+    *,
+    validate_node: NodeValidator,
+    lower: bool = True,
 ) -> GraphNodes:
     """第一步：信封（version / mode / nodes / edges 形状）与每个节点的形状与类型。"""
     params = (definition or {}).get("params") or {}
     original = params.get("workflow") if isinstance(params, dict) else None
     if not isinstance(original, dict):
-        raise ValueError(GRAPH_MISSING)
+        raise ValueError(GRAPH_MISSING)  # noqa: TRY004 - preserve public parse error
+    if lower:
+        from .lowering import lower_graph
+
+        original = lower_graph(original)
     graph = migrate_graph(original)
     if graph.get("version") != _contract.GRAPH_VERSION:
         raise ValueError(GRAPH_MISSING)

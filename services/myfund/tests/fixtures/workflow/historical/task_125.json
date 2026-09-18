@@ -1,0 +1,114 @@
+{
+  "source": "data/workspaces/15/automation/125/1110/manifest.json",
+  "task_id": 125,
+  "run_id": 1110,
+  "definition_sha256": "1797659086da2fa5f68cc58a1dab5e2491f99ea503ee33b4333d190130953028",
+  "definition": {
+    "notification_config": {
+      "channel": null,
+      "status": "unresolved",
+      "unresolved": [
+        {
+          "blocking": false,
+          "field": "parameters.通知渠道",
+          "reason": "用户未提供通知渠道"
+        }
+      ]
+    },
+    "universe": {
+      "filters": {},
+      "mode": "snapshot",
+      "symbols": []
+    },
+    "plan_type": "repeat",
+    "lifecycle_schema_version": 1,
+    "completion_policy": "any_terminal",
+    "conditions": null,
+    "required_dimensions": [],
+    "optional_dimensions": [],
+    "metrics": [],
+    "data_plan": {
+      "financials": false,
+      "kline": {
+        "enabled": false,
+        "window": "60d"
+      },
+      "moneyflow": false,
+      "news": false,
+      "quotes": {
+        "markets": {},
+        "symbols": []
+      },
+      "research": false
+    },
+    "params": {
+      "workflow": {
+        "edges": [
+          {
+            "id": "edge-wf-b201736c-a035-4113-af07-0d2da45e1fc4",
+            "source": "wf-46d9e309-e935-4ada-a423-41709f8446ef",
+            "target": "wf-e763c895-a37a-4a12-b30c-fb9eedae0d0c"
+          },
+          {
+            "id": "edge-wf-dd7b2ed3-f526-408e-8a0b-f04a989e64ba",
+            "source": "wf-e763c895-a37a-4a12-b30c-fb9eedae0d0c",
+            "target": "wf-f98fee91-b323-4fc9-a5a6-8a7ecfa4af9b"
+          }
+        ],
+        "mode": "workflow",
+        "nodes": [
+          {
+            "data": {
+              "text": "用趋势跟踪方法选品"
+            },
+            "id": "wf-e763c895-a37a-4a12-b30c-fb9eedae0d0c",
+            "position": {
+              "x": 32.95855497262221,
+              "y": 183.01381500912592
+            },
+            "type": "prompt"
+          },
+          {
+            "data": {
+              "params": {
+                "filter_medium": "up",
+                "filter_pattern": "first_redk",
+                "filter_phase": "any",
+                "filter_recent": "any",
+                "filter_volprice": "any",
+                "min_list_days": 365,
+                "min_market_cap_wan": 200000,
+                "pool_type": "screen"
+              },
+              "scriptKey": "trend_scan",
+              "scriptLabel": "趋势追踪扫描",
+              "scriptLabelEn": "Trend scan"
+            },
+            "id": "wf-46d9e309-e935-4ada-a423-41709f8446ef",
+            "position": {
+              "x": -281,
+              "y": -62
+            },
+            "type": "data_script"
+          },
+          {
+            "data": {
+              "format": "markdown",
+              "supplement": ""
+            },
+            "id": "wf-f98fee91-b323-4fc9-a5a6-8a7ecfa4af9b",
+            "position": {
+              "x": 376.412862112148,
+              "y": -74.93092495437034
+            },
+            "type": "output"
+          }
+        ],
+        "version": 1
+      }
+    },
+    "output_contract": {
+      "format": "markdown"
+    }
+  }
+}

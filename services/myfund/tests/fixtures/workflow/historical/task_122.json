@@ -1,0 +1,152 @@
+{
+  "source": "data/workspaces/15/automation/122/1088/manifest.json",
+  "task_id": 122,
+  "run_id": 1088,
+  "definition_sha256": "263d02680d1063ecdfccf58baf6ef9ade5d6db6b50ec1f8ef03c52da835f05af",
+  "definition": {
+    "notification_config": {
+      "channel": "dingtalk",
+      "status": "configured",
+      "unresolved": []
+    },
+    "universe": {
+      "filters": {},
+      "mode": "snapshot",
+      "symbols": []
+    },
+    "plan_type": "repeat",
+    "lifecycle_schema_version": 1,
+    "completion_policy": "any_terminal",
+    "conditions": null,
+    "required_dimensions": [],
+    "optional_dimensions": [],
+    "metrics": [],
+    "data_plan": {
+      "financials": false,
+      "kline": {
+        "enabled": false,
+        "window": "60d"
+      },
+      "moneyflow": false,
+      "news": false,
+      "quotes": {
+        "markets": {},
+        "symbols": []
+      },
+      "research": false
+    },
+    "params": {
+      "workflow": {
+        "edges": [
+          {
+            "id": "edge-wf-375433ba-0f42-4b44-aecf-435962bd05b9",
+            "source": "wf-d94c6c8c-daa1-404a-8f48-90fb799a6fc7",
+            "target": "wf-ef550c98-8115-494d-ba7a-d7b8aa03f747"
+          },
+          {
+            "id": "edge-wf-bb4b4cb8-2817-4dde-87dc-0b00e61f0da0",
+            "source": "wf-ef550c98-8115-494d-ba7a-d7b8aa03f747",
+            "target": "wf-902779d1-962d-4a69-9132-d6cd432020da"
+          },
+          {
+            "id": "edge-wf-ebc83a1d-8d8c-4ec6-ac57-10330e23f4df",
+            "source": "wf-ef550c98-8115-494d-ba7a-d7b8aa03f747",
+            "target": "wf-7e6074f1-c3a1-44a5-a127-a74033c42cbf"
+          },
+          {
+            "id": "edge-wf-e256e294-bbcb-4db8-aa40-bb913627a16d",
+            "source": "wf-7e702730-dd6e-4969-a433-e90fe4f81b9a",
+            "target": "wf-ef550c98-8115-494d-ba7a-d7b8aa03f747"
+          },
+          {
+            "id": "edge-wf-d1724c0e-3813-486c-a9a0-ba3aa61e69e2",
+            "source": "wf-902779d1-962d-4a69-9132-d6cd432020da",
+            "target": "wf-7e6074f1-c3a1-44a5-a127-a74033c42cbf"
+          }
+        ],
+        "mode": "workflow",
+        "nodes": [
+          {
+            "data": {
+              "params": {
+                "limit": 30,
+                "min_consecutive": 2,
+                "min_list_days": 60,
+                "min_market_cap_wan": 200000
+              },
+              "scriptKey": "stock_meta",
+              "scriptLabel": "红K候选池核验",
+              "scriptLabelEn": "Red-K pool with market cap",
+              "timeoutSec": 120
+            },
+            "id": "wf-d94c6c8c-daa1-404a-8f48-90fb799a6fc7",
+            "position": {
+              "x": 40,
+              "y": 120
+            },
+            "type": "data_script"
+          },
+          {
+            "data": {
+              "text": "本工作流有两种运行场景，按输入材料类型只输出对应内容；不混用格式，不编造材料里没有的内容。\n\n【场景 A · 选股扫描】材料含候选池字段（selected / dropped / coverage / trade_date）\n→ 按下方「选股清单」格式输出。\n\n【场景 B · 持仓风控】材料含风控动作字段（actions / action_count / checked_count）\n→ 输出【持仓风控提醒】：开头一句总结（检查 N 只、M 只触发），逐条列出：\n  名称(代码) 命中规则：浮动盈亏%（买入价 → 现价）建议动作\n  actions 为空时输出「当前无风控动作」。\n\n---\n\n红K短波策略 · 周三选股扫描\n\n输入是已核验的候选池数据（上游脚本已完成：连红K榜拉取 + 市值/上市日期核对 + 硬性剔除）。\n\n数据字段说明：\n- selected：通过核验的候选列表（code / name / consecutive_red_days 连红天数 / latest_close / latest_pct_chg / market_cap_yi 总市值亿 / listed_days 上市天数 / industry）\n- dropped：被剔除的标的（含 drop_reason 剔除原因）\n- coverage：核验覆盖（market_cap_verified / list_date_verified / total）\n- trade_date：榜单交易日\n\n请直接呈现数据，输出 markdown（数字一律取输入值，禁止改写或编造）：\n\n## 红K短波 · 选股清单（{trade_date}）\n\n| # | 代码 | 名称 | 连红天数 | 最新价 | 今日涨幅 | 总市值(亿) | 上市天数 | 行业 |\n\n（selected 按连红天数降序列出；前 8 只标为\"建议买入\"，其余标\"备选\"）\n\n### 剔除统计\n按 drop_reason 归类：每条规则剔除几只 + 举例（代码+名称）。\n\n### 核验覆盖\n市值已核验 X/Y 只、上市日期已核验 X/Y 只（取 coverage 字段）。\n\n### 执行提示（半自动，人工下单）\n每只建议仓位 2,500 元（只买\"建议买入\"的，最多 8 只）；入场条件：盘中保持红盘且未涨停；离场：本周五尾盘统一清仓；风控：-5% 止损、+10% 止盈一半、+15% 清仓。\n\n要求：只输出真实数据，禁止编造；数据缺失必须明确标注。"
+            },
+            "id": "wf-ef550c98-8115-494d-ba7a-d7b8aa03f747",
+            "position": {
+              "x": 384.56399119845094,
+              "y": 36.273713505940734
+            },
+            "type": "prompt"
+          },
+          {
+            "data": {
+              "format": "markdown",
+              "supplement": ""
+            },
+            "id": "wf-902779d1-962d-4a69-9132-d6cd432020da",
+            "position": {
+              "x": 704.5639911984509,
+              "y": -131.50384491525045
+            },
+            "type": "output"
+          },
+          {
+            "data": {
+              "channel": "dingtalk"
+            },
+            "id": "wf-7e6074f1-c3a1-44a5-a127-a74033c42cbf",
+            "position": {
+              "x": 776.1514467302604,
+              "y": 227.72098980953103
+            },
+            "type": "notify"
+          },
+          {
+            "data": {
+              "action": "notify_only",
+              "cooldownSec": 1800,
+              "field": "action_count",
+              "intervalSec": 120,
+              "offHours": false,
+              "op": "gte",
+              "params": {},
+              "scriptKey": "redk_guard",
+              "scriptLabel": "红K持仓风控",
+              "scriptLabelEn": "Red-K position guard",
+              "value": "1"
+            },
+            "id": "wf-7e702730-dd6e-4969-a433-e90fe4f81b9a",
+            "position": {
+              "x": 47.84057742376673,
+              "y": -96.47252778541818
+            },
+            "type": "watch"
+          }
+        ],
+        "version": 1
+      }
+    },
+    "output_contract": {
+      "format": "markdown"
+    }
+  }
+}

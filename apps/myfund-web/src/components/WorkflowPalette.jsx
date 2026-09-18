@@ -3,10 +3,12 @@ import { canAddNode, nodeLabelKey, PALETTE_NODE_TYPES, WORKFLOW_DRAG_TYPE } from
 import '../styles/workflow-designer.css';
 
 export const NODE_ICONS = {
+  product: '◈', indicator: '≷', trigger: '◷',
   prompt: '✎', data_api: '↔', data_factor: 'ƒ', data_script: '⌘',
   gate: '⌥', watch: '◎', branch: '⑂', output: '▤', notify: '♧',
 };
 const HINT_KEYS = {
+  product: 'flow.product.hint', indicator: 'flow.indicator.hint', trigger: 'flow.trigger.hint',
   prompt: 'autoEditor.fieldText',
   data_api: 'autoEditor.searchHint',
   data_factor: 'autoEditor.searchHint',

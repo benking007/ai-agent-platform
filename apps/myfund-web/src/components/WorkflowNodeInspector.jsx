@@ -1,3 +1,5 @@
+import WorkflowSimpleChainPanel from './WorkflowSimpleChainPanel.jsx';
+import { DISPLAY_NODE_TYPES } from '../lib/workflowSimpleChain.js';
 import { useEffect, useId, useState } from 'react';
 import { useTranslation } from '../lib/i18n.js';
 import NotifyChannelSelect from './NotifyChannelSelect.jsx';
@@ -664,6 +666,7 @@ export default function WorkflowNodeInspector({
             onChange={(event) => patch('symbol', event.target.value)} />
         </label>
       </>}
+      {DISPLAY_NODE_TYPES.includes(node.type) && <WorkflowSimpleChainPanel key={node.id} node={node} onChange={onChange} t={t} language={language} SecurityPicker={SecurityPicker} />}
       {node.type === 'output' && <>
         <label className="workflow-designer-field"><span>{t('autoEditor.formatLabel')}</span>
           <select aria-label={t('autoEditor.formatLabel')} value={node.data.format} onChange={(event) => patch('format', event.target.value)}>
@@ -727,13 +730,19 @@ export default function WorkflowNodeInspector({
         <label className="workflow-designer-field"><span>{t('workflowNode.fieldGateOp')}</span>
           <select aria-label={t('workflowNode.fieldGateOp')} value={node.data.op || ''}
             aria-invalid={gateOps.stale || undefined}
-            onChange={(event) => patch('op', event.target.value)}>
+            onChange={(event) => {
+              const op = event.target.value;
+              if (['between', 'not_between'].includes(op)) {
+                setPreferCompare(false);
+                patchGate({ op, value: node.data.value === '' ? '' : Number(node.data.value) }, ['compareField']);
+              } else patchGate({ op }, ['value2']);
+            }}>
             <option value="">—</option>
             {gateOps.ops.map((op) => <option key={op} value={op}>{t(gateOpLabelKey(op) || `workflowNode.${op}`)}</option>)}
           </select>
         </label>
         {gateOps.stale && <p className="workflow-designer-param-warn">{t('workflowNode.gateOpStale')}</p>}
-        {selectedIsThreshold && <div className="workflow-designer-compare-mode" role="group"
+        {selectedIsThreshold && !['between', 'not_between'].includes(node.data.op) && <div className="workflow-designer-compare-mode" role="group"
           aria-label={t('workflowNode.compareMode')}>
           <button type="button" aria-pressed={!compareMode}
             onClick={() => {
@@ -761,7 +770,7 @@ export default function WorkflowNodeInspector({
             <div className="workflow-designer-value-row">
               <input type="text" aria-label={t('workflowNode.fieldGateValue')}
                 value={node.data.value == null ? '' : String(node.data.value)}
-                onChange={(event) => patch('value', event.target.value)} />
+                onChange={(event) => patch('value', ['between', 'not_between'].includes(node.data.op) && event.target.value !== '' ? Number(event.target.value) : event.target.value)} />
               {selectedFieldUnit ? <span className="workflow-designer-value-unit">{selectedFieldUnit}</span> : null}
             </div>
           </label>
@@ -776,6 +785,10 @@ export default function WorkflowNodeInspector({
             onChange={(next) => patchGate({ compareField: next }, ['value'])}
           />
         </div>
+        {['between', 'not_between'].includes(node.data.op) && <label className="workflow-designer-field"><span>{t('flow.indicator.upper')}</span>
+          <input type="number" step="any" aria-label={t('flow.indicator.upper')} value={node.data.value2 ?? ''}
+            onChange={(event) => patch('value2', event.target.value === '' ? '' : Number(event.target.value))} />
+        </label>}
         {node.data.op === 'truthy' && <p className="workflow-designer-hint">{t('workflowNode.gateValueOptional')}</p>}
         {conditionEcho && <p className="workflow-designer-condition-echo" role="status">{conditionEcho}</p>}
       </>}

@@ -44,6 +44,17 @@ function main(argv) {
   const expected = renderContractModule(readFileSync(CONTRACT_JSON, 'utf8'));
   let current = '';
   try { current = readFileSync(CONTRACT_MODULE, 'utf8'); } catch { current = ''; }
+  const fieldsPath = path.resolve(here, '../../../services/myfund/templates/task_scripts/tech_snapshot.json');
+  const fieldsTarget = path.resolve(here, '../src/data/techSnapshotFields.js');
+  const fields = JSON.parse(readFileSync(fieldsPath, 'utf8')).outputs;
+  const fieldsExpected = '// GENERATED from tech_snapshot outputs by sync-workflow-contract.mjs\n'
+    + `export const TECH_SNAPSHOT_FIELDS = ${JSON.stringify(fields, null, 2)};\n`;
+  let fieldsCurrent = '';
+  try { fieldsCurrent = readFileSync(fieldsTarget, 'utf8'); } catch { /* first generation */ }
+  if (fieldsCurrent !== fieldsExpected) {
+    if (check) { console.error('techSnapshotFields.js is out of sync'); return 1; }
+    writeFileSync(fieldsTarget, fieldsExpected);
+  }
   if (current === expected) {
     console.log(`workflowContract.js is in sync with ${path.relative(process.cwd(), CONTRACT_JSON)}`);
     return 0;

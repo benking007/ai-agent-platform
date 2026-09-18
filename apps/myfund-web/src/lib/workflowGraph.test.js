@@ -13,10 +13,10 @@ const codes = (issues) => issues.map((issue) => issue.code);
 
 test('palette includes data_script and hides gate/branch without dropping them from NODE_TYPES', () => {
   assert.deepEqual([...NODE_TYPES], [
-    'prompt', 'data_api', 'data_factor', 'data_script', 'gate', 'watch', 'branch', 'output', 'notify',
+    'prompt', 'data_api', 'data_factor', 'data_script', 'gate', 'watch', 'branch', 'output', 'notify', 'product', 'indicator', 'trigger',
   ]);
   assert.deepEqual([...PALETTE_NODE_TYPES], [
-    'prompt', 'data_api', 'data_factor', 'data_script', 'watch', 'output', 'notify',
+    'prompt', 'data_api', 'data_factor', 'data_script', 'watch', 'output', 'notify', 'product', 'indicator', 'trigger',
   ]);
   assert.equal(PALETTE_NODE_TYPES.includes('data_script'), true);
   assert.equal(PALETTE_NODE_TYPES.includes('gate'), false);
@@ -258,6 +258,7 @@ test('port definitions are immutable and unknown types have no ports', () => {
 // The 15 pairings the backend `parse_workflow` accepts (contract `accepts_from`). Ports alone
 // would also admit the 9 pairs below; canConnect must refuse those so saving never 422s.
 const allowedPairs = new Set([
+  'product:indicator', 'indicator:trigger', 'trigger:prompt',
   'data_api:prompt', 'data_api:gate', 'data_api:branch',
   'data_factor:prompt', 'data_factor:gate', 'data_factor:branch',
   'data_script:prompt', 'data_script:gate', 'data_script:data_script', 'data_script:branch',

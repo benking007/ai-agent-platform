@@ -33,13 +33,23 @@ NODES_DIR = Path(nodes_pkg.__file__).resolve().parent
 
 class DiscoveryTests(unittest.TestCase):
     def test_every_contract_type_has_a_module_and_matching_handler(self):
-        self.assertEqual(tuple(HANDLERS), contract_mod.NODE_TYPES)
+        self.assertEqual(tuple(HANDLERS), contract_mod.EXECUTABLE_NODE_TYPES)
         for name, instance in HANDLERS.items():
             with self.subTest(type=name):
                 self.assertIsInstance(instance, NodeHandler)
                 self.assertEqual(instance.type, name)
                 self.assertTrue((NODES_DIR / f"{name}.py").is_file())
                 self.assertIs(handler(name), instance)
+
+    def test_display_nodes_have_no_engine_handlers(self):
+        self.assertEqual(
+            contract_mod.LOWERED_NODE_TYPES, {"product", "indicator", "trigger"}
+        )
+        self.assertEqual(
+            set(HANDLERS) | contract_mod.LOWERED_NODE_TYPES,
+            set(contract_mod.NODE_TYPES),
+        )
+        self.assertFalse(set(HANDLERS) & contract_mod.LOWERED_NODE_TYPES)
 
     def test_handlers_mapping_is_read_only(self):
         with self.assertRaises(TypeError):
@@ -53,7 +63,9 @@ class DiscoveryTests(unittest.TestCase):
     def test_missing_module_fails_at_import_time(self):
         with (
             patch.object(
-                nodes_pkg, "NODE_TYPES", (*contract_mod.NODE_TYPES, "data_news")
+                nodes_pkg,
+                "NODE_TYPES",
+                (*contract_mod.EXECUTABLE_NODE_TYPES, "data_news"),
             ),
             self.assertRaises(RuntimeError) as ctx,
         ):
@@ -70,7 +82,9 @@ class DiscoveryTests(unittest.TestCase):
         with (
             patch.dict(sys.modules, {"app.workflow.nodes.data_news": bogus}),
             patch.object(
-                nodes_pkg, "NODE_TYPES", (*contract_mod.NODE_TYPES, "data_news")
+                nodes_pkg,
+                "NODE_TYPES",
+                (*contract_mod.EXECUTABLE_NODE_TYPES, "data_news"),
             ),
             self.assertRaises(RuntimeError) as ctx,
         ):
@@ -80,7 +94,9 @@ class DiscoveryTests(unittest.TestCase):
         with (
             patch.dict(sys.modules, {"app.workflow.nodes.data_news": bogus}),
             patch.object(
-                nodes_pkg, "NODE_TYPES", (*contract_mod.NODE_TYPES, "data_news")
+                nodes_pkg,
+                "NODE_TYPES",
+                (*contract_mod.EXECUTABLE_NODE_TYPES, "data_news"),
             ),
             self.assertRaises(RuntimeError),
         ):
@@ -91,7 +107,9 @@ class DiscoveryTests(unittest.TestCase):
         with (
             patch.dict(sys.modules, {"app.workflow.nodes.data_news": broken}),
             patch.object(
-                nodes_pkg, "NODE_TYPES", (*contract_mod.NODE_TYPES, "data_news")
+                nodes_pkg,
+                "NODE_TYPES",
+                (*contract_mod.EXECUTABLE_NODE_TYPES, "data_news"),
             ),
             patch(
                 "app.workflow.nodes.import_module",
@@ -108,7 +126,10 @@ class DiscoveryTests(unittest.TestCase):
 class MaterialTypeTests(unittest.TestCase):
     def test_material_types_follow_contract_category_and_material_order(self):
         expected = {
-            spec.type for spec in REGISTRY.values() if spec.category == "material"
+            spec.type
+            for spec in REGISTRY.values()
+            if spec.category == "material"
+            and spec.type not in contract_mod.LOWERED_NODE_TYPES
         }
         self.assertEqual(set(material_types()), expected)
         self.assertEqual(material_types(), ("data_factor", "data_api"))
