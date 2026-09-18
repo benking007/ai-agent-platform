@@ -388,6 +388,30 @@ test('selected API path is derived from the real catalog and survives the existi
   assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
 });
 
+test('catalogued POST endpoints persist method so the backend does not call them as GET', () => {
+  const post = DATA_INTERFACES.find((item) => item.method === 'POST');
+  const get = DATA_INTERFACES.find((item) => item.method === 'GET');
+  const graph = deserializeGraph({ nodes: [
+    node('a', 'data_api', { apiKey: post.key }),
+    node('b', 'data_api', { apiKey: get.key, method: 'POST' }),
+    node('c', 'data_api', { apiKey: '', legacyEndpoint: '/api/v1/screen/execute', method: 'post' }),
+  ] });
+  assert.equal(graph.nodes[0].data.method, 'POST');
+  // The catalog wins over a stale stored verb; GET stays implicit so existing graphs are unchanged.
+  assert.equal(Object.hasOwn(graph.nodes[1].data, 'method'), false);
+  assert.equal(graph.nodes[2].data.method, 'POST');
+  assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
+});
+
+test('rsi is screenable in the frontend exactly as the backend predicate registry declares', () => {
+  const rsi = DATA_FACTORS.find((item) => item.key === 'rsi');
+  assert.equal(isScreenSpecFactor(rsi), true);
+  assert.deepEqual(screenFactorOps(rsi), ['gt', 'gte', 'lt', 'lte', 'eq', 'ne', 'between']);
+  assert.deepEqual(screenFactorUnits(rsi), ['score']);
+  assert.equal(rsi.window, '14d');
+  assert.equal(DATA_FACTORS.filter((item) => item.key === 'rsi').length, 1);
+});
+
 test('malformed legacy endpoint and handles normalize without throwing', () => {
   const graph = deserializeGraph({ nodes: [node('a', 'data_api', { endpoint: {}, apiKey: [] }), node('b', 'prompt')],
     edges: [{ ...edge('a', 'b'), sourceHandle: {}, targetHandle: [] }] });
@@ -469,10 +493,10 @@ test('workflowNode condition i18n keys stay paired', () => {
 
 test('screen_spec factors expose ops metadata and hide condition for insight fields', () => {
   const volume = DATA_FACTORS.find((item) => item.key === 'volume_ratio' && String(item.source || '').startsWith('screen_spec/'));
-  const rsi = DATA_FACTORS.find((item) => item.key === 'rsi');
+  const insight = DATA_FACTORS.find((item) => item.key === 'earnings_to_price');
   assert.ok(volume);
   assert.equal(isScreenSpecFactor(volume), true);
-  assert.equal(isScreenSpecFactor(rsi), false);
+  assert.equal(isScreenSpecFactor(insight), false);
   assert.ok(screenFactorOps(volume).includes('gt'));
   assert.ok(screenFactorOps(volume).includes('between'));
   assert.ok(Array.isArray(volume.ops) && volume.ops.includes('gt'));

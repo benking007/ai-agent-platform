@@ -240,9 +240,12 @@ function dataOf(type, input) {
     case 'data_api': {
       const api = interfacesByKey.get(text(d.apiKey));
       const legacyEndpoint = text(d.legacyEndpoint) || (!api ? text(d.endpoint) : '');
+      // The backend reads `method` per node; without it a catalogued POST endpoint is called as GET.
+      const method = String(api?.method || d.method || '').toUpperCase();
       return { apiKey: text(d.apiKey), apiLabel: api?.labelZh || text(d.apiLabel), apiLabelEn: api?.labelEn || text(d.apiLabelEn),
         // Derived from the catalog only, for the existing task-prompt serializer.
         ...(api ? { endpoint: api.path } : {}),
+        ...(method === 'POST' ? { method } : {}),
         ...(legacyEndpoint ? { legacyEndpoint } : {}),
         params: record(d.params) ? jsonValue(d.params) : {} };
     }
