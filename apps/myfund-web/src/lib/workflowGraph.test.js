@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canAddNode, canConnect, createNode, deserializeGraph, factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, layoutGraph, nodeLabelKey, nodePorts, nodeSummary, normalizeFactorCondition, normalizeOutputData, NODE_TYPES, PALETTE_NODE_TYPES, PORT_TYPES, screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, serializeGraph, unsupportedWindowReasonKey, validateGraph } from './workflowGraph.js';
+import { canAddNode, canConnect, createNode, deserializeGraph, edgeAllowed, factorSymbolKind, isScreenSpecFactor, isUnsupportedFactorWindow, layoutGraph, nodeLabelKey, nodePorts, nodeSummary, normalizeFactorCondition, normalizeOutputData, NODE_TYPES, PALETTE_NODE_TYPES, PORT_TYPES, screenFactorOps, screenFactorUnits, screenFactorValueType, screenUnitLabelKey, serializeGraph, unsupportedWindowReasonKey, validateGraph } from './workflowGraph.js';
+import { WORKFLOW_NODE_CONTRACT as CONTRACT } from './workflowContract.js';
 import { dictionaries, translate } from './i18n.js';
 import { factorWindows, matchesKeyword, searchKeywords } from './keywordSearch.js';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
@@ -251,21 +252,49 @@ test('port definitions are immutable and unknown types have no ports', () => {
   assert.throws(() => nodePorts('prompt').inputs.push('report'), TypeError);
 });
 
+// The 15 pairings the backend `parse_workflow` accepts (contract `accepts_from`). Ports alone
+// would also admit the 9 pairs below; canConnect must refuse those so saving never 422s.
 const allowedPairs = new Set([
-  'data_api:prompt', 'data_api:gate', 'data_api:watch', 'data_api:data_script',
+  'data_api:prompt',
   'data_factor:prompt',
-  'data_script:prompt', 'data_script:gate', 'data_script:watch', 'data_script:data_script',
-  'gate:prompt', 'gate:notify', 'gate:output', 'gate:watch', 'gate:gate', 'gate:data_script',
-  'watch:prompt', 'watch:notify', 'watch:output', 'watch:gate', 'watch:watch', 'watch:data_script',
+  'data_script:prompt', 'data_script:gate', 'data_script:data_script',
+  'gate:prompt', 'gate:notify', 'gate:gate', 'gate:data_script',
+  'watch:prompt', 'watch:notify', 'watch:data_script',
   'prompt:output', 'prompt:notify', 'output:notify',
 ]);
+const portOnlyPairs = new Set([
+  'data_api:gate', 'data_api:watch', 'data_api:data_script',
+  'data_script:watch',
+  'gate:output', 'gate:watch',
+  'watch:output', 'watch:gate', 'watch:watch',
+]);
 for (const source of NODE_TYPES) {
-  test(`port compatibility matrix: ${source} to all five types`, () => {
+  test(`link matrix: ${source} to every node type follows the contract`, () => {
     for (const target of NODE_TYPES) {
-      assert.equal(canConnect({ nodes: [node('a', source), node('b', target)] }, 'a', 'b'), allowedPairs.has(`${source}:${target}`), `${source} -> ${target}`);
+      const graph = { nodes: [node('a', source), node('b', target)] };
+      assert.equal(canConnect(graph, 'a', 'b'), allowedPairs.has(`${source}:${target}`), `${source} -> ${target}`);
+      assert.equal(edgeAllowed(source, target), allowedPairs.has(`${source}:${target}`), `${source} -> ${target}`);
     }
   });
 }
+
+test('the contract copy carries exactly the 15 allowed pairs', () => {
+  const fromContract = new Set(Object.entries(CONTRACT.node_types)
+    .flatMap(([target, spec]) => spec.accepts_from.map((source) => `${source}:${target}`)));
+  assert.deepEqual([...fromContract].sort(), [...allowedPairs].sort());
+});
+
+test('port-compatible pairs the contract rejects are blocked on connect and flagged on validate', () => {
+  for (const pair of portOnlyPairs) {
+    const [source, target] = pair.split(':');
+    const graph = { nodes: [node('a', source), node('b', target)], edges: [{ id: 'e', source: 'a', target: 'b' }] };
+    assert.equal(canConnect({ nodes: graph.nodes }, 'a', 'b'), false, pair);
+    const { errors } = validateGraph(graph);
+    assert.deepEqual(errors.map((issue) => issue.code), ['edge_not_allowed'], pair);
+    assert.equal(errors[0].messageKey, 'autoEditor.linkNotAllowed');
+    assert.equal(errors[0].edgeId, 'e');
+  }
+});
 
 test('exact handle types must match even when the node types are compatible', () => {
   const graph = { nodes: [node('a', 'data_api'), node('b', 'prompt')] };
@@ -359,6 +388,30 @@ test('selected API path is derived from the real catalog and survives the existi
   assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
 });
 
+test('catalogued POST endpoints persist method so the backend does not call them as GET', () => {
+  const post = DATA_INTERFACES.find((item) => item.method === 'POST');
+  const get = DATA_INTERFACES.find((item) => item.method === 'GET');
+  const graph = deserializeGraph({ nodes: [
+    node('a', 'data_api', { apiKey: post.key }),
+    node('b', 'data_api', { apiKey: get.key, method: 'POST' }),
+    node('c', 'data_api', { apiKey: '', legacyEndpoint: '/api/v1/screen/execute', method: 'post' }),
+  ] });
+  assert.equal(graph.nodes[0].data.method, 'POST');
+  // The catalog wins over a stale stored verb; GET stays implicit so existing graphs are unchanged.
+  assert.equal(Object.hasOwn(graph.nodes[1].data, 'method'), false);
+  assert.equal(graph.nodes[2].data.method, 'POST');
+  assert.deepEqual(deserializeGraph(serializeGraph(graph)), graph);
+});
+
+test('rsi is screenable in the frontend exactly as the backend predicate registry declares', () => {
+  const rsi = DATA_FACTORS.find((item) => item.key === 'rsi');
+  assert.equal(isScreenSpecFactor(rsi), true);
+  assert.deepEqual(screenFactorOps(rsi), ['gt', 'gte', 'lt', 'lte', 'eq', 'ne', 'between']);
+  assert.deepEqual(screenFactorUnits(rsi), ['score']);
+  assert.equal(rsi.window, '14d');
+  assert.equal(DATA_FACTORS.filter((item) => item.key === 'rsi').length, 1);
+});
+
 test('malformed legacy endpoint and handles normalize without throwing', () => {
   const graph = deserializeGraph({ nodes: [node('a', 'data_api', { endpoint: {}, apiKey: [] }), node('b', 'prompt')],
     edges: [{ ...edge('a', 'b'), sourceHandle: {}, targetHandle: [] }] });
@@ -440,10 +493,10 @@ test('workflowNode condition i18n keys stay paired', () => {
 
 test('screen_spec factors expose ops metadata and hide condition for insight fields', () => {
   const volume = DATA_FACTORS.find((item) => item.key === 'volume_ratio' && String(item.source || '').startsWith('screen_spec/'));
-  const rsi = DATA_FACTORS.find((item) => item.key === 'rsi');
+  const insight = DATA_FACTORS.find((item) => item.key === 'earnings_to_price');
   assert.ok(volume);
   assert.equal(isScreenSpecFactor(volume), true);
-  assert.equal(isScreenSpecFactor(rsi), false);
+  assert.equal(isScreenSpecFactor(insight), false);
   assert.ok(screenFactorOps(volume).includes('gt'));
   assert.ok(screenFactorOps(volume).includes('between'));
   assert.ok(Array.isArray(volume.ops) && volume.ops.includes('gt'));

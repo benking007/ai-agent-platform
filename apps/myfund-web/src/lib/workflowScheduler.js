@@ -1,16 +1,23 @@
 /** Scheduler / sentinel workflow helpers. Field names are frozen with the backend contract. */
 
-export const SENTINEL_NODE_TYPES = Object.freeze(['data_script', 'gate', 'watch']);
-export const GATE_OPS = Object.freeze(['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains', 'truthy']);
-export const WATCH_ACTIONS = Object.freeze(['trigger_run', 'notify_only']);
-export const GATE_ON_MISS = 'silent';
-export const FIELD_ROLES = Object.freeze(['threshold', 'base', 'state', 'meta']);
+import { WORKFLOW_NODE_CONTRACT as CONTRACT } from './workflowContract.js';
+
+// Sentinel vocabulary derives from the shared contract (ADR-0001); only UI-side defaults live here.
+const SENTINEL = CONTRACT.sentinel;
+export const SENTINEL_NODE_TYPES = Object.freeze([...SENTINEL.types]);
+export const GATE_OPS = Object.freeze([...SENTINEL.ops]);
+export const WATCH_ACTIONS = Object.freeze([...SENTINEL.watch_actions]);
+export const GATE_ON_MISS = SENTINEL.gate_on_miss;
+export const FIELD_ROLES = Object.freeze([...SENTINEL.field_roles]);
 export const DEFAULT_COMPARE_LAST_FIELD = 'last';
-export const FIELD_ROLE_GROUP_ORDER = Object.freeze({ threshold: 0, base: 1, state: 2, meta: 3 });
-export const MIN_WATCH_INTERVAL_SEC = 60;
-export const DEFAULT_WATCH_INTERVAL_SEC = 300;
-export const DEFAULT_WATCH_COOLDOWN_SEC = 1800;
-export const DEFAULT_WATCH_ACTION = 'trigger_run';
+export const FIELD_ROLE_GROUP_ORDER = Object.freeze(
+  Object.fromEntries(FIELD_ROLES.map((role, index) => [role, index])),
+);
+export const MIN_WATCH_INTERVAL_SEC = SENTINEL.watch.min_interval_sec;
+export const DEFAULT_WATCH_INTERVAL_SEC = SENTINEL.watch.default_interval_sec;
+export const DEFAULT_WATCH_COOLDOWN_SEC = SENTINEL.watch.default_cooldown_sec;
+export const MAX_WATCH_DAILY_LIMIT = SENTINEL.watch.daily_limit_max;
+export const DEFAULT_WATCH_ACTION = SENTINEL.watch.default_action;
 export const DEFAULT_WATCH_OFF_HOURS = false;
 
 const GATE_OP_SET = new Set(GATE_OPS);
@@ -157,7 +164,7 @@ export function normalizeWatchData(input) {
     ...(compareField ? { compareField } : {}),
     ...(value === undefined ? {} : { value }),
     cooldownSec: intOrDefault(d.cooldownSec ?? d.cooldown_sec, DEFAULT_WATCH_COOLDOWN_SEC),
-    dailyLimit: Math.min(100, Math.max(0, intOrDefault(d.dailyLimit, 0))),
+    dailyLimit: Math.min(MAX_WATCH_DAILY_LIMIT, Math.max(0, intOrDefault(d.dailyLimit, 0))),
     action: watchActionOf(d.action),
     offHours: watchOffHoursOf(d.offHours ?? d.off_hours),
   };
@@ -491,11 +498,9 @@ export function normalizeScriptOutput(input) {
   };
 }
 
-export const GATE_OPS_BY_TYPE = Object.freeze({
-  number: Object.freeze(['gt', 'gte', 'lt', 'lte', 'eq', 'ne']),
-  string: Object.freeze(['eq', 'ne', 'contains']),
-  bool: Object.freeze(['truthy']),
-});
+export const GATE_OPS_BY_TYPE = Object.freeze(Object.fromEntries(
+  Object.entries(SENTINEL.ops_by_value_type).map(([valueType, ops]) => [valueType, Object.freeze([...ops])]),
+));
 
 export function gateOpsForFieldType(type) {
   return GATE_OPS_BY_TYPE[scriptOutputType(type)] || GATE_OPS;

@@ -9,34 +9,38 @@ import {
   normalizeWatchData,
   scriptLabelOf,
 } from './workflowScheduler.js';
+import { WORKFLOW_NODE_CONTRACT as CONTRACT } from './workflowContract.js';
 
-export const NODE_TYPES = Object.freeze([
-  'prompt', 'data_api', 'data_factor', 'data_script', 'gate', 'watch', 'output', 'notify',
-]);
-/** Drag-source list includes data_script; gate stays hidden but in NODE_TYPES for legacy graphs. */
+// Node identity, ports and link rules all derive from the shared contract (ADR-0001).
+// Contract key order is the palette order.
+const NODE_SPECS = CONTRACT.node_types;
+export const NODE_TYPES = Object.freeze(Object.keys(NODE_SPECS));
+/** Drag-source list; gate stays hidden but in NODE_TYPES for legacy graphs. */
 export const PALETTE_NODE_TYPES = Object.freeze(
-  NODE_TYPES.filter((type) => type !== 'gate'),
+  NODE_TYPES.filter((type) => NODE_SPECS[type].palette),
 );
-export const SINGLETON_NODE_TYPES = Object.freeze(['prompt', 'output']);
+export const SINGLETON_NODE_TYPES = Object.freeze(
+  NODE_TYPES.filter((type) => NODE_SPECS[type].singleton),
+);
+export const NOTIFY_CHANNELS = Object.freeze([...CONTRACT.notify_channels]);
+export const OUTPUT_FORMATS = Object.freeze([...CONTRACT.output_formats]);
 
 export function canAddNode(graph, type) {
   return PALETTE_NODE_TYPES.includes(type)
     && (!SINGLETON_NODE_TYPES.includes(type) || !graph.nodes.some((node) => node.type === type));
 }
-export const PORT_TYPES = Object.freeze(['dataset', 'factor', 'text', 'report']);
+export const PORT_TYPES = Object.freeze([...CONTRACT.port_types]);
 const ports = (inputs, outputs) => Object.freeze({ inputs: Object.freeze(inputs), outputs: Object.freeze(outputs) });
-const NODE_PORTS = Object.freeze({
-  data_api: ports([], ['dataset']),
-  data_factor: ports([], ['factor']),
-  data_script: ports(['dataset'], ['dataset']),
-  gate: ports(['dataset'], ['dataset', 'text']),
-  watch: ports(['dataset'], ['dataset', 'text']),
-  prompt: ports(['dataset', 'factor'], ['text']),
-  output: ports(['text'], ['report']),
-  notify: ports(['text', 'report'], []),
-});
+const NODE_PORTS = Object.freeze(Object.fromEntries(
+  NODE_TYPES.map((type) => [type, ports([...NODE_SPECS[type].ports.inputs], [...NODE_SPECS[type].ports.outputs])]),
+));
 const EMPTY_PORTS = ports([], []);
 export const nodePorts = (type) => Object.hasOwn(NODE_PORTS, type) ? NODE_PORTS[type] : EMPTY_PORTS;
+/** Backend `parse_workflow` rejects any edge the target type does not declare in `accepts_from`. */
+export function edgeAllowed(sourceType, targetType) {
+  const spec = Object.hasOwn(NODE_SPECS, targetType) ? NODE_SPECS[targetType] : null;
+  return Boolean(spec && spec.accepts_from.includes(sourceType));
+}
 const interfacesByKey = new Map(DATA_INTERFACES.map((item) => [item.key, item]));
 const factorsByKey = new Map(DATA_FACTORS.map((item) => [item.key, item]));
 export const NODE_WIDTH = 224;
@@ -189,7 +193,7 @@ export function normalizeOutputData(input) {
     chapters.length ? `章节：${chapters.join(' → ')}` : '']
     .filter((item) => item.trim()).join('\n');
   return {
-    format: d.format === 'html' ? 'html' : 'markdown',
+    format: OUTPUT_FORMATS.includes(d.format) ? d.format : OUTPUT_FORMATS[0],
     supplement,
   };
 }
@@ -236,9 +240,12 @@ function dataOf(type, input) {
     case 'data_api': {
       const api = interfacesByKey.get(text(d.apiKey));
       const legacyEndpoint = text(d.legacyEndpoint) || (!api ? text(d.endpoint) : '');
+      // The backend reads `method` per node; without it a catalogued POST endpoint is called as GET.
+      const method = String(api?.method || d.method || '').toUpperCase();
       return { apiKey: text(d.apiKey), apiLabel: api?.labelZh || text(d.apiLabel), apiLabelEn: api?.labelEn || text(d.apiLabelEn),
         // Derived from the catalog only, for the existing task-prompt serializer.
         ...(api ? { endpoint: api.path } : {}),
+        ...(method === 'POST' ? { method } : {}),
         ...(legacyEndpoint ? { legacyEndpoint } : {}),
         params: record(d.params) ? jsonValue(d.params) : {} };
     }
@@ -251,7 +258,7 @@ function dataOf(type, input) {
         ...(condition ? { condition } : {}) };
     }
     case 'output': return normalizeOutputData(d);
-    case 'notify': return { channel: ['wechat', 'feishu', 'dingtalk', 'email', 'qq'].includes(d.channel) ? d.channel : '' };
+    case 'notify': return { channel: NOTIFY_CHANNELS.includes(d.channel) ? d.channel : '' };
     case 'data_script': return normalizeDataScriptData(d);
     case 'gate': return normalizeGateData(d);
     case 'watch': return normalizeWatchData(d);
@@ -259,6 +266,11 @@ function dataOf(type, input) {
       ...(typeof d.templateId === 'string' ? { templateId: d.templateId } : {}),
       ...(Array.isArray(d.variables) ? { variables: jsonValue(d.variables) } : {}) };
   }
+}
+
+/** Canonical empty `data` for a node type; the single default-shape source for every factory. */
+export function defaultNodeData(type) {
+  return dataOf(typeOf(type));
 }
 
 // Only the factory allocates an identity; normalization/layout/validation are deterministic.
@@ -361,11 +373,19 @@ function compatiblePorts(graph, { source, target, sourceHandle, targetHandle }, 
     && (!srcH || srcH === port) && (!tgtH || tgtH === port));
 }
 
+function contractAllows(graph, { source, target }) {
+  const parent = graph.nodes.find((node) => node.id === source);
+  const child = graph.nodes.find((node) => node.id === target);
+  return Boolean(parent && child && edgeAllowed(parent.type, child.type));
+}
+
 /** Accept node ids or a React Flow connection (including the exact handle ids). */
 export function canConnect(input, source, target) {
   const graph = deserializeGraph(input);
   const connection = record(source) ? source : { source, target };
   if (!compatiblePorts(graph, connection)) return false;
+  // Ports say "same shape"; the contract says "this pairing runs". Both must hold or saving 422s.
+  if (!contractAllows(graph, connection)) return false;
   if (graph.edges.some((edge) => edge.source === connection.source && edge.target === connection.target)) return false;
   return !hasCycle({ ...graph, edges: [...graph.edges, connection] });
 }
@@ -381,6 +401,8 @@ export function validateGraph(input) {
   for (const edge of graph.edges) {
     if (!compatiblePorts(graph, edge, { skipEmptyPorts: true })) {
       errors.push({ ...issue('port_incompatible', 'linkInvalid', edge.target), edgeId: edge.id });
+    } else if (!contractAllows(graph, edge)) {
+      errors.push({ ...issue('edge_not_allowed', 'linkNotAllowed', edge.target), edgeId: edge.id });
     }
   }
   const linked = new Set(graph.edges.flatMap(({ source, target }) => [source, target]));

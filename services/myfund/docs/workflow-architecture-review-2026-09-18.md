@@ -24,7 +24,9 @@
 
 **核心判断**：当前系统是一条**面向「盯数据 → 判条件 → 成稿 → 推送」这一种形态高度优化的固定管线**，节点是这条管线上的**配置槽位**而不是可组合的执行单元。它把这一形态做得很扎实（降级不阻断、成本可控、冷却/时段守卫齐全），但**不具备**「任意节点相连即可运作」的组合能力。要走向设想中的架构，需要补的不是更多节点类型，而是三样底座：**节点 SPI + 能力注册表 + 类型化数据流**，再在其上把 Harness 从「一段提示词」升级为「有显式绑定和结构化输出的成稿节点」。
 
-**推荐路线**：先做零行为变化的「契约固化」（Phase 0，本 PR 已落第一颗钉子：契约守护测试），再抽节点内核（Phase 1），再统一能力注册表（Phase 2），最后做类型化数据流与 Harness 绑定层（Phase 3）。每阶段都有可验证的验收标准与回退方式，详见 §7。
+**推荐路线**：先做零行为变化的「契约固化」（Phase 0），再抽节点内核（Phase 1），再统一能力注册表（Phase 2），最后做类型化数据流与 Harness 绑定层（Phase 3）。每阶段都有可验证的验收标准与回退方式，详见 §7。
+
+**进度（2026-09-18）**：Phase 0 全部完成；Phase 1 的 1-A（后端 `NodeSpec` 注册表 + 契约判边）与 1-B（前端 `canConnect` 遵守契约）完成，1-C（节点模块化分派 + 内核壳）待做。契约本体在 `services/myfund/contracts/workflow-node-contract.json`，改它先写 ADR。
 
 ---
 
@@ -289,7 +291,7 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 
 ### 6.2 扩展点契约草案
 
-以下为契约**形状**，正式 JSON Schema 在 Phase 0/1 落到 `docs/contracts/`（见路线）。
+以下为契约**形状**。NodeSpec 的身份/端口/连线部分已作为 `contracts/workflow-node-contract.json` 落地（Phase 0/1-A）；`validate/plan/execute` 钩子、Capability、Material、HarnessBinding、GraphSchema v2 仍是草案。
 
 **(a) NodeSpec —— 节点 SPI**
 
@@ -371,29 +373,32 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 
 每阶段：**目标 → 改动面 → 验收标准（可测）→ 兼容与回退 → 明确不做**。原则：任一阶段结束时，既有任务（含样例 115/116/117/121/122）行为零变化或有黄金样本证明等价。
 
-### Phase 0 契约固化（零行为变化）
+### Phase 0 契约固化（零行为变化）— **已完成**（2026-09-18，分支 `cursor/workflow-phase0-6d3f`）
 
 - **目标**：把散落的契约变成可检的事实源，先止住漂移。
-- **改动面**：
-  1. `tests/test_workflow_contract_parity.py`：前后端节点类型/哨兵子集/操作符/角色一致；脚本元数据角色-类型-枚举约束（**本 PR 已落地**）。
-  2. 修正已发现的元数据漂移（`trend_scan.json picks → meta`，**本 PR 已落地**）。
-  3. 文档地图 + ADR 流程 + 术语表（**本 PR 已落地**）。
-  4. 把 `dataInterfaces.js`/`dataFactors.js` 的生成脚本收进仓库（`apps/myfund-web/scripts/`），CI 校验「生成结果与提交一致」。
-  5. 删除 `automationCreatePayload.js` 中重复的 `WORKFLOW_NODE_TYPES`/`defaultNodeData`，统一从 `workflowGraph.js` 导入。
-  6. 在 `docs/contracts/` 落 `workflow-node-contract.json`（8 种类型、端口、哨兵子集、操作符、角色），两端从它读取或由测试校验相等。
-- **验收**：契约测试进入 `run_tests.sh` 全量；目录生成器可再生且 diff 为空；`automation-architecture.md` §3/§7 数字与代码一致。
+- **改动面**（✅ = 已落地）：
+  1. ✅ `tests/test_workflow_contract_parity.py`：两端各自对照 JSON 契约；脚本元数据角色-类型-枚举约束。
+  2. ✅ 修正已发现的元数据漂移（`trend_scan.json picks → meta`）。
+  3. ✅ 文档地图 + ADR 流程 + 术语表。
+  4. ◐ 目录生成器仍不在仓内（生成器属 fin-data 侧工具链）；改为**漂移守护**兜底：`tests/test_workflow_catalog_drift.py` 把 `dataFactors.js` 钉在 `factor_catalog.json ∪ PREDICATE_FIELD_REGISTRY`、把 `dataInterfaces.js` 钉在 `fin_data_openapi_baseline.json`，并把「前端可选、运行期必拒」的 43 条记入账本（只能减少）。守护立即抓到两处漂移并已修正：`rsi` 在前端丢失了后端已支持的 14d 筛选能力；`data_api` 节点不持久化 `method`，目录中的 POST 端点会被后端按 GET 调用。
+  5. ✅ 删除 `automationCreatePayload.js` 的 `WORKFLOW_NODE_TYPES`/`defaultNodeData`，`createWorkflowNode` 复用画布 schema；节点默认值只剩 `workflowGraph.dataOf` 一处。
+  6. ✅ `contracts/workflow-node-contract.json`（位置从 `docs/contracts/` 调整为服务根 `contracts/`，因为它是运行时输入而非文档）。后端 `app/workflow/contract.py` 导入期加载并做结构自检；前端 `scripts/sync-workflow-contract.mjs` 生成 `src/lib/workflowContract.js`（`--check` 供 CI），`workflowContract.test.js` 逐字节比对。`workflowGraph.js`/`workflowScheduler.js`/`workflow_runner.py`/`workflow_sentinels.py` 的类型、端口、操作符、动作、默认值、通知渠道、输出格式全部改为派生。
+- **验收**：契约测试进入 `run_tests.sh` 全量 ✅；`automation-architecture.md` §3/§7 数字与代码一致 ✅；目录再生 diff 为空 → 改为漂移守护全绿 ✅。
 - **回退**：纯测试/文档/去重，直接 revert。
-- **不做**：不改运行时分支、不改 API 响应。
+- **不做**：不改运行时分支、不改 API 响应（`data_api.method` 持久化只影响目录标为 POST 的端点，此前它们必然 405）。
 
-### Phase 1 节点内核抽取
+### Phase 1 节点内核抽取 — **1-A / 1-B 已完成，1-C 待做**
 
 - **目标**：后端出现 `NodeRegistry`，`parse_workflow`/`evaluate_sentinels`/材料收集改为按 `NodeSpec` 分派；行为等价。
-- **改动面**：新建 `app/workflow/` 包：`registry.py`、`nodes/{prompt,output,data_api,data_factor,data_script,gate,watch,notify}.py`、`graph.py`（校验/拓扑/迁移壳）、`kernel.py`（阶段执行器，先保持四段顺序）。`workflow_runner.py` 缩为编排壳；`node_results` 表（MySQL/SQLite 双 DDL + `migrations/*.sql` 登记）。
+- **改动面**：
+  - ✅ **1-A** `app/workflow/registry.py`：契约实例化为 `NodeSpec`（身份/类别/端口/`accepts_from`），`edge_allowed()` 成为后端唯一判边点；`parse_workflow` 的 15 对内联矩阵已删除。`tests/test_workflow_node_registry.py` 以被替换的内联矩阵为基准做 8×8 穷举等价，并钉住 9 组「端口兼容但契约拒绝」配对。
+  - ✅ **1-B** 前端 `canConnect` 同时遵守端口兼容与 `edgeAllowed()`；`validateGraph` 对历史图中的此类边给出 `edge_not_allowed`/`autoEditor.linkNotAllowed`；`workflowReadiness` 将其视为坏边。「前端能连、保存 422」的 9 组配对归零。
+  - ☐ **1-C** `nodes/{prompt,…,notify}.py` 按类型分派 `validate/plan/execute`；`graph.py`（校验/拓扑/迁移壳）；`kernel.py`（阶段执行器，先保持四段顺序）；`workflow_runner.py` 缩为编排壳；`node_results` 表（双 DDL + `migrations/*.sql` 登记）。
 - **验收**：
-  1. 现有 404 个工作流/脚本测试全绿，且新增「黄金 run 样本」：对固定材料输入，`parse_workflow` 5 元组、`sentinel_results`、materials 文本逐字节相等。
-  2. 边合法性由端口类型 + `NodeSpec.validate` 判定，与旧矩阵在全部 8×8 类型对上结论一致（穷举测试）。
-  3. 新增一个**试验节点**（如 `note`：无执行、仅注释）只需新增 1 个后端模块 + 1 个前端模块 + 契约 JSON 一条。
-- **回退**：`MYFUND_WORKFLOW_KERNEL=legacy` 开关切回旧路径一个版本周期后删除。
+  1. 现有工作流/脚本测试全绿（1-A/1-B ✅），1-C 追加「黄金 run 样本」：对固定材料输入，`parse_workflow` 5 元组、`sentinel_results`、materials 文本逐字节相等。
+  2. ✅ 边合法性由契约 `accepts_from` 判定，与旧矩阵在全部 8×8 类型对上结论一致（穷举测试）。
+  3. 新增一个**试验节点**（如 `note`：无执行、仅注释）只需新增 1 个后端模块 + 1 个前端模块 + 契约 JSON 一条（1-C 完成后可验）。
+- **回退**：`MYFUND_WORKFLOW_KERNEL=legacy` 开关切回旧路径一个版本周期后删除（1-C）；1-A/1-B 为等价替换，直接 revert。
 - **不做**：不改数据流形态（材料仍为文本投影），不改前端检查器结构。
 
 ### Phase 2 能力注册表
@@ -403,7 +408,7 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 - **验收**：
   1. 前端不再内置任何能力目录快照（或快照由生成器产出且 CI diff 为空）。
   2. `manifest.json` 含每节点 `capability@version#hash`；同一 revision 在能力升级后重放能解释差异。
-  3. 「前端能选、后端拒绝」的 POST 端点数为 0（目录带状态，前端按状态置灰）。
+  3. 「前端能选、后端拒绝」的端点数为 0（目录带状态，前端按状态置灰）。Phase 0-C 账本给出了起点：43 条 = 路径模板未替换 17（需要节点级路径参数绑定，或生成器排除）+ 非查询型 POST 18（生成器按 `side_effect` 排除）+ `/flash/*`、`/onepage` 8（fin-data 挂在 `/api/v1/` 之外的只读路由；是否放行属策略决策，需 ADR）。
   4. 新增一个可筛选因子只改目录 JSON（谓词注册从目录派生）。
 - **回退**：Provider 层只读适配现有文件，删掉即回到 Phase 1。
 - **不做**：不引入插件签名/审批（L4）。
@@ -429,13 +434,16 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 
 ### 8.1 契约守护测试（已落地）
 
-`tests/test_workflow_contract_parity.py`：
+契约本体：`services/myfund/contracts/workflow-node-contract.json`（ADR-0001）。守护分四层：
 
-- 前端 `NODE_TYPES` == 后端 `_ALLOWED_WORKFLOW_TYPES`；前端 `SENTINEL_NODE_TYPES` == 后端 `SENTINEL_TYPES`；`GATE_OPS` == `OPS`；`WATCH_ACTIONS` 与后端校验集一致；`FIELD_ROLES` 冻结。
-- `automationCreatePayload.WORKFLOW_NODE_TYPES` 与 `NODE_TYPES` 一致（Phase 0 去重后此断言可删）。
-- 脚本元数据：`role` 合法；`state` 必有双语 `options`；`object/array` 类型必为 `meta`；`watchVisible` 脚本必有 `paramsSchema` 与 `outputs`；`internal` 脚本不得 `watchVisible`。
+| 文件 | 守什么 |
+|---|---|
+| `tests/test_workflow_contract_parity.py` | 后端模块常量 == JSON；前端生成副本 `workflowContract.js` == JSON；前端模块必须 import 副本而非字面量；`automationCreatePayload.js` 不得再有第二份类型表；脚本元数据：`role` 合法、`state` 必有双语 `options`、`object/array` 必为 `meta`、`watchVisible` 必有 `paramsSchema`/`outputs`、`internal` 不得 `watchVisible` |
+| `tests/test_workflow_node_registry.py` | 契约结构自检（未知上游/端口、哨兵类别、默认值越界等 9 类缺陷必报错）；`edge_allowed` 与被替换的内联矩阵 8×8 逐对等价；9 组「端口兼容但契约拒绝」配对钉死；`parse_workflow` 对全部 15 组合法配对的样例图放行、对 9 组拒绝 |
+| `tests/test_workflow_catalog_drift.py` | `dataFactors.js` == `factor_catalog ∪ PREDICATE_FIELD_REGISTRY`（含可筛选字段 ops/windows/units 逐项）；`dataInterfaces.js` ⊆ fin-data 路由基线；策略放行的路由全部可选；运行期必拒条目账本 |
+| `apps/myfund-web/src/lib/workflowContract.test.js` + `workflowGraph.test.js` | 生成副本逐字节 == 同步脚本输出；前端全部常量派生自副本；`canConnect`/`edgeAllowed` 15 允 9 拒矩阵 |
 
-规则：**任何进入 `automation-architecture.md` §14「冻结契约清单」的条目，必须在此文件或同类文件有对应断言**；无断言不得称「冻结」。
+规则：**任何进入 `automation-architecture.md` §14「冻结契约清单」的条目，必须在上述文件或同类文件有对应断言**；无断言不得称「冻结」。改契约 JSON 后必须 `node scripts/sync-workflow-contract.mjs` 再提交，否则 parity 测试与 `--check` 都会失败。
 
 ### 8.2 ADR（架构决策记录）
 
@@ -463,11 +471,11 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 |---|---|---|---|
 | 1 | 内核重构与业务迭代冲突 | `workflow_runner.py` 是热点文件，Phase 1 期间新特性会与抽取冲突 | Phase 1 以「先搬后改」方式在 1–2 个 PR 内完成，其间冻结对 `workflow_runner.py` 的功能性改动 |
 | 2 | 是否保留旧任务包轨道 | 双轨共用脚本库，旧轨 `TYPE_SPECS` 10 类仍有存量任务 | 不迁移旧轨；Phase 2 后新脚本只保证工作流轨契约，旧轨进入维护态并在文档标注 |
-| 3 | 前端目录改运行时拉取 vs 生成器 | 运行时拉取减少漂移但增加首屏依赖 | Phase 0 先生成器（零风险），Phase 2 再评估运行时拉取 |
+| 3 | 前端目录改运行时拉取 vs 生成器 | 运行时拉取减少漂移但增加首屏依赖；目录生成器不在仓内 | Phase 0 以漂移守护 + 账本兜底（已落地）；Phase 2 决定「收生成器进仓」或「运行时拉取」 |
 | 4 | `branch` 节点会不会重新引入复杂度 | 面向小白的产品定位与「隐藏 gate」的既有决策 | `branch` 默认从面板隐藏、由模板/创建器生成；进阶用户可开 |
 | 5 | 结构化输出对 LLM 成本的影响 | schema 校验失败会触发修复轮 | 仅在 `output.schema` 显式声明时启用；默认仍 markdown/html |
 | 6 | 能力版本与 fin-data 的耦合 | 数据接口版本实际由 fin-data 决定 | `data_api` 能力版本 = 目录 `inventory_hash` 片段 + OpenAPI 参数 hash，不要求 fin-data 配合 |
-| 7 | 契约测试读取前端源码的脆弱性 | 正则解析 JS 常量 | 常量保持 `Object.freeze([...])` 单行/多行字面量形式；Phase 0 落 `workflow-node-contract.json` 后改为两端读同一文件 |
+| 7 | 契约测试读取前端源码的脆弱性 | 曾靠正则解析 JS 常量 | **已解决**：两端读同一 JSON；前端副本由脚本生成并逐字节比对，parity 测试只断言「模块 import 了副本、不再有字面量表」 |
 
 ---
 
@@ -486,7 +494,7 @@ run_workflow_task(task_id, trigger, watch_node_id)            workflow_runner.py
 | `myfund-architecture.md` §3.4 | 只画了旧轨（scripts_runner → orchestrator），未提工作流轨道 | 本 PR 加一段指向 |
 | 缺失 | 没有「如何新增节点/脚本/因子/数据接口」的一站式指南 | 本 PR 新增 `workflow-extension-guide.md` |
 | 缺失 | 没有 ADR 机制、没有文档地图 | 本 PR 新增 `adr/` 与 `workflow-docs-index.md` |
-| 缺失 | 前端 `dataInterfaces.js`/`dataFactors.js` 生成脚本不在仓内 | Phase 0 待办（§7） |
+| 缺失 | 前端 `dataInterfaces.js`/`dataFactors.js` 生成脚本不在仓内 | 以 `tests/test_workflow_catalog_drift.py` 兜底（Phase 0-C）；收生成器进仓列入 Phase 2 |
 
 ## 附录 B. 术语表（摘录，完整见文档地图）
 

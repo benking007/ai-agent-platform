@@ -337,7 +337,7 @@ waiting_proposal / confirmed / silent / no_hit
 9. 图表块契约：`{"type":"line|bar|pie|candlestick", "categories":[...], "series":[{"name","data"}], ...}`；非法/解析失败降级为代码块，不报错。
 10. 分享页自包含（禁 CDN，内联 echarts + CSP 脚本哈希白名单）。
 
-> 守护规则（[ADR-0001](adr/0001-workflow-node-contract-single-source.md)）：本清单中的条目必须在 `tests/test_workflow_contract_parity.py`（或同类文件）有对应断言，无断言不得称「冻结」。目前已守护：第 1 条的节点类型集合与哨兵子集（前后端一致）、第 3 条动作取值、第 5 条字段 role 与 `state` 双语 `options`（另补：`object/array` 类型字段必为 `meta`）、第 8 条 `watchVisible` 脚本必有 `paramsSchema/outputs` 且不得 `internal`。修改任一条目先写 ADR。
+> 守护规则（[ADR-0001](adr/0001-workflow-node-contract-single-source.md)）：本清单中的条目必须在 `tests/test_workflow_contract_parity.py`（或同类文件）有对应断言，无断言不得称「冻结」。节点类型集合、端口、连线规则（`accepts_from`）、哨兵操作符/动作/角色、watch 轮询下限与冷却默认、通知渠道、输出格式的**机器表述**是 `contracts/workflow-node-contract.json`，前后端常量均由它派生（后端 `app/workflow/contract.py`，前端生成副本 `src/lib/workflowContract.js`）。目前已守护：第 1 条的类型集合/连线规则（`tests/test_workflow_node_registry.py` 8×8 穷举）、第 2 条的 60 秒下限与 1800 秒默认、第 3 条动作取值、第 5 条字段 role 与 `state` 双语 `options`（另补：`object/array` 类型字段必为 `meta`）、第 8 条 `watchVisible` 脚本必有 `paramsSchema/outputs` 且不得 `internal`。修改任一条目先写 ADR，再改契约 JSON 并重新生成前端副本。
 
 ---
 

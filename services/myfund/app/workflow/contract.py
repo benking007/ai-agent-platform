@@ -1,0 +1,174 @@
+"""加载工作流节点契约（ADR-0001：单一事实源）。
+
+契约文件是前后端共同的真相：后端在导入期读取并冻结为常量；前端由
+``apps/myfund-web/scripts/sync-workflow-contract.mjs`` 生成同构副本并用测试比对。
+这里只做结构自检，不做业务校验——业务规则仍在 ``parse_workflow`` / ``validate_node``。
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+CONTRACT_PATH = (
+    Path(__file__).resolve().parent.parent.parent
+    / "contracts"
+    / "workflow-node-contract.json"
+)
+SUPPORTED_SCHEMA_VERSIONS = frozenset({1})
+NODE_CATEGORIES = frozenset({"material", "sentinel", "harness", "sink"})
+
+
+class ContractError(RuntimeError):
+    """契约文件缺失、无法解析或结构不自洽。启动期即失败，避免带病运行。"""
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ContractError(f"workflow-node-contract: {message}")
+
+
+def _str_list(value: Any, where: str) -> tuple[str, ...]:
+    _require(isinstance(value, list), f"{where} 必须是数组")
+    _require(
+        all(isinstance(item, str) and item for item in value),
+        f"{where} 只能包含非空字符串",
+    )
+    _require(len(set(value)) == len(value), f"{where} 含重复项")
+    return tuple(value)
+
+
+def validate_contract(raw: dict[str, Any]) -> None:
+    _require(isinstance(raw, dict), "顶层必须是对象")
+    _require(
+        raw.get("schema_version") in SUPPORTED_SCHEMA_VERSIONS,
+        f"schema_version 仅支持 {sorted(SUPPORTED_SCHEMA_VERSIONS)}",
+    )
+    graph = raw.get("graph")
+    _require(
+        isinstance(graph, dict)
+        and isinstance(graph.get("version"), int)
+        and isinstance(graph.get("mode"), str),
+        "graph.version / graph.mode 缺失",
+    )
+    port_types = set(_str_list(raw.get("port_types"), "port_types"))
+    node_types = raw.get("node_types")
+    _require(isinstance(node_types, dict) and node_types, "node_types 必须是非空对象")
+    for name, spec in node_types.items():
+        where = f"node_types.{name}"
+        _require(isinstance(spec, dict), f"{where} 必须是对象")
+        _require(spec.get("category") in NODE_CATEGORIES, f"{where}.category 非法")
+        _require(
+            isinstance(spec.get("singleton"), bool), f"{where}.singleton 必须是布尔"
+        )
+        _require(isinstance(spec.get("palette"), bool), f"{where}.palette 必须是布尔")
+        ports = spec.get("ports")
+        _require(isinstance(ports, dict), f"{where}.ports 必须是对象")
+        for side in ("inputs", "outputs"):
+            values = set(_str_list(ports.get(side), f"{where}.ports.{side}"))
+            _require(values <= port_types, f"{where}.ports.{side} 含未声明端口类型")
+        accepts = _str_list(spec.get("accepts_from"), f"{where}.accepts_from")
+        _require(
+            set(accepts) <= set(node_types), f"{where}.accepts_from 引用了未知节点类型"
+        )
+        # 有上游的节点必须声明至少一个输入端口，否则前端无处落线。
+        _require(
+            not accepts or bool(ports.get("inputs")),
+            f"{where} 声明了 accepts_from 却没有输入端口",
+        )
+    sentinel = raw.get("sentinel")
+    _require(isinstance(sentinel, dict), "sentinel 必须是对象")
+    sentinel_types = set(_str_list(sentinel.get("types"), "sentinel.types"))
+    _require(sentinel_types <= set(node_types), "sentinel.types 引用了未知节点类型")
+    _require(
+        all(node_types[name]["category"] == "sentinel" for name in sentinel_types),
+        "sentinel.types 必须都是 category=sentinel",
+    )
+    ops = set(_str_list(sentinel.get("ops"), "sentinel.ops"))
+    _require(
+        set(_str_list(sentinel.get("compare_field_ops"), "sentinel.compare_field_ops"))
+        <= ops,
+        "sentinel.compare_field_ops 必须是 ops 的子集",
+    )
+    by_type = sentinel.get("ops_by_value_type")
+    _require(isinstance(by_type, dict) and by_type, "sentinel.ops_by_value_type 缺失")
+    for value_type, items in by_type.items():
+        _require(
+            set(_str_list(items, f"sentinel.ops_by_value_type.{value_type}")) <= ops,
+            f"sentinel.ops_by_value_type.{value_type} 超出 ops",
+        )
+    _str_list(sentinel.get("field_roles"), "sentinel.field_roles")
+    _str_list(sentinel.get("watch_actions"), "sentinel.watch_actions")
+    _require(
+        isinstance(sentinel.get("gate_on_miss"), str), "sentinel.gate_on_miss 缺失"
+    )
+    watch = sentinel.get("watch")
+    _require(isinstance(watch, dict), "sentinel.watch 必须是对象")
+    for key in (
+        "min_interval_sec",
+        "default_interval_sec",
+        "default_cooldown_sec",
+        "daily_limit_max",
+    ):
+        _require(
+            isinstance(watch.get(key), int) and watch[key] >= 0,
+            f"sentinel.watch.{key} 必须是非负整数",
+        )
+    _require(
+        watch["default_interval_sec"] >= watch["min_interval_sec"],
+        "sentinel.watch.default_interval_sec 不能小于 min_interval_sec",
+    )
+    _require(
+        watch.get("default_action") in set(sentinel["watch_actions"]),
+        "sentinel.watch.default_action 必须是 watch_actions 之一",
+    )
+    _require(
+        isinstance(sentinel.get("script_default_timeout_sec"), int)
+        and sentinel["script_default_timeout_sec"] > 0,
+        "sentinel.script_default_timeout_sec 必须是正整数",
+    )
+    _str_list(raw.get("notify_channels"), "notify_channels")
+    _str_list(raw.get("output_formats"), "output_formats")
+
+
+def load_contract(path: Path = CONTRACT_PATH) -> dict[str, Any]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ContractError(f"契约文件缺失：{path}") from exc
+    except ValueError as exc:
+        raise ContractError(f"契约文件不是合法 JSON：{path}: {exc}") from exc
+    validate_contract(raw)
+    return raw
+
+
+def _freeze(value: Any) -> Any:
+    if isinstance(value, dict):
+        return MappingProxyType({k: _freeze(v) for k, v in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze(v) for v in value)
+    return value
+
+
+CONTRACT = _freeze(load_contract())
+
+GRAPH_VERSION: int = CONTRACT["graph"]["version"]
+GRAPH_MODE: str = CONTRACT["graph"]["mode"]
+PORT_TYPES: tuple[str, ...] = CONTRACT["port_types"]
+# 顺序即前端面板顺序；集合形式供成员判断。
+NODE_TYPES: tuple[str, ...] = tuple(CONTRACT["node_types"])
+ALLOWED_NODE_TYPES = frozenset(NODE_TYPES)
+SENTINEL_TYPES = frozenset(CONTRACT["sentinel"]["types"])
+OPS = frozenset(CONTRACT["sentinel"]["ops"])
+COMPARE_FIELD_OPS = frozenset(CONTRACT["sentinel"]["compare_field_ops"])
+FIELD_ROLES = frozenset(CONTRACT["sentinel"]["field_roles"])
+WATCH_ACTIONS = frozenset(CONTRACT["sentinel"]["watch_actions"])
+GATE_ON_MISS: str = CONTRACT["sentinel"]["gate_on_miss"]
+WATCH_MIN_INTERVAL_SEC: int = CONTRACT["sentinel"]["watch"]["min_interval_sec"]
+WATCH_DEFAULT_COOLDOWN_SEC: int = CONTRACT["sentinel"]["watch"]["default_cooldown_sec"]
+WATCH_DAILY_LIMIT_MAX: int = CONTRACT["sentinel"]["watch"]["daily_limit_max"]
+SCRIPT_DEFAULT_TIMEOUT_SEC: int = CONTRACT["sentinel"]["script_default_timeout_sec"]
+NOTIFY_CHANNELS = frozenset(CONTRACT["notify_channels"])
+OUTPUT_FORMATS = frozenset(CONTRACT["output_formats"])

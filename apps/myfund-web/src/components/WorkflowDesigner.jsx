@@ -222,7 +222,7 @@ export function WorkflowDesigner({ value, onChange }) {
       </div>
       {linkRejected && <p className="workflow-designer-error" role="alert">{t('autoEditor.linkInvalid')}</p>}
       {issues.length > 0 && <ul className="workflow-designer-issues" aria-live="polite">
-        {issues.map((issue) => <li key={`${issue.code}-${issue.edgeId || issue.nodeId || ''}`} role={issue.code === 'port_incompatible' ? 'alert' : undefined}>
+        {issues.map((issue) => <li key={`${issue.code}-${issue.edgeId || issue.nodeId || ''}`} role={issue.code === 'port_incompatible' || issue.code === 'edge_not_allowed' ? 'alert' : undefined}>
           {issue.nodeId && <strong>{t(nodeLabelKey(graph.nodes.find((n) => n.id === issue.nodeId)?.type))}: </strong>}
           {issue.code === 'prompt_empty' ? `${t('autoEditor.fieldText')}: ${t('common.noData')}` : t(issue.messageKey)}
         </li>)}

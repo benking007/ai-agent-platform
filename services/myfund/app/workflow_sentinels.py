@@ -18,9 +18,11 @@ from . import config
 from .script_fields import cache_fields, cached_fields, discover_fields, merge_outputs
 from .watch_hours import watch_session
 from .watch_messages import comparison_detail, format_watch_message
+from .workflow import contract as _contract
 
-SENTINEL_TYPES = frozenset({"data_script", "gate", "watch"})
-OPS = frozenset({"eq", "ne", "gt", "gte", "lt", "lte", "contains", "truthy"})
+# 类型集合与操作符取值来自 contracts/workflow-node-contract.json；NUMERIC_OPS 只补运算实现。
+SENTINEL_TYPES = _contract.SENTINEL_TYPES
+OPS = _contract.OPS
 NUMERIC_OPS = {
     "eq": (operator.eq, "=="),
     "ne": (operator.ne, "!="),
@@ -29,6 +31,8 @@ NUMERIC_OPS = {
     "lt": (operator.lt, "<"),
     "lte": (operator.le, "<="),
 }
+if frozenset(NUMERIC_OPS) != _contract.COMPARE_FIELD_OPS:
+    raise RuntimeError("NUMERIC_OPS 与契约 sentinel.compare_field_ops 不一致")
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
 
@@ -113,16 +117,16 @@ def validate_node(node: dict) -> None:
             json.dumps(data["value"], allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"{kind} value 必须是 JSON 值") from exc
-    if kind == "gate" and data.get("onMiss") != "silent":
+    if kind == "gate" and data.get("onMiss") != _contract.GATE_ON_MISS:
         raise ValueError("gate onMiss 必须为 silent")
-    if kind == "watch" and data.get("action") not in {"trigger_run", "notify_only"}:
+    if kind == "watch" and data.get("action") not in _contract.WATCH_ACTIONS:
         raise ValueError("watch action 无效")
     if kind == "watch" and not isinstance(data.get("offHours", False), bool):
         raise ValueError("watch offHours 必须是布尔值")
     for key, minimum, default in [
-        ("timeoutSec", 1, 60),
-        ("intervalSec", 60, None),
-        ("cooldownSec", 0, 1800),
+        ("timeoutSec", 1, _contract.SCRIPT_DEFAULT_TIMEOUT_SEC),
+        ("intervalSec", _contract.WATCH_MIN_INTERVAL_SEC, None),
+        ("cooldownSec", 0, _contract.WATCH_DEFAULT_COOLDOWN_SEC),
         ("dailyLimit", 0, None),
     ]:
         if key not in allowed:
@@ -133,7 +137,7 @@ def validate_node(node: dict) -> None:
             if (
                 isinstance(data[key], bool)
                 or not isinstance(data[key], int)
-                or not 0 <= data[key] <= 100
+                or not 0 <= data[key] <= _contract.WATCH_DAILY_LIMIT_MAX
             ):
                 raise ValueError("watch dailyLimit 必须是 0–100 的整数")
         val = data.get(key, default)

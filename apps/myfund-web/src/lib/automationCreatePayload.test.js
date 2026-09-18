@@ -25,6 +25,7 @@ import {
   validateAutomationEditorState,
   workflowWarningKeys,
 } from './automationCreatePayload.js';
+import { NODE_TYPES, createNode } from './workflowGraph.js';
 
 const FROZEN_AUTO_EDITOR_KEYS = [
   'title', 'modePrompt', 'modeWorkflow', 'modeHint', 'back', 'save', 'saving',
@@ -40,7 +41,7 @@ const FROZEN_AUTO_EDITOR_KEYS = [
   'taskNameLabel', 'taskDescLabel', 'taskSymbolsLabel', 'taskScheduleLabel',
   'taskNotifyLabel', 'taskEnabledLabel', 'nameRequired',
   'promptPanelTitle', 'promptPlaceholder', 'templatePickerLabel', 'templateNone',
-  'promptHint',
+  'promptHint', 'linkNotAllowed',
 ];
 
 const sampleTemplate = {
@@ -144,9 +145,13 @@ describe('automationCreatePayload helpers', () => {
       assert.equal(validateAutomationEditorState({ ...state, planType: 'repeat' }).ok, false);
     }
   });
-  it('omits dailyLimit from new watch node defaults and preserves configured caps in the payload', () => {
+  it('shares the canvas default data shape for every node type and preserves configured caps in the payload', () => {
+    for (const type of NODE_TYPES) {
+      assert.deepEqual(createWorkflowNode(type).data, createNode(type).data, type);
+    }
     const watch = createWorkflowNode('watch');
-    assert.equal(Object.hasOwn(watch.data, 'dailyLimit'), false);
+    // 0 means "no daily cap" (backend treats a falsy dailyLimit as unlimited).
+    assert.equal(watch.data.dailyLimit, 0);
     for (const dailyLimit of [0, 7, 100]) {
       watch.data.dailyLimit = dailyLimit;
       const payload = buildWorkflowModePayload(promptState({ graph: {
@@ -466,7 +471,7 @@ describe('frozen autoEditor i18n keys', () => {
     assert.equal(keys.length, 21);
     for (const language of ['zh', 'en']) {
       for (const key of keys) assert.ok(dictionaries[language][`autoEditor.${key}`]?.trim());
-      assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 102);
+      assert.equal(Object.keys(dictionaries[language]).filter((key) => key.startsWith('autoEditor.')).length, 103);
     }
   });
 
@@ -478,7 +483,7 @@ describe('frozen autoEditor i18n keys', () => {
       assert.ok(dictionaries.zh[key].trim(), key);
       assert.ok(dictionaries.en[key].trim(), key);
     });
-    assert.equal(FROZEN_AUTO_EDITOR_KEYS.length, 61);
+    assert.equal(FROZEN_AUTO_EDITOR_KEYS.length, 62);
   });
 });
 

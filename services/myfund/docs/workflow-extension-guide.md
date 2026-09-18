@@ -89,14 +89,14 @@
 1. 在 `services/myfund/data/factors/factor_catalog.json` 加一条，必填字段见 `app/factor_catalog.py` `_REQUIRED_FIELDS`（`factor_key/display_name/display_name_en/category/subcategory/scope/coverage/source/enabled…`）。`factor_key` 一旦发布不可改名。
 2. 保证 fin-data 能提供：Tushare 因子走 `/api/v1/tushare/factor/value`；本地/复合因子按 `source` 走对应路径（`app/factor_insight.py` `build_factor_insight`）。
 3. 想让对话/子代理也能「#因子」召回：补 `intent_keywords`、`aliases`；分组按 `category/subcategory` 自动归入 `factor_group:*`（`factor-library-taxonomy.md` §2）。
-4. **前端**：重新生成 `apps/myfund-web/src/data/dataFactors.js`（当前仓内无生成脚本，需手工同步——Phase 0 待办）。
+4. **前端**：同步 `apps/myfund-web/src/data/dataFactors.js`（仓内无生成脚本，手工加条目：`labelZh/labelEn` = `display_name*` 去 `#` 前缀，`source` = `factor_catalog/<source>`）。漏同步会被 `tests/test_workflow_catalog_drift.py` 抓住（前端键集必须等于目录 ∪ 谓词注册表）。
 5. 验收：`./run_tests.sh tests/test_factor_catalog_taxonomy.py tests/test_factor_insight.py app/tests/test_workflow_runner.py`；画布 `data_factor` 选到该因子并试跑。
 
 **可筛选（`data_factor` 带 `condition` → 全市场筛选）**
 
 6. 在 `app/screen_spec.py` `PREDICATE_FIELD_REGISTRY` 注册谓词字段（`source/windows/units/ops`），并确认 fin-data `POST /api/v1/screen/execute` 支持（`services/fin_data/services/screen_executor.py` 同源副本需同步）。
-7. `dataFactors.js` 同步 `ops/units/valueType/enumOptions`（当前手工）。
-8. 验收：`tests/test_factor_screen.py`、`app/tests/test_workflow_runner.py`（screen 分支）。
+7. `dataFactors.js` 同步为 `source: screen_spec/<registry.source>` 条目并填 `ops/units/window/valueType/enumOptions`（手工）。同一个键同时在目录与注册表时**以注册表为准**（`rsi` 曾因此丢失筛选能力）；漂移守护会逐项比对 ops/windows/units。
+8. 验收：`tests/test_factor_screen.py`、`app/tests/test_workflow_runner.py`（screen 分支）、`tests/test_workflow_catalog_drift.py`。
 
 **注意**：读数键与筛选键可能不同（如 `roe_ttm` / `roe`），文档里要把两者都写清。
 
@@ -117,7 +117,8 @@
 1. 路径必须满足 `/api/v1/` 前缀、每段只含 `[A-Za-z0-9_.-]`、不含 `admin/cron/jobs/mirror/data-mirror/quality/internal/debug` 段（`app/workflow_runner.py` `fin_request_policy_error`）。满足即可运行，不需改代码。
 2. 让它「可选」：
    - 后端目录：`python scripts/generate_fin_data_index.py`（更新 `FIN_DATA_CATALOG.json`，供代理工具与策略用）；
-   - 前端目录：更新 `apps/myfund-web/src/data/dataInterfaces.js`（`key/labelZh/labelEn/keywords/method/path/note`；当前无生成脚本，Phase 0 待办）；参数控件来自 `dataInterfaceParams.js`（`apps/myfund-web/scripts/extract-interface-params.mjs` 从 OpenAPI 生成）。
+   - 前端目录：更新 `apps/myfund-web/src/data/dataInterfaces.js`（`key/labelZh/labelEn/keywords/method/path/note`；仓内无生成脚本）。`method` 必须写对：画布会把目录里的 `POST` 持久化到节点 `data.method`，后端据此选 `_fin_post_json`；写成 GET 的 POST 端点运行期会 405。参数控件来自 `dataInterfaceParams.js`（`apps/myfund-web/scripts/extract-interface-params.mjs` 从 OpenAPI 生成）。
+   - 该路由必须存在于 `scripts/fin_data_openapi_baseline.json`（fin-data 路由快照；新路由先刷新基线），否则 `tests/test_workflow_catalog_drift.py` 判为虚构条目。反过来，策略放行的路由若不在前端目录，同一测试也会失败。
 3. 缺参行为：fin-data 返回 422 缺 `ts_code/symbol/date` 等时，运行时会从 prompt 抽码/取当日重试一次（`_infer_data_api_params`）；**不要依赖它**，在节点 `params` 里显式填。
 
 **POST 查询型接口**
@@ -125,7 +126,7 @@
 4. 只读、不改 fin-data 状态的 POST 才可放行。方式：
    - 临时：生产 env 加 `MYFUND_WORKFLOW_FIN_POST_ALLOW=/api/v1/xxx,/api/v1/yyy`；
    - 长期：加入 `_FIN_POST_ALLOW_EXACT`/`_FIN_POST_ALLOW_PREFIXES` 并补 `app/tests/test_workflow_fin_path_policy.py` 用例。
-5. 验收：`./run_tests.sh app/tests/test_workflow_fin_path_policy.py app/tests/test_workflow_data_api_params.py`。
+5. 验收：`./run_tests.sh app/tests/test_workflow_fin_path_policy.py app/tests/test_workflow_data_api_params.py tests/test_workflow_catalog_drift.py`。若新增的是**运行期必拒**的条目（路径模板、非查询 POST、非 `/api/v1/` 前缀），漂移测试的账本 `KNOWN_UNCALLABLE` 会报数量变化——这是有意的：先想清楚为什么要让用户选一个跑不通的接口。
 
 ### 3.2 目标态（Phase 2 后）
 
@@ -139,39 +140,42 @@
 
 先问三个问题：能否用现有节点组合表达？能否作为脚本（§1）表达？是否必须让它在执行期有独立语义？只有第三个答案为「是」才加节点。
 
-### 4.1 现在必须触碰的文件（基线核对）
+### 4.1 现在必须触碰的文件（Phase 0/1-A 之后）
+
+**起点是契约**：在 `services/myfund/contracts/workflow-node-contract.json` 的 `node_types` 加一条（`category/singleton/palette/ports/accepts_from`；键顺序即面板顺序），然后 `cd apps/myfund-web && node scripts/sync-workflow-contract.mjs` 重新生成前端副本。类型集合、端口、连线合法性、面板/单例属性从此自动跟随，**不再改任何字面量表或边矩阵**。
 
 | 层 | 文件 | 改什么 |
 |---|---|---|
-| 后端 | `app/workflow_runner.py` | `_ALLOWED_WORKFLOW_TYPES`（`:49-60`）、边白名单矩阵（`:739-765`）、`parse_workflow` 结构约束（`:774-806`）、执行阶段（`run_workflow_task :1741-1887`，新增收集/执行函数） |
-| 后端 | `app/workflow_sentinels.py` | 若类哨兵：`SENTINEL_TYPES`、`validate_node` 字段白名单、`evaluate_sentinels` 分支 |
+| 契约 | `contracts/workflow-node-contract.json` + 同步生成 `apps/myfund-web/src/lib/workflowContract.js` | 类型条目；若类哨兵还要进 `sentinel.types` |
+| 后端 | `app/workflow_runner.py` | `parse_workflow` 中该类型特有的结构约束（如「必须连到 prompt」）与执行阶段（`run_workflow_task`，新增收集/执行函数）。类型集合与边合法性已由契约派生，不用碰 |
+| 后端 | `app/workflow_sentinels.py` | 若类哨兵：`validate_node` 字段白名单、`evaluate_sentinels` 分支 |
 | 后端 | `app/workflow_signals.py` / `workflow_notifications.py` | 若参与轮询/通知 |
-| 前端 | `lib/workflowGraph.js` | `NODE_TYPES`、`PALETTE_NODE_TYPES`、`NODE_PORTS`、`NODE_LABEL_KEYS`、`dataOf`、`nodeSummary` |
-| 前端 | `lib/automationCreatePayload.js` | `WORKFLOW_NODE_TYPES`、`defaultNodeData`、`assembleWorkflowPrompt`（Phase 0 去重后可免） |
+| 前端 | `lib/workflowGraph.js` | `NODE_LABEL_KEYS`、`dataOf`（默认 data 形状，唯一一处）、`nodeSummary` |
 | 前端 | `components/WorkflowNodeInspector.jsx` | 新增 `node.type === '<type>'` 分支 |
 | 前端 | `lib/workflowReadiness.js`（及 `workflowScheduler.js` 若类哨兵） | 就绪原因 |
-| 前端 | `lib/i18n.js` | 中英两份 `workflowNode.*`/`autoEditor.*` 键 |
-| 测试 | `app/tests/test_workflow_runner.py`、`lib/workflowGraph.test.js`、`lib/workflowHarness.test.js`、`lib/workflowReadiness.test.js`、`tests/test_workflow_contract_parity.py` | 两端类型集合同步更新，否则契约测试失败 |
-| 文档 | `automation-architecture.md` §3/§14、ADR | 节点表、冻结契约、决策记录 |
+| 前端 | `lib/i18n.js` | 中英两份 `workflowNode.*`/`autoEditor.*` 键（注意几处测试钉住了 `autoEditor.*` 键数） |
+| 测试 | `tests/test_workflow_node_registry.py` | `LEGACY_INLINE_MATRIX`/`PORT_ONLY_PAIRS` 是 8×8 基准：新增类型后按新契约更新期望，并在样例图里覆盖新配对 |
+| 测试 | `app/tests/test_workflow_runner.py`、`lib/workflowGraph.test.js`（`allowedPairs`/`portOnlyPairs`）、`lib/workflowReadiness.test.js` | 行为用例 |
+| 文档 | `automation-architecture.md` §3/§14、ADR | 节点表、冻结契约、决策记录（新增类型**必须**有 ADR） |
 
 ### 4.2 验收
 
-- 契约测试通过（两端类型集合一致）；
+- `node scripts/sync-workflow-contract.mjs --check` 退出码 0；`tests/test_workflow_contract_parity.py`、`tests/test_workflow_node_registry.py`、`workflowContract.test.js` 通过；
 - `parse_workflow` 对含新节点的最小合法图返回正确 5 元组，对每种非法连线返回明确 422 文案；
 - 前端 `npm test`、`npm run build`；
 - 一条样例任务 JSON 放入 `docs/examples/`。
 
-### 4.3 目标态（Phase 1 后）
+### 4.3 目标态（Phase 1-C 后）
 
-新增节点＝新增 `app/workflow/nodes/<type>.py`（实现 `NodeSpec`）+ 前端 `lib/workflow/nodes/<type>.js`（配置表单 schema/摘要）+ 契约 JSON 一条 + ADR。连线合法性由端口类型自动判定，不再改矩阵。
+新增节点＝契约 JSON 一条（已实现）+ `app/workflow/nodes/<type>.py`（在 `NodeSpec` 上实现 `validate/plan/execute`，`parse_workflow` 与执行器按类型分派，不再在中心函数加分支）+ 前端 `lib/workflow/nodes/<type>.js`（配置表单 schema/摘要）+ ADR。
 
 ---
 
 ## 5. 修改契约（操作符、字段角色、端口类型、图版本）
 
 1. 先写 ADR（`docs/adr/`，状态「提议」），说明动机、兼容策略、回退。
-2. 两端同改：后端 `workflow_sentinels.OPS/NUMERIC_OPS/SENTINEL_TYPES`、前端 `workflowScheduler.GATE_OPS/GATE_OPS_BY_TYPE/FIELD_ROLES`、`workflowGraph.PORT_TYPES/NODE_PORTS`。
-3. 更新 `tests/test_workflow_contract_parity.py` 的期望值（它是「冻结」的机器表述）。
+2. 改 `contracts/workflow-node-contract.json` 一处，然后 `node apps/myfund-web/scripts/sync-workflow-contract.mjs` 重新生成前端副本并一并提交。两端常量都是派生的，不要再去改 `workflow_sentinels.OPS`、`workflowScheduler.GATE_OPS` 之类——那些名字还在，但只是契约的投影。例外：新增操作符若需要运算实现，还要在 `workflow_sentinels.NUMERIC_OPS` 补运算（启动期会与 `compare_field_ops` 互检）。
+3. 更新 `tests/test_workflow_node_registry.py` 的基准矩阵与 `workflowGraph.test.js` 的 `allowedPairs`（它们是「冻结」的机器表述）；`test_workflow_contract_parity.py` 无需改，它只比对两端与 JSON 是否同源。
 4. 图版本变更：在迁移器落地（Phase 3）之前**不要**改 `version`；只能做向后兼容的可选字段新增，并在 `deserializeGraph`/`validate_node` 同步容忍。
 5. 同步 `automation-architecture.md` §6/§14 与 `workflow-sentinels.md`。
 
@@ -181,6 +185,8 @@
 
 - **把路由写进 prompt**：现状只能如此（见评估 §4.5），但要意识到这是权宜；Phase 3 提供 `branch` 节点。
 - **依赖正则抽码**：`data_factor`/`data_api` 缺标的时会从 prompt 抽第一个 6 位码，多标的或港美股会静默出错；节点上显式填 `symbol/ts_code`。
-- **只改前端目录**：前端能选的 POST 端点后端可能拒绝；先看 `fin_request_policy_error`。
+- **只改前端目录**：前端能选的 POST 端点后端可能拒绝；先看 `fin_request_policy_error`。`tests/test_workflow_catalog_drift.py` 的账本会把「能选不能跑」的数量钉死。
+- **直接改 `workflowContract.js`**：它是生成文件，测试会逐字节比对；只改 JSON 再跑同步脚本。
+- **前端 `canConnect` 放行了、后端 422**：Phase 1-B 起两端同读契约 `accepts_from`，若再出现说明有人在一端硬编码了规则。
 - **给 `object` 字段标 `state`**：契约测试会拒绝；数组/字典一律 `meta`。
 - **直接改 `automation_task.definition` 列**：绑定 strategy revision 的任务运行时以 revision 为准，必须走保存 API 或 `sync_automation_strategy_from_task`。
