@@ -1848,9 +1848,9 @@ test('prompt context collects data_script and other data-emitting upstreams', ()
   assert.equal(workflowPromptDraft.promptDraftContext(graph, 'prompt'), null);
 });
 
-test('Harness prompt textarea uses a dedicated 648px min-height class', () => {
+test('Harness prompt textarea uses a dedicated 400px min-height class', () => {
   const css = readFileSync(new URL('../styles/workflow-designer.css', import.meta.url), 'utf8');
-  assert.match(css, /\.workflow-designer-prompt-text\s*\{[^}]*min-height:\s*648px;/);
+  assert.match(css, /\.workflow-designer-prompt-text\s*\{[^}]*min-height:\s*400px;/);
   const tree = component('WorkflowNodeInspector', 'zh')({
     node: { id: 'prompt', type: 'prompt', data: { text: '' } },
     graph: { nodes: [{ id: 'prompt', type: 'prompt', data: { text: '' } }], edges: [] },

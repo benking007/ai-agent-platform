@@ -165,7 +165,7 @@
 }
 .workflow-designer-inspector textarea { resize: vertical; }
 .workflow-designer-prompt-text {
-  min-height: 648px;
+  min-height: 400px;
   resize: vertical;
   overflow-y: auto;
 }
