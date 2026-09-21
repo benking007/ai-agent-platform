@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""全量同步 security_catalog：A 股 / 港股 / 美股 / 场内 ETF。
+"""全量同步 security_catalog：A 股 / 港股 / 美股 / 场内 ETF + LOF。
 
 独立运行：
   FIN_DATA_BASE_URL=http://127.0.0.1:8000 python3 scripts/sync_security_catalog.py
 
-基金只入库场内 ETF（etf/basic，exchange=SH/SZ），场外基金不入库。
-上游 404 / 无权限：该市场跳过，不中断。
+基金使用 fund/basic 的 Tushare 场内 E 数据，排除摘牌基金。
+股票上游 404 / 无权限：该市场跳过；基金源失败则保留目录并报错。
 """
+
 from __future__ import annotations
 
 import json
@@ -20,8 +20,8 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.db import get_conn, init_db  # noqa: E402
-from app import config  # noqa: E402
+from app import config
+from app.db import get_conn, init_db
 
 BASE = os.getenv("FIN_DATA_BASE_URL", config.FIN_DATA_BASE_URL).rstrip("/")
 TIMEOUT = 60.0
@@ -68,13 +68,21 @@ def _fetch(client: httpx.Client, path: str, params: dict) -> list[dict] | None:
         print(f"SKIP {path}: HTTP {resp.status_code}", file=sys.stderr)
         return None
     if resp.status_code >= 400:
-        print(f"SKIP {path}: HTTP {resp.status_code} {(resp.text or '')[:200]}", file=sys.stderr)
+        print(
+            f"SKIP {path}: HTTP {resp.status_code} {(resp.text or '')[:200]}",
+            file=sys.stderr,
+        )
         return None
     try:
         data = resp.json()
     except ValueError:
         print(f"SKIP {path}: non-json", file=sys.stderr)
         return None
+    if (
+        path == "/api/v1/tushare/fund/basic"
+        and data.get("meta", {}).get("source") != "tushare"
+    ):
+        raise RuntimeError("fund/basic did not select Tushare; catalog left unchanged")
     return _items(data)
 
 
@@ -128,7 +136,9 @@ def map_us(row: dict) -> dict | None:
     if not code:
         return None
     raw_ex = str(row.get("exchange") or "").upper()
-    exchange = US_EXCHANGE.get(raw_ex, "NASDAQ" if raw_ex.startswith("NAS") else (raw_ex or "OTC"))
+    exchange = US_EXCHANGE.get(
+        raw_ex, "NASDAQ" if raw_ex.startswith("NAS") else (raw_ex or "OTC")
+    )
     if exchange not in {"NASDAQ", "NYSE", "ARK", "AMEX", "OTC"}:
         exchange = "OTC"
     name = str(row.get("name") or code)
@@ -142,86 +152,79 @@ def map_us(row: dict) -> dict | None:
     }
 
 
-def map_etf(row: dict) -> dict | None:
-    ts_code = str(row.get("ts_code") or "")
-    code = _code_from_ts(ts_code, str(row.get("symbol") or ""))
-    if not code:
+def map_fund(row: dict) -> dict | None:
+    if str(row.get("status") or "").upper() == "D":
         return None
-    suffix = ts_code.split(".")[-1].upper() if "." in ts_code else ""
-    raw_ex = str(row.get("exchange") or suffix or "").upper()
-    if raw_ex in {"SSE", "XSHG"}:
-        raw_ex = "SH"
-    elif raw_ex in {"SZSE", "XSHE"}:
-        raw_ex = "SZ"
-    if raw_ex not in {"SH", "SZ"}:
-        raw_ex = suffix if suffix in {"SH", "SZ"} else "SH"
-    name = str(row.get("csname") or row.get("extname") or row.get("name") or "")
+    ts_code = str(row.get("ts_code") or "").strip().upper()
+    code, _, exchange = ts_code.partition(".")
+    if not code or exchange not in {"SH", "SZ", "BJ"}:
+        return None
+    name = str(row.get("name") or "")
     return {
         "code": code,
         "name": name,
         "type": "fund",
         "market": "CN",
-        "exchange": raw_ex,
+        "exchange": exchange,
         "kw": _kw(code, name),
     }
 
 
-def _fetch_listed_etfs(client: httpx.Client) -> list[dict]:
-    """SH / SZ 各拉一页 list_status=L；单页触顶 5000 时按 ts_code 前缀补拉。"""
+def _fetch_listed_funds(client: httpx.Client) -> list[dict]:
+    """Fetch every exchange-listed fund, continuing when a page hits the cap."""
     rows: list[dict] = []
-    prefixes = {
-        "SH": ("50", "51", "52", "56", "58"),
-        "SZ": ("15", "16"),
-    }
-    for exchange in ("SH", "SZ"):
-        page = _fetch(
-            client,
-            "/api/v1/tushare/etf/basic",
-            {"exchange": exchange, "list_status": "L", "limit": 5000},
-        )
-        if not page:
-            continue
-        if len(page) < 5000:
-            rows.extend(page)
-            continue
-        print(
-            f"WARN etf/basic exchange={exchange}: hit limit 5000, retry by ts_code prefix",
-            file=sys.stderr,
-        )
-        seen = {str(r.get("ts_code") or "") for r in page}
-        rows.extend(page)
-        for prefix in prefixes[exchange]:
-            extra = _fetch(
-                client,
-                "/api/v1/tushare/etf/basic",
-                {
-                    "exchange": exchange,
-                    "list_status": "L",
-                    "limit": 5000,
-                    "ts_code": prefix,
-                },
-            )
-            if not extra:
-                continue
-            for row in extra:
-                key = str(row.get("ts_code") or "")
-                if key and key not in seen:
-                    seen.add(key)
-                    rows.append(row)
-    return rows
+    seen: set[str] = set()
+    offset = 0
+    while True:
+        params = {"source": "tushare", "market": "E", "limit": 15000}
+        if offset:
+            params["offset"] = offset
+        page = _fetch(client, "/api/v1/tushare/fund/basic", params)
+        if page is None:
+            raise RuntimeError("fund/basic unavailable; catalog left unchanged")
+        keys = {str(row.get("ts_code") or "") for row in page}
+        if offset and page and not keys.difference(seen):
+            raise RuntimeError("fund/basic ignored pagination offset")
+        for row in page:
+            key = str(row.get("ts_code") or "")
+            if key and key not in seen:
+                seen.add(key)
+                rows.append(row)
+        if len(page) < 15000:
+            return rows
+        offset += len(page)
 
 
-def _upsert_many(rows: list[dict]) -> None:
+def _upsert_many(rows: list[dict], *, delisted_funds=()) -> None:
     with get_conn() as conn:
-        conn.execute("DELETE FROM security_catalog")
         conn.executemany(
-            "INSERT OR REPLACE INTO security_catalog "
-            "(code, name, type, market, exchange, kw) VALUES (?, ?, ?, ?, ?, ?)",
-            [
-                (r["code"], r["name"], r["type"], r["market"], r["exchange"], r["kw"])
-                for r in rows
-            ],
+            "DELETE FROM security_catalog WHERE code=? AND type='fund'",
+            [(code,) for code in delisted_funds],
         )
+        # Keep non-fund rows (including IDs) intact during the full sync.
+        existing = {
+            (r["code"], r["type"])
+            for r in conn.execute("SELECT code, type FROM security_catalog").fetchall()
+        }
+        for row in rows:
+            code = row["code"]
+            key = (code, row["type"])
+            if key in existing:
+                if row["type"] == "fund":
+                    conn.execute(
+                        "UPDATE security_catalog SET name=?, market=?, exchange=?, kw=? "
+                        "WHERE code=? AND type='fund'",
+                        (row["name"], row["market"], row["exchange"], row["kw"], code),
+                    )
+                continue
+            conn.execute(
+                "INSERT INTO security_catalog "
+                "(code, name, type, market, exchange, kw) VALUES (?, ?, ?, ?, ?, ?)",
+                tuple(
+                    row[k] for k in ("code", "name", "type", "market", "exchange", "kw")
+                ),
+            )
+            existing.add(key)
 
 
 def main() -> int:
@@ -229,7 +232,9 @@ def main() -> int:
     mapped: list[dict] = []
     stats = {"stocks": 0, "hk": 0, "us": 0, "funds": 0}
     with httpx.Client() as client:
-        cn = _fetch(client, "/api/v1/tushare/stock/basic", {"limit": 6000, "list_status": "L"})
+        cn = _fetch(
+            client, "/api/v1/tushare/stock/basic", {"limit": 6000, "list_status": "L"}
+        )
         if cn:
             for row in cn:
                 item = map_cn(row)
@@ -253,17 +258,24 @@ def main() -> int:
                     mapped.append(item)
                     stats["us"] += 1
 
-        funds = _fetch_listed_etfs(client)
+        funds = _fetch_listed_funds(client)
         if funds:
             seen_fund = set()
             for row in funds:
-                item = map_etf(row)
+                item = map_fund(row)
                 if item and item["code"] not in seen_fund:
                     seen_fund.add(item["code"])
                     mapped.append(item)
                     stats["funds"] += 1
 
-    _upsert_many(mapped)
+    _upsert_many(
+        mapped,
+        delisted_funds=[
+            str(row.get("ts_code") or "").split(".")[0]
+            for row in funds
+            if str(row.get("status") or "").upper() == "D"
+        ],
+    )
     stats["total"] = len(mapped)
     print(json.dumps(stats, ensure_ascii=False))
     return 0

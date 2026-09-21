@@ -207,3 +207,100 @@ def test_portfolio_without_pat_falls_back_to_tushare(harness, monkeypatch):
     assert response.status_code == 200
     assert response.json()["meta"] == {"source": "tushare"}
     assert captured[-1][0] == "fund_portfolio"
+
+
+@pytest.mark.parametrize("source", [None, "auto"])
+def test_basic_auto_keeps_ifund_priority_with_filters(harness, source):
+    client, ifund, captured = harness
+    params = {"market": "E", "status": "L", "fields": "ts_code", "limit": 1}
+    if source:
+        params["source"] = source
+    response = client.get("/api/v1/tushare/fund/basic", params=params)
+    assert response.status_code == 200
+    assert response.json()["meta"]["source"] == "ifund"
+    assert response.json()["items"][0]["ts_code"] == "000001.OF"
+    ifund.get_fund_list.assert_awaited_once()
+    assert captured == []
+
+
+def test_basic_explicit_tushare_bypasses_ifund_and_forwards_filters(harness):
+    client, ifund, captured = harness
+    response = client.get(
+        "/api/v1/tushare/fund/basic",
+        params={
+            "source": "tushare",
+            "ts_code": "501018.SH",
+            "market": "E",
+            "status": "L",
+            "fields": "ts_code,name",
+            "limit": 1,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["meta"] == {"source": "tushare"}
+    assert response.json()["count"] == 1
+    assert captured == [
+        (
+            "fund_basic",
+            {
+                "ts_code": "501018.SH",
+                "market": "E",
+                "status": "L",
+                "fields": "ts_code,name",
+            },
+        )
+    ]
+    ifund.get_fund_list.assert_not_awaited()
+
+
+def test_basic_tushare_pagination_and_limit_cap(harness):
+    client, ifund, captured = harness
+    response = client.get(
+        "/api/v1/tushare/fund/basic",
+        params={
+            "source": "tushare",
+            "market": "E",
+            "offset": 15000,
+            "limit": 15000,
+        },
+    )
+    assert response.status_code == 200
+    assert captured == [
+        ("fund_basic", {"market": "E", "offset": 15000, "limit": 15000})
+    ]
+    assert (
+        client.get("/api/v1/tushare/fund/basic", params={"limit": 15001}).status_code
+        == 422
+    )
+    ifund.get_fund_list.assert_not_awaited()
+
+
+def test_basic_empty_ifund_falls_back_with_filters(harness):
+    client, ifund, captured = harness
+    ifund.get_fund_list.return_value = []
+    response = client.get(
+        "/api/v1/tushare/fund/basic",
+        params={
+            "market": "E",
+            "status": "I",
+            "fields": "ts_code,name",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["meta"]["source"] == "tushare"
+    assert captured == [
+        ("fund_basic", {"market": "E", "status": "I", "fields": "ts_code,name"})
+    ]
+
+
+def test_basic_explicit_tushare_failure_does_not_use_ifund(harness, monkeypatch):
+    client, ifund, _ = harness
+    import clients.tushare_client_pool as tcp
+
+    def unavailable(*args, **kwargs):
+        raise tcp.TushareSkillUnavailable("offline")
+
+    monkeypatch.setattr(tcp, "call", unavailable)
+    response = client.get("/api/v1/tushare/fund/basic", params={"source": "tushare"})
+    assert response.status_code == 503
+    ifund.get_fund_list.assert_not_awaited()

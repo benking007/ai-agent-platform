@@ -266,9 +266,13 @@ def _source_response(rows: list[dict], source: str, *, cached: str | None = None
         result["_cached"] = cached
     return result
 
-def _fund_basic_tushare(ts_code, market, status, fields, limit):
+def _fund_basic_tushare(ts_code, market, status, fields, limit, offset=None):
     try:
-        df = _wrap("fund_basic", ts_code=ts_code, market=market, status=status, fields=fields)
+        pagination = {} if offset is None else {"offset": offset, "limit": limit}
+        df = _wrap(
+            "fund_basic", ts_code=ts_code, market=market, status=status, fields=fields,
+            **pagination,
+        )
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
     return _source_response(_df_to_records(df)[:limit], "tushare")
@@ -314,8 +318,14 @@ async def fund_basic(
     status: Optional[str] = Query(None, description="存续状态：D 摘牌 / I 发行 / L 上市中"),
     fields: Optional[str] = Query(None, description=DESC_FIELDS),
     limit: int = Query(500, ge=1, le=15000, description=DESC_LIMIT),
+    source: str = Query("auto", description="auto|tushare"),
+    offset: int | None = Query(None, ge=0, description="仅 source=tushare 时的分页偏移"),
 ):
     """公募基金列表（fund_basic）。需 2000 积分。"""
+    if source == "tushare":
+        if offset is not None:
+            return _fund_basic_tushare(ts_code, market, status, fields, limit, offset)
+        return _fund_basic_tushare(ts_code, market, status, fields, limit)
     try:
         rows = await _fund_basic_ifund(ts_code, limit)
         if not rows:

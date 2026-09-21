@@ -9,14 +9,13 @@ from contextlib import closing
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
-from fastapi import FastAPI, HTTPException
-from fastapi.testclient import TestClient
-
 from app import proxy
 from app import security_master as master
 from app.auth import get_current_user
 from app.db import get_conn, init_db
 from app.schema_sqlite import SCHEMA
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 
 def require_test_db():
@@ -266,10 +265,85 @@ class SecuritySyncTests(unittest.TestCase):
             )
         self.assertEqual(first, second)
         self.assertEqual(
-            first, {"stock": 1001, "hk": 1, "us": 1, "etf": 1, "errors": {}}
+            first, {"stock": 1001, "hk": 1, "us": 1, "fund": 1, "errors": {}}
         )
         self.assertEqual(batches, [500, 500, 1, 1, 1, 1] * 2)
         self.assertEqual(requests[0].url.params["limit"], "15000")
+
+    def test_fund_status_source_and_fund_only_sync(self):
+        def handler(request):
+            self.assertEqual(request.url.path, "/api/v1/tushare/fund/basic")
+            self.assertEqual(
+                dict(request.url.params),
+                {
+                    "source": "tushare",
+                    "market": "E",
+                    "limit": "15000",
+                },
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {"ts_code": "501018.SH", "name": "南方原油", "status": "L"},
+                        {"ts_code": "160001.SZ", "status": "I"},
+                        {"ts_code": "500001.BJ", "status": None},
+                        {"ts_code": "500002.SH", "status": ""},
+                        {"ts_code": "510000.SH", "status": "D"},
+                        {"ts_code": "000001.OF"},
+                    ]
+                },
+            )
+
+        with get_conn() as conn:
+            old = (
+                "510001",
+                "510001.SH",
+                "old ETF",
+                None,
+                "A",
+                "etf",
+                "tushare/etf/basic",
+                1,
+            )
+            stock = ("600001", "600001.SH", "stock", None, "A", "stock", "fixture", 1)
+            master._upsert_batch(conn, [old, stock])
+            client = httpx.Client(
+                transport=httpx.MockTransport(handler), base_url="http://test"
+            )
+            with patch.object(master.httpx, "Client", return_value=client):
+                stats = master.sync_security_master(conn, kinds={"fund"})
+            self.assertEqual(stats["fund"], 4)
+            self.assertEqual(stats["errors"], {})
+            rows = {
+                r["ts_code"]: dict(r)
+                for r in conn.execute("SELECT * FROM security_master").fetchall()
+            }
+            self.assertEqual(rows["501018.SH"]["source"], "tushare/fund/basic")
+            self.assertEqual(rows["501018.SH"]["asset_type"], "fund")
+            self.assertEqual(rows["501018.SH"]["market"], "A")
+            self.assertEqual(rows["600001.SH"]["updated_at"], 1)
+            self.assertEqual(rows["510001.SH"]["source"], "tushare/etf/basic")
+
+    def test_fund_paginates_after_full_page(self):
+        offsets = []
+
+        def handler(request):
+            if "/fund/" not in request.url.path:
+                return httpx.Response(200, json={"items": []})
+            offset = int(request.url.params.get("offset", 0))
+            offsets.append(offset)
+            rows = [
+                {"ts_code": f"{500000 + n}.SH", "status": "L"}
+                for n in range(offset, min(offset + 15000, 15001))
+            ]
+            return httpx.Response(200, json={"items": rows})
+
+        with get_conn() as conn, patch.object(master, "_upsert_batch"):
+            stats = self.run_sync(handler, conn)
+        self.assertEqual(offsets, [0, 15000])
+        self.assertEqual(stats["fund"], 15001)
+        self.assertEqual(stats["errors"], {})
 
     def test_us_uses_real_pagination(self):
         offsets = []
@@ -307,7 +381,7 @@ class SecuritySyncTests(unittest.TestCase):
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) FROM security_master").fetchone()[0], 2
             )
-        self.assertEqual(set(stats["errors"]), {"stock", "us", "etf"})
+        self.assertEqual(set(stats["errors"]), {"stock", "us", "fund"})
         self.assertEqual(stats["hk"], 1)
 
     def test_truncated_stream_keeps_committed_batches(self):

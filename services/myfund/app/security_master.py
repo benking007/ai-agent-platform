@@ -64,7 +64,12 @@ def _map_row(row, kind, now):
     code = str(row.get("ts_code") or row.get("symbol") or "").strip().upper()
     if not code:
         return None
-    market = {"stock": "A", "etf": "A", "hk": "HK", "us": "US"}[kind]
+    if kind == "fund" and (
+        str(row.get("status") or "").upper() == "D"
+        or code.rsplit(".", 1)[-1] not in {"SH", "SZ", "BJ"}
+    ):
+        return None
+    market = {"stock": "A", "fund": "A", "hk": "HK", "us": "US"}[kind]
     if kind == "us":
         code = code.removesuffix(".US")
         symbol = code
@@ -141,14 +146,15 @@ def _upsert_batch(conn, batch):
     conn.commit()
 
 
-def sync_security_master(conn):
+def sync_security_master(conn, *, kinds=None):
     """Upsert all four markets; commit at most 500 rows at a time.
 
     Caller owns the connection. A failed source preserves previous batches and
     existing data; other markets continue. US supports offset/page_limit;
-    stock/HK/ETF do not, so their responses are streamed instead of loaded whole.
+    fund uses offset; stock/HK responses are streamed. Optional kinds limits
+    an operational sync without touching other asset families.
     """
-    stats = {"stock": 0, "hk": 0, "us": 0, "etf": 0, "errors": {}}
+    stats = {"stock": 0, "hk": 0, "us": 0, "fund": 0, "errors": {}}
     with httpx.Client(
         base_url=config.FIN_DATA_BASE_URL.rstrip("/"), timeout=60
     ) as client:
@@ -156,8 +162,10 @@ def sync_security_master(conn):
             ("stock", 15000),
             ("hk", 15000),
             ("us", 500),
-            ("etf", 5000),
+            ("fund", 15000),
         ):
+            if kinds is not None and kind not in kinds:
+                continue
             path = f"/api/v1/tushare/{kind}/basic"
             batch = []
             offset = 0
@@ -167,13 +175,23 @@ def sync_security_master(conn):
                     params = {"limit": limit}
                     if kind == "us":
                         params.update(offset=offset, page_limit=limit)
+                    if kind == "fund":
+                        params.update(source="tushare", market="E")
+                        if offset:
+                            params["offset"] = offset
                     count = 0
                     for row in _stream_items(client, path, params):
                         count += 1
-                        if kind == "us" and count == 1 and isinstance(row, dict):
+                        if (
+                            kind in {"us", "fund"}
+                            and count == 1
+                            and isinstance(row, dict)
+                        ):
                             first = row.get("ts_code") or row.get("symbol")
                             if first and offset and first == previous_first:
-                                raise ValueError("us/basic ignored pagination offset")
+                                raise ValueError(
+                                    f"{kind}/basic ignored pagination offset"
+                                )
                             previous_first = first
                         item = _map_row(row, kind, time.time())
                         if item is None:
@@ -187,7 +205,7 @@ def sync_security_master(conn):
                         _upsert_batch(conn, batch)
                         stats[kind] += len(batch)
                         batch.clear()
-                    if kind != "us" or count < limit:
+                    if kind not in {"us", "fund"} or count < limit:
                         break
                     offset += count
             except Exception as exc:  # noqa: BLE001 - isolate source failures
