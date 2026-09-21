@@ -49,7 +49,7 @@ export function buildAutomationFlow(detail) {
   const link = (sources, target, association = false) => {
     for (const source of sources) {
       if (!source || source === target) continue;
-      edges.push({ id: `${source}:${target}`, source, target, type: 'default',
+      edges.push({ id: `${source}:${target}`, source, target, type: 'smoothstep',
         selectable: false, deletable: false, reconnectable: false,
         className: association ? 'workflow-edge-association' : undefined });
     }
