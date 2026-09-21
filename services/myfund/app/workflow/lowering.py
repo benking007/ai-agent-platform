@@ -21,6 +21,16 @@ def _number(value) -> bool:
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def _indicator_family(field_name: str) -> str:
+    """Route by output family: metal fields → metals_snapshot, stock fields → tech_snapshot."""
+    metal_item = indicator_fields("metal").get(field_name)
+    if metal_item and metal_item.get("role") != "meta":
+        return "metal"
+    if field_name in indicator_fields():
+        return "stock"
+    raise ValueError("indicator.field 与产品类型不匹配")
+
+
 def validate_display_node(node: dict) -> None:
     kind, data = node["type"], node["data"]
     if kind not in LOWERED_NODE_TYPES:
@@ -111,14 +121,13 @@ def lower_graph(original: dict) -> dict:
         prompt_id = graph.successors(trigger["id"])[0]
         params = {"symbol": product["data"]["symbol"].strip()}
         metal = params["symbol"].upper() in {"XAUUSD", "XAGUSD"}
-        fields = indicator_fields("metal" if metal else "stock")
-        if indicator["data"]["field"] not in fields or (
-            metal and fields[indicator["data"]["field"]]["role"] == "meta"
-        ):
+        family = _indicator_family(indicator["data"]["field"])
+        if family == "stock" and metal:
             raise ValueError("indicator.field 与产品类型不匹配")
-        script_key = "metals_snapshot" if metal else "tech_snapshot"
-        if metal:
-            params["symbol"] = params["symbol"].upper()
+        script_key = "metals_snapshot" if family == "metal" else "tech_snapshot"
+        if family == "metal":
+            # metals_snapshot only accepts XAUUSD/XAGUSD; gold/silver readings are market-wide.
+            params["symbol"] = params["symbol"].upper() if metal else "XAUUSD"
             params.update(indicator["data"])
         replacements[product["id"]] = {
             **product,

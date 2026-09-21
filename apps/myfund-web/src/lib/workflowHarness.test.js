@@ -1622,6 +1622,31 @@ test('watch inspector offHours checkbox defaults unchecked, checks true, missing
   assert.equal(workflow.deserializeGraph(workflow.serializeGraph({ nodes: [updated] })).nodes[0].data.offHours, false);
 });
 
+test('indicator selector always lists gold-silver group with candidates', () => {
+  const render = component('WorkflowSimpleChainPanel', 'zh');
+  const t = (key, vars) => translate(key, vars, 'zh');
+  let node = { id: 'i', type: 'indicator', data: { field: 'last', op: 'gte', value: 1300 } };
+  const graph = {
+    nodes: [
+      { id: 'p', type: 'product', data: { symbol: '518880' } },
+      node,
+    ],
+    edges: [{ source: 'p', target: 'i' }],
+  };
+  const props = () => ({ node, graph, t, language: 'zh', onChange: (next) => { node = next; graph.nodes[1] = next; } });
+  const control = (tree, key) => elements(tree).find((element) => element.props['aria-label'] === t(key));
+  let tree = render(props());
+  const labels = React.Children.toArray(control(tree, 'flow.indicator.group').props.children).map((option) => option.props.children);
+  assert.ok(labels.includes('金银'));
+  control(tree, 'flow.indicator.group').props.onChange({ target: { value: 'metal' } });
+  tree = render(props());
+  assert.equal(node.data.field, 'xau_usd');
+  const markup = html(tree);
+  assert.match(markup, /金银/);
+  assert.match(markup, /伦敦金现价/);
+  assert.match(markup, /实时金银比/);
+});
+
 test('three-node indicator controls switch groups, numeric ranges and bilingual enums', () => {
   for (const language of ['zh', 'en']) {
     const render = component('WorkflowSimpleChainPanel', language);

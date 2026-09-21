@@ -15,18 +15,31 @@ export function indicatorGroup(path) {
 export const INDICATOR_FIELDS = TECH_SNAPSHOT_FIELDS.map((field) => ({ ...field, group: indicatorGroup(field.path) }));
 export const METAL_INDICATOR_FIELDS = METALS_SNAPSHOT_FIELDS.filter((field) => field.role !== 'meta').map((field) => ({ ...field, group: 'metal' }));
 export const isMetalSymbol = (symbol) => ['XAUUSD', 'XAGUSD'].includes(String(symbol || '').trim().toUpperCase());
+export const isMetalIndicatorField = (path) => METAL_INDICATOR_FIELDS.some((field) => field.path === path);
+export const isStockIndicatorField = (path) => INDICATOR_FIELDS.some((field) => field.path === path);
 export function indicatorFieldsForNode(node, graph) {
   const edge = graph?.edges?.find((item) => item.target === node.id);
   const product = graph?.nodes?.find((item) => item.id === edge?.source && item.type === 'product');
-  return isMetalSymbol(product?.data?.symbol) ? METAL_INDICATOR_FIELDS : INDICATOR_FIELDS;
+  return isMetalSymbol(product?.data?.symbol)
+    ? [...METAL_INDICATOR_FIELDS, ...INDICATOR_FIELDS]
+    : [...INDICATOR_FIELDS, ...METAL_INDICATOR_FIELDS];
+}
+export function indicatorFieldAllowed(path, symbol) {
+  if (isMetalSymbol(symbol) && isStockIndicatorField(path)) return false;
+  return isMetalIndicatorField(path) || isStockIndicatorField(path);
 }
 export function reconcileProductIndicators(graph) {
   return { ...graph, nodes: graph.nodes.map((node) => {
     if (node.type !== 'indicator') return node;
     const edge = graph.edges.find((item) => item.target === node.id);
-    if (!graph.nodes.some((item) => item.id === edge?.source && item.type === 'product')) return node;
+    const product = graph.nodes.find((item) => item.id === edge?.source && item.type === 'product');
+    if (!product) return node;
+    if (indicatorFieldAllowed(node.data.field, product.data?.symbol)) return node;
     const fields = indicatorFieldsForNode(node, graph);
-    return fields.some((field) => field.path === node.data.field) ? node : { ...node, data: indicatorSelection(fields[0].path) };
+    const fallback = isMetalSymbol(product.data?.symbol)
+      ? fields.find((field) => field.group === 'metal')
+      : fields[0];
+    return { ...node, data: indicatorSelection(fallback.path) };
   }) };
 }
 export const indicatorField = (path) => [...INDICATOR_FIELDS, ...METAL_INDICATOR_FIELDS].find((field) => field.path === path);

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { INDICATOR_FIELDS, indicatorFieldsForNode, indicatorLabel, indicatorOps, indicatorSelection, indicatorSummary, indicatorUnit } from '../lib/workflowSimpleChain.js';
+import { INDICATOR_FIELDS, METAL_INDICATOR_FIELDS, indicatorFieldsForNode, indicatorLabel, indicatorOps, indicatorSelection, indicatorSummary, indicatorUnit } from '../lib/workflowSimpleChain.js';
 import { WORKFLOW_NODE_CONTRACT as CONTRACT } from '../lib/workflowContract.js';
 
 export default function WorkflowSimpleChainPanel({ node, onChange, t, language, SecurityPicker, graph }) {
@@ -21,7 +21,7 @@ export default function WorkflowSimpleChainPanel({ node, onChange, t, language, 
       placeholder={t('flow.product.placeholder')} onChange={(value) => patch('symbol', value)} />
   </label>;
   if (node.type === 'indicator') {
-    const fields = graph ? indicatorFieldsForNode(node, graph) : INDICATOR_FIELDS;
+    const fields = graph ? indicatorFieldsForNode(node, graph) : [...INDICATOR_FIELDS, ...METAL_INDICATOR_FIELDS];
     const groups = [...new Set(fields.map((field) => field.group))];
     const selected = fields.find((field) => field.path === data.field) || fields[0];
     const selectField = (path) => onChange({ ...node, data: indicatorSelection(path) });

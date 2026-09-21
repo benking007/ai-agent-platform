@@ -153,9 +153,23 @@ class MetalsSnapshotTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lower_graph(graph)
         graph = definition()["params"]["workflow"]
+        graph["nodes"][0]["data"]["symbol"] = "518880"
         graph["nodes"][1]["data"] = {"field": "gsr", "op": "gte", "value": 40}
-        with self.assertRaises(ValueError):
-            lower_graph(graph)
+        result = lower_graph(graph)
+        self.assertEqual(result["nodes"][0]["data"]["scriptKey"], "metals_snapshot")
+        self.assertEqual(
+            result["nodes"][0]["data"]["params"]["symbol"],
+            "XAUUSD",
+        )
+        self.assertEqual(result["nodes"][0]["data"]["params"]["field"], "gsr")
+        self.assertIs(lower_graph(result), result)
+        stock = definition()["params"]["workflow"]
+        stock_result = lower_graph(stock)
+        self.assertEqual(stock_result["nodes"][0]["data"]["scriptKey"], "tech_snapshot")
+        self.assertEqual(
+            stock_result["nodes"][0]["data"]["params"],
+            {"symbol": "600519.SH"},
+        )
 
     def test_visible_library_and_bilingual_metadata(self):
         item = next(
