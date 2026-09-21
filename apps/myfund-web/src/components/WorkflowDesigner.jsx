@@ -172,7 +172,7 @@ export function WorkflowDesigner({ value, onChange }) {
             onEdit: () => { setSelectedId(node.id); setSelectedEdgeId(null); setEditingId(node.id); },
           },
         }))}
-          edges={graph.edges.map((edge) => ({ ...edge, type: 'smoothstep', selected: edge.id === selectedEdgeId, animated: Boolean(host.running) }))}
+          edges={graph.edges.map((edge) => ({ ...edge, type: 'default', selected: edge.id === selectedEdgeId, animated: Boolean(host.running) }))}
           nodeTypes={nodeTypes} onInit={setInstance} colorMode={theme}
           onNodesChange={(changes) => {
             const positions = new Map(changes.filter((c) => c.type === 'position' && c.position).map((c) => [c.id, c.position]));
