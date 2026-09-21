@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app import config
-from app.db import get_conn, init_db
+from app.db import get_conn, init_db, table_columns
 
 BASE = os.getenv("FIN_DATA_BASE_URL", config.FIN_DATA_BASE_URL).rstrip("/")
 TIMEOUT = 60.0
@@ -44,6 +44,23 @@ US_EXCHANGE = {
     "ARK": "ARK",
     "OTC": "OTC",
 }
+
+
+def metal_rows():
+    from app.security_master import METALS
+
+    return [
+        {
+            "code": code,
+            "name": names[0],
+            "name_en": names[1],
+            "type": "metal",
+            "market": "GLOBAL",
+            "exchange": "",
+            "kw": f"{code}{names[0]}{names[1]}".lower(),
+        }
+        for code, names in METALS.items()
+    ]
 
 
 def _kw(code: str, name: str) -> str:
@@ -197,6 +214,7 @@ def _fetch_listed_funds(client: httpx.Client) -> list[dict]:
 
 def _upsert_many(rows: list[dict], *, delisted_funds=()) -> None:
     with get_conn() as conn:
+        has_name_en = "name_en" in table_columns(conn, "security_catalog")
         conn.executemany(
             "DELETE FROM security_catalog WHERE code=? AND type='fund'",
             [(code,) for code in delisted_funds],
@@ -208,13 +226,25 @@ def _upsert_many(rows: list[dict], *, delisted_funds=()) -> None:
         }
         for row in rows:
             code = row["code"]
+            if has_name_en and row.get("name_en"):
+                conn.execute(
+                    "UPDATE security_catalog SET name_en=? WHERE code=? AND type=?",
+                    (row["name_en"], code, row["type"]),
+                )
             key = (code, row["type"])
             if key in existing:
-                if row["type"] == "fund":
+                if row["type"] in {"fund", "metal"}:
                     conn.execute(
                         "UPDATE security_catalog SET name=?, market=?, exchange=?, kw=? "
-                        "WHERE code=? AND type='fund'",
-                        (row["name"], row["market"], row["exchange"], row["kw"], code),
+                        "WHERE code=? AND type=?",
+                        (
+                            row["name"],
+                            row["market"],
+                            row["exchange"],
+                            row["kw"],
+                            code,
+                            row["type"],
+                        ),
                     )
                 continue
             conn.execute(
@@ -225,12 +255,17 @@ def _upsert_many(rows: list[dict], *, delisted_funds=()) -> None:
                 ),
             )
             existing.add(key)
+            if has_name_en and row.get("name_en"):
+                conn.execute(
+                    "UPDATE security_catalog SET name_en=? WHERE code=? AND type=?",
+                    (row["name_en"], code, row["type"]),
+                )
 
 
 def main() -> int:
     init_db()
     mapped: list[dict] = []
-    stats = {"stocks": 0, "hk": 0, "us": 0, "funds": 0}
+    stats = {"stocks": 0, "hk": 0, "us": 0, "funds": 0, "metals": 0}
     with httpx.Client() as client:
         cn = _fetch(
             client, "/api/v1/tushare/stock/basic", {"limit": 6000, "list_status": "L"}
@@ -276,9 +311,22 @@ def main() -> int:
             if str(row.get("status") or "").upper() == "D"
         ],
     )
-    stats["total"] = len(mapped)
+    # Older installations reject metal/GLOBAL via CHECK constraints. Preserve
+    # the existing four-family sync even until their schema migration is applied.
+    failed = False
+    try:
+        _upsert_many(metal_rows())
+        stats["metals"] = 2
+    except Exception as exc:  # noqa: BLE001 - isolate the new catalog family
+        failed = True
+        stats["metal_error"] = type(exc).__name__
+        print(
+            "metal catalog sync failed; check metal/GLOBAL schema migration",
+            file=sys.stderr,
+        )
+    stats["total"] = len(mapped) + stats["metals"]
     print(json.dumps(stats, ensure_ascii=False))
-    return 0
+    return int(failed)
 
 
 if __name__ == "__main__":

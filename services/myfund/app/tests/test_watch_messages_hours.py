@@ -167,6 +167,22 @@ class MessageTests(unittest.TestCase):
 
 
 class HoursTests(unittest.TestCase):
+    def test_metals_weekly_window_without_equity_calendar(self):
+        for code in ("XAUUSD", "xagusd"):
+            self.assertEqual(infer_market({"symbol": code}), "GLOBAL")
+            self.assertEqual(infer_market({"symbol": code, "market": "US"}), "GLOBAL")
+        for stamp, allowed in [
+            ("2026-09-21T05:59:59", False),
+            ("2026-09-21T06:00:00", True),
+            ("2026-09-23T03:00:00", True),
+            ("2026-09-25T23:59:59", True),
+            ("2026-09-26T05:59:59", True),
+            ("2026-09-26T06:00:00", False),
+            ("2026-09-27T12:00:00", False),
+        ]:
+            self.assertEqual(self.at(stamp, "GLOBAL"), allowed, stamp)
+        self.http.assert_not_called()
+
     def setUp(self):
         watch_hours._calendar_cache.clear()
         self.addCleanup(watch_hours._calendar_cache.clear)

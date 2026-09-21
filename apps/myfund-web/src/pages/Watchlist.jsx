@@ -25,7 +25,7 @@ const TABS = [
   { id: 'funds', labelKey: 'watchlist.tabFunds' },
   { id: 'positions', labelKey: 'watchlist.tabPositions' },
 ];
-const STOCK_TYPES = 'stock,hk,us,fund';
+const STOCK_TYPES = 'stock,hk,us,fund,metal';
 const STOCK_TYPE_SET = new Set(STOCK_TYPES.split(','));
 const LISTED_FUND_EX = new Set(['SH', 'SZ', 'XSHG', 'XSHE', 'SSE', 'SZSE']);
 
@@ -43,7 +43,7 @@ function symbolToQuote(symbol, type, market, exchange) {
 
 function isStockTabItem(it) {
   const kind = String(it?.type || '').toLowerCase();
-  if (kind === 'stock' || kind === 'hk' || kind === 'us') return true;
+  if (kind === 'stock' || kind === 'hk' || kind === 'us' || kind === 'metal') return true;
   if (kind !== 'fund') return false;
   // 基金进自选股 tab 仅限明确场内挂牌的 ETF（exchange 为沪深交易所）；
   // 场外基金（含 QDII/LOF，exchange 非场内）一律留在基金 tab

@@ -54,6 +54,7 @@ export function inferMarketFromCode(code) {
   const text = String(code || '').trim();
   if (!text) return '';
   const upper = text.toUpperCase();
+  if (['XAUUSD', 'XAGUSD'].includes(upper)) return 'GLOBAL';
   const dotted = upper.match(/\.([A-Z]+)$/);
   if (dotted) {
     const suffix = dotted[1];

@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { INDICATOR_FIELDS, INDICATOR_GROUPS, indicatorField, indicatorLabel, indicatorOps, indicatorSelection, indicatorSummary, indicatorUnit } from '../lib/workflowSimpleChain.js';
+import { INDICATOR_FIELDS, indicatorFieldsForNode, indicatorLabel, indicatorOps, indicatorSelection, indicatorSummary, indicatorUnit } from '../lib/workflowSimpleChain.js';
 import { WORKFLOW_NODE_CONTRACT as CONTRACT } from '../lib/workflowContract.js';
 
-export default function WorkflowSimpleChainPanel({ node, onChange, t, language, SecurityPicker }) {
+export default function WorkflowSimpleChainPanel({ node, onChange, t, language, SecurityPicker, graph }) {
   const data = node.data;
   const [unit, setUnit] = useState(1);
   const patch = (key, value) => onChange({ ...node, data: { ...data, [key]: value } });
@@ -21,19 +21,21 @@ export default function WorkflowSimpleChainPanel({ node, onChange, t, language, 
       placeholder={t('flow.product.placeholder')} onChange={(value) => patch('symbol', value)} />
   </label>;
   if (node.type === 'indicator') {
-    const selected = indicatorField(data.field) || INDICATOR_FIELDS[0];
+    const fields = graph ? indicatorFieldsForNode(node, graph) : INDICATOR_FIELDS;
+    const groups = [...new Set(fields.map((field) => field.group))];
+    const selected = fields.find((field) => field.path === data.field) || fields[0];
     const selectField = (path) => onChange({ ...node, data: indicatorSelection(path) });
     const range = ['between', 'not_between'].includes(data.op);
     return <>
       <label className="workflow-designer-field"><span>{t('flow.indicator.group')}</span>
         <select aria-label={t('flow.indicator.group')} value={selected.group}
-          onChange={(event) => selectField(INDICATOR_FIELDS.find((field) => field.group === event.target.value).path)}>
-          {INDICATOR_GROUPS.map((group) => <option key={group} value={group}>{t(`flow.indicator.group.${group}`)}</option>)}
+          onChange={(event) => selectField(fields.find((field) => field.group === event.target.value).path)}>
+          {groups.map((group) => <option key={group} value={group}>{t(`flow.indicator.group.${group}`)}</option>)}
         </select>
       </label>
       <label className="workflow-designer-field"><span>{t('flow.indicator.label')}</span>
         <select aria-label={t('flow.indicator.label')} value={selected.path} onChange={(event) => selectField(event.target.value)}>
-          {INDICATOR_FIELDS.filter((field) => field.group === selected.group).map((field) => <option key={field.path} value={field.path}>{indicatorLabel(field, language)}</option>)}
+          {fields.filter((field) => field.group === selected.group).map((field) => <option key={field.path} value={field.path}>{indicatorLabel(field, language)}</option>)}
         </select>
       </label>
       <label className="workflow-designer-field"><span>{t('flow.indicator.condition')}</span>

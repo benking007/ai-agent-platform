@@ -247,7 +247,7 @@ class SecuritySyncTests(unittest.TestCase):
             name[0] = "更新名称"
             second = self.run_sync(handler, conn)
             self.assertEqual(
-                conn.execute("SELECT COUNT(*) FROM security_master").fetchone()[0], 1004
+                conn.execute("SELECT COUNT(*) FROM security_master").fetchone()[0], 1006
             )
             self.assertEqual(
                 conn.execute(
@@ -265,9 +265,10 @@ class SecuritySyncTests(unittest.TestCase):
             )
         self.assertEqual(first, second)
         self.assertEqual(
-            first, {"stock": 1001, "hk": 1, "us": 1, "fund": 1, "errors": {}}
+            first,
+            {"stock": 1001, "hk": 1, "us": 1, "fund": 1, "metal": 2, "errors": {}},
         )
-        self.assertEqual(batches, [500, 500, 1, 1, 1, 1] * 2)
+        self.assertEqual(batches, [2, 500, 500, 1, 1, 1, 1] * 2)
         self.assertEqual(requests[0].url.params["limit"], "15000")
 
     def test_fund_status_source_and_fund_only_sync(self):
@@ -379,7 +380,7 @@ class SecuritySyncTests(unittest.TestCase):
             )
             stats = self.run_sync(handler, conn)
             self.assertEqual(
-                conn.execute("SELECT COUNT(*) FROM security_master").fetchone()[0], 2
+                conn.execute("SELECT COUNT(*) FROM security_master").fetchone()[0], 4
             )
         self.assertEqual(set(stats["errors"]), {"stock", "us", "fund"})
         self.assertEqual(stats["hk"], 1)
@@ -396,7 +397,7 @@ class SecuritySyncTests(unittest.TestCase):
         with get_conn() as conn:
             stats = self.run_sync(handler, conn)
             self.assertEqual(
-                conn.execute("SELECT COUNT(*) FROM security_master").fetchone()[0], 500
+                conn.execute("SELECT COUNT(*) FROM security_master").fetchone()[0], 502
             )
         self.assertIn("stock", stats["errors"])
 

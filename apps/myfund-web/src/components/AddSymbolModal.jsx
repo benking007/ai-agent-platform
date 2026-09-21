@@ -4,6 +4,7 @@ import { useTranslation } from '../lib/i18n.js';
 import '../styles/watchlist.css';
 
 const TYPE_LABEL_KEY = {
+  metal: 'watchlist.metal',
   stock: 'watchlist.stock',
   fund: 'watchlist.fund',
   hk: 'watchlist.hk',

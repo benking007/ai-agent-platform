@@ -10,9 +10,10 @@ from functools import lru_cache
 from .contract import CONTRACT, CONTRACT_PATH, LOWERED_NODE_TYPES
 
 
-@lru_cache(maxsize=1)
-def indicator_fields() -> dict:
-    path = CONTRACT_PATH.parent.parent / "templates/task_scripts/tech_snapshot.json"
+@lru_cache(maxsize=2)
+def indicator_fields(kind="stock") -> dict:
+    script = "metals_snapshot" if kind == "metal" else "tech_snapshot"
+    path = CONTRACT_PATH.parent.parent / f"templates/task_scripts/{script}.json"
     return {item["path"]: item for item in json.loads(path.read_text())["outputs"]}
 
 
@@ -50,7 +51,7 @@ def validate_display_node(node: dict) -> None:
 
         normalize_security(data["symbol"])
     if kind == "indicator":
-        field = indicator_fields().get(data["field"])
+        field = {**indicator_fields(), **indicator_fields("metal")}.get(data["field"])
         if field is None:
             raise ValueError("indicator.field 不在产品指标列表中")
         op, value = data["op"], data["value"]
@@ -109,17 +110,26 @@ def lower_graph(original: dict) -> dict:
         trigger = graph.by_id[graph.successors(indicator["id"])[0]]
         prompt_id = graph.successors(trigger["id"])[0]
         params = {"symbol": product["data"]["symbol"].strip()}
-        # tech_snapshot and watch_hours share the existing automatic market inference.
+        metal = params["symbol"].upper() in {"XAUUSD", "XAGUSD"}
+        fields = indicator_fields("metal" if metal else "stock")
+        if indicator["data"]["field"] not in fields or (
+            metal and fields[indicator["data"]["field"]]["role"] == "meta"
+        ):
+            raise ValueError("indicator.field 与产品类型不匹配")
+        script_key = "metals_snapshot" if metal else "tech_snapshot"
+        if metal:
+            params["symbol"] = params["symbol"].upper()
+            params.update(indicator["data"])
         replacements[product["id"]] = {
             **product,
             "type": "data_script",
-            "data": {"scriptKey": "tech_snapshot", "params": params},
+            "data": {"scriptKey": script_key, "params": params},
         }
         replacements[trigger["id"]] = {
             **trigger,
             "type": "watch",
             "data": {
-                "scriptKey": "tech_snapshot",
+                "scriptKey": script_key,
                 "params": dict(params),
                 **indicator["data"],
                 **trigger["data"],

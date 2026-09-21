@@ -40,6 +40,7 @@ INTERNAL = {
 }
 PUBLIC = {"fetch_industry", "fetch_multi"}
 AVAILABLE = PUBLIC | {
+    "metals_snapshot",
     "tech_snapshot",
     "market_quote",
     "trend_scan",
@@ -50,7 +51,13 @@ AVAILABLE = PUBLIC | {
     "fetch_moneyflow",
     "fetch_news",
 }
-WATCH_VISIBLE = {"market_quote", "tech_snapshot", "trend_scan", "redk_guard"}
+WATCH_VISIBLE = {
+    "market_quote",
+    "tech_snapshot",
+    "metals_snapshot",
+    "trend_scan",
+    "redk_guard",
+}
 # 4–8 字的中文短标题；允许产品术语中的字母/数字（如「红K」）。
 TITLE_RE = r"^[\u4e00-\u9fff][\u4e00-\u9fffA-Za-z0-9]{3,7}$"
 
@@ -74,7 +81,7 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
             if not path.name.endswith(".task.json")
         }
         self.assertEqual(set(paths), INTERNAL | AVAILABLE)
-        self.assertEqual(len(paths), 23)
+        self.assertEqual(len(paths), 24)
         for key, path in paths.items():
             with self.subTest(script=key):
                 metadata = json.loads(path.read_text())
@@ -99,7 +106,7 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                     self.assertTrue(field["labelEn"].strip(), field["path"])
                     self.assertNotRegex(field["labelEn"], r"[\u4e00-\u9fff]")
                 total += len(metadata["outputs"])
-        self.assertEqual(total, 165)
+        self.assertEqual(total, 200)
 
     def test_all_fourteen_scripts_have_explicit_eligibility(self):
         self.assertEqual(set(RECORDS), INTERNAL | PUBLIC)

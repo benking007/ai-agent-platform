@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """自选分组 / 本地搜索 / 行情 stale 单测。"""
+
 from __future__ import annotations
 
 import os
@@ -30,6 +31,7 @@ def tearDownModule():
         os.environ.pop("DB_PATH", None)
     else:
         os.environ["DB_PATH"] = _prev_db_path
+
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -190,9 +192,7 @@ class WatchlistGroupTests(unittest.TestCase):
             )
         res = self.client.delete(f"/api/watchlist/groups/{gid}", headers=self.headers)
         self.assertEqual(res.status_code, 204, res.text)
-        listed = self.client.get(
-            f"/api/watchlist?group_id={gid}", headers=self.headers
-        )
+        listed = self.client.get(f"/api/watchlist?group_id={gid}", headers=self.headers)
         self.assertEqual(listed.status_code, 404)
         with get_conn() as conn:
             item = conn.execute(
@@ -204,6 +204,68 @@ class WatchlistGroupTests(unittest.TestCase):
         self.assertIsNone(item)
         self.assertIsNone(cache)
 
+    def test_metal_search_add_list_delete_and_declaration_conflicts(self):
+        for code, name in (("XAUUSD", "伦敦金"), ("XAGUSD", "伦敦银")):
+            _seed_catalog(code, name, "metal", "GLOBAL", "")
+            found = self.client.get(
+                "/api/search/local", params={"q": name}, headers=self.headers
+            )
+            self.assertEqual(found.status_code, 200)
+            self.assertEqual(found.json()["items"][0]["code"], code)
+            added = self.client.post(
+                "/api/watchlist",
+                json={"symbol": code.lower(), "type": "metal"},
+                headers=self.headers,
+            )
+            self.assertEqual(added.status_code, 201, added.text)
+            item = added.json()
+            self.assertEqual(
+                (
+                    item["symbol"],
+                    item["type"],
+                    item["market"],
+                    item["exchange"],
+                    item["name"],
+                ),
+                (code, "metal", "GLOBAL", "", name),
+            )
+            listed = self.client.get(
+                "/api/watchlist",
+                params={"type": "metal", "group_id": item["group_id"]},
+                headers=self.headers,
+            )
+            self.assertEqual(listed.status_code, 200)
+            self.assertIn(item, listed.json()["items"])
+            self.assertEqual(
+                self.client.delete(
+                    f"/api/watchlist/{item['id']}", headers=self.headers
+                ).status_code,
+                204,
+            )
+            for declaration in (
+                {"type": "us"},
+                {"type": "metal", "market": "US"},
+                {"type": "metal", "exchange": "NASDAQ"},
+            ):
+                res = self.client.post(
+                    "/api/watchlist",
+                    json={"symbol": code, **declaration},
+                    headers=self.headers,
+                )
+                self.assertEqual(res.status_code, 409, res.text)
+        res = self.client.post(
+            "/api/watchlist",
+            json={"symbol": "AAPL", "type": "metal"},
+            headers=self.headers,
+        )
+        self.assertEqual(res.status_code, 409, res.text)
+        res = self.client.post(
+            "/api/watchlist",
+            json={"symbol": "XAUUSD", "type": "unknown"},
+            headers=self.headers,
+        )
+        self.assertEqual(res.status_code, 422, res.text)
+
     def test_local_search_sql_only(self):
         _seed_catalog("600519", "贵州茅台", "stock", "CN", "XSHG")
         _seed_catalog("000001", "平安银行", "stock", "CN", "XSHE")
@@ -213,12 +275,8 @@ class WatchlistGroupTests(unittest.TestCase):
             by_code = self.client.get(
                 "/api/search/local?q=600519", headers=self.headers
             )
-            by_name = self.client.get(
-                "/api/search/local?q=茅台", headers=self.headers
-            )
-            by_etf = self.client.get(
-                "/api/search/local?q=588200", headers=self.headers
-            )
+            by_name = self.client.get("/api/search/local?q=茅台", headers=self.headers)
+            by_etf = self.client.get("/api/search/local?q=588200", headers=self.headers)
             by_etf_name = self.client.get(
                 "/api/search/local?q=科创板芯片", headers=self.headers
             )
@@ -232,11 +290,11 @@ class WatchlistGroupTests(unittest.TestCase):
         self.assertTrue(any("茅台" in n for n in names))
         self.assertEqual(by_etf.status_code, 200, by_etf.text)
         etf_items = by_etf.json()["items"]
-        self.assertTrue(any(x["code"] == "588200" and x["type"] == "fund" for x in etf_items))
-        self.assertEqual(by_etf_name.status_code, 200, by_etf_name.text)
         self.assertTrue(
-            any(x["code"] == "588200" for x in by_etf_name.json()["items"])
+            any(x["code"] == "588200" and x["type"] == "fund" for x in etf_items)
         )
+        self.assertEqual(by_etf_name.status_code, 200, by_etf_name.text)
+        self.assertTrue(any(x["code"] == "588200" for x in by_etf_name.json()["items"]))
 
     def test_fund_add_does_not_fallback_to_other_catalog_type(self):
         _seed_catalog("009999", "股票冲突名", "stock", "CN", "XSHE")

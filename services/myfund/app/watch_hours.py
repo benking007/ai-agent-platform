@@ -17,6 +17,7 @@ from . import config
 logger = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 SESSIONS = {
+    "GLOBAL": "全球金属 周一06:00-周六06:00（北京时间，不含结束时刻）",
     "A": "A 股 09:30-11:30 / 13:00-15:00",
     "HK": "港股 09:30-12:00 / 13:00-16:00",
     "US": "美股 21:30-次日04:00",
@@ -26,6 +27,8 @@ _calendar_lock = threading.Lock()
 
 
 def infer_market(params: dict) -> str:
+    if str(params.get("symbol") or "").strip().upper() in {"XAUUSD", "XAGUSD"}:
+        return "GLOBAL"
     explicit = str(params.get("market") or "").strip().upper()
     if explicit in SESSIONS:
         return explicit
@@ -76,6 +79,13 @@ def watch_session(params: dict, *, now: datetime | None = None) -> tuple[bool, s
     market = infer_market(params)
     hour = now.hour * 60 + now.minute + now.second / 60 + now.microsecond / 60000000
     day = now.date()
+    if market == "GLOBAL":
+        # Product scheduling convention, not an exchange holiday calendar.
+        # Continuous [Monday 06:00, Saturday 06:00), without daily breaks.
+        week_minute = now.weekday() * 1440 + hour
+        return 360 <= week_minute < 5 * 1440 + 360, (
+            f"非交易时段，已跳过（{SESSIONS[market]}）"
+        )
     if market == "US":
         in_session = hour >= 21 * 60 + 30 or hour <= 4 * 60
         if hour <= 4 * 60:

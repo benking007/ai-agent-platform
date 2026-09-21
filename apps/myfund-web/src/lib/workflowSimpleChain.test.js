@@ -71,3 +71,21 @@ test('new labels and summaries are bilingual and show readable names instead of 
     assert.match(nodeSummary('trigger', { intervalSec: 60, dailyLimit: 0 }, t, language), /60/);
   }
 });
+
+test('metal product selects generated bilingual metal fields and switches back without stock regressions', async () => {
+  const { METAL_INDICATOR_FIELDS, indicatorFieldsForNode, reconcileProductIndicators } = await import('./workflowSimpleChain.js');
+  const metadata = JSON.parse(readFileSync(new URL('../../../../services/myfund/templates/task_scripts/metals_snapshot.json', import.meta.url)));
+  assert.deepEqual(METAL_INDICATOR_FIELDS.map((f) => f.path), metadata.outputs.filter((f) => f.role !== 'meta').map((f) => f.path));
+  for (const symbol of ['XAUUSD', 'XAGUSD']) {
+    let graph = { nodes: [{ id: 'p', type: 'product', data: { symbol } }, { id: 'i', type: 'indicator', data: { field: 'last', op: 'gte', value: 1 } }], edges: [{ source: 'p', target: 'i' }] };
+    graph = reconcileProductIndicators(graph);
+    assert.equal(graph.nodes[1].data.field, 'xau_usd');
+    assert.ok(indicatorFieldsForNode(graph.nodes[1], graph).every((f) => f.group === 'metal' && f.label && f.labelEn));
+    graph.nodes[1].data = { field: 'gsr', op: 'gte', value: 40 };
+    assert.deepEqual(reconcileProductIndicators(graph), graph);
+    graph.nodes[0].data.symbol = '600519.SH';
+    graph = reconcileProductIndicators(graph);
+    assert.equal(graph.nodes[1].data.field, 'last');
+    assert.equal(indicatorFieldsForNode(graph.nodes[1], graph).length, 39);
+  }
+});

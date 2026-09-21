@@ -1,4 +1,5 @@
 import { WORKFLOW_NODE_CONTRACT as CONTRACT } from './workflowContract.js';
+import { METALS_SNAPSHOT_FIELDS } from '../data/metalsSnapshotFields.js';
 import { TECH_SNAPSHOT_FIELDS } from '../data/techSnapshotFields.js';
 
 export const DISPLAY_NODE_TYPES = Object.keys(CONTRACT.node_types).filter((key) => CONTRACT.node_types[key].lowering);
@@ -12,7 +13,23 @@ export function indicatorGroup(path) {
   return 'price';
 }
 export const INDICATOR_FIELDS = TECH_SNAPSHOT_FIELDS.map((field) => ({ ...field, group: indicatorGroup(field.path) }));
-export const indicatorField = (path) => INDICATOR_FIELDS.find((field) => field.path === path);
+export const METAL_INDICATOR_FIELDS = METALS_SNAPSHOT_FIELDS.filter((field) => field.role !== 'meta').map((field) => ({ ...field, group: 'metal' }));
+export const isMetalSymbol = (symbol) => ['XAUUSD', 'XAGUSD'].includes(String(symbol || '').trim().toUpperCase());
+export function indicatorFieldsForNode(node, graph) {
+  const edge = graph?.edges?.find((item) => item.target === node.id);
+  const product = graph?.nodes?.find((item) => item.id === edge?.source && item.type === 'product');
+  return isMetalSymbol(product?.data?.symbol) ? METAL_INDICATOR_FIELDS : INDICATOR_FIELDS;
+}
+export function reconcileProductIndicators(graph) {
+  return { ...graph, nodes: graph.nodes.map((node) => {
+    if (node.type !== 'indicator') return node;
+    const edge = graph.edges.find((item) => item.target === node.id);
+    if (!graph.nodes.some((item) => item.id === edge?.source && item.type === 'product')) return node;
+    const fields = indicatorFieldsForNode(node, graph);
+    return fields.some((field) => field.path === node.data.field) ? node : { ...node, data: indicatorSelection(fields[0].path) };
+  }) };
+}
+export const indicatorField = (path) => [...INDICATOR_FIELDS, ...METAL_INDICATOR_FIELDS].find((field) => field.path === path);
 export function indicatorOps(field) {
   return field?.type === 'number' ? CONTRACT.sentinel.ops_by_value_type.number : ['eq', 'ne'];
 }
@@ -59,6 +76,7 @@ export function indicatorLabel(field, language) {
 }
 export function indicatorUnit(field, t) {
   const units = { '报价币种': 'currency', '%': 'percent', '倍': 'ratio', '万元（A股）': 'marketValue', '手（统一100股；港股非交易所每手）': 'volume' };
+  if (['USD/oz', 't'].includes(field?.unit)) return field.unit;
   return field?.unit ? t(`flow.indicator.unit.${units[field.unit] || 'currency'}`) : '';
 }
 export function indicatorSummary(data, t, language) {

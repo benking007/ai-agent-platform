@@ -1,8 +1,10 @@
 """Exchange fund catalog scope, paging and preservation contracts."""
 
+import io
+import json
 import sqlite3
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from unittest.mock import patch
 
 import httpx
@@ -138,3 +140,74 @@ class CatalogFundTests(unittest.TestCase):
             ),
             rows[0],
         )
+
+
+class MetalCatalogTests(unittest.TestCase):
+    def test_fixed_family_is_bilingual_and_idempotent_without_touching_other_rows(self):
+        rows = catalog.metal_rows()
+        self.assertEqual([r["code"] for r in rows], ["XAUUSD", "XAGUSD"])
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE security_catalog (id INTEGER PRIMARY KEY,code TEXT,name TEXT,type TEXT,market TEXT,exchange TEXT,kw TEXT,name_en TEXT, UNIQUE(code,type))"
+        )
+        conn.execute(
+            "INSERT INTO security_catalog VALUES (1,'600000','保留','stock','CN','SH','old',NULL)"
+        )
+
+        @contextmanager
+        def connection():
+            with conn:
+                yield conn
+
+        with patch.object(catalog, "get_conn", connection):
+            catalog._upsert_many(rows)
+            ids = [
+                r["id"]
+                for r in conn.execute(
+                    "SELECT id FROM security_catalog WHERE type='metal'"
+                )
+            ]
+            catalog._upsert_many(rows)
+            self.assertEqual(
+                ids,
+                [
+                    r["id"]
+                    for r in conn.execute(
+                        "SELECT id FROM security_catalog WHERE type='metal'"
+                    )
+                ],
+            )
+        self.assertEqual(
+            conn.execute("SELECT COUNT(*) FROM security_catalog").fetchone()[0], 3
+        )
+        self.assertEqual(
+            conn.execute("SELECT name FROM security_catalog WHERE id=1").fetchone()[0],
+            "保留",
+        )
+        self.assertEqual(
+            conn.execute(
+                "SELECT name_en FROM security_catalog WHERE code='XAUUSD'"
+            ).fetchone()[0],
+            "London Gold",
+        )
+        for row in rows:
+            self.assertEqual(row["market"], "GLOBAL")
+            self.assertEqual(row["exchange"], "")
+            self.assertIn("london", row["kw"])
+
+    def test_sync_counts_include_both_metals(self):
+        output = io.StringIO()
+        with (
+            patch.object(catalog, "init_db"),
+            patch.object(catalog, "_fetch", return_value=[]),
+            patch.object(catalog, "_fetch_listed_funds", return_value=[]),
+            patch.object(catalog, "_upsert_many") as upsert,
+            redirect_stdout(output),
+        ):
+            self.assertEqual(catalog.main(), 0)
+        stats = json.loads(output.getvalue())
+        self.assertEqual(stats["metals"], 2)
+        self.assertEqual(stats["total"], 2)
+        self.assertEqual(upsert.call_args.args[0], catalog.metal_rows())

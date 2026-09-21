@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "registry_version": "2026-09-07",
+  "registry_version": "2026-09-21",
   "trim_characters": " \\t\\r\\n,;:，；：'\"`()[]{}<>《》【】（）",
   "input_extractors": [
     "(?<![A-Za-z0-9])(?P<symbol>(?:SH|SZ|BJ|HK|US)?[0-9]{1,6}(?:\\.(?:SH|SZ|BJ|HK|OF|CSI|SI))?)(?![A-Za-z0-9])",
@@ -8,7 +8,7 @@
   ],
   "market_aliases": {
     "A": "CN", "CN": "CN", "ASHARE": "CN", "CN-A": "CN", "O": "CN", "OF": "CN",
-    "HK": "HK", "HKG": "HK", "US": "US", "USA": "US"
+    "HK": "HK", "HKG": "HK", "US": "US", "USA": "US", "GLOBAL": "GLOBAL"
   },
   "off_exchange_market_aliases": ["O", "OF"],
   "exchange_aliases": {
@@ -25,14 +25,15 @@
   },
   "asset_kind_aliases": {
     "STOCK": "equity", "EQUITY": "equity", "HK": "equity", "US": "equity",
-    "FUND": "fund", "ETF": "etf", "LOF": "etf", "INDEX": "index"
+    "FUND": "fund", "ETF": "etf", "LOF": "etf", "INDEX": "index", "METAL": "metal"
   },
   "market_labels": {
-    "CN": "A股", "HK": "港股", "US": "美股", "XSHG": "A股·上交所",
+    "CN": "A股", "HK": "港股", "US": "美股", "GLOBAL": "全球金属", "XSHG": "A股·上交所",
     "XSHE": "A股·深交所", "BSE": "A股·北交所", "HKEX": "港股·港交所",
     "OF": "场外基金", "CSI": "中证指数", "SI": "申万指数"
   },
   "rules": [
+    {"id":"global_metal_explicit","tier":"explicit","priority":500,"pattern":"^(?P<code>XAUUSD|XAGUSD)$","code_case":"upper","market":"GLOBAL","exchange":"","asset_kind":"metal","listing_type":"off_exchange"},
     {"id":"index_csi_explicit","tier":"explicit","priority":400,"pattern":"^(?P<code>[0-9]{6})\\.CSI$","market":"CN","exchange":"CSI","asset_kind":"index","listing_type":"on_exchange"},
     {"id":"index_si_explicit","tier":"explicit","priority":400,"pattern":"^(?P<code>[0-9]{6})\\.SI$","market":"CN","exchange":"SI","asset_kind":"index","listing_type":"on_exchange"},
     {"id":"index_sh_explicit","tier":"explicit","priority":390,"pattern":"^(?:SH(?P<prefix_code>000[0-9]{3})|(?P<suffix_code>000[0-9]{3})\\.SH)$","code_groups":["prefix_code","suffix_code"],"market":"CN","exchange":"XSHG","asset_kind":"index","listing_type":"on_exchange"},
@@ -72,6 +73,7 @@
     {"id":"off_exchange_fund_bare","tier":"fallback","priority":130,"pattern":"^(?P<code>[0-9]{6})$","market":"CN","exchange":"OF","asset_kind":"fund","listing_type":"off_exchange"}
   ],
   "provider_formats": [
+    {"priority":400,"when":{"asset_kind":"metal","market":"GLOBAL"},"outputs":{"ts_code":"{code}"}},
     {"priority":300,"when":{"exchange":"XSHG"},"outputs":{"realtime":"sh{code}","ts_code":"{code}.SH"}},
     {"priority":300,"when":{"exchange":"XSHE"},"outputs":{"realtime":"sz{code}","ts_code":"{code}.SZ"}},
     {"priority":300,"when":{"exchange":"BSE"},"outputs":{"realtime":"bj{code}","ts_code":"{code}.BJ"}},

@@ -14,6 +14,7 @@ from .db import _is_mysql_conn, get_conn
 
 logger = logging.getLogger(__name__)
 BATCH_SIZE = 500
+METALS = {"XAUUSD": ("伦敦金", "London Gold"), "XAGUSD": ("伦敦银", "London Silver")}
 _sync_lock = threading.Lock()
 _sync_running = False
 _retry_after = 0.0
@@ -24,7 +25,10 @@ def lookup_security_name(symbol: str, market: str) -> str | None:
     from templates.task_scripts._common import normalize_security
 
     try:
-        code, market = normalize_security(symbol, market)
+        if str(symbol).strip().upper() in METALS:
+            code, market = str(symbol).strip().upper(), "GLOBAL"
+        else:
+            code, market = normalize_security(symbol, market)
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT name FROM security_master WHERE ts_code = ? AND market = ? LIMIT 1",
@@ -155,6 +159,24 @@ def sync_security_master(conn, *, kinds=None):
     an operational sync without touching other asset families.
     """
     stats = {"stock": 0, "hk": 0, "us": 0, "fund": 0, "errors": {}}
+    if kinds is None or "metal" in kinds:
+        _upsert_batch(
+            conn,
+            [
+                (
+                    code,
+                    code,
+                    names[0],
+                    names[1],
+                    "GLOBAL",
+                    "metal",
+                    "fixed:precious-metals",
+                    time.time(),
+                )
+                for code, names in METALS.items()
+            ],
+        )
+        stats["metal"] = len(METALS)
     with httpx.Client(
         base_url=config.FIN_DATA_BASE_URL.rstrip("/"), timeout=60
     ) as client:

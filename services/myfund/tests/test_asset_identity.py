@@ -13,6 +13,23 @@ from app.chat_schemas import ChatIn
 
 
 class AssetIdentityRuleTests(unittest.TestCase):
+    def test_global_metals_and_conflicting_equity_declarations(self):
+        for code in ("XAUUSD", "XAGUSD"):
+            result = resolve_asset_identity(f" {code.lower()} ")
+            self.assertTrue(result.resolved)
+            self.assertEqual(result.normalized_code, code)
+            self.assertEqual(result.market, "GLOBAL")
+            self.assertEqual(result.exchange, "")
+            self.assertEqual(result.asset_kind, "metal")
+            self.assertEqual(result.output("ts_code"), code)
+            for hints in (
+                {"market": "US"},
+                {"asset_kind": "equity"},
+                {"exchange": "NASDAQ"},
+            ):
+                self.assertTrue(resolve_asset_identity(code, **hints).ambiguous)
+        self.assertFalse(resolve_asset_identity("AAPL", asset_kind="metal").resolved)
+
     def test_validate_symbols_keeps_supported_formats_in_order(self) -> None:
         symbols = validate_symbols(
             [
@@ -149,7 +166,9 @@ class AssetIdentityRuleTests(unittest.TestCase):
         self.assertEqual(declared.exchange, "XSHE")
         self.assertEqual(declared.output("realtime"), "sz600519")
 
-    def test_directory_precedes_fallback_and_reports_cross_market_duplicate(self) -> None:
+    def test_directory_precedes_fallback_and_reports_cross_market_duplicate(
+        self,
+    ) -> None:
         records = [
             {
                 "code": "00700",

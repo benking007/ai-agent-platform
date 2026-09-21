@@ -110,3 +110,10 @@ test('searchSecurities normalizes payload and swallows fetch errors', async () =
   assert.equal(empty.items.length, 0);
   assert.equal(formatSecurityOption(empty.items[0]), '');
 });
+
+test('London gold and silver retain GLOBAL market in search selections', () => {
+  for (const code of ['XAUUSD', 'XAGUSD']) {
+    assert.equal(inferMarketFromCode(code), 'GLOBAL');
+    assert.equal(resolveSecurityCode({ symbol: code, ts_code: code, type: 'metal', market: 'GLOBAL' }), code);
+  }
+});

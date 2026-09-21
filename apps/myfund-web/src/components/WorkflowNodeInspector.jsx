@@ -732,7 +732,7 @@ export default function WorkflowNodeInspector({
             onChange={(event) => patch('symbol', event.target.value)} />
         </label>
       </>}
-      {DISPLAY_NODE_TYPES.includes(node.type) && <WorkflowSimpleChainPanel key={node.id} node={node} onChange={onChange} t={t} language={language} SecurityPicker={SecurityPicker} />}
+      {DISPLAY_NODE_TYPES.includes(node.type) && <WorkflowSimpleChainPanel key={node.id} node={node} onChange={onChange} t={t} language={language} SecurityPicker={SecurityPicker} graph={graph} />}
       {node.type === 'output' && <>
         <label className="workflow-designer-field"><span>{t('autoEditor.formatLabel')}</span>
           <select aria-label={t('autoEditor.formatLabel')} value={node.data.format} onChange={(event) => patch('format', event.target.value)}>

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """自选分组 / 条目 / 本地搜索 / 行情缓存。"""
+
 from __future__ import annotations
 
 import sqlite3
@@ -19,7 +20,7 @@ router = APIRouter(prefix="/watchlist", tags=["watchlist"])
 search_router = APIRouter(tags=["search"])
 
 _DEFAULT_GROUP_NAME = "默认"
-_ITEM_TYPES = ("stock", "hk", "us", "fund")
+_ITEM_TYPES = ("stock", "hk", "us", "fund", "metal")
 
 
 class GroupCreate(BaseModel):
@@ -34,7 +35,7 @@ class GroupPatch(BaseModel):
 class WatchlistIn(BaseModel):
     symbol: str = Field(min_length=1, max_length=32)
     name: str = Field(default="", max_length=128)
-    type: str = Field(pattern="^(stock|hk|us|fund)$")
+    type: str = Field(pattern="^(stock|hk|us|fund|metal)$")
     market: Optional[str] = Field(default=None, max_length=16)
     exchange: Optional[str] = Field(default=None, max_length=16)
     group_id: Optional[int] = None
@@ -194,7 +195,9 @@ def create_group(body: GroupCreate, user: dict = Depends(get_current_user)):
 
 
 @router.patch("/groups/{group_id}")
-def patch_group(group_id: int, body: GroupPatch, user: dict = Depends(get_current_user)):
+def patch_group(
+    group_id: int, body: GroupPatch, user: dict = Depends(get_current_user)
+):
     if body.name is None and body.is_default is None:
         raise HTTPException(status_code=400, detail="至少提供 name 或 is_default")
     with get_conn() as conn:
@@ -374,7 +377,9 @@ def add_watchlist(body: WatchlistIn, user: dict = Depends(get_current_user)):
     if not symbol:
         raise HTTPException(status_code=400, detail="symbol 不能为空")
     if body.type not in _ITEM_TYPES:
-        raise HTTPException(status_code=400, detail="type 仅支持 stock|hk|us|fund")
+        raise HTTPException(
+            status_code=400, detail="type 仅支持 stock|hk|us|fund|metal"
+        )
     name = (body.name or "").strip()
     resolver = get_asset_identity_resolver()
     with get_conn() as conn:
@@ -384,7 +389,7 @@ def add_watchlist(body: WatchlistIn, user: dict = Depends(get_current_user)):
         declared_market = body.market
         if not declared_market and body.type in {"hk", "us"}:
             declared_market = body.type.upper()
-        asset_kind = "fund" if body.type == "fund" else "equity"
+        asset_kind = body.type if body.type in {"fund", "metal"} else "equity"
         resolution = resolver.resolve(
             symbol,
             market=declared_market,
@@ -412,6 +417,8 @@ def add_watchlist(body: WatchlistIn, user: dict = Depends(get_current_user)):
         market = identity.market
         exchange = identity.exchange
         name = identity.name or name
+        if not name and len(catalog_rows) == 1:
+            name = catalog_rows[0]["name"]
         if group_id := body.group_id:
             _get_owned_group(conn, user["id"], group_id)
         else:

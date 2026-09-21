@@ -1,3 +1,4 @@
+import { reconcileProductIndicators } from '../lib/workflowSimpleChain.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Background, Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import { useTranslation } from '../lib/i18n.js';
@@ -127,7 +128,7 @@ export function WorkflowDesigner({ value, onChange }) {
     if (edgeIds.includes(selectedEdgeId)) setSelectedEdgeId(null);
     if (nodeIds.includes(editingId)) setEditingId(null);
   };
-  const patchNode = (node) => emit({ ...graph, nodes: graph.nodes.map((n) => n.id === node.id ? node : n) });
+  const patchNode = (node) => emit(reconcileProductIndicators({ ...graph, nodes: graph.nodes.map((n) => n.id === node.id ? node : n) }));
   const duplicateNode = (id) => {
     const original = graph.nodes.find((n) => n.id === id);
     if (!original || !canAddNode(graph, original.type)) return;
@@ -191,7 +192,7 @@ export function WorkflowDesigner({ value, onChange }) {
           onConnectEnd={connectionEnded} onClickConnectEnd={connectionEnded}
           onConnect={(connection) => {
             if (!canConnect(graph, connection)) { setLinkRejected(true); return; }
-            emit({ ...graph, edges: [...graph.edges, { id: `edge-${createNode('prompt').id}`, ...connection }] });
+            emit(reconcileProductIndicators({ ...graph, edges: [...graph.edges, { id: `edge-${createNode('prompt').id}`, ...connection }] }));
           }}
           onDelete={({ nodes, edges }) => remove(nodes.map((n) => n.id), edges.map((e) => e.id))}
           deleteKeyCode={['Backspace', 'Delete']} multiSelectionKeyCode={null} selectionOnDrag={false}
