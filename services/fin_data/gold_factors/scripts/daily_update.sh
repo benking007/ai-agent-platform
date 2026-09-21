@@ -18,6 +18,7 @@ mkdir -p "$LOG_DIR"
 
   ./.venv/bin/python -B gold_factors/scripts/fetch_data.py \
     && ./.venv/bin/python -B gold_factors/scripts/fetch_macro.py \
+    && ./.venv/bin/python -B gold_factors/scripts/build_clean.py \
     && FIN_DATA_APPLY_PROD=1 ./.venv/bin/python -B gold_factors/scripts/update_factors.py
   rc=$?
 
