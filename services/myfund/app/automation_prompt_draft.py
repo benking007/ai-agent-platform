@@ -28,7 +28,9 @@ SYSTEM_PROMPT = (
     "生成的提示词必须要求：按输入材料汇报监控对象、指标条件、当前读数与结论；"
     "只报告材料里的事实；查不到就标注「未核实」；禁止编造；≤300 字；"
     "不要输出与监控无关的行情分析。配置阈值不是当前读数，不得混淆。"
-    "准确保留产品代码、条件方向、区间边界、单位、检查间隔和每日通知上限；"
+    "引用监控对象与指标时使用其中文名称（如「伦敦金现价」「金银比」），"
+    "不要输出字段代码或路径（如 xau_usd、last、gsr）；"
+    "准确保留产品代码（XAUUSD、518880.SH、600519.SH）、条件方向、区间边界、单位、检查间隔和每日通知上限；"
     "dailyLimit=0 表示不限次数，offHours=true 表示允许非交易时段检查。"
     "不得补造缺失的配置或行情。提示词自身也应简洁，不超过300字。"
 )
@@ -114,7 +116,9 @@ def _enrich_item(item: dict[str, Any]) -> dict[str, Any]:
     row = dict(item)
     kind = row.get("type")
     if kind == "indicator":
-        definition = indicator_fields().get(row.get("field"))
+        definition = {**indicator_fields(), **indicator_fields("metal")}.get(
+            row.get("field")
+        )
         if definition:
             row["indicator_definition"] = {
                 key: definition[key]

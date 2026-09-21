@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 
 from app.auth import get_current_user
 from app.automation import router
+from app.automation_prompt_draft import SYSTEM_PROMPT, _enrich_item
+from app.workflow.lowering import indicator_fields
 
 CONTEXT = {
     "upstream": [
@@ -88,6 +90,9 @@ class PromptDraftTests(unittest.TestCase):
             "不要输出与监控无关的行情分析",
             "不执行监控",
             "形成分析意图",
+            "中文名称",
+            "不要输出字段代码或路径",
+            "伦敦金现价",
         ):
             self.assertIn(clause, messages[0]["content"])
         material = self.material()
@@ -177,6 +182,48 @@ class PromptDraftTests(unittest.TestCase):
             ).status_code,
             200,
         )
+
+    def test_system_prompt_requires_chinese_indicator_names(self):
+        for clause in (
+            "中文名称",
+            "不要输出字段代码或路径",
+            "伦敦金现价",
+            "金银比",
+            "xau_usd",
+            "XAUUSD",
+        ):
+            self.assertIn(clause, SYSTEM_PROMPT)
+
+    def test_metal_indicator_enriches_chinese_label(self):
+        expected = indicator_fields("metal")["xau_usd"]["label"]
+        self.assertEqual(expected, "伦敦金现价")
+        enriched = _enrich_item(
+            {"type": "indicator", "field": "xau_usd", "op": "gt", "value": 2600}
+        )
+        self.assertEqual(enriched["indicator_definition"]["label"], expected)
+        self.assertEqual(enriched["indicator_definition"]["unit"], "USD/oz")
+        self.assertEqual(enriched["indicator_definition"]["type"], "number")
+
+    def test_metal_indicator_payload_includes_definition_label(self):
+        response = self.post(
+            context={
+                "upstream": [
+                    {"type": "product", "symbol": "XAUUSD", "name": "伦敦金"},
+                    {
+                        "type": "indicator",
+                        "field": "xau_usd",
+                        "op": "gt",
+                        "value": 2600,
+                    },
+                ]
+            }
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        definition = self.upstream_of("indicator")[0]["indicator_definition"]
+        self.assertEqual(
+            definition["label"], indicator_fields("metal")["xau_usd"]["label"]
+        )
+        self.assertEqual(definition["label"], "伦敦金现价")
 
     def test_data_script_upstream_includes_output_fields(self):
         response = self.post(
