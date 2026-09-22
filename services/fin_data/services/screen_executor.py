@@ -1592,7 +1592,7 @@ def _kline_metric(
             ratio = _ratio(window[-1], max(window))
             if ratio is None:
                 return None
-            value = ratio - 1.0
+            value = 1.0 - ratio
             return value * 100.0 if predicate.unit == "percent" else value
 
         return _window_metric(closes, period, drawdown)

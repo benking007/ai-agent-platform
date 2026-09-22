@@ -154,13 +154,36 @@ def tail_values(daily, key):
     return values[::-1]
 
 
-def qfq_daily(daily, factors):
+def adj_factor_map(factors):
     by_date = {}
     for row in factors:
         stamp = day(row)
         factor = number(row.get("adj_factor"))
         if stamp and factor is not None and factor > 0:
             by_date[stamp] = factor
+    return by_date
+
+
+def scale_last(last, last_day, by_date, latest_factor, basis_day):
+    """Place an unadjusted last price onto the same qfq scale as daily bars.
+
+    日线通常停在昨天：当日因子尚未入库时按「无新除权」保留现价（盘中常态）。
+    当日因子已到且与基准日不同，则按因子比缩放到前复权尺度。
+    """
+    if last is None:
+        return None
+    if not last_day or last_day == basis_day:
+        return last
+    factor = by_date.get(last_day)
+    if factor is None:
+        return last
+    if latest_factor is None or latest_factor <= 0:
+        return None
+    return last * factor / latest_factor
+
+
+def qfq_daily(daily, factors):
+    by_date = adj_factor_map(factors)
     missing = [day(row) for row in daily if day(row) not in by_date]
     if missing:
         raise ValueError(
@@ -176,7 +199,7 @@ def qfq_daily(daily, factors):
             if value is not None:
                 item[key] = value * scale
         adjusted.append(item)
-    return adjusted, day(daily[-1])
+    return adjusted, day(daily[-1]), by_date, latest
 
 
 def mean(values, period):
@@ -330,7 +353,7 @@ def snapshot(symbol, market=None, days=120):
         basic_rows = ordered(basic_future.result()) if basic_future else []
     if not daily:
         raise ValueError("日线数据为空")
-    daily, adj_basis = qfq_daily(daily, factors)
+    daily, adj_basis, factor_by_date, latest_factor = qfq_daily(daily, factors)
     basic = basic_rows[-1] if basic_rows else {}
     if market == "A":
         quote_rows = rows(quote_payload)
@@ -351,6 +374,13 @@ def snapshot(symbol, market=None, days=120):
         last <= 0 or (quote_time and quote_time[:10].replace("-", "") < day(latest))
     ):
         last = None
+    last = scale_last(
+        last,
+        (quote_time or "")[:10].replace("-", ""),
+        factor_by_date,
+        latest_factor,
+        adj_basis,
+    )
     source = "realtime" if last is not None else "daily"
     if source == "daily":
         last = number(latest.get("close"))

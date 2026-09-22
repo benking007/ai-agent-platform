@@ -608,6 +608,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.notify = self.patch("app.automation_runner._notify_run_result")
+        self.patch("app.points.get_balance", return_value=1000)
         self.summary_llm = self.patch(
             "app.workflow_notifications.chat_completion",
             new_callable=AsyncMock,
@@ -896,6 +897,22 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertEqual(
             validate_workflow_report(content, {"format": "html"}), content.strip()
         )
+
+    def test_zero_balance_does_not_complete(self):
+        self.patch("app.points.get_balance", return_value=0)
+        result = run_automation_task(self.create()["id"], "manual")
+        self.assertEqual(result["status"], "failed", result)
+        self.assertIn("点数不足", result.get("error") or "")
+        self.agent.assert_not_called()
+        self.charge.assert_not_called()
+
+    def test_charge_failure_marks_partial_and_keeps_artifact(self):
+        self.charge.side_effect = RuntimeError("ledger down")
+        result = run_automation_task(self.create()["id"], "manual")
+        self.assertEqual(result["status"], "partial", result)
+        self.assertIn("计费失败，待补扣", result.get("warning") or "")
+        self.assertIsNotNone(result.get("output_path"))
+        self.charge.assert_called()
 
     def test_html_writer_invalid_draft_repair_runs_even_when_budget_spent(self):
         # 修复轮独立保底：writer 预算耗尽也要给救援机会；修复稿仍不合格才报原错。

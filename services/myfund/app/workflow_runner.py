@@ -27,6 +27,7 @@ from .run_workspace import (
     create_run_workspace,
     write_run_report,
 )
+from .points import InsufficientPointsError, require_paid_run_balance
 from .validation_contracts import report_artifact_relpath
 from .workflow import activation as _activation
 from .workflow import contract as _contract
@@ -92,6 +93,7 @@ def run_workflow_task(
         if task is None:
             raise ValueError("任务不存在")
         uid = int(task["user_id"])
+        require_paid_run_balance(uid)
         if run_id is None:
             run_id = _insert_run(
                 task_id=task_id,
@@ -211,8 +213,10 @@ def run_workflow_task(
                 prompt=objective,
                 answer=content,
             )
-        except Exception:
+        except Exception as exc:
             logger.exception("workflow billing failed run_id=%s", run_id)
+            warning = _join_warning(warning, f"计费失败，待补扣：{exc}")
+            status = "partial"
         if notify_nodes and content and send_conclusion:
             stage = "notify"
             notify_warning = kernel.notify(
@@ -226,6 +230,10 @@ def run_workflow_task(
                 status = "partial"
     except NoHit:
         status = "no_hit"
+    except InsufficientPointsError as exc:
+        status = "failed"
+        error = str(exc)
+        send_conclusion = False
     except (Exception, asyncio.CancelledError) as exc:
         status = "failed"
         error = str(exc) or "工作流执行已取消"

@@ -14,7 +14,9 @@ from routes import realtime_routes, screen_routes
 from services.screen_executor import (
     ScreenDataStore,
     ScreenExecutor,
+    ScreenPredicateV1,
     _adjusted_values,
+    _kline_metric,
 )
 
 SCHEMA = """
@@ -1230,3 +1232,23 @@ def test_adjusted_values_fail_closed_without_complete_factors() -> None:
         )
         is None
     )
+
+
+def test_drawdown_is_positive_percent_from_peak() -> None:
+    bars = [
+        {
+            "trade_date": f"202601{index + 1:02d}",
+            "close": 100.0 if index < 19 else 85.0,
+            "adj_factor": 1.0,
+        }
+        for index in range(20)
+    ]
+    predicate = ScreenPredicateV1(
+        field_id="drawdown",
+        op="gt",
+        window="20d",
+        unit="percent",
+        value=10,
+    )
+    current, _previous = _kline_metric("drawdown", predicate, bars, "20260120")
+    assert current == pytest.approx(15.0)

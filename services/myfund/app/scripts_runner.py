@@ -1733,6 +1733,27 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         ):
             quality_score = None
         quality_band = str(obs_report_quality.get("band") or "").strip() or None
+        if st in {"success", "partial"} and charge_result and charge_answer:
+            try:
+                charge_automation_run(
+                    user_id=uid,
+                    run_id=int(current_run_id or 0),
+                    model_key=str(
+                        charge_result.get("model") or run_config_snapshot.get("backend")
+                    ),
+                    usage=charge_result.get("usage"),
+                    prompt=charge_prompt,
+                    answer=charge_answer,
+                    usage_by_model=charge_result.get("usage_by_model"),
+                )
+            except Exception as exc:
+                logger.exception(
+                    "script billing failed run_id=%s", current_run_id
+                )
+                extra = f"计费失败，待补扣：{exc}"
+                warn = f"{warn}\n{extra}" if warn else extra
+                if st == "success":
+                    st = "partial"
         finished_at = _now_text()
         current_run_id = _finalize_run_safely(
             current_run_id,
@@ -1767,18 +1788,6 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         )
         if _user_cancel_requested(task_id):
             raise asyncio.CancelledError("用户终止")
-        if st in {"success", "partial"} and charge_result and charge_answer:
-            charge_automation_run(
-                user_id=uid,
-                run_id=current_run_id,
-                model_key=str(
-                    charge_result.get("model") or run_config_snapshot.get("backend")
-                ),
-                usage=charge_result.get("usage"),
-                prompt=charge_prompt,
-                answer=charge_answer,
-                usage_by_model=charge_result.get("usage_by_model"),
-            )
         if notify and notify_allowed and st != SILENT_STATUS and task is not None:
             _notify_run_result(
                 task,
@@ -1819,6 +1828,12 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     from .automation_policy import judge_timeout_for_emit, resolve_spectrum
 
     uid = int(task["user_id"])
+    from .points import InsufficientPointsError, require_paid_run_balance
+
+    try:
+        require_paid_run_balance(uid)
+    except InsufficientPointsError as exc:
+        return _finish("failed", str(exc), notify=False)
     task_name = (task.get("name") or "").strip() or None
     if current_run_id is None:
         current_run_id = _insert_run(

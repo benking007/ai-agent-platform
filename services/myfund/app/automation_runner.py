@@ -1133,41 +1133,26 @@ def charge_automation_run(
             normalized = normalize_usage(model_usage)
             if normalized is None:
                 continue
-            try:
-                balance = consume_points(
-                    user_id,
-                    str(current_model or model_key or "flash"),
-                    int(normalized["input_tokens"]),
-                    int(normalized["output_tokens"]),
-                    ref_id=f"automation:{run_id}:{current_model}",
-                    cached_input_tokens=int(normalized["cached_input_tokens"]),
-                )
-            except Exception:
-                logger.exception(
-                    "consume orchestrated automation points failed user_id=%s run_id=%s model=%s",
-                    user_id,
-                    run_id,
-                    current_model,
-                )
+            balance = consume_points(
+                user_id,
+                str(current_model or model_key or "flash"),
+                int(normalized["input_tokens"]),
+                int(normalized["output_tokens"]),
+                ref_id=f"automation:{run_id}:{current_model}",
+                cached_input_tokens=int(normalized["cached_input_tokens"]),
+            )
         return balance
     input_tokens, output_tokens, cached_input_tokens = estimate_usage_tokens_with_cache(
         usage, prompt, answer
     )
-    try:
-        return consume_points(
-            user_id,
-            model_key or "flash",
-            input_tokens,
-            output_tokens,
-            ref_id=str(run_id),
-            cached_input_tokens=cached_input_tokens,
-        )
-    except Exception:
-        # 计费不应把已经完成的自动化任务改写成失败；数据库异常留在日志供运维处理。
-        logger.exception(
-            "consume automation points failed user_id=%s run_id=%s", user_id, run_id
-        )
-        return None
+    return consume_points(
+        user_id,
+        model_key or "flash",
+        input_tokens,
+        output_tokens,
+        ref_id=str(run_id),
+        cached_input_tokens=cached_input_tokens,
+    )
 
 
 def charge_llm_result(
@@ -2315,7 +2300,7 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
         content = _read_output_content(int(task["user_id"]), output_path, output_name)
         summary = (
             _summarize_for_push(content, int(task["user_id"]), run_id)
-            or "任务已完成，详见产物"
+            or "未能形成完整结论，请查看产物。"
         )
         note = warn[:300]
         body = f"{summary}\n预警：{note}"
@@ -2323,8 +2308,11 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
         content = _read_output_content(int(task["user_id"]), output_path, output_name)
         body = (
             _summarize_for_push(content, int(task["user_id"]), run_id)
-            or "任务已完成，详见产物"
+            or "未能形成完整结论，请查看产物。"
         )
+    from .workflow_notifications import append_notification_footer
+
+    body = append_notification_footer(body)
     payload = {
         "title": title,
         "body": body,

@@ -180,7 +180,7 @@
       ],
       "labelZh": "回撤",
       "labelEn": "Drawdown",
-      "unit_label": "百分比/比值",
+      "unit_label": "自高点回撤幅度（正数，15 表示回撤 15%）",
       "valueType": "number",
       "unsupportedWindows": [
         "3y",

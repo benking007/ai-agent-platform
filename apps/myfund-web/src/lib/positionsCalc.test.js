@@ -225,6 +225,26 @@ describe('positionsCalc §9', () => {
     assert.equal(missing.totalCny, null);
   });
 
+  it('does not treat missing quotes as ¥0 total assets', () => {
+    const rows = [
+      computeHoldingMetrics(
+        { asset_type: 'stock', quantity: '2', cost_amount: '20', currency: 'CNY' },
+        {},
+      ),
+      computeHoldingMetrics(
+        { asset_type: 'fund', quantity: '10', cost_amount: '10', currency: 'CNY' },
+        null,
+      ),
+    ];
+    assert.equal(rows[0].quoted, false);
+    assert.equal(rows[0].marketValue, null);
+    const summary = computeSummary(rows, { USDCNY: '7', HKDCNY: '0.9' });
+    assert.equal(summary.hasQuoted, false);
+    assert.equal(summary.totalCny, null);
+    assert.equal(summary.totalPnlCny, null);
+    assert.equal(summary.todayPnlCny, null);
+  });
+
   it('includes fund NAV in totals but not today pnl', () => {
     const rows = [
       computeHoldingMetrics(

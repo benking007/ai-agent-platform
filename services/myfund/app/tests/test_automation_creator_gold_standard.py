@@ -475,6 +475,7 @@ class Run864Task76GoldStandardTests(unittest.TestCase):
             ),
             patch("app.automation_runner._notify_run_result") as notify,
             patch("app.automation_runner.charge_automation_run"),
+            patch("app.points.get_balance", return_value=1000),
         ):
             terminal = run_task_with_scripts(task["id"], "schedule", started=RUN_DATE)
         self.assertEqual(terminal["status"], "partial")

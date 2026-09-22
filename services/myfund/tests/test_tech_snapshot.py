@@ -73,7 +73,10 @@ class TechSnapshotTests(unittest.TestCase):
         )
         if factors is None:
             factors = [
-                {"trade_date": row["trade_date"], "adj_factor": row.get("adj_factor", 1.0)}
+                {
+                    "trade_date": row["trade_date"],
+                    "adj_factor": row.get("adj_factor", 1.0),
+                }
                 for row in daily
             ]
 
@@ -349,6 +352,36 @@ class TechSnapshotTests(unittest.TestCase):
         self.assertAlmostEqual(data["ma5"], 50.0, places=6)
         with self.assertRaises(ValueError):
             self.snapshot(sample, factors=factors[:-1])
+
+    def test_qfq_scales_intraday_last_after_split(self):
+        daily = candles([100] * 60)
+        yesterday = daily[-1]["trade_date"]
+        today = (date(2026, 1, 1) + timedelta(days=60)).strftime("%Y%m%d")
+        factors = [
+            {"trade_date": row["trade_date"], "adj_factor": 1.0} for row in daily
+        ] + [{"trade_date": today, "adj_factor": 2.0}]
+        data = self.snapshot(
+            daily,
+            quote={
+                "last": 50,
+                "time": f"{today[:4]}-{today[4:6]}-{today[6:]}T10:00:00+08:00",
+            },
+            factors=factors,
+        )
+        self.assertAlmostEqual(data["last"], 100.0, places=6)
+        self.assertEqual(data["price_source"], "realtime")
+        # 当日因子未到：按无新除权保留现价（盘中常态），不退回昨收。
+        unscaled = self.snapshot(
+            daily,
+            quote={
+                "last": 50,
+                "time": f"{today[:4]}-{today[4:6]}-{today[6:]}T10:00:00+08:00",
+            },
+            factors=factors[:-1],
+        )
+        self.assertEqual(unscaled["price_source"], "realtime")
+        self.assertAlmostEqual(unscaled["last"], 50.0, places=6)
+        self.assertEqual(yesterday, daily[-1]["trade_date"])
 
     def test_metadata_matches_frozen_flat_output(self):
         metadata = json.loads(SCRIPT.with_suffix(".json").read_text())
