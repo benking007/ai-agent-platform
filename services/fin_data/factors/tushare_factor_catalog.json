@@ -12,6 +12,12 @@
     "enabled": true
   },
   {
+    "factor_name": "alpha101_100",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 100 号因子。\n\n数学表达式:\nAlpha = -((1.5 * Scale(IndNeutralize(IndNeutralize(Rank((Close - Low - (High - Close)) / (High - Low) * Volume), SubIndustry), SubIndustry))\n        - Scale(IndNeutralize(Correlation(Close, Rank(ADV20), 5) - Rank(Ts_ArgMin(Close, 30)), SubIndustry)))\n        * (Volume / ADV20))",
+    "enabled": true
+  },
+  {
     "factor_name": "alpha101_101",
     "factor_type": "Alpha101",
     "factor_desc": "世坤 alpha101 第 101 号因子。\n\n数学表达式:\nAlpha = (Close - Open) / ((High - Low) + 0.001)",
@@ -380,7 +386,7 @@
   {
     "factor_name": "alpha101_63",
     "factor_type": "Alpha101",
-    "factor_desc": "世坤 alpha101 第 63 号因子。\n\n数学表达式:\nAlpha = (Rank(Decay_Linear(Delta(IndNeutralize(Close), 2), 8))\n        - Rank(Decay_Linear(Correlation(VWAP, Sum(ADV180, 37), 14), 12))) * -1",
+    "factor_desc": "世坤 alpha101 第 63 号因子。\n\n数学表达式:\nAlpha = (Rank(Decay_Linear(Delta(IndNeutralize(Close), 2), 8))\n        - Rank(Decay_Linear(Correlation(0.318108 * VWAP + 0.681892 * Open,\n                                         Sum(ADV180, 37), 14), 12))) * -1",
     "enabled": true
   },
   {
@@ -432,6 +438,60 @@
     "enabled": true
   },
   {
+    "factor_name": "alpha101_71",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 71 号因子。\n\n数学表达式:\nAlpha = Max(Ts_Rank(Decay_Linear(Correlation(Ts_Rank(Close, 3), Ts_Rank(ADV180, 12), 18), 4), 16),\n            Ts_Rank(Decay_Linear(Rank(Low + Open - 2 * VWAP) ^ 2, 16), 4))",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_72",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 72 号因子。\n\n数学表达式:\nAlpha = Rank(Decay_Linear(Correlation((High + Low) / 2, ADV40, 9), 10))\n        / Rank(Decay_Linear(Correlation(Ts_Rank(VWAP, 4), Ts_Rank(Volume, 19), 7), 3))",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_73",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 73 号因子。\n\n数学表达式:\nAlpha = (Max(Rank(Decay_Linear(Delta(VWAP, 5), 3)),\n             Ts_Rank(Decay_Linear(-Delta(Open, 2) / Open, 3), 17)) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_74",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 74 号因子。\n\n数学表达式:\nAlpha = (Rank(Correlation(Close, Sum(ADV30, 37), 15))\n        < Rank(Correlation(Rank(0.0261661 * High + 0.9738339 * VWAP),\n                           Rank(Volume), 11))) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_75",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 75 号因子。\n\n数学表达式:\nAlpha = Rank(Correlation(VWAP, Volume, 4)) < Rank(Correlation(Rank(Low), Rank(ADV50), 12))",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_76",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 76 号因子。\n\n数学表达式:\nAlpha = (Max(Rank(Decay_Linear(Delta(VWAP, 1), 12)),\n             Ts_Rank(Decay_Linear(Ts_Rank(Correlation(IndNeutralize(Low), ADV81, 8), 20), 17), 19)) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_77",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 77 号因子。\n\n数学表达式:\nAlpha = Min(Rank(Decay_Linear((High + Low) / 2 + High - VWAP - High, 20)),\n            Rank(Decay_Linear(Correlation((High + Low) / 2, ADV40, 3), 6)))",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_78",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 78 号因子。\n\n数学表达式:\nAlpha = Rank(Correlation(Sum(Low, 20), Sum(ADV40, 20), 7)) ^ Rank(Correlation(Rank(VWAP), Rank(Volume), 6))",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_79",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 79 号因子。\n\n数学表达式:\nAlpha = Rank(\n            Delta(\n                IndNeutralize(\n                    0.60733 * Close + 0.39267 * Open,\n                    IndClass.sector,\n                ),\n                1,\n            )\n        ) < Rank(\n            Correlation(\n                Ts_Rank(VWAP, 4),\n                Ts_Rank(ADV150, 9),\n                15,\n            )\n        )\n\n实现说明:\n- 行业中性化使用申万一级行业分类映射。\n- 原公式中的非整数窗口在当前实现中取整为 1、4、9、15。\n- 相关系数窗口为常量时，相关系数未定义，结果保留为缺失值。",
+    "enabled": true
+  },
+  {
     "factor_name": "alpha101_7_old_20260821",
     "factor_type": "Alpha101",
     "factor_desc": "世坤 alpha101 第 7 号因子。\n\n数学表达式:\nAlpha = (ADV20 < Volume) ? (-1 * Ts_Rank(Abs(Delta(Close, 7)), 60) * Sign(Delta(Close, 7))) : -1",
@@ -444,9 +504,129 @@
     "enabled": true
   },
   {
+    "factor_name": "alpha101_80",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 80 号因子。\n\n数学表达式:\nAlpha = Rank(Sign(Delta(IndNeutralize(Open), 4))) ^ Ts_Rank(Correlation(High, ADV10, 5), 6) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_81",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 81 号因子。\n\n数学表达式:\nAlpha = (Rank(Log(Product(Rank(Rank(Correlation(VWAP, Sum(ADV10, 50), 8)) ^ 4), 15)))\n        < Rank(Correlation(Rank(VWAP), Rank(Volume), 5))) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_82",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 82 号因子。\n\n数学表达式:\nAlpha = (Min(Rank(Decay_Linear(Delta(Open, 1), 15)),\n             Ts_Rank(Decay_Linear(Correlation(IndNeutralize(Volume), Open, 17), 7), 13)) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_83",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 83 号因子。\n\n数学表达式:\nAlpha = Rank(Delay((High - Low) / (Sum(Close, 5) / 5), 2)) * Rank(Rank(Volume))\n        / ((High - Low) / (Sum(Close, 5) / 5) / (VWAP - Close))",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_84",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 84 号因子。\n\n数学表达式:\nAlpha = SignedPower(Ts_Rank(VWAP - Ts_Max(VWAP, 15), 21), Delta(Close, 5))\nSignedPower(x, a) = Sign(x) * |x| ^ a",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_85",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 85 号因子。\n\n数学表达式:\nAlpha = Rank(Correlation(High, ADV30, 10)) ^ Rank(Correlation(Ts_Rank((High + Low) / 2, 4), Ts_Rank(Volume, 10), 7))",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_86",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 86 号因子。\n\n数学表达式:\nAlpha = (Ts_Rank(Correlation(Close, Sum(ADV20, 15), 6), 20) < Rank(Open + Close - VWAP - Open)) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_87",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 87 号因子。\n\n数学表达式:\nAlpha = (Max(Rank(Decay_Linear(Delta(Close, 2), 3)),\n             Ts_Rank(Decay_Linear(Abs(Correlation(IndNeutralize(ADV81), Close, 13)), 5), 14)) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_88",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 88 号因子。\n\n数学表达式:\nAlpha = Min(Rank(Decay_Linear(Rank(Open) + Rank(Low) - Rank(High) - Rank(Close), 8)),\n            Ts_Rank(Decay_Linear(Correlation(Ts_Rank(Close, 8), Ts_Rank(ADV60, 21), 8), 7), 3))",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_89",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 89 号因子。\n\n数学表达式:\nAlpha = Ts_Rank(Decay_Linear(Correlation(Low, ADV10, 7), 6), 4)\n        - Ts_Rank(Decay_Linear(Delta(IndNeutralize(VWAP), 3), 10), 15)",
+    "enabled": true
+  },
+  {
     "factor_name": "alpha101_9",
     "factor_type": "Alpha101",
     "factor_desc": "世坤 alpha101 第 9 号因子。\n\n数学表达式:\nAlpha = (0 < Ts_Min(Delta(Close, 1), 5)) ? Delta(Close, 1)\n        : ((Ts_Max(Delta(Close, 1), 5) < 0) ? Delta(Close, 1) : -1 * Delta(Close, 1))",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_90",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 90 号因子。\n\n数学表达式:\nAlpha = Rank(Close - Ts_Max(Close, 5)) ^ Ts_Rank(Correlation(IndNeutralize(ADV40), Low, 5), 3) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_91",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 91 号因子。\n\n数学表达式:\nAlpha = (Ts_Rank(Decay_Linear(Decay_Linear(Correlation(IndNeutralize(Close), Volume, 10), 16), 4), 5)\n        - Rank(Decay_Linear(Correlation(VWAP, ADV30, 4), 3))) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_92",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 92 号因子。\n\n数学表达式:\nAlpha = Min(Ts_Rank(Decay_Linear((High + Low) / 2 + Close < Low + Open, 15), 19),\n            Ts_Rank(Decay_Linear(Correlation(Rank(Low), Rank(ADV30), 8), 7), 7))",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_93",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 93 号因子。\n\n数学表达式:\nAlpha = Ts_Rank(Decay_Linear(Correlation(IndNeutralize(VWAP), ADV81, 17), 20), 8)\n        / Rank(Decay_Linear(Delta(Close, 3), 16))",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_94",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 94 号因子。\n\n数学表达式:\nAlpha = Rank(VWAP - Ts_Min(VWAP, 12)) ^ Ts_Rank(Correlation(Ts_Rank(VWAP, 20), Ts_Rank(ADV60, 4), 18), 3) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_95",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 95 号因子。\n\n数学表达式:\nAlpha = Rank(Open - Ts_Min(Open, 12)) < Ts_Rank(Rank(Correlation(Sum((High + Low) / 2, 19), Sum(ADV40, 19), 13)) ^ 5, 12)",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_96",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 96 号因子。\n\n数学表达式:\nAlpha = (Max(Ts_Rank(Decay_Linear(Correlation(Rank(VWAP), Rank(Volume), 4), 4), 8),\n             Ts_Rank(Decay_Linear(Ts_ArgMax(Correlation(Ts_Rank(Close, 7), Ts_Rank(ADV60, 4), 4), 13), 14), 13)) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_97",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 97 号因子。\n\n数学表达式:\nAlpha = (Rank(Decay_Linear(Delta(IndNeutralize(0.721001 * Low + 0.278999 * VWAP), 3), 20))\n        - Ts_Rank(Decay_Linear(Ts_Rank(Correlation(Ts_Rank(Low, 8), Ts_Rank(ADV60, 17), 5), 19), 16), 7)) * -1",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_98",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 98 号因子。\n\n数学表达式:\nAlpha = Rank(Decay_Linear(Correlation(VWAP, Sum(ADV5, 26), 5), 7))\n        - Rank(Decay_Linear(Ts_Rank(Ts_ArgMin(Correlation(Rank(Open), Rank(ADV15), 21), 9), 7), 8))",
+    "enabled": true
+  },
+  {
+    "factor_name": "alpha101_99",
+    "factor_type": "Alpha101",
+    "factor_desc": "世坤 alpha101 第 99 号因子。\n\n数学表达式:\nAlpha = (Rank(Correlation(Sum((High + Low) / 2, 20), Sum(ADV60, 20), 9))\n        < Rank(Correlation(Low, Volume, 6))) * -1",
     "enabled": true
   },
   {
