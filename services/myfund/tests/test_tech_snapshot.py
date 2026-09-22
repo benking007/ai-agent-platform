@@ -364,14 +364,14 @@ class TechSnapshotTests(unittest.TestCase):
         )
         self.assertAlmostEqual(data["last"], 100.0, places=6)
         self.assertEqual(data["price_source"], "realtime")
-        # 没有当日因子时不拿未复权现价去比前复权均线。
+        # 当日因子未到：按无新除权保留现价（盘中常态），不退回昨收。
         unscaled = self.snapshot(
             daily,
             quote={"last": 50, "time": f"{today[:4]}-{today[4:6]}-{today[6:]}T10:00:00+08:00"},
             factors=factors[:-1],
         )
-        self.assertEqual(unscaled["price_source"], "daily")
-        self.assertAlmostEqual(unscaled["last"], 100.0, places=6)
+        self.assertEqual(unscaled["price_source"], "realtime")
+        self.assertAlmostEqual(unscaled["last"], 50.0, places=6)
         self.assertEqual(yesterday, daily[-1]["trade_date"])
 
     def test_metadata_matches_frozen_flat_output(self):

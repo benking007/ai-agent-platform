@@ -165,13 +165,19 @@ def adj_factor_map(factors):
 
 
 def scale_last(last, last_day, by_date, latest_factor, basis_day):
-    """Place an unadjusted last price onto the same qfq scale as daily bars."""
+    """Place an unadjusted last price onto the same qfq scale as daily bars.
+
+    日线通常停在昨天：当日因子尚未入库时按「无新除权」保留现价（盘中常态）。
+    当日因子已到且与基准日不同，则按因子比缩放到前复权尺度。
+    """
     if last is None:
         return None
-    if last_day == basis_day:
+    if not last_day or last_day == basis_day:
         return last
     factor = by_date.get(last_day)
-    if factor is None or latest_factor is None or latest_factor <= 0:
+    if factor is None:
+        return last
+    if latest_factor is None or latest_factor <= 0:
         return None
     return last * factor / latest_factor
 
