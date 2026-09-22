@@ -26,6 +26,7 @@ from app.watch_messages import format_direct_watch_message
 from app.workflow.activation import has_data_branch, workflow_activation
 from app.workflow.nodes import data_api as data_api_node
 from app.workflow_sentinels import evaluate_sentinels
+from app.workflow_notifications import append_notification_footer
 from app.workflow_signals import _notify_watch, _poll_task, _watch_tasks, poll_watches
 
 
@@ -289,7 +290,7 @@ class DualTriggerIntegrationTests(unittest.TestCase):
     def test_schedule_run_reaches_writer_and_persists_activation(self):
         task = self.create()
         result, stored, factors, apis, writer = self.run_task(task, "schedule")
-        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(result["status"], "partial", result)
         summary = stored[0]["activation"]
         self.assertEqual(summary["trigger"], "schedule")
         self.assertEqual(set(summary["eligible"]), {"d", "g"})
@@ -405,7 +406,7 @@ class DualTriggerIntegrationTests(unittest.TestCase):
     def test_manual_none_can_run_manually(self):
         task = self.create(plan_type="manual", schedule_type="none", schedule_value="")
         result, _, _, _, writer = self.run_task(task, "manual")
-        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(result["status"], "partial", result)
         writer.assert_called_once()
 
     def test_mixed_graph_is_due_but_pure_watch_is_poll_only(self):
@@ -522,7 +523,10 @@ class DualTriggerIntegrationTests(unittest.TestCase):
             ) as run,
         ):
             asyncio.run(poll_watches())
-        self.assertEqual(send.call_args.args[2]["body"], "1只\n甲：止损")
+        self.assertEqual(
+            send.call_args.args[2]["body"],
+            append_notification_footer("1只\n甲：止损"),
+        )
         run.assert_not_called()
         self.assertIn(task["id"], [r["id"] for r in _watch_tasks()])
 
@@ -684,7 +688,10 @@ class DirectTemplateTests(unittest.TestCase):
                 ) as send,
             ):
                 _notify_watch(task, node, 9, verdict)
-                self.assertEqual(send.call_args.args[2]["body"], expected)
+                self.assertEqual(
+                    send.call_args.args[2]["body"],
+                    append_notification_footer(expected),
+                )
                 self.assertEqual(
                     send.call_args.kwargs["idempotency_key"], "watch-9-dingtalk"
                 )

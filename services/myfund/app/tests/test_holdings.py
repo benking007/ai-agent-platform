@@ -386,6 +386,7 @@ class HoldingsTests(unittest.TestCase):
                 "estimate_nav": None,
                 "estimate_change_pct": None,
                 "estimate_time": None,
+                "estimate_disclaimer": None,
             },
         )
         self.assertEqual(set(stocks_only.json()["items"]), {"600519", "00700"})
