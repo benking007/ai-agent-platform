@@ -19,7 +19,7 @@
 | 账户与收益 | 无行情 → `--`；SGE/AUTD 失败只负缓存 5s | 金价昨收可从涨跌幅反推；基金估算免责没带到持仓页；美股/黄金「今日」仍按上海自然日且未声明 |
 | 投研信号 | 盘中 `last` 按当日因子缩到 qfq；回撤正幅度 | 场内 ETF/LOF 的 `tech_snapshot` 仍走股票日线 + 股票复权因子 |
 | 筛选与因子 | 「回撤 > 10」能筛到回撤 15% | 词表仍列出 3y/5y（保存期 422）；`sharpe_60d` 标签仍是「夏普」且不年化 |
-| 计费 | 主扣点：先看余额、不足不插流水、失败标 `partial`+待补扣 | 「待补扣」没有重放队列；辅助 LLM / 生成 prompt / 通知摘要仍可能白嫖或双扣 |
+| 计费 | 主扣点：先看余额、不足不插流水、失败标 `partial`+待补扣 | 「待补扣」没有重放队列；`charge_llm_result` 吞余额不足；`/generate` 与 notify 节点摘要无门；`ref_id` 带 `time_ns`/`uuid4` 会双扣 |
 | 合规呈现 | 所有 IM 程序尾注；fallback 不再写「已完成」 | 画布仍允许金银指标画在股票上，要到保存才 422 |
 
 一句话：它已经是一个 **主路径失败会闭嘴、主账本对得上的内部投研工作台**。离对客还差「场内基金和黄金的数字不要算错」和「主扣点以外的钱也要落账」。不要在这批之前加新指标或组合归因。
@@ -110,13 +110,15 @@
 
 - **夏普这个名字。** `sharpe_60d` = 60 个日收益均值 / 样本标准差，rf=0，**不年化**。目录 note 写了不年化；对客标签仍是「夏普」，`factor_insight` 在 ≥ 0.10 时写「风险调整收益较好」（`factor_insight.py` 第 87、621–626 行）。日频 0.10 ≈ 年化 1.6。改名或改成年化，句子里写口径。
 - **`nav_change` 在 as-of 早于全部净值点时改用序列最后一点**（`returns.py` 第 206–207 行）。持仓快照只取最近两点、不传 as-of，线上日涨跌多半走不到。按历史日调用会把更晚的净值当成当日。应返回空。
-- **基金估算免责没有带到持仓页。** `_pack_fund_estimate` 只留 `est_nav` / `est_change_pct` / `est_time`，丢掉 `disclaimer` / `confidence`（`holdings.py` 第 428–437 行）。估算净值会进列表，客户看不见「仅供参考」。
-- **画布不挡金银/股票混选。** `reconcileProductIndicators` 在改产品时会改写指标；`displayDataValid` 不调用 `indicatorFieldAllowed`（`workflowSimpleChain.js` 第 59–74 行）。错误组合能画到点保存才 422。
-- **持仓「今日」一律 `Asia/Shanghai` 自然日**（`positionsCalc.js` 第 34–68 行）。盯盘 `watch_hours` 已经把美股凌晨算到前一个美东交易日、黄金按周一 06:00–周六 06:00。持仓今日收益没有声明。页脚写一句，或按品种对齐。
-- **词表 `drawdown` 仍展示 3y/5y。** `unsupportedWindows` 已让保存期 422，控件还能看见。去掉选项，不要只靠保存报错。
-- **两套「250 日分位」。** `xau_percentile_250d` 与 `gsr_percentile_250d` 窗口和单位不同，同名阈值不能互换。
-- **条件里的 `%` 只删字符。** 涨跌幅碰巧一致；已经归一到 0–1 的分位字段会比错。
-- **`metals_snapshot` 附加字段缺失只记 notes，必需现货没有才失败。** 盯盘若绑在附加字段上，缺字段应 fail-closed，不要用空当 0。
+- **基金估算免责没有带到持仓页。** `_pack_fund_estimate` 只留 `est_nav` / `est_change_pct` / `est_time`（`holdings.py` 第 428–437、671–673 行）。`Positions.jsx` 只画估算净值和盈亏；`FundWatchlist.jsx` 才带免责。同一套估算，自选看得到「仅供参考」，持仓看不到。
+- **画布不挡金银/股票混选。** `workflowReadiness` 只问 `displayDataValid`（schema/ops），不问 `indicatorFieldAllowed`。`reconcileProductIndicators` 只在改节点/边时跑（`WorkflowDesigner.jsx`）。错误组合能点「就绪」画到保存。
+- **持仓「今日」一律 `Asia/Shanghai` 自然日**（`positionsCalc.js` 第 34–83 行）。盯盘 `watch_hours` 已经按美东/黄金时段切日，持仓页没有声明。
+- **词表 `drawdown` 仍展示 3y/5y。** 保存期 / 执行期已拒绝（`unsupportedWindows`、`screen_executor.py` 第 1001–1002 行），控件还能看见。
+- **两套「250 日分位」。** `xau_percentile_250d`：250 个快照日、**含**现价、`<=` 占比 ×100。`gsr_percentile_250d`：黄金因子交易日滚动 250、**不含**现价、`<` 占比。同一阈值不能互换。
+- **条件里的 `%` 不会剥字符。** `_float` / `normalize_screen_scalar` 直接 `float(value)`，`"15%"` 解析失败。分位另走 `>1 → /100`（`data_factor.py` 第 289–310 行），和涨跌幅字段混输入会对不齐。
+- **盯盘文案缺字段填空串。** `watch_messages` 缺 path 记 warning 后替换成 `""`（第 76–99 行）。推送可以是「监控命中」加空白，没有「数据缺失」。
+- **`metals_snapshot` 附加字段缺失只记 notes，必需现货没有才 `ValueError`。** 成功路径仍 `emit(True)`（第 237 行）。盯盘绑在附加字段上时，比较本身会「缺字段无法判断」，但快照算成功、冷却照走。
+- **`pnl_rate` 是小数。** API `_myfunds_round(pnl_cny / cost_cny)`（`agent_tools.py` 第 2491 行）；持仓页 `×100`。`field_guide` 没写这个字段，模型容易把 `0.2` 说成 0.2%。
 - **金额仍走 `php_intval`：`50.99` 截成 `50`。** 测试钉的是截断。改 `Decimal` 要同步支付文档和网关契约，不要偷偷改入账金额。
 
 ---
