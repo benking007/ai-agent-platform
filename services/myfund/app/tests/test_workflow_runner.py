@@ -288,13 +288,13 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(_resolve_screen_window("volume_ratio", None), "5d")
         self.assertEqual(_resolve_screen_window("drawdown", None), "20d")
         self.assertEqual(_resolve_screen_window("drawdown", "3y/5y/20d"), "20d")
-        self.assertEqual(_resolve_screen_window("drawdown", "3y"), "20d")
+        self.assertIsNone(_resolve_screen_window("drawdown", "3y"))
         self.assertEqual(_resolve_screen_window("drawdown", "250d"), "250d")
         self.assertEqual(_resolve_screen_window("roe", None), "latest_quarter")
         self.assertEqual(
             _resolve_screen_window("roe", "ttm/latest_quarter"), "latest_quarter"
         )
-        self.assertEqual(_resolve_screen_window("roe", "ttm"), "latest_quarter")
+        self.assertIsNone(_resolve_screen_window("roe", "ttm"))
         self.assertEqual(
             _resolve_screen_window("roe", "latest_quarter"), "latest_quarter"
         )
@@ -302,6 +302,35 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(_resolve_screen_window("pe_ttm", None), "ttm")
         self.assertIsNone(_resolve_screen_window("free_cash_flow", None))
         self.assertIsNone(_resolve_screen_window("free_cash_flow", "ttm"))
+
+    def test_unsupported_drawdown_window_rejected_at_parse(self):
+        with self.assertRaises(ValueError) as ctx:
+            parse_workflow(
+                {
+                    "params": {
+                        "workflow": factor_graph(
+                            factor_key="drawdown",
+                            window="3y",
+                            condition={"op": "between", "value": [10, 20]},
+                        )
+                    }
+                }
+            )
+        self.assertIn("3y", str(ctx.exception))
+
+    def test_pe_percentile_accepts_0_100_input(self):
+        from app.workflow.nodes.data_factor import screen_predicate_from_spec
+
+        pred = screen_predicate_from_spec(
+            {
+                "factorKey": "pe_percentile",
+                "window": "3y",
+                "condition": {"op": "lte", "value": 30},
+            }
+        )
+        self.assertIsNotNone(pred)
+        self.assertEqual(pred["value"], 0.3)
+        self.assertEqual(pred["window"], "3y")
 
     def test_factor_target_kind_splits_metal_and_market(self):
         self.assertEqual(_factor_target_kind("rsi"), "security")

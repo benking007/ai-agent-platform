@@ -51,6 +51,7 @@ from .agent_tool_registry import (
     openai_tools,
 )
 from .facade_compat import resolve_facade_dependency
+from .time_semantics import parse_timestamp
 from .agent_tools_ifund_mcp import (
     IFUND_MCP_PREFIX,
     _IFUND_DESC_HINT,
@@ -2241,7 +2242,12 @@ def _myfunds_open_date(holding: dict[str, Any]) -> str | None:
     if buy_date:
         return buy_date[:10]
     created_at = str(holding.get("created_at") or "").strip()
-    if created_at:
+    if not created_at:
+        return None
+    parsed = parse_timestamp(created_at, naive_timezone="UTC")
+    if parsed is not None:
+        return parsed.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
+    if len(created_at) >= 10 and created_at[4] == "-" and created_at[7] == "-":
         return created_at[:10]
     return None
 
@@ -2333,6 +2339,8 @@ def _myfunds_quote_item(
             else quote.get("prev_nav")
         )
         estimate_nav = _myfunds_num(quote.get("estimate_nav"))
+        accum_nav = _myfunds_num(quote.get("accum_nav"))
+        previous_accum = _myfunds_num(quote.get("previous_accum"))
         market_value_nav = (
             quantity * nav if quantity is not None and nav is not None else None
         )
@@ -2341,12 +2349,21 @@ def _myfunds_quote_item(
             if market_value_nav is not None and cost_amount is not None
             else None
         )
-        baseline = _myfunds_today_baseline(holding, prev_nav)
-        today_pnl_nav = (
-            quantity * (nav - baseline)
-            if quantity is not None and nav is not None and baseline is not None
-            else None
-        )
+        opened_today = _myfunds_open_date(holding) == _myfunds_today_ymd()
+        if (
+            not opened_today
+            and quantity is not None
+            and accum_nav is not None
+            and previous_accum is not None
+        ):
+            today_pnl_nav = quantity * (accum_nav - previous_accum)
+        else:
+            baseline = _myfunds_today_baseline(holding, prev_nav)
+            today_pnl_nav = (
+                quantity * (nav - baseline)
+                if quantity is not None and nav is not None and baseline is not None
+                else None
+            )
         today_pnl_estimate = (
             quantity * (estimate_nav - prev_nav)
             if quantity is not None and estimate_nav is not None and prev_nav is not None

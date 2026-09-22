@@ -128,18 +128,12 @@ class LoweringTests(unittest.TestCase):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 compile_workflow(draft)
 
-    def test_field_family_routes_metal_on_security_and_rejects_stock_on_metal(self):
+    def test_field_family_rejects_metal_on_security_and_stock_on_metal(self):
         raw = definition()["params"]["workflow"]
         raw["nodes"][0]["data"]["symbol"] = "518880"
         raw["nodes"][1]["data"] = {"field": "gsr", "op": "gte", "value": 40}
-        lowered = lower_graph(raw)
-        self.assertEqual(lowered["nodes"][0]["data"]["scriptKey"], "metals_snapshot")
-        self.assertEqual(lowered["nodes"][0]["data"]["params"]["symbol"], "XAUUSD")
-        self.assertEqual(
-            [n["id"] for n in lowered["nodes"]],
-            ["product", "trigger", "prompt", "output"],
-        )
-        self.assertIs(lower_graph(lowered), lowered)
+        with self.assertRaises(ValueError):
+            lower_graph(raw)
         metal = definition()["params"]["workflow"]
         metal["nodes"][0]["data"]["symbol"] = "XAUUSD"
         metal["nodes"][1]["data"] = {"field": "last", "op": "gte", "value": 1}
@@ -148,6 +142,12 @@ class LoweringTests(unittest.TestCase):
         metal["nodes"][1]["data"] = {"field": "symbol", "op": "eq", "value": "XAUUSD"}
         with self.assertRaises(ValueError):
             lower_graph(metal)
+        gold = definition()["params"]["workflow"]
+        gold["nodes"][0]["data"]["symbol"] = "XAUUSD"
+        gold["nodes"][1]["data"] = {"field": "gsr", "op": "gte", "value": 40}
+        lowered = lower_graph(gold)
+        self.assertEqual(lowered["nodes"][0]["data"]["scriptKey"], "metals_snapshot")
+        self.assertEqual(lowered["nodes"][0]["data"]["params"]["symbol"], "XAUUSD")
 
     def test_all_39_outputs_and_state_enums(self):
         self.assertEqual(len(indicator_fields()), 39)

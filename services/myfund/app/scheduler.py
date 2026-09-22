@@ -24,8 +24,9 @@ from .time_semantics import UTC, ensure_utc, parse_timestamp, utc_now
 logger = logging.getLogger("myfund.scheduler")
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _SERVER_TIMEZONE = ZoneInfo(_DEFAULT_TIMEZONE)
-_breaker_fails = 0
-_breaker_open_until = 0.0
+_SUCCESS_STATUSES = frozenset({"success", "partial", "silent", "completed"})
+_breaker_fails: dict[int, int] = defaultdict(int)
+_breaker_open_until: dict[int, float] = defaultdict(float)
 
 
 def _breaker_threshold() -> int:
@@ -36,36 +37,54 @@ def _breaker_cooldown() -> float:
     return float(getattr(config, "AUTOMATION_BREAKER_COOLDOWN_SEC", 120) or 120)
 
 
-def breaker_is_open() -> bool:
-    return time.monotonic() < _breaker_open_until
+def _breaker_user_id(user_id: Any = None, result: Any = None) -> int:
+    if user_id is not None:
+        return int(user_id)
+    if isinstance(result, dict) and result.get("user_id") is not None:
+        return int(result["user_id"])
+    return 0
 
 
-def record_tick_result(result: Any) -> None:
-    """连续上游失败则打开熔断，本进程跳过后续 due。"""
-    global _breaker_fails, _breaker_open_until
+def breaker_is_open(user_id: Any = None) -> bool:
+    """冷却到期会清零该用户失败计数，避免下一拍立刻再次打开。"""
+    uid = _breaker_user_id(user_id)
+    until = _breaker_open_until.get(uid, 0.0)
+    if time.monotonic() >= until:
+        if until or _breaker_fails.get(uid):
+            _breaker_fails[uid] = 0
+            _breaker_open_until[uid] = 0.0
+        return False
+    return True
+
+
+def record_tick_result(result: Any, user_id: Any = None) -> None:
+    """按用户隔离上游失败熔断；工作流 ``completed`` / 库内 success 都会复位。"""
     if not isinstance(result, dict) or result.get("skipped"):
         return
     from .automation_policy import is_upstream_error
 
+    uid = _breaker_user_id(user_id, result)
     status = str(result.get("status") or "")
+    storage_status = str(result.get("storage_status") or "")
     if status == "failed" and is_upstream_error(result.get("error")):
-        _breaker_fails += 1
-        if _breaker_fails >= _breaker_threshold():
-            _breaker_open_until = time.monotonic() + _breaker_cooldown()
+        _breaker_fails[uid] += 1
+        if _breaker_fails[uid] >= _breaker_threshold():
+            _breaker_open_until[uid] = time.monotonic() + _breaker_cooldown()
             logger.warning(
-                "automation upstream breaker opened fails=%s cooldown=%ss",
-                _breaker_fails,
+                "automation upstream breaker opened user_id=%s fails=%s cooldown=%ss",
+                uid,
+                _breaker_fails[uid],
                 _breaker_cooldown(),
             )
         return
-    if status in ("success", "partial", "silent"):
-        _breaker_fails = 0
+    if status in _SUCCESS_STATUSES or storage_status == "success":
+        _breaker_fails[uid] = 0
+        _breaker_open_until[uid] = 0.0
 
 
 def reset_breaker_for_tests() -> None:
-    global _breaker_fails, _breaker_open_until
-    _breaker_fails = 0
-    _breaker_open_until = 0.0
+    _breaker_fails.clear()
+    _breaker_open_until.clear()
 
 
 # interval 且从未跑过：避免进程重启后全部立即 due。
@@ -482,15 +501,14 @@ async def _tick() -> None:
     from .build_service import expire_stale_builds
 
     await asyncio.to_thread(expire_stale_builds)
-    if breaker_is_open():
-        logger.warning("automation upstream breaker open, skip this tick")
-        return
     from .workflow_signals import poll_watches
 
     due = await asyncio.to_thread(collect_due_tasks)
-    global_n = max(1, int(getattr(config, "AUTOMATION_TICK_CONCURRENCY", 4) or 4))
+    due_n = max(1, int(getattr(config, "AUTOMATION_TICK_CONCURRENCY", 4) or 4))
+    watch_n = max(1, int(getattr(config, "AUTOMATION_WATCH_CONCURRENCY", 4) or 4))
     user_n = max(1, int(getattr(config, "AUTOMATION_USER_CONCURRENCY", 2) or 2))
-    sem = asyncio.Semaphore(global_n)
+    due_sem = asyncio.Semaphore(due_n)
+    watch_sem = asyncio.Semaphore(watch_n)
     user_sems: dict[int, asyncio.Semaphore] = defaultdict(
         lambda: asyncio.Semaphore(user_n)
     )
@@ -498,14 +516,21 @@ async def _tick() -> None:
     async def _run(item: dict):
         tid = int(item["id"])
         uid = int(item.get("user_id") or 0)
-        async with user_sems[uid], sem:
+        if breaker_is_open(uid):
+            logger.warning(
+                "automation upstream breaker open user_id=%s, skip due task_id=%s",
+                uid,
+                tid,
+            )
+            return {"skipped": True, "reason": "breaker"}
+        async with user_sems[uid], due_sem:
             result = await run_automation_task_async(tid, "schedule")
-            record_tick_result(result)
+            record_tick_result(result, user_id=uid)
             return result
 
     results = await asyncio.gather(
         *[_run(item) for item in due],
-        poll_watches(semaphore=sem, user_semaphores=user_sems),
+        poll_watches(semaphore=watch_sem, user_semaphores=user_sems),
         return_exceptions=True,
     )
     if isinstance(results[-1], BaseException):

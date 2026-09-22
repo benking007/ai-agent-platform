@@ -349,6 +349,8 @@ class HoldingsTests(unittest.TestCase):
                     "change_pct": 0.41,
                     "previous_nav": 1.2295,
                     "nav_source": "ifund",
+                    "accum_nav": 2.5,
+                    "previous_accum": 2.48,
                 }
             }
 
@@ -374,6 +376,8 @@ class HoldingsTests(unittest.TestCase):
             {
                 "price": "1.2345",
                 "prev_close": "1.2295",
+                "accum_nav": "2.5",
+                "previous_accum": "2.48",
                 "nav_date": "2026-09-09",
                 "change_pct": "0.41",
                 "quote_time": "2026-09-09",

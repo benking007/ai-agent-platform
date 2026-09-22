@@ -409,6 +409,8 @@ def _fund_quote_item(snapshot: dict) -> dict | None:
     return {
         "price": price,
         "prev_close": _number_string(snapshot.get("previous_nav")),
+        "accum_nav": _number_string(snapshot.get("accum_nav")),
+        "previous_accum": _number_string(snapshot.get("previous_accum")),
         "nav_date": nav_date_str,
         "change_pct": _number_string(snapshot.get("change_pct")),
         "quote_time": nav_date_str or _utc_now_iso(),

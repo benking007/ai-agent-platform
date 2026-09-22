@@ -103,11 +103,18 @@ def snapshot_from_ifund_payload(payload: dict | None) -> dict | None:
     if change.get("nav") is None and change.get("nav_date") is None:
         return None
     name = payload.get("name")
+    previous_accum = None
+    if len(latest_two) >= 2:
+        prev_row = latest_two[-2]
+        previous_accum = prev_row.get("accum_nav")
+        if previous_accum is None:
+            previous_accum = prev_row.get("nav")
     return {
         "nav": change.get("nav"),
         "nav_date": change.get("nav_date"),
         "unit_nav": change.get("unit_nav"),
         "accum_nav": change.get("accum_nav"),
+        "previous_accum": previous_accum,
         "change": change.get("change"),
         "change_pct": change.get("change_pct"),
         "nav_current": change.get("nav_current"),

@@ -31,18 +31,41 @@ export function localTodayYmd(now = new Date()) {
   return `${y}-${m}-${d}`;
 }
 
-/** 建仓日：buy_date 优先，否则取 created_at 的日期部分。 */
+/** Asia/Shanghai 日历日 YYYY-MM-DD（建仓当日与「今日」比较只用这个时钟）。 */
+export function shanghaiYmd(now = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
+function parseCreatedAt(createdAt) {
+  const text = String(createdAt || '').trim();
+  if (!text) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  let normalized = text;
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(text)) {
+    normalized = `${text.replace(' ', 'T')}Z`;
+  } else if (text.includes(' ') && !text.includes('T')) {
+    normalized = text.replace(' ', 'T');
+  }
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) return text.slice(0, 10);
+  return shanghaiYmd(parsed);
+}
+
+/** 建仓日：buy_date 优先，否则把 created_at 转到 Asia/Shanghai 日历。 */
 export function holdingOpenDate(holding) {
   const buyDate = String(holding?.buy_date ?? '').trim();
   if (buyDate) return buyDate.slice(0, 10);
-  const createdAt = String(holding?.created_at ?? '').trim();
-  if (createdAt) return createdAt.slice(0, 10);
-  return null;
+  return parseCreatedAt(holding?.created_at);
 }
 
 function isOpenedToday(holding, now) {
   const openDate = holdingOpenDate(holding);
-  return Boolean(openDate) && openDate === localTodayYmd(now);
+  return Boolean(openDate) && openDate === shanghaiYmd(now);
 }
 
 /** 建仓当日用成本价（或 cost_amount/quantity）；过夜用昨收。成本不可得则 null。 */
@@ -118,6 +141,8 @@ export function computeHoldingMetrics(holding, quote) {
 
   const price = toNumber(quote?.price);
   const prevClose = toNumber(quote?.prev_close);
+  const accumNav = isFund ? toNumber(quote?.accum_nav) : null;
+  const previousAccum = isFund ? toNumber(quote?.previous_accum) : null;
   const estimateNav = isFund ? toNumber(quote?.estimate_nav) : null;
   const estimateChangePct = isFund ? toNumber(quote?.estimate_change_pct) : null;
   let changePct = toNumber(quote?.change_pct);
@@ -127,15 +152,21 @@ export function computeHoldingMetrics(holding, quote) {
   const marketValue = quantity != null && price != null ? quantity * price : null;
   const pnl = marketValue != null && costAmount != null ? marketValue - costAmount : null;
   const pnlRate = pnl != null && costAmount ? pnl / costAmount : null;
-  // 股票/黄金/基金列表日收益：建仓当日基准=成本价（基金=成本净值），过夜基准=昨收/昨净值。
-  // 基金日收益仅用于列表，不进总览今日收益；估算收益同样只进列表。
+  // 股票/黄金/基金列表日收益：建仓当日基准=成本价（基金=成本净值）。
+  // 基金过夜日收益优先累计净值差，避免除息日单位净值下跌造成假亏损。
   let todayPnl = null;
   let todayPnlRate = null;
-  if (quantity != null && price != null) {
-    const baseline = todayPnlBaseline(holding, prevClose);
-    if (baseline != null) {
-      todayPnl = quantity * (price - baseline);
-      todayPnlRate = baseline !== 0 ? (price - baseline) / baseline : null;
+  if (quantity != null) {
+    const openedToday = isOpenedToday(holding);
+    if (isFund && !openedToday && accumNav != null && previousAccum != null) {
+      todayPnl = quantity * (accumNav - previousAccum);
+      todayPnlRate = previousAccum !== 0 ? (accumNav - previousAccum) / previousAccum : null;
+    } else if (price != null) {
+      const baseline = todayPnlBaseline(holding, prevClose);
+      if (baseline != null) {
+        todayPnl = quantity * (price - baseline);
+        todayPnlRate = baseline !== 0 ? (price - baseline) / baseline : null;
+      }
     }
   }
   const estimatePnl = (

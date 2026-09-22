@@ -154,6 +154,31 @@ def tail_values(daily, key):
     return values[::-1]
 
 
+def qfq_daily(daily, factors):
+    by_date = {}
+    for row in factors:
+        stamp = day(row)
+        factor = number(row.get("adj_factor"))
+        if stamp and factor is not None and factor > 0:
+            by_date[stamp] = factor
+    missing = [day(row) for row in daily if day(row) not in by_date]
+    if missing:
+        raise ValueError(
+            f"复权因子不完整，缺少 {len(missing)} 个交易日，已拒绝未复权口径"
+        )
+    latest = by_date[day(daily[-1])]
+    adjusted = []
+    for row in daily:
+        scale = by_date[day(row)] / latest
+        item = dict(row)
+        for key in ("open", "high", "low", "close", "pre_close"):
+            value = number(item.get(key))
+            if value is not None:
+                item[key] = value * scale
+        adjusted.append(item)
+    return adjusted, day(daily[-1])
+
+
 def mean(values, period):
     return fmean(values[-period:]) if len(values) >= period else None
 
@@ -272,10 +297,15 @@ def snapshot(symbol, market=None, days=120):
         raise ValueError("days must be a positive integer")
     code, realtime_code = codes(symbol, market)
     segment = {"A": "stock", "HK": "hk", "US": "us"}[market]
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         daily_future = pool.submit(
             fetch_json,
             f"/api/v1/tushare/{segment}/quote/daily",
+            {"ts_code": code, "limit": days},
+        )
+        adj_future = pool.submit(
+            fetch_json,
+            f"/api/v1/tushare/{segment}/quote/adj-factor",
             {"ts_code": code, "limit": days},
         )
         quote_future = pool.submit(
@@ -295,8 +325,12 @@ def snapshot(symbol, market=None, days=120):
             else None
         )
         daily = ordered(daily_future.result())[-days:]
+        factors = ordered(adj_future.result())
         quote_payload = quote_future.result()
         basic_rows = ordered(basic_future.result()) if basic_future else []
+    if not daily:
+        raise ValueError("日线数据为空")
+    daily, adj_basis = qfq_daily(daily, factors)
     basic = basic_rows[-1] if basic_rows else {}
     if market == "A":
         quote_rows = rows(quote_payload)
@@ -348,7 +382,8 @@ def snapshot(symbol, market=None, days=120):
         or quote.get("shortname")
         or latest.get("name"),
         as_of=as_of,
-        adj="none",
+        adj="qfq",
+        adj_basis=adj_basis,
     )
     data.update({key: number(basic.get(key)) for key in BASIC_FIELDS})
     print(

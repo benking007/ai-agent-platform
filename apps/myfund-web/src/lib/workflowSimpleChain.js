@@ -20,13 +20,11 @@ export const isStockIndicatorField = (path) => INDICATOR_FIELDS.some((field) => 
 export function indicatorFieldsForNode(node, graph) {
   const edge = graph?.edges?.find((item) => item.target === node.id);
   const product = graph?.nodes?.find((item) => item.id === edge?.source && item.type === 'product');
-  return isMetalSymbol(product?.data?.symbol)
-    ? [...METAL_INDICATOR_FIELDS, ...INDICATOR_FIELDS]
-    : [...INDICATOR_FIELDS, ...METAL_INDICATOR_FIELDS];
+  return isMetalSymbol(product?.data?.symbol) ? METAL_INDICATOR_FIELDS : INDICATOR_FIELDS;
 }
 export function indicatorFieldAllowed(path, symbol) {
-  if (isMetalSymbol(symbol) && isStockIndicatorField(path)) return false;
-  return isMetalIndicatorField(path) || isStockIndicatorField(path);
+  if (isMetalSymbol(symbol)) return isMetalIndicatorField(path);
+  return isStockIndicatorField(path);
 }
 export function reconcileProductIndicators(graph) {
   return { ...graph, nodes: graph.nodes.map((node) => {

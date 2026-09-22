@@ -6,17 +6,18 @@ import {
   computeTabSummary,
   deriveSavePayload,
   estimatedGoldMarketValue,
+  holdingOpenDate,
   impliedCostPrice,
   latestQuoteTime,
-  localTodayYmd,
   matchSearchItem,
+  shanghaiYmd,
   toNumber,
 } from './positionsCalc.js';
 
 function ymdOffset(days) {
   const d = new Date();
-  d.setDate(d.getDate() + days);
-  return localTodayYmd(d);
+  d.setTime(d.getTime() + days * 24 * 60 * 60 * 1000);
+  return shanghaiYmd(d);
 }
 
 describe('positionsCalc §9', () => {
@@ -53,6 +54,26 @@ describe('positionsCalc §9', () => {
     assert.equal(metrics.estimatePnl, null);
     assert.equal(metrics.estimateNav, null);
     assert.equal(metrics.estimateChangePct, null);
+  });
+
+  it('uses accum nav for overnight fund today pnl on ex-dividend drop', () => {
+    const metrics = computeHoldingMetrics(
+      { asset_type: 'fund', quantity: '1000', cost_amount: '1500', currency: 'CNY' },
+      {
+        price: '1.45',
+        prev_close: '1.55',
+        accum_nav: '2.10',
+        previous_accum: '2.05',
+        nav_date: '2026-09-22',
+      },
+    );
+    assert.equal(metrics.marketValue, 1450);
+    assert.ok(Math.abs(metrics.todayPnl - 50) < 1e-10);
+  });
+
+  it('maps naive UTC created_at to Asia/Shanghai open date', () => {
+    assert.equal(holdingOpenDate({ created_at: '2026-09-21 16:30:00' }), '2026-09-22');
+    assert.equal(holdingOpenDate({ buy_date: '2026-01-01', created_at: '2026-09-21 16:30:00' }), '2026-01-01');
   });
 
   it('computes fund estimate pnl from estimate_nav and prev_close', () => {

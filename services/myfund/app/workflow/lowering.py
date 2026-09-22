@@ -124,10 +124,11 @@ def lower_graph(original: dict) -> dict:
         family = _indicator_family(indicator["data"]["field"])
         if family == "stock" and metal:
             raise ValueError("indicator.field 与产品类型不匹配")
+        if family == "metal" and not metal:
+            raise ValueError("indicator.field 与产品类型不匹配")
         script_key = "metals_snapshot" if family == "metal" else "tech_snapshot"
         if family == "metal":
-            # metals_snapshot only accepts XAUUSD/XAGUSD; gold/silver readings are market-wide.
-            params["symbol"] = params["symbol"].upper() if metal else "XAUUSD"
+            params["symbol"] = params["symbol"].upper()
             params.update(indicator["data"])
         replacements[product["id"]] = {
             **product,

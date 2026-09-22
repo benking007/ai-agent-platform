@@ -167,6 +167,9 @@ def snapshot(symbol):
         if not payload:
             notes.append(f"{key} 接口不可用")
     data["note"] = "；".join(notes)
+    required = "xau_usd" if symbol == "XAUUSD" else "xag_usd"
+    if data.get(required) is None:
+        raise ValueError(f"{METALS[symbol][0]}实时报价不可用")
     return {key: value for key, value in data.items() if value is not None}
 
 

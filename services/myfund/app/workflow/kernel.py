@@ -212,6 +212,23 @@ class WorkflowKernel:
             }
         return records
 
+    def blocking_data_failures(self) -> list[str]:
+        """材料或脚本取数失败，禁止把本次 run 写成 completed / 发结论型通知。"""
+        reasons: list[str] = []
+        for result in self.node_results:
+            if result.status != STATUS_FAILED:
+                continue
+            if result.stage == STAGE_MATERIAL or result.type == "data_script":
+                reasons.append(result.reason or f"{result.type}:{result.node_id}")
+        return reasons
+
+    def material_as_of(self) -> str | None:
+        for result in self.node_results:
+            stamp = str(result.as_of or "").strip()
+            if stamp:
+                return stamp
+        return None
+
     # ------------------------------------------------------------ 哨兵阶段
 
     def run_sentinels(
@@ -627,6 +644,8 @@ class WorkflowKernel:
             run_id=self.ctx.run_id,
             analysis_content=analysis_content,
             output_path=output_path,
+            as_of=self.material_as_of(),
+            material_gaps=self.blocking_data_failures() or None,
         )
         for plan, outcome in zip(self.plan.of_type("notify"), outcomes, strict=True):
             extra: dict[str, Any] = {

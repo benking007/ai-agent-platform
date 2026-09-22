@@ -537,7 +537,7 @@
       "labelEn": "Adjustment basis",
       "type": "string",
       "unit": "",
-      "example": "none",
+      "example": "qfq",
       "role": "meta"
     }
   ]

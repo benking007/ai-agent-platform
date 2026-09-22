@@ -51,11 +51,14 @@ def send_outcomes(
     run_id: int | None,
     analysis_content: str | None = None,
     output_path: str | None = None,
+    as_of: str | None = None,
+    material_gaps: list[str] | None = None,
 ) -> list[NotifyOutcome]:
     """逐节点投递；每个节点的 warning 片段收进 ``notes``，由 ``join_notes`` 拼回旧文案。"""
     from ...notify import send_notification
     from ...share_routes import ensure_artifact_share
     from ...workflow_notifications import (
+        append_notification_footer,
         prompt_notification_body,
         summarize_notification,
     )
@@ -107,6 +110,9 @@ def send_outcomes(
                         "workflow artifact share failed run_id=%s: %s", run_id, exc
                     )
                     outcome.notes.append(f"产物分享链接生成失败：{exc}")
+            body = append_notification_footer(
+                body, as_of=as_of, gaps=material_gaps
+            )
             result = send_notification(
                 int(user_id),
                 "workflow_notify",

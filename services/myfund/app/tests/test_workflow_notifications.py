@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, patch
 
 from app.workflow_notifications import (
     FALLBACK_SUMMARY,
+    NOTIFICATION_DISCLAIMER,
+    append_notification_footer,
     prompt_notification_body,
     sentence_summary,
     summarize_notification,
@@ -152,4 +154,26 @@ class PromptNotificationTests(unittest.TestCase):
         self.assertEqual(outcomes[0].status, "ok")
         payload = send.call_args.args[2]
         self.assertEqual(payload["title"], "价格提醒")
-        self.assertEqual(payload["body"], "原有摘要。")
+        self.assertTrue(payload["body"].startswith("原有摘要。"))
+        self.assertIn("不构成投资建议", payload["body"])
+
+
+class NotificationFooterTests(unittest.TestCase):
+    def test_appends_disclaimer_as_of_and_gaps_once(self):
+        body = append_notification_footer(
+            "摘要。", as_of="2026-09-22", gaps=["日线缺失"]
+        )
+        self.assertTrue(body.startswith("摘要。"))
+        self.assertIn(NOTIFICATION_DISCLAIMER, body)
+        self.assertIn("数据时间：2026-09-22", body)
+        self.assertIn("缺失：日线缺失", body)
+        self.assertEqual(
+            append_notification_footer(
+                body, as_of="2026-09-22", gaps=["日线缺失"]
+            ),
+            body,
+        )
+
+    def test_empty_body_is_footer_only(self):
+        self.assertEqual(append_notification_footer(""), NOTIFICATION_DISCLAIMER)
+        self.assertEqual(append_notification_footer("   "), NOTIFICATION_DISCLAIMER)

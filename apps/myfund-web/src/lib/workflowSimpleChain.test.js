@@ -74,30 +74,31 @@ test('new labels and summaries are bilingual and show readable names instead of 
   }
 });
 
-test('metal and stock indicator groups are always merged; metal product keeps metal first', async () => {
-  const { METAL_INDICATOR_FIELDS, INDICATOR_FIELDS, indicatorFieldsForNode, reconcileProductIndicators } = await import('./workflowSimpleChain.js');
+test('metal and stock indicator groups stay in their own product family', async () => {
+  const { METAL_INDICATOR_FIELDS, INDICATOR_FIELDS, indicatorFieldAllowed, indicatorFieldsForNode, reconcileProductIndicators } = await import('./workflowSimpleChain.js');
   const metadata = JSON.parse(readFileSync(new URL('../../../../services/myfund/templates/task_scripts/metals_snapshot.json', import.meta.url)));
   assert.deepEqual(METAL_INDICATOR_FIELDS.map((f) => f.path), metadata.outputs.filter((f) => f.role !== 'meta').map((f) => f.path));
-  const mergedCount = INDICATOR_FIELDS.length + METAL_INDICATOR_FIELDS.length;
   for (const symbol of ['XAUUSD', 'XAGUSD']) {
     let graph = { nodes: [{ id: 'p', type: 'product', data: { symbol } }, { id: 'i', type: 'indicator', data: { field: 'last', op: 'gte', value: 1 } }], edges: [{ source: 'p', target: 'i' }] };
     graph = reconcileProductIndicators(graph);
     assert.equal(graph.nodes[1].data.field, 'xau_usd');
     const metalFields = indicatorFieldsForNode(graph.nodes[1], graph);
-    assert.equal(metalFields.length, mergedCount);
-    assert.deepEqual(metalFields.slice(0, METAL_INDICATOR_FIELDS.length).map((f) => f.group), METAL_INDICATOR_FIELDS.map(() => 'metal'));
-    assert.ok(metalFields.every((f) => f.label && f.labelEn));
+    assert.equal(metalFields.length, METAL_INDICATOR_FIELDS.length);
+    assert.ok(metalFields.every((f) => f.group === 'metal'));
     graph.nodes[1].data = { field: 'gsr', op: 'gte', value: 40 };
     assert.deepEqual(reconcileProductIndicators(graph), graph);
     graph.nodes[0].data.symbol = '600519.SH';
     graph = reconcileProductIndicators(graph);
-    assert.equal(graph.nodes[1].data.field, 'gsr');
+    assert.notEqual(graph.nodes[1].data.field, 'gsr');
+    assert.equal(indicatorFieldAllowed('gsr', '600519.SH'), false);
     const stockFields = indicatorFieldsForNode(graph.nodes[1], graph);
-    assert.equal(stockFields.length, mergedCount);
+    assert.equal(stockFields.length, INDICATOR_FIELDS.length);
     assert.equal(stockFields[0].group, 'price');
-    assert.ok(stockFields.some((f) => f.group === 'metal' && f.path === 'gsr'));
+    assert.equal(stockFields.some((f) => f.path === 'gsr'), false);
   }
   let etf = { nodes: [{ id: 'p', type: 'product', data: { symbol: '518880' } }, { id: 'i', type: 'indicator', data: { field: 'gsr', op: 'gte', value: 40 } }], edges: [{ source: 'p', target: 'i' }] };
-  assert.deepEqual(reconcileProductIndicators(etf), etf);
-  assert.ok(indicatorFieldsForNode(etf.nodes[1], etf).some((f) => f.path === 'xau_usd'));
+  etf = reconcileProductIndicators(etf);
+  assert.notEqual(etf.nodes[1].data.field, 'gsr');
+  assert.equal(indicatorFieldAllowed('gsr', '518880'), false);
+  assert.equal(indicatorFieldsForNode(etf.nodes[1], etf).some((f) => f.path === 'xau_usd'), false);
 });

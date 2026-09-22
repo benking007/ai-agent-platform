@@ -51,6 +51,7 @@ class LiveNavSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(snap["nav"], 1.02)
         self.assertAlmostEqual(snap["unit_nav"], 1.02)
         self.assertAlmostEqual(snap["accum_nav"], 3.06)
+        self.assertAlmostEqual(snap["previous_accum"], 3.00)
         self.assertAlmostEqual(snap["change"], 0.02)
         self.assertAlmostEqual(snap["change_pct"], 2.0)
         self.assertEqual(snap["name"], "华夏成长混合")

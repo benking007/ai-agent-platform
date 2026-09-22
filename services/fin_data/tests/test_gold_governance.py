@@ -17,6 +17,11 @@ def test_precious_metals_repairs_range_and_rejects_crossed_market():
     assert item["low_price"] == 90
     assert item["bid_price"] is None
     assert item["ask_price"] is None
+    assert item["change"] == 21
+    assert item["change_percent"] == 21.21
+    assert item["change_from_open"] == 20
+    assert item["change_percent_from_open"] == 20.0
+    assert item["last_close"] == 99
     assert item["field_flags"]["day_range"]["status"] == "corrected"
     assert item["field_flags"]["bid_ask"]["trusted"] is False
 

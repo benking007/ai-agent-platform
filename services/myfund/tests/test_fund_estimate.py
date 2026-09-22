@@ -173,6 +173,14 @@ class ClassifyTests(unittest.TestCase):
 
 
 class FormulaTests(unittest.TestCase):
+    def test_as_frac_treats_official_positions_as_percent(self):
+        from app.fund_estimate import _as_frac
+
+        self.assertAlmostEqual(_as_frac(80), 0.8)
+        self.assertAlmostEqual(_as_frac(1.2), 0.012)
+        self.assertAlmostEqual(_as_frac(67.37), 0.6737)
+        self.assertEqual(_as_frac(None), 0.0)
+
     def test_passive_uses_index_weight(self):
         quotes = {"sh000300": _q("sh000300", 1.0)}
         out = apply_strategy(

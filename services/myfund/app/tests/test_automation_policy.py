@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -468,6 +469,41 @@ class BreakerTests(unittest.TestCase):
         record_tick_result({"status": "failed", "error": "数据源不可用"})
         record_tick_result({"status": "silent"})
         self.assertFalse(sched.breaker_is_open())
+
+    def test_completed_and_storage_success_reset(self):
+        record_tick_result({"status": "failed", "error": "数据源不可用"})
+        record_tick_result({"status": "completed"})
+        self.assertFalse(sched.breaker_is_open())
+        record_tick_result({"status": "failed", "error": "行情接口超时"})
+        record_tick_result({"status": "failed", "error": "数据源不可用"})
+        self.assertTrue(sched.breaker_is_open())
+        record_tick_result({"status": "partial", "storage_status": "success"})
+        self.assertFalse(sched.breaker_is_open())
+
+    def test_users_are_isolated(self):
+        record_tick_result({"status": "failed", "error": "数据源不可用"}, user_id=1)
+        record_tick_result({"status": "failed", "error": "行情接口超时"}, user_id=1)
+        self.assertTrue(sched.breaker_is_open(1))
+        self.assertFalse(sched.breaker_is_open(2))
+        record_tick_result({"status": "completed"}, user_id=2)
+        self.assertTrue(sched.breaker_is_open(1))
+        record_tick_result({"status": "completed"}, user_id=1)
+        self.assertFalse(sched.breaker_is_open(1))
+
+    def test_cooldown_expiry_clears_failures(self):
+        clock = {"t": 100.0}
+
+        def mono():
+            return clock["t"]
+
+        with patch("app.scheduler.time.monotonic", side_effect=mono):
+            record_tick_result({"status": "failed", "error": "数据源不可用"})
+            record_tick_result({"status": "failed", "error": "行情接口超时"})
+            self.assertTrue(sched.breaker_is_open())
+            clock["t"] = 161.0
+            self.assertFalse(sched.breaker_is_open())
+            record_tick_result({"status": "failed", "error": "数据源不可用"})
+            self.assertFalse(sched.breaker_is_open())
 
 
 if __name__ == "__main__":

@@ -29,7 +29,14 @@ from app.workflow_sentinels import (
     evaluate_sentinels,
     script_library,
 )
-from app.workflow_signals import claim_poll, claim_signal, list_signals, poll_watches
+from app.workflow_signals import (
+    claim_poll,
+    claim_signal,
+    list_signals,
+    poll_watches,
+    release_signal_claim,
+    restore_poll_claim,
+)
 
 
 def graph(watch=True, gate=True):
@@ -531,7 +538,9 @@ class SignalIntegrationTests(unittest.TestCase):
                 patch("app.automation_runner._notify_run_result"),
             ):
                 result = run_automation_task(task["id"], "manual")
-            self.assertEqual(result["status"], "completed", result)
+            self.assertEqual(result["status"], "completed" if ok else "partial", result)
+            if not ok:
+                self.assertIn("材料缺失", result.get("warning") or "")
             # 脚本材料追加在最后一类材料（数据接口）正文之后送达 writer。
             materials = writer.call_args.kwargs["materials"]
             material = materials[-1][1]
@@ -554,6 +563,30 @@ class SignalIntegrationTests(unittest.TestCase):
         self.assertEqual(response.json()["total"], 2)
         self.assertEqual(response.json()["signals"][0]["reason"], "hit")
         self.assertEqual(response.json()["states"][0]["fire_count"], 2)
+
+    def test_restore_poll_claim_allows_immediate_retry(self):
+        task = self.create()
+        node = graph()["nodes"][0]
+        self.assertTrue(claim_poll(task["id"], node, 1000))
+        self.assertFalse(claim_poll(task["id"], node, 1030))
+        restore_poll_claim(task["id"], node, 1000)
+        self.assertTrue(claim_poll(task["id"], node, 1030))
+
+    def test_release_signal_claim_restores_previous_fire(self):
+        task = self.create()
+        node = graph()["nodes"][0]
+        node["data"]["cooldownSec"] = 1800
+        first = claim_signal(task["id"], node, "hit", 1000)
+        second = claim_signal(task["id"], node, "hit again", 2800)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        release_signal_claim(task["id"], node, second)
+        listed = list_signals(task["id"], 50, 0)
+        self.assertEqual(listed["total"], 1)
+        self.assertEqual(listed["states"][0]["fire_count"], 1)
+        self.assertEqual(listed["states"][0]["last_fired_at"], 1000)
+        self.assertIsNone(claim_signal(task["id"], node, "too soon", 1100))
+        self.assertIsNotNone(claim_signal(task["id"], node, "retry", 2800))
 
     def test_daily_limit_blocks_without_history_or_state_update(self):
         task = self.create()
