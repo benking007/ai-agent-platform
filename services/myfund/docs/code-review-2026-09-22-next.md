@@ -85,34 +85,24 @@
 
 ### P1-3 辅助 LLM 仍白嫖或双扣；「待补扣」只是一句 warning
 
-主扣点已经 fail-closed。旁边三条还没有：
+账本层已经闭合：`consume_points` 在 `points > available` 时抛 `InsufficientPointsError` 且不插流水（`points.py` 第 207–248 行）。剩余风险全在调用方。
 
-1. `charge_llm_result` 吞掉所有异常（含 `InsufficientPointsError`），注释写明「不影响主流程」：
+1. `charge_llm_result` 吞掉所有异常（含 `InsufficientPointsError`），注释写明「不影响主流程」（`automation_runner.py` 第 1158–1184 行）。`test_charge_exception_is_swallowed` 钉的就是这个行为。走这条路的有：遗留 IM 摘要 `_summarize_for_push`（`ref_id=sum:{run_id}`）、生成 prompt、build、chat job、prompt-draft。余额不够时客户仍拿到摘要/草稿，账本不扣。
 
-```1158:1184:services/myfund/app/automation_runner.py
-def charge_llm_result(...):
-    """对成功产出 answer 的辅助 LLM 调用计费；异常只记日志，不影响主流程。"""
-    ...
-    except Exception:
-        logger.exception(...)
-        return None
-```
+2. 生成任务 prompt 的 `ref_id` 带 `time.time_ns()`（`automation_creator.py` 第 1417 行；`automation_runner.py` 第 2766 行）。prompt-draft 用 `prompt-draft-{uuid4}`（`automation_prompt_draft.py` 第 235 行）。每次调用都是新引用，连点 / 重试会双扣。
 
-2. 生成任务 prompt 的 `ref_id` 带 `time.time_ns()`。客户端重试或双击会双扣：
+3. 这些付费 LLM **没有**开跑前余额门，也不走 `charge_llm_result`：
+   - 工作流 notify 节点：`summarize_notification` 直接 `chat_completion`（`workflow_notifications.py` 第 98–110 行）
+   - `POST /api/automations/generate`（`automation.py` 第 2085–2099 行）本身不先看余额
+   - `POST /api/automations/{id}/fix-script` → `invoke_agent` 不带 `user_id`
+   - QQ 监听器：`CHANNEL_ID=12` / `OWNER_ID=15` 写死，回复用 user 15 的模型、不计费（`qq_listener.py` 第 30–31、287–294 行）
+   - 对话后记忆蒸馏（`memory.py` 第 257–265 行）
 
-```1417:1417:services/myfund/app/automation_creator.py
-    request_ref = f"gen:{request_key}:{time.time_ns()}"
-```
-
-```2766:2766:services/myfund/app/automation_runner.py
-                ref_id=f"gen:{request_key}:{time.time_ns()}",
-```
-
-3. 工作流 notify 摘要走未计费的 `chat_completion`（`workflow_notifications.summarize_notification` 第 103–110 行）。QQ 监听器写死 `CHANNEL_ID = 12` / `OWNER_ID = 15`（`qq_listener.py` 第 30–31 行），群聊和私聊都用这个账号额度，且不计费。
+   遗留 IM 的 `_summarize_for_push` **会**调用 `charge_llm_result`，不要和 notify 节点那条未计费摘要混为一谈。
 
 4. 主扣点失败只把 warning 写成「计费失败，待补扣」，**没有表、没有扫描、没有按 `ref_id` 重放**。客户充值后这笔 run 不会自动补上。
 
-**投产要求：** 生成 prompt 的 `ref_id` 用客户端 `request_id`（或 task_id），禁止 `time_ns`。辅助调用失败按「平台成本」显式入账或按同一 `ref_id` 可重放，不要静默成功。`partial`+待补扣要有可扫的标记（run warning 或独立队列），充值后同一 `run_id` 能补扣一次。QQ 要么配置化，要么启动时对不上就拒绝，不要写死 12/15。
+**投产要求：** 生成 / draft 的 `ref_id` 用客户端 `request_id`（或 task_id），禁止 `time_ns` / `uuid4`。`charge_llm_result` 遇到 `InsufficientPointsError` 要冒泡或留下可重放标记，不要当成功。notify 摘要、`/generate`、fix-script 要么走已有计费封装并先看余额，要么明确记为平台成本。`partial`+待补扣要有可扫的标记，充值后同一 `run_id` 能补扣一次。QQ 要么配置化，要么启动时对不上就拒绝，不要写死 12/15。
 
 ---
 
@@ -161,6 +151,6 @@ def charge_llm_result(...):
 |---|---|---|
 | 1 | 场内 ETF/LOF 的 `tech_snapshot` 走 ETF 日线与复权，与 agent kline 同一路由 | `510300` 请求 `/tushare/etf/daily` + ETF 复权；股票 `adj-factor` 缺行时 ETF 不得被拖死或用错因子 |
 | 2 | 持仓金价拒绝 `implied_from_pct` 昨收；没有结算价则今日盈亏为 `--` | 只有涨跌幅、没有昨收时，黄金 `todayPnl` 不是反推数 |
-| 3 | 生成 prompt 用稳定 `request_id` 防双扣；辅助 LLM 失败可按 `ref_id` 重放；`partial`+待补扣能在充值后补扣一次 | 同一 `request_id` 连点两次只扣一笔；主扣点失败的 run 充值后能补上，不会变成第二次 `completed` 白嫖 |
+| 3 | 生成 / draft 用稳定 `request_id` 防双扣；`charge_llm_result` 不再吞 `InsufficientPointsError`；notify 摘要与 `/generate` 先看余额或明确记平台成本；`partial`+待补扣能在充值后补扣一次 | 同一 `request_id` 连点两次只扣一笔；辅助调用余额不足不再假装已扣；主扣点失败的 run 充值后能补上 |
 
 做完这三件，再动夏普改名、估算免责上持仓页、画布金银混选、持仓「今日」声明——那些是同一轮可以顺手做的 P2，不是新的主路径。组合归因、适当性问卷、退役旧任务包，仍是下一阶段。
