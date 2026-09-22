@@ -116,6 +116,16 @@ def _log(payload: dict[str, str], status: str, **details) -> None:
     logger.log(level, json.dumps(record, ensure_ascii=True))
 
 
+def _replay_pending_after_credit(payload: dict[str, str]) -> None:
+    """入账提交后再补扣；失败不得影响回调成功应答。"""
+    from .pending_charges import replay_pending_charges
+
+    with get_conn() as conn:
+        user_id = resolve_user_ref(conn, payload.get("ex", ""))
+    if user_id is not None:
+        replay_pending_charges(int(user_id))
+
+
 def _valid_order_ref(payload: dict[str, str]) -> bool:
     ref = payload.get("ordernum", "")
     # Whitespace/control characters cannot safely identify a ledger reference.
@@ -370,6 +380,12 @@ async def payment_callback(request: Request):
                 return PlainTextResponse(SIGN_FAILED)
             status = "processing_error"
             return PlainTextResponse("处理失败，请重试", status_code=503)
+        if status == "credited" and verified:
+            try:
+                await run_in_threadpool(_replay_pending_after_credit, payload)
+            except Exception as exc:
+                details["replay_error_type"] = type(exc).__name__
+                logger.exception("pending charge replay after payment failed")
         return PlainTextResponse(SUCCESS if verified else SIGN_FAILED)
     finally:
         _log(payload, status, **details)

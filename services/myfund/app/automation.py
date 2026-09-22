@@ -2086,6 +2086,12 @@ async def prompt_draft(body: PromptDraftBody, user: dict = Depends(get_current_u
 def generate_prompt(body: GenerateBody, user: dict = Depends(get_current_user)):
     """生成双层 Markdown prompt，并并列返回机读 TaskDraft；不落库。"""
     from .automation_creator import generate_task_prompt_bundle
+    from .points import InsufficientPointsError, require_paid_run_balance
+
+    try:
+        require_paid_run_balance(int(user["id"]))
+    except InsufficientPointsError as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
 
     generated = generate_task_prompt_bundle(
         {

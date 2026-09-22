@@ -203,6 +203,23 @@ describe('positionsCalc §9', () => {
     assert.equal(missingPrev.todayPnl, null);
   });
 
+  it('gold implied last_close (null prev_close) leaves todayPnl null', () => {
+    const metrics = computeHoldingMetrics(
+      {
+        asset_type: 'gold',
+        gold_sub_type: 'physical',
+        quantity: '10',
+        cost_price: '800',
+        currency: 'CNY',
+        buy_date: ymdOffset(-1),
+      },
+      { price: '812.5', prev_close: null, change_pct: '1.56' },
+    );
+    assert.equal(metrics.quoted, true);
+    assert.equal(metrics.marketValue, 8125);
+    assert.equal(metrics.todayPnl, null);
+  });
+
   it('converts USD/HKD into total CNY and flags missing fx', () => {
     const rows = [
       computeHoldingMetrics(

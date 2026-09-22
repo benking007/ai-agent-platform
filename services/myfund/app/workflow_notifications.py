@@ -95,13 +95,24 @@ def prompt_notification_body(content: str) -> str:
     return sentence_summary(text[:SUMMARY_LIMIT]) or text[: SUMMARY_LIMIT - 1] + "…"
 
 
-def summarize_notification(content: str) -> str:
-    from .automation_runner import resolve_automation_backend
+def summarize_notification(
+    content: str,
+    *,
+    user_id: int | None = None,
+    run_id: int | None = None,
+) -> str:
+    from .automation_runner import charge_llm_result, resolve_automation_backend
+    from .points import InsufficientPointsError, get_balance
+
+    if user_id is not None and get_balance(int(user_id)) <= 0:
+        return sentence_summary(content) or FALLBACK_SUMMARY
+
+    backend = resolve_automation_backend()
 
     async def generate() -> dict:
         return await asyncio.wait_for(
             chat_completion(
-                resolve_automation_backend(),
+                backend,
                 [
                     {"role": "system", "content": _SYSTEM},
                     {"role": "user", "content": str(content or "")},
@@ -116,6 +127,31 @@ def summarize_notification(content: str) -> str:
         response = asyncio.run(generate())
         summary = sentence_summary(str(response.get("content") or ""))
         if summary:
+            if user_id is not None and run_id is not None:
+                try:
+                    charge_llm_result(
+                        int(user_id),
+                        {
+                            "ok": True,
+                            "answer": summary,
+                            "usage": response.get("usage"),
+                            "model": backend,
+                        },
+                        _SYSTEM + "\n\n" + str(content or ""),
+                        f"wf-sum:{int(run_id)}",
+                    )
+                except InsufficientPointsError:
+                    logger.warning(
+                        "workflow summary pending charge user_id=%s run_id=%s",
+                        user_id,
+                        run_id,
+                    )
+                except Exception:
+                    logger.exception(
+                        "workflow summary charge failed user_id=%s run_id=%s",
+                        user_id,
+                        run_id,
+                    )
             return summary
         logger.warning(
             "workflow summary has no usable complete sentences; using fallback"

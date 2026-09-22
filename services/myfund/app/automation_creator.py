@@ -8,16 +8,16 @@ human-readable instruction layers that executor and synthesis agents actually ne
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
-import time
 from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
-from .analysis_guidance import render_analysis_guidance, resolve_analysis_guidance
 from .agent_prompts import CREATOR_SYSTEM_PROMPT
+from .analysis_guidance import render_analysis_guidance, resolve_analysis_guidance
 from .orchestration_core import detect_asset_types
 from .validation_contracts import ARTIFACT_TYPES
 
@@ -237,9 +237,7 @@ def invoke_creator_with_retry(need: str, *, user_id: int | None = None) -> dict:
     retry_answer = retried.get("answer")
     retry_error = inspect_answer(retry_answer)
     if isinstance(retry_answer, str) and retry_answer.strip():
-        return annotated(
-            retried, retry_attempted=True, final_error=retry_error
-        )
+        return annotated(retried, retry_attempted=True, final_error=retry_error)
     return annotated(result, retry_attempted=True, final_error=error)
 
 
@@ -760,7 +758,9 @@ def _fallback_dimension_contract(
     """Resolve fallback questions without carrying topic-specific prompt policy."""
 
     guidance = resolve_analysis_guidance(objective, symbols, task=req)
-    source = "template" if guidance["status"] == "strategy_revision" else "system_default"
+    source = (
+        "template" if guidance["status"] == "strategy_revision" else "system_default"
+    )
     questions = [
         {"question": _question(item), "source": source, "confidence": 1.0}
         for item in guidance.get("required_dimensions") or []
@@ -768,7 +768,11 @@ def _fallback_dimension_contract(
     if questions:
         return questions, guidance
 
-    original = objective if _is_question_like(objective) else f"如何核验用户原目标：{objective}？"
+    original = (
+        objective
+        if _is_question_like(objective)
+        else f"如何核验用户原目标：{objective}？"
+    )
     objective_node = req.get("objective")
     objective_source = (
         str(objective_node.get("source") or "inferred")
@@ -1354,10 +1358,12 @@ def task_draft_metadata(draft: Mapping[str, Any]) -> dict[str, Any]:
     output = _custom_output_preferences(payload)
     plain_output: dict[str, Any] = {"artifact_type": output["artifact_type"]}
     if output["customized"]:
-        plain_output.update({
-            "customized": True,
-            "format": output["format"],
-        })
+        plain_output.update(
+            {
+                "customized": True,
+                "format": output["format"],
+            }
+        )
         if output["skeleton"]:
             plain_output["skeleton"] = output["skeleton"]
         if output["template"]:
@@ -1365,16 +1371,11 @@ def task_draft_metadata(draft: Mapping[str, Any]) -> dict[str, Any]:
         if output["style"]:
             plain_output["style"] = output["style"]
     universe = (
-        payload.get("universe")
-        if isinstance(payload.get("universe"), Mapping)
-        else {}
+        payload.get("universe") if isinstance(payload.get("universe"), Mapping) else {}
     )
     symbols_node = universe.get("symbols")
     inferred_symbols: dict[str, Any] | None = None
-    if (
-        isinstance(symbols_node, Mapping)
-        and symbols_node.get("source") == "inferred"
-    ):
+    if isinstance(symbols_node, Mapping) and symbols_node.get("source") == "inferred":
         symbols = _text_values(symbols_node.get("value"), limit=200)
         if symbols:
             inferred_symbols = {
@@ -1398,6 +1399,33 @@ def fallback_task_prompt(req: Mapping[str, Any] | None = None) -> str:
     return compile_task_prompt(fallback_task_draft(req), req)
 
 
+def generate_charge_ref(
+    user_id: int | None,
+    *,
+    request_id: str | None = None,
+    name: str = "",
+    description: str = "",
+    task_type: str | None = None,
+    symbols: list[str] | None = None,
+) -> str:
+    """Stable generate billing key: same request retries share one consume row."""
+    key = str(request_id or "").strip()
+    if key:
+        return f"gen:{key}"
+    raw = json.dumps(
+        {
+            "u": user_id,
+            "n": name,
+            "d": description,
+            "t": task_type,
+            "s": list(symbols or []),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return f"gen:{hashlib.sha256(raw.encode()).hexdigest()[:16]}"
+
+
 def generate_task_prompt_bundle(
     req: Mapping[str, Any], user_id: int | None = None
 ) -> dict[str, Any]:
@@ -1405,16 +1433,20 @@ def generate_task_prompt_bundle(
     payload = req or {}
     draft: dict[str, Any]
     result: dict[str, Any] | None = None
-    request_key = (
-        str(
+    request_ref = generate_charge_ref(
+        user_id,
+        request_id=str(
             payload.get("request_id")
             or payload.get("task_id")
             or payload.get("id")
-            or "request"
+            or ""
         ).strip()
-        or "request"
+        or None,
+        name=str(payload.get("name") or ""),
+        description=str(payload.get("description") or ""),
+        task_type=payload.get("task_type"),
+        symbols=list(payload.get("symbols") or []),
     )
-    request_ref = f"gen:{request_key}:{time.time_ns()}"
     recorded = False
 
     def finish(
@@ -1469,10 +1501,19 @@ def generate_task_prompt_bundle(
                 need,
                 ref_id=request_ref,
             )
-        except Exception:
-            logger.exception(
-                "charge creator generate points failed user_id=%s", user_id
-            )
+        except Exception as exc:
+            from .points import InsufficientPointsError
+
+            if isinstance(exc, InsufficientPointsError):
+                logger.warning(
+                    "creator generate pending charge user_id=%s ref=%s",
+                    user_id,
+                    request_ref,
+                )
+            else:
+                logger.exception(
+                    "charge creator generate points failed user_id=%s", user_id
+                )
         strict, contract_error = _strict_json_object(answer)
         if contract_error:
             draft = fallback_task_draft(payload)

@@ -53,6 +53,7 @@ MYSQL_TABLES = [
     "watchlist_item",
     "watchlist_group",
     "user_point_transaction",
+    "pending_point_charge",
     "payment_order",
     "user_point_account",
     "user_memory",
@@ -310,6 +311,17 @@ CREATE TABLE IF NOT EXISTS user_point_transaction (
     KEY idx_user_point_transaction_ref (user_id, type, ref_id),
     UNIQUE KEY idx_user_point_tx_unique (user_id, type, ref_id),
     CONSTRAINT fk_upt_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS pending_point_charge (
+    ref_id     VARCHAR(191) NOT NULL,
+    user_id    BIGINT NOT NULL,
+    kind       VARCHAR(32) NOT NULL,
+    run_id     BIGINT NULL,
+    payload    LONGTEXT NOT NULL,
+    created_at {TS},
+    PRIMARY KEY (ref_id),
+    KEY idx_pending_point_charge_user (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS payment_order (

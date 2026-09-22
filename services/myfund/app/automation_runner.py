@@ -42,7 +42,13 @@ from .agent_runtime import (
 from .artifacts import write_artifact  # noqa: F401 - compatibility patch point
 from .automation_public_text import strip_leading_process_preamble
 from .db import get_conn, table_columns
-from .points import consume_points, estimate_usage_tokens_with_cache, normalize_usage
+from .points import (
+    InsufficientPointsError,
+    consume_points,
+    estimate_usage_tokens_with_cache,
+    get_balance,
+    normalize_usage,
+)
 from .report_quality import strip_process_preamble_before_heading
 from .time_semantics import display_timezone, format_utc_storage, utc_now
 from .validation_contracts import ARTIFACT_TYPES, validation_contract_defaults
@@ -1116,7 +1122,7 @@ def invoke_agent(
         return response
 
 
-def charge_automation_run(
+def _charge_automation_run(
     user_id: int,
     run_id: int,
     model_key: str,
@@ -1155,10 +1161,64 @@ def charge_automation_run(
     )
 
 
+def charge_automation_run(
+    user_id: int,
+    run_id: int,
+    model_key: str,
+    usage,
+    prompt: str,
+    answer: str,
+    *,
+    usage_by_model: dict | None = None,
+) -> int | None:
+    """Charge one successful run, splitting orchestrated usage by model."""
+    from .pending_charges import (
+        KIND_AUTOMATION_RUN,
+        automation_run_pending_ref,
+        clear_pending_charge,
+        record_pending_charge,
+    )
+
+    try:
+        balance = _charge_automation_run(
+            user_id,
+            run_id,
+            model_key,
+            usage,
+            prompt,
+            answer,
+            usage_by_model=usage_by_model,
+        )
+    except Exception:
+        record_pending_charge(
+            ref_id=automation_run_pending_ref(run_id),
+            user_id=int(user_id),
+            kind=KIND_AUTOMATION_RUN,
+            run_id=int(run_id),
+            payload={
+                "user_id": int(user_id),
+                "run_id": int(run_id),
+                "model_key": model_key,
+                "usage": usage,
+                "prompt": prompt,
+                "answer": answer,
+                "usage_by_model": usage_by_model,
+            },
+        )
+        raise
+    clear_pending_charge(automation_run_pending_ref(run_id))
+    return balance
+
+
 def charge_llm_result(
     user_id: int | None, result: object, prompt: str, ref_id: str
 ) -> int | None:
-    """对成功产出 answer 的辅助 LLM 调用计费；异常只记日志，不影响主流程。"""
+    """对成功产出 answer 的辅助 LLM 调用计费。
+
+    InsufficientPointsError 上抛并写入待补扣；其它异常只记日志，不影响主流程。
+    """
+    from .pending_charges import KIND_AUX, clear_pending_charge, record_pending_charge
+
     try:
         if user_id is None or not isinstance(result, dict):
             return None
@@ -1169,7 +1229,7 @@ def charge_llm_result(
         input_tokens, output_tokens, cached_input_tokens = (
             estimate_usage_tokens_with_cache(result.get("usage"), prompt, answer_text)
         )
-        return consume_points(
+        balance = consume_points(
             int(user_id),
             str(result.get("model") or "flash"),
             input_tokens,
@@ -1177,6 +1237,21 @@ def charge_llm_result(
             ref_id=ref_id,
             cached_input_tokens=cached_input_tokens,
         )
+        clear_pending_charge(str(ref_id))
+        return balance
+    except InsufficientPointsError:
+        record_pending_charge(
+            ref_id=str(ref_id),
+            user_id=int(user_id),
+            kind=KIND_AUX,
+            payload={
+                "user_id": int(user_id),
+                "result": result,
+                "prompt": prompt,
+                "ref_id": str(ref_id),
+            },
+        )
+        raise
     except Exception:
         logger.exception(
             "consume auxiliary points failed user_id=%s ref_id=%s", user_id, ref_id
@@ -2202,13 +2277,16 @@ def _summarize_for_push(
     if not text:
         return ""
     try:
-        summary_prompt = f"请根据以下分析报告生成推送摘要：\n\n{text[:6000]}"
-        res = invoke_agent(
-            summary_prompt,
-            role="summarize",
-            mode="automation_notification",
-            user_id=user_id,
-        )
+        if user_id is not None and get_balance(int(user_id)) <= 0:
+            res = {}
+        else:
+            summary_prompt = f"请根据以下分析报告生成推送摘要：\n\n{text[:6000]}"
+            res = invoke_agent(
+                summary_prompt,
+                role="summarize",
+                mode="automation_notification",
+                user_id=user_id,
+            )
         if res.get("ok") and res.get("answer"):
             if user_id is not None and run_id is not None:
                 try:
@@ -2217,6 +2295,12 @@ def _summarize_for_push(
                         res,
                         summary_prompt,
                         ref_id=f"sum:{run_id}",
+                    )
+                except InsufficientPointsError:
+                    logger.warning(
+                        "summarize pending charge user_id=%s run_id=%s",
+                        user_id,
+                        run_id,
                     )
                 except Exception:
                     logger.exception(
@@ -2758,13 +2842,23 @@ def generate_task_prompt(
     answer = (result.get("answer") or "").strip() if result.get("ok") else ""
     if result.get("ok") and answer:
         try:
-            request_key = str(request_id or name or "request").strip() or "request"
+            from .automation_creator import generate_charge_ref
+
             charge_llm_result(
                 user_id,
                 result,
                 ask,
-                ref_id=f"gen:{request_key}:{time.time_ns()}",
+                ref_id=generate_charge_ref(
+                    user_id,
+                    request_id=request_id,
+                    name=name,
+                    description=description,
+                    task_type=kind,
+                    symbols=symbols,
+                ),
             )
+        except InsufficientPointsError:
+            logger.warning("legacy generate pending charge user_id=%s", user_id)
         except Exception:
             logger.exception("charge legacy generate points failed user_id=%s", user_id)
     if answer:

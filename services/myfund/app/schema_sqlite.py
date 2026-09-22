@@ -213,6 +213,17 @@ CREATE INDEX IF NOT EXISTS idx_user_point_transaction_user
 CREATE INDEX IF NOT EXISTS idx_user_point_transaction_ref
     ON user_point_transaction(user_id, type, ref_id);
 
+CREATE TABLE IF NOT EXISTS pending_point_charge (
+    ref_id     TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    run_id     INTEGER,
+    payload    TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_pending_point_charge_user
+    ON pending_point_charge(user_id);
+
 CREATE TABLE IF NOT EXISTS payment_order (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     ordernum    VARCHAR(191) NOT NULL COLLATE NOCASE UNIQUE,

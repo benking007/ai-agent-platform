@@ -13,7 +13,7 @@ from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1] / "templates/task_scripts"
 with patch.object(sys, "path", [str(ROOT), *sys.path]):
-    from _common import apply_cli_params, normalize_security
+    from _common import apply_cli_params, is_listed_fund, normalize_security
 
 SCRIPTS = (
     "tech_snapshot",
@@ -253,23 +253,36 @@ class SecurityNormalizationTests(unittest.TestCase):
             plan = module._data_plan({"market": "A"})
         self.assertEqual(plan["quotes"]["markets"], {"0700": "HK"})
 
+    def test_listed_fund_prefixes_match_identity_bare_etf(self):
+        self.assertTrue(is_listed_fund("510300"))
+        self.assertTrue(is_listed_fund("510300.SH"))
+        self.assertTrue(is_listed_fund("159915.SZ"))
+        self.assertFalse(is_listed_fund("600519.SH"))
+        self.assertFalse(is_listed_fund("000001.SZ"))
+        self.assertFalse(is_listed_fund("00700.HK"))
+
     def test_tech_snapshot_infers_endpoint_and_canonical_code(self):
         module = load_script("tech_snapshot", SimpleNamespace())
         for value, segment, code in (
             ("sh600519", "stock", "600519.SH"),
+            ("510300", "etf", "510300.SH"),
+            ("159915", "etf", "159915.SZ"),
             ("0700", "hk", "00700.HK"),
             ("aapl.us", "us", "AAPL"),
         ):
+            path = (
+                "/api/v1/tushare/etf/daily"
+                if segment == "etf"
+                else f"/api/v1/tushare/{segment}/quote/daily"
+            )
             with (
                 self.subTest(value=value),
                 patch.object(module, "fetch_json", return_value={"items": []}) as fetch,
             ):
-                module.snapshot(value)
+                with self.assertRaises(ValueError):
+                    module.snapshot(value)
                 self.assertIn(
-                    call(
-                        f"/api/v1/tushare/{segment}/quote/daily",
-                        {"ts_code": code, "limit": 120},
-                    ),
+                    call(path, {"ts_code": code, "limit": 120}),
                     fetch.call_args_list,
                 )
 

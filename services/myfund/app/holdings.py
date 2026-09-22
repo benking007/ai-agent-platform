@@ -204,13 +204,17 @@ def _pick_gold_row(payload: dict, *keys: str) -> dict | None:
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            ident = str(
-                row.get("ts_code")
-                or row.get("product_key")
-                or row.get("symbol")
-                or row.get("code")
-                or ""
-            ).strip().lower()
+            ident = (
+                str(
+                    row.get("ts_code")
+                    or row.get("product_key")
+                    or row.get("symbol")
+                    or row.get("code")
+                    or ""
+                )
+                .strip()
+                .lower()
+            )
             if ident in wanted:
                 return row
     blob = payload.get("data")
@@ -234,7 +238,11 @@ def _gold_quote_time(row: dict, payload: dict) -> str | None:
         return time_part
     if date:
         return date
-    stamp = payload.get("timestamp") or payload.get("fetched_at") or payload.get("quote_time")
+    stamp = (
+        payload.get("timestamp")
+        or payload.get("fetched_at")
+        or payload.get("quote_time")
+    )
     return str(stamp).strip() if stamp else None
 
 
@@ -250,30 +258,39 @@ def _sge_source(payload: dict, row: dict) -> str:
     return "sge"
 
 
+_TRUSTED_LAST_CLOSE = frozenset({"source_value", "jin.js_overlay"})
+
+
+def _gold_prev_close(row: dict) -> Any:
+    """结算价优先；last_close 仅在 field_flags 可信时采用，拒绝 implied_from_pct。"""
+    if row.get("settlement") is not None:
+        return row["settlement"]
+    last_close = row.get("last_close")
+    if last_close is not None:
+        flags = row.get("field_flags")
+        last_flag = flags.get("last_close") if isinstance(flags, dict) else None
+        if not isinstance(last_flag, dict):
+            return last_close
+        status = str(last_flag.get("status") or "")
+        if last_flag.get("trusted") is True and status in _TRUSTED_LAST_CLOSE:
+            return last_close
+    return row.get("prev_close")
+
+
 def _gold_quote_item(
     row: dict,
     payload: dict,
     *,
     source: str,
 ) -> dict | None:
-    price = _number_string(
-        row.get("current_price", row.get("price", row.get("last")))
-    )
+    price = _number_string(row.get("current_price", row.get("price", row.get("last"))))
     if price is None:
         return None
     quote_time = _gold_quote_time(row, payload)
     return {
         "price": price,
-        "prev_close": _number_string(
-            row["settlement"]
-            if row.get("settlement") is not None
-            else row["last_close"]
-            if row.get("last_close") is not None
-            else row.get("prev_close")
-        ),
-        "change_pct": _number_string(
-            row.get("change_percent", row.get("change_pct"))
-        ),
+        "prev_close": _number_string(_gold_prev_close(row)),
+        "change_pct": _number_string(row.get("change_percent", row.get("change_pct"))),
         "quote_time": quote_time,
         "source": source,
     }

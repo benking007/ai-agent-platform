@@ -64,6 +64,18 @@ class WorkflowSummaryTests(unittest.TestCase):
                 "分析已经完成。后续需观察。",
             )
 
+    def test_zero_balance_skips_llm(self):
+        with (
+            patch("app.points.get_balance", return_value=0),
+            patch(
+                "app.workflow_notifications.chat_completion",
+                new_callable=AsyncMock,
+            ) as llm,
+        ):
+            result = summarize_notification("市场上涨。风险仍在。", user_id=7, run_id=9)
+        self.assertEqual(result, "市场上涨。风险仍在。")
+        llm.assert_not_called()
+
     def test_no_sentence_uses_existing_fallback(self):
         with (
             patch(
@@ -150,7 +162,7 @@ class PromptNotificationTests(unittest.TestCase):
                 content="直连哨兵材料。",
                 run_id=9,
             )
-        summary.assert_called_once_with("直连哨兵材料。")
+        summary.assert_called_once_with("直连哨兵材料。", user_id=7, run_id=9)
         self.assertEqual(outcomes[0].status, "ok")
         payload = send.call_args.args[2]
         self.assertEqual(payload["title"], "价格提醒")
@@ -168,9 +180,7 @@ class NotificationFooterTests(unittest.TestCase):
         self.assertIn("数据时间：2026-09-22", body)
         self.assertIn("缺失：日线缺失", body)
         self.assertEqual(
-            append_notification_footer(
-                body, as_of="2026-09-22", gaps=["日线缺失"]
-            ),
+            append_notification_footer(body, as_of="2026-09-22", gaps=["日线缺失"]),
             body,
         )
 

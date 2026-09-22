@@ -1057,6 +1057,50 @@ class HoldingsTests(unittest.TestCase):
         self.assertIn("ICBC", codes)
         self.assertTrue(all(isinstance(name, str) and name for name in names))
 
+    def test_gold_implied_last_close_is_rejected(self):
+        implied = {
+            "current_price": 812.5,
+            "last_close": 800,
+            "change_percent": 1.56,
+            "field_flags": {
+                "last_close": {"trusted": False, "status": "implied_from_pct"}
+            },
+        }
+        item = holdings_module._gold_quote_item(implied, {}, source="sge")
+        self.assertEqual(item["price"], "812.5")
+        self.assertIsNone(item["prev_close"])
+
+        trusted = holdings_module._gold_quote_item(
+            {
+                **implied,
+                "field_flags": {
+                    "last_close": {"trusted": True, "status": "source_value"}
+                },
+            },
+            {},
+            source="sge",
+        )
+        self.assertEqual(trusted["prev_close"], "800")
+
+        overlay = holdings_module._gold_quote_item(
+            {
+                **implied,
+                "field_flags": {
+                    "last_close": {"trusted": True, "status": "jin.js_overlay"}
+                },
+            },
+            {},
+            source="fallback",
+        )
+        self.assertEqual(overlay["prev_close"], "800")
+
+        settlement = holdings_module._gold_quote_item(
+            {**implied, "settlement": 801.2},
+            {},
+            source="sge",
+        )
+        self.assertEqual(settlement["prev_close"], "801.2")
+
     def test_quotes_physical_gold_uses_sge(self):
         self.assertEqual(
             self._create(
