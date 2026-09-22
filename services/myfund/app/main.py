@@ -40,6 +40,7 @@ from .chat_job_recovery import (
 )
 from .db import get_conn, init_db
 from .db_engine import warm_pool
+from .ext_router import router as ext_router
 from .factors_files import router as factors_files_router
 from .fund_nav import router as fund_nav_router
 from .fund_strategy_admin import router as fund_strategy_admin_router
@@ -460,6 +461,7 @@ def health():
 
 app.include_router(auth_router, prefix="/api")
 app.include_router(payment_router)
+app.include_router(ext_router)
 app.include_router(user_router, prefix="/api")
 app.include_router(watchlist_router, prefix="/api")
 app.include_router(watchlist_search_router, prefix="/api")

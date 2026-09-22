@@ -1,0 +1,332 @@
+"""Real HTTP/payment/DB integration with generated config and offline SDK/analysis."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+import uuid
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+from Crypto.PublicKey import RSA
+from fastapi.testclient import TestClient
+
+from app.ext_pay import (
+    SANDBOX_GATEWAY,
+    MySQLOrderRepository,
+    base64url_decode,
+    base64url_encode,
+)
+
+RESOURCE_ID = "/ext/v1/analyze"
+QUESTION = "帮我分析一下茅台"
+ANALYSIS = {
+    "answer": "贵州茅台短线偏强，注意波动风险。",
+    "symbol": "600519.SH",
+    "name": "贵州茅台",
+    "generated_at": "2026-09-22T10:00:00+08:00",
+    "disclaimer": "仅供信息参考，不构成投资建议。",
+}
+
+
+class ExtRouterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if (
+            os.environ.get("DB_ENGINE") != "mysql"
+            or os.environ.get("MYFUND_DB_NAME") != "myfund_test_local"
+            or os.environ.get("MYFUND_DB_HOST") not in ("localhost", "127.0.0.1", "::1")
+        ):
+            raise RuntimeError("Use run_tests.sh against local myfund_test_local only")
+        from app import config
+        from app.db import get_conn
+
+        if (
+            config.MYFUND_DB_NAME != "myfund_test_local"
+            or config.MYFUND_DB_HOST not in ("localhost", "127.0.0.1", "::1")
+        ):
+            raise RuntimeError("Resolved DB configuration is not local test DB")
+        cls.get_conn = staticmethod(get_conn)
+        with get_conn() as conn:
+            if conn.execute("SELECT DATABASE()").fetchone()[0] != "myfund_test_local":
+                raise RuntimeError("Unexpected connected DB")
+            migration = (
+                Path(__file__).resolve().parents[1]
+                / "migrations/20260923_ext_pay_order.sql"
+            )
+            conn.executescript_native(migration.read_text())
+        cls.key = RSA.generate(2048)
+
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        sandbox_file = Path(directory) / "generated-sandbox.json"
+        sandbox_file.write_text(
+            json.dumps(
+                {
+                    "appIds": [
+                        {
+                            "appId": "router-test-app",
+                            "appPrivatePkcsKey": self.key.export_key().decode(),
+                            "alipayPublicKey": self.key.public_key()
+                            .export_key()
+                            .decode(),
+                        }
+                    ],
+                    "sandboxAccounts": {"partner": {"userId": "2088000000000000"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("MYFUND_EXT_PAY_")
+        }
+        env["MYFUND_EXT_PAY_SANDBOX_FILE"] = str(sandbox_file)
+        env["MYFUND_EXT_PAY_MODE"] = "per_call"
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.sdk = self.enterContext(patch("app.ext_pay.DefaultAlipayClient"))
+        self.sdk.return_value.execute.side_effect = self.gateway
+        self.analysis = self.enterContext(
+            patch("app.ext_router.run_analysis", side_effect=self.generate_analysis)
+        )
+        # Exercise registration in the real app, without starting lifespan jobs.
+        from app.main import app
+
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+        self.repo = MySQLOrderRepository()
+        self.orders = []
+        self.addCleanup(self.clean_orders)
+        self.trade_no = "ROUTER_" + uuid.uuid4().hex
+        self.verify_response = {}
+        self.confirm_code = "10000"
+        self.confirm_calls = 0
+
+    def clean_orders(self):
+        with self.get_conn() as conn:
+            for order_no in self.orders:
+                conn.execute(
+                    "DELETE FROM ext_pay_order WHERE out_trade_no = ?", (order_no,)
+                )
+
+    def assert_worker_thread(self):
+        # Fail if either blocking SDK work or the analyzer runs on the ASGI loop.
+        with self.assertRaises(RuntimeError):
+            asyncio.get_running_loop()
+
+    def generate_analysis(self, question, symbol):
+        self.assert_worker_thread()
+        return dict(ANALYSIS)
+
+    def gateway(self, request):
+        self.assert_worker_thread()
+        model = request.biz_model
+        if type(model).__name__ == "AlipayAipayAgentPaymentVerifyModel":
+            self.assertEqual(model.trade_no, self.trade_no)
+            self.assertEqual(model.payment_proof, "router-test-proof")
+            return json.dumps(self.verify_response)
+        self.assertEqual(
+            type(model).__name__, "AlipayAipayAgentFulfillmentConfirmModel"
+        )
+        self.assertEqual(model.trade_no, self.trade_no)
+        self.confirm_calls += 1
+        return json.dumps({"code": self.confirm_code})
+
+    def proof(self):
+        return base64url_encode(
+            json.dumps(
+                {
+                    "protocol": {
+                        "trade_no": self.trade_no,
+                        "payment_proof": "router-test-proof",
+                    }
+                }
+            )
+        )
+
+    def post(self, proof=None, body=None):
+        response = self.client.post(
+            RESOURCE_ID,
+            json={"question": QUESTION, "symbol": "600519"} if body is None else body,
+            headers={} if proof is None else {"Payment-Proof": proof},
+        )
+        if response.status_code == 402:
+            self.orders.append(response.json()["out_trade_no"])
+        return response
+
+    def bill(self, proof=None, expected_amount="0.10"):
+        response = self.post(proof)
+        self.assertEqual(response.status_code, 402)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertNotIn("Payment-Validation", response.headers)
+        bill = json.loads(base64url_decode(response.headers["Payment-Needed"]))
+        order_no = bill["protocol"]["out_trade_no"]
+        self.assertEqual(
+            response.json(), {"code": "Payment-Needed", "out_trade_no": order_no}
+        )
+        row = self.repo.find_by_out_trade_no(order_no)
+        self.assertIsNotNone(row)
+        self.assertEqual(Decimal(str(row["amount"])), Decimal(expected_amount))
+        self.assertEqual(row["currency"], "CNY")
+        self.assertEqual(row["resource_id"], RESOURCE_ID)
+        self.assertEqual(row["goods_name"], "myfund 股票分析")
+        self.assertEqual(row["order_status"], "PENDING_PAYMENT")
+        self.assertEqual(row["fulfill_status"], "UNFULFILLED")
+        self.assertIsNone(row["service_result"])
+        self.assertEqual(bill["protocol"]["amount"], expected_amount)
+        for field in ("currency", "resource_id"):
+            self.assertEqual(bill["protocol"][field], str(row[field]))
+        self.assertEqual(bill["method"]["goods_name"], "myfund 股票分析")
+        self.analysis.assert_not_called()
+        return order_no
+
+    def verified_bill(self):
+        order_no = self.bill()
+        self.verify_response = {
+            "code": "10000",
+            "active": True,
+            "amount": "0.10",
+            "currency": "CNY",
+            "out_trade_no": order_no,
+            "trade_no": self.trade_no,
+            "resource_id": RESOURCE_ID,
+        }
+        return order_no
+
+    def assert_success(self, response, order_no, replay=False):
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "resource_id": RESOURCE_ID,
+                "content": ANALYSIS,
+                "trade_no": self.trade_no,
+                "out_trade_no": order_no,
+                "already_fulfilled": replay,
+                "fulfillment_confirmed": True,
+            },
+        )
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertNotIn("Payment-Needed", response.headers)
+        self.assertEqual(
+            json.loads(base64url_decode(response.headers["Payment-Validation"])),
+            {
+                "validated": True,
+                "resource_id": RESOURCE_ID,
+                "trade_no": self.trade_no,
+                "out_trade_no": order_no,
+                "fulfillment_confirmed": True,
+            },
+        )
+
+    def test_default_direct_mode_without_payment_config(self):
+        clean = {
+            k: v for k, v in os.environ.items() if not k.startswith("MYFUND_EXT_PAY_")
+        }
+        with patch.dict(os.environ, clean, clear=True):
+            response = self.post()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(), {"resource_id": RESOURCE_ID, "content": ANALYSIS}
+        )
+        self.assertNotIn("Payment-Needed", response.headers)
+        self.analysis.assert_called_once_with(QUESTION, "600519")
+        self.sdk.return_value.execute.assert_not_called()
+
+    def test_direct_mode_overrides_configured_payment(self):
+        with patch.dict(os.environ, {"MYFUND_EXT_PAY_MODE": "direct"}):
+            response = self.post()
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("Payment-Needed", response.headers)
+        self.analysis.assert_called_once_with(QUESTION, "600519")
+
+    def test_missing_proof_creates_order_and_payment_needed(self):
+        self.bill()
+        self.sdk.return_value.execute.assert_not_called()
+        sdk_config = self.sdk.call_args.kwargs["alipay_client_config"]
+        self.assertEqual(sdk_config.server_url, SANDBOX_GATEWAY)
+        self.assertEqual(sdk_config.app_id, "router-test-app")
+
+    def test_configured_analyze_amount_in_payment_needed(self):
+        with patch.dict(os.environ, {"MYFUND_EXT_PAY_ANALYZE_AMOUNT": "0.01"}):
+            self.bill(expected_amount="0.01")
+        self.sdk.return_value.execute.assert_not_called()
+
+    def test_malformed_proof_returns_402(self):
+        self.bill("invalid-proof!")
+        self.sdk.return_value.execute.assert_not_called()
+
+    def test_sdk_rejected_proof_returns_402(self):
+        self.verified_bill()
+        self.verify_response["active"] = False
+        self.bill(self.proof())
+        self.assertEqual(self.confirm_calls, 0)
+
+    def test_paid_analysis_and_same_order_replay_generate_once(self):
+        order_no = self.verified_bill()
+        self.assert_success(self.post(self.proof()), order_no)
+        self.assert_success(self.post(self.proof()), order_no, replay=True)
+        # Fixed resource_id means changing inputs cannot purchase another result.
+        self.assert_success(
+            self.post(self.proof(), {"question": "分析平安银行", "symbol": "000001"}),
+            order_no,
+            replay=True,
+        )
+        self.analysis.assert_called_once_with(QUESTION, "600519")
+        self.assertEqual(self.confirm_calls, 1)
+        row = self.repo.find_by_out_trade_no(order_no)
+        self.assertEqual(row["order_status"], "PAID")
+        self.assertEqual(row["fulfill_status"], "FULFILLED")
+        self.assertEqual(json.loads(row["service_result"]), ANALYSIS)
+
+    def test_optional_symbol_omitted_or_null(self):
+        for body in ({"question": QUESTION}, {"question": QUESTION, "symbol": None}):
+            with self.subTest(body=body):
+                self.analysis.reset_mock()
+                self.trade_no = "ROUTER_" + uuid.uuid4().hex
+                order_no = self.verified_bill()
+                self.assert_success(self.post(self.proof(), body), order_no)
+                self.analysis.assert_called_once_with(QUESTION, None)
+
+    def test_confirmation_failure_retries_saved_analysis(self):
+        order_no = self.verified_bill()
+        self.confirm_code = "40004"
+        response = self.post(self.proof())
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("Payment-Validation", response.headers)
+        self.assertNotIn("content", response.json())
+        self.assertEqual(
+            self.repo.find_by_out_trade_no(order_no)["fulfill_status"],
+            "PENDING_CONFIRM",
+        )
+        self.confirm_code = "10000"
+        self.assert_success(self.post(self.proof()), order_no)
+        self.analysis.assert_called_once_with(QUESTION, "600519")
+
+    def test_analysis_exception_is_sanitized(self):
+        self.verified_bill()
+        self.analysis.side_effect = RuntimeError("test-sensitive-detail")
+        response = self.post(self.proof())
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"code": "PAYMENT_SERVICE_UNAVAILABLE"})
+        self.assertNotIn("Payment-Validation", response.headers)
+        self.assertNotIn("test-sensitive-detail", response.text)
+        self.assertEqual(self.confirm_calls, 0)
+
+    def test_invalid_request_body_is_rejected_before_billing(self):
+        with patch("app.ext_pay.MySQLOrderRepository.create_pending") as create:
+            for body in ({}, {"question": None}, {"question": "分析", "symbol": []}):
+                with self.subTest(body=body):
+                    self.assertEqual(self.post(body=body).status_code, 422)
+            create.assert_not_called()
+        self.analysis.assert_not_called()
+        self.sdk.return_value.execute.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
