@@ -63,7 +63,7 @@ class TechSnapshotTests(unittest.TestCase):
         ):
             raise AssertionError("Use run_tests.sh against myfund_test_local only")
 
-    def snapshot(self, daily=None, quote=None, basic=None, **params):
+    def snapshot(self, daily=None, quote=None, basic=None, factors=None, **params):
         daily = FIXED if daily is None else daily
         quote = QUOTE if quote is None else quote
         basic = (
@@ -71,10 +71,17 @@ class TechSnapshotTests(unittest.TestCase):
             if basic is None
             else basic
         )
+        if factors is None:
+            factors = [
+                {"trade_date": row["trade_date"], "adj_factor": row.get("adj_factor", 1.0)}
+                for row in daily
+            ]
 
         def get(path, _params):
             if path.endswith("/quote/daily"):
                 return {"items": list(reversed(daily))}
+            if path.endswith("/adj-factor"):
+                return {"items": list(factors)}
             if path.endswith("/daily-basic"):
                 return {"items": basic}
             return {"items": [quote]} if path.endswith("/quotes") else quote
@@ -114,6 +121,7 @@ class TechSnapshotTests(unittest.TestCase):
         self.assertEqual(data["vol_state"], "normal")
         self.assertEqual(data["boll_pos"], "inside")
         self.assertEqual(data["boll_break"], "none")
+        self.assertEqual(data["adj"], "qfq")
 
     def test_latest_candle_crosses_and_no_repeated_cross(self):
         def centered(closes):
@@ -185,7 +193,7 @@ class TechSnapshotTests(unittest.TestCase):
         self.assertEqual(data["as_of"], QUOTE["time"])
         for field in tech.BASIC_FIELDS:
             self.assertEqual(data[field], BASIC[field])
-        self.assertEqual(data["adj"], "none")
+        self.assertEqual(data["adj"], "qfq")
 
     def test_daily_fallback_and_stale_or_invalid_quotes(self):
         for quote in (
@@ -201,29 +209,13 @@ class TechSnapshotTests(unittest.TestCase):
                 self.assertEqual(data["prev_close"], FIXED[-1]["pre_close"])
                 self.assertEqual(data["as_of"], "2026-03-01")
 
-    def test_missing_daily_keeps_realtime_and_basic(self):
-        data = self.snapshot(daily=[])
-        self.assertEqual(data["last"], 112)
-        self.assertEqual(data["pe"], 21.2)
-        available = {
-            "last",
-            "prev_close",
-            "change_percent",
-            "price_source",
-            "name",
-            "as_of",
-            "adj",
-            *tech.BASIC_FIELDS,
-        }
-        for key in set(tech.FIELDS) - available:
-            self.assertIsNone(data[key], key)
+    def test_missing_daily_fails_closed(self):
+        with self.assertRaises(ValueError):
+            self.snapshot(daily=[])
 
-    def test_all_sources_missing_is_still_flat_valid_json(self):
-        data = self.snapshot(daily=[], quote={}, basic=[])
-        for key in set(tech.FIELDS) - {"price_source", "adj"}:
-            self.assertIsNone(data[key], key)
-        self.assertEqual(data["price_source"], "daily")
-        json.dumps(data, allow_nan=False)
+    def test_all_sources_missing_fails_closed(self):
+        with self.assertRaises(ValueError):
+            self.snapshot(daily=[], quote={}, basic=[])
 
     def test_warmup_is_per_indicator(self):
         for count in (1, 5, 9, 14, 20, 26, 34, 35, 59, 60):
@@ -284,17 +276,25 @@ class TechSnapshotTests(unittest.TestCase):
 
                 def get(path, params, calls=calls):
                     calls.append((path, params))
-                    return (
-                        {"items": FIXED}
-                        if path.endswith("/daily")
-                        else {
-                            "price": 112,
-                            "previous_close": 110,
-                            "change_pct": 1.8,
-                            "name": "Fixture",
-                            "time": QUOTE["time"],
+                    if path.endswith("/daily"):
+                        return {"items": FIXED}
+                    if path.endswith("/adj-factor"):
+                        return {
+                            "items": [
+                                {
+                                    "trade_date": row["trade_date"],
+                                    "adj_factor": 1.0,
+                                }
+                                for row in FIXED
+                            ]
                         }
-                    )
+                    return {
+                        "price": 112,
+                        "previous_close": 110,
+                        "change_pct": 1.8,
+                        "name": "Fixture",
+                        "time": QUOTE["time"],
+                    }
 
                 with patch.object(tech, "fetch_json", side_effect=get):
                     data = tech.snapshot(symbol, market)
@@ -306,9 +306,16 @@ class TechSnapshotTests(unittest.TestCase):
                     calls,
                 )
                 self.assertIn(
+                    (
+                        f"/api/v1/tushare/{market.lower()}/quote/adj-factor",
+                        {"ts_code": code, "limit": 120},
+                    ),
+                    calls,
+                )
+                self.assertIn(
                     ("/api/v1/web/quote", {"symbol": web, "market": market}), calls
                 )
-                self.assertEqual(len(calls), 2)
+                self.assertEqual(len(calls), 3)
                 self.assertEqual(data["last"], 112)
                 self.assertEqual(data["vol"], 6.9)
                 for key in tech.BASIC_FIELDS:
@@ -327,6 +334,22 @@ class TechSnapshotTests(unittest.TestCase):
             with self.subTest(params=params), self.assertRaises(ValueError):
                 tech.snapshot(**params)
 
+    def test_qfq_scales_history_and_incomplete_factor_fails(self):
+        sample = candles([100] * 59 + [50])
+        factors = [
+            {
+                "trade_date": row["trade_date"],
+                # 最新因子更大：历史收盘 100 → 前复权 50，均线不被除权缺口拉歪。
+                "adj_factor": 1.0 if index < 59 else 2.0,
+            }
+            for index, row in enumerate(sample)
+        ]
+        data = self.snapshot(sample, quote={"last": 50}, factors=factors)
+        self.assertEqual(data["adj"], "qfq")
+        self.assertAlmostEqual(data["ma5"], 50.0, places=6)
+        with self.assertRaises(ValueError):
+            self.snapshot(sample, factors=factors[:-1])
+
     def test_metadata_matches_frozen_flat_output(self):
         metadata = json.loads(SCRIPT.with_suffix(".json").read_text())
         data = self.snapshot()
@@ -334,7 +357,11 @@ class TechSnapshotTests(unittest.TestCase):
         self.assertEqual(metadata["titleEn"], "Technical snapshot")
         self.assertEqual(metadata["paramsSchema"]["required"], ["symbol"])
         self.assertEqual(len(metadata["outputs"]), 39)
-        self.assertEqual({field["path"] for field in metadata["outputs"]}, set(data))
+        output_paths = {field["path"] for field in metadata["outputs"]}
+        self.assertEqual(output_paths, set(tech.FIELDS))
+        self.assertTrue(output_paths.issubset(set(data)))
+        self.assertEqual(data["adj"], "qfq")
+        self.assertTrue(str(data.get("adj_basis") or "").isdigit())
         for field in metadata["outputs"]:
             self.assertEqual(
                 set(field),
@@ -357,6 +384,13 @@ class TechSnapshotTests(unittest.TestCase):
                 payload = (
                     {"items": list(reversed(FIXED))}
                     if parsed.path.endswith("/quote/daily")
+                    else {
+                        "items": [
+                            {"trade_date": row["trade_date"], "adj_factor": 1.0}
+                            for row in FIXED
+                        ]
+                    }
+                    if parsed.path.endswith("/adj-factor")
                     else {"items": [BASIC]}
                     if parsed.path.endswith("/daily-basic")
                     else {"items": [QUOTE]}

@@ -397,7 +397,7 @@
       ],
       "labelZh": "PE历史分位",
       "labelEn": "PE Percentile",
-      "unit_label": "分位",
+      "unit_label": "分位（0–100，30 表示 30%）",
       "valueType": "number"
     },
     {

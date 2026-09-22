@@ -143,9 +143,10 @@ def _pct(value: Any) -> float | None:
 
 
 def _as_frac(pct: float | None) -> float:
+    """持仓比例按 0–100 百分点入库，计算侧一律换成 0–1；缺省为 0。"""
     if pct is None:
         return 0.0
-    return pct / 100.0 if abs(pct) > 1.5 else pct
+    return float(pct) / 100.0
 
 
 def bare_code(code: str) -> str:
@@ -1918,10 +1919,7 @@ def _position(detail: dict | None, key: str, holdings: list[dict]) -> float | No
         n = _num(detail.get(key))
         if n is not None:
             return n
-    if key == "position_stock" and holdings:
-        total = sum(_pct(h.get("hold_ratio")) or 0.0 for h in holdings)
-        if total > 0:
-            return min(99.0, total * 1.15) if total < 80 else total
+    _ = holdings
     return None
 
 

@@ -99,6 +99,12 @@ class MetalsSnapshotTests(unittest.TestCase):
                 self.assertEqual(metals.condition(data, params)["hit"], False)
         self.assertIn("已省略", data["note"])
 
+    def test_missing_spot_quote_fails_closed(self):
+        payloads = fixtures()
+        payloads["quotes"]["items"] = []
+        with self.assertRaises(ValueError):
+            self.snapshot(payloads)
+
     def test_condition_matches_watch_numeric_range_state_and_bad_input(self):
         data = self.snapshot(fixtures())
         for field, op, value, value2 in [
@@ -155,14 +161,8 @@ class MetalsSnapshotTests(unittest.TestCase):
         graph = definition()["params"]["workflow"]
         graph["nodes"][0]["data"]["symbol"] = "518880"
         graph["nodes"][1]["data"] = {"field": "gsr", "op": "gte", "value": 40}
-        result = lower_graph(graph)
-        self.assertEqual(result["nodes"][0]["data"]["scriptKey"], "metals_snapshot")
-        self.assertEqual(
-            result["nodes"][0]["data"]["params"]["symbol"],
-            "XAUUSD",
-        )
-        self.assertEqual(result["nodes"][0]["data"]["params"]["field"], "gsr")
-        self.assertIs(lower_graph(result), result)
+        with self.assertRaises(ValueError):
+            lower_graph(graph)
         stock = definition()["params"]["workflow"]
         stock_result = lower_graph(stock)
         self.assertEqual(stock_result["nodes"][0]["data"]["scriptKey"], "tech_snapshot")

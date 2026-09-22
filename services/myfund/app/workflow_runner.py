@@ -86,6 +86,7 @@ def run_workflow_task(
     kernel: _kernel.WorkflowKernel | None = None
     activation = None
     status, stage = "failed", "load"
+    send_conclusion = True
     try:
         task = _load_task(task_id)
         if task is None:
@@ -194,7 +195,13 @@ def run_workflow_task(
         )
         output_path, output_name = str(artifact["path"]), str(artifact["name"])
         _update_manifest(root, lambda manifest: manifest.update(artifact_copy=artifact))
-        status = "partial" if warning else "completed"
+        material_gaps = kernel.blocking_data_failures() if kernel is not None else []
+        if material_gaps:
+            send_conclusion = False
+            warning = _join_warning(
+                warning, "材料缺失：" + "；".join(material_gaps)
+            )
+        status = "partial" if warning or material_gaps else "completed"
         try:
             charge_automation_run(
                 user_id=uid,
@@ -206,7 +213,7 @@ def run_workflow_task(
             )
         except Exception:
             logger.exception("workflow billing failed run_id=%s", run_id)
-        if notify_nodes and content:
+        if notify_nodes and content and send_conclusion:
             stage = "notify"
             notify_warning = kernel.notify(
                 task=task,
@@ -304,6 +311,7 @@ def run_workflow_task(
             and task
             and notify_enabled(task, None)
             and not notify_nodes
+            and send_conclusion
         ):
             try:
                 _notify_run_result(

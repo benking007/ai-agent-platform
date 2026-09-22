@@ -217,6 +217,22 @@ def is_screen_factor(spec: dict[str, Any] | None) -> bool:
     return condition.get("value") is not None
 
 
+def explicit_screen_window(node_window: Any) -> str:
+    """用户显式选择的单个窗口；斜杠目录列表不是选择。"""
+    if isinstance(node_window, str):
+        parts = [part.strip() for part in node_window.split("/") if part.strip()]
+        if len(parts) == 1:
+            return parts[0]
+        return ""
+    if (
+        isinstance(node_window, int)
+        and not isinstance(node_window, bool)
+        and node_window > 0
+    ):
+        return f"{node_window}d"
+    return ""
+
+
 def screen_window_supported(field_id: str, window: str) -> bool:
     return window not in SCREEN_UNSUPPORTED_WINDOWS.get(field_id, frozenset())
 
@@ -230,17 +246,29 @@ def first_supported_screen_window(field_id: str, windows: frozenset[str]) -> str
 
 def resolve_screen_window(field_id: str, node_window: Any) -> str | None:
     windows = PREDICATE_FIELD_REGISTRY[field_id].windows
-    selected = ""
-    if isinstance(node_window, str):
-        parts = [part.strip() for part in node_window.split("/") if part.strip()]
-        if len(parts) == 1:
-            selected = parts[0]
-        # 斜杠分隔的目录窗口列表不是用户选择；退回默认窗口。
-    elif isinstance(node_window, int) and not isinstance(node_window, bool):
-        selected = f"{node_window}d"
+    selected = explicit_screen_window(node_window)
     if selected in windows and screen_window_supported(field_id, selected):
         return selected
+    if (
+        selected
+        and selected in windows
+        and not screen_window_supported(field_id, selected)
+    ):
+        # 显式不支持的窗口禁止静默改成另一档（例如 drawdown 3y → 20d）。
+        return None
     return first_supported_screen_window(field_id, windows)
+
+
+def unsupported_window_error(field_id: str, window: str) -> str:
+    registration = PREDICATE_FIELD_REGISTRY.get(field_id)
+    windows = registration.windows if registration is not None else frozenset()
+    available = [
+        item
+        for item in SCREEN_WINDOW_ORDER
+        if item in windows and screen_window_supported(field_id, item)
+    ]
+    suffix = f"（可用窗口：{'/'.join(available)}）" if available else ""
+    return f"因子 {field_id} 不支持窗口 {window}{suffix}"
 
 
 def unsupported_screen_field_note(field_id: str) -> str:
@@ -258,18 +286,34 @@ def resolve_screen_unit(field_id: str) -> str:
     return next(iter(units))
 
 
+def normalize_percentile_input(value: Any) -> Any:
+    """分位比较统一成 0–1：>1 视为 0–100 输入（30 → 0.3）。"""
+    if isinstance(value, (list, tuple)):
+        return [normalize_percentile_input(item) for item in value]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    number = float(value)
+    if abs(number) > 1:
+        return number / 100.0
+    return number
+
+
 def screen_predicate_from_spec(spec: dict[str, Any]) -> dict[str, Any] | None:
     field_id = as_text(spec.get("factorKey"))
     condition = spec.get("condition") or {}
     window = resolve_screen_window(field_id, spec.get("window"))
     if window is None:
         return None
+    unit = resolve_screen_unit(field_id)
+    value = condition["value"]
+    if unit == "percentile" or field_id == "pe_percentile":
+        value = normalize_percentile_input(value)
     return {
         "field_id": field_id,
         "op": condition["op"],
         "window": window,
-        "unit": resolve_screen_unit(field_id),
-        "value": condition["value"],
+        "unit": unit,
+        "value": value,
         "missing": "drop",
     }
 
@@ -640,6 +684,23 @@ class DataFactorHandler(NodeHandler):
     material_prefix = MATERIAL_PREFIX
     material_system_extra = SYSTEM_EXTRA
     material_order = 10
+
+    def validate_node(self, node: Mapping[str, Any]) -> None:
+        spec = factor_spec(node)
+        field_id = as_text(spec.get("factorKey"))
+        if field_id not in PREDICATE_FIELD_REGISTRY:
+            return
+        selected = explicit_screen_window(spec.get("window"))
+        if not selected:
+            return
+        windows = PREDICATE_FIELD_REGISTRY[field_id].windows
+        if selected not in windows:
+            return
+        if screen_window_supported(field_id, selected):
+            return
+        fallback = first_supported_screen_window(field_id, windows)
+        if fallback and fallback != selected:
+            raise ValueError(unsupported_window_error(field_id, selected))
 
     def validate_linked(self, node: Mapping[str, Any], graph: Any) -> None:
         if not graph.reaches(node["id"], graph.ids_of_type("prompt")):

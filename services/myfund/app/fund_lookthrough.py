@@ -229,10 +229,7 @@ def _position_of(
         n = _num(ai.get(key))
         if n is not None:
             return n
-    if key == "position_stock" and holdings:
-        total = sum(_pct(h.get("hold_ratio") or h.get("stk_mkv_ratio")) or 0.0 for h in holdings)
-        if total > 0:
-            return min(99.0, total * 1.15) if total < 80 else total
+    _ = holdings
     return None
 
 

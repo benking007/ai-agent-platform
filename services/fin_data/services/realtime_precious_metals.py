@@ -115,9 +115,14 @@ def _parse_one(
 
     change: Optional[float] = None
     change_percent: Optional[float] = None
+    change_from_open: Optional[float] = None
+    change_percent_from_open: Optional[float] = None
+    if last_close is not None and last_close != 0:
+        change = current - last_close
+        change_percent = (change / last_close) * 100
     if open_price is not None and open_price != 0:
-        change = current - open_price
-        change_percent = (change / open_price) * 100
+        change_from_open = current - open_price
+        change_percent_from_open = (change_from_open / open_price) * 100
 
     return {
         "product_key": product_key,
@@ -137,6 +142,14 @@ def _parse_one(
         "change": round(change, 4) if change is not None else None,
         "change_percent": (
             round(change_percent, 2) if change_percent is not None else None
+        ),
+        "change_from_open": (
+            round(change_from_open, 4) if change_from_open is not None else None
+        ),
+        "change_percent_from_open": (
+            round(change_percent_from_open, 2)
+            if change_percent_from_open is not None
+            else None
         ),
         "field_flags": field_flags,
     }

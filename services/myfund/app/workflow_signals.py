@@ -33,13 +33,17 @@ def _ensure_state(conn, task_id, node_id, key):
         )
 
 
-def claim_poll(task_id: int, node: dict, now: float) -> bool:
+def _poll_interval_seconds(node: dict) -> float:
     from .scheduler import parse_interval
 
     interval = parse_interval(f"{node['data']['intervalSec']}s")
-    seconds = (
+    return (
         interval.total_seconds() if interval else float(node["data"]["intervalSec"])
     )
+
+
+def claim_poll(task_id: int, node: dict, now: float) -> bool:
+    seconds = _poll_interval_seconds(node)
     key = signal_key(node)
     with get_conn() as conn:
         _ensure_state(conn, task_id, node["id"], key)
@@ -50,6 +54,19 @@ def claim_poll(task_id: int, node: dict, now: float) -> bool:
             (now, task_id, node["id"], key, now - seconds),
         )
         return cur.rowcount == 1
+
+
+def restore_poll_claim(task_id: int, node: dict, claimed_at: float) -> None:
+    """求值异常时退回本次轮询占坑，让下一拍可以立刻重试。"""
+    seconds = _poll_interval_seconds(node)
+    key = signal_key(node)
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE signal_state SET last_checked_at = ? "
+            "WHERE task_id = ? AND node_id = ? AND signal_key = ? "
+            "AND last_checked_at = ?",
+            (claimed_at - seconds, task_id, node["id"], key, claimed_at),
+        )
 
 
 def claim_signal(
@@ -109,6 +126,31 @@ def claim_signal(
         return int(cur.lastrowid)
 
 
+def release_signal_claim(task_id: int, node: dict, history_id: int) -> None:
+    """执行未被接受（skipped）时释放本次冷却占坑，并从剩余历史还原 last_fired_at。"""
+    key = signal_key(node)
+    with get_conn() as conn:
+        conn.execute("DELETE FROM signal_history WHERE id = ?", (history_id,))
+        previous = conn.execute(
+            "SELECT fired_at, reason FROM signal_history "
+            "WHERE task_id = ? AND node_id = ? AND signal_key = ? "
+            "ORDER BY fired_at DESC, id DESC LIMIT 1",
+            (task_id, node["id"], key),
+        ).fetchone()
+        conn.execute(
+            "UPDATE signal_state SET fire_count = CASE WHEN fire_count > 0 "
+            "THEN fire_count - 1 ELSE 0 END, last_fired_at = ?, last_reason = ? "
+            "WHERE task_id = ? AND node_id = ? AND signal_key = ?",
+            (
+                None if previous is None else previous["fired_at"],
+                None if previous is None else previous["reason"],
+                task_id,
+                node["id"],
+                key,
+            ),
+        )
+
+
 def list_signals(task_id: int, limit: int, offset: int) -> dict:
     with get_conn() as conn:
         total = conn.execute(
@@ -154,17 +196,29 @@ def _poll_task(task: dict, cancel_event=None) -> list[tuple[dict, int, dict]]:
     graph = workflow_graph(definition)
     fired = []
     for node in graph["nodes"]:
-        if node["type"] != "watch" or not claim_poll(task["id"], node, time.time()):
+        if node["type"] != "watch":
             continue
-        # Poll and triggered runs use the same single-source activation contract.
-        verdict = evaluate_sentinels(
-            definition,
-            task["id"],
-            cancel_event=cancel_event,
-            eligible={node["id"]},
-            task_name=task["name"],
-            user_id=int(task["user_id"]) if task.get("user_id") is not None else None,
-        )
+        claimed_at = time.time()
+        if not claim_poll(task["id"], node, claimed_at):
+            continue
+        try:
+            # Poll and triggered runs use the same single-source activation contract.
+            verdict = evaluate_sentinels(
+                definition,
+                task["id"],
+                cancel_event=cancel_event,
+                eligible={node["id"]},
+                task_name=task["name"],
+                user_id=int(task["user_id"]) if task.get("user_id") is not None else None,
+            )
+        except Exception:
+            restore_poll_claim(task["id"], node, claimed_at)
+            logger.exception(
+                "workflow watch evaluate failed task_id=%s node_id=%s",
+                task["id"],
+                node["id"],
+            )
+            continue
         result = next(r for r in verdict["results"] if r["nodeId"] == node["id"])
         if not result["ok"] or not result["hit"]:
             continue
@@ -176,11 +230,17 @@ def _poll_task(task: dict, cancel_event=None) -> list[tuple[dict, int, dict]]:
 
 def _notify_watch(task: dict, node: dict, history_id: int, verdict: dict) -> dict:
     from .notify import send_notification
+    from .workflow_notifications import append_notification_footer
 
     graph = workflow_graph(task["definition"])
     body = format_direct_watch_message(node["data"]["scriptKey"], verdict.get("data"))
     if body is None:
         body = format_watch_message(task["name"], node["data"], verdict["detail"])
+    data = verdict.get("data") if isinstance(verdict.get("data"), dict) else {}
+    body = append_notification_footer(
+        body,
+        as_of=data.get("as_of") or data.get("xau_as_of") or data.get("xag_as_of"),
+    )
     logger.info("workflow watch hit task_id=%s: %s", task["id"], verdict["reason"])
     # Resolve reachable notify channels, without invoking the LLM summarizer.
     reachable, stack = set(), [node["id"]]
@@ -212,10 +272,19 @@ def _notify_watch(task: dict, node: dict, history_id: int, verdict: dict) -> dic
 
 async def poll_watches(*, semaphore=None, user_semaphores=None) -> None:
     from .automation_runner import run_automation_task_async
+    from .scheduler import breaker_is_open
 
     tasks = await asyncio.to_thread(_watch_tasks)
 
     async def poll_one(task):
+        uid = int(task["user_id"]) if task.get("user_id") is not None else 0
+        if breaker_is_open(uid):
+            logger.warning(
+                "automation upstream breaker open user_id=%s, skip watches task_id=%s",
+                uid,
+                task.get("id"),
+            )
+            return
         cancel_event = threading.Event()
         try:
             fired = await asyncio.to_thread(_poll_task, task, cancel_event)
@@ -231,6 +300,9 @@ async def poll_watches(*, semaphore=None, user_semaphores=None) -> None:
                         )
                 except Exception as exc:  # noqa: BLE001 - persist failed delivery in signal history
                     result = {"error": str(exc)}
+                if isinstance(result, dict) and result.get("skipped"):
+                    release_signal_claim(int(task["id"]), node, history_id)
+                    continue
                 with get_conn() as conn:
                     conn.execute(
                         "UPDATE signal_history SET result = ? WHERE id = ?",

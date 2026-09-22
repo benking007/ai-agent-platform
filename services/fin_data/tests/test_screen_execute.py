@@ -11,7 +11,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from routes import realtime_routes, screen_routes
-from services.screen_executor import ScreenDataStore, ScreenExecutor
+from services.screen_executor import (
+    ScreenDataStore,
+    ScreenExecutor,
+    _adjusted_values,
+)
 
 SCHEMA = """
 CREATE TABLE core_trade_calendar (
@@ -1200,3 +1204,29 @@ def test_existing_get_realtime_conditions_empty_query_error_is_unchanged() -> No
         "error": "query_is_empty",
         "message": "strategy 与 q 不能同时为空",
     }
+
+
+def test_adjusted_values_fail_closed_without_complete_factors() -> None:
+    bars = [
+        {"close": 10.0, "adj_factor": 1.0},
+        {"close": 20.0, "adj_factor": 2.0},
+    ]
+    assert _adjusted_values(bars, "close") == [5.0, 20.0]
+    assert _adjusted_values([{"close": 10.0}, {"close": 20.0}], "close") is None
+    assert (
+        _adjusted_values(
+            [{"close": 10.0, "adj_factor": 1.0}, {"close": 20.0}],
+            "close",
+        )
+        is None
+    )
+    assert (
+        _adjusted_values(
+            [
+                {"close": 10.0, "adj_factor": 0.0},
+                {"close": 20.0, "adj_factor": 1.0},
+            ],
+            "close",
+        )
+        is None
+    )

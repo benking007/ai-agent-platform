@@ -1421,7 +1421,7 @@ def _adjusted_values(
             float(value) * float(factor) / latest
             for value, factor in zip(values, factors, strict=True)
         ]
-    return [float(value) for value in values if value is not None]
+    return None
 
 
 def _ema(values: Sequence[float], period: int) -> list[float]:
