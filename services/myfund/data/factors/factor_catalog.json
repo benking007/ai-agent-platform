@@ -399,12 +399,12 @@
     ]
   },
   {
-    "display_name": "#夏普",
+    "display_name": "#60日收益波动比",
     "factor_key": "sharpe_60d",
     "intent_keywords": [
       "夏普"
     ],
-    "description": "近60日平均收益/收益标准差，不扣无风险利率；越高表示风险调整收益越好。",
+    "description": "近60日平均收益/收益标准差，不年化、不扣无风险利率；越高表示同期收益相对波动更好。日频 0.10 远低于年化夏普 1.0。",
     "source": "tushare",
     "fallback_source": "local",
     "sources": [
@@ -428,8 +428,8 @@
       "calc_type": "calc",
       "note": "前复权日收益60日均值/样本标准差，不年化且不扣无风险利率；停牌日不计，缺样本标 DATA_GAP。"
     },
-    "display_name_en": "#Sharpe",
-    "description_en": "60-day average return / return standard deviation, without subtracting the risk-free rate. Higher is better risk-adjusted return.",
+    "display_name_en": "#60d Return/Vol (non-ann.)",
+    "description_en": "60-day mean daily return / sample stdev, not annualized and without a risk-free rate. A daily 0.10 is far below an annualized Sharpe of 1.0.",
     "aliases_en": [
       "Sharpe Ratio",
       "Risk-Adjusted Return",

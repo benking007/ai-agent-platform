@@ -444,13 +444,23 @@ def _fund_quote_item(snapshot: dict) -> dict | None:
 
 def _pack_fund_estimate(row: dict | None) -> dict:
     if not isinstance(row, dict):
-        return {"est_nav": None, "est_change_pct": None, "est_time": None}
+        return {
+            "est_nav": None,
+            "est_change_pct": None,
+            "est_time": None,
+            "disclaimer": None,
+        }
     est_time = row.get("est_time")
     est_time_str = str(est_time).strip() if est_time not in (None, "") else None
+    raw_disclaimer = row.get("disclaimer")
+    disclaimer = (
+        str(raw_disclaimer).strip() if raw_disclaimer not in (None, "") else None
+    )
     return {
         "est_nav": _number_string(row.get("est_nav")),
         "est_change_pct": _number_string(row.get("est_change_pct")),
         "est_time": est_time_str or None,
+        "disclaimer": disclaimer,
     }
 
 
@@ -688,6 +698,7 @@ async def list_holding_quotes(
                 item["estimate_nav"] = est.get("est_nav")
                 item["estimate_change_pct"] = est.get("est_change_pct")
                 item["estimate_time"] = est.get("est_time")
+                item["estimate_disclaimer"] = est.get("disclaimer")
                 items[symbol] = item
             except Exception as exc:  # noqa: BLE001 - 单基金失败缺省
                 logger.info("holding fund quote %s unavailable: %s", symbol, exc)

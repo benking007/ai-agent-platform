@@ -640,7 +640,7 @@ class DirectTemplateTests(unittest.TestCase):
             result = format_direct_watch_message(
                 "test", {"items": [], "payload": {"rows": [{"name": "甲"}]}}
             )
-        self.assertEqual(result, "/\n甲:")
+        self.assertEqual(result, "数据缺失/数据缺失\n甲:数据缺失")
         self.assertTrue(any("missing" in entry for entry in logs.output))
         self.assertTrue(any("items[8].name" in entry for entry in logs.output))
         self.assertTrue(any("absent" in entry for entry in logs.output))

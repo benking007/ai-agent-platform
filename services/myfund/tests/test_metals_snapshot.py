@@ -171,6 +171,44 @@ class MetalsSnapshotTests(unittest.TestCase):
             {"symbol": "600519.SH"},
         )
 
+    def test_watch_on_missing_extra_emits_failure(self):
+        payloads = fixtures()
+        payloads["extra"]["etf"] = {}
+        data = self.snapshot(payloads)
+        self.assertNotIn("gld_tons", data)
+        watch = metals.condition(data, {"field": "gld_tons", "op": "gt", "value": 0})
+        self.assertFalse(watch["valid"])
+        captured = {}
+
+        def fake_emit(ok, data=None, error=None):
+            captured["ok"] = ok
+            captured["error"] = error
+
+        with (
+            patch.object(
+                metals,
+                "add_common_args",
+                return_value=type(
+                    "P", (), {"parse_args": staticmethod(lambda: type("A", (), {"param": "x"})())}
+                )(),
+            ),
+            patch.object(
+                metals,
+                "load_params",
+                return_value={
+                    "symbol": "XAUUSD",
+                    "field": "gld_tons",
+                    "op": "gt",
+                    "value": 0,
+                },
+            ),
+            patch.object(metals, "snapshot", return_value=data),
+            patch.object(metals, "emit", fake_emit),
+        ):
+            self.assertEqual(metals.main(), 1)
+        self.assertFalse(captured["ok"])
+        self.assertIn("gld_tons", captured["error"])
+
     def test_visible_library_and_bilingual_metadata(self):
         item = next(
             item for item in script_library() if item["scriptKey"] == "metals_snapshot"

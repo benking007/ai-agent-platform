@@ -1414,6 +1414,7 @@ export default function Positions({ embedded = false }) {
               ? ` · ${t('positions.fxUpdatedAt', { time: formatQuoteClock(fx.ts) })}`
               : ''}
           </p>
+          <p className="positions-fund-banner">{t('positions.todayPnlTimezoneNote')}</p>
         </section>
 
         <div className="tabs" role="tablist" aria-label={t('positions.title')}>
@@ -1801,6 +1802,7 @@ export default function Positions({ embedded = false }) {
                 showTodayEstimate
               />
               <p className="positions-fund-banner">{t('positions.fundNavBanner')}</p>
+              <p className="positions-fund-banner">{t('positions.estimateDisclaimer')}</p>
               <div className="positions-table-wrap">
                 <table className="positions-table positions-table-fund">
                   <thead>

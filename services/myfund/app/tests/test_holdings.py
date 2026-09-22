@@ -614,6 +614,7 @@ class HoldingsTests(unittest.TestCase):
                     "est_nav": "1.21",
                     "est_change_pct": "0.85",
                     "est_time": "2026-09-10T10:00:00+08:00",
+                    "disclaimer": "净值估算仅供参考，实际涨跌幅以基金公司公布为准，不构成投资建议",
                 },
                 "000002": {
                     "est_nav": None,
@@ -636,12 +637,17 @@ class HoldingsTests(unittest.TestCase):
         self.assertEqual(body["000001"]["estimate_nav"], "1.21")
         self.assertEqual(body["000001"]["estimate_change_pct"], "0.85")
         self.assertEqual(body["000001"]["estimate_time"], "2026-09-10T10:00:00+08:00")
+        self.assertEqual(
+            body["000001"]["estimate_disclaimer"],
+            "净值估算仅供参考，实际涨跌幅以基金公司公布为准，不构成投资建议",
+        )
         self.assertIsNone(body["000002"]["estimate_nav"])
         self.assertIsNone(body["000002"]["estimate_change_pct"])
         self.assertIsNone(body["000002"]["estimate_time"])
         self.assertNotIn("estimate_nav", body["600519"])
         self.assertNotIn("estimate_change_pct", body["600519"])
         self.assertNotIn("estimate_time", body["600519"])
+        self.assertNotIn("estimate_disclaimer", body["600519"])
 
     def test_quotes_generate_estimates_zero_does_not_call_estimate(self):
         self.assertEqual(

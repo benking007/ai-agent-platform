@@ -1,4 +1,4 @@
-import { DISPLAY_NODE_TYPES, displayDataValid, displayLinksValid } from './workflowSimpleChain.js';
+import { DISPLAY_NODE_TYPES, displayDataValid, displayLinksValid, indicatorFieldAllowed } from './workflowSimpleChain.js';
 import { DATA_FACTORS } from '../data/dataFactors.js';
 import { DATA_INTERFACES } from '../data/dataInterfaces.js';
 import {
@@ -134,6 +134,13 @@ export function nodeReadiness(graph, node, factors = DATA_FACTORS) {
   if (DISPLAY_NODE_TYPES.includes(current.type)) {
     if (!displayDataValid(current.type, current.data)) reasons.push(`flow.${current.type}.invalid`);
     if (!displayLinksValid(current, topology)) reasons.push(`flow.${current.type}.links`);
+  }
+  if (current.type === 'indicator') {
+    const edge = topology.edges.find((item) => item.target === current.id);
+    const product = topology.nodes.find((item) => item.id === edge?.source && item.type === 'product');
+    if (product && !indicatorFieldAllowed(current.data?.field, product.data?.symbol)) {
+      reasons.push('flow.indicator.mismatch');
+    }
   }
   const unique = [...new Set(reasons)];
   return {

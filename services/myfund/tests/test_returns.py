@@ -231,6 +231,26 @@ class NavChangeTests(unittest.TestCase):
         self.assertIsNone(single["change_pct"])
         self.assertAlmostEqual(single["nav"], 1.1)
 
+    def test_as_of_before_all_points_is_empty(self):
+        points = [
+            (date(2026, 8, 27), 1.00),
+            (date(2026, 8, 28), 1.02),
+        ]
+        out = nav_change(points, as_of=date(2026, 8, 1))
+        self.assertIsNone(out["nav"])
+        self.assertIsNone(out["change"])
+        self.assertIsNone(out["nav_date"])
+
+    def test_as_of_picks_on_or_before(self):
+        points = [
+            (date(2026, 8, 27), 1.00),
+            (date(2026, 8, 28), 1.02),
+            (date(2026, 8, 29), 1.05),
+        ]
+        out = nav_change(points, as_of=date(2026, 8, 28))
+        self.assertAlmostEqual(out["nav"], 1.02)
+        self.assertAlmostEqual(out["previous_nav"], 1.00)
+
 
 class AnnualizedTests(unittest.TestCase):
     def test_simple(self):
