@@ -82,15 +82,23 @@
 
 已有、可复用的「先确认再跑」：`chat_proposal.py` 落库 `enabled=False, status=pending_approval`。
 
-### 建议的第一刀（S1–S3）
+`status` 和 `enabled` 已经绑死，不能只改默认值：
+
+- `insert_automation`：`status` 省略时 `enabled → active / paused`；`status=active` 会把 `enabled` 强制成 `True`；`building` **不**改写 `enabled`。
+- HTTP `POST /api/automations`：工作流图或 `task_type=workflow` 跳过异步构建，`status` 按上面解析；旧轨进 `building`，`enabled` 能先保住。
+- `PATCH`：`enabled true/false` 在 `active|paused` 之间互转。
+- `_write_active`：构建成功写死 `status='active', enabled=1`，覆盖用户关掉的开关。
+- `collect_due_tasks`：只扫 `enabled=1`。
+
+所以 S1 的产品态是 **新建 = paused + enabled=0**，不是「active 但没开」。S2 是构建成功只把 `building →` 用户当初选的状态，不再写死打开。
 
 | 编号 | 做什么 | 验收 |
 |---|---|---|
-| S1 | 向导 / 编辑器 / 保存框 / API 默认 `enabled=false` | 新建任务不进调度，直到用户打开 |
-| S2 | `_write_active` 不再写死 `enabled=1`，保留创建时的开关 | 创建时关闭的任务，构建完成后仍是关的 |
-| S3 | 第一次打开「启用」时展示 `NOTIFICATION_DISCLAIMER`，未勾选不得 PATCH `enabled=true` | 没有勾选就 400；已有开启任务不打断 |
+| S1 | 向导 / 编辑器 / 保存框 / API 默认 `enabled=false`；payload 不再把缺省当成 true | 新建任务不进 `collect_due_tasks`，直到用户打开 |
+| S2 | `_write_active` 按创建时的 `enabled` 写成 `active` 或 `paused`，不再写死 `enabled=1` | 创建时关闭的任务，构建完成后仍是关的 |
+| S3 | 第一次 `false→true` 要勾选 `NOTIFICATION_DISCLAIMER`；ack 写入 `definition.enable_disclaimer_ack_at`；已 `enabled=1` 的存量视为已同意 | 没勾选 400；再暂停再开不用二次勾选；已开任务不打断 |
 
-不要本批做投资者分类、适当性问卷表、年龄校验。
+不要本批做投资者分类、适当性问卷表、年龄校验。不要为 S3 加新表。
 
 ---
 
@@ -100,15 +108,16 @@
 
 调度入口一份（`automation_runner.py` 约 2584–2595 行）：有工作流图或 `task_type=workflow` 走 `run_workflow_task`，否则 `run_task_with_scripts`。两边共用脚本库、通知、调度器。
 
-新创建默认工作流（`/automations/new`）。旧轨仍从 Watchlist 向导（`W1_*`–`W6_*`）和编辑器 Prompt 页签进来，经 `build_planner` / `build_service` 写成 `data/tasks/<id>/task.json`。
+新创建默认工作流（`/automations/new`，`resolveNewEditorMode` 无参已是 workflow）。旧轨仍从 Watchlist 的 `AutomationCreateWizard`（`W1_*`–`W6_*`）和编辑器 Prompt 页签（含 `?mode=prompt`）进来，经 `build_planner` / `build_service` 写成 `data/tasks/<id>/task.json`。
 
 架构评审写明：旧轨维护模式，**不要迁移存量**；Phase 4 也不是删 `scripts_runner`。没有 EOL 日期。
 
 ### 建议的第一刀（R1）
 
-- **新创建** 藏起 Prompt 页签；Watchlist 向导改走 `/automations/new`（可带预填简单链）。
-- 存量 prompt 任务、`scripts_runner`、`fix-script`、磁盘 `task.json` **全部保留**。
-- 运行日志已有 `track=workflow` 的，补 `track=legacy`，方便以后数两条轨。
+- **新创建** 藏起 Prompt 页签；`resolveNewEditorMode` 不再认 `?mode=prompt`。
+- Watchlist 卡片不要再挂 `AutomationCreateWizard`（它走旧模板包）；改 `navigate('/automations/new', { state: 预填 })`。
+- 存量 prompt 任务编辑页仍显示 Prompt 页签；`scripts_runner`、`fix-script`、磁盘 `task.json` **全部保留**。
+- 运行日志已经能数：`workflow_runner` 写 `track=workflow`，`scripts_runner` 写 `track=unified`。本批不要改字段名。
 
 不要本批删 `scripts_runner`、`build_planner`、`TYPE_SPECS`，不要改 `LINKED_RULE_PRECEDENCE`。
 
@@ -133,3 +142,54 @@
 | 3 | 新创建只走工作流；Watchlist 不再开旧向导 | 存量旧任务仍跑；`scripts_runner` 测试不删 |
 
 做完这三件，再动 `holding_transactions` 加权成本（产品计划 M5）和持仓版 `concentration()`。会计分录、适当性问卷、删除旧运行器，仍是再下一阶段。
+
+---
+
+## 8. 开工切片（同意后再改代码）
+
+不改公式、不改计费、不加表。按这个顺序动文件。
+
+### S1–S3 默认关闭 + 构建不强制开 + 首次启用勾选
+
+| 文件 | 改什么 |
+|---|---|
+| `app/automation.py` | `AutomationCreate.enabled` 默认 `False`；`insert_automation` 默认 `False`。`AutomationPatch` 加 `disclaimer_ack: StrictBool \| None`。`PATCH enabled=true` 且任务尚未 ack、也不是存量已开：没勾选 → 400；勾选 → 写入 `definition.enable_disclaimer_ack_at`。已 `enabled=1` 视为已同意。 |
+| `app/build_service.py` `_write_active` | 读当前行 `enabled`：1 → `status='active'`；0 → `status='paused', enabled=0`。不要再写死 `enabled = 1`。 |
+| `app/chat_proposal.py` | 继续 `pending_approval` + `enabled=False`；批准走现有 `/approve`，不套 S3 复选框。 |
+| `apps/myfund-web/.../AutomationCreateWizard.jsx` | `useState(false)`，`reset` 也回 `false`。 |
+| `apps/myfund-web/.../AutomationEditor.jsx` | 新建 `useState(false)`。 |
+| `apps/myfund-web/.../AutomationTaskInfoDialog.jsx` | `EMPTY_INFO.enabled = false`。第一次把关改成开：对话框展示 `NOTIFICATION_DISCLAIMER`，未勾选不能确认。 |
+| `apps/myfund-web/src/lib/automationCreatePayload.js` | `enabled: Boolean(state.enabled)`，缺省不再当 true。 |
+| `apps/myfund-web/src/lib/i18n.js` | 启用确认文案（中英）。 |
+
+测试：
+
+- `test_async_build.py` / `tests/test_automation_versions.py`：创建 `enabled=0, status=building`，`_write_active` 后仍是 `paused` + `enabled=0`；`enabled=1` 的仍变成 `active`。
+- 新建 HTTP 默认：不进 `collect_due_tasks`。
+- PATCH 首次启用无 ack → 400；有 ack → `active`；存量已开任务 PATCH 其它字段不要求 ack。
+- `automationCreatePayload.test.js` / `automationEditorEdit.test.js`：缺省 `enabled === false`。
+
+### H1 持仓总览声明（不改数）
+
+| 文件 | 改什么 |
+|---|---|
+| `apps/myfund-web/src/lib/i18n.js` | 新键 `positions.mtmDisclaimer`：市值 = 最新行情 × 数量；成本是用户录入快照；不是会计账本；不含现金、在途、分红送股、费用、已实现。 |
+| `apps/myfund-web/src/pages/Positions.jsx` | 总览里 `todayPnlTimezoneNote` 旁固定展示。基金 tab 的 `estimateDisclaimer` 保留。 |
+| `app/holdings.py`（可选） | 列表/汇总加 `valuation_basis: "mark_to_market"`，不改数字。 |
+
+**不要改** `positionsCalc.js`。`positionsCalc.test.js` 数字断言保持原样。
+
+### R1 新创建只走工作流
+
+| 文件 | 改什么 |
+|---|---|
+| `automationCreatePayload.js` `resolveNewEditorMode` | 新建一律 workflow；忽略 `?mode=prompt`。 |
+| `AutomationEditor.jsx` | 新建不渲染 Prompt 页签；编辑存量非工作流任务仍显示。 |
+| `Watchlist.jsx` | `openWizard` 改为 `navigate('/automations/new', { state: { template, symbols, universe } })`；拆掉 `AutomationCreateWizard`。 |
+| `automationCreateWizard.test.js` | Watchlist 断言改成走 `/automations/new`，不再挂向导。 |
+
+**不要删** `scripts_runner.py`、`build_planner.py`、`TYPE_SPECS`、`AutomationCreateWizard.jsx`（其它入口若还在用先留着）。**不要改** `track=unified` / `track=workflow`。
+
+### 本批明确不做
+
+`holding_transactions` 读写、持仓加权 `concentration()`、适当性问卷、删旧运行器、`/flash/*`、`/onepage`、自定义代码节点、`node_results`、未重做 golden 的 `LINKED_RULE_PRECEDENCE`、`php_intval`、基金市值改累计净值。
