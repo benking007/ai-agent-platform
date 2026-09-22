@@ -107,6 +107,39 @@ class PaymentTests(unittest.TestCase):
         self.assertEqual(self.ledger_count(), 1)
         self.assertTrue(order["created_at"] and order["updated_at"])
 
+    def test_credit_replays_pending_aux_charge(self):
+        from app.pending_charges import KIND_AUX, record_pending_charge
+
+        record_pending_charge(
+            ref_id="pay-replay-aux",
+            user_id=self.user_id,
+            kind=KIND_AUX,
+            payload={
+                "user_id": self.user_id,
+                "result": {
+                    "ok": True,
+                    "answer": "摘要",
+                    "model": "flash",
+                    "usage": {"input_tokens": 1000, "output_tokens": 1000},
+                },
+                "prompt": "p",
+                "ref_id": "pay-replay-aux",
+            },
+        )
+        self.assert_text(self.post())
+        with get_conn() as conn:
+            consumed = conn.execute(
+                "SELECT COUNT(*) FROM user_point_transaction "
+                "WHERE user_id = ? AND type = 'consume' AND ref_id = ?",
+                (self.user_id, "pay-replay-aux"),
+            ).fetchone()[0]
+            pending = conn.execute(
+                "SELECT COUNT(*) FROM pending_point_charge WHERE ref_id = ?",
+                ("pay-replay-aux",),
+            ).fetchone()[0]
+        self.assertEqual(consumed, 1)
+        self.assertEqual(pending, 0)
+
     def set_username(self, username):
         with get_conn() as conn:
             conn.execute(
@@ -595,8 +628,10 @@ class PaymentTests(unittest.TestCase):
         )
         conn.commit()
         with patch("app.payment.get_conn", return_value=conn):
-            self.assertEqual(payment._persist(self.payload(), True), "credited")
-            self.assertEqual(payment._persist(self.payload(), True), "duplicate")
+            self.assertEqual(
+                payment._persist(self.payload(), True), ("credited", self.user_id)
+            )
+            self.assertEqual(payment._persist(self.payload(), True), ("duplicate", None))
         self.assertEqual(
             tuple(
                 conn.execute(

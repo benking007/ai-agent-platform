@@ -94,7 +94,9 @@ def send_outcomes(
                 body = prompt_notification_body(analysis_content or "")
             else:
                 if content not in summaries:
-                    summaries[content] = summarize_notification(content)
+                    summaries[content] = summarize_notification(
+                        content, user_id=user_id, run_id=run_id
+                    )
                 body = summaries[content]
             if use_output:
                 try:
@@ -110,9 +112,7 @@ def send_outcomes(
                         "workflow artifact share failed run_id=%s: %s", run_id, exc
                     )
                     outcome.notes.append(f"产物分享链接生成失败：{exc}")
-            body = append_notification_footer(
-                body, as_of=as_of, gaps=material_gaps
-            )
+            body = append_notification_footer(body, as_of=as_of, gaps=material_gaps)
             result = send_notification(
                 int(user_id),
                 "workflow_notify",

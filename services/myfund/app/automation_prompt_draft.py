@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 from typing import Any, Literal
-from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -178,6 +178,18 @@ def _enrich_upstream(upstream: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [_enrich_item(item) for item in upstream]
 
 
+def prompt_draft_ref_id(user_id: int, body: PromptDraftBody, material: str) -> str:
+    """Stable per user/node (or material hash) so retries do not double-charge."""
+    task = int(body.task_id or 0)
+    node = str(body.node_id or "").strip()
+    if node:
+        return f"prompt-draft-{user_id}-{task}-{node}"
+    digest = hashlib.sha256(
+        f"{user_id}\n{body.locale}\n{material}".encode()
+    ).hexdigest()[:16]
+    return f"prompt-draft-{user_id}-{task}-{digest}"
+
+
 def _prepare(body: PromptDraftBody, user_id: int, material: str) -> str:
     from .automation import _get_task_or_404
     from .chat import resolve_effective_model
@@ -222,18 +234,23 @@ async def generate_prompt_draft(body: PromptDraftBody, user_id: int) -> dict[str
                 502, "prompt_draft_incomplete", "提示词生成未完成，请重试"
             )
         draft = draft.strip()
-        await asyncio.to_thread(
-            charge_llm_result,
-            user_id,
-            {
-                "ok": True,
-                "answer": draft,
-                "usage": result.get("usage"),
-                "model": backend,
-            },
-            system + "\n\n" + material,
-            f"prompt-draft-{uuid4().hex}",
-        )
+        from .points import InsufficientPointsError
+
+        try:
+            await asyncio.to_thread(
+                charge_llm_result,
+                user_id,
+                {
+                    "ok": True,
+                    "answer": draft,
+                    "usage": result.get("usage"),
+                    "model": backend,
+                },
+                system + "\n\n" + material,
+                prompt_draft_ref_id(user_id, body, material),
+            )
+        except InsufficientPointsError:
+            logger.warning("prompt draft pending charge user_id=%s", user_id)
         return {"draft": draft}
 
     try:

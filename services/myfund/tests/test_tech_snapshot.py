@@ -81,9 +81,9 @@ class TechSnapshotTests(unittest.TestCase):
             ]
 
         def get(path, _params):
-            if path.endswith("/quote/daily"):
+            if path.endswith(("/quote/daily", "/etf/daily")):
                 return {"items": list(reversed(daily))}
-            if path.endswith("/adj-factor"):
+            if path.endswith(("/adj-factor", "/etf/adj")):
                 return {"items": list(factors)}
             if path.endswith("/daily-basic"):
                 return {"items": basic}
@@ -268,6 +268,44 @@ class TechSnapshotTests(unittest.TestCase):
         self.assertIsNone(data["kdj_k"])
         self.assertEqual(data["vol"], 690)
         self.assertEqual(data["last"], 112)
+
+    def test_listed_etf_uses_etf_daily_and_adj_not_stock(self):
+        calls = []
+
+        def get(path, params):
+            calls.append((path, params))
+            if path.endswith("/etf/daily"):
+                return {"items": FIXED}
+            if path.endswith("/etf/adj"):
+                return {
+                    "items": [
+                        {"trade_date": row["trade_date"], "adj_factor": 1.0}
+                        for row in FIXED
+                    ]
+                }
+            return {"items": [QUOTE]} if path.endswith("/quotes") else {}
+
+        with patch.object(tech, "fetch_json", side_effect=get):
+            data = tech.snapshot("510300.SH")
+        self.assertIn(
+            ("/api/v1/tushare/etf/daily", {"ts_code": "510300.SH", "limit": 120}),
+            calls,
+        )
+        self.assertIn(
+            ("/api/v1/tushare/etf/adj", {"ts_code": "510300.SH", "limit": 120}),
+            calls,
+        )
+        self.assertFalse(any("/stock/quote/" in path for path, _ in calls))
+        self.assertFalse(any(path.endswith("/daily-basic") for path, _ in calls))
+        self.assertEqual(data["adj"], "qfq")
+        self.assertEqual(data["last"], 112)
+
+        with patch.object(tech, "fetch_json", side_effect=get):
+            tech.snapshot("159915.SZ")
+        self.assertIn(
+            ("/api/v1/tushare/etf/daily", {"ts_code": "159915.SZ", "limit": 120}),
+            calls,
+        )
 
     def test_hk_us_endpoints_and_basic_degradation(self):
         for market, symbol, code, web in (

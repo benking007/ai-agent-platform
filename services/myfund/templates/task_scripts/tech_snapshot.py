@@ -20,7 +20,13 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
-from _common import add_common_args, emit, load_params, normalize_security
+from _common import (
+    add_common_args,
+    emit,
+    is_listed_fund,
+    load_params,
+    normalize_security,
+)
 
 FIELDS = [
     "last",
@@ -320,15 +326,26 @@ def snapshot(symbol, market=None, days=120):
         raise ValueError("days must be a positive integer")
     code, realtime_code = codes(symbol, market)
     segment = {"A": "stock", "HK": "hk", "US": "us"}[market]
+    listed_fund = market == "A" and is_listed_fund(code, market)
+    daily_path = (
+        "/api/v1/tushare/etf/daily"
+        if listed_fund
+        else f"/api/v1/tushare/{segment}/quote/daily"
+    )
+    adj_path = (
+        "/api/v1/tushare/etf/adj"
+        if listed_fund
+        else f"/api/v1/tushare/{segment}/quote/adj-factor"
+    )
     with ThreadPoolExecutor(max_workers=4) as pool:
         daily_future = pool.submit(
             fetch_json,
-            f"/api/v1/tushare/{segment}/quote/daily",
+            daily_path,
             {"ts_code": code, "limit": days},
         )
         adj_future = pool.submit(
             fetch_json,
-            f"/api/v1/tushare/{segment}/quote/adj-factor",
+            adj_path,
             {"ts_code": code, "limit": days},
         )
         quote_future = pool.submit(
@@ -344,7 +361,7 @@ def snapshot(symbol, market=None, days=120):
                 "/api/v1/tushare/stock/daily-basic",
                 {"ts_code": code, "limit": 3},
             )
-            if market == "A"
+            if market == "A" and not listed_fund
             else None
         )
         daily = ordered(daily_future.result())[-days:]

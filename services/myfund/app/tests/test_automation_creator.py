@@ -420,7 +420,10 @@ class GenerateTaskPromptTests(unittest.TestCase):
             )
         )
         self.assertTrue(
-            all(item["source"] == "system_default" for item in parsed["dimensions"]["required"])
+            all(
+                item["source"] == "system_default"
+                for item in parsed["dimensions"]["required"]
+            )
         )
         self.assertTrue(
             all(item["confidence"] == 1.0 for item in parsed["dimensions"]["required"])
@@ -439,10 +442,7 @@ class GenerateTaskPromptTests(unittest.TestCase):
             parsed["dimensions"]["required"][0]["question"],
         )
         self.assertTrue(
-            any(
-                "generic_fallback" in item["reason"]
-                for item in parsed["unresolved"]
-            )
+            any("generic_fallback" in item["reason"] for item in parsed["unresolved"])
         )
 
     def test_named_company_without_code_does_not_get_asset_dimensions(self):
@@ -592,6 +592,16 @@ class GenerateApiUsesCreatorTests(unittest.TestCase):
         body = res.json()
         self.assertIn("## 执行指引", body["prompt"])
         self.assertTrue(body["task_draft"]["completion_criteria"])
+
+    def test_generate_zero_balance_is_402(self):
+        with patch("app.points.get_balance", return_value=0):
+            res = self.client.post(
+                "/api/automations/generate",
+                headers=self.headers,
+                json={"name": "零余额", "task_type": "W6_SCHEDULED_REPORT"},
+            )
+        self.assertEqual(res.status_code, 402, res.text)
+        self.assertIn("点数不足", res.text)
 
     @patch("app.automation_runner.invoke_agent")
     def test_generate_api_accepts_arbitrary_task_type(self, mock_ask):

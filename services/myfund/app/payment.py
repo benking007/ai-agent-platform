@@ -116,6 +116,13 @@ def _log(payload: dict[str, str], status: str, **details) -> None:
     logger.log(level, json.dumps(record, ensure_ascii=True))
 
 
+def _replay_pending_after_credit(user_id: int) -> None:
+    """入账提交后再补扣；失败不得影响回调成功应答。"""
+    from .pending_charges import replay_pending_charges
+
+    replay_pending_charges(int(user_id))
+
+
 def _valid_order_ref(payload: dict[str, str]) -> bool:
     ref = payload.get("ordernum", "")
     # Whitespace/control characters cannot safely identify a ledger reference.
@@ -196,12 +203,14 @@ def _persist_invalid_payload(payload: dict[str, str]) -> None:
         )
 
 
-def _persist(payload: dict[str, str], verified: bool) -> str:
+def _persist(payload: dict[str, str], verified: bool) -> tuple[str, int | None]:
     """Order upsert obtains a write lock before any reads (also under InnoDB RR).
 
     Unauthenticated failures can create audit rows but cannot overwrite existing
     orders. A later authenticated callback can replace a sign_failed row.
     No foreign key to user: payment evidence must survive account deletion.
+    Returns (status, credited_user_id) so post-credit replay does not open
+    another payment-module connection.
     """
     ref = payload["ordernum"]
     raw_payload = json.dumps(payload, ensure_ascii=True)
@@ -221,14 +230,14 @@ def _persist(payload: dict[str, str], verified: bool) -> str:
             "SELECT * FROM payment_order WHERE ordernum = ?", (ref,)
         ).fetchone()
         if not verified:
-            return "sign_failed"
+            return "sign_failed", None
         if order["status"] in {"credited", "duplicate"}:
             conn.execute(
                 "UPDATE payment_order SET status = 'duplicate', updated_at = datetime('now') "
                 "WHERE id = ?",
                 (order["id"],),
             )
-            return "duplicate"
+            return "duplicate", None
 
         unit = os.getenv("MYFUND_PAY_MONEY_UNIT", "yuan")
         rate_raw = os.getenv("MYFUND_PAY_POINTS_PER_YUAN", "200")
@@ -292,7 +301,7 @@ def _persist(payload: dict[str, str], verified: bool) -> str:
                 order["id"],
             ),
         )
-        return status
+        return status, user_id
 
 
 async def _read_payload(request: Request) -> dict[str, str]:
@@ -361,7 +370,10 @@ async def payment_callback(request: Request):
             status = "invalid_payload"
             return PlainTextResponse("处理失败，请重试", status_code=503)
         try:
-            status = await run_in_threadpool(_run_persist, _persist, payload, verified)
+            persist_result = await run_in_threadpool(
+                _run_persist, _persist, payload, verified
+            )
+            status, credited_user_id = persist_result
         except Exception as exc:  # noqa: BLE001 - preserve callback/retry contract on DB failure
             # Log the class only: driver errors can include SQL parameters.
             details["error_type"] = type(exc).__name__
@@ -370,6 +382,14 @@ async def payment_callback(request: Request):
                 return PlainTextResponse(SIGN_FAILED)
             status = "processing_error"
             return PlainTextResponse("处理失败，请重试", status_code=503)
+        if status == "credited" and verified and credited_user_id is not None:
+            try:
+                await run_in_threadpool(
+                    _replay_pending_after_credit, int(credited_user_id)
+                )
+            except Exception as exc:
+                details["replay_error_type"] = type(exc).__name__
+                logger.exception("pending charge replay after payment failed")
         return PlainTextResponse(SUCCESS if verified else SIGN_FAILED)
     finally:
         _log(payload, status, **details)

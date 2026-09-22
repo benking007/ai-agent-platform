@@ -807,6 +807,15 @@ def init_db() -> None:
 
             ensure_app_settings_table(conn)
             try:
+                from .pending_charges import ensure_pending_point_charge_table
+
+                ensure_pending_point_charge_table(conn)
+            except Exception:
+                logger.warning(
+                    "pending_point_charge table unavailable; replay after top-up is skipped",
+                    exc_info=True,
+                )
+            try:
                 from .automation_config import ensure_automation_config_table
 
                 ensure_automation_config_table(conn)
@@ -839,6 +848,15 @@ def init_db() -> None:
         from .maintenance import ensure_app_settings_table
 
         ensure_app_settings_table(conn)
+        try:
+            from .pending_charges import ensure_pending_point_charge_table
+
+            ensure_pending_point_charge_table(conn)
+        except Exception:
+            logger.warning(
+                "pending_point_charge table unavailable; replay after top-up is skipped",
+                exc_info=True,
+            )
         try:
             from .automation_config import ensure_automation_config_table
 

@@ -52,7 +52,13 @@ from app.automation_runner import (  # noqa: E402
 )
 from app.build_planner import _extract_params, generate_prompt  # noqa: E402
 from app.db import get_conn, init_db  # noqa: E402
-from app.points import grant_signup  # noqa: E402
+from app.pending_charges import replay_pending_charges  # noqa: E402
+from app.points import (  # noqa: E402
+    InsufficientPointsError,
+    adjust_points,
+    get_balance,
+    grant_signup,
+)
 from app.scripts_runner import run_task_with_scripts  # noqa: E402
 
 
@@ -130,6 +136,25 @@ class ChargeHelperTests(AuxiliaryChargeSetup):
                 charge_llm_result(USER_ID, result, "prompt", "sum:exception")
             )
 
+    def test_insufficient_points_is_raised_and_replayed_after_top_up(self):
+        result = _llm_result(
+            "摘要", usage={"input_tokens": 1000, "output_tokens": 1000}
+        )
+        adjust_points(USER_ID, -get_balance(USER_ID), "清空余额")
+        with self.assertRaises(InsufficientPointsError):
+            charge_llm_result(USER_ID, result, "prompt", "aux-replay-1")
+        self.assertEqual(_consume_rows("aux-replay-1"), [])
+        adjust_points(USER_ID, 20, "充值后补扣")
+        replayed = replay_pending_charges(USER_ID)
+        self.assertGreaterEqual(replayed, 1)
+        rows = _consume_rows("aux-replay-1")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            charge_llm_result(USER_ID, result, "prompt", "aux-replay-1"),
+            get_balance(USER_ID),
+        )
+        self.assertEqual(len(_consume_rows("aux-replay-1")), 1)
+
 
 class JudgeChargeTests(AuxiliaryChargeSetup):
     def test_deterministic_judge_miss_does_not_call_or_charge_agent(
@@ -203,6 +228,16 @@ class SummarizeChargeTests(AuxiliaryChargeSetup):
         ):
             unchanged = _summarize_for_push("报告正文", USER_ID, 802)
         self.assertEqual(unchanged, result["answer"])
+
+        with (
+            patch("app.automation_runner.get_balance", return_value=0),
+            patch("app.automation_runner.invoke_agent") as mock_agent,
+        ):
+            skipped = _summarize_for_push(
+                "报告正文已经写完。结论已出，请按摘要推送。", USER_ID, 803
+            )
+        mock_agent.assert_not_called()
+        self.assertTrue(skipped)
 
 
 class BuildChargeTests(AuxiliaryChargeSetup):
@@ -299,6 +334,17 @@ class GenerateChargeTests(AuxiliaryChargeSetup):
             )
 
         self.assertEqual(len(_consume_rows("gen:")), 2)
+        with patch(
+            "app.automation_runner.invoke_agent",
+            return_value={
+                "ok": True,
+                "answer": creator_answer,
+                "model": "creator-model",
+                "usage": {"input_tokens": 1000, "output_tokens": 1000},
+            },
+        ):
+            creator_generate_task_prompt(req, user_id=USER_ID)
+        self.assertEqual(len(_consume_rows("gen:http-request-1")), 1)
         with patch(
             "app.automation_runner.invoke_agent",
             return_value={"ok": False, "answer": "", "error": "down"},

@@ -60,6 +60,23 @@ def normalize_security(symbol: str, market: str | None = None) -> tuple[str, str
     return body, selected
 
 
+def is_listed_fund(symbol: str, market: str | None = None) -> bool:
+    """场内 ETF/LOF：对齐 asset_identity etf_sh_bare / etf_sz_bare。
+
+    沪市 ``5xxxxx``、深市 ``1xxxxx``。脚本仅用标准库，不读 identity JSON。
+    """
+    try:
+        code, selected = normalize_security(symbol, market)
+    except ValueError:
+        return False
+    if selected != "A":
+        return False
+    body, _, exchange = code.partition(".")
+    return (exchange == "SH" and body.startswith("5")) or (
+        exchange == "SZ" and body.startswith("1")
+    )
+
+
 def emit(ok: bool, data=None, error: str | None = None) -> None:
     payload = {"ok": ok}
     if ok:
