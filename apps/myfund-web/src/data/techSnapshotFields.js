@@ -484,7 +484,7 @@ export const TECH_SNAPSHOT_FIELDS = [
     "labelEn": "Adjustment basis",
     "type": "string",
     "unit": "",
-    "example": "none",
+    "example": "qfq",
     "role": "meta"
   }
 ];
