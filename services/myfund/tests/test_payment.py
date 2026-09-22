@@ -628,8 +628,10 @@ class PaymentTests(unittest.TestCase):
         )
         conn.commit()
         with patch("app.payment.get_conn", return_value=conn):
-            self.assertEqual(payment._persist(self.payload(), True), "credited")
-            self.assertEqual(payment._persist(self.payload(), True), "duplicate")
+            self.assertEqual(
+                payment._persist(self.payload(), True), ("credited", self.user_id)
+            )
+            self.assertEqual(payment._persist(self.payload(), True), ("duplicate", None))
         self.assertEqual(
             tuple(
                 conn.execute(

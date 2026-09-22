@@ -233,7 +233,9 @@ class SummarizeChargeTests(AuxiliaryChargeSetup):
             patch("app.automation_runner.get_balance", return_value=0),
             patch("app.automation_runner.invoke_agent") as mock_agent,
         ):
-            skipped = _summarize_for_push("报告正文。结论已出。", USER_ID, 803)
+            skipped = _summarize_for_push(
+                "报告正文已经写完。结论已出，请按摘要推送。", USER_ID, 803
+            )
         mock_agent.assert_not_called()
         self.assertTrue(skipped)
 

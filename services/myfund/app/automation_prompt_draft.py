@@ -183,11 +183,11 @@ def prompt_draft_ref_id(user_id: int, body: PromptDraftBody, material: str) -> s
     task = int(body.task_id or 0)
     node = str(body.node_id or "").strip()
     if node:
-        return f"prompt-draft:{user_id}:{task}:{node}"
+        return f"prompt-draft-{user_id}-{task}-{node}"
     digest = hashlib.sha256(
         f"{user_id}\n{body.locale}\n{material}".encode()
     ).hexdigest()[:16]
-    return f"prompt-draft:{user_id}:{task}:{digest}"
+    return f"prompt-draft-{user_id}-{task}-{digest}"
 
 
 def _prepare(body: PromptDraftBody, user_id: int, material: str) -> str:
