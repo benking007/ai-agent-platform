@@ -73,7 +73,10 @@ class TechSnapshotTests(unittest.TestCase):
         )
         if factors is None:
             factors = [
-                {"trade_date": row["trade_date"], "adj_factor": row.get("adj_factor", 1.0)}
+                {
+                    "trade_date": row["trade_date"],
+                    "adj_factor": row.get("adj_factor", 1.0),
+                }
                 for row in daily
             ]
 
@@ -359,7 +362,10 @@ class TechSnapshotTests(unittest.TestCase):
         ] + [{"trade_date": today, "adj_factor": 2.0}]
         data = self.snapshot(
             daily,
-            quote={"last": 50, "time": f"{today[:4]}-{today[4:6]}-{today[6:]}T10:00:00+08:00"},
+            quote={
+                "last": 50,
+                "time": f"{today[:4]}-{today[4:6]}-{today[6:]}T10:00:00+08:00",
+            },
             factors=factors,
         )
         self.assertAlmostEqual(data["last"], 100.0, places=6)
@@ -367,7 +373,10 @@ class TechSnapshotTests(unittest.TestCase):
         # 当日因子未到：按无新除权保留现价（盘中常态），不退回昨收。
         unscaled = self.snapshot(
             daily,
-            quote={"last": 50, "time": f"{today[:4]}-{today[4:6]}-{today[6:]}T10:00:00+08:00"},
+            quote={
+                "last": 50,
+                "time": f"{today[:4]}-{today[4:6]}-{today[6:]}T10:00:00+08:00",
+            },
             factors=factors[:-1],
         )
         self.assertEqual(unscaled["price_source"], "realtime")

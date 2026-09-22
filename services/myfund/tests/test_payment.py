@@ -510,6 +510,26 @@ class PaymentTests(unittest.TestCase):
         ):
             self.assert_text(self.post(payload), payment.SIGN_FAILED)
 
+    def test_deadlock_is_retried_then_credited(self):
+        real_get_conn = get_conn
+        calls = {"n": 0}
+
+        @contextmanager
+        def flaky_conn():
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise sqlite3.OperationalError(
+                    1213, "Deadlock found when trying to get lock"
+                )
+            with real_get_conn() as conn:
+                yield conn
+
+        with patch("app.payment.get_conn", flaky_conn):
+            self.assert_text(self.post())
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(self.account(), (10000, 10000))
+        self.assertEqual(self.order()["status"], "credited")
+
     def test_atomic_rollback_then_retry(self):
         real_get_conn = get_conn
 

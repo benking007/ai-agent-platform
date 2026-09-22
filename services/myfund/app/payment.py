@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import time
 import unicodedata
 from decimal import Decimal, InvalidOperation
 from urllib.parse import unquote_to_bytes
@@ -133,6 +134,45 @@ def _audit_ordernum(payload: dict[str, str]) -> str:
         )
     ).hexdigest()
     return f"invalid:{digest[:40]}"
+
+
+_PERSIST_RETRY_ATTEMPTS = 4
+_RETRYABLE_LOCK_CODES = {1205, 1213}
+
+
+def _is_retryable_persist_error(exc: BaseException) -> bool:
+    """Deadlock / lock wait must replay the whole callback transaction."""
+    args = getattr(exc, "args", ())
+    code = args[0] if args else None
+    if isinstance(code, int) and code in _RETRYABLE_LOCK_CODES:
+        return True
+    text = " ".join(str(part) for part in args).lower()
+    return (
+        "deadlock" in text
+        or "lock wait timeout" in text
+        or "database is locked" in text
+    )
+
+
+def _run_persist(fn, *args):
+    """Replay a complete persist transaction after InnoDB rolls back a deadlock."""
+    for attempt in range(_PERSIST_RETRY_ATTEMPTS):
+        try:
+            return fn(*args)
+        except Exception as exc:
+            if (
+                not _is_retryable_persist_error(exc)
+                or attempt + 1 >= _PERSIST_RETRY_ATTEMPTS
+            ):
+                raise
+            logger.warning(
+                "payment persist retry attempt=%s/%s error_type=%s",
+                attempt + 1,
+                _PERSIST_RETRY_ATTEMPTS,
+                type(exc).__name__,
+            )
+            time.sleep(0.05 * (2**attempt))
+    raise RuntimeError("payment persist retry exhausted")
 
 
 def _persist_invalid_payload(payload: dict[str, str]) -> None:
@@ -312,7 +352,7 @@ async def payment_callback(request: Request):
                 status = "sign_failed"
                 return PlainTextResponse(SIGN_FAILED)
             try:
-                await run_in_threadpool(_persist_invalid_payload, payload)
+                await run_in_threadpool(_run_persist, _persist_invalid_payload, payload)
             except Exception as exc:  # noqa: BLE001 - retry contract on audit failure
                 details["error_type"] = type(exc).__name__
                 details["persistence_failed"] = True
@@ -321,7 +361,7 @@ async def payment_callback(request: Request):
             status = "invalid_payload"
             return PlainTextResponse("处理失败，请重试", status_code=503)
         try:
-            status = await run_in_threadpool(_persist, payload, verified)
+            status = await run_in_threadpool(_run_persist, _persist, payload, verified)
         except Exception as exc:  # noqa: BLE001 - preserve callback/retry contract on DB failure
             # Log the class only: driver errors can include SQL parameters.
             details["error_type"] = type(exc).__name__
