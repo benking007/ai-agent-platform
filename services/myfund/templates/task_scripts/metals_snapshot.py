@@ -143,6 +143,11 @@ def snapshot(symbol):
         if factor.get("note"):
             notes.append(f"{key}: {factor['note']}")
     put("gsr_percentile_250d", rows.get("gold_gsr", {}).get("percentile"))
+    if data.get("gsr_percentile_250d") is not None:
+        notes.append(
+            "金银比250日分位：日频序列滚动250、当前值不入窗、严格<占比；"
+            "与金价快照分位（含现价、≤比较）不可互换。"
+        )
     spreads = payloads["spread"]
     data["spread_as_of"] = spreads.get("as_of")
     for key, part, source in (
@@ -233,7 +238,15 @@ def main():
     try:
         data = snapshot(params.get("symbol"))
         if any(key in params for key in ("field", "op", "value", "value2")):
-            data["watch"] = condition(data, params)
+            watch = condition(data, params)
+            data["watch"] = watch
+            if not watch.get("valid"):
+                emit(
+                    False,
+                    data=data,
+                    error=str(watch.get("reason") or "字段缺失，无法判定"),
+                )
+                return 1
         emit(True, data=data)
         return 0
     except (ValueError, TypeError) as exc:

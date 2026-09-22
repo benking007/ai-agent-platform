@@ -215,6 +215,8 @@ class MyfundsQuotesTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(summary["today_pnl_cny"], 92)
         self.assertAlmostEqual(summary["today_pnl_estimate_cny"], 3.0)
         self.assertNotEqual(summary["today_pnl_cny"], summary["today_pnl_estimate_cny"])
+        guide = body.get("field_guide") or {}
+        self.assertIn("0.2 = 20%", guide.get("summary_pnl_rate", ""))
 
     async def test_context_overrides_spoofed_user_id(self):
         body = json.loads(

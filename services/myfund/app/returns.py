@@ -204,7 +204,7 @@ def nav_change(
             idx = i
             break
     if idx is None:
-        idx = len(ordered) - 1
+        return empty
     last = ordered[idx]
     prev = ordered[idx - 1] if idx >= 1 else None
     change = (last[1] - prev[1]) if prev else None

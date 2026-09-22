@@ -125,6 +125,10 @@ def normalize_screen_scalar(value: Any) -> Any:
         lowered = text.lower()
         if lowered in {"true", "false"}:
             return lowered == "true"
+        if text.endswith(("%", "％")):
+            text = text[:-1].strip()
+            if not text:
+                return None
         try:
             number = float(text)
         except ValueError:
@@ -290,6 +294,8 @@ def normalize_percentile_input(value: Any) -> Any:
     """分位比较统一成 0–1：>1 视为 0–100 输入（30 → 0.3）。"""
     if isinstance(value, (list, tuple)):
         return [normalize_percentile_input(item) for item in value]
+    if isinstance(value, str):
+        value = normalize_screen_scalar(value)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return value
     number = float(value)

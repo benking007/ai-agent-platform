@@ -133,7 +133,7 @@ export function WorkflowDesigner({ value, onChange }) {
     const original = graph.nodes.find((n) => n.id === id);
     if (!original || !canAddNode(graph, original.type)) return;
     const node = createNode(original.type, { x: original.position.x + 32, y: original.position.y + 32 });
-    emit({ ...graph, nodes: [...graph.nodes, { ...node, data: original.data }] });
+    emit(reconcileProductIndicators({ ...graph, nodes: [...graph.nodes, { ...node, data: original.data }] }));
     setSelectedId(node.id);
     if (editingId === id) setEditingId(node.id);
   };

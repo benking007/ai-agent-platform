@@ -2571,6 +2571,10 @@ async def _h_myfunds_quotes(args: dict) -> str:
             "equity_gold": (
                 "price / prev_close / change_pct / today_pnl：股票与黄金只有盘中价与昨收，无估值净值。"
             ),
+            "summary_pnl_rate": (
+                "summary.pnl_rate 为小数比率（0.2 = 20%），= pnl_cny / cost_cny；"
+                "与 change_pct / nav_change_pct（已是百分数）不同，前端展示时会 ×100。"
+            ),
         },
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))

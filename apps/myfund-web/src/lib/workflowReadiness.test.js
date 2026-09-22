@@ -270,6 +270,24 @@ test('watch to data_script to gate to prompt to output to notify is all green', 
   }
 });
 
+test('indicator readiness rejects gold field on a stock product', () => {
+  const product = node('p', 'product', { symbol: '600519.SH' });
+  const indicator = node('i', 'indicator', { field: 'gsr', op: 'gte', value: 40 });
+  const trigger = node('t', 'trigger', { intervalSec: 60, dailyLimit: 3, offHours: false });
+  const prompt = node('pr', 'prompt', { text: 'hello' });
+  const g = graphOf(
+    [product, indicator, trigger, prompt],
+    [
+      { id: 'e1', source: 'p', target: 'i' },
+      { id: 'e2', source: 'i', target: 't' },
+      { id: 'e3', source: 't', target: 'pr' },
+    ],
+  );
+  const result = nodeReadiness(g, indicator);
+  assert.equal(result.ready, false);
+  assert.ok(result.reasons.includes('flow.indicator.mismatch'));
+});
+
 test('deserializeGraph does not hide a caller-supplied missing format', () => {
   const raw = node('o', 'output', {});
   const graph = deserializeGraph(graphOf([raw]));

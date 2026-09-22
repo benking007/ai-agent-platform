@@ -448,27 +448,30 @@ test('inspector disables unsupported windows and uses boolean value control', ()
   const render = component('WorkflowNodeInspector');
   const drawdown = render({ node: factorNode({ factorKey: 'drawdown', window: '250d' }) });
   const windowSelect = find(drawdown, (element) => element.type === 'select' && Array.isArray(element.props.children)
-    && React.Children.toArray(element.props.children).some((child) => child.props?.value === '3y'));
+    && React.Children.toArray(element.props.children).some((child) => child.props?.value === '250d'));
   const options = React.Children.toArray(windowSelect.props.children);
   const threeY = options.find((option) => option.props.value === '3y');
   const twoFifty = options.find((option) => option.props.value === '250d');
-  assert.equal(threeY.props.value, '3y');
+  assert.equal(threeY, undefined);
   assert.equal(twoFifty.props.value, '250d');
-  assert.equal(threeY.props.disabled, true);
-  assert.equal(String(threeY.props.children), `3 年${translate('workflowNode.unsupportedSuffix')}`);
   assert.equal(twoFifty.props.disabled, false);
   assert.equal(String(twoFifty.props.children), '250 天');
   assert.ok(elements(drawdown).some((element) => element.props?.children === translate('autoEditor.windowLabel')));
+  const legacy = render({ node: factorNode({ factorKey: 'drawdown', window: '3y' }) });
+  const legacySelect = find(legacy, (element) => element.type === 'select' && Array.isArray(element.props.children)
+    && React.Children.toArray(element.props.children).some((child) => child.props?.value === '3y'));
+  const legacyThreeY = React.Children.toArray(legacySelect.props.children).find((option) => option.props.value === '3y');
+  assert.equal(legacyThreeY.props.disabled, true);
+  assert.equal(String(legacyThreeY.props.children), `3 年${translate('workflowNode.unsupportedSuffix')}`);
   const drawdownEn = component('WorkflowNodeInspector', 'en')({ node: factorNode({ factorKey: 'drawdown', window: '250d' }) });
   const enSelect = find(drawdownEn, (element) => element.type === 'select' && Array.isArray(element.props.children)
-    && React.Children.toArray(element.props.children).some((child) => child.props?.value === '3y'));
-  const enThreeY = React.Children.toArray(enSelect.props.children).find((option) => option.props.value === '3y');
-  assert.equal(enThreeY.props.value, '3y');
-  assert.equal(String(enThreeY.props.children), `3y${translate('workflowNode.unsupportedSuffix', {}, 'en')}`);
+    && React.Children.toArray(element.props.children).some((child) => child.props?.value === '250d'));
+  assert.equal(React.Children.toArray(enSelect.props.children).some((option) => option.props.value === '3y'), false);
   assert.ok(elements(drawdownEn).some((element) => element.props?.children === translate('autoEditor.windowLabel', {}, 'en')));
   const factorPicker = byType(drawdown, 'KeywordPicker');
   const drawdownItem = factors.DATA_FACTORS.find((item) => item.key === 'drawdown');
-  assert.match(factorPicker.props.secondary(drawdownItem), /20 天 \/ 60 天 \/ 120 天 \/ 250 天 \/ 3 年 \/ 5 年/);
+  assert.match(factorPicker.props.secondary(drawdownItem), /20 天 \/ 60 天 \/ 120 天 \/ 250 天/);
+  assert.doesNotMatch(factorPicker.props.secondary(drawdownItem), /3 年|5 年/);
   const fcf = render({ node: factorNode({ factorKey: 'free_cash_flow' }) });
   assert.ok(elements(fcf).some((element) => element.props?.children === translate('workflowNode.unsupportedFreeCashFlow')));
   let node = factorNode({ factorKey: 'is_multi_ma_bullish', condition: { op: 'eq' } });

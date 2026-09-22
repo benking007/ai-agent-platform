@@ -518,7 +518,7 @@ export default function WorkflowNodeInspector({
     if (item.watchClosed) marks.push(t('workflowNode.scriptWatchClosed'));
     return [note, ...marks].filter(Boolean).join(' · ');
   };
-  const windows = factorWindows(factor);
+  const windows = factorWindows(factor).filter((window) => !isUnsupportedFactorWindow(factor, window));
   const choose = (prefix, item) => {
     const data = { ...node.data, [`${prefix}Key`]: item?.key || '', [`${prefix}Label`]: item?.label || '', [`${prefix}LabelEn`]: item?.labelEn || '' };
     if (prefix === 'api') { delete data.legacyEndpoint; delete data.endpoint; }
@@ -641,8 +641,9 @@ export default function WorkflowNodeInspector({
         <KeywordPicker items={DATA_FACTORS} label={t('autoEditor.factorField')}
           value={{ key: node.data.factorKey, label: factor?.labelZh || node.data.factorLabel, labelEn: factor?.labelEn || node.data.factorLabelEn }}
           onChange={(item) => choose('factor', item)} secondary={(item) => {
+            const shown = factorWindows(item).filter((window) => !isUnsupportedFactorWindow(item, window));
             const bits = [
-              item.window ? formatFactorWindow(item.window, language) : item.window,
+              shown.length ? formatFactorWindow(shown.join('/'), language) : '',
               item.unit,
             ].filter(Boolean);
             if (item.supported === false) bits.push(t('workflowNode.unsupportedSuffix').trim());

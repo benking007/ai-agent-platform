@@ -42,16 +42,16 @@ export const METALS_SNAPSHOT_FIELDS = [
   },
   {
     "path": "gsr_percentile_250d",
-    "label": "金银比250日分位（日频）",
-    "labelEn": "Gold/silver 250-day percentile (daily)",
+    "label": "金银比250日分位（日频·不含现价·<）",
+    "labelEn": "GSR 250d pct (daily series, exclusive <)",
     "type": "number",
     "unit": "%",
     "role": "threshold"
   },
   {
     "path": "xau_percentile_250d",
-    "label": "金价250日分位",
-    "labelEn": "Gold price 250-day percentile",
+    "label": "金价250日分位（快照日·含现价·≤）",
+    "labelEn": "Gold 250d pct (snapshot dates, inclusive ≤)",
     "type": "number",
     "unit": "%",
     "role": "threshold"

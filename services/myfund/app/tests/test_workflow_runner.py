@@ -271,6 +271,11 @@ class GraphTests(unittest.TestCase):
         self.assertIsNone(_normalize_screen_value([1, float("inf")]))
         self.assertIsNone(_normalize_screen_condition({"op": "between", "value": 2}))
         self.assertIsNone(_normalize_screen_condition({"op": "gt", "value": [1, 2]}))
+        self.assertEqual(_normalize_screen_value("15%"), 15)
+        self.assertEqual(_normalize_screen_value("15％"), 15)
+        self.assertEqual(
+            _normalize_screen_condition({"op": "gt", "value": "15%"})["value"], 15
+        )
         self.assertEqual(
             _screen_condition_summary(
                 [

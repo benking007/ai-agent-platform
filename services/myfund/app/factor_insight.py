@@ -620,10 +620,10 @@ def interpret_signal(
         return "中Beta", "对沪深300的系统性风险敏感度接近市场。"
     if factor_key == "sharpe_60d":
         if current >= rules["sharpe"]["strong"]:
-            return "风险调整收益较好", "60日单位波动对应的平均收益为正且较强。"
+            return "60日收益/波动比偏高（非年化）", "按日收益均值/标准差，不年化；0.10 远低于年化夏普 1.0。"
         if current <= rules["sharpe"]["weak"]:
-            return "风险调整收益偏弱", "60日风险调整收益非正，收益未补偿波动。"
-        return "风险调整收益一般", "60日风险调整收益为正但优势不突出。"
+            return "60日收益/波动比偏弱（非年化）", "60日非年化收益/波动比非正，收益未补偿波动。"
+        return "60日收益/波动比一般（非年化）", "60日非年化收益/波动比为正但优势不突出。"
     if factor_key == "avg_turnover_21d":
         if pct_rank_market is not None and pct_rank_market >= high_pct:
             return "交易活跃", "平均换手率位于市场高分位，交易活跃度较高。"

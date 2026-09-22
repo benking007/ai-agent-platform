@@ -11,6 +11,7 @@ from pathlib import Path
 from .watch_hours import infer_market
 
 logger = logging.getLogger(__name__)
+MISSING_FIELD = "数据缺失"
 
 
 @lru_cache(maxsize=256)
@@ -96,7 +97,7 @@ def format_direct_watch_message(script_key: str, data) -> str | None:
                 return "\n".join(render(action_line, item) for item in items)
             value = reading(source, path)
             if value is None:
-                return ""
+                return MISSING_FIELD
             if isinstance(value, (dict, list)):
                 return json.dumps(value, ensure_ascii=False)
             return str(value)

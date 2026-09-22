@@ -24,7 +24,7 @@ export const FACTOR_PRESENTATION = {
   rsi: { displayName: '#RSI', summaryKey: 'chat.factorSummary.rsi', usageKey: 'chat.factorUsage.rsi' },
   return_std_21d: { displayName: '#波动率', summaryKey: 'chat.factorSummary.return_std_21d', usageKey: 'chat.factorUsage.return_std_21d' },
   beta_250d_000300: { displayName: '#Beta', summaryKey: 'chat.factorSummary.beta_250d_000300', usageKey: 'chat.factorUsage.beta_250d_000300' },
-  sharpe_60d: { displayName: '#夏普', summaryKey: 'chat.factorSummary.sharpe_60d', usageKey: 'chat.factorUsage.sharpe_60d' },
+  sharpe_60d: { displayName: '#60日收益波动比', summaryKey: 'chat.factorSummary.sharpe_60d', usageKey: 'chat.factorUsage.sharpe_60d' },
   avg_turnover_21d: { displayName: '#换手率', summaryKey: 'chat.factorSummary.avg_turnover_21d', usageKey: 'chat.factorUsage.avg_turnover_21d' },
 };
 
