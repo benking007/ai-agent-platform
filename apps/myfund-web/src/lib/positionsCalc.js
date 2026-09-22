@@ -176,7 +176,7 @@ export function computeHoldingMetrics(holding, quote) {
   );
   return {
     assetType,
-    quoted: true,
+    quoted: price != null,
     quantity,
     costAmount,
     costPrice,
@@ -233,6 +233,20 @@ export function computeSummary(metricsList, fx) {
     : byCurrency.CNY
       + (hasCurrency.USD ? byCurrency.USD * (toNumber(fx?.USDCNY) || 0) : 0)
       + (hasCurrency.HKD ? byCurrency.HKD * (toNumber(fx?.HKDCNY) || 0) : 0);
+
+  if (!hasQuoted) {
+    return {
+      byCurrency,
+      hasCurrency,
+      totalCny: null,
+      totalPnlCny: null,
+      totalReturnRate: null,
+      todayPnlCny: null,
+      fxMissing,
+      fxNeeded: hasCurrency.USD || hasCurrency.HKD,
+      hasQuoted: false,
+    };
+  }
 
   return {
     byCurrency,

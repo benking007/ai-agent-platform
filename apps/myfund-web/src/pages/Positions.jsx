@@ -1093,6 +1093,7 @@ export default function Positions({ embedded = false }) {
   const [fx, setFx] = useState({ USDCNY: null, HKDCNY: null, ts: '', source: '' });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [quotesUnavailable, setQuotesUnavailable] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [deleting, setDeleting] = useState(null);
@@ -1116,13 +1117,17 @@ export default function Positions({ embedded = false }) {
       setLoading(true);
       setError('');
       try {
-        const [list, quoteData] = await Promise.all([
+        const [list, quoteResult] = await Promise.all([
           positionsApi.list(),
-          positionsApi.quotes().catch(() => ({ items: {} })),
+          positionsApi.quotes().then(
+            (data) => ({ ok: true, data }),
+            () => ({ ok: false, data: { items: {} } }),
+          ),
         ]);
         if (cancelled) return;
         setHoldings(Array.isArray(list?.items) ? list.items : []);
-        applyQuotes(quoteData);
+        applyQuotes(quoteResult.data);
+        setQuotesUnavailable(!quoteResult.ok);
       } catch (err) {
         if (!cancelled) setError(err.message || t('positions.loadFailed'));
       } finally {
@@ -1162,9 +1167,12 @@ export default function Positions({ embedded = false }) {
       quotesInFlightRef.current = true;
       try {
         const data = await positionsApi.quotes({ includeFunds: false });
-        if (!cancelled) applyQuotes(data, { merge: true });
+        if (!cancelled) {
+          applyQuotes(data, { merge: true });
+          setQuotesUnavailable(false);
+        }
       } catch {
-        // 实时轮询失败时保留上一轮行情
+        // 实时轮询失败时保留上一轮行情；无报价时由总览显示 --。
       } finally {
         quotesInFlightRef.current = false;
       }
@@ -1221,6 +1229,7 @@ export default function Positions({ embedded = false }) {
       try {
         const data = await positionsApi.quotes();
         applyQuotes(data);
+        setQuotesUnavailable(false);
       } catch {
         // 60s 兜底失败不打断页面
       }
@@ -1349,6 +1358,9 @@ export default function Positions({ embedded = false }) {
         )}
 
         {error && <div className="auth-error">{error}</div>}
+        {(quotesUnavailable || (holdings.length > 0 && summary.hasQuoted === false)) && (
+          <div className="auth-error" role="status">{t('positions.quotesUnavailable')}</div>
+        )}
 
         <section className="positions-summary" aria-label={t('positions.totalAssets')}>
           <div className="positions-metrics">

@@ -28,6 +28,8 @@ _prev_db = os.environ.get("DB_PATH")
 _prev_art = os.environ.get("MYFUND_ARTIFACTS_ROOT")
 _prev_tasks = os.environ.get("MYFUND_TASKS_ROOT")
 _prev_sched = os.environ.get("MYFUND_SCHEDULER_ENABLED")
+_orchestrator_patch = None
+_balance_patch = None
 os.environ["DB_PATH"] = _db.name
 os.environ["MYFUND_ARTIFACTS_ROOT"] = _artifacts
 os.environ["MYFUND_TASKS_ROOT"] = _tasks
@@ -47,10 +49,14 @@ def setUpModule():
         side_effect=_test_orchestrated_phase,
     )
     _orchestrator_patch.start()
+    global _balance_patch
+    _balance_patch = patch("app.points.get_balance", return_value=1000)
+    _balance_patch.start()
 
 
 def tearDownModule():
     _orchestrator_patch.stop()
+    _balance_patch.stop()
     if _prev_db is None:
         os.environ.pop("DB_PATH", None)
     else:

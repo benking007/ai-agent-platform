@@ -454,7 +454,7 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         self.assertEqual(adjustments, 0)
 
     def test_06_concurrent_consumption_keeps_ledger_and_balance_consistent(self):
-        from app.points import adjust_points, consume_points
+        from app.points import InsufficientPointsError, adjust_points, consume_points
 
         target = self.client.post(
             "/api/auth/register",
@@ -465,18 +465,22 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         adjust_points(target_id, -9990, "并发用例准备")
         barrier = threading.Barrier(2)
 
-        def consume(ref_id: str) -> int:
+        def consume_or_reject(ref_id: str) -> str:
             barrier.wait(timeout=5)
-            return consume_points(
-                target_id,
-                "missing-price-model",
-                0,
-                5000,
-                ref_id,
-            )
+            try:
+                consume_points(
+                    target_id,
+                    "missing-price-model",
+                    0,
+                    5000,
+                    ref_id,
+                )
+                return "ok"
+            except InsufficientPointsError:
+                return "insufficient"
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            balances = list(pool.map(consume, ("concurrent-a", "concurrent-b")))
+            outcomes = list(pool.map(consume_or_reject, ("concurrent-a", "concurrent-b")))
 
         with get_conn() as conn:
             account = conn.execute(
@@ -488,9 +492,42 @@ class PointsModelsAdminApiTests(unittest.TestCase):
                 "WHERE user_id = ? AND type = 'consume'",
                 (target_id,),
             ).fetchone()[0]
+            rows = conn.execute(
+                "SELECT ref_id FROM user_point_transaction "
+                "WHERE user_id = ? AND type = 'consume' ORDER BY id",
+                (target_id,),
+            ).fetchall()
         self.assertEqual(account, 0)
         self.assertEqual(consumed, 10)
-        self.assertEqual(sorted(balances), [0, 0])
+        self.assertEqual(sorted(outcomes), ["insufficient", "ok"])
+        self.assertEqual(len(rows), 1)
+
+    def test_06_insufficient_consume_can_replay_after_top_up(self):
+        from app.points import InsufficientPointsError, adjust_points, consume_points
+
+        target = self.client.post(
+            "/api/auth/register",
+            json={"username": "replay_points", "password": "pass1234"},
+        )
+        self.assert_status(target, 201)
+        target_id = target.json()["id"]
+        adjust_points(target_id, -10000, "清空余额")
+        with self.assertRaises(InsufficientPointsError):
+            consume_points(target_id, "missing-price-model", 0, 5000, "run-replay")
+        with get_conn() as conn:
+            pending = conn.execute(
+                "SELECT COUNT(*) FROM user_point_transaction "
+                "WHERE user_id = ? AND ref_id = ?",
+                (target_id, "run-replay"),
+            ).fetchone()[0]
+        self.assertEqual(pending, 0)
+        adjust_points(target_id, 20, "充值后补扣")
+        after = consume_points(target_id, "missing-price-model", 0, 5000, "run-replay")
+        self.assertEqual(after, 10)
+        self.assertEqual(
+            consume_points(target_id, "missing-price-model", 0, 5000, "run-replay"),
+            10,
+        )
 
     def test_07_chat_done_charges_usage_once(self):
         target = self.client.post(

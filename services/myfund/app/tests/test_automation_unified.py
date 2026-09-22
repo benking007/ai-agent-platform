@@ -248,6 +248,7 @@ class LegacyTaskSmokeTests(unittest.TestCase):
             patch("app.automation_runner._try_snapshot_injection", return_value=""),
             patch("app.automation_runner._notify_run_result"),
             patch("app.automation_runner.charge_automation_run"),
+            patch("app.points.get_balance", return_value=1000),
             patch(
                 "app.automation_orchestrator.run_orchestrated_agent_phase",
                 side_effect=_orchestrate,

@@ -417,6 +417,7 @@ class ManualRunAcceptedTests(unittest.TestCase):
             ),
             patch("app.automation_runner._notify_run_result"),
             patch("app.automation_runner.charge_automation_run"),
+            patch("app.points.get_balance", return_value=1000),
         ):
             result = runner.run_automation_task(task_id, "manual")
         self.assertEqual(result["status"], "completed", result)

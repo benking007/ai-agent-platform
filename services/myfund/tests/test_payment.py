@@ -480,8 +480,17 @@ class PaymentTests(unittest.TestCase):
     def test_invalid_order_references(self):
         for ref in ("", " ", "x" * 192, "ref "):
             with self.subTest(ref=ref):
-                self.assert_text(self.post(self.payload(ordernum=ref)))
+                self.assert_text(
+                    self.post(self.payload(ordernum=ref)),
+                    "处理失败，请重试",
+                    503,
+                )
         self.assertEqual(self.account(), (0, 0))
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT status FROM payment_order WHERE status = 'invalid_payload'"
+            ).fetchall()
+        self.assertGreaterEqual(len(rows), 4)
 
     def test_invalid_configuration_retries(self):
         for key, value in (

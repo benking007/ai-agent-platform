@@ -22,6 +22,10 @@ class InsufficientPointBalanceError(ValueError):
     """An adjustment would violate the non-negative balance invariant."""
 
 
+class InsufficientPointsError(ValueError):
+    """consume 应扣大于余额；未写入 consume 流水，同一 ref_id 可在充值后重放。"""
+
+
 def _signup_bonus_points() -> int:
     raw = os.getenv(
         "MYFUND_SIGNUP_BONUS_POINTS",
@@ -70,6 +74,14 @@ def get_balance(user_id: int) -> int:
     except sqlite3.OperationalError:
         # 兼容尚未执行 init_db 的极老库；正式请求会由 lifespan 建表。
         return 0
+
+
+def require_paid_run_balance(user_id: int) -> int:
+    """付费自动化开始前检查余额；0 点不得开跑。"""
+    balance = get_balance(user_id)
+    if balance <= 0:
+        raise InsufficientPointsError("点数不足，请充值后再运行自动化任务")
+    return balance
 
 
 def _model_prices(conn: sqlite3.Connection, model_key: str) -> tuple[float, float]:
@@ -190,9 +202,10 @@ def consume_points(
     cached_input_tokens: int = 0,
     cache_discount_percent: int | None = None,
 ) -> int:
-    """按模型价格扣点，余额不低于 0，并返回扣减后的余额。
+    """按模型价格全额扣点，并返回扣减后的余额。
 
-    ref_id 必填：同一业务引用不会重复扣点。流水 INSERT 成功后才改余额。
+    ref_id 必填：同一业务引用不会重复扣点。应扣大于余额时抛
+    InsufficientPointsError 且不写流水，充值后可按同一 ref_id 重放。
     """
     user_id = int(user_id)
     input_tokens = _token_count(input_tokens)
@@ -229,7 +242,11 @@ def consume_points(
             + round(output_tokens / 1000 * price_output)
         )
         available = max(0, _balance_from_conn(conn, user_id))
-        deduct = min(max(0, points), available)
+        if points > available:
+            raise InsufficientPointsError(
+                f"点数不足：需要 {points}，余额 {available}"
+            )
+        deduct = max(0, points)
         cur = conn.execute(
             "INSERT OR IGNORE INTO user_point_transaction "
             "(user_id, delta, type, model_key, tokens_input, tokens_output, points, ref_id) "

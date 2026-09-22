@@ -84,6 +84,7 @@ class MetalsLiveRuntimeTests(unittest.TestCase):
             )
             self.enterContext(patch("app.automation_runner.charge_automation_run"))
             self.enterContext(patch("app.automation_runner._notify_run_result"))
+            self.enterContext(patch("app.points.get_balance", return_value=1000))
             with get_conn() as conn:
                 uid = conn.execute(
                     "INSERT INTO user (username,password_hash) VALUES ('metals_live_acceptance','unused')"

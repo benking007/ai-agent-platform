@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -1142,6 +1143,30 @@ class HoldingsTests(unittest.TestCase):
         self.assertEqual(body["price"], "780.12")
         self.assertIsNone(body["prev_close"])
         self.assertEqual(body["source"], "autd")
+
+    def test_sge_failure_uses_short_negative_cache(self):
+        calls = {"n": 0}
+
+        class BoomClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, *args, **kwargs):
+                calls["n"] += 1
+                raise RuntimeError("sge down")
+
+        with patch("app.holdings.httpx.AsyncClient", return_value=BoomClient()):
+            first = asyncio.run(holdings_module._fetch_sge_quote())
+            second = asyncio.run(holdings_module._fetch_sge_quote())
+        self.assertIsNone(first)
+        self.assertIsNone(second)
+        self.assertEqual(calls["n"], 1)
+        remaining = holdings_module._SGE_QUOTE_CACHE["expires_at"] - time.monotonic()
+        self.assertLess(remaining, holdings_module._GOLD_QUOTE_FAIL_TTL_SECONDS + 0.5)
+        self.assertGreater(remaining, 0)
 
     def test_quotes_gold_single_failure_does_not_break_batch(self):
         self.assertEqual(

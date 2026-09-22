@@ -1828,6 +1828,7 @@ class HumanizedNotificationTests(unittest.TestCase):
         payload = mock_send.call_args[0][2]
         self.assertEqual(payload["title"], "【完成】兴业银锡买点监控")
         self.assertIn("不建议现价追入", payload["body"])
+        self.assertIn("不构成投资建议", payload["body"])
         self.assertNotIn('{"ask_user"', payload["body"])
 
     @patch("app.automation_runner._read_output_content", return_value=SAMPLE_MD)

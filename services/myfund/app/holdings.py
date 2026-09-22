@@ -44,6 +44,7 @@ _FX_TTL_SECONDS = 60
 _FX_SYMBOLS = ("whUSDCNY", "whHKDCNY")
 _FX_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
 _GOLD_QUOTE_TTL_SECONDS = 60
+_GOLD_QUOTE_FAIL_TTL_SECONDS = 5
 _SGE_QUOTE_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
 _AUTD_QUOTE_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
 _ESTIMATE_REFRESH_INFLIGHT: set[str] = set()
@@ -288,9 +289,15 @@ def _cache_get(cache: dict[str, Any]) -> dict | None | object:
     return _CACHE_MISS
 
 
-def _cache_set(cache: dict[str, Any], value: dict | None) -> dict | None:
+def _cache_set(
+    cache: dict[str, Any],
+    value: dict | None,
+    ttl: float | None = None,
+) -> dict | None:
     cache["value"] = value
-    cache["expires_at"] = time.monotonic() + _GOLD_QUOTE_TTL_SECONDS
+    cache["expires_at"] = time.monotonic() + (
+        _GOLD_QUOTE_TTL_SECONDS if ttl is None else float(ttl)
+    )
     return value
 
 
@@ -314,9 +321,9 @@ async def _fetch_sge_quote() -> dict | None:
         if item is None:
             raise ValueError("sge AU9999 无最新价")
         return _cache_set(_SGE_QUOTE_CACHE, item)
-    except Exception as exc:  # noqa: BLE001 - 缓存失败避免 1s 轮询打爆上游
+    except Exception as exc:  # noqa: BLE001 - 短负缓存避免 1s 轮询打爆上游
         logger.info("holding sge quote fetch failed: %s", exc)
-        return _cache_set(_SGE_QUOTE_CACHE, None)
+        return _cache_set(_SGE_QUOTE_CACHE, None, _GOLD_QUOTE_FAIL_TTL_SECONDS)
 
 
 async def _fetch_autd_quote() -> dict | None:
@@ -339,9 +346,9 @@ async def _fetch_autd_quote() -> dict | None:
         if item is None:
             raise ValueError("gds_AUTD 无最新价")
         return _cache_set(_AUTD_QUOTE_CACHE, item)
-    except Exception as exc:  # noqa: BLE001 - 缓存失败避免 1s 轮询打爆上游
+    except Exception as exc:  # noqa: BLE001 - 短负缓存避免 1s 轮询打爆上游
         logger.info("holding autd quote fetch failed: %s", exc)
-        return _cache_set(_AUTD_QUOTE_CACHE, None)
+        return _cache_set(_AUTD_QUOTE_CACHE, None, _GOLD_QUOTE_FAIL_TTL_SECONDS)
 
 
 def _quantity(value: Any) -> Decimal:
