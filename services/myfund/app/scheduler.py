@@ -46,15 +46,14 @@ def _breaker_user_id(user_id: Any = None, result: Any = None) -> int:
 
 
 def breaker_is_open(user_id: Any = None) -> bool:
-    """冷却到期会清零该用户失败计数，避免下一拍立刻再次打开。"""
+    """仅在熔断曾打开且冷却到期时清零；未达阈值的失败计数必须保留。"""
     uid = _breaker_user_id(user_id)
     until = _breaker_open_until.get(uid, 0.0)
-    if time.monotonic() >= until:
-        if until or _breaker_fails.get(uid):
-            _breaker_fails[uid] = 0
-            _breaker_open_until[uid] = 0.0
+    if until and time.monotonic() >= until:
+        _breaker_fails[uid] = 0
+        _breaker_open_until[uid] = 0.0
         return False
-    return True
+    return bool(until) and time.monotonic() < until
 
 
 def record_tick_result(result: Any, user_id: Any = None) -> None:

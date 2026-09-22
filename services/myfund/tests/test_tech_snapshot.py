@@ -193,7 +193,7 @@ class TechSnapshotTests(unittest.TestCase):
         self.assertEqual(data["as_of"], QUOTE["time"])
         for field in tech.BASIC_FIELDS:
             self.assertEqual(data[field], BASIC[field])
-        self.assertEqual(data["adj"], "none")
+        self.assertEqual(data["adj"], "qfq")
 
     def test_daily_fallback_and_stale_or_invalid_quotes(self):
         for quote in (
@@ -209,29 +209,13 @@ class TechSnapshotTests(unittest.TestCase):
                 self.assertEqual(data["prev_close"], FIXED[-1]["pre_close"])
                 self.assertEqual(data["as_of"], "2026-03-01")
 
-    def test_missing_daily_keeps_realtime_and_basic(self):
-        data = self.snapshot(daily=[])
-        self.assertEqual(data["last"], 112)
-        self.assertEqual(data["pe"], 21.2)
-        available = {
-            "last",
-            "prev_close",
-            "change_percent",
-            "price_source",
-            "name",
-            "as_of",
-            "adj",
-            *tech.BASIC_FIELDS,
-        }
-        for key in set(tech.FIELDS) - available:
-            self.assertIsNone(data[key], key)
+    def test_missing_daily_fails_closed(self):
+        with self.assertRaises(ValueError):
+            self.snapshot(daily=[])
 
-    def test_all_sources_missing_is_still_flat_valid_json(self):
-        data = self.snapshot(daily=[], quote={}, basic=[])
-        for key in set(tech.FIELDS) - {"price_source", "adj"}:
-            self.assertIsNone(data[key], key)
-        self.assertEqual(data["price_source"], "daily")
-        json.dumps(data, allow_nan=False)
+    def test_all_sources_missing_fails_closed(self):
+        with self.assertRaises(ValueError):
+            self.snapshot(daily=[], quote={}, basic=[])
 
     def test_warmup_is_per_indicator(self):
         for count in (1, 5, 9, 14, 20, 26, 34, 35, 59, 60):
@@ -292,17 +276,25 @@ class TechSnapshotTests(unittest.TestCase):
 
                 def get(path, params, calls=calls):
                     calls.append((path, params))
-                    return (
-                        {"items": FIXED}
-                        if path.endswith("/daily")
-                        else {
-                            "price": 112,
-                            "previous_close": 110,
-                            "change_pct": 1.8,
-                            "name": "Fixture",
-                            "time": QUOTE["time"],
+                    if path.endswith("/daily"):
+                        return {"items": FIXED}
+                    if path.endswith("/adj-factor"):
+                        return {
+                            "items": [
+                                {
+                                    "trade_date": row["trade_date"],
+                                    "adj_factor": 1.0,
+                                }
+                                for row in FIXED
+                            ]
                         }
-                    )
+                    return {
+                        "price": 112,
+                        "previous_close": 110,
+                        "change_pct": 1.8,
+                        "name": "Fixture",
+                        "time": QUOTE["time"],
+                    }
 
                 with patch.object(tech, "fetch_json", side_effect=get):
                     data = tech.snapshot(symbol, market)
@@ -314,9 +306,16 @@ class TechSnapshotTests(unittest.TestCase):
                     calls,
                 )
                 self.assertIn(
+                    (
+                        f"/api/v1/tushare/{market.lower()}/quote/adj-factor",
+                        {"ts_code": code, "limit": 120},
+                    ),
+                    calls,
+                )
+                self.assertIn(
                     ("/api/v1/web/quote", {"symbol": web, "market": market}), calls
                 )
-                self.assertEqual(len(calls), 2)
+                self.assertEqual(len(calls), 3)
                 self.assertEqual(data["last"], 112)
                 self.assertEqual(data["vol"], 6.9)
                 for key in tech.BASIC_FIELDS:

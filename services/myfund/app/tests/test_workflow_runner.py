@@ -24,6 +24,7 @@ from app.automation_runner import run_automation_task
 from app.db import get_conn, init_db
 from app.html_report import is_complete_html_report
 from app.workflow.migrate import GRAPH_SCHEMA_V2, migrate_graph
+from app.workflow_notifications import append_notification_footer
 from app.workflow_runner import (
     _DATA_API_ALL_FAILED,
     _DATA_API_MATERIAL_PREFIX,
@@ -680,19 +681,20 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.build.assert_not_called()
         return task
 
-    def assert_completed(self, task, fmt, trigger="manual"):
+    def assert_completed(self, task, fmt, trigger="manual", *, status="completed"):
         result = run_automation_task(task["id"], trigger)
-        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(result["status"], status, result)
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT * FROM automation_run WHERE id = ?", (result["run_id"],)
             ).fetchone()
-        self.assertEqual(row["status"], "success")  # Existing CHECK contract, no DDL.
+        storage = "success" if status == "completed" else status
+        self.assertEqual(row["status"], storage)  # Existing CHECK contract, no DDL.
         self.assertIsNotNone(row["finished_at"])
         manifest = json.loads(Path(result["manifest_path"]).read_text())
         relative = "final/report.html" if fmt == "html" else "final/report.md"
         self.assertEqual(manifest["final"]["path"], relative)
-        self.assertEqual(manifest["status"], "completed")
+        self.assertEqual(manifest["status"], status)
         report = Path(result["manifest_path"]).parent / relative
         copied = self.root / "1" / "artifacts" / result["output_path"]
         self.assertEqual(report.read_text(), copied.read_text())
@@ -721,7 +723,10 @@ class WorkflowIntegrationTests(unittest.TestCase):
         for item in node_results:
             self.assertEqual(item["type"], types[item["node_id"]])
             self.assertIn(item["status"], {"ok", "failed", "skipped"})
-            self.assertIn(item["stage"], {"sentinel", "material", "harness", "notify"})
+            self.assertIn(
+                item["stage"],
+                {"sentinel", "material", "harness", "notify", "unreached"},
+            )
             self.assertGreaterEqual(item["duration_ms"], 0)
             self.assertTrue(item["produced_at"])
         # 成稿是一次 LLM 运行：提示词与输出节点共享同一时长与 ok 状态。
@@ -1338,6 +1343,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 }
             ),
             "markdown",
+            status="partial",
         )
         writer_prompt = self.calls[0][0]
         self.assertIn("RSI 读数可用", writer_prompt)
@@ -1352,7 +1358,9 @@ class WorkflowIntegrationTests(unittest.TestCase):
             new=AsyncMock(side_effect=RuntimeError("boom")),
         )
         self.assert_completed(
-            self.create(params={"workflow": factor_graph()}), "markdown"
+            self.create(params={"workflow": factor_graph()}),
+            "markdown",
+            status="partial",
         )
         writer_prompt = self.calls[0][0]
         self.assertIn(_FACTOR_ALL_FAILED, writer_prompt)
@@ -1386,6 +1394,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 params={"workflow": factor_graph(text="分析当日市场并给出结论")}
             ),
             "markdown",
+            status="partial",
         )
         insight.assert_not_called()
         writer_prompt = self.calls[0][0]
@@ -1511,6 +1520,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 }
             ),
             "markdown",
+            status="partial",
         )
         writer_prompt = self.calls[0][0]
         self.assertIn("因子 黄金进场 取数失败", writer_prompt)
@@ -1576,6 +1586,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 }
             ),
             "markdown",
+            status="partial",
         )
         writer_prompt = self.calls[0][0]
         self.assertIn("数据接口 黄金因子 取数失败", writer_prompt)
@@ -1599,6 +1610,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 }
             ),
             "markdown",
+            status="partial",
         )
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1].get("date"), "20260914")
@@ -1850,6 +1862,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 }
             ),
             "markdown",
+            status="partial",
         )
         writer_prompt = self.calls[0][0]
         self.assertIn(_FACTOR_ALL_FAILED, writer_prompt)
@@ -1962,7 +1975,9 @@ class WorkflowIntegrationTests(unittest.TestCase):
             new=AsyncMock(side_effect=TimeoutError("slow")),
         )
         self.assert_completed(
-            self.create(params={"workflow": data_api_graph()}), "markdown"
+            self.create(params={"workflow": data_api_graph()}),
+            "markdown",
+            status="partial",
         )
         writer_prompt = self.calls[0][0]
         self.assertIn(_DATA_API_ALL_FAILED, writer_prompt)
@@ -2017,7 +2032,9 @@ class WorkflowIntegrationTests(unittest.TestCase):
             "app.workflow.fin_client.get_json", new=AsyncMock(side_effect=error)
         )
         self.assert_completed(
-            self.create(params={"workflow": data_api_graph()}), "markdown"
+            self.create(params={"workflow": data_api_graph()}),
+            "markdown",
+            status="partial",
         )
         self.assertEqual(fetch.await_count, 1)
         self.assertIn("缺少必填参数：ts_code；本次未注入材料", self.calls[0][0])
@@ -2042,6 +2059,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assert_completed(
             self.create(params={"workflow": data_api_graph(extra_apis=[extra])}),
             "markdown",
+            status="partial",
         )
         writer_prompt = self.calls[0][0]
         self.assertIn("数据接口 通达信实时盘口", writer_prompt)
@@ -2064,6 +2082,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 }
             ),
             "markdown",
+            status="partial",
         )
         fetch.assert_not_called()
         writer_prompt = self.calls[0][0]
@@ -2156,7 +2175,9 @@ class WorkflowIntegrationTests(unittest.TestCase):
             {"id": "en", "source": "o", "target": "n"},
         ]
         result = self.assert_completed(
-            self.create(params={"workflow": value}), "markdown"
+            self.create(params={"workflow": value}),
+            "markdown",
+            status="partial",
         )
         by_node = {item["node_id"]: item for item in result["node_results"]}
         factor = by_node["f"]
@@ -2170,14 +2191,12 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertTrue(api["rendered"].startswith("数据接口 通达信实时盘口"))
         self.assertEqual(api["reason"], "")
         notify = by_node["n"]
-        self.assertEqual((notify["stage"], notify["status"]), ("notify", "ok"))
-        self.assertEqual(notify["channel"], "feishu")
-        self.assertEqual(notify["source"], "output")
-        self.assertIn("https://myfund.work/share/artifact/", notify["share_url"])
-        send.assert_called_once()
+        self.assertEqual((notify["stage"], notify["status"]), ("unreached", "skipped"))
+        send.assert_not_called()
         self.assertEqual(by_node["p"]["payload"]["llm_rounds"], 0)
         self.assertEqual(by_node["o"]["payload"]["format"], "markdown")
         self.assertGreater(by_node["o"]["payload"]["chars"], 0)
+        self.assertIn("材料缺失", result.get("warning") or "")
         # 结构化结果不改变旧的哨兵结果契约（这张图没有哨兵）。
         self.assertEqual(result["sentinel_results"], [])
 
@@ -2239,7 +2258,10 @@ class WorkflowIntegrationTests(unittest.TestCase):
         result = run_automation_task(task["id"], "manual")
         self.assertEqual(result["status"], "completed", result)
         self.summary_llm.assert_not_called()
-        self.assertEqual(send.call_args.args[2]["body"], "分析阶段独有结论。")
+        self.assertEqual(
+            send.call_args.args[2]["body"],
+            append_notification_footer("分析阶段独有结论。"),
+        )
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) AS n FROM artifact_share WHERE run_id=?",
@@ -2262,7 +2284,10 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertEqual(result["status"], "completed", result)
         self.assertIn("prompt takes priority", " ".join(logs.output))
         self.summary_llm.assert_not_called()
-        self.assertEqual(send.call_args.args[2]["body"], "分析阶段独有结论。")
+        self.assertEqual(
+            send.call_args.args[2]["body"],
+            append_notification_footer("分析阶段独有结论。"),
+        )
         send.assert_called_once()
 
     def test_prompt_notify_truncates_mock_llm_output_at_whole_sentence(self):
@@ -2279,8 +2304,9 @@ class WorkflowIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "completed", result)
         body = send.call_args.args[2]["body"]
-        self.assertEqual(body, sentence * min(4, 200 // len(sentence)))
-        self.assertLessEqual(len(body), 200)
+        expected = sentence * min(4, 200 // len(sentence))
+        self.assertEqual(body, append_notification_footer(expected))
+        self.assertLessEqual(len(expected), 200)
         self.summary_llm.assert_not_called()
 
     def test_notify_node_failure_does_not_block_draft(self):
@@ -2326,7 +2352,10 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial", result)
         self.assertIsNotNone(result["output_path"])
         self.assertIn("产物分享链接生成失败", result["warning"])
-        self.assertEqual(send.call_args.args[2]["body"], "市场温和上涨。仍需关注波动。")
+        self.assertEqual(
+            send.call_args.args[2]["body"],
+            append_notification_footer("市场温和上涨。仍需关注波动。"),
+        )
 
     def test_notify_node_exception_does_not_block_draft(self):
         send = self.patch(
