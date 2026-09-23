@@ -64,6 +64,7 @@ def _user_api(row: sqlite3.Row, conn: sqlite3.Connection) -> dict:
         "username": row["username"],
         "email": row["email"],
         "role": row["role"],
+        "account_kind": row["account_kind"] or "local",
         "enabled": bool(row["enabled"]),
         "created_at": row["created_at"],
         **points,
@@ -84,7 +85,7 @@ def list_admin_users(
             args,
         ).fetchone()[0]
         rows = conn.execute(
-            "SELECT id, username, email, role, enabled, created_at FROM user "
+            "SELECT id, username, email, role, enabled, created_at, account_kind FROM user "
             f"WHERE {_USER_SEARCH_WHERE} "
             "ORDER BY id LIMIT ? OFFSET ?",
             (*args, int(limit), int(offset)),
@@ -126,7 +127,8 @@ def admin_user_stats(_admin: dict = Depends(get_admin_user)):
 
 def _get_user(conn: sqlite3.Connection, user_id: int) -> Optional[sqlite3.Row]:
     return conn.execute(
-        "SELECT id, username, email, role, enabled, created_at FROM user WHERE id = ?",
+        "SELECT id, username, email, role, enabled, created_at, account_kind "
+        "FROM user WHERE id = ?",
         (int(user_id),),
     ).fetchone()
 

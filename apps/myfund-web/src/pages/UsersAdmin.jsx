@@ -88,6 +88,9 @@ function UserRow({ user, busy, onRoleChange, onEnabledChange, onPoints }) {
     <tr>
       <td>
         <div className="admin-primary-cell">{user.username || t('admin.noName')}</div>
+        {user.account_kind === 'skillpay' && (
+          <span className="admin-badge is-channel">{t('admin.channelUser')}</span>
+        )}
         <div className="admin-secondary-cell">ID {user.id ?? '—'}</div>
       </td>
       <td>{user.email || '—'}</td>

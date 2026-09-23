@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from .auth import _NO_PASSWORD_MARK
 from .db import get_conn
 from .ext_analyze import run_analysis
 from .ext_pay import ExtPay, get_ext_pay
@@ -27,7 +28,45 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ext/v1", tags=["ext"])
 
 
-def check_channel(external_id: str | None) -> tuple[int, dict | None]:
+def get_or_create_channel_user(external_id: str) -> int:
+    ext_id_hash = hashlib.sha256(external_id.encode("utf-8")).hexdigest()
+    username = "skillpay-" + ext_id_hash[:20]
+    masked_id = external_id[:6] + "***"
+    now = datetime.now(_CHANNEL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO `user` (username, password_hash, role, account_kind, "
+            "external_id_hash, external_id_masked, display_name, last_seen_at) "
+            "VALUES (?, ?, 'user', 'skillpay', ?, ?, ?, ?) "
+            "ON DUPLICATE KEY UPDATE last_seen_at = VALUES(last_seen_at), "
+            "id = LAST_INSERT_ID(id)",
+            (
+                username,
+                _NO_PASSWORD_MARK,
+                ext_id_hash,
+                masked_id,
+                "SkillPay 用户 " + masked_id,
+                now,
+            ),
+        )
+        return int(
+            conn.execute(
+                "SELECT id FROM `user` WHERE external_id_hash = ?", (ext_id_hash,)
+            ).fetchone()[0]
+        )
+
+
+def check_channel(request: Request) -> tuple[int, dict | None]:
+    external_id = request.headers.get(_CHANNEL_HEADER)
+    names = "|".join(sorted(name.lower() for name in request.headers))
+    diag = "absent"
+    if external_id is not None:
+        diag = (
+            f"len={len(external_id)} head3={external_id[:3]!r} "
+            f"re_ok={bool(_CHANNEL_RE.fullmatch(external_id))}"
+        )
+    logger.warning("ext channel diag: names=%s externalId=%s", names, diag)
+
     if os.environ.get("MYFUND_EXT_CHANNEL_GUARD", "on").strip().lower() in {
         "off",
         "0",
@@ -44,14 +83,15 @@ def check_channel(external_id: str | None) -> tuple[int, dict | None]:
     daily_limit = int(os.environ.get("MYFUND_EXT_CHANNEL_DAILY_LIMIT", "50"))
     ext_id_hash = hashlib.sha256(external_id.encode("utf-8")).hexdigest()
     usage_date = datetime.now(_CHANNEL_TZ).date()
-    masked_id = external_id[:6] + "***"
     try:
+        user_id = get_or_create_channel_user(external_id)
         # get_conn commits on successful context exit, matching ext_pay writes.
         with get_conn() as conn:
             conn.execute(
-                "INSERT INTO ext_channel_usage (ext_id_hash, usage_date, cnt) "
-                "VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE cnt = cnt + 1",
-                (ext_id_hash, usage_date),
+                "INSERT INTO ext_channel_usage (ext_id_hash, usage_date, cnt, user_id) "
+                "VALUES (?, ?, 1, ?) ON DUPLICATE KEY UPDATE cnt = cnt + 1, "
+                "user_id = VALUES(user_id)",
+                (ext_id_hash, usage_date, user_id),
             )
             cnt = conn.execute(
                 "SELECT cnt FROM ext_channel_usage "
@@ -61,7 +101,7 @@ def check_channel(external_id: str | None) -> tuple[int, dict | None]:
     except Exception as exc:  # noqa: BLE001 - fail open without logging raw identifiers
         logger.warning(
             "channel usage database failure; allowing channel=%s error=%s",
-            masked_id,
+            diag,
             type(exc).__name__,
         )
         return 200, None
@@ -69,7 +109,7 @@ def check_channel(external_id: str | None) -> tuple[int, dict | None]:
     if cnt > daily_limit:
         logger.warning(
             "channel rejected: daily limit channel=%s count=%s limit=%s",
-            masked_id,
+            diag,
             cnt,
             daily_limit,
         )
@@ -77,7 +117,7 @@ def check_channel(external_id: str | None) -> tuple[int, dict | None]:
             "code": "CHANNEL_DAILY_LIMIT",
             "detail": f"今日调用已达上限（{daily_limit} 次/天），请明日再试。",
         }
-    logger.info("channel allowed channel=%s count=%s", masked_id, cnt)
+    logger.info("channel allowed channel=%s user_id=%s count=%s", diag, user_id, cnt)
     return 200, None
 
 
@@ -94,9 +134,7 @@ class AnalyzeRequest(BaseModel):
 @router.post("/analyze")
 @router.post("/analyze/")
 async def analyze(body: AnalyzeRequest, request: Request) -> JSONResponse:
-    status, payload = await run_in_threadpool(
-        check_channel, request.headers.get(_CHANNEL_HEADER)
-    )
+    status, payload = await run_in_threadpool(check_channel, request)
     if payload is not None:
         return JSONResponse(
             payload, status_code=status, headers={"Cache-Control": "no-store"}
