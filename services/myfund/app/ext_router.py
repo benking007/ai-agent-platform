@@ -27,6 +27,7 @@ class AnalyzeRequest(BaseModel):
 
 
 @router.post("/analyze")
+@router.post("/analyze/")
 async def analyze(body: AnalyzeRequest, request: Request) -> JSONResponse:
     if _pay_mode() == "direct":
         content = await run_in_threadpool(run_analysis, body.question, body.symbol)
@@ -44,4 +45,19 @@ async def analyze(body: AnalyzeRequest, request: Request) -> JSONResponse:
         resource_id=RESOURCE_ID,
         goods_name="myfund 股票分析",
         create_resource=lambda _order_no: run_analysis(body.question, body.symbol),
+    )
+
+
+@router.get("/analyze")
+@router.get("/analyze/")
+@router.get("/analyze/{tail:path}")
+async def analyze_method_hint() -> JSONResponse:
+    """GET 等非 POST 访问给出明确提示，避免被 SPA 首页兜底吞掉。"""
+    return JSONResponse(
+        {
+            "code": "METHOD_NOT_ALLOWED",
+            "detail": "请使用 POST /ext/v1/analyze，JSON 请求体 {question, symbol}。",
+        },
+        status_code=405,
+        headers={"Allow": "POST"},
     )

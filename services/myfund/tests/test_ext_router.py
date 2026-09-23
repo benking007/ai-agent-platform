@@ -245,6 +245,31 @@ class ExtRouterTests(unittest.TestCase):
         self.assertNotIn("Payment-Needed", response.headers)
         self.analysis.assert_called_once_with(QUESTION, "600519")
 
+    def test_trailing_slash_post_same_contract(self):
+        with patch.dict(os.environ, {"MYFUND_EXT_PAY_MODE": "direct"}):
+            response = self.client.post(
+                "/ext/v1/analyze/",
+                json={"question": QUESTION, "symbol": "600519"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(), {"resource_id": RESOURCE_ID, "content": ANALYSIS}
+        )
+        self.analysis.assert_called_once_with(QUESTION, "600519")
+
+    def test_get_returns_method_hint_not_html(self):
+        for path in (
+            "/ext/v1/analyze",
+            "/ext/v1/analyze/",
+            "/ext/v1/analyze/600570",
+        ):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 405)
+                self.assertEqual(response.headers["Allow"], "POST")
+                self.assertIn("POST /ext/v1/analyze", response.json()["detail"])
+                self.assertEqual(response.headers["content-type"], "application/json")
+
     def test_missing_proof_creates_order_and_payment_needed(self):
         self.bill()
         self.sdk.return_value.execute.assert_not_called()
