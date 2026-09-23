@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import tempfile
@@ -59,6 +60,11 @@ class ExtRouterTests(unittest.TestCase):
                 / "migrations/20260923_ext_pay_order.sql"
             )
             conn.executescript_native(migration.read_text())
+            channel_migration = (
+                Path(__file__).resolve().parents[1]
+                / "migrations/20260923_ext_channel_usage.sql"
+            )
+            conn.executescript_native(channel_migration.read_text())
         cls.key = RSA.generate(2048)
 
     def setUp(self):
@@ -88,6 +94,7 @@ class ExtRouterTests(unittest.TestCase):
         }
         env["MYFUND_EXT_PAY_SANDBOX_FILE"] = str(sandbox_file)
         env["MYFUND_EXT_PAY_MODE"] = "per_call"
+        env["MYFUND_EXT_CHANNEL_GUARD"] = "off"
         self.enterContext(patch.dict(os.environ, env, clear=True))
         self.sdk = self.enterContext(patch("app.ext_pay.DefaultAlipayClient"))
         self.sdk.return_value.execute.side_effect = self.gateway
@@ -102,10 +109,26 @@ class ExtRouterTests(unittest.TestCase):
         self.repo = MySQLOrderRepository()
         self.orders = []
         self.addCleanup(self.clean_orders)
+        self.channel_hashes = []
+        self.addCleanup(self.clean_channels)
         self.trade_no = "ROUTER_" + uuid.uuid4().hex
         self.verify_response = {}
         self.confirm_code = "10000"
         self.confirm_calls = 0
+
+    def channel_id(self):
+        external_id = "/" + base64url_encode(os.urandom(32))
+        self.channel_hashes.append(hashlib.sha256(external_id.encode()).hexdigest())
+        return external_id
+
+    def clean_channels(self):
+        if self.channel_hashes:
+            with self.get_conn() as conn:
+                for ext_id_hash in self.channel_hashes:
+                    conn.execute(
+                        "DELETE FROM ext_channel_usage WHERE ext_id_hash = ?",
+                        (ext_id_hash,),
+                    )
 
     def clean_orders(self):
         with self.get_conn() as conn:
@@ -244,6 +267,71 @@ class ExtRouterTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("Payment-Needed", response.headers)
         self.analysis.assert_called_once_with(QUESTION, "600519")
+
+    def test_channel_guard_requires_external_id(self):
+        external_id = self.channel_id()
+        with patch.dict(
+            os.environ,
+            {
+                "MYFUND_EXT_CHANNEL_GUARD": "on",
+                "MYFUND_EXT_CHANNEL_DAILY_LIMIT": "50",
+                "MYFUND_EXT_PAY_MODE": "direct",
+            },
+        ):
+            for mode in ("direct", "per_call"):
+                with (
+                    self.subTest(mode=mode),
+                    patch.dict(os.environ, {"MYFUND_EXT_PAY_MODE": mode}),
+                ):
+                    response = self.post()
+                    self.assertEqual(response.status_code, 403)
+                    self.assertEqual(response.json()["code"], "CHANNEL_FORBIDDEN")
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.analysis.assert_not_called()
+            self.sdk.return_value.execute.assert_not_called()
+            response = self.client.post(
+                RESOURCE_ID,
+                json={"question": QUESTION, "symbol": "600519"},
+                headers={"externalId": external_id},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.analysis.assert_called_once_with(QUESTION, "600519")
+
+    def test_channel_daily_limit_enforced(self):
+        external_id = self.channel_id()
+        other_external_id = self.channel_id()
+        with patch.dict(
+            os.environ,
+            {
+                "MYFUND_EXT_CHANNEL_GUARD": "on",
+                "MYFUND_EXT_CHANNEL_DAILY_LIMIT": "3",
+                "MYFUND_EXT_PAY_MODE": "direct",
+            },
+        ):
+            for attempt in range(3):
+                with self.subTest(attempt=attempt + 1):
+                    response = self.client.post(
+                        RESOURCE_ID,
+                        json={"question": QUESTION},
+                        headers={"externalId": external_id},
+                    )
+                    self.assertEqual(response.status_code, 200)
+            response = self.client.post(
+                RESOURCE_ID,
+                json={"question": QUESTION},
+                headers={"externalId": external_id},
+            )
+            self.assertEqual(response.status_code, 429)
+            self.assertEqual(response.json()["code"], "CHANNEL_DAILY_LIMIT")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(self.analysis.call_count, 3)
+            response = self.client.post(
+                RESOURCE_ID,
+                json={"question": QUESTION},
+                headers={"externalId": other_external_id},
+            )
+            self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.analysis.call_count, 4)
 
     def test_trailing_slash_post_same_contract(self):
         with patch.dict(os.environ, {"MYFUND_EXT_PAY_MODE": "direct"}):
