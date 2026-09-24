@@ -1,0 +1,72 @@
+.claim-code-card {
+  max-width: 640px;
+  gap: 12px;
+}
+
+.claim-code-card p {
+  margin: 0;
+}
+
+.claim-code-display {
+  padding: 20px 0;
+  text-align: center;
+}
+
+.claim-code-value {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin-bottom: 12px;
+  padding: 8px 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-strong);
+  font-family: var(--font-family-code);
+  font-size: clamp(32px, 8vw, 52px);
+  font-weight: 600;
+  letter-spacing: .12em;
+  text-align: center;
+}
+
+.claim-code-display.is-expired,
+.claim-code-display.is-expired .claim-code-value {
+  color: var(--text-muted);
+}
+
+.claim-code-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.claim-code-copy-status {
+  min-height: 1.5em;
+}
+
+.claim-code-instructions {
+  display: grid;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  color: var(--text-sub);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.claim-code-instructions h3 {
+  margin: 0;
+  color: var(--text-main);
+  font-size: 15px;
+}
+
+.claim-code-instructions code {
+  font-family: var(--font-family-code);
+  color: var(--text-main);
+}
+
+.claim-code-instructions,
+.claim-code-error {
+  overflow-wrap: anywhere;
+}
