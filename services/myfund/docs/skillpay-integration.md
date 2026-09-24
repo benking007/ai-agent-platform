@@ -300,6 +300,8 @@ register 校验：`install_id` 正则 `ins_[A-Za-z0-9_-]+` 且 ≤40；`secret` 
 
 来源：`channel_claim.py`。
 
+**真机验证记录（2026-09-24）。** 生产 `MYFUND_CHANNEL_IDENTITY=on` 下，站内账号 `benking`（`user.id=15`、`account_kind='local'`、`enabled=1`）于 16:50:02 生成配对码，16:51:57 在盯盘宝对话中执行 `claim --code`，链路结果为：`ext_install_claim` 落库 `ins_942f1f03e0eec5f1 → owner_user_id=15`（`claimed_at` 与码的 `used_at` 同为 16:51:57，码未过期、未撤销、单次消费）；`ext_channel_identity` 同步建出 install 锚行（`client_ref` 为空 → `ch-227ce85d1f49ae7a5ca3`，`account_kind='ch_client'`）；认领未写入 `ext_channel_usage`，即不消耗 analyze 的渠道日限。该 install 名下盯盘 `w_71bd916b9a66439cb52a4afe`（03330 港股，`price<20`）在认领后仍为 `status=enabled` 并持续检查（`last_checked_at=16:52:53`）。
+
 站内生成端点 `POST /api/user/channel-claim-code`（prefix `/api/user`）：走 JWT `get_current_user`，成功信封 `{"code":"ok","data":{...}}`，失败 `{"code","detail"}`，均 `Cache-Control: no-store`（`channel_claim_api.py`）。HTTP 401 → `AUTH_REQUIRED`，其它 HTTPException → `AUTH_UNAVAILABLE`。
 
 前端 `channelClaimApi.js` 调 `POST /user/channel-claim-code`（apiFetch 默认 base `/api`，`client.js` 的 `API_BASE = import.meta.env?.VITE_API_BASE || '/api'`）。前端二次校验 code 为 6 位数字、expires_in>0、expires_at 可解析，否则抛 `INVALID_CLAIM_CODE_RESPONSE`（`channelClaimApi.js`）。`ChannelClaimCode.jsx` 提供生成/倒计时/复制/重新生成（二次确认 `ConfirmDialog`）/错误提示，倒计时从 deadline 实时重算以规避后台标签页定时器节流（`ChannelClaimCode.jsx`）。
@@ -328,7 +330,7 @@ SkillPay 弱注册（`ext_router.py·get_or_create_channel_user`）：externalId
 
 **待办。**
 
-额度/计费未接；真机认领未验证（见第 8 章）。
+额度/计费未接。真机认领已于 2026-09-24 验证通过（见第 4.3 与第 8 章）。
 
 ---
 
@@ -457,7 +459,7 @@ QQ 与飞书支持扫码绑定，绑一次后私聊直达，创建盯盘只需 `
 
 ## 8. 待办与风险
 
-- **真机认领尚未验证。** Step B 配对码认领流程在真机 SkillPay 环境下未验证（待确认）。
+- **真机认领已验证（2026-09-24）。** 配对码生成 → `claim` → `install → owner` 落库全链路在生产通过（数据见第 4.3 章）。待观察项：该 install 下带 `client_ref` 的子身份尚未单独建行——那条盯盘创建于 13:42、当时开关仍为 off，因此只在 claim 时建出了 install 锚行；下次经该 `client_ref` 调用时会自动补建，owner 归属不受影响（归属解析走 install 锚）。
 - **额度/计费未接。** 认领只建立归属，不发放额度、不计费（SKILL.md 明确"仅建立归属不发放额度不计费"）。按次计费通道已决定关闭，站内充值保留。
 - **调用方 client_ref 语义限制。** `client_ref` 是盯盘幂等键，会随新建盯盘变化，不能当身份锚（`channel_identity.py` docstring）。若未来把权限挂到 client_ref 会有漂移风险。
 - **技能包与运行时校验的兼容风险。** 远端编译指令文本必须零 URL 字面量、经代理，否则触发 `validate_http_usage` 拒绝。SKILL.md 与 runtime_client 校验规则需保持一致，任一改动要同步验证。
@@ -471,7 +473,7 @@ QQ 与飞书支持扫码绑定，绑一次后私聊直达，创建盯盘只需 `
 
 | 风险 | 影响面 | 当前状态 |
 | --- | --- | --- |
-| 真机认领未验证 | Step B 端到端未知 | 待确认 |
+| 真机认领 | Step B 端到端 | 已验证（2026-09-24），owner 落库正确 |
 | 额度/计费未接 | 认领只有归属无额度 | 待办 |
 | client_ref 当身份锚 | 权限随新建盯盘漂移 | 已约束，禁止当锚 |
 | 校验规则与 SKILL.md 漂移 | 远端指令被拒 | 需同步验证 |
