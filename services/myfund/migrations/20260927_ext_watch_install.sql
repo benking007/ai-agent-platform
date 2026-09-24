@@ -25,7 +25,7 @@ SELECT
   qq_app_id, qq_secret_enc, qq_user_openid, qq_bind_task_id, qq_bind_key,
   fs_app_id, fs_secret_enc, fs_user_openid, fs_bind_device_code
 FROM ext_install
-ON DUPLICATE KEY UPDATE install_id = install_id;
+ON DUPLICATE KEY UPDATE install_id = VALUES(install_id);
 
 ALTER TABLE ext_install
   DROP COLUMN quota_watch,

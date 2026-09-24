@@ -125,7 +125,7 @@ def migrate_legacy_install_columns(conn) -> None:
         "INSERT INTO ext_watch_install (install_id, quota_watch, "
         + ", ".join(name for name in LEGACY_INSTALL_COLUMNS if name != "quota_watch")
         + f") SELECT install_id, {quota_sql}, {connect_sql} FROM ext_install "
-        "ON DUPLICATE KEY UPDATE install_id = install_id"
+        "ON DUPLICATE KEY UPDATE install_id = VALUES(install_id)"
     )
     conn.execute(
         "ALTER TABLE ext_install "
