@@ -994,17 +994,12 @@ from .script_field_schema import script_field_ddl
 MYSQL_SCHEMA += script_field_ddl(True)
 MYSQL_TABLES.append("script_field_cache")
 
-# 盯盘宝；包含 20260924_ext_watch 与 20260925_ext_watch_connect 的最终建表定义。
-EXT_WATCH_MYSQL_DDL = """
-CREATE TABLE IF NOT EXISTS ext_install (
+# 渠道安装只留凭证。盯盘配额和 QQ/飞书绑定在 ext_watch_install。
+# 历史迁移 20260924 / 20260925 保持原样；旧库用 20260927_ext_watch_install.sql 拆列。
+EXT_WATCH_INSTALL_MYSQL_DDL = """
+CREATE TABLE IF NOT EXISTS ext_watch_install (
   install_id       VARCHAR(40)  NOT NULL,
-  secret_hash      CHAR(64)     NOT NULL,
-  display_name     VARCHAR(64)  NULL,
-  notify_default   JSON         NULL,
-  status           VARCHAR(16)  NOT NULL DEFAULT 'active',
   quota_watch      INT          NOT NULL DEFAULT 10,
-  created_at       VARCHAR(32)  NOT NULL,
-  last_seen_at     VARCHAR(32)  NULL,
   qq_app_id        VARCHAR(128) NULL,
   qq_secret_enc    TEXT         NULL,
   qq_user_openid   VARCHAR(255) NULL,
@@ -1016,6 +1011,20 @@ CREATE TABLE IF NOT EXISTS ext_install (
   fs_bind_device_code TEXT      NULL,
   PRIMARY KEY (install_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+"""
+
+EXT_WATCH_MYSQL_DDL = """
+CREATE TABLE IF NOT EXISTS ext_install (
+  install_id       VARCHAR(40)  NOT NULL,
+  secret_hash      CHAR(64)     NOT NULL,
+  display_name     VARCHAR(64)  NULL,
+  notify_default   JSON         NULL,
+  status           VARCHAR(16)  NOT NULL DEFAULT 'active',
+  created_at       VARCHAR(32)  NOT NULL,
+  last_seen_at     VARCHAR(32)  NULL,
+  PRIMARY KEY (install_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+""" + EXT_WATCH_INSTALL_MYSQL_DDL + """
 
 CREATE TABLE IF NOT EXISTS ext_watch (
   watch_id           VARCHAR(40)  NOT NULL,
@@ -1056,7 +1065,9 @@ CREATE TABLE IF NOT EXISTS ext_watch_event (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 """
 MYSQL_SCHEMA += EXT_WATCH_MYSQL_DDL
-MYSQL_TABLES.extend(["ext_watch_event", "ext_watch", "ext_install"])
+MYSQL_TABLES.extend(
+    ["ext_watch_event", "ext_watch", "ext_watch_install", "ext_install"]
+)
 
 # Daily channel usage; matches the production table and 20260923 migration.
 EXT_CHANNEL_USAGE_MYSQL_DDL = """

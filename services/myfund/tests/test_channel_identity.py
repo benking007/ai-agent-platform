@@ -34,6 +34,9 @@ class ChannelIdentityTests(unittest.TestCase):
         with get_conn() as conn:
             if conn.execute("SELECT DATABASE()").fetchone()[0] != "myfund_test_local":
                 raise RuntimeError("Unexpected connected DB")
+            from app.ext_install import migrate_legacy_install_columns
+
+            migrate_legacy_install_columns(conn)
 
     def setUp(self):
         self.enterContext(patch.dict(os.environ, MYFUND_CHANNEL_IDENTITY="on"))
@@ -59,6 +62,7 @@ class ChannelIdentityTests(unittest.TestCase):
                 "ext_channel_identity",
                 "ext_watch_event",
                 "ext_watch",
+                "ext_watch_install",
                 "ext_install",
             ):
                 conn.execute(
@@ -285,15 +289,15 @@ class ChannelIdentityTests(unittest.TestCase):
                     queries.clear()
                     self.store.register(self.registration)
                     self.assertEqual(
-                        len(queries), 2
-                    )  # Original INSERT + credential SELECT only.
+                        len(queries), 4
+                    )  # install INSERT, credential SELECT, profile INSERT, quota SELECT.
                     queries.clear()
                     self.store.create_watch(
                         self.install, self.watch_data(client_ref=str(value))
                     )
                     self.assertEqual(
-                        len(queries), 5
-                    )  # Original lock, ref lookup, count, INSERT, read.
+                        len(queries), 6
+                    )  # lock, ref lookup, profile lock, count, INSERT, read.
                     queries.clear()
                     self.store.create_watch(self.install, {"client_ref": str(value)})
                     self.assertEqual(
@@ -357,7 +361,7 @@ class ChannelIdentityTests(unittest.TestCase):
                     self.store.create_watch(self.install, data)
             with self.get_conn() as conn:
                 conn.execute(
-                    "UPDATE ext_install SET quota_watch = 0 WHERE install_id = ?",
+                    "UPDATE ext_watch_install SET quota_watch = 0 WHERE install_id = ?",
                     (self.install,),
                 )
             with self.assertRaises(self.store.WatchError):

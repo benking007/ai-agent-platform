@@ -74,6 +74,9 @@ class ChannelTaskApiTests(unittest.TestCase):
         with get_conn() as conn:
             if conn.execute("SELECT DATABASE()").fetchone()[0] != "myfund_test_local":
                 raise RuntimeError("Unexpected connected DB")
+            from app.ext_install import migrate_legacy_install_columns
+
+            migrate_legacy_install_columns(conn)
 
     def setUp(self):
         self.enterContext(
@@ -100,6 +103,7 @@ class ChannelTaskApiTests(unittest.TestCase):
                     "ext_channel_identity",
                     "ext_install_claim",
                     "ext_watch",
+                    "ext_watch_install",
                     "ext_install",
                 ):
                     conn.execute(
@@ -123,10 +127,16 @@ class ChannelTaskApiTests(unittest.TestCase):
         with self.get_conn() as conn:
             conn.execute(
                 "INSERT INTO ext_install "
-                "(install_id, secret_hash, display_name, status, quota_watch, created_at, "
-                "qq_secret_enc, fs_secret_enc, qq_user_openid, fs_user_openid, qq_bind_key) "
-                "VALUES (?, ?, '测试设备', ?, 10, '2026-09-24 12:00:00', ?, ?, ?, ?, ?)",
-                (install, "a" * 64, status, *(["private-fixture"] * 5)),
+                "(install_id, secret_hash, display_name, status, created_at) "
+                "VALUES (?, ?, '测试设备', ?, '2026-09-24 12:00:00')",
+                (install, "a" * 64, status),
+            )
+            conn.execute(
+                "INSERT INTO ext_watch_install "
+                "(install_id, quota_watch, qq_secret_enc, fs_secret_enc, "
+                "qq_user_openid, fs_user_openid, qq_bind_key) "
+                "VALUES (?, 10, ?, ?, ?, ?, ?)",
+                (install, *(["private-fixture"] * 5)),
             )
             if owner is not None:
                 conn.execute(
@@ -343,6 +353,15 @@ class ChannelTaskApiTests(unittest.TestCase):
                 self.assertEqual(response.json()["meta"]["claimed_installs"], 2)
                 self.assertIsInstance(response.json()["meta"]["claimed_installs"], int)
         self.assertEqual(self.get().json()["meta"]["claimed_installs"], 1)
+
+    def test_claimed_install_without_watch_is_not_a_watch_task(self):
+        owner = self.new_owner()
+        self.new_install(owner)
+        response = self.get(owner=owner)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["items"], [])
+        self.assertEqual(response.json()["meta"]["claimed_installs"], 1)
+        self.assertNotIn("由盯盘宝创建", response.text)
 
     def test_multiple_installs_masks_filters_states_and_quota(self):
         second = self.new_install(self.owner)

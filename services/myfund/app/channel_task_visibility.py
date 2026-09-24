@@ -62,7 +62,8 @@ def _time(value: str | None) -> str | None:
     return stamp.astimezone(TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _project(row, install, used: int, today: str) -> dict:
+def _project_watch(row, install, used: int, today: str) -> dict:
+    """盯盘资源。描述「由盯盘宝创建」只出现在真实盯盘行上。"""
     notify_type = row["notify_type"]
     if notify_type not in {"dingtalk", "feishu", "qq"}:
         notify_type = None
@@ -100,10 +101,41 @@ def _project(row, install, used: int, today: str) -> dict:
                 "display_name": install["display_name"],
                 "status": install["status"],
             },
-            "quota": {"used": used, "limit": install["quota_watch"]},
+            "quota": {"used": used, "limit": row["quota_watch"]},
             "created_at": _time(row["created_at"]),
         },
     }
+
+
+def _watch_resources(conn, installs: dict, install_ids: list[str]) -> list[dict]:
+    if not install_ids:
+        return []
+    placeholders = ", ".join("?" for _ in install_ids)
+    rows = conn.execute(
+        "SELECT w.watch_id, i.install_id, w.symbol, w.market, w.condition_text, "
+        "JSON_UNQUOTE(JSON_EXTRACT(w.condition_json, '$.type')) AS condition_kind, "
+        "JSON_UNQUOTE(JSON_EXTRACT(w.notify_json, '$.type')) AS notify_type, "
+        "w.status, w.interval_sec, w.note, w.last_checked_at, w.last_hit_at, w.hit_count, "
+        "w.notify_count_today, w.notify_date, w.created_at, p.quota_watch "
+        "FROM ext_watch w "
+        # Both columns are VARCHAR: preserve the channel store's legacy collation,
+        # but group usage and enforce exact claim ownership by the canonical install.
+        "JOIN ext_install i ON i.install_id = w.install_id "
+        "LEFT JOIN ext_watch_install p ON p.install_id = w.install_id "
+        f"WHERE w.install_id IN ({placeholders}) AND w.status <> 'deleted'",
+        install_ids,
+    ).fetchall()
+    used = Counter(r["install_id"] for r in rows)
+    today = datetime.now(TZ).date().isoformat()
+    return [
+        _project_watch(r, installs[r["install_id"]], used[r["install_id"]], today)
+        for r in rows
+        if r["install_id"] in installs
+    ]
+
+
+# 按资源类型投影。盯盘是第一种资源。股票分析没有站内任务，不要塞进这里。
+RESOURCE_PROJECTORS = (("watch", _watch_resources),)
 
 
 def _items(conn, owner_user_id: int) -> tuple[list[dict], int]:
@@ -121,31 +153,15 @@ def _items(conn, owner_user_id: int) -> tuple[list[dict], int]:
     installs = {
         r["install_id"]: r
         for r in conn.execute(
-            "SELECT install_id, display_name, status, quota_watch FROM ext_install "
+            "SELECT install_id, display_name, status FROM ext_install "
             f"WHERE install_id IN ({placeholders}) AND status = 'active'",
             install_ids,
         ).fetchall()
         if r["install_id"] in install_ids
     }
-    rows = conn.execute(
-        "SELECT w.watch_id, i.install_id, w.symbol, w.market, w.condition_text, "
-        "JSON_UNQUOTE(JSON_EXTRACT(w.condition_json, '$.type')) AS condition_kind, "
-        "JSON_UNQUOTE(JSON_EXTRACT(w.notify_json, '$.type')) AS notify_type, "
-        "w.status, w.interval_sec, w.note, w.last_checked_at, w.last_hit_at, w.hit_count, "
-        "w.notify_count_today, w.notify_date, w.created_at FROM ext_watch w "
-        # Both columns are VARCHAR: preserve the channel store's legacy collation,
-        # but group usage and enforce exact claim ownership by the canonical install.
-        "JOIN ext_install i ON i.install_id = w.install_id "
-        f"WHERE w.install_id IN ({placeholders}) AND w.status <> 'deleted'",
-        install_ids,
-    ).fetchall()
-    used = Counter(r["install_id"] for r in rows)
-    today = datetime.now(TZ).date().isoformat()
-    items = [
-        _project(r, installs[r["install_id"]], used[r["install_id"]], today)
-        for r in rows
-        if r["install_id"] in installs
-    ]
+    items = []
+    for _resource_type, project in RESOURCE_PROJECTORS:
+        items.extend(project(conn, installs, install_ids))
     return (
         sorted(
             items,

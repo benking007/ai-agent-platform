@@ -49,6 +49,9 @@ class ChannelClaimTests(unittest.TestCase):
         with get_conn() as conn:
             if conn.execute("SELECT DATABASE()").fetchone()[0] != "myfund_test_local":
                 raise RuntimeError("Unexpected connected DB")
+            from app.ext_install import migrate_legacy_install_columns
+
+            migrate_legacy_install_columns(conn)
 
     def setUp(self):
         self.enterContext(patch.dict(os.environ, MYFUND_CHANNEL_IDENTITY="on"))
@@ -77,6 +80,7 @@ class ChannelClaimTests(unittest.TestCase):
                     "ext_channel_identity",
                     "ext_watch_event",
                     "ext_watch",
+                    "ext_watch_install",
                     "ext_install",
                 ):
                     conn.execute(

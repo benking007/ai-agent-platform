@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
-import hmac
 import json
 import math
 import re
 import secrets
-import time
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -44,11 +41,17 @@ def read_connection(install_id: str, platform: str) -> dict:
     columns = CONNECT_COLUMNS[connect_platform(platform)]
     with get_conn() as conn:
         row = conn.execute(
-            f"SELECT {', '.join(columns)} FROM ext_install WHERE install_id = ?",
+            f"SELECT {', '.join(columns)} FROM ext_watch_install WHERE install_id = ?",
             (install_id,),
         ).fetchone()
-    if row is None:
-        raise WatchError("UNKNOWN_INSTALL", "安装凭证不存在", 401)
+        if row is None:
+            exists = conn.execute(
+                "SELECT install_id FROM ext_install WHERE install_id = ?",
+                (install_id,),
+            ).fetchone()
+            if exists is None:
+                raise WatchError("UNKNOWN_INSTALL", "安装凭证不存在", 401)
+            return {column: None for column in columns}
     return dict(row)
 
 
@@ -75,9 +78,10 @@ def write_connection(
             where += f" AND {col} <=> ?"
             params.append(expected.get(col))
     with get_conn() as conn:
+        _ensure_watch_profile(conn, install_id)
         return (
             conn.execute(
-                "UPDATE ext_install SET "
+                "UPDATE ext_watch_install SET "
                 + ", ".join(f"{col} = ?" for col in columns)
                 + " WHERE "
                 + where,
@@ -102,10 +106,10 @@ def connection_credentials(install_id: str, platform: str) -> tuple[str, str, st
     return row[app], decrypt_secret(row[secret]), row[openid]
 
 
-def require_connection(install: Any, notify: dict) -> None:
+def require_connection(profile: Any, notify: dict) -> None:
     if set(notify) == {"type"} and notify["type"] in CONNECT_COLUMNS:
         platform = notify["type"]
-        if not connection_bound(install, platform):
+        if profile is None or not connection_bound(profile, platform):
             raise WatchError(
                 "CHANNEL_NOT_CONNECTED",
                 f"渠道尚未绑定，请先运行 myfund-watch connect {platform}",
@@ -139,7 +143,24 @@ def text_field(value: Any, name: str, maximum: int, nullable: bool = False) -> A
     return value
 
 
+def _ensure_watch_profile(conn: Any, install_id: str) -> int:
+    """盯盘配额行。没有这行时，安装记录本身不带 quota_watch。"""
+    conn.execute(
+        "INSERT INTO ext_watch_install (install_id) VALUES (?) "
+        "ON DUPLICATE KEY UPDATE install_id = install_id",
+        (install_id,),
+    )
+    row = conn.execute(
+        "SELECT quota_watch FROM ext_watch_install WHERE install_id = ? FOR UPDATE",
+        (install_id,),
+    ).fetchone()
+    return int(row["quota_watch"])
+
+
 def register(data: dict) -> dict:
+    """安装内核写入凭证；盯盘配额另记在 ext_watch_install，响应仍带回 quota_watch。"""
+    from .ext_install import register_install
+
     install_id = text_field(data.get("install_id"), "install_id", 40)
     if not re.fullmatch(r"ins_[A-Za-z0-9_-]+", install_id):
         raise WatchError("INVALID_REQUEST", "install_id 格式不合法")
@@ -147,62 +168,29 @@ def register(data: dict) -> dict:
     display_name = text_field(data.get("display_name"), "display_name", 64, True)
     hashed = hashlib.sha256(secret.encode()).hexdigest()
     with get_conn() as conn:
-        conn.execute(
-            "INSERT INTO ext_install (install_id, secret_hash, display_name, created_at) "
-            "VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE install_id = install_id",
-            (install_id, hashed, display_name, now_text()),
-        )
-        row = conn.execute(
-            "SELECT secret_hash, quota_watch FROM ext_install WHERE install_id = ? FOR UPDATE",
-            (install_id,),
-        ).fetchone()
-        if not hmac.compare_digest(row["secret_hash"], hashed):
-            raise WatchError("INSTALL_CONFLICT", "安装标识已使用其他凭证注册", 409)
+        installed = register_install(conn, install_id, hashed, display_name)
         if channel_identity.enabled():
-            # Registration has no client_ref. Read the persisted nickname so a
+            # Registration has no client_ref. Use the persisted nickname so a
             # retry cannot replace the original installation's display name.
-            nickname = conn.execute(
-                "SELECT display_name FROM ext_install WHERE install_id = ?",
-                (install_id,),
-            ).fetchone()[0]
             channel_identity.ensure_channel_identity(
-                conn, install_id, display_name=nickname
+                conn,
+                installed["install_id"],
+                display_name=installed["display_name"],
             )
-        return {"install_id": install_id, "quota_watch": row["quota_watch"]}
+        quota = _ensure_watch_profile(conn, installed["install_id"])
+        return {"install_id": installed["install_id"], "quota_watch": quota}
 
 
 def signature(key: str, ts: str, method: str, path: str, body: bytes) -> str:
-    canonical = f"{ts}\n{method.upper()}\n{path.split('?', 1)[0]}\n{hashlib.sha256(body).hexdigest()}"
-    return base64.b64encode(
-        hmac.new(key.encode(), canonical.encode(), hashlib.sha256).digest()
-    ).decode()
+    from .ext_install import signature as install_signature
+
+    return install_signature(key, ts, method, path, body)
 
 
 def authenticate(headers: Any, method: str, path: str, body: bytes) -> str:
-    install_id = headers.get("x-install-id", "")
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT secret_hash, status FROM ext_install WHERE install_id = ?",
-            (install_id,),
-        ).fetchone()
-        if row is None or row["status"] != "active":
-            raise WatchError("UNKNOWN_INSTALL", "安装凭证不存在或已停用", 401)
-        ts = headers.get("x-install-ts", "")
-        try:
-            expired = abs(time.time() - int(ts)) > 300
-        except (ValueError, TypeError):
-            raise WatchError("INVALID_SIGN", "签名格式错误", 401) from None
-        if expired:
-            raise WatchError("SIGN_EXPIRED", "签名已过期，请检查系统时间", 401)
-        expected = signature(row["secret_hash"], ts, method, path, body)
-        supplied = headers.get("x-install-sign", "")
-        if not hmac.compare_digest(expected.encode(), supplied.encode()):
-            raise WatchError("INVALID_SIGN", "签名验证失败", 401)
-        conn.execute(
-            "UPDATE ext_install SET last_seen_at = ? WHERE install_id = ?",
-            (now_text(), install_id),
-        )
-    return install_id
+    from .ext_install import authenticate as install_authenticate
+
+    return install_authenticate(headers, method, path, body)
 
 
 def finite_number(value: Any) -> bool:
@@ -343,11 +331,15 @@ def create_watch(install_id: str, data: dict) -> dict:
                         install["display_name"],
                     )
                 return dict(watch_object(existing), idempotent=True)
+        profile = conn.execute(
+            "SELECT * FROM ext_watch_install WHERE install_id = ? FOR UPDATE",
+            (install_id,),
+        ).fetchone()
         count = conn.execute(
             "SELECT COUNT(*) FROM ext_watch WHERE install_id = ? AND status != 'deleted'",
             (install_id,),
         ).fetchone()[0]
-        if count >= install["quota_watch"]:
+        if profile is None or count >= profile["quota_watch"]:
             raise WatchError("WATCH_QUOTA_EXCEEDED", "盯盘数量已达上限", 403)
         symbol = text_field(data.get("symbol"), "symbol", 32)
         market = data.get("market", "A")
@@ -366,7 +358,7 @@ def create_watch(install_id: str, data: dict) -> dict:
         if isinstance(default, str):
             default = json.loads(default)
         notify = validate_notify(data.get("notify", default))
-        require_connection(install, notify)
+        require_connection(profile, notify)
         label = text_field(data.get("condition_text"), "condition_text", 255)
         interval = validate_interval(data.get("interval_sec", 300))
         note = text_field(data.get("note"), "note", 255, True)
@@ -443,8 +435,13 @@ def update_watch(
     if delete:
         updates["status"] = "deleted"
     with get_conn() as conn:
-        install = conn.execute(
-            "SELECT * FROM ext_install WHERE install_id = ? FOR UPDATE", (install_id,)
+        conn.execute(
+            "SELECT install_id FROM ext_install WHERE install_id = ? FOR UPDATE",
+            (install_id,),
+        )
+        profile = conn.execute(
+            "SELECT * FROM ext_watch_install WHERE install_id = ? FOR UPDATE",
+            (install_id,),
         ).fetchone()
         watch = _watch(conn, install_id, watch_id, lock=True)
         if watch["status"] == "deleted":
@@ -453,7 +450,7 @@ def update_watch(
             raise WatchError("WATCH_DELETED", "已删除的盯盘不能修改或恢复", 409)
         if not delete:
             require_connection(
-                install,
+                profile,
                 json.loads(updates["notify_json"])
                 if "notify_json" in updates
                 else watch["notify"],

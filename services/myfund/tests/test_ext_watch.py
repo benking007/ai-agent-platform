@@ -91,30 +91,32 @@ class ExtWatchTests(unittest.TestCase):
         with get_conn() as conn:
             if conn.execute("SELECT DATABASE()").fetchone()[0] != "myfund_test_local":
                 raise RuntimeError("Unexpected connected DB")
-            ddl = (SERVICE / "migrations/20260924_ext_watch.sql").read_text()
-            # The original migration remains immutable; new columns belong to §13.
-            connect_defs = re.findall(
-                r"^  ((?:qq_|fs_)\w+\s+(?:VARCHAR\(\d+\)|TEXT)\s+NULL),$",
-                EXT_WATCH_MYSQL_DDL,
-                re.MULTILINE,
-            )
-            original = re.sub(
-                r"^  (?:qq_|fs_)\w+[^\n]+\n",
-                "",
-                EXT_WATCH_MYSQL_DDL,
-                flags=re.MULTILINE,
-            )
-            if ddl.strip() != original.strip():
-                raise AssertionError("Migration and schema DDL differ")
+            historical = (SERVICE / "migrations/20260924_ext_watch.sql").read_text()
+            historical_install = historical.split(
+                "CREATE TABLE IF NOT EXISTS ext_watch", 1
+            )[0]
+            if "quota_watch" not in historical_install:
+                raise AssertionError(
+                    "historical install migration must keep quota_watch"
+                )
             conn.executescript_native(EXT_WATCH_MYSQL_DDL)
-            # Upgrade only the verified local test fixture, never execute the new migration.
+            from app.ext_install import migrate_legacy_install_columns
+
+            migrate_legacy_install_columns(conn)
             columns = {
                 row[0]
                 for row in conn.execute("SHOW COLUMNS FROM ext_install").fetchall()
             }
-            for definition in connect_defs:
-                if definition.split()[0] not in columns:
-                    conn.execute("ALTER TABLE ext_install ADD COLUMN " + definition)
+            leftover = {
+                name
+                for name in columns
+                if name == "quota_watch" or name.startswith(("qq_", "fs_"))
+            }
+            if leftover:
+                raise AssertionError(
+                    "ext_install still has watch columns: "
+                    + ", ".join(sorted(leftover))
+                )
 
     def setUp(self):
         self.client = TestClient(self.app)
@@ -126,7 +128,12 @@ class ExtWatchTests(unittest.TestCase):
     def clean(self):
         with self.get_conn() as conn:
             for install in self.ids:
-                for table in ("ext_watch_event", "ext_watch", "ext_install"):
+                for table in (
+                    "ext_watch_event",
+                    "ext_watch",
+                    "ext_watch_install",
+                    "ext_install",
+                ):
                     conn.execute(
                         f"DELETE FROM {table} WHERE install_id = ?", (install,)
                     )
@@ -226,6 +233,44 @@ class ExtWatchTests(unittest.TestCase):
             row["secret_hash"], hashlib.sha256(self.secret.encode()).hexdigest()
         )
         self.assertNotIn(self.secret, json.dumps(row))
+
+    def test_install_record_can_omit_watch_quota(self):
+        from app.ext_install import register_install
+
+        install = "ins_" + uuid.uuid4().hex[:16]
+        self.ids.append(install)
+        with self.get_conn() as conn:
+            register_install(conn, install, "b" * 64, "无配额安装")
+            columns = {
+                row[0]
+                for row in conn.execute("SHOW COLUMNS FROM ext_install").fetchall()
+            }
+            self.assertNotIn("quota_watch", columns)
+            self.assertIsNone(
+                conn.execute(
+                    "SELECT install_id FROM ext_watch_install WHERE install_id = ?",
+                    (install,),
+                ).fetchone()
+            )
+        with self.assertRaises(self.store.WatchError) as caught:
+            self.store.create_watch(
+                install,
+                {
+                    "symbol": "600570",
+                    "condition": {"type": "price_below", "value": 20},
+                    "condition_text": "跌破20",
+                    "notify": DING,
+                    "interval_sec": 60,
+                },
+            )
+        self.assertEqual(caught.exception.code, "WATCH_QUOTA_EXCEEDED")
+        with self.get_conn() as conn:
+            self.assertIsNone(
+                conn.execute(
+                    "SELECT watch_id FROM ext_watch WHERE install_id = ?",
+                    (install,),
+                ).fetchone()
+            )
 
     def test_signature_errors_and_query_exclusion(self):
         cases = [
@@ -451,7 +496,7 @@ class ExtWatchTests(unittest.TestCase):
     def test_engine_due_batch_limit_and_event_24h_default(self):
         with self.get_conn() as conn:
             conn.execute(
-                "UPDATE ext_install SET quota_watch = 60 WHERE install_id = ?",
+                "UPDATE ext_watch_install SET quota_watch = 60 WHERE install_id = ?",
                 (self.install,),
             )
         watches = [self.watch() for _ in range(51)]
