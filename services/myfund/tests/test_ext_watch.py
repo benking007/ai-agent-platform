@@ -287,7 +287,7 @@ class ExtWatchTests(unittest.TestCase):
                 self.assertEqual(
                     (response.status_code, response.json()["code"]), (status, code)
                 )
-        with patch("app.ext_watch_store.time.time", return_value=2000000000):
+        with patch("app.ext_install.time.time", return_value=2000000000):
             for ts in (1999999700, 2000000300):
                 self.assertEqual(self.call(ts=ts).status_code, 200)
 
