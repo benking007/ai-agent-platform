@@ -182,6 +182,11 @@ const watch = (overrides = {}) => ({
 });
 
 describe('SkillHubs static introduction and navigation', () => {
+  it('provides the exact Chinese and English step 2 descriptions', () => {
+    assert.equal(dictionaries.zh['skillpubs.intro.step2Desc'], '把选好的技能发给你的 Agent，如发给 workbuddy、codex 等。');
+    assert.equal(dictionaries.en['skillpubs.intro.step2Desc'], 'Send the Skill you picked to your Agent — workbuddy, codex, and others.');
+  });
+
   for (const [language, subtitle] of [
     ['zh', '在你的常用 Agent 中植入 myfund，让它为你的 Agent 服务'],
     ['en', 'Embed myfund into the Agent you already use, and let it serve your Agent'],
