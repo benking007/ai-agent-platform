@@ -12,6 +12,7 @@ from . import channel_claim
 from . import ext_watch_connect as connect
 from . import ext_watch_store as store
 from .channel_claim_api import router as channel_claim_router
+from .ext_install import require_install
 
 watch_router = APIRouter(prefix="/ext/v1", tags=["ext-watch"])
 
@@ -25,7 +26,7 @@ def dispatch(
             channel_claim.require_enabled()
         install_id = None
         if action != "register":
-            install_id = store.authenticate(
+            install_id = require_install(
                 request.headers, request.method, request.url.path, raw
             )
         if len(raw) > 65536:

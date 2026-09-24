@@ -156,9 +156,11 @@ class SkillPayRegistryTests(unittest.TestCase):
             ext_router,
         )
         direct_at = ext_router.find('if _pay_mode() == "direct"')
-        deliver_at = ext_router.find("pay.deliver")
+        paid_at = ext_router.find("fulfill_paid,", direct_at)
         self.assertGreater(direct_at, 0)
-        self.assertGreater(deliver_at, direct_at)
+        self.assertGreater(paid_at, direct_at)
+        self.assertNotIn("pay.deliver", ext_router)
+        self.assertNotIn('request.headers.get("Payment-Proof")', ext_router[:direct_at])
 
         registry = (ROOT / "app" / "skillpay_registry.py").read_text(encoding="utf-8")
         self.assertNotIn("import payment", registry)

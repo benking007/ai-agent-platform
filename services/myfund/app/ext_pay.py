@@ -16,11 +16,13 @@ For async routes use await run_in_threadpool(pay.deliver, ...). SDK and DB are
 synchronous. The caller must derive resource_id from ALL billable inputs and
 any principal scope; a proof is a bearer credential for that exact resource.
 
-Resource factories must return JSON-serializable values. Row locks prevent
-concurrent generation and committed results are replayed. Factories with
-external side effects must also use out_trade_no as an idempotency key: a
-process crash or transaction rollback cannot undo an external side effect.
-No distributed exactly-once guarantee is possible for an arbitrary callback.
+Resource factories must return JSON-serializable values. The order row lock
+covers the trade claim and the result write; the factory runs after that
+claim commits, so a model call does not hold the lock. Committed results are
+replayed. Factories with external side effects must also use out_trade_no as
+an idempotency key: a process crash or transaction rollback cannot undo an
+external side effect. No distributed exactly-once guarantee is possible for
+an arbitrary callback.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ import base64
 import json
 import os
 import re
+import threading
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -246,6 +249,11 @@ def _get_conn():
     return get_conn()
 
 
+# One in-process generator per order. Followers wait without holding the row lock.
+_generation_guard = threading.Lock()
+_generation_gates: dict[str, threading.Event] = {}
+
+
 class MySQLOrderRepository:
     """Transactions use the same connection pool as app.db, with no implicit DDL."""
 
@@ -285,17 +293,48 @@ class MySQLOrderRepository:
         return dict(row) if row else None
 
     def prepare_fulfillment(self, args: Mapping[str, Any]) -> dict:
-        """Lock, revalidate, claim unique trade, generate, persist, then commit.
+        """Claim the trade, run the factory outside the row lock, then persist.
 
         No automatic transaction retries: callers may retry a request; a failed
-        generation rolls back its claim. Callback side effects need their own
-        idempotency (see module docstring).
+        generation clears its claim. Callback side effects need their own
+        idempotency (see module docstring). Same-process callers share one
+        factory run and do not hold the order lock while it executes.
         """
-        from .db_engine import IntegrityError
-
         trade_no = args["trade_no"]
         if not _identifier(trade_no):
             raise PaymentRejected("INVALID_TRADE")
+        order_no = args["out_trade_no"]
+        with _generation_guard:
+            leader_event = _generation_gates.get(order_no)
+            if leader_event is None:
+                leader_event = threading.Event()
+                _generation_gates[order_no] = leader_event
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            leader_event.wait()
+            return self._load_replay(args)
+        try:
+            decision = self._lock_and_claim(args)
+            if "replay" in decision:
+                return decision["replay"]
+            try:
+                result_json = _json(args["create_resource"]())
+            except Exception:
+                self._abort_claim(order_no, trade_no)
+                raise
+            return self._save_result(order_no, trade_no, result_json)
+        finally:
+            leader_event.set()
+            with _generation_guard:
+                if _generation_gates.get(order_no) is leader_event:
+                    _generation_gates.pop(order_no, None)
+
+    def _lock_and_claim(self, args: Mapping[str, Any]) -> dict:
+        from .db_engine import IntegrityError
+
+        trade_no = args["trade_no"]
         with self.connection_factory() as conn:
             row = conn.execute(
                 "SELECT * FROM ext_pay_order WHERE out_trade_no = ? FOR UPDATE",
@@ -315,9 +354,13 @@ class MySQLOrderRepository:
                 if row["trade_no"] != trade_no or row["service_result"] is None:
                     raise PaymentRejected("INVALID_ORDER_STATE")
                 return {
-                    "state": row["fulfill_status"],
-                    "service_result": json.loads(row["service_result"]),
+                    "replay": {
+                        "state": row["fulfill_status"],
+                        "service_result": json.loads(row["service_result"]),
+                    }
                 }
+            if row["trade_no"] == trade_no and row["service_result"] is None:
+                return {"busy": True}
             # Claim BEFORE invoking the callback: the unique index also serializes
             # attempts to spend one trade on different orders, across processes.
             try:
@@ -327,13 +370,58 @@ class MySQLOrderRepository:
                 )
             except IntegrityError:
                 raise PaymentRejected("TRADE_REUSED") from None
-            result_json = _json(args["create_resource"]())
+        return {"generate": True}
+
+    def _abort_claim(self, out_trade_no: str, trade_no: str) -> None:
+        with self.connection_factory() as conn:
             conn.execute(
-                "UPDATE ext_pay_order SET order_status = 'PAID', fulfill_status = 'PENDING_CONFIRM', "
-                "service_result = ? WHERE out_trade_no = ?",
-                (result_json, args["out_trade_no"]),
+                "UPDATE ext_pay_order SET trade_no = NULL "
+                "WHERE out_trade_no = ? AND trade_no = ? "
+                "AND service_result IS NULL AND fulfill_status = 'UNFULFILLED'",
+                (out_trade_no, trade_no),
             )
-        return {"state": "PENDING_CONFIRM", "service_result": json.loads(result_json)}
+
+    def _save_result(self, out_trade_no: str, trade_no: str, result_json: str) -> dict:
+        with self.connection_factory() as conn:
+            row = conn.execute(
+                "SELECT * FROM ext_pay_order WHERE out_trade_no = ? FOR UPDATE",
+                (out_trade_no,),
+            ).fetchone()
+            if not row or row["trade_no"] != trade_no:
+                raise PaymentRejected("INVALID_ORDER_STATE")
+            if row["service_result"] is not None:
+                return {
+                    "state": row["fulfill_status"],
+                    "service_result": json.loads(row["service_result"]),
+                }
+            conn.execute(
+                "UPDATE ext_pay_order SET order_status = 'PAID', "
+                "fulfill_status = 'PENDING_CONFIRM', service_result = ? "
+                "WHERE out_trade_no = ?",
+                (result_json, out_trade_no),
+            )
+        return {
+            "state": "PENDING_CONFIRM",
+            "service_result": json.loads(result_json),
+        }
+
+    def _load_replay(self, args: Mapping[str, Any]) -> dict:
+        with self.connection_factory() as conn:
+            row = conn.execute(
+                "SELECT * FROM ext_pay_order WHERE out_trade_no = ?",
+                (args["out_trade_no"],),
+            ).fetchone()
+        if (
+            not row
+            or row["trade_no"] != args["trade_no"]
+            or row["service_result"] is None
+            or row["fulfill_status"] not in ("PENDING_CONFIRM", "FULFILLED")
+        ):
+            raise PaymentRejected("INVALID_ORDER_STATE")
+        return {
+            "state": row["fulfill_status"],
+            "service_result": json.loads(row["service_result"]),
+        }
 
     def mark_fulfilled(self, out_trade_no: str, trade_no: str) -> None:
         with self.connection_factory() as conn:

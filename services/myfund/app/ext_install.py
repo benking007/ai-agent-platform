@@ -74,6 +74,11 @@ def register_install(
     }
 
 
+def require_install(headers: Any, method: str, path: str, body: bytes) -> str:
+    """路由依赖：校验安装签名并返回 install_id。失败抛 WatchError。"""
+    return authenticate(headers, method, path, body)
+
+
 def authenticate(headers: Any, method: str, path: str, body: bytes) -> str:
     install_id = headers.get("x-install-id", "")
     with get_conn() as conn:

@@ -563,8 +563,18 @@ def _ambiguous_answer(candidates: list[AnalysisTarget]) -> str:
     return "找到多个可能标的，请补充更完整的名称或代码：" + "、".join(parts) + "。"
 
 
-def run_analysis(question: str, symbol: str | None = None) -> dict[str, str | None]:
-    """Run one stock analysis. Never raises to the caller."""
+def run_analysis(
+    question: str,
+    symbol: str | None = None,
+    *,
+    idempotency_key: str | None = None,
+) -> dict[str, str | None]:
+    """Run one stock analysis. Never raises to the caller.
+
+    ``idempotency_key`` is the pay order number. direct 不传。结果是否重放由
+    订单行决定，这里不写 ext_pay_order。
+    """
+    del idempotency_key
     generated_at = _now_text()
     try:
         resolved = resolve_analysis_target(question, symbol)

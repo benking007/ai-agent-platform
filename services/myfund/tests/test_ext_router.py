@@ -175,9 +175,26 @@ class ExtRouterTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             asyncio.get_running_loop()
 
-    def generate_analysis(self, question, symbol):
+    def generate_analysis(self, question, symbol, idempotency_key=None):
         self.assert_worker_thread()
         return dict(ANALYSIS)
+
+    def resource_for(self, body=None):
+        from app.ext_billing_port import Sale, canonical_input_json, derived_resource_id
+
+        if body is None:
+            body = {"question": QUESTION, "symbol": "600519"}
+        return derived_resource_id(
+            Sale(
+                skill_id="myfund-stock-analysis",
+                subject="",
+                canonical_input=canonical_input_json(
+                    {"question": body["question"], "symbol": body.get("symbol")}
+                ),
+                amount="0.10",
+                goods_name="myfund 股票分析",
+            )
+        )
 
     def gateway(self, request):
         self.assert_worker_thread()
@@ -215,8 +232,8 @@ class ExtRouterTests(unittest.TestCase):
             self.orders.append(response.json()["out_trade_no"])
         return response
 
-    def bill(self, proof=None, expected_amount="0.10"):
-        response = self.post(proof)
+    def bill(self, proof=None, expected_amount="0.10", body=None):
+        response = self.post(proof, body)
         self.assertEqual(response.status_code, 402)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertNotIn("Payment-Validation", response.headers)
@@ -229,7 +246,8 @@ class ExtRouterTests(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(Decimal(str(row["amount"])), Decimal(expected_amount))
         self.assertEqual(row["currency"], "CNY")
-        self.assertEqual(row["resource_id"], RESOURCE_ID)
+        self.assertEqual(row["resource_id"], self.resource_for(body))
+        self.assertNotEqual(row["resource_id"], RESOURCE_ID)
         self.assertEqual(row["goods_name"], "myfund 股票分析")
         self.assertEqual(row["order_status"], "PENDING_PAYMENT")
         self.assertEqual(row["fulfill_status"], "UNFULFILLED")
@@ -241,8 +259,9 @@ class ExtRouterTests(unittest.TestCase):
         self.analysis.assert_not_called()
         return order_no
 
-    def verified_bill(self):
-        order_no = self.bill()
+    def verified_bill(self, body=None):
+        order_no = self.bill(body=body)
+        row = self.repo.find_by_out_trade_no(order_no)
         self.verify_response = {
             "code": "10000",
             "active": True,
@@ -250,16 +269,17 @@ class ExtRouterTests(unittest.TestCase):
             "currency": "CNY",
             "out_trade_no": order_no,
             "trade_no": self.trade_no,
-            "resource_id": RESOURCE_ID,
+            "resource_id": row["resource_id"],
         }
         return order_no
 
     def assert_success(self, response, order_no, replay=False):
+        resource_id = self.repo.find_by_out_trade_no(order_no)["resource_id"]
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
             {
-                "resource_id": RESOURCE_ID,
+                "resource_id": resource_id,
                 "content": ANALYSIS,
                 "trade_no": self.trade_no,
                 "out_trade_no": order_no,
@@ -273,7 +293,7 @@ class ExtRouterTests(unittest.TestCase):
             json.loads(base64url_decode(response.headers["Payment-Validation"])),
             {
                 "validated": True,
-                "resource_id": RESOURCE_ID,
+                "resource_id": resource_id,
                 "trade_no": self.trade_no,
                 "out_trade_no": order_no,
                 "fulfillment_confirmed": True,
@@ -587,13 +607,15 @@ class ExtRouterTests(unittest.TestCase):
         order_no = self.verified_bill()
         self.assert_success(self.post(self.proof()), order_no)
         self.assert_success(self.post(self.proof()), order_no, replay=True)
-        # Fixed resource_id means changing inputs cannot purchase another result.
-        self.assert_success(
-            self.post(self.proof(), {"question": "分析平安银行", "symbol": "000001"}),
-            order_no,
-            replay=True,
+        # 同一张证明不能换一份输入重放第一次的分析结果。
+        changed = self.post(
+            self.proof(), {"question": "分析平安银行", "symbol": "000001"}
         )
-        self.analysis.assert_called_once_with(QUESTION, "600519")
+        self.assertEqual(changed.status_code, 402)
+        self.assertNotIn("content", changed.json())
+        self.analysis.assert_called_once_with(
+            QUESTION, "600519", idempotency_key=order_no
+        )
         self.assertEqual(self.confirm_calls, 1)
         row = self.repo.find_by_out_trade_no(order_no)
         self.assertEqual(row["order_status"], "PAID")
@@ -605,9 +627,11 @@ class ExtRouterTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.analysis.reset_mock()
                 self.trade_no = "ROUTER_" + uuid.uuid4().hex
-                order_no = self.verified_bill()
+                order_no = self.verified_bill(body)
                 self.assert_success(self.post(self.proof(), body), order_no)
-                self.analysis.assert_called_once_with(QUESTION, None)
+                self.analysis.assert_called_once_with(
+                    QUESTION, None, idempotency_key=order_no
+                )
 
     def test_confirmation_failure_retries_saved_analysis(self):
         order_no = self.verified_bill()
@@ -622,7 +646,9 @@ class ExtRouterTests(unittest.TestCase):
         )
         self.confirm_code = "10000"
         self.assert_success(self.post(self.proof()), order_no)
-        self.analysis.assert_called_once_with(QUESTION, "600519")
+        self.analysis.assert_called_once_with(
+            QUESTION, "600519", idempotency_key=order_no
+        )
 
     def test_analysis_exception_is_sanitized(self):
         self.verified_bill()

@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -33,6 +34,13 @@ class BillingScheme(str, Enum):
     PLATFORM_PRODUCT = "平台商品"
     PER_CALL_402_CLOSED = "按次 402（关闭）"
     FREE = "不收费"
+
+
+class DbFailurePolicy(str, Enum):
+    """用量库失败时拒绝还是放行。只有分析这一行显式放行。"""
+
+    ALLOW = "allow"
+    REJECT = "reject"
 
 
 class Delivery(str, Enum):
@@ -68,6 +76,7 @@ class SkillPaySkill:
     billing: BillingScheme
     product: SkillPayProduct | None = None
     runtime_entry: str | None = None
+    channel_db_failure: DbFailurePolicy | None = None
 
     def package_path(self) -> Path:
         return _SERVICE_DIR / self.package_dir
@@ -101,6 +110,8 @@ MYFUND_STOCK_ANALYSIS = SkillPaySkill(
         delivery=Delivery.SUBSCRIPTION_CLOUD,
         listed=True,
     ),
+    # 用量库异常时放行只属于这一行，不是渠道门禁的默认策略。
+    channel_db_failure=DbFailurePolicy.ALLOW,
 )
 
 SKILLPAY_SKILLS: tuple[SkillPaySkill, ...] = (
@@ -128,6 +139,11 @@ def _validate(rows: tuple[SkillPaySkill, ...]) -> None:
             raise ValueError(f"非法计费方案: {row.skill_id}")
         if row.product is not None and row.product.delivery not in set(Delivery):
             raise ValueError(f"非法交付方式: {row.skill_id}")
+        if row.skill_id == "myfund-stock-analysis":
+            if row.channel_db_failure is not DbFailurePolicy.ALLOW:
+                raise ValueError("分析这一行必须显式配置用量库失败放行")
+        elif row.channel_db_failure is DbFailurePolicy.ALLOW:
+            raise ValueError("用量库失败放行不能复制到其他 skill")
 
 
 _validate(SKILLPAY_SKILLS)
@@ -144,6 +160,63 @@ def skill_by_id(skill_id: str) -> SkillPaySkill | None:
 def product_skill_ids() -> frozenset[str]:
     """站内目录与管理端编辑要排除的对外商品包。"""
     return frozenset(row.skill_id for row in SKILLPAY_SKILLS)
+
+
+# 分析样板专用，下一个收费 skill 不能复用。
+ANALYSIS_RESOURCE_ID = "/ext/v1/analyze"
+ANALYSIS_AMOUNT_ENV = "MYFUND_EXT_PAY_ANALYZE_AMOUNT"
+ANALYSIS_GOODS_NAME = "myfund 股票分析"
+_PAID_MODES = frozenset({"per_call", "paid", "402"})
+
+
+@dataclass(frozen=True, slots=True)
+class NextSkillDeclaration:
+    """评审用的声明，不会写入 SKILLPAY_SKILLS。"""
+
+    skill_id: str
+    sku_id: str | None
+    delivery: Delivery
+    billing: BillingScheme
+    resource_id: str | None = None
+    amount_env: str | None = None
+    goods_name: str | None = None
+    remote_url: str | None = None
+    wires_payment_callback: bool = False
+    ext_pay_mode: str = DEPLOYED_EXT_PAY_MODE
+
+
+def analysis_remote_url() -> str:
+    row = skill_by_id("myfund-stock-analysis")
+    if row is None:
+        raise ValueError("缺少股票分析注册行")
+    payload = json.loads((row.package_path() / "runtime-config.json").read_text())
+    return str(payload["remoteUrl"])
+
+
+def validate_next_paid_skill(decl: NextSkillDeclaration) -> None:
+    """下一个收费 skill 只声明自己的平台商品。不把它登记进本表。"""
+    if decl.skill_id in product_skill_ids():
+        raise ValueError("不要改写已有 skill 行来冒充新商品")
+    if decl.billing is not BillingScheme.PLATFORM_PRODUCT:
+        raise ValueError("下一个收费 skill 的计费方案必须是它自己的平台商品")
+    analysis = skill_by_id("myfund-stock-analysis")
+    analysis_sku = analysis.product.sku_id if analysis and analysis.product else None
+    if not decl.sku_id or decl.sku_id == analysis_sku:
+        raise ValueError("必须登记自己的 SkillPay SKU，不能复用股票分析")
+    if decl.delivery not in (Delivery.ONE_TIME_FULL, Delivery.SUBSCRIPTION_CLOUD):
+        raise ValueError("交付方式必须是一次性或订阅")
+    if decl.resource_id == ANALYSIS_RESOURCE_ID:
+        raise ValueError("不能复用分析的 RESOURCE_ID")
+    if decl.amount_env == ANALYSIS_AMOUNT_ENV:
+        raise ValueError("不能复用 MYFUND_EXT_PAY_ANALYZE_AMOUNT")
+    if decl.goods_name == ANALYSIS_GOODS_NAME:
+        raise ValueError("不能复用商品名「myfund 股票分析」")
+    if decl.remote_url and decl.remote_url == analysis_remote_url():
+        raise ValueError("不能复用分析的 remoteUrl")
+    if decl.wires_payment_callback:
+        raise ValueError("不能接进 payment_callback")
+    if decl.ext_pay_mode.strip().lower() in _PAID_MODES:
+        raise ValueError("MYFUND_EXT_PAY_MODE 不能被改成 402")
 
 
 def is_product_skill(name: str) -> bool:

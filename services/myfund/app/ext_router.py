@@ -15,7 +15,14 @@ from starlette.concurrency import run_in_threadpool
 from .auth import _NO_PASSWORD_MARK
 from .db import get_conn
 from .ext_analyze import run_analysis
+from .ext_billing_port import (
+    Sale,
+    canonical_input_json,
+    fulfill_direct,
+    fulfill_paid,
+)
 from .ext_pay import ExtPay, get_ext_pay
+from .skillpay_registry import DbFailurePolicy, skill_by_id
 
 RESOURCE_ID = "/ext/v1/analyze"
 _PAID_MODES = frozenset({"per_call", "paid", "402"})
@@ -56,7 +63,10 @@ def get_or_create_channel_user(external_id: str) -> int:
         )
 
 
-def check_channel(request: Request) -> tuple[int, dict | None]:
+def check_channel(
+    request: Request, on_db_failure: DbFailurePolicy
+) -> tuple[int, dict | None]:
+    """可选渠道依赖。失败策略由调用方传入，不在这里默认放行。"""
     external_id = request.headers.get(_CHANNEL_HEADER)
     names = "|".join(sorted(name.lower() for name in request.headers))
     diag = "absent"
@@ -98,13 +108,23 @@ def check_channel(request: Request) -> tuple[int, dict | None]:
                 "WHERE ext_id_hash = ? AND usage_date = ?",
                 (ext_id_hash, usage_date),
             ).fetchone()[0]
-    except Exception as exc:  # noqa: BLE001 - fail open without logging raw identifiers
+    except Exception as exc:  # noqa: BLE001 - policy decides; never log raw identifiers
+        if on_db_failure is DbFailurePolicy.ALLOW:
+            logger.warning(
+                "channel usage database failure; allowing channel=%s error=%s",
+                diag,
+                type(exc).__name__,
+            )
+            return 200, None
         logger.warning(
-            "channel usage database failure; allowing channel=%s error=%s",
+            "channel usage database failure; rejecting channel=%s error=%s",
             diag,
             type(exc).__name__,
         )
-        return 200, None
+        return 503, {
+            "code": "CHANNEL_UNAVAILABLE",
+            "detail": "渠道用量暂时无法核验，请稍后重试。",
+        }
 
     if cnt > daily_limit:
         logger.warning(
@@ -131,16 +151,49 @@ class AnalyzeRequest(BaseModel):
     symbol: str | None = None
 
 
+def _analysis_sale(body: AnalyzeRequest, request: Request) -> Sale:
+    skill = skill_by_id("myfund-stock-analysis")
+    if skill is None:
+        raise RuntimeError("缺少股票分析注册行")
+    subject = request.headers.get(_CHANNEL_HEADER) or ""
+    return Sale(
+        skill_id=skill.skill_id,
+        subject=subject,
+        canonical_input=canonical_input_json(
+            {"question": body.question, "symbol": body.symbol}
+        ),
+        amount=os.environ.get("MYFUND_EXT_PAY_ANALYZE_AMOUNT", "0.10"),
+        goods_name="myfund 股票分析",
+    )
+
+
+def _analysis_factory(question: str, symbol: str | None):
+    def create(order_no: str | None = None):
+        # 订单号是这一次分析的幂等键。direct 没有订单，不传。
+        if order_no:
+            return run_analysis(question, symbol, idempotency_key=order_no)
+        return run_analysis(question, symbol)
+
+    return create
+
+
 @router.post("/analyze")
 @router.post("/analyze/")
 async def analyze(body: AnalyzeRequest, request: Request) -> JSONResponse:
-    status, payload = await run_in_threadpool(check_channel, request)
+    skill = skill_by_id("myfund-stock-analysis")
+    if skill is None or skill.channel_db_failure is None:
+        raise RuntimeError("股票分析必须显式声明渠道用量失败策略")
+    status, payload = await run_in_threadpool(
+        check_channel, request, skill.channel_db_failure
+    )
     if payload is not None:
         return JSONResponse(
             payload, status_code=status, headers={"Cache-Control": "no-store"}
         )
+    sale = _analysis_sale(body, request)
+    factory = _analysis_factory(body.question, body.symbol)
     if _pay_mode() == "direct":
-        content = await run_in_threadpool(run_analysis, body.question, body.symbol)
+        content = await run_in_threadpool(fulfill_direct, sale, factory)
         return JSONResponse(
             {"resource_id": RESOURCE_ID, "content": content},
             headers={"Cache-Control": "no-store"},
@@ -149,12 +202,11 @@ async def analyze(body: AnalyzeRequest, request: Request) -> JSONResponse:
     # SDK, order transactions and analysis are all synchronous. Currency is
     # fixed to CNY by ExtPay; replay returns the order's persisted analysis.
     return await run_in_threadpool(
-        pay.deliver,
+        fulfill_paid,
+        sale,
+        factory,
+        pay,
         request.headers.get("Payment-Proof"),
-        amount=os.environ.get("MYFUND_EXT_PAY_ANALYZE_AMOUNT", "0.10"),
-        resource_id=RESOURCE_ID,
-        goods_name="myfund 股票分析",
-        create_resource=lambda _order_no: run_analysis(body.question, body.symbol),
     )
 
 
