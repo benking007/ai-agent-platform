@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
+from . import channel_identity
 from .asset_identity import resolve_asset_identity
 from .db import get_conn
 from .secret_store import decrypt_secret, encrypt_secret
@@ -157,6 +158,16 @@ def register(data: dict) -> dict:
         ).fetchone()
         if not hmac.compare_digest(row["secret_hash"], hashed):
             raise WatchError("INSTALL_CONFLICT", "安装标识已使用其他凭证注册", 409)
+        if channel_identity.enabled():
+            # Registration has no client_ref. Read the persisted nickname so a
+            # retry cannot replace the original installation's display name.
+            nickname = conn.execute(
+                "SELECT display_name FROM ext_install WHERE install_id = ?",
+                (install_id,),
+            ).fetchone()[0]
+            channel_identity.ensure_channel_identity(
+                conn, install_id, display_name=nickname
+            )
         return {"install_id": install_id, "quota_watch": row["quota_watch"]}
 
 
@@ -322,6 +333,15 @@ def create_watch(install_id: str, data: dict) -> dict:
                 (install_id, client_ref),
             ).fetchone()
             if existing is not None:
+                if channel_identity.enabled():
+                    # Use the persisted ref: the legacy watch key's collation
+                    # may match a differently cased request. Also backfill old watches.
+                    channel_identity.ensure_channel_identity(
+                        conn,
+                        install_id,
+                        existing["client_ref"],
+                        install["display_name"],
+                    )
                 return dict(watch_object(existing), idempotent=True)
         count = conn.execute(
             "SELECT COUNT(*) FROM ext_watch WHERE install_id = ? AND status != 'deleted'",
@@ -370,6 +390,10 @@ def create_watch(install_id: str, data: dict) -> dict:
                 stamp,
             ),
         )
+        if channel_identity.enabled():
+            channel_identity.ensure_channel_identity(
+                conn, install_id, client_ref, install["display_name"]
+            )
         return _watch(conn, install_id, watch_id)
 
 

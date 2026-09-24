@@ -1057,3 +1057,21 @@ CREATE TABLE IF NOT EXISTS ext_watch_event (
 """
 MYSQL_SCHEMA += EXT_WATCH_MYSQL_DDL
 MYSQL_TABLES.extend(["ext_watch_event", "ext_watch", "ext_install"])
+
+# Step A: additive, repeatable DDL; no backfill and no changes to legacy tables.
+# Binary keys preserve the exact UTF-8 identity (including case/trailing spaces).
+# Sizes allow the existing 40/64-character limits at four UTF-8 bytes per char.
+# Empty client_ref is the installation fallback, never NULL (unique-key semantics).
+EXT_CHANNEL_IDENTITY_MYSQL_DDL = """
+CREATE TABLE IF NOT EXISTS ext_channel_identity (
+  install_id   VARBINARY(160) NOT NULL,
+  client_ref   VARBINARY(256) NOT NULL DEFAULT '',
+  user_id      BIGINT NOT NULL,
+  created_at   VARCHAR(32) NOT NULL,
+  last_seen_at VARCHAR(32) NOT NULL,
+  PRIMARY KEY (install_id, client_ref),
+  UNIQUE KEY uk_channel_identity_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+"""
+MYSQL_SCHEMA += EXT_CHANNEL_IDENTITY_MYSQL_DDL
+MYSQL_TABLES.append("ext_channel_identity")
