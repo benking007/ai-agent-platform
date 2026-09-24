@@ -125,7 +125,7 @@ Tab 2 的空态以「用户从未在其他 Agent 用过」为主场景设计，�
 | B 有设备但未绑定 | 列表为空，且存在未认领 install | 「有设备尚未绑定到本站内账号」+ 跳配对码区块；说明绑定后该设备的任务会出现在这里 |
 | C 已绑定但暂无任务 | 列表为空，且有已认领 install | 中性空态「这个 Agent 还没有创建任务」+ 一行命令示例（在原对话里让助手执行 `create …`） |
 
-判定「未认领设备计数」的来源：M1 在 `GET /api/automations/channel` 响应里附带 `meta.unclaimed_installs`（仅计数，不含设备标识）；若希望零新增字段，则退化为只用「列表是否为空」判定并统一走 A 支文案（代价是 B 支引导缺失）。加载失败时只降级该 Tab（局部错误态 + 重试），不影响 Tab 1 与站内其它页面。
+空态判定的计数来源：M1 在 `GET /api/automations/channel` 响应里附带 `meta.claimed_installs`（当前 owner 在 `ext_install_claim` 中的记录数，包含停用或暂无任务的 install）与 `meta.unclaimed_installs`（全局未认领 install 数，沿用既有口径）；两者仅为计数，不含设备标识。列表为空时：B 支为 `meta.unclaimed_installs > 0`；C 支为 `meta.unclaimed_installs == 0` 且 `meta.claimed_installs > 0`；A 支为两者皆为 0。加载失败时只降级该 Tab（局部错误态 + 重试），不影响 Tab 1 与站内其它页面。
 
 
 ## 4 归属与可见性规则
@@ -215,7 +215,7 @@ Tab 2 的空态以「用户从未在其他 Agent 用过」为主场景设计，�
 
 | 端点 | 参数 | 语义 |
 |---|---|---|
-| `GET /api/automations/channel` | `install` 可选 | 返回当前 owner 名下全部渠道任务（数组，结构见下）；开关关闭或未认领时返回空数组 |
+| `GET /api/automations/channel` | `install` 可选 | 返回 `{items, meta:{unclaimed_installs, claimed_installs}}`；`items` 为当前 owner 名下渠道任务数组；开关关闭时 `items` 为空且两个计数均为 0，未认领时 `items` 为空且 `claimed_installs` 为 0 |
 | `GET /api/automations/channel/{watch_id}` | 无 | 单条渠道任务详情（见 6.2） |
 | `GET /api/automations`（不变） | 原有参数 | 站内任务，行为与现状一致 |
 
@@ -224,7 +224,7 @@ Tab 2 的空态以「用户从未在其他 Agent 用过」为主场景设计，�
 | 参数 | 默认 | 语义 |
 |---|---|---|
 
-保持返回结构为**数组**（现状即数组，前端 `normalizeAutomationList` 同时兼容数组与 `{items}`，`automationUtils.js:553`）。渠道端点同样返回数组，前端在各自页面分别归一化；站内端点行为不变，既有调用方零感知。
+渠道列表新端点返回 **`{items, meta:{unclaimed_installs, claimed_installs}}`** 对象，其中 `items` 为渠道任务数组、`meta.unclaimed_installs` 为全局未认领安装计数、`meta.claimed_installs` 为当前 owner 在 `ext_install_claim` 中的记录数；两个计数均不含 install 标识，且不受 `install` 列表过滤影响。开关关闭时返回 `{"items": [], "meta": {"unclaimed_installs": 0, "claimed_installs": 0}}`，渠道读路径零查询；站内端点仍返回数组，既有调用方零感知。
 
 渠道项形状（示例字段，均为第 5 章映射产出）：
 
@@ -527,6 +527,7 @@ Tab 2 内部仍用 `automations.channel*` 那组键（上面列出的部分）�
 5. 网关/反向代理层是否对 `/api/automations` 做了响应缓存或字段白名单（若有，新增字段需同步放行）。
 6. 站内是否已有"渠道任务"相关的运营统计（如 `automation_admin` 的 source 维度报表）需要同步口径，未逐一核对。
 7. `ext_channel_identity` 的 `UNIQUE KEY uk_channel_identity_user (user_id)`（`schema_mysql.py:1090`）意味着一个渠道用户只能映射一个 install —— 该约束是否影响"一个站内 owner 对应多个渠道用户"的展示需求，需确认（当前归属走 claim，不受此约束影响）。
+8. **已核实：owner 账号被禁用时，共享 JWT 依赖会在进入渠道读路径之前直接返回 403**（`app/auth.py` 的 `get_current_user` → `_user_from_token`，`detail="账号已禁用"`）。因此 14.1 中「列表静默隐藏 vs 报错提示」这一待确认项在现有实现下实际表现为 403；渠道读路径内仍保留 owner 二次校验，用于防御认证后账号状态变化等情况。
 
 ---
 

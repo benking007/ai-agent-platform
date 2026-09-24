@@ -136,6 +136,7 @@ const NAV_ITEMS = [
   { to: '/', labelKey: 'nav.newTask', icon: <IconPen />, end: true, section: 'business' },
   { to: '/watchlist', labelKey: 'nav.watchlist', icon: <IconList />, section: 'business' },
   { to: '/automations', labelKey: 'nav.automations', icon: <IconClock />, section: 'business' },
+  { to: '/skillpubs', labelKey: 'nav.skillpubs', icon: <IconCpu />, section: 'business' },
   { to: '/artifacts', labelKey: 'nav.artifacts', icon: <IconLibrary />, section: 'business' },
   { to: '/templates', labelKey: 'nav.templates', icon: <IconLibrary />, adminOnly: true, section: 'admin' },
   { to: '/admin/automations', labelKey: 'nav.automationAdmin', icon: <IconClock />, adminOnly: true, section: 'admin' },
@@ -401,16 +402,21 @@ export default function Sidebar({
     ? Number(searchParams.get('session') || 0)
     : 0;
 
+  // The SkillPubs introduction is static, including sidebar background reads.
+  const staticHome = location.pathname === '/skillpubs' && searchParams.get('tab') !== 'tasks';
+
   const loadSessions = useCallback(async () => {
+    if (staticHome) return;
     try {
       const data = await chatApi.listSessions();
       setSessions(Array.isArray(data) ? data : []);
     } catch {
       setSessions([]);
     }
-  }, []);
+  }, [staticHome]);
 
   useEffect(() => {
+    if (staticHome) return undefined;
     loadSessions();
     const onChange = () => loadSessions();
     window.addEventListener(SESSIONS_CHANGED, onChange);
@@ -419,7 +425,7 @@ export default function Sidebar({
       window.removeEventListener(SESSIONS_CHANGED, onChange);
       window.removeEventListener('focus', onChange);
     };
-  }, [loadSessions]);
+  }, [loadSessions, staticHome]);
 
   useEffect(() => {
     const onDoc = (e) => {
@@ -436,7 +442,7 @@ export default function Sidebar({
 
   useEffect(() => {
     let cancelled = false;
-    if (!getToken()) return undefined;
+    if (staticHome || !getToken()) return undefined;
 
     userApi.me()
       .then((remoteUser) => {
@@ -450,7 +456,7 @@ export default function Sidebar({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [staticHome]);
 
   useEffect(() => {
     const onUserChanged = () => {
@@ -464,7 +470,7 @@ export default function Sidebar({
   }, []);
 
   useEffect(() => {
-    if (!getToken()) return undefined;
+    if (staticHome || !getToken()) return undefined;
 
     let cancelled = false;
     let intervalId;
@@ -503,7 +509,7 @@ export default function Sidebar({
       clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, []);
+  }, [staticHome]);
 
   const handleLogout = () => {
     authApi.logout();

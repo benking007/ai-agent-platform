@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import ChannelClaimCode from '../components/ChannelClaimCode.jsx';
@@ -593,7 +594,11 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
 
 export default function Settings() {
   const { t, language } = useTranslation();
-  const [tab, setTab] = useState('notifications');
+  const location = useLocation();
+  const [tab, setTab] = useState(() => location.hash === '#claim-code' ? 'claim-code' : 'notifications');
+  useEffect(() => {
+    if (location.hash === '#claim-code') setTab('claim-code');
+  }, [location]);
   const [persona, setPersona] = useState(() => personaFromUser(readCachedUser()));
   const [personaLoading, setPersonaLoading] = useState(false);
   const [personaSaving, setPersonaSaving] = useState(false);
