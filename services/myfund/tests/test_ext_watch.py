@@ -45,7 +45,8 @@ FEISHU = {
 
 def cli_module():
     spec = importlib.util.spec_from_file_location(
-        "myfund_watch_test_cli", SERVICE / "ext_cli/myfund_watch.py"
+        "myfund_watch_test_cli",
+        SERVICE / "skills" / "myfund-watch" / "scripts" / "myfund_watch.py",
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -1671,10 +1672,10 @@ class WatchCLITests(unittest.TestCase):
                 else b""
             )
             expected = [
+                # alipay-bot 分支：curl-proxy 后直接跟 curl 参数，不再多带 "curl" 可执行名。
                 "/opt/platform tools/alipay-bot",
                 "curl-proxy",
                 "--",
-                "curl",
                 "-s",
                 "-S",
                 "-X",
@@ -1778,7 +1779,11 @@ class WatchCLITests(unittest.TestCase):
             self.cli.request(credentials, "POST", "/ext/v1/watch", {"notify": DING})
         opener.assert_not_called()
         detail = str(caught.exception)
-        self.assertLessEqual(len(detail.split("，", 1)[1]), 200)
+        # 详情除脱敏后的代理错误外，还带 MYFUND_WATCH_HTTP_CMD 排查提示，长度上限据此放宽；
+        # 关键是下方断言仍保证不泄漏凭证。
+        self.assertLessEqual(len(detail.split("，", 1)[1]), 400)
+        self.assertIn("退出码 7", detail)
+        self.assertIn("MYFUND_WATCH_HTTP_CMD", detail)
         for secret in (
             credentials["secret"],
             self.sign,
@@ -1815,13 +1820,21 @@ class WatchCLITests(unittest.TestCase):
             with self.subTest(error=error), self.assertRaises(self.cli.CLIError):
                 self.cli.request(credentials, "GET", "/ext/v1/watch")
 
-        for wrapper in ("   ", "'unclosed"):
-            self.monkeypatch.setenv("MYFUND_WATCH_HTTP_CMD", wrapper)
-            with (
-                self.subTest(wrapper=wrapper),
-                self.assertRaisesRegex(self.cli.CLIError, "HTTP_CMD 格式错误"),
-            ):
+        # 空白 wrapper 视为「未设置」：走自动探测（无 alipay-bot 时直连），不再报格式错误。
+        self.monkeypatch.setenv("MYFUND_WATCH_HTTP_CMD", "   ")
+        with self.subTest(wrapper="blank"):
+            try:
                 self.cli.request(credentials, "GET", "/ext/v1/watch")
+            except self.cli.CLIError as exc:
+                self.assertNotIn("HTTP_CMD 格式错误", str(exc))
+
+        # 非法引用才会报格式错误。
+        self.monkeypatch.setenv("MYFUND_WATCH_HTTP_CMD", "'unclosed")
+        with (
+            self.subTest(wrapper="unclosed-quote"),
+            self.assertRaisesRegex(self.cli.CLIError, "HTTP_CMD 格式错误"),
+        ):
+            self.cli.request(credentials, "GET", "/ext/v1/watch")
 
 
 if __name__ == "__main__":

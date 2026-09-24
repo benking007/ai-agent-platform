@@ -21,7 +21,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 SERVICE = Path(__file__).resolve().parents[1]
-SKILL = Path(os.getenv("MYFUND_WATCH_SKILL_DIR", "/root/workspace/skills/myfund-watch"))
+SKILL = Path(
+    os.getenv("MYFUND_WATCH_SKILL_DIR", str(SERVICE / "skills" / "myfund-watch"))
+)
 
 
 class ChannelClaimTests(unittest.TestCase):
