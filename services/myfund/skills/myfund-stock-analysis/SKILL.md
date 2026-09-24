@@ -1,7 +1,6 @@
 ---
 name: myfund-stock-analysis
-description: myfund 股票分析——A 股与场内 ETF/LOF 的实时行情与技术面分析。当用户询问某只股票或场内基金的行情、走势、技术面（例如"帮我分析一下茅台""600519
-  最近怎么样""看看沪深300ETF"）时，使用本技能获得一份结构化中文分析简报。
+description: 单次行情与技术面简报。仅在用户询问某只 A 股或场内 ETF/LOF 此刻的行情、走势或技术面，并要一份结构化中文简报时使用。
 ---
 
 # Near-Side Execution Shell

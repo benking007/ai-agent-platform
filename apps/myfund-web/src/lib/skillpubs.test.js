@@ -187,6 +187,12 @@ describe('SkillHubs static introduction and navigation', () => {
     assert.equal(dictionaries.en['skillpubs.intro.step2Desc'], 'Send the Skill you picked to your Agent — workbuddy, codex, and others.');
   });
 
+  it('describes the shelf as per-product subscription and keeps the store URL', () => {
+    assert.equal(dictionaries.zh['skillpubs.intro.step1Desc'], '在货架上按商品单独订阅。');
+    assert.equal(dictionaries.en['skillpubs.intro.step1Desc'], 'Subscribe to each product separately on the shelf.');
+    assert.equal(skillpubs.SKILLPUBS_STORE_URL, 'https://skillpay.alipay.com/public/myfund');
+  });
+
   for (const [language, subtitle] of [
     ['zh', '在你的常用 Agent 中植入 myfund，让它为你的 Agent 服务'],
     ['en', 'Embed myfund into the Agent you already use, and let it serve your Agent'],
@@ -430,6 +436,32 @@ describe('channel task list and detail', () => {
     tree = page.render();
     assert.ok(text(tree).includes(t('skillpubs.intro.step1Title')));
     assert.equal(calls.length, 2);
+    page.unmount();
+  });
+
+  it('renders shelf copy on home and only claimed watches on the task page', async () => {
+    const home = mount();
+    const homeTree = home.render();
+    assert.ok(text(homeTree).includes('在货架上按商品单独订阅'));
+    assert.equal(
+      find(homeTree, (node) => node.type === 'a' && node.props.href).props.href,
+      'https://skillpay.alipay.com/public/myfund',
+    );
+    assert.equal(text(homeTree).includes('股票分析'), false);
+    assert.equal(text(homeTree).includes('myfund-stock-analysis'), false);
+    home.unmount();
+
+    response = { items: [watch()], meta: { unclaimed_installs: 0, claimed_installs: 1 } };
+    const page = mount(undefined, 'tab=tasks');
+    page.render();
+    const tree = await page.settle();
+    assert.ok(text(tree).includes('03330'));
+    assert.ok(text(tree).includes('价格低于 20'));
+    assert.equal(text(tree).includes('股票分析'), false);
+    assert.equal(text(tree).includes('myfund-stock-analysis'), false);
+    assert.equal(text(tree).includes('S0806000207837813'), false);
+    assert.equal(text(tree).includes('已订阅'), false);
+    assert.deepEqual(calls.map((call) => call.url), ['/api/automations/channel']);
     page.unmount();
   });
 

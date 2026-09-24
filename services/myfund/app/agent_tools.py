@@ -27,6 +27,7 @@ from . import config
 from . import agent_tools_ifund_mcp as _agent_tools_ifund_mcp
 from . import agent_tools_user_data_mcp as _agent_tools_user_data_mcp
 from . import agent_tools_web as _agent_tools_web
+from .skillpay_registry import is_product_skill
 from .agent_tool_helpers import (
     MAX_CHARS,
     _await_optional_task,
@@ -2671,6 +2672,9 @@ def _scan_skills(base: Path) -> list[dict[str, str]]:
     for child in sorted(base.iterdir(), key=lambda p: p.name.lower()):
         if not child.is_dir():
             continue
+        # 对外商品包留在 skills/ 供打包，不进站内 agent 目录。
+        if is_product_skill(child.name):
+            continue
         path = child / "SKILL.md"
         if not path.is_file():
             continue
@@ -2680,6 +2684,8 @@ def _scan_skills(base: Path) -> list[dict[str, str]]:
             continue
         meta = parse_skill_frontmatter(text)
         name = (meta.get("name") or child.name).strip() or child.name
+        if is_product_skill(name):
+            continue
         desc = (meta.get("description") or "").strip()
         out.append({"name": name, "description": desc})
     return out
@@ -2704,6 +2710,9 @@ def resolve_skill_path(name: str, *, skills_dir: Path | None = None) -> Path | N
     raw = (name or "").strip()
     if not raw or any(ch in raw for ch in "/\\") or ".." in raw:
         return None
+    # 商品正文不作为站内方法论被 read_skill 整篇读出。
+    if is_product_skill(raw):
+        return None
     try:
         base = (skills_dir or SKILLS_DIR).resolve()
     except OSError:
@@ -2718,6 +2727,8 @@ def resolve_skill_path(name: str, *, skills_dir: Path | None = None) -> Path | N
     if candidate.is_file():
         return candidate
     for child in base.iterdir():
+        if is_product_skill(child.name):
+            continue
         if child.is_dir() and child.name.lower() == raw.lower():
             alt = (child / "SKILL.md").resolve()
             try:
