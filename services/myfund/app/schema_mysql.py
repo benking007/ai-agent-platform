@@ -1058,6 +1058,23 @@ CREATE TABLE IF NOT EXISTS ext_watch_event (
 MYSQL_SCHEMA += EXT_WATCH_MYSQL_DDL
 MYSQL_TABLES.extend(["ext_watch_event", "ext_watch", "ext_install"])
 
+# Daily channel usage; matches the production table and 20260923 migration.
+EXT_CHANNEL_USAGE_MYSQL_DDL = """
+CREATE TABLE IF NOT EXISTS ext_channel_usage (
+  id          BIGINT NOT NULL AUTO_INCREMENT,
+  ext_id_hash CHAR(64) NOT NULL,
+  usage_date  DATE NOT NULL,
+  cnt         INT NOT NULL DEFAULT 0,
+  created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  user_id     BIGINT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_ext_date (ext_id_hash, usage_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+"""
+MYSQL_SCHEMA += EXT_CHANNEL_USAGE_MYSQL_DDL
+MYSQL_TABLES.append("ext_channel_usage")
+
 # Step A: additive, repeatable DDL; no backfill and no changes to legacy tables.
 # Binary keys preserve the exact UTF-8 identity (including case/trailing spaces).
 # Sizes allow the existing 40/64-character limits at four UTF-8 bytes per char.

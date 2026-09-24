@@ -423,7 +423,7 @@ QQ 与飞书支持扫码绑定，绑一次后私聊直达，创建盯盘只需 `
 | ext_install_claim | install→owner 绑定 | PK install_id；owner_user_id；claimed_at DATETIME（UTC） | schema_mysql.py:1082 |
 | ext_claim_code | 配对码 | code_hash CHAR(64) ascii_bin PK；expires_at/used_at/used_install_id/revoked_at | schema_mysql.py:1090 |
 | ext_claim_rate | 限流预算 | bucket_key CHAR(64) PK；window_start BIGINT；attempts | schema_mysql.py:1103 |
-| ext_channel_usage | 渠道每日用量 | 仅代码引用，未见建表 DDL（待确认） | ext_router.py:91,97 |
+| ext_channel_usage | 渠道每日用量 | PK id；uk_ext_date(ext_id_hash,usage_date)；cnt 默认 0；user_id 可空 | schema_mysql.py:1063 |
 
 ### 6.4 环境变量开关表
 
@@ -461,10 +461,11 @@ QQ 与飞书支持扫码绑定，绑一次后私聊直达，创建盯盘只需 `
 - **额度/计费未接。** 认领只建立归属，不发放额度、不计费（SKILL.md 明确"仅建立归属不发放额度不计费"）。按次计费通道已决定关闭，站内充值保留。
 - **调用方 client_ref 语义限制。** `client_ref` 是盯盘幂等键，会随新建盯盘变化，不能当身份锚（`channel_identity.py` docstring）。若未来把权限挂到 client_ref 会有漂移风险。
 - **技能包与运行时校验的兼容风险。** 远端编译指令文本必须零 URL 字面量、经代理，否则触发 `validate_http_usage` 拒绝。SKILL.md 与 runtime_client 校验规则需保持一致，任一改动要同步验证。
-- **双轨期清理策略。** skillpay 弱注册用户（account_kind='skillpay'）与 ch_client 渠道用户双轨共存，清理/合并策略未定。注意 `ext_channel_usage` 表代码已引用但 `schema_mysql.py` 未见建表 DDL；生产库实际已有该表（2026-09-23 18:21 建、2 行，运维侧核实），属历史手工建表、未纳入 schema。
+- **双轨期清理策略。** skillpay 弱注册用户（account_kind='skillpay'）与 ch_client 渠道用户双轨共存，清理/合并策略未定。注意 `ext_channel_usage` 表代码已引用但 `schema_mysql.py` 未见建表 DDL；生产库实际已有该表（2026-09-23 18:21 建、2 行，运维侧核实），属历史手工建表；现已补入 `schema_mysql.py` 的幂等 DDL（与生产结构逐列对齐），`migrations/20260923_ext_channel_usage.sql` 也补上了原先缺失的 `user_id` 列。
+- **ext_pay_order 仍只在 migration 里定义（有意为之）。** `migrations/20260923_ext_pay_order.sql` 顶部明确"应用不跑 DDL，须显式执行"；该表服务的是已关闭的付费通道，因此不纳入 `schema_mysql.py`。若将来重新启用付费分支，部署时必须先手工执行该 migration，否则 `ext_pay` 的读写会失败。
 - **平台侧实现待确认。** SkillPay 上架流程、订阅按月计费、zip 对外 HTTP 地址均为平台侧，仓库内不可核，标待确认。
 - **渠道守卫默认关闭与生产配置的张力。** `MYFUND_EXT_CHANNEL_GUARD` 代码默认 on，但生产显式 off（`/etc/myfund-prod.env`）。守卫 off 时 `/ext/v1/analyze` 不接受 externalId 门禁，直接进入免费直连分支，任何人都能无鉴权调用。若未来要收口，需先把守卫开回来，再评估每日限流值。
-- **ext_channel_usage 缺 DDL 的连带影响。** 该表在 `ext_router.py` 被读写、`schema_mysql.py` 未见建表定义，但生产库已有该表（历史手工建，运维侧核实）。当前守卫 off、这段不执行；一旦守卫 on，`check_channel` 会写 `ext_channel_usage`——生产能跑通，但**任何按 schema 重建库或起新环境的动作都会漏掉这张表**，届时会走到 DB 异常分支 fail-open（`ext_router.py:105-112`），表现为"渠道调用放行但计数失败"。上线守卫或重建库之前必须先补 DDL。
+- **ext_channel_usage 的 DDL 缺口已消除。** 该表此前只在 `ext_router.py` 被读写、`schema_mysql.py` 无定义，生产库靠历史手工建表存在。现已在 `schema_mysql.py` 加入幂等 DDL 并注册进 `MYSQL_SCHEMA`/`MYSQL_TABLES`，`migrations/20260923_ext_channel_usage.sql` 补齐原先缺失的 `user_id` 列，三处定义逐列一致（列顺序、主键、`uk_ext_date`、引擎与字符集）。教训保留：**代码里出现的表必须在 schema 里有定义**，否则重建库或起新环境会漏表；守卫 on 后 `check_channel` 写表失败会走 fail-open（`ext_router.py:105-112`），表现为"放行但计数失效"且不报错。
 
 风险汇总表：
 
@@ -475,7 +476,7 @@ QQ 与飞书支持扫码绑定，绑一次后私聊直达，创建盯盘只需 `
 | client_ref 当身份锚 | 权限随新建盯盘漂移 | 已约束，禁止当锚 |
 | 校验规则与 SKILL.md 漂移 | 远端指令被拒 | 需同步验证 |
 | skillpay 与 ch_client 双轨 | 账号体系双份，清理未定 | 待办 |
-| ext_channel_usage 未纳入 schema DDL | 重建库/新环境会漏表，守卫 on 后计数失效 | 生产库已有该表（历史手工建）；待补 DDL |
+| ext_channel_usage DDL 缺口 | 重建库/新环境会漏表 | 已补齐（schema + migration，含 user_id），与生产结构逐列对齐 |
 | 渠道守卫生产 off | analyze 无鉴权直连 | 已记录，收口前需评估 |
 
 ---
