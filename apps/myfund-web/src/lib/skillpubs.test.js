@@ -54,7 +54,7 @@ afterEach(() => {
 // Execute real JSX, child components, effects and callbacks with persistent
 // hook state, following automationManual.test.js. Only the shell/router/DOM
 // are substituted; fetch and the authenticated API client remain connected.
-function mount(relativePath = '../pages/SkillPubs.jsx', query = '') {
+function mount(relativePath = '../pages/SkillPubs.jsx', query = '', { language = 'zh', props = {} } = {}) {
   let params = new URLSearchParams(query);
   let active;
   let focused;
@@ -105,7 +105,7 @@ function mount(relativePath = '../pages/SkillPubs.jsx', query = '') {
     '../lib/skillpubs.js': skillpubs,
     '../lib/sidebarLayout.js': sidebarLayout,
     '../lib/sessionStatus.js': sessionStatus,
-    '../lib/i18n.js': { useTranslation: () => ({ t, language: 'zh', theme: 'light' }) },
+    '../lib/i18n.js': { useTranslation: () => ({ t: (key, values) => translate(key, values, language), language, theme: 'light' }) },
   };
   const source = readFileSync(new URL(relativePath, import.meta.url), 'utf8');
   const { code } = transformSync(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
@@ -141,7 +141,7 @@ function mount(relativePath = '../pages/SkillPubs.jsx', query = '') {
   return {
     render() {
       const seen = new Set();
-      const tree = expand(React.createElement(module.exports.default), 'root', seen);
+      const tree = expand(React.createElement(module.exports.default, props), 'root', seen);
       for (const [key, instance] of instances) if (!seen.has(key)) { cleanup(instance); instances.delete(key); }
       effects.splice(0).forEach((fn) => fn());
       return tree;
@@ -181,7 +181,89 @@ const watch = (overrides = {}) => ({
   }, ...overrides,
 });
 
-describe('SkillPubs static introduction and navigation', () => {
+describe('SkillHubs static introduction and navigation', () => {
+  for (const [language, subtitle] of [
+    ['zh', '在你的常用 Agent 中植入 myfund，让它为你的 Agent 服务'],
+    ['en', 'Embed myfund into the Agent you already use, and let it serve your Agent'],
+  ]) {
+    it(`renders the exact ${language} subtitle below the title only on home`, async () => {
+      assert.equal(dictionaries[language]['skillpubs.subtitle'], subtitle);
+      const page = mount(undefined, '', { language });
+      let tree = page.render();
+      const header = find(tree, (node) => node.props.className === 'dashboard-header');
+      const heading = find(header, (node) => node.type === 'h1');
+      const paragraph = find(header, (node) => node.props.className === 'skillpubs-subtitle');
+      assert.equal(paragraph.type, 'p');
+      assert.equal(text(paragraph), subtitle);
+      const children = header.props.children.filter(React.isValidElement);
+      assert.equal(children[children.indexOf(heading) + 1], paragraph);
+
+      tab(tree, 'tasks').props.onClick();
+      tree = page.render();
+      assert.equal(nodes(tree).some((node) => node.props.className === 'skillpubs-subtitle'), false);
+      tree = await page.settle();
+      assert.equal(text(tree).includes(subtitle), false);
+      tab(tree, 'home').props.onClick();
+      tree = page.render();
+      assert.equal(text(find(tree, (node) => node.props.className === 'skillpubs-subtitle')), subtitle);
+      page.unmount();
+    });
+
+    it(`omits the ${language} subtitle when opening tasks directly`, async () => {
+      const page = mount(undefined, 'tab=tasks', { language });
+      const tree = page.render();
+      assert.equal(nodes(tree).some((node) => node.props.className === 'skillpubs-subtitle'), false);
+      assert.equal(text(await page.settle()).includes(subtitle), false);
+      page.unmount();
+    });
+  }
+
+  for (const language of ['zh', 'en']) {
+    it(`uses SkillHubs for the ${language} navigation and page title`, () => {
+      assert.equal(dictionaries[language]['nav.skillpubs'], 'SkillHubs');
+      assert.equal(dictionaries[language]['skillpubs.title'], 'SkillHubs');
+      const page = mount(undefined, '', { language });
+      const tree = page.render();
+      assert.equal(text(find(tree, (node) => node.type === 'h1')), 'SkillHubs');
+      assert.equal(find(tree, (node) => node.props.role === 'tablist').props['aria-label'], 'SkillHubs');
+      page.unmount();
+    });
+
+    for (const props of [{}, { collapsed: true }, { isMobile: true, collapsed: false }]) {
+      it(`renders only the SkillHubs new badge in ${language} with sidebar props ${JSON.stringify(props)}`, () => {
+        localStorage.setItem('myfund_user', JSON.stringify({ role: 'admin' }));
+        localStorage.setItem(sidebarLayout.SIDEBAR_ADMIN_OPEN_KEY, '1');
+        let closed = false;
+        const sidebar = mount('../components/Sidebar.jsx', '', {
+          language, props: { ...props, onRequestClose: () => { closed = true; } },
+        });
+        const tree = sidebar.render();
+        const link = find(tree, (node) => node.type === 'a' && node.props.to === '/skillpubs');
+        const badges = nodes(tree).filter((node) => node.props.className === 'sidebar-item-badge');
+        assert.equal(badges.length, 1);
+        assert.ok(nodes(link).includes(badges[0]));
+        assert.equal(text(badges[0]), 'new');
+        assert.equal(badges[0].type, 'span');
+        assert.equal(badges[0].props['aria-hidden'], 'true');
+        assert.equal(badges[0].props.tabIndex, undefined);
+        const label = find(link, (node) => node.props.className === 'sidebar-item-label');
+        assert.ok(text(label).includes('SkillHubs'));
+        // Name from content excludes decorative, aria-hidden descendants.
+        const nameFromContent = (node) => {
+          if (Array.isArray(node)) return node.map(nameFromContent).join('');
+          if (React.isValidElement(node)) return node.props['aria-hidden'] === 'true' ? '' : nameFromContent(node.props.children);
+          return node == null || typeof node === 'boolean' ? '' : String(node);
+        };
+        assert.equal(nameFromContent(link), 'SkillHubs');
+        assert.equal(link.props.title, 'SkillHubs');
+        assert.equal(link.props.className({ isActive: true }), 'sidebar-item active');
+        link.props.onClick();
+        assert.equal(closed, true);
+        sidebar.unmount();
+      });
+    }
+  }
+
   it('mounts the homepage and runs effects without calling fetch or showing state', async () => {
     const page = mount();
     page.render();

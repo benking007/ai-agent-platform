@@ -137,6 +137,27 @@ html[data-theme='dark'] .logo-domain {
   align-items: center;
 }
 
+.sidebar-item-label {
+  position: relative;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.sidebar-item-badge {
+  position: absolute;
+  top: -4px;
+  left: calc(100% + 4px);
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 12px;
+  letter-spacing: -0.2px;
+  pointer-events: none;
+}
+
 .sidebar-admin {
   display: flex;
   flex-direction: column;

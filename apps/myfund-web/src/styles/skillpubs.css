@@ -1,3 +1,5 @@
+.skillpubs-page .dashboard-header { display: block; }
+.skillpubs-subtitle { margin: 8px 0 0; color: var(--text-muted); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .skillpubs-intro { padding: 24px 0; }
 .skillpubs-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; list-style: none; padding: 0; margin: 0; }
 .skillpubs-step { position: relative; min-width: 0; padding: 24px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--card-bg); box-shadow: var(--shadow-card); }

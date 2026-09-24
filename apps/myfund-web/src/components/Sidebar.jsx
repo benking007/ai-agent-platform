@@ -136,7 +136,7 @@ const NAV_ITEMS = [
   { to: '/', labelKey: 'nav.newTask', icon: <IconPen />, end: true, section: 'business' },
   { to: '/watchlist', labelKey: 'nav.watchlist', icon: <IconList />, section: 'business' },
   { to: '/automations', labelKey: 'nav.automations', icon: <IconClock />, section: 'business' },
-  { to: '/skillpubs', labelKey: 'nav.skillpubs', icon: <IconCpu />, section: 'business' },
+  { to: '/skillpubs', labelKey: 'nav.skillpubs', icon: <IconCpu />, section: 'business', badge: 'new' },
   { to: '/artifacts', labelKey: 'nav.artifacts', icon: <IconLibrary />, section: 'business' },
   { to: '/templates', labelKey: 'nav.templates', icon: <IconLibrary />, adminOnly: true, section: 'admin' },
   { to: '/admin/automations', labelKey: 'nav.automationAdmin', icon: <IconClock />, adminOnly: true, section: 'admin' },
@@ -629,7 +629,10 @@ export default function Sidebar({
       onClick={item.to === '/' ? (e) => handleNewTask(e) : onRequestClose}
     >
       <span className="sidebar-item-icon">{item.icon}</span>
-      <span>{item.label}</span>
+      <span className="sidebar-item-label">
+        {item.label}
+        {item.badge && <span className="sidebar-item-badge" aria-hidden="true">{item.badge}</span>}
+      </span>
     </NavLink>
   );
 

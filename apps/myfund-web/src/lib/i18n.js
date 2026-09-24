@@ -6,8 +6,9 @@ export const DEFAULT_LANGUAGE = 'zh';
 export const DEFAULT_THEME = 'light';
 
 const zh = {
-  'nav.skillpubs': "麦复SkillPubs",
-  'skillpubs.title': "麦复SkillPubs",
+  'nav.skillpubs': "SkillHubs",
+  'skillpubs.title': "SkillHubs",
+  'skillpubs.subtitle': "在你的常用 Agent 中植入 myfund，让它为你的 Agent 服务",
   'skillpubs.tab.home': "首页",
   'skillpubs.tab.tasks': "来自 Agent 的任务",
   'skillpubs.intro.step1Title': "从 SkillPay 选择 Skill",
@@ -2570,8 +2571,9 @@ const zh = {
 };
 
 const en = {
-  'nav.skillpubs': "myfund SkillPubs",
-  'skillpubs.title': "myfund SkillPubs",
+  'nav.skillpubs': "SkillHubs",
+  'skillpubs.title': "SkillHubs",
+  'skillpubs.subtitle': "Embed myfund into the Agent you already use, and let it serve your Agent",
   'skillpubs.tab.home': "Home",
   'skillpubs.tab.tasks': "Tasks from Agent",
   'skillpubs.intro.step1Title': "Choose a Skill on SkillPay",

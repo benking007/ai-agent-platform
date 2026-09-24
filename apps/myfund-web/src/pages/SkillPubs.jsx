@@ -185,7 +185,10 @@ export default function SkillPubs() {
     setParams(next);
   };
   return <AppShell><div className="page-wrap auto-page skillpubs-page">
-    <div className="dashboard-header"><h1 className="page-title">{t('skillpubs.title')}</h1></div>
+    <div className="dashboard-header">
+      <h1 className="page-title">{t('skillpubs.title')}</h1>
+      {tab === 'home' && <p className="skillpubs-subtitle">{t('skillpubs.subtitle')}</p>}
+    </div>
     <div className="auto-tabs-bar"><div className="auto-tabs" role="tablist" aria-label={t('skillpubs.title')}>
       {['home', 'tasks'].map((value) => <button key={value} ref={(node) => { tabsRef.current[value] = node; }} type="button" role="tab" id={`skillpubs-tab-${value}`} aria-selected={tab === value} aria-controls={`skillpubs-panel-${value}`} tabIndex={tab === value ? 0 : -1} className={`auto-tab${tab === value ? ' is-on' : ''}`} onClick={() => selectTab(value)} onKeyDown={(event) => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
