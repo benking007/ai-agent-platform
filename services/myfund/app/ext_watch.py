@@ -8,16 +8,21 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from . import channel_claim
 from . import ext_watch_connect as connect
 from . import ext_watch_store as store
+from .channel_claim_api import router as channel_claim_router
 
-router = APIRouter(prefix="/ext/v1", tags=["ext-watch"])
+watch_router = APIRouter(prefix="/ext/v1", tags=["ext-watch"])
 
 
 def dispatch(
     request: Request, raw: bytes, action: str, watch_id: str | None
 ) -> JSONResponse:
     try:
+        if action == "claim":
+            # authenticate updates last_seen_at: off must short-circuit before it.
+            channel_claim.require_enabled()
         install_id = None
         if action != "register":
             install_id = store.authenticate(
@@ -33,6 +38,10 @@ def dispatch(
             raise store.WatchError("INVALID_REQUEST", "请求须为 JSON 对象")
         if action == "register":
             result = store.register(data)
+        elif action == "claim":
+            result = channel_claim.claim(
+                install_id, data, request.client.host if request.client else "unknown"
+            )
         elif action == "connect_start":
             if set(data) != {"platform"}:
                 raise store.WatchError("INVALID_REQUEST", "仅支持 platform 字段")
@@ -96,57 +105,68 @@ async def handle(
     )
 
 
-@router.post("/install/register")
+@watch_router.post("/install/register")
 async def register(request: Request):
     return await handle(request, "register")
 
 
-@router.post("/watch")
+@watch_router.post("/watch")
 async def create(request: Request):
     return await handle(request, "create")
 
 
-@router.post("/install/connect/start")
+@watch_router.post("/install/claim")
+async def claim(request: Request):
+    return await handle(request, "claim")
+
+
+@watch_router.post("/install/connect/start")
 async def connect_start(request: Request):
     return await handle(request, "connect_start")
 
 
-@router.get("/install/connect/status")
+@watch_router.get("/install/connect/status")
 async def connect_status(request: Request):
     return await handle(request, "connect_status")
 
 
-@router.get("/install/connect")
+@watch_router.get("/install/connect")
 async def connect_list(request: Request):
     return await handle(request, "connect_list")
 
 
-@router.delete("/install/connect")
+@watch_router.delete("/install/connect")
 async def connect_remove(request: Request):
     return await handle(request, "connect_remove")
 
 
-@router.get("/watch")
+@watch_router.get("/watch")
 async def listing(request: Request):
     return await handle(request, "list")
 
 
 # Static route must precede /watch/{watch_id}.
-@router.get("/watch/events")
+@watch_router.get("/watch/events")
 async def events(request: Request):
     return await handle(request, "events")
 
 
-@router.get("/watch/{watch_id}")
+@watch_router.get("/watch/{watch_id}")
 async def show(request: Request, watch_id: str):
     return await handle(request, "show", watch_id)
 
 
-@router.patch("/watch/{watch_id}")
+@watch_router.patch("/watch/{watch_id}")
 async def update(request: Request, watch_id: str):
     return await handle(request, "update", watch_id)
 
 
-@router.delete("/watch/{watch_id}")
+@watch_router.delete("/watch/{watch_id}")
 async def delete(request: Request, watch_id: str):
     return await handle(request, "delete", watch_id)
+
+
+# Export the router already mounted by main; keep site and HMAC auth separate.
+router = APIRouter()
+router.include_router(watch_router)
+router.include_router(channel_claim_router)
