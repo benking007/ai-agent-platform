@@ -928,6 +928,8 @@ export const chatApi = {
 // 自动化任务 CRUD + 立即运行 / 生成 prompt / 执行记录
 export const automationsApi = {
   list: () => api.get('/automations'),
+  listChannel: (options) => api.get('/automations/channel', options),
+  channelDetail: (watchId, options) => api.get(`/automations/channel/${encodeURIComponent(watchId)}`, options),
   stats: (opts = {}) => api.get(`/automations/stats?${automationStatsQuery(opts)}`),
   failedRuns: (opts = {}) => api.get(`/automations/runs/failed?${automationRunsQuery(opts)}`),
   successRuns: (opts = {}) => api.get(`/automations/runs/success?${automationRunsQuery(opts)}`),

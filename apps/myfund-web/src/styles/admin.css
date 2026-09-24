@@ -185,6 +185,11 @@
   background: var(--border);
 }
 
+.admin-badge.is-channel {
+  color: var(--text-main);
+  background: var(--border);
+}
+
 .admin-badge.is-danger {
   color: var(--danger);
   background: var(--danger-bg);

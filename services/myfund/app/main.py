@@ -40,6 +40,9 @@ from .chat_job_recovery import (
 )
 from .db import get_conn, init_db
 from .db_engine import warm_pool
+from .ext_router import router as ext_router
+from .ext_watch import router as ext_watch_router
+from .ext_watch_engine import start_engine, stop_engine
 from .factors_files import router as factors_files_router
 from .fund_nav import router as fund_nav_router
 from .fund_strategy_admin import router as fund_strategy_admin_router
@@ -273,6 +276,7 @@ async def lifespan(_app: FastAPI):
     from .jobs import drain_chat_jobs, set_chat_jobs_accepting
 
     set_background_tasks_accepting(True)
+    ext_watch_task = start_engine()
     set_chat_jobs_accepting(True)
     chat_sweeper = monitor_runtime_task(
         asyncio.create_task(
@@ -325,6 +329,7 @@ async def lifespan(_app: FastAPI):
         # Reject new submissions before any other service component begins shutdown.
         set_chat_jobs_accepting(False)
         set_background_tasks_accepting(False)
+        await stop_engine(ext_watch_task)
         if qq_listener is not None:
             qq_listener.cancel()
             await asyncio.gather(qq_listener, return_exceptions=True)
@@ -460,6 +465,8 @@ def health():
 
 app.include_router(auth_router, prefix="/api")
 app.include_router(payment_router)
+app.include_router(ext_router)
+app.include_router(ext_watch_router)
 app.include_router(user_router, prefix="/api")
 app.include_router(watchlist_router, prefix="/api")
 app.include_router(watchlist_search_router, prefix="/api")

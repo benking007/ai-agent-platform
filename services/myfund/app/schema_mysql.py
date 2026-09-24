@@ -111,12 +111,17 @@ CREATE TABLE IF NOT EXISTS `user` (
     avatar_url    TEXT NULL,
     preferences   VARCHAR(8192) NOT NULL DEFAULT '{{}}',
     role          VARCHAR(32) NOT NULL DEFAULT 'user',
+    account_kind  VARCHAR(16) NOT NULL DEFAULT 'local',
+    external_id_hash CHAR(64) NULL,
+    external_id_masked VARCHAR(24) NULL,
+    last_seen_at  VARCHAR(32) NULL,
     enabled       TINYINT(1) NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     token_version INT NOT NULL DEFAULT 0,
     created_at    {TS},
     PRIMARY KEY (id),
     UNIQUE KEY uq_user_username (username),
     UNIQUE KEY uq_user_google_sub (google_sub),
+    UNIQUE KEY uk_user_ext_hash (external_id_hash),
     UNIQUE KEY idx_user_email (email)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -988,3 +993,147 @@ from .script_field_schema import script_field_ddl
 
 MYSQL_SCHEMA += script_field_ddl(True)
 MYSQL_TABLES.append("script_field_cache")
+
+# 渠道安装只留凭证。盯盘配额和 QQ/飞书绑定在 ext_watch_install。
+# 历史迁移 20260924 / 20260925 保持原样；旧库用 20260927_ext_watch_install.sql 拆列。
+EXT_WATCH_INSTALL_MYSQL_DDL = """
+CREATE TABLE IF NOT EXISTS ext_watch_install (
+  install_id       VARCHAR(40)  NOT NULL,
+  quota_watch      INT          NOT NULL DEFAULT 10,
+  qq_app_id        VARCHAR(128) NULL,
+  qq_secret_enc    TEXT         NULL,
+  qq_user_openid   VARCHAR(255) NULL,
+  qq_bind_task_id  VARCHAR(255) NULL,
+  qq_bind_key      TEXT         NULL,
+  fs_app_id        VARCHAR(128) NULL,
+  fs_secret_enc    TEXT         NULL,
+  fs_user_openid   VARCHAR(255) NULL,
+  fs_bind_device_code TEXT      NULL,
+  PRIMARY KEY (install_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+"""
+
+EXT_WATCH_MYSQL_DDL = """
+CREATE TABLE IF NOT EXISTS ext_install (
+  install_id       VARCHAR(40)  NOT NULL,
+  secret_hash      CHAR(64)     NOT NULL,
+  display_name     VARCHAR(64)  NULL,
+  notify_default   JSON         NULL,
+  status           VARCHAR(16)  NOT NULL DEFAULT 'active',
+  created_at       VARCHAR(32)  NOT NULL,
+  last_seen_at     VARCHAR(32)  NULL,
+  PRIMARY KEY (install_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+""" + EXT_WATCH_INSTALL_MYSQL_DDL + """
+
+CREATE TABLE IF NOT EXISTS ext_watch (
+  watch_id           VARCHAR(40)  NOT NULL,
+  install_id         VARCHAR(40)  NOT NULL,
+  client_ref         VARCHAR(64)  NULL,
+  symbol             VARCHAR(32)  NOT NULL,
+  market             VARCHAR(16)  NOT NULL DEFAULT 'A',
+  condition_json     JSON         NOT NULL,
+  condition_text     VARCHAR(255) NOT NULL,
+  notify_json        JSON         NOT NULL,
+  status             VARCHAR(16)  NOT NULL DEFAULT 'enabled',
+  interval_sec       INT          NOT NULL DEFAULT 300,
+  note               VARCHAR(255) NULL,
+  last_checked_at    VARCHAR(32)  NULL,
+  last_hit_at        VARCHAR(32)  NULL,
+  hit_count          INT          NOT NULL DEFAULT 0,
+  notify_count_today INT          NOT NULL DEFAULT 0,
+  notify_date        VARCHAR(10)  NULL,
+  created_at         VARCHAR(32)  NOT NULL,
+  updated_at         VARCHAR(32)  NOT NULL,
+  PRIMARY KEY (watch_id),
+  UNIQUE KEY uk_install_client (install_id, client_ref),
+  KEY idx_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS ext_watch_event (
+  id            BIGINT AUTO_INCREMENT PRIMARY KEY,
+  watch_id      VARCHAR(40) NOT NULL,
+  install_id    VARCHAR(40) NOT NULL,
+  checked_at    VARCHAR(32) NOT NULL,
+  result        VARCHAR(16) NOT NULL,   -- hit / error
+  payload_json  JSON        NULL,
+  notified      TINYINT     NOT NULL DEFAULT 0,
+  notify_result VARCHAR(64) NULL,
+  created_at    VARCHAR(32) NOT NULL,
+  KEY idx_watch_time (watch_id, checked_at),
+  KEY idx_install_time (install_id, checked_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+"""
+MYSQL_SCHEMA += EXT_WATCH_MYSQL_DDL
+MYSQL_TABLES.extend(
+    ["ext_watch_event", "ext_watch", "ext_watch_install", "ext_install"]
+)
+
+# Daily channel usage; matches the production table and 20260923 migration.
+EXT_CHANNEL_USAGE_MYSQL_DDL = """
+CREATE TABLE IF NOT EXISTS ext_channel_usage (
+  id          BIGINT NOT NULL AUTO_INCREMENT,
+  ext_id_hash CHAR(64) NOT NULL,
+  usage_date  DATE NOT NULL,
+  cnt         INT NOT NULL DEFAULT 0,
+  created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  user_id     BIGINT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_ext_date (ext_id_hash, usage_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+"""
+MYSQL_SCHEMA += EXT_CHANNEL_USAGE_MYSQL_DDL
+MYSQL_TABLES.append("ext_channel_usage")
+
+# Step A: additive, repeatable DDL; no backfill and no changes to legacy tables.
+# Binary keys preserve the exact UTF-8 identity (including case/trailing spaces).
+# Sizes allow the existing 40/64-character limits at four UTF-8 bytes per char.
+# Empty client_ref is the installation fallback, never NULL (unique-key semantics).
+EXT_CHANNEL_IDENTITY_MYSQL_DDL = """
+CREATE TABLE IF NOT EXISTS ext_channel_identity (
+  install_id   VARBINARY(160) NOT NULL,
+  client_ref   VARBINARY(256) NOT NULL DEFAULT '',
+  user_id      BIGINT NOT NULL,
+  created_at   VARCHAR(32) NOT NULL,
+  last_seen_at VARCHAR(32) NOT NULL,
+  PRIMARY KEY (install_id, client_ref),
+  UNIQUE KEY uk_channel_identity_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+"""
+MYSQL_SCHEMA += EXT_CHANNEL_IDENTITY_MYSQL_DDL
+MYSQL_TABLES.append("ext_channel_identity")
+
+# Step B: install-level ownership applies to current and future sub-identities.
+# All claim timestamps are UTC; raw pairing codes and IPs are not stored.
+EXT_CHANNEL_CLAIM_MYSQL_DDL = """
+CREATE TABLE IF NOT EXISTS ext_install_claim (
+  install_id    VARBINARY(160) NOT NULL,
+  owner_user_id BIGINT NOT NULL,
+  claimed_at    DATETIME NOT NULL,
+  PRIMARY KEY (install_id),
+  KEY idx_install_claim_owner (owner_user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS ext_claim_code (
+  code_hash       CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  owner_user_id   BIGINT NOT NULL,
+  created_at      DATETIME NOT NULL,
+  expires_at      DATETIME NOT NULL,
+  used_at         DATETIME NULL,
+  used_install_id VARBINARY(160) NULL,
+  revoked_at      DATETIME NULL,
+  PRIMARY KEY (code_hash),
+  KEY idx_claim_code_owner (owner_user_id),
+  KEY idx_claim_code_expiry (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS ext_claim_rate (
+  bucket_key   CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  window_start BIGINT NOT NULL,
+  attempts     INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (bucket_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+"""
+MYSQL_SCHEMA += EXT_CHANNEL_CLAIM_MYSQL_DDL
+MYSQL_TABLES.extend(["ext_install_claim", "ext_claim_code", "ext_claim_rate"])

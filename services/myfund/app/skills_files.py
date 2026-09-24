@@ -10,6 +10,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from .skillpay_registry import is_product_skill
 from .templates import get_admin_user
 
 router = APIRouter(prefix="/api/admin/skills-files", tags=["skills-files"])
@@ -57,6 +58,8 @@ def _skill_dir(skill: str) -> Path:
     name = _normalize_rel(skill, kind="技能")
     if "/" in name:
         raise HTTPException(status_code=404, detail="非法技能路径")
+    if is_product_skill(name):
+        raise HTTPException(status_code=404, detail="技能不存在")
     root = _skills_root()
     path = (root / name).resolve()
     if path.parent != root or not path.is_dir() or path.is_symlink():
@@ -167,6 +170,8 @@ def list_skills_files(_admin: AdminUser):
         if not child.is_dir() or child.is_symlink() or child.name in SKIP_DIRS:
             continue
         if child.name.startswith("."):
+            continue
+        if is_product_skill(child.name):
             continue
         try:
             skill_dir = child.resolve()

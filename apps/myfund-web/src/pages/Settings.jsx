@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
+import ChannelClaimCode from '../components/ChannelClaimCode.jsx';
 import { channelsApi, readCachedUser, sharesApi, userApi } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
 import { isShareActive, normalizeShareList } from '../lib/shareLogic.js';
@@ -47,6 +49,7 @@ const TABS = [
   { id: 'notifications', labelKey: 'settings.notifications' },
   { id: 'persona', labelKey: 'settings.persona' },
   { id: 'shares', labelKey: 'settings.shares' },
+  { id: 'claim-code', labelKey: 'settings.claimCode.title' },
 ];
 
 function personaFromUser(user) {
@@ -591,7 +594,11 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
 
 export default function Settings() {
   const { t, language } = useTranslation();
-  const [tab, setTab] = useState('notifications');
+  const location = useLocation();
+  const [tab, setTab] = useState(() => location.hash === '#claim-code' ? 'claim-code' : 'notifications');
+  useEffect(() => {
+    if (location.hash === '#claim-code') setTab('claim-code');
+  }, [location]);
   const [persona, setPersona] = useState(() => personaFromUser(readCachedUser()));
   const [personaLoading, setPersonaLoading] = useState(false);
   const [personaSaving, setPersonaSaving] = useState(false);
@@ -1162,6 +1169,7 @@ export default function Settings() {
           ))}
         </div>
 
+        {tab === 'claim-code' && <ChannelClaimCode />}
         {tab === 'notifications' && (
           <>
             {error && <div className="sample-note ntf-load-error">{error}</div>}

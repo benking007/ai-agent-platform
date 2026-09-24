@@ -53,6 +53,7 @@ from pydantic import (
 
 from .auth import get_current_user
 from .automation_prompt_draft import PromptDraftBody, generate_prompt_draft
+from .channel_task_visibility import read_channel_tasks, reject_channel_task_write
 from .db import get_conn
 from .execution_profile import (
     EXECUTION_PROFILE_FIELD,
@@ -69,8 +70,16 @@ from .time_semantics import format_utc_storage
 
 logger = logging.getLogger("myfund.automation")
 
-router = APIRouter(prefix="/api/automations", tags=["automations"])
-cancel_v1_router = APIRouter(prefix="/api/v1/automations", tags=["automations"])
+router = APIRouter(
+    prefix="/api/automations",
+    tags=["automations"],
+    dependencies=[Depends(reject_channel_task_write)],
+)
+cancel_v1_router = APIRouter(
+    prefix="/api/v1/automations",
+    tags=["automations"],
+    dependencies=[Depends(reject_channel_task_write)],
+)
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 
 TaskType = Annotated[str, Field(min_length=1, max_length=64)]
@@ -1351,6 +1360,22 @@ def list_automations_summary(user_id: int, limit: int = 20) -> list[dict]:
             }
         )
     return out
+
+
+# Channel timestamps are already normalized local strings; skip the app's UTC
+# timestamp response conversion for these two projection endpoints only.
+@router.get("/channel", response_class=JSONResponse)
+def list_channel_automations(
+    user: dict = Depends(get_current_user), install: str | None = None
+):
+    """当前 owner 的渠道任务只读投影；install 仅接受展示掩码。"""
+    return read_channel_tasks(int(user["id"]), install=install)
+
+
+@router.get("/channel/{watch_id}", response_class=JSONResponse)
+def get_channel_automation(watch_id: str, user: dict = Depends(get_current_user)):
+    """渠道任务详情；不存在、未认领或非本人统一返回 404。"""
+    return read_channel_tasks(int(user["id"]), watch_id=watch_id)
 
 
 @router.get("")

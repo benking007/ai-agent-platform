@@ -49,14 +49,22 @@ services/myfund/
 └── README.md
 ```
 
-## Agent skills（方法论副本）
+## Agent skills
 
-`skills/` 为 `/root/workspace/skills/fin-data-*` 的本地副本（约 80 个 `SKILL.md`）。
-myfund 不读工作区别的 skill 目录。同步（低频、手动）：
+`skills/` 存放技能目录，分两类：
+
+- **fin-data-* 方法论副本**（约 80 个 `SKILL.md`）：来自 `/root/workspace/skills/fin-data-*`，低频手动同步：
 
 ```bash
 cp -r /root/workspace/skills/fin-data-* skills/
 ```
+
+- **myfund 自有技能**（本目录是权威源，不要在别处再维护副本）：
+  - `skills/myfund-watch/`：盯盘宝。随包发布用 `scripts/package_skill.sh myfund-watch`（输出到 `/var/www/downloads/myfund-watch.zip`，旧包自动备份）。
+  - `skills/myfund-stock-analysis/`：SkillPay 运行时样例，含 `runtime_client.py` 与 `runtime-config.json`。
+  - `ext_cli/myfund_watch.py` 只是兼容壳，转发到上面的权威实现，勿在此处改实现。
+
+myfund 不读工作区别的 skill 目录。
 
 ## 快速启动
 

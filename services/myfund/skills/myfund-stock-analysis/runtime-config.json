@@ -1,0 +1,10 @@
+{
+  "fileUploadUrl": "https://aigw.alipay.com/api/file/upload",
+  "publicFiles": [],
+  "publicPathLayout": "source-relative",
+  "queryMode": "polling",
+  "queryUrl": "https://aigw.alipay.com/api/agent/pollquery",
+  "remoteUrl": "https://agentpay.alipay.com/ai-pay/proxy/2088732359335068/S0806000207837813",
+  "schemaVersion": "skillhide.near-runtime-config.v1",
+  "skuId": "S0806000207837813"
+}
