@@ -353,12 +353,12 @@ class NextPaidSkillTests(unittest.TestCase):
         self.assertEqual(DEPLOYED_EXT_PAY_MODE, "direct")
         self.assertEqual(
             [row.skill_id for row in SKILLPAY_SKILLS],
-            ["myfund-watch", "myfund-stock-analysis"],
+            ["myfund-watch", "myfund-stock-analysis", "myfund-stock-pick"],
         )
         validate_next_paid_skill(self._ok())
         self.assertEqual(
             [row.skill_id for row in SKILLPAY_SKILLS],
-            ["myfund-watch", "myfund-stock-analysis"],
+            ["myfund-watch", "myfund-stock-analysis", "myfund-stock-pick"],
         )
         borrowed = {
             "sku_id": "S0806000207837813",
