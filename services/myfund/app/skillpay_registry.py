@@ -77,6 +77,7 @@ class SkillPaySkill:
     product: SkillPayProduct | None = None
     runtime_entry: str | None = None
     channel_db_failure: DbFailurePolicy | None = None
+    goods_name: str | None = None
 
     def package_path(self) -> Path:
         return _SERVICE_DIR / self.package_dir
@@ -114,9 +115,26 @@ MYFUND_STOCK_ANALYSIS = SkillPaySkill(
     channel_db_failure=DbFailurePolicy.ALLOW,
 )
 
+# 选股宝单独一行。商品号还没有，保持未登记、未上架。
+# 不复用股票分析的 sku、商品名、远端地址和资源标识。
+MYFUND_STOCK_PICK = SkillPaySkill(
+    skill_id="myfund-stock-pick",
+    package_dir="skills/myfund-stock-pick",
+    server_entry="app.ext_pick.run_pick",
+    identity=IdentityScheme.NONE,
+    billing=BillingScheme.PLATFORM_PRODUCT,
+    product=SkillPayProduct(
+        sku_id=None,
+        delivery=Delivery.SUBSCRIPTION_CLOUD,
+        listed=False,
+    ),
+    goods_name="选股宝",
+)
+
 SKILLPAY_SKILLS: tuple[SkillPaySkill, ...] = (
     MYFUND_WATCH,
     MYFUND_STOCK_ANALYSIS,
+    MYFUND_STOCK_PICK,
 )
 
 

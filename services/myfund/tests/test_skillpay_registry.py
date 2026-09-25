@@ -75,7 +75,7 @@ class SkillPayRegistryTests(unittest.TestCase):
     def test_two_rows_match_packages_and_entries(self):
         self.assertEqual(
             [row.skill_id for row in SKILLPAY_SKILLS],
-            ["myfund-watch", "myfund-stock-analysis"],
+            ["myfund-watch", "myfund-stock-analysis", "myfund-stock-pick"],
         )
         watch = skill_by_id("myfund-watch")
         analysis = skill_by_id("myfund-stock-analysis")
@@ -171,6 +171,7 @@ class SkillPayRegistryTests(unittest.TestCase):
         self.assertNotIn("skillpay_registry", payment)
         self.assertNotIn("myfund-watch", payment)
         self.assertNotIn("myfund-stock-analysis", payment)
+        self.assertNotIn("myfund-stock-pick", payment)
 
     def test_descriptions_cover_one_task_and_bodies_match_baseline(self):
         expected = {
@@ -237,12 +238,19 @@ class SkillCatalogExclusionTests(unittest.IsolatedAsyncioTestCase):
         names = {item["name"] for item in at.list_skill_catalog()}
         self.assertNotIn("myfund-watch", names)
         self.assertNotIn("myfund-stock-analysis", names)
+        self.assertNotIn("myfund-stock-pick", names)
+        self.assertIn("stock-screen", names)
         self.assertIn("factor-reading", names)
         self.assertIn("gold-silver-analysis", names)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ("fin-data-demo", "myfund-watch", "myfund-stock-analysis"):
+            for name in (
+                "fin-data-demo",
+                "myfund-watch",
+                "myfund-stock-analysis",
+                "myfund-stock-pick",
+            ):
                 skill_dir = root / name
                 skill_dir.mkdir()
                 (skill_dir / "SKILL.md").write_text(
@@ -255,10 +263,14 @@ class SkillCatalogExclusionTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(
                 at.resolve_skill_path("myfund-stock-analysis", skills_dir=root)
             )
+            self.assertIsNone(
+                at.resolve_skill_path("myfund-stock-pick", skills_dir=root)
+            )
             self.assertIsNotNone(at.resolve_skill_path("fin-data-demo", skills_dir=root))
 
         self.assertIsNone(at.resolve_skill_path("myfund-watch"))
         self.assertIsNone(at.resolve_skill_path("myfund-stock-analysis"))
+        self.assertIsNone(at.resolve_skill_path("myfund-stock-pick"))
         self.assertTrue(
             (ROOT / "skills" / "myfund-watch" / "SKILL.md").is_file()
         )
@@ -270,8 +282,9 @@ class SkillCatalogExclusionTests(unittest.IsolatedAsyncioTestCase):
         names = {item["name"] for item in payload["skills"]}
         self.assertNotIn("myfund-watch", names)
         self.assertNotIn("myfund-stock-analysis", names)
+        self.assertNotIn("myfund-stock-pick", names)
         self.assertIn("factor-reading", names)
-        for skill_id in ("myfund-watch", "myfund-stock-analysis"):
+        for skill_id in ("myfund-watch", "myfund-stock-analysis", "myfund-stock-pick"):
             text = await invoke_tool("read_skill", {"name": skill_id})
             self.assertIn("未找到", text)
             self.assertNotIn("Execution Instructions", text)
@@ -282,10 +295,12 @@ class SkillCatalogExclusionTests(unittest.IsolatedAsyncioTestCase):
         names = [item["name"] for item in listed["items"]]
         self.assertNotIn("myfund-watch", names)
         self.assertNotIn("myfund-stock-analysis", names)
+        self.assertNotIn("myfund-stock-pick", names)
+        self.assertIn("stock-screen", names)
         self.assertIn("factor-reading", names)
         self.assertTrue(_skill_dir("factor-reading").is_dir())
 
-        for skill_id in ("myfund-watch", "myfund-stock-analysis"):
+        for skill_id in ("myfund-watch", "myfund-stock-analysis", "myfund-stock-pick"):
             skill_md = ROOT / "skills" / skill_id / "SKILL.md"
             before = skill_md.read_bytes()
             with self.assertRaises(HTTPException) as listed_missing:

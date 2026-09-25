@@ -40,6 +40,7 @@ from .chat_job_recovery import (
 )
 from .db import get_conn, init_db
 from .db_engine import warm_pool
+from .ext_pick import router as ext_pick_router
 from .ext_router import router as ext_router
 from .ext_watch import router as ext_watch_router
 from .ext_watch_engine import start_engine, stop_engine
@@ -467,6 +468,7 @@ app.include_router(auth_router, prefix="/api")
 app.include_router(payment_router)
 app.include_router(ext_router)
 app.include_router(ext_watch_router)
+app.include_router(ext_pick_router)
 app.include_router(user_router, prefix="/api")
 app.include_router(watchlist_router, prefix="/api")
 app.include_router(watchlist_search_router, prefix="/api")
