@@ -1,8 +1,11 @@
-"""Single-shot stock analysis for the upcoming /ext/v1/analyze surface.
+"""Single-shot stock or listed-fund brief for /ext/v1/analyze.
 
-One natural-language question in, one structured Chinese answer out. Reuses
-existing identity resolution, tech_snapshot, stock search and chat_completion.
-No new data channel, no MySQL writes, no billing.
+One question in, one short Chinese brief out: a stance, evidence that cites
+numbers already in the material, and when that judgment stops holding. Reuses
+identity resolution, tech_snapshot, stock search and chat_completion. Wording
+is excerpted per question from the in-repo stock guides. Factor percentiles,
+money flow and financial statements stay marked missing; this entry does not
+open another data feed. No MySQL writes, no billing.
 """
 
 from __future__ import annotations
@@ -14,6 +17,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -31,12 +36,18 @@ DISCLAIMER = (
 )
 ANALYSIS_SYSTEM_PROMPT = (
     "你是股票分析助手。只用中文、说人话。"
-    "全文不超过300字。"
-    "必须按这个结构写：先给一句话结论，再写2到3条依据，最后给风险提示。"
-    "数值必须带单位（元、%、倍等）。"
-    "禁止输出字段代码、内部路径、接口名或技术串。"
-    "只使用材料里的事实；材料已标注「未核实/数据缺失」的内容不得编造，必须原样标明。"
-    "不要给出买卖指令，也不要装作已经核验缺失数据。"
+    "这是一份仍然短的结构化简报，不是研报。"
+    "必须使用这三个小标题：结论、依据、失效。"
+    "结论用关注、观察或回避三档之一概括判断，并点明标的。"
+    "不要展开公司沿革、行业长文、情景表或监测清单。"
+    "依据分条写。每条先标明「事实」或「推断」。"
+    "事实只能引用材料里的数字，并带单位（元、%、倍等）。"
+    "推断必须从这些事实推出来，不能另编数字。"
+    "失效要写清什么情况下这个判断不再成立，包括触发条件。"
+    "可以写关注、观察或回避，不要写成买入、卖出、加仓或减仓指令。"
+    "材料已标注「未核实/数据缺失」的内容必须原样标明，不得编造，不得写成 0。"
+    "禁止输出字段代码、内部路径、接口名、表名或技术串。"
+    "只使用材料里的事实，不要装作已经核验缺失数据。"
 )
 _TZ = ZoneInfo("Asia/Shanghai")
 _LLM_TIMEOUT_SEC = 18.0
@@ -69,7 +80,102 @@ _CROSS_ZH = {"golden": "金叉", "dead": "死叉", "none": "未交叉"}
 _ALIGN_ZH = {"golden": "多头排列", "bear": "空头排列", "mixed": "均线纠结"}
 _VS_ZH = {"above": "站上", "below": "跌破"}
 _VOL_ZH = {"heavy": "放量", "light": "缩量", "normal": "量能正常"}
+_BOLL_POS_ZH = {
+    "mid": "正在中轨",
+    "upper": "触及或站上上轨",
+    "lower": "触及或跌破下轨",
+    "inside": "处在上下轨之间",
+}
+_BOLL_BREAK_ZH = {"up": "收在上轨之外", "down": "收在下轨之外", "none": "未突破轨道"}
+_SOURCE_ZH = {"realtime": "盘中", "daily": "最近收盘"}
+_ADJ_ZH = {"qfq": "前复权", "hfq": "后复权", "none": "不复权"}
 _MISSING = "未核实/数据缺失"
+# 这条入口今天只有技术快照。因子分位、资金筹码、财务没有另接数据源。
+_ENTRY_GAPS = ("因子与市场分位", "资金与筹码", "财务与基本面")
+_FACT_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
+    (
+        "行情",
+        (
+            ("现价", "last", "yuan"),
+            ("前收", "prev_close", "yuan"),
+            ("涨跌幅", "change_percent", "pct"),
+            ("报价时点", "price_source", "price_source"),
+            ("复权", "adj", "adj"),
+        ),
+    ),
+    (
+        "均线",
+        (
+            ("5日均线", "ma5", "yuan"),
+            ("10日均线", "ma10", "yuan"),
+            ("20日均线", "ma20", "yuan"),
+            ("60日均线", "ma60", "yuan"),
+            ("均线形态", "ma_align", "align"),
+            ("相对20日均线", "price_vs_ma20", "vs"),
+            ("5日与20日均线", "ma5_cross_ma20", "cross"),
+        ),
+    ),
+    (
+        "量能",
+        (
+            ("成交量", "vol", "volume"),
+            ("5日均量", "vol_ma5", "volume"),
+            ("5日量能比", "vol_ratio_5d", "ratio"),
+            ("量能", "vol_state", "vol"),
+        ),
+    ),
+    (
+        "MACD",
+        (
+            ("MACD快线", "macd_dif", "yuan"),
+            ("MACD信号线", "macd_dea", "yuan"),
+            ("MACD柱", "macd_hist", "yuan"),
+            ("MACD交叉", "macd_cross", "cross"),
+        ),
+    ),
+    (
+        "随机指标",
+        (
+            ("随机指标K", "kdj_k", "index"),
+            ("随机指标D", "kdj_d", "index"),
+            ("随机指标J", "kdj_j", "index"),
+            ("随机指标交叉", "kdj_cross", "cross"),
+        ),
+    ),
+    (
+        "相对强弱",
+        (
+            ("6日相对强弱", "rsi6", "index"),
+            ("14日相对强弱", "rsi14", "index"),
+        ),
+    ),
+    (
+        "布林",
+        (
+            ("布林上轨", "boll_upper", "yuan"),
+            ("布林中轨", "boll_mid", "yuan"),
+            ("布林下轨", "boll_lower", "yuan"),
+            ("布林位置", "boll_pos", "boll_pos"),
+            ("布林突破", "boll_break", "boll_break"),
+        ),
+    ),
+    (
+        "估值",
+        (
+            ("市盈率TTM", "pe_ttm", "times"),
+            ("市盈率", "pe", "times"),
+            ("市净率", "pb", "times"),
+            ("总市值", "total_mv", "mv"),
+        ),
+    ),
+    (
+        "交易",
+        (
+            ("换手率", "turnover_rate", "pct"),
+            ("量比", "volume_ratio", "ratio"),
+        ),
+    ),
+)
 _UNRESOLVED = (
     "没能确定要分析哪只股票。请直接说股票名称或代码，例如「贵州茅台」或「600519」。"
 )
@@ -401,7 +507,6 @@ def resolve_analysis_target(
 def _load_tech_snapshot():
     import importlib.util
     import sys
-    from pathlib import Path
 
     script = (
         Path(__file__).resolve().parent.parent
@@ -450,26 +555,235 @@ def _fmt_label(value: Any, mapping: dict[str, str]) -> str:
     return mapping.get(key, _MISSING)
 
 
-def _snapshot_facts(data: dict[str, Any]) -> tuple[list[str], list[str]]:
+def _fmt_kind(kind: str, value: Any, market: str | None) -> str:
+    if kind == "yuan":
+        return _fmt_number(value, " 元")
+    if kind == "pct":
+        return _fmt_number(value, "%")
+    if kind in {"times", "ratio"}:
+        return _fmt_number(value, " 倍")
+    if kind == "mv":
+        return _fmt_number(value, " 万元")
+    if kind == "index":
+        return _fmt_number(value, "")
+    if kind == "volume":
+        unit = " 手" if str(market or "A").upper() == "A" else " 百股"
+        return _fmt_number(value, unit)
+    if kind == "cross":
+        return _fmt_label(value, _CROSS_ZH)
+    if kind == "align":
+        return _fmt_label(value, _ALIGN_ZH)
+    if kind == "vs":
+        return _fmt_label(value, _VS_ZH)
+    if kind == "vol":
+        return _fmt_label(value, _VOL_ZH)
+    if kind == "boll_pos":
+        return _fmt_label(value, _BOLL_POS_ZH)
+    if kind == "boll_break":
+        return _fmt_label(value, _BOLL_BREAK_ZH)
+    if kind == "price_source":
+        return _fmt_label(value, _SOURCE_ZH)
+    if kind == "adj":
+        return _fmt_label(value, _ADJ_ZH)
+    return _MISSING
+
+
+def _snapshot_facts(
+    data: dict[str, Any], market: str | None = None
+) -> tuple[list[str], list[str]]:
+    """Keep calculated readings. Missing stays missing; never coerce to 0."""
     facts: list[str] = []
     gaps: list[str] = []
-
-    def add(label: str, text: str) -> None:
-        if text == _MISSING:
-            gaps.append(label)
-        else:
-            facts.append(f"{label}：{text}")
-
-    add("现价", _fmt_number(data.get("last"), " 元"))
-    add("涨跌幅", _fmt_number(data.get("change_percent"), "%"))
-    add("5日均线", _fmt_number(data.get("ma5"), " 元"))
-    add("20日均线", _fmt_number(data.get("ma20"), " 元"))
-    add("相对20日均线", _fmt_label(data.get("price_vs_ma20"), _VS_ZH))
-    add("均线形态", _fmt_label(data.get("ma_align"), _ALIGN_ZH))
-    add("MACD", _fmt_label(data.get("macd_cross"), _CROSS_ZH))
-    add("量能", _fmt_label(data.get("vol_state"), _VOL_ZH))
-    add("14日相对强弱", _fmt_number(data.get("rsi14"), ""))
+    for _group, rows in _FACT_GROUPS:
+        for label, key, kind in rows:
+            text = _fmt_kind(kind, data.get(key), market)
+            if text == _MISSING:
+                gaps.append(label)
+            else:
+                facts.append(f"{label}：{text}")
     return facts, gaps
+
+
+def _grouped_facts(
+    data: dict[str, Any], market: str | None
+) -> tuple[list[str], list[str]]:
+    lines: list[str] = []
+    gaps: list[str] = []
+    for group, rows in _FACT_GROUPS:
+        group_lines: list[str] = []
+        for label, key, kind in rows:
+            text = _fmt_kind(kind, data.get(key), market)
+            if text == _MISSING:
+                gaps.append(label)
+            else:
+                group_lines.append(f"- {label}：{text}")
+        if group_lines:
+            lines.append(group)
+            lines.extend(group_lines)
+    return lines, gaps
+
+
+_HEADING_RE = re.compile(r"^(#{2,3})\s+(.+?)\s*$", re.MULTILINE)
+_LEAK_RE = re.compile(
+    r"/api/|tushare|daily-basic|stock_dossier|`[^`]*`|SKILL\.md|mcp_|fin_data_",
+    re.IGNORECASE,
+)
+_OUTLINE_MAX_CHARS = 2400
+_DOMAIN_BY_QUESTION: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"贵(?!州)|估值|市盈|市净|便宜|性价比"), "域一：估值成长质量"),
+    (re.compile(r"财务|盈利|赚钱|质地|毛利|基本面|成长|ROE", re.I), "域一：估值成长质量"),
+    (
+        re.compile(
+            r"涨|跌|走势|技术|均线|动量|强弱|MACD|KDJ|布林|超买|超卖|放量|缩量",
+            re.I,
+        ),
+        "域二：动量技术择时",
+    ),
+    (re.compile(r"资金|筹码|主力|北向|融资|股东|龙虎"), "域三：资金筹码股东热度事件"),
+    (re.compile(r"风险|波动|回撤|贝塔|夏普"), "域四：风险收益"),
+)
+_FRAMEWORK_FILES = (
+    "STOCK_ANALYSIS_GUIDE.md",
+    "skills/stock-diagnose/SKILL.md",
+    "skills/factor-reading/SKILL.md",
+)
+
+
+def _service_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+@lru_cache(maxsize=4)
+def _read_framework(relative: str) -> str:
+    if relative not in _FRAMEWORK_FILES:
+        return ""
+    path = _service_root() / relative
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        logger.warning("analysis framework unreadable")
+        return ""
+
+
+def _section(text: str, title_needle: str) -> str:
+    matches = list(_HEADING_RE.finditer(text))
+    for index, match in enumerate(matches):
+        if title_needle not in match.group(2):
+            continue
+        level = len(match.group(1))
+        end = len(text)
+        for later in matches[index + 1 :]:
+            if len(later.group(1)) <= level:
+                end = later.start()
+                break
+        return text[match.end() : end]
+    return ""
+
+
+def _clean_lines(body: str) -> list[str]:
+    lines: list[str] = []
+    for raw in body.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("```", "|", ">")):
+            continue
+        if _LEAK_RE.search(line):
+            continue
+        lines.append(line)
+    return lines
+
+
+def _trap_lines(body: str) -> list[str]:
+    marker = "**失效与陷阱**"
+    index = body.find(marker)
+    if index < 0:
+        return []
+    rest = body[index + len(marker) :].lstrip("：: \n")
+    chunk: list[str] = []
+    for raw in rest.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith(("### ", "## ")):
+            break
+        if stripped.startswith("**") and stripped.endswith("**") and len(stripped) > 4:
+            break
+        chunk.append(raw)
+    return _clean_lines("\n".join(chunk))
+
+
+def _tier_lines(diagnose: str) -> list[str]:
+    body = "\n".join(
+        (
+            _section(diagnose, "评分卡与结论结构"),
+            _section(diagnose, "结论必须条件化"),
+        )
+    )
+    kept: list[str] = []
+    for line in _clean_lines(body):
+        if "不触发" in line:
+            continue
+        if re.search(r"三档|触发条件|失效边界|关注：|观察：|回避：", line):
+            kept.append(line)
+    return kept
+
+
+def _gap_rule_lines(factor: str) -> list[str]:
+    kept: list[str] = []
+    for line in _clean_lines(_section(factor, "阈值与口径原则")):
+        if re.search(r"缺失|暂无读数|不得写成|禁止混比", line):
+            kept.append(line)
+    return kept
+
+
+def _boundary_lines(guide: str) -> list[str]:
+    kept: list[str] = []
+    pattern = re.compile(r"不单独|不要用单日")
+    for needle in ("模块 D：", "模块 B："):
+        for line in _clean_lines(_section(guide, needle)):
+            for sentence in re.split(r"(?<=。)", line):
+                text = sentence.strip()
+                if text and pattern.search(text):
+                    kept.append(text)
+    return kept
+
+
+def _domains_for_question(question: str) -> list[str]:
+    found: list[str] = []
+    text = str(question or "")
+    for pattern, title in _DOMAIN_BY_QUESTION:
+        if len(found) >= 2:
+            break
+        if title in found or pattern.search(text) is None:
+            continue
+        found.append(title)
+    return found
+
+
+def select_brief_outline(question: str) -> str:
+    """Excerpt the brief structure this question needs. Never the whole guide."""
+    guide = _read_framework("STOCK_ANALYSIS_GUIDE.md")
+    diagnose = _read_framework("skills/stock-diagnose/SKILL.md")
+    factor = _read_framework("skills/factor-reading/SKILL.md")
+    chunks: list[str] = []
+
+    def add(title: str, lines: list[str]) -> None:
+        if lines:
+            chunks.append(title)
+            chunks.extend(lines)
+
+    add("事实和推断", _clean_lines(_section(guide, "证据标签")))
+    add("关注观察回避", _tier_lines(diagnose))
+    add("缺数", _gap_rule_lines(factor))
+    add("边界", [line for line in _boundary_lines(guide) if not line.startswith("- **")])
+    for title in _domains_for_question(question):
+        add(title, _trap_lines(_section(factor, title)))
+    text = "\n".join(chunks).strip()
+    if len(text) > _OUTLINE_MAX_CHARS:
+        text = text[:_OUTLINE_MAX_CHARS].rsplit("\n", 1)[0].strip()
+    if text:
+        return text
+    return (
+        "事实和推断分开写。结论用关注、观察或回避。"
+        "写明触发与失效。缺数标未核实/数据缺失，不要写成 0。"
+    )
 
 
 def build_analysis_messages(
@@ -479,9 +793,9 @@ def build_analysis_messages(
     gaps: list[str] | None = None,
 ) -> list[dict[str, str]]:
     data = dict(snapshot or {})
-    facts, computed_gaps = _snapshot_facts(data)
-    missing = list(gaps or [])
-    for item in computed_gaps:
+    verified, computed_gaps = _grouped_facts(data, target.market)
+    missing: list[str] = []
+    for item in [*(gaps or []), *computed_gaps, *_ENTRY_GAPS]:
         if item not in missing:
             missing.append(item)
     name = (target.name or str(data.get("name") or "")).strip() or "未核实/数据缺失"
@@ -493,13 +807,19 @@ def build_analysis_messages(
         "",
         "已核实数据：",
     ]
-    lines.extend(f"- {item}" for item in facts) if facts else lines.append(
-        f"- {_MISSING}"
-    )
-    lines.extend(["", "缺失数据（必须标注「未核实/数据缺失」，禁止编造）："])
+    lines.extend(verified) if verified else lines.append(f"- {_MISSING}")
+    lines.extend(["", "缺失数据（必须标注「未核实/数据缺失」，禁止编造，禁止写成 0）："])
     lines.extend(f"- {item}" for item in missing) if missing else lines.append("- 无")
-    lines.append("")
-    lines.append("请按系统要求输出不超过300字的中文分析。")
+    lines.extend(
+        [
+            "",
+            "本条简报采用的结构（按问题从分析框架摘出，不是全文）：",
+            select_brief_outline(question),
+            "",
+            "请按系统要求，用结论、依据、失效写一份短简报。"
+            "依据里带上材料中的数字。不要写成研报，不要给买卖指令。",
+        ]
+    )
     return [
         {"role": "system", "content": ANALYSIS_SYSTEM_PROMPT},
         {"role": "user", "content": "\n".join(lines)},
@@ -511,23 +831,39 @@ def _fallback_answer(
 ) -> str:
     data = dict(snapshot or {})
     name = (target.name or str(data.get("name") or target.symbol)).strip()
-    facts, computed = _snapshot_facts(data)
-    missing = list(dict.fromkeys([*gaps, *computed]))
+    facts, computed = _snapshot_facts(data, target.market)
+    missing = list(dict.fromkeys([*gaps, *computed, *_ENTRY_GAPS]))
+    named = list(dict.fromkeys([*missing[:4], *_ENTRY_GAPS]))
+    gap_text = "、".join(named) if named else "无"
     if not facts:
-        body = (
-            f"结论：{name}的关键行情未核实/数据缺失，当前无法给出价格判断。\n"
-            "依据：现价、涨跌幅等最小数据集均未取得。\n"
-            "风险提示：在数据补齐前不要把本次结果当成交易依据。"
+        return (
+            f"结论：观察。{name}的关键行情未核实/数据缺失，当前无法判断强弱或贵贱。\n"
+            "依据：\n"
+            "- 事实：未核实/数据缺失。没有读数，不能写成 0。\n"
+            "- 推断：材料不足，不能从缺失推出方向。\n"
+            f"失效：{gap_text}补齐之前，这次判断不成立。"
         )
-    else:
-        fact_text = "；".join(facts[:3])
-        gap_text = "、".join(missing[:4]) if missing else "无"
-        body = (
-            f"结论：根据已核实数据，{name}{facts[0].split('：', 1)[-1]}。\n"
-            f"依据：{fact_text}。\n"
-            f"风险提示：{gap_text}仍为未核实/数据缺失，结论仅供参考。"
-        )
-    return body
+    sampled: list[str] = []
+    seen: set[str] = set()
+    for _group, rows in _FACT_GROUPS:
+        for label, key, kind in rows:
+            text = _fmt_kind(kind, data.get(key), target.market)
+            if text == _MISSING:
+                continue
+            line = f"{label}：{text}"
+            if line not in seen:
+                sampled.append(line)
+                seen.add(line)
+            break
+    fact_text = "；".join(sampled or facts[:8])
+    return (
+        f"结论：观察。{name}目前只能依据已核实的行情和技术读数。\n"
+        "依据：\n"
+        f"- 事实：{fact_text}。\n"
+        "- 推断：这些读数只说明已核实的价格和指标位置。\n"
+        f"失效：{gap_text}仍为未核实/数据缺失。"
+        "若价格、均线或估值与上述事实相反，这次判断不再成立。"
+    )
 
 
 def _invoke_llm(messages: list[dict[str, str]]) -> str:
@@ -539,7 +875,7 @@ def _invoke_llm(messages: list[dict[str, str]]) -> str:
                 resolve_default_backend(),
                 messages,
                 stream=False,
-                max_tokens=768,
+                max_tokens=1200,
                 temperature=0.2,
                 thinking={"type": "disabled"},
             ),
@@ -605,7 +941,7 @@ def run_analysis(
             "tech snapshot unavailable symbol=%s", resolved.symbol, exc_info=True
         )
         snapshot = {}
-        gaps = ["现价", "涨跌幅", "关键技术位"]
+        gaps = []
     name = (resolved.name or str(snapshot.get("name") or "")).strip() or None
     target = AnalysisTarget(
         symbol=resolved.symbol,
@@ -636,4 +972,5 @@ __all__ = [
     "fetch_min_snapshot",
     "resolve_analysis_target",
     "run_analysis",
+    "select_brief_outline",
 ]

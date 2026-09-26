@@ -7,6 +7,8 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
+from pathlib import Path
+
 from app.ext_analyze import (
     ANALYSIS_SYSTEM_PROMPT,
     DISCLAIMER,
@@ -16,21 +18,51 @@ from app.ext_analyze import (
     build_analysis_messages,
     resolve_analysis_target,
     run_analysis,
+    select_brief_outline,
 )
 
 SNAPSHOT = {
     "last": 1688.0,
+    "prev_close": 1667.16,
     "change_percent": 1.25,
+    "price_source": "daily",
     "ma5": 1670.0,
+    "ma10": 1660.0,
     "ma20": 1650.0,
+    "ma60": 1600.0,
     "price_vs_ma20": "above",
     "ma_align": "golden",
-    "macd_cross": "golden",
+    "ma5_cross_ma20": "none",
+    "vol": 12345.0,
+    "vol_ma5": 10000.0,
+    "vol_ratio_5d": 1.23,
     "vol_state": "normal",
+    "macd_dif": 12.34,
+    "macd_dea": 10.0,
+    "macd_hist": 4.68,
+    "macd_cross": "golden",
+    "kdj_k": 78.1,
+    "kdj_d": 70.2,
+    "kdj_j": 93.9,
+    "kdj_cross": "none",
+    "rsi6": 71.0,
     "rsi14": 62.3,
+    "boll_upper": 1720.0,
+    "boll_mid": 1650.0,
+    "boll_lower": 1580.0,
+    "boll_pos": "inside",
+    "boll_break": "none",
+    "turnover_rate": 0.35,
+    "volume_ratio": 1.1,
+    "pe_ttm": 22.5,
+    "pe": 23.0,
+    "pb": 7.2,
+    "total_mv": 210000000.0,
     "name": "贵州茅台",
     "as_of": "2026-09-22T10:00:00+08:00",
+    "adj": "qfq",
 }
+_GUIDE_PATH = Path(__file__).resolve().parents[1] / "STOCK_ANALYSIS_GUIDE.md"
 
 
 class ExtAnalyzeTests(unittest.TestCase):
@@ -118,12 +150,21 @@ class ExtAnalyzeTests(unittest.TestCase):
 
         self.assertEqual(result["symbol"], "600519.SH")
         self.assertIn("未核实/数据缺失", result["answer"])
+        self.assertIn("因子与市场分位", result["answer"])
+        self.assertIn("资金与筹码", result["answer"])
+        self.assertIn("财务与基本面", result["answer"])
         self.assertNotIn("1688", result["answer"])
         self.assertNotRegex(result["answer"], r"(?<![0-9])1[5-9]\d{2}(?:\.\d+)?\s*元")
         user = messages[1]["content"]
         self.assertIn("未核实/数据缺失", user)
         self.assertIn("现价", user)
+        self.assertIn("MACD快线", user)
+        self.assertIn("因子与市场分位", user)
+        self.assertIn("资金与筹码", user)
+        self.assertIn("财务与基本面", user)
         self.assertNotIn("1688.00 元", user)
+        self.assertNotIn("MACD快线：0", user)
+        self.assertNotRegex(user, r"MACD快线：0(?:\.0+)?")
 
     def test_prompt_includes_style_constraints_and_human_labels(self):
         target = AnalysisTarget("600519.SH", "贵州茅台", "A", "equity")
@@ -138,26 +179,126 @@ class ExtAnalyzeTests(unittest.TestCase):
         for token in (
             "只用中文",
             "说人话",
-            "300字",
-            "一句话结论",
-            "风险提示",
-            "数值必须带单位",
+            "结论",
+            "依据",
+            "失效",
+            "关注",
+            "观察",
+            "回避",
+            "事实",
+            "推断",
+            "带单位",
             "禁止输出字段代码",
             "内部路径",
+            "表名",
             "未核实/数据缺失",
             "不得编造",
+            "不是研报",
+            "不要写成买入",
         ):
             self.assertIn(token, system)
+        for banned in ("300字", "一句话结论", "2到3条"):
+            self.assertNotIn(banned, system)
+            self.assertNotIn(banned, user)
         self.assertIn("用户问题：帮我分析一下茅台", user)
         self.assertIn("贵州茅台（600519.SH）", user)
         self.assertIn("现价：1688.00 元", user)
         self.assertIn("涨跌幅：1.25%", user)
+        self.assertIn("10日均线：1660.00 元", user)
+        self.assertIn("60日均线：1600.00 元", user)
         self.assertIn("站上", user)
+        self.assertIn("MACD快线：12.34 元", user)
+        self.assertIn("MACD信号线：10.00 元", user)
+        self.assertIn("MACD柱：4.68 元", user)
+        self.assertIn("金叉", user)
+        self.assertIn("随机指标K：78.10", user)
+        self.assertIn("随机指标D：70.20", user)
+        self.assertIn("随机指标J：93.90", user)
+        self.assertIn("布林上轨：1720.00 元", user)
+        self.assertIn("布林中轨：1650.00 元", user)
+        self.assertIn("布林下轨：1580.00 元", user)
+        self.assertIn("处在上下轨之间", user)
+        self.assertIn("市盈率TTM：22.50 倍", user)
+        self.assertIn("市净率：7.20 倍", user)
+        self.assertIn("总市值：210000000.00 万元", user)
+        self.assertIn("换手率：0.35%", user)
+        self.assertIn("量比：1.10 倍", user)
+        self.assertIn("成交量：12345.00 手", user)
+        self.assertIn("前复权", user)
+        self.assertIn("最近收盘", user)
+        self.assertIn("因子与市场分位", user)
         self.assertNotIn("price_vs_ma20", user)
         self.assertNotIn("macd_cross", user)
+        self.assertNotIn("macd_dif", user)
+        self.assertNotIn("kdj_k", user)
+        self.assertNotIn("boll_upper", user)
+        self.assertNotIn("pe_ttm", user)
+        self.assertNotIn("total_mv", user)
         self.assertNotIn("change_percent", user)
+        self.assertNotIn("qfq", user)
         self.assertNotIn("/api/", user)
+        self.assertNotIn("tushare", user.lower())
+        self.assertNotIn("daily-basic", user.lower())
         self.assertNotIn("templates/task_scripts", user)
+
+    def test_hk_volume_is_not_labeled_as_a_share_hands(self):
+        target = AnalysisTarget("00700.HK", "腾讯控股", "HK", "equity")
+        data = dict(SNAPSHOT)
+        data["vol"] = 1000.0
+        user = build_analysis_messages("分析腾讯", target, data)[1]["content"]
+
+        self.assertIn("成交量：1000.00 百股", user)
+        self.assertNotIn("成交量：1000.00 手", user)
+
+    def test_question_selects_framework_excerpt_not_full_guide(self):
+        guide = _GUIDE_PATH.read_text(encoding="utf-8")
+        generic = select_brief_outline("帮我分析一下茅台")
+        valued = select_brief_outline("贵州茅台现在贵不贵")
+        dropped = select_brief_outline("贵州茅台为什么跌")
+
+        self.assertIn("来源直接支持的信息", generic)
+        self.assertIn("推断", generic)
+        self.assertIn("关注", generic)
+        self.assertIn("观察", generic)
+        self.assertIn("回避", generic)
+        self.assertIn("失效", generic)
+        self.assertIn("触发条件", generic)
+        self.assertIn("不得写成 0", generic)
+        self.assertIn("技术面和资金面只描述市场状态", generic)
+        self.assertIn("不要用单日涨跌替代中长期判断", generic)
+        self.assertNotIn("只有 A 股才有值", generic)
+        self.assertNotIn("技术指标滞后于价格", generic)
+        self.assertNotIn("控股股东、实际控制人、前十大股东和一致行动关系", generic)
+        self.assertNotIn("ADR 注明 ADS 与普通股比例", generic)
+        self.assertNotIn("/api/", generic)
+        self.assertNotIn("tushare", generic.lower())
+        self.assertLess(len(generic), len(guide) // 3)
+        self.assertLessEqual(len(generic), 2400)
+        self.assertIn("只有 A 股才有值", valued)
+        self.assertNotIn("技术指标滞后于价格", valued)
+        self.assertIn("技术指标滞后于价格", dropped)
+        self.assertNotIn("只有 A 股才有值", dropped)
+        self.assertLess(len(valued), len(guide) // 3)
+        self.assertLess(len(dropped), len(guide) // 3)
+
+    def test_fallback_brief_keeps_numbers_and_invalidation(self):
+        self.llm.side_effect = RuntimeError("llm down")
+
+        result = run_analysis("分析 600519")
+        answer = result["answer"]
+
+        self.assertIn("结论", answer)
+        self.assertIn("依据", answer)
+        self.assertIn("失效", answer)
+        self.assertIn("事实", answer)
+        self.assertIn("推断", answer)
+        self.assertIn("1688.00", answer)
+        self.assertIn("12.34", answer)
+        self.assertIn("22.50", answer)
+        self.assertIn("未核实/数据缺失", answer)
+        self.assertIn("因子与市场分位", answer)
+        self.assertNotIn("买入", answer)
+        self.assertNotIn("卖出", answer)
 
     def test_explicit_symbol_wins_over_question_text(self):
         result = run_analysis("帮我分析一下茅台", symbol="000001.SZ")
