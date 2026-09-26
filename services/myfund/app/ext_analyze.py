@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 from .asset_identity import resolve_asset_identity
 from .asset_registry import get_asset_registry, resolve_asset_reference
 from .db import get_conn
-from .llm import LLMError, chat_completion
+from .llm import LLMError
 from .model_routing import resolve_default_backend
 from .workflow.nodes.base import run_coro
 
@@ -50,7 +50,6 @@ ANALYSIS_SYSTEM_PROMPT = (
     "只使用材料里的事实，不要装作已经核验缺失数据。"
 )
 _TZ = ZoneInfo("Asia/Shanghai")
-_LLM_TIMEOUT_SEC = 18.0
 _SNAPSHOT_DAYS = 120
 _MAX_NAME_QUERY = 16
 _STOCK_KINDS = frozenset({"equity", "etf", "stock"})
@@ -866,29 +865,82 @@ def _fallback_answer(
     )
 
 
-def _invoke_llm(messages: list[dict[str, str]]) -> str:
-    import asyncio
+def _analyze_with_harness(messages: list[dict[str, str]], symbol: str) -> str:
+    """Default analysis goes through the shared agent harness, same as chat.
 
-    async def generate() -> dict[str, Any]:
-        return await asyncio.wait_for(
-            chat_completion(
-                resolve_default_backend(),
-                messages,
-                stream=False,
-                max_tokens=1200,
-                temperature=0.2,
-                thinking={"type": "disabled"},
-            ),
-            timeout=_LLM_TIMEOUT_SEC,
+    Chat's normal route is adaptive and resolves to a single ``run_agent``.
+    The orchestrated adapter stays registered; this route does not select it.
+    """
+    from .agent_harness import (
+        AgentExecutionMode,
+        AgentRunIdentity,
+        AgentRunSpec,
+        AgentSurface,
+        execute_async_agent_run,
+    )
+    from .agent_orchestrator import run_orchestrated_chat
+    from .agent_runtime import run_agent
+    from .orchestration_core import (
+        AdaptiveResearchDecision,
+        ResearchDepth,
+        ResearchMode,
+    )
+
+    system = ""
+    prompt = ""
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content") or ""
+        if role == "system":
+            system = content
+        elif role == "user":
+            prompt = content
+    decision = AdaptiveResearchDecision(
+        effective_mode=ResearchMode.SINGLE,
+        depth=ResearchDepth.QUICK,
+        asset_research=False,
+        asset_types=(),
+        score=0,
+        reasons=("adaptive_goal:chat_single_after_retirement",),
+        required_dimensions=(),
+        initial_child_count=0,
+        max_waves=1,
+        max_followup_children=0,
+    )
+    spec = AgentRunSpec(
+        identity=AgentRunIdentity.create(
+            surface=AgentSurface.CHAT,
+            mode=AgentExecutionMode.ADAPTIVE,
+            role="invest",
+            backend=resolve_default_backend(),
+        ),
+        prompt=prompt,
+        symbols=[symbol] if symbol else None,
+        system_extra=system or None,
+        max_tokens=1200,
+    )
+
+    async def run() -> str:
+        harness_result = await execute_async_agent_run(
+            spec,
+            run_single=run_agent,
+            run_orchestrated=run_orchestrated_chat,
+            select_mode=lambda _spec: decision,
         )
+        result = harness_result.result
+        if isinstance(result, dict):
+            error = result.get("error")
+            content = result.get("answer") or result.get("content")
+        else:
+            error = getattr(result, "error", None)
+            content = getattr(result, "answer", None)
+        if error:
+            raise LLMError(str(error))
+        if not isinstance(content, str) or not content.strip():
+            raise LLMError("模型未返回有效正文")
+        return content.strip()
 
-    result = run_coro(generate())
-    if not isinstance(result, dict):
-        raise LLMError("chat_completion 返回非对象")
-    content = result.get("content")
-    if not isinstance(content, str) or not content.strip():
-        raise LLMError("模型未返回有效正文")
-    return content.strip()
+    return run_coro(run())
 
 
 def _ambiguous_answer(candidates: list[AnalysisTarget]) -> str:
@@ -952,7 +1004,7 @@ def run_analysis(
     )
     messages = build_analysis_messages(question, target, snapshot, gaps)
     try:
-        answer = _invoke_llm(messages)
+        answer = _analyze_with_harness(messages, target.symbol)
     except Exception:
         logger.warning("analysis llm failed symbol=%s", target.symbol, exc_info=True)
         answer = _fallback_answer(target, snapshot, gaps)

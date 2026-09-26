@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import sqlite3
 import unittest
-from unittest.mock import patch
-
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
+from app.agent_harness import AgentHarnessResult, AgentRunIdentity
+from app.agent_runtime import run_agent
+from app.agent_types import AgentResult
 from app.ext_analyze import (
     ANALYSIS_SYSTEM_PROMPT,
     DISCLAIMER,
@@ -84,15 +86,27 @@ class ExtAnalyzeTests(unittest.TestCase):
         self.snapshot = self.enterContext(
             patch("app.ext_analyze.fetch_min_snapshot", return_value=dict(SNAPSHOT))
         )
-        self.llm = self.enterContext(
+        self.harness = self.enterContext(
             patch(
-                "app.ext_analyze._invoke_llm",
-                return_value=(
+                "app.agent_harness.execute_async_agent_run",
+                new_callable=AsyncMock,
+            )
+        )
+        self.harness.return_value = AgentHarnessResult(
+            identity=AgentRunIdentity.create(
+                surface="chat",
+                mode="single",
+                role="invest",
+                backend="test",
+            ),
+            result=AgentResult(
+                answer=(
                     "结论：贵州茅台现价1688.00元，短线偏强。"
                     "依据：涨跌幅1.25%，站上20日均线。"
                     "风险提示：高位波动，注意回撤。"
-                ),
-            )
+                )
+            ),
+            context={},
         )
 
     def test_run_analysis_returns_full_payload_and_disclaimer(self):
@@ -108,7 +122,16 @@ class ExtAnalyzeTests(unittest.TestCase):
         self.assertTrue(result["generated_at"])
         self.assertEqual(result["disclaimer"], DISCLAIMER)
         self.assertIn("不构成投资建议", result["disclaimer"])
-        self.llm.assert_called_once()
+        self.harness.assert_awaited_once()
+        spec = self.harness.await_args.args[0]
+        self.assertEqual(spec.identity.mode.value, "adaptive")
+        self.assertIs(self.harness.await_args.kwargs["run_single"], run_agent)
+        self.assertEqual(
+            self.harness.await_args.kwargs["run_orchestrated"].__name__,
+            "run_orchestrated_chat",
+        )
+        decision = self.harness.await_args.kwargs["select_mode"](spec)
+        self.assertEqual(decision.effective_mode.value, "single")
         self.snapshot.assert_called_once()
 
     def test_unresolved_target_returns_readable_hint(self):
@@ -119,7 +142,7 @@ class ExtAnalyzeTests(unittest.TestCase):
         self.assertEqual(result["disclaimer"], DISCLAIMER)
         self.assertIn("没能确定要分析哪只股票", result["answer"])
         self.assertIn("600519", result["answer"])
-        self.llm.assert_not_called()
+        self.harness.assert_not_called()
         self.snapshot.assert_not_called()
 
     def test_ambiguous_name_search_asks_for_clarification(self):
@@ -133,7 +156,7 @@ class ExtAnalyzeTests(unittest.TestCase):
         self.assertIsNone(result["symbol"])
         self.assertIn("多个可能标的", result["answer"])
         self.assertIn("600519.SH", result["answer"])
-        self.llm.assert_not_called()
+        self.harness.assert_not_called()
 
     def test_missing_data_is_marked_and_not_invented(self):
         self.snapshot.return_value = {
@@ -143,7 +166,7 @@ class ExtAnalyzeTests(unittest.TestCase):
             "ma20": None,
             "price_vs_ma20": None,
         }
-        self.llm.side_effect = RuntimeError("llm down")
+        self.harness.side_effect = RuntimeError("llm down")
 
         result = run_analysis("分析 600519")
         messages = self._messages_for_missing()
@@ -282,7 +305,7 @@ class ExtAnalyzeTests(unittest.TestCase):
         self.assertLess(len(dropped), len(guide) // 3)
 
     def test_fallback_brief_keeps_numbers_and_invalidation(self):
-        self.llm.side_effect = RuntimeError("llm down")
+        self.harness.side_effect = RuntimeError("llm down")
 
         result = run_analysis("分析 600519")
         answer = result["answer"]
