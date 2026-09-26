@@ -1,6 +1,6 @@
 ---
 name: myfund-stock-analysis
-description: 单次行情与技术面简报。仅在用户询问某只 A 股或场内 ETF/LOF 此刻的行情、走势或技术面，并要一份结构化中文简报时使用。
+description: 单只股票或场内 ETF/LOF 的一次短简报，包含结论、带数字的依据，以及这个判断何时失效。可以给出关注、观察或回避。不选股、不盯盘、不写研报、不给买卖指令。
 ---
 
 # Near-Side Execution Shell
