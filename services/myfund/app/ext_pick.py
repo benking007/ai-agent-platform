@@ -1,15 +1,18 @@
 """选股宝：五个角度的短清单。
 
 因子角度按全市场分位筛，后一轮只和前一轮名单取交集。
-趋势方向用趋势扫描同一次标签，池子是全 A 股，再按中期×近期九格收到最多 30 只。
+趋势方向缓存每日标签，池子是沪深300 + 中证500，再按中期×近期九格收到最多 30 只。
 用户看见的只有方法论、因子、股票清单。
 """
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
+import logging
 import sys
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -22,8 +25,18 @@ from fastapi.responses import JSONResponse
 PICK_LIMIT = 30
 TOP_PCT = 0.8
 BOTTOM_PCT = 0.2
+# fin-data 是内部服务，限制整个进程的日线并发，避免多个扫描请求打满上游。
+TREND_CONCURRENCY = 16
+TREND_TIMEOUT_SECONDS = 90
+TREND_CACHE_MAXSIZE = 5000
+_TREND_SEMAPHORE = asyncio.Semaphore(TREND_CONCURRENCY)
+_TREND_CACHE: OrderedDict[tuple[str, str], dict[str, Any] | None] = OrderedDict()
+_TREND_LOCKS: dict[tuple[str, str], tuple[asyncio.Lock, int]] = {}
+_LOG = logging.getLogger(__name__)
 _SH = ZoneInfo("Asia/Shanghai")
 _UNAVAILABLE = "这次没能算完清单，请稍后再试。"
+_TREND_UNIVERSE_UNAVAILABLE = "成分股数据暂时取不到，请稍后再试。"
+_TREND_TIMEOUT = "这次扫描超时了，请稍后重试或改用趋势动量等角度。"
 _A_SHARE_ONLY = "这个技能只覆盖 A 股，不出清单。"
 _CLOSE_CONFIRM = (
     "没有单独的收盘确认，它并在趋势方向里。"
@@ -34,6 +47,8 @@ _CLOSE_CONFIRM = (
 _FACTOR_VALUE_PATH = "/api/v1/tushare/factor/value"
 _STOCK_BASIC_PATH = "/api/v1/tushare/stock/basic"
 _BASIC_PARAMS = {"list_status": "L", "limit": 15000}
+_INDEX_WEIGHT_PATH = "/api/v1/tushare/index/weight"
+_TREND_INDEXES = {"000300.SH": "沪深300", "000905.SH": "中证500"}
 
 FactorFetcher = Callable[[str, str], Awaitable[Sequence[Mapping[str, Any]]]]
 UniverseLoader = Callable[[], Awaitable[Sequence[Mapping[str, Any]]]]
@@ -148,8 +163,14 @@ _ANGLE_LINES = (
     ("红利价值", "留下分红厚、估值便宜、现金流扎实、负债又轻的。"),
     ("成长性价比", "留下利润和收入都在增长、赚钱效率高、价格相对五年成长不算贵的。"),
     ("趋势动量", "留下近一年和近一季都还在涨、趋势强度和换手也排在前面的。"),
-    ("低波质量", "留下波动小、跟大盘不那么同起同落、同样波动下收益更好、赚钱效率和毛利率也高的。"),
-    ("趋势方向", "在全 A 股里标中期方向、近期走势、变化过程、量价强弱和当天形态。"),
+    (
+        "低波质量",
+        "留下波动小、跟大盘不那么同起同落、同样波动下收益更好、赚钱效率和毛利率也高的。",
+    ),
+    (
+        "趋势方向",
+        "在沪深300 + 中证500 成分股里标中期方向、近期走势、变化过程、量价强弱和当天形态。",
+    ),
 )
 
 # 方向 high：全市场分位前两成。low：后两成。positive：增速须大于零。
@@ -211,13 +232,11 @@ _ANGLES: dict[str, dict[str, Any]] = {
 }
 
 _TREND_METHODOLOGY = (
-    "按最近一个已公布的交易日，在全 A 股里标方向、变化、量价和当天形态。"
+    "按最近一个已完成日，标方向、变化、量价和当天形态。"
     "上升、下降、震荡，偏强、偏弱、不明确，以及假突破、向下反转、上涨量能不足都会留下。"
     "这份清单不是买卖建议。"
 )
-_TREND_FACTORS = (
-    "5日均线、20日均线、60日均线、60日均线相对20个交易日前的位置、近5日涨跌、五日量能比、当日形态。"
-)
+_TREND_FACTORS = "5日均线、20日均线、60日均线、60日均线相对20个交易日前的位置、近5日涨跌、五日量能比、当日形态。"
 _OUT_OF_SCOPE = {
     "港股",
     "hk",
@@ -268,7 +287,7 @@ def _finite(value: Any) -> float | None:
         number = float(str(value).replace(",", ""))
     except (TypeError, ValueError, OverflowError):
         return None
-    if number != number or number in {float("inf"), float("-inf")}:
+    if number != number or number in {float("inf"), float("-inf")}:  # noqa: PLR0124 -- NaN
         return None
     return number
 
@@ -315,13 +334,15 @@ def _parse_trade_date(raw: Any, now: datetime | None) -> str | None:
     if len(text) != 8 or not text.isdigit():
         return None
     try:
-        datetime.strptime(text, "%Y%m%d")
+        datetime.strptime(text, "%Y%m%d")  # noqa: DTZ007 -- 仅校验日期，不用于时间运算
     except ValueError:
         return None
     return text
 
 
-def _lookup_choice(table: Mapping[str, str | None], raw: Any) -> tuple[str | None, bool]:
+def _lookup_choice(
+    table: Mapping[str, str | None], raw: Any
+) -> tuple[str | None, bool]:
     if raw is None:
         return None, True
     text = str(raw).strip()
@@ -422,9 +443,7 @@ def _pattern_flags(raw: Any) -> dict[str, bool]:
     if isinstance(raw, Mapping):
         for key in PATTERN_ORDER:
             flags[key] = bool(raw.get(key))
-        for label, key in (
-            (label, key) for key, label in PATTERN_LABEL.items()
-        ):
+        for label, key in ((label, key) for key, label in PATTERN_LABEL.items()):
             if raw.get(label):
                 flags[key] = True
         return flags
@@ -435,12 +454,14 @@ def _pattern_flags(raw: Any) -> dict[str, bool]:
             text = str(part).strip()
             if text in PATTERN_LABEL:
                 flags[text] = True
-            elif text in _PATTERN_INPUT and _PATTERN_INPUT[text]:
+            elif _PATTERN_INPUT.get(text):
                 flags[str(_PATTERN_INPUT[text])] = True
     return flags
 
 
-def label_bars(ts_code: str, name: str, bars: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+def label_bars(
+    ts_code: str, name: str, bars: Sequence[Mapping[str, Any]]
+) -> dict[str, Any] | None:
     """用趋势扫描的 analyze_bars 打五组标签。历史不足或量能算不出则不入选。"""
     code = canonical_a_share(ts_code)
     if code is None:
@@ -452,7 +473,9 @@ def label_bars(ts_code: str, name: str, bars: Sequence[Mapping[str, Any]]) -> di
     labels = result.get("labels") or []
     if len(labels) < 4 or any(label is None for label in labels[:4]):
         return None
-    patterns = result.get("patterns") if isinstance(result.get("patterns"), Mapping) else {}
+    patterns = (
+        result.get("patterns") if isinstance(result.get("patterns"), Mapping) else {}
+    )
     return {
         "ts_code": code,
         "name": _clean(name),
@@ -517,12 +540,12 @@ def select_trend_rows(
         if filters.get("volprice") and item["volprice"] != filters["volprice"]:
             return False
         pattern = filters.get("pattern")
-        if pattern and not item["patterns"].get(pattern):
-            return False
-        return True
+        return not (pattern and not item["patterns"].get(pattern))
 
     matched = [item for item in prepared if matches(item)]
-    pinned = any(filters.get(key) for key in ("medium", "recent", "phase", "volprice", "pattern"))
+    pinned = any(
+        filters.get(key) for key in ("medium", "recent", "phase", "volprice", "pattern")
+    )
     if pinned:
         matched.sort(key=lambda item: _sort_key(item["ts_code"]))
         return matched[:limit]
@@ -576,7 +599,7 @@ def _trend_methodology(filters: Mapping[str, str | None]) -> tuple[str, set[str]
     if not pins:
         return _TREND_METHODOLOGY, hidden
     text = (
-        "按最近一个已公布的交易日，在全 A 股里标方向、变化、量价和当天形态。"
+        "按最近一个已完成日，标方向、变化、量价和当天形态。"
         + "。".join(pins)
         + "。这份清单不是买卖建议。"
     )
@@ -625,12 +648,14 @@ def _render_trend_list(rows: Sequence[Mapping[str, Any]], hidden: set[str]) -> s
 def _out_of_scope(angle: str, market: str) -> bool:
     if angle.casefold() in _OUT_OF_SCOPE or angle in _OUT_OF_SCOPE:
         return True
-    if market and market.casefold() not in _A_MARKETS and market not in _A_MARKETS:
-        return True
-    return False
+    return bool(
+        market and market.casefold() not in _A_MARKETS and market not in _A_MARKETS
+    )
 
 
-async def _default_factor_fetcher(factor_key: str, trade_date: str) -> list[Mapping[str, Any]]:
+async def _default_factor_fetcher(
+    factor_key: str, trade_date: str
+) -> list[Mapping[str, Any]]:
     from .proxy import _proxy_get
 
     payload = await _proxy_get(
@@ -644,7 +669,7 @@ async def _default_factor_fetcher(factor_key: str, trade_date: str) -> list[Mapp
     )
     items = payload.get("items") if isinstance(payload, Mapping) else None
     if not isinstance(items, list):
-        raise LookupError("factor payload")
+        raise LookupError("factor payload")  # noqa: TRY004 -- 保持既有取数异常类型
     return [item for item in items if isinstance(item, Mapping)]
 
 
@@ -655,7 +680,7 @@ async def _default_universe_loader() -> list[dict[str, str]]:
     payload = await _proxy_get(query["path"], query["params"], timeout=60)
     items = payload.get("items") if isinstance(payload, Mapping) else None
     if not isinstance(items, list):
-        raise LookupError("universe payload")
+        raise LookupError("universe payload")  # noqa: TRY004 -- 保持既有取数异常类型
     stocks: list[dict[str, str]] = []
     seen: set[str] = set()
     for item in items:
@@ -676,6 +701,66 @@ def _completed_day(now: datetime) -> datetime:
     return current - timedelta(days=1)
 
 
+async def _default_trend_universe_loader() -> tuple[
+    list[dict[str, str]], dict[str, str]
+]:
+    """两个指数各取最新一期；任一个不可用都失败，不回退到全 A 股。"""
+    from .proxy import _proxy_get
+
+    query = universe_query()
+    *payloads, basic = await asyncio.gather(
+        *(
+            _proxy_get(
+                _INDEX_WEIGHT_PATH,
+                {"index_code": index_code, "limit": 10000},
+                timeout=10,
+            )
+            for index_code in _TREND_INDEXES
+        ),
+        _proxy_get(query["path"], query["params"], timeout=10),
+        return_exceptions=True,
+    )
+    # 名称只是补充信息；请求失败、返回异常或缺项时仍扫描原成分池。
+    basic_items = basic.get("items") if isinstance(basic, Mapping) else None
+    names: dict[str, str] = {}
+    if isinstance(basic_items, list):
+        for item in basic_items:
+            if not isinstance(item, Mapping):
+                continue
+            code = canonical_a_share(item.get("ts_code") or item.get("code"))
+            if code:
+                names[code] = _clean(item.get("name"))
+
+    stocks: dict[str, dict[str, str]] = {}
+    dates: dict[str, str] = {}
+    for index_code, payload in zip(_TREND_INDEXES, payloads, strict=True):
+        items = payload.get("items") if isinstance(payload, Mapping) else None
+        if not isinstance(items, list) or not items:
+            raise LookupError("index constituents unavailable")
+        dated = [
+            (item, _parse_trade_date(item["trade_date"], None))
+            for item in items
+            if isinstance(item, Mapping)
+            and item.get("trade_date")
+            and item.get("index_code") == index_code
+        ]
+        latest = max((day for _, day in dated if day), default=None)
+        if latest is None:
+            raise LookupError("index constituent date unavailable")
+        members = {}
+        for item, day in dated:
+            if day != latest:
+                continue
+            code = canonical_a_share(item.get("con_code"))
+            if code:
+                members[code] = {"ts_code": code, "name": names.get(code, "")}
+        if not members:
+            raise LookupError("index constituents unavailable")
+        stocks.update(members)
+        dates[index_code] = latest
+    return list(stocks.values()), dates
+
+
 async def _default_bars_loader(ts_code: str, now: datetime) -> list[Mapping[str, Any]]:
     from .proxy import _proxy_get
 
@@ -693,7 +778,7 @@ async def _default_bars_loader(ts_code: str, now: datetime) -> list[Mapping[str,
     )
     items = payload.get("items") if isinstance(payload, Mapping) else None
     if not isinstance(items, list):
-        raise LookupError("bars payload")
+        raise LookupError("bars payload")  # noqa: TRY004 -- 保持既有取数异常类型
     return module.normalize_bars(items, ts_code, start, end)
 
 
@@ -706,7 +791,7 @@ async def _fill_names(
         return
     try:
         stocks = await universe_loader()
-    except Exception:
+    except Exception:  # noqa: BLE001 -- 名称补全失败不影响清单
         return
     for stock in stocks:
         if not isinstance(stock, Mapping):
@@ -728,7 +813,7 @@ async def _run_factor_angle(
     for factor_key, direction, require_positive in spec["rounds"]:
         try:
             items = await factor_fetcher(factor_key, trade_date)
-        except Exception:
+        except Exception:  # noqa: BLE001 -- 外部取数失败统一返回可读提示
             return _UNAVAILABLE
         passed = _passers(
             items, direction=str(direction), require_positive=bool(require_positive)
@@ -752,18 +837,52 @@ async def _run_factor_angle(
 async def _label_universe(
     stocks: Sequence[Mapping[str, Any]],
     bars_loader: BarsLoader,
+    trade_date: str,
 ) -> list[dict[str, Any]]:
-    labeled: list[dict[str, Any]] = []
-    for stock in stocks:
-        code = str(stock.get("ts_code") or "")
+    async def label(stock: Mapping[str, Any]) -> dict[str, Any] | None:
+        code = canonical_a_share(stock.get("ts_code") or stock.get("code"))
+        if code is None:
+            return None
         try:
-            bars = await bars_loader(code)
-        except Exception:
-            continue
-        row = label_bars(code, str(stock.get("name") or ""), bars)
-        if row is not None:
-            labeled.append(row)
-    return labeled
+            row = await _cached_trend_label(code, trade_date, bars_loader)
+        except Exception:  # noqa: BLE001 -- 单股失败不影响其余候选
+            # 不输出上游异常正文，避免把 URL 或凭证带进日志。
+            _LOG.debug("trend stock skipped code=%s day=%s", code, trade_date)
+            return None
+        return {**row, "name": _clean(stock.get("name"))} if row is not None else None
+
+    rows = await asyncio.gather(*(label(stock) for stock in stocks))
+    return [row for row in rows if row is not None]
+
+
+async def _cached_trend_label(
+    code: str, trade_date: str, bars_loader: BarsLoader
+) -> dict[str, Any] | None:
+    key = (code, trade_date)
+    # 同一事件循环里注册/计数没有 await；最后一个使用者退出时移除锁，避免锁表增长。
+    lock, users = _TREND_LOCKS.get(key, (asyncio.Lock(), 0))
+    _TREND_LOCKS[key] = (lock, users + 1)
+    try:
+        async with lock:
+            if key in _TREND_CACHE:
+                _TREND_CACHE.move_to_end(key)
+                _LOG.debug("trend cache hit code=%s day=%s", code, trade_date)
+                return _TREND_CACHE[key]
+            _LOG.debug("trend cache miss code=%s day=%s", code, trade_date)
+            async with _TREND_SEMAPHORE:
+                bars = await bars_loader(code)
+                # 缓存标签而非日线，命中时也省掉指标计算；名称不属于每日标签。
+                row = label_bars(code, "", bars)
+            _TREND_CACHE[key] = row
+            while len(_TREND_CACHE) > TREND_CACHE_MAXSIZE:
+                _TREND_CACHE.popitem(last=False)
+            return row
+    finally:
+        _, users = _TREND_LOCKS[key]
+        if users == 1:
+            del _TREND_LOCKS[key]
+        else:
+            _TREND_LOCKS[key] = (lock, users - 1)
 
 
 async def _run_trend(
@@ -777,23 +896,45 @@ async def _run_trend(
     parsed = _parse_filters(args)
     if isinstance(parsed, str):
         return parsed
+    trade_date = _completed_day(now).strftime("%Y%m%d")
     if labeled_rows is None:
-        loader = universe_loader or _default_universe_loader
         try:
-            stocks = await loader()
-        except Exception:
-            return _UNAVAILABLE
+            if universe_loader is None:
+                stocks, dates = await _default_trend_universe_loader()
+                pool = "沪深300 + 中证500 成分股"
+                date_text = "、".join(
+                    f"{_TREND_INDEXES[code]} {day}" for code, day in dates.items()
+                )
+            else:
+                stocks = list(await universe_loader())
+                pool, date_text = "注入候选池", "未提供"
+            if not stocks:
+                raise LookupError("empty trend universe")
+        except Exception:  # noqa: BLE001 -- 成分缺失必须快速失败，不能回退全市场
+            _LOG.warning("trend constituent data unavailable; scan aborted")
+            return _TREND_UNIVERSE_UNAVAILABLE
+        pool_size = len({stock["ts_code"] for stock in stocks})
         if bars_loader is None:
-            async def bars_loader(ts_code: str, _now: datetime = now) -> list[Mapping[str, Any]]:
+
+            async def bars_loader(
+                ts_code: str, _now: datetime = now
+            ) -> list[Mapping[str, Any]]:
                 return await _default_bars_loader(ts_code, _now)
+
         try:
-            labeled = await _label_universe(stocks, bars_loader)
-        except Exception:
+            labeled = await _label_universe(stocks, bars_loader, trade_date)
+        except Exception:  # noqa: BLE001 -- 计算异常返回可读提示
             return _UNAVAILABLE
     else:
         labeled = list(labeled_rows)
+        pool, date_text = "注入标签池", "未提供"
+        pool_size = len({row.get("ts_code") for row in labeled})
     picked = select_trend_rows(labeled, parsed, limit=PICK_LIMIT)
     methodology, hidden = _trend_methodology(parsed)
+    methodology = (
+        f"在{pool}（去重 {pool_size} 只）里扫描。"
+        f"成分数据日期：{date_text}；日线截止日期：{trade_date}。" + methodology
+    )
     return _blocks(methodology, _TREND_FACTORS, _render_trend_list(picked, hidden))
 
 
@@ -817,13 +958,22 @@ async def run_pick(
     if not angle:
         return _angle_prompt()
     if angle == "趋势方向":
-        return await _run_trend(
-            payload,
-            universe_loader=universe_loader,
-            bars_loader=bars_loader,
-            labeled_rows=labeled_rows,
-            now=now or datetime.now(_SH),
-        )
+        try:
+            return await asyncio.wait_for(
+                _run_trend(
+                    payload,
+                    universe_loader=universe_loader,
+                    bars_loader=bars_loader,
+                    labeled_rows=labeled_rows,
+                    now=now or datetime.now(_SH),
+                ),
+                timeout=TREND_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            _LOG.warning(
+                "trend scan timed out budget_seconds=%s", TREND_TIMEOUT_SECONDS
+            )
+            return _TREND_TIMEOUT
     spec = _ANGLES.get(angle)
     if spec is None:
         return _angle_prompt()
