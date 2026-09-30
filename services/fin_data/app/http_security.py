@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import secrets
@@ -24,6 +25,12 @@ _TOKEN_FILE = Path(
 _COOKIE_NAME = "fin_data_token"
 _HEADER_NAME = "X-Fin-Data-Token"
 _TRUSTED_IPS = {"127.0.0.1", "::1", "localhost"}
+# Headers a reverse proxy uses to name the real client. If any of these is
+# present, the TCP peer is a proxy — even when that peer is 127.0.0.1 — and
+# the token must not be skipped.
+_FORWARDED_CLIENT_HEADERS = frozenset(
+    {"x-forwarded-for", "x-real-ip", "forwarded"}
+)
 
 
 def _harden_token_permissions() -> None:
@@ -53,10 +60,62 @@ def _load_or_create_token() -> str:
 FIN_DATA_TOKEN = _load_or_create_token()
 
 
-def _is_localhost(request: Request) -> bool:
-    if not request.client:
+def _host_is_loopback(host: str) -> bool:
+    value = (host or "").strip().lower()
+    if value.startswith("[") and "]" in value:
+        value = value[1 : value.index("]")]
+    if "%" in value:
+        value = value.split("%", 1)[0]
+    if value in _TRUSTED_IPS:
+        return True
+    try:
+        addr = ipaddress.ip_address(value)
+    except ValueError:
         return False
-    return request.client.host in _TRUSTED_IPS
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    return bool(addr.is_loopback)
+
+
+def _localhost_bypass_enabled() -> bool:
+    """Direct loopback skip is on unless explicitly disabled.
+
+    Unset keeps same-host cron / in-process callers working. ``0`` / ``false``
+    / ``off`` / ``no`` turns the skip off. ``1`` is the explicit opt-in and
+    matches the unset default. Neither value lets a reverse-proxy client skip
+    the token; see ``_is_localhost``.
+    """
+    raw = os.getenv("FIN_DATA_ALLOW_LOCALHOST_BYPASS")
+    if raw is None or not raw.strip():
+        return True
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _has_forwarded_client(request: Request) -> bool:
+    return any(
+        key.lower() in _FORWARDED_CLIENT_HEADERS
+        for key, _value in request.headers.items()
+    )
+
+
+def _is_localhost(request: Request) -> bool:
+    """Whether this caller may skip the access token.
+
+    A direct loopback peer (no ``X-Forwarded-For`` / ``X-Real-IP`` /
+    ``Forwarded``) may skip only while localhost bypass is enabled. Those
+    forwarding headers mean the TCP peer is a reverse proxy; the real client
+    must present the token even if the proxy itself is ``127.0.0.1``. A
+    non-loopback peer cannot turn the skip on by sending
+    ``X-Forwarded-For: 127.0.0.1``.
+    """
+    if not _localhost_bypass_enabled():
+        return False
+    if not request.client or not _host_is_loopback(request.client.host or ""):
+        return False
+    if _has_forwarded_client(request):
+        return False
+    return True
 
 
 def _auth_ok(request: Request) -> bool:

@@ -20,7 +20,13 @@ os.environ.setdefault(
 import server  # noqa: E402
 
 
-def _request(path: str, *, method: str = "GET") -> Request:
+def _request(
+    path: str,
+    *,
+    method: str = "GET",
+    headers: list[tuple[bytes, bytes]] | None = None,
+    client: tuple[str, int] = ("203.0.113.10", 12345),
+) -> Request:
     return Request(
         {
             "type": "http",
@@ -32,8 +38,8 @@ def _request(path: str, *, method: str = "GET") -> Request:
             "path": path,
             "raw_path": path.encode(),
             "query_string": b"",
-            "headers": [],
-            "client": ("203.0.113.10", 12345),
+            "headers": headers or [],
+            "client": client,
             "server": ("testserver", 80),
         }
     )
@@ -50,6 +56,7 @@ def test_findata_usage_proxy_injects_server_side_admin_password(monkeypatch):
 
     assert headers["X-Fin-Data-Token"] == "service-token"
     assert headers["X-Admin-Password"] == "admin-secret"
+    assert headers["X-Forwarded-For"] == "203.0.113.10"
 
 
 def test_admin_password_is_not_injected_into_other_proxy_requests(monkeypatch):
@@ -84,3 +91,37 @@ def test_admin_password_can_be_read_from_fin_data_env(tmp_path):
         "FIN_DATA_ADMIN_PASSWORD",
     ) == "stats-secret"
     assert server._read_env_value(env_file, "MISSING") == ""
+
+
+def test_findata_proxy_replaces_spoofed_forwarding_headers(monkeypatch):
+    monkeypatch.setattr(server, "FIN_DATA_TOKEN", "service-token")
+
+    headers = server._forward_headers(
+        _request(
+            "/api/findata/api/v1/sources",
+            headers=[
+                (b"x-forwarded-for", b"127.0.0.1"),
+                (b"x-real-ip", b"127.0.0.1"),
+                (b"forwarded", b"for=127.0.0.1"),
+            ],
+        ),
+        fin_data=True,
+    )
+    lowered = {key.lower(): value for key, value in headers.items()}
+
+    assert lowered["x-forwarded-for"] == "203.0.113.10"
+    assert "x-real-ip" not in lowered
+    assert "forwarded" not in lowered
+    assert lowered["x-fin-data-token"] == "service-token"
+
+
+def test_findata_proxy_marks_missing_client_as_forwarded(monkeypatch):
+    monkeypatch.setattr(server, "FIN_DATA_TOKEN", "")
+
+    headers = server._forward_headers(
+        _request("/api/findata/api/v1/sources", client=None),
+        fin_data=True,
+    )
+
+    assert headers["X-Forwarded-For"] == "unknown"
+    assert "X-Fin-Data-Token" not in headers

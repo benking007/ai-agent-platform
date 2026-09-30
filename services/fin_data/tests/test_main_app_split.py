@@ -17,6 +17,7 @@ def _request(
     host: str = "203.0.113.10",
     query_string: bytes = b"",
     scheme: str = "http",
+    headers: list[tuple[bytes, bytes]] | None = None,
 ) -> Request:
     return Request(
         {
@@ -29,7 +30,7 @@ def _request(
             "path": path,
             "raw_path": path.encode(),
             "query_string": query_string,
-            "headers": [],
+            "headers": headers or [],
             "client": (host, 12345),
             "server": ("testserver", 80),
         }
@@ -265,6 +266,99 @@ def test_localhost_bypasses_token_auth(monkeypatch):
     assert local_response.status_code == 200
     assert remote_response.status_code == 401
     assert calls == ["127.0.0.1"]
+
+
+def test_localhost_bypass_can_be_disabled(monkeypatch):
+    from app import http_security
+
+    monkeypatch.setattr(http_security, "FIN_DATA_TOKEN", "test-token")
+    monkeypatch.setenv("FIN_DATA_ALLOW_LOCALHOST_BYPASS", "0")
+
+    async def call_next(_request):
+        return JSONResponse({"ok": True})
+
+    denied = asyncio.run(
+        http_security._auth_middleware(
+            _request("/api/v1/private", host="127.0.0.1"),
+            call_next,
+        )
+    )
+    allowed = asyncio.run(
+        http_security._auth_middleware(
+            _request(
+                "/api/v1/private",
+                host="127.0.0.1",
+                headers=[(b"x-fin-data-token", b"test-token")],
+            ),
+            call_next,
+        )
+    )
+
+    assert denied.status_code == 401
+    assert allowed.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [(b"x-forwarded-for", b"203.0.113.10")],
+        [(b"x-forwarded-for", b"203.0.113.10, 127.0.0.1")],
+        [(b"x-real-ip", b"203.0.113.10")],
+        [(b"forwarded", b"for=203.0.113.10;proto=https")],
+        [(b"x-forwarded-for", b"")],
+    ],
+)
+def test_reverse_proxy_client_cannot_skip_token(monkeypatch, headers):
+    from app import http_security
+
+    monkeypatch.setattr(http_security, "FIN_DATA_TOKEN", "test-token")
+    monkeypatch.setenv("FIN_DATA_ALLOW_LOCALHOST_BYPASS", "1")
+
+    async def call_next(_request):
+        return JSONResponse({"ok": True})
+
+    proxied = asyncio.run(
+        http_security._auth_middleware(
+            _request("/api/v1/private", host="127.0.0.1", headers=headers),
+            call_next,
+        )
+    )
+    with_token = asyncio.run(
+        http_security._auth_middleware(
+            _request(
+                "/api/v1/private",
+                host="127.0.0.1",
+                headers=[*headers, (b"x-fin-data-token", b"test-token")],
+            ),
+            call_next,
+        )
+    )
+
+    assert proxied.status_code == 401
+    assert with_token.status_code == 200
+
+
+def test_forwarded_loopback_header_cannot_grant_bypass(monkeypatch):
+    from app import http_security
+
+    monkeypatch.setattr(http_security, "FIN_DATA_TOKEN", "test-token")
+    monkeypatch.setenv("FIN_DATA_ALLOW_LOCALHOST_BYPASS", "1")
+
+    async def call_next(_request):
+        return JSONResponse({"ok": True})
+
+    spoofed = asyncio.run(
+        http_security._auth_middleware(
+            _request(
+                "/api/v1/private",
+                host="203.0.113.10",
+                headers=[(b"x-forwarded-for", b"127.0.0.1")],
+            ),
+            call_next,
+        )
+    )
+
+    assert spoofed.status_code == 401
 
 
 def test_cors_wildcard_is_rejected(monkeypatch):
