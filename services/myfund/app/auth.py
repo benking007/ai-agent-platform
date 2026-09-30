@@ -464,8 +464,11 @@ def _send_email(to: str, subject: str, text: str) -> bool:
         return False
 
 
-def _issue_email_code(email: str, purpose: str, subject: str, body_template: str) -> None:
-    """生成 8 位数字邮箱码、限频（同 email 60s 一次）、存内存、发信。"""
+def _issue_email_code(email: str, purpose: str, subject: str, body_template: str) -> bool:
+    """生成并发送 8 位邮箱码；发送失败时不留下可验证的验证码。"""
+    if not config.RESEND_API_KEY:
+        logger.warning("RESEND_API_KEY 未配置，无法发送邮箱验证码")
+        return False
     now = time.time()
     with _email_rate_lock:
         _prune_expiring_store_locked(
@@ -488,7 +491,22 @@ def _issue_email_code(email: str, purpose: str, subject: str, body_template: str
             "purpose": purpose,
             "expire": now + config.EMAIL_CODE_EXPIRE_SECONDS,
         }
-    _send_email(email, subject, body_template.format(code=code))
+    if _send_email(email, subject, body_template.format(code=code)):
+        return True
+    with _email_code_lock:
+        current = _email_code_store.get(email)
+        if current is not None and current.get("code") == code:
+            _email_code_store.pop(email, None)
+    return False
+
+
+def _require_email_sender_configured() -> None:
+    """在查找账户前检查配置，避免邮件服务未配置时泄露账户是否存在。"""
+    if not config.RESEND_API_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="邮箱验证码服务未配置，请联系管理员",
+        )
 
 
 def _lookup_by_email(conn: sqlite3.Connection, email: str):
@@ -587,6 +605,13 @@ def register(body: RegisterIn):
     return _register_legacy(body)
 
 
+def _clear_register_pending(email: str, register_token: str) -> None:
+    with _register_pending_lock:
+        pending = _register_pending_store.get(email)
+        if pending and pending.get("register_token") == register_token:
+            _register_pending_store.pop(email, None)
+
+
 def _register_email(body: RegisterIn) -> JSONResponse:
     email = body.email.strip().lower()
     if not _EMAIL_RE.fullmatch(email):
@@ -596,6 +621,7 @@ def _register_email(body: RegisterIn) -> JSONResponse:
     _assert_password_policy(body.password)
     if not _verify_captcha(body.captcha_id or "", body.captcha_text or ""):
         raise HTTPException(status_code=400, detail="图形验证码错误或已过期")
+    _require_email_sender_configured()
     with get_conn() as conn:
         row = conn.execute("SELECT id FROM user WHERE email = ?", (email,)).fetchone()
     if row is not None:
@@ -615,12 +641,22 @@ def _register_email(body: RegisterIn) -> JSONResponse:
             "expire": now + config.EMAIL_CODE_EXPIRE_SECONDS,
             "timezone": body.timezone.strip() if body.timezone is not None else None,
         }
-    _issue_email_code(
-        email,
-        "register",
-        "【myfund】注册邮箱验证码",
-        "您的注册验证码是：{code}，5 分钟内有效。",
-    )
+    try:
+        sent = _issue_email_code(
+            email,
+            "register",
+            "【myfund】注册邮箱验证码",
+            "您的注册验证码是：{code}，5 分钟内有效。",
+        )
+    except HTTPException:
+        _clear_register_pending(email, register_token)
+        raise
+    if not sent:
+        _clear_register_pending(email, register_token)
+        raise HTTPException(
+            status_code=503,
+            detail="邮箱验证码发送失败，请检查发信配置后重试",
+        )
     return JSONResponse(
         status_code=200,
         content={"sent": True, "email": email, "register_token": register_token},
@@ -858,6 +894,7 @@ def login_code(body: EmailCaptchaIn):
         raise HTTPException(status_code=400, detail="邮箱格式不正确")
     if not _verify_captcha(body.captcha_id, body.captcha_text):
         raise HTTPException(status_code=400, detail="图形验证码错误或已过期")
+    _require_email_sender_configured()
     with get_conn() as conn:
         row = conn.execute("SELECT id FROM user WHERE email = ?", (email,)).fetchone()
     if row is not None:
@@ -900,6 +937,7 @@ def forgot_password(body: EmailCaptchaIn):
         raise HTTPException(status_code=400, detail="邮箱格式不正确")
     if not _verify_captcha(body.captcha_id, body.captcha_text):
         raise HTTPException(status_code=400, detail="图形验证码错误或已过期")
+    _require_email_sender_configured()
     with get_conn() as conn:
         row = conn.execute("SELECT id FROM user WHERE email = ?", (email,)).fetchone()
     if row is not None:
@@ -1446,12 +1484,17 @@ def user_email_request(
         taken = conn.execute("SELECT id FROM user WHERE email = ?", (email,)).fetchone()
     if taken is not None:
         raise HTTPException(status_code=409, detail="该邮箱已被注册")
-    _issue_email_code(
+    sent = _issue_email_code(
         email,
         f"email_change:{int(user['id'])}",
         "【myfund】变更邮箱验证码",
         "您的邮箱变更验证码是：{code}，5 分钟内有效。",
     )
+    if not sent:
+        raise HTTPException(
+            status_code=503,
+            detail="邮箱验证码发送失败，请检查发信配置后重试",
+        )
     return {"sent": True}
 
 

@@ -42,6 +42,11 @@ class AuthEmailApiTests(unittest.TestCase):
 
     def setUp(self):
         # 每个用例清空内存验证码表，避免跨用例残留。
+        self._previous_resend_key = auth.config.RESEND_API_KEY
+        auth.config.RESEND_API_KEY = "re_test_only"
+        self.addCleanup(
+            setattr, auth.config, "RESEND_API_KEY", self._previous_resend_key
+        )
         auth._captcha_store.clear()
         auth._email_code_store.clear()
         auth._register_pending_store.clear()
@@ -88,6 +93,60 @@ class AuthEmailApiTests(unittest.TestCase):
 
     def test_captcha_endpoint_returns_png_base64(self):
         self._captcha()
+
+    def test_register_fails_when_resend_is_not_configured(self):
+        email = "missing-mail-config@example.com"
+        existing_email = "existing-mail-config@example.com"
+        self._register_verified(existing_email)
+        with patch.object(auth.config, "RESEND_API_KEY", None):
+            cid, ccode = self._captcha()
+            resp = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": email,
+                    "password": "secret123",
+                    "password_confirm": "secret123",
+                    "captcha_id": cid,
+                    "captcha_text": ccode,
+                },
+            )
+        self.assertEqual(resp.status_code, 503, resp.text)
+        self.assertIn("邮箱", resp.json()["detail"])
+        self.assertNotIn(email, auth._register_pending_store)
+        self.assertNotIn(email, auth._email_code_store)
+        self.assertNotIn(email, auth._email_last_sent)
+
+        with patch.object(auth.config, "RESEND_API_KEY", None):
+            cid, ccode = self._captcha()
+            existing_resp = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": existing_email,
+                    "password": "secret123",
+                    "password_confirm": "secret123",
+                    "captcha_id": cid,
+                    "captcha_text": ccode,
+                },
+            )
+        self.assertEqual(existing_resp.status_code, 503, existing_resp.text)
+
+    def test_register_cleans_up_when_resend_delivery_fails(self):
+        email = "mail-delivery-failed@example.com"
+        with patch("app.auth._send_email", return_value=False):
+            cid, ccode = self._captcha()
+            resp = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": email,
+                    "password": "secret123",
+                    "password_confirm": "secret123",
+                    "captcha_id": cid,
+                    "captcha_text": ccode,
+                },
+            )
+        self.assertEqual(resp.status_code, 503, resp.text)
+        self.assertNotIn(email, auth._register_pending_store)
+        self.assertNotIn(email, auth._email_code_store)
 
     def test_register_email_flow_and_verify(self):
         email = "newuser@example.com"

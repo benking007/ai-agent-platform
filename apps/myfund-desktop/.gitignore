@@ -1,0 +1,20 @@
+# Local dependencies
+node_modules/
+
+# Electron build output and installers
+release/
+dist/
+out/
+coverage/
+*.asar
+
+# Local environment/config secrets
+.env
+.env.*
+!.env.example
+
+# Generated assets and local noise
+/resources/icon.png
+*.log
+*.tsbuildinfo
+.DS_Store

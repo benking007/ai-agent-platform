@@ -2345,43 +2345,6 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   text-align: center;
 }
 
-.auth-divider {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  color: var(--text-muted);
-  font-size: 12px;
-  margin: 20px 0 16px;
-}
-
-.auth-divider::before,
-.auth-divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--border);
-}
-
-.btn-google {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 10px 18px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-main);
-  transition: background 0.15s ease;
-}
-
-.btn-google:hover {
-  background: var(--content-bg);
-}
-
 .auth-footer {
   text-align: center;
   color: var(--text-sub);

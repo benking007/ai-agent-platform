@@ -1,0 +1,47 @@
+{
+  "name": "myfund-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MyFund official desktop shell for myfund.work",
+  "author": "MyFund",
+  "homepage": "https://myfund.work/",
+  "main": "src/main.cjs",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.cjs",
+    "check": "node --check src/main.cjs && node --check src/navigation.cjs && node --test test/*.test.cjs",
+    "render-icon": "python3 scripts/render_icon.py",
+    "dist:deb": "npm run render-icon && electron-builder --linux deb --x64",
+    "dist:dir": "npm run render-icon && electron-builder --dir --linux --x64"
+  },
+  "devDependencies": {
+    "electron": "^44.5.1",
+    "electron-builder": "^26.15.3"
+  },
+  "build": {
+    "appId": "work.myfund.desktop",
+    "productName": "MyFund",
+    "asar": true,
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "buildResources": "resources",
+      "output": "release"
+    },
+    "artifactName": "MyFund-${version}-${arch}.${ext}",
+    "linux": {
+      "target": ["deb"],
+      "category": "Office",
+      "icon": "resources/icon.png",
+      "maintainer": "MyFund",
+      "synopsis": "AI investing assistant and automation workspace",
+      "description": "MyFund desktop access to the official myfund.work AI finance assistant."
+    },
+    "deb": {
+      "priority": "optional"
+    }
+  }
+}
