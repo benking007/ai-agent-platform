@@ -121,6 +121,11 @@ def register_routers(app: FastAPI) -> bool:
     _include_optional_router(app, "web_quote_router", "routes.web_quote_routes")
     _include_optional_router(app, "xtick_router", "routes.xtick_routes")
     _include_optional_router(app, "finnhub_router", "routes.finnhub_routes")
+    _include_optional_router(
+        app,
+        "futu_hk_realtime_router",
+        "routes.futu_hk_realtime_routes",
+    )
     _include_optional_router(app, "qieman_router", "routes.qieman_routes")
 
     from routes.tushare_etf_routes import router as tushare_etf_router
