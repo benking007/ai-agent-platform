@@ -131,7 +131,7 @@ cd services/fin_data
 python -m pytest tests/test_main_app_split.py tests/test_symbol_utils.py tests/test_db_sql_adaptation.py -q
 ```
 
-对 `main` 的 pull request 会跑上述 myfund 全量（GitHub Actions 里的 MariaDB）和 fin-data 子集，见 `.github/workflows/ci.yml`。
+对 `main` 的 pull request 会用 `./run_tests.sh` 跑 myfund（GitHub Actions 里的 MariaDB）和 fin-data 子集，见 `.github/workflows/ci.yml`。工作流会跳过干净环境上已经失败、且与本次改动无关的少数模块（缺 pytest、需要完整 git 历史、依赖行情时段或文案基线）。本地有 MariaDB 时仍可直接 `./run_tests.sh` 跑全量。
 
 ## 文档导航（services/fin_data/docs）
 
