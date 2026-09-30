@@ -18,6 +18,10 @@ agents/stock-tracker/data/holdings.json
 services/fin_data/data/web_quote_cache.db
 
 # 运行时数据 / 日志 / 备份（不入库）
+# 智能体 data/ 与 reports/ 整树都是运行产物（日志、缓存、持仓快照、日报）。
+# 只从版本库移除，工作区文件保留。下面的细项与敏感文件规则仍然有效。
+agents/*/data/
+agents/*/reports/
 agents/*/data/*.log
 agents/*/data/*_state.json
 agents/*/data/gold_*.json
