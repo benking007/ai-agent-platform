@@ -3,11 +3,12 @@ from __future__ import annotations
 import sqlite3
 from types import SimpleNamespace
 from typing import Any, Self
+from unittest.mock import Mock
 
 import pytest
 
 from core.db_connection import _SQLiteConnectionWrapper
-from jobs import sync_runtime
+from jobs import sync_integrity, sync_runtime
 from jobs.sync_definitions import SYNC_DEFINITIONS, validate_definition
 from jobs.sync_integrity import check_dataset_day, resolve_check_date
 
@@ -18,12 +19,14 @@ def test_all_versioned_definitions_validate_and_start_disabled() -> None:
     assert all(validate_definition(item) == [] for item in SYNC_DEFINITIONS)
     by_key = {item.key: item for item in SYNC_DEFINITIONS}
     assert by_key["a_eod_bundle"].cron_expr == "5 21 * * 0-4"
-    assert by_key["hk_daily"].cron_expr == "25 21 * * 0-4"
+    assert by_key["hk_daily"].cron_expr == "20 20 * * 0-4"
     assert by_key["us_daily"].cron_expr == "10 6 * * 1-5"
     assert by_key["us_daily"].version == 2
     assert by_key["us_daily"].params["readiness"] == "ready"
     assert by_key["us_daily"].params["adapter"] == "us_daily_incremental"
     assert by_key["us_daily"].params["api"] == ["tushare.us_daily"]
+    assert by_key["us_daily"].params["mode"] == "per_trade_date_paged"
+    assert by_key["us_daily"].rate_limit["per_minute"] == 60
     assert by_key["conditional_repair"].cron_expr == "10 22 * * 0-4"
     assert by_key["quality_gate"].cron_expr == "30 23 * * *"
 
@@ -173,9 +176,7 @@ def test_calendar_resolution_never_selects_a_future_open_day() -> None:
     conn = _integrity_connection()
     try:
         cur = conn.cursor()
-        cur.execute(
-            "INSERT INTO core_trade_calendar VALUES ('SH','2099-12-31',1)"
-        )
+        cur.execute("INSERT INTO core_trade_calendar VALUES ('SH','2099-12-31',1)")
         conn.commit()
         result = resolve_check_date(conn, "A")
     finally:
@@ -466,87 +467,318 @@ def test_reload_jobs_records_registration_failure_and_continues(
     assert "ops cron 注册失败" in caplog.text
 
 
-def test_us_daily_incremental_uses_full_universe_and_advances_only_after_integrity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from sync import daily_kline_backfill
+@pytest.fixture
+def us_paged_runtime(monkeypatch: pytest.MonkeyPatch) -> tuple[dict, Mock, Mock, Mock]:
+    from data_mirror import _cron
 
-    class FakeConnection:
-        def close(self) -> None:
-            pass
-
-    definition = {
-        "definition_key": "us_daily",
-        "dataset": "us_daily",
-        "market": "US",
-        "rate_limit": {"per_minute": 60},
-    }
-    received: dict[str, Any] = {}
-    monkeypatch.setattr(sync_runtime, "get_connection", lambda: FakeConnection())
+    definition = {"definition_key": "us_daily", "dataset": "us_daily", "market": "US"}
+    monkeypatch.setattr(sync_runtime, "get_connection", Mock)
     monkeypatch.setattr(
         sync_runtime,
         "resolve_check_date",
         lambda *_args, **_kwargs: {"status": "READY", "trade_date": "2026-09-29"},
     )
-    monkeypatch.setattr(daily_kline_backfill, "load_instruments", lambda **_kwargs: [1, 2])
-
-    def run_us_symbols(instruments: list[int], **kwargs: Any) -> dict[str, Any]:
-        received["instruments"] = instruments
-        received.update(kwargs)
-        return {"failure_count": 0, "yielded": None, "api_calls": 2}
-
-    monkeypatch.setattr(daily_kline_backfill, "run_us_symbols", run_us_symbols)
-    monkeypatch.setattr(
-        sync_runtime,
-        "check_many",
-        lambda *_args, **_kwargs: {"status": "PASS", "gap_count": 0},
+    pull = Mock(
+        return_value={
+            "rows_received": 17913,
+            "mirror_written": 17913,
+            "canonical_status": "ok",
+            "status": "ok",
+            "page_rows": [8000, 8000, 1913],
+        }
     )
-    monkeypatch.setattr(
-        sync_runtime,
-        "_advance_all_watermarks",
-        lambda *_args, **_kwargs: ["us_daily::US::ALL::tushare"],
-    )
+    integrity = Mock(return_value={"status": "PASS", "gap_count": 0})
+    advance = Mock(return_value=["us_daily::US::ALL::tushare"])
+    monkeypatch.setattr(_cron, "pull_one_day_detailed", pull)
+    monkeypatch.setattr(sync_runtime, "check_many", integrity)
+    monkeypatch.setattr(sync_runtime, "_advance_all_watermarks", advance)
+    return definition, pull, integrity, advance
+
+
+def test_us_daily_incremental_uses_paged_pull_and_advances_after_integrity(
+    us_paged_runtime: tuple[dict, Mock, Mock, Mock],
+) -> None:
+    definition, pull, integrity, advance = us_paged_runtime
+    calls = Mock()
+    calls.attach_mock(pull, "pull")
+    calls.attach_mock(integrity, "integrity")
+    calls.attach_mock(advance, "advance")
 
     outcome = sync_runtime._us_daily_incremental(definition)
 
     assert outcome.status == "success"
-    assert received["instruments"] == [1, 2]
-    assert received["start_date"] == received["end_date"] == "2026-09-29"
-    assert received["dry_run"] is False
-    assert received["rate_per_min"] == 60.0
+    pull.assert_called_once_with("us_daily", "20260929", page_size=8000)
+    integrity.assert_called_once_with(
+        ["us_daily"], "US", trade_date="2026-09-29", expected_rows=17913, max_gap=50
+    )
+    advance.assert_called_once_with(definition, "2026-09-29")
+    assert [call[0] for call in calls.mock_calls] == ["pull", "integrity", "advance"]
     assert outcome.summary is not None
+    assert outcome.summary["report"] == pull.return_value
     assert outcome.summary["watermarks_advanced"] == ["us_daily::US::ALL::tushare"]
 
 
+@pytest.mark.parametrize(
+    ("report", "message"),
+    [
+        ({"rows_received": 0, "status": "ok"}, "upstream empty"),
+        ({"rows_received": 0, "status": "fail:TimeoutError"}, "upstream failure"),
+        ({"rows_received": 8000, "status": "fail:RuntimeError"}, "upstream failure"),
+    ],
+)
 def test_us_daily_incremental_failure_never_advances_global_watermark(
-    monkeypatch: pytest.MonkeyPatch,
+    us_paged_runtime: tuple[dict, Mock, Mock, Mock],
+    report: dict,
+    message: str,
 ) -> None:
-    from sync import daily_kline_backfill
+    definition, pull, integrity, advance = us_paged_runtime
+    pull.return_value = report
+    with pytest.raises(RuntimeError, match=message):
+        sync_runtime._us_daily_incremental(definition)
+    integrity.assert_not_called()
+    advance.assert_not_called()
 
-    class FakeConnection:
-        def close(self) -> None:
-            pass
 
-    definition = {"definition_key": "us_daily", "dataset": "us_daily", "market": "US"}
-    monkeypatch.setattr(sync_runtime, "get_connection", lambda: FakeConnection())
+@pytest.mark.parametrize("status,gaps", [("FAIL", 51), ("SKIP", 0)])
+def test_us_daily_incremental_integrity_gate_blocks_watermarks(
+    us_paged_runtime: tuple[dict, Mock, Mock, Mock],
+    status: str,
+    gaps: int,
+) -> None:
+    definition, _pull, integrity, advance = us_paged_runtime
+    integrity.return_value = {"status": status, "gap_count": gaps}
+    outcome = sync_runtime._us_daily_incremental(definition)
+    assert outcome.status == "partial"
+    assert outcome.gap_count == gaps
+    advance.assert_not_called()
+
+
+@pytest.mark.parametrize("dataset", ["a_daily", "a_daily_basic", "adj_factor"])
+def test_none_expected_rows_preserves_a_share_integrity(dataset: str) -> None:
+    conn = _integrity_connection()
+    try:
+        original = check_dataset_day(dataset, "A", connection=conn)
+        explicit = check_dataset_day(
+            dataset, "A", connection=conn, expected_rows=None, max_gap=50
+        )
+    finally:
+        conn.close()
+    assert explicit == original
+    assert explicit["status"] == "FAIL"
+    assert explicit["gap_count"] > 0
+
+
+def _closed_loop_connection(market: str) -> _SQLiteConnectionWrapper:
+    conn = _integrity_connection()
+    cur = conn.cursor()
+    cur.execute("INSERT INTO core_trade_calendar VALUES (%s,'2026-09-29',1)", (market,))
+    # A delisted equity counts; suspended/missing equities do not define expectations.
+    cur.execute(
+        "INSERT INTO core_instruments VALUES "
+        "(4,'VALID',%s,0,'EQUITY','D','2020-01-01','2026-01-01'),"
+        "(5,'SUSPENDED',%s,0,'EQUITY','L',NULL,NULL),"
+        "(6,'FUND',%s,0,'ETF','L',NULL,NULL),"
+        "(7,'INDEX',%s,1,'EQUITY','L',NULL,NULL)",
+        (market,) * 4,
+    )
+    cur.execute(
+        "INSERT INTO market_daily_kline VALUES "
+        "(2,4,'2026-09-29'),(3,4,'2026-09-29'),"
+        "(4,6,'2026-09-29'),(5,7,'2026-09-29'),"
+        "(6,1,'2026-09-29'),(7,5,'2026-09-28')"
+    )
+    conn.commit()
+    return conn
+
+
+@pytest.mark.parametrize("market", ["US", "HK"])
+@pytest.mark.parametrize(
+    "expected,gap,status",
+    [
+        (0, 0, "PASS"),
+        (1, 0, "PASS"),
+        (11, 10, "PASS"),
+        (51, 50, "PASS"),
+        (52, 51, "FAIL"),
+    ],
+)
+def test_closed_loop_integrity_and_runtime_watermarks(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    market: str,
+    expected: int,
+    gap: int,
+    status: str,
+) -> None:
+    from data_mirror import _cron
+
+    dataset = f"{market.lower()}_daily"
+    monkeypatch.setattr(
+        sync_integrity, "get_connection", lambda: _closed_loop_connection(market)
+    )
+    result = sync_integrity.check_many(
+        [dataset], market, trade_date="2026-09-29", expected_rows=expected, max_gap=50
+    )
+    assert result["status"] == status
+    assert result["gap_count"] == gap
+    detail = result["checks"][0]
+    assert detail["actual_count"] == 1
+    assert detail["expected_rows"] == expected
+    assert detail["max_gap"] == 50
+    assert detail["gap_sample"] == []
+    if gap:
+        assert detail["reason"] == "upstream_closed_loop_gap"
+        assert any(
+            r.levelname == "WARNING" and "upstream_closed_loop_gap" in r.message
+            for r in caplog.records
+        )
+    else:
+        assert not caplog.records
+
+    monkeypatch.setattr(sync_runtime, "get_connection", Mock)
     monkeypatch.setattr(
         sync_runtime,
         "resolve_check_date",
-        lambda *_args, **_kwargs: {"status": "READY", "trade_date": "2026-09-29"},
+        Mock(return_value={"status": "READY", "trade_date": "2026-09-29"}),
     )
-    monkeypatch.setattr(daily_kline_backfill, "load_instruments", lambda **_kwargs: [1])
     monkeypatch.setattr(
-        daily_kline_backfill,
-        "run_us_symbols",
-        lambda *_args, **_kwargs: {"failure_count": 1, "yielded": None},
+        _cron,
+        "pull_one_day_detailed",
+        Mock(
+            return_value={
+                "rows_received": expected,
+                "status": "ok",
+                "canonical_status": "ok",
+            }
+        ),
     )
+    advance = Mock(return_value=[f"{dataset}::{market}::ALL::tushare"])
+    monkeypatch.setattr(sync_runtime, "_advance_all_watermarks", advance)
+    definition = {
+        "definition_key": dataset,
+        "dataset": dataset,
+        "market": market,
+        "params": {"sources": [dataset]},
+    }
+    handler = (
+        sync_runtime._us_daily_incremental
+        if market == "US"
+        else sync_runtime._legacy_mirror_refresh
+    )
+    if expected == 0:
+        with pytest.raises(RuntimeError, match="upstream empty"):
+            handler(definition)
+        advance.assert_not_called()
+        return
+    outcome = handler(definition)
+    assert outcome.summary["integrity"] == result
+    if status == "PASS":
+        assert outcome.status == "success"
+        # Tolerated gaps live in summary, not the scheduler's blocking gap_count.
+        assert outcome.gap_count == 0
+        advance.assert_called_once_with(definition, "2026-09-29")
+    else:
+        assert outcome.status == "partial"
+        assert outcome.gap_count == gap
+        advance.assert_not_called()
+
+
+@pytest.mark.parametrize("market", ["HK", "US"])
+@pytest.mark.parametrize(
+    "canonical_report,expected,actual,status",
+    [
+        pytest.param({}, 100, 0, "FAIL", id="missing"),
+        pytest.param({"canonical_status": None}, 100, 0, "FAIL", id="none"),
+        pytest.param({"canonical_status": "failed"}, 100, 0, "FAIL", id="failed"),
+        pytest.param(
+            {"canonical_status": "not_attempted"}, 100, 0, "FAIL", id="not-attempted"
+        ),
+        pytest.param(
+            {"canonical_status": "partial"}, 51, 1, "PASS", id="partial-gap-50"
+        ),
+        pytest.param(
+            {"canonical_status": "partial"}, 52, 1, "FAIL", id="partial-gap-51"
+        ),
+        pytest.param({"canonical_status": "ok"}, 1, 1, "PASS", id="ok"),
+    ],
+)
+def test_canonical_status_defers_to_integrity_before_advancing_watermarks(
+    monkeypatch: pytest.MonkeyPatch,
+    market: str,
+    canonical_report: dict,
+    expected: int,
+    actual: int,
+    status: str,
+) -> None:
+    from data_mirror import _cron
+
+    def canonical_connection() -> _SQLiteConnectionWrapper:
+        conn = _closed_loop_connection(market)
+        if actual == 0:
+            conn.cursor().execute("DELETE FROM market_daily_kline")
+            conn.commit()
+        return conn
+
+    canonical_status = canonical_report.get("canonical_status")
+    pull_status = (
+        "ok" if canonical_status == "ok" else f"mirror_ok:canonical_{canonical_status}"
+    )
+    dataset = f"{market.lower()}_daily"
+    definition = {
+        "definition_key": dataset,
+        "dataset": dataset,
+        "market": market,
+        "params": {"sources": [dataset]},
+    }
+    monkeypatch.setattr(sync_integrity, "get_connection", canonical_connection)
+    monkeypatch.setattr(sync_runtime, "get_connection", Mock)
     monkeypatch.setattr(
         sync_runtime,
-        "_advance_all_watermarks",
-        lambda *_args, **_kwargs: pytest.fail("partial US sync advanced global watermark"),
+        "resolve_check_date",
+        Mock(return_value={"status": "READY", "trade_date": "2026-09-29"}),
+    )
+    monkeypatch.setattr(
+        _cron,
+        "pull_one_day_detailed",
+        Mock(
+            return_value={
+                "rows_received": expected,
+                "status": pull_status,
+                **canonical_report,
+            }
+        ),
+    )
+    integrity = Mock(wraps=sync_integrity.check_many)
+    advance = Mock(return_value=[f"{dataset}::{market}::ALL::tushare"])
+    calls = Mock()
+    calls.attach_mock(integrity, "integrity")
+    calls.attach_mock(advance, "advance")
+    monkeypatch.setattr(sync_runtime, "check_many", integrity)
+    monkeypatch.setattr(sync_runtime, "_advance_all_watermarks", advance)
+    handler = (
+        sync_runtime._us_daily_incremental
+        if market == "US"
+        else sync_runtime._legacy_mirror_refresh
     )
 
-    outcome = sync_runtime._us_daily_incremental(definition)
+    outcome = handler(definition)
 
-    assert outcome.status == "partial"
-    assert outcome.gap_count == 1
+    integrity.assert_called_once_with(
+        [dataset], market, trade_date="2026-09-29", expected_rows=expected, max_gap=50
+    )
+    assert outcome.summary is not None
+    result = outcome.summary["integrity"]
+    assert result["status"] == status
+    assert result["gap_count"] == expected - actual
+    assert result["checks"][0]["actual_count"] == actual
+    if status == "PASS":
+        assert outcome.status == "success"
+        assert outcome.gap_count == 0
+        advance.assert_called_once_with(definition, "2026-09-29")
+        assert outcome.summary["watermarks_advanced"] == advance.return_value
+        assert [call[0] for call in calls.mock_calls] == ["integrity", "advance"]
+    else:
+        assert outcome.status == "partial"
+        assert outcome.gap_count == expected - actual
+        assert "watermarks_advanced" not in outcome.summary
+        advance.assert_not_called()

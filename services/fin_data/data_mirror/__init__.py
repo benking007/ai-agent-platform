@@ -1,7 +1,9 @@
 """data_mirror — 日线级 Tushare 接口的本地永久镜像层。
 
 设计目标：
-  Tushare hk_daily 接口在我方 token 等级有 1 次/分钟 硬限频。
+  Tushare hk_daily 以 0.3s 间隔连续调用 6 次全部成功，旧“1 次/分钟～1 次/小时
+  硬限频”假设不成立；港股日线按 trade_date 一次拉当天全市场，正常每日 cron
+  无该限频瓶颈。（2026-09-30 实测更新）
   daily / daily_basic 虽然限频宽松，但反复打远程也是浪费。
   日线级数据"昨天的不会变"——值得本地永久落库 + 渐近式累积。
 
@@ -12,7 +14,9 @@
      c. 如果不完整 → 调上游 Tushare 拉缺失部分 → upsert mirror 表 → 重查
      d. 完整 → 直接返回 mirror（0 远程调用）
   2. 不预先全量爬，按用户访问触发"调用即累积"
-  3. 每日盘后 cron（后续 Phase B 加）拉昨日全市场补齐
+  3. 盘后日线同步按 trade_date 拉取已发布交易日的全市场：HK 每日 1 次请求；
+     US 使用 per_trade_date_paged，每页 8,000 行并通过 offset 分页，非逐证券。
+     US 实测 2026-09-28 数据共 3 页、17,913 只，约 4.5s。（2026-09-30 实测更新）
 
 支持的镜像源：
   - A 股 daily (tushare daily)  → table mirror_a_daily

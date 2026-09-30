@@ -7,11 +7,14 @@ an inferred date is diagnostic only and can never produce PASS.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
 from core.db_connection import get_connection
+
+log = logging.getLogger("fin-data.jobs.sync_integrity")
 
 
 @dataclass(frozen=True)
@@ -77,9 +80,7 @@ def resolve_check_date(
         # missing explicit date therefore means "latest open day up to today",
         # never the absolute MAX() in the calendar.
         cutoff = (
-            _ymd(requested)
-            if requested
-            else date.today().isoformat()  # noqa: DTZ011 - host trading date
+            _ymd(requested) if requested else date.today().isoformat()  # noqa: DTZ011 - host trading date
         )
         args: list[Any] = [*markets, cutoff]
         cur.execute(
@@ -172,6 +173,8 @@ def check_dataset_day(
     trade_date: str | None = None,
     sample_limit: int = 50,
     connection: Any | None = None,
+    expected_rows: int | None = None,
+    max_gap: int = 0,
 ) -> dict[str, Any]:
     """Compare the actual daily keys with the effective instrument key set."""
 
@@ -216,6 +219,45 @@ def check_dataset_day(
                 "gap_count": 0,
                 "calendar": calendar,
                 "reason": f"target_table_unavailable:{exc.__class__.__name__}",
+            }
+        if expected_rows is not None:
+            market_placeholders = ",".join(["%s"] * len(markets))
+            cur.execute(
+                f"SELECT COUNT(DISTINCT t.instrument_id) AS c FROM `{spec.table}` t "
+                "JOIN `core_instruments` i ON i.id=t.instrument_id "
+                f"WHERE t.`{spec.date_column}`=%s AND i.market IN ({market_placeholders}) "
+                "AND i.asset_type='EQUITY' AND i.is_index=0",
+                [day, *markets],
+            )
+            actual = int(_row_get(cur.fetchone(), "c") or 0)
+            gap = max(0, expected_rows - actual)
+            status = "PASS" if gap <= max_gap else "FAIL"
+            if gap > 0:
+                log.warning(
+                    "upstream_closed_loop_gap dataset=%s market=%s trade_date=%s "
+                    "expected_rows=%d actual_count=%d gap_count=%d max_gap=%d status=%s",
+                    dataset,
+                    market,
+                    day,
+                    expected_rows,
+                    actual,
+                    gap,
+                    max_gap,
+                    status,
+                )
+            return {
+                "dataset": dataset,
+                "market": market,
+                "trade_date": day,
+                "status": status,
+                "gap_count": gap,
+                "expected_rows": expected_rows,
+                "expected_count": expected_rows,
+                "max_gap": max_gap,
+                "actual_count": actual,
+                "gap_sample": [],
+                "calendar": calendar,
+                "reason": "upstream_closed_loop_gap" if gap > 0 else None,
             }
         cur.execute(
             f"SELECT COUNT(*) AS c FROM `core_instruments` i WHERE {expected_where}",
@@ -306,7 +348,9 @@ def check_dataset_day(
             "calendar": calendar,
             "expected_policy": "active EQUITY by list/delist date minus active structured exceptions for missing keys",
             "exception_policy": (
-                EXCEPTION_TABLE if exceptions_available else "table_unavailable_fail_closed"
+                EXCEPTION_TABLE
+                if exceptions_available
+                else "table_unavailable_fail_closed"
             ),
         }
     finally:
@@ -320,6 +364,8 @@ def check_many(
     *,
     trade_date: str | None = None,
     sample_limit: int = 50,
+    expected_rows: int | None = None,
+    max_gap: int = 0,
 ) -> dict[str, Any]:
     items = [
         check_dataset_day(
@@ -327,6 +373,8 @@ def check_many(
             market,
             trade_date=trade_date,
             sample_limit=sample_limit,
+            expected_rows=expected_rows,
+            max_gap=max_gap,
         )
         for dataset in datasets
     ]

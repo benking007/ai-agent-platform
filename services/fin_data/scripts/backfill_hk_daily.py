@@ -2,14 +2,17 @@
 """补 mirror_hk_daily 日线缺口（Tushare hk_daily 直连，不走 fin-data HTTP 实时链路）。
 
 背景：
-  data_mirror cron 的 hk_daily 限频约 1 次/小时；失败只在 APScheduler 内存，
-  2026-07-28 起镜像停更。本脚本按港股交易日历逐日补洞，写入 mirror_hk_daily。
+  hk_daily 以 0.3s 间隔连续调用 6 次全部成功，不存在旧假设所称的
+  “1 次/分钟～1 次/小时硬限频”；按 trade_date 一次拉当天全市场，正常每日 cron
+  无该限频瓶颈。（2026-09-30 实测更新）
+  历史背景：失败只在 APScheduler 内存，2026-07-28 起镜像停更。
+  本脚本按港股交易日历逐日补洞，写入 mirror_hk_daily。
 
 用法：
   # 干跑：列缺口，不调上游
   python3 scripts/backfill_hk_daily.py --dry-run
 
-  # 分批实跑（默认间隔 3600s，尊重 1 次/小时；最少 60s）
+  # 分批实跑（脚本仍默认间隔 3600s、最少 60s，属于本地节流，非上游硬限频；2026-09-30 实测更新）
   python3 scripts/backfill_hk_daily.py --start 20260728 --limit 2 --sleep 3600
 
 注意：

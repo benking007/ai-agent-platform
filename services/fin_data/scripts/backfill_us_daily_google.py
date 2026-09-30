@@ -1,4 +1,9 @@
-"""美股日线镜像补数（Google Finance 源）——us_daily Tushare 无权限的替代。
+"""美股日线镜像补数（Google Finance 源，历史备用脚本）。
+
+Tushare us_daily 已实测可用，按 trade_date + offset 分页，每页 8,000 行；
+2026-09-28 数据共 3 页、17,913 只，约 4.5s。全市场日线同步采用
+per_trade_date_paged，本脚本的 Google 常用池逐只取数不代表 Tushare 的能力限制。
+（2026-09-30 实测更新）
 
 策略：
   - 常用池（S&P100 核心 + 热门中概 + 常用 ETF，~130 只）逐只拉 Google Finance 页面

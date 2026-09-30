@@ -176,7 +176,8 @@ def build_query(path: str, op: dict[str, Any]) -> dict[str, str]:
 # because they consume downstream API quotas (Tushare/Eastmoney/mootdx/腾讯).
 # They are probed only at the HOURLY tier (see --tier below).
 EXTERNAL_API_ENDPOINTS = {
-    # Tushare — strict rate limits (hk_daily: 1/hr, others vary)
+    # Tushare 探针保留低频以减少上游调用；hk_daily 以 0.3s 间隔连续 6 次成功，
+    # 小时级探测是本地策略，非上游 1 次/小时硬限频。（2026-09-30 实测更新）
     "/api/v1/tushare/",
     "/api/v1/hk/quote",          # → Tushare hk_daily
     "/api/v1/hk/fina",           # → Tushare hk_fina

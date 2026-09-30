@@ -9,8 +9,9 @@ import subprocess
 import threading
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any, Self
+from zoneinfo import ZoneInfo
 
 from core.db_connection import get_connection
 from jobs.job_manager import JobContext, append_log, get_job, mark_done, mark_failed
@@ -23,6 +24,27 @@ from jobs.sync_integrity import check_many, resolve_check_date
 
 log = logging.getLogger("fin-data.jobs.sync_runtime")
 BEIJING_TZ = timezone(timedelta(hours=8))
+# 容忍新上市股票尚未映射进 core_instruments 的日增量。
+CLOSED_LOOP_MAX_GAP = 50
+MARKET_TIMEZONES: dict[str, str] = {
+    "US": "America/New_York",
+    "HK": "Asia/Hong_Kong",
+}
+MARKET_CLOSE_TIMES: dict[str, time] = {"US": time(16, 0), "HK": time(16, 0)}
+
+
+def market_cutoff_date(market: str, *, now: datetime | None = None) -> str:
+    """返回市场当地已过收盘时刻的最近日期，非交易日由交易日历继续回退。
+
+    now 可注入带时区的时间；默认使用当前 UTC 时间，市场时区自动处理夏令时。
+    """
+    key = market.upper()
+    current = now if now is not None else datetime.now(timezone.utc)
+    local_now = current.astimezone(ZoneInfo(MARKET_TIMEZONES.get(key, "Asia/Shanghai")))
+    cutoff = local_now.date()
+    if local_now.time() < MARKET_CLOSE_TIMES.get(key, time(15, 0)):
+        cutoff -= timedelta(days=1)
+    return cutoff.isoformat()
 
 
 class LeaseBusyError(RuntimeError):
@@ -484,7 +506,11 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
         raise ValueError("legacy_mirror_refresh requires params.sources")
     conn = get_connection()
     try:
-        calendar = resolve_check_date(conn, definition["market"])
+        calendar = resolve_check_date(
+            conn,
+            definition["market"],
+            requested=market_cutoff_date(definition["market"]),
+        )
     finally:
         conn.close()
     if calendar["status"] != "READY" or not calendar.get("trade_date"):
@@ -500,58 +526,68 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
             )
         if str(item.get("status") or "").startswith("fail"):
             raise RuntimeError(f"upstream failure: {item}")
-    integrity = check_many(
-        _datasets(definition), definition["market"], trade_date=trade_date
-    )
+    if definition["market"] == "HK":
+        expected = sum(int(p.get("rows_received") or 0) for p in pulls)
+        integrity = check_many(
+            _datasets(definition),
+            definition["market"],
+            trade_date=trade_date,
+            expected_rows=expected,
+            max_gap=CLOSED_LOOP_MAX_GAP,
+        )
+    else:
+        integrity = check_many(
+            _datasets(definition), definition["market"], trade_date=trade_date
+        )
     summary = {"trade_date": trade_date, "pulls": pulls, "integrity": integrity}
     gaps = int(integrity.get("gap_count") or 0)
-    if integrity["status"] != "PASS" or gaps:
+    if definition["market"] != "HK" and gaps:
+        return SyncOutcome("partial", gap_count=gaps, summary=summary)
+    if integrity["status"] != "PASS":
         return SyncOutcome("partial", gap_count=gaps, summary=summary)
     summary["watermarks_advanced"] = _advance_all_watermarks(definition, trade_date)
     return SyncOutcome("success", summary=summary)
 
 
 def _us_daily_incremental(definition: dict[str, Any]) -> SyncOutcome:
-    """Synchronize one complete US trade date without a capped all-market pull.
+    """Synchronize one US trade date with paged all-market pulls.
 
-    Tushare's ``us_daily(trade_date=...)`` response is capped at 6,000 rows.
-    Fetching each active instrument makes completion auditable for the full
-    core-instrument universe and preserves per-instrument watermarks.
+    Fetch 8,000 rows per page until a short page, then write mirror/canonical
+    and advance global watermarks only after the integrity gate passes.
     """
 
-    from sync.daily_kline_backfill import load_instruments, run_us_symbols
+    from data_mirror._cron import pull_one_day_detailed
 
     conn = get_connection()
     try:
-        calendar = resolve_check_date(conn, definition["market"])
+        calendar = resolve_check_date(
+            conn,
+            definition["market"],
+            requested=market_cutoff_date(definition["market"]),
+        )
     finally:
         conn.close()
     if calendar["status"] != "READY" or not calendar.get("trade_date"):
         raise ValueError(f"authoritative calendar unavailable: {calendar}")
     trade_date = str(calendar["trade_date"])
-    instruments = load_instruments(market="US")
-    if not instruments:
-        raise RuntimeError("US core-instrument universe is empty")
-    rate_limit = definition.get("rate_limit") or {}
-    report = run_us_symbols(
-        instruments,
-        start_date=trade_date,
-        end_date=trade_date,
-        dry_run=False,
-        rate_per_min=float(rate_limit.get("per_minute") or 60),
-        log=log.info,
+    report = pull_one_day_detailed(
+        "us_daily", trade_date.replace("-", ""), page_size=8000
     )
-    failures = int(report.get("failure_count") or 0)
-    if report.get("yielded") or failures:
-        return SyncOutcome(
-            "partial",
-            gap_count=max(1, failures),
-            summary={"trade_date": trade_date, "report": report},
-        )
-    integrity = check_many(["us_daily"], "US", trade_date=trade_date)
+    if str(report.get("status") or "").startswith("fail"):
+        raise RuntimeError(f"upstream failure: {report}")
+    if int(report.get("rows_received") or 0) <= 0:
+        raise RuntimeError(f"upstream empty source=us_daily trade_date={trade_date}")
+    expected = int((report or {}).get("rows_received") or 0)
+    integrity = check_many(
+        ["us_daily"],
+        "US",
+        trade_date=trade_date,
+        expected_rows=expected,
+        max_gap=CLOSED_LOOP_MAX_GAP,
+    )
     gaps = int(integrity.get("gap_count") or 0)
     summary = {"trade_date": trade_date, "report": report, "integrity": integrity}
-    if integrity["status"] != "PASS" or gaps:
+    if integrity["status"] != "PASS":
         return SyncOutcome("partial", gap_count=gaps, summary=summary)
     summary["watermarks_advanced"] = _advance_all_watermarks(definition, trade_date)
     return SyncOutcome("success", summary=summary)
@@ -834,9 +870,7 @@ def versioned_sync(ctx: JobContext) -> str:
     terminal_error_message = None
     if outcome.status == "partial" or outcome.gap_count > 0:
         terminal_error_class = "data_gap"
-        terminal_error_message = (
-            f"integrity gate failed gap_count={outcome.gap_count}"
-        )
+        terminal_error_message = f"integrity gate failed gap_count={outcome.gap_count}"
     elif outcome.status == "failed":
         terminal_error_class = "data_error"
         terminal_error_message = "adapter returned failed outcome"

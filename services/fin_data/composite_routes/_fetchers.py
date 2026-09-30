@@ -62,7 +62,9 @@ async def close_client() -> None:
 
 
 # In-flight 去重：dossier 内 N 个字段恰好打同一 (path, params) 时合并成 1 次实际 HTTP。
-# 解决 hk/us 个股 dossier 中 quote + quote_5d 都打 1 次/分钟限频的 hk_daily/us_daily 而双双 503 的问题。
+# 合并 hk/us dossier 的 quote + quote_5d 重复请求，减少上游调用和本地节流冲突。
+# hk_daily 以 0.3s 间隔连续 6 次成功，us_daily 支持按日 offset 分页；
+# 旧“二者均为 1 次/分钟硬限频”的假设不成立。（2026-09-30 实测更新）
 # 完成的 future 立刻从字典里 pop，不充当 cache（cache 由各子接口自身的 TTL 负责）。
 _inflight_lock = asyncio.Lock()
 _inflight: dict[tuple[str, frozenset], asyncio.Future] = {}

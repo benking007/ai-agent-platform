@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """Tushare 任务限频：可调间隔 + 指数退避。禁止暴力重试。"""
 
 from __future__ import annotations
@@ -7,7 +5,8 @@ from __future__ import annotations
 import os
 import threading
 import time
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 from jobs.tushare_global_limiter import (
     DEFAULT_GLOBAL_RATE_PER_MIN,
@@ -37,14 +36,37 @@ def _env_int(name: str, default: int) -> int:
 
 # 每分钟理论上限（文档/经验值）；实际 pacing 用 min_interval。
 RATE_LIMITS: dict[str, dict[str, float]] = {
-    "daily": {"per_min": 500, "min_interval": _env_float("FIN_DATA_RL_DAILY_INTERVAL", 0.15)},
-    "daily_basic": {"per_min": 500, "min_interval": _env_float("FIN_DATA_RL_DAILY_BASIC_INTERVAL", 0.15)},
-    "adj_factor": {"per_min": 500, "min_interval": _env_float("FIN_DATA_RL_ADJ_FACTOR_INTERVAL", 0.15)},
-    # 本机 token 实测 hk_daily 为 1 次/小时（文档有时写 1 次/分）；可用环境变量覆盖。
-    "hk_daily": {"per_min": 1, "min_interval": _env_float("FIN_DATA_RL_HK_DAILY_INTERVAL", 3600.0)},
-    "hk_adjfactor": {"per_min": 1, "min_interval": _env_float("FIN_DATA_RL_HK_ADJ_INTERVAL", 3600.0)},
-    "us_daily": {"per_min": 60, "min_interval": _env_float("FIN_DATA_RL_US_DAILY_INTERVAL", 1.2)},
-    "us_adjfactor": {"per_min": 60, "min_interval": _env_float("FIN_DATA_RL_US_ADJ_INTERVAL", 1.2)},
+    "daily": {
+        "per_min": 500,
+        "min_interval": _env_float("FIN_DATA_RL_DAILY_INTERVAL", 0.15),
+    },
+    "daily_basic": {
+        "per_min": 500,
+        "min_interval": _env_float("FIN_DATA_RL_DAILY_BASIC_INTERVAL", 0.15),
+    },
+    "adj_factor": {
+        "per_min": 500,
+        "min_interval": _env_float("FIN_DATA_RL_ADJ_FACTOR_INTERVAL", 0.15),
+    },
+    # 2026-09-30 实测 0.3s 间隔连续 6 次成功；hk_daily 按日全市场每轮 1 次请求，
+    # 3600s 间隔对 cron 无实际约束。
+    "hk_daily": {
+        "per_min": 1,
+        "min_interval": _env_float("FIN_DATA_RL_HK_DAILY_INTERVAL", 3600.0),
+    },
+    "hk_adjfactor": {
+        "per_min": 1,
+        "min_interval": _env_float("FIN_DATA_RL_HK_ADJ_INTERVAL", 3600.0),
+    },
+    # 按日分页每轮约 3 次请求。
+    "us_daily": {
+        "per_min": 60,
+        "min_interval": _env_float("FIN_DATA_RL_US_DAILY_INTERVAL", 1.2),
+    },
+    "us_adjfactor": {
+        "per_min": 60,
+        "min_interval": _env_float("FIN_DATA_RL_US_ADJ_INTERVAL", 1.2),
+    },
 }
 
 BASE_SLEEP = _env_float("FIN_DATA_JOB_BASE_SLEEP", 2.0)
@@ -60,7 +82,7 @@ def min_interval(api_name: str) -> float:
     return float(cfg.get("min_interval") or 0.0)
 
 
-def pace(api_name: str, sleeper: Optional[Callable[[float], None]] = None) -> float:
+def pace(api_name: str, sleeper: Callable[[float], None] | None = None) -> float:
     """调用前等待，保证 endpoint 间隔和跨进程 Tushare 总闸。"""
     wait = 0.0
     interval = min_interval(api_name)
@@ -102,12 +124,7 @@ def record_global_rate_limit(
 def is_rate_limit(ex: BaseException) -> bool:
     s = str(ex)
     sl = s.lower()
-    return (
-        "频率超限" in s
-        or "限频" in s
-        or "rate limit" in sl
-        or "retry shortly" in sl
-    )
+    return "频率超限" in s or "限频" in s or "rate limit" in sl or "retry shortly" in sl
 
 
 def is_permanent(ex: BaseException) -> bool:

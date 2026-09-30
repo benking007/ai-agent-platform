@@ -157,7 +157,7 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         "hk_daily",
         "hk_daily",
         "HK",
-        "25 21 * * 0-4",
+        "20 20 * * 0-4",
         "tushare:HK:eod",
         adapter="legacy_mirror_refresh",
         api=("tushare.hk_daily",),
@@ -203,9 +203,10 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         api=("tushare.us_daily",),
         mirror=("mirror_us_daily",),
         canonical=("market_daily_kline",),
+        # 按目标交易日分页拉全市场，每轮约 3 次请求。
         rate_per_min=60,
         sla_minutes=240,
-        params={"source": "tushare", "mode": "per_symbol_full_universe"},
+        params={"source": "tushare", "mode": "per_trade_date_paged"},
     ),
     _definition(
         "financial",

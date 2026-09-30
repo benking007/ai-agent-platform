@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from datetime import datetime, timedelta
 from typing import Any
@@ -31,8 +32,8 @@ log = logging.getLogger("fin-data.data_mirror.cron")
 # 每个 source 单次任务最大处理日数（一次回溯多少天）—— 默认拉昨日 + 前日两天 buffer
 _CRON_BACKFILL_DAYS = int(os.environ.get("FIN_DATA_MIRROR_CRON_BACKFILL_DAYS", "2"))
 
-# 服务端限频较严的 source：每次 cron 只回溯 1 个工作日，避免连续两次调用触发限频。
-# hk_daily 在低积分 token 下限频 1次/分钟~1次/小时，连拉两天必然第二发超限。
+# 按 source 保留每轮回溯日数。
+# 2026-09-30 实测：0.3s 间隔连续 6 次调用成功；hk_daily 按日一次拉全市场，每轮仅 1 次请求。
 _SOURCE_BACKFILL_DAYS = {
     "hk_daily": 1,
 }
@@ -53,8 +54,7 @@ _CRON_MINUTE = int(os.environ.get("FIN_DATA_MIRROR_CRON_MINUTE", "0"))
 #   *_fina_indicator 季度数据，end_date 主键，不是 trade_date
 #   sw_sector_daily  申万行业日线本来 trade_date= 也支持，但 industry/market dossier
 #                    主要走 ts_code+range 路径，加进 cron 价值有限；用户手动 refresh 即可
-#   us_daily         单次按 trade_date 拉取最多 6,000 行，不能代表完整美股 universe；
-#                    通过受控的 versioned ``us_daily_incremental`` 逐证券同步、
+#   us_daily         通过 versioned ``us_daily_incremental`` 按目标交易日分页拉全市场，
 #                    完整性校验后再推进全局 watermark，不能加入此 21:00 旧 cron。
 _DEFAULT_SOURCES = [
     "a_daily",
@@ -82,20 +82,71 @@ def _is_rate_limit(ex: Exception) -> bool:
     return ("频率超限" in s) or ("限频" in s) or ("rate limit" in s.lower())
 
 
-def pull_one_day_detailed(source: str, trade_date: str) -> dict[str, Any]:
+def pull_one_day_detailed(
+    source: str,
+    trade_date: str,
+    page_size: int | None = None,
+    max_pages: int = 10,
+) -> dict[str, Any]:
     """Pull one market day and expose received/write counts to quality gates.
 
     The legacy ``_pull_one_day`` wrapper below keeps its two-tuple contract.
     Phase 2a consumes this richer result so a zero-row upstream response can
     never be mistaken for an idempotent zero-row update.
+    With page_size, fetch until a short page, then upsert all pages once.
+    Reaching max_pages without a short page fails without writing partial data.
     """
+    if page_size is not None and (page_size <= 0 or max_pages <= 0):
+        raise ValueError("page_size and max_pages must be positive")
     api_name = TUSHARE_API[source]
     table, cols = TABLE_COLS[source]
     attempt = 0
+    rows_raw: list[dict[str, Any]] = []
+    page_rows: list[int] = []
+    dropped_rows = 0
+
+    def filter_dirty_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        nonlocal dropped_rows
+        # The string guard also rejects float NaN and None before string operations.
+        valid = [
+            row
+            for row in rows
+            if isinstance(code := row.get("ts_code"), str)
+            and code.strip()
+            and code.lower() != "nan"
+            and re.fullmatch(r"[A-Za-z0-9.\-^_]+", code)
+        ]
+        count = len(rows) - len(valid)
+        if count:
+            dropped_rows += count
+            log.warning(
+                "cron pull dropped dirty rows source=%s trade_date=%s count=%d",
+                source,
+                trade_date,
+                count,
+            )
+        return valid
+
     while True:
         try:
-            df = _tushare_call(api_name, trade_date=trade_date)
-            rows_raw = _df_to_records(df)
+            if page_size is None:
+                df = _tushare_call(api_name, trade_date=trade_date)
+                rows_raw = _df_to_records(df)
+            else:
+                while not page_rows or page_rows[-1] >= page_size:
+                    if len(page_rows) >= max_pages:
+                        raise RuntimeError(f"pagination exceeded max_pages={max_pages}")
+                    df = _tushare_call(
+                        api_name,
+                        trade_date=trade_date,
+                        offset=len(page_rows) * page_size,
+                        limit=page_size,
+                    )
+                    page = _df_to_records(df)
+                    rows_raw.extend(page)
+                    page_rows.append(len(page))
+                    attempt = 0
+            rows_raw = filter_dirty_rows(rows_raw)
             rows = [{c: r.get(c) for c in cols} for r in rows_raw]
             result = _upsert_mirror_result(table, cols, rows)
             if result.canonical_status == "ok":
@@ -117,6 +168,8 @@ def pull_one_day_detailed(source: str, trade_date: str) -> dict[str, Any]:
                 "source": source,
                 "trade_date": trade_date,
                 "rows_received": len(rows_raw),
+                "dropped_rows": dropped_rows,
+                **({"page_rows": page_rows} if page_size is not None else {}),
                 "mirror_written": result.mirror_written,
                 "canonical_written": result.canonical_written,
                 "canonical_status": result.canonical_status,
@@ -139,10 +192,13 @@ def pull_one_day_detailed(source: str, trade_date: str) -> dict[str, Any]:
             log.warning(
                 "cron pull fail source=%s trade_date=%s err=%r", source, trade_date, ex
             )
+            rows_raw = filter_dirty_rows(rows_raw)
             return {
                 "source": source,
                 "trade_date": trade_date,
-                "rows_received": 0,
+                "rows_received": len(rows_raw) if page_size is not None else 0,
+                "dropped_rows": dropped_rows,
+                **({"page_rows": page_rows} if page_size is not None else {}),
                 "mirror_written": 0,
                 "canonical_written": 0,
                 "canonical_status": "not_attempted",
