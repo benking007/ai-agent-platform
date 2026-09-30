@@ -511,6 +511,52 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
     return SyncOutcome("success", summary=summary)
 
 
+def _us_daily_incremental(definition: dict[str, Any]) -> SyncOutcome:
+    """Synchronize one complete US trade date without a capped all-market pull.
+
+    Tushare's ``us_daily(trade_date=...)`` response is capped at 6,000 rows.
+    Fetching each active instrument makes completion auditable for the full
+    core-instrument universe and preserves per-instrument watermarks.
+    """
+
+    from sync.daily_kline_backfill import load_instruments, run_us_symbols
+
+    conn = get_connection()
+    try:
+        calendar = resolve_check_date(conn, definition["market"])
+    finally:
+        conn.close()
+    if calendar["status"] != "READY" or not calendar.get("trade_date"):
+        raise ValueError(f"authoritative calendar unavailable: {calendar}")
+    trade_date = str(calendar["trade_date"])
+    instruments = load_instruments(market="US")
+    if not instruments:
+        raise RuntimeError("US core-instrument universe is empty")
+    rate_limit = definition.get("rate_limit") or {}
+    report = run_us_symbols(
+        instruments,
+        start_date=trade_date,
+        end_date=trade_date,
+        dry_run=False,
+        rate_per_min=float(rate_limit.get("per_minute") or 60),
+        log=log.info,
+    )
+    failures = int(report.get("failure_count") or 0)
+    if report.get("yielded") or failures:
+        return SyncOutcome(
+            "partial",
+            gap_count=max(1, failures),
+            summary={"trade_date": trade_date, "report": report},
+        )
+    integrity = check_many(["us_daily"], "US", trade_date=trade_date)
+    gaps = int(integrity.get("gap_count") or 0)
+    summary = {"trade_date": trade_date, "report": report, "integrity": integrity}
+    if integrity["status"] != "PASS" or gaps:
+        return SyncOutcome("partial", gap_count=gaps, summary=summary)
+    summary["watermarks_advanced"] = _advance_all_watermarks(definition, trade_date)
+    return SyncOutcome("success", summary=summary)
+
+
 def _legacy_crawl(definition: dict[str, Any]) -> SyncOutcome:
     from cron.cron_store import SOURCE_COMMANDS
 
@@ -742,6 +788,8 @@ def _execute_adapter(definition: dict[str, Any], dry_run: bool) -> SyncOutcome:
     adapter = str((definition.get("params") or {}).get("adapter") or "")
     if adapter == "legacy_mirror_refresh":
         return _legacy_mirror_refresh(definition)
+    if adapter == "us_daily_incremental":
+        return _us_daily_incremental(definition)
     if adapter == "legacy_crawl":
         return _legacy_crawl(definition)
     if adapter == "conditional_repair":

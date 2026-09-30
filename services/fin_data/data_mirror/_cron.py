@@ -53,9 +53,9 @@ _CRON_MINUTE = int(os.environ.get("FIN_DATA_MIRROR_CRON_MINUTE", "0"))
 #   *_fina_indicator 季度数据，end_date 主键，不是 trade_date
 #   sw_sector_daily  申万行业日线本来 trade_date= 也支持，但 industry/market dossier
 #                    主要走 ts_code+range 路径，加进 cron 价值有限；用户手动 refresh 即可
-#   us_daily         当前 Tushare token 无 us_daily 访问权限（付费接口），加入 cron 只会
-#                    每天 21:00 固定失败；美股日线需升级 token 权限后重新加入（曾于
-#                    2026-07-30 后因权限失效停更，见 mirror_us_daily 表）
+#   us_daily         单次按 trade_date 拉取最多 6,000 行，不能代表完整美股 universe；
+#                    通过受控的 versioned ``us_daily_incremental`` 逐证券同步、
+#                    完整性校验后再推进全局 watermark，不能加入此 21:00 旧 cron。
 _DEFAULT_SOURCES = [
     "a_daily",
     "a_daily_basic",

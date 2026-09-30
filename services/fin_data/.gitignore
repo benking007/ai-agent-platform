@@ -22,6 +22,10 @@ data/window_factors/
 
 # --- 数据 / 日志 / 缓存（运行时产物） ---
 data/fin_data.db
+data/fin_data.db-shm
+data/fin_data.db-wal
+data/stooq_us_daily_import_manifest.json
+data/stooq_hk_daily_import_manifest.json
 data/eastmoney_org_trade/
 data/emo_mover_interpret/
 data/kline_stats/

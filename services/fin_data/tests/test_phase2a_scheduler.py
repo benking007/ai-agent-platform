@@ -14,12 +14,16 @@ from jobs.sync_integrity import check_dataset_day, resolve_check_date
 
 def test_all_versioned_definitions_validate_and_start_disabled() -> None:
     assert len(SYNC_DEFINITIONS) >= 15
-    assert all(item.version == 1 for item in SYNC_DEFINITIONS)
+    assert all(item.version >= 1 for item in SYNC_DEFINITIONS)
     assert all(validate_definition(item) == [] for item in SYNC_DEFINITIONS)
     by_key = {item.key: item for item in SYNC_DEFINITIONS}
     assert by_key["a_eod_bundle"].cron_expr == "5 21 * * 0-4"
     assert by_key["hk_daily"].cron_expr == "25 21 * * 0-4"
     assert by_key["us_daily"].cron_expr == "10 6 * * 1-5"
+    assert by_key["us_daily"].version == 2
+    assert by_key["us_daily"].params["readiness"] == "ready"
+    assert by_key["us_daily"].params["adapter"] == "us_daily_incremental"
+    assert by_key["us_daily"].params["api"] == ["tushare.us_daily"]
     assert by_key["conditional_repair"].cron_expr == "10 22 * * 0-4"
     assert by_key["quality_gate"].cron_expr == "30 23 * * *"
 
@@ -460,3 +464,89 @@ def test_reload_jobs_records_registration_failure_and_continues(
         "registered": 3,
     }
     assert "ops cron 注册失败" in caplog.text
+
+
+def test_us_daily_incremental_uses_full_universe_and_advances_only_after_integrity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sync import daily_kline_backfill
+
+    class FakeConnection:
+        def close(self) -> None:
+            pass
+
+    definition = {
+        "definition_key": "us_daily",
+        "dataset": "us_daily",
+        "market": "US",
+        "rate_limit": {"per_minute": 60},
+    }
+    received: dict[str, Any] = {}
+    monkeypatch.setattr(sync_runtime, "get_connection", lambda: FakeConnection())
+    monkeypatch.setattr(
+        sync_runtime,
+        "resolve_check_date",
+        lambda *_args, **_kwargs: {"status": "READY", "trade_date": "2026-09-29"},
+    )
+    monkeypatch.setattr(daily_kline_backfill, "load_instruments", lambda **_kwargs: [1, 2])
+
+    def run_us_symbols(instruments: list[int], **kwargs: Any) -> dict[str, Any]:
+        received["instruments"] = instruments
+        received.update(kwargs)
+        return {"failure_count": 0, "yielded": None, "api_calls": 2}
+
+    monkeypatch.setattr(daily_kline_backfill, "run_us_symbols", run_us_symbols)
+    monkeypatch.setattr(
+        sync_runtime,
+        "check_many",
+        lambda *_args, **_kwargs: {"status": "PASS", "gap_count": 0},
+    )
+    monkeypatch.setattr(
+        sync_runtime,
+        "_advance_all_watermarks",
+        lambda *_args, **_kwargs: ["us_daily::US::ALL::tushare"],
+    )
+
+    outcome = sync_runtime._us_daily_incremental(definition)
+
+    assert outcome.status == "success"
+    assert received["instruments"] == [1, 2]
+    assert received["start_date"] == received["end_date"] == "2026-09-29"
+    assert received["dry_run"] is False
+    assert received["rate_per_min"] == 60.0
+    assert outcome.summary is not None
+    assert outcome.summary["watermarks_advanced"] == ["us_daily::US::ALL::tushare"]
+
+
+def test_us_daily_incremental_failure_never_advances_global_watermark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sync import daily_kline_backfill
+
+    class FakeConnection:
+        def close(self) -> None:
+            pass
+
+    definition = {"definition_key": "us_daily", "dataset": "us_daily", "market": "US"}
+    monkeypatch.setattr(sync_runtime, "get_connection", lambda: FakeConnection())
+    monkeypatch.setattr(
+        sync_runtime,
+        "resolve_check_date",
+        lambda *_args, **_kwargs: {"status": "READY", "trade_date": "2026-09-29"},
+    )
+    monkeypatch.setattr(daily_kline_backfill, "load_instruments", lambda **_kwargs: [1])
+    monkeypatch.setattr(
+        daily_kline_backfill,
+        "run_us_symbols",
+        lambda *_args, **_kwargs: {"failure_count": 1, "yielded": None},
+    )
+    monkeypatch.setattr(
+        sync_runtime,
+        "_advance_all_watermarks",
+        lambda *_args, **_kwargs: pytest.fail("partial US sync advanced global watermark"),
+    )
+
+    outcome = sync_runtime._us_daily_incremental(definition)
+
+    assert outcome.status == "partial"
+    assert outcome.gap_count == 1
