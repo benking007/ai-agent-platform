@@ -1,0 +1,105 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  fin-data:
+    name: fin-data pytest subset
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/fin_data
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install subset dependencies
+        run: |
+          python -m pip install -U pip
+          python -m pip install \
+            'pytest>=7' \
+            'fastapi>=0.100' \
+            'pydantic>=2' \
+            'httpx>=0.24' \
+            'uvicorn>=0.22' \
+            'requests>=2'
+      - name: Pytest
+        run: |
+          # test_main_reexports_security_symbols imports app.main, which loads
+          # mootdx and the rest of the data stack. The auth cases in that file
+          # do not. Run those, plus small pure helpers, without the full install.
+          python -m pytest -q \
+            tests/test_main_app_split.py \
+            tests/test_symbol_utils.py \
+            tests/test_db_sql_adaptation.py \
+            -k "not test_main_reexports_security_symbols"
+
+  dashboard-proxy:
+    name: dashboard fin-data proxy auth
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: |
+          python -m pip install -U pip
+          python -m pip install \
+            'pytest>=7' \
+            'fastapi>=0.100' \
+            'httpx>=0.24' \
+            'uvicorn>=0.22' \
+            'pymysql>=1.1'
+      - name: Proxy header tests
+        run: python -m pytest -q tests/test_findata_admin_proxy.py
+
+  myfund:
+    name: myfund run_tests.sh
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: myfund_test_local
+          MARIADB_USER: myfund_test
+          MARIADB_PASSWORD: myfund_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=30
+    defaults:
+      run:
+        working-directory: services/myfund
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -U pip
+          .venv/bin/pip install -r requirements.txt
+      - name: Run tests
+        env:
+          MYFUND_DB_HOST: 127.0.0.1
+          MYFUND_DB_PORT: "3306"
+          MYFUND_DB_USER: myfund_test
+          MYFUND_DB_PASSWORD: myfund_test
+          MYFUND_DB_NAME: myfund_test_local
+          MYFUND_ALLOW_DEV_SECRET: "1"
+        run: ./run_tests.sh
