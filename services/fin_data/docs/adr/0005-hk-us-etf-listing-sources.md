@@ -1,8 +1,8 @@
 # ADR 0005：港股 ETF 与美股 ETF 列表来源
 
-- 状态：已接受（实现，2026-10-01）。调度仍是 `registered + enabled=0`，不在 `BUILTIN_CRON_TASKS`
+- 状态：已接受（实现，2026-10-01）。生产在当天验收后已把 `event_hk_etf_index`、`event_us_etf` 设为 `active + enabled=1`；`event_us_basic` 同样已启用。三条都不在 `BUILTIN_CRON_TASKS`。新库 seed 仍插入 `registered + enabled=0`，且不覆盖已有开关。现行 cron 与核对 SQL 见 [`../runbooks/product-master.md`](../runbooks/product-master.md)
 - 范围：港交所 List of Securities 写入 `hk_etf_basic`，Nasdaq Trader 两份目录写入 `us_etf_basic`，再分别回写 `core_instruments`
-- 不做：连生产库、启用 `event_*`、按名称或代号段猜测类型、把 `ARC` / `AMEX` 加进 `us_daily_adj` 查询键、把两市对账合成一次
+- 不做：按名称或代号段猜测类型、把 `ARC` / `AMEX` 加进 `us_daily_adj` 查询键、把两市对账合成一次、由本仓库的 seed 自动打开调度
 
 ## 已接受的决定
 
@@ -26,9 +26,9 @@
 | A 股股票 | `crawl/crawl_a_stock_basic.py`，`BUILTIN_CRON_TASKS['a_stock_basic']` | 工作日 16:10，`enabled=1`，不带 `--backfill` | `a_stock_basic` → 沪深京股票。core-only 不降级 |
 | A 股 ETF | `crawl/crawl_etf.py`，`cron_tasks.etf_daily`；定义 `event_etf` 仍是 `enabled=0` | 工作日 16:35 | `etf_basic` / `etf_daily`，再 `plan_a_etf_master` upsert 沪深京 ETF。缺席 ETF 不降级 |
 | 港股股票 | `crawl/crawl_hk_basic.py`，`cron_tasks.hk_basic` | 每天 16:20，`enabled=1`，不带 `--backfill` | `hk_basic` → `market=HK` 股票。指数、`instrument_type=etf`、`asset_type=ETF/LOF` 不更新 |
-| 港股 ETF | `crawl/crawl_hk_etf_index.py --hkex-list`，`event_hk_etf_index` | seed 为工作日 16:45，`registered + enabled=0`，不在 `BUILTIN_CRON_TASKS` | `hk_etf_basic`。表头不对、整表过短或合格 ETF 为 0 时不写主表。指数仍是手工 `--backfill` |
-| 美股主数据 | `crawl/crawl_us_basic.py --backfill`，`event_us_basic` | seed 为周二至周六 06:00，`enabled=0`，不在内置 cron | `us_basic` → `market=US`。不改目录已经写成的 `etf`，也不因此降级 |
-| 美股 ETF | `crawl/crawl_us_etf.py --backfill`，`event_us_etf` | seed 为周二至周六 06:20，`enabled=0`，不在内置 cron | `us_etf_basic`。与 `us_basic.ingest_complete` 分开 |
+| 港股 ETF | `crawl/crawl_hk_etf_index.py --hkex-list`，`event_hk_etf_index` | 生产已启用。工作日 16:45。表达式与开关见 [`../runbooks/product-master.md`](../runbooks/product-master.md) | `hk_etf_basic`。表头不对、整表过短或合格 ETF 为 0 时不写主表。指数仍是手工 `--backfill` |
+| 美股主数据 | `crawl/crawl_us_basic.py --backfill`，`event_us_basic` | 生产已启用。周二至周六 06:00。不在内置 cron | `us_basic` → `market=US`。不改目录已经写成的 `etf`，也不因此降级 |
+| 美股 ETF | `crawl/crawl_us_etf.py --backfill`，`event_us_etf` | 生产已启用。周二至周六 06:20。不在内置 cron | `us_etf_basic`。与 `us_basic.ingest_complete` 分开 |
 
 港股 ETF 的类型门闩在 `core.hk_product_master.explicit_product_kind`。只认 `classify` / `fund_type` / `etf_type` / `product_type` / `sec_type` / `market` 的整值 `ETF` / `ETN` / `ETP` / `HKETF`。`主板`、名称里的「ETF」「恒生」都忽略。合格代码是 5 位数字，符号 `02800.HK`。`exchange=HKEX` 来自这条港交所列表本身（`exchange_source=hk_basic_endpoint`），不是第二个 venue。对账要同时满足：拉全、见过显式类型、合格行 ≥ 30，并且只降级缺席的港股 ETF，不动股票。指数另外要求 `index_basic` 探测完整且 ≥ 8 行；`index_global` 文档种子只有 HSI / HKTECH / HKAH，过不了这道线，保持 `index + unclassified`。
 
@@ -86,7 +86,7 @@ PR #42 之后，venue 仍只把 `us_daily_adj` 的入参限制在 `NAS` / `NYS` 
 
 这份文件有代码、英文短名、ISIN、交易货币，以及整格类别。没有中文名，没有上市日，没有 L/D/P；它是当前挂牌快照，不是含退市史的主数据。货币抽样：HKD 15788、USD 912、RMB 449，其余为 EUR/JPY/AUD/SGD/GBP。
 
-现有令牌匹配器不会收下 `Exchange Traded Funds` 这六个词，因为它不是整值 `ETF`。下一轮如果采用此文件，要做一张封闭的类别对照，而不是在名称里搜 ETF，也不是用《股份代号分配计划》的号码段。号码段把 ETF、杠杆及反向产品、临时柜台拆在不同区间，本身不是当日列表。
+抽样当时，Tushare 令牌匹配器不会收下 `Exchange Traded Funds` 这六个词，因为它不是整值 `ETF`。后来的实现用封闭类别对照收下这一列，不在名称里搜 ETF，也不用《股份代号分配计划》的号码段。号码段把 ETF、杠杆及反向产品、临时柜台拆在不同区间，本身不是当日列表。
 
 ### Nasdaq Trader 符号目录
 
@@ -117,6 +117,8 @@ PR #42 之后，venue 仍只把 `us_daily_adj` 的入参限制在 `NAS` / `NYS` 
 | 缺席政策 | 只对 `instrument_type=etf` 且 `market=HK` 的行做缺席降级，沿用 ≥ 30 和「没拉全不对账」。`plan_hk_equity_master` 的更新条件已经排除 ETF，16:20 的股票任务不会把改完类型的行写回去 | 只对已经由这份目录写成 `etf` 的美股行做缺席处理。不降级 `us_basic` 里的股票，不把目录没有的代码改成 OTC 或 quarantine |
 | 已在主表、类型是股票 | 同一 `02800.HK` 一旦有令牌，现有 ETF 计划会把该符号改成 `etf`。本轮没有查生产库，不知道盈富现在是缺席还是已经被 `hk_basic` 写成股票 | `overlay_us_venues` 不改 `classify`。目录 `ETF=Y` 与 `us_basic` 的 EQ/EQT 冲突时，类型应听目录，venue 若 `us_basic` 已有则不覆盖 |
 
+上表是落地前的差距。落地后的行为在下一节：港股类别对上就把股票改成 `etf`；美股 `ETF=Y` 覆盖 `us_basic` 的 EQ。本仓库不连生产库，盈富现在在主表里是什么类型，用 runbook 的抽查 SQL 看。
+
 港交所 Equity 2820 行和 `hk_basic` 的大约 2793 行是同一类股票名单，数值接近但不是同一份快照。ETF 任务不要把 Equity 类写进 `core_instruments`，否则会和 16:20 的股票任务抢同一批代码。窝轮、牛熊证、债券、REIT 也不进这张 ETF 镜像。REIT 的粗类在 ADR 0001 里是 `other`。
 
 ## 实现
@@ -126,15 +128,16 @@ PR #42 之后，venue 仍只把 `us_daily_adj` 的入参限制在 `NAS` / `NYS` 
 港股：
 
 1. `crawl/crawl_hk_etf_index.py --hkex-list` 下载 xlsx。表头缺列、整表数据行少于 1000，或合格 ETF 为 0：镜像和主表都不改。
-2. 封闭对照是 `Category=Exchange Traded Products` 且 `Sub-Category` 属于 {`Exchange Traded Funds`, `Leveraged and Inverse`}。`classify` 存子类原值。`source_api=hkex_list_of_securities`。不搜名称，不用代号段。
-3. 复用 `hk_etf_basic` 和 `plan_hk_master`。只对账 `market=HK` 且 `instrument_type=etf` 的行，门槛仍是 30。指数不在这条命令里对账。
-4. 本地 `hk_basic` 能对上 5 位代码时，补中文名和上市日。不用 `hk_basic.market` 决定类型。对不上就用英文短名，状态 L。`RMB` 收成 `currency_for_market` 已有的 `CNY`。
-5. `event_hk_etf_index` 保持 seed `enabled=0`，命令改为 `--hkex-list`。不放进 `BUILTIN_CRON_TASKS`。
-6. 不改 `crawl/crawl_etf.py`，不把港股行写入 `etf_basic`。
+2. 表头按单元格第一行匹配。`Spread Table` 若在换行后还有说明，第一行仍算这一列。缺 `HKEX_LIST_HEADERS` 任一列是 `header_mismatch`。只读模式报出的 `max_row` 小于 1000、且文件大于 200000 字节时，改用普通模式重读，用来兜住损坏的 dimension；重读后行数仍不够才是 `short_file`。
+3. 封闭对照是 `Category=Exchange Traded Products` 且 `Sub-Category` 属于 {`Exchange Traded Funds`, `Leveraged and Inverse`}。`classify` 存子类原值。`source_api=hkex_list_of_securities`。不搜名称，不用代号段。
+4. 复用 `hk_etf_basic` 和 `plan_hk_master`。只对账 `market=HK` 且 `instrument_type=etf` 的行，门槛仍是 30。指数不在这条命令里对账。
+5. 本地 `hk_basic` 能对上 5 位代码时，补中文名和上市日。不用 `hk_basic.market` 决定类型。对不上就用英文短名，状态 L。`RMB` 收成 `currency_for_market` 已有的 `CNY`。
+6. `event_hk_etf_index` 的命令是 `--hkex-list`，不放进 `BUILTIN_CRON_TASKS`。seed 对新行仍写 `enabled=0`。生产当前行已是 `active + enabled=1`，重启不改这个开关。
+7. 不改 `crawl/crawl_etf.py`，不把港股行写入 `etf_basic`。
 
 美股：
 
-- 新表 `us_etf_basic`（`migrations/20261001_us_etf_basic.sql`）。`event_us_etf` 的命令是 `crawl/crawl_us_etf.py --backfill`，北京时间周二至周六 06:20，seed `enabled=0`。
+- 新表 `us_etf_basic`（`migrations/20261001_us_etf_basic.sql`）。`event_us_etf` 的命令是 `crawl/crawl_us_etf.py --backfill`，北京时间周二至周六 06:20。seed 对新行写 `enabled=0`；生产当前行已是 `active + enabled=1`。
 - `ETF=Y` 且 `Test Issue=N` 才进入权威集。纯数字代码跳过。测试代码不入库。
 - Q/G/S → NASDAQ。A/N/P/Z/V → AMEX / NYSE / NYSEARCA / BATS / IEX。`F`/`M` 的 `exchange` 留空。主表里已有规范 venue（含 OTC）时不覆盖。OTC 不升 `active`。
 - 不把 `ARC` 加进 `us_daily_adj` 的查询键。
@@ -142,7 +145,7 @@ PR #42 之后，venue 仍只把 `us_daily_adj` 的入参限制在 `NAS` / `NYS` 
 
 ## 仍然不做
 
-- 打开 `event_hk_etf_index`、`event_us_etf` 或 `event_us_basic`。
+- 用 seed 或重启去改这三条的 `enabled`。生产开关以 [`../runbooks/product-master.md`](../runbooks/product-master.md) 的核对 SQL 为准；2026-10-01 验收后它们已经是 `active + enabled=1`。
 - 用 `us_adjfactor` 或 Yahoo `quoteType` 当全市场列表。
 - 用 Futu 筛全市场。
 - 把 REIT、窝轮、牛熊证写进 `instrument_type=etf`。

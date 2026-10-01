@@ -1,6 +1,6 @@
 # A 股产品主数据：股票日更与 ETF 身份对齐
 
-本 runbook 给运维在生产库执行。云端 agent 不连生产库。本变更不删除 `core_instruments` 的行。
+任务总表见 [`product-master.md`](./product-master.md)。本 runbook 给运维在生产库执行。云端 agent 不连生产库。本变更不删除 `core_instruments` 的行。
 
 前置：`migrations/20261001_instrument_type_governance.sql` 已在目标库执行。
 

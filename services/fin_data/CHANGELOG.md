@@ -128,3 +128,8 @@
 - build 脚本增 _insurance_assets：资金运用余额/债券配置/股票+基金配置自动更新打 key（insurance_balance/insurance_bond/insurance_equity）。
 - cron：insurance_assets_yearly（id 57，每年 3 月 1 日 10:30）。
 - 2025.json：债券 19.4→18.7 万亿、股票基金 5.9→5.7 万亿（对齐官方精确口径）；存款配置 8.2% 无官方源留人工。
+
+## 2026-10 · 产品主数据文档
+
+- 任务、cron、生产开关以 `docs/runbooks/product-master.md` 为准。ADR 0001–0005 与各 runbook 对齐到当时已经合并的代码：港交所列表、Nasdaq `ETF=Y`、`ARC`→NYSEARCA、HKEX 表头首行与 dimension 重读。
+- 2026-10-01 验收后生产上 `event_us_basic`、`event_us_etf`、`event_hk_etf_index` 为 `active + enabled=1`。seed 对新行仍是 `registered + enabled=0`，不覆盖已打开的行。

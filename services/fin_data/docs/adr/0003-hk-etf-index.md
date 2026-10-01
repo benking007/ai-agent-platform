@@ -36,13 +36,13 @@ ADR 0001 把港股 ETF / 指数留到单独一轮。生产上港股大约 2700 �
    - 港股股票（`00700.HK` 这类）不在权威集里就不动。已经被误标成股票的同一只 ETF，显式令牌对上之后改成 `etf`
    - 纯数字指数代码不覆盖已有股票行
 10. 空的 `hk_basic` 不写镜像、也不改主表。不完整列表可以更新已经拉到的代码，但不对账缺失 ETF。
-11. `event_hk_etf_index` 使用 `legacy_crawl`，命令在 `SOURCE_COMMANDS['hk_etf_index']`。seed 写入 `registered + enabled=0`，不放进 `BUILTIN_CRON_TASKS`。
+11. `event_hk_etf_index` 使用 `legacy_crawl`，命令在 `SOURCE_COMMANDS['hk_etf_index']`，现为 `crawl/crawl_hk_etf_index.py --hkex-list`。seed 对新行写入 `registered + enabled=0`，不放进 `BUILTIN_CRON_TASKS`，也不覆盖已启用的当前行。生产开关见 [`../runbooks/product-master.md`](../runbooks/product-master.md)。
 12. 跑完不要把 `instrument_type` 清空再执行 `classify_instrument_types.py`。通用分类器仍会把没有类型的港股标成股票。
 13. 港交所 List of Securities 另走封闭类别对照（ADR 0005）：`Exchange Traded Products` 下的 `Exchange Traded Funds` 与 `Leveraged and Inverse` 都是 `etf`。那条路径不从名称或代号段推断。本文件的 `hk_basic` 令牌规则只留给手工 `--backfill`。
 
 ## 后果
 
-- 在 Tushare 给出显式类型之前，生产上回补可能是：ETF 0 行，指数只有 3 只文档种子，而且都是 `unclassified`。这是上游缺口，不是把股票改名成 ETF。
+- 调度路径已改走港交所列表（ADR 0005），不再等 Tushare 的类型列。手工 `--backfill` 在没有显式令牌时仍可能是 ETF 0 行；指数只有 3 只文档种子，而且都是 `unclassified`。那是上游缺口，不是把股票改名成 ETF。
 - 一旦扩展字段里出现成批 ETF 令牌，同一符号上原来的 `equity` 会被改成 `etf`。股票行本身没有令牌时保持不动。
 - 日线宇宙仍用 `is_index=0`。本任务写入的指数带 `is_index=1`。ETF 保持 `is_index=0`，所以会进入港股日线宇宙；`quarantine` 继续被排除。
 

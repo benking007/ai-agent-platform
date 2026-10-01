@@ -1,4 +1,6 @@
-# 美股产品主数据：生产启用
+# 美股产品主数据
+
+现行开关和时刻见 [`product-master.md`](./product-master.md)。2026-10-01 起生产上 `event_us_basic` 是 `active + enabled=1`，cron `0 6 * * 1-5`（北京时间周二至周六 06:00）。本页是手工补跑。
 
 美股 ETF 类型不在这条任务里决定。Nasdaq 目录是 `event_us_etf`，见 `us-etf-listing.md`。`us_basic` 碰到已经是 `etf` 的行时保持粗类，不用 EQ 改回去，也不因目录里的代码没出现在 `us_basic` 而降级。
 
@@ -52,7 +54,7 @@ SHOW CREATE TABLE us_basic;
 - `activation_state=registered`
 - `enabled=0`
 
-已经启用的当前行不会被 seed 改回 0，也不会改 `activation_state`。它只会更新 `params`（含 venue 说明）。不要为了这条说明去重跑第 5 步的 UPDATE。
+已经启用的当前行不会被 seed 改回 0，也不会改 `activation_state`。它只会更新 `params`（含 venue 说明）。不要为了文档去执行第 5 步的关停 UPDATE。
 
 不要往 `cron_tasks` 插 `us_basic`。`BUILTIN_CRON_TASKS` 每次初始化都会按代码覆盖 `enabled`，而这条任务故意不在那张内置表里。
 
@@ -64,9 +66,9 @@ FROM ops_sync_definitions
 WHERE definition_key='event_us_basic';
 ```
 
-应看到 `0 6 * * 1-5`（北京时间周二至周六 06:00，早于 06:10 的 `us_daily`）、`registered`、`enabled=0`、`is_current=1`。
+生产当前行应看到 `0 6 * * 1-5`（北京时间周二至周六 06:00，早于 06:10 的 `us_daily`）、`active`、`enabled=1`、`is_current=1`。空库第一次 seed 才是 `registered`、`enabled=0`。
 
-## 4. 手工跑一轮，先不要启用调度
+## 4. 手工补跑
 
 在 fin-data 服务账号、生产环境变量已经注入的主机上：
 
@@ -77,7 +79,7 @@ python3 crawl/crawl_us_basic.py --backfill
 
 成功时进程退出码 0，最后一行 JSON 里 `ok=true`、`status=complete`、`published=true`、`reconcile_applied=true`、`deleted=0`。
 
-下面几种情况必须停下来，不要执行第 5 步：
+下面几种情况先停下来，不要在空库上执行第 5 步的打开语句。生产上已经打开的行不用为此关掉：
 
 | 结果 | 含义 |
 |---|---|
@@ -130,9 +132,9 @@ SELECT COUNT(*) AS us_rows FROM core_instruments WHERE market='US';
 
 这个数可以因为新代码插入而增加，不可以比第 1 步少。
 
-## 5. 启用调度
+## 5. 开关
 
-确认第 4 步退出码为 0 之后：
+生产上这条已经是 `active + enabled=1`。空库要等第 4 步退出码为 0，且 `venue.status` 不是 `failed`，再执行：
 
 ```sql
 UPDATE ops_sync_definitions
@@ -140,9 +142,9 @@ SET activation_state='active', enabled=1
 WHERE definition_key='event_us_basic' AND is_current=1;
 ```
 
-然后重载 fin-data 的单个 scheduler（现有进程的 APScheduler，不要再起一套）。不要另插 `cron_tasks.us_basic`：`BUILTIN_CRON_TASKS` 不含这条，初始化也不会把它打开。下一窗口是北京时间周二至周六 06:00。
+然后重启 fin-data（现有进程的 APScheduler，不要再起一套）。不要另插 `cron_tasks.us_basic`：`BUILTIN_CRON_TASKS` 不含这条，初始化也不会把它打开。下一窗口是北京时间周二至周六 06:00。
 
-启用前确认第 4 步的 `venue.status` 不是 `failed`。若是 `empty`，先看是不是休市日；休市日本身不会把缺行写成 NASDAQ，可以换一个交易日再手工跑一轮，再执行上面的 UPDATE。
+若手工一轮的 `venue.status` 是 `empty`，先看是不是休市日；休市日本身不会把缺行写成 NASDAQ，可以换一个交易日再手工跑一轮。已经打开的生产任务不用为休市日改回 `enabled=0`。
 
 回滚只关定义，不删数据：
 

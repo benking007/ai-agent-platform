@@ -59,7 +59,9 @@ completion probe 为空或 `gap_count>0` 均不推进。
 
 ## 4. 激活与回滚顺序
 
-当前所有定义均为 `registered + enabled=0`。安全切换必须：
+2026-09-03 验收时，本节列出的 Phase 2a 定义都是 `registered + enabled=0`。这句话不覆盖后来的产品主数据：`event_us_basic`、`event_us_etf`、`event_hk_etf_index` 已在 2026-10-01 生产启用，以 [`runbooks/product-master.md`](./runbooks/product-master.md) 为准。下面的切换顺序仍适用于还没接管的日线定义。
+
+安全切换必须：
 
 1. 在禁用态完成 dry-run、当日幂等实跑、双写 hash/键集和 watermark 验证。
 2. 选择无在途 run 的变更窗，先停对应旧 writer；不得先开新任务。
@@ -76,6 +78,8 @@ PASS、429/timeout/DB error 演练可恢复、无 lease 重叠、23:30 能抓到
 fund NAV/SW/HK/US 的 calendar/instrument/canonical 前置项已关闭。
 
 ## 5. 2026-09-03 验收与接管结论
+
+下面是当天的记录。产品主数据三条定义的后来启用不改写这一节。
 
 - 生产 additive DDL 已落地；17 个 v1 定义全部为 `registered + enabled=0`，
   旧 `cron_tasks` 与 21:00 内存任务均未变更。

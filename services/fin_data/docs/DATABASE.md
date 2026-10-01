@@ -1,6 +1,6 @@
 # 数据库说明书（fin_data.db）
 
-> **本文件为旧版平铺表说明书（2026-08-19 前），部分表已退役/更名；现行唯一权威数据字典为 [`DATA_DICTIONARY.md`](./DATA_DICTIONARY.md)（103 张全口径，2026-08-23，含 XTick 表）。本文仅作历史参考。**
+> **本文件为旧版平铺表说明书（2026-08-19 前），部分表已退役/更名；现行唯一权威数据字典为 [`DATA_DICTIONARY.md`](./DATA_DICTIONARY.md)（103 张全口径，2026-08-23，含 XTick 表）。产品主数据的表和任务见 [`runbooks/product-master.md`](./runbooks/product-master.md) 与字典 §E.2–E.5。本文仅作历史参考。**
 
 ## 〇、XTick 补充表（2026-08-23，MySQL 前缀域）
 

@@ -4,6 +4,8 @@
 `aspd_routes/*.py` / `composite_routes/*.py` 路由函数体整理。返回示例来自源码
 `return` 语句，**不是**全量 curl。日期：2026-08-27。
 
+产品主档不在下面的 Tushare `/basic` 里。读 `GET /api/v1/instruments`；任务和开关见 `services/fin_data/docs/runbooks/product-master.md`。
+
 约定：
 
 | 参数族 | 格式 | 示例 |
