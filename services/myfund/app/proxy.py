@@ -28,6 +28,7 @@ from . import config
 from .auth import get_current_user
 from .fin_data_token import fin_data_headers
 from .http_pool import LoopBoundPool
+from .dossier_identity import apply_master_display, apply_search_display, pick_master_row
 from .security_master import search_security_master
 
 _INTRADAY_PERIODS = {"1", "5", "15", "30", "60"}
@@ -649,6 +650,84 @@ async def _search_etf_by_name(raw: str, limit: int) -> list[dict]:
     return matched
 
 
+def _local_master_query(item: Mapping[str, Any]) -> dict[str, Any] | None:
+    """本地目录行 → 主表精确查询。贵金属等没有主表市场的行不查。"""
+    market = str(item.get("market") or "").upper()
+    family = str(item.get("type") or "").lower()
+    raw = str(item.get("symbol") or item.get("ts_code") or item.get("code") or "")
+    code = raw.split(".", 1)[0].strip().upper()
+    if not code:
+        return None
+    if market in {"A", "CN"} or family in {"stock", "fund", "etf"}:
+        api_market = "A"
+    elif market == "HK" or family == "hk" or raw.upper().endswith(".HK"):
+        api_market = "HK"
+        if code.isdigit():
+            code = code.zfill(5)
+    elif market == "US" or family == "us":
+        api_market = "US"
+        if code.endswith(".US"):
+            code = code[:-3]
+    else:
+        return None
+    return {
+        "market": api_market,
+        "code": code,
+        "limit": 5,
+        "include_quarantine": True,
+    }
+
+
+async def _master_row(params: Mapping[str, Any] | None, *needles: str) -> dict | None:
+    if not params:
+        return None
+    try:
+        payload = await _proxy_get("/api/v1/instruments", dict(params))
+    except (HTTPException, httpx.HTTPError, ValueError):
+        return None
+    if not isinstance(payload, dict) or payload.get("source") != "core_instruments":
+        return None
+    raw = payload.get("items")
+    rows = [row for row in raw if isinstance(row, dict)] if isinstance(raw, list) else []
+    return pick_master_row(rows, *needles)
+
+
+async def _overlay_local_items(items: list[dict]) -> list[dict]:
+    overlaid: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            overlaid.append(item)
+            continue
+        query = _local_master_query(item)
+        code = str(query.get("code") if query else "") 
+        row = await _master_row(query, code, str(item.get("ts_code") or ""))
+        overlaid.append(apply_search_display(item, row))
+    return overlaid
+
+
+async def _overlay_dossier_payload(payload: dict, code: str, market: str | None = None) -> dict:
+    bare = re.sub(r"\.(SH|SZ|BJ|HK|US|OF)$", "", code.strip(), flags=re.IGNORECASE).upper()
+    params: dict[str, Any] = {"code": bare, "limit": 5, "include_quarantine": True}
+    if market:
+        params["market"] = market
+    row = await _master_row(params, bare, code)
+    if row is None and market is None and bare.isdigit() and len(bare) == 5:
+        row = await _master_row(
+            {"market": "HK", "code": bare.zfill(5), "limit": 5, "include_quarantine": True},
+            bare.zfill(5),
+        )
+    overlaid = apply_master_display(payload, row)
+    basic = overlaid.get("basic")
+    if isinstance(basic, dict) and isinstance(basic.get("items"), list) and row is not None:
+        basic = dict(basic)
+        basic["items"] = [
+            apply_master_display(item, row) if isinstance(item, dict) else item
+            for item in basic["items"]
+        ]
+        overlaid["basic"] = basic
+    return overlaid
+
+
 @router.get("/api/search")
 async def search_symbols(
     q: str = Query(..., min_length=1, max_length=64),
@@ -660,7 +739,8 @@ async def search_symbols(
         raise HTTPException(status_code=400, detail="q 不能为空")
     local = await asyncio.to_thread(search_security_master, raw, limit)
     if local is not None:
-        return {"q": raw, "source": "local", "items": local, "count": len(local)}
+        items = await _overlay_local_items(local)
+        return {"q": raw, "source": "local", "items": items, "count": len(items)}
     try:
         return await _search_symbols_upstream(raw, limit)
     except (HTTPException, httpx.HTTPError, ValueError):
@@ -826,7 +906,7 @@ async def dossier_stock(code: str = Path(..., min_length=1, max_length=32)):
     # 1) 主路径：composite/stock-dossier，25s，允许部分成功
     data, reason = await _try_composite(code)
     if data is not None:
-        return data
+        return await _overlay_dossier_payload(data, code, "A")
     # 2) 回退：原子端点拼装最小可用诊断包
     try:
         payload = await _fallback_dossier(code)
@@ -845,7 +925,7 @@ async def dossier_stock(code: str = Path(..., min_length=1, max_length=32)):
     payload["warnings"].insert(
         0, f"{reason or 'composite 主路径不可用'}，已回退原子端点组装"
     )
-    return payload
+    return await _overlay_dossier_payload(payload, code, "A")
 
 
 async def _try_composite(code: str) -> tuple[dict | None, str | None]:
@@ -1057,7 +1137,7 @@ async def dossier_fund(code: str = Path(..., min_length=1, max_length=32)):
             {"ts_code": code, "market": "O"},
             timeout=_DOSSIER_TIMEOUT,
         )
-    return {"code": code, "nav": nav, "basic": basic}
+    return await _overlay_dossier_payload({"code": code, "nav": nav, "basic": basic}, code)
 
 
 def _digits6(code: str) -> str:

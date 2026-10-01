@@ -112,6 +112,7 @@ from .agent_tools_web import (
     public_http_url_error,
 )
 from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
+from .dossier_identity import overlay_rows_from_master
 from .asset_registry import get_asset_registry
 from .db import get_conn, table_columns
 from .factor_insight import build_factor_insight
@@ -2229,6 +2230,7 @@ async def _h_stock_search(args: dict) -> str:
                 if identity
                 else row
             )
+        rows = await overlay_rows_from_master(rows)
         return compact_json(
             {"source": path, "q": q, "ambiguous": False, "items": rows},
             max_rows=limit_raw,
@@ -2271,6 +2273,7 @@ async def _h_stock_search(args: dict) -> str:
             break
     if not items and errors:
         return _err("查询失败: " + "; ".join(errors))
+    items = await overlay_rows_from_master(items)
     return compact_json(
         {
             "source": "asset_identity_search",

@@ -29,6 +29,8 @@ import httpx
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from core.dossier_identity import enrich_subject
+
 from ._fetchers import fetch_json, gather_fields, wrap_failure  # noqa: F401
 
 router = APIRouter()
@@ -450,4 +452,4 @@ async def stock_dossier(
         **results,
         "_meta": meta,
     }
-    return out
+    return enrich_subject(out, code=code, symbol=out["ts_code"], market="A")

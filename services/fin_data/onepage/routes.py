@@ -23,6 +23,8 @@ import httpx
 from fastapi import APIRouter, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from core.dossier_identity import enrich_subject
+
 from . import page_cache, peers, query_history, score_history, token_cost
 from .calculator import (
     DEFAULT_MA_WINDOWS,
@@ -1154,7 +1156,12 @@ async def onepage(
                     raw["fund_portfolio"] = fund
                 except Exception as exc:  # noqa: BLE001 - 读时回填不得打断主路径
                     log.warning("onepage fund backfill failed code=%s error=%s", code, exc)
-            payload = ensure_v2_aggregate(raw)
+            payload = enrich_subject(
+                ensure_v2_aggregate(raw),
+                code=code,
+                symbol=str((raw or {}).get("ts_code") or ""),
+                market="A",
+            )
             if _is_unknown_stock(payload.get("name"), payload.get("snapshot") or {}, payload.get("kline") or {}):
                 page_cache.invalidate(code)
                 return _unknown_code_response(code)
@@ -1220,6 +1227,28 @@ async def onepage(
     mainbz_rows = _sorted_rows(_items(_payload("mainbz")))
 
     snapshot, name = _build_snapshot(daily_basic_rows, realtime_rows)
+    named = enrich_subject(
+        {"code": code, "ts_code": ts_code, "name": name, "snapshot": snapshot},
+        code=code,
+        symbol=ts_code,
+        market="A",
+    )
+    if named.get("name"):
+        name = str(named.get("name") or "")
+    if isinstance(named.get("snapshot"), dict):
+        snapshot = named["snapshot"]
+    identity_fields = {
+        key: named[key]
+        for key in (
+            "name_en",
+            "instrument_type",
+            "governance_flag",
+            "governance_label",
+            "display_role",
+            "name_source",
+        )
+        if key in named
+    }
     kline, volume = _build_kline(daily_rows, factor_rows)
     valuation = _build_valuation(daily_basic_rows)
     fundamental = _build_fundamental(fundamental_rows)
@@ -1413,6 +1442,7 @@ async def onepage(
         ),
         "errors": errors,
         "cache": {"hit": False, "cached_at": None, "as_of": as_of, "expires_at": None, "stale": False, "degraded": False},
+        **identity_fields,
     }
     _mark_aggregate_status(result)
     result["cache"]["degraded"] = bool(result.get("degraded"))

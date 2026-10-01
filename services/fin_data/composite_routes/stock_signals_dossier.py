@@ -30,6 +30,8 @@ from typing import Any
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from core.dossier_identity import enrich_subject
+
 from ._fetchers import fetch_json, gather_fields
 
 router = APIRouter()
@@ -214,7 +216,7 @@ async def stock_signals(
     # 按日期降序排
     all_signals.sort(key=lambda s: s.get("date", ""), reverse=True)
 
-    return {
+    return enrich_subject({
         "scope": "A 股个股信号雷达",
         "ts_code": ts,
         "as_of_date": dates[0] if dates else None,
@@ -225,4 +227,4 @@ async def stock_signals(
         "signals": all_signals,
         "_meta": meta,
         "_hint": "fin-data 只给事实信号，不打分；LLM 自行综合（多 source 同时命中 = 高置信）",
-    }
+    }, symbol=ts, market="A")
