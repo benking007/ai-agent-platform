@@ -21,6 +21,8 @@ from typing import Any
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from core.dossier_identity import enrich_subject
+
 from ._fetchers import fetch_json, gather_fields
 
 router = APIRouter()
@@ -336,10 +338,14 @@ async def hk_stock_dossier(
     }
     results, meta = await gather_fields(plan)
 
-    return {
-        "scope": "港股个股",
-        "ts_code": ts,
-        "preset": preset if not include else "(include-override)",
-        **results,
-        "_meta": meta,
-    }
+    return enrich_subject(
+        {
+            "scope": "港股个股",
+            "ts_code": ts,
+            "preset": preset if not include else "(include-override)",
+            **results,
+            "_meta": meta,
+        },
+        symbol=ts,
+        market="HK",
+    )

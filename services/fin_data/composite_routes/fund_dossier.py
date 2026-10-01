@@ -22,6 +22,8 @@ from typing import Any
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from core.dossier_identity import enrich_subject
+
 from ._fetchers import fetch_json, gather_fields
 
 router = APIRouter()
@@ -315,10 +317,16 @@ async def fund_dossier(
     }
     results, meta = await gather_fields(plan)
 
-    return {
-        "scope": "公募基金 / ETF",
-        "resolution": resolution,
-        "preset": preset if not include else "(include-override)",
-        **results,
-        "_meta": meta,
-    }
+    suffix = ts.rsplit(".", 1)[-1] if "." in ts else ""
+    market = suffix if suffix in {"SH", "SZ", "BJ", "HK", "US"} else "A"
+    return enrich_subject(
+        {
+            "scope": "公募基金 / ETF",
+            "resolution": resolution,
+            "preset": preset if not include else "(include-override)",
+            **results,
+            "_meta": meta,
+        },
+        symbol=ts,
+        market=market,
+    )

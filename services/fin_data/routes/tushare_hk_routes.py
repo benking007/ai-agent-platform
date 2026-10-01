@@ -43,6 +43,7 @@ from routes.param_desc import (
 )
 import clients.tushare_client_pool as _pool
 from core.db import get_connection
+from core.dossier_identity import enrich_items_response
 from routes.tushare.routes_util import (
     call as _wrap,
 )
@@ -133,7 +134,9 @@ def hk_basic(
     local_rows = _local_hk_basic(ts_code, list_status, fields, limit)
     # [] 与 None 都回退：缺表、字段超出白名单，或过滤后无行，都不能当成 source=local。
     if local_rows:
-        return {"count": len(local_rows), "items": local_rows, "source": "local"}
+        return enrich_items_response(
+            {"count": len(local_rows), "items": local_rows, "source": "local"}
+        )
     # 空白状态不原样传给上游，避免把 " " 当成字面过滤；省略后由 Tushare 默认 L。
     upstream_status = (list_status or "").strip() or None
     try:
@@ -144,7 +147,7 @@ def hk_basic(
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
     rows = _df_to_records(df)[:limit]
-    return {"count": len(rows), "items": rows}
+    return enrich_items_response({"count": len(rows), "items": rows})
 
 @router.get("/trade-cal")
 def hk_tradecal(

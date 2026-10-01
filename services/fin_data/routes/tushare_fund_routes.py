@@ -43,6 +43,7 @@ from routes.param_desc import (
 )
 import clients.tushare_client_pool as _pool
 from clients.ifund_client import IfundClient, IfundError
+from core.dossier_identity import enrich_items_response
 from routes.tushare.routes_util import call as _wrap
 from routes.tushare.routes_util import df_to_records as _df_to_records
 from routes.tushare.routes_util import err as _err
@@ -324,21 +325,29 @@ async def fund_basic(
     """公募基金列表（fund_basic）。需 2000 积分。"""
     if source == "tushare":
         if offset is not None:
-            return _fund_basic_tushare(ts_code, market, status, fields, limit, offset)
-        return _fund_basic_tushare(ts_code, market, status, fields, limit)
+            body = _fund_basic_tushare(ts_code, market, status, fields, limit, offset)
+        else:
+            body = _fund_basic_tushare(ts_code, market, status, fields, limit)
+        return enrich_items_response(body)
     try:
         rows = await _fund_basic_ifund(ts_code, limit)
         if not rows:
             # 混合模式约定：iFund 未命中（含 ts_code 精确匹配不到）回退 Tushare
             _log.info("iFund fund_basic 未命中 ts_code=%s，回退 Tushare", ts_code)
-            return _fund_basic_tushare(ts_code, market, status, fields, limit)
-        return _source_response(rows, "ifund")
+            return enrich_items_response(
+                _fund_basic_tushare(ts_code, market, status, fields, limit)
+            )
+        return enrich_items_response(_source_response(rows, "ifund"))
     except (IfundError, httpx.TimeoutException, asyncio.TimeoutError, TimeoutError) as exc:
         _log.warning("iFund fund_basic unavailable; falling back to Tushare: %s", exc)
-        return _fund_basic_tushare(ts_code, market, status, fields, limit)
+        return enrich_items_response(
+            _fund_basic_tushare(ts_code, market, status, fields, limit)
+        )
     except Exception as exc:  # noqa: BLE001 - isolate optional upstream
         _log.warning("iFund fund_basic adapter failed; falling back to Tushare: %s", exc)
-        return _fund_basic_tushare(ts_code, market, status, fields, limit)
+        return enrich_items_response(
+            _fund_basic_tushare(ts_code, market, status, fields, limit)
+        )
 
 @router.get("/company")
 def fund_company(

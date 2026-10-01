@@ -47,6 +47,7 @@ from routes.param_desc import (
     DESC_TRADE_DATE,
 )
 import clients.tushare_client_pool as _pool
+from core.dossier_identity import enrich_items_response
 from routes.tushare.routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
 
 router = APIRouter(prefix="/api/v1/tushare/index", tags=["tushare-index"])
@@ -78,7 +79,7 @@ def index_basic(
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
     rows = _df_to_records(df)[:limit]
-    return {"count": len(rows), "items": rows}
+    return enrich_items_response({"count": len(rows), "items": rows})
 
 @router.get("/classify")
 def index_classify(

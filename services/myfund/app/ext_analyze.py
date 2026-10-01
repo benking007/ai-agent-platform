@@ -190,6 +190,7 @@ class AnalysisTarget:
     market: str
     asset_kind: str
     reason: str = ""
+    governance_flag: str = ""
 
 
 def _now_text() -> str:
@@ -423,11 +424,163 @@ def _search_catalog(query: str) -> list[AnalysisTarget]:
     return found
 
 
+def _master_items_for_query(query: str) -> list[dict[str, Any]] | None:
+    """主表行。None 表示主表不可用，空列表表示没有命中。"""
+    from .asset_identity import get_asset_identity_resolver
+    from .dossier_identity import fetch_instrument_items
+
+    resolver = get_asset_identity_resolver()
+    preview = resolver.resolve(query)
+    probes: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for identity in preview.candidates:
+        if identity.market == "CN":
+            api_market = "A"
+        elif identity.market in {"HK", "US"}:
+            api_market = identity.market
+        else:
+            continue
+        code = identity.normalized_code.upper()
+        key = (api_market, code)
+        if not code or key in seen:
+            continue
+        seen.add(key)
+        probes.append(key)
+        if len(probes) >= 4:
+            break
+    if not probes:
+        return fetch_instrument_items(
+            {"name": query, "limit": 5, "include_quarantine": True}
+        )
+    found: list[dict[str, Any]] = []
+    failures = 0
+    for api_market, code in probes:
+        rows = fetch_instrument_items(
+            {
+                "market": api_market,
+                "code": code,
+                "limit": 5,
+                "include_quarantine": True,
+            }
+        )
+        if rows is None:
+            failures += 1
+            continue
+        found.extend(rows)
+    if failures == len(probes) and not found:
+        return None
+    return found
+
+
+def _target_from_master_row(row: dict[str, Any]) -> AnalysisTarget | None:
+    """主表一行变成分析标的。粗类为空时沿用 equity，不用名称猜 ETF/指数。"""
+    from .dossier_identity import master_view
+
+    market = str(row.get("market") or "").upper()
+    code = str(row.get("code") or "").strip().upper()
+    symbol = str(row.get("symbol") or "").strip().upper()
+    if market in {"SH", "SZ", "BJ"}:
+        snap = "A"
+        ts_code = symbol if symbol.endswith(f".{market}") else f"{code}.{market}"
+    elif market == "HK":
+        snap = "HK"
+        if code.isdigit():
+            code = code.zfill(5)
+        ts_code = symbol if symbol.endswith(".HK") else f"{code}.HK"
+    elif market == "US":
+        snap = "US"
+        if code.endswith(".US"):
+            code = code[:-3]
+        ts_code = code or symbol.removesuffix(".US")
+    else:
+        return None
+    if not ts_code:
+        return None
+    view = master_view(row) or {}
+    if view.get("governance_flag") == "quarantine":
+        kind = "quarantine"
+    elif view.get("instrument_type"):
+        kind = str(view["instrument_type"])
+    else:
+        kind = "equity"
+    return AnalysisTarget(
+        symbol=ts_code,
+        name=str(view.get("name") or "").strip() or None,
+        market=snap,
+        asset_kind=kind,
+        reason="core_instruments",
+        governance_flag=str(view.get("governance_flag") or ""),
+    )
+
+
+def _merge_master_target(
+    target: AnalysisTarget | None, row: dict[str, Any]
+) -> AnalysisTarget | None:
+    fresh = _target_from_master_row(row)
+    if fresh is None:
+        return target
+    if target is None:
+        return fresh
+    if target.symbol.split(".")[0].upper() != fresh.symbol.split(".")[0].upper():
+        return target
+    kind = target.asset_kind
+    if fresh.governance_flag == "quarantine":
+        kind = "quarantine"
+    elif fresh.asset_kind in {"equity", "etf", "index", "other"} and (
+        fresh.reason == "core_instruments"
+    ):
+        # 粗类为空时 _target_from_master_row 仍写成 equity，这时保留原细类。
+        from .dossier_identity import master_view
+
+        view = master_view(row) or {}
+        if view.get("instrument_type"):
+            kind = str(view["instrument_type"])
+    return AnalysisTarget(
+        symbol=fresh.symbol or target.symbol,
+        name=fresh.name or target.name,
+        market=target.market or fresh.market,
+        asset_kind=kind,
+        reason="core_instruments",
+        governance_flag=fresh.governance_flag,
+    )
+
+
+def _prefer_master_target(target: AnalysisTarget | None, query: str):
+    rows = _master_items_for_query(query)
+    if not rows:
+        return target
+    merged: list[AnalysisTarget] = []
+    seen: set[str] = set()
+    for row in rows:
+        item = _merge_master_target(target, row)
+        if item is None or item.symbol in seen:
+            continue
+        seen.add(item.symbol)
+        merged.append(item)
+    if not merged:
+        return target
+    if len(merged) == 1:
+        return merged[0]
+    return merged
+
+
 def _search_name(query: str) -> list[AnalysisTarget]:
-    """Prefer the local directory, then reuse the existing stock-search tool."""
+    """Prefer master, then the local directory, then stock-search."""
     q = str(query or "").strip()
     if not q or len(q) > 64:
         return []
+    master_rows = _master_items_for_query(q)
+    if master_rows:
+        found: list[AnalysisTarget] = []
+        seen: set[str] = set()
+        for row in master_rows:
+            target = _target_from_master_row(row)
+            if target is None or target.symbol in seen:
+                continue
+            seen.add(target.symbol)
+            found.append(target)
+        if found:
+            return found
     catalog = _search_catalog(q)
     if catalog:
         return catalog
@@ -477,8 +630,11 @@ def resolve_analysis_target(
         target = _target_from_identity(
             resolve_asset_identity(raw_symbol), reason="symbol_param"
         ) or _target_from_reference(resolve_asset_reference(raw_symbol))
-        if target is not None:
-            return target
+        preferred = _prefer_master_target(target, raw_symbol)
+        if isinstance(preferred, list):
+            return preferred
+        if preferred is not None:
+            return preferred
         named = _pick_unique(_search_name(raw_symbol))
         if named is not None:
             return named
@@ -491,7 +647,10 @@ def resolve_analysis_target(
         resolve_asset_identity(text), reason="question_identity"
     )
     if target is not None:
-        return target
+        preferred = _prefer_master_target(target, target.symbol)
+        if isinstance(preferred, list):
+            return preferred
+        return preferred or target
     located = get_asset_registry().find_references(text)
     refs = [_target_from_reference(item.reference) for item in located]
     picked = _pick_unique([item for item in refs if item is not None])
@@ -982,6 +1141,14 @@ def run_analysis(
         )
     if resolved is None:
         return _payload(_UNRESOLVED, generated_at=generated_at)
+    if resolved.governance_flag == "quarantine":
+        label = resolved.name or resolved.symbol
+        return _payload(
+            f"{label}在产品主档中标记为隔离，不按普通股票展示或分析。",
+            symbol=resolved.symbol,
+            name=resolved.name,
+            generated_at=generated_at,
+        )
     if not _is_stock_kind(resolved.asset_kind):
         return _payload(
             _UNSUPPORTED,
@@ -1007,6 +1174,7 @@ def run_analysis(
         market=resolved.market,
         asset_kind=resolved.asset_kind,
         reason=resolved.reason,
+        governance_flag=resolved.governance_flag,
     )
     messages = build_analysis_messages(question, target, snapshot, gaps)
     try:

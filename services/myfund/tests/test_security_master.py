@@ -52,6 +52,20 @@ class SecurityMasterTests(unittest.TestCase):
                 ],
             )
 
+    def assert_local_hit_skips_tushare(self, upstream, *, hits: int):
+        """本地命中可以读主表名称/粗类，但不能扇出到 Tushare basic。"""
+        if hits == 0:
+            upstream.assert_not_called()
+            return
+        self.assertGreaterEqual(upstream.await_count, 1)
+        for call in upstream.await_args_list:
+            path = call.args[0]
+            self.assertTrue(
+                str(path).endswith("/instruments"),
+                f"local hit must not fan out to {path}",
+            )
+            self.assertNotIn("tushare", str(path))
+
     def test_chinese_english_and_suffix_case_insensitive(self):
         self.insert(
             [
@@ -61,19 +75,24 @@ class SecurityMasterTests(unittest.TestCase):
                 ("510300", "510300.SH", "沪深300ETF", None, "A", "etf"),
             ]
         )
-        for query, expected in (
-            ("茅台", "600519.SH"),
-            ("腾讯", "00700.HK"),
-            ("aapl", "AAPL"),
-            ("apple", "AAPL"),
-            ("holdings", "00700.HK"),
-            ("600519.sh", "600519.SH"),
-            ("00700", "00700.HK"),
-            ("ETF", "510300.SH"),
+        for query, expected, name in (
+            ("茅台", "600519.SH", "贵州茅台"),
+            ("腾讯", "00700.HK", "腾讯控股"),
+            ("aapl", "AAPL", "苹果"),
+            ("apple", "AAPL", "苹果"),
+            ("holdings", "00700.HK", "腾讯控股"),
+            ("600519.sh", "600519.SH", "贵州茅台"),
+            ("00700", "00700.HK", "腾讯控股"),
+            ("ETF", "510300.SH", "沪深300ETF"),
         ):
             with (
                 self.subTest(query=query),
-                patch.object(proxy, "_proxy_get", new_callable=AsyncMock) as upstream,
+                patch.object(
+                    proxy,
+                    "_proxy_get",
+                    new_callable=AsyncMock,
+                    return_value={"source": "core_instruments", "items": []},
+                ) as upstream,
             ):
                 response = self.client.get("/api/search", params={"q": query})
                 self.assertEqual(response.status_code, 200)
@@ -82,11 +101,12 @@ class SecurityMasterTests(unittest.TestCase):
                 self.assertEqual(data["q"], query)
                 self.assertEqual(data["count"], 1)
                 self.assertEqual(data["items"][0]["ts_code"], expected)
+                self.assertEqual(data["items"][0]["name"], name)
                 self.assertEqual(
                     set(data["items"][0]),
                     {"symbol", "ts_code", "name", "market", "type"},
                 )
-                upstream.assert_not_called()
+                self.assert_local_hit_skips_tushare(upstream, hits=1)
         self.trigger.assert_not_called()
 
     def test_ranking_exact_code_prefix_name_prefix_contains_and_stable_ties(self):
@@ -100,31 +120,48 @@ class SecurityMasterTests(unittest.TestCase):
                 ("AAPL", "AAPL", "Apple", None, "US", "us"),
             ]
         )
-        response = self.client.get(
-            "/api/search", params={"q": "aapl", "limit": 50}
-        ).json()
-        self.assertEqual(
-            [r["ts_code"] for r in response["items"]],
-            ["AAPL", "AAPLX", "B", "Z", "C", "D"],
-        )
-        limited = self.client.get(
-            "/api/search", params={"q": "aapl", "limit": 3}
-        ).json()
+        with patch.object(
+            proxy,
+            "_proxy_get",
+            new_callable=AsyncMock,
+            return_value={"source": "core_instruments", "items": []},
+        ) as upstream:
+            response = self.client.get(
+                "/api/search", params={"q": "aapl", "limit": 50}
+            ).json()
+            self.assertEqual(
+                [r["ts_code"] for r in response["items"]],
+                ["AAPL", "AAPLX", "B", "Z", "C", "D"],
+            )
+            self.assertEqual(response["source"], "local")
+            self.assertEqual(response["items"][0]["name"], "Apple")
+            self.assert_local_hit_skips_tushare(upstream, hits=len(response["items"]))
+            limited = self.client.get(
+                "/api/search", params={"q": "aapl", "limit": 3}
+            ).json()
         self.assertEqual(limited["count"], 3)
         self.assertEqual(
             [r["ts_code"] for r in limited["items"]], ["AAPL", "AAPLX", "B"]
         )
+        self.assertEqual(limited["source"], "local")
 
     def test_like_metacharacters_are_literal_and_no_match_stays_local(self):
         self.insert([("A", "A", "Rate 100%_!", None, "US", "us")])
         for query, count in (("%_!", 1), ("no match", 0), ("' OR 1=1 --", 0)):
             with (
                 self.subTest(query=query),
-                patch.object(proxy, "_proxy_get", new_callable=AsyncMock) as upstream,
+                patch.object(
+                    proxy,
+                    "_proxy_get",
+                    new_callable=AsyncMock,
+                    return_value={"source": "core_instruments", "items": []},
+                ) as upstream,
             ):
                 data = self.client.get("/api/search", params={"q": query}).json()
                 self.assertEqual((data["source"], data["count"]), ("local", count))
-                upstream.assert_not_called()
+                if count:
+                    self.assertEqual(data["items"][0]["name"], "Rate 100%_!")
+                self.assert_local_hit_skips_tushare(upstream, hits=count)
 
     def test_empty_catalog_triggers_background_and_falls_back(self):
         with patch.object(

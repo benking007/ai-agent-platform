@@ -196,6 +196,7 @@ def _local_etf_daily(
 # Reference data (long TTL)
 # ---------------------------------------------------------------------------
 
+from core.dossier_identity import enrich_items_response
 from core.ttl_lru import ttl_lru_cache as _ttl_lru
 
 @_ttl_lru(ttl_seconds=3600, maxsize=2000)
@@ -236,13 +237,17 @@ def etf_basic(
         limit=limit,
     )
     if local_rows:
-        return {"count": len(local_rows), "items": local_rows, "source": "local"}
+        return enrich_items_response(
+            {"count": len(local_rows), "items": local_rows, "source": "local"}
+        )
     try:
         rows = list(_etf_basic_cached(ts_code, index_code, list_status,
                                        exchange, mgr, fields))[:limit]
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
-    return {"count": len(rows), "items": rows, "_cached": "etf_basic_lru1h"}
+    return enrich_items_response(
+        {"count": len(rows), "items": rows, "_cached": "etf_basic_lru1h"}
+    )
 
 @router.get("/index")
 def etf_index(
