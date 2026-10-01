@@ -1,9 +1,16 @@
 """Canonical security identity resolution backed by a versioned manifest.
 
 The resolver deliberately has no database dependency.  Callers that already own a
-database connection can pass catalog/watchlist rows through ``records``; this keeps
-the precedence chain deterministic without opening hidden connections or writing
-to an asset store.
+database connection, or a ``core_instruments`` row, pass those rows through
+``records``.  Code rules only narrow the market.  They do not treat every Hong
+Kong listing as equity, and they do not invent a US venue.
+
+``open_asset_kinds`` emits one candidate per coarse type.  More than one candidate
+is ambiguous until a record's ``instrument_type`` picks one.  A bare US ticker
+sets ``venue_open`` and leaves ``exchange`` empty; ``NASDAQ:`` / ``NYSE:`` /
+``AMEX:`` keep the venue the user wrote.  Hong Kong's only venue in this product
+is HKEX, so that exchange is not a guess.  Names are never used to invent an
+HK ETF or index.
 """
 
 from __future__ import annotations
@@ -14,7 +21,7 @@ import os
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -42,6 +49,7 @@ class AssetIdentity:
     name: str = ""
     search_path: str | None = None
     market_label: str = ""
+    venue_open: bool = False
 
     @property
     def venue(self) -> str:
@@ -60,6 +68,7 @@ class AssetIdentity:
             "listing_type": self.listing_type,
             "normalized_code": self.normalized_code,
             "market_label": self.market_label,
+            "venue_open": self.venue_open,
         }
 
 
@@ -124,6 +133,28 @@ class AssetIdentityResolution:
             "reason": self.reason,
         }
 
+    def open_listing(self) -> AssetIdentity | None:
+        """One market, code, and venue, even when the coarse type is still open.
+
+        Declaration conflicts stay unresolved.  Mixed types are not collapsed
+        to equity; the returned identity leaves ``asset_kind`` blank.
+        """
+
+        if self.reason == "declaration_conflict" or not self.candidates:
+            return None
+        if self.resolved and self.identity is not None:
+            return self.identity
+        markets = {item.market for item in self.candidates}
+        codes = {item.normalized_code for item in self.candidates}
+        exchanges = {item.exchange for item in self.candidates}
+        if len(markets) != 1 or len(codes) != 1 or len(exchanges) != 1:
+            return None
+        kinds = {item.asset_kind for item in self.candidates}
+        base = self.candidates[0]
+        if len(kinds) == 1:
+            return base
+        return replace(base, asset_kind="")
+
 
 class AssetIdentityResolver:
     """Resolve declarations, explicit forms, directory rows, then fallback rules."""
@@ -185,6 +216,15 @@ class AssetIdentityResolver:
             } or not pattern:
                 raise ValueError(f"invalid asset identity rule: {rule_id!r}")
             seen_rule_ids.add(rule_id)
+            raw_open = rule.get("open_asset_kinds")
+            if raw_open is not None and (
+                not isinstance(raw_open, list)
+                or not raw_open
+                or any(not str(item).strip() for item in raw_open)
+            ):
+                raise ValueError(f"invalid open_asset_kinds on {rule_id}")
+            if "venue_open" in rule and not isinstance(rule.get("venue_open"), bool):
+                raise ValueError(f"invalid venue_open on {rule_id}")
             compiled_rules.append(
                 (
                     tier,
@@ -291,32 +331,41 @@ class AssetIdentityResolver:
             return AssetIdentityResolution(raw_symbol, value, None, (), reason="empty")
 
         hints = self._hints(market, exchange, asset_kind, listing_type)
-        explicit_all = self._rule_candidates(value, "explicit", hints=None)
-        explicit = self._filter_candidates(explicit_all, hints)
-        if explicit:
-            top_priority = max(candidate[0] for candidate in explicit)
-            selected = [item for priority, item in explicit if priority == top_priority]
-            return self._result(raw_symbol, value, selected, reason="explicit")
-        if explicit_all and hints.has_declaration:
-            return self._conflict_result(raw_symbol, value, explicit_all)
-
         directory_all = self._directory_candidates(value, records or ())
-        directory = self._filter_candidates(directory_all, hints)
-        if directory:
-            return self._result(raw_symbol, value, directory, reason="directory")
-        if directory_all and hints.has_declaration:
-            return self._conflict_result(raw_symbol, value, directory_all)
 
-        fallback_all = self._rule_candidates(value, "fallback", hints=hints)
-        fallback = self._filter_candidates(fallback_all, hints)
-        if fallback:
-            top_priority = max(candidate[0] for candidate in fallback)
-            selected = [item for priority, item in fallback if priority == top_priority]
-            return self._result(raw_symbol, value, selected, reason="fallback")
-        if fallback_all and hints.has_declaration:
-            return self._conflict_result(
-                raw_symbol, value, [item for _priority, item in fallback_all]
-            )
+        explicit = self._finish_rule_tier(
+            raw_symbol,
+            value,
+            self._rule_candidates(value, "explicit", hints=None),
+            hints,
+            directory_all,
+            reason="explicit",
+        )
+        if explicit is not None:
+            return explicit
+
+        if directory_all:
+            directory = self._filter_candidates(directory_all, hints)
+            if directory:
+                return self._result(
+                    raw_symbol,
+                    value,
+                    self._fill_open_fields(directory, hints),
+                    reason="directory",
+                )
+            if hints.has_declaration:
+                return self._conflict_result(raw_symbol, value, directory_all)
+
+        fallback = self._finish_rule_tier(
+            raw_symbol,
+            value,
+            self._rule_candidates(value, "fallback", hints=hints),
+            hints,
+            directory_all,
+            reason="fallback",
+        )
+        if fallback is not None:
+            return fallback
         return AssetIdentityResolution(raw_symbol, value, None, (), reason="unresolved")
 
     def expand_candidates(
@@ -334,23 +383,31 @@ class AssetIdentityResolver:
         if not value:
             return ()
         hints = self._hints(market, exchange, asset_kind, listing_type)
+        directory_all = self._directory_candidates(value, records or ())
         explicit = self._filter_candidates(
             self._rule_candidates(value, "explicit", hints=None), hints
         )
         if explicit:
             top_priority = max(candidate[0] for candidate in explicit)
-            return self._dedupe(
-                item for priority, item in explicit if priority == top_priority
+            selected = [item for priority, item in explicit if priority == top_priority]
+            selected = self._filter_candidates(
+                self._overlay_master(selected, directory_all), hints
             )
-        directory = self._filter_candidates(
-            self._directory_candidates(value, records or ()), hints
-        )
+            return self._dedupe(self._fill_open_fields(selected, hints))
+        directory = self._filter_candidates(directory_all, hints)
         fallback = self._filter_candidates(
             self._rule_candidates(value, "fallback", hints=hints), hints
         )
-        directory_identities = [item for item in directory]
-        fallback_identities = [item for _priority, item in fallback]
-        return self._dedupe([*directory_identities, *fallback_identities])
+        fallback_identities = self._overlay_master(
+            [item for _priority, item in fallback], directory_all
+        )
+        fallback_identities = self._filter_candidates(fallback_identities, hints)
+        return self._dedupe(
+            [
+                *directory,
+                *self._fill_open_fields(fallback_identities, hints),
+            ]
+        )
 
     @dataclass(frozen=True)
     class _Hints:
@@ -430,19 +487,27 @@ class AssetIdentityResolver:
             code = self._code_from_match(match, rule)
             market = self.normalize_market(str(rule.get("market") or ""))
             exchange = self.normalize_exchange(str(rule.get("exchange") or ""))
-            kind = self.normalize_asset_kind(str(rule.get("asset_kind") or ""))
             listing = str(rule.get("listing_type") or "").lower()
-            identity = self._identity(
-                market=market,
-                exchange=exchange,
-                asset_kind=kind,
-                listing_type=listing,
-                code=code,
-                rule_id=str(rule["id"]),
-                source=tier,
-            )
-            candidates.append((-negative_priority, identity))
+            venue_open = bool(rule.get("venue_open"))
+            for kind in self._rule_kinds(rule):
+                identity = self._identity(
+                    market=market,
+                    exchange=exchange,
+                    asset_kind=kind,
+                    listing_type=listing,
+                    code=code,
+                    rule_id=str(rule["id"]),
+                    source=tier,
+                    venue_open=venue_open,
+                )
+                candidates.append((-negative_priority, identity))
         return candidates
+
+    def _rule_kinds(self, rule: Mapping[str, Any]) -> list[str]:
+        raw_open = rule.get("open_asset_kinds")
+        if isinstance(raw_open, list) and raw_open:
+            return [self.normalize_asset_kind(str(item)) for item in raw_open]
+        return [self.normalize_asset_kind(str(rule.get("asset_kind") or ""))]
 
     def _directory_candidates(
         self, value: str, records: Iterable[Mapping[str, Any]]
@@ -462,18 +527,29 @@ class AssetIdentityResolver:
             if not query_tokens.intersection(record_tokens):
                 continue
             code = self._record_code(raw_code)
+            exchange_stated = "exchange" in record
             exchange = self.normalize_exchange(str(record.get("exchange") or ""))
             market = self.normalize_market(str(record.get("market") or ""))
             if not market and exchange:
                 market = self._exchange_markets.get(exchange, "")
-            kind = self.normalize_asset_kind(
-                str(record.get("asset_kind") or record.get("type") or "")
-            )
+            raw_kind = str(
+                record.get("instrument_type") or record.get("asset_kind") or ""
+            ).strip()
+            if not raw_kind:
+                raw_type = str(record.get("type") or "").strip()
+                # hk/us are catalog families, not coarse types.
+                if raw_type.lower() not in {"hk", "us"}:
+                    raw_kind = raw_type
+            kind = self.normalize_asset_kind(raw_kind) if raw_kind else ""
             listing = str(record.get("listing_type") or "").strip().lower()
             if kind == "fund" and exchange and exchange != "OF":
                 kind = "etf"
             if not listing:
                 listing = "off_exchange" if exchange == "OF" else "on_exchange"
+            # A missing exchange key is unknown, not a stated blank venue.
+            # Otherwise a search row that only carries ts_code would wipe
+            # XSHG/HKEX and drop the .SH/.HK suffix.
+            venue_open = not exchange and not exchange_stated
             candidates.append(
                 self._identity(
                     market=market,
@@ -484,9 +560,10 @@ class AssetIdentityResolver:
                     rule_id="directory_record",
                     source="directory",
                     name=str(record.get("name") or ""),
+                    venue_open=venue_open,
                 )
             )
-        return list(self._dedupe(candidates))
+        return self._prefer_stated_kind(self._dedupe(candidates))
 
     def _record_code(self, raw_code: str) -> str:
         value = self._normalize_input(raw_code)
@@ -508,6 +585,7 @@ class AssetIdentityResolver:
         rule_id: str,
         source: str,
         name: str = "",
+        venue_open: bool = False,
     ) -> AssetIdentity:
         identifiers: dict[str, str] = {}
         search_path = None
@@ -548,6 +626,7 @@ class AssetIdentityResolver:
             name=name,
             search_path=search_path,
             market_label=label,
+            venue_open=venue_open,
         )
 
     @staticmethod
@@ -576,9 +655,12 @@ class AssetIdentityResolver:
     def _compatible(identity: AssetIdentity, hints: _Hints) -> bool:
         if hints.market and identity.market != hints.market:
             return False
-        if hints.exchange and identity.exchange != hints.exchange:
-            return False
-        if hints.asset_kind:
+        if hints.exchange:
+            if not (identity.venue_open and not identity.exchange) and (
+                identity.exchange != hints.exchange
+            ):
+                return False
+        if hints.asset_kind and identity.asset_kind:
             allowed = {hints.asset_kind}
             if hints.asset_kind == "fund":
                 allowed.add("etf")
@@ -596,6 +678,7 @@ class AssetIdentityResolver:
             identity.asset_kind,
             identity.listing_type,
             identity.normalized_code,
+            "1" if identity.venue_open else "0",
         )
 
     def _dedupe(self, candidates: Iterable[AssetIdentity]) -> tuple[AssetIdentity, ...]:
@@ -608,6 +691,146 @@ class AssetIdentityResolver:
             seen.add(key)
             out.append(candidate)
         return tuple(out)
+
+    def _finish_rule_tier(
+        self,
+        raw_symbol: str,
+        value: str,
+        pairs: list[tuple[int, AssetIdentity]],
+        hints: _Hints,
+        directory: list[AssetIdentity],
+        *,
+        reason: str,
+    ) -> AssetIdentityResolution | None:
+        if not pairs:
+            return None
+        filtered = self._filter_candidates(pairs, hints)
+        if not filtered:
+            if hints.has_declaration:
+                return self._conflict_result(
+                    raw_symbol, value, [item for _priority, item in pairs]
+                )
+            return None
+        top_priority = max(priority for priority, _item in filtered)
+        selected = [item for priority, item in filtered if priority == top_priority]
+        overlaid = self._overlay_master(selected, directory)
+        refiltered = self._filter_candidates(overlaid, hints)
+        if refiltered:
+            return self._result(
+                raw_symbol,
+                value,
+                self._fill_open_fields(refiltered, hints),
+                reason=reason,
+            )
+        if hints.has_declaration and overlaid:
+            return self._conflict_result(raw_symbol, value, overlaid)
+        return None
+
+    def _overlay_master(
+        self,
+        identities: list[AssetIdentity],
+        directory: list[AssetIdentity],
+    ) -> list[AssetIdentity]:
+        """Replace guessed type/venue with facts carried by matching records."""
+
+        if not identities:
+            return []
+        if not directory:
+            return list(identities)
+        kept: list[AssetIdentity] = []
+        any_match = False
+        for identity in identities:
+            matches = [
+                item
+                for item in directory
+                if item.normalized_code.upper() == identity.normalized_code.upper()
+                and (not item.market or item.market == identity.market)
+            ]
+            if not matches:
+                kept.append(identity)
+                continue
+            any_match = True
+            kinds = {item.asset_kind for item in matches if item.asset_kind}
+            if kinds and identity.asset_kind and identity.asset_kind not in kinds:
+                continue
+            kind = next(iter(kinds)) if len(kinds) == 1 else identity.asset_kind
+            stated = [item for item in matches if not item.venue_open]
+            exchange = identity.exchange
+            venue_open = identity.venue_open
+            if stated:
+                venues = {item.exchange for item in stated}
+                if len(venues) == 1:
+                    exchange = next(iter(venues))
+                    venue_open = False
+            name = next((item.name for item in matches if item.name), identity.name)
+            source = "master" if kinds or stated else identity.source
+            kept.append(
+                self._clone(
+                    identity,
+                    asset_kind=kind,
+                    exchange=exchange,
+                    venue_open=venue_open,
+                    name=name,
+                    source=source,
+                )
+            )
+        if not kept and any_match:
+            return list(directory)
+        return kept
+
+    def _fill_open_fields(
+        self, identities: Iterable[AssetIdentity], hints: _Hints
+    ) -> list[AssetIdentity]:
+        filled: list[AssetIdentity] = []
+        for identity in identities:
+            exchange = identity.exchange
+            venue_open = identity.venue_open
+            kind = identity.asset_kind
+            if identity.venue_open and hints.exchange and not identity.exchange:
+                exchange = hints.exchange
+                venue_open = False
+            if not identity.asset_kind and hints.asset_kind:
+                kind = hints.asset_kind
+            filled.append(
+                self._clone(
+                    identity,
+                    exchange=exchange,
+                    asset_kind=kind,
+                    venue_open=venue_open,
+                )
+            )
+        return filled
+
+    def _clone(self, identity: AssetIdentity, **changes: Any) -> AssetIdentity:
+        return self._identity(
+            market=identity.market,
+            exchange=changes.get("exchange", identity.exchange),
+            asset_kind=changes.get("asset_kind", identity.asset_kind),
+            listing_type=identity.listing_type,
+            code=identity.normalized_code,
+            rule_id=identity.rule_id,
+            source=changes.get("source", identity.source),
+            name=changes.get("name", identity.name),
+            venue_open=changes.get("venue_open", identity.venue_open),
+        )
+
+    def _prefer_stated_kind(
+        self, candidates: Iterable[AssetIdentity]
+    ) -> list[AssetIdentity]:
+        grouped: dict[tuple[str, str], list[AssetIdentity]] = {}
+        order: list[tuple[str, str]] = []
+        for item in candidates:
+            key = (item.market, item.normalized_code.upper())
+            if key not in grouped:
+                order.append(key)
+                grouped[key] = []
+            grouped[key].append(item)
+        out: list[AssetIdentity] = []
+        for key in order:
+            group = grouped[key]
+            typed = [item for item in group if item.asset_kind]
+            out.extend(typed or group)
+        return out
 
     def _result(
         self,
@@ -684,12 +907,13 @@ def resolve_asset_identity(
 
 
 def validate_symbols(symbols: Iterable[object] | None) -> list[str]:
-    """Return clean, unique symbols that match one complete identity rule.
+    """Return clean, unique symbols whose shape matches one market.
 
     Identity resolution deliberately supports extracting a code from prose. Chat
-    request fields are stricter: each list item itself must resolve, without that
-    extraction fallback. This is format validation only; it does not require a
-    catalog/database lookup and therefore keeps legacy symbols compatible.
+    request fields are stricter: each list item itself must match, without that
+    extraction fallback. An open US venue or an open Hong Kong type still counts
+    as one symbol. Two markets, or a declaration conflict, does not. This is
+    format validation only; it does not require a catalog lookup.
     """
 
     if symbols is None:
@@ -704,9 +928,17 @@ def validate_symbols(symbols: Iterable[object] | None) -> list[str]:
             continue
         symbol = unicodedata.normalize("NFKC", raw).strip().upper()
         resolution = resolver.resolve(symbol)
+        codes = {item.normalized_code.upper() for item in resolution.candidates}
+        markets = {item.market for item in resolution.candidates}
+        recognized = resolution.resolved or (
+            resolution.reason != "declaration_conflict"
+            and bool(resolution.candidates)
+            and len(codes) == 1
+            and len(markets) == 1
+        )
         if (
             not symbol
-            or not resolution.resolved
+            or not recognized
             or resolution.normalized_input.upper() != symbol
         ):
             logger.warning("invalid symbol dropped: %r", raw)
