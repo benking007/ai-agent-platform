@@ -91,6 +91,7 @@ def _cell(value: Any) -> str:
 
 def _header_index(row: Sequence[Any]) -> Optional[dict[str, int]]:
     labels = [_cell(item) for item in row]
+    labels = [label.splitlines()[0].strip() if label else "" for label in labels]
     found = {label: index for index, label in enumerate(labels) if label}
     if not found:
         return None

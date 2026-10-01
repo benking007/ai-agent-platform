@@ -22,9 +22,11 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import logging
 import urllib.request
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
@@ -54,7 +56,8 @@ from core.hk_product_master import (
 from core.hkex_securities_list import (
     DEFAULT_MIN_HKEX_SHEET_ROWS,
     HKEX_LIST_URL,
-    parse_hkex_xlsx_bytes,
+    HKEX_SHEET_NAME,
+    parse_hkex_list_grid,
 )
 
 LOGGER = logging.getLogger("crawl_hk_etf_index")
@@ -406,6 +409,48 @@ def _hkex_stopped(status: str, **extra: Any) -> dict[str, Any]:
     }
     payload.update(extra)
     return payload
+
+
+def parse_hkex_xlsx_bytes(
+    payload: bytes,
+    *,
+    hk_basic_by_code: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """流式读取列表；大文件的 dimension 行数异常时用普通模式重读。"""
+    if not payload:
+        return parse_hkex_list_grid([], hk_basic_by_code=hk_basic_by_code)
+
+    import openpyxl
+
+    workbook = openpyxl.load_workbook(
+        io.BytesIO(payload), read_only=True, data_only=True
+    )
+    try:
+        if HKEX_SHEET_NAME in workbook.sheetnames:
+            sheet = workbook[HKEX_SHEET_NAME]
+        elif workbook.sheetnames:
+            sheet = workbook[workbook.sheetnames[0]]
+        else:
+            return parse_hkex_list_grid([], hk_basic_by_code=hk_basic_by_code)
+        grid = [tuple(row) for row in sheet.iter_rows(values_only=True)]
+        suspicious_dimension = (
+            sheet.max_row is not None
+            and sheet.max_row < DEFAULT_MIN_HKEX_SHEET_ROWS
+            and len(payload) > 200_000
+        )
+    finally:
+        workbook.close()
+
+    if suspicious_dimension:
+        workbook = openpyxl.load_workbook(
+            io.BytesIO(payload), read_only=False, data_only=True
+        )
+        try:
+            sheet = workbook[workbook.sheetnames[0]]
+            grid = [tuple(row) for row in sheet.iter_rows(values_only=True)]
+        finally:
+            workbook.close()
+    return parse_hkex_list_grid(grid, hk_basic_by_code=hk_basic_by_code)
 
 
 def run_hkex_etf_list(

@@ -6,6 +6,7 @@ from __future__ import annotations
 import inspect
 import io
 import sqlite3
+from zipfile import ZIP_STORED, ZipFile
 
 from core.db_connection import get_connection as open_connection
 from core.hk_product_master import explicit_product_kind, plan_hk_equity_master
@@ -22,7 +23,11 @@ from core.us_product_master import (
     normalize_us_basic_row,
     plan_us_master,
 )
-from crawl.crawl_hk_etf_index import run_hk_etf_index, run_hkex_etf_list
+from crawl.crawl_hk_etf_index import (
+    parse_hkex_xlsx_bytes,
+    run_hk_etf_index,
+    run_hkex_etf_list,
+)
 from crawl.crawl_us_etf import run_us_etf
 from cron.cron_store import BUILTIN_CRON_TASKS, SOURCE_COMMANDS
 from jobs.sync_definitions import SYNC_DEFINITIONS, seed_sync_definitions, validate_definition
@@ -312,6 +317,56 @@ def _grid_row(row: dict) -> list:
 
 def _grid_rows(rows: list[dict]) -> list[list]:
     return [_grid_row(row) for row in rows]
+
+
+def test_hkex_header_with_multiline_spread_table():
+    headers = list(HKEX_LIST_HEADERS)
+    headers[headers.index("Spread Table")] = (
+        "Spread Table\n1 = Part A\n3 = Part B\n5 = Part D\n4 & 6 = Part E"
+    )
+    rows = _listing_rows()
+    rows[0]["Name of Securities"] = "TRACKER FUND\nOF HONG KONG"
+    data = _grid_rows(rows)
+    parsed = parse_hkex_list_grid([[None], [*headers, None], *data])
+
+    assert parsed["status"] == "ok"
+    assert parsed["qualified"] == 2
+    assert {row["symbol"] for row in parsed["rows"]} == {"02800.HK", "07200.HK"}
+    assert parsed["rows"][0]["enname"] == "TRACKER FUND\nOF HONG KONG"
+    assert parsed == parse_hkex_list_grid([list(HKEX_LIST_HEADERS), *data])
+
+
+def test_hkex_xlsx_recovers_rows_with_truncated_dimension():
+    from openpyxl import load_workbook
+
+    rows = [_listing_rows()[2]] * 1000 + _listing_rows()
+    buffer = io.BytesIO()
+    # Keep the actual worksheet large enough to trigger the size guard.
+    with ZipFile(io.BytesIO(_xlsx(rows))) as source, ZipFile(
+        buffer, "w", compression=ZIP_STORED
+    ) as target:
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                original = b'<dimension ref="A1:R1008"/>'
+                assert original in content
+                content = content.replace(original, b'<dimension ref="A1:R8"/>')
+            target.writestr(name, content)
+    payload = buffer.getvalue()
+    assert len(payload) > 200_000
+
+    workbook = load_workbook(io.BytesIO(payload), read_only=True, data_only=True)
+    try:
+        assert workbook.active.max_row == 8
+        assert len(list(workbook.active.iter_rows(values_only=True))) == 8
+    finally:
+        workbook.close()
+
+    parsed = parse_hkex_xlsx_bytes(payload)
+    assert parsed["status"] == "ok"
+    assert parsed["data_rows"] == 1005
+    assert parsed["qualified"] == 2
+    assert {row["symbol"] for row in parsed["rows"]} == {"02800.HK", "07200.HK"}
 
 
 def test_header_mismatch_and_empty_etf_do_not_write_master(tmp_path):
