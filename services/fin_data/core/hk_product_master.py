@@ -13,6 +13,10 @@ HSI / HKTECH / HKAH 没有 venue，写成 ``index + unclassified``，并且不�
 ``hk_basic`` 本身是港交所上市列表，本产品的港股 venue 只有 HKEX。从该端点收进来的
 合格 ETF 把 exchange 记为 HKEX，来源 ``hk_basic_endpoint``。这和美股不同：美股
 ``us_basic`` 覆盖多个 venue，缺列不能写成 NASDAQ。
+
+股票列表对齐不走 ``plan_hk_master``。那条函数只处理 ETF / 指数。
+上市股票的插入、改名和 core-only 降级在 ``plan_hk_equity_master``，
+由 ``crawl/crawl_hk_basic.py`` 调用。两条路径都不删除主数据。
 """
 
 from __future__ import annotations
@@ -21,7 +25,12 @@ import re
 from datetime import date, datetime
 from typing import Any, Mapping, Optional, Sequence
 
-from core.symbol_utils import SymbolError, parse_symbol
+from core.symbol_utils import (
+    SymbolError,
+    currency_for_market,
+    normalize_exchange,
+    parse_symbol,
+)
 
 # 港股 ETF 数量远小于 A 股。完整快照低于这个数时，不把「不在快照里」的港股 ETF 打成过期。
 DEFAULT_MIN_HK_ETF_ROWS = 30
@@ -1182,3 +1191,398 @@ def load_published_hk_products(cur: Any) -> tuple[list[dict[str, Any]], list[dic
         if item is not None and item.get("accepted"):
             index_rows.append(item)
     return etf_rows, index_rows
+
+
+# --- 港股股票：hk_basic → core_instruments。ETF/指数仍走 plan_hk_master。 ---
+
+# 生产港股上市约 2700。低于这个数时，即使 L+D+P 都拉过，也不把缺席行降级。
+DEFAULT_MIN_LISTED_ROWS = 2000
+EQUITY_NAME_MAX = 64
+LIST_BOARD_MAX = 32
+COMPLETE_STATUSES = frozenset({"L", "D", "P"})
+# 恒生指数种子。代码不是五位数字，hk_basic 解析不了，也不能当成缺口。
+INDEX_SEED_CODES = frozenset({"HSI", "HKTECH", "HKAH"})
+_LIST_STATUS = frozenset({"L", "D", "P"})
+_ETF_ASSET = frozenset({"ETF", "LOF"})
+
+_EQUITY_CORE_COLUMNS = (
+    "symbol",
+    "code",
+    "market",
+    "exchange",
+    "name",
+    "name_en",
+    "list_status",
+    "list_date",
+    "delist_date",
+    "currency",
+    "is_index",
+    "source_priority",
+    "instrument_type",
+    "governance_flag",
+    "asset_type",
+    "list_board",
+)
+
+_UPDATE_GUARD = (
+    " AND `market`='HK'"
+    " AND UPPER(`code`) NOT IN ('HSI','HKTECH','HKAH')"
+    " AND LOWER(COALESCE(`instrument_type`,''))<>'index'"
+    " AND COALESCE(`is_index`,0)=0"
+    " AND LOWER(COALESCE(`instrument_type`,''))<>'etf'"
+    " AND UPPER(COALESCE(`asset_type`,'')) NOT IN ('ETF','LOF')"
+)
+
+
+def _status(value: Any) -> Optional[str]:
+    text = _text(value)
+    if text is None:
+        return None
+    token = text.upper()
+    if token in _LIST_STATUS:
+        return token
+    return None
+
+
+def _norm_cmp(value: Any, *, status: bool = False) -> Optional[str]:
+    if status:
+        return _status(value)
+    if isinstance(value, (datetime, date)):
+        return _iso_date(value)
+    text = _text(value)
+    return text
+
+
+def is_hk_index_seed(row: Mapping[str, Any]) -> bool:
+    code = str(row.get("code") or "").strip().upper()
+    symbol = str(row.get("symbol") or "").strip().upper()
+    stem = symbol.split(".", 1)[0] if symbol else ""
+    return code in INDEX_SEED_CODES or stem in INDEX_SEED_CODES
+
+
+def protected_hk_kind(row: Mapping[str, Any]) -> Optional[str]:
+    """指数种子、指数行、ETF 行不参与 hk_basic 对账。"""
+    if is_hk_index_seed(row):
+        return "index"
+    instrument = str(row.get("instrument_type") or "").strip().lower()
+    if instrument == "index" or int(row.get("is_index") or 0) == 1:
+        return "index"
+    fine = str(row.get("asset_type") or "").strip().upper()
+    if instrument == "etf" or fine in _ETF_ASSET:
+        return "etf"
+    return None
+
+
+def normalize_hk_basic_row(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """把一行 hk_basic 收成五位代码的港股记录。解析失败返回 None。"""
+    if "name_core" in row and row.get("symbol") and row.get("code"):
+        return dict(row)
+    raw_code = _pick(row, "ts_code", "symbol", "code")
+    if not raw_code:
+        return None
+    try:
+        parsed = parse_symbol(raw_code, "HK")
+    except SymbolError:
+        return None
+    if parsed["market"] != "HK":
+        return None
+    code = str(parsed["code"])
+    if not code.isdigit():
+        return None
+    name = _pick(row, "name", "name_cn", "stock_name")
+    enname = _pick(row, "enname", "name_en", "english_name")
+    list_date = _yyyymmdd(_pick(row, "list_date", "list_dt"))
+    delist_date = _yyyymmdd(_pick(row, "delist_date", "delist_dt"))
+    return {
+        "ts_code": f"{code}.HK",
+        "symbol": f"{code}.HK",
+        "code": code,
+        "name": name,
+        "enname": enname,
+        "name_core": _clip(name, EQUITY_NAME_MAX),
+        "enname_core": _clip(enname, EQUITY_NAME_MAX),
+        "list_status": _status(_pick(row, "list_status", "liststatus")),
+        "list_date": list_date,
+        "delist_date": delist_date,
+        "list_date_iso": _iso_date(list_date),
+        "delist_date_iso": _iso_date(delist_date),
+        "list_board": _clip(_pick(row, "list_board", "board"), LIST_BOARD_MAX),
+    }
+
+
+def _insert_fields(record: Mapping[str, Any]) -> dict[str, Any]:
+    name = record.get("name_core")
+    enname = record.get("enname_core")
+    return {
+        "symbol": record["symbol"],
+        "code": record["code"],
+        "market": "HK",
+        "exchange": normalize_exchange(None, "HK"),
+        "name": name,
+        "name_en": enname,
+        "list_status": record.get("list_status") or "L",
+        "list_date": record.get("list_date_iso"),
+        "delist_date": record.get("delist_date_iso"),
+        "currency": currency_for_market("HK"),
+        "is_index": 0,
+        "source_priority": "1",
+        "instrument_type": "equity",
+        "governance_flag": "active" if (name or enname) else "unclassified",
+        "asset_type": "EQUITY",
+        "list_board": record.get("list_board"),
+    }
+
+
+def _changed_fields(record: Mapping[str, Any], existing: Mapping[str, Any]) -> dict[str, Any]:
+    """镜像非空才覆盖。名称按截断后的 64 字比较，(新)/(五百) 这类差异直接采用镜像。"""
+    fields: dict[str, Any] = {}
+
+    def put(column: str, new: Any, current: Any, *, status: bool = False) -> None:
+        if new is None:
+            return
+        current_norm = _norm_cmp(current, status=status)
+        new_norm = _norm_cmp(new, status=status)
+        if current_norm != new_norm:
+            fields[column] = new
+
+    put("name", record.get("name_core"), existing.get("name"))
+    put("name_en", record.get("enname_core"), existing.get("name_en"))
+    put("list_status", record.get("list_status"), existing.get("list_status"), status=True)
+    put("list_date", record.get("list_date_iso"), existing.get("list_date"))
+    put("delist_date", record.get("delist_date_iso"), existing.get("delist_date"))
+    put("list_board", record.get("list_board"), existing.get("list_board"))
+    return fields
+
+
+def _demote_fields(row: Mapping[str, Any]) -> dict[str, Any]:
+    flag = str(row.get("governance_flag") or "").strip().lower()
+    if flag in {"unclassified", "quarantine"}:
+        return {}
+    return {"governance_flag": "unclassified"}
+
+
+def plan_hk_equity_master(
+    basic_rows: Sequence[Mapping[str, Any]],
+    core_rows: Sequence[Mapping[str, Any]],
+    *,
+    statuses_covered: Sequence[str] = ("L",),
+    min_listed_rows: int = DEFAULT_MIN_LISTED_ROWS,
+) -> dict[str, Any]:
+    """纯函数。basic_rows 可以是原始 hk_basic，或 normalize_hk_basic_row 的结果。
+
+    ``statuses_covered`` 含 L、D、P 且上市行数达到门槛时，才把不在快照里的
+    港股股票降为 unclassified。其他情况下 core-only 只报告、不改。
+    任何路径都不删除。
+    """
+    authoritative: dict[str, Mapping[str, Any]] = {}
+    skipped_unparsed = 0
+    for row in basic_rows:
+        record = normalize_hk_basic_row(row) if row else None
+        if record is None or not record.get("symbol"):
+            skipped_unparsed += 1
+            continue
+        symbol = str(record["symbol"]).upper()
+        if symbol not in authoritative:
+            authoritative[symbol] = record
+
+    covered = {str(item).strip().upper() for item in statuses_covered if str(item).strip()}
+    listed_n = sum(1 for record in authoritative.values() if record.get("list_status") == "L")
+    if not COMPLETE_STATUSES <= covered:
+        reconcile = False
+        blocked: Optional[str] = "not_complete_snapshot"
+    elif listed_n < int(min_listed_rows):
+        reconcile = False
+        blocked = "below_min_rows"
+    else:
+        reconcile = True
+        blocked = None
+
+    hk_rows = [
+        row
+        for row in core_rows
+        if str(row.get("market") or "").upper() == "HK" and row.get("id") is not None
+    ]
+    protected_by_symbol: dict[str, Mapping[str, Any]] = {}
+    protected_by_code: dict[str, Mapping[str, Any]] = {}
+    by_symbol: dict[str, Mapping[str, Any]] = {}
+    by_code: dict[str, Mapping[str, Any]] = {}
+    candidates: list[Mapping[str, Any]] = []
+    index_preserved: list[str] = []
+    etf_preserved: list[str] = []
+    for row in hk_rows:
+        kind = protected_hk_kind(row)
+        symbol = str(row.get("symbol") or "").upper()
+        code = str(row.get("code") or "").upper()
+        if kind == "index":
+            index_preserved.append(symbol or code)
+            if symbol:
+                protected_by_symbol[symbol] = row
+            if code:
+                protected_by_code[code] = row
+            continue
+        if kind == "etf":
+            etf_preserved.append(symbol or code)
+            if symbol:
+                protected_by_symbol[symbol] = row
+            if code:
+                protected_by_code[code] = row
+            continue
+        candidates.append(row)
+        if symbol:
+            by_symbol[symbol] = row
+        if code:
+            by_code[code] = row
+
+    inserts: list[dict[str, Any]] = []
+    updates: list[dict[str, Any]] = []
+    claimed: set[Any] = set()
+    skipped_unlisted = 0
+    name_symbols: list[str] = []
+    status_symbols: list[str] = []
+
+    for symbol, record in authoritative.items():
+        code = str(record["code"]).upper()
+        if symbol in protected_by_symbol or code in protected_by_code:
+            continue
+        target = by_symbol.get(symbol) or by_code.get(code)
+        if target is None:
+            if record.get("list_status") != "L":
+                skipped_unlisted += 1
+                continue
+            inserts.append(_insert_fields(record))
+            continue
+        claimed.add(target["id"])
+        fields = _changed_fields(record, target)
+        current_symbol = str(target.get("symbol") or "").upper()
+        if current_symbol != symbol:
+            owner = by_symbol.get(symbol)
+            if owner is None or owner.get("id") == target.get("id"):
+                fields["symbol"] = symbol
+        if "name" in fields or "name_en" in fields:
+            name_symbols.append(symbol)
+        if "list_status" in fields:
+            status_symbols.append(symbol)
+        if fields:
+            updates.append({"id": target["id"], "fields": fields})
+
+    core_only: list[dict[str, Any]] = []
+    demoted = 0
+    kept = 0
+    for row in candidates:
+        if row["id"] in claimed:
+            continue
+        symbol = str(row.get("symbol") or "").upper()
+        code = str(row.get("code") or "").upper()
+        if reconcile:
+            fields = _demote_fields(row)
+            action = "demote"
+            if fields:
+                updates.append({"id": row["id"], "fields": fields})
+                demoted += 1
+            else:
+                flag = str(row.get("governance_flag") or "").strip().lower()
+                if flag == "quarantine":
+                    action = "keep"
+                    kept += 1
+                else:
+                    demoted += 1
+        else:
+            action = "keep"
+            kept += 1
+        core_only.append(
+            {
+                "id": row["id"],
+                "symbol": symbol,
+                "code": code,
+                "action": action,
+            }
+        )
+
+    return {
+        "inserts": inserts,
+        "updates": updates,
+        "core_only": core_only,
+        "reconcile_applied": reconcile,
+        "reconcile_blocked": blocked,
+        "stats": {
+            "authoritative": len(authoritative),
+            "listed": listed_n,
+            "inserted": len(inserts),
+            "updated": len(updates),
+            "name_updates": len(name_symbols),
+            "status_updates": len(status_symbols),
+            "inserted_symbols": [row["symbol"] for row in inserts],
+            "name_update_symbols": name_symbols,
+            "status_update_symbols": status_symbols,
+            "core_only": len(core_only),
+            "core_only_kept": kept,
+            "core_only_demoted": demoted,
+            "core_only_symbols": [row["symbol"] for row in core_only],
+            "index_preserved": len(index_preserved),
+            "index_symbols": index_preserved,
+            "etf_preserved": len(etf_preserved),
+            "skipped_unlisted": skipped_unlisted,
+            "skipped_unparsed": skipped_unparsed,
+            "reconcile_applied": reconcile,
+            "reconcile_blocked": blocked,
+            "deleted": 0,
+        },
+    }
+
+
+def load_core_hk_equity_rows(cur: Any) -> list[dict[str, Any]]:
+    cur.execute(
+        "SELECT `id`,`symbol`,`code`,`market`,`exchange`,`name`,`name_en`,"
+        "`list_status`,`list_date`,`delist_date`,`currency`,`is_index`,"
+        "`instrument_type`,`governance_flag`,`asset_type`,`list_board` "
+        "FROM `core_instruments` WHERE `market`='HK'"
+    )
+    return [dict(row) for row in cur.fetchall()]
+
+
+def load_hk_basic_mirror(cur: Any) -> list[dict[str, Any]]:
+    cur.execute(
+        "SELECT `ts_code`,`name`,`enname`,`list_date`,`delist_date`,"
+        "`list_status`,`list_board` FROM `hk_basic`"
+    )
+    return [dict(row) for row in cur.fetchall()]
+
+
+def _checked_equity_fields(fields: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    unknown = set(fields) - set(_EQUITY_CORE_COLUMNS)
+    if unknown:
+        raise ValueError(f"unexpected core_instruments columns: {sorted(unknown)}")
+    return [(key, fields[key]) for key in _EQUITY_CORE_COLUMNS if key in fields]
+
+
+def apply_hk_equity_master_plan(cur: Any, conn: Any, plan: Mapping[str, Any]) -> dict[str, Any]:
+    """按计划 UPDATE/INSERT。只动 market=HK 的股票行。失败整批回滚。不删除。"""
+    try:
+        for item in plan.get("updates") or []:
+            pairs = _checked_equity_fields(item["fields"])
+            if not pairs:
+                continue
+            assignments = ", ".join(f"`{column}`=%s" for column, _ in pairs)
+            params = [value for _, value in pairs]
+            params.append(item["id"])
+            cur.execute(
+                f"UPDATE `core_instruments` SET {assignments} "
+                f"WHERE `id`=%s{_UPDATE_GUARD}",
+                params,
+            )
+        inserts = list(plan.get("inserts") or [])
+        if inserts:
+            columns = [column for column in _EQUITY_CORE_COLUMNS if any(column in row for row in inserts)]
+            col_sql = ", ".join(f"`{column}`" for column in columns)
+            placeholders = ", ".join(["%s"] * len(columns))
+            cur.executemany(
+                f"INSERT INTO `core_instruments` ({col_sql}) VALUES ({placeholders})",
+                [tuple(row.get(column) for column in columns) for row in inserts],
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    stats = dict(plan.get("stats") or {})
+    stats["deleted"] = 0
+    return stats

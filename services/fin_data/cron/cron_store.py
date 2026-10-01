@@ -44,6 +44,8 @@ SOURCE_COMMANDS = {
     "paper_trade_weekly_snapshot": [_PYTHON, "-c", "from services.paper_trade_scheduler import weekly_snapshot_job; print(weekly_snapshot_job())"],
     "sentiment_analysis": [_PYTHON, "crawl/crawl_sentiment.py"],
     "etf_daily": [_PYTHON, "crawl/crawl_etf.py"],
+    # 增量 list_status=L，并回写 core 的上市插入和名称/状态/日期。
+    # 不降级 core-only（那只在手工 --backfill 拉齐 L+D+P 时发生）。不新增调度。
     "hk_basic": [_PYTHON, "crawl/crawl_hk_basic.py"],
     # 美股主数据。不进 BUILTIN_CRON_TASKS：那个表会在 init 时覆盖 enabled。
     # 启用只走 ops_sync_definitions（seed 默认 registered + enabled=0）。

@@ -58,10 +58,10 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 产品档案（标的主数据）。权威范围是 A/HK/US 的股票、ETF、指数。唯一键 `symbol`、`(code, market)` |
-| 来源 / 频率 | Phase1 自 `tushare_a_stock_basic` 等迁入；`fill_hk_us_basic.py`；美股全量 `crawl/crawl_us_basic.py`（镜像 `us_basic`）。dual_write / jobs / quality / crawl 只读主表。迁入时 35407 行。2026-10-01 起粗类型见 `instrument_type`（`migrations/20261001_instrument_type_governance.sql`） |
+| 来源 / 频率 | Phase1 自 `tushare_a_stock_basic` 等迁入；`fill_hk_us_basic.py`；美股全量 `crawl/crawl_us_basic.py`（镜像 `us_basic`）；港股 `crawl/crawl_hk_basic.py` 从 `hk_basic` 回写 `market=HK`（不删行）。dual_write / jobs / quality / crawl 只读主表。迁入时 35407 行。2026-10-01 起粗类型见 `instrument_type`（`migrations/20261001_instrument_type_governance.sql`） |
 | 关键字段 | `id`；`symbol` UNI（归一码 600000.SH / 00700.HK / AAPL.US）；`code`；`market`（SH/SZ/BJ/HK/US，申万指数为 SI）；`exchange`；`name`；`name_en`；`industry_l1/l2/l3`；`list_status`（L/D/P）；`list_date`；`delist_date`；`currency`；`is_index`；`asset_type`（细类，可空）；`instrument_type`（equity/etf/index/other，NULL=未分类）；`governance_flag`（active/unclassified/quarantine）；`list_board`（可空）；`source_priority`；`updated_at` |
 | 类型口径 | `instrument_type` 是产品粗类。`asset_type` 保留 EQUITY/ETF/LOF/REIT/SW_INDEX。`is_index=1` 今天只出现在 SI；美股指数入库时与 `instrument_type=index` 一起写成 1。`governance_flag=quarantine` 只隔离，不删除。美股在 `event_us_basic` 启用并跑完完整快照之前，存量仍是 `other` + `unclassified` |
-| 卫星表 | `etf_basic` 继续放 A 股 ETF 属性，不折进主表，也不承载美股 ETF。`index_basic` 仍是 Tushare 在线接口。`us_basic` 是美股列表镜像（见下）。`list_board` 只从 `hk_basic` 回填 |
+| 卫星表 | `etf_basic` 继续放 A 股 ETF 属性，不折进主表，也不承载美股 ETF。`index_basic` 仍是 Tushare 在线接口。`us_basic` 是美股列表镜像（见下）。`hk_basic` 是港股列表镜像；`list_board` 只在镜像有值时回填。港股 `industry_l1/l2/l3` 尚无全量来源，对账不填。见 `docs/runbooks/hk-product-master.md` |
 
 ### `core_trade_calendar`
 

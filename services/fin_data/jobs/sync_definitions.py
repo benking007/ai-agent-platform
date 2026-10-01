@@ -237,9 +237,13 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         adapter="legacy_crawl",
         api=("tushare.hk_basic",),
         mirror=("hk_basic",),
+        canonical=("core_instruments",),
         params={
             "source_id": "hk_basic",
             "completion_probes": [{"table": "hk_basic", "date_column": "cached_at"}],
+            # 本定义 seed 后仍是 registered + enabled=0。真正在跑的是已有 cron_tasks。
+            # 那条命令不带 --backfill，所以只做上市范围回写，不降级 core-only。
+            "apply_master": "listed_snapshot_no_demote",
         },
     ),
     _definition(

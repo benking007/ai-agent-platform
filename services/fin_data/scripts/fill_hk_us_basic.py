@@ -5,6 +5,10 @@
 优先 clients.tushare_client_pool；失败则回退本机 fin-data HTTP
 （FIN_DATA_BASE_URL，默认 http://127.0.0.1:8000）。
 
+港股回写走 ``core.hk_product_master``。本脚本可能超时只拿到一部分，
+所以只插入/更新拉到的行，不把缺席行降为 unclassified。权威路径是
+``crawl/crawl_hk_basic.py``。
+
 美股的持久镜像和过期对账在 ``crawl/crawl_us_basic.py``。本脚本只补本轮
 拉到的美股，不把中途超时当成全量，因此不会把没拉到的标的打成过期。
 
@@ -298,7 +302,7 @@ def row_to_payload(ts_code: str, row: dict, default_market: str) -> Optional[tup
 
 
 def upsert(cur, conn, payload: list[tuple], dry_run: bool) -> dict:
-    """幂等写入：已有则补空字段 + 降 source_priority；没有则 INSERT。"""
+    """旧的补空写入。港股和美股主数据不要走这里，已有名称不会被镜像覆盖。"""
     stats = {"seen": len(payload), "updated": 0, "inserted": 0, "skipped": 0, "error": 0}
     if dry_run or not payload:
         return stats
@@ -367,6 +371,25 @@ def spot(cur, symbols: list[str]) -> list[dict]:
     return list(cur.fetchall())
 
 
+def _apply_hk_master(cur, conn, rows: list[dict], dry_run: bool) -> dict:
+    """补本轮拉到的港股。缺页不是全量，所以不降级 core-only，也不写行业。"""
+    from core.hk_product_master import (
+        apply_hk_equity_master_plan,
+        load_core_hk_equity_rows,
+        plan_hk_equity_master,
+    )
+
+    if not rows:
+        return {"inserted": 0, "updated": 0, "deleted": 0, "reconcile_applied": False}
+    core_rows = load_core_hk_equity_rows(cur)
+    plan = plan_hk_equity_master(rows, core_rows, statuses_covered=frozenset({"L"}))
+    if dry_run:
+        stats = dict(plan["stats"])
+        stats["dry_run"] = True
+        return stats
+    return apply_hk_equity_master_plan(cur, conn, plan)
+
+
 def _apply_us_master(cur, conn, rows: list[dict], dry_run: bool) -> dict:
     """补本轮拉到的美股。不把缺页当成全量，所以不对账过期标的。"""
     from core.us_product_master import (
@@ -416,7 +439,6 @@ def main() -> int:
     log("== 探测/拉取 hk_basic ==")
     hk_src, hk_rows, hk_note = fetch_hk(deadline)
     log(f"  source={hk_src or 'NONE'} rows={len(hk_rows)} note={hk_note}")
-    hk_payload = build_payload(hk_rows, "HK")
 
     log("== 探测/拉取 us_basic ==")
     us_src, us_rows, us_note = fetch_us(deadline)
@@ -430,8 +452,8 @@ def main() -> int:
         log(f"补全前: {before}")
         log(f"抽查前: {spot(cur, ['00700.HK', 'AAPL.US'])}")
 
-        hk_stats = upsert(cur, conn, hk_payload, args.dry_run)
-        log(f"  HK upsert {hk_stats}")
+        hk_stats = _apply_hk_master(cur, conn, hk_rows, args.dry_run)
+        log(f"  HK master {hk_stats}")
 
         us_stats = _apply_us_master(cur, conn, us_rows, args.dry_run)
         log(f"  US master {us_stats}")
