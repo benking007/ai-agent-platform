@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import sqlite3
 import unittest
 from contextlib import contextmanager, redirect_stdout
@@ -104,6 +105,15 @@ class CatalogFundTests(unittest.TestCase):
         with patch.object(catalog, "get_conn", connection):
             catalog._upsert_many(incoming)
             catalog._upsert_many(incoming)
+        updated_stock = (
+            1,
+            "600000",
+            "不同股票名",
+            "stock",
+            "CN",
+            "XSHG",
+            "600000不同股票名",
+        )
         self.assertEqual(
             [
                 tuple(r)
@@ -111,7 +121,7 @@ class CatalogFundTests(unittest.TestCase):
                     "SELECT * FROM security_catalog WHERE type != 'fund' ORDER BY id"
                 )
             ],
-            rows[:3],
+            [updated_stock, rows[1], rows[2]],
         )
         self.assertEqual(
             tuple(
@@ -138,7 +148,7 @@ class CatalogFundTests(unittest.TestCase):
                     "SELECT * FROM security_catalog WHERE code='600000'"
                 ).fetchone()
             ),
-            rows[0],
+            updated_stock,
         )
 
 
@@ -202,12 +212,190 @@ class MetalCatalogTests(unittest.TestCase):
         with (
             patch.object(catalog, "init_db"),
             patch.object(catalog, "_fetch", return_value=[]),
-            patch.object(catalog, "_fetch_listed_funds", return_value=[]),
+            patch.object(catalog, "_fetch_listed_funds", return_value=[]) as funds,
             patch.object(catalog, "_upsert_many") as upsert,
             redirect_stdout(output),
         ):
             self.assertEqual(catalog.main(), 0)
         stats = json.loads(output.getvalue())
+        self.assertEqual(stats["source"], "core_instruments")
         self.assertEqual(stats["metals"], 2)
         self.assertEqual(stats["total"], 2)
+        funds.assert_not_called()
         self.assertEqual(upsert.call_args.args[0], catalog.metal_rows())
+
+    def test_master_maps_hk_etf_without_guessing_names(self):
+        rows = [
+            {
+                "code": "02800",
+                "market": "HK",
+                "name": "盈富基金",
+                "instrument_type": "etf",
+                "governance_flag": "active",
+            },
+            {
+                "code": "HSI",
+                "market": "HK",
+                "name": "恒生指数",
+                "instrument_type": "index",
+                "governance_flag": "active",
+            },
+            {
+                "code": "03001",
+                "market": "HK",
+                "name": "恒生ETF",
+                "instrument_type": "equity",
+                "governance_flag": "active",
+            },
+            {
+                "code": "510300",
+                "market": "SH",
+                "name": "沪深300ETF",
+                "instrument_type": "etf",
+                "governance_flag": "active",
+            },
+            {
+                "code": "000001",
+                "market": "SH",
+                "name": "上证指数",
+                "instrument_type": "index",
+                "governance_flag": "active",
+            },
+            {
+                "code": "AAPL",
+                "market": "US",
+                "name": "苹果",
+                "instrument_type": "equity",
+                "governance_flag": "unclassified",
+                "exchange": "",
+            },
+            {
+                "code": "09999",
+                "market": "HK",
+                "name": "隔离",
+                "instrument_type": "etf",
+                "governance_flag": "quarantine",
+            },
+        ]
+        calls = []
+
+        def fetch(_client, path, params):
+            calls.append((path, dict(params)))
+            if path.endswith("/instruments") and int(params.get("offset") or 0) == 0:
+                return rows
+            raise AssertionError(path)
+
+        output = io.StringIO()
+        with (
+            patch.object(catalog, "init_db"),
+            patch.object(catalog, "_fetch", side_effect=fetch),
+            patch.object(catalog, "_fetch_listed_funds") as funds,
+            patch.object(catalog, "_upsert_many") as upsert,
+            redirect_stdout(output),
+        ):
+            self.assertEqual(catalog.main(), 0)
+        funds.assert_not_called()
+        self.assertEqual(calls, [(catalog.INSTRUMENTS_PATH, {"limit": 2000, "offset": 0})])
+        mapped = upsert.call_args_list[0].args[0]
+        by_code = {row["code"]: row for row in mapped}
+        self.assertEqual(by_code["02800"]["type"], "hk")
+        self.assertEqual(by_code["02800"]["instrument_type"], "etf")
+        self.assertEqual(by_code["HSI"]["type"], "hk")
+        self.assertEqual(by_code["HSI"]["instrument_type"], "index")
+        self.assertEqual(by_code["03001"]["type"], "hk")
+        self.assertEqual(by_code["03001"]["instrument_type"], "equity")
+        self.assertEqual(by_code["510300"]["type"], "fund")
+        self.assertEqual(by_code["510300"]["instrument_type"], "etf")
+        self.assertEqual(by_code["000001"]["type"], "stock")
+        self.assertEqual(by_code["000001"]["instrument_type"], "index")
+        self.assertEqual(by_code["AAPL"]["type"], "us")
+        self.assertEqual(by_code["AAPL"]["exchange"], "")
+        self.assertNotIn("09999", by_code)
+        stats = json.loads(output.getvalue())
+        self.assertEqual(stats["source"], "core_instruments")
+        self.assertEqual(upsert.call_args_list[0].kwargs["delisted_funds"], [])
+
+    def test_us_master_pages_until_short_page(self):
+        seen = []
+
+        def fetch(_client, path, params):
+            self.assertTrue(path.endswith("/instruments"))
+            offset = int(params["offset"])
+            seen.append(offset)
+            self.assertEqual(int(params["limit"]), catalog.PAGE_LIMIT)
+            if offset == 0:
+                return [
+                    {
+                        "code": f"U{n}",
+                        "market": "US",
+                        "name": f"N{n}",
+                        "instrument_type": "equity",
+                        "governance_flag": "unclassified",
+                    }
+                    for n in range(catalog.PAGE_LIMIT)
+                ]
+            if offset == catalog.PAGE_LIMIT:
+                return [
+                    {
+                        "code": "TAIL",
+                        "market": "US",
+                        "name": "尾页",
+                        "instrument_type": "equity",
+                        "governance_flag": "active",
+                        "exchange": "NASDAQ",
+                    }
+                ]
+            raise AssertionError(offset)
+
+        self.assertEqual(catalog.PAGE_LIMIT, 2000)
+        client = httpx.Client()
+        with (
+            patch.object(catalog, "PAGE_LIMIT", 2),
+            patch.object(catalog, "_fetch", side_effect=fetch),
+        ):
+            rows = catalog._load_master_rows(client)
+        self.assertEqual(seen, [0, 2])
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(catalog.map_instrument(rows[-1])["exchange"], "NASDAQ")
+
+    def test_empty_200_does_not_fall_back(self):
+        output = io.StringIO()
+        with (
+            patch.object(catalog, "init_db"),
+            patch.object(catalog, "_load_master_rows", return_value=[]),
+            patch.object(catalog, "_load_tushare_basic") as fallback,
+            patch.object(catalog, "_upsert_many"),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(catalog.main(), 0)
+        fallback.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue())["source"], "core_instruments")
+
+    def test_first_page_failure_falls_back_and_drops_delisted_funds(self):
+        mapped = [catalog.map_cn({"ts_code": "600000.SH", "name": "浦发银行"})]
+        funds = [{"ts_code": "510000.SH", "status": "D"}]
+        output = io.StringIO()
+        with (
+            patch.object(catalog, "init_db"),
+            patch.object(catalog, "_load_master_rows", return_value=None),
+            patch.object(catalog, "_load_tushare_basic", return_value=(mapped, funds)) as basic,
+            patch.object(catalog, "_upsert_many") as upsert,
+            redirect_stdout(output),
+        ):
+            self.assertEqual(catalog.main(), 0)
+        basic.assert_called_once()
+        self.assertEqual(json.loads(output.getvalue())["source"], "tushare_basic")
+        self.assertEqual(upsert.call_args_list[0].kwargs["delisted_funds"], ["510000"])
+
+    def test_fetch_sends_fin_data_token(self):
+        seen = {}
+
+        def handler(request):
+            seen["token"] = request.headers.get("x-fin-data-token")
+            return httpx.Response(200, json={"items": [], "source": "core_instruments"})
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        with patch.dict(os.environ, {"FIN_DATA_TOKEN": "catalog-token"}):
+            rows = catalog._fetch(client, "/api/v1/instruments", {"limit": 1, "offset": 0})
+        self.assertEqual(rows, [])
+        self.assertEqual(seen["token"], "catalog-token")

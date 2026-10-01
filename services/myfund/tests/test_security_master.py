@@ -205,32 +205,68 @@ class SecuritySyncTests(unittest.TestCase):
         name = ["旧名称"]
         requests = []
 
+        def master_rows():
+            rows = []
+            for n in range(1001):
+                code = f"{600000 + n}"
+                rows.append(
+                    {
+                        "code": code,
+                        "symbol": f"{code}.SH",
+                        "market": "SH",
+                        "name": name[0],
+                        "instrument_type": "equity",
+                        "governance_flag": "active",
+                    }
+                )
+            rows.extend(
+                [
+                    {
+                        "code": "700",
+                        "symbol": "00700.HK",
+                        "market": "HK",
+                        "name": "腾讯控股",
+                        "name_en": "Tencent",
+                        "instrument_type": "equity",
+                        "governance_flag": "active",
+                    },
+                    {
+                        "code": "BRK.B",
+                        "symbol": "BRK.B.US",
+                        "market": "US",
+                        "name": "伯克希尔",
+                        "name_en": "Berkshire",
+                        "instrument_type": "equity",
+                        "governance_flag": "unclassified",
+                    },
+                    {
+                        "code": "510300",
+                        "symbol": "510300.SH",
+                        "market": "SH",
+                        "name": "沪深300ETF",
+                        "instrument_type": "etf",
+                        "governance_flag": "active",
+                    },
+                ]
+            )
+            return rows
+
         class Chunked(httpx.SyncByteStream):
             def __iter__(self):
-                yield b'{"count":1001,"items":['
-                for n in range(1001):
-                    if n:
-                        yield b","
-                    raw = json.dumps(
-                        {"ts_code": f"{600000 + n}.SH", "name": name[0]},
-                        ensure_ascii=False,
-                    ).encode()
-                    for offset in range(0, len(raw), 7):
-                        yield raw[offset : offset + 7]
-                yield b"]}"
+                encoded = json.dumps(
+                    {"source": "core_instruments", "items": master_rows()},
+                    ensure_ascii=False,
+                ).encode()
+                for offset in range(0, len(encoded), 7):
+                    yield encoded[offset : offset + 7]
 
         def handler(request):
             requests.append(request)
-            if "/stock/" in request.url.path:
-                return httpx.Response(200, stream=Chunked())
-            row = (
-                {"ts_code": "700.HK", "name": "腾讯控股", "enname": "Tencent"}
-                if "/hk/" in request.url.path
-                else {"ts_code": "BRK.B", "name": "伯克希尔", "enname": "Berkshire"}
-                if "/us/" in request.url.path
-                else {"ts_code": "510300.SH", "csname": "沪深300ETF"}
-            )
-            return httpx.Response(200, json={"items": [row]})
+            self.assertTrue(request.url.path.endswith("/api/v1/instruments"))
+            self.assertEqual(request.url.params["limit"], "2000")
+            self.assertNotIn("market", request.url.params)
+            self.assertEqual(request.headers["x-fin-data-token"], "sync-token")
+            return httpx.Response(200, stream=Chunked())
 
         batches = []
         real_upsert = master._upsert_batch
@@ -241,6 +277,7 @@ class SecuritySyncTests(unittest.TestCase):
 
         with (
             get_conn() as conn,
+            patch.dict(os.environ, {"FIN_DATA_TOKEN": "sync-token"}),
             patch.object(master, "_upsert_batch", side_effect=upsert),
         ):
             first = self.run_sync(handler, conn)
@@ -263,36 +300,103 @@ class SecuritySyncTests(unittest.TestCase):
             self.assertEqual(
                 (hk["market"], hk["asset_type"], hk["name_en"]), ("HK", "hk", "Tencent")
             )
+            us = dict(
+                conn.execute(
+                    "SELECT ts_code, asset_type, governance_flag FROM security_master "
+                    "WHERE symbol='BRK.B'"
+                ).fetchone()
+            )
+            self.assertEqual(
+                (us["ts_code"], us["asset_type"], us["governance_flag"]),
+                ("BRK.B", "us", "unclassified"),
+            )
+            etf = dict(
+                conn.execute(
+                    "SELECT asset_type, instrument_type, source FROM security_master "
+                    "WHERE ts_code='510300.SH'"
+                ).fetchone()
+            )
+            self.assertEqual(
+                (etf["asset_type"], etf["instrument_type"], etf["source"]),
+                ("fund", "etf", "core_instruments"),
+            )
         self.assertEqual(first, second)
         self.assertEqual(
             first,
-            {"stock": 1001, "hk": 1, "us": 1, "fund": 1, "metal": 2, "errors": {}},
+            {
+                "stock": 1001,
+                "hk": 1,
+                "us": 1,
+                "fund": 1,
+                "metal": 2,
+                "errors": {},
+                "source": "core_instruments",
+            },
         )
-        self.assertEqual(batches, [2, 500, 500, 1, 1, 1, 1] * 2)
-        self.assertEqual(requests[0].url.params["limit"], "15000")
+        self.assertEqual(batches, [2, 500, 500, 4] * 2)
+        self.assertTrue(
+            all(request.url.path.endswith("/api/v1/instruments") for request in requests)
+        )
 
     def test_fund_status_source_and_fund_only_sync(self):
         def handler(request):
-            self.assertEqual(request.url.path, "/api/v1/tushare/fund/basic")
-            self.assertEqual(
-                dict(request.url.params),
-                {
-                    "source": "tushare",
-                    "market": "E",
-                    "limit": "15000",
-                },
-            )
+            self.assertTrue(request.url.path.endswith("/api/v1/instruments"))
+            self.assertEqual(request.url.params["market"], "A")
+            self.assertEqual(request.url.params["instrument_type"], "etf")
+            self.assertEqual(request.url.params["limit"], "2000")
             return httpx.Response(
                 200,
                 json={
+                    "source": "core_instruments",
                     "items": [
-                        {"ts_code": "501018.SH", "name": "南方原油", "status": "L"},
-                        {"ts_code": "160001.SZ", "status": "I"},
-                        {"ts_code": "500001.BJ", "status": None},
-                        {"ts_code": "500002.SH", "status": ""},
-                        {"ts_code": "510000.SH", "status": "D"},
-                        {"ts_code": "000001.OF"},
-                    ]
+                        {
+                            "code": "501018",
+                            "symbol": "501018.SH",
+                            "market": "SH",
+                            "name": "南方原油",
+                            "instrument_type": "etf",
+                            "governance_flag": "active",
+                        },
+                        {
+                            "code": "160001",
+                            "symbol": "160001.SZ",
+                            "market": "SZ",
+                            "name": "南方积配",
+                            "instrument_type": "etf",
+                            "governance_flag": "active",
+                        },
+                        {
+                            "code": "500001",
+                            "symbol": "500001.BJ",
+                            "market": "BJ",
+                            "name": "北交 ETF",
+                            "instrument_type": "etf",
+                            "governance_flag": "unclassified",
+                        },
+                        {
+                            "code": "500002",
+                            "symbol": "500002.SH",
+                            "market": "SH",
+                            "name": "另一只",
+                            "instrument_type": "etf",
+                            "governance_flag": "active",
+                        },
+                        {
+                            "code": "09999",
+                            "market": "HK",
+                            "name": "隔离",
+                            "instrument_type": "etf",
+                            "governance_flag": "quarantine",
+                        },
+                        {
+                            "code": "600000",
+                            "symbol": "600000.SH",
+                            "market": "SH",
+                            "name": "不是基金",
+                            "instrument_type": "equity",
+                            "governance_flag": "active",
+                        },
+                    ],
                 },
             )
 
@@ -315,59 +419,140 @@ class SecuritySyncTests(unittest.TestCase):
             with patch.object(master.httpx, "Client", return_value=client):
                 stats = master.sync_security_master(conn, kinds={"fund"})
             self.assertEqual(stats["fund"], 4)
+            self.assertEqual(stats["source"], "core_instruments")
             self.assertEqual(stats["errors"], {})
             rows = {
                 r["ts_code"]: dict(r)
                 for r in conn.execute("SELECT * FROM security_master").fetchall()
             }
-            self.assertEqual(rows["501018.SH"]["source"], "tushare/fund/basic")
+            self.assertEqual(rows["501018.SH"]["source"], "core_instruments")
             self.assertEqual(rows["501018.SH"]["asset_type"], "fund")
+            self.assertEqual(rows["501018.SH"]["instrument_type"], "etf")
             self.assertEqual(rows["501018.SH"]["market"], "A")
             self.assertEqual(rows["600001.SH"]["updated_at"], 1)
             self.assertEqual(rows["510001.SH"]["source"], "tushare/etf/basic")
+            self.assertNotIn("09999.HK", rows)
+
+    def test_fund_basic_is_only_the_fallback(self):
+        def handler(request):
+            if request.url.path.endswith("/instruments"):
+                return httpx.Response(404)
+            self.assertEqual(request.url.path, "/api/v1/tushare/fund/basic")
+            self.assertEqual(
+                dict(request.url.params),
+                {"source": "tushare", "market": "E", "limit": "15000"},
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {"ts_code": "501018.SH", "name": "南方原油", "status": "L"},
+                        {"ts_code": "510000.SH", "status": "D"},
+                        {"ts_code": "000001.OF"},
+                    ]
+                },
+            )
+
+        with get_conn() as conn:
+            client = httpx.Client(
+                transport=httpx.MockTransport(handler), base_url="http://test"
+            )
+            with patch.object(master.httpx, "Client", return_value=client):
+                stats = master.sync_security_master(conn, kinds={"fund"})
+            self.assertEqual(stats["source"], "tushare_basic")
+            self.assertEqual(stats["fund"], 1)
+            row = dict(
+                conn.execute(
+                    "SELECT asset_type, source FROM security_master WHERE ts_code='501018.SH'"
+                ).fetchone()
+            )
+            self.assertEqual((row["asset_type"], row["source"]), ("fund", "tushare/fund/basic"))
 
     def test_fund_paginates_after_full_page(self):
         offsets = []
 
         def handler(request):
-            if "/fund/" not in request.url.path:
-                return httpx.Response(200, json={"items": []})
+            self.assertTrue(request.url.path.endswith("/api/v1/instruments"))
             offset = int(request.url.params.get("offset", 0))
             offsets.append(offset)
+            self.assertEqual(request.url.params["limit"], "2000")
             rows = [
-                {"ts_code": f"{500000 + n}.SH", "status": "L"}
-                for n in range(offset, min(offset + 15000, 15001))
+                {
+                    "code": f"{500000 + n}",
+                    "symbol": f"{500000 + n}.SH",
+                    "market": "SH",
+                    "name": "ETF",
+                    "instrument_type": "etf",
+                    "governance_flag": "active",
+                }
+                for n in range(offset, min(offset + 2000, 2001))
             ]
-            return httpx.Response(200, json={"items": rows})
+            return httpx.Response(
+                200, json={"source": "core_instruments", "items": rows}
+            )
 
         with get_conn() as conn, patch.object(master, "_upsert_batch"):
             stats = self.run_sync(handler, conn)
-        self.assertEqual(offsets, [0, 15000])
-        self.assertEqual(stats["fund"], 15001)
+        self.assertEqual(offsets, [0, 2000])
+        self.assertEqual(stats["fund"], 2001)
+        self.assertEqual(stats["source"], "core_instruments")
         self.assertEqual(stats["errors"], {})
 
     def test_us_uses_real_pagination(self):
         offsets = []
 
         def handler(request):
-            rows = []
-            if "/us/" in request.url.path:
-                offset = int(request.url.params["offset"])
-                offsets.append(offset)
-                self.assertEqual(request.url.params["page_limit"], "500")
-                rows = [
-                    {"ts_code": f"X{n}", "name": "US stock"}
-                    for n in range(offset, min(offset + 500, 1001))
-                ]
-            return httpx.Response(200, json={"items": rows})
+            self.assertTrue(request.url.path.endswith("/api/v1/instruments"))
+            self.assertEqual(request.url.params["market"], "US")
+            self.assertEqual(request.url.params["limit"], "2000")
+            self.assertNotIn("page_limit", request.url.params)
+            offset = int(request.url.params.get("offset", 0))
+            offsets.append(offset)
+            rows = [
+                {
+                    "code": f"T{n}",
+                    "market": "US",
+                    "name": "US stock",
+                    "instrument_type": "equity",
+                    "governance_flag": "unclassified",
+                }
+                for n in range(offset, min(offset + 2000, 2001))
+            ]
+            return httpx.Response(
+                200, json={"source": "core_instruments", "items": rows}
+            )
+
+        with get_conn() as conn:
+            client = httpx.Client(
+                transport=httpx.MockTransport(handler), base_url="http://fin-data.test"
+            )
+            with patch.object(master.httpx, "Client", return_value=client):
+                stats = master.sync_security_master(conn, kinds={"us"})
+        self.assertEqual(stats["us"], 2001)
+        self.assertEqual(stats["source"], "core_instruments")
+        self.assertEqual(offsets, [0, 2000])
+        self.assertNotIn("metal", stats)
+
+    def test_empty_master_page_does_not_fall_back(self):
+        paths = []
+
+        def handler(request):
+            paths.append(request.url.path)
+            return httpx.Response(
+                200, json={"source": "core_instruments", "items": []}
+            )
 
         with get_conn() as conn:
             stats = self.run_sync(handler, conn)
-        self.assertEqual(stats["us"], 1001)
-        self.assertEqual(offsets, [0, 500, 1000])
+        self.assertEqual(paths, ["/api/v1/instruments"])
+        self.assertEqual(stats["source"], "core_instruments")
+        self.assertEqual(stats["stock"], 0)
+        self.assertEqual(stats["us"], 0)
 
     def test_source_failure_preserves_existing_data_and_continues(self):
         def handler(request):
+            if request.url.path.endswith("/instruments"):
+                return httpx.Response(503)
             if "/hk/" in request.url.path:
                 return httpx.Response(
                     200, json={"items": [{"ts_code": "00700.HK", "name": "腾讯"}]}
@@ -384,14 +569,27 @@ class SecuritySyncTests(unittest.TestCase):
             )
         self.assertEqual(set(stats["errors"]), {"stock", "us", "fund"})
         self.assertEqual(stats["hk"], 1)
+        self.assertEqual(stats["source"], "tushare_basic")
 
     def test_truncated_stream_keeps_committed_batches(self):
         def handler(request):
-            if "/stock/" not in request.url.path:
-                return httpx.Response(200, json={"items": []})
-            rows = [{"ts_code": f"{600000 + n}.SH", "name": "样本"} for n in range(501)]
+            self.assertTrue(request.url.path.endswith("/api/v1/instruments"))
+            rows = [
+                {
+                    "code": f"{600000 + n}",
+                    "symbol": f"{600000 + n}.SH",
+                    "market": "SH",
+                    "name": "样本",
+                    "instrument_type": "equity",
+                    "governance_flag": "active",
+                }
+                for n in range(501)
+            ]
             return httpx.Response(
-                200, content=json.dumps({"items": rows})[:-4].encode()
+                200,
+                content=json.dumps(
+                    {"source": "core_instruments", "items": rows}
+                )[:-4].encode(),
             )
 
         with get_conn() as conn:
@@ -399,7 +597,9 @@ class SecuritySyncTests(unittest.TestCase):
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) FROM security_master").fetchone()[0], 502
             )
-        self.assertIn("stock", stats["errors"])
+        self.assertIn("instruments", stats["errors"])
+        self.assertEqual(stats["source"], "core_instruments")
+        self.assertNotIn("stock", stats["errors"])
 
     def test_sqlite_ddl_and_upsert_are_idempotent(self):
         with closing(sqlite3.connect(":memory:")) as conn:

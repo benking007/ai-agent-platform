@@ -10,7 +10,15 @@ import httpx
 import ijson
 
 from . import config
-from .db import _is_mysql_conn, get_conn
+from .db import _is_mysql_conn, get_conn, table_columns
+from .fin_data_token import fin_data_headers
+from .instrument_sync import (
+    INSTRUMENTS_PATH,
+    PAGE_LIMIT,
+    MasterUnavailable,
+    master_queries,
+    master_tuple,
+)
 
 logger = logging.getLogger(__name__)
 BATCH_SIZE = 500
@@ -40,12 +48,12 @@ def lookup_security_name(symbol: str, market: str) -> str | None:
         return None
 
 
-def _stream_items(client, path, params):
+def _stream_items(client, path, params, headers=None):
     """Parse the items array incrementally, including non-paginated endpoints."""
     pending = ijson.sendable_list()
     parser = ijson.items_coro(pending, "items.item", use_float=True)
     try:
-        with client.stream("GET", path, params=params) as response:
+        with client.stream("GET", path, params=params, headers=headers) as response:
             response.raise_for_status()
             for chunk in response.iter_bytes(chunk_size=16384):
                 try:
@@ -124,20 +132,47 @@ def _map_row(row, kind, now):
 
 
 def _upsert_batch(conn, batch):
-    sql = (
-        "INSERT INTO security_master "
-        "(symbol, ts_code, name, name_en, market, asset_type, source, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+    if not batch:
+        return
+    rows = batch
+    profile = len(rows[0]) >= 10 and {"instrument_type", "governance_flag"} <= set(
+        table_columns(conn, "security_master")
     )
-    columns = (
-        "symbol",
-        "name",
-        "name_en",
-        "market",
-        "asset_type",
-        "source",
-        "updated_at",
-    )
+    if len(rows[0]) >= 10 and not profile:
+        rows = [row[:8] for row in rows]
+    if profile:
+        sql = (
+            "INSERT INTO security_master "
+            "(symbol, ts_code, name, name_en, market, asset_type, source, updated_at, "
+            "instrument_type, governance_flag) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        )
+        columns = (
+            "symbol",
+            "name",
+            "name_en",
+            "market",
+            "asset_type",
+            "source",
+            "updated_at",
+            "instrument_type",
+            "governance_flag",
+        )
+    else:
+        sql = (
+            "INSERT INTO security_master "
+            "(symbol, ts_code, name, name_en, market, asset_type, source, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        )
+        columns = (
+            "symbol",
+            "name",
+            "name_en",
+            "market",
+            "asset_type",
+            "source",
+            "updated_at",
+        )
     if _is_mysql_conn(conn):
         sql += "ON DUPLICATE KEY UPDATE " + ", ".join(
             f"{c}=VALUES({c})" for c in columns
@@ -146,17 +181,133 @@ def _upsert_batch(conn, batch):
         sql += "ON CONFLICT(ts_code) DO UPDATE SET " + ", ".join(
             f"{c}=excluded.{c}" for c in columns
         )
-    conn.executemany(sql, batch)
+    conn.executemany(sql, rows)
     conn.commit()
 
 
-def sync_security_master(conn, *, kinds=None):
-    """Upsert all four markets; commit at most 500 rows at a time.
+def _flush_master(conn, batch, stats):
+    if not batch:
+        return
+    _upsert_batch(conn, batch)
+    for row in batch:
+        stats[row[5]] += 1
+    batch.clear()
 
-    Caller owns the connection. A failed source preserves previous batches and
-    existing data; other markets continue. US supports offset/page_limit;
-    fund uses offset; stock/HK responses are streamed. Optional kinds limits
-    an operational sync without touching other asset families.
+
+def _sync_from_instruments(client, conn, kinds, stats) -> None:
+    """主路径。第一页都拿不到时抛 MasterUnavailable，调用方整段降级。
+
+    已经写入过一页之后再失败，只记错误，不再改打 Tushare basic。
+    """
+    queries = master_queries(kinds)
+    headers = fin_data_headers() or None
+    seen_success = False
+    for query in queries:
+        offset = 0
+        previous_first = None
+        while True:
+            params = {"limit": PAGE_LIMIT, "offset": offset, **query}
+            batch = []
+            count = 0
+            first_key = None
+            try:
+                for row in _stream_items(client, INSTRUMENTS_PATH, params, headers=headers):
+                    count += 1
+                    if count == 1 and isinstance(row, dict):
+                        first_key = (row.get("market"), row.get("code") or row.get("symbol"))
+                        if offset and first_key == previous_first:
+                            raise ValueError("instruments API ignored pagination offset")
+                    item = master_tuple(row, time.time()) if isinstance(row, dict) else None
+                    if item is None:
+                        continue
+                    if kinds is not None and item[5] not in kinds:
+                        continue
+                    batch.append(item)
+                    if len(batch) == BATCH_SIZE:
+                        _flush_master(conn, batch, stats)
+                _flush_master(conn, batch, stats)
+            except Exception as exc:  # noqa: BLE001 - 区分「入口不可用」和「翻页中断」
+                conn.rollback()
+                if not seen_success and offset == 0 and count == 0:
+                    raise MasterUnavailable(str(exc)) from exc
+                stats["errors"]["instruments"] = str(exc)
+                logger.warning("instrument master page failed after data was stored: %s", exc)
+                stats["source"] = "core_instruments"
+                return
+            seen_success = True
+            previous_first = first_key
+            if count < PAGE_LIMIT:
+                break
+            offset += count
+            if offset > 200000:
+                stats["errors"]["instruments"] = "pagination exceeded 200000 rows"
+                stats["source"] = "core_instruments"
+                return
+    stats["source"] = "core_instruments"
+
+
+def _sync_from_tushare_basic(client, conn, kinds, stats) -> None:
+    """主表 API 不可用时的整段降级。语义仍是旧 */basic，不和主表结果混写。"""
+    headers = fin_data_headers() or None
+    for kind, limit in (
+        ("stock", 15000),
+        ("hk", 15000),
+        ("us", 500),
+        ("fund", 15000),
+    ):
+        if kinds is not None and kind not in kinds:
+            continue
+        path = f"/api/v1/tushare/{kind}/basic"
+        batch = []
+        offset = 0
+        previous_first = None
+        try:
+            while True:
+                params = {"limit": limit}
+                if kind == "us":
+                    params.update(offset=offset, page_limit=limit)
+                if kind == "fund":
+                    params.update(source="tushare", market="E")
+                    if offset:
+                        params["offset"] = offset
+                count = 0
+                for row in _stream_items(client, path, params, headers=headers):
+                    count += 1
+                    if kind in {"us", "fund"} and count == 1 and isinstance(row, dict):
+                        first = row.get("ts_code") or row.get("symbol")
+                        if first and offset and first == previous_first:
+                            raise ValueError(f"{kind}/basic ignored pagination offset")
+                        previous_first = first
+                    item = _map_row(row, kind, time.time())
+                    if item is None:
+                        continue
+                    batch.append(item)
+                    if len(batch) == BATCH_SIZE:
+                        _upsert_batch(conn, batch)
+                        stats[kind] += len(batch)
+                        batch.clear()
+                if batch:
+                    _upsert_batch(conn, batch)
+                    stats[kind] += len(batch)
+                    batch.clear()
+                if kind not in {"us", "fund"} or count < limit:
+                    break
+                offset += count
+        except Exception as exc:  # noqa: BLE001 - isolate source failures
+            conn.rollback()
+            stats["errors"][kind] = str(exc)
+            logger.warning("security master sync failed for %s: %s", kind, exc)
+
+
+def sync_security_master(conn, *, kinds=None):
+    """优先灌 ``/api/v1/instruments``，每批最多 500 行。
+
+    主表默认列表已经排除 quarantine，这里不再加 ``active_only``。美股按 offset
+    翻页，直到短页。主表第一次请求失败（网络或 401/403/404/408/429/5xx）才整段
+    改走 ``/api/v1/tushare/*/basic``。200 的空列表不降级。
+
+    调用方持有连接。某个源失败时，已提交的批次保留，其它市场继续。
+    ``kinds`` 可限制家族，不含的家族不动。
     """
     stats = {"stock": 0, "hk": 0, "us": 0, "fund": 0, "errors": {}}
     if kinds is None or "metal" in kinds:
@@ -177,63 +328,21 @@ def sync_security_master(conn, *, kinds=None):
             ],
         )
         stats["metal"] = len(METALS)
+    headers = fin_data_headers() or None
     with httpx.Client(
-        base_url=config.FIN_DATA_BASE_URL.rstrip("/"), timeout=60
+        base_url=config.FIN_DATA_BASE_URL.rstrip("/"),
+        timeout=60,
+        headers=headers,
     ) as client:
-        for kind, limit in (
-            ("stock", 15000),
-            ("hk", 15000),
-            ("us", 500),
-            ("fund", 15000),
-        ):
-            if kinds is not None and kind not in kinds:
-                continue
-            path = f"/api/v1/tushare/{kind}/basic"
-            batch = []
-            offset = 0
-            previous_first = None
-            try:
-                while True:
-                    params = {"limit": limit}
-                    if kind == "us":
-                        params.update(offset=offset, page_limit=limit)
-                    if kind == "fund":
-                        params.update(source="tushare", market="E")
-                        if offset:
-                            params["offset"] = offset
-                    count = 0
-                    for row in _stream_items(client, path, params):
-                        count += 1
-                        if (
-                            kind in {"us", "fund"}
-                            and count == 1
-                            and isinstance(row, dict)
-                        ):
-                            first = row.get("ts_code") or row.get("symbol")
-                            if first and offset and first == previous_first:
-                                raise ValueError(
-                                    f"{kind}/basic ignored pagination offset"
-                                )
-                            previous_first = first
-                        item = _map_row(row, kind, time.time())
-                        if item is None:
-                            continue
-                        batch.append(item)
-                        if len(batch) == BATCH_SIZE:
-                            _upsert_batch(conn, batch)
-                            stats[kind] += len(batch)
-                            batch.clear()
-                    if batch:
-                        _upsert_batch(conn, batch)
-                        stats[kind] += len(batch)
-                        batch.clear()
-                    if kind not in {"us", "fund"} or count < limit:
-                        break
-                    offset += count
-            except Exception as exc:  # noqa: BLE001 - isolate source failures
-                conn.rollback()
-                stats["errors"][kind] = str(exc)
-                logger.warning("security master sync failed for %s: %s", kind, exc)
+        try:
+            _sync_from_instruments(client, conn, kinds, stats)
+        except MasterUnavailable as exc:
+            logger.warning(
+                "instruments API unavailable (%s); falling back to tushare */basic",
+                exc,
+            )
+            stats["source"] = "tushare_basic"
+            _sync_from_tushare_basic(client, conn, kinds, stats)
     return stats
 
 

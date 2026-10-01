@@ -95,6 +95,8 @@ CREATE TABLE IF NOT EXISTS security_master (
     asset_type VARCHAR(16),
     source VARCHAR(32),
     updated_at DOUBLE,
+    instrument_type VARCHAR(16) NULL,
+    governance_flag VARCHAR(16) NULL,
     PRIMARY KEY (ts_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -203,6 +205,8 @@ CREATE TABLE IF NOT EXISTS security_catalog (
     market   VARCHAR(8) NOT NULL CHECK (market IN ('CN', 'HK', 'US')),
     exchange VARCHAR(32) NOT NULL,
     kw       VARCHAR(255) NOT NULL DEFAULT '',
+    instrument_type VARCHAR(16) NULL,
+    governance_flag VARCHAR(16) NULL,
     PRIMARY KEY (id),
     UNIQUE KEY uq_security_catalog_code_type (code, type),
     KEY idx_security_catalog_kw (kw)

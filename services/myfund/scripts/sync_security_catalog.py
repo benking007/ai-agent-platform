@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
-"""全量同步 security_catalog：A 股 / 港股 / 美股 / 场内 ETF + LOF。
+"""全量同步 security_catalog：A 股 / 港股 / 美股 / 主表里的 ETF。
 
 独立运行：
   FIN_DATA_BASE_URL=http://127.0.0.1:8000 python3 scripts/sync_security_catalog.py
 
-基金使用 fund/basic 的 Tushare 场内 E 数据，排除摘牌基金。
-股票上游 404 / 无权限：该市场跳过；基金源失败则保留目录并报错。
+主路径请求 ``GET /api/v1/instruments``，按 offset 翻页直到短页（美股单页 8000
+不够）。请求带 ``FIN_DATA_TOKEN`` 或 ``~/.fin-data/token``，避免关掉本机鉴权旁路后 401。
+
+名称以主表为准，已有行也会覆盖 name / kw / exchange。粗类写在可空列
+``instrument_type`` / ``governance_flag``。``type`` 仍是 stock|hk|us|fund：
+港股 ETF/指数保持 type=hk，但 ``instrument_type`` 会记下 etf/index。
+沪深京 etf 映射为 type=fund。不用名称猜类型。
+
+降级：只有主表 API 第一页就失败（网络，或 HTTP 401/403/404/408/429/5xx）才整段
+改走 ``/api/v1/tushare/*/basic``。主表 200 且 items 为空视为空宇宙，不再灌
+Tushare，避免两套语义叠写。降级时基金仍用 fund/basic 的场内 E，并排除摘牌。
 """
 
 from __future__ import annotations
@@ -22,6 +31,8 @@ sys.path.insert(0, str(ROOT))
 
 from app import config
 from app.db import get_conn, init_db, table_columns
+from app.fin_data_token import fin_data_headers
+from app.instrument_sync import INSTRUMENTS_PATH, PAGE_LIMIT, catalog_row
 
 BASE = os.getenv("FIN_DATA_BASE_URL", config.FIN_DATA_BASE_URL).rstrip("/")
 TIMEOUT = 60.0
@@ -77,7 +88,12 @@ def _items(payload) -> list[dict]:
 def _fetch(client: httpx.Client, path: str, params: dict) -> list[dict] | None:
     url = f"{BASE}{path}"
     try:
-        resp = client.get(url, params=params, timeout=TIMEOUT)
+        resp = client.get(
+            url,
+            params=params,
+            timeout=TIMEOUT,
+            headers=fin_data_headers() or None,
+        )
     except httpx.HTTPError as exc:
         print(f"SKIP {path}: network {exc}", file=sys.stderr)
         return None
@@ -214,12 +230,15 @@ def _fetch_listed_funds(client: httpx.Client) -> list[dict]:
 
 def _upsert_many(rows: list[dict], *, delisted_funds=()) -> None:
     with get_conn() as conn:
-        has_name_en = "name_en" in table_columns(conn, "security_catalog")
+        columns = table_columns(conn, "security_catalog")
+        has_name_en = "name_en" in columns
+        has_instrument_type = "instrument_type" in columns
+        has_governance_flag = "governance_flag" in columns
         conn.executemany(
             "DELETE FROM security_catalog WHERE code=? AND type='fund'",
             [(code,) for code in delisted_funds],
         )
-        # Keep non-fund rows (including IDs) intact during the full sync.
+        # 保留已有行的 id。名称与主表对齐，已有行也覆盖 name。
         existing = {
             (r["code"], r["type"])
             for r in conn.execute("SELECT code, type FROM security_catalog").fetchall()
@@ -233,26 +252,34 @@ def _upsert_many(rows: list[dict], *, delisted_funds=()) -> None:
                 )
             key = (code, row["type"])
             if key in existing:
-                if row["type"] in {"fund", "metal"}:
-                    conn.execute(
-                        "UPDATE security_catalog SET name=?, market=?, exchange=?, kw=? "
-                        "WHERE code=? AND type=?",
-                        (
-                            row["name"],
-                            row["market"],
-                            row["exchange"],
-                            row["kw"],
-                            code,
-                            row["type"],
-                        ),
-                    )
+                sets = ["name=?", "market=?", "exchange=?", "kw=?"]
+                params: list = [row["name"], row["market"], row["exchange"], row["kw"]]
+                if has_instrument_type and "instrument_type" in row:
+                    sets.append("instrument_type=?")
+                    params.append(row.get("instrument_type"))
+                if has_governance_flag and "governance_flag" in row:
+                    sets.append("governance_flag=?")
+                    params.append(row.get("governance_flag"))
+                params.extend([code, row["type"]])
+                conn.execute(
+                    f"UPDATE security_catalog SET {', '.join(sets)} "
+                    "WHERE code=? AND type=?",
+                    params,
+                )
                 continue
+            insert_cols = ["code", "name", "type", "market", "exchange", "kw"]
+            insert_vals = [row[col] for col in insert_cols]
+            if has_instrument_type and "instrument_type" in row:
+                insert_cols.append("instrument_type")
+                insert_vals.append(row.get("instrument_type"))
+            if has_governance_flag and "governance_flag" in row:
+                insert_cols.append("governance_flag")
+                insert_vals.append(row.get("governance_flag"))
+            marks = ", ".join("?" for _ in insert_cols)
             conn.execute(
-                "INSERT INTO security_catalog "
-                "(code, name, type, market, exchange, kw) VALUES (?, ?, ?, ?, ?, ?)",
-                tuple(
-                    row[k] for k in ("code", "name", "type", "market", "exchange", "kw")
-                ),
+                f"INSERT INTO security_catalog ({', '.join(insert_cols)}) "
+                f"VALUES ({marks})",
+                insert_vals,
             )
             existing.add(key)
             if has_name_en and row.get("name_en"):
@@ -262,46 +289,113 @@ def _upsert_many(rows: list[dict], *, delisted_funds=()) -> None:
                 )
 
 
+def map_instrument(row: dict) -> dict | None:
+    """主表行 → catalog。type 仍受 CHECK 约束，粗类在 instrument_type。"""
+    return catalog_row(row)
+
+
+def _load_master_rows(client: httpx.Client) -> list[dict] | None:
+    """None 表示主表 API 第一页就不可用。空列表是成功的空宇宙。"""
+    rows: list[dict] = []
+    offset = 0
+    previous = None
+    while True:
+        page = _fetch(
+            client,
+            INSTRUMENTS_PATH,
+            {"limit": PAGE_LIMIT, "offset": offset},
+        )
+        if page is None:
+            if offset == 0:
+                return None
+            raise RuntimeError(
+                "instruments API failed after the first page; "
+                "catalog was not mixed with tushare basic"
+            )
+        if page:
+            key = (page[0].get("market"), page[0].get("code"))
+            if offset and key == previous:
+                raise RuntimeError("instruments API ignored pagination offset")
+            previous = key
+        rows.extend(page)
+        if len(page) < PAGE_LIMIT:
+            return rows
+        offset += len(page)
+        if offset > 200000:
+            raise RuntimeError("instruments pagination exceeded 200000 rows")
+
+
+def _load_tushare_basic(client: httpx.Client) -> tuple[list[dict], list[dict]]:
+    """整段降级。返回 (mapped, raw fund rows)。"""
+    mapped: list[dict] = []
+    cn = _fetch(
+        client, "/api/v1/tushare/stock/basic", {"limit": 6000, "list_status": "L"}
+    )
+    if cn:
+        for row in cn:
+            item = map_cn(row)
+            if item:
+                mapped.append(item)
+    hk = _fetch(client, "/api/v1/tushare/hk/basic", {"limit": 3000})
+    if hk:
+        for row in hk:
+            item = map_hk(row)
+            if item:
+                mapped.append(item)
+    us = _fetch(client, "/api/v1/tushare/us/basic", {"limit": 8000})
+    if us:
+        for row in us:
+            item = map_us(row)
+            if item:
+                mapped.append(item)
+    funds = _fetch_listed_funds(client)
+    seen_fund: set[str] = set()
+    if funds:
+        for row in funds:
+            item = map_fund(row)
+            if item and item["code"] not in seen_fund:
+                seen_fund.add(item["code"])
+                mapped.append(item)
+    return mapped, funds or []
+
+
 def main() -> int:
     init_db()
     mapped: list[dict] = []
+    funds: list[dict] = []
     stats = {"stocks": 0, "hk": 0, "us": 0, "funds": 0, "metals": 0}
-    with httpx.Client() as client:
-        cn = _fetch(
-            client, "/api/v1/tushare/stock/basic", {"limit": 6000, "list_status": "L"}
-        )
-        if cn:
-            for row in cn:
-                item = map_cn(row)
-                if item:
-                    mapped.append(item)
-                    stats["stocks"] += 1
-
-        hk = _fetch(client, "/api/v1/tushare/hk/basic", {"limit": 3000})
-        if hk:
-            for row in hk:
-                item = map_hk(row)
-                if item:
-                    mapped.append(item)
-                    stats["hk"] += 1
-
-        us = _fetch(client, "/api/v1/tushare/us/basic", {"limit": 8000})
-        if us:
-            for row in us:
-                item = map_us(row)
-                if item:
-                    mapped.append(item)
-                    stats["us"] += 1
-
-        funds = _fetch_listed_funds(client)
-        if funds:
-            seen_fund = set()
-            for row in funds:
-                item = map_fund(row)
-                if item and item["code"] not in seen_fund:
-                    seen_fund.add(item["code"])
-                    mapped.append(item)
-                    stats["funds"] += 1
+    with httpx.Client(headers=fin_data_headers() or None) as client:
+        master = _load_master_rows(client)
+        if master is None:
+            print(
+                "FALLBACK tushare */basic: instruments API unavailable "
+                "(network or HTTP 401/403/404/408/429/5xx on the first page). "
+                "An empty 200 does not fall back.",
+                file=sys.stderr,
+            )
+            stats["source"] = "tushare_basic"
+            mapped, funds = _load_tushare_basic(client)
+            for item in mapped:
+                bucket = {"stock": "stocks", "hk": "hk", "us": "us", "fund": "funds"}[
+                    item["type"]
+                ]
+                stats[bucket] += 1
+        else:
+            stats["source"] = "core_instruments"
+            seen: set[tuple[str, str]] = set()
+            for row in master:
+                item = map_instrument(row)
+                if item is None:
+                    continue
+                key = (item["code"], item["type"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                mapped.append(item)
+                bucket = {"stock": "stocks", "hk": "hk", "us": "us", "fund": "funds"}[
+                    item["type"]
+                ]
+                stats[bucket] += 1
 
     _upsert_many(
         mapped,

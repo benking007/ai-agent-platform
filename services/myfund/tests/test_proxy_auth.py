@@ -157,6 +157,112 @@ class ProxyAuthApiTest(unittest.TestCase):
         etf = next(x for x in res.json()["items"] if x["symbol"] == "588200")
         self.assertEqual(etf["type"], "etf")
 
+    def test_search_uses_instrument_master_before_tushare(self):
+        calls = []
+
+        async def fake_get(path, params, timeout=5.0):
+            calls.append((path, dict(params)))
+            if path.endswith("/instruments") and params.get("market") == "HK":
+                return {
+                    "source": "core_instruments",
+                    "items": [
+                        {
+                            "code": "02800",
+                            "symbol": "02800.HK",
+                            "market": "HK",
+                            "name": "盈富基金",
+                            "instrument_type": "etf",
+                            "governance_flag": "active",
+                        }
+                    ],
+                }
+            if path.endswith("/instruments") and params.get("market") == "A":
+                return {
+                    "source": "core_instruments",
+                    "items": [
+                        {
+                            "code": "510300",
+                            "symbol": "510300.SH",
+                            "market": "SH",
+                            "name": "沪深300ETF",
+                            "instrument_type": "etf",
+                            "governance_flag": "active",
+                        }
+                    ],
+                }
+            if path.endswith("/instruments") and params.get("code") == "AAPL":
+                return {
+                    "source": "core_instruments",
+                    "items": [
+                        {
+                            "code": "AAPL",
+                            "market": "US",
+                            "name": "苹果",
+                            "instrument_type": "equity",
+                            "governance_flag": "unclassified",
+                        }
+                    ],
+                }
+            if path.endswith("/instruments") and params.get("name") == "恒生ETF":
+                return {
+                    "source": "core_instruments",
+                    "items": [
+                        {
+                            "code": "03001",
+                            "market": "HK",
+                            "name": "恒生ETF",
+                            "instrument_type": "equity",
+                            "governance_flag": "active",
+                        }
+                    ],
+                }
+            raise AssertionError(path)
+
+        with patch(
+            "app.proxy._proxy_get", new_callable=AsyncMock, side_effect=fake_get
+        ):
+            hk = self.client.get("/api/search?q=02800", headers=self.headers)
+            a_share = self.client.get("/api/search?q=510300", headers=self.headers)
+            us = self.client.get("/api/search?q=AAPL", headers=self.headers)
+            named = self.client.get("/api/search?q=恒生ETF", headers=self.headers)
+        self.assertEqual(hk.status_code, 200, hk.text)
+        hk_item = hk.json()["items"][0]
+        self.assertEqual(hk.json()["source"], "core_instruments")
+        self.assertEqual(hk_item["type"], "hk")
+        self.assertEqual(hk_item["instrument_type"], "etf")
+        self.assertEqual(hk_item["symbol"], "02800")
+        a_item = a_share.json()["items"][0]
+        self.assertEqual(a_share.json()["source"], "core_instruments")
+        self.assertEqual(a_item["type"], "etf")
+        self.assertEqual(a_item["instrument_type"], "etf")
+        self.assertEqual(us.json()["items"][0]["type"], "us")
+        self.assertEqual(us.json()["items"][0]["ts_code"], "AAPL")
+        self.assertEqual(named.json()["items"][0]["type"], "hk")
+        self.assertEqual(named.json()["items"][0]["instrument_type"], "equity")
+        self.assertTrue(all(path.endswith("/instruments") for path, _params in calls))
+
+    def test_proxy_get_injects_fin_data_token(self):
+        captured = {}
+
+        async def fake_get(url, params=None, timeout=None, headers=None):
+            captured["headers"] = headers
+            response = AsyncMock()
+            response.status_code = 200
+            response.json = lambda: {"ok": True}
+            response.text = ""
+            return response
+
+        with (
+            patch.dict(os.environ, {"FIN_DATA_TOKEN": "proxy-token"}),
+            patch("app.proxy._client") as factory,
+        ):
+            client = AsyncMock()
+            client.get = fake_get
+            factory.return_value = client
+            body = asyncio.run(proxy._proxy_get("/api/v1/instruments", {"limit": 1}))
+        self.assertEqual(body, {"ok": True})
+        self.assertEqual(captured["headers"], {"X-Fin-Data-Token": "proxy-token"})
+
     def test_search_otc_fund_code_excluded(self):
         async def fake_get(path, params, timeout=5.0):
             return {"items": []}
