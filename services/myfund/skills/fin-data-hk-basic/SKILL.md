@@ -27,8 +27,18 @@ description: >-
 ## API（Base 默认 http://localhost:8000）
 
 ### `GET /api/v1/tushare/hk/basic` — 港股基础信息（hk_basic）
-参数（全可选）：`ts_code` / `list_status`(L/D/P，默认 L) / `fields` / `limit`
-返回：`items[{ts_code, name, fullname, enname, cn_spell, list_date, list_status, trade_unit(交易单位股数), isin, curr_type(货币 HKD)}]`
+参数（全可选）：`ts_code` / `list_status`(L/D/P) / `fields` / `limit`
+
+**上市状态默认只有 L。** 不传 `list_status`，或传空字符串 / 空白时，与 Tushare 省略该参数一致，只返回上市（L）。退市、暂停必须显式传 `D` 或 `P`；显式 `L` 也按上市过滤。本地镜像 `hk_basic` 用同一条规则。镜像里有表、但按该状态过滤后没有行（例如只有 D/P、没有 L）**不算命中**，会回退 Tushare，空本地不会挡住在线列表。命中本地时响应带 `source=local`。
+
+**本地白名单**（不传 `fields` 且 `source=local` 时就返回这些列）：
+`ts_code`, `name`, `enname`, `list_date`, `delist_date`, `list_status`, `list_board`, `market`。
+`list_board` 是板块（如主板），本地镜像有这一列。
+
+**和在线字段的差异：**
+- 本地表没有 `fullname`、`curr_type`，也没有 `cn_spell`、`trade_unit`、`isin`。
+- 不传 `fields` 且本地命中时，**没有** `fullname` / `curr_type`。要公司全称或货币，必须在 `fields` 里点名（例如 `fields=ts_code,name,fullname,curr_type`）。只要请求了白名单以外的列，本地不服务，整请求走 Tushare，这时才有这些在线字段。
+- 在线（无 `source=local`）常见字段：`items[{ts_code, name, fullname, enname, cn_spell, list_date, list_status, trade_unit(交易单位股数), isin, curr_type(货币 HKD)}]`。在线默认响应不一定带 `list_board`。
 
 ### `GET /api/v1/tushare/hk/trade-cal` — 港股交易日历（hk_tradecal）
 参数（全可选）：`start_date` / `end_date` / `is_open`("0" 休 / "1" 交易)
@@ -38,7 +48,7 @@ description: >-
 
 ## 步骤
 
-1. 「找代码」 → `/basic?ts_code=...` 反向取名；或 `/basic` 全表后筛 `name 含 关键字`。
+1. 「找代码」 → `/basic?ts_code=...` 反向取名；或 `/basic` 后筛 `name`。不传 `list_status` 只有上市（L）。问全名或货币时带 `fields=ts_code,name,fullname,enname,curr_type`，否则本地命中没有 `fullname` / `curr_type`。板块看 `list_board`。
 2. 「日历」 → `/trade-cal`，按 `start_date/end_date` 限定。
 3. 上游错误（503）按原文反馈，**禁止编造**。
 
