@@ -9,7 +9,7 @@ Tushare 美股 API 路由：/api/v1/tushare/us/...
 | GET  /us/basic                    | us_basic             | 美股基础信息                      |
 | GET  /us/trade-cal                | us_tradecal          | 美股交易日历                      |
 | GET  /us/quote/daily              | us_daily             | 美股日线（不复权）                |
-| GET  /us/quote/daily-adj          | us_daily_adj         | 美股复权日线（exchange=NAS/NYS/OTC）|
+| GET  /us/quote/daily-adj          | us_daily_adj         | 美股复权日线（入参 exchange=NAS/NYS/OTC；输出列 exchange）|
 | GET  /us/quote/adj-factor         | us_adjfactor         | 美股复权因子                      |
 | GET  /us/fina/indicator           | us_fina_indicator    | 美股财务指标（ts_code 必填）     |
 | GET  /us/fina/income              | us_income            | 美股利润表（ts_code 必填）        |

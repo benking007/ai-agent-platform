@@ -14,8 +14,9 @@
 ``--min-rows`` 才把不在快照里的合格美股标成 unclassified。
 数字代码每次 apply 都隔离。
 
-venue 另外用 ``us_daily_adj`` 的入参 ``exchange=NAS|NYS|OTC`` 补齐。
-查不到的代码不写 NASDAQ。AMEX / NYSEARCA / BATS / IEX 不在该枚举里。
+venue 另外用 ``us_daily_adj`` 补齐：入参只查 ``exchange=NAS|NYS|OTC``，
+再按 ``trade_date`` 无过滤翻一页，读输出列 ``exchange``。``ARC`` 收成 NYSEARCA。
+AMEX / BATS / IEX 不作为查询键。查不到的代码不写 NASDAQ。
 ``--no-venue`` 跳过这一步。不要对生产库从本机 agent 直接跑。
 """
 
@@ -38,6 +39,8 @@ from core.us_product_master import (
     EXTENDED_FIELDS,
     UNMAPPED_US_VENUES,
     US_BASIC_PAGE_SIZE,
+    US_DAILY_ADJ_ALL,
+    US_DAILY_ADJ_VENUE_FIELDS,
     apply_us_master_plan,
     collect_us_daily_adj_venues,
     load_core_us_rows,
@@ -163,32 +166,39 @@ def _venue_summary(status: str, **extra: Any) -> dict[str, Any]:
     return payload
 
 
+def venue_query_kwargs(exchange: str, offset: int, limit: int, trade_date: str) -> dict[str, Any]:
+    """NAS/NYS/OTC 才传 exchange。ALL 只留 trade_date，避免把哨兵发给上游。"""
+    kwargs: dict[str, Any] = {
+        "trade_date": trade_date,
+        "offset": str(offset),
+        "limit": str(limit),
+        "ttl": 0,
+    }
+    if exchange and exchange != US_DAILY_ADJ_ALL:
+        kwargs["exchange"] = exchange
+    return kwargs
+
+
 def production_fetch_venue_page(
     exchange: str,
     offset: int,
     limit: int,
     trade_date: str,
 ) -> list[dict[str, Any]]:
-    """按交易所入参拉一页复权日线。只为了拿到 ts_code，交易所来自查询键。"""
+    """拉一页复权日线。查询键或输出列 exchange 才是 venue，不猜交易所。"""
     from clients.tushare_client_pool import call as tushare_call
     from routes.tushare.routes_util import df_to_records
 
-    kwargs = {
-        "exchange": exchange,
-        "trade_date": trade_date,
-        "offset": str(offset),
-        "limit": str(limit),
-        "ttl": 0,
-    }
+    kwargs = venue_query_kwargs(exchange, offset, limit, trade_date)
     try:
-        frame = tushare_call("us_daily_adj", fields="ts_code,trade_date", **kwargs)
+        frame = tushare_call("us_daily_adj", fields=US_DAILY_ADJ_VENUE_FIELDS, **kwargs)
     except Exception:
         frame = tushare_call("us_daily_adj", **kwargs)
     return [row for row in df_to_records(frame) if isinstance(row, dict)]
 
 
 def production_resolve_venues() -> tuple[dict[str, str], dict[str, Any]]:
-    """从最近一个有成交的纽约工作日收集 NAS/NYS/OTC。全空就再往前试，不发明 venue。"""
+    """从最近一个有成交的纽约工作日收集 venue。全空就再往前试，不发明 venue。"""
     import time
 
     last = _venue_summary("empty")

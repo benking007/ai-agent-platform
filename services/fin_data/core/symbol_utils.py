@@ -217,6 +217,7 @@ _EXCHANGE_ALIASES = {
     "AMEX": "AMEX",
     "NYSEARCA": "NYSEARCA",
     "ARCA": "NYSEARCA",
+    "ARC": "NYSEARCA",
     "BATS": "BATS",
     "IEX": "IEX",
 }

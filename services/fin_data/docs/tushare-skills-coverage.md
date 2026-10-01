@@ -194,7 +194,7 @@
 - `/us/basic` → us_basic
 - `/us/trade-cal` → us_tradecal
 - `/us/quote/daily` → us_daily
-- `/us/quote/daily-adj` → us_daily_adj（exchange=NAS/NYS/OTC）
+- `/us/quote/daily-adj` → us_daily_adj（入参 exchange=NAS/NYS/OTC；输出列 exchange，样例短码另见 us_adjfactor 的 ARC）
 - `/us/quote/adj-factor` → **us_adjfactor**
 
 #### `fin-data-us-fina`（4）— **长表**（ind_name + ind_value + ind_type）

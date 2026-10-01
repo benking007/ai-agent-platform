@@ -306,8 +306,8 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         params={
             "source_id": "us_basic",
             "mode": "paginated_full",
-            "venue_source": "tushare.us_daily_adj exchange=NAS|NYS|OTC",
-            "venue_gaps": "AMEX/NYSEARCA/BATS/IEX are not in that enum; unmatched symbols stay unclassified",
+            "venue_source": "tushare.us_daily_adj exchange=NAS|NYS|OTC; trade_date output column exchange (ARC→NYSEARCA)",
+            "venue_gaps": "AMEX/BATS/IEX have no documented code; assigned only when the output column hits an existing alias. NYSEARCA is covered by ARC. Unmatched symbols stay unclassified",
             "completion_probes": [{"table": "us_basic", "date_column": "cached_at"}],
         },
     ),

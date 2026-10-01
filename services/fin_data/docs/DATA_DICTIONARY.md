@@ -905,8 +905,8 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | 镜像表 | `us_basic`。DDL：`migrations/20261001_us_basic.sql`。只新建表，不改 `core_instruments` 列，不 DELETE |
 | 来源 | Tushare `us_basic`，`offset` 从 0 分页，页大小 5000（官方单次上限 6000）。`ttl=0` |
 | 官方列 | `ts_code,name,enname,classify,list_date,delist_date`。`classify` 文档为 ADR/GDR/EQ/PF，样例还有 EQT |
-| 缺口 | 输出没有 `exchange`，也没有 `list_status`（入参文档错拼为 `list_stauts`，任务不用它过滤）。ETF/INDEX 不在枚举里。有退市日才推导 `list_status=D`，否则推导 `L`，暂停上市 P 看不出来。`us_daily_adj` 的入参只有 NAS/NYS/OTC，补不上 AMEX/NYSEARCA/BATS/IEX |
-| 主表回写 | 归一 `symbol=<code>.US`。`us_basic.exchange` 或 `us_daily_adj(exchange=NAS\|NYS\|OTC)` 的查询键才写 `exchange`（收成 NASDAQ/NYSE/OTC）。来源记在 `us_basic.exchange_source`。没有 venue 时不填 NASDAQ；碰到旧默认 NASDAQ 则清空。OTC 不升 active |
+| 缺口 | 输出没有 `exchange`，也没有 `list_status`（入参文档错拼为 `list_stauts`，任务不用它过滤）。ETF/INDEX 不在枚举里。有退市日才推导 `list_status=D`，否则推导 `L`，暂停上市 P 看不出来。`us_daily_adj` 入参只有 NAS/NYS/OTC。输出列能补 NYSEARCA（`ARC`）。AMEX/BATS/IEX 没有文档短码，行上没命中既有别名就继续空着 |
+| 主表回写 | 归一 `symbol=<code>.US`。`us_basic.exchange`，或 `us_daily_adj` 的查询键 NAS/NYS/OTC，或该接口输出列 `exchange`（`ARC`→NYSEARCA，既有别名照收）才写 `exchange`。来源记在 `us_basic.exchange_source`（`us_basic` 或 `us_daily_adj`）。没有 venue 时不填 NASDAQ；碰到旧默认 NASDAQ 则清空。OTC 不升 active |
 | active | 仅当粗类是 equity/etf/index、名称非空、`list_status` 为 L/D/P，且 venue 是 NYSE/NASDAQ/AMEX/NYSEARCA/BATS/IEX。OTC 只记录，不升 active。缺 venue 的合格股票是 equity + unclassified |
 | 对账 | 完整短页且权威行数 ≥ 1000 时，不在快照里的合格美股改为 `other` + `unclassified`。数字代码、符号对不齐且无法改成 `<code>.US` 的行标 `quarantine`。不删除。未拉全或低于门槛不对账过期行 |
 | 任务 | `event_us_basic`，`SOURCE_COMMANDS['us_basic']` → `crawl/crawl_us_basic.py --backfill`。seed 后 `registered + enabled=0`。不写入 `BUILTIN_CRON_TASKS`，避免进程启动把 enabled 覆盖掉 |

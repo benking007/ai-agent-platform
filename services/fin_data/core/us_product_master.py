@@ -7,6 +7,10 @@
 官方 us_basic 输出没有 exchange，也没有 ETF/指数枚举。缺 venue 的合格股票
 写成 equity + unclassified，不标 active。只有上游给出的真实交易所
 （或库里已经不是笼统 NASDAQ 的 NYSE/AMEX/NYSEARCA/BATS/IEX）才允许 active。
+
+venue 补齐仍走 ``us_daily_adj``。入参只查文档里的 NAS/NYS/OTC。输出列
+``exchange`` 能收成已知 venue 时以列为准；``ARC`` 收成 NYSEARCA。不把
+AMEX/BATS/IEX/ARC 加进查询键。
 """
 
 from __future__ import annotations
@@ -35,9 +39,11 @@ UPSTREAM_GAPS = (
     "list_status 缺省时用 delist_date 推导：有退市日=D，否则=L。暂停上市 P 区分不出来",
     "OTC/粉单若上游给了会原样记下，但不升 active",
     "笼统 NASDAQ（exchange_for_market 的旧默认）在本任务碰到该行时清空，不当成真实 venue",
-    "venue 补齐只认 us_daily_adj 的入参 exchange=NAS/NYS/OTC，查询键就是证据",
-    "AMEX/NYSEARCA/BATS/IEX 不在该枚举里，不能补。同一代码出现在两个交易所则丢弃",
-    "us_daily_adj 没返回的代码保持空 venue，不写 NASDAQ，也不把 unclassified 改成 quarantine",
+    "venue 补齐仍走 us_daily_adj。入参只查文档中的 NAS/NYS/OTC，查询键就是证据",
+    "输出列 exchange 能收成已知 venue 时以列为准。无过滤的 trade_date 分页只认这一列",
+    "ARC 收成 NYSEARCA。AMEX/BATS/IEX 没有文档短码，只有行上命中既有别名才写",
+    "不把 AMEX/NYSEARCA/BATS/IEX/ARC 加进查询键。同一代码出现在两个交易所则丢弃",
+    "对不上的代码保持空 venue，不写 NASDAQ，也不把 unclassified 改成 quarantine",
 )
 
 _EQUITY = {
@@ -77,6 +83,7 @@ _VENUE_ALIASES = {
     "XASE": "AMEX",
     "AMERICAN": "AMEX",
     "ARCA": "NYSEARCA",
+    "ARC": "NYSEARCA",
     "NYSEARCA": "NYSEARCA",
     "PCX": "NYSEARCA",
     "ARCX": "NYSEARCA",
@@ -93,15 +100,21 @@ _VENUE_ALIASES = {
 # 能升 active 的 venue。NASDAQ 只有上游明确给出时才算，不能用旧默认值。
 ACTIVE_VENUES = {"NYSE", "NASDAQ", "AMEX", "NYSEARCA", "BATS", "IEX"}
 BLANKET_US_EXCHANGE = "NASDAQ"
-# us_daily_adj 文档/路由只承认这三档入参。值是查询条件，不是猜测。
+# us_daily_adj（doc 338）入参 exchange 只写这三档。值是查询条件，不是猜测。
+# 不追加 AMEX/ARC/BATS/IEX：未写入参枚举的过滤若被忽略，会和这三档撞车并触发丢弃。
 US_DAILY_ADJ_EXCHANGES = (
     ("NAS", "NASDAQ"),
     ("NYS", "NYSE"),
     ("OTC", "OTC"),
 )
+# 只给 trade_date 的分页。不是交易所代码，调用时不要当成 exchange 入参。
+US_DAILY_ADJ_ALL = "ALL"
+US_DAILY_ADJ_VENUE_FIELDS = "ts_code,trade_date,exchange"
 VENUE_SOURCE_US_BASIC = "us_basic"
 VENUE_SOURCE_US_DAILY_ADJ = "us_daily_adj"
+# 不在入参枚举里的 venue。某一轮一个都没分到时留在 venue.gaps。
 UNMAPPED_US_VENUES = ("AMEX", "NYSEARCA", "BATS", "IEX")
+_KNOWN_US_VENUES = frozenset(_VENUE_ALIASES.values())
 
 _US_TICKER = re.compile(r"^[A-Z][A-Z0-9.\-]{0,12}$")
 _MISSING = {"", "none", "nan", "nat", "null"}
@@ -246,6 +259,14 @@ def normalize_us_exchange(value: Optional[str]) -> Optional[str]:
     if normalized in _VENUE_ALIASES:
         return _VENUE_ALIASES[normalized]
     return normalized or token
+
+
+def us_daily_adj_output_venue(value: Optional[str]) -> Optional[str]:
+    """只接受已经有别名的交易所短码。认不出的原样短码不写成 venue。"""
+    canonical = normalize_us_exchange(value)
+    if canonical in _KNOWN_US_VENUES:
+        return canonical
+    return None
 
 
 def classify_us_upstream(classify: Optional[str]) -> dict[str, Any]:
@@ -815,36 +836,82 @@ def _venue_key(row: Mapping[str, Any]) -> Optional[str]:
     return text or None
 
 
+def _row_venue(
+    row: Mapping[str, Any],
+    query_canonical: Optional[str],
+    unmapped: set[str],
+) -> Optional[str]:
+    """输出列能收成已知 venue 时以列为准。认不出则退回查询键；没有查询键就跳过。"""
+    raw = _pick(row, "exchange")
+    if raw is not None:
+        mapped = us_daily_adj_output_venue(raw)
+        if mapped:
+            return mapped
+        token = re.sub(r"[^A-Z0-9]", "", raw.upper())
+        if token:
+            unmapped.add(token)
+        return query_canonical
+    return query_canonical
+
+
 def _paginate_exchange(
     fetch_page: Callable[[str, int, int], list],
     exchange: str,
+    query_canonical: Optional[str],
     page_size: int,
     max_pages: int,
-) -> tuple[list[str], str]:
-    collected: list[str] = []
-    seen: set[str] = set()
+    unmapped: set[str],
+) -> tuple[dict[str, str], set[str], str]:
+    assigned: dict[str, str] = {}
+    conflicts: set[str] = set()
     previous: Optional[tuple[str, ...]] = None
     offset = 0
     for _page in range(max_pages):
         chunk = list(fetch_page(exchange, offset, page_size) or [])
         if not chunk:
-            return collected, "complete" if collected else "empty"
+            status = "complete" if assigned or conflicts else "empty"
+            return assigned, conflicts, status
         signature = tuple(_venue_key(row) or "" for row in chunk if isinstance(row, Mapping))
         if previous is not None and signature == previous:
-            return collected, "incomplete"
+            return assigned, conflicts, "incomplete"
         previous = signature
         for row in chunk:
             if not isinstance(row, Mapping):
                 continue
             key = _venue_key(row)
-            if not key or key in seen:
+            venue = _row_venue(row, query_canonical, unmapped)
+            if not key or not venue:
                 continue
-            seen.add(key)
-            collected.append(key)
+            if key in conflicts:
+                continue
+            previous_venue = assigned.get(key)
+            if previous_venue and previous_venue != venue:
+                conflicts.add(key)
+                assigned.pop(key, None)
+                continue
+            assigned[key] = venue
         if len(chunk) < page_size:
-            return collected, "complete"
+            return assigned, conflicts, "complete"
         offset += len(chunk)
-    return collected, "incomplete"
+    return assigned, conflicts, "incomplete"
+
+
+def _venue_overall_status(
+    coverage: Mapping[str, Mapping[str, Any]],
+    *,
+    assigned: int,
+    positive: int,
+) -> str:
+    """无过滤那一趟失败不把 NAS/NYS/OTC 已成功的一轮打成 failed。"""
+    documented = [coverage[code]["status"] for code, _canonical in US_DAILY_ADJ_EXCHANGES if code in coverage]
+    extra = coverage.get(US_DAILY_ADJ_ALL, {}).get("status")
+    if any(item == "failed" for item in documented):
+        return "partial" if assigned else "failed"
+    if any(item == "incomplete" for item in documented) or extra == "incomplete":
+        return "incomplete"
+    if positive == 0:
+        return "empty"
+    return "complete"
 
 
 def collect_us_daily_adj_venues(
@@ -854,49 +921,58 @@ def collect_us_daily_adj_venues(
     page_size: int = 5000,
     max_pages: int = 40,
 ) -> tuple[dict[str, str], dict[str, Any]]:
-    """按交易所入参收集代码。同一代码落在两个交易所时丢弃，不挑 NASDAQ。
+    """收集代码到规范 venue。同一代码落在两个交易所时丢弃，不挑 NASDAQ。
 
-    ``fetch_page(exchange, offset, limit)`` 的 exchange 就是 venue 证据。
-    失败的交易所跳过，不影响已经明确返回的另一边。
+    ``fetch_page(exchange, offset, limit)`` 的 NAS/NYS/OTC 是查询键。
+    ``US_DAILY_ADJ_ALL`` 表示不传 exchange，只读输出列。单边失败跳过。
     """
     assigned: dict[str, str] = {}
     conflicts: set[str] = set()
+    unmapped: set[str] = set()
     coverage: dict[str, dict[str, Any]] = {}
     positive = 0
-    for code, canonical in US_DAILY_ADJ_EXCHANGES:
+    pulls = list(US_DAILY_ADJ_EXCHANGES) + [(US_DAILY_ADJ_ALL, None)]
+    for code, canonical in pulls:
         try:
-            keys, status = _paginate_exchange(fetch_page, code, page_size, max_pages)
+            local, local_conflicts, status = _paginate_exchange(
+                fetch_page,
+                code,
+                canonical,
+                page_size,
+                max_pages,
+                unmapped,
+            )
         except Exception as exc:  # noqa: BLE001 — 单边失败不能把其余代码写成默认交易所
             coverage[code] = {"rows": 0, "status": "failed", "error": str(exc)}
             continue
-        coverage[code] = {"rows": len(keys), "status": status}
-        positive += len(keys)
-        for key in keys:
+        coverage[code] = {"rows": len(local) + len(local_conflicts), "status": status}
+        positive += len(local) + len(local_conflicts)
+        conflicts |= local_conflicts
+        for key, venue in local.items():
+            if key in conflicts:
+                continue
             previous = assigned.get(key)
-            if previous and previous != canonical:
+            if previous and previous != venue:
                 conflicts.add(key)
             elif key not in conflicts:
-                assigned[key] = canonical
+                assigned[key] = venue
     for key in conflicts:
         assigned.pop(key, None)
-    statuses = [item["status"] for item in coverage.values()]
-    if any(item == "failed" for item in statuses):
-        overall = "partial" if assigned else "failed"
-    elif any(item == "incomplete" for item in statuses):
-        overall = "incomplete"
-    elif positive == 0:
-        overall = "empty"
-    else:
-        overall = "complete"
+    observed = set(assigned.values())
+    by_venue: dict[str, int] = {}
+    for venue in assigned.values():
+        by_venue[venue] = by_venue.get(venue, 0) + 1
     return assigned, {
         "source": VENUE_SOURCE_US_DAILY_ADJ,
         "trade_date": trade_date,
         "assigned": len(assigned),
         "conflicts": len(conflicts),
         "positive_rows": positive,
-        "status": overall,
+        "status": _venue_overall_status(coverage, assigned=len(assigned), positive=positive),
         "coverage": coverage,
-        "gaps": list(UNMAPPED_US_VENUES),
+        "by_venue": by_venue,
+        "unmapped_exchanges": sorted(unmapped),
+        "gaps": [name for name in UNMAPPED_US_VENUES if name not in observed],
     }
 
 
@@ -904,7 +980,7 @@ def overlay_us_venues(
     records: Sequence[Mapping[str, Any]],
     venues: Mapping[str, str],
 ) -> list[dict[str, Any]]:
-    """只给还没有上游 venue 的行补上查询键。已有交易所不被日线结果覆盖。"""
+    """只给还没有上游 venue 的行补上日线结果。已有交易所不被覆盖。"""
     overlaid: list[dict[str, Any]] = []
     for record in records:
         item = dict(record)
