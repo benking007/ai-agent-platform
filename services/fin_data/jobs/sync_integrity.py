@@ -1,8 +1,10 @@
 """Per-trading-day expected-key integrity checks for Phase 2a.
 
-CN checks use ``core_trade_calendar`` and the effective A-share equity
-universe.  HK/US deliberately return SKIP until their calendars are present;
-an inferred date is diagnostic only and can never produce PASS.
+CN checks use ``core_trade_calendar`` and the effective equity universe:
+coarse ``instrument_type=equity`` (legacy fine type only when the coarse
+type is empty), excluding quarantine and indices.  HK/US deliberately
+return SKIP until their calendars are present; an inferred date is
+diagnostic only and can never produce PASS.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from datetime import date
 from typing import Any
 
 from core.db_connection import get_connection
+from core.symbol_utils import listed_equity_sql
 
 log = logging.getLogger("fin-data.jobs.sync_integrity")
 
@@ -129,8 +132,8 @@ def resolve_check_date(
 def _expected_where(markets: tuple[str, ...], trade_date: str) -> tuple[str, list[Any]]:
     placeholders = ",".join(["%s"] * len(markets))
     where = (
-        f"i.market IN ({placeholders}) AND i.is_index=0 "
-        "AND i.asset_type='EQUITY' AND i.list_status='L' "
+        f"i.market IN ({placeholders}) AND {listed_equity_sql('i')} "
+        "AND i.list_status='L' "
         "AND (i.list_date IS NULL OR i.list_date<=%s) "
         "AND (i.delist_date IS NULL OR i.delist_date>=%s)"
     )
@@ -226,7 +229,7 @@ def check_dataset_day(
                 f"SELECT COUNT(DISTINCT t.instrument_id) AS c FROM `{spec.table}` t "
                 "JOIN `core_instruments` i ON i.id=t.instrument_id "
                 f"WHERE t.`{spec.date_column}`=%s AND i.market IN ({market_placeholders}) "
-                "AND i.asset_type='EQUITY' AND i.is_index=0",
+                f"AND {listed_equity_sql('i')}",
                 [day, *markets],
             )
             actual = int(_row_get(cur.fetchone(), "c") or 0)
@@ -269,7 +272,7 @@ def check_dataset_day(
             f"SELECT COUNT(DISTINCT t.instrument_id) AS c FROM `{spec.table}` t "
             "JOIN `core_instruments` i ON i.id=t.instrument_id "
             f"WHERE t.`{spec.date_column}`=%s AND i.market IN ({market_placeholders}) "
-            "AND i.asset_type='EQUITY' AND i.is_index=0",
+            f"AND {listed_equity_sql('i')}",
             [day, *markets],
         )
         actual = int(_row_get(cur.fetchone(), "c") or 0)
@@ -346,7 +349,11 @@ def check_dataset_day(
             "gap_sample": sample,
             "exception_sample": exception_sample,
             "calendar": calendar,
-            "expected_policy": "active EQUITY by list/delist date minus active structured exceptions for missing keys",
+            "expected_policy": (
+                "listed coarse equity, legacy fine type only when instrument_type "
+                "is empty, excluding quarantine and indices, by list/delist date, "
+                "minus active structured exceptions for missing keys"
+            ),
             "exception_policy": (
                 EXCEPTION_TABLE
                 if exceptions_available
