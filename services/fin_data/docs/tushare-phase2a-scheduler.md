@@ -63,6 +63,8 @@ completion probe 为空或 `gap_count>0` 均不推进。
 
 2026-10-01 生产只读核对：约 19:24 `a_eod_bundle` 曾是 `active + enabled=1`，cron `5 21 * * 0-4`（当时行 updated 2026-09-03）。同日约 19:35 运维改回 `enabled=0`，`activation_state` 仍是 `active`，cron 未改，行 `updated_at` 为 2026-10-01 19:35:44（Asia/Shanghai）。空库 seed 仍插入 `registered + enabled=0`，且不覆盖已有开关。当前的 0 是这次关掉之后的生产行，不是「seed 保持禁用」那句旧话，也不要按 19:24 的库存再打开。它曾经和 21:00 mirror、15:10/16:40/22:10 incremental 叠成第三个 A 股写入器，适配器仍是 mirror-first，运行可以是 partial。不要把它当成已经收口的主表入口。数字和 partial 记录见 [ADR 0006](./adr/0006-a-share-daily-dual-write.md)。下面的切换顺序仍适用于还没改成「只写主表」的日线定义。
 
+2026-10-01 后续，仍不打开 `a_eod_bundle`。进程内 incremental 的星期从 `1-5`（周二至周六）改为 `0-5`（周一至周六），钟点不变，用来补上周一的主表写入；周六补拉保留。21:00 混跑里，A 股三源 `canonical_status` 不是 `ok` 时只告警 A 股（`a_share.ok=false`），不把整轮打成失败，也不推进 A 股 `ALL` 水位。港股和申万照常记自己的状态。历史日的 mirror-only 用 `scripts/reconcile_a_share_daily_gap.py` 先 dry-run 再定点回补，部署不自动执行。细节见 ADR 0006 第 3.3.1 节。
+
 安全切换必须：
 
 1. 在禁用态完成 dry-run、当日幂等实跑、双写 hash/键集和 watermark 验证。

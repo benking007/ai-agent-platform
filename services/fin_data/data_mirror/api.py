@@ -151,5 +151,13 @@ def mirror_refresh(
         summary = run_daily_refresh(sources=src_list, backfill_days=backfill_days)
     except Exception as ex:  # noqa: BLE001
         return safe_error("mirror_refresh_failed", ex, status=500)
-    return {"sources": src_list or "default", "backfill_days": backfill_days,
-            "summary": summary}
+    a_share = summary.get("a_share")
+    by_source = {key: value for key, value in summary.items() if key != "a_share"}
+    # A 股 canonical 非 ok 时 a_share.ok 为 false，HTTP 仍是 200：港股和申万已经写入。
+    # 整轮不因此失败，也不要把 a_share.ok=false 读成全部源失败。
+    return {
+        "sources": src_list or "default",
+        "backfill_days": backfill_days,
+        "summary": by_source,
+        "a_share": a_share,
+    }
