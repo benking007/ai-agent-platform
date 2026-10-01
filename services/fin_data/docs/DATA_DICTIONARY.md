@@ -57,9 +57,11 @@
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 标的主数据（A/港/美等） |
-| 来源 / 频率 | Phase1 自 `tushare_a_stock_basic` 等迁入；`fill_hk_us_basic.py`；dual_write / jobs / quality / crawl 只读。迁入时 35407 行 |
-| 关键字段 | `id`；`symbol` UNI（归一码 600000.SH / 00700.HK / AAPL.US）；`code`；`market`（SH/SZ/BJ/HK/US）；`exchange`；`name`；`name_en`；`industry_l1/l2/l3`；`list_status`（L/D/P）；`list_date`；`delist_date`；`currency`；`is_index`；`source_priority`；`updated_at` |
+| 用途 | 产品档案（标的主数据）。权威范围是 A/HK/US 的股票、ETF、指数。唯一键 `symbol`、`(code, market)` |
+| 来源 / 频率 | Phase1 自 `tushare_a_stock_basic` 等迁入；`fill_hk_us_basic.py`；dual_write / jobs / quality / crawl 只读。迁入时 35407 行。2026-10-01 起粗类型见 `instrument_type`（`migrations/20261001_instrument_type_governance.sql`） |
+| 关键字段 | `id`；`symbol` UNI（归一码 600000.SH / 00700.HK / AAPL.US）；`code`；`market`（SH/SZ/BJ/HK/US，申万指数为 SI）；`exchange`；`name`；`name_en`；`industry_l1/l2/l3`；`list_status`（L/D/P）；`list_date`；`delist_date`；`currency`；`is_index`；`asset_type`（细类，可空）；`instrument_type`（equity/etf/index/other，NULL=未分类）；`governance_flag`（active/unclassified/quarantine）；`list_board`（可空）；`source_priority`；`updated_at` |
+| 类型口径 | `instrument_type` 是产品粗类。`asset_type` 保留 EQUITY/ETF/LOF/REIT/SW_INDEX。`is_index=1` 今天只出现在 SI。`governance_flag=quarantine` 只隔离，不删除。美股存量标 `other` + `unclassified`，不在本轮改成 equity |
+| 卫星表 | `etf_basic` 继续放 ETF 属性（跟踪指数、类型、份额），不折进主表；当前是 A 股 ETF。`index_basic` 仍是 Tushare 在线接口，本地不建指数档案表。`list_board` 能从 `hk_basic` 对齐才回填 |
 
 ### `core_trade_calendar`
 
@@ -885,6 +887,16 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | crawl 行为 | `crawl/crawl_aspd_consensus.py`：`table_exists(..., fundamental_consensus_estimate_history)` 为假则 **跳过快照**（`snapshot_history` 打日志后 return 0），只保证当前值写入 `fundamental_consensus_estimate` |
 | 默认决策 | **维持现状、不补建** |
 | 若要历史快照 | 须由业务方提供 DDL 后再建；禁止在无 DDL 时臆造表结构 |
+
+## E.2 产品档案 `instrument_type`（2026-10-01）
+
+| 项 | 结论 |
+|---|---|
+| 主表 | `core_instruments` 仍是唯一产品档案。范围：A/HK/US 股票 + ETF + 指数 |
+| 新增列 | `instrument_type`（equity/etf/index/other，默认 NULL）、`governance_flag`（默认 active）、`list_board`（可空）。`asset_type` 若缺列则补上，已有细类不覆盖 |
+| 不折叠 | `etf_basic` 留作 ETF 卫星。`index_basic` 不落本地表。交易所存量值本轮不改 |
+| 分类 | A 股 ETF 用 `etf_basic.ts_code=symbol`；SI / `is_index=1` → index；沪深京港其余 → equity；美股 → other + unclassified。结构损坏标 quarantine。无 DELETE |
+| 下一步 | 见 [`adr/0001-product-master-instrument-type.md`](./adr/0001-product-master-instrument-type.md)。美股重建和港股 ETF/指数入库不在本迁移里 |
 
 ---
 

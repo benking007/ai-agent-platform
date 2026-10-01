@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS `core_instruments` (
   `symbol` VARCHAR(32) NOT NULL COMMENT '归一码 600000.SH / 00700.HK / AAPL.US',
   `code` VARCHAR(16) NOT NULL COMMENT '纯代码',
   `market` VARCHAR(8) NOT NULL COMMENT 'SH/SZ/BJ/HK/US',
-  `exchange` VARCHAR(16) DEFAULT NULL,
+  `exchange` VARCHAR(16) DEFAULT NULL COMMENT 'SSE/SZSE/BSE/HKEX/NYSE/NASDAQ/AMEX；美股缺省不是权威值',
   `name` VARCHAR(64) DEFAULT NULL,
   `name_en` VARCHAR(64) DEFAULT NULL,
   `industry_l1` VARCHAR(64) DEFAULT NULL,
@@ -19,13 +19,19 @@ CREATE TABLE IF NOT EXISTS `core_instruments` (
   `delist_date` DATE DEFAULT NULL,
   `currency` VARCHAR(8) DEFAULT NULL,
   `is_index` TINYINT NOT NULL DEFAULT 0,
+  `asset_type` VARCHAR(16) DEFAULT NULL COMMENT '细类 EQUITY/ETF/LOF/REIT/SW_INDEX，可空',
+  `instrument_type` VARCHAR(16) DEFAULT NULL COMMENT '粗类型 equity/etf/index/other；NULL=未分类',
+  `governance_flag` VARCHAR(16) NOT NULL DEFAULT 'active' COMMENT 'active/unclassified/quarantine',
+  `list_board` VARCHAR(32) DEFAULT NULL COMMENT '上市板块；空则留在 hk_basic 等卫星表',
   `source_priority` VARCHAR(16) DEFAULT NULL,
   `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_instruments_code_market` (`code`, `market`),
   UNIQUE KEY `uk_instruments_symbol` (`symbol`),
   KEY `idx_instruments_name` (`name`),
-  KEY `idx_instruments_list_status_market` (`list_status`, `market`)
+  KEY `idx_instruments_list_status_market` (`list_status`, `market`),
+  KEY `idx_instruments_market_type` (`market`, `instrument_type`),
+  KEY `idx_instruments_governance` (`governance_flag`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS `core_exchanges` (
