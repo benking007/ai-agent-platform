@@ -457,6 +457,36 @@ class WatchlistGroupTests(unittest.TestCase):
             self.assertEqual(found["price"], 11.0)
             self.assertTrue(mock_refresh.called)
 
+    def test_us_add_leaves_exchange_blank_without_master_venue(self):
+        added = self.client.post(
+            "/api/watchlist",
+            json={"symbol": "AAPL", "type": "us", "name": "Apple"},
+            headers=self.headers,
+        )
+        self.assertEqual(added.status_code, 201, added.text)
+        body = added.json()
+        self.assertEqual(body["market"], "US")
+        self.assertEqual(body["symbol"], "AAPL")
+        self.assertEqual(body["exchange"], "")
+
+    def test_hk_add_keeps_master_exchange_when_type_is_etf(self):
+        _seed_catalog("02800", "盈富基金", "hk", "HK", "HKEX")
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE security_catalog SET instrument_type=? WHERE code=? AND type=?",
+                ("etf", "02800", "hk"),
+            )
+        added = self.client.post(
+            "/api/watchlist",
+            json={"symbol": "02800", "type": "hk"},
+            headers=self.headers,
+        )
+        self.assertEqual(added.status_code, 201, added.text)
+        body = added.json()
+        self.assertEqual(body["market"], "HK")
+        self.assertEqual(body["exchange"], "HKEX")
+        self.assertEqual(body["name"], "盈富基金")
+
 
 class FundNameRefreshTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):

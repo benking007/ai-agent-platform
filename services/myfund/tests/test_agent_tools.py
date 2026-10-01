@@ -452,6 +452,78 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/api/v1/tushare/stock/basic", paths)
         self.assertEqual(payload["items"][0]["market"], "HK")
         self.assertEqual(payload["items"][0]["market_label"], "港股·港交所")
+        self.assertNotEqual(payload["items"][0].get("asset_kind"), "equity")
+
+    async def test_stock_search_prefers_master_type_and_blank_us_venue(self):
+        async def fake_get(path, params):
+            self.assertEqual(path, "/api/v1/instruments")
+            if params.get("market") == "HK":
+                self.assertEqual(params["code"], "02800")
+                return {
+                    "source": "core_instruments",
+                    "items": [
+                        {
+                            "market": "HK",
+                            "code": "02800",
+                            "symbol": "02800.HK",
+                            "name": "盈富基金",
+                            "instrument_type": "etf",
+                            "exchange": "HKEX",
+                            "governance_flag": "active",
+                        }
+                    ],
+                }
+            if params.get("market") == "US":
+                self.assertEqual(params["code"], "AAPL")
+                return {
+                    "source": "core_instruments",
+                    "items": [
+                        {
+                            "market": "US",
+                            "code": "AAPL",
+                            "symbol": "AAPL.US",
+                            "name": "Apple",
+                            "instrument_type": "equity",
+                            "exchange": None,
+                            "governance_flag": "unclassified",
+                        }
+                    ],
+                }
+            raise AssertionError(path)
+
+        with patch.object(
+            at, "_identity_catalog_records", return_value=[]
+        ), patch.object(at, "_fin_get", new=AsyncMock(side_effect=fake_get)) as mocked:
+            hk_text = await invoke_tool("stock_search", {"q": "02800"})
+            us_text = await invoke_tool("stock_search", {"q": "AAPL"})
+
+        hk = json.loads(hk_text)
+        us = json.loads(us_text)
+        self.assertEqual(hk["source"], "core_instruments")
+        self.assertEqual(hk["items"][0]["asset_kind"], "etf")
+        self.assertEqual(hk["items"][0]["exchange"], "HKEX")
+        self.assertFalse(hk["ambiguous"])
+        self.assertEqual(us["items"][0]["exchange"], "")
+        self.assertNotEqual(us["items"][0]["exchange"], "NASDAQ")
+        self.assertEqual(us["items"][0]["asset_kind"], "equity")
+        paths = [call.args[0] for call in mocked.await_args_list]
+        self.assertTrue(all(path == "/api/v1/instruments" for path in paths))
+
+    async def test_hk_kline_routes_when_type_is_open(self):
+        rows = [{"trade_date": "20260831", "close": 300.0}]
+        with patch.object(
+            at, "_fin_get", new=AsyncMock(return_value={"count": 1, "items": rows})
+        ) as mocked:
+            text = await invoke_tool(
+                "kline_hk_daily", {"symbol": "00700", "period": "1d"}
+            )
+
+        mocked.assert_awaited_once()
+        self.assertEqual(mocked.await_args.args[0], "/api/v1/tushare/hk/quote/daily")
+        self.assertEqual(mocked.await_args.args[1]["ts_code"], "00700.HK")
+        payload = json.loads(text)
+        self.assertTrue(payload["available"])
+        self.assertEqual(payload["source"], "tushare_hk_daily")
 
     async def test_handler_does_not_raise_on_upstream(self):
         from fastapi import HTTPException

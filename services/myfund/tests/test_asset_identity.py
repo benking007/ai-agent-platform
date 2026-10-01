@@ -129,13 +129,99 @@ class AssetIdentityRuleTests(unittest.TestCase):
         sh_etf = resolve_asset_identity("510300")
         sz_etf = resolve_asset_identity("159915")
 
-        self.assertEqual((hk.market, hk.normalized_code), ("HK", "00700"))
-        self.assertEqual((us.market, us.normalized_code), ("US", "BRK.B"))
-        self.assertEqual(resolve_asset_identity("NYSE:BRK.B").exchange, "NYSE")
+        self.assertTrue(hk.ambiguous)
+        self.assertEqual({item.market for item in hk.candidates}, {"HK"})
+        self.assertEqual({item.normalized_code for item in hk.candidates}, {"00700"})
+        self.assertGreater(len({item.asset_kind for item in hk.candidates}), 1)
+        self.assertTrue(us.ambiguous)
+        self.assertEqual({item.normalized_code for item in us.candidates}, {"BRK.B"})
+        self.assertTrue(all(item.exchange == "" for item in us.candidates))
+        nyse = resolve_asset_identity("NYSE:BRK.B")
+        self.assertTrue(all(item.exchange == "NYSE" for item in nyse.candidates))
         self.assertEqual(sh_index.asset_kind, "index")
         self.assertEqual(sz_index.asset_kind, "index")
         self.assertEqual((sh_etf.asset_kind, sh_etf.exchange), ("etf", "XSHG"))
         self.assertEqual((sz_etf.asset_kind, sz_etf.exchange), ("etf", "XSHE"))
+
+    def test_us_without_venue_is_ambiguous_and_not_nasdaq(self) -> None:
+        bare = resolve_asset_identity("AAPL")
+        prefixed = resolve_asset_identity("US:AAPL")
+
+        for result in (bare, prefixed):
+            self.assertTrue(result.ambiguous)
+            self.assertFalse(result.resolved)
+            self.assertIsNone(result.exchange)
+            self.assertTrue(result.candidates)
+            self.assertTrue(all(item.market == "US" for item in result.candidates))
+            self.assertTrue(all(item.exchange == "" for item in result.candidates))
+            self.assertNotIn("NASDAQ", {item.exchange for item in result.candidates})
+            self.assertGreater(len({item.asset_kind for item in result.candidates}), 1)
+        hinted = resolve_asset_identity("AAPL", exchange="NYSE", asset_kind="equity")
+        self.assertTrue(hinted.resolved)
+        self.assertEqual(hinted.exchange, "NYSE")
+
+    def test_hk_type_comes_from_master_not_equity_default(self) -> None:
+        bare = resolve_asset_identity("02800")
+        self.assertTrue(bare.ambiguous)
+        self.assertNotEqual(bare.asset_kind, "equity")
+        self.assertIn("etf", {item.asset_kind for item in bare.candidates})
+        self.assertIn("index", {item.asset_kind for item in bare.candidates})
+
+        tracker = resolve_asset_identity(
+            "02800.HK",
+            records=[
+                {
+                    "code": "02800",
+                    "name": "盈富基金",
+                    "type": "hk",
+                    "market": "HK",
+                    "exchange": "HKEX",
+                    "instrument_type": "etf",
+                }
+            ],
+        )
+        self.assertTrue(tracker.resolved)
+        self.assertEqual(tracker.asset_kind, "etf")
+        self.assertEqual(tracker.exchange, "HKEX")
+        self.assertNotEqual(tracker.asset_kind, "equity")
+
+        unnamed = resolve_asset_identity("恒生ETF")
+        self.assertFalse(unnamed.resolved)
+        self.assertEqual(unnamed.candidates, ())
+
+    def test_us_venue_comes_from_master_including_blank(self) -> None:
+        listed = resolve_asset_identity(
+            "AAPL",
+            records=[
+                {
+                    "code": "AAPL",
+                    "name": "Apple",
+                    "type": "us",
+                    "market": "US",
+                    "exchange": "NYSE",
+                    "instrument_type": "equity",
+                }
+            ],
+        )
+        blank = resolve_asset_identity(
+            "AAPL",
+            records=[
+                {
+                    "code": "AAPL",
+                    "name": "Apple",
+                    "type": "us",
+                    "market": "US",
+                    "exchange": "",
+                    "instrument_type": "equity",
+                }
+            ],
+        )
+
+        self.assertTrue(listed.resolved)
+        self.assertEqual((listed.exchange, listed.asset_kind), ("NYSE", "equity"))
+        self.assertTrue(blank.resolved)
+        self.assertEqual(blank.exchange, "")
+        self.assertNotEqual(blank.exchange, "NASDAQ")
 
     def test_fund_listing_rules_keep_legacy_routing(self) -> None:
         cases = {

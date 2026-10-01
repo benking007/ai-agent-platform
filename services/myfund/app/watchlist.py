@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from .asset_identity import get_asset_identity_resolver
 from .auth import get_current_user
 from .background_tasks import spawn_background_task
-from .db import get_conn
+from .db import get_conn, table_columns
 from .quotes import is_stale, refresh_quotes_for_items
 from .tasksdk.ifund_client import IfundClient
 
@@ -127,8 +127,10 @@ def _catalog_matches(conn, symbol: str, type_: str | None = None) -> list:
     if not candidates:
         return []
     params = list(candidates)
+    columns = table_columns(conn, "security_catalog")
+    extra = ", instrument_type" if "instrument_type" in columns else ""
     sql = (
-        f"SELECT id, code, name, type, market, exchange FROM security_catalog "
+        f"SELECT id, code, name, type, market, exchange{extra} FROM security_catalog "
         f"WHERE lower(code) IN ({','.join('?' for _ in params)})"
     )
     args: list = [c.lower() for c in params]
@@ -389,7 +391,13 @@ def add_watchlist(body: WatchlistIn, user: dict = Depends(get_current_user)):
         declared_market = body.market
         if not declared_market and body.type in {"hk", "us"}:
             declared_market = body.type.upper()
-        asset_kind = body.type if body.type in {"fund", "metal"} else "equity"
+        # stock/hk/us 是目录家族，不是粗类。只有基金和金属才把 type 当成 asset_kind。
+        if body.type == "stock":
+            asset_kind = "equity"
+        elif body.type in {"fund", "metal"}:
+            asset_kind = body.type
+        else:
+            asset_kind = None
         resolution = resolver.resolve(
             symbol,
             market=declared_market,
@@ -397,7 +405,8 @@ def add_watchlist(body: WatchlistIn, user: dict = Depends(get_current_user)):
             asset_kind=asset_kind,
             records=(dict(row) for row in catalog_rows),
         )
-        if not resolution.resolved:
+        identity = resolution.open_listing()
+        if identity is None:
             if resolution.ambiguous:
                 raise HTTPException(
                     status_code=409,
@@ -411,8 +420,6 @@ def add_watchlist(body: WatchlistIn, user: dict = Depends(get_current_user)):
                     },
                 )
             raise HTTPException(status_code=400, detail="symbol 无法识别")
-        identity = resolution.identity
-        assert identity is not None
         symbol = identity.normalized_code
         market = identity.market
         exchange = identity.exchange

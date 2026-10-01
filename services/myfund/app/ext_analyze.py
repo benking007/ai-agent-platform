@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 from .asset_identity import resolve_asset_identity
 from .asset_registry import get_asset_registry, resolve_asset_reference
-from .db import get_conn
+from .db import get_conn, table_columns
 from .llm import LLMError
 from .model_routing import resolve_default_backend
 from .workflow.nodes.base import run_coro
@@ -305,9 +305,13 @@ def _target_from_row(row: dict[str, Any], *, reason: str) -> AnalysisTarget | No
     if not raw:
         return None
     name = str(row.get("name") or row.get("csname") or "").strip() or None
-    kind = str(row.get("asset_kind") or row.get("type") or "equity")
-    if kind.lower() in {"hk", "us"}:
-        kind = "equity"
+    coarse = str(row.get("instrument_type") or "").strip().lower()
+    if coarse:
+        kind = coarse
+    else:
+        kind = str(row.get("asset_kind") or row.get("type") or "equity")
+        if kind.lower() in {"hk", "us"}:
+            kind = "equity"
     resolution = resolve_asset_identity(
         raw,
         market=str(row.get("market") or "") or None,
@@ -377,9 +381,11 @@ def _search_catalog(query: str) -> list[AnalysisTarget]:
     prefix = f"{q}%"
     try:
         with get_conn() as conn:
+            columns = table_columns(conn, "security_catalog")
+            extra = ", instrument_type" if "instrument_type" in columns else ""
             rows = conn.execute(
-                """
-                SELECT code, name, type, market, exchange
+                f"""
+                SELECT code, name, type, market, exchange{extra}
                 FROM security_catalog
                 WHERE (kw LIKE ? OR lower(code) LIKE ? OR lower(name) LIKE ?)
                   AND (

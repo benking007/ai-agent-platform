@@ -225,6 +225,8 @@ rejected / completed → ∅
 | POST | `/api/watchlist` | 添加 `{type, symbol, name?, market?}`，按 user+type+symbol 去重（重复 409） |
 | DELETE | `/api/watchlist/{id}` | 删除本人自选条目（不存在/非本人 404） |
 
+身份规则（`asset_identity.v1.json`）只缩小市场。港股代码不再被当成唯一的 equity；美股没有上游 venue 时不默认 NASDAQ，`NASDAQ:` / `NYSE:` / `AMEX:` 前缀仍沿用用户写明的交易所。能连上 `GET /api/v1/instruments` 时，粗类和 venue 以主表为准，对不上就返回多个候选。自选写入的 `exchange` 用主表或请求里的声明，缺省留空。不用名称把港股猜成 ETF 或指数。
+
 ### 基金区间收益率（均需 JWT）
 | 方法 | 路径 | 说明 |
 |------|------|------|

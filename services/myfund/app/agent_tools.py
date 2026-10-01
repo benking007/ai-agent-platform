@@ -113,7 +113,7 @@ from .agent_tools_web import (
 )
 from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
 from .asset_registry import get_asset_registry
-from .db import get_conn
+from .db import get_conn, table_columns
 from .factor_insight import build_factor_insight
 from .factor_screen_tool import build_factor_screen
 from .fin_data_catalog import (
@@ -992,7 +992,7 @@ async def _kline_daily(args: dict, *, market: str) -> str:
             start = default_start
 
     market_hint = "CN" if market == "a" else "HK"
-    identity = resolve_asset_identity(symbol, market=market_hint)
+    identity = resolve_asset_identity(symbol, market=market_hint).open_listing()
 
     def _no_source() -> str:
         return compact_json(
@@ -1012,7 +1012,7 @@ async def _kline_daily(args: dict, *, market: str) -> str:
             }
         )
 
-    if not identity.resolved:
+    if identity is None:
         return _no_source()
     ts_code = identity.output("ts_code")
     if not ts_code:
@@ -1990,8 +1990,11 @@ def _identity_catalog_records(query: str) -> list[dict[str, Any]]:
     placeholders = ",".join("?" for _ in tokens)
     try:
         with get_conn() as conn:
+            columns = table_columns(conn, "security_catalog")
+            extra = ", instrument_type" if "instrument_type" in columns else ""
             rows = conn.execute(
-                "SELECT code, name, type, market, exchange FROM security_catalog "
+                "SELECT code, name, type, market, exchange"
+                f"{extra} FROM security_catalog "
                 f"WHERE lower(code) IN ({placeholders})",
                 tuple(token.lower() for token in tokens),
             ).fetchall()
@@ -2013,14 +2016,151 @@ def _search_items(payload: Any) -> list[dict[str, Any]]:
     return [dict(row) for row in (rows or []) if isinstance(row, dict)]
 
 
-def _tag_search_item(row: dict[str, Any], identity) -> dict[str, Any]:
+def _tag_search_item(row: dict[str, Any], identity, peers=()) -> dict[str, Any]:
+    """Stamp only fields the candidate set agrees on.
+
+    An open US venue is left off the row. Mixed coarse types are not written
+    back as equity.
+    """
+
     tagged = dict(row)
     tagged["market"] = identity.market
-    tagged["exchange"] = identity.exchange
-    tagged["asset_kind"] = identity.asset_kind
-    tagged["listing_type"] = identity.listing_type
     tagged["market_label"] = identity.market_label
+    group = [
+        item
+        for item in peers
+        if item.market == identity.market
+        and item.normalized_code == identity.normalized_code
+    ] or [identity]
+    exchanges = {item.exchange for item in group}
+    kinds = {item.asset_kind for item in group if item.asset_kind}
+    if len(exchanges) == 1 and not any(item.venue_open for item in group):
+        tagged["exchange"] = next(iter(exchanges))
+    if len(kinds) == 1:
+        tagged["asset_kind"] = next(iter(kinds))
+    listings = {item.listing_type for item in group}
+    if len(listings) == 1:
+        tagged["listing_type"] = next(iter(listings))
     return tagged
+
+
+def _master_search_item(row: dict[str, Any]) -> dict[str, Any] | None:
+    """One ``core_instruments`` row as a search hit. Blank US venue stays blank."""
+
+    market = str(row.get("market") or "").strip().upper()
+    code = str(row.get("code") or "").strip()
+    if not code or market not in {"SH", "SZ", "BJ", "HK", "US"}:
+        return None
+    coarse = str(row.get("instrument_type") or "").strip().lower()
+    raw_exchange = row.get("exchange")
+    exchange = "" if raw_exchange is None else str(raw_exchange).strip()
+    if market in {"SH", "SZ", "BJ"}:
+        identity_market = "CN"
+        ts_code = str(row.get("symbol") or f"{code}.{market}")
+        if not exchange:
+            exchange = {"SH": "XSHG", "SZ": "XSHE", "BJ": "BSE"}[market]
+    elif market == "HK":
+        identity_market = "HK"
+        if code.isdigit():
+            code = code.zfill(5)
+        ts_code = str(row.get("symbol") or f"{code}.HK")
+        if not exchange:
+            exchange = "HKEX"
+    else:
+        identity_market = "US"
+        if code.upper().endswith(".US"):
+            code = code[:-3]
+        ts_code = code
+    item = {
+        "code": code,
+        "symbol": code,
+        "ts_code": ts_code,
+        "name": row.get("name") or "",
+        "market": identity_market,
+        "exchange": exchange,
+        "asset_kind": coarse,
+        "instrument_type": coarse,
+        "listing_type": "on_exchange",
+        "source": "core_instruments",
+    }
+    flag = str(row.get("governance_flag") or "").strip().lower()
+    if flag:
+        item["governance_flag"] = flag
+    return item
+
+
+def _record_from_master(row: dict[str, Any]) -> dict[str, Any] | None:
+    item = _master_search_item(row)
+    if item is None:
+        return None
+    return {
+        "code": item["code"],
+        "name": item["name"],
+        "market": item["market"],
+        "exchange": item["exchange"],
+        "instrument_type": item["instrument_type"],
+    }
+
+
+async def _master_rows_for_query(query: str) -> list[dict[str, Any]]:
+    """Look up ``GET /api/v1/instruments`` for rule candidates. Failures are misses."""
+
+    resolver = get_asset_identity_resolver()
+    # Use the winning tier only. Lower-priority shapes (00700 → 000700) are
+    # search fallbacks, not extra master keys.
+    preview = resolver.resolve(query)
+    probes: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for identity in preview.candidates:
+        if identity.market == "CN":
+            api_market = "A"
+        elif identity.market in {"HK", "US"}:
+            api_market = identity.market
+        else:
+            continue
+        code = identity.normalized_code.upper()
+        if not code:
+            continue
+        key = (api_market, code)
+        if key in seen:
+            continue
+        seen.add(key)
+        probes.append(key)
+        if len(probes) >= 8:
+            break
+    rows: list[dict[str, Any]] = []
+    found: set[tuple[str, str]] = set()
+    for api_market, code in probes:
+        try:
+            data = await _fin_get(
+                "/api/v1/instruments",
+                {"market": api_market, "code": code, "limit": 5},
+            )
+        except Exception as exc:
+            logger.info(
+                "instrument master lookup skipped for %s %s: %s",
+                api_market,
+                code,
+                exc,
+            )
+            continue
+        if not isinstance(data, dict) or data.get("source") != "core_instruments":
+            continue
+        raw_items = data.get("items")
+        if not isinstance(raw_items, list):
+            continue
+        for row in raw_items:
+            if not isinstance(row, dict):
+                continue
+            marker = (
+                str(row.get("market") or "").upper(),
+                str(row.get("code") or "").upper(),
+            )
+            if marker in found:
+                continue
+            found.add(marker)
+            rows.append(row)
+    return rows
 
 
 async def _h_stock_search(args: dict) -> str:
@@ -2032,8 +2172,41 @@ async def _h_stock_search(args: dict) -> str:
         return limit_raw
     resolver = get_asset_identity_resolver()
     catalog_records = _identity_catalog_records(q)
-    resolution = resolver.resolve(q, records=catalog_records)
-    candidates = resolver.expand_candidates(q, records=catalog_records)
+    master_rows = await _master_rows_for_query(q)
+    master_records = [
+        record
+        for row in master_rows
+        if (record := _record_from_master(row)) is not None
+    ]
+    records = [*catalog_records, *master_records]
+    resolution = resolver.resolve(q, records=records)
+    if master_records:
+        items = [
+            item
+            for row in master_rows
+            if (item := _master_search_item(row)) is not None
+        ]
+        return compact_json(
+            {
+                "source": "core_instruments",
+                "q": q,
+                "ambiguous": resolution.ambiguous,
+                "candidates": [
+                    candidate.as_dict() for candidate in resolution.candidates
+                ],
+                "routes": [
+                    {
+                        "source": "/api/v1/instruments",
+                        "market_label": item["market"],
+                        "ts_code": item["ts_code"],
+                    }
+                    for item in items
+                ],
+                "items": items,
+            },
+            max_rows=limit_raw,
+        )
+    candidates = resolver.expand_candidates(q, records=records)
     searchable = [candidate for candidate in candidates if candidate.search_path]
 
     # Unrecognized text remains a name search.  Existing A-share name lookup is
@@ -2050,8 +2223,12 @@ async def _h_stock_search(args: dict) -> str:
                 str(row.get("ts_code") or row.get("symbol") or row.get("code") or ""),
                 records=[row],
             )
-            identity = row_resolution.identity
-            rows.append(_tag_search_item(row, identity) if identity else row)
+            identity = row_resolution.open_listing()
+            rows.append(
+                _tag_search_item(row, identity, row_resolution.candidates)
+                if identity
+                else row
+            )
         return compact_json(
             {"source": path, "q": q, "ambiguous": False, "items": rows},
             max_rows=limit_raw,
@@ -2069,7 +2246,10 @@ async def _h_stock_search(args: dict) -> str:
             continue
         seen_routes.add(route_key)
         params: dict[str, Any] = {"ts_code": ts_code, "limit": 1}
-        if identity.asset_kind in {"fund", "etf"}:
+        if (identity.search_path or "").endswith("/fund/basic") and identity.asset_kind in {
+            "fund",
+            "etf",
+        }:
             params["market"] = fund_market
         try:
             data = await _fin_get(identity.search_path or "", params)
@@ -2077,7 +2257,9 @@ async def _h_stock_search(args: dict) -> str:
             errors.append(f"{identity.market_label}: {exc}")
             continue
         rows = _search_items(data)
-        items.extend(_tag_search_item(row, identity) for row in rows)
+        items.extend(
+            _tag_search_item(row, identity, resolution.candidates) for row in rows
+        )
         routes.append(
             {
                 "source": identity.search_path,
