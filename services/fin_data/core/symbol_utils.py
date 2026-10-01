@@ -303,6 +303,69 @@ def instrument_in_expected_types(
     return True
 
 
+def _sql_alias(alias: str) -> str:
+    text = alias.strip().rstrip(".")
+    if not text:
+        return ""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", text):
+        raise ValueError(f"invalid SQL alias: {alias}")
+    return f"{text}."
+
+
+def equity_universe_sql(alias: str = "") -> str:
+    """个股粗类。``instrument_type`` 优先；只有粗类为空才认细类 equity。
+
+    与选股 ``COALESCE(instrument_type, asset_type)`` 一致：已经写成
+    etf / index / other 的行，不会因为旧的 ``asset_type='EQUITY'`` 进入个股宇宙。
+    粗类列里若仍写着 EQUITY/STOCK/A_STOCK/ASHARE，也按 equity 家族收下。
+    """
+    prefix = _sql_alias(alias)
+    coarse = ", ".join(
+        f"'{token}'"
+        for token in ("equity", "stock", "a_stock", "ashare")
+    )
+    fine = ", ".join(
+        f"'{name}'" for name, mapped in FINE_TO_COARSE.items() if mapped == "equity"
+    )
+    return (
+        "("
+        f"LOWER(TRIM(COALESCE({prefix}instrument_type, ''))) IN ({coarse}) "
+        "OR ("
+        f"({prefix}instrument_type IS NULL OR TRIM({prefix}instrument_type) = '') "
+        f"AND UPPER(TRIM(COALESCE({prefix}asset_type, ''))) IN ({fine})"
+        ")"
+        ")"
+    )
+
+
+def not_quarantine_sql(alias: str = "") -> str:
+    """排除隔离。治理标记为空视为 active，``unclassified`` 保留。
+
+    历史哨兵 ``instrument_type='QUARANTINE'`` 一并排除。不删行。
+    """
+    prefix = _sql_alias(alias)
+    return (
+        "("
+        f"LOWER(TRIM(COALESCE({prefix}governance_flag, 'active'))) <> 'quarantine' "
+        f"AND UPPER(TRIM(COALESCE({prefix}instrument_type, ''))) <> 'QUARANTINE'"
+        ")"
+    )
+
+
+def listed_equity_sql(alias: str = "", *, exclude_index: bool = True) -> str:
+    """质量、日更缺口、涨跌家数共用的个股成员条件。
+
+    粗类 equity（或粗类为空时的细类 equity），且非 quarantine。
+    ``exclude_index`` 继续丢掉 ``is_index=1``。粗类已经是 index/etf 的行
+    即使指数位仍是 0，也不会被算进个股。
+    """
+    parts = [equity_universe_sql(alias), not_quarantine_sql(alias)]
+    if exclude_index:
+        prefix = _sql_alias(alias)
+        parts.append(f"COALESCE({prefix}is_index, 0) = 0")
+    return " AND ".join(parts)
+
+
 def _structural_junk(market: str, symbol: str, code: str) -> bool:
     """只标结构损坏。港股未补零不算垃圾，美股重建前不在这里删。"""
     if market not in KNOWN_MARKETS:

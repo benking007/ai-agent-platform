@@ -9,7 +9,7 @@
 {
   "source": "qt.gtimg.cn:universe",
   "fetched_at": "2026-08-24T12:30:00+08:00",
-  "universe": 5201,          # 股票数（沪深 list_status=L）
+  "universe": 5201,          # 沪深上市个股（粗类 equity，排除隔离、指数、ETF）
   "up": 920, "down": 4159, "flat": 122,
   "limit_up": 95,            # 粗略（change_percent >= 9.9），仅供参考——涨停权威数走选股通
   "limit_down": 23,          # 粗略（<= -9.9）
@@ -32,6 +32,8 @@ try:
     from core.db import get_connection
 except Exception:  # pragma: no cover
     get_connection = None  # type: ignore[assignment]
+
+from core.symbol_utils import listed_equity_sql
 
 try:
     from services.realtime_quotes import fetch_realtime_quotes
@@ -59,8 +61,17 @@ def _beijing_now_iso() -> str:
         return datetime.now(timezone(timedelta(hours=8))).isoformat()
 
 
+def _breadth_universe_sql(alias: str = "") -> str:
+    """沪深上市个股：粗类 equity、非隔离、非指数。ETF 粗类不会进来。"""
+    prefix = f"{alias}." if alias else ""
+    return (
+        f"{prefix}list_status='L' AND {prefix}market IN ('SH','SZ') "
+        f"AND {listed_equity_sql(alias)}"
+    )
+
+
 def _load_universe() -> list[str]:
-    """沪深 A 股 symbol 全集（core_instruments list_status=L，market SH/SZ），24h 缓存。"""
+    """沪深上市个股（粗类 equity，排除隔离 / 指数 / ETF），24h 缓存。"""
     now = time.time()
     with _universe_lock:
         if _universe_cache["symbols"] and now - _universe_cache["ts"] < 24 * 3600:
@@ -72,7 +83,7 @@ def _load_universe() -> list[str]:
                 cur = conn.cursor()
                 cur.execute(
                     "SELECT code, market FROM core_instruments "
-                    "WHERE list_status='L' AND market IN ('SH','SZ')"
+                    f"WHERE {_breadth_universe_sql()}"
                 )
                 for row in cur.fetchall():
                     code = str(row.get("code") or "")
@@ -89,7 +100,7 @@ def _load_universe() -> list[str]:
 
 
 def _load_sw_l1_map() -> dict[str, str]:
-    """沪深 A 股 symbol(code) -> 申万 L1 行业名（core_instrument_industry_map 当前有效映射），24h 缓存。"""
+    """沪深上市个股 code -> 申万 L1。口径与涨跌家数宇宙相同，24h 缓存。"""
     now = time.time()
     with _universe_lock:
         cached = _universe_cache.get("sw_map")
@@ -105,7 +116,7 @@ def _load_sw_l1_map() -> dict[str, str]:
                     "JOIN core_instrument_industry_map im ON im.instrument_id = ci.id "
                     "AND im.standard='SW' AND im.level=1 AND im.expire_date IS NULL "
                     "JOIN core_industry_classification c ON c.id = im.industry_id "
-                    "WHERE ci.list_status='L' AND ci.market IN ('SH','SZ')"
+                    f"WHERE {_breadth_universe_sql('ci')}"
                 )
                 for row in cur.fetchall():
                     code = str(row.get("code") or "")

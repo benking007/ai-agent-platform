@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
 from core.db_connection import get_connection
-from core.symbol_utils import VALID_SUFFIXES, parse_symbol, SymbolError
+from core.symbol_utils import VALID_SUFFIXES, listed_equity_sql, parse_symbol, SymbolError
 from quality.quality_store import (
     count_pending_alerts,
     has_alert_today,
@@ -151,14 +151,15 @@ def _check_coverage(check: dict) -> dict[str, Any]:
     exclude_index = bool(rule.get("exclude_index", True))
     window = _list_trade_dates(window_n)
     threshold = _num(check.get("threshold"), 95.0)
+    universe = listed_equity_sql(exclude_index=exclude_index)
 
     conn = get_connection()
     try:
         cur = conn.cursor()
-        extra = " AND is_index = 0" if exclude_index else ""
         cur.execute(
             "SELECT COUNT(*) AS c FROM `core_instruments` "
-            f"WHERE list_status = %s AND market IN ({','.join(['%s'] * len(CN_MARKETS))}){extra}",
+            f"WHERE list_status = %s AND market IN ({','.join(['%s'] * len(CN_MARKETS))}) "
+            f"AND {universe}",
             (listed_status, *CN_MARKETS),
         )
         listed = int(cur.fetchone()["c"] or 0)
@@ -166,14 +167,16 @@ def _check_coverage(check: dict) -> dict[str, Any]:
             "SELECT COUNT(DISTINCT k.instrument_id) AS c "
             "FROM `market_daily_kline` k "
             "JOIN `core_instruments` i ON i.id = k.instrument_id "
-            f"WHERE i.list_status = %s AND i.market IN ({','.join(['%s'] * len(CN_MARKETS))}){extra}",
+            f"WHERE i.list_status = %s AND i.market IN ({','.join(['%s'] * len(CN_MARKETS))}) "
+            f"AND {universe}",
             (listed_status, *CN_MARKETS),
         )
         covered = int(cur.fetchone()["c"] or 0)
         cur.execute(
             "SELECT i.symbol FROM `core_instruments` i "
             "LEFT JOIN `market_daily_kline` k ON k.instrument_id = i.id "
-            f"WHERE i.list_status = %s AND i.market IN ({','.join(['%s'] * len(CN_MARKETS))}){extra} "
+            f"WHERE i.list_status = %s AND i.market IN ({','.join(['%s'] * len(CN_MARKETS))}) "
+            f"AND {universe} "
             "AND k.id IS NULL ORDER BY i.symbol LIMIT 30",
             (listed_status, *CN_MARKETS),
         )
@@ -188,7 +191,8 @@ def _check_coverage(check: dict) -> dict[str, Any]:
                 "FROM `market_daily_kline` k "
                 "JOIN `core_instruments` i ON i.id = k.instrument_id "
                 f"WHERE k.trade_date IN ({placeholders}) "
-                f"AND i.list_status = %s AND i.market IN ({','.join(['%s'] * len(CN_MARKETS))}){extra} "
+                f"AND i.list_status = %s AND i.market IN ({','.join(['%s'] * len(CN_MARKETS))}) "
+                f"AND {universe} "
                 "GROUP BY k.instrument_id, i.symbol",
                 (*window, listed_status, *CN_MARKETS),
             )
@@ -349,7 +353,7 @@ def _check_consistency(check: dict) -> dict[str, Any]:
         cur.execute(
             "SELECT COUNT(*) AS c FROM `core_instruments` i "
             "LEFT JOIN `market_daily_kline` k ON k.instrument_id = i.id "
-            "WHERE i.list_status = 'L' AND i.is_index = 0 "
+            f"WHERE i.list_status = 'L' AND {listed_equity_sql('i')} "
             f"AND i.market IN ({','.join(['%s'] * len(CN_MARKETS))}) AND k.id IS NULL",
             CN_MARKETS,
         )

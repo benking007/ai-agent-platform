@@ -42,7 +42,8 @@ def _integrity_connection() -> _SQLiteConnectionWrapper:
         CREATE TABLE core_instruments (
           id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, market TEXT NOT NULL,
           is_index INTEGER NOT NULL, asset_type TEXT, list_status TEXT,
-          list_date TEXT, delist_date TEXT
+          list_date TEXT, delist_date TEXT,
+          instrument_type TEXT, governance_flag TEXT
         );
         CREATE TABLE market_daily_kline (
           id INTEGER PRIMARY KEY, instrument_id INTEGER NOT NULL, trade_date TEXT NOT NULL
@@ -56,9 +57,9 @@ def _integrity_connection() -> _SQLiteConnectionWrapper:
         INSERT INTO core_trade_calendar VALUES ('SH','2026-09-03',1);
         INSERT INTO core_trade_calendar VALUES ('SZ','2026-09-03',1);
         INSERT INTO core_instruments VALUES
-          (1,'600000.SH','SH',0,'EQUITY','L','1999-01-01',NULL),
-          (2,'000001.SZ','SZ',0,'EQUITY','L','1991-01-01',NULL),
-          (3,'510300.SH','SH',0,'ETF','L','2012-01-01',NULL);
+          (1,'600000.SH','SH',0,'EQUITY','L','1999-01-01',NULL,NULL,NULL),
+          (2,'000001.SZ','SZ',0,'EQUITY','L','1991-01-01',NULL,NULL,NULL),
+          (3,'510300.SH','SH',0,'ETF','L','2012-01-01',NULL,NULL,NULL);
         INSERT INTO market_daily_kline VALUES (1,1,'2026-09-03');
         """
     )
@@ -575,10 +576,10 @@ def _closed_loop_connection(market: str) -> _SQLiteConnectionWrapper:
     # A delisted equity counts; suspended/missing equities do not define expectations.
     cur.execute(
         "INSERT INTO core_instruments VALUES "
-        "(4,'VALID',%s,0,'EQUITY','D','2020-01-01','2026-01-01'),"
-        "(5,'SUSPENDED',%s,0,'EQUITY','L',NULL,NULL),"
-        "(6,'FUND',%s,0,'ETF','L',NULL,NULL),"
-        "(7,'INDEX',%s,1,'EQUITY','L',NULL,NULL)",
+        "(4,'VALID',%s,0,'EQUITY','D','2020-01-01','2026-01-01',NULL,NULL),"
+        "(5,'SUSPENDED',%s,0,'EQUITY','L',NULL,NULL,NULL,NULL),"
+        "(6,'FUND',%s,0,'ETF','L',NULL,NULL,NULL,NULL),"
+        "(7,'INDEX',%s,1,'EQUITY','L',NULL,NULL,NULL,NULL)",
         (market,) * 4,
     )
     cur.execute(
