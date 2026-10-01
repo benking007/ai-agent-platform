@@ -70,6 +70,23 @@ _inflight_lock = asyncio.Lock()
 _inflight: dict[tuple[str, frozenset], asyncio.Future] = {}
 
 
+def _internal_auth_headers() -> dict[str, str]:
+    """Present the service token on in-process HTTP calls.
+
+    Direct loopback can still skip auth when bypass is left on. Sending the
+    token keeps dossier self-calls working when
+    ``FIN_DATA_ALLOW_LOCALHOST_BYPASS=0``.
+    """
+    try:
+        from app.http_security import FIN_DATA_TOKEN, _HEADER_NAME
+    except ImportError:
+        return {}
+    token = (FIN_DATA_TOKEN or "").strip()
+    if not token:
+        return {}
+    return {_HEADER_NAME: token}
+
+
 async def fetch_json(path: str, params: dict[str, Any] | None = None) -> Any:
     """GET fin-data 自己的 endpoint，返回 JSON。失败抛 httpx 异常或返回 503 body。
 
@@ -95,7 +112,7 @@ async def fetch_json(path: str, params: dict[str, Any] | None = None) -> Any:
 
     try:
         client = await get_client()
-        r = await client.get(path, params=params)
+        r = await client.get(path, params=params, headers=_internal_auth_headers())
         r.raise_for_status()
         result = r.json()
         if not fut.done():

@@ -396,12 +396,17 @@ class KnowledgeIngestExitGraceTests(unittest.TestCase):
             return {"status": "done"}
 
         with patch("app.knowledge.ingest_markdown_doc", side_effect=slow_ingest):
+            # 同进程里前面的用例可能已经留下别的摄取线程；只断言本用例新起的那条。
+            with artifacts._INGEST_THREADS_LOCK:
+                before = set(artifacts._INGEST_THREADS)
             artifacts._trigger_knowledge_ingest(7, "a.md", Path("/nonexistent/a.md"))
             with artifacts._INGEST_THREADS_LOCK:
-                self.assertEqual(
-                    [t.name for t in artifacts._INGEST_THREADS if t.is_alive()],
-                    ["knowledge-ingest-7"],
-                )
+                spawned = [
+                    thread
+                    for thread in artifacts._INGEST_THREADS
+                    if thread not in before and thread.is_alive()
+                ]
+            self.assertEqual([thread.name for thread in spawned], ["knowledge-ingest-7"])
             # 未放行时钩子只等到超时即返回，不会挂住进程退出。
             artifacts._join_ingest_threads_at_exit(timeout_sec=0.05)
             self.assertFalse(finished.is_set())
@@ -409,9 +414,9 @@ class KnowledgeIngestExitGraceTests(unittest.TestCase):
             artifacts._join_ingest_threads_at_exit(timeout_sec=5)
         self.assertTrue(finished.is_set())
         with artifacts._INGEST_THREADS_LOCK:
-            self.assertFalse(any(t.is_alive() for t in artifacts._INGEST_THREADS))
-            self.assertEqual(artifacts._INGEST_THREADS, set())
-        # 没有在途线程时钩子必须立即空跑返回。
+            self.assertFalse(any(thread.is_alive() for thread in spawned))
+            self.assertTrue(all(thread not in artifacts._INGEST_THREADS for thread in spawned))
+        # 没有本用例的在途线程时，零超时钩子必须立即返回。
         artifacts._join_ingest_threads_at_exit(timeout_sec=0)
 
 

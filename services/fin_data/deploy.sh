@@ -17,6 +17,9 @@ LOG_FILE="${LOG_DIR}/uvicorn.log"
 HOST="${FIN_DATA_HOST:-127.0.0.1}"
 PORT="${FIN_DATA_PORT:-8000}"
 SERVICE_NAME="fin-data"
+# uvicorn 只从这些直连地址采信 X-Forwarded-*。默认仅本机反代；禁止 *，
+# 否则任意客户端都能把 client.host 伪造成 127.0.0.1。
+FORWARDED_ALLOW_IPS="${FIN_DATA_FORWARDED_ALLOW_IPS:-127.0.0.1}"
 
 # 颜色输出
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -24,11 +27,34 @@ info()  { echo -e "${GREEN}[INFO]${NC} $*"; }
 warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
 error() { echo -e "${RED}[ERROR]${NC} $*"; }
 
+case "$FORWARDED_ALLOW_IPS" in
+    *\**)
+        error "FIN_DATA_FORWARDED_ALLOW_IPS 必须是明确的代理地址列表，不能是 *"
+        exit 1
+        ;;
+esac
+
 _ensure_venv() {
     if [ ! -d "$VENV_DIR" ]; then
         error "虚拟环境未创建，请先运行: bash deploy.sh install"
         exit 1
     fi
+}
+
+_curl_api() {
+    # 直连 /health 时带上 token。旁路关闭后，无头的 curl 会得到 401。
+    local token=""
+    local token_file="${FIN_DATA_TOKEN_FILE:-${HOME}/.fin-data/token}"
+    local -a auth=()
+    if [ -n "${FIN_DATA_TOKEN:-}" ]; then
+        token="${FIN_DATA_TOKEN}"
+    elif [ -f "$token_file" ]; then
+        token="$(tr -d '\r\n' < "$token_file" || true)"
+    fi
+    if [ -n "$token" ]; then
+        auth=(-H "X-Fin-Data-Token: ${token}")
+    fi
+    curl "${auth[@]}" "$@"
 }
 
 _get_pid() {
@@ -149,6 +175,8 @@ cmd_start() {
 
     nohup "${VENV_DIR}/bin/uvicorn" app.main:app \
         --host "$HOST" --port "$PORT" \
+        --proxy-headers \
+        --forwarded-allow-ips "$FORWARDED_ALLOW_IPS" \
         --log-level info \
         >> "$LOG_FILE" 2>&1 &
     echo $! > "$PID_FILE"
@@ -160,7 +188,7 @@ cmd_start() {
         info "等待 API 就绪..."
         local i=0
         while [ $i -lt 15 ]; do
-            if curl -sf "http://127.0.0.1:${PORT}/health" > /dev/null 2>&1; then
+            if _curl_api -sf "http://127.0.0.1:${PORT}/health" > /dev/null 2>&1; then
                 if listen_pid=$(_get_listen_pid); then
                     echo "$listen_pid" > "$PID_FILE"
                 fi
@@ -207,7 +235,7 @@ cmd_status() {
     if pid=$(_get_pid); then
         info "服务运行中 (PID: ${pid})"
         local resp
-        if resp=$(curl -sf "http://127.0.0.1:${PORT}/health" 2>/dev/null); then
+        if resp=$(_curl_api -sf "http://127.0.0.1:${PORT}/health" 2>/dev/null); then
             local status
             status=$(echo "$resp" | python3 -c "import sys,json;print(json.load(sys.stdin).get('status','?'))" 2>/dev/null || echo "?")
             if [ "$status" = "ok" ]; then
@@ -228,8 +256,8 @@ cmd_health() {
     info "检查 fin-data 健康状态..."
     local resp
     local http_code
-    http_code=$(curl -sf -o /dev/null -w "%{http_code}" "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "000")
-    resp=$(curl -sf "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "")
+    http_code=$(_curl_api -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "000")
+    resp=$(_curl_api -sf "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "")
     if [ "$http_code" = "200" ]; then
         info "健康状态: ok ✓"
         echo "$resp" | python3 -m json.tool 2>/dev/null || echo "$resp"
@@ -268,7 +296,7 @@ StartLimitBurst=5
 Type=simple
 User=root
 WorkingDirectory=${FIN_DATA_DIR}
-ExecStart=${VENV_DIR}/bin/uvicorn app.main:app --host ${HOST} --port ${PORT} --log-level info
+ExecStart=${VENV_DIR}/bin/uvicorn app.main:app --host ${HOST} --port ${PORT} --proxy-headers --forwarded-allow-ips ${FORWARDED_ALLOW_IPS} --log-level info
 ExecStartPost=${FIN_DATA_DIR}/scripts/wait_health.sh ${PORT}
 Restart=always
 RestartSec=5

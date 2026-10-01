@@ -936,11 +936,11 @@ _FINDATA_ADMIN_HEADER_PATHS = frozenset(
 )
 
 # 跳过的 hop-by-hop headers + Content-Length（FastAPI/Starlette 自己算）+
-# X-Forwarded-* / X-Real-IP：必须剥掉。
-# 原因：dashboard 自己跑在 EdgeOne 反代后，uvicorn 把 XFF 用于 client.host；
-# 如果原样转发到 fin-data:8000，fin-data uvicorn（默认 trusts 127.0.0.1）
-# 会把 XFF 重新解释成"真实公网 client"，于是 fin-data 的 localhost 旁路
-# 失效，所有请求都要 token —— 但反代未必拿得到 fin-data token，于是回 401。
+# 浏览器带来的 X-Forwarded-* / X-Real-IP / Forwarded：必须剥掉。
+# 不能把「看起来像 127.0.0.1」留给 fin-data 的本机旁路：dashboard 自己连的是
+# 127.0.0.1:8000，若抹掉转发头，公网用户会被当成直连本机而跳过 token。
+# 鉴权靠下面注入的 X-Fin-Data-Token；同时用本进程看到的 client.host 重写
+# X-Forwarded-For，让 fin-data 把这次调用识别成反代请求。
 _HOP_HEADERS = {
     "host", "connection", "keep-alive", "transfer-encoding", "te",
     "trailer", "upgrade", "proxy-authorization", "proxy-authenticate",
@@ -1052,8 +1052,17 @@ def _forward_headers(request: Request, *, fin_data: bool) -> dict[str, str]:
         k: v for k, v in request.headers.items()
         if k.lower() not in _HOP_HEADERS and k.lower() != HEADER_NAME.lower()
     }
-    if fin_data and FIN_DATA_TOKEN:
-        headers["X-Fin-Data-Token"] = FIN_DATA_TOKEN
+    if fin_data:
+        # Replace, never forward, the browser's forwarding headers. A present
+        # X-Forwarded-For forces fin-data to require its token even when the
+        # TCP peer is loopback. "unknown" covers a missing ASGI client so the
+        # header is still present.
+        observed = ""
+        if request.client and request.client.host:
+            observed = request.client.host.strip()
+        headers["X-Forwarded-For"] = observed or "unknown"
+        if FIN_DATA_TOKEN:
+            headers["X-Fin-Data-Token"] = FIN_DATA_TOKEN
     if (
         fin_data
         and FIN_DATA_ADMIN_PASSWORD

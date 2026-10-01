@@ -1,12 +1,15 @@
 # AI 金融工作台（ai-agent-platform）
 
-AI 金融工作台 monorepo：统一承载**金融数据服务（fin-data）+ 策略智能体（agents）+ Web 看板（dashboard）**，为 AI Agent 与投研工作流提供一站式数据聚合、存储查询与决策能力。
+AI 金融工作台 monorepo：统一承载**金融数据服务（fin-data）+ 自选与诊断（myfund）+ 策略智能体（agents）+ Web 看板（dashboard）**，为 AI Agent 与投研工作流提供一站式数据聚合、存储查询与决策能力。
 
 ## 目录结构
 
 | 目录 | 说明 |
 |---|---|
 | `services/fin_data` | 核心金融数据服务（FastAPI，默认 `:8000`）：行情 / 财务 / 资金流 / 情绪 / 快讯 / 题材 / 研报等 HTTP API 与数据采集、调度、质检；含聚合 dossier 综述 9 端点、A股 / 基金 / 宏观 / 贵金属 / 债券 / 美股市场看板、XTick 实时补充源 |
+| `services/myfund` | 自选股 / 自选基金 + 诊断与自动化后端（FastAPI，`:8010`）。行情与档案经 fin-data 代理 |
+| `apps/myfund-web` | myfund Web（Vite + React）。开发服务器 `:5173`，把 `/api` 代理到 `:8010` |
+| `apps/myfund-desktop` | myfund Linux 桌面入口（Electron）。窗口打开线上 `https://myfund.work/`，不另起一套后端 |
 | `services/aoth-jobs` | 白猪账号运营相关定时任务 |
 | `apps/dashboard` | Web 看板（AI 工作台前端，`:8001`）：已并入 fin-data SPA、AI 金融分析师 chat、任务管理面板 |
 | `agents/gold-intraday` | 黄金盘中（短线）智能体 |
@@ -65,9 +68,70 @@ bash deploy.sh logs                 # 日志
 ```
 
 - API 文档（Swagger）：`http://127.0.0.1:8000/docs`；根状态页：`http://127.0.0.1:8000/`。
-- Web 看板：`apps/dashboard`（`:8001`），经 `/api/findata/*` 反代回 fin-data `:8000`。
+- Web 看板：`apps/dashboard`（`:8001`），经 `/api/findata/*` 反代回 fin-data `:8000`，并注入 `X-Fin-Data-Token`。
 - 环境变量：`services/fin_data/.env.example`（数据库连接、各数据源 key、管理密码等）。
 - Python 依赖：`services/fin_data/requirements.txt`。
+- 鉴权：非本机调用必须带 `X-Fin-Data-Token`（或登录 cookie）。直连 `127.0.0.1` / `::1` 且**没有** `X-Forwarded-For`、`X-Real-IP`、`Forwarded` 时，默认可跳过 token，方便本机 cron。反代过来的客户端不能靠「TCP 对端是本机」绕过。若前面的反代会抹掉这些转发头，在 `.env` 设 `FIN_DATA_ALLOW_LOCALHOST_BYPASS=0`。`FIN_DATA_FORWARDED_ALLOW_IPS` 不要设成 `*`。
+
+## myfund
+
+myfund 与 fin-data 并列：后端在 `services/myfund`，浏览器在 `apps/myfund-web`，桌面壳在 `apps/myfund-desktop`。后端把行情、档案等请求转到 fin-data `:8000`。
+
+| 部分 | 地址 | 说明 |
+|---|---|---|
+| `services/myfund` | `:8010` | FastAPI。`8002` 被 resonance 占用，所以用 8010 |
+| `apps/myfund-web` | `http://localhost:5173` | 开发时 Vite 把 `/api` 转到 `http://localhost:8010`。可用 `VITE_API_BASE` 覆盖 |
+| `apps/myfund-desktop` | 本机窗口 | 打开 `https://myfund.work/`，会话走线上站点 |
+
+### 关键环境变量
+
+见 `services/myfund/.env.example`。生产凭据在 `/etc/myfund-prod.env`（systemd 注入），不要写进仓库。
+
+| 变量 | 说明 |
+|---|---|
+| `JWT_SECRET` | 登录令牌的 HMAC 密钥。生产用 `openssl rand -hex 32`。空字符串或 `.env.example` 里的示例值会拒绝启动。只在本机开发时设 `MYFUND_ALLOW_DEV_SECRET=1` |
+| `MYFUND_KEY_ENC_KEY` | 落库密钥的口令（AES-256-GCM，前缀 `enc:v1:`），覆盖模型 `api_key` 和通知通道的 `authCode` / `appSecret` / `botToken` / `secret` / `clientSecret`。生产必填；未配置且没有 `MYFUND_ALLOW_DEV_SECRET=1` 时拒绝启动。换口令后旧密文解不开，需要在页面上重填，不要随便轮换 |
+| 单进程 | 任务、熔断和缓存都在进程内存里。`WEB_CONCURRENCY`、`UVICORN_WORKERS` 或 `WORKERS` 大于 1 会拒绝启动。请用 `--workers 1`（不要开多 worker） |
+
+### 启动
+
+```bash
+# 后端
+cd services/myfund
+cp .env.example .env          # 填 JWT_SECRET；生产再填 MYFUND_KEY_ENC_KEY
+bash deploy.sh install
+bash deploy.sh start          # 0.0.0.0:8010，单进程
+
+# Web
+cd apps/myfund-web
+npm install
+npm run dev                   # http://localhost:5173
+
+# 桌面（Linux 检查 / 打 deb）
+cd apps/myfund-desktop
+npm install
+npm run check
+```
+
+### 测试
+
+myfund 用 `services/myfund/run_tests.sh`（每个测试文件一个子进程，避免共享库和导入期环境变量打架）。默认打本机 MariaDB 库 `myfund_test_local`；连接写在 `.env` 的 `MYFUND_TEST_LOCAL_*`，已经导出的 `MYFUND_DB_*` 优先。
+
+```bash
+cd services/myfund
+./run_tests.sh                              # 全量
+./run_tests.sh app/tests/test_notify.py     # 单文件
+MYFUND_TEST_REMOTE=1 ./run_tests.sh         # 远程测试库，上线前再用
+```
+
+fin-data 不依赖数据库的鉴权 / 工具子集：
+
+```bash
+cd services/fin_data
+python -m pytest tests/test_main_app_split.py tests/test_symbol_utils.py tests/test_db_sql_adaptation.py -q
+```
+
+对 `main` 的 pull request 会用 `./run_tests.sh` 跑 myfund（GitHub Actions 里的 MariaDB）和 fin-data 子集，见 `.github/workflows/ci.yml`。工作流会跳过干净环境上已经失败、且与本次改动无关的少数模块（缺 pytest、需要完整 git 历史、依赖行情时段或文案基线）。本地有 MariaDB 时仍可直接 `./run_tests.sh` 跑全量。
 
 ## 文档导航（services/fin_data/docs）
 
@@ -107,5 +171,5 @@ bash deploy.sh logs                 # 日志
 
 - **提交规范**：conventional commits（`feat` / `fix` / `docs` / `chore` / `refactor` / `perf` / `test` / `security` + 作用域），如 `feat(fin-data): ...`、`fix(dashboard): ...`。
 - **单库 + 前缀命名**：全部业务表收敛在 fin-data 单库，按 `core_` / `market_` / `fundamental_` / `flow_` / `text_` / `ops_` 前缀区分数据域，新增表须遵循该规范（详见 `docs/ARCHITECTURE.md`）。
-- **运行时数据不入库**：`.env`、`data/`（SQLite / 缓存 / 归档）、`logs/`、`reports/` 及敏感文件（持仓 / 仓位 / 密钥）均被 `.gitignore` 排除，不入版本库。
+- **运行时数据不入库**：`.env`、`agents/*/data/`、`agents/*/reports/`、`logs/` 及敏感文件（持仓 / 仓位 / 密钥）均被 `.gitignore` 排除。已经进过版本库的用 `git rm --cached` 移出索引，工作区文件保留。
 - **文档随改随更**：修改行为时同步更新 `docs/` 对应文档。
