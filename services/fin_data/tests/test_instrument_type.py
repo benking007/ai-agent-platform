@@ -23,6 +23,7 @@ def test_normalize_exchange_does_not_invent_us_venue():
     assert normalize_exchange("nasdaq", "US") == "NASDAQ"
     assert normalize_exchange("NYSE", "US") == "NYSE"
     assert normalize_exchange("arca", "US") == "NYSEARCA"
+    assert normalize_exchange("ARC", "US") == "NYSEARCA"
     assert normalize_exchange(None, "SH") == "SSE"
     assert normalize_exchange("SZ", "SZ") == "SZSE"
     assert normalize_exchange("HKEX", "HK") == "HKEX"

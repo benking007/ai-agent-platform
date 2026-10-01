@@ -45,10 +45,12 @@ SHOW CREATE TABLE us_basic;
 
 ## 3. 发布代码并注册任务
 
-发布包含 `crawl/crawl_us_basic.py` 和 `event_us_basic` 的版本。进程启动时 `seed_sync_definitions()` 会插入定义，并保持：
+发布包含 `crawl/crawl_us_basic.py` 和 `event_us_basic` 的版本。进程启动时 `seed_sync_definitions()` 会插入定义。新行是：
 
 - `activation_state=registered`
 - `enabled=0`
+
+已经启用的当前行不会被 seed 改回 0，也不会改 `activation_state`。它只会更新 `params`（含 venue 说明）。不要为了这条说明去重跑第 5 步的 UPDATE。
 
 不要往 `cron_tasks` 插 `us_basic`。`BUILTIN_CRON_TASKS` 每次初始化都会按代码覆盖 `enabled`，而这条任务故意不在那张内置表里。
 
@@ -101,16 +103,22 @@ GROUP BY governance_flag;
 
 `published` 应大于等于 1000。`AAPL.US` 这类有名称的普通股：
 
-- `us_daily_adj` 当天以 `exchange=NAS` 返回了它 → `exchange=NASDAQ`、`exchange_source=us_daily_adj`、`governance_flag=active`
+- `us_daily_adj` 当天以 `exchange=NAS` 返回了它，或输出列是 `NAS` → `exchange=NASDAQ`、`exchange_source=us_daily_adj`、`governance_flag=active`
 - `exchange=NYS` → `NYSE` + active
 - `exchange=OTC` → 记下 OTC，但仍是 `unclassified`（OTC 不升 active）
-- 三档都没有，且 `us_basic` 也没给交易所 → `exchange` 为空、`unclassified`。不要期待它变成 NASDAQ
+- 输出列 `ARC` / `ARCA` / `ARCX` / `PCX` / `NYSEARCA` → `NYSEARCA` + active（ETF 同样适用）
+- 输出列已经是 `AMEX` / `ASE` / `BATS` / `BZX` / `IEX` 等既有别名 → 收成对应 venue + active
+- 以上都没有，且 `us_basic` 也没给交易所 → `exchange` 为空、`unclassified`。不要期待它变成 NASDAQ
 
-AMEX / NYSEARCA / BATS / IEX 不在 `us_daily_adj` 的入参枚举里，本任务补不上。库里原来已经是这四个值的行，仍按 ADR 0002 保留，并可作为 active 的 venue。
+`venue.gaps` 是这一轮没有分到任何代码的 `AMEX` / `NYSEARCA` / `BATS` / `IEX`。出现 `ARC` 时 NYSEARCA 会从 gaps 消失。AMEX、BATS、IEX 在公开文档和 `us_adjfactor` 样例里没有短码，上游不吐这些别名时它们继续留在 gaps。不要为了消掉 gaps 去改查询键，也不要用行情脚本里的硬编码 ETF 名单补 NYSEARCA。
+
+库里原来已经是这四个值的行，仍按 ADR 0002 保留，并可作为 active 的 venue。`us_basic` 已经写了交易所的行不被日线结果覆盖。
 
 数字代码应为 `quarantine`。没对上的美股保持 `unclassified`，不要改成 quarantine。
 
-venue 这一步失败时，JSON 里 `venue.status=failed`。`us_basic` 仍会入库，只是这一轮没有新交易所。可以用 `--no-venue` 显式跳过。同一代码若同时出现在 NAS 和 NYS，两边都丢掉，不挑 NASDAQ。
+venue 这一步失败时，JSON 里 `venue.status=failed`。`us_basic` 仍会入库，只是这一轮没有新交易所。可以用 `--no-venue` 显式跳过。同一代码若同时出现在两个 venue（含查询键 NASDAQ 与输出列 NYSEARCA），两边都丢掉，不挑 NASDAQ。`venue.conflicts` 比上一轮明显变大时，先不要把 gaps 变少当成已经覆盖，先看无过滤结果是否和 NAS/NYS 查询键不一致。
+
+`coverage.ALL` 是不传 `exchange`、只读输出列的那一趟。它 `failed` 时，只要 NAS/NYS/OTC 成功，`venue.status` 仍可以是 `complete`，gaps 里会留下没被输出列证明的交易所。`venue.status=incomplete` 表示某一趟没翻到短页，已写入的代码有效，但 gaps 还不是终态。
 
 行数核对：
 
