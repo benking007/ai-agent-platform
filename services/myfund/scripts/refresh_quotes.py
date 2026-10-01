@@ -6,7 +6,10 @@
   FIN_DATA_BASE_URL=http://127.0.0.1:8000 python3 scripts/refresh_quotes.py
 
 实时价：一次批量调用 fin-data /api/v1/realtime/quotes。
-52 周高低：A 股/港股/ETF 优先读本地 market_daily_kline，失败跳过。
+52 周高低：A 股/港股走 fin-data quote/daily（`/api/v1/tushare/stock/quote/daily`、
+`/api/v1/tushare/hk/quote/daily`），ETF 走 `/api/v1/tushare/etf/daily`。
+这些请求经 fin-data 代理，默认 FIN_DATA_READ_SOURCE=shadow，读的是 mirror，
+不是直查 market_daily_kline。失败跳过。
 """
 from __future__ import annotations
 

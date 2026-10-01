@@ -114,6 +114,281 @@ def test_a_day_batch_does_not_write_when_auxiliary_data_is_empty(monkeypatch):
     assert failed and "daily_basic" in failed[0]
 
 
+class _KlineCtx:
+    max_retry = 0
+
+    def __init__(self, params=None, cursor=None):
+        self.job = {"params": dict(params or {}), "max_retry": 0}
+        self._cursor = cursor or {}
+        self.logs = []
+        self.progresses = []
+        self.saved = []
+
+    def params(self):
+        return self.job["params"]
+
+    def cursor(self):
+        return self._cursor
+
+    def log(self, message, level="INFO", **_kwargs):
+        self.logs.append((level, message))
+
+    def progress(self, **kwargs):
+        self.progresses.append(kwargs)
+
+    def save_cursor(self, cursor):
+        self.saved.append(cursor)
+
+    def step(self, *_args, **_kwargs):
+        return 0
+
+    def should_yield(self):
+        return None
+
+    def heartbeat(self):
+        return None
+
+
+def _bar(ts_code: str) -> dict:
+    return {
+        "ts_code": ts_code,
+        "trade_date": "20260930",
+        "open": 1.0,
+        "high": 2.0,
+        "low": 0.5,
+        "close": 1.5,
+        "pre_close": 1.0,
+        "change": 0.5,
+        "pct_chg": 50.0,
+        "vol": 10.0,
+        "amount": 20.0,
+        "pe": 8.0,
+        "pe_ttm": 9.0,
+        "pb": 1.2,
+        "ps": 3.0,
+        "dv_ratio": 1.0,
+        "total_mv": 100.0,
+        "circ_mv": 80.0,
+        "turnover_rate": 1.5,
+        "volume_ratio": 1.1,
+        "adj_factor": 1.23,
+    }
+
+
+def _install_a_day(monkeypatch, rows):
+    from jobs import handlers
+
+    writes = []
+    audits = []
+
+    def fetch(_ctx, api_name, **_kwargs):
+        return rows
+
+    monkeypatch.setattr(handlers, "_tushare_with_retry", fetch)
+    monkeypatch.setattr(
+        handlers,
+        "_upsert_market_daily",
+        lambda payload: writes.append(("kline", payload)) or len(payload),
+    )
+    monkeypatch.setattr(
+        handlers,
+        "_upsert_daily_basic",
+        lambda payload: writes.append(("basic", payload)) or len(payload),
+    )
+    monkeypatch.setattr(
+        handlers,
+        "_upsert_adj_factor",
+        lambda payload: writes.append(("adj", payload)) or len(payload),
+    )
+    monkeypatch.setattr(
+        handlers,
+        "_audit_mapping_gaps",
+        lambda *_args, **kwargs: audits.append(kwargs),
+    )
+    return writes, audits
+
+
+def test_a_day_batch_writes_mapped_rows_when_some_codes_are_unmapped(monkeypatch):
+    from jobs import handlers
+
+    writes, audits = _install_a_day(
+        monkeypatch,
+        [_bar("600519.SH"), _bar("001246.SZ")],
+    )
+    failed = []
+    stats = handlers._a_day_batch(
+        _KlineCtx(),
+        "2026-09-30",
+        {"600519.SH": 7},
+        want_basic=True,
+        want_adj=True,
+        failed=failed,
+    )
+
+    assert stats["kline"] == 1
+    assert stats["basic"] == 1
+    assert stats["adj"] == 1
+    assert [name for name, _rows in writes] == ["kline", "basic", "adj"]
+    assert all(len(rows) == 1 and rows[0][0] == 7 for _name, rows in writes)
+    assert failed == ["001246.SZ", "001246.SZ", "001246.SZ"]
+    assert [item["source_key"] for item in audits] == [
+        "a_daily",
+        "a_daily_basic",
+        "adj_factor",
+    ]
+    assert all(item["gaps"] == ["001246.SZ"] for item in audits)
+    assert all(item["mapped_count"] == 1 and item["row_count"] == 2 for item in audits)
+
+
+def test_a_day_batch_does_not_upsert_when_every_code_is_unmapped(monkeypatch):
+    from jobs import handlers
+
+    writes, audits = _install_a_day(monkeypatch, [_bar("001246.SZ")])
+    failed = []
+    stats = handlers._a_day_batch(
+        _KlineCtx(),
+        "2026-09-30",
+        {},
+        want_basic=True,
+        want_adj=True,
+        failed=failed,
+    )
+
+    assert stats == {"kline": 0, "basic": 0, "adj": 0, "recs": 1}
+    assert writes == []
+    assert failed == ["001246.SZ"]
+    assert audits == [
+        {
+            "source_key": "a_daily",
+            "canonical_table": "market_daily_kline",
+            "trade_date": "2026-09-30",
+            "row_count": 1,
+            "mapped_count": 0,
+            "gaps": ["001246.SZ"],
+        }
+    ]
+
+
+def test_audit_mapping_gaps_uses_partial_sink_wording(monkeypatch):
+    from jobs import handlers
+    import sync.canonical_sink as sink
+
+    class _Conn:
+        def commit(self):
+            return None
+
+        def close(self):
+            return None
+
+    captured = {}
+
+    def _record(_conn, **kwargs):
+        captured.update(kwargs)
+        return 1
+
+    monkeypatch.setattr(sink, "ensure_canonical_sink_schema", lambda *_a, **_k: None)
+    monkeypatch.setattr(sink, "_record_audit", _record)
+    monkeypatch.setattr(handlers, "get_connection", lambda: _Conn())
+
+    handlers._audit_mapping_gaps(
+        _KlineCtx(),
+        source_key="a_daily",
+        canonical_table="market_daily_kline",
+        trade_date="2026-09-30",
+        row_count=2,
+        mapped_count=1,
+        gaps=["001246.SZ"],
+    )
+
+    assert captured["status"] == "PARTIAL"
+    assert captured["error"] == "1 rows could not be mapped/normalized"
+    assert captured["skipped_count"] == 1
+    assert captured["mapped_count"] == 1
+    assert captured["payload"]["rows"] == [
+        {
+            "ts_code": "001246.SZ",
+            "error": "instrument is not mapped in core_instruments",
+        }
+    ]
+
+
+def test_incremental_partial_map_is_not_clean_success(monkeypatch):
+    from jobs import handlers
+
+    writes, audits = _install_a_day(
+        monkeypatch,
+        [_bar("600519.SH"), _bar("001246.SZ")],
+    )
+    monkeypatch.setattr(handlers, "_list_trade_dates", lambda *_a, **_k: ["2026-09-30"])
+    monkeypatch.setattr(handlers, "_load_instrument_cache", lambda *_a, **_k: {"600519.SH": 7})
+    ctx = _KlineCtx(
+        {
+            "start_date": "2026-09-30",
+            "end_date": "2026-09-30",
+            "markets": ["A"],
+        }
+    )
+
+    with pytest.raises(RuntimeError, match="partial_fail"):
+        handlers._run_kline_job(ctx, mode="incremental")
+
+    assert [name for name, _rows in writes] == ["kline", "basic", "adj"]
+    assert audits and audits[0]["gaps"] == ["001246.SZ"]
+    assert ctx.saved == []
+    assert ctx.progresses[-1]["cursor"]["last_trade_date"] == "2026-09-30"
+    assert ctx.progresses[-1]["cursor"]["upserted"] == 1
+    assert "001246.SZ" in ctx.progresses[-1]["cursor"]["failed"]
+
+
+def test_incremental_all_unmapped_does_not_advance_cursor(monkeypatch):
+    from jobs import handlers
+
+    writes, _audits = _install_a_day(monkeypatch, [_bar("001246.SZ")])
+    monkeypatch.setattr(handlers, "_list_trade_dates", lambda *_a, **_k: ["2026-09-30"])
+    monkeypatch.setattr(handlers, "_load_instrument_cache", lambda *_a, **_k: {})
+    ctx = _KlineCtx(
+        {
+            "start_date": "2026-09-30",
+            "end_date": "2026-09-30",
+            "markets": ["A"],
+        }
+    )
+
+    with pytest.raises(RuntimeError, match="001246.SZ"):
+        handlers._run_kline_job(ctx, mode="incremental")
+
+    assert writes == []
+    assert ctx.saved
+    assert ctx.saved[-1]["last_trade_date"] is None
+    assert ctx.saved[-1]["upserted"] == 0
+    assert "001246.SZ" in ctx.saved[-1]["failed"]
+    assert all(
+        item.get("cursor", {}).get("last_trade_date") != "2026-09-30"
+        for item in ctx.progresses
+    )
+
+
+def test_incremental_clean_map_returns_done(monkeypatch):
+    from jobs import handlers
+
+    writes, audits = _install_a_day(monkeypatch, [_bar("600519.SH")])
+    monkeypatch.setattr(handlers, "_list_trade_dates", lambda *_a, **_k: ["2026-09-30"])
+    monkeypatch.setattr(handlers, "_load_instrument_cache", lambda *_a, **_k: {"600519.SH": 7})
+    ctx = _KlineCtx(
+        {
+            "start_date": "2026-09-30",
+            "end_date": "2026-09-30",
+            "markets": ["A"],
+        }
+    )
+
+    assert handlers._run_kline_job(ctx, mode="incremental") == "done"
+    assert [name for name, _rows in writes] == ["kline", "basic", "adj"]
+    assert audits == []
+    assert ctx.progresses[-1]["cursor"]["last_trade_date"] == "2026-09-30"
+    assert ctx.progresses[-1]["cursor"]["failed"] == []
+
+
 def test_google_backfill_returns_failure_for_empty_symbol(monkeypatch):
     import scripts.backfill_us_daily_google as mod
 
