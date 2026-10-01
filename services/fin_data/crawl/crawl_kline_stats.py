@@ -581,6 +581,11 @@ def _fetch_market_daily(conn, date_keys: list[str]) -> list[dict]:
 
 
 def _fetch_mirror_daily(conn, date_keys: list[str]) -> list[dict]:
+    """历史补洞仍走 ``read_local_rows``（默认 shadow/mirror）。
+
+    ``FIN_DATA_A_SHARE_RED_K_FILL_READ`` 已留名，这里不读它。不要用进程级
+    ``FIN_DATA_READ_SOURCE=canonical`` 来切这条补洞。15:30 东财快照不在这里。
+    """
     if not date_keys:
         return []
     from data_mirror import read_local_rows

@@ -79,6 +79,9 @@ def stock_daily_basic(
     本端点接入 data_mirror 读穿透：单 ts_code + 无 fields 投影 + (start/end_date 或 limit)
     模式优先查本地镜像表 mirror_a_daily_basic，缺失部分自动补齐并落库。
     fields=  非空时（用户要投影）走直透避免镜像列不全。
+
+    ``FIN_DATA_A_SHARE_DAILY_BASIC_READ`` 已留名，本路由不读它。切到
+    ``market_daily_basic`` 要等 quote/daily 之后，见 ADR 0006 第 2 节。
     """
     pre = _need_one(ts_code, trade_date, start_date, end_date)
     if pre is not None:
