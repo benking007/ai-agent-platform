@@ -48,6 +48,9 @@ SOURCE_COMMANDS = {
     # 美股主数据。不进 BUILTIN_CRON_TASKS：那个表会在 init 时覆盖 enabled。
     # 启用只走 ops_sync_definitions（seed 默认 registered + enabled=0）。
     "us_basic": [_PYTHON, "crawl/crawl_us_basic.py", "--backfill"],
+    # 港股 ETF / 指数主数据。不进 BUILTIN_CRON_TASKS：那个表会在 init 时覆盖 enabled。
+    # 启用只走 ops_sync_definitions（seed 默认 registered + enabled=0）。
+    "hk_etf_index": [_PYTHON, "crawl/crawl_hk_etf_index.py", "--backfill"],
     "kline_stats": [_PYTHON, "crawl/crawl_kline_stats.py"],
     "gold_pm_daily": [_PYTHON, "crawl/crawl_gold_pm.py"],
     "gold_pm_freshness": [_PYTHON, "crawl/crawl_gold_pm_freshness.py"],

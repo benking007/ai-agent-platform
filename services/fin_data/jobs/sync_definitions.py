@@ -243,6 +243,30 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         },
     ),
     _definition(
+        "event_hk_etf_index",
+        "hk_etf_basic+hk_index_basic",
+        "HK",
+        # APScheduler 0=周一。0-4 = 周一到周五 16:45，晚于 16:20 的 hk_basic。
+        # seed 不启用。指数侧目前只能稳定拿到 index_global 文档里的三只恒生代码。
+        "45 16 * * 0-4",
+        "crawl:hk_etf_index",
+        adapter="legacy_crawl",
+        api=("tushare.hk_basic", "tushare.index_basic"),
+        mirror=("hk_etf_basic", "hk_index_basic"),
+        canonical=("core_instruments",),
+        rate_per_min=60,
+        sla_minutes=60,
+        params={
+            "source_id": "hk_etf_index",
+            "mode": "hk_etf_and_index",
+            "index_seed": "index_global doc table HSI/HKTECH/HKAH; not a live list call",
+            "completion_probes": [
+                {"table": "hk_etf_basic", "date_column": "cached_at"},
+                {"table": "hk_index_basic", "date_column": "cached_at"},
+            ],
+        },
+    ),
+    _definition(
         "event_us_basic",
         "us_basic",
         "US",
