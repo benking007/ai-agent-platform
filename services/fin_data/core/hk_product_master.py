@@ -1130,6 +1130,10 @@ def persist_hk_index_basic(
 
 
 def _from_mirror_etf(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    if str(row.get("source_api") or "") == "hkex_list_of_securities":
+        from core.hkex_securities_list import record_from_hkex_mirror
+
+        return record_from_hkex_mirror(row)
     payload = {
         "ts_code": row.get("ts_code"),
         "name": row.get("name"),
@@ -1172,7 +1176,8 @@ def load_published_hk_products(cur: Any) -> tuple[list[dict[str, Any]], list[dic
     """已发布 ETF，加上指数完整快照和仍然有效的文档种子。"""
     cur.execute(
         "SELECT `ts_code`,`symbol`,`name`,`enname`,`fullname`,`classify`,`exchange`,"
-        "`list_status`,`list_date`,`delist_date`,`curr_type` FROM `hk_etf_basic` "
+        "`exchange_source`,`list_status`,`list_status_source`,`list_date`,`delist_date`,"
+        "`curr_type`,`source_api`,`classify_gap` FROM `hk_etf_basic` "
         "WHERE `accepted`=1 AND `ingest_complete`=1"
     )
     etf_rows = []

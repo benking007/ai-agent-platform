@@ -267,25 +267,26 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
     ),
     _definition(
         "event_hk_etf_index",
-        "hk_etf_basic+hk_index_basic",
+        "hk_etf_basic",
         "HK",
         # APScheduler 0=周一。0-4 = 周一到周五 16:45，晚于 16:20 的 hk_basic。
-        # seed 不启用。指数侧目前只能稳定拿到 index_global 文档里的三只恒生代码。
+        # seed 不启用。命令读港交所 List of Securities，不调用 Tushare。
+        # 指数探测仍是 crawl_hk_etf_index.py --backfill，不在这条命令里。
         "45 16 * * 0-4",
         "crawl:hk_etf_index",
         adapter="legacy_crawl",
-        api=("tushare.hk_basic", "tushare.index_basic"),
-        mirror=("hk_etf_basic", "hk_index_basic"),
+        api=("hkex.list_of_securities",),
+        mirror=("hk_etf_basic",),
         canonical=("core_instruments",),
         rate_per_min=60,
         sla_minutes=60,
         params={
             "source_id": "hk_etf_index",
-            "mode": "hk_etf_and_index",
-            "index_seed": "index_global doc table HSI/HKTECH/HKAH; not a live list call",
+            "mode": "hkex_list_of_securities",
+            "category_map": "Exchange Traded Products + Exchange Traded Funds|Leveraged and Inverse",
+            "index_probe": "manual crawl_hk_etf_index.py --backfill; not this command",
             "completion_probes": [
                 {"table": "hk_etf_basic", "date_column": "cached_at"},
-                {"table": "hk_index_basic", "date_column": "cached_at"},
             ],
         },
     ),
@@ -309,6 +310,28 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
             "venue_source": "tushare.us_daily_adj exchange=NAS|NYS|OTC; trade_date output column exchange (ARC→NYSEARCA)",
             "venue_gaps": "AMEX/BATS/IEX have no documented code; assigned only when the output column hits an existing alias. NYSEARCA is covered by ARC. Unmatched symbols stay unclassified",
             "completion_probes": [{"table": "us_basic", "date_column": "cached_at"}],
+        },
+    ),
+    _definition(
+        "event_us_etf",
+        "us_etf_basic",
+        "US",
+        # 周二至周六 06:20，晚于 06:00 的 us_basic。单独命令，不并进 crawl_us_basic。
+        # seed 不启用，也不进 BUILTIN_CRON_TASKS。
+        "20 6 * * 1-5",
+        "crawl:us_etf",
+        adapter="legacy_crawl",
+        api=("nasdaq.nasdaqlisted", "nasdaq.otherlisted"),
+        mirror=("us_etf_basic",),
+        canonical=("core_instruments",),
+        rate_per_min=60,
+        sla_minutes=60,
+        params={
+            "source_id": "us_etf",
+            "mode": "nasdaq_trader_symbol_directory",
+            "venue_map": "nasdaqlisted Q/G/S=NASDAQ; otherlisted A/N/P/Z/V; F/M unclassified",
+            "reconcile": "only US etf rows previously accepted in us_etf_basic",
+            "completion_probes": [{"table": "us_etf_basic", "date_column": "cached_at"}],
         },
     ),
     _definition(

@@ -628,12 +628,15 @@ def test_sync_definition_is_registered_and_not_builtin_enabled():
     assert item.cron_expr == "45 16 * * 0-4"
     assert item.params["adapter"] == "legacy_crawl"
     assert item.params["source_id"] == "hk_etf_index"
-    assert item.params["write_targets"]["mirror"] == ["hk_etf_basic", "hk_index_basic"]
+    assert item.params["write_targets"]["mirror"] == ["hk_etf_basic"]
     assert item.params["write_targets"]["canonical"] == ["core_instruments"]
     assert "tushare.etf_basic" not in item.params["api"]
-    assert "tushare.hk_basic" in item.params["api"]
+    assert "hkex.list_of_securities" in item.params["api"]
+    assert "tushare.hk_basic" not in item.params["api"]
+    assert item.params["mode"] == "hkex_list_of_securities"
     assert "crawl/crawl_hk_etf_index.py" in SOURCE_COMMANDS["hk_etf_index"]
-    assert "--backfill" in SOURCE_COMMANDS["hk_etf_index"]
+    assert "--hkex-list" in SOURCE_COMMANDS["hk_etf_index"]
+    assert "--backfill" not in SOURCE_COMMANDS["hk_etf_index"]
     assert "hk_etf_index" not in BUILTIN_CRON_TASKS
 
 
