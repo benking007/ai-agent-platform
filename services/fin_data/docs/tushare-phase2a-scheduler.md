@@ -13,7 +13,7 @@ APScheduler 和 `jobs.job_worker`，不引入第二个 scheduler 服务。
 
 | dataset / 市场 | 当前触发 | 目标定义 / 窗口 | 数据源接口 | 当前写入 | 当前 watermark / run | Phase 2a 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
-| A 日线 + daily_basic + adj_factor | 内存 `data_mirror` 工作日 21:00；另有 ops incremental 15:10/16:40/22:10 | `a_eod_bundle@1`，21:05；三个 dataset 组件定义共享 `tushare:A:eod` | `daily` / `daily_basic` / `adj_factor` | 21:00 mirror-first 后经 canonical sink 双写；ops incremental 直接写 canonical | mirror cron 无 run/watermark；ops 有 `ops_jobs`/cursor | registered，disabled；22:10 另有 conditional repair 定义 |
+| A 日线 + daily_basic + adj_factor | 内存 `data_mirror` 工作日 21:00；另有 ops incremental 15:10/16:40/22:10 | `a_eod_bundle@1`，21:05；三个 dataset 组件定义共享 `tushare:A:eod` | `daily` / `daily_basic` / `adj_factor` | 21:00 mirror-first 后经 canonical sink 双写；ops incremental 直接写 canonical。未映射不再整日作废，但缺口还在时任务失败、不推进 ALL 水位。`a_eod_bundle` 适配器仍是 mirror-first，当前未启用 | mirror cron 无 run/watermark；ops 有 `ops_jobs`/cursor | 生产当前行 `active + enabled=0`，cron `5 21 * * 0-4`（2026-10-01 19:35 Asia/Shanghai）。同日约 19:24 曾短暂 `enabled=1`（行 updated 2026-09-03），随后运维关掉。空库 seed 仍是 `registered + enabled=0`。见 [ADR 0006](./adr/0006-a-share-daily-dual-write.md)。22:10 conditional repair 定义本轮未改口径 |
 | HK 日线 | 21:00 mirror cron，与 A 混跑 | `hk_daily@1`，21:25 | `hk_daily` | `mirror_hk_daily` + canonical sink 到 `market_daily_kline` | 无持久化 run；无该入口的统一 watermark | registered，disabled；HK calendar 缺失时 gate=SKIP，不能 PASS |
 | fund NAV / CN fund | 查询/refresh 路径，未进入 21:00 cron | `fund_nav@1`，21:35 | `fund_nav` | `mirror_fund_nav` | 无统一 run/watermark | blocked：生产缺 `fund_nav_daily` canonical |
 | SW 行业日线 | 21:00 mirror cron 中运行 | `sw_sector@1`，21:45 | `sw_daily` | 仅 `mirror_sw_sector_daily` | 无持久化 run/watermark | blocked：SW instrument/canonical sink 未接通 |
@@ -59,7 +59,9 @@ completion probe 为空或 `gap_count>0` 均不推进。
 
 ## 4. 激活与回滚顺序
 
-2026-09-03 验收时，本节列出的 Phase 2a 定义都是 `registered + enabled=0`。这句话不覆盖后来的产品主数据：`event_us_basic`、`event_us_etf`、`event_hk_etf_index` 已在 2026-10-01 生产启用，以 [`runbooks/product-master.md`](./runbooks/product-master.md) 为准。下面的切换顺序仍适用于还没接管的日线定义。
+2026-09-03 验收时，本节列出的 Phase 2a 定义都是 `registered + enabled=0`。这句话不覆盖后来的产品主数据：`event_us_basic`、`event_us_etf`、`event_hk_etf_index` 已在 2026-10-01 生产启用，以 [`runbooks/product-master.md`](./runbooks/product-master.md) 为准。它也不覆盖 `a_eod_bundle` 的生产当前行。
+
+2026-10-01 生产只读核对：约 19:24 `a_eod_bundle` 曾是 `active + enabled=1`，cron `5 21 * * 0-4`（当时行 updated 2026-09-03）。同日约 19:35 运维改回 `enabled=0`，`activation_state` 仍是 `active`，cron 未改，行 `updated_at` 为 2026-10-01 19:35:44（Asia/Shanghai）。空库 seed 仍插入 `registered + enabled=0`，且不覆盖已有开关。当前的 0 是这次关掉之后的生产行，不是「seed 保持禁用」那句旧话，也不要按 19:24 的库存再打开。它曾经和 21:00 mirror、15:10/16:40/22:10 incremental 叠成第三个 A 股写入器，适配器仍是 mirror-first，运行可以是 partial。不要把它当成已经收口的主表入口。数字和 partial 记录见 [ADR 0006](./adr/0006-a-share-daily-dual-write.md)。下面的切换顺序仍适用于还没改成「只写主表」的日线定义。
 
 安全切换必须：
 
@@ -79,7 +81,7 @@ fund NAV/SW/HK/US 的 calendar/instrument/canonical 前置项已关闭。
 
 ## 5. 2026-09-03 验收与接管结论
 
-下面是当天的记录。产品主数据三条定义的后来启用不改写这一节。
+下面是当天的记录，不改写。产品主数据三条定义的后来启用不改写这一节。其中「未激活新定义」只描述 2026-09-03。`a_eod_bundle` 后来曾短暂 `enabled=1`，2026-10-01 19:35 起又是 `enabled=0`，以 [ADR 0006](./adr/0006-a-share-daily-dual-write.md) 为准。
 
 - 生产 additive DDL 已落地；17 个 v1 定义全部为 `registered + enabled=0`，
   旧 `cron_tasks` 与 21:00 内存任务均未变更。

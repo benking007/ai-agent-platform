@@ -935,7 +935,8 @@ async def _h_quote_index(args: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# handlers：K 线（只读本地 market_daily_kline；无分钟源时显式降级）
+# handlers：K 线（日线走 fin-data quote/daily。默认 FIN_DATA_READ_SOURCE=shadow，
+# 读 mirror，不是直查 market_daily_kline。无分钟源时显式降级）
 # ---------------------------------------------------------------------------
 
 _KLINE_INTRADAY_PERIODS = {"1m", "5m", "15m", "30m", "1h"}

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 import time
+import uuid
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Optional
 
@@ -482,6 +483,107 @@ def _map_recs(
     return payload
 
 
+def _audit_mapping_gaps(
+    ctx: JobContext,
+    *,
+    source_key: str,
+    canonical_table: str,
+    trade_date: str,
+    row_count: int,
+    mapped_count: int,
+    gaps: list[str],
+) -> None:
+    """未映射行记入 shadow_write_audit=PARTIAL，文案与 canonical sink 一致。
+
+    审计写失败只打日志。代码仍留在 failed，任务不会因此变成成功。
+    """
+    if not gaps:
+        return
+    try:
+        from sync.canonical_sink import _record_audit, ensure_canonical_sink_schema
+
+        ensure_canonical_sink_schema()
+        conn = get_connection()
+        try:
+            _record_audit(
+                conn,
+                ingest_run_id=str(uuid.uuid4()),
+                source_key=source_key,
+                lineage_source="tushare",
+                mirror_table=None,
+                canonical_table=canonical_table,
+                status="PARTIAL",
+                row_count=row_count,
+                mapped_count=mapped_count,
+                skipped_count=len(gaps),
+                payload={
+                    "trade_date": trade_date,
+                    "rows": [
+                        {
+                            "ts_code": code,
+                            "error": "instrument is not mapped in core_instruments",
+                        }
+                        for code in gaps
+                    ],
+                },
+                error=f"{len(gaps)} rows could not be mapped/normalized",
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as ex:  # noqa: BLE001 - mapped upsert must survive audit failure
+        ctx.log(
+            f"shadow_write_audit {source_key} {trade_date} 写入失败: {ex}",
+            "ERROR",
+        )
+
+
+def _finish_mapping(
+    ctx: JobContext,
+    failed: list[str],
+    start: int,
+    payload: list[tuple],
+    *,
+    source_key: str,
+    canonical_table: str,
+    trade_date: str,
+    row_count: int,
+    label: str,
+) -> str:
+    """整理 _map_recs 的结果。
+
+    返回 ``ok`` / ``partial`` / ``unmapped`` / ``empty``。
+    ``partial`` 表示仍有可写行，调用方继续 upsert。
+    ``unmapped`` 表示这一数据集一行都对不上，已记审计。
+    ``empty`` 表示没有映射失败记录、也没有可写行。
+    """
+    gaps = failed[start:]
+    if gaps:
+        _audit_mapping_gaps(
+            ctx,
+            source_key=source_key,
+            canonical_table=canonical_table,
+            trade_date=trade_date,
+            row_count=row_count,
+            mapped_count=len(payload),
+            gaps=gaps,
+        )
+    if payload:
+        if gaps:
+            ctx.log(
+                f"{label} unmapped n={len(gaps)} sample={gaps[:8]}",
+                "WARN",
+            )
+        return "partial" if gaps else "ok"
+    if not gaps:
+        failure = f"{label}: no mappable rows"
+        failed.append(failure)
+        ctx.log(failure, "ERROR")
+        return "empty"
+    ctx.log(f"{label} unmapped n={len(gaps)} mapped=0", "ERROR")
+    return "unmapped"
+
+
 def _tushare_with_retry(ctx: JobContext, api_name: str, **kwargs: Any) -> Any:
     max_retry = max(0, ctx.max_retry)
     # 港股等超低频接口：限频后不再短退避空转，交给调用方 fallback。
@@ -783,11 +885,18 @@ def _a_day_batch(
         return stats
     failure_start = len(failed)
     payload = _map_recs(recs, cache, _row_from_tushare, failed)
-    if len(failed) > failure_start or not payload:
-        failure = "; ".join(failed[failure_start:]) or f"A daily {trade_date}: no mappable rows"
-        if len(failed) == failure_start:
-            failed.append(failure)
-        ctx.log(failure, "ERROR")
+    daily_map = _finish_mapping(
+        ctx,
+        failed,
+        failure_start,
+        payload,
+        source_key="a_daily",
+        canonical_table="market_daily_kline",
+        trade_date=trade_date,
+        row_count=len(recs),
+        label=f"A daily {trade_date}",
+    )
+    if daily_map in ("unmapped", "empty"):
         return stats
 
     basic_payload: list[tuple] = []
@@ -819,15 +928,21 @@ def _a_day_batch(
                 return stats
             failure_start = len(failed)
             basic_payload = _map_recs(brecs, cache, _basic_row, failed)
-            if len(failed) > failure_start or not basic_payload:
-                failure = (
-                    "; ".join(failed[failure_start:])
-                    or f"A daily_basic {trade_date}: no mappable rows"
-                )
-                if len(failed) == failure_start:
-                    failed.append(failure)
-                ctx.log(failure, "ERROR")
+            basic_map = _finish_mapping(
+                ctx,
+                failed,
+                failure_start,
+                basic_payload,
+                source_key="a_daily_basic",
+                canonical_table="market_daily_basic",
+                trade_date=trade_date,
+                row_count=len(brecs),
+                label=f"A daily_basic {trade_date}",
+            )
+            if basic_map == "empty":
                 return stats
+            if basic_map == "unmapped":
+                basic_payload = []
         except Exception as ex:  # noqa: BLE001
             ctx.log(f"daily_basic {trade_date} 失败: {ex}", "WARN")
             failed.append(f"daily_basic:{trade_date}:{ex}")
@@ -861,15 +976,21 @@ def _a_day_batch(
                 return stats
             failure_start = len(failed)
             adj_payload = _map_recs(arecs, cache, _adj_row, failed)
-            if len(failed) > failure_start or not adj_payload:
-                failure = (
-                    "; ".join(failed[failure_start:])
-                    or f"A adj_factor {trade_date}: no mappable rows"
-                )
-                if len(failed) == failure_start:
-                    failed.append(failure)
-                ctx.log(failure, "ERROR")
+            adj_map = _finish_mapping(
+                ctx,
+                failed,
+                failure_start,
+                adj_payload,
+                source_key="adj_factor",
+                canonical_table="market_adj_factor",
+                trade_date=trade_date,
+                row_count=len(arecs),
+                label=f"A adj_factor {trade_date}",
+            )
+            if adj_map == "empty":
                 return stats
+            if adj_map == "unmapped":
+                adj_payload = []
         except Exception as ex:  # noqa: BLE001
             ctx.log(f"adj_factor {trade_date} 失败: {ex}", "WARN")
             failed.append(f"adj_factor:{trade_date}:{ex}")
@@ -877,7 +998,8 @@ def _a_day_batch(
                 raise
             return stats
 
-    # 所有需要的响应和映射都通过校验后才落库，失败批次不推进水位、不覆盖旧值。
+    # 上游空响应和非映射失败在上面已经 return，不会写半截批次。
+    # 未映射只跳过那些代码：已映射行照常 upsert，缺口留在 failed 与 shadow_write_audit。
     stats["kline"] = _upsert_market_daily(payload)
     ctx.log(f"A daily {trade_date} recs={len(recs)} wrote={stats['kline']}")
     if want_basic:
@@ -1115,8 +1237,17 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                     return reason
                 failure_start = len(failed)
                 stats = _a_day_batch(ctx, d, cache, want_basic, want_adj, failed)
-                if len(failed) > failure_start:
-                    failure = "; ".join(failed[failure_start:])
+                wrote_kline += stats["kline"]
+                wrote_basic += stats["basic"]
+                wrote_adj += stats["adj"]
+                new_failed = failed[failure_start:]
+                wrote_any = stats["kline"] or stats["basic"] or stats["adj"]
+                # 整日一行都没落地（上游空、全未映射、辅助数据硬失败）时不推进游标。
+                # 已有映射行写入时，游标记到该日，避免一个未映射代码把游标打回本轮开始。
+                # 缺口仍留在 failed：函数末尾不会 return done，job_worker 记 failed。
+                # 这里不调用 advance_watermark，dataset::MARKET::ALL 不会当成干净成功推进。
+                if new_failed and not wrote_any:
+                    failure = "; ".join(new_failed)
                     ctx.save_cursor({
                         "last_trade_date": run_start_last_done,
                         "last_symbol": run_start_last_symbol,
@@ -1124,9 +1255,6 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                         "failed": failed[-50:],
                     })
                     raise RuntimeError(failure)
-                wrote_kline += stats["kline"]
-                wrote_basic += stats["basic"]
-                wrote_adj += stats["adj"]
                 done += 1
                 ctx.progress(
                     done=min(done, units),
@@ -1253,6 +1381,8 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
         if y:
             return y
 
+    # failed 非空时不能记成功。job_worker 捕获 RuntimeError 后 mark_failed，
+    # 不会 mark_done。本路径不推进 ALL 水位。
     if failed:
         uniq = []
         seen_f: set[str] = set()
