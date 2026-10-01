@@ -425,7 +425,7 @@ def test_etf_backfill_and_incremental_date_windows(local_db, monkeypatch):
     monkeypatch.setattr(etf_crawl, "_tushare_call", fake_tushare_call)
     # 生产限频 0.25s/交易日；单测打桩上游，跳过 sleep 以免回填 ~260 日卡住。
     monkeypatch.setattr(etf_crawl.time, "sleep", lambda *_a, **_k: None)
-    backfill = etf_crawl.run_backfill(today="20260901", db_path=local_db)
+    backfill = etf_crawl.run_backfill(today="20260901", db_path=local_db, apply_master=False)
     assert backfill["start_date"] == "20250901"
     # fund_daily 必须按 trade_date 逐日（单日全市场），不再传日期范围
     assert calls[0] == ("etf_basic", {})
@@ -434,7 +434,7 @@ def test_etf_backfill_and_incremental_date_windows(local_db, monkeypatch):
     assert calls[-1][1]["trade_date"] == "20260901"
 
     calls.clear()
-    incremental = etf_crawl.run_incremental(today="20260901", db_path=local_db)
+    incremental = etf_crawl.run_incremental(today="20260901", db_path=local_db, apply_master=False)
     assert incremental["latest_before"] == "20260901"
     # 回填已写入当天：增量从 latest+1 起补，start>end 不再打 fund_daily。
     assert incremental["start_date"] == "20260902"
@@ -442,7 +442,7 @@ def test_etf_backfill_and_incremental_date_windows(local_db, monkeypatch):
     assert calls == [("etf_basic", {})]
 
     calls.clear()
-    catch_up = etf_crawl.run_incremental(today="20260902", db_path=local_db)
+    catch_up = etf_crawl.run_incremental(today="20260902", db_path=local_db, apply_master=False)
     assert catch_up["latest_before"] == "20260901"
     assert catch_up["start_date"] == "20260902"
     assert calls[0] == ("etf_basic", {})

@@ -42,6 +42,7 @@ CREATE TABLE us_basic (
   enname TEXT,
   classify TEXT,
   exchange TEXT,
+  exchange_source TEXT,
   list_status TEXT,
   list_status_source TEXT,
   list_date TEXT,

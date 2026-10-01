@@ -46,3 +46,7 @@ python3 -m pytest tests/test_us_product_master.py tests/test_instrument_type.py 
 ```
 
 不要对生产库执行迁移或采集。生产步骤在 `docs/runbooks/us-product-master.md`。
+
+## 增补（2026-10-01）：venue 来源
+
+官方 `us_basic` 仍然没有 exchange。能升 active 的补齐来源是 `us_daily_adj` 的入参 `exchange=NAS|NYS|OTC`（查询键即证据，收成 NASDAQ/NYSE/OTC）。OTC 不升 active。同一代码落在两个交易所则丢弃。AMEX / NYSEARCA / BATS / IEX 不在该枚举，继续留空。查不到的代码不写 NASDAQ，也不改成 quarantine。`event_us_basic` 的 seed 仍是 `enabled=0`。细节见 [`0004-a-share-master-and-us-venue.md`](./0004-a-share-master-and-us-venue.md)。

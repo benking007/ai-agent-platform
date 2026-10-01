@@ -9,8 +9,10 @@
     python3 crawl/crawl_etf.py --backfill  # 最近 1 年全市场
     python3 crawl/crawl_etf.py              # 按本地最新交易日做增量
 
-默认增量同时刷新 ETF basic，并从 ``etf_daily`` 的最新 ``trade_date``
-的下一天开始补到北京时间当天。脚本可安全重复执行。
+默认增量同时刷新 ETF basic，把沪深京 ETF 身份 upsert 进
+``core_instruments``（不降级缺席行，不把跟踪指数折进主表），并从
+``etf_daily`` 的最新 ``trade_date`` 的下一天开始补到北京时间当天。
+脚本可安全重复执行。``--no-apply-master`` 只写卫星表。
 """
 
 from __future__ import annotations
@@ -317,16 +319,66 @@ def _today_bj() -> date:
     return datetime.now(BEIJING_TZ).date()
 
 
-def run_backfill(
-    today: date | str | None = None, db_path: str | None = None
+def _apply_etf_master(basic: list[dict[str, Any]], db_path: str | None) -> dict[str, Any]:
+    """把本轮 etf_basic 行 upsert 进主表。空列表不碰 core_instruments。"""
+    from core.a_share_master import (
+        apply_a_etf_master_plan,
+        load_core_a_rows,
+        plan_a_etf_master,
+    )
+
+    if not basic:
+        return {
+            "reconcile_applied": False,
+            "reconcile_blocked": "empty_upstream",
+            "stats": {
+                "deleted": 0,
+                "inserted": 0,
+                "updated": 0,
+                "reconcile_applied": False,
+                "reconcile_blocked": "empty_upstream",
+            },
+        }
+    conn = get_connection(db_path)
+    try:
+        cur = conn.cursor()
+        plan = plan_a_etf_master(basic, load_core_a_rows(cur))
+        stats = apply_a_etf_master_plan(cur, conn, plan)
+    finally:
+        conn.close()
+    return {**plan, "stats": stats}
+
+
+def _with_master(
+    summary: dict[str, Any],
+    basic: list[dict[str, Any]],
+    db_path: str | None,
+    *,
+    apply_master: bool,
 ) -> dict[str, Any]:
-    """回刷最近 1 年 ETF basic 与全市场日线。"""
+    plan = _apply_etf_master(basic, db_path) if apply_master else None
+    stats = dict((plan or {}).get("stats") or {})
+    stats.setdefault("deleted", 0)
+    summary["master"] = stats
+    summary["deleted"] = 0
+    summary["reconcile_applied"] = bool(plan and plan.get("reconcile_applied"))
+    summary["reconcile_blocked"] = None if plan is None else plan.get("reconcile_blocked")
+    return summary
+
+
+def run_backfill(
+    today: date | str | None = None,
+    db_path: str | None = None,
+    *,
+    apply_master: bool = True,
+) -> dict[str, Any]:
+    """回刷最近 1 年 ETF basic 与全市场日线，并 upsert 主表身份。"""
     end = _yyyymmdd(today or _today_bj())
     end_date = date(int(end[:4]), int(end[4:6]), int(end[6:8]))
     start = (end_date - timedelta(days=365)).strftime("%Y%m%d")
     basic = fetch_etf_basic()
     daily = fetch_etf_daily(start, end)
-    return {
+    summary = {
         "mode": "backfill",
         "start_date": start,
         "end_date": end,
@@ -335,13 +387,16 @@ def run_backfill(
         "daily_fetched": len(daily),
         "daily_written": persist_etf_daily(daily, db_path),
     }
+    return _with_master(summary, basic, db_path, apply_master=apply_master)
 
 
 def run_incremental(
     today: date | str | None = None,
     db_path: str | None = None,
+    *,
+    apply_master: bool = True,
 ) -> dict[str, Any]:
-    """增量刷新 basic，并补本地最新交易日之后至当天的日线。"""
+    """增量刷新 basic，upsert 主表身份，并补本地最新交易日之后至当天的日线。"""
     end = _yyyymmdd(today or _today_bj())
     basic = fetch_etf_basic()
     basic_written = persist_etf_basic(basic, db_path)
@@ -353,7 +408,7 @@ def run_incremental(
         daily_written = persist_etf_daily(daily, db_path)
     else:
         daily_written = 0
-    return {
+    summary = {
         "mode": "incremental",
         "latest_before": latest,
         "start_date": start,
@@ -363,12 +418,18 @@ def run_incremental(
         "daily_fetched": len(daily),
         "daily_written": daily_written,
     }
+    return _with_master(summary, basic, db_path, apply_master=apply_master)
 
 
-def run_etf(backfill: bool = False, db_path: str | None = None) -> dict[str, Any]:
-    return (
-        run_backfill(db_path=db_path) if backfill else run_incremental(db_path=db_path)
-    )
+def run_etf(
+    backfill: bool = False,
+    db_path: str | None = None,
+    *,
+    apply_master: bool = True,
+) -> dict[str, Any]:
+    if backfill:
+        return run_backfill(db_path=db_path, apply_master=apply_master)
+    return run_incremental(db_path=db_path, apply_master=apply_master)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -379,13 +440,24 @@ def main(argv: list[str] | None = None) -> int:
         help="回刷最近 1 年全市场 ETF 日线，并刷新 basic",
     )
     parser.add_argument(
+        "--no-apply-master",
+        dest="apply_master",
+        action="store_false",
+        help="只写 etf_basic/etf_daily，不改 core_instruments",
+    )
+    parser.add_argument(
         "--db-path",
         default=None,
         help="可选数据库路径（测试/本地 SQLite；生产默认按 DB_TYPE 连接）",
     )
+    parser.set_defaults(apply_master=True)
     args = parser.parse_args(argv)
     try:
-        summary = run_etf(backfill=args.backfill, db_path=args.db_path)
+        summary = run_etf(
+            backfill=args.backfill,
+            db_path=args.db_path,
+            apply_master=args.apply_master,
+        )
     except Exception as exc:
         LOGGER.exception("ETF crawl failed")
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))

@@ -229,6 +229,25 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         sla_minutes=240,
     ),
     _definition(
+        "event_a_stock_basic",
+        "a_stock_basic",
+        "A",
+        # 与 BUILTIN cron_tasks.a_stock_basic 同一时刻。seed 保持 enabled=0，
+        # 真正在跑的是那条内置任务（不带 --backfill，不降级 core-only）。
+        "10 16 * * 0-4",
+        "crawl:a_stock_basic",
+        adapter="legacy_crawl",
+        api=("tushare.stock_basic",),
+        mirror=("a_stock_basic",),
+        canonical=("core_instruments",),
+        params={
+            "source_id": "a_stock_basic",
+            "completion_probes": [{"table": "a_stock_basic", "date_column": "cached_at"}],
+            "apply_master": "listed_snapshot_no_demote",
+            "live_writer": "cron_tasks.a_stock_basic",
+        },
+    ),
+    _definition(
         "event_hk_basic",
         "hk_basic",
         "HK",
@@ -287,6 +306,8 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         params={
             "source_id": "us_basic",
             "mode": "paginated_full",
+            "venue_source": "tushare.us_daily_adj exchange=NAS|NYS|OTC",
+            "venue_gaps": "AMEX/NYSEARCA/BATS/IEX are not in that enum; unmatched symbols stay unclassified",
             "completion_probes": [{"table": "us_basic", "date_column": "cached_at"}],
         },
     ),
@@ -297,10 +318,13 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         "35 16 * * 0-4",
         "crawl:etf_daily",
         adapter="legacy_crawl",
-        api=("tushare.fund_basic", "tushare.fund_daily"),
+        api=("tushare.etf_basic", "tushare.fund_daily"),
         mirror=("etf_basic", "etf_daily"),
+        canonical=("core_instruments",),
         params={
             "source_id": "etf_daily",
+            "apply_master": "etf_upsert_no_demote",
+            "satellite": "track_index/fund_type/unit stay on etf_basic",
             "completion_probes": [{"table": "etf_daily", "date_column": "trade_date"}],
         },
     ),
