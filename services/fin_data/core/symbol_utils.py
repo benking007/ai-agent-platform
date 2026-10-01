@@ -367,6 +367,17 @@ def listed_equity_sql(alias: str = "", *, exclude_index: bool = True) -> str:
     return " AND ".join(parts)
 
 
+def a_share_listed_equity_sql(alias: str = "") -> str:
+    """沪深京个股。``listed_equity_sql`` 再限制 ``market IN ('SH','SZ','BJ')``。
+
+    红 K 统计用它把 ETF、基金、other、指数和隔离挡在宇宙外。
+    港股个股不在这个范围内。
+    """
+    equity = listed_equity_sql(alias)
+    prefix = _sql_alias(alias)
+    return f"{prefix}market IN ('SH','SZ','BJ') AND {equity}"
+
+
 def _structural_junk(market: str, symbol: str, code: str) -> bool:
     """只标结构损坏。港股未补零不算垃圾，美股重建前不在这里删。"""
     if market not in KNOWN_MARKETS:
