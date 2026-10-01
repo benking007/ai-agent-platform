@@ -64,6 +64,43 @@ _DEFAULT_SOURCES = [
     "sw_sector_daily",
 ]
 
+# 21:00 与港股、申万混跑。只有这三份的 canonical 非 ok 才算 A 股这一份没成功。
+A_SHARE_CANONICAL_SOURCES = frozenset({"a_daily", "a_daily_basic", "adj_factor"})
+
+
+def a_share_canonical_failures(pulls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A 股三源里 canonical_status 不是 ok 的拉取。港股、申万、美股不在这里。"""
+    failures: list[dict[str, Any]] = []
+    for item in pulls:
+        source = str(item.get("source") or "")
+        if source not in A_SHARE_CANONICAL_SOURCES:
+            continue
+        if item.get("canonical_status") != "ok":
+            failures.append(item)
+    return failures
+
+
+def _a_share_verdict(pulls: list[dict[str, Any]]) -> dict[str, Any]:
+    """A 股摘要。本函数不推进水位；调用方也不要因为 mirror 已写入就把 A 当成成功。"""
+    failures = a_share_canonical_failures(pulls)
+    attempted = any(
+        str(item.get("source") or "") in A_SHARE_CANONICAL_SOURCES for item in pulls
+    )
+    return {
+        "ok": not failures,
+        "attempted": attempted,
+        "failures": [
+            {
+                "source": item.get("source"),
+                "trade_date": item.get("trade_date"),
+                "canonical_status": item.get("canonical_status"),
+                "status": item.get("status"),
+            }
+            for item in failures
+        ],
+        "watermark_advanced": False,
+    }
+
 
 def _recent_weekdays(n: int) -> list[str]:
     """从今天往回回溯，取最近 n 个工作日 yyyymmdd。倒序（最近的在前）。"""
@@ -208,7 +245,7 @@ def pull_one_day_detailed(
 
 
 def _pull_one_day(source: str, trade_date: str) -> tuple[int, str]:
-    """Legacy two-tuple compatibility wrapper used by the 21:00 cron."""
+    """Legacy two-tuple wrapper. The 21:00 refresh uses ``pull_one_day_detailed``."""
 
     result = pull_one_day_detailed(source, trade_date)
     return int(result["mirror_written"]), str(result["status"])
@@ -219,27 +256,51 @@ def run_daily_refresh(
 ) -> dict[str, Any]:
     """主入口：刷新最近 N 个工作日的所有 source。手动调用 + cron 都用这个函数。
 
-    Returns: {source: [{date, rows, status}, ...]} 摘要
+    各源仍是 ``{source: [{trade_date, rows, status, canonical_status}, ...]}``。
+    A 股三源的 ``canonical_status`` 不是 ``ok`` 时，另附 ``a_share.ok=false`` 并告警。
+    不因此中断港股、申万，也不推进 A 股 ``ALL`` 水位。
     """
     sources = sources or _DEFAULT_SOURCES
     backfill_days = backfill_days or _CRON_BACKFILL_DAYS
     ensure_mirror_tables_inner()
 
-    summary: dict[str, list[dict]] = {}
+    # 值是各源的日列表。末尾另放 a_share 摘要，HTTP 层会把它拆出去，避免和源列表混在一起。
+    summary: dict[str, Any] = {}
+    pulls: list[dict[str, Any]] = []
     for source in sources:
         summary[source] = []
         src_days = _SOURCE_BACKFILL_DAYS.get(source, backfill_days)
         dates = _recent_weekdays(src_days)
         for d in dates:
-            wrote, status = _pull_one_day(source, d)
-            summary[source].append({"trade_date": d, "rows": wrote, "status": status})
+            result = pull_one_day_detailed(source, d)
+            pulls.append(result)
+            day = {
+                "trade_date": d,
+                "rows": int(result["mirror_written"]),
+                "status": result["status"],
+                "canonical_status": result["canonical_status"],
+            }
+            if source in A_SHARE_CANONICAL_SOURCES:
+                day["a_share_ok"] = result["canonical_status"] == "ok"
+            summary[source].append(day)
             log.info(
-                "cron refresh source=%s trade_date=%s rows=%d status=%s",
+                "cron refresh source=%s trade_date=%s rows=%d status=%s canonical=%s",
                 source,
                 d,
-                wrote,
-                status,
+                day["rows"],
+                day["status"],
+                day["canonical_status"],
             )
+    verdict = _a_share_verdict(pulls)
+    summary["a_share"] = verdict
+    if verdict["attempted"] and not verdict["ok"]:
+        # 不抛。港股和申万已经在上面写完，不能因为 A 股 sink 把整轮打成失败。
+        # 本路径没有 ALL 水位；这里显式记 watermark_advanced=0，避免被当成干净成功。
+        log.error(
+            "alert=a_share_canonical status=not_ok failures=%s "
+            "hk_sw_continued=1 watermark_advanced=0",
+            verdict["failures"],
+        )
     return summary
 
 

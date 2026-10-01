@@ -4,7 +4,7 @@
 基于 APScheduler 的定时任务调度：从 cron_tasks 表加载启用任务，按 cron 表达式触发执行。
 
 进程内 ops cron（Asia/Shanghai）：
-- incremental：工作日 15:10 / 16:40 / 22:10（三个独立 CronTrigger，禁止笛卡尔积）
+- incremental：周一至周六 15:10 / 16:40 / 22:10（三个独立 CronTrigger，禁止笛卡尔积）
 - quality：每日 23:30（可用 FIN_DATA_QUALITY_CRON 覆盖）
 """
 
@@ -102,12 +102,16 @@ def reload_jobs(db_path: Optional[str] = None) -> None:
 
 
 # 三个独立时段：分钟不同，不能写成单个 '10,40 15,16,22'（会笛卡尔积出 6 个错误时刻）
+# APScheduler from_crontab 的 0 是周一。原先 1-5 是周二至周六，周一没有这三档主表写入。
+# a_eod_bundle 是 0-4（周一至周五）但保持 enabled=0，不在本调度里打开。
+# 21:00 data_mirror 是 mon-fri，周一主表原先几乎只靠它的 sink。
+# 0-5 = 周一至周六：补上周一，保留周六对最近交易日的补拉。钟点不变。
 _INCREMENTAL_SLOTS = (
-    ("ops_incremental_daily_1510", "10 15 * * 1-5"),
-    ("ops_incremental_daily_1640", "40 16 * * 1-5"),
-    ("ops_incremental_daily_2210", "10 22 * * 1-5"),
+    ("ops_incremental_daily_1510", "10 15 * * 0-5"),
+    ("ops_incremental_daily_1640", "40 16 * * 0-5"),
+    ("ops_incremental_daily_2210", "10 22 * * 0-5"),
 )
-_INCREMENTAL_CRON_META = "10 15 * * 1-5 / 40 16 * * 1-5 / 10 22 * * 1-5"
+_INCREMENTAL_CRON_META = "10 15 * * 0-5 / 40 16 * * 0-5 / 10 22 * * 0-5"
 
 
 def _has_active_incremental_job() -> bool:
@@ -259,7 +263,7 @@ def _start_ops_engine(sched) -> None:
             f"{j.id} next={j.next_run_time}" for j in ops_jobs
         )
         msg = (
-            "ops cron 已注册: incremental_daily 15:10/16:40/22:10 工作日 "
+            "ops cron 已注册: incremental_daily 15:10/16:40/22:10 周一至周六 "
             "(ids=%s), quality_daily_check %s, active_sync_definitions=%s | %s"
             % (
                 ",".join(job_id for job_id, _ in _INCREMENTAL_SLOTS),

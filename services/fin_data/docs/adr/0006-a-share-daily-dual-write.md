@@ -1,6 +1,6 @@
 # ADR 0006：A 股日频双写收口
 
-- 状态：提议。2026-10-01 仓库 DDL 与 incremental 未映射口径已按第 4 节 Phase 1 / Phase 2 落地。不改调度表达式，不改生产开关，不对生产执行 DDL。
+- 状态：提议。2026-10-01 仓库 DDL 与 incremental 未映射口径已按第 4 节 Phase 1 / Phase 2 落地。历史键差脚本、周一 incremental 星期、21:00 的 A 股成功口径见第 3.3.1 节。不改生产开关，不对生产执行 DDL，不打开 `a_eod_bundle`。
 - 范围：A 股个股日频三份数据：`daily` → `mirror_a_daily` / `market_daily_kline`，`daily_basic` → `mirror_a_daily_basic` / `market_daily_basic`，`adj_factor` 的 A 股行 → `mirror_adj_factor` / `market_adj_factor`。
 - 不做：见第 5 节。港股、美股、ETF、申万、基金净值和财务都不在本文改写路径里。
 - 生产现状以第 6 节 2026-10-01 只读核对为准。空库 seed 的默认开关不能代替 `ops_sync_definitions` 里 `is_current=1` 的行。
@@ -29,7 +29,7 @@
 
 16:10 `cron_tasks.a_stock_basic`（`10 16 * * 0-4`，`enabled=1`）不写日频表。它把上市（L）新股插入 `a_stock_basic` 和 `core_instruments`。`event_a_stock_basic` 保持关闭，避免和它双跑。
 
-仓库里 APScheduler `from_crontab` 的既有口径是 0=周一，因此 `1-5` 是周二至周六，`0-4` 是周一至周五（[product-master.md](../runbooks/product-master.md)）。按这个口径，周一没有 15:10/16:40/22:10。`a_eod_bundle` 当前 `enabled=0`，周一的主表写入只剩 21:00 的 sink。周六 incremental 会触发，是否有交易日要看日历。这是代码差异，生产以 `ops_jobs.created_at` 的星期分布核对，本变更不改表达式。
+仓库里 APScheduler `from_crontab` 的既有口径是 0=周一，因此核对当时的 `1-5` 是周二至周六，`0-4` 是周一至周五（[product-master.md](../runbooks/product-master.md)）。按这个口径，周一没有 15:10/16:40/22:10。`a_eod_bundle` 当前 `enabled=0`，周一的主表写入只剩 21:00 的 sink。周六 incremental 会触发，是否有交易日要看日历。上表保留核对当时的 `1-5`。后续把进程内 incremental 改成 `0-5`（周一至周六），见第 3.3.1 节。不打开 `a_eod_bundle`。
 
 近期 `ops_jobs` 的形状见第 6 节：改口径之前，incremental 的 `daily_kline` 经常因未映射代码整日失败、`upserted=0`；同一天较晚的一轮可以在映射完成后把该日补上。改完之后，已映射行会在较早一轮写上，任务仍然失败，下一轮按现有窗口再拉最近交易日。
 
@@ -134,6 +134,20 @@ LIMIT 50;
 
 通过线与本地化计划第 7.1 节相同：期望个股键差为 0，或每一条差额都有负责人、原因和到期日；共同键的业务列 hash 差为 0。停牌没有结构化例外表时，缺口保持 FAIL，不从期望集里静默删掉。`ops_sync_integrity_exceptions` 不存在时，integrity 检查保持 fail-closed。
 
+### 3.3.1 历史键差、周一主表、21:00 的 A 股成功口径
+
+这一节是 2026-10-01 在第 6 节键差之后补的操作说明，不改第 6 节的核对数字。
+
+中间日的 mirror-only 不会被全市场 incremental 自动重放。`incremental_window` 从游标或主表 `MAX(trade_date)` 往前走。#49 之前，未映射代码会让当天三张主表都不落库；#49 之后已映射行会写入，更早的日期仍然留着。第 6.2 节的 2026-09-29（mirror_only 16）和 2026-09-24（mirror_only 14）就是这种缺口，最新日 2026-09-30 当时是 0。周一则是另一条：进程内 incremental 的 `1-5` 在本仓库是周二至周六，`a_eod_bundle` 虽是周一至周五但 `enabled=0`，周一主表几乎只靠 21:00 的 sink。21:00 原先把非 ok 的 canonical 记成 `mirror_ok:canonical_*`，整轮继续，看起来像成功。
+
+只读对账和定点回补用 [reconcile_a_share_daily_gap.py](../../scripts/reconcile_a_share_daily_gap.py)，SQL 预览是 [reconcile_a_share_daily_gap.sql](../../scripts/reconcile_a_share_daily_gap.sql)。默认 dry-run，不随部署执行。宇宙用 `a_share_listed_equity_sql`（沪深京个股，非隔离，非指数），不是第 3.3 节那条还要求 `list_status='L'` 的验收 SQL。`--apply` 只把 mirror 有、主表没有的上市个股行交给现有 `write_canonical_rows`，不另写 INSERT，不推进 `ALL` 水位，不改 `core_instruments`。ETF 和未映射行记 `outside_universe`，不回补。
+
+收口：每个目标日、每个所选数据集的 `mirror_only=0`。`market_only` 只报告。默认数据集是 `a_daily`（`mirror_a_daily` 对 `market_daily_kline`）。`a_daily_basic` 和 `adj_factor` 用同一脚本的 `--datasets`。
+
+周一的最小改动是把进程内三档 incremental 从 `1-5` 改成 `0-5`（周一至周六）。钟点仍是 15:10 / 16:40 / 22:10。周六保留，因为原来就会对最近交易日再拉一次，收窄星期会少掉这档。表达式在进程启动时注册，不改 `ops_sync_definitions.enabled`，也不打开 `a_eod_bundle`。部署后要等进程重启，这三档才会在周一入队。
+
+21:00 `run_daily_refresh` 在 A 股三源的 `canonical_status` 不是 `ok` 时，摘要里 `a_share.ok=false`，并打 `alert=a_share_canonical`。同一轮的 `hk_daily`、`sw_sector_daily` 照常记自己的状态，整轮不因此抛错。这条 cron 本身不推进 `ALL` 水位。`a_eod_bundle` 仍是 `enabled=0`；它的适配器若被手动跑，A 股 canonical 非 ok 时结果是 `partial`，不调用 `advance_watermark`。港股、美股定义仍按原有 integrity 口径决定是否推进自己的水位。
+
 ### 3.4 新上市
 
 竞态来自时刻，不来自缺一张表：
@@ -172,7 +186,7 @@ incremental 已按下面的口径改代码。21:00 的 `canonical_status` 成功
 
 ### Phase 2：新股可跳过，双写还在
 
-incremental 的未映射口径已按第 3.4 节改完。21:00 的失败口径本次不动：`canonical_status` 不是 `ok` 时仍可能被 cron 记成 `mirror_ok:canonical_*` 并继续。调度表达式、`enabled`、`FIN_DATA_MIRROR_CRON_ENABLED` 不动。`a_eod_bundle` 保持生产现状：`active + enabled=0`。本阶段不打开它，也不把它改成主表专用入口。
+incremental 的未映射口径已按第 3.4 节改完。21:00 仍会把非 ok canonical 记成 `mirror_ok:canonical_*` 并继续跑港股和申万；A 股这一份是否算成功，改由第 3.3.1 节的 `a_share.ok` 和告警表达，不再把整轮当成 A 股成功。`enabled`、`FIN_DATA_MIRROR_CRON_ENABLED` 不动。`a_eod_bundle` 保持生产现状：`active + enabled=0`。本阶段不打开它，也不把它改成主表专用入口。进程内 incremental 的星期见第 3.3.1 节。
 
 - 退出：演练一个尚未进入 `core_instruments` 的 A 股代码时，其余个股仍写入 `market_*`，该代码出现在 `shadow_write_audit`，任务不是成功，`ALL` 水位不推进。16:10 插入该代码之后，下一次已有时段的全市场增量（最近交易日会再拉）把它补进主表。同一轮 21:00 的 `hk_daily`、`sw_sector_daily` 不在本次改动里。
 - 回滚：回退这次代码。调度没动，无需恢复 cron。
@@ -212,7 +226,7 @@ incremental 的未映射口径已按第 3.4 节改完。21:00 的失败口径本
 - 不收口港股日线、美股日线、申万日线、基金净值、财务三表和财务指标。
 - 不改 ETF 列表、ETF 身份、`etf_daily` 16:35，也不启用 `event_etf`（生产仍是 `enabled=0`）。
 - 不改 `a_eod_bundle` 的开关。生产当前行是 `active + enabled=0`（2026-10-01 19:35）。同日约 19:24 曾短暂 `enabled=1`，随后运维关掉。空库 seed 仍可能插入 `registered + enabled=0`。不要按 19:24 的库存再把它打开，也不要在本方案里再开一个写入器。
-- 不启用 `event_a_stock_basic`（生产仍是 `enabled=0`），不改 `BUILTIN_CRON_TASKS`，不改 `FIN_DATA_MIRROR_CRON_ENABLED`，不改 15:10/16:40/22:10 的表达式。
+- 不启用 `event_a_stock_basic`（生产仍是 `enabled=0`），不改 `BUILTIN_CRON_TASKS`，不改 `FIN_DATA_MIRROR_CRON_ENABLED`。15:10/16:40/22:10 的钟点不动；星期从核对当时的 `1-5` 改为 `0-5` 见第 3.3.1 节。
 - 不把 `FIN_DATA_READ_SOURCE` 设成 `canonical`。
 - 不 `DELETE core_instruments`，不把日频里的缺席代码标成 quarantine。
 - 不把 `market_daily_kline` 收成 A 股专用表，不按市场拆表，不在本方案里做分区。
@@ -303,7 +317,7 @@ GROUP BY source_key, status;
 
 - 本文合并之后，调度表达式和开关与合并前相同。生产上 `a_eod_bundle` 当前 `enabled=0`。它在 19:24 到 19:35 之间开过，适配器仍是 mirror-first：2026-09-30 21:05 为 partial、`gap_count=36`。21:00 仍会把未映射行留成 `PARTIAL`，这次不改那条 cron 的成功口径。incremental 不再因为未映射丢掉整天已映射的行；任务在缺口还在时失败，不推进 `ALL` 水位。同一天 16:40 仍会再拉最近交易日，16:10 新插入的代码可以补上。
 - Phase 0 的这次核对已完成。Phase 1 的仓库 DDL 已跟上，不是对生产补 `ADD COLUMN`。`a_eod_bundle` 当前关闭，不是收口写入器，也不要按 19:24 的 `enabled=1` 再打开。
-- 收口之前，对外消费的完整 A 股个股日频库存仍是 `mirror_a_*`。选股和宽度继续读主表。主表最新日可以与 mirror 对齐，历史日和未映射缺口仍会使它不完整。第一件事实工作仍是让主表个股覆盖按日稳定对齐 mirror。
+- 收口之前，对外消费的完整 A 股个股日频库存仍是 `mirror_a_*`。选股和宽度继续读主表。主表最新日可以与 mirror 对齐，历史日和未映射缺口仍会使它不完整。第一件事实工作仍是让主表个股覆盖按日稳定对齐 mirror。历史日的定点回补、周一 incremental `0-5`、以及 21:00 只把 A 股非 ok canonical 标成 A 股告警，见第 3.3.1 节。部署不会自动跑回补。
 
 ## 相关文档
 

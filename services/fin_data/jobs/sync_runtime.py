@@ -498,7 +498,7 @@ def _advance_all_watermarks(definition: dict[str, Any], trade_date: str) -> list
 
 
 def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
-    from data_mirror._cron import pull_one_day_detailed
+    from data_mirror._cron import a_share_canonical_failures, pull_one_day_detailed
 
     params = definition.get("params") or {}
     sources = list(params.get("sources") or [])
@@ -545,6 +545,34 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
         return SyncOutcome("partial", gap_count=gaps, summary=summary)
     if integrity["status"] != "PASS":
         return SyncOutcome("partial", gap_count=gaps, summary=summary)
+    # A 股：canonical 不是 ok 时不得记成功，也不得推进 ALL 水位。
+    # 港股、美股仍按上面的 integrity 口径，不在这里加严。
+    if str(definition.get("market") or "").upper() == "A":
+        a_failures = a_share_canonical_failures(pulls)
+        if a_failures:
+            summary["a_share_canonical_ok"] = False
+            summary["a_share_alert"] = (
+                "canonical_status is not ok; A ALL watermark not advanced"
+            )
+            summary["a_share_failures"] = [
+                {
+                    "source": item.get("source"),
+                    "trade_date": item.get("trade_date"),
+                    "canonical_status": item.get("canonical_status"),
+                    "status": item.get("status"),
+                }
+                for item in a_failures
+            ]
+            log.error(
+                "alert=a_share_canonical status=not_ok market=A failures=%s "
+                "watermark_advanced=0",
+                summary["a_share_failures"],
+            )
+            return SyncOutcome(
+                "partial",
+                gap_count=max(gaps, len(a_failures)),
+                summary=summary,
+            )
     summary["watermarks_advanced"] = _advance_all_watermarks(definition, trade_date)
     return SyncOutcome("success", summary=summary)
 
