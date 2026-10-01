@@ -1,6 +1,6 @@
 # ADR 0006：A 股日频双写收口
 
-- 状态：提议。2026-10-01 仓库 DDL 与 incremental 未映射口径已按第 4 节 Phase 1 / Phase 2 落地。历史键差脚本、周一 incremental 星期、21:00 的 A 股成功口径见第 3.3.1 节。不改生产开关，不对生产执行 DDL，不打开 `a_eod_bundle`。
+- 状态：提议。2026-10-01 仓库 DDL 与 incremental 未映射口径已按第 4 节 Phase 1 / Phase 2 落地。历史键差脚本、周一 incremental 星期、21:00 的 A 股成功口径见第 3.3.1 节。按审计代码补写、A 股日频健康检查、以及 API read-through 默认不写主表见第 3.3.2 节。不改生产开关，不对生产执行 DDL，不打开 `a_eod_bundle`，不把 `FIN_DATA_READ_SOURCE` 设成 `canonical`。
 - 范围：A 股个股日频三份数据：`daily` → `mirror_a_daily` / `market_daily_kline`，`daily_basic` → `mirror_a_daily_basic` / `market_daily_basic`，`adj_factor` 的 A 股行 → `mirror_adj_factor` / `market_adj_factor`。
 - 不做：见第 5 节。港股、美股、ETF、申万、基金净值和财务都不在本文改写路径里。
 - 生产现状以第 6 节 2026-10-01 只读核对为准。空库 seed 的默认开关不能代替 `ops_sync_definitions` 里 `is_current=1` 的行。
@@ -21,7 +21,7 @@
 | `data_mirror` 21:00 | `FIN_DATA_MIRROR_CRON_ENABLED` 默认 `1`，`day_of_week=mon-fri` | 先写 mirror，再在同一事务里调 canonical sink。默认源含 `a_daily`、`a_daily_basic`、`adj_factor`，以及本文不收口的 `hk_daily`、`sw_sector_daily` | mirror 按 `ts_code` 照写。sink 跳过未映射行并记 `shadow_write_audit` status=`PARTIAL`。缺列导致的 upsert 失败在 savepoint 内回滚，返回 `failed`，不向外抛。cron 把非 ok 记成 `mirror_ok:canonical_*`，刷新继续，下一日照跑 |
 | `a_eod_bundle` | `5 21 * * 0-4`。生产当前行 `activation_state=active`、`enabled=0`（2026-10-01 19:35 Asia/Shanghai）。同日约 19:24 曾短暂 `enabled=1` | 适配器 `legacy_mirror_refresh`，内部仍是 `pull_one_day_detailed`：mirror-first，再 sink。不是只写主表。当前未启用 | 与 21:00 同一类跳过。重新打开后，`status` 不以 `fail` 开头时，后续 integrity 仍可能继续 |
 
-读路径上还有一条写入：`get_or_fetch` 发现 mirror 窗口有缺口时会调上游并 `_upsert_mirror`，同样是先 mirror 再 sink。单标的行情在 shadow 模式下因此也会写库。
+读路径上还有一条写入：`get_or_fetch` 发现 mirror 窗口有缺口时会调上游并写 mirror。A 股 `a_daily` / `a_daily_basic` / `adj_factor` 默认不再在这条请求路径上调用 canonical sink（`FIN_DATA_A_SHARE_API_CANONICAL_SINK` 默认关，设为 `1` 才恢复）。21:00 cron 仍走 `_upsert_mirror_result`，不受这个开关影响。港股 `hk_daily` 的 `get_or_fetch` 仍是 mirror 再 sink。单标的行情在 shadow 模式下因此仍会写 mirror，但默认不再写这三份的主表。整段改为 cache miss 只入队、连 mirror 也不写，仍是 Phase 3，本次不做。
 
 `a_eod_bundle` 在 2026-10-01 约 19:24 曾短暂 `enabled=1`，当时和 21:00、15:10/16:40/22:10 叠成第三个 A 股写入器。同日约 19:35 运维把它改回 `enabled=0`，`activation_state` 仍是 `active`，cron 仍是 `5 21 * * 0-4`，行 `updated_at` 为 2026-10-01 19:35:44（Asia/Shanghai）。空库 seed 仍可能插入 `registered + enabled=0`，而且 seed 不覆盖已有开关。当前生产行是运维关掉之后的状态，不是 seed 默认值，也不要再理解成 19:24 的 `enabled=1`。`event_a_stock_basic`、`event_etf` 仍是 `registered`、`enabled=0`。
 
@@ -41,7 +41,7 @@
 | 选股 `services/screen_executor.py` | `market_daily_kline`、`market_daily_basic`、`market_adj_factor` | 限定 `market IN ('SH','SZ','BJ')` 且非指数。基本面只用已有列 `pe_ttm`、`turnover_rate`、`volume_ratio`。这是内部读者，不把主表提升成排他事实源 |
 | 宽度 `aggregate_kline_breadth`、日线条数兜底 | `market_daily_kline` | `aggregate_daily_breadth` 先打带 `trade_date` 的上游 daily（该形态不进 mirror），失败再聚合本地日线 |
 | 红 K `crawl_kline_stats.py` | 先 `market_daily_kline`，缺口用 `mirror_a_daily` | 15:30。当天还没有日线时用东财快照，不在本收口里改 |
-| `quality_runner`、健康检查 | `market_daily_kline` | 健康检查把这张表标成「A股日线」。整表 `MAX(trade_date)` 可能是别的市场的日期 |
+| `quality_runner`、健康检查 | `market_daily_kline` 的沪深京个股 | `/health/dashboard` 的「A股日线」和 `quality_runner` 的 freshness / completeness 用 `a_share_listed_equity_sql`，新鲜度再对 `core_trade_calendar` 数落后的开市日。港股红 K 仍读自己的表，不用这条个股条件。日历缺失时健康检查退回自然日，但仍不用整表 `MAX(trade_date)` |
 
 消费口径：行情接口默认 shadow，对外完整库存是 mirror。选股和 K 线宽度已经站在主表上，它们要的是主表当天覆盖完整；覆盖不完整时，它们读到的是汇，不是已经收口的事实源。行情接口要等主表列和键都盖住 mirror，再按接口切。
 
@@ -148,6 +148,23 @@ LIMIT 50;
 
 21:00 `run_daily_refresh` 在 A 股三源的 `canonical_status` 不是 `ok` 时，摘要里 `a_share.ok=false`，并打 `alert=a_share_canonical`。同一轮的 `hk_daily`、`sw_sector_daily` 照常记自己的状态，整轮不因此抛错。这条 cron 本身不推进 `ALL` 水位。`a_eod_bundle` 仍是 `enabled=0`；它的适配器若被手动跑，A 股 canonical 非 ok 时结果是 `partial`，不调用 `advance_watermark`。港股、美股定义仍按原有 integrity 口径决定是否推进自己的水位。
 
+### 3.3.2 按审计代码补写，以及健康检查和 API 不写主表
+
+全市场 incremental 追上最近交易日之后，更早日期的 `PARTIAL` 不会自动重放。16:10 把新股写入 `core_instruments` 时，如果 15:10 已经把这些代码留在审计里，而该日又不是下一次增量窗口会再拉的最近交易日，主表会一直缺这几行。这和按日键差不是同一件事。
+
+| | `reconcile_a_share_daily_gap.py` | `repair_a_share_audit_gaps.py` |
+| --- | --- | --- |
+| 找缺口 | 某一天 mirror 有、上市个股主表没有 | 最近 `shadow_write_audit` 里 `a_daily` / `a_daily_basic` / `adj_factor` 的 `PARTIAL`，文案含 `could not be mapped/normalized` |
+| 补什么 | 该日全部 mirror-only 上市个股 | 这些代码里，主数据已经在上市个股宇宙、并且 mirror 或审计载荷里有行情行的那些 |
+| 不补 | ETF、未映射、非个股，记 `outside_universe` | 主数据还没有的代码留 `still_unmapped`；没有行情行的记 `mirror_missing`，不打上游 |
+| 收口 | 每个目标日 `mirror_only=0` | 所选范围 `actionable=0`。仍未映射的审计保持 `PARTIAL`，等 16:10 之后再跑。不要求 `PARTIAL` 行数先变成 0 |
+
+两边都复用 `write_canonical_rows`，都不推进 `ALL` 水位，都不改 `core_instruments`。同一条审计里只有一部分代码写上时，状态保持 `PARTIAL`。全部代码都已在主表、且没有未映射 / 缺行情 / 宇宙外残留时，才把该条标成 `REPLAYED`。默认 dry-run，不随部署执行，也不注册 cron。`--days` 最大 90；更早的整日历史用按日脚本，不用本脚本扫。
+
+`/health/dashboard` 里名叫「A股日线」的源，以及 `quality_runner` 的 freshness，以前用 `market_daily_kline` 整表 `MAX(trade_date)`。港股或美股更新会把这个日期抬高。现在这两处只取 `a_share_listed_equity_sql` 的最大交易日。健康检查再拿 `core_trade_calendar` 上不晚于今天的最近开市日，按错过的开市日和阈值 3 比较。completeness 的窗口和空值计数同样只覆盖这个个股宇宙。`market_hk_kline_stats` 等其余健康源不改。
+
+`get_or_fetch` 对 `a_daily`、`a_daily_basic`、`adj_factor` 默认 `canonical=False`，缺口仍补 mirror，读路径不变，但不调用 `write_canonical_rows`。`FIN_DATA_A_SHARE_API_CANONICAL_SINK=1` 恢复旧的请求路径双写。`hk_daily` 以及 21:00 的 `_upsert_mirror_result` 不读这个变量。不要为此把 `FIN_DATA_READ_SOURCE` 设成 `canonical`。cache miss 改为只入队 repair、连 mirror 也不写，留在 Phase 3。
+
 ### 3.4 新上市
 
 竞态来自时刻，不来自缺一张表：
@@ -158,12 +175,12 @@ LIMIT 50;
 4. 22:10 不再因为个别未映射代码整日不写。2026-09-30 22:10 的整日失败是改口径之前的作业。本变更没有把 22:10 改成「只补审计代码」；它仍是全市场增量，表达式不变。
 5. 若周一确实没有 incremental，则周一的主表取决于 21:00 的 sink。`a_eod_bundle` 当前 `enabled=0`，21:05 不会跑。21:00 仍是 mirror-first。sink 跳过未映射行时，mirror 有数、主表缺这些代码，审计是 `PARTIAL`，任务不一定失败。
 
-incremental 已按下面的口径改代码。21:00 的 `canonical_status` 成功条件和「只补审计里的代码」还没有做：
+incremental 已按下面的口径改代码。21:00 的 A 股成功口径见第 3.3.1 节。按审计代码补写见第 3.3.2 节，它是手动脚本，不是新的 cron：
 
 - 新股仍只由 16:10 `a_stock_basic` 插入 `core_instruments`。日频任务不凭一条 K 线造主数据，也不把缺席代码改成 quarantine。
 - 未映射代码记入当次 `failed` 和 `shadow_write_audit`（`PARTIAL`，「N rows could not be mapped/normalized」），已映射的行照常 upsert。一个新代码不再让整日作废。有写入时游标记到该日，不再为了这一个代码停在本轮开始。整日都对不上时不写，游标留在本轮开始。
 - 该日任务在缺口还在时抛 `partial_fail`，`job_worker` 记 failed，不记 done。incremental 不调用 `advance_watermark`，不会把 `ALL` 水位当成干净成功推进。
-- 16:10 之后仍然对不上的代码留在审计里，等下一次主数据日更，不在日频任务里降级或删除。本变更不新增按审计代码定点补写的任务。已追上时，现有 `incremental_window` 会再拉最近一个交易日；更早日期的未映射不会被全市场增量自动重放。
+- 16:10 之后仍然对不上的代码留在审计里，等下一次主数据日更，不在日频任务里降级或删除。按审计代码补写是第 3.3.2 节的手动脚本，不随日频任务跑，也不推进 `ALL` 水位。已追上时，现有 `incremental_window` 会再拉最近一个交易日；更早日期的未映射不会被全市场增量自动重放。
 
 ## 4. 分阶段
 
@@ -195,7 +212,7 @@ incremental 的未映射口径已按第 3.4 节改完。21:00 仍会把非 ok ca
 
 仍是双写。每切一个接口之前，该数据集连续 5 个开市日 shadow 对账通过（键差和业务列 hash）。`FIN_DATA_READ_SOURCE` 保持默认 `shadow`，用接口自己的读源开关。切换之前，对外消费事实源仍是 `mirror_a_*`。
 
-- 退出：`quote/daily`、红 K 补洞、`daily_basic`、A 股 `adj_factor`、宽度主路径都按第 2 节的顺序切完；这些路径的 cache miss 不再调用 `_upsert_mirror`。选股仍读主表，结果与切换前同一 `as_of` 的符号集合一致。
+- 退出：`quote/daily`、红 K 补洞、`daily_basic`、A 股 `adj_factor`、宽度主路径都按第 2 节的顺序切完；这些路径的 cache miss 不再调用 `_upsert_mirror`。选股仍读主表，结果与切换前同一 `as_of` 的符号集合一致。第 3.3.2 节只停了 API 路径上这三份的 canonical sink，mirror 缺口仍会 upsert，不能当成这一条退出。
 - 回滚：只把刚切的那个接口拨回 mirror。不为此再开一条日终任务。
 
 ### Phase 4：才把 A 股日终收成一个主表写入器
@@ -227,7 +244,8 @@ incremental 的未映射口径已按第 3.4 节改完。21:00 仍会把非 ok ca
 - 不改 ETF 列表、ETF 身份、`etf_daily` 16:35，也不启用 `event_etf`（生产仍是 `enabled=0`）。
 - 不改 `a_eod_bundle` 的开关。生产当前行是 `active + enabled=0`（2026-10-01 19:35）。同日约 19:24 曾短暂 `enabled=1`，随后运维关掉。空库 seed 仍可能插入 `registered + enabled=0`。不要按 19:24 的库存再把它打开，也不要在本方案里再开一个写入器。
 - 不启用 `event_a_stock_basic`（生产仍是 `enabled=0`），不改 `BUILTIN_CRON_TASKS`，不改 `FIN_DATA_MIRROR_CRON_ENABLED`。15:10/16:40/22:10 的钟点不动；星期从核对当时的 `1-5` 改为 `0-5` 见第 3.3.1 节。
-- 不把 `FIN_DATA_READ_SOURCE` 设成 `canonical`。
+- 不把 `FIN_DATA_READ_SOURCE` 设成 `canonical`。API 路径停主表写入用的是 `FIN_DATA_A_SHARE_API_CANONICAL_SINK`（默认关），不是这个进程级读源开关。
+- 不把 `get_or_fetch` 的 cache miss 改成只入队 repair。那是 Phase 3。本次请求路径仍会补 mirror。
 - 不 `DELETE core_instruments`，不把日频里的缺席代码标成 quarantine。
 - 不把 `market_daily_kline` 收成 A 股专用表，不按市场拆表，不在本方案里做分区。
 - 不对生产补跑 Phase 1 的 `ADD COLUMN`。仓库 DDL 和幂等迁移只给空库或落后 warehouse；生产列已经在。
@@ -317,7 +335,7 @@ GROUP BY source_key, status;
 
 - 本文合并之后，调度表达式和开关与合并前相同。生产上 `a_eod_bundle` 当前 `enabled=0`。它在 19:24 到 19:35 之间开过，适配器仍是 mirror-first：2026-09-30 21:05 为 partial、`gap_count=36`。21:00 仍会把未映射行留成 `PARTIAL`，这次不改那条 cron 的成功口径。incremental 不再因为未映射丢掉整天已映射的行；任务在缺口还在时失败，不推进 `ALL` 水位。同一天 16:40 仍会再拉最近交易日，16:10 新插入的代码可以补上。
 - Phase 0 的这次核对已完成。Phase 1 的仓库 DDL 已跟上，不是对生产补 `ADD COLUMN`。`a_eod_bundle` 当前关闭，不是收口写入器，也不要按 19:24 的 `enabled=1` 再打开。
-- 收口之前，对外消费的完整 A 股个股日频库存仍是 `mirror_a_*`。选股和宽度继续读主表。主表最新日可以与 mirror 对齐，历史日和未映射缺口仍会使它不完整。第一件事实工作仍是让主表个股覆盖按日稳定对齐 mirror。历史日的定点回补、周一 incremental `0-5`、以及 21:00 只把 A 股非 ok canonical 标成 A 股告警，见第 3.3.1 节。部署不会自动跑回补。
+- 收口之前，对外消费的完整 A 股个股日频库存仍是 `mirror_a_*`。选股和宽度继续读主表。主表最新日可以与 mirror 对齐，历史日和未映射缺口仍会使它不完整。第一件事实工作仍是让主表个股覆盖按日稳定对齐 mirror。历史日的定点回补、周一 incremental `0-5`、以及 21:00 只把 A 股非 ok canonical 标成 A 股告警，见第 3.3.1 节。按审计代码补写、个股健康检查、API 默认不写这三份主表，见第 3.3.2 节。部署不会自动跑回补，也不会打开 `a_eod_bundle`。
 
 ## 相关文档
 

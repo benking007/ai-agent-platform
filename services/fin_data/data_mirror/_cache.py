@@ -182,12 +182,30 @@ class MirrorWriteResult:
 _SOURCE_BY_TABLE = {table: source for source, (table, _cols) in TABLE_COLS.items()}
 
 
+# API read-through 默认不把这三份写进主表。21:00 cron 直接调用
+# _upsert_mirror_result，不读这个开关。也不要把它理解成 FIN_DATA_READ_SOURCE。
+A_SHARE_API_SINK_SOURCES = frozenset({"a_daily", "a_daily_basic", "adj_factor"})
+
+
+def a_share_api_canonical_sink_enabled(source: str) -> bool:
+    """A 股日频三条在 get_or_fetch 里默认只写 mirror。
+
+    ``FIN_DATA_A_SHARE_API_CANONICAL_SINK=1`` 才恢复请求路径上的 canonical sink。
+    港股、美股、申万、财务不受影响。未设置或 0 都是关闭。
+    """
+    if source not in A_SHARE_API_SINK_SOURCES:
+        return True
+    raw = (os.environ.get("FIN_DATA_A_SHARE_API_CANONICAL_SINK") or "0").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
 def _upsert_mirror_result(
     table: str,
     cols: list[str],
     rows: list[dict],
     *,
     lineage_source: str = "tushare",
+    canonical: bool = True,
 ) -> MirrorWriteResult:
     """Write mirror first, then canonical inside a savepoint in the same transaction."""
     run_id = str(uuid.uuid4())
@@ -213,30 +231,35 @@ def _upsert_mirror_result(
             values = [tuple(r.get(c) for c in cols) for r in chunk]
             try:
                 cur.executemany(mirror_sql, values)
-                sink_result: CanonicalWriteResult = write_canonical_rows(
-                    source_key,
-                    chunk,
-                    conn=conn,
-                    mirror_table=table,
-                    lineage_source=lineage_source,
-                    fetched_at=fetched_at,
-                    ingest_run_id=run_id,
-                )
+                if canonical:
+                    sink_result: CanonicalWriteResult = write_canonical_rows(
+                        source_key,
+                        chunk,
+                        conn=conn,
+                        mirror_table=table,
+                        lineage_source=lineage_source,
+                        fetched_at=fetched_at,
+                        ingest_run_id=run_id,
+                    )
+                    canonical_written += sink_result.written
+                    statuses.append(sink_result.status)
+                    if sink_result.audit_id is not None:
+                        audit_ids.append(sink_result.audit_id)
+                else:
+                    statuses.append("mirror_only")
                 conn.commit()
             except Exception:
                 conn.rollback()
                 raise
             mirror_written += len(values)
-            canonical_written += sink_result.written
-            statuses.append(sink_result.status)
-            if sink_result.audit_id is not None:
-                audit_ids.append(sink_result.audit_id)
         if any(status == "failed" for status in statuses):
             canonical_status = "failed"
         elif any(status == "partial" for status in statuses):
             canonical_status = "partial"
         elif statuses and all(status == "skipped" for status in statuses):
             canonical_status = "skipped"
+        elif statuses and all(status == "mirror_only" for status in statuses):
+            canonical_status = "mirror_only"
         else:
             canonical_status = "ok"
         return MirrorWriteResult(
@@ -394,10 +417,34 @@ def get_or_fetch_daily(
             _dbg("upstream FAIL %r — fall back to mirror snapshot", ex)
             # 不重抛，使用现有 cache snapshot
 
-    # 4. upsert + 重查
+    # 4. upsert + 重查。A 股三条默认只补 mirror，不在 API 进程写主表。
+    # 整段改为只入队 repair、连 mirror 也不写，仍是 Phase 3，这里不做。
     if fetched_rows:
-        wrote = _upsert_mirror(table, cols, fetched_rows)
-        _dbg("upsert %d rows into %s", wrote, table)
+        sink_canonical = a_share_api_canonical_sink_enabled(source)
+        result = _upsert_mirror_result(
+            table,
+            cols,
+            fetched_rows,
+            canonical=sink_canonical,
+        )
+        if sink_canonical and result.canonical_status != "ok":
+            log.warning(
+                "mirror committed while canonical status=%s table=%s mirror=%d canonical=%d "
+                "run=%s audits=%s",
+                result.canonical_status,
+                table,
+                result.mirror_written,
+                result.canonical_written,
+                result.ingest_run_id,
+                result.audit_ids,
+            )
+        elif not sink_canonical:
+            log.info(
+                "a-share api read-through kept mirror only source=%s rows=%d",
+                source,
+                result.mirror_written,
+            )
+        _dbg("upsert %d rows into %s", result.mirror_written, table)
         rows = _query_mirror(table, cols, date_col, ts_code, s, e)
 
     # 5. 按 date_col desc 排序、truncate
