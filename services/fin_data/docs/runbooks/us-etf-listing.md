@@ -1,6 +1,6 @@
-# 美股 ETF 目录：生产启用
+# 美股 ETF 目录
 
-本 runbook 给运维在生产库执行。云端 agent 不连生产库，仓库里的测试只用 SQLite。
+现行开关和时刻见 [`product-master.md`](./product-master.md)。2026-10-01 验收后，生产上 `event_us_etf` 已是 `active + enabled=1`，cron `20 6 * * 1-5`（北京时间周二至周六 06:20）。本页是手工补跑。云端 agent 不连生产库，仓库里的测试只用 SQLite。
 
 这条任务和 `event_us_basic` 分开。它不读 `us_daily_adj`，不把 `ARC` / `AMEX` 加进查询键，也不写 `us_basic.ingest_complete`。目录失败不能降级港股 ETF。
 
@@ -17,9 +17,9 @@ SHOW CREATE TABLE us_etf_basic;
 
 确认没有 `DROP`，也没有对 `core_instruments` 或 `us_basic` 的 `DELETE`。
 
-## 2. 发布代码
+## 2. 发布代码并核对任务
 
-`seed_sync_definitions()` 插入 `event_us_etf`：`20 6 * * 1-5`（北京时间周二至周六 06:20）、`registered`、`enabled=0`。不要往 `cron_tasks` 插 `us_etf`。
+`seed_sync_definitions()` 插入缺失的 `event_us_etf`。新行是 `20 6 * * 1-5`、`registered`、`enabled=0`。已经启用的当前行保持 `active + enabled=1`，seed 不改开关。不要往 `cron_tasks` 插 `us_etf`。
 
 ```sql
 SELECT definition_key, cron_expr, activation_state, enabled, is_current
@@ -27,7 +27,9 @@ FROM ops_sync_definitions
 WHERE definition_key='event_us_etf';
 ```
 
-## 3. 手工跑一轮，先不要启用调度
+生产当前行应是 `active`、`enabled=1`、`is_current=1`。空库第一次 seed 才是 `enabled=0`。改过开关后重启 fin-data。
+
+## 3. 手工补跑
 
 ```bash
 cd /path/to/services/fin_data
@@ -40,15 +42,17 @@ python3 crawl/crawl_us_etf.py --backfill
 
 抽查：`QQQ` 一类在纳斯达克文件里的代码，若主表还没有 venue，`exchange=NASDAQ`。`F` / `M` 的 `exchange` 仍是空。`AAPL` 这类 `ETF=N` 保持股票。`us_basic` 行数不变。
 
-## 4. 启用与回滚
+## 4. 开关
 
-抽查通过之后才可以：
+生产在 2026-10-01 验收后已经打开。空库在第 3 步抽查通过之后才执行：
 
 ```sql
 UPDATE ops_sync_definitions
 SET activation_state='active', enabled=1
 WHERE definition_key='event_us_etf' AND is_current=1;
 ```
+
+然后重启 fin-data。下一窗口是北京时间周二至周六 06:20。
 
 回滚只关定义，不删数据：
 

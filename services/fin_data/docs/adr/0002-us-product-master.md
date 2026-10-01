@@ -26,7 +26,7 @@ ADR 0001 把结构正常的美股标成 `instrument_type=other`、`governance_fl
 8. 纯数字代码（`600519`、`00700` 这类）不进入权威集。主表里已有的这类 US 行标 `quarantine`，并清掉笼统 NASDAQ。符号不是 `<code>.US` 但代码本身合格时，改符号；目标符号已被别的行占用则隔离，不覆盖那一行。
 9. 只有分页完整（最后一页短于页大小）且合格权威行 ≥ 1000 时，才把不在快照中的合格美股改成 `other` + `unclassified`。没拉全或行数不够时，只更新拉到的行和数字代码，不对账过期。任何路径都不 DELETE。
 10. 完整且达到门槛的批次把 `us_basic.ingest_complete=1`。其他批次的 `accepted` 和 `ingest_complete` 清零，避免旧镜像继续当权威。`--apply-only` 只重放已发布行。
-11. 同步定义 `event_us_basic` 使用已有 `legacy_crawl`。命令在 `SOURCE_COMMANDS['us_basic']`。seed 写入 `registered + enabled=0`，不放进 `BUILTIN_CRON_TASKS`（那个初始化会覆盖 `enabled`）。启用是运维 SQL，见 runbook。
+11. 同步定义 `event_us_basic` 使用已有 `legacy_crawl`。命令在 `SOURCE_COMMANDS['us_basic']`。seed 对新行写入 `registered + enabled=0`，不放进 `BUILTIN_CRON_TASKS`（那个初始化会覆盖 `enabled`），也不覆盖已经打开的当前行。生产开关见 [`../runbooks/product-master.md`](../runbooks/product-master.md)。
 12. `fill_hk_us_basic.py` 继续能补本轮拉到的美股，但 `ingest_complete=False`，所以不会把没拉到的标的打成过期，也不会再默认 NASDAQ。
 13. 通用分类器 `classify_instrument` 对美股仍返回 `other + unclassified`，并且不覆盖已写入的粗类。重建之后不要把 `instrument_type` 置空再跑 `classify_instrument_types.py`，否则美股会退回未验收。
 
@@ -49,4 +49,4 @@ python3 -m pytest tests/test_us_product_master.py tests/test_instrument_type.py 
 
 ## 增补（2026-10-01）：venue 来源
 
-官方 `us_basic` 仍然没有 exchange。能升 active 的补齐来源仍是 `us_daily_adj`：入参 `exchange=NAS|NYS|OTC`（查询键即证据，收成 NASDAQ/NYSE/OTC），加上输出列 `exchange`。`ARC` 收成 NYSEARCA。OTC 不升 active。同一代码落在两个交易所则丢弃。AMEX / BATS / IEX 没有文档短码，只有输出列命中既有别名才写入，否则继续留空。查不到的代码不写 NASDAQ，也不改成 quarantine。`event_us_basic` 的 seed 仍是 `enabled=0`。细节见 [`0004-a-share-master-and-us-venue.md`](./0004-a-share-master-and-us-venue.md)。
+官方 `us_basic` 仍然没有 exchange。能升 active 的补齐来源仍是 `us_daily_adj`：入参 `exchange=NAS|NYS|OTC`（查询键即证据，收成 NASDAQ/NYSE/OTC），加上输出列 `exchange`。`ARC` 收成 NYSEARCA。OTC 不升 active。同一代码落在两个交易所则丢弃。AMEX / BATS / IEX 没有文档短码，只有输出列命中既有别名才写入，否则继续留空。查不到的代码不写 NASDAQ，也不改成 quarantine。ETF 类型不在这条任务里决定，见 [`0005-hk-us-etf-listing-sources.md`](./0005-hk-us-etf-listing-sources.md)。`event_us_basic` 的 seed 对新行仍是 `enabled=0`；2026-10-01 起生产当前行是 `active + enabled=1`。细节见 [`0004-a-share-master-and-us-venue.md`](./0004-a-share-master-and-us-venue.md)。

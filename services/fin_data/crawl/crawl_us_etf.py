@@ -11,7 +11,8 @@
     python3 crawl/crawl_us_etf.py --nasdaq-path /tmp/nasdaqlisted.txt --other-path /tmp/otherlisted.txt --db-path /tmp/us.db
 
 两份文件表头不对、或合格 ETF 为 0 时不写主表。缺结尾时间戳只更新拉到的代码，不对账。
-``F`` / ``M`` 不写成 NASDAQ。调度默认关闭。不要对生产库从本机 agent 直接跑。
+``F`` / ``M`` 不写成 NASDAQ。新库 seed 不启用；生产开关见
+``docs/runbooks/product-master.md``。不要对生产库从本机 agent 直接跑。
 """
 
 from __future__ import annotations

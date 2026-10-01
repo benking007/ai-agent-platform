@@ -2,7 +2,7 @@
 
 - 状态：已接受（代码，2026-10-01）
 - 范围：`hk_basic` → `core_instruments` 中 `market=HK` 的股票
-- 不做：删除主数据、改 A 股 `etf_basic`、改美股 `us_basic`、启用新调度、发明港股行业、把 ETF 补进主表
+- 不做：删除主数据、改 A 股 `etf_basic`、改美股 `us_basic`、为股票对账启用新调度、发明港股行业、在本文件里把 ETF 补进主表。港股 ETF 的来源是 [`0005-hk-us-etf-listing-sources.md`](./0005-hk-us-etf-listing-sources.md)，不从名称补
 
 ## 背景
 
@@ -10,7 +10,7 @@
 
 `crawl/crawl_hk_basic.py` 原先只写镜像。`scripts/fill_hk_us_basic.py` 用 `COALESCE` 补空，不会覆盖已经写错的名称。Tushare `hk_basic` 不传 `list_status` 时默认只返回上市（L），所以「全量不传参」并不是 L+D+P。
 
-指数种子 `HSI` / `HKTECH` / `HKAH` 来自 `hk_index_basic`，不是 `hk_basic` 的缺口。上游仍然没有港股 ETF。
+指数种子 `HSI` / `HKTECH` / `HKAH` 来自 `hk_index_basic`，不是 `hk_basic` 的缺口。这次只读时主表 ETF 还是 0；后来的港交所列表见 ADR 0005，股票对账仍然不写 ETF。
 
 ## 决定
 

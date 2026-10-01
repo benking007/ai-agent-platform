@@ -195,9 +195,11 @@ sudo journalctl -u fin-data -f
 
 权威表是 `core_instruments`。只读入口是 `GET /api/v1/instruments` 与 `GET /api/v1/instruments/{market}/{code}`。列表默认排除 `governance_flag=quarantine`，不默认 `active`（美股缺 venue 时多为 `unclassified`）。`active_only=true` 或 `governance_flag=active` 才只看 active；`include_quarantine=true` 或 `governance_flag=quarantine` 才把隔离行算进来。卫星字段按代码 LEFT JOIN `etf_basic` / `hk_basic` / `us_basic` / `hk_etf_basic` / `hk_index_basic`，没有则空，不用名称推断类型。
 
-A 股股票日更是 `crawl/crawl_a_stock_basic.py`（工作日 16:10，只拉上市，不降级 core-only），镜像 `a_stock_basic`。A 股 ETF 仍以 `etf_basic` 为卫星表；`crawl/crawl_etf.py` 刷新 basic 后，把沪深京 ETF 的身份 upsert 进主表，不把跟踪指数折进去。港股股票在 `hk_basic`。美股重建和 venue 见 `docs/runbooks/us-product-master.md`。
+现行任务、cron 和生产开关以 [`docs/runbooks/product-master.md`](docs/runbooks/product-master.md) 为准。2026-10-01 验收后，`event_us_basic`、`event_us_etf`、`event_hk_etf_index` 在生产是 `active + enabled=1`。新库 seed 仍插入 `registered + enabled=0`，重启不覆盖已经打开的行。核对 SQL 和重载方式写在那一页，不要按旧文把这三条再关回去。
 
-港股 ETF 读港交所 List of Securities（`crawl/crawl_hk_etf_index.py --hkex-list`），镜像 `hk_etf_basic`，再回写主表。`Exchange Traded Funds` 与 `Leveraged and Inverse` 都是 `etf`。调度 `event_hk_etf_index` 注册后默认关闭。美股 ETF 是另一张镜像 `us_etf_basic`（`event_us_etf`，同样默认关闭），不并进 `us_basic`。步骤见 `docs/runbooks/hk-etf-index.md` 与 `docs/runbooks/us-etf-listing.md`。
+A 股股票日更是内置 `a_stock_basic`（工作日 16:10，只拉上市，不降级 core-only），镜像 `a_stock_basic`。A 股 ETF 仍走内置 `etf_daily`：`etf_basic` 是卫星表，刷新后把沪深京 ETF 身份 upsert 进主表，不把跟踪指数折进去。港股股票走内置 `hk_basic`（每天 16:20）。`event_a_stock_basic`、`event_etf`、`event_hk_basic` 保持关闭，避免和内置任务双跑。
+
+港股 ETF 读港交所 List of Securities（`crawl/crawl_hk_etf_index.py --hkex-list`），镜像 `hk_etf_basic`。`Exchange Traded Funds` 与 `Leveraged and Inverse` 都是 `etf`。美股 ETF 是另一张镜像 `us_etf_basic`，不并进 `us_basic`。只读接口不 JOIN `us_etf_basic`。
 
 ### 5.2 API 端点分类
 
@@ -282,4 +284,4 @@ Agent 通过 HTTP 调用 fin-data 的 API（本机 `localhost:8000` 免 token）
 
 ---
 
-如需查看更细的架构/部署/数据库说明，见仓库内 `docs/ARCHITECTURE.md`、`docs/DEPLOY.md`、`docs/DATABASE.md`。
+如需查看更细的架构/部署/数据库说明，见仓库内 `docs/ARCHITECTURE.md`、`docs/DEPLOY.md`、`docs/DATABASE.md`。产品主数据的任务和开关见 `docs/runbooks/product-master.md`。

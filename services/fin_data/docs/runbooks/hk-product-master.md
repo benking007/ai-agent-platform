@@ -1,6 +1,6 @@
 # 港股产品主数据：一次性对账
 
-本 runbook 在已经部署含 `core/hk_product_master.py` 的版本之后使用。云端 agent 不连生产库。本变更不删除 `core_instruments` 的行，也不新增调度。
+任务总表见 [`product-master.md`](./product-master.md)。本 runbook 在已经部署含 `core/hk_product_master.py` 的版本之后使用。云端 agent 不连生产库。本变更不删除 `core_instruments` 的行，也不新增股票 cron。港股 ETF 不在这次对账里，见 [`hk-etf-index.md`](./hk-etf-index.md)。
 
 前置：`migrations/20261001_instrument_type_governance.sql` 已在目标库执行（对账时港股已有 `instrument_type`）。`hk_basic` 表已存在。
 
@@ -18,7 +18,7 @@
 | `list_status` 漂移 | 0 |
 | `industry_l1/l2/l3` | 2789 行都空 |
 
-指数 3 行是 `HSI` / `HKTECH` / `HKAH`（`hk_index_basic` 种子）。不要当成 `hk_basic` 缺口。ETF 上游仍是 0，本轮不补。
+指数 3 行是 `HSI` / `HKTECH` / `HKAH`（`hk_index_basic` 种子）。不要当成 `hk_basic` 缺口。这次只读时 ETF 是 0；后来的港交所列表另写 ETF，本 runbook 仍然不补、不从名称猜。
 
 Tushare `hk_basic` 省略 `list_status` 时默认只有上市（L）。这三个 core-only 不在当前镜像里，不能据此当成退市或脏数据。
 

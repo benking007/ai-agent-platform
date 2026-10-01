@@ -16,7 +16,8 @@
 
 ``--hkex-list`` 只写 ``hk_etf_basic`` 和港股 ETF 行。表头不对、数据行过少、
 合格 ETF 为 0 时不写主表。杠杆及反向和交易所买卖基金都是 ``etf``。
-调度默认关闭。不要对生产库从本机 agent 直接跑。
+新库 seed 不启用；生产开关见 ``docs/runbooks/product-master.md``。
+不要对生产库从本机 agent 直接跑。
 """
 
 from __future__ import annotations
