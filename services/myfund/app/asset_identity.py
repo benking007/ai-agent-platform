@@ -546,7 +546,10 @@ class AssetIdentityResolver:
                 kind = "etf"
             if not listing:
                 listing = "off_exchange" if exchange == "OF" else "on_exchange"
-            venue_open = market == "US" and not exchange and not exchange_stated
+            # A missing exchange key is unknown, not a stated blank venue.
+            # Otherwise a search row that only carries ts_code would wipe
+            # XSHG/HKEX and drop the .SH/.HK suffix.
+            venue_open = not exchange and not exchange_stated
             candidates.append(
                 self._identity(
                     market=market,

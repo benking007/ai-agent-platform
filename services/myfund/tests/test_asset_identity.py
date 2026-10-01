@@ -223,6 +223,26 @@ class AssetIdentityRuleTests(unittest.TestCase):
         self.assertEqual(blank.exchange, "")
         self.assertNotEqual(blank.exchange, "NASDAQ")
 
+    def test_search_row_without_exchange_keeps_exchange_suffix(self) -> None:
+        """A ts_code-only row is not a stated blank venue."""
+        sh = resolve_asset_identity(
+            "600519.SH",
+            asset_kind="equity",
+            records=[{"ts_code": "600519.SH", "name": "贵州茅台"}],
+        )
+        hk = resolve_asset_identity(
+            "00700.HK",
+            asset_kind="equity",
+            records=[{"ts_code": "00700.HK", "name": "腾讯控股"}],
+        )
+
+        self.assertTrue(sh.resolved)
+        self.assertEqual(sh.exchange, "XSHG")
+        self.assertEqual(sh.output("ts_code"), "600519.SH")
+        self.assertTrue(hk.resolved)
+        self.assertEqual(hk.exchange, "HKEX")
+        self.assertEqual(hk.output("ts_code"), "00700.HK")
+
     def test_fund_listing_rules_keep_legacy_routing(self) -> None:
         cases = {
             "510300": ("etf", "XSHG", "510300.SH"),
