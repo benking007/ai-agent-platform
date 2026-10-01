@@ -922,6 +922,17 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | ETF | `etf_basic` 仍是卫星表。`crawl/crawl_etf.py` 默认把沪深京身份 upsert 进主表（`instrument_type=etf`，上市且有名称则 active）。不写跟踪指数。不降级缺席行。`--no-apply-master` 可关 |
 | 生产 | 见 [`runbooks/a-share-product-master.md`](./runbooks/a-share-product-master.md) |
 
+## E.5 港股 / 美股 ETF 列表（2026-10-01）
+
+| 项 | 结论 |
+|---|---|
+| 港股来源 | 港交所 `ListOfSecurities.xlsx`。封闭类别：`Exchange Traded Products` 且子类为 `Exchange Traded Funds` 或 `Leveraged and Inverse`。不看名称，不看代号段 |
+| 港股镜像 | 复用 `hk_etf_basic`。`source_api=hkex_list_of_securities`。任务 `event_hk_etf_index`，命令 `--hkex-list`。seed `enabled=0`。对账门槛仍是 30，只降级港股 ETF |
+| 美股来源 | Nasdaq Trader `nasdaqlisted.txt` + `otherlisted.txt`。`ETF=Y` 且 `Test Issue=N`。Q/G/S→NASDAQ，A/N/P/Z/V→AMEX/NYSE/NYSEARCA/BATS/IEX。`F`/`M` 不映射 |
+| 美股镜像 | 新表 `us_etf_basic`。不写 `us_basic.ingest_complete`。任务 `event_us_etf`，周二至周六 06:20，seed `enabled=0`。缺席只降级本镜像曾经收下的美股 ETF，门槛 4000 |
+| 类型优先级 | 港股类别对上就把 `equity` 改成 `etf`，股票任务不改回。美股目录 `ETF=Y` 优先于 `us_basic` 的 EQ |
+| 生产 | 见 [`runbooks/hk-etf-index.md`](./runbooks/hk-etf-index.md) 与 [`runbooks/us-etf-listing.md`](./runbooks/us-etf-listing.md)。本仓库变更不连生产库 |
+
 ---
 
 # F. 贵金属 gold_*（3，2026-08-21 新增）

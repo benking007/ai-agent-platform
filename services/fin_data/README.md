@@ -197,7 +197,7 @@ sudo journalctl -u fin-data -f
 
 A 股股票日更是 `crawl/crawl_a_stock_basic.py`（工作日 16:10，只拉上市，不降级 core-only），镜像 `a_stock_basic`。A 股 ETF 仍以 `etf_basic` 为卫星表；`crawl/crawl_etf.py` 刷新 basic 后，把沪深京 ETF 的身份 upsert 进主表，不把跟踪指数折进去。港股股票在 `hk_basic`。美股重建和 venue 见 `docs/runbooks/us-product-master.md`。
 
-港股 ETF 与指数是另一条管道（`crawl/crawl_hk_etf_index.py`），镜像表 `hk_etf_basic` / `hk_index_basic`，再回写主表。调度 `event_hk_etf_index` 注册后默认关闭。回补步骤、`active` 与 `unclassified` 的分界、以及当前上游缺口见 `docs/runbooks/hk-etf-index.md`。没有 `TUSHARE_TOKEN` 时不要对生产库执行。
+港股 ETF 读港交所 List of Securities（`crawl/crawl_hk_etf_index.py --hkex-list`），镜像 `hk_etf_basic`，再回写主表。`Exchange Traded Funds` 与 `Leveraged and Inverse` 都是 `etf`。调度 `event_hk_etf_index` 注册后默认关闭。美股 ETF 是另一张镜像 `us_etf_basic`（`event_us_etf`，同样默认关闭），不并进 `us_basic`。步骤见 `docs/runbooks/hk-etf-index.md` 与 `docs/runbooks/us-etf-listing.md`。
 
 ### 5.2 API 端点分类
 

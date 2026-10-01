@@ -1,5 +1,9 @@
 # 港股 ETF 与指数：生产启用
 
+2026-10-01 起，`event_hk_etf_index` 的命令是 `crawl/crawl_hk_etf_index.py --hkex-list`。它读港交所 List of Securities，不调用 Tushare。`Exchange Traded Funds` 和 `Leveraged and Inverse` 都写成 `etf`。表头不对、整表数据行少于 1000，或合格 ETF 为 0 时不写主表。合格行达到 30 才对账缺席的港股 ETF。已经被标成 `etf` 的代码，16:20 的 `hk_basic` 不会改回股票。
+
+调度 seed 后仍是 `registered + enabled=0`，不在 `BUILTIN_CRON_TASKS`。指数探测没有放进这条命令；需要时手工跑 `python3 crawl/crawl_hk_etf_index.py --backfill`（要 `TUSHARE_TOKEN`）。美股 ETF 是另一条任务，见 `us-etf-listing.md`。一份列表失败不能降级另一个市场。
+
 本 runbook 给运维在生产库执行。云端 agent 不连生产库，仓库里的测试只用 SQLite。
 
 前置：`migrations/20261001_instrument_type_governance.sql` 已经在目标库执行过。本变更不删除 `core_instruments` 的行，也不改 A 股 `etf_basic`。
@@ -69,10 +73,16 @@ WHERE definition_key='event_hk_etf_index';
 
 ## 4. 手工跑一轮，先不要启用调度
 
-主机上要有 `TUSHARE_TOKEN`（服务账号的环境变量，不要把 token 写进仓库）。
-
 ```bash
 cd /path/to/services/fin_data
+python3 crawl/crawl_hk_etf_index.py --hkex-list
+```
+
+这一步不需要 `TUSHARE_TOKEN`。它下载港交所 xlsx。成功时退出码 0，`ok=true`、`status=complete`、`deleted=0`。`etf_reconcile_applied=true` 才表示合格 ETF 不少于 30，缺席的港股 ETF 被打成 `other + unclassified`。`below_min_rows` 只更新拉到的代码。`header_mismatch`、`short_file`、`no_qualified_rows` 退出码非 0，主表应保持原样。
+
+指数手工探测（不是上面的调度命令，主机上要有 `TUSHARE_TOKEN`）：
+
+```bash
 python3 crawl/crawl_hk_etf_index.py --backfill
 ```
 

@@ -11,6 +11,9 @@
 venue 补齐仍走 ``us_daily_adj``。入参只查文档里的 NAS/NYS/OTC。输出列
 ``exchange`` 能收成已知 venue 时以列为准；``ARC`` 收成 NYSEARCA。不把
 AMEX/BATS/IEX/ARC 加进查询键。
+
+Nasdaq 目录写成的 ``instrument_type=etf`` 不在这里改回股票，也不因为没出现在
+``us_basic`` 里被降级。类型以目录为准。数字代码仍然隔离。
 """
 
 from __future__ import annotations
@@ -502,6 +505,13 @@ def _master_fields(record: Mapping[str, Any], existing: Optional[Mapping[str, An
     return fields
 
 
+def _preserved_catalog_etf(row: Mapping[str, Any]) -> bool:
+    """目录 ETF 的粗类和治理留给 Nasdaq 任务。us_basic 的 EQ 不能把它改回去。"""
+    instrument = str(row.get("instrument_type") or "").strip().lower()
+    fine = str(row.get("asset_type") or "").strip().upper()
+    return instrument == "etf" or fine in {"ETF", "LOF"}
+
+
 def _quarantine_fields(row: Mapping[str, Any]) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     if str(row.get("instrument_type") or "").lower() != "other":
@@ -582,6 +592,11 @@ def plan_us_master(
             continue
         claimed.add(target["id"])
         fields = _master_fields(record, target)
+        if _preserved_catalog_etf(target):
+            for key in ("instrument_type", "asset_type", "is_index", "governance_flag"):
+                fields.pop(key, None)
+            if "exchange" in fields and fields.get("exchange") is None:
+                fields.pop("exchange")
         current_symbol = str(target.get("symbol") or "").upper()
         if current_symbol != symbol:
             owner = by_symbol.get(symbol)
@@ -616,6 +631,8 @@ def plan_us_master(
             if fields:
                 updates.append({"id": row["id"], "fields": fields})
             quarantined += 1
+            continue
+        if _preserved_catalog_etf(row):
             continue
         desired = f"{code}.US"
         if symbol != desired:

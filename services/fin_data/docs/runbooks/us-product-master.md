@@ -1,5 +1,7 @@
 # 美股产品主数据：生产启用
 
+美股 ETF 类型不在这条任务里决定。Nasdaq 目录是 `event_us_etf`，见 `us-etf-listing.md`。`us_basic` 碰到已经是 `etf` 的行时保持粗类，不用 EQ 改回去，也不因目录里的代码没出现在 `us_basic` 而降级。
+
 本 runbook 给运维在生产库执行。云端 agent 不连生产库，仓库里的测试只用 SQLite。
 
 前置：`migrations/20261001_instrument_type_governance.sql` 已经在目标库执行过（`instrument_type`、`governance_flag` 存在）。本变更不删除 `core_instruments` 的行。

@@ -4,14 +4,18 @@
 
 表结构在 ``migrations/20261001_hk_etf_index.sql``。本脚本不执行 DDL，也不删除主数据。
 
-用法（在 ``services/fin_data`` 下）::
+调度入口读港交所 List of Securities（不访问 Tushare）::
+
+    python3 crawl/crawl_hk_etf_index.py --hkex-list
+    python3 crawl/crawl_hk_etf_index.py --hkex-list --xlsx-path /tmp/ListOfSecurities.xlsx --db-path /tmp/hk.db
+
+手工指数探测仍走 Tushare，不在 ``event_hk_etf_index`` 的命令里::
 
     python3 crawl/crawl_hk_etf_index.py --backfill
-    python3 crawl/crawl_hk_etf_index.py --backfill --db-path /tmp/hk.db
     python3 crawl/crawl_hk_etf_index.py --apply-only --db-path /tmp/hk.db
 
-``hk_basic`` 拉 L/D/P。只有显式类型令牌才进入 ETF / 指数。``index_basic`` 探测
-HK/HKEX/HI。``index_global`` 文档里的 HSI/HKTECH/HKAH 作为种子写入，不触发对账。
+``--hkex-list`` 只写 ``hk_etf_basic`` 和港股 ETF 行。表头不对、数据行过少、
+合格 ETF 为 0 时不写主表。杠杆及反向和交易所买卖基金都是 ``etf``。
 调度默认关闭。不要对生产库从本机 agent 直接跑。
 """
 
@@ -20,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
@@ -45,6 +50,11 @@ from core.hk_product_master import (
     plan_hk_master,
     split_hk_basic_products,
     upstream_gaps,
+)
+from core.hkex_securities_list import (
+    DEFAULT_MIN_HKEX_SHEET_ROWS,
+    HKEX_LIST_URL,
+    parse_hkex_xlsx_bytes,
 )
 
 LOGGER = logging.getLogger("crawl_hk_etf_index")
@@ -350,14 +360,185 @@ def run_hk_etf_index(
     }
 
 
+def _download_bytes(url: str, *, limit: int = 30_000_000) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": "fin-data-etf-list/1.0"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        payload = response.read(limit + 1)
+    if len(payload) > limit:
+        raise RuntimeError(f"listing file exceeds {limit} bytes")
+    return payload
+
+
+def _hk_basic_by_code(cur: Any, conn: Any) -> dict[str, dict[str, Any]]:
+    """用本地 hk_basic 补中文名和上市日。没有这张表、或没有 market 列参与类型。"""
+    try:
+        cur.execute(
+            "SELECT `ts_code`,`name`,`enname`,`list_date` FROM `hk_basic`"
+        )
+        fetched = cur.fetchall()
+    except Exception:
+        conn.rollback()
+        return {}
+    found: dict[str, dict[str, Any]] = {}
+    for row in fetched:
+        item = dict(row)
+        raw = str(item.get("ts_code") or "").strip().upper()
+        if raw.endswith(".HK"):
+            raw = raw[:-3]
+        digits = "".join(ch for ch in raw if ch.isdigit())
+        if not digits:
+            continue
+        code = digits.zfill(5) if len(digits) <= 5 else digits
+        found[code] = item
+    return found
+
+
+def _hkex_stopped(status: str, **extra: Any) -> dict[str, Any]:
+    payload = {
+        "ok": False,
+        "mode": "hkex-list",
+        "status": status,
+        "wrote_master": False,
+        "etf_reconcile_applied": False,
+        "index_reconcile_applied": False,
+        "deleted": 0,
+        "master": {"deleted": 0},
+    }
+    payload.update(extra)
+    return payload
+
+
+def run_hkex_etf_list(
+    *,
+    apply_master: bool = True,
+    db_path: Optional[str] = None,
+    xlsx_bytes: Optional[bytes] = None,
+    xlsx_path: Optional[str] = None,
+    fetcher: Optional[Callable[[], bytes]] = None,
+    min_etf_rows: int = DEFAULT_MIN_HK_ETF_ROWS,
+    min_sheet_rows: int = DEFAULT_MIN_HKEX_SHEET_ROWS,
+) -> dict[str, Any]:
+    """读港交所列表，只回写港股 ETF。失败时不改主表，也不碰美股。"""
+    from core.db import get_connection
+
+    try:
+        if xlsx_bytes is not None:
+            payload = xlsx_bytes
+        elif xlsx_path:
+            with open(xlsx_path, "rb") as handle:
+                payload = handle.read()
+        elif fetcher is not None:
+            payload = fetcher()
+        else:
+            payload = _download_bytes(HKEX_LIST_URL)
+    except Exception as exc:
+        LOGGER.warning("hkex list download failed: %s", exc)
+        return _hkex_stopped("download_failed", error=str(exc))
+
+    try:
+        parsed = parse_hkex_xlsx_bytes(payload)
+    except Exception as exc:
+        LOGGER.warning("hkex list parse failed: %s", exc)
+        return _hkex_stopped("header_mismatch", error=str(exc))
+    if parsed["status"] != "ok":
+        return _hkex_stopped("header_mismatch", data_rows=parsed["data_rows"], qualified=0)
+    if parsed["data_rows"] < int(min_sheet_rows):
+        return _hkex_stopped(
+            "short_file",
+            data_rows=parsed["data_rows"],
+            qualified=parsed["qualified"],
+        )
+    if parsed["qualified"] <= 0:
+        return _hkex_stopped(
+            "no_qualified_rows",
+            data_rows=parsed["data_rows"],
+            qualified=0,
+        )
+
+    batch_id = _batch_id()
+    cached_at = _now()
+    conn = get_connection(db_path)
+    try:
+        cur = conn.cursor()
+        basic = _hk_basic_by_code(cur, conn)
+        if basic:
+            parsed = parse_hkex_xlsx_bytes(payload, hk_basic_by_code=basic)
+        etf_rows = list(parsed["rows"])
+        publish = parsed["qualified"] >= int(min_etf_rows)
+        etf_written = persist_hk_etf_basic(
+            cur,
+            conn,
+            etf_rows,
+            batch_id=batch_id,
+            publish=publish,
+            cached_at=cached_at,
+        )
+        plan: dict[str, Any] = {
+            "etf_reconcile_applied": False,
+            "index_reconcile_applied": False,
+            "etf_reconcile_blocked": None,
+            "index_reconcile_blocked": "not_this_feed",
+            "stats": {"deleted": 0},
+        }
+        stats: dict[str, Any] = {"deleted": 0}
+        if apply_master:
+            core_rows = load_core_hk_rows(cur)
+            plan = plan_hk_master(
+                etf_rows,
+                [],
+                core_rows,
+                etf_ingest_complete=True,
+                index_ingest_complete=False,
+                index_block_reason="not_this_feed",
+                min_etf_rows=min_etf_rows,
+            )
+            stats = apply_hk_master_plan(cur, conn, plan)
+    finally:
+        conn.close()
+    return {
+        "ok": True,
+        "mode": "hkex-list",
+        "status": "complete",
+        "wrote_master": bool(apply_master),
+        "data_rows": parsed["data_rows"],
+        "qualified": parsed["qualified"],
+        "skipped_category": parsed["skipped_category"],
+        "etf_written": etf_written,
+        "published_etf": publish,
+        "batch_id": batch_id,
+        "etf_reconcile_applied": bool(plan.get("etf_reconcile_applied")),
+        "index_reconcile_applied": False,
+        "etf_reconcile_blocked": plan.get("etf_reconcile_blocked"),
+        "index_reconcile_blocked": "not_this_feed",
+        "master": stats,
+        "deleted": 0,
+    }
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="港股 ETF / 指数入库并回写产品档案")
+    parser.add_argument(
+        "--hkex-list",
+        action="store_true",
+        help="读港交所 List of Securities，只回写港股 ETF",
+    )
+    parser.add_argument(
+        "--xlsx-path",
+        default=None,
+        help="本地 xlsx，不下载。只在 --hkex-list 时使用",
+    )
+    parser.add_argument(
+        "--min-sheet-rows",
+        type=int,
+        default=DEFAULT_MIN_HKEX_SHEET_ROWS,
+        help="整表数据行低于这个数时不写主表",
+    )
     parser.add_argument(
         "--backfill",
         "--full",
         dest="full",
         action="store_true",
-        help="拉取全部 hk_basic 状态，并探测港股指数",
+        help="手工：拉取全部 hk_basic 状态，并探测港股指数",
     )
     parser.add_argument(
         "--no-apply-master",
@@ -373,23 +554,32 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--db-path", default=None, help="SQLite 路径。生产不要从 agent 调用")
     parser.add_argument("--min-etf-rows", type=int, default=DEFAULT_MIN_HK_ETF_ROWS)
     parser.add_argument("--min-index-rows", type=int, default=DEFAULT_MIN_HK_INDEX_ROWS)
-    parser.set_defaults(apply_master=True, full=True)
+    parser.set_defaults(apply_master=True, full=False)
     args = parser.parse_args(argv)
     try:
-        summary = run_hk_etf_index(
-            full=True,
-            apply_master=args.apply_master,
-            apply_only=args.apply_only,
-            db_path=args.db_path,
-            min_etf_rows=args.min_etf_rows,
-            min_index_rows=args.min_index_rows,
-        )
+        if args.hkex_list:
+            summary = run_hkex_etf_list(
+                apply_master=args.apply_master,
+                db_path=args.db_path,
+                xlsx_path=args.xlsx_path,
+                min_etf_rows=args.min_etf_rows,
+                min_sheet_rows=args.min_sheet_rows,
+            )
+        else:
+            summary = run_hk_etf_index(
+                full=True,
+                apply_master=args.apply_master,
+                apply_only=args.apply_only,
+                db_path=args.db_path,
+                min_etf_rows=args.min_etf_rows,
+                min_index_rows=args.min_index_rows,
+            )
     except Exception as exc:
         LOGGER.exception("HK ETF/index crawl failed")
         print(json.dumps({"ok": False, "error": str(exc), "deleted": 0}, ensure_ascii=False))
         return 1
     print(json.dumps(summary, ensure_ascii=False, default=str))
-    if summary.get("status") in {"incomplete", "empty"}:
+    if summary.get("status") in {"incomplete", "empty", "header_mismatch", "short_file", "no_qualified_rows", "download_failed"}:
         return 1
     if not summary.get("ok"):
         return 1

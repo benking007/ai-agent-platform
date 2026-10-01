@@ -38,6 +38,7 @@ ADR 0001 把港股 ETF / 指数留到单独一轮。生产上港股大约 2700 �
 10. 空的 `hk_basic` 不写镜像、也不改主表。不完整列表可以更新已经拉到的代码，但不对账缺失 ETF。
 11. `event_hk_etf_index` 使用 `legacy_crawl`，命令在 `SOURCE_COMMANDS['hk_etf_index']`。seed 写入 `registered + enabled=0`，不放进 `BUILTIN_CRON_TASKS`。
 12. 跑完不要把 `instrument_type` 清空再执行 `classify_instrument_types.py`。通用分类器仍会把没有类型的港股标成股票。
+13. 港交所 List of Securities 另走封闭类别对照（ADR 0005）：`Exchange Traded Products` 下的 `Exchange Traded Funds` 与 `Leveraged and Inverse` 都是 `etf`。那条路径不从名称或代号段推断。本文件的 `hk_basic` 令牌规则只留给手工 `--backfill`。
 
 ## 后果
 
