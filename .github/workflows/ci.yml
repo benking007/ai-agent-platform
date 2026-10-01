@@ -37,6 +37,7 @@ jobs:
             tests/test_main_app_split.py \
             tests/test_symbol_utils.py \
             tests/test_db_sql_adaptation.py \
+            tests/test_instruments_api.py \
             -k "not test_main_reexports_security_symbols"
 
   dashboard-proxy:

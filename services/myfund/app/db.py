@@ -84,6 +84,20 @@ def table_columns(conn, table: str) -> set[str]:
     return {r[1] for r in rows}
 
 
+def _migrate_security_profile_columns(conn) -> None:
+    """旧库补上产品主档粗类。可空，不改 type CHECK。MySQL 走 _migrate_mysql。"""
+    if _is_mysql_conn(conn):
+        return
+    for table in ("security_master", "security_catalog"):
+        cols = table_columns(conn, table)
+        if not cols:
+            continue
+        if "instrument_type" not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN instrument_type VARCHAR(16)")
+        if "governance_flag" not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN governance_flag VARCHAR(16)")
+
+
 _EXPECTED_COLUMNS = {
     "automation_task": {
         "id",
@@ -636,6 +650,14 @@ def _migrate_mysql(conn) -> None:
             "regression_sample": "TEXT NULL",
             "verified": "TINYINT(1) NOT NULL DEFAULT 0",
         },
+        "security_master": {
+            "instrument_type": "VARCHAR(16) NULL",
+            "governance_flag": "VARCHAR(16) NULL",
+        },
+        "security_catalog": {
+            "instrument_type": "VARCHAR(16) NULL",
+            "governance_flag": "VARCHAR(16) NULL",
+        },
     }
     for table, cols in extras.items():
         if not table_columns(conn, table):
@@ -842,6 +864,7 @@ def init_db() -> None:
         _migrate_user_columns(conn)
         _migrate_model_columns(conn)
         conn.executescript(SCHEMA)
+        _migrate_security_profile_columns(conn)
         _ensure_user_memory_table(conn)
         ensure_chat_job_table(conn, _force=True)
         ensure_chat_session_uuid_column(conn)

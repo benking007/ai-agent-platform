@@ -26,10 +26,13 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from . import config
 from .auth import get_current_user
+from .fin_data_token import fin_data_headers
 from .http_pool import LoopBoundPool
 from .security_master import search_security_master
 
 _INTRADAY_PERIODS = {"1", "5", "15", "30", "60"}
+_US_TICKER = re.compile(r"^[A-Za-z][A-Za-z0-9.\-]{0,15}$")
+_A_MARKETS = {"SH", "SZ", "BJ"}
 
 router = APIRouter(tags=["proxy"], dependencies=[Depends(get_current_user)])
 
@@ -466,7 +469,12 @@ async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict
     """请求 fin-data 上游；参数类 4xx 透传原状态码，超时 504，其余非 2xx 一律 502。"""
     url = f"{config.FIN_DATA_BASE_URL}{path}"
     try:
-        resp = await _client().get(url, params=params, timeout=timeout)
+        resp = await _client().get(
+            url,
+            params=params,
+            timeout=timeout,
+            headers=fin_data_headers() or None,
+        )
     except httpx.TimeoutException as exc:
         reason = str(exc) or f"{type(exc).__name__}（超时 {timeout}s）"
         raise HTTPException(
@@ -659,9 +667,104 @@ async def search_symbols(
         return {"q": raw, "source": "tushare/stock/basic", "items": [], "count": 0}
 
 
+def _map_instrument_search_item(row: dict) -> dict | None:
+    """搜索命中。A 股 ETF 的 type 仍是 etf（搜索契约），粗类另记 instrument_type。"""
+    market = str(row.get("market") or "").upper()
+    code = str(row.get("code") or "").strip()
+    if not code:
+        symbol = str(row.get("symbol") or "").strip()
+        code = symbol.split(".")[0] if symbol else ""
+    if not code:
+        return None
+    coarse = str(row.get("instrument_type") or "").strip().lower()
+    if market in _A_MARKETS:
+        symbol = code.split(".")[0]
+        item_type = "etf" if coarse == "etf" else "stock"
+        ts_code = str(row.get("symbol") or f"{symbol}.{market}")
+        item_market = market
+    elif market == "HK":
+        symbol = code.split(".")[0]
+        if symbol.isdigit():
+            symbol = symbol.zfill(5)
+        item_type = "hk"
+        ts_code = str(row.get("symbol") or f"{symbol}.HK")
+        item_market = "HK"
+    elif market == "US":
+        symbol = code[:-3] if code.upper().endswith(".US") else code
+        item_type = "us"
+        ts_code = symbol
+        item_market = "US"
+    else:
+        return None
+    item = {
+        "symbol": symbol,
+        "name": row.get("name") or "",
+        "ts_code": ts_code,
+        "market": item_market,
+        "type": item_type,
+    }
+    if coarse:
+        item["instrument_type"] = coarse
+    flag = str(row.get("governance_flag") or "").strip().lower()
+    if flag:
+        item["governance_flag"] = flag
+    return item
+
+
+async def _instrument_hits(params: dict) -> list[dict] | None:
+    """主表搜索。非 ``source=core_instruments`` 或请求失败返回 None，调用方再问 Tushare。
+
+    空列表也是未命中：搜索不写库，可以继续问旧 basic。同步路径则相反，200 空列表不降级。
+    """
+    try:
+        data = await _proxy_get("/api/v1/instruments", params)
+    except (HTTPException, httpx.HTTPError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("source") != "core_instruments":
+        return None
+    hits: list[dict] = []
+    raw = data.get("items")
+    if not isinstance(raw, list):
+        return hits
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        item = _map_instrument_search_item(row)
+        if item:
+            hits.append(item)
+    return hits
+
+
+async def _search_via_instruments(raw: str, body: str, limit: int) -> dict | None:
+    queries: list[dict] = []
+    if re.fullmatch(r"\d{6}", body):
+        queries.append({"code": body, "market": "A", "limit": limit})
+    elif re.fullmatch(r"\d{5}", body) or raw.lower().startswith("hk"):
+        hk = body.zfill(5) if body.isdigit() else body
+        queries.append({"code": hk, "market": "HK", "limit": limit})
+    else:
+        if _US_TICKER.fullmatch(body):
+            queries.append({"code": body.upper(), "market": "US", "limit": limit})
+        queries.append({"name": raw, "limit": limit})
+    for params in queries:
+        hits = await _instrument_hits(params)
+        if not hits:
+            continue
+        return {
+            "q": raw,
+            "source": "core_instruments",
+            "items": hits[:limit],
+            "count": min(len(hits), limit),
+        }
+    return None
+
+
 async def _search_symbols_upstream(raw: str, limit: int):
     body = re.sub(r"^(sh|sz|bj|hk|us)", "", raw, flags=re.IGNORECASE)
     body = re.sub(r"\.(SH|SZ|BJ|HK|US)$", "", body, flags=re.IGNORECASE).strip()
+    master = await _search_via_instruments(raw, body, limit)
+    if master is not None:
+        return master
     items: list[dict] = []
     source = "tushare/stock/basic"
 
@@ -758,6 +861,7 @@ async def _try_composite(code: str) -> tuple[dict | None, str | None]:
             url,
             params={"code": code, "preset": "basic"},
             timeout=_STOCK_DOSSIER_TIMEOUT,
+            headers=fin_data_headers() or None,
         )
     except httpx.ReadTimeout:
         return None, f"composite 主路径请求超时（>{_STOCK_DOSSIER_TIMEOUT:.0f}s）"
@@ -803,7 +907,12 @@ async def _fetch_atomic(
     """单个原子请求：独立 8s 超时 + 独立容错。失败只记 warning、返回 None。"""
     url = f"{config.FIN_DATA_BASE_URL}{path}"
     try:
-        resp = await client.get(url, params=params, timeout=_FALLBACK_TIMEOUT)
+        resp = await client.get(
+            url,
+            params=params,
+            timeout=_FALLBACK_TIMEOUT,
+            headers=fin_data_headers() or None,
+        )
     except httpx.HTTPError as exc:
         reason = str(exc) or f"{type(exc).__name__}（超时 {_FALLBACK_TIMEOUT}s）"
         warnings.append(f"{label}请求失败: {reason}")

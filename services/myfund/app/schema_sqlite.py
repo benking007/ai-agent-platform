@@ -9,7 +9,9 @@ CREATE TABLE IF NOT EXISTS security_master (
     market VARCHAR(32) NULL,
     asset_type VARCHAR(16),
     source VARCHAR(32),
-    updated_at DOUBLE
+    updated_at DOUBLE,
+    instrument_type VARCHAR(16) NULL,
+    governance_flag VARCHAR(16) NULL
 );
 
 CREATE TABLE IF NOT EXISTS user (
@@ -103,6 +105,8 @@ CREATE TABLE IF NOT EXISTS security_catalog (
     market   TEXT NOT NULL CHECK (market IN ('CN', 'HK', 'US')),
     exchange TEXT NOT NULL,
     kw       TEXT NOT NULL DEFAULT '',
+    instrument_type TEXT NULL,
+    governance_flag TEXT NULL,
     UNIQUE (code, type)
 );
 CREATE INDEX IF NOT EXISTS idx_security_catalog_kw ON security_catalog(kw);

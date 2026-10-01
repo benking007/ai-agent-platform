@@ -193,7 +193,9 @@ sudo journalctl -u fin-data -f
 
 ### 5.1.1 产品主数据
 
-权威表是 `core_instruments`。A 股 ETF 仍在 `etf_basic`（`crawl/crawl_etf.py`）。港股股票在 `hk_basic`。美股重建见 `docs/runbooks/us-product-master.md`。
+权威表是 `core_instruments`。只读入口是 `GET /api/v1/instruments` 与 `GET /api/v1/instruments/{market}/{code}`。列表默认排除 `governance_flag=quarantine`，不默认 `active`（美股缺 venue 时多为 `unclassified`）。`active_only=true` 或 `governance_flag=active` 才只看 active；`include_quarantine=true` 或 `governance_flag=quarantine` 才把隔离行算进来。卫星字段按代码 LEFT JOIN `etf_basic` / `hk_basic` / `us_basic` / `hk_etf_basic` / `hk_index_basic`，没有则空，不用名称推断类型。
+
+A 股 ETF 仍在 `etf_basic`（`crawl/crawl_etf.py`）。港股股票在 `hk_basic`。美股重建见 `docs/runbooks/us-product-master.md`。
 
 港股 ETF 与指数是另一条管道（`crawl/crawl_hk_etf_index.py`），镜像表 `hk_etf_basic` / `hk_index_basic`，再回写主表。调度 `event_hk_etf_index` 注册后默认关闭。回补步骤、`active` 与 `unclassified` 的分界、以及当前上游缺口见 `docs/runbooks/hk-etf-index.md`。没有 `TUSHARE_TOKEN` 时不要对生产库执行。
 
@@ -201,6 +203,7 @@ sudo journalctl -u fin-data -f
 
 | 类别 | 路径前缀 | 说明 |
 |------|---------|------|
+| 产品主档 | `/api/v1/instruments` | `core_instruments` 只读列表与详情；默认排除 quarantine |
 | 通用数据源 | `/api/v1/sources/*` | 11 个注册源的 list/search/latest/dates |
 | 行情 | `/api/v1/realtime/*` | 腾讯指数/个股实时行情、条件选股、贵金属、沪深港通 |
 | 行情 | `/api/v1/web/quote` | Google/Yahoo Finance 兜底行情 |
