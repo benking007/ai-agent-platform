@@ -2619,12 +2619,26 @@ def load_instruments(
     try:
         cur = conn.cursor()
         if normalized_market == "A":
-            cur.execute(
+            equity_sql = (
+                "SELECT id,symbol,code,market,currency,list_date FROM core_instruments "
+                "WHERE market IN ('SH','SZ','BJ') AND ("
+                "UPPER(COALESCE(asset_type,'')) IN ('EQUITY','STOCK','A_STOCK','ASHARE') "
+                "OR LOWER(COALESCE(instrument_type,''))='equity') "
+                "AND COALESCE(list_status,'')<>'D' "
+                "AND UPPER(COALESCE(instrument_type,''))<>'QUARANTINE' "
+                "AND LOWER(COALESCE(governance_flag,'active'))<>'quarantine' ORDER BY id"
+            )
+            legacy_sql = (
                 "SELECT id,symbol,code,market,currency,list_date FROM core_instruments "
                 "WHERE market IN ('SH','SZ','BJ') AND asset_type='EQUITY' "
                 "AND COALESCE(list_status,'')<>'D' "
                 "AND UPPER(COALESCE(instrument_type,''))<>'QUARANTINE' ORDER BY id"
             )
+            try:
+                cur.execute(equity_sql)
+            except Exception:
+                conn.rollback()
+                cur.execute(legacy_sql)
         else:
             cur.execute(
                 "SELECT id,symbol,code,market,currency,list_date FROM core_instruments "

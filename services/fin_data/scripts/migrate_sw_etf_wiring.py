@@ -122,13 +122,14 @@ def insert_sw_instruments(cur, ingest_run_id: str, fetched_at: str) -> int:
         """
         INSERT INTO core_instruments
           (symbol, code, market, exchange, name, list_status, list_date,
-           currency, is_index, asset_type, source_priority)
+           currency, is_index, asset_type, instrument_type, governance_flag,
+           source_priority)
         SELECT
           agg.ts_code,
           SUBSTRING_INDEX(agg.ts_code,'.',1),
           'SI','SW',agg.name,'L',
           STR_TO_DATE(agg.first_trade_date,'%%Y%%m%%d'),
-          'CNY',1,'SW_INDEX',1
+          'CNY',1,'SW_INDEX','index','active',1
         FROM (
           SELECT ts_code,
                  MAX(name) AS name,

@@ -38,8 +38,10 @@ from core.db_config import (  # noqa: E402
 )
 from core.symbol_utils import (  # noqa: E402
     SymbolError,
+    classify_instrument,
     currency_for_market,
     exchange_for_market,
+    normalize_exchange,
     normalize_symbol,
     parse_ts_code,
 )
@@ -332,20 +334,30 @@ def ensure_instruments(cur, conn, cache: dict[str, int], parsed_rows: list[dict]
         return 0
     payload = []
     for p in missing:
+        classified = classify_instrument(
+            market=p["market"],
+            symbol=p["symbol"],
+            code=p["code"],
+            is_index=0,
+        )
         payload.append((
             p["symbol"],
             p["code"],
             p["market"],
-            exchange_for_market(p["market"]),
+            normalize_exchange(None, p["market"]) or exchange_for_market(p["market"]),
             (names or {}).get(p["symbol"]) or None,
             currency_for_market(p["market"]),
             0,
             2,
+            classified["instrument_type"],
+            classified["governance_flag"],
+            classified["asset_type"],
         ))
     cur.executemany(
         "INSERT IGNORE INTO `core_instruments` "
-        "(`symbol`,`code`,`market`,`exchange`,`name`,`currency`,`is_index`,`source_priority`) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+        "(`symbol`,`code`,`market`,`exchange`,`name`,`currency`,`is_index`,`source_priority`,"
+        "`instrument_type`,`governance_flag`,`asset_type`) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         payload,
     )
     conn.commit()
@@ -380,15 +392,20 @@ def _insert_instruments(cur, conn, payload: list[tuple]) -> tuple[int, int]:
         "INSERT INTO `core_instruments` "
         "(`symbol`,`code`,`market`,`exchange`,`name`,`name_en`,"
         "`industry_l1`,`industry_l2`,`industry_l3`,"
-        "`list_status`,`list_date`,`delist_date`,`currency`,`is_index`,`source_priority`) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+        "`list_status`,`list_date`,`delist_date`,`currency`,`is_index`,`source_priority`,"
+        "`instrument_type`,`governance_flag`,`asset_type`,`list_board`) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
         "ON DUPLICATE KEY UPDATE "
         "`name`=COALESCE(VALUES(`name`),`name`),"
         "`industry_l1`=COALESCE(VALUES(`industry_l1`),`industry_l1`),"
         "`list_status`=COALESCE(VALUES(`list_status`),`list_status`),"
         "`list_date`=COALESCE(VALUES(`list_date`),`list_date`),"
         "`delist_date`=COALESCE(VALUES(`delist_date`),`delist_date`),"
-        "`source_priority`=LEAST(`source_priority`, VALUES(`source_priority`))",
+        "`source_priority`=LEAST(`source_priority`, VALUES(`source_priority`)),"
+        "`governance_flag`=IF(`instrument_type` IS NULL, VALUES(`governance_flag`), `governance_flag`),"
+        "`instrument_type`=COALESCE(`instrument_type`, VALUES(`instrument_type`)),"
+        "`asset_type`=COALESCE(`asset_type`, VALUES(`asset_type`)),"
+        "`list_board`=COALESCE(`list_board`, VALUES(`list_board`))"
         payload,
     )
     conn.commit()
@@ -405,11 +422,20 @@ def _row_to_instrument_tuple(ts_code: str, row: dict, default_market: str | None
     p["symbol"] = symbol
     name = _pick_col(row, "name", "name_cn", "stock_name")
     industry = _pick_col(row, "industry", "industry_l1")
+    classified = classify_instrument(
+        market=p["market"],
+        symbol=symbol,
+        code=p["code"],
+        is_index=0,
+    )
+    exchange = normalize_exchange(_pick_col(row, "exchange"), p["market"]) or exchange_for_market(
+        p["market"]
+    )
     return (
         symbol,
         p["code"],
         p["market"],
-        exchange_for_market(p["market"]),
+        exchange,
         name,
         _pick_col(row, "name_en", "enname"),
         industry,
@@ -421,6 +447,10 @@ def _row_to_instrument_tuple(ts_code: str, row: dict, default_market: str | None
         currency_for_market(p["market"]),
         0,
         SOURCE_PRIORITY_TUSHARE,
+        classified["instrument_type"],
+        classified["governance_flag"],
+        classified["asset_type"],
+        _pick_col(row, "list_board"),
     )
 
 

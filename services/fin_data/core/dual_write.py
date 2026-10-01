@@ -15,7 +15,13 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from core.db_config import FIN_DATA_DUAL_WRITE, is_mysql
-from core.symbol_utils import SymbolError, infer_cn_market, parse_ts_code
+from core.symbol_utils import (
+    SymbolError,
+    canonical_instrument_type,
+    infer_cn_market,
+    instrument_in_expected_types,
+    parse_ts_code,
+)
 
 logger = logging.getLogger("fin_data.dual_write")
 
@@ -23,8 +29,37 @@ BEIJING = timezone(timedelta(hours=8))
 BJ_TZ = BEIJING
 YP_MARKET_MAP = {0: "SZ", 1: "SH", 7: "BJ"}
 _IID_CACHE: Optional[dict[str, int]] = None
+_TYPE_CACHE: dict[str, Optional[str]] = {}
 _IID_CACHE_TS = 0.0
 _IID_TTL = 300.0
+
+
+def _cell(row: Any, key: str) -> Any:
+    if isinstance(row, dict):
+        return row.get(key)
+    try:
+        return row[key]
+    except Exception:
+        return None
+
+
+def active_symbol_cache(
+    rows: list[Any],
+) -> tuple[dict[str, int], dict[str, Optional[str]]]:
+    """丢掉 quarantine / 历史 QUARANTINE 哨兵。类型未知的行仍可按 symbol 命中。"""
+    cache: dict[str, int] = {}
+    types: dict[str, Optional[str]] = {}
+    for row in rows:
+        flag = str(_cell(row, "governance_flag") or "active").strip().lower()
+        raw_type = _cell(row, "instrument_type")
+        if flag == "quarantine" or str(raw_type or "").strip().upper() == "QUARANTINE":
+            continue
+        symbol = str(_cell(row, "symbol") or "")
+        if not symbol:
+            continue
+        cache[symbol] = int(_cell(row, "id"))
+        types[symbol] = canonical_instrument_type(None if raw_type is None else str(raw_type))
+    return cache, types
 
 
 def is_enabled(db_path: Optional[str] = None) -> bool:
@@ -117,22 +152,42 @@ def _parse_or_none(ts_code: str, default_market: Optional[str] = None) -> Option
 
 
 def load_symbol_ids() -> dict[str, int]:
-    global _IID_CACHE, _IID_CACHE_TS
+    global _IID_CACHE, _IID_CACHE_TS, _TYPE_CACHE
     now = time.time()
     if _IID_CACHE is not None and now - _IID_CACHE_TS < _IID_TTL:
         return _IID_CACHE
     conn = _conn()
     try:
-        cur = conn.execute("SELECT id, symbol FROM `core_instruments`")
-        cache = {str(r["symbol"]): int(r["id"]) for r in cur.fetchall()}
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "SELECT id, symbol, instrument_type, governance_flag "
+                "FROM `core_instruments`"
+            )
+            cache, types = active_symbol_cache(list(cur.fetchall()))
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            cur.execute("SELECT id, symbol FROM `core_instruments`")
+            cache = {str(r["symbol"]): int(r["id"]) for r in cur.fetchall()}
+            types = {}
         _IID_CACHE = cache
+        _TYPE_CACHE = types
         _IID_CACHE_TS = now
         return cache
     finally:
         conn.close()
 
 
-def lookup_iid(cache: dict[str, int], raw: Any, default_market: Optional[str] = None) -> Optional[int]:
+def lookup_iid(
+    cache: dict[str, int],
+    raw: Any,
+    default_market: Optional[str] = None,
+    *,
+    instrument_type: Optional[str] = None,
+) -> Optional[int]:
     if raw is None:
         return None
     s = str(raw).strip()
@@ -149,7 +204,16 @@ def lookup_iid(cache: dict[str, int], raw: Any, default_market: Optional[str] = 
                 p = _parse_or_none(code, "BJ")
     if not p:
         return None
-    return cache.get(p["symbol"])
+    symbol = p["symbol"]
+    iid = cache.get(symbol)
+    if iid is None or not instrument_type:
+        return iid
+    actual = _TYPE_CACHE.get(symbol)
+    if actual is None:
+        return iid
+    if not instrument_in_expected_types(actual, None, (instrument_type,)):
+        return None
+    return iid
 
 
 def _topic_market(stock_code: str, market: Any) -> Optional[str]:

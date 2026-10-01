@@ -20,7 +20,7 @@ from decimal import Decimal
 from typing import Any
 
 from core.db_connection import execute_schema, get_connection
-from core.symbol_utils import SymbolError, parse_ts_code
+from core.symbol_utils import SymbolError, instrument_in_expected_types, parse_ts_code
 
 log = logging.getLogger("fin-data.canonical-sink")
 
@@ -78,6 +78,8 @@ class _Instrument:
     code: str
     market: str
     instrument_type: str | None
+    asset_type: str | None = None
+    governance_flag: str | None = None
 
 
 @dataclass(frozen=True)
@@ -379,20 +381,36 @@ def _symbol(source_key: str, row: Mapping[str, Any]) -> str:
 
 
 def _instrument_rows(cur: Any, where: str, params: Sequence[Any]) -> list[Any]:
-    extended = (
-        "SELECT id,symbol,code,market,COALESCE(instrument_type,asset_type) "
-        f"AS resolved_type FROM core_instruments WHERE {where}"
+    # 先读粗类型和细类两列。只读 COALESCE 时，分类后的 instrument_type='index'
+    # 会挡住 asset_type='SW_INDEX'。缺列的旧库逐级退回。
+    statements = (
+        "SELECT id,symbol,code,market,instrument_type,asset_type,governance_flag "
+        f"FROM core_instruments WHERE {where}",
+        "SELECT id,symbol,code,market,instrument_type,asset_type,"
+        f"NULL AS governance_flag FROM core_instruments WHERE {where}",
+        "SELECT id,symbol,code,market,NULL AS instrument_type,asset_type,"
+        f"NULL AS governance_flag FROM core_instruments WHERE {where}",
+        "SELECT id,symbol,code,market,NULL AS instrument_type,NULL AS asset_type,"
+        f"NULL AS governance_flag FROM core_instruments WHERE {where}",
     )
-    try:
-        cur.execute(extended, params)
-    except Exception:  # noqa: BLE001 - fallback supports pre-lineage test schemas
-        # Unit-test schemas from older phases may not yet expose type columns.
-        cur.execute(
-            f"SELECT id,symbol,code,market,NULL AS resolved_type "
-            f"FROM core_instruments WHERE {where}",
-            params,
-        )
-    return list(cur.fetchall())
+    last_error: Exception | None = None
+    for index, sql in enumerate(statements):
+        savepoint = f"instrument_probe_{index}"
+        try:
+            cur.execute(f"SAVEPOINT {savepoint}")
+            cur.execute(sql, params)
+            rows = list(cur.fetchall())
+            cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+            return rows
+        except Exception as exc:  # noqa: BLE001 - fallback supports pre-lineage test schemas
+            last_error = exc
+            try:
+                cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            except Exception:
+                pass
+    if last_error is not None:
+        raise last_error
+    return []
 
 
 def _load_instruments(
@@ -425,9 +443,11 @@ def _load_instruments(
             code=str(values["code"]).upper(),
             market=str(values["market"]).upper(),
             instrument_type=(
-                str(values["resolved_type"]).upper()
-                if values.get("resolved_type")
-                else None
+                str(values["instrument_type"]) if values.get("instrument_type") else None
+            ),
+            asset_type=(str(values["asset_type"]) if values.get("asset_type") else None),
+            governance_flag=(
+                str(values["governance_flag"]) if values.get("governance_flag") else None
             ),
         )
         by_id[item.instrument_id] = item
@@ -440,13 +460,17 @@ def _validate_instrument(spec: _SourceSpec, instrument: _Instrument) -> None:
         raise ValueError(
             f"instrument {instrument.symbol} market={instrument.market} is out of scope"
         )
-    if (
-        spec.expected_types
-        and instrument.instrument_type
-        and instrument.instrument_type not in spec.expected_types
+    flag = (instrument.governance_flag or "").strip().lower()
+    if flag == "quarantine" or (instrument.instrument_type or "").strip().upper() == "QUARANTINE":
+        raise ValueError(f"instrument {instrument.symbol} is quarantined")
+    if spec.expected_types and not instrument_in_expected_types(
+        instrument.instrument_type,
+        instrument.asset_type,
+        spec.expected_types,
     ):
         raise ValueError(
-            f"instrument {instrument.symbol} type={instrument.instrument_type} is out of scope"
+            f"instrument {instrument.symbol} type={instrument.instrument_type} "
+            f"asset_type={instrument.asset_type} is out of scope"
         )
 
 
@@ -596,7 +620,9 @@ def _prepare_rows(
                         parsed["symbol"],
                         parsed["code"],
                         parsed["market"],
-                        str(row.get("instrument_type") or "").upper() or None,
+                        str(row.get("instrument_type") or "") or None,
+                        str(row.get("asset_type") or "") or None,
+                        str(row.get("governance_flag") or "") or None,
                     )
             if instrument is None:
                 instrument = by_symbol.get(_symbol(source_key, row))

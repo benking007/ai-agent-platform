@@ -316,12 +316,26 @@ def _financial_backfill_progress() -> dict[str, dict[str, Any]]:
     try:
         with get_connection() as conn:
             cur = conn.cursor()
-            cur.execute(
+            equity_sql = (
+                "SELECT COUNT(*) AS n FROM core_instruments "
+                "WHERE market IN ('SH','SZ','BJ') AND ("
+                "UPPER(COALESCE(asset_type,'')) IN ('EQUITY','STOCK','A_STOCK','ASHARE') "
+                "OR LOWER(COALESCE(instrument_type,''))='equity') "
+                "AND COALESCE(list_status,'')<>'D' "
+                "AND UPPER(COALESCE(instrument_type,''))<>'QUARANTINE' "
+                "AND LOWER(COALESCE(governance_flag,'active'))<>'quarantine'"
+            )
+            legacy_sql = (
                 "SELECT COUNT(*) AS n FROM core_instruments "
                 "WHERE market IN ('SH','SZ','BJ') AND asset_type='EQUITY' "
                 "AND COALESCE(list_status,'')<>'D' "
                 "AND UPPER(COALESCE(instrument_type,''))<>'QUARANTINE'"
             )
+            try:
+                cur.execute(equity_sql)
+            except Exception:
+                conn.rollback()
+                cur.execute(legacy_sql)
             row = cur.fetchone() or {}
             total = int(row.get("n") or 0)
             cur.execute(

@@ -132,6 +132,27 @@ XTick 曾作为补充源接入；2026-09-04 起全部采集停用，代码硬停
 
 ---
 
+## 2.6 产品档案（2026-10-01）
+
+`core_instruments` 是 A/HK/US 股票、ETF、指数的唯一主数据。唯一键仍是 `symbol` 和 `(code, market)`。
+
+| 字段 | 角色 |
+|---|---|
+| `instrument_type` | 粗类 `equity` / `etf` / `index` / `other`。NULL 表示还没分类。默认不能写成 `other`，否则 `COALESCE(instrument_type, asset_type)` 会盖住细类 |
+| `asset_type` | 细类（EQUITY / ETF / LOF / REIT / SW_INDEX）。REIT 的粗类是 `other` |
+| `is_index` | 旧布尔。今天只有申万（`market=SI`）为 1。日线回填仍用它排除指数，新指数入库必须同时写 `is_index=1` 和 `instrument_type=index` |
+| `governance_flag` | `active` / `unclassified` / `quarantine`。隔离不删行。美股存量是 `unclassified`，不是已验收的 equity |
+| `list_board` | 可空。板块以 `hk_basic.list_board` 为准回填；主表不从代码前缀猜板块 |
+| `exchange` | 规范码 SSE / SZSE / BSE / HKEX / NYSE / NASDAQ / AMEX / NYSEARCA。`exchange_for_market('US')` 仍返回 NASDAQ，只是旧写入兜底 |
+
+`etf_basic` 留作 ETF 属性卫星（跟踪指数、基金类型、份额）。它目前是 A 股 ETF，不承载港股/美股 ETF。`index_basic` 仍是 Tushare 在线接口，不建本地指数档案，也不把指数属性折进主表。
+
+写入：`fill_hk_us_basic.py`、`migrate_phase1.py`、申万 instrument INSERT 带上粗类型。`dual_write.lookup_iid` 默认跳过 quarantine；传入 `instrument_type` 时按家族过滤。canonical sink 同时看粗类和细类，quarantine 不入事实表。
+
+DDL 与分类：`migrations/20261001_instrument_type_governance.sql`。本机复现：`scripts/classify_instrument_types.py --sqlite PATH`。决策和后续美股重建 / 港股 ETF·指数入库见 [`adr/0001-product-master-instrument-type.md`](./adr/0001-product-master-instrument-type.md)。
+
+---
+
 ## 3. 读写路径（合并后，前缀表已上线）
 
 约定：**R** 只读、**W** 只写、**RW** 读写。新表优先读失败/空则回退对应老表（`core/new_read.py` + `db.py` `_take_new_unless_cliff`）。`text_opinion` vs `emo_mover_interpret` 存在数量断崖，读路径可能回退老表。

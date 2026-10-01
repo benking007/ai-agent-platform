@@ -40,8 +40,10 @@ if _project_token:
 
 from core.symbol_utils import (  # noqa: E402
     SymbolError,
+    classify_instrument,
     currency_for_market,
     exchange_for_market,
+    normalize_exchange,
     normalize_symbol,
     parse_ts_code,
 )
@@ -234,11 +236,19 @@ def row_to_payload(ts_code: str, row: dict, default_market: str) -> Optional[tup
     industry = _pick(row, "industry", "industry_l1", "classify")
     list_status = _pick(row, "list_status", "liststatus")
     currency = _pick(row, "curr_type", "curr_iso", "currency") or currency_for_market(p["market"])
+    classified = classify_instrument(
+        market=p["market"],
+        symbol=symbol,
+        code=p["code"],
+        is_index=0,
+    )
+    # 上游没给 venue 时才用旧默认（美股仍是 NASDAQ，不是权威值）。
+    exchange = normalize_exchange(_pick(row, "exchange"), p["market"]) or exchange_for_market(p["market"])
     return (
         symbol,
         p["code"],
         p["market"],
-        exchange_for_market(p["market"]),
+        exchange,
         name,
         name_en,
         industry,
@@ -248,6 +258,10 @@ def row_to_payload(ts_code: str, row: dict, default_market: str) -> Optional[tup
         currency,
         0,
         1,  # source_priority = tushare
+        classified["instrument_type"],
+        classified["governance_flag"],
+        classified["asset_type"],
+        _pick(row, "list_board"),
     )
 
 
@@ -260,8 +274,9 @@ def upsert(cur, conn, payload: list[tuple], dry_run: bool) -> dict:
         "INSERT INTO `core_instruments` "
         "(`symbol`,`code`,`market`,`exchange`,`name`,`name_en`,"
         "`industry_l1`,`list_status`,`list_date`,`delist_date`,"
-        "`currency`,`is_index`,`source_priority`) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+        "`currency`,`is_index`,`source_priority`,"
+        "`instrument_type`,`governance_flag`,`asset_type`,`list_board`) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
         "ON DUPLICATE KEY UPDATE "
         "`name`=COALESCE(VALUES(`name`),`name`),"
         "`name_en`=COALESCE(VALUES(`name_en`),`name_en`),"
@@ -270,7 +285,12 @@ def upsert(cur, conn, payload: list[tuple], dry_run: bool) -> dict:
         "`list_date`=COALESCE(VALUES(`list_date`),`list_date`),"
         "`delist_date`=COALESCE(VALUES(`delist_date`),`delist_date`),"
         "`currency`=COALESCE(VALUES(`currency`),`currency`),"
-        "`source_priority`=LEAST(`source_priority`, VALUES(`source_priority`))"
+        "`source_priority`=LEAST(`source_priority`, VALUES(`source_priority`)),"
+        "`governance_flag`=IF(`instrument_type` IS NULL, VALUES(`governance_flag`), `governance_flag`),"
+        "`instrument_type`=COALESCE(`instrument_type`, VALUES(`instrument_type`)),"
+        "`asset_type`=COALESCE(`asset_type`, VALUES(`asset_type`)),"
+        "`list_board`=COALESCE(`list_board`, VALUES(`list_board`)),"
+        "`exchange`=COALESCE(`exchange`, VALUES(`exchange`))"
     )
     before = {}
     cur.execute("SELECT COUNT(*) c FROM `core_instruments`")
