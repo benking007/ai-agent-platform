@@ -7,7 +7,8 @@
   1. 历史回看窗口读 market.daily_kline，缺口用 mirror_a_daily 补齐
   2. T 日 K 线优先用已入库日线；15:30 时尚无 T 日日线时，
      用东财 clist 收盘快照（腾讯 qt 校验日期 + 兜底）构造当日 K 线
-  3. 本地计算红K → 双写 kline_stats / market.kline_stats，date=T
+  3. 标的只保留沪深京个股（a_share_listed_equity_sql），ETF / 基金 / 指数不入库
+  4. 本地计算红K → 双写 kline_stats / market.kline_stats，date=T
 
 调度：APScheduler cron_tasks（Asia/Shanghai，0=周一）工作日 15:30
   cron_expr = 30 15 * * 0-4
@@ -35,6 +36,7 @@ import _repo_root  # noqa: F401
 import pandas as pd
 
 from core.db_config import FIN_DATA_LEGACY_WRITE
+from core.symbol_utils import a_share_listed_equity_sql
 
 logging.basicConfig(
     level=logging.INFO,
@@ -358,6 +360,14 @@ def _fetch_em_clist_rows(date_key: str, page_size: int = 100) -> list[dict]:
     return rows
 
 
+def tencent_a_share_universe_sql() -> str:
+    """腾讯 qt 兜底标的。只拉沪深京个股，不拉 ETF、基金、指数。"""
+    return (
+        "SELECT symbol, code, market FROM `core_instruments` "
+        f"WHERE {a_share_listed_equity_sql()}"
+    )
+
+
 def _fetch_tencent_batch_rows(date_key: str) -> list[dict]:
     """腾讯 qt 按 instruments 批量拉全市场（东财失败时的兜底）。"""
     from services.realtime_quotes import fetch_realtime_quotes
@@ -365,10 +375,7 @@ def _fetch_tencent_batch_rows(date_key: str) -> list[dict]:
 
     conn = get_connection()
     try:
-        inst = conn.execute(
-            "SELECT symbol, code, market FROM `core_instruments` "
-            "WHERE market IN ('SH','SZ','BJ') AND (is_index = 0 OR is_index IS NULL)"
-        ).fetchall()
+        inst = conn.execute(tencent_a_share_universe_sql()).fetchall()
     finally:
         conn.close()
 
@@ -433,7 +440,7 @@ def _load_local_stock_names() -> dict[str, str]:
         try:
             rows = conn.execute(
                 "SELECT symbol, name FROM `core_instruments` "
-                "WHERE market IN ('SH','SZ','BJ') "
+                f"WHERE {a_share_listed_equity_sql()} "
                 "AND name IS NOT NULL AND name <> ''"
             ).fetchall()
             out = {str(r["symbol"]).upper(): r["name"] for r in rows}
@@ -549,19 +556,25 @@ def _collect_trade_date_keys(
     return sorted(keys, reverse=True)[:limit]
 
 
+def market_daily_listed_equity_sql(placeholders: str) -> str:
+    """历史日线回看。``placeholders`` 是交易日占位符列表。"""
+    return (
+        "SELECT i.symbol AS ts_code, i.code, i.name, "
+        "k.trade_date, k.open, k.high, k.close, k.pct_chg, k.vol AS volume "
+        "FROM `market_daily_kline` k "
+        "JOIN `core_instruments` i ON i.id = k.instrument_id "
+        f"WHERE k.trade_date IN ({placeholders}) "
+        f"AND {a_share_listed_equity_sql('i')}"
+    )
+
+
 def _fetch_market_daily(conn, date_keys: list[str]) -> list[dict]:
     if not date_keys:
         return []
     isos = [_trade_date_to_date_str(k) for k in date_keys]
     placeholders = ",".join(["%s"] * len(isos))
     rows = conn.execute(
-        f"SELECT i.symbol AS ts_code, i.code, i.name, "
-        f"k.trade_date, k.open, k.high, k.close, k.pct_chg, k.vol AS volume "
-        f"FROM `market_daily_kline` k "
-        f"JOIN `core_instruments` i ON i.id = k.instrument_id "
-        f"WHERE k.trade_date IN ({placeholders}) "
-        f"AND i.market IN ('SH','SZ','BJ') "
-        f"AND (i.is_index = 0 OR i.is_index IS NULL)",
+        market_daily_listed_equity_sql(placeholders),
         isos,
     ).fetchall()
     return [dict(r) for r in rows]
@@ -590,6 +603,36 @@ def _fetch_mirror_daily(conn, date_keys: list[str]) -> list[dict]:
         }
         for row in rows
     ]
+
+
+def _load_listed_equity_symbols(conn) -> set[str]:
+    """当前连接上的沪深京个股 symbol。查询失败应向上抛，禁止退回未过滤宇宙。"""
+    rows = conn.execute(
+        "SELECT symbol FROM `core_instruments` "
+        f"WHERE {a_share_listed_equity_sql()}"
+    ).fetchall()
+    symbols: set[str] = set()
+    for row in rows:
+        if isinstance(row, dict) or hasattr(row, "keys"):
+            raw = row["symbol"]
+        else:
+            raw = row[0]
+        text = str(raw or "").strip().upper()
+        if text:
+            symbols.add(text)
+    return symbols
+
+
+def _keep_listed_equity_rows(rows: list[dict], symbols: set[str]) -> list[dict]:
+    """只保留沪深京个股日线。宇宙为空时全部丢弃，避免把 ETF 写进统计表。"""
+    if not symbols:
+        return []
+    kept: list[dict] = []
+    for row in rows:
+        ts_code = str(row.get("ts_code") or "").strip().upper()
+        if ts_code in symbols:
+            kept.append(row)
+    return kept
 
 
 # ================================================================
@@ -749,6 +792,7 @@ def calc_stats_from_db(lookback: int = 30, trade_date: str | None = None) -> lis
     历史回看：market.daily_kline + mirror_a_daily。
     T 日：入库日线够用则用之；否则用东财/腾讯收盘快照构造当日 K 线。
     完整增量日（≥ FULL_DAY_MIN_ROWS）以 primary 为准，稀疏日不覆盖 mirror。
+    落库前只保留沪深京个股；ETF、基金、指数即使出现在日线里也不计算。
     """
     from core.db import init_db, get_connection
 
@@ -758,6 +802,14 @@ def calc_stats_from_db(lookback: int = 30, trade_date: str | None = None) -> lis
     snapshot_rows: list[dict] = []
 
     try:
+        equity_symbols = _load_listed_equity_symbols(conn)
+        if not equity_symbols:
+            logger.error(
+                "沪深京个股宇宙为空，拒绝计算红K，避免把 ETF/基金写进 market_kline_stats"
+            )
+            return []
+        logger.info("红K个股宇宙 %s 只（沪深京 listed equity）", len(equity_symbols))
+
         open_flag = _is_a_share_trade_day(conn, stats_key)
         if open_flag is False:
             logger.error("%s 非 A 股交易日，拒绝用 T-1 冒充 T", stats_key)
@@ -798,11 +850,14 @@ def calc_stats_from_db(lookback: int = 30, trade_date: str | None = None) -> lis
         if snapshot_rows:
             primary_rows = list(primary_rows) + snapshot_rows
         rows, meta = merge_daily_rows(primary_rows, fill_rows)
+        merged_n = len(rows)
+        rows = _keep_listed_equity_rows(rows, equity_symbols)
         logger.info(
-            "日线合并 primary=%s fill=%s snapshot=%s merged=%s overlay=%s "
-            "sparse_fill=%s full_dates=%s",
-            meta["primary"], meta["fill"], len(snapshot_rows), meta["merged"],
-            meta["overlay"], meta["primary_sparse_fill"], meta["full_dates"],
+            "日线合并 primary=%s fill=%s snapshot=%s merged=%s kept=%s "
+            "dropped_non_equity=%s overlay=%s sparse_fill=%s full_dates=%s",
+            meta["primary"], meta["fill"], len(snapshot_rows), merged_n, len(rows),
+            merged_n - len(rows), meta["overlay"], meta["primary_sparse_fill"],
+            meta["full_dates"],
         )
     finally:
         conn.close()
