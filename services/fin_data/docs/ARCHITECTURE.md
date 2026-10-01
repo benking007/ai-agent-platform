@@ -232,7 +232,7 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 | `crawl_emo_mover_interpret.py` | id≈5 `*/8` | `text_opinion` | `emo_mover_interpret` |
 | `crawl_sentiment_popular.py` | id≈6 `*/30` | `flow_popularity` | `sentiment_popular` |
 | `crawl_sentiment.py` | id≈8 盘中 | `flow_sentiment` | `sentiment_cache` |
-| `crawl_kline_stats.py` | id=9 + crontab 22:30 | 读 `core_trade_calendar` / `core_instruments` / `market_daily_kline`；写 `market_kline_stats` | `kline_stats`；计算仍可能读 `mirror_a_daily` |
+| `crawl_kline_stats.py` | 内置 `kline_stats` 工作日 15:30（`enabled=1`）。系统 crontab 22:30 是否仍在：**未知** | 读 `core_trade_calendar` / `core_instruments` / `market_daily_kline`，稀疏日再读 `mirror_a_daily`；写 `market_kline_stats` | `kline_stats` |
 | `crawl_hk_kline_stats.py` | id=19 + crontab 22:40 | `market_hk_kline_stats` | `hk_kline_stats` |
 | `crawl_us_basic.py` | `event_us_basic`，生产已启用；北京时间周二至周六 06:00 | `us_basic`，并回写 `core_instruments` 的美股行 | — |
 | `crawl_us_etf.py` | `event_us_etf`，生产已启用；周二至周六 06:20 | `us_etf_basic`，并回写美股 ETF 行 | — |
@@ -249,9 +249,9 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 
 | 作业 | 调度 | 读 | 写 |
 |---|---|---|---|
-| incremental（日线/估值/复权） | 15:10 / 16:40 / 22:10 | `core_trade_calendar`（兜底 `tushare_trade_cal`）、`core_instruments` | `market_daily_kline` / `market_daily_basic` / `market_adj_factor` |
+| incremental（日线/估值/复权） | 工作日 15:10 / 16:40 / 22:10（进程内写死，默认会注册） | `core_trade_calendar`（兜底 `tushare_trade_cal`）、`core_instruments` | 只写 `market_daily_kline` / `market_daily_basic` / `market_adj_factor`，不写 `mirror_*` |
 | 任务状态 | 同上 | — | `ops_jobs` / `ops_job_steps` / `ops_job_logs` |
-| `data_mirror_daily_refresh` | 进程内 21:00 | Tushare 上游 | 老表 10 张 `mirror_*`（并行管线，**不是** dual_write） |
+| `data_mirror_daily_refresh` | 进程内周一至周五 21:00；`FIN_DATA_MIRROR_CRON_ENABLED` 默认 1 | Tushare 上游 | 默认 5 个 source：`mirror_a_daily`、`mirror_a_daily_basic`、`mirror_adj_factor`、`mirror_hk_daily`、`mirror_sw_sector_daily`。镜像提交前，同一事务用 canonical sink 再写 `market_*`（失败只回滚 sink）。不是 `core.dual_write`。按工作日回溯，不按交易日历。 |
 
 `mirror_*` 与 `market_*` 并行：Tushare quote API 仍走镜像读穿，见 retire plan §3.10–3.13。
 

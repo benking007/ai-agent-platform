@@ -79,25 +79,25 @@
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 复权因子 |
-| 来源 / 频率 | Phase1 自 `mirror_adj_factor`；`jobs.handlers` incremental（15:10/16:40/22:10）upsert。迁入时 321340 行 |
-| 关键字段 | `id`；`instrument_id`；`trade_date`；`adj_factor` |
+| 用途 | 复权因子（与未复权 OHLC 分表；键 `instrument_id+trade_date`）。A/港/美可共用，不是 A 股日线表上的一列。 |
+| 来源 / 频率 | Phase1 自 `mirror_adj_factor`。现行：15:10/16:40/22:10 incremental 只写本表；21:00 先写 `mirror_adj_factor` 再 sink。迁入时 321340 行 |
+| 关键字段 | 仓库 DDL：`id`；`instrument_id`；`trade_date`；`adj_factor`。UNIQUE `(instrument_id, trade_date)`。canonical sink 还写 lineage 五列；仓库无 ALTER。**生产是否已加列：未知**。 |
 
 ### `market_daily_basic`
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 每日估值/换手/市值 |
-| 来源 / 频率 | Phase1 自 `mirror_a_daily_basic`；incremental upsert。迁入时 363553 行 |
-| 关键字段 | `id`；`instrument_id`；`trade_date`；`pe`；`pe_ttm`；`pb`；`ps`；`dv_ratio`；`total_mv`；`circ_mv`；`turnover_rate`；`volume_ratio` |
+| 用途 | 多资产每日估值/换手/市值汇入表（键 `instrument_id+trade_date`）。A 股个股是其中一类，不是唯一写入方。 |
+| 来源 / 频率 | Phase1 自 `mirror_a_daily_basic`。现行：工作日 15:10/16:40/22:10 incremental **只写本表窄列**（不写 `mirror_a_daily_basic`）；21:00 mirror cron 先写镜像，再经 canonical sink 尝试写入。迁入时 363553 行 |
+| 关键字段 | 仓库 `phase1_schema.sql`：`id`；`instrument_id`；`trade_date`；`pe`；`pe_ttm`；`pb`；`ps`；`dv_ratio`；`total_mv`；`circ_mv`；`turnover_rate`；`volume_ratio`。canonical sink 还写 `close`/`ps_ttm`/`dv_ttm`/`total_share`/`float_share`/`free_share`/`turnover_rate_f` 和 lineage（`source`/`fetched_at`/`ingest_run_id`/`raw_hash`/`quality_status`）。仓库没有对应 ALTER。**生产是否已加这些列：未知**（2026-09-03 只读核验时主表没有逐行 `source`） |
 
 ### `market_daily_kline`
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 日线 OHLC（A/港/美合并模型）；API/题材/红K/quality 优先读 |
-| 来源 / 频率 | Phase1 自 `market.daily_kline`（含部分 mirror）；incremental upsert。迁入时 446050 行。与老表 `daily_kline` 并存 |
-| 关键字段 | `id`；`instrument_id`；`trade_date`；`open`；`high`；`low`；`close`；`pre_close`；`change`；`pct_chg`；`vol`；`amount`；`vwap`；`cached_at` |
+| 用途 | 多资产**未复权**日线汇入表（A 股个股、沪深京 ETF/LOF/REIT、港股、美股、申万共用；键 `instrument_id+trade_date`）。不是 A 股独占库存，也不是红 K 结果表（红 K 在 `market_kline_stats`）。题材、选股、宽度、quality、`kline-local`、`db.py` 读它。Tushare `/quote/daily` 默认 `FIN_DATA_READ_SOURCE=shadow`，返回的仍是 `mirror_a_daily`。复权因子不在本表。 |
+| 来源 / 频率 | Phase1 自旧 `market.daily_kline`。现行两条日常写入：工作日 15:10/16:40/22:10 ops incremental **只写本表**（窄列，不写 mirror）；工作日 21:00 `data_mirror` 先写 `mirror_a_daily`，同一事务里 canonical sink 再尝试写入（含 lineage；失败只回滚 sink，mirror 仍提交）。ETF 工作日 16:35 从 `etf_daily` 再 sink 进来。迁入时 446050 行。老表 `daily_kline` 无日常增量。 |
+| 关键字段 | 仓库 DDL：`id`；`instrument_id`；`trade_date`；`open`；`high`；`low`；`close`；`pre_close`；`change`；`pct_chg`；`vol`；`amount`；`vwap`；`cached_at`。UNIQUE `(instrument_id, trade_date)`。价格是 Tushare `daily` 未复权口径。canonical sink 还写 lineage 五列；仓库 migrations 无 ALTER。**生产是否已加列：未知**。 |
 
 ### `market_hk_kline_stats`
 
@@ -112,7 +112,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | A 股红 K / 涨跌幅统计（kline API、dashboard、redk） |
-| 来源 / 频率 | `crawl_kline_stats.py` 双写（id=9 / crontab 22:30）。迁入时 176971 行 |
+| 来源 / 频率 | `crawl_kline_stats.py` 双写。内置 `cron_tasks.kline_stats` 为工作日 15:30（`30 15 * * 0-4`，`enabled=1`）。系统 crontab 是否仍有 22:30：**未知**（以生产 `crontab -l` 为准）。迁入时 176971 行 |
 | 关键字段 | `id`；`instrument_id`；`trade_date`；`latest_close`；`latest_pct_chg`；`consecutive_red_days`；`red_days_in_period`；`period_days`；`period_change_pct`；`volume`；`volume_ma5`；`volume_ratio`；`natural_red_days`；`limit_up_days`；`pseudo_red_days`；`weighted_red_score`；`created_at` |
 
 ### `market_minute_kline`
@@ -504,7 +504,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 老 A 股红 K 表；API/health 优先 `market_kline_stats` |
-| 来源 / 频率 | `crawl_kline_stats.py`（legacy 开关）+ crontab 22:30 |
+| 来源 / 频率 | `crawl_kline_stats.py`（legacy 开关）。内置调度是工作日 15:30；系统 crontab 22:30 是否仍在：**未知** |
 | 关键字段 | `id`；`date`；`ts_code`；`code`；`name`；`latest_close`；`latest_pct_chg`；`consecutive_red_days`；`red_days_in_period`；`period_days`；`period_change_pct`；`volume`；`volume_ma5`；`volume_ratio`；`natural_red_days`；`limit_up_days`；`pseudo_red_days`；`weighted_red_score`；`created_at`。UNIQUE `(date, ts_code)`。注意新表日期列名为 `trade_date` |
 
 ### `hk_kline_stats`
@@ -525,8 +525,8 @@
 
 | 项 | 内容 |
 |---|---|
-| 用途 | A 股日线镜像（不复权）；红 K 计算源之一 |
-| 来源 / 频率 | Tushare `daily`；data_mirror 日更 + 读穿 |
+| 用途 | A 股个股日线镜像（不复权，键 `ts_code+trade_date`）。默认读路径下，Tushare `/quote/daily` 返回本表；红 K 计算在 `market_daily_kline` 稀疏时用它补洞。不是 canonical 汇入表。 |
+| 来源 / 频率 | Tushare `daily`。工作日 21:00 `data_mirror`（默认开，回溯最近 2 个**工作日**不是交易日）先写本表再 sink；单标的读穿也会补写。ops incremental **不写**本表。 |
 | 关键字段 | `ts_code`；`trade_date`；`open`；`high`；`low`；`close`；`pre_close`；`change`；`pct_chg`；`vol`；`amount`；`cached_at` |
 
 ### `mirror_a_daily_basic`
