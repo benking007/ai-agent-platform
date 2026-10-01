@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""港股基础信息本地化采集。
+"""港股基础信息本地化采集，并按计划回写 core_instruments。
 
-表结构由 ``migrations/`` 中的 SQL 管理；本脚本不会自动执行 DDL。
+表结构由 ``migrations/`` 中的 SQL 管理；本脚本不会自动执行 DDL，也不删除主数据。
+
+Tushare ``hk_basic`` 省略 ``list_status`` 时默认只返回上市（L）。
+``--backfill`` 会分别请求 L、D、P。增量只请求 L。
 
 用法（在 ``services/fin_data`` 下）：
 
-    python3 crawl/crawl_hk_basic.py --backfill  # 一次全量
-    python3 crawl/crawl_hk_basic.py             # 每日增量刷新上市股票
+    python3 crawl/crawl_hk_basic.py --apply-only          # 用本地镜像对账一次
+    python3 crawl/crawl_hk_basic.py --backfill            # L+D+P，上市行数够才降级 core-only
+    python3 crawl/crawl_hk_basic.py                        # 每日增量：上市清单 + 回写名称/状态
+    python3 crawl/crawl_hk_basic.py --no-apply-master      # 只写 hk_basic
+
+既有每日 16:20 任务不带参数，因此会做上市范围的回写（插入、改名、改状态），
+不会因为缺行就降级。不新增调度。
 """
 
 from __future__ import annotations
@@ -15,7 +23,8 @@ import argparse
 import json
 import logging
 import math
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -31,6 +40,9 @@ from routes.tushare.routes_util import df_to_records as _df_to_records
 LOGGER = logging.getLogger("crawl_hk_basic")
 BEIJING_TZ = timezone(timedelta(hours=8))
 UPSERT_BATCH_SIZE = 500
+# hk_basic 可能 1 次/分钟。回填 L/D/P 时在相邻请求之间等待。
+STATUS_FETCH_SLEEP_S = 61
+StatusFetcher = Callable[[str], list[dict[str, Any]]]
 
 HK_BASIC_COLUMNS = (
     "ts_code",
@@ -164,56 +176,332 @@ def persist_hk_basic(items: Any, db_path: str | None = None) -> int:
     return _upsert(rows, db_path)
 
 
+def fetch_hk_basic_status(list_status: str) -> list[dict[str, Any]]:
+    """按上市状态拉一页。不省略 list_status，避免 Tushare 默认只给 L。"""
+    status = (list_status or "L").strip().upper()
+    return _records(_tushare_call("hk_basic", list_status=status))
+
+
 def fetch_hk_basic(full: bool = False) -> list[dict[str, Any]]:
-    """全量不传 list_status；增量请求当前上市股票以发现新上市标的。"""
-    kwargs = {} if full else {"list_status": "L"}
-    return _records(_tushare_call("hk_basic", **kwargs))
+    """增量只要上市股票。全量显式拉 L、D、P，不用「省略参数」冒充全量。"""
+    if not full:
+        return fetch_hk_basic_status("L")
+    rows, _covered = collect_hk_basic(
+        ("L", "D", "P"),
+        fetcher=fetch_hk_basic_status,
+        status_sleep_s=STATUS_FETCH_SLEEP_S,
+    )
+    return rows
 
 
-def run_full(db_path: str | None = None) -> dict[str, Any]:
-    rows = fetch_hk_basic(full=True)
+def _stamp_status(row: dict[str, Any], list_status: str) -> dict[str, Any]:
+    if _text(row.get("list_status")):
+        return row
+    stamped = dict(row)
+    stamped["list_status"] = list_status
+    return stamped
+
+
+def collect_hk_basic(
+    statuses: Iterable[str],
+    *,
+    fetcher: StatusFetcher,
+    status_sleep_s: float = 0,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """按状态顺序拉取并去重。先出现的状态保留，避免 D 覆盖同一代码的 L。"""
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    covered: list[str] = []
+    for index, status in enumerate(statuses):
+        token = status.strip().upper()
+        if index and status_sleep_s > 0:
+            LOGGER.info("hk_basic sleep %.0fs before list_status=%s", status_sleep_s, token)
+            time.sleep(status_sleep_s)
+        chunk = list(fetcher(token) or [])
+        covered.append(token)
+        for item in chunk:
+            if not isinstance(item, dict):
+                continue
+            stamped = _stamp_status(item, token)
+            key = _text(stamped.get("ts_code")) or _text(stamped.get("symbol")) or ""
+            key = key.upper()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            merged.append(stamped)
+    return merged, covered
+
+
+def _apply_master(
+    db_path: str | None,
+    basic_rows: list[dict[str, Any]],
+    *,
+    statuses_covered: list[str],
+    min_listed_rows: int,
+) -> dict[str, Any]:
+    from core.hk_product_master import (
+        apply_hk_equity_master_plan,
+        load_core_hk_equity_rows,
+        plan_hk_equity_master,
+    )
+
+    conn = get_connection(db_path)
+    try:
+        cur = conn.cursor()
+        core_rows = load_core_hk_equity_rows(cur)
+        plan = plan_hk_equity_master(
+            basic_rows,
+            core_rows,
+            statuses_covered=statuses_covered,
+            min_listed_rows=min_listed_rows,
+        )
+        if not basic_rows:
+            stats = dict(plan["stats"])
+            stats["deleted"] = 0
+            plan = {
+                **plan,
+                "reconcile_applied": False,
+                "reconcile_blocked": "empty_upstream",
+                "stats": {**stats, "reconcile_applied": False, "reconcile_blocked": "empty_upstream"},
+            }
+            return plan
+        stats = apply_hk_equity_master_plan(cur, conn, plan)
+    finally:
+        conn.close()
+    return {**plan, "stats": stats}
+
+
+def _summary_from_plan(
+    *,
+    mode: str,
+    fetched: int,
+    written: int,
+    statuses: list[str],
+    plan: dict[str, Any] | None,
+) -> dict[str, Any]:
+    stats = dict((plan or {}).get("stats") or {})
+    stats.setdefault("deleted", 0)
+    blocked = None if plan is None else plan.get("reconcile_blocked")
+    applied = bool(plan and plan.get("reconcile_applied"))
+    ok = fetched > 0
     return {
-        "mode": "backfill",
-        "fetched": len(rows),
-        "written": persist_hk_basic(rows, db_path),
+        "ok": ok,
+        "mode": mode,
+        "fetched": fetched,
+        "written": written,
+        "statuses_covered": statuses,
+        "reconcile_applied": applied,
+        "reconcile_blocked": blocked,
+        "master": stats,
+        "deleted": 0,
     }
 
 
-def run_incremental(db_path: str | None = None) -> dict[str, Any]:
-    rows = fetch_hk_basic(full=False)
-    return {
-        "mode": "incremental",
-        "fetched": len(rows),
-        "written": persist_hk_basic(rows, db_path),
-    }
+def run_apply_only(
+    db_path: str | None = None,
+    *,
+    min_listed_rows: int = 2000,
+) -> dict[str, Any]:
+    """不访问 Tushare。用当前 hk_basic 做上市范围对账，不降级 core-only。
+
+    镜像里已经有的 D/P 仍会更新匹配行的 list_status。缺席行是否过期，
+    只能由同一次 ``--backfill``（L+D+P 都返回）判断，不能从「表里没有 D」推断。
+    """
+    from core.hk_product_master import (
+        DEFAULT_MIN_LISTED_ROWS,
+        apply_hk_equity_master_plan,
+        load_core_hk_equity_rows,
+        load_hk_basic_mirror,
+        plan_hk_equity_master,
+    )
+
+    floor = DEFAULT_MIN_LISTED_ROWS if min_listed_rows is None else min_listed_rows
+    conn = get_connection(db_path)
+    try:
+        cur = conn.cursor()
+        mirror = load_hk_basic_mirror(cur)
+        core_rows = load_core_hk_equity_rows(cur)
+        # apply-only 永远按未完成快照处理：不因为镜像里碰巧有 D/P 就降级缺席行。
+        plan = plan_hk_equity_master(
+            mirror,
+            core_rows,
+            statuses_covered=("L",),
+            min_listed_rows=floor,
+        )
+        stats = apply_hk_equity_master_plan(cur, conn, plan) if mirror else dict(plan["stats"])
+        if not mirror:
+            conn.rollback()
+    finally:
+        conn.close()
+    plan = {**plan, "stats": stats}
+    return _summary_from_plan(
+        mode="apply-only",
+        fetched=len(mirror),
+        written=0,
+        statuses=["L"],
+        plan=plan,
+    )
 
 
-def run_hk_basic(full: bool = False, db_path: str | None = None) -> dict[str, Any]:
-    return run_full(db_path) if full else run_incremental(db_path)
+def run_full(
+    db_path: str | None = None,
+    *,
+    apply_master: bool = True,
+    fetcher: StatusFetcher | None = None,
+    status_sleep_s: float | None = None,
+    min_listed_rows: int = 2000,
+) -> dict[str, Any]:
+    from core.hk_product_master import DEFAULT_MIN_LISTED_ROWS
+
+    sleep_s = STATUS_FETCH_SLEEP_S if status_sleep_s is None else status_sleep_s
+    fetch = fetcher or fetch_hk_basic_status
+    rows, covered = collect_hk_basic(
+        ("L", "D", "P"),
+        fetcher=fetch,
+        status_sleep_s=0 if fetcher is not None and status_sleep_s is None else sleep_s,
+    )
+    written = persist_hk_basic(rows, db_path) if rows else 0
+    plan = None
+    if apply_master and rows:
+        plan = _apply_master(
+            db_path,
+            rows,
+            statuses_covered=covered,
+            min_listed_rows=min_listed_rows or DEFAULT_MIN_LISTED_ROWS,
+        )
+    elif apply_master:
+        plan = {
+            "reconcile_applied": False,
+            "reconcile_blocked": "empty_upstream",
+            "stats": {"deleted": 0, "reconcile_applied": False, "reconcile_blocked": "empty_upstream"},
+        }
+    return _summary_from_plan(
+        mode="backfill",
+        fetched=len(rows),
+        written=written,
+        statuses=covered,
+        plan=plan,
+    )
+
+
+def run_incremental(
+    db_path: str | None = None,
+    *,
+    apply_master: bool = True,
+    fetcher: StatusFetcher | None = None,
+    min_listed_rows: int = 2000,
+) -> dict[str, Any]:
+    fetch = fetcher or fetch_hk_basic_status
+    rows, covered = collect_hk_basic(("L",), fetcher=fetch, status_sleep_s=0)
+    written = persist_hk_basic(rows, db_path) if rows else 0
+    plan = None
+    if apply_master and rows:
+        plan = _apply_master(
+            db_path,
+            rows,
+            statuses_covered=covered,
+            min_listed_rows=min_listed_rows,
+        )
+    elif apply_master:
+        plan = {
+            "reconcile_applied": False,
+            "reconcile_blocked": "empty_upstream",
+            "stats": {"deleted": 0, "reconcile_applied": False, "reconcile_blocked": "empty_upstream"},
+        }
+    return _summary_from_plan(
+        mode="incremental",
+        fetched=len(rows),
+        written=written,
+        statuses=covered,
+        plan=plan,
+    )
+
+
+def run_hk_basic(
+    full: bool = False,
+    db_path: str | None = None,
+    *,
+    apply_master: bool = True,
+    apply_only: bool = False,
+    fetcher: StatusFetcher | None = None,
+    status_sleep_s: float | None = None,
+    min_listed_rows: int = 2000,
+) -> dict[str, Any]:
+    if apply_only:
+        return run_apply_only(db_path, min_listed_rows=min_listed_rows)
+    if full:
+        return run_full(
+            db_path,
+            apply_master=apply_master,
+            fetcher=fetcher,
+            status_sleep_s=status_sleep_s,
+            min_listed_rows=min_listed_rows,
+        )
+    return run_incremental(
+        db_path,
+        apply_master=apply_master,
+        fetcher=fetcher,
+        min_listed_rows=min_listed_rows,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="港股 basic 本地化采集")
+    from core.hk_product_master import DEFAULT_MIN_LISTED_ROWS
+
+    parser = argparse.ArgumentParser(description="港股 basic 本地化采集并回写产品档案")
     parser.add_argument(
         "--backfill",
         "--full",
         dest="full",
         action="store_true",
-        help="拉取全部港股 basic（一次性回刷）",
+        help="分别拉取 L/D/P。上市行数达到门槛时才把快照里没有的股票降为 unclassified",
+    )
+    parser.add_argument(
+        "--apply-only",
+        action="store_true",
+        help="不访问 Tushare，用本地 hk_basic 对账。不降级 core-only",
+    )
+    parser.add_argument(
+        "--no-apply-master",
+        dest="apply_master",
+        action="store_false",
+        help="只写 hk_basic，不改 core_instruments",
     )
     parser.add_argument(
         "--db-path",
         default=None,
         help="可选数据库路径（测试/本地 SQLite；生产默认按 DB_TYPE 连接）",
     )
+    parser.add_argument(
+        "--min-listed",
+        type=int,
+        default=DEFAULT_MIN_LISTED_ROWS,
+        help="L 行数低于此值时，--backfill 不降级 core-only",
+    )
+    parser.add_argument(
+        "--status-sleep",
+        type=float,
+        default=None,
+        help=f"--backfill 相邻状态请求的间隔秒数，默认 {STATUS_FETCH_SLEEP_S}",
+    )
+    parser.set_defaults(apply_master=True)
     args = parser.parse_args(argv)
     try:
-        summary = run_hk_basic(full=args.full, db_path=args.db_path)
+        summary = run_hk_basic(
+            full=args.full,
+            db_path=args.db_path,
+            apply_master=args.apply_master,
+            apply_only=args.apply_only,
+            status_sleep_s=args.status_sleep,
+            min_listed_rows=args.min_listed,
+        )
     except Exception as exc:
         LOGGER.exception("HK basic crawl failed")
-        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "fetched": 0, "deleted": 0, "error": str(exc)}, ensure_ascii=False))
         return 1
-    print(json.dumps({"ok": True, **summary}, ensure_ascii=False, default=str))
+    print(json.dumps(summary, ensure_ascii=False, default=str))
+    if args.apply_only and not summary.get("ok"):
+        return 1
     return 0
 
 
