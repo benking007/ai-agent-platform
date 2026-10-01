@@ -335,8 +335,9 @@ def classify_instrument(
 
     优先级：申万/指数位 > ETF（etf_basic 或细类 ETF/LOF）> REIT=other >
     沪深京港股票 > 美股（other + unclassified）> 其余 other。
-    结构损坏标 quarantine。美股即便能看出 ETF/指数，治理标记仍是
-    unclassified，等后续重建，不在本函数里当成干净主数据。
+    结构损坏标 quarantine。美股在本函数里保持 other + unclassified。
+    验收后的 equity/etf/index 由 ``core.us_product_master`` 写入；
+    已写好的粗类不会被本函数覆盖。
     ``asset_type`` 只在调用方原值为空时建议填充，已有细类不覆盖。
     """
     market_code = (market or "").strip().upper()

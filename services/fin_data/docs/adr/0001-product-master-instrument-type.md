@@ -40,7 +40,7 @@
 
 ## 下一步（本 ADR 不做）
 
-1. **美股重建**。用批准的 `us_basic`（或替代源）重拉股票、ETF、指数，按真实交易所写入 NYSE/NASDAQ/AMEX/NYSEARCA，再把验收过的行改成 `instrument_type=equity|etf|index` 且 `governance_flag=active`。未验收行保持 `unclassified` 或 `quarantine`。不删除，先对账再决定归档。
+1. **美股重建**。决策见 [`0002-us-product-master.md`](./0002-us-product-master.md)。用 Tushare `us_basic` 分页落入 `us_basic`，再回写 `core_instruments`。上游给出真实 venue 且类型可识别的行写成 `equity|etf|index` + `active`。缺 venue 或类型不明的保持 `unclassified`。数字代码和结构损坏标 `quarantine`。不删除。本 ADR 的通用分类器仍然不覆盖已经写好的粗类。
 2. **港股 ETF 与指数入库**。源未定（Tushare `hk_basic` 不含 ETF；指数可能来自 `index_basic` / 恒生）。入库时：主表新增行，`instrument_type` 与 `is_index` 一起写，ETF 属性仍进卫星表（可扩展 `etf_basic` 或另建 `index_profile`）。不要把卫星列折进 `core_instruments`。
 3. 上述两步都要单独迁移和验收，不能靠本文件的 best-effort UPDATE 完成。
 
