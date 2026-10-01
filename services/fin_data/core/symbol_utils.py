@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
-"""统一标的代码归一：<code>.<SUFFIX>，SUFFIX ∈ {SH, SZ, BJ, HK, US}。
+"""统一标的代码归一，以及产品档案粗类型 / 交易所别名。
+
+代码形态：<code>.<SUFFIX>，SUFFIX ∈ {SH, SZ, BJ, HK, US}。
 
 支持输入：
 - (code, market) 二元组，如 ("600000", "SH") / ("700", "HK") / ("AAPL", "US")
@@ -9,7 +11,8 @@
 
 from __future__ import annotations
 
-from typing import Optional
+import re
+from typing import Any, Mapping, Optional, Sequence
 
 VALID_SUFFIXES = ("SH", "SZ", "BJ", "HK", "US")
 
@@ -168,7 +171,264 @@ def currency_for_market(market: str) -> str:
 
 
 def exchange_for_market(market: str) -> str:
+    """旧写入默认值。美股固定 NASDAQ，不是交易所权威值。
+
+    新代码要先走 ``normalize_exchange``。只有上游没给 venue 时才回退到这里，
+    避免本轮把存量美股交易所改写掉。
+    """
     return MARKET_EXCHANGE.get((market or "").upper(), (market or "").upper())
+
+
+# 产品档案粗类型。NULL 表示尚未分类，不能用 'other' 当列默认值：
+# 读路径是 COALESCE(instrument_type, asset_type)，非空 'other' 会盖住已有细类。
+INSTRUMENT_TYPES = ("equity", "etf", "index", "other")
+GOVERNANCE_FLAGS = ("active", "unclassified", "quarantine")
+KNOWN_MARKETS = ("SH", "SZ", "BJ", "HK", "US", "SI")
+
+# 细类 asset_type（存量写法）→ 粗类型。REIT 不是 ETF，留在 other，细类仍放 asset_type。
+FINE_TO_COARSE = {
+    "EQUITY": "equity",
+    "STOCK": "equity",
+    "A_STOCK": "equity",
+    "ASHARE": "equity",
+    "ETF": "etf",
+    "LOF": "etf",
+    "REIT": "other",
+    "SW_INDEX": "index",
+    "INDEX": "index",
+}
+
+_EXCHANGE_ALIASES = {
+    "SSE": "SSE",
+    "SH": "SSE",
+    "SHSE": "SSE",
+    "XSHG": "SSE",
+    "SZSE": "SZSE",
+    "SZ": "SZSE",
+    "XSHE": "SZSE",
+    "BSE": "BSE",
+    "BJ": "BSE",
+    "BJSE": "BSE",
+    "HKEX": "HKEX",
+    "HK": "HKEX",
+    "SEHK": "HKEX",
+    "NYSE": "NYSE",
+    "NASDAQ": "NASDAQ",
+    "AMEX": "AMEX",
+    "NYSEARCA": "NYSEARCA",
+    "ARCA": "NYSEARCA",
+    "BATS": "BATS",
+    "IEX": "IEX",
+}
+
+# 市场唯一主交易所。美股不在表内：没有上游 venue 时返回 None，不猜 NASDAQ。
+_MARKET_PRIMARY_EXCHANGE = {
+    "SH": "SSE",
+    "SZ": "SZSE",
+    "BJ": "BSE",
+    "HK": "HKEX",
+}
+
+_US_CODE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,12}$")
+_LEGACY_TYPE_SENTINELS = frozenset({"QUARANTINE"})
+
+
+def normalize_exchange(
+    exchange: Optional[str], market: Optional[str] = None
+) -> Optional[str]:
+    """把交易所别名收成规范码。未知的显式值原样大写保留。
+
+    美股缺 venue 时返回 None。``exchange_for_market('US')`` 的 NASDAQ
+    只作为旧写入兜底，不从本函数冒出来。
+    """
+    raw = (exchange or "").strip().upper()
+    if raw in _EXCHANGE_ALIASES:
+        return _EXCHANGE_ALIASES[raw]
+    if raw:
+        return raw
+    market_code = (market or "").strip().upper()
+    market_code = EXCHANGE_TO_MARKET.get(market_code, market_code)
+    return _MARKET_PRIMARY_EXCHANGE.get(market_code)
+
+
+def canonical_instrument_type(value: Optional[str]) -> Optional[str]:
+    """把粗类型或存量细类收成 equity/etf/index/other。无法识别则 None。"""
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    upper = raw.upper()
+    if upper in _LEGACY_TYPE_SENTINELS:
+        return None
+    if upper in FINE_TO_COARSE:
+        return FINE_TO_COARSE[upper]
+    lower = raw.lower()
+    if lower in INSTRUMENT_TYPES:
+        return lower
+    return None
+
+
+def instrument_in_expected_types(
+    instrument_type: Optional[str],
+    asset_type: Optional[str],
+    expected: Optional[Sequence[str]],
+) -> bool:
+    """细类命中优先；粗类型按家族匹配。两边都空时不拒绝（旧行）。
+
+    粗类型 ``index`` 能通过 ``SW_INDEX`` 范围，避免分类把 instrument_type
+    写成 index 之后把申万写入挡掉。细类若指向另一家族则拒绝。
+    """
+    if not expected:
+        return True
+    expected_upper = {str(item).strip().upper() for item in expected if str(item).strip()}
+    fine = (asset_type or "").strip().upper() or None
+    coarse = canonical_instrument_type(instrument_type)
+    fine_coarse = FINE_TO_COARSE.get(fine) if fine else None
+    if fine and fine in expected_upper:
+        return True
+    if coarse is None and fine is None:
+        return True
+    if coarse is None:
+        return False
+    allowed_coarse: set[str] = set()
+    for item in expected_upper:
+        mapped = FINE_TO_COARSE.get(item) or canonical_instrument_type(item)
+        if mapped:
+            allowed_coarse.add(mapped)
+    if coarse not in allowed_coarse:
+        return False
+    if fine_coarse and fine_coarse != coarse:
+        return False
+    return True
+
+
+def _structural_junk(market: str, symbol: str, code: str) -> bool:
+    """只标结构损坏。港股未补零不算垃圾，美股重建前不在这里删。"""
+    if market not in KNOWN_MARKETS:
+        return True
+    if not symbol or not code:
+        return True
+    if any(ch.isspace() for ch in symbol) or any(ch.isspace() for ch in code):
+        return True
+    if market == "US":
+        if not symbol.endswith(".US"):
+            return True
+        if symbol != f"{code}.US":
+            return True
+        if not _US_CODE.match(code):
+            return True
+    return False
+
+
+def classify_instrument(
+    *,
+    market: Optional[str],
+    symbol: Optional[str] = None,
+    code: Optional[str] = None,
+    is_index: Any = None,
+    asset_type: Optional[str] = None,
+    instrument_type: Optional[str] = None,
+    in_etf_basic: bool = False,
+) -> dict[str, Optional[str]]:
+    """给一行产品档案打粗类型和治理标记。不删除。
+
+    优先级：申万/指数位 > ETF（etf_basic 或细类 ETF/LOF）> REIT=other >
+    沪深京港股票 > 美股（other + unclassified）> 其余 other。
+    结构损坏标 quarantine。美股在本函数里保持 other + unclassified。
+    验收后的 equity/etf/index 由 ``core.us_product_master`` 写入；
+    已写好的粗类不会被本函数覆盖。
+    ``asset_type`` 只在调用方原值为空时建议填充，已有细类不覆盖。
+    """
+    market_code = (market or "").strip().upper()
+    symbol_code = (symbol or "").strip().upper()
+    raw_code = (code or "").strip().upper()
+    fine = (asset_type or "").strip().upper()
+    etf = bool(in_etf_basic) or fine in {"ETF", "LOF"}
+    # is_index=1 优先于 etf_basic。今天这个位只出现在 SI，和 SQL 分类同一顺序。
+    indexish = (
+        market_code == "SI"
+        or fine in {"SW_INDEX", "INDEX"}
+        or bool(is_index)
+    )
+    suggested: Optional[str] = None
+    if indexish:
+        instrument = "index"
+        if market_code == "SI" and not fine:
+            suggested = "SW_INDEX"
+        flag = "active"
+    elif etf:
+        instrument = "etf"
+        if not fine:
+            suggested = "ETF"
+        flag = "unclassified" if market_code == "US" else "active"
+    elif fine == "REIT":
+        instrument = "other"
+        flag = "unclassified" if market_code == "US" else "active"
+    elif market_code in {"SH", "SZ", "BJ", "HK"}:
+        instrument = "equity"
+        if not fine:
+            suggested = "EQUITY"
+        flag = "active"
+    elif market_code == "US":
+        instrument = "other"
+        flag = "unclassified"
+    else:
+        instrument = "other"
+        flag = "unclassified"
+
+    if _structural_junk(market_code, symbol_code, raw_code):
+        flag = "quarantine"
+        if market_code == "US" or market_code not in KNOWN_MARKETS:
+            instrument = "other"
+            suggested = None
+    if (instrument_type or "").strip().upper() == "QUARANTINE":
+        flag = "quarantine"
+    return {
+        "instrument_type": instrument,
+        "governance_flag": flag,
+        "asset_type": suggested,
+    }
+
+
+def needs_instrument_classification(instrument_type: Optional[str]) -> bool:
+    """只重写空值和历史哨兵 QUARANTINE。已落地的粗类型保持不动。"""
+    raw = (instrument_type or "").strip()
+    if not raw:
+        return True
+    return raw.upper() in _LEGACY_TYPE_SENTINELS
+
+
+def plan_instrument_updates(
+    rows: Sequence[Mapping[str, Any]],
+    etf_symbols: Optional[set[str]] = None,
+) -> list[dict[str, Any]]:
+    """纯函数：对未分类行给出 UPDATE 计划。不删行，不改交易所。"""
+    symbols = {str(item).strip().upper() for item in (etf_symbols or set()) if str(item).strip()}
+    updates: list[dict[str, Any]] = []
+    for row in rows:
+        changed: dict[str, Any] = {"id": row.get("id")}
+        symbol = str(row.get("symbol") or "")
+        if needs_instrument_classification(row.get("instrument_type")):
+            classified = classify_instrument(
+                market=row.get("market"),
+                symbol=symbol,
+                code=row.get("code"),
+                is_index=row.get("is_index"),
+                asset_type=row.get("asset_type"),
+                instrument_type=row.get("instrument_type"),
+                in_etf_basic=symbol.strip().upper() in symbols,
+            )
+            changed["instrument_type"] = classified["instrument_type"]
+            changed["governance_flag"] = classified["governance_flag"]
+            if not str(row.get("asset_type") or "").strip() and classified.get("asset_type"):
+                changed["asset_type"] = classified["asset_type"]
+        hint = str(row.get("list_board_hint") or "").strip()
+        if hint and not str(row.get("list_board") or "").strip():
+            changed["list_board"] = hint
+        if len(changed) > 1:
+            updates.append(changed)
+    return updates
 
 
 if __name__ == "__main__":

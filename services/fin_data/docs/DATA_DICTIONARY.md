@@ -57,9 +57,11 @@
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 标的主数据（A/港/美等） |
-| 来源 / 频率 | Phase1 自 `tushare_a_stock_basic` 等迁入；`fill_hk_us_basic.py`；dual_write / jobs / quality / crawl 只读。迁入时 35407 行 |
-| 关键字段 | `id`；`symbol` UNI（归一码 600000.SH / 00700.HK / AAPL.US）；`code`；`market`（SH/SZ/BJ/HK/US）；`exchange`；`name`；`name_en`；`industry_l1/l2/l3`；`list_status`（L/D/P）；`list_date`；`delist_date`；`currency`；`is_index`；`source_priority`；`updated_at` |
+| 用途 | 产品档案（标的主数据）。权威范围是 A/HK/US 的股票、ETF、指数。唯一键 `symbol`、`(code, market)` |
+| 来源 / 频率 | Phase1 自 `tushare_a_stock_basic` 等迁入；`fill_hk_us_basic.py`；美股全量 `crawl/crawl_us_basic.py`（镜像 `us_basic`）；港股 `crawl/crawl_hk_basic.py` 从 `hk_basic` 回写 `market=HK`（不删行）。dual_write / jobs / quality / crawl 只读主表。迁入时 35407 行。2026-10-01 起粗类型见 `instrument_type`（`migrations/20261001_instrument_type_governance.sql`） |
+| 关键字段 | `id`；`symbol` UNI（归一码 600000.SH / 00700.HK / AAPL.US）；`code`；`market`（SH/SZ/BJ/HK/US，申万指数为 SI）；`exchange`；`name`；`name_en`；`industry_l1/l2/l3`；`list_status`（L/D/P）；`list_date`；`delist_date`；`currency`；`is_index`；`asset_type`（细类，可空）；`instrument_type`（equity/etf/index/other，NULL=未分类）；`governance_flag`（active/unclassified/quarantine）；`list_board`（可空）；`source_priority`；`updated_at` |
+| 类型口径 | `instrument_type` 是产品粗类。`asset_type` 保留 EQUITY/ETF/LOF/REIT/SW_INDEX。`is_index=1` 今天只出现在 SI；美股指数入库时与 `instrument_type=index` 一起写成 1。`governance_flag=quarantine` 只隔离，不删除。美股在 `event_us_basic` 启用并跑完完整快照之前，存量仍是 `other` + `unclassified` |
+| 卫星表 | `etf_basic` 继续放 A 股 ETF 属性，不折进主表，也不承载美股 ETF。`index_basic` 仍是 Tushare 在线接口。`us_basic` 是美股列表镜像（见下）。`hk_basic` 是港股列表镜像；`list_board` 只在镜像有值时回填。港股 `industry_l1/l2/l3` 尚无全量来源，对账不填。见 `docs/runbooks/hk-product-master.md` |
 
 ### `core_trade_calendar`
 
@@ -885,6 +887,30 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | crawl 行为 | `crawl/crawl_aspd_consensus.py`：`table_exists(..., fundamental_consensus_estimate_history)` 为假则 **跳过快照**（`snapshot_history` 打日志后 return 0），只保证当前值写入 `fundamental_consensus_estimate` |
 | 默认决策 | **维持现状、不补建** |
 | 若要历史快照 | 须由业务方提供 DDL 后再建；禁止在无 DDL 时臆造表结构 |
+
+## E.2 产品档案 `instrument_type`（2026-10-01）
+
+| 项 | 结论 |
+|---|---|
+| 主表 | `core_instruments` 仍是唯一产品档案。范围：A/HK/US 股票 + ETF + 指数 |
+| 新增列 | `instrument_type`（equity/etf/index/other，默认 NULL）、`governance_flag`（默认 active）、`list_board`（可空）。`asset_type` 若缺列则补上，已有细类不覆盖 |
+| 不折叠 | `etf_basic` 留作 ETF 卫星。`index_basic` 不落本地表。交易所存量值本轮不改 |
+| 分类 | A 股 ETF 用 `etf_basic.ts_code=symbol`；SI / `is_index=1` → index；沪深京港其余 → equity；美股 → other + unclassified。结构损坏标 quarantine。无 DELETE |
+| 下一步 | 结构契约见 [`adr/0001-product-master-instrument-type.md`](./adr/0001-product-master-instrument-type.md)。美股重建见 §E.3 与 [`adr/0002-us-product-master.md`](./adr/0002-us-product-master.md)。港股 ETF/指数入库仍未做 |
+
+## E.3 美股产品主数据 `us_basic`（2026-10-01）
+
+| 项 | 结论 |
+|---|---|
+| 镜像表 | `us_basic`。DDL：`migrations/20261001_us_basic.sql`。只新建表，不改 `core_instruments` 列，不 DELETE |
+| 来源 | Tushare `us_basic`，`offset` 从 0 分页，页大小 5000（官方单次上限 6000）。`ttl=0` |
+| 官方列 | `ts_code,name,enname,classify,list_date,delist_date`。`classify` 文档为 ADR/GDR/EQ/PF，样例还有 EQT |
+| 缺口 | 输出没有 `exchange`，也没有 `list_status`（入参文档错拼为 `list_stauts`，任务不用它过滤）。ETF/INDEX 不在枚举里。有退市日才推导 `list_status=D`，否则推导 `L`，暂停上市 P 看不出来 |
+| 主表回写 | 归一 `symbol=<code>.US`。上游 venue 才写 `exchange`（NAS/NYS/ARCA 等收成 NASDAQ/NYSE/NYSEARCA）。没有 venue 时不填 NASDAQ；碰到旧默认 NASDAQ 则清空 |
+| active | 仅当粗类是 equity/etf/index、名称非空、`list_status` 为 L/D/P，且 venue 是 NYSE/NASDAQ/AMEX/NYSEARCA/BATS/IEX。OTC 只记录，不升 active。缺 venue 的合格股票是 equity + unclassified |
+| 对账 | 完整短页且权威行数 ≥ 1000 时，不在快照里的合格美股改为 `other` + `unclassified`。数字代码、符号对不齐且无法改成 `<code>.US` 的行标 `quarantine`。不删除。未拉全或低于门槛不对账过期行 |
+| 任务 | `event_us_basic`，`SOURCE_COMMANDS['us_basic']` → `crawl/crawl_us_basic.py --backfill`。seed 后 `registered + enabled=0`。不写入 `BUILTIN_CRON_TASKS`，避免进程启动把 enabled 覆盖掉 |
+| 生产 | 见 [`runbooks/us-product-master.md`](./runbooks/us-product-master.md)。本仓库变更不连生产库 |
 
 ---
 

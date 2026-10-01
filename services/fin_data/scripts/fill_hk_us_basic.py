@@ -5,6 +5,13 @@
 优先 clients.tushare_client_pool；失败则回退本机 fin-data HTTP
 （FIN_DATA_BASE_URL，默认 http://127.0.0.1:8000）。
 
+港股回写走 ``core.hk_product_master``。本脚本可能超时只拿到一部分，
+所以只插入/更新拉到的行，不把缺席行降为 unclassified。权威路径是
+``crawl/crawl_hk_basic.py``。
+
+美股的持久镜像和过期对账在 ``crawl/crawl_us_basic.py``。本脚本只补本轮
+拉到的美股，不把中途超时当成全量，因此不会把没拉到的标的打成过期。
+
 用法（在 services/fin_data 下）：
   python3 scripts/fill_hk_us_basic.py
   python3 scripts/fill_hk_us_basic.py --timeout 480 --dry-run
@@ -40,8 +47,10 @@ if _project_token:
 
 from core.symbol_utils import (  # noqa: E402
     SymbolError,
+    classify_instrument,
     currency_for_market,
     exchange_for_market,
+    normalize_exchange,
     normalize_symbol,
     parse_ts_code,
 )
@@ -234,11 +243,48 @@ def row_to_payload(ts_code: str, row: dict, default_market: str) -> Optional[tup
     industry = _pick(row, "industry", "industry_l1", "classify")
     list_status = _pick(row, "list_status", "liststatus")
     currency = _pick(row, "curr_type", "curr_iso", "currency") or currency_for_market(p["market"])
+    classified = classify_instrument(
+        market=p["market"],
+        symbol=symbol,
+        code=p["code"],
+        is_index=0,
+    )
+    # 美股没有上游 venue 时留空。NASDAQ 只是 exchange_for_market 的旧默认，不能再写进去。
+    if p["market"] == "US":
+        from core.us_product_master import normalize_us_basic_row
+
+        payload_row = dict(row)
+        if _pick(payload_row, "ts_code", "symbol", "code") is None:
+            payload_row["ts_code"] = ts_code
+        us_row = normalize_us_basic_row(payload_row)
+        if us_row is None or not us_row["accepted"]:
+            return None
+        exchange = us_row["exchange"]
+        return (
+            us_row["symbol"],
+            us_row["code"],
+            "US",
+            exchange,
+            us_row["name_core"],
+            us_row["enname_core"],
+            _pick(row, "industry", "industry_l1"),
+            us_row["list_status"],
+            us_row["list_date_iso"],
+            us_row["delist_date_iso"],
+            currency,
+            us_row["is_index"],
+            1,
+            us_row["instrument_type"],
+            us_row["governance_flag"],
+            us_row["asset_type"],
+            _pick(row, "list_board"),
+        )
+    exchange = normalize_exchange(_pick(row, "exchange"), p["market"]) or exchange_for_market(p["market"])
     return (
         symbol,
         p["code"],
         p["market"],
-        exchange_for_market(p["market"]),
+        exchange,
         name,
         name_en,
         industry,
@@ -248,11 +294,15 @@ def row_to_payload(ts_code: str, row: dict, default_market: str) -> Optional[tup
         currency,
         0,
         1,  # source_priority = tushare
+        classified["instrument_type"],
+        classified["governance_flag"],
+        classified["asset_type"],
+        _pick(row, "list_board"),
     )
 
 
 def upsert(cur, conn, payload: list[tuple], dry_run: bool) -> dict:
-    """幂等写入：已有则补空字段 + 降 source_priority；没有则 INSERT。"""
+    """旧的补空写入。港股和美股主数据不要走这里，已有名称不会被镜像覆盖。"""
     stats = {"seen": len(payload), "updated": 0, "inserted": 0, "skipped": 0, "error": 0}
     if dry_run or not payload:
         return stats
@@ -260,8 +310,9 @@ def upsert(cur, conn, payload: list[tuple], dry_run: bool) -> dict:
         "INSERT INTO `core_instruments` "
         "(`symbol`,`code`,`market`,`exchange`,`name`,`name_en`,"
         "`industry_l1`,`list_status`,`list_date`,`delist_date`,"
-        "`currency`,`is_index`,`source_priority`) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+        "`currency`,`is_index`,`source_priority`,"
+        "`instrument_type`,`governance_flag`,`asset_type`,`list_board`) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
         "ON DUPLICATE KEY UPDATE "
         "`name`=COALESCE(VALUES(`name`),`name`),"
         "`name_en`=COALESCE(VALUES(`name_en`),`name_en`),"
@@ -270,7 +321,12 @@ def upsert(cur, conn, payload: list[tuple], dry_run: bool) -> dict:
         "`list_date`=COALESCE(VALUES(`list_date`),`list_date`),"
         "`delist_date`=COALESCE(VALUES(`delist_date`),`delist_date`),"
         "`currency`=COALESCE(VALUES(`currency`),`currency`),"
-        "`source_priority`=LEAST(`source_priority`, VALUES(`source_priority`))"
+        "`source_priority`=LEAST(`source_priority`, VALUES(`source_priority`)),"
+        "`governance_flag`=IF(`instrument_type` IS NULL, VALUES(`governance_flag`), `governance_flag`),"
+        "`instrument_type`=COALESCE(`instrument_type`, VALUES(`instrument_type`)),"
+        "`asset_type`=COALESCE(`asset_type`, VALUES(`asset_type`)),"
+        "`list_board`=COALESCE(`list_board`, VALUES(`list_board`)),"
+        "`exchange`=COALESCE(`exchange`, VALUES(`exchange`))"
     )
     before = {}
     cur.execute("SELECT COUNT(*) c FROM `core_instruments`")
@@ -315,6 +371,46 @@ def spot(cur, symbols: list[str]) -> list[dict]:
     return list(cur.fetchall())
 
 
+def _apply_hk_master(cur, conn, rows: list[dict], dry_run: bool) -> dict:
+    """补本轮拉到的港股。缺页不是全量，所以不降级 core-only，也不写行业。"""
+    from core.hk_product_master import (
+        apply_hk_equity_master_plan,
+        load_core_hk_equity_rows,
+        plan_hk_equity_master,
+    )
+
+    if not rows:
+        return {"inserted": 0, "updated": 0, "deleted": 0, "reconcile_applied": False}
+    core_rows = load_core_hk_equity_rows(cur)
+    plan = plan_hk_equity_master(rows, core_rows, statuses_covered=frozenset({"L"}))
+    if dry_run:
+        stats = dict(plan["stats"])
+        stats["dry_run"] = True
+        return stats
+    return apply_hk_equity_master_plan(cur, conn, plan)
+
+
+def _apply_us_master(cur, conn, rows: list[dict], dry_run: bool) -> dict:
+    """补本轮拉到的美股。不把缺页当成全量，所以不对账过期标的。"""
+    from core.us_product_master import (
+        apply_us_master_plan,
+        load_core_us_rows,
+        normalize_us_basic_row,
+        plan_us_master,
+    )
+
+    normalized = []
+    for row in rows:
+        item = normalize_us_basic_row(row)
+        if item is not None:
+            normalized.append(item)
+    core_rows = load_core_us_rows(cur)
+    plan = plan_us_master(normalized, core_rows, ingest_complete=False)
+    if dry_run:
+        return plan["stats"]
+    return apply_us_master_plan(cur, conn, plan)
+
+
 def build_payload(rows: list[dict], default_market: str) -> list[tuple]:
     payload = []
     seen = set()
@@ -343,12 +439,11 @@ def main() -> int:
     log("== 探测/拉取 hk_basic ==")
     hk_src, hk_rows, hk_note = fetch_hk(deadline)
     log(f"  source={hk_src or 'NONE'} rows={len(hk_rows)} note={hk_note}")
-    hk_payload = build_payload(hk_rows, "HK")
 
     log("== 探测/拉取 us_basic ==")
     us_src, us_rows, us_note = fetch_us(deadline)
     log(f"  source={us_src or 'NONE'} rows={len(us_rows)} note={us_note}")
-    us_payload = build_payload(us_rows, "US")
+    # 持久主数据在 crawl/crawl_us_basic.py。这里只补本轮拉到的行，不对账过期标的。
 
     conn = connect()
     cur = conn.cursor()
@@ -357,11 +452,11 @@ def main() -> int:
         log(f"补全前: {before}")
         log(f"抽查前: {spot(cur, ['00700.HK', 'AAPL.US'])}")
 
-        hk_stats = upsert(cur, conn, hk_payload, args.dry_run)
-        log(f"  HK upsert {hk_stats}")
+        hk_stats = _apply_hk_master(cur, conn, hk_rows, args.dry_run)
+        log(f"  HK master {hk_stats}")
 
-        us_stats = upsert(cur, conn, us_payload, args.dry_run)
-        log(f"  US upsert {us_stats}")
+        us_stats = _apply_us_master(cur, conn, us_rows, args.dry_run)
+        log(f"  US master {us_stats}")
 
         after = named_counts(cur)
         samples = spot(cur, ["00700.HK", "AAPL.US"])

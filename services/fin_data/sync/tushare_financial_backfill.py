@@ -2619,18 +2619,42 @@ def load_instruments(
     try:
         cur = conn.cursor()
         if normalized_market == "A":
-            cur.execute(
+            equity_sql = (
+                "SELECT id,symbol,code,market,currency,list_date FROM core_instruments "
+                "WHERE market IN ('SH','SZ','BJ') AND ("
+                "UPPER(COALESCE(asset_type,'')) IN ('EQUITY','STOCK','A_STOCK','ASHARE') "
+                "OR LOWER(COALESCE(instrument_type,''))='equity') "
+                "AND COALESCE(list_status,'')<>'D' "
+                "AND UPPER(COALESCE(instrument_type,''))<>'QUARANTINE' "
+                "AND LOWER(COALESCE(governance_flag,'active'))<>'quarantine' ORDER BY id"
+            )
+            legacy_sql = (
                 "SELECT id,symbol,code,market,currency,list_date FROM core_instruments "
                 "WHERE market IN ('SH','SZ','BJ') AND asset_type='EQUITY' "
                 "AND COALESCE(list_status,'')<>'D' "
                 "AND UPPER(COALESCE(instrument_type,''))<>'QUARANTINE' ORDER BY id"
             )
+            try:
+                cur.execute(equity_sql)
+            except Exception:
+                conn.rollback()
+                cur.execute(legacy_sql)
         else:
-            cur.execute(
+            from core.us_product_master import (
+                GOVERNANCE_EXCLUSION_SQL,
+                execute_fetch,
+            )
+
+            loaded_rows = execute_fetch(
+                cur,
+                conn,
                 "SELECT id,symbol,code,market,currency,list_date FROM core_instruments "
-                "WHERE market=%s ORDER BY id",
+                "WHERE market=%s"
+                f"{GOVERNANCE_EXCLUSION_SQL} ORDER BY id",
                 (normalized_market,),
             )
+        if normalized_market == "A":
+            loaded_rows = list(cur.fetchall())
         available = [
             Instrument(
                 instrument_id=int(row["id"]),
@@ -2644,7 +2668,7 @@ def load_instruments(
                     normalize_date(row["list_date"]) if row.get("list_date") else None
                 ),
             )
-            for row in cur.fetchall()
+            for row in loaded_rows
         ]
     finally:
         conn.rollback()

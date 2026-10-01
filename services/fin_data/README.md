@@ -191,6 +191,12 @@ sudo journalctl -u fin-data -f
 - **兼容路由**：`/api/v1/xtick/kline-1m|amount|fundamental` 只读旧数据；`kline-local` 实际读取持续维护的 `market_daily_kline`。`deep|quote|minute-rt|kline-market|history|indicator` 仍可能直连第三方，但不作为内部依赖；失败快速返回结构化 503。
 - **替代/降级**：A 股、港股与 ETF 日线/52 周高低使用 `market_daily_kline`；实时价使用 `/api/v1/realtime/quotes`；分钟 K 暂无非 XTick 替代源，返回 `available=false`。
 
+### 5.1.1 产品主数据
+
+权威表是 `core_instruments`。A 股 ETF 仍在 `etf_basic`（`crawl/crawl_etf.py`）。港股股票在 `hk_basic`。美股重建见 `docs/runbooks/us-product-master.md`。
+
+港股 ETF 与指数是另一条管道（`crawl/crawl_hk_etf_index.py`），镜像表 `hk_etf_basic` / `hk_index_basic`，再回写主表。调度 `event_hk_etf_index` 注册后默认关闭。回补步骤、`active` 与 `unclassified` 的分界、以及当前上游缺口见 `docs/runbooks/hk-etf-index.md`。没有 `TUSHARE_TOKEN` 时不要对生产库执行。
+
 ### 5.2 API 端点分类
 
 | 类别 | 路径前缀 | 说明 |

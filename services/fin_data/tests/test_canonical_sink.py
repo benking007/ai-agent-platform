@@ -358,3 +358,56 @@ def test_cron_dual_writes_supported_source_and_audits_sw_skip(monkeypatch, tmp_p
         )
     finally:
         conn.close()
+
+
+def test_coarse_instrument_type_respects_fine_type_and_quarantine(tmp_path):
+    path = _install_db(tmp_path)
+    conn = open_connection(path)
+    conn.execute("ALTER TABLE core_instruments ADD COLUMN governance_flag TEXT")
+    conn.execute("UPDATE core_instruments SET instrument_type='etf' WHERE symbol='510300.SH'")
+    conn.execute(
+        "UPDATE core_instruments SET instrument_type='index' WHERE symbol='801010.SI'"
+    )
+    conn.execute(
+        "UPDATE core_instruments SET instrument_type='equity' WHERE symbol='000001.SZ'"
+    )
+    conn.execute(
+        "UPDATE core_instruments SET instrument_type='QUARANTINE', governance_flag='quarantine' "
+        "WHERE symbol='AAPL.US'"
+    )
+    conn.commit()
+    try:
+        etf = write_canonical_rows(
+            "etf_daily",
+            [_bar("510300.SH")],
+            conn=conn,
+            ingest_run_id="run-etf-type",
+            fetched_at="2026-09-03 13:01:02.123456",
+        )
+        sw = write_canonical_rows(
+            "sw_sector_daily_kline",
+            [_bar("801010.SI")],
+            conn=conn,
+            ingest_run_id="run-sw-type",
+            fetched_at="2026-09-03 13:01:02.123456",
+        )
+        blocked = write_canonical_rows(
+            "etf_daily",
+            [_bar("000001.SZ")],
+            conn=conn,
+            ingest_run_id="run-etf-equity",
+            fetched_at="2026-09-03 13:01:02.123456",
+        )
+        quarantined = write_canonical_rows(
+            "us_daily",
+            [_bar("AAPL")],
+            conn=conn,
+            ingest_run_id="run-us-q",
+            fetched_at="2026-09-03 13:01:02.123456",
+        )
+        assert etf.ok and etf.written == 1
+        assert sw.ok and sw.written == 1
+        assert blocked.written == 0 and blocked.skipped == 1
+        assert quarantined.written == 0 and quarantined.skipped == 1
+    finally:
+        conn.close()

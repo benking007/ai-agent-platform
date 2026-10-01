@@ -237,9 +237,57 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         adapter="legacy_crawl",
         api=("tushare.hk_basic",),
         mirror=("hk_basic",),
+        canonical=("core_instruments",),
         params={
             "source_id": "hk_basic",
             "completion_probes": [{"table": "hk_basic", "date_column": "cached_at"}],
+            # 本定义 seed 后仍是 registered + enabled=0。真正在跑的是已有 cron_tasks。
+            # 那条命令不带 --backfill，所以只做上市范围回写，不降级 core-only。
+            "apply_master": "listed_snapshot_no_demote",
+        },
+    ),
+    _definition(
+        "event_hk_etf_index",
+        "hk_etf_basic+hk_index_basic",
+        "HK",
+        # APScheduler 0=周一。0-4 = 周一到周五 16:45，晚于 16:20 的 hk_basic。
+        # seed 不启用。指数侧目前只能稳定拿到 index_global 文档里的三只恒生代码。
+        "45 16 * * 0-4",
+        "crawl:hk_etf_index",
+        adapter="legacy_crawl",
+        api=("tushare.hk_basic", "tushare.index_basic"),
+        mirror=("hk_etf_basic", "hk_index_basic"),
+        canonical=("core_instruments",),
+        rate_per_min=60,
+        sla_minutes=60,
+        params={
+            "source_id": "hk_etf_index",
+            "mode": "hk_etf_and_index",
+            "index_seed": "index_global doc table HSI/HKTECH/HKAH; not a live list call",
+            "completion_probes": [
+                {"table": "hk_etf_basic", "date_column": "cached_at"},
+                {"table": "hk_index_basic", "date_column": "cached_at"},
+            ],
+        },
+    ),
+    _definition(
+        "event_us_basic",
+        "us_basic",
+        "US",
+        # APScheduler 0=周一，1-5=周二到周六，与 us_daily 同一组交易日。
+        # 06:00 先刷主数据，06:10 的 us_daily 再拉行情。seed 不启用。
+        "0 6 * * 1-5",
+        "crawl:us_basic",
+        adapter="legacy_crawl",
+        api=("tushare.us_basic",),
+        mirror=("us_basic",),
+        canonical=("core_instruments",),
+        rate_per_min=60,
+        sla_minutes=60,
+        params={
+            "source_id": "us_basic",
+            "mode": "paginated_full",
+            "completion_probes": [{"table": "us_basic", "date_column": "cached_at"}],
         },
     ),
     _definition(

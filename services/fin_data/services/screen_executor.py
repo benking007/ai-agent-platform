@@ -647,15 +647,16 @@ class ScreenDataStore:
         type_errors: list[str] = []
         # 生产规范表已有类型列；旧 SQLite fixture/开发库可能尚未补列，沿用
         # canonical_sink 的兼容读法，最后才退到仅按 market/is_index 判断。
-        for type_expression in (
-            "COALESCE(instrument_type, asset_type)",
-            "asset_type",
-            "NULL",
+        for type_sql in (
+            "COALESCE(instrument_type, asset_type) AS resolved_type, governance_flag",
+            "COALESCE(instrument_type, asset_type) AS resolved_type",
+            "asset_type AS resolved_type",
+            "NULL AS resolved_type",
         ):
             try:
                 rows = self._fetchall(
                     "SELECT id, symbol, name, "
-                    f"{type_expression} AS resolved_type FROM core_instruments "
+                    f"{type_sql} FROM core_instruments "
                     f"WHERE {' AND '.join(clauses)} ORDER BY symbol",
                     params,
                     label="core_instruments",
@@ -669,7 +670,9 @@ class ScreenDataStore:
         rows = [
             row
             for row in rows
-            if str(row.get("resolved_type") or "").strip().upper() in allowed_types
+            if str(row.get("governance_flag") or "active").strip().lower() != "quarantine"
+            and str(row.get("resolved_type") or "").strip().upper() not in {"QUARANTINE"}
+            and str(row.get("resolved_type") or "").strip().upper() in allowed_types
         ]
         found = {str(row.get("symbol") or "").upper() for row in rows}
         unresolved = invalid + [item for item in requested_symbols if item not in found]
