@@ -195,7 +195,7 @@ sudo journalctl -u fin-data -f
 
 权威表是 `core_instruments`。只读入口是 `GET /api/v1/instruments` 与 `GET /api/v1/instruments/{market}/{code}`。列表默认排除 `governance_flag=quarantine`，不默认 `active`（美股缺 venue 时多为 `unclassified`）。`active_only=true` 或 `governance_flag=active` 才只看 active；`include_quarantine=true` 或 `governance_flag=quarantine` 才把隔离行算进来。卫星字段按代码 LEFT JOIN `etf_basic` / `hk_basic` / `us_basic` / `hk_etf_basic` / `hk_index_basic`，没有则空，不用名称推断类型。
 
-A 股 ETF 仍在 `etf_basic`（`crawl/crawl_etf.py`）。港股股票在 `hk_basic`。美股重建见 `docs/runbooks/us-product-master.md`。
+A 股股票日更是 `crawl/crawl_a_stock_basic.py`（工作日 16:10，只拉上市，不降级 core-only），镜像 `a_stock_basic`。A 股 ETF 仍以 `etf_basic` 为卫星表；`crawl/crawl_etf.py` 刷新 basic 后，把沪深京 ETF 的身份 upsert 进主表，不把跟踪指数折进去。港股股票在 `hk_basic`。美股重建和 venue 见 `docs/runbooks/us-product-master.md`。
 
 港股 ETF 与指数是另一条管道（`crawl/crawl_hk_etf_index.py`），镜像表 `hk_etf_basic` / `hk_index_basic`，再回写主表。调度 `event_hk_etf_index` 注册后默认关闭。回补步骤、`active` 与 `unclassified` 的分界、以及当前上游缺口见 `docs/runbooks/hk-etf-index.md`。没有 `TUSHARE_TOKEN` 时不要对生产库执行。
 

@@ -12,8 +12,8 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
-from typing import Any, Mapping, Optional, Sequence
+from datetime import date, datetime, timedelta
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from core.symbol_utils import SymbolError, parse_symbol
 
@@ -35,6 +35,9 @@ UPSTREAM_GAPS = (
     "list_status 缺省时用 delist_date 推导：有退市日=D，否则=L。暂停上市 P 区分不出来",
     "OTC/粉单若上游给了会原样记下，但不升 active",
     "笼统 NASDAQ（exchange_for_market 的旧默认）在本任务碰到该行时清空，不当成真实 venue",
+    "venue 补齐只认 us_daily_adj 的入参 exchange=NAS/NYS/OTC，查询键就是证据",
+    "AMEX/NYSEARCA/BATS/IEX 不在该枚举里，不能补。同一代码出现在两个交易所则丢弃",
+    "us_daily_adj 没返回的代码保持空 venue，不写 NASDAQ，也不把 unclassified 改成 quarantine",
 )
 
 _EQUITY = {
@@ -90,6 +93,15 @@ _VENUE_ALIASES = {
 # 能升 active 的 venue。NASDAQ 只有上游明确给出时才算，不能用旧默认值。
 ACTIVE_VENUES = {"NYSE", "NASDAQ", "AMEX", "NYSEARCA", "BATS", "IEX"}
 BLANKET_US_EXCHANGE = "NASDAQ"
+# us_daily_adj 文档/路由只承认这三档入参。值是查询条件，不是猜测。
+US_DAILY_ADJ_EXCHANGES = (
+    ("NAS", "NASDAQ"),
+    ("NYS", "NYSE"),
+    ("OTC", "OTC"),
+)
+VENUE_SOURCE_US_BASIC = "us_basic"
+VENUE_SOURCE_US_DAILY_ADJ = "us_daily_adj"
+UNMAPPED_US_VENUES = ("AMEX", "NYSEARCA", "BATS", "IEX")
 
 _US_TICKER = re.compile(r"^[A-Z][A-Z0-9.\-]{0,12}$")
 _MISSING = {"", "none", "nan", "nat", "null"}
@@ -119,6 +131,7 @@ _US_BASIC_COLUMNS = (
     "enname",
     "classify",
     "exchange",
+    "exchange_source",
     "list_status",
     "list_status_source",
     "list_date",
@@ -310,6 +323,12 @@ def normalize_us_basic_row(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         delist_date,
     )
     exchange = normalize_us_exchange(_pick(row, "exchange", "exchange_code", "venue"))
+    exchange_source = _pick(row, "exchange_source")
+    if exchange:
+        if exchange_source not in {VENUE_SOURCE_US_BASIC, VENUE_SOURCE_US_DAILY_ADJ}:
+            exchange_source = VENUE_SOURCE_US_BASIC
+    else:
+        exchange_source = None
     digit = is_digit_us_code(code)
     accepted = (not digit) and ticker_ok(code)
     if digit or not ticker_ok(code):
@@ -342,6 +361,7 @@ def normalize_us_basic_row(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         "enname_core": _clip(enname),
         "classify": _pick(row, "classify", "classify_type", "type"),
         "exchange": exchange,
+        "exchange_source": exchange_source,
         "list_status": status,
         "list_status_source": status_source,
         "list_date": list_date,
@@ -723,6 +743,7 @@ def persist_us_basic(
                 record.get("enname"),
                 record.get("classify"),
                 record.get("exchange"),
+                record.get("exchange_source"),
                 record.get("list_status"),
                 record.get("list_status_source"),
                 record.get("list_date"),
@@ -753,7 +774,7 @@ def persist_us_basic(
 
 def load_published_us_basic(cur: Any) -> list[dict[str, Any]]:
     cur.execute(
-        "SELECT `ts_code`,`symbol`,`name`,`enname`,`classify`,`exchange`,"
+        "SELECT `ts_code`,`symbol`,`name`,`enname`,`classify`,`exchange`,`exchange_source`,"
         "`list_status`,`list_date`,`delist_date` FROM `us_basic` "
         "WHERE `accepted`=1 AND `ingest_complete`=1"
     )
@@ -764,3 +785,138 @@ def load_published_us_basic(cur: Any) -> list[dict[str, Any]]:
         if normalized is not None:
             rows.append(normalized)
     return rows
+
+
+def recent_us_session_dates(today: Optional[date] = None, *, lookback: int = 6) -> list[str]:
+    """纽约时区最近几个工作日，YYYYMMDD。不查交易日历，假日由空响应再往前试。"""
+    if today is None:
+        try:
+            from zoneinfo import ZoneInfo
+
+            today = datetime.now(ZoneInfo("America/New_York")).date()
+        except Exception:
+            today = datetime.utcnow().date()
+    found: list[str] = []
+    cursor = today
+    while len(found) < lookback and (today - cursor).days <= 21:
+        if cursor.weekday() < 5:
+            found.append(cursor.strftime("%Y%m%d"))
+        cursor -= timedelta(days=1)
+    return found
+
+
+def _venue_key(row: Mapping[str, Any]) -> Optional[str]:
+    raw = _pick(row, "ts_code", "symbol", "code")
+    if raw is None:
+        return None
+    text = raw.strip().upper()
+    if text.endswith(".US"):
+        text = text[:-3]
+    return text or None
+
+
+def _paginate_exchange(
+    fetch_page: Callable[[str, int, int], list],
+    exchange: str,
+    page_size: int,
+    max_pages: int,
+) -> tuple[list[str], str]:
+    collected: list[str] = []
+    seen: set[str] = set()
+    previous: Optional[tuple[str, ...]] = None
+    offset = 0
+    for _page in range(max_pages):
+        chunk = list(fetch_page(exchange, offset, page_size) or [])
+        if not chunk:
+            return collected, "complete" if collected else "empty"
+        signature = tuple(_venue_key(row) or "" for row in chunk if isinstance(row, Mapping))
+        if previous is not None and signature == previous:
+            return collected, "incomplete"
+        previous = signature
+        for row in chunk:
+            if not isinstance(row, Mapping):
+                continue
+            key = _venue_key(row)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            collected.append(key)
+        if len(chunk) < page_size:
+            return collected, "complete"
+        offset += len(chunk)
+    return collected, "incomplete"
+
+
+def collect_us_daily_adj_venues(
+    fetch_page: Callable[[str, int, int], list],
+    *,
+    trade_date: str,
+    page_size: int = 5000,
+    max_pages: int = 40,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """按交易所入参收集代码。同一代码落在两个交易所时丢弃，不挑 NASDAQ。
+
+    ``fetch_page(exchange, offset, limit)`` 的 exchange 就是 venue 证据。
+    失败的交易所跳过，不影响已经明确返回的另一边。
+    """
+    assigned: dict[str, str] = {}
+    conflicts: set[str] = set()
+    coverage: dict[str, dict[str, Any]] = {}
+    positive = 0
+    for code, canonical in US_DAILY_ADJ_EXCHANGES:
+        try:
+            keys, status = _paginate_exchange(fetch_page, code, page_size, max_pages)
+        except Exception as exc:  # noqa: BLE001 — 单边失败不能把其余代码写成默认交易所
+            coverage[code] = {"rows": 0, "status": "failed", "error": str(exc)}
+            continue
+        coverage[code] = {"rows": len(keys), "status": status}
+        positive += len(keys)
+        for key in keys:
+            previous = assigned.get(key)
+            if previous and previous != canonical:
+                conflicts.add(key)
+            elif key not in conflicts:
+                assigned[key] = canonical
+    for key in conflicts:
+        assigned.pop(key, None)
+    statuses = [item["status"] for item in coverage.values()]
+    if any(item == "failed" for item in statuses):
+        overall = "partial" if assigned else "failed"
+    elif any(item == "incomplete" for item in statuses):
+        overall = "incomplete"
+    elif positive == 0:
+        overall = "empty"
+    else:
+        overall = "complete"
+    return assigned, {
+        "source": VENUE_SOURCE_US_DAILY_ADJ,
+        "trade_date": trade_date,
+        "assigned": len(assigned),
+        "conflicts": len(conflicts),
+        "positive_rows": positive,
+        "status": overall,
+        "coverage": coverage,
+        "gaps": list(UNMAPPED_US_VENUES),
+    }
+
+
+def overlay_us_venues(
+    records: Sequence[Mapping[str, Any]],
+    venues: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    """只给还没有上游 venue 的行补上查询键。已有交易所不被日线结果覆盖。"""
+    overlaid: list[dict[str, Any]] = []
+    for record in records:
+        item = dict(record)
+        if item.get("exchange"):
+            item["exchange_source"] = item.get("exchange_source") or VENUE_SOURCE_US_BASIC
+        else:
+            venue = venues.get(str(item.get("ts_code") or "").upper())
+            if venue:
+                item["exchange"] = venue
+                item["exchange_source"] = VENUE_SOURCE_US_DAILY_ADJ
+                item["governance_flag"] = _governance_for(item, venue)
+            else:
+                item["exchange_source"] = None
+        overlaid.append(item)
+    return overlaid

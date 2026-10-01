@@ -44,6 +44,8 @@
 2. **港股 ETF 与指数入库**。决策见 [`0003-hk-etf-index.md`](./0003-hk-etf-index.md)。`etf_basic` 仍是 A 股卫星表。港股 ETF / 指数走 `hk_etf_basic` / `hk_index_basic`，再回写 `core_instruments`。`instrument_type` 与 `is_index` 一起写。卫星列不折进主表。
 3. 上述两步都要单独迁移和验收，不能靠本文件的 best-effort UPDATE 完成。
 
+A 股股票日更、A 股 ETF 身份对齐、美股 venue 补齐见 [`0004-a-share-master-and-us-venue.md`](./0004-a-share-master-and-us-venue.md)。
+
 ## 验证
 
 ```bash

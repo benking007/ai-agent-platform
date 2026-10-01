@@ -20,7 +20,8 @@ APScheduler 和 `jobs.job_worker`，不引入第二个 scheduler 服务。
 | US 日线 | 可恢复 backfill / 单标的 fallback；旧 21:00 明确排除 | `us_daily@1`，次日 06:10（周二至周六） | `us_daily` + 已批准 fallback | `mirror_us_daily` + `market_daily_kline` | backfill 已有 instrument/source watermark 和 ops run | blocked：US calendar 与全市场 source policy 未放行 |
 | 财务三表 +指标 | cron_tasks 17:20；可恢复 `tushare_financial` backfill | `financial@1`，17:20 | income / balancesheet / cashflow / fina_indicator | mirror 与 canonical 现有语义保持 | backfill 有分片/watermark/ops run；17:20 crawl 无统一 run；且 `SOURCE_COMMANDS` 当前缺入口 | blocked，保留旧任务，不激活新定义 |
 | HK basic | `cron_tasks` 每日 16:20 | `event_hk_basic@1`，16:20 | `hk_basic` | `hk_basic` | `cron_logs`，无统一 watermark | registered，disabled；实跑后以 fetched>0 + completion probe 才推进 |
-| ETF basic/daily | `cron_tasks` 工作日 16:35 | `event_etf@1`，16:35 | fund_basic / fund_daily | `etf_basic` / `etf_daily` | `cron_logs`，无统一 watermark | registered，disabled |
+| A 股 stock_basic | `cron_tasks` 工作日 16:10（BUILTIN enabled=1，不带 `--backfill`） | `event_a_stock_basic@1`，16:10 | `stock_basic` | `a_stock_basic`，并回写 `core_instruments` 上市范围 | `cron_logs` | 内置任务开启；Phase2a 定义 registered，disabled，避免双跑 |
+| ETF basic/daily | `cron_tasks` 工作日 16:35 | `event_etf@1`，16:35 | etf_basic / fund_daily | `etf_basic` / `etf_daily`；身份 upsert 进 `core_instruments`，不降级缺席行 | `cron_logs`，无统一 watermark | 内置任务维持原开关；Phase2a 定义 registered，disabled |
 | 财务事件 | `cron_tasks` 工作日 17:25 | `event_fina@1`，17:25 | dividend / repurchase / share_float | 三张 `fina_*` 旧表 | `cron_logs`，按表 MAX 日期，无统一 watermark | registered，disabled |
 | HSGT | `cron_tasks` 工作日 17:30 | `event_hsgt@1`，17:30 | ggt_daily / ggt_top10 | `flow_hsgt_flow` | `cron_logs`，无统一 watermark | registered，disabled |
 | 大宗交易 | `cron_tasks` 工作日 17:40 | `event_block_trade@1`，17:40 | block_trade | `flow_block_trade` | `cron_logs`，无统一 watermark | registered，disabled |

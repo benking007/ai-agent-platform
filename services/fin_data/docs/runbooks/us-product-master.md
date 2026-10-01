@@ -35,10 +35,13 @@ WHERE market='US' AND exchange='NASDAQ';
 SOURCE migrations/20261001_us_basic.sql;
 -- 或把该文件内容贴进已连上 fin-data 的客户端。可重复执行。
 
+SOURCE migrations/20261001_us_basic_exchange_source.sql;
+-- 给 us_basic.exchange_source 补列。没有这列时，带 venue 的采集会在写镜像处失败，主表不应被半截改写。
+
 SHOW CREATE TABLE us_basic;
 ```
 
-确认没有 `DROP`，也没有对 `core_instruments` 的 `DELETE`。
+确认没有 `DROP`，也没有对 `core_instruments` 的 `DELETE`。`exchange_source` 只记 `us_basic` 或 `us_daily_adj`，不是交易所本身。
 
 ## 3. 发布代码并注册任务
 
@@ -96,7 +99,18 @@ WHERE market='US'
 GROUP BY governance_flag;
 ```
 
-`published` 应大于等于 1000。`AAPL.US` 这类有名称的普通股，在上游没给交易所时是 `instrument_type=equity`、`governance_flag=unclassified`、`exchange` 为空。只有上游明确给了 NYSE/NASDAQ/AMEX/NYSEARCA/BATS/IEX 才是 `active`。数字代码应为 `quarantine`。
+`published` 应大于等于 1000。`AAPL.US` 这类有名称的普通股：
+
+- `us_daily_adj` 当天以 `exchange=NAS` 返回了它 → `exchange=NASDAQ`、`exchange_source=us_daily_adj`、`governance_flag=active`
+- `exchange=NYS` → `NYSE` + active
+- `exchange=OTC` → 记下 OTC，但仍是 `unclassified`（OTC 不升 active）
+- 三档都没有，且 `us_basic` 也没给交易所 → `exchange` 为空、`unclassified`。不要期待它变成 NASDAQ
+
+AMEX / NYSEARCA / BATS / IEX 不在 `us_daily_adj` 的入参枚举里，本任务补不上。库里原来已经是这四个值的行，仍按 ADR 0002 保留，并可作为 active 的 venue。
+
+数字代码应为 `quarantine`。没对上的美股保持 `unclassified`，不要改成 quarantine。
+
+venue 这一步失败时，JSON 里 `venue.status=failed`。`us_basic` 仍会入库，只是这一轮没有新交易所。可以用 `--no-venue` 显式跳过。同一代码若同时出现在 NAS 和 NYS，两边都丢掉，不挑 NASDAQ。
 
 行数核对：
 
@@ -116,7 +130,9 @@ SET activation_state='active', enabled=1
 WHERE definition_key='event_us_basic' AND is_current=1;
 ```
 
-然后重载 fin-data 的单个 scheduler（现有进程的 APScheduler，不要再起一套）。下一窗口是北京时间周二至周六 06:00。
+然后重载 fin-data 的单个 scheduler（现有进程的 APScheduler，不要再起一套）。不要另插 `cron_tasks.us_basic`：`BUILTIN_CRON_TASKS` 不含这条，初始化也不会把它打开。下一窗口是北京时间周二至周六 06:00。
+
+启用前确认第 4 步的 `venue.status` 不是 `failed`。若是 `empty`，先看是不是休市日；休市日本身不会把缺行写成 NASDAQ，可以换一个交易日再手工跑一轮，再执行上面的 UPDATE。
 
 回滚只关定义，不删数据：
 

@@ -12,7 +12,11 @@
 
 ``--backfill`` 拉全量分页。最后一页变短才算完整；完整且行数达到
 ``--min-rows`` 才把不在快照里的合格美股标成 unclassified。
-数字代码每次 apply 都隔离。不要对生产库从本机 agent 直接跑。
+数字代码每次 apply 都隔离。
+
+venue 另外用 ``us_daily_adj`` 的入参 ``exchange=NAS|NYS|OTC`` 补齐。
+查不到的代码不写 NASDAQ。AMEX / NYSEARCA / BATS / IEX 不在该枚举里。
+``--no-venue`` 跳过这一步。不要对生产库从本机 agent 直接跑。
 """
 
 from __future__ import annotations
@@ -32,13 +36,17 @@ from core.us_product_master import (
     DEFAULT_MIN_AUTHORITATIVE_ROWS,
     DOCUMENTED_FIELDS,
     EXTENDED_FIELDS,
+    UNMAPPED_US_VENUES,
     US_BASIC_PAGE_SIZE,
     apply_us_master_plan,
+    collect_us_daily_adj_venues,
     load_core_us_rows,
     load_published_us_basic,
     normalize_us_basic_row,
+    overlay_us_venues,
     persist_us_basic,
     plan_us_master,
+    recent_us_session_dates,
 )
 
 LOGGER = logging.getLogger("crawl_us_basic")
@@ -142,6 +150,84 @@ def production_fetch_page(offset: int, limit: int, fields: str) -> list[dict[str
     return [row for row in df_to_records(frame) if isinstance(row, dict)]
 
 
+def _venue_summary(status: str, **extra: Any) -> dict[str, Any]:
+    payload = {
+        "status": status,
+        "source": "us_daily_adj",
+        "assigned": 0,
+        "conflicts": 0,
+        "gaps": list(UNMAPPED_US_VENUES),
+    }
+    payload.update(extra)
+    payload["gaps"] = list(UNMAPPED_US_VENUES)
+    return payload
+
+
+def production_fetch_venue_page(
+    exchange: str,
+    offset: int,
+    limit: int,
+    trade_date: str,
+) -> list[dict[str, Any]]:
+    """按交易所入参拉一页复权日线。只为了拿到 ts_code，交易所来自查询键。"""
+    from clients.tushare_client_pool import call as tushare_call
+    from routes.tushare.routes_util import df_to_records
+
+    kwargs = {
+        "exchange": exchange,
+        "trade_date": trade_date,
+        "offset": str(offset),
+        "limit": str(limit),
+        "ttl": 0,
+    }
+    try:
+        frame = tushare_call("us_daily_adj", fields="ts_code,trade_date", **kwargs)
+    except Exception:
+        frame = tushare_call("us_daily_adj", **kwargs)
+    return [row for row in df_to_records(frame) if isinstance(row, dict)]
+
+
+def production_resolve_venues() -> tuple[dict[str, str], dict[str, Any]]:
+    """从最近一个有成交的纽约工作日收集 NAS/NYS/OTC。全空就再往前试，不发明 venue。"""
+    import time
+
+    last = _venue_summary("empty")
+    for trade_date in recent_us_session_dates():
+        def fetch(exchange: str, offset: int, limit: int, td: str = trade_date) -> list[dict[str, Any]]:
+            if offset:
+                time.sleep(0.25)
+            return production_fetch_venue_page(exchange, offset, limit, td)
+
+        venues, meta = collect_us_daily_adj_venues(fetch, trade_date=trade_date)
+        if int(meta.get("positive_rows") or 0) > 0:
+            return venues, meta
+        last = meta
+    return {}, last
+
+
+def _attach_venues(
+    records: list[dict[str, Any]],
+    *,
+    with_venue: bool,
+    fetcher: Optional[PageFetcher],
+    venue_fetcher: Optional[Callable[[], tuple[dict[str, str], dict[str, Any]]]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """测试传入 us_basic fetcher 时不打生产 venue。显式 venue_fetcher 或生产路径才查。"""
+    if not with_venue:
+        return records, _venue_summary("skipped")
+    if venue_fetcher is None and fetcher is not None:
+        return records, _venue_summary("skipped")
+    try:
+        if venue_fetcher is not None:
+            venues, meta = venue_fetcher()
+        else:
+            venues, meta = production_resolve_venues()
+        return overlay_us_venues(records, venues or {}), dict(meta)
+    except Exception as exc:  # noqa: BLE001 — venue 失败不能挡住 us_basic 入库
+        LOGGER.warning("us venue fetch failed: %s", exc)
+        return records, _venue_summary("failed", error=str(exc))
+
+
 def _normalize_all(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     normalized = []
     for row in rows:
@@ -158,6 +244,8 @@ def run_us_basic(
     apply_only: bool = False,
     db_path: Optional[str] = None,
     fetcher: Optional[PageFetcher] = None,
+    venue_fetcher: Optional[Callable[[], tuple[dict[str, str], dict[str, Any]]]] = None,
+    with_venue: bool = True,
     min_rows: int = DEFAULT_MIN_AUTHORITATIVE_ROWS,
     page_size: int = US_BASIC_PAGE_SIZE,
     publish_floor: Optional[int] = None,
@@ -195,12 +283,19 @@ def run_us_basic(
             "reconcile_applied": plan["reconcile_applied"],
             "reconcile_blocked": blocked,
             "master": stats,
+            "venue": _venue_summary("skipped"),
             "deleted": 0,
         }
 
     fetch_page = fetcher or production_fetch_page
     raw_rows, status = paginate_us_basic(fetch_page, page_size=page_size)
     records = _normalize_all(raw_rows)
+    records, venue_meta = _attach_venues(
+        records,
+        with_venue=with_venue,
+        fetcher=fetcher,
+        venue_fetcher=venue_fetcher,
+    )
     accepted_count = sum(1 for record in records if record.get("accepted"))
     # 用合格行数而不是含数字代码的总行数，避免一页垃圾把上一份好快照作废。
     publish = status == "complete" and accepted_count >= floor
@@ -251,6 +346,7 @@ def run_us_basic(
         "reconcile_applied": bool(plan.get("reconcile_applied")),
         "reconcile_blocked": blocked,
         "master": stats,
+        "venue": venue_meta,
         "deleted": 0,
     }
 
@@ -283,7 +379,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="权威行数低于此值时不对账过期美股",
     )
     parser.add_argument("--page-size", type=int, default=US_BASIC_PAGE_SIZE)
-    parser.set_defaults(apply_master=True)
+    parser.add_argument(
+        "--no-venue",
+        dest="with_venue",
+        action="store_false",
+        help="不调用 us_daily_adj。没有 us_basic.exchange 的行保持空 venue",
+    )
+    parser.set_defaults(apply_master=True, with_venue=True)
     args = parser.parse_args(argv)
     try:
         summary = run_us_basic(
@@ -293,6 +395,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             db_path=args.db_path,
             min_rows=args.min_rows,
             page_size=args.page_size,
+            with_venue=args.with_venue,
         )
     except Exception as exc:
         LOGGER.exception("US basic crawl failed")
