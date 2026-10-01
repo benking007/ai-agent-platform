@@ -141,15 +141,15 @@ XTick 曾作为补充源接入；2026-09-04 起全部采集停用，代码硬停
 | `instrument_type` | 粗类 `equity` / `etf` / `index` / `other`。NULL 表示还没分类。默认不能写成 `other`，否则 `COALESCE(instrument_type, asset_type)` 会盖住细类 |
 | `asset_type` | 细类（EQUITY / ETF / LOF / REIT / SW_INDEX）。REIT 的粗类是 `other` |
 | `is_index` | 旧布尔。今天只有申万（`market=SI`）为 1。日线回填仍用它排除指数，新指数入库必须同时写 `is_index=1` 和 `instrument_type=index` |
-| `governance_flag` | `active` / `unclassified` / `quarantine`。隔离不删行。美股存量是 `unclassified`，不是已验收的 equity |
+| `governance_flag` | `active` / `unclassified` / `quarantine`。隔离不删行。美股在 `us_basic` 任务验收前仍是 `unclassified` |
 | `list_board` | 可空。板块以 `hk_basic.list_board` 为准回填；主表不从代码前缀猜板块 |
-| `exchange` | 规范码 SSE / SZSE / BSE / HKEX / NYSE / NASDAQ / AMEX / NYSEARCA。`exchange_for_market('US')` 仍返回 NASDAQ，只是旧写入兜底 |
+| `exchange` | 规范码 SSE / SZSE / BSE / HKEX / NYSE / NASDAQ / AMEX / NYSEARCA。`exchange_for_market('US')` 仍返回 NASDAQ，只是旧写入兜底。美股重建不再把这个默认值写进主表 |
 
-`etf_basic` 留作 ETF 属性卫星（跟踪指数、基金类型、份额）。它目前是 A 股 ETF，不承载港股/美股 ETF。`index_basic` 仍是 Tushare 在线接口，不建本地指数档案，也不把指数属性折进主表。
+`etf_basic` 留作 ETF 属性卫星（跟踪指数、基金类型、份额）。它目前是 A 股 ETF，不承载港股/美股 ETF。`index_basic` 仍是 Tushare 在线接口，不建本地指数档案，也不把指数属性折进主表。美股 ETF/指数只在 `us_basic.classify` 出现 ETF/INDEX 时写入主表粗类；官方枚举没有这两类，缺口记在 ADR 0002。
 
-写入：`fill_hk_us_basic.py`、`migrate_phase1.py`、申万 instrument INSERT 带上粗类型。`dual_write.lookup_iid` 默认跳过 quarantine；传入 `instrument_type` 时按家族过滤。canonical sink 同时看粗类和细类，quarantine 不入事实表。
+写入：`fill_hk_us_basic.py`、`migrate_phase1.py`、申万 instrument INSERT 带上粗类型。美股全量走 `crawl/crawl_us_basic.py`：先落 `us_basic`，再按计划回写 `core_instruments`。`fill_hk_us_basic.py` 只补本轮拉到的美股，不对账过期行。`dual_write.lookup_iid` 默认跳过 quarantine；传入 `instrument_type` 时按家族过滤。canonical sink 同时看粗类和细类，quarantine 不入事实表。日线、复权、美股财务的标的加载在 `governance_flag` 列存在时排除 quarantine；列不存在则保持原 SQL。
 
-DDL 与分类：`migrations/20261001_instrument_type_governance.sql`。本机复现：`scripts/classify_instrument_types.py --sqlite PATH`。决策和后续美股重建 / 港股 ETF·指数入库见 [`adr/0001-product-master-instrument-type.md`](./adr/0001-product-master-instrument-type.md)。
+DDL 与分类：`migrations/20261001_instrument_type_governance.sql`、`migrations/20261001_us_basic.sql`。本机复现：`scripts/classify_instrument_types.py --sqlite PATH`。结构契约见 [`adr/0001-product-master-instrument-type.md`](./adr/0001-product-master-instrument-type.md)，美股重建见 [`adr/0002-us-product-master.md`](./adr/0002-us-product-master.md)。生产启用步骤见 [`runbooks/us-product-master.md`](./runbooks/us-product-master.md)。调度定义 `event_us_basic` 由 seed 写入 `ops_sync_definitions` 且保持 `registered + enabled=0`，不进 `BUILTIN_CRON_TASKS`。
 
 ---
 
@@ -234,6 +234,7 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 | `crawl_sentiment.py` | id≈8 盘中 | `flow_sentiment` | `sentiment_cache` |
 | `crawl_kline_stats.py` | id=9 + crontab 22:30 | 读 `core_trade_calendar` / `core_instruments` / `market_daily_kline`；写 `market_kline_stats` | `kline_stats`；计算仍可能读 `mirror_a_daily` |
 | `crawl_hk_kline_stats.py` | id=19 + crontab 22:40 | `market_hk_kline_stats` | `hk_kline_stats` |
+| `crawl_us_basic.py` | `event_us_basic`，默认不启用；启用后北京时间周二至周六 06:00 | `us_basic`，并回写 `core_instruments` 的美股行 | — |
 | `crawl_aspd_consensus.py` | `aspd_consensus_daily` | `fundamental_consensus_estimate`；读 `core_instruments`。`fundamental_consensus_estimate_history` **不存在则跳过快照**（见 §3.8） | — |
 | `crawl_aspd_research.py` | `aspd_research_daily` | `text_research_report` | — |
 | `crawl_aspd_announcements.py` | `aspd_announcements_daily` | `text_announcement` | — |

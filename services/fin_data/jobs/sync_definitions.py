@@ -243,6 +243,26 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         },
     ),
     _definition(
+        "event_us_basic",
+        "us_basic",
+        "US",
+        # APScheduler 0=周一，1-5=周二到周六，与 us_daily 同一组交易日。
+        # 06:00 先刷主数据，06:10 的 us_daily 再拉行情。seed 不启用。
+        "0 6 * * 1-5",
+        "crawl:us_basic",
+        adapter="legacy_crawl",
+        api=("tushare.us_basic",),
+        mirror=("us_basic",),
+        canonical=("core_instruments",),
+        rate_per_min=60,
+        sla_minutes=60,
+        params={
+            "source_id": "us_basic",
+            "mode": "paginated_full",
+            "completion_probes": [{"table": "us_basic", "date_column": "cached_at"}],
+        },
+    ),
+    _definition(
         "event_etf",
         "etf_basic+etf_daily",
         "A",

@@ -5,6 +5,9 @@
 优先 clients.tushare_client_pool；失败则回退本机 fin-data HTTP
 （FIN_DATA_BASE_URL，默认 http://127.0.0.1:8000）。
 
+美股的持久镜像和过期对账在 ``crawl/crawl_us_basic.py``。本脚本只补本轮
+拉到的美股，不把中途超时当成全量，因此不会把没拉到的标的打成过期。
+
 用法（在 services/fin_data 下）：
   python3 scripts/fill_hk_us_basic.py
   python3 scripts/fill_hk_us_basic.py --timeout 480 --dry-run
@@ -242,7 +245,36 @@ def row_to_payload(ts_code: str, row: dict, default_market: str) -> Optional[tup
         code=p["code"],
         is_index=0,
     )
-    # 上游没给 venue 时才用旧默认（美股仍是 NASDAQ，不是权威值）。
+    # 美股没有上游 venue 时留空。NASDAQ 只是 exchange_for_market 的旧默认，不能再写进去。
+    if p["market"] == "US":
+        from core.us_product_master import normalize_us_basic_row
+
+        payload_row = dict(row)
+        if _pick(payload_row, "ts_code", "symbol", "code") is None:
+            payload_row["ts_code"] = ts_code
+        us_row = normalize_us_basic_row(payload_row)
+        if us_row is None or not us_row["accepted"]:
+            return None
+        exchange = us_row["exchange"]
+        return (
+            us_row["symbol"],
+            us_row["code"],
+            "US",
+            exchange,
+            us_row["name_core"],
+            us_row["enname_core"],
+            _pick(row, "industry", "industry_l1"),
+            us_row["list_status"],
+            us_row["list_date_iso"],
+            us_row["delist_date_iso"],
+            currency,
+            us_row["is_index"],
+            1,
+            us_row["instrument_type"],
+            us_row["governance_flag"],
+            us_row["asset_type"],
+            _pick(row, "list_board"),
+        )
     exchange = normalize_exchange(_pick(row, "exchange"), p["market"]) or exchange_for_market(p["market"])
     return (
         symbol,
@@ -335,6 +367,27 @@ def spot(cur, symbols: list[str]) -> list[dict]:
     return list(cur.fetchall())
 
 
+def _apply_us_master(cur, conn, rows: list[dict], dry_run: bool) -> dict:
+    """补本轮拉到的美股。不把缺页当成全量，所以不对账过期标的。"""
+    from core.us_product_master import (
+        apply_us_master_plan,
+        load_core_us_rows,
+        normalize_us_basic_row,
+        plan_us_master,
+    )
+
+    normalized = []
+    for row in rows:
+        item = normalize_us_basic_row(row)
+        if item is not None:
+            normalized.append(item)
+    core_rows = load_core_us_rows(cur)
+    plan = plan_us_master(normalized, core_rows, ingest_complete=False)
+    if dry_run:
+        return plan["stats"]
+    return apply_us_master_plan(cur, conn, plan)
+
+
 def build_payload(rows: list[dict], default_market: str) -> list[tuple]:
     payload = []
     seen = set()
@@ -368,7 +421,7 @@ def main() -> int:
     log("== 探测/拉取 us_basic ==")
     us_src, us_rows, us_note = fetch_us(deadline)
     log(f"  source={us_src or 'NONE'} rows={len(us_rows)} note={us_note}")
-    us_payload = build_payload(us_rows, "US")
+    # 持久主数据在 crawl/crawl_us_basic.py。这里只补本轮拉到的行，不对账过期标的。
 
     conn = connect()
     cur = conn.cursor()
@@ -380,8 +433,8 @@ def main() -> int:
         hk_stats = upsert(cur, conn, hk_payload, args.dry_run)
         log(f"  HK upsert {hk_stats}")
 
-        us_stats = upsert(cur, conn, us_payload, args.dry_run)
-        log(f"  US upsert {us_stats}")
+        us_stats = _apply_us_master(cur, conn, us_rows, args.dry_run)
+        log(f"  US master {us_stats}")
 
         after = named_counts(cur)
         samples = spot(cur, ["00700.HK", "AAPL.US"])

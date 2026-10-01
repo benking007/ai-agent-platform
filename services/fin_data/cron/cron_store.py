@@ -45,6 +45,9 @@ SOURCE_COMMANDS = {
     "sentiment_analysis": [_PYTHON, "crawl/crawl_sentiment.py"],
     "etf_daily": [_PYTHON, "crawl/crawl_etf.py"],
     "hk_basic": [_PYTHON, "crawl/crawl_hk_basic.py"],
+    # 美股主数据。不进 BUILTIN_CRON_TASKS：那个表会在 init 时覆盖 enabled。
+    # 启用只走 ops_sync_definitions（seed 默认 registered + enabled=0）。
+    "us_basic": [_PYTHON, "crawl/crawl_us_basic.py", "--backfill"],
     "kline_stats": [_PYTHON, "crawl/crawl_kline_stats.py"],
     "gold_pm_daily": [_PYTHON, "crawl/crawl_gold_pm.py"],
     "gold_pm_freshness": [_PYTHON, "crawl/crawl_gold_pm_freshness.py"],

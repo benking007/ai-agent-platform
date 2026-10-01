@@ -1264,12 +1264,19 @@ def load_instruments(
     conn = connection_factory()
     try:
         cur = conn.cursor()
-        cur.execute(
+        from core.us_product_master import (
+            GOVERNANCE_EXCLUSION_SQL,
+            execute_fetch,
+        )
+
+        loaded = execute_fetch(
+            cur,
+            conn,
             "SELECT id,symbol,code,market,list_date,delist_date "
             "FROM core_instruments "
             "WHERE market=%s AND COALESCE(is_index,0)=0 "
-            "AND (market NOT IN ('SZ','SH','BJ','HK') OR list_status='L') "
-            "ORDER BY id",
+            "AND (market NOT IN ('SZ','SH','BJ','HK') OR list_status='L')"
+            f"{GOVERNANCE_EXCLUSION_SQL} ORDER BY id",
             (normalized_market,),
         )
         available = [
@@ -1285,7 +1292,7 @@ def load_instruments(
                     normalize_date(row["delist_date"]) if row["delist_date"] else None
                 ),
             )
-            for row in cur.fetchall()
+            for row in loaded
         ]
     finally:
         conn.rollback()
