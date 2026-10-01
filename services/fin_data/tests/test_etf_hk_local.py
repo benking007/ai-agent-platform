@@ -208,6 +208,116 @@ def test_hk_basic_local_hit_does_not_call_upstream(local_db, monkeypatch):
     assert response.json()["items"][0]["name"] == "腾讯控股"
 
 
+def _insert_hk(db_path: str, ts_code: str, name: str, list_status: str) -> None:
+    _insert(
+        db_path,
+        "INSERT INTO hk_basic (ts_code, name, list_status, list_board) "
+        "VALUES (?, ?, ?, ?)",
+        (ts_code, name, list_status, "主板"),
+    )
+
+
+def _hk_client(local_db, monkeypatch, wrap):
+    import routes.tushare_hk_routes as module
+
+    monkeypatch.setattr(module, "_wrap", wrap)
+    return _mount(monkeypatch, module, local_db)
+
+
+@pytest.mark.parametrize("list_status", [None, "", "   "])
+def test_hk_basic_omitted_list_status_returns_only_listed(
+    local_db, monkeypatch, list_status
+):
+    _insert_hk(local_db, "00700.HK", "腾讯控股", "L")
+    _insert_hk(local_db, "00001.HK", "长和", "D")
+    _insert_hk(local_db, "00002.HK", "中电控股", "P")
+
+    client = _hk_client(
+        local_db, monkeypatch, lambda *_a, **_k: pytest.fail("upstream called")
+    )
+    params = {} if list_status is None else {"list_status": list_status}
+    response = client.get("/api/v1/tushare/hk/basic", params=params)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source"] == "local"
+    assert [item["ts_code"] for item in body["items"]] == ["00700.HK"]
+    assert {item["list_status"] for item in body["items"]} == {"L"}
+
+
+def test_hk_basic_explicit_delisted_returns_only_delisted(local_db, monkeypatch):
+    _insert_hk(local_db, "00700.HK", "腾讯控股", "L")
+    _insert_hk(local_db, "00001.HK", "长和", "D")
+    _insert_hk(local_db, "00005.HK", "汇丰控股", "D")
+    _insert_hk(local_db, "00002.HK", "中电控股", "P")
+
+    client = _hk_client(
+        local_db, monkeypatch, lambda *_a, **_k: pytest.fail("upstream called")
+    )
+    response = client.get(
+        "/api/v1/tushare/hk/basic",
+        params={"list_status": "D"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source"] == "local"
+    assert [item["ts_code"] for item in body["items"]] == ["00001.HK", "00005.HK"]
+    assert {item["list_status"] for item in body["items"]} == {"D"}
+
+
+@pytest.mark.parametrize("list_status", [None, "", "   "])
+def test_hk_basic_empty_status_filter_falls_back_upstream(
+    local_db, monkeypatch, list_status
+):
+    """镜像里只有退市行时，默认 L 过滤为空，必须回退 Tushare，且不把空白状态原样上传。"""
+    _insert_hk(local_db, "00001.HK", "长和", "D")
+    captured = []
+
+    def fake_wrap(api_name, **kwargs):
+        kwargs = {
+            key: value
+            for key, value in kwargs.items()
+            if value is not None and value != ""
+        }
+        captured.append((api_name, kwargs))
+        return [{"ts_code": "00700.HK", "name": "腾讯控股", "list_status": "L"}]
+
+    client = _hk_client(local_db, monkeypatch, fake_wrap)
+    params = {} if list_status is None else {"list_status": list_status}
+    response = client.get("/api/v1/tushare/hk/basic", params=params)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "source" not in body
+    assert body["items"][0]["ts_code"] == "00700.HK"
+    assert captured == [("hk_basic", {})]
+
+
+def test_hk_basic_explicit_status_miss_falls_back_upstream(local_db, monkeypatch):
+    _insert_hk(local_db, "00700.HK", "腾讯控股", "L")
+    captured = []
+
+    def fake_wrap(api_name, **kwargs):
+        kwargs = {
+            key: value
+            for key, value in kwargs.items()
+            if value is not None and value != ""
+        }
+        captured.append((api_name, kwargs))
+        return [{"ts_code": "00001.HK", "name": "长和", "list_status": "D"}]
+
+    client = _hk_client(local_db, monkeypatch, fake_wrap)
+    response = client.get(
+        "/api/v1/tushare/hk/basic",
+        params={"list_status": "D"},
+    )
+
+    assert response.status_code == 200
+    assert "source" not in response.json()
+    assert captured == [("hk_basic", {"list_status": "D"})]
+
+
 def test_hk_basic_local_miss_falls_back_upstream(local_db, monkeypatch):
     import routes.tushare_hk_routes as module
 

@@ -68,13 +68,23 @@ def _local_hk_fields(fields: str | None) -> list[str] | None:
         return None
     return requested
 
+def _local_hk_list_status(list_status: str | None) -> str:
+    """Match Tushare hk_basic: omitted or blank list_status means listed (L)."""
+    status = (list_status or "").strip()
+    return status or "L"
+
+
 def _local_hk_basic(
     ts_code: str | None,
     list_status: str | None,
     fields: str | None,
     limit: int,
 ) -> list[dict] | None:
-    """Read local hk_basic; None means the local table cannot serve the query."""
+    """Read local hk_basic; None means the local table cannot serve the query.
+
+    An empty list means the table was readable but the filter matched nothing.
+    Callers must treat that as a miss and fall through to Tushare.
+    """
     if ts_code and "," in ts_code:
         return None
     selected = _local_hk_fields(fields)
@@ -85,10 +95,9 @@ def _local_hk_basic(
     if ts_code:
         where.append("ts_code = %s")
         params.append(ts_code)
-    if list_status:
-        where.append("list_status = %s")
-        params.append(list_status)
-    where_sql = " AND ".join(where) if where else "1=1"
+    where.append("list_status = %s")
+    params.append(_local_hk_list_status(list_status))
+    where_sql = " AND ".join(where)
     sql = (
         f"SELECT {', '.join(selected)} FROM hk_basic WHERE {where_sql} "
         "ORDER BY ts_code LIMIT %s"
@@ -115,14 +124,22 @@ def hk_basic(
     fields: Optional[str] = Query(None, description=DESC_FIELDS),
     limit: int = Query(500, ge=1, le=15000, description=DESC_LIMIT),
 ):
-    """港股基础信息（hk_basic）。"""
+    """港股基础信息（hk_basic）。
+
+    未传或空白 ``list_status`` 时，本地镜像按 ``L`` 过滤，与 Tushare 省略该参数
+    只返回上市一致。显式 ``L`` / ``D`` / ``P`` 按传入值过滤。过滤后没有行
+    （表在，但没有该状态）不是命中，继续回退 Tushare，避免空本地挡住在线。
+    """
     local_rows = _local_hk_basic(ts_code, list_status, fields, limit)
+    # [] 与 None 都回退：缺表、字段超出白名单，或过滤后无行，都不能当成 source=local。
     if local_rows:
         return {"count": len(local_rows), "items": local_rows, "source": "local"}
+    # 空白状态不原样传给上游，避免把 " " 当成字面过滤；省略后由 Tushare 默认 L。
+    upstream_status = (list_status or "").strip() or None
     try:
         df = _wrap(
             "hk_basic",
-            ts_code=ts_code, list_status=list_status, fields=fields,
+            ts_code=ts_code, list_status=upstream_status, fields=fields,
         )
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
