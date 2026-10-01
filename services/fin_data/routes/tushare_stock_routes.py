@@ -30,6 +30,7 @@ from __future__ import annotations
 from typing import Optional
 
 from fastapi import APIRouter, Query
+from fastapi.responses import JSONResponse
 
 from routes.param_desc import (
     DESC_END_DATE,
@@ -219,8 +220,10 @@ def stock_quote_daily(
 ):
     """A 股日线（daily，**不复权**）。
 
-    本端点接入 data_mirror 读穿透：单 ts_code + (start/end_date 或 limit) 模式
-    优先查本地镜像表 mirror_a_daily，缺失部分自动补齐并落库。
+    单 ts_code、不传 trade_date 时走 data_mirror。默认仍是 mirror/shadow
+    （``get_or_fetch``）。只有 ``FIN_DATA_A_SHARE_QUOTE_DAILY_READ=market``
+    才读 ``market_daily_kline`` 投影；不完整则 503，不回退上游。
+    不读 ``FIN_DATA_READ_SOURCE``。逗号多代码和只传 trade_date 仍打上游。
     """
     if not any([ts_code, trade_date, start_date, end_date]):
         return _err(
@@ -228,20 +231,21 @@ def stock_quote_daily(
             status=400,
         )
 
-    # data_mirror 适用条件：单 ts_code、无逗号、不传 trade_date
-    from data_mirror import MIRROR_ENABLED, get_or_fetch
-    if (MIRROR_ENABLED and ts_code and "," not in ts_code
-            and trade_date is None):
-        try:
-            rows = get_or_fetch("a_daily", ts_code,
-                                start_date=start_date,
-                                end_date=end_date,
-                                limit=limit,
-                                path="routes.stock.quote.daily")
-            return {"count": len(rows), "items": rows, "_mirror": "a_daily"}
-        except Exception:
-            # 镜像层失败 → 直接降级直透上游
-            pass
+    from data_mirror import MIRROR_ENABLED
+    from data_mirror._route_read import read_stock_quote_daily
+
+    routed = read_stock_quote_daily(
+        ts_code=ts_code,
+        trade_date=trade_date,
+        start_date=start_date,
+        end_date=end_date,
+        limit=limit,
+        mirror_enabled=MIRROR_ENABLED,
+    )
+    if routed.action == "ok":
+        return routed.payload
+    if routed.action == "fail":
+        return JSONResponse(status_code=routed.status, content=routed.payload)
 
     try:
         df = _wrap(
@@ -353,6 +357,9 @@ def stock_quote_adj_factor(
 
     本端点接入 data_mirror 读穿透：单 ts_code + (start/end_date 或 limit) 模式
     优先查 mirror_adj_factor，缺失部分自动补齐。
+
+    ``FIN_DATA_A_SHARE_ADJ_FACTOR_READ`` 已留名，本路由不读它。A 股切到
+    ``market_adj_factor`` 要等 quote/daily 之后，见 ADR 0006 第 2 节。
     """
     if not any([ts_code, trade_date, start_date, end_date]):
         return _err(

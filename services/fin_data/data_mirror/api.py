@@ -121,10 +121,13 @@ def mirror_stats():
             "supported" if item["canonical_table"] else
             f"skipped: {UNSUPPORTED_CANONICAL.get(source, 'mapping unavailable')}"
         )
+    from ._route_read import describe_route_reads
+
     return {
         "enabled": MIRROR_ENABLED,
         "read_source": get_read_source(),
         "read_source_default": "shadow",
+        "a_share_route_reads": describe_route_reads(),
         "tables": out,
     }
 

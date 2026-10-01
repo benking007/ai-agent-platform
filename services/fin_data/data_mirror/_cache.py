@@ -338,6 +338,8 @@ def get_or_fetch_daily(
     table, cols = TABLE_COLS[source]
     date_col = TABLE_DATE_COL[source]
     s, e = _normalize_window(start_date, end_date, limit, date_col=date_col)
+    # 单接口切主表不走这个进程级开关。quote/daily 用
+    # FIN_DATA_A_SHARE_QUOTE_DAILY_READ（默认 mirror），见 _route_read。
     read_mode = get_read_source()
     if read_mode == "canonical" and canonical_supported(source):
         return query_canonical_rows(
