@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from core._runtime_state import startup_status
 from core.db import get_connection
 from core.db_connection import get_connection_pool_status
+from core.symbol_utils import a_share_listed_equity_sql
 
 router = APIRouter(tags=["system"])
 
@@ -42,7 +43,8 @@ DATA_SOURCES = [
     {"name": "eastmoney_org_trade", "table": "flow_dragon_tiger",   "date_col": "trade_date",  "label": "机构交易席位",     "stale_days": 3, "fallback": ("eastmoney_org_trade", "date")},
     {"name": "emo_mover_interpret", "table": "text_opinion",        "date_col": "ts",          "label": "情绪异动解读",     "stale_days": 3, "fallback": ("emo_mover_interpret", "date"), "dual": True},
     {"name": "sentiment_popular",   "table": "flow_popularity",     "date_col": "date",        "label": "人气榜",           "stale_days": 3, "fallback": ("sentiment_popular", "date")},
-    {"name": "daily_kline",         "table": "market_daily_kline",  "date_col": "trade_date",  "label": "A股日线",          "stale_days": 3},
+    # 多资产表。新鲜度只看沪深京个股，并和交易日历比落后的开市日。
+    {"name": "daily_kline",         "table": "market_daily_kline",  "date_col": "trade_date",  "label": "A股日线",          "stale_days": 3, "universe": "a_share_listed_equity"},
     {"name": "kline_stats",         "table": "market_kline_stats",    "date_col": "trade_date", "label": "红K线统计(A股)",   "stale_days": 3, "fallback": ("kline_stats", "date")},
     {"name": "hk_kline_stats",     "table": "market_hk_kline_stats", "date_col": "trade_date", "label": "红K线统计(港股)",  "stale_days": 3, "fallback": ("hk_kline_stats", "date")},
 ]
@@ -80,6 +82,144 @@ def _quote_ident(name: str) -> str:
             raise ValueError(f"invalid identifier: {name!r}")
         quoted.append(f"`{part}`")
     return ".".join(quoted)
+
+
+def _iso_day(value: Any) -> str:
+    """把日期收成 YYYY-MM-DD。无法识别时保留前 10 位。"""
+    if hasattr(value, "strftime"):
+        return value.strftime("%Y-%m-%d")
+    text = str(value or "").strip()
+    compact = text.replace("-", "")[:8]
+    if len(compact) == 8 and compact.isdigit():
+        return f"{compact[:4]}-{compact[4:6]}-{compact[6:]}"
+    return text[:10]
+
+
+def a_share_equity_kline_max_sql() -> str:
+    """A 股上市个股在 market_daily_kline 上的最新交易日。不含港股、美股、ETF。"""
+    equity = a_share_listed_equity_sql("i")
+    return (
+        "SELECT MAX(k.`trade_date`) AS d "
+        "FROM `market_daily_kline` k "
+        "JOIN `core_instruments` i ON i.id = k.instrument_id "
+        f"WHERE {equity}"
+    )
+
+
+def a_share_open_day_sql() -> str:
+    """不晚于给定日的最近 A 股开市日。日历预填全年时不能用整表 MAX。"""
+    return (
+        "SELECT MAX(`trade_date`) AS d FROM `core_trade_calendar` "
+        "WHERE `market` IN ('SH','SZ','BJ') AND `is_trade_day` = 1 "
+        "AND `trade_date` <= %s"
+    )
+
+
+def a_share_session_lag_sql() -> str:
+    """最新个股日之后、最近开市日之前（含）有多少个开市日。"""
+    return (
+        "SELECT COUNT(DISTINCT `trade_date`) AS n FROM `core_trade_calendar` "
+        "WHERE `market` IN ('SH','SZ','BJ') AND `is_trade_day` = 1 "
+        "AND `trade_date` > %s AND `trade_date` <= %s"
+    )
+
+
+def classify_a_share_daily_readiness(
+    *,
+    latest: Optional[str],
+    latest_open: Optional[str],
+    lag_sessions: Optional[int],
+    natural_stale_days: int,
+    threshold: int,
+) -> str:
+    """个股最新日相对最近开市日的就绪状态。
+
+    有交易日历时按错过的开市日计数，长假不会因为自然日被标 stale。
+    日历不可用时才退回自然日，并且仍然只用个股最新日，不用整表 MAX。
+    """
+    if not latest:
+        return "missing"
+    if latest_open is None or lag_sessions is None:
+        if natural_stale_days < 0:
+            return "missing"
+        return "stale" if natural_stale_days > threshold else "ok"
+    return "stale" if int(lag_sessions) > threshold else "ok"
+
+
+def _query_a_share_kline_meta(conn: Any) -> dict[str, Any]:
+    """A 股日线健康：个股宇宙的 MAX，再对交易日历算落后几个开市日。"""
+    latest = None
+    try:
+        row = conn.execute(a_share_equity_kline_max_sql()).fetchone()
+        if row and row["d"]:
+            latest = _iso_day(row["d"])
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return {
+            "value": None,
+            "origin": "a_share_listed_equity",
+            "table_used": "market_daily_kline",
+            "new_latest": None,
+            "note": "equity_query_failed",
+            "latest_open_day": None,
+            "lag_sessions": None,
+            "calendar": "unavailable",
+        }
+
+    latest_open = None
+    lag: Optional[int] = None
+    calendar = "core_trade_calendar"
+    note = None
+    try:
+        open_row = conn.execute(a_share_open_day_sql(), (_today_str(),)).fetchone()
+        if open_row and open_row["d"]:
+            latest_open = _iso_day(open_row["d"])
+        if latest and latest_open:
+            lag_row = conn.execute(
+                a_share_session_lag_sql(), (latest, latest_open)
+            ).fetchone()
+            lag = int((lag_row["n"] if lag_row else 0) or 0)
+        elif latest:
+            calendar = "missing"
+            note = "calendar_missing"
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        calendar = "missing"
+        note = "calendar_missing"
+        latest_open = None
+        lag = None
+    return {
+        "value": latest,
+        "origin": "a_share_listed_equity",
+        "table_used": "market_daily_kline",
+        "new_latest": latest,
+        "note": note,
+        "latest_open_day": latest_open,
+        "lag_sessions": lag,
+        "calendar": calendar,
+    }
+
+
+def _plain_sources() -> list[dict]:
+    return [ds for ds in DATA_SOURCES if ds.get("universe") != "a_share_listed_equity"]
+
+
+def _plain_latest_sql(sources: list[dict]) -> str:
+    selects = []
+    for ds in sources:
+        selects.append(
+            "SELECT "
+            f"'{ds['name']}' AS name, "
+            f"MAX({_quote_ident(ds['date_col'])}) AS d "
+            f"FROM {_quote_ident(ds['table'])}"
+        )
+    return " UNION ALL ".join(selects)
 
 
 def _query_latest_date(table: str, date_col: str, conn: Any | None = None) -> Optional[str]:
@@ -251,34 +391,41 @@ def _resolve_latest(
 
 
 def _query_latest_dates(conn: Any) -> dict[str, dict[str, Any]]:
-    """批量查数据源最新时间：新表优先，老表回退。"""
+    """批量查数据源最新时间：新表优先，老表回退。
+
+    A 股日线不走整表 MAX。港股红 K 等其余源仍按自己的表。
+    """
     if not DATA_SOURCES:
         return {}
 
-    selects = []
-    for ds in DATA_SOURCES:
-        selects.append(
-            "SELECT "
-            f"'{ds['name']}' AS name, "
-            f"MAX({_quote_ident(ds['date_col'])}) AS d "
-            f"FROM {_quote_ident(ds['table'])}"
-        )
-
+    plain = _plain_sources()
+    result: dict[str, dict[str, Any]] = {}
     try:
-        rows = conn.execute(" UNION ALL ".join(selects)).fetchall()
-        by_name = {str(row["name"]): str(row["d"]) if row["d"] else None for row in rows}
-        return {
-            ds["name"]: _resolve_latest(ds, by_name.get(ds["name"]), conn)
-            for ds in DATA_SOURCES
-        }
+        if plain:
+            rows = conn.execute(_plain_latest_sql(plain)).fetchall()
+            by_name = {
+                str(row["name"]): str(row["d"]) if row["d"] else None for row in rows
+            }
+            result = {
+                ds["name"]: _resolve_latest(ds, by_name.get(ds["name"]), conn)
+                for ds in plain
+            }
     except Exception:
         # 某个表缺失时 UNION 会整体失败；回落到逐表查询，保持旧行为。
-        return {
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        result = {
             ds["name"]: _resolve_latest(
                 ds, _query_latest_date(ds["table"], ds["date_col"], conn), conn
             )
-            for ds in DATA_SOURCES
+            for ds in plain
         }
+    for ds in DATA_SOURCES:
+        if ds.get("universe") == "a_share_listed_equity":
+            result[ds["name"]] = _query_a_share_kline_meta(conn)
+    return result
 
 
 def _query_cron_status(
@@ -384,7 +531,13 @@ def _build_warnings(
 
     # 数据源 stale
     for s in sources:
-        if s["status"] == "stale":
+        if s["status"] == "stale" and s.get("lag_sessions") is not None:
+            warnings.append(
+                f"{s['label']}({s['name']}) 数据 stale: 最新 {s['latest_date']}，"
+                f"最近开市日 {s.get('latest_open_day')}，"
+                f"落后 {s['lag_sessions']} 个交易日"
+            )
+        elif s["status"] == "stale":
             warnings.append(
                 f"{s['label']}({s['name']}) 数据 stale: 最新 {s['latest_date']}，"
                 f"距今 {s['stale_days_actual']} 天"
@@ -524,7 +677,15 @@ def health_dashboard():
         sd = _stale_days(str(latest), fmt) if latest else -1
         threshold = ds.get("stale_days", STALE_THRESHOLD_DAYS)
 
-        if latest is None:
+        if ds.get("universe") == "a_share_listed_equity":
+            status = classify_a_share_daily_readiness(
+                latest=latest,
+                latest_open=meta.get("latest_open_day"),
+                lag_sessions=meta.get("lag_sessions"),
+                natural_stale_days=sd,
+                threshold=threshold,
+            )
+        elif latest is None:
             status = "missing"
         elif sd > threshold:
             status = "stale"
@@ -542,6 +703,11 @@ def health_dashboard():
             "stale_days_actual": sd if sd >= 0 else None,
             "stale_threshold_days": threshold,
         }
+        if ds.get("universe") == "a_share_listed_equity":
+            entry["universe"] = "a_share_listed_equity"
+            entry["latest_open_day"] = meta.get("latest_open_day")
+            entry["lag_sessions"] = meta.get("lag_sessions")
+            entry["calendar"] = meta.get("calendar")
         if meta.get("new_latest") is not None:
             entry["new_latest"] = meta.get("new_latest")
         if meta.get("note"):

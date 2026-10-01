@@ -11,7 +11,13 @@ from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
 from core.db_connection import get_connection
-from core.symbol_utils import VALID_SUFFIXES, listed_equity_sql, parse_symbol, SymbolError
+from core.symbol_utils import (
+    VALID_SUFFIXES,
+    a_share_listed_equity_sql,
+    listed_equity_sql,
+    parse_symbol,
+    SymbolError,
+)
 from quality.quality_store import (
     count_pending_alerts,
     has_alert_today,
@@ -44,6 +50,16 @@ def _to_ymd(raw: Any) -> str:
     if len(s2) == 8 and s2.isdigit():
         return f"{s2[:4]}-{s2[4:6]}-{s2[6:8]}"
     raise ValueError(f"无法解析日期: {raw!r}")
+
+
+def _row_value(row: Any, key: str) -> Any:
+    """DictCursor 和 sqlite3.Row 都能取列。Row 没有 .get。"""
+    if not row:
+        return None
+    try:
+        return row[key]
+    except (KeyError, IndexError):
+        return None
 
 
 def _num(val: Any, default: float) -> float:
@@ -252,12 +268,19 @@ def _check_coverage(check: dict) -> dict[str, Any]:
 def _check_freshness(check: dict) -> dict[str, Any]:
     threshold = _num(check.get("threshold"), 3.0)
     latest_cal = _latest_trade_day("SH")
+    equity = a_share_listed_equity_sql("i")
     conn = get_connection()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT MAX(trade_date) AS d FROM `market_daily_kline`")
+        # 整表 MAX 会被港股、美股或 ETF 抬高。这里只认沪深京个股。
+        cur.execute(
+            "SELECT MAX(k.trade_date) AS d FROM `market_daily_kline` k "
+            "JOIN `core_instruments` i ON i.id = k.instrument_id "
+            f"WHERE {equity}"
+        )
         row = cur.fetchone()
-        max_td = _to_ymd(row["d"]) if row and row.get("d") else None
+        raw_max = _row_value(row, "d")
+        max_td = _to_ymd(raw_max) if raw_max else None
     finally:
         conn.close()
 
@@ -282,6 +305,7 @@ def _check_freshness(check: dict) -> dict[str, Any]:
         "latest_trade_day": latest_cal,
         "lag_days": lag,
         "threshold_days": threshold,
+        "universe": "a_share_listed_equity",
     }
     gaps: list[dict[str, Any]] = []
     if result in ("fail", "warn") and max_td and latest_cal and max_td < latest_cal:
@@ -301,27 +325,38 @@ def _check_completeness(check: dict) -> dict[str, Any]:
     lookback = max(1, min(lookback, 15))
     fields = rule.get("fields") or ["close", "vol"]
     threshold = _num(check.get("threshold"), 5.0)
+    equity = a_share_listed_equity_sql("i")
+    calendar_window = _list_trade_dates(lookback)
     conn = get_connection()
     try:
         cur = conn.cursor()
-        cur.execute(
-            "SELECT DISTINCT trade_date FROM `market_daily_kline` "
-            "ORDER BY trade_date DESC LIMIT %s",
-            (lookback,),
+        if calendar_window:
+            recent = list(calendar_window)
+        else:
+            cur.execute(
+                "SELECT DISTINCT k.trade_date AS trade_date FROM `market_daily_kline` k "
+                "JOIN `core_instruments` i ON i.id = k.instrument_id "
+                f"WHERE {equity} "
+                "ORDER BY k.trade_date DESC LIMIT %s",
+                (lookback,),
+            )
+            recent = [_to_ymd(r["trade_date"]) for r in cur.fetchall()]
+        start = recent[0] if calendar_window else (
+            recent[-1] if recent else (date.today() - timedelta(days=lookback * 2)).isoformat()
         )
-        recent = [_to_ymd(r["trade_date"]) for r in cur.fetchall()]
-        start = recent[-1] if recent else (date.today() - timedelta(days=lookback * 2)).isoformat()
         cur.execute(
             "SELECT COUNT(*) AS total, "
-            "SUM(CASE WHEN `close` IS NULL OR `close` = 0 THEN 1 ELSE 0 END) AS bad_close, "
-            "SUM(CASE WHEN vol IS NULL OR vol = 0 THEN 1 ELSE 0 END) AS bad_vol "
-            "FROM `market_daily_kline` WHERE trade_date >= %s",
+            "SUM(CASE WHEN k.`close` IS NULL OR k.`close` = 0 THEN 1 ELSE 0 END) AS bad_close, "
+            "SUM(CASE WHEN k.vol IS NULL OR k.vol = 0 THEN 1 ELSE 0 END) AS bad_vol "
+            "FROM `market_daily_kline` k "
+            "JOIN `core_instruments` i ON i.id = k.instrument_id "
+            f"WHERE k.trade_date >= %s AND {equity}",
             (start,),
         )
-        row = cur.fetchone() or {}
-        total = int(row.get("total") or 0)
-        bad_close = int(row.get("bad_close") or 0)
-        bad_vol = int(row.get("bad_vol") or 0)
+        row = cur.fetchone()
+        total = int(_row_value(row, "total") or 0)
+        bad_close = int(_row_value(row, "bad_close") or 0)
+        bad_vol = int(_row_value(row, "bad_vol") or 0)
     finally:
         conn.close()
 
@@ -337,6 +372,7 @@ def _check_completeness(check: dict) -> dict[str, Any]:
         "null_or_zero_vol": bad_vol,
         "missing_pct": round(missing_pct, 4),
         "fields": fields,
+        "universe": "a_share_listed_equity",
     }
     return {"result": result, "score": score, "details": details, "gaps": []}
 
