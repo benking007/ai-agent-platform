@@ -6,7 +6,21 @@
 > `us_daily` 单页 8,000 行且支持 `offset`；实测 `2026-09-28` 数据 3 页拉全 17,913 只、约 4.5s。同步口径为按日分页 `per_trade_date_paged`，旧“最多 6,000 行、不能覆盖完整 universe、必须逐证券／per_symbol_full_universe”结论错误；一个交易日可需多次分页请求。（2026-09-30 实测更新）
 > 本轮确认的 `jobs/rate_limit.py` 配置口径为 `us_daily` 60/min、1.2s，`hk_daily` 1/min、3600s；这是本地节流配置，不是上游硬限频，正常每日同步无实际约束。本文不据此推断历史回补的吞吐上限，亦不将日线实测外推至复权因子等接口。
 
-状态日期：2026-09-03。Phase 2a 采用现有 `cron.scheduler` 的单一
+## 0. 2026-10-01 代码对照
+
+第 1 节表格保留 2026-09-03 的目标映射，不要拿它当当前 cron。文首黄条只更正了限频，没有更正时刻和就绪状态。生产库里 `ops_sync_definitions.enabled` 是否后来被人工打开，本仓库不能证明：`seed_sync_definitions()` 新插入为 `enabled=0`，再次 seed 不改 `enabled` 和 `activation_state`。只有 `is_current=1 AND enabled=1 AND activation_state='active'` 的定义会进 APScheduler。
+
+| 项 | 当前 `main` |
+| --- | --- |
+| A 股日线有两条代码默认定时 | 进程内 ops incremental：工作日 15:10 / 16:40 / 22:10，`markets=["A"]`，`jobs/handlers.py` 直接写 `market_daily_kline` / `market_daily_basic` / `market_adj_factor`，不写 mirror。`data_mirror.register_cron` 默认开（`FIN_DATA_MIRROR_CRON_ENABLED` 默认 `1`）：工作日 21:00 拉 `a_daily`、`a_daily_basic`、`adj_factor`、`hk_daily`、`sw_sector_daily`，先写 mirror，再走 canonical sink。 |
+| `a_eod_bundle` | `5 21 * * 0-4`（周一至周五 21:05）。seed 不启用。 |
+| `hk_daily` | 代码 cron 是 `20 20 * * 0-4`（周一至周五 **20:20**），不是下表的 21:25。`core_trade_calendar` 没有 HK 行时，完整性门是 SKIP，不能 PASS。 |
+| `us_daily` | registry 已是 **version 2**，adapter `us_daily_incremental`，`mode=per_trade_date_paged`，cron `10 6 * * 1-5`（周二至周六 06:10）。定义上没有 `readiness=blocked`，seed 仍不启用。这不等于可以打开：HK/US 门控把上游返回行数减「上市 equity」行数，容忍缺口只有 50。上游里的 ETF，或主档还没标成 equity 的代码，都会让 run 停在 partial，watermark 不推进。21:00 旧 cron 排除 `us_daily`。ops incremental 在没有 `ts_codes` 时跳过美股全市场。 |
+| 主表列 | `sync/canonical_sink.py` 写入日线主表时默认带 `source`、`fetched_at`、`ingest_run_id`、`raw_hash`、`quality_status`，`market_daily_basic` 还带 phase1 DDL 里没有的 `close`、`ps_ttm`、`dv_ttm`、股本列。`migrations/phase1_schema.sql` 没有这些列，仓库里也没有 ALTER。测试库自行建列。生产是否已在库外加列未知。列不存在时 sink 回滚 savepoint 并返回 failed，调用方仍可提交 mirror。15:10 那条 handlers 直写只用 phase1 列集。 |
+
+更完整的家族对照见数据字典 [§E.5](./DATA_DICTIONARY.md)。
+
+状态日期：2026-09-03（第 1 节及之后为当时记录）。Phase 2a 采用现有 `cron.scheduler` 的单一
 APScheduler 和 `jobs.job_worker`，不引入第二个 scheduler 服务。
 
 ## 1. 现状到目标映射

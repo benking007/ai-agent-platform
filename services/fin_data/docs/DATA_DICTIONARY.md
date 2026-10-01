@@ -95,9 +95,9 @@
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 日线 OHLC（A/港/美合并模型）；API/题材/红K/quality 优先读 |
-| 来源 / 频率 | Phase1 自 `market.daily_kline`（含部分 mirror）；incremental upsert。迁入时 446050 行。与老表 `daily_kline` 并存 |
-| 关键字段 | `id`；`instrument_id`；`trade_date`；`open`；`high`；`low`；`close`；`pre_close`；`change`；`pct_chg`；`vol`；`amount`；`vwap`；`cached_at` |
+| 用途 | 日线 OHLC（A/港/美/可映射 ETF 与申万共用）；API/题材/红K/quality 优先读。库存的是不复权价，复权因子在 `market_adj_factor` |
+| 来源 / 频率 | Phase1 自 `market.daily_kline`（含部分 mirror）；ops incremental 工作日 15:10/16:40/22:10 只拉 A 股并直写。21:00 mirror cron 经 canonical sink 再写 A/HK/申万。A 股 ETF 由 `etf_daily` cron 经 sink 写入（粗类/细类须为 ETF/LOF/REIT）。美股 versioned `us_daily` 默认不启用。迁入时 446050 行。与老表 `daily_kline` 并存。2026-10-01 对照见 §E.5 |
+| 关键字段 | phase1 DDL：`id`；`instrument_id`；`trade_date`；`open`；`high`；`low`；`close`；`pre_close`；`change`；`pct_chg`；`vol`；`amount`；`vwap`；`cached_at`。sink 还尝试写 `source`/`fetched_at`/`ingest_run_id`/`raw_hash`/`quality_status`，这五列不在仓库迁移里 |
 
 ### `market_hk_kline_stats`
 
@@ -557,9 +557,9 @@
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 美股日线镜像 |
-| 来源 / 频率 | Tushare `us_daily` |
-| 关键字段 | `ts_code`；`trade_date`；`close`；`open`；`high`；`low`；`pre_close`；`pct_change`；`vol`；`amount`；`vwap`；`cached_at` |
+| 用途 | 美股日线镜像（不复权） |
+| 来源 / 频率 | Tushare `us_daily`。不在 21:00 默认 cron 里。versioned `us_daily` v2 按交易日分页，seed 后 `enabled=0`。按标的兜底还会经 Yahoo/Google 写入 |
+| 关键字段 | `ts_code`；`trade_date`；`close`；`open`；`high`；`low`；`pre_close`；`pct_change`；`vol`；`amount`；`vwap`；`source`；`fetched_at`；`as_of`；`cached_at`（见 `data_mirror/_schema.py`） |
 
 ### `mirror_fund_nav`
 
@@ -921,6 +921,25 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | 降级 | 仅手工 `--backfill` 覆盖 L+D+P 且上市行 ≥ 4000 时，缺席股票改为 `unclassified`。`quarantine`、ETF、指数不动 |
 | ETF | `etf_basic` 仍是卫星表。`crawl/crawl_etf.py` 默认把沪深京身份 upsert 进主表（`instrument_type=etf`，上市且有名称则 active）。不写跟踪指数。不降级缺席行。`--no-apply-master` 可关 |
 | 生产 | 见 [`runbooks/a-share-product-master.md`](./runbooks/a-share-product-master.md) |
+
+## E.5 行情日线（2026-10-01 代码对照）
+
+只记录仓库里的表、源和默认定时。没有查生产行数，也没有改调度。`ops_sync_definitions` 的生产 `enabled` 若曾人工打开，seed 不会把它改回 0。APScheduler 在本仓库 `0=周一`；系统 crontab `1=周一`。时区都是 Asia/Shanghai。
+
+| 家族 | 日落表 | 上游 | 代码里默认会跑的调度 | 不默认跑 / 手工 |
+| --- | --- | --- | --- | --- |
+| A 股股票 | `market_daily_kline` + `market_daily_basic` + `market_adj_factor`；镜像 `mirror_a_daily` / `mirror_a_daily_basic` / `mirror_adj_factor` | Tushare `daily` / `daily_basic` / `adj_factor`，不复权 | ops incremental 15:10、16:40、22:10（只 `markets=A`，直写主表）；21:00 mirror cron（`FIN_DATA_MIRROR_CRON_ENABLED` 默认 1） | `a_eod_bundle` 21:05，seed `enabled=0` |
+| A 股 ETF | `etf_daily`（`ts_code`+`trade_date`）；类型匹配时再写入 `market_daily_kline` | Tushare `fund_daily`。`fund_adj` 只有读接口，这条 cron 不落复权因子 | `cron_tasks.etf_daily` 工作日 16:35，`enabled=1`，`crawl/crawl_etf.py` | `event_etf` seed `enabled=0`，避免和内置任务双跑。`--backfill` 拉近 1 年 |
+| 港股股票 | `mirror_hk_daily` + `market_daily_kline` | Tushare `hk_daily`，不复权。`hk_adjfactor` 不在日更 cron | 21:00 mirror cron 含 `hk_daily` | `hk_daily` 定义是周一至周五 **20:20**（`20 20 * * 0-4`），不是旧文档的 21:25；seed 不启用。无 HK 日历时门控 SKIP。ops incremental 无 `ts_codes` 时跳过港股全市场 |
+| 港股 ETF / 指数 | 无日线表。只有 `hk_etf_basic` / `hk_index_basic` | 列表任务，不是行情 | 无 | `event_hk_etf_index` 工作日 16:45，seed `enabled=0` |
+| 美股股票 / 已在主档的 ETF | `mirror_us_daily` + `market_daily_kline` | Tushare `us_daily` 分页。按标的路径才允许 Yahoo → Google。`us_daily_adj` 用来补 venue，不作为落库的复权 K 线 | 无。21:00 cron 排除 `us_daily` | `us_daily` v2，周二至周六 06:10，seed `enabled=0`。定义没有 blocker，但门控用上游行数减上市 equity，缺口超过 50 就不 PASS。未指定代码的 incremental 跳过全市场 |
+| 申万行业 | `mirror_sw_sector_daily`；主档为 SI 且细类 SW_INDEX 时 sink 拆进 `market_daily_kline` 与 `market_daily_basic` | Tushare `sw_daily` | 21:00 mirror cron | `sw_sector` 定义 `readiness=blocked`，adapter 不可执行 |
+| A 股指数 | 无全市场指数日线主表。8 个指数估值在 `index_valuation_daily` | `index_daily` 走在线路由；估值用 `index_dailybasic` | `a_share_market_snapshot` 收盘任务里的步骤 C | — |
+| 债券 ETF | `bond_etf_daily`（TLT/IEF/SHY/HYG/LQD） | 债券 crawl，不是 `fund_daily` | `bond_daily` 工作日 08:40 | 与股票 ETF 主表不是同一条链路 |
+
+关联键：主表 `instrument_id` = `core_instruments.id`。归一码 `600000.SH` / `00700.HK` / `AAPL.US`；美股打 Tushare 时去掉 `.US`。价格行没有货币列，主档货币按市场写 CNY/HKD/USD（港股 ETF 可带来上游 `curr_type`），日线管道不做换汇。
+
+质量巡检 23:30 的 coverage 只数沪深京、`list_status=L`、粗类 equity。ETF、港股、美股不在这个覆盖率里。freshness 用整张 `market_daily_kline` 的 `MAX(trade_date)` 对上海日历，不能单独证明某一个市场已齐。
 
 ---
 
