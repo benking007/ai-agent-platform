@@ -381,6 +381,7 @@ def test_header_mismatch_and_empty_etf_do_not_write_master(tmp_path):
     summary = run_hkex_etf_list(db_path=path, xlsx_bytes=bad, min_sheet_rows=1, min_etf_rows=1)
     assert summary["ok"] is False
     assert summary["status"] == "header_mismatch"
+    assert summary["fetched"] == 0
     assert summary["wrote_master"] is False
     assert summary["deleted"] == 0
     assert _core(path)["02800.HK"]["instrument_type"] == "equity"
@@ -401,12 +402,14 @@ def test_header_mismatch_and_empty_etf_do_not_write_master(tmp_path):
         db_path=path, xlsx_bytes=equities, min_sheet_rows=1, min_etf_rows=1
     )
     assert empty["status"] == "no_qualified_rows"
+    assert empty["fetched"] == 0
     assert empty["wrote_master"] is False
     assert _core(path)["02800.HK"]["instrument_type"] == "equity"
     assert _count(path) == before
 
     short = run_hkex_etf_list(db_path=path, xlsx_bytes=_xlsx(_listing_rows()), min_sheet_rows=1000)
     assert short["status"] == "short_file"
+    assert short["fetched"] == 0
     assert short["wrote_master"] is False
     assert _core(path)["QQQ.US"]["instrument_type"] == "equity"
 
@@ -422,6 +425,9 @@ def test_hkex_reclassifies_equity_and_stock_job_does_not_flip_back(tmp_path):
     )
     assert summary["ok"] is True
     assert summary["deleted"] == 0
+    assert summary["qualified"] > 0
+    assert summary["fetched"] == summary["qualified"]
+    assert sync_runtime._fetched_count(summary) == summary["qualified"]
     assert summary["etf_reconcile_applied"] is True
     assert summary["index_reconcile_applied"] is False
     core = _core(path)
@@ -516,6 +522,8 @@ def test_hk_reconcile_stays_inside_hk_etf_when_below_min(tmp_path):
         min_etf_rows=30,
     )
     assert summary["ok"] is True
+    assert summary["fetched"] == summary["qualified"]
+    assert summary["fetched"] > 0
     assert summary["etf_reconcile_applied"] is False
     assert summary["etf_reconcile_blocked"] == "below_min_rows"
     core = _core(path)
