@@ -159,6 +159,35 @@ def _exception_table_available(conn: Any) -> bool:
         return False
 
 
+def count_us_daily_listed_equity_expected(conn: Any, trade_date: str) -> int:
+    """Count distinct listed-equity instruments present in ``mirror_us_daily``.
+
+    This is the closed-loop ``expected_rows`` for ``us_daily``. It uses the
+    same universe as the actual count in ``check_dataset_day``: coarse equity
+    (legacy fine type only when the coarse type is empty), excluding
+    quarantine and indices. Full-market ``rows_received`` also includes ETFs
+    and other instruments, so it must not be compared with that actual count.
+
+    Mirror ``ts_code`` may be ``AAPL`` or ``AAPL.US``. ``trade_date`` may be
+    ``YYYY-MM-DD`` or ``YYYYMMDD``.
+    """
+
+    day = _ymd(trade_date).replace("-", "")
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT COUNT(DISTINCT i.id) AS c "
+        "FROM `mirror_us_daily` m "
+        "JOIN `core_instruments` i ON i.market=%s "
+        "AND UPPER(REPLACE(UPPER(TRIM(i.symbol)), '.US', '')) = "
+        "UPPER(REPLACE(UPPER(TRIM(m.ts_code)), '.US', '')) "
+        "WHERE REPLACE(m.trade_date, '-', '')=%s "
+        "AND TRIM(COALESCE(m.ts_code, ''))<>'' "
+        f"AND {listed_equity_sql('i')}",
+        ("US", day),
+    )
+    return int(_row_get(cur.fetchone(), "c") or 0)
+
+
 def _active_exception_sql(dataset: str, market: str, day: str) -> tuple[str, list[Any]]:
     exception_sql = (
         f"EXISTS (SELECT 1 FROM `{EXCEPTION_TABLE}` e "

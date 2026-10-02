@@ -243,19 +243,25 @@ def test_incremental_uses_filtered_count_and_preserves_dropped_summary(
     )
     integrity = Mock(return_value={"status": "PASS", "gap_count": 0})
     advance = Mock(return_value=[])
+    equity_expected = Mock(return_value=1)
     monkeypatch.setattr(sync_runtime, "check_many", integrity)
     monkeypatch.setattr(sync_runtime, "_advance_all_watermarks", advance)
+    monkeypatch.setattr(
+        sync_runtime, "count_us_daily_listed_equity_expected", equity_expected
+    )
     if all_dirty:
         with pytest.raises(RuntimeError, match="upstream empty"):
             sync_runtime._us_daily_incremental({"market": "US"})
         assert writer.call_args.args[2] == []
         integrity.assert_not_called()
+        equity_expected.assert_not_called()
         advance.assert_not_called()
     else:
         outcome = sync_runtime._us_daily_incremental({"market": "US"})
         assert outcome.status == "success"
         assert outcome.summary["report"]["rows_received"] == 1
         assert outcome.summary["report"]["dropped_rows"] == 2
+        equity_expected.assert_called_once()
         integrity.assert_called_once_with(
             ["us_daily"], "US", trade_date="2026-09-29", expected_rows=1, max_gap=50
         )
