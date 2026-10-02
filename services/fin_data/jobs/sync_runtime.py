@@ -20,7 +20,11 @@ from jobs.sync_definitions import (
     get_sync_definition,
     validate_definition,
 )
-from jobs.sync_integrity import check_many, resolve_check_date
+from jobs.sync_integrity import (
+    check_many,
+    count_us_daily_listed_equity_expected,
+    resolve_check_date,
+)
 
 log = logging.getLogger("fin-data.jobs.sync_runtime")
 BEIJING_TZ = timezone(timedelta(hours=8))
@@ -580,8 +584,10 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
 def _us_daily_incremental(definition: dict[str, Any]) -> SyncOutcome:
     """Synchronize one US trade date with paged all-market pulls.
 
-    Fetch 8,000 rows per page until a short page, then write mirror/canonical
-    and advance global watermarks only after the integrity gate passes.
+    Fetch 8,000 rows per page until a short page, then write mirror/canonical.
+    Integrity ``expected_rows`` counts listed-equity mirror rows for that
+    trade date (same universe as ``check_many`` actual), not the full-market
+    ``rows_received``. Global watermarks advance only after that gate passes.
     """
 
     from data_mirror._cron import pull_one_day_detailed
@@ -603,9 +609,21 @@ def _us_daily_incremental(definition: dict[str, Any]) -> SyncOutcome:
     )
     if str(report.get("status") or "").startswith("fail"):
         raise RuntimeError(f"upstream failure: {report}")
-    if int(report.get("rows_received") or 0) <= 0:
+    received = int(report.get("rows_received") or 0)
+    if received <= 0:
         raise RuntimeError(f"upstream empty source=us_daily trade_date={trade_date}")
-    expected = int((report or {}).get("rows_received") or 0)
+    conn = get_connection()
+    try:
+        expected = count_us_daily_listed_equity_expected(conn, trade_date)
+    finally:
+        conn.close()
+    if expected != received:
+        log.info(
+            "us_daily listed_equity expected_rows=%d rows_received=%d trade_date=%s",
+            expected,
+            received,
+            trade_date,
+        )
     integrity = check_many(
         ["us_daily"],
         "US",

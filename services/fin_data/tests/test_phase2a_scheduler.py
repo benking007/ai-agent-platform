@@ -600,9 +600,14 @@ def us_paged_runtime(monkeypatch: pytest.MonkeyPatch) -> tuple[dict, Mock, Mock,
     )
     integrity = Mock(return_value={"status": "PASS", "gap_count": 0})
     advance = Mock(return_value=["us_daily::US::ALL::tushare"])
+    # Full-market pull is larger than the listed-equity universe the gate uses.
+    equity_expected = Mock(return_value=10379)
     monkeypatch.setattr(_cron, "pull_one_day_detailed", pull)
     monkeypatch.setattr(sync_runtime, "check_many", integrity)
     monkeypatch.setattr(sync_runtime, "_advance_all_watermarks", advance)
+    monkeypatch.setattr(
+        sync_runtime, "count_us_daily_listed_equity_expected", equity_expected
+    )
     return definition, pull, integrity, advance
 
 
@@ -620,7 +625,7 @@ def test_us_daily_incremental_uses_paged_pull_and_advances_after_integrity(
     assert outcome.status == "success"
     pull.assert_called_once_with("us_daily", "20260929", page_size=8000)
     integrity.assert_called_once_with(
-        ["us_daily"], "US", trade_date="2026-09-29", expected_rows=17913, max_gap=50
+        ["us_daily"], "US", trade_date="2026-09-29", expected_rows=10379, max_gap=50
     )
     advance.assert_called_once_with(definition, "2026-09-29")
     assert [call[0] for call in calls.mock_calls] == ["pull", "integrity", "advance"]
@@ -765,6 +770,11 @@ def test_closed_loop_integrity_and_runtime_watermarks(
     )
     advance = Mock(return_value=[f"{dataset}::{market}::ALL::tushare"])
     monkeypatch.setattr(sync_runtime, "_advance_all_watermarks", advance)
+    monkeypatch.setattr(
+        sync_runtime,
+        "count_us_daily_listed_equity_expected",
+        lambda _conn, _day: expected,
+    )
     definition = {
         "definition_key": dataset,
         "dataset": dataset,
@@ -866,6 +876,11 @@ def test_canonical_status_defers_to_integrity_before_advancing_watermarks(
     calls.attach_mock(advance, "advance")
     monkeypatch.setattr(sync_runtime, "check_many", integrity)
     monkeypatch.setattr(sync_runtime, "_advance_all_watermarks", advance)
+    monkeypatch.setattr(
+        sync_runtime,
+        "count_us_daily_listed_equity_expected",
+        lambda _conn, _day: expected,
+    )
     handler = (
         sync_runtime._us_daily_incremental
         if market == "US"
