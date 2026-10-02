@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
 
 from core.db_connection import _SQLiteConnectionWrapper
+from data_mirror._schema import MIRROR_US_DAILY_DDL
 from jobs import sync_integrity, sync_runtime
 from jobs.sync_integrity import (
     check_many,
@@ -122,6 +124,49 @@ def test_listed_equity_expected_matches_equity_keys_not_full_mirror(
     assert raw_mirror["status"] == "FAIL"
     assert raw_mirror["gap_count"] == FULL_MARKET_ROWS - len(EQUITY_SYMBOLS)
     assert raw_mirror["checks"][0]["actual_count"] == len(EQUITY_SYMBOLS)
+
+
+def test_expected_count_reads_trade_date_without_expression_join() -> None:
+    """Day codes use equality on trade_date; equity match is not a SQL join."""
+
+    conn = _connection()
+    statements: list[str] = []
+    real_cursor = conn.cursor
+
+    class _RecordingCursor:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def execute(self, sql: str, params: Any = None) -> Any:
+            statements.append(sql)
+            if params is None:
+                return self._inner.execute(sql)
+            return self._inner.execute(sql, params)
+
+        def fetchall(self) -> list[Any]:
+            return self._inner.fetchall()
+
+        def fetchone(self) -> Any:
+            return self._inner.fetchone()
+
+    conn.cursor = lambda: _RecordingCursor(real_cursor())  # type: ignore[method-assign]
+    try:
+        expected = count_us_daily_listed_equity_expected(conn, TRADE_DATE)
+        empty = count_us_daily_listed_equity_expected(conn, "2026-01-02")
+    finally:
+        conn.close()
+
+    assert expected == len(EQUITY_SYMBOLS)
+    assert empty == 0
+    assert len(statements) == 3
+    mirror_sql, instrument_sql, empty_mirror_sql = statements
+    assert "JOIN" not in mirror_sql.upper()
+    assert "REPLACE(" not in mirror_sql.upper()
+    assert "trade_date IN" in mirror_sql
+    assert "JOIN" not in instrument_sql.upper()
+    assert "core_instruments" in instrument_sql
+    assert "trade_date IN" in empty_mirror_sql
+    assert "idx_mirror_us_daily_trade_date" in MIRROR_US_DAILY_DDL
 
 
 def _run_incremental(

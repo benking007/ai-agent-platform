@@ -159,6 +159,14 @@ def _exception_table_available(conn: Any) -> bool:
         return False
 
 
+def _normalize_us_code(value: Any) -> str:
+    """Same key as the old expression join: trim, upper, drop ``.US``."""
+
+    if value is None:
+        return ""
+    return str(value).strip().upper().replace(".US", "")
+
+
 def count_us_daily_listed_equity_expected(conn: Any, trade_date: str) -> int:
     """Count distinct listed-equity instruments present in ``mirror_us_daily``.
 
@@ -169,23 +177,36 @@ def count_us_daily_listed_equity_expected(conn: Any, trade_date: str) -> int:
     and other instruments, so it must not be compared with that actual count.
 
     Mirror ``ts_code`` may be ``AAPL`` or ``AAPL.US``. ``trade_date`` may be
-    ``YYYY-MM-DD`` or ``YYYYMMDD``.
+    ``YYYY-MM-DD`` or ``YYYYMMDD``. Both forms are equality probes so
+    ``idx_mirror_us_daily_trade_date`` can be used. The listed-equity match
+    happens in process; it is not a full-table expression JOIN.
     """
 
-    day = _ymd(trade_date).replace("-", "")
+    iso_day = _ymd(trade_date)
+    compact_day = iso_day.replace("-", "")
     cur = conn.cursor()
     cur.execute(
-        "SELECT COUNT(DISTINCT i.id) AS c "
-        "FROM `mirror_us_daily` m "
-        "JOIN `core_instruments` i ON i.market=%s "
-        "AND UPPER(REPLACE(UPPER(TRIM(i.symbol)), '.US', '')) = "
-        "UPPER(REPLACE(UPPER(TRIM(m.ts_code)), '.US', '')) "
-        "WHERE REPLACE(m.trade_date, '-', '')=%s "
-        "AND TRIM(COALESCE(m.ts_code, ''))<>'' "
-        f"AND {listed_equity_sql('i')}",
-        ("US", day),
+        "SELECT ts_code FROM `mirror_us_daily` WHERE trade_date IN (%s, %s)",
+        (compact_day, iso_day),
     )
-    return int(_row_get(cur.fetchone(), "c") or 0)
+    mirror_codes: set[str] = set()
+    for row in cur.fetchall():
+        code = _normalize_us_code(_row_get(row, "ts_code"))
+        if code:
+            mirror_codes.add(code)
+    if not mirror_codes:
+        return 0
+    cur.execute(
+        "SELECT i.id AS id, i.symbol AS symbol FROM `core_instruments` i "
+        f"WHERE i.market=%s AND {listed_equity_sql('i')}",
+        ("US",),
+    )
+    matched: set[Any] = set()
+    for row in cur.fetchall():
+        code = _normalize_us_code(_row_get(row, "symbol"))
+        if code and code in mirror_codes:
+            matched.add(_row_get(row, "id"))
+    return len(matched)
 
 
 def _active_exception_sql(dataset: str, market: str, day: str) -> tuple[str, list[Any]]:
