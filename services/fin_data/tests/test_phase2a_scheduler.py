@@ -274,6 +274,88 @@ def test_us_etf_catalog_without_fetched_is_upstream_empty() -> None:
     assert sync_runtime._fetched_count(counted) == 5756
 
 
+def test_hk_etf_catalog_without_fetched_is_upstream_empty() -> None:
+    """2026-10-02 event_hk_etf_index：hk_etf_basic 已写入，但摘要只有 qualified / etf_written。"""
+    produced = {
+        "ok": True,
+        "mode": "hkex-list",
+        "status": "complete",
+        "qualified": 452,
+        "etf_written": 452,
+        "deleted": 0,
+        "master": {"deleted": 0, "inserted": 1},
+    }
+    assert sync_runtime._fetched_count(produced) == 0
+    counted = {**produced, "fetched": produced["qualified"]}
+    # fetched 与 qualified / etf_written 同时存在时只计 fetched，避免翻倍。
+    assert sync_runtime._fetched_count(counted) == 452
+
+
+def test_legacy_crawl_records_hk_etf_fetched_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {
+        "ok": True,
+        "mode": "hkex-list",
+        "status": "complete",
+        "fetched": 452,
+        "qualified": 452,
+        "etf_written": 452,
+        "deleted": 0,
+    }
+    definition = {
+        "dataset": "hk_etf_basic",
+        "market": "HK",
+        "source_policy": {"primary": "existing_crawl"},
+        "params": {
+            "source_id": "hk_etf_index",
+            "completion_probes": [
+                {"table": "hk_etf_basic", "date_column": "cached_at"}
+            ],
+        },
+    }
+
+    def _completed(stdout: str) -> SimpleNamespace:
+        return SimpleNamespace(returncode=0, stdout=stdout + "\n", stderr="")
+
+    monkeypatch.setattr(
+        sync_runtime.subprocess,
+        "run",
+        lambda *_args, **_kwargs: _completed(
+            '{"ok": true}\n' + json.dumps(payload)
+        ),
+    )
+    monkeypatch.setattr(
+        sync_runtime,
+        "_completion_probes",
+        lambda _specs: [
+            {
+                "table": "hk_etf_basic",
+                "date_column": "cached_at",
+                "max_date": "2026-10-02 16:45:00",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        sync_runtime,
+        "_advance_event_watermark",
+        lambda *_args, **_kwargs: "hk_etf_basic:HK:ALL:existing_crawl",
+    )
+    outcome = sync_runtime._legacy_crawl(definition)
+    assert outcome.status == "success"
+    assert outcome.summary is not None
+    assert outcome.summary["fetched"] == 452
+    assert outcome.summary["source_id"] == "hk_etf_index"
+
+    monkeypatch.setattr(
+        sync_runtime.subprocess,
+        "run",
+        lambda *_args, **_kwargs: _completed(
+            json.dumps({"ok": True, "mode": "hkex-list", "qualified": 452, "etf_written": 452})
+        ),
+    )
+    with pytest.raises(RuntimeError, match="upstream empty crawl payload source=hk_etf_index"):
+        sync_runtime._legacy_crawl(definition)
+
+
 def test_legacy_crawl_records_us_etf_fetched_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = {
         "ok": True,

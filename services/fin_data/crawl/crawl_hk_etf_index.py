@@ -402,6 +402,7 @@ def _hkex_stopped(status: str, **extra: Any) -> dict[str, Any]:
         "ok": False,
         "mode": "hkex-list",
         "status": status,
+        "fetched": 0,
         "wrote_master": False,
         "etf_reconcile_applied": False,
         "index_reconcile_applied": False,
@@ -541,13 +542,17 @@ def run_hkex_etf_list(
             stats = apply_hk_master_plan(cur, conn, plan)
     finally:
         conn.close()
+    qualified = parsed["qualified"]
     return {
         "ok": True,
         "mode": "hkex-list",
         "status": "complete",
         "wrote_master": bool(apply_master),
+        # legacy_crawl 只把 fetched / *_fetched 当成上游行数。
+        # qualified 与 etf_written 不会被计入，缺 fetched 会被误判 upstream_empty。
+        "fetched": qualified,
         "data_rows": parsed["data_rows"],
-        "qualified": parsed["qualified"],
+        "qualified": qualified,
         "skipped_category": parsed["skipped_category"],
         "etf_written": etf_written,
         "published_etf": publish,
