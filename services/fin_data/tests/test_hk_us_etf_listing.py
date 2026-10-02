@@ -30,6 +30,7 @@ from crawl.crawl_hk_etf_index import (
 )
 from crawl.crawl_us_etf import run_us_etf
 from cron.cron_store import BUILTIN_CRON_TASKS, SOURCE_COMMANDS
+from jobs import sync_runtime
 from jobs.sync_definitions import SYNC_DEFINITIONS, seed_sync_definitions, validate_definition
 
 NASDAQ_HEADER = (
@@ -586,6 +587,9 @@ def test_nasdaq_catalog_maps_legend_and_leaves_f_m_unclassified(tmp_path):
     assert summary["ok"] is True
     assert summary["deleted"] == 0
     assert summary["reconcile_applied"] is True
+    assert summary["qualified"] > 0
+    assert summary["fetched"] == summary["qualified"]
+    assert sync_runtime._fetched_count(summary) == summary["qualified"]
     assert sqlite3.connect(path).execute("SELECT ingest_complete FROM us_basic").fetchone()[0] == before_us_basic
     core = _core(path)
     qqq = core["QQQ.US"]
@@ -666,6 +670,7 @@ def test_catalog_failure_does_not_demote_the_other_market(tmp_path):
         min_rows=1,
     )
     assert bad["status"] == "header_mismatch"
+    assert bad["fetched"] == 0
     assert bad["wrote_master"] is False
     assert _core(path)["02800.HK"]["instrument_type"] == "equity"
     assert _core(path)["SPY.US"]["governance_flag"] == "active"
@@ -689,6 +694,8 @@ def test_catalog_failure_does_not_demote_the_other_market(tmp_path):
     )
     partial = run_us_etf(db_path=path, nasdaq_text=only_qqq, other_text=other_partial, min_rows=1)
     assert partial["ok"] is True
+    assert partial["fetched"] == partial["qualified"]
+    assert partial["fetched"] > 0
     assert partial["reconcile_applied"] is False
     assert partial["reconcile_blocked"] == "incomplete_snapshot"
     assert _core(path)["SPY.US"]["instrument_type"] == "etf"
@@ -702,6 +709,7 @@ def test_catalog_failure_does_not_demote_the_other_market(tmp_path):
         min_rows=1,
     )
     assert empty["status"] == "no_qualified_rows"
+    assert empty["fetched"] == 0
     assert empty["wrote_master"] is False
     assert _core(path)["QQQ.US"]["instrument_type"] == "etf"
 

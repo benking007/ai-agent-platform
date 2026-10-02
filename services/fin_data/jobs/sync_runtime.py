@@ -675,6 +675,12 @@ def _legacy_crawl(definition: dict[str, Any]) -> SyncOutcome:
 
 
 def _fetched_count(payload: Any) -> int:
+    """合计 ``fetched`` 与 ``*_fetched``。其它计数字段不参与。
+
+    目录类采集必须自己打出 ``fetched``（合格行数）。``qualified`` /
+    ``etf_written`` 不是这个契约：两者相加会重复计数，``*_written`` 与
+    ``written`` 表示写入而不是上游行数，故意忽略。
+    """
     if isinstance(payload, dict):
         total = 0
         for key, value in payload.items():

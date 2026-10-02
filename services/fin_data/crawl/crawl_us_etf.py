@@ -72,6 +72,7 @@ def _stopped(status: str, **extra: Any) -> dict[str, Any]:
         "ok": False,
         "mode": "nasdaq-catalog",
         "status": status,
+        "fetched": 0,
         "wrote_master": False,
         "reconcile_applied": False,
         "deleted": 0,
@@ -171,6 +172,9 @@ def run_us_etf(
         "mode": "nasdaq-catalog",
         "status": "complete" if nasdaq["complete"] and other["complete"] else "incomplete",
         "wrote_master": bool(apply_master),
+        # legacy_crawl 只把 fetched / *_fetched 当成上游行数。
+        # qualified 与 etf_written 不会被计入，缺 fetched 会被误判 upstream_empty。
+        "fetched": qualified,
         "qualified": qualified,
         "conflicts": conflicts,
         "skipped_test": nasdaq["skipped_test"] + other["skipped_test"],

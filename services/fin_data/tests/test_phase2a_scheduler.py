@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from types import SimpleNamespace
 from typing import Any, Self
@@ -226,6 +227,115 @@ def test_nested_crawl_summary_counts_upstream_rows() -> None:
         == 2785
     )
     assert sync_runtime._fetched_count({"ok": True, "written": 0}) == 0
+    # 其它 legacy crawl 的 *_fetched 仍按原样相加，written 不计入。
+    assert (
+        sync_runtime._fetched_count(
+            {
+                "basic_fetched": 10,
+                "daily_fetched": 3,
+                "basic_written": 10,
+                "master": {"deleted": 0},
+            }
+        )
+        == 13
+    )
+    assert (
+        sync_runtime._fetched_count(
+            {
+                "shibor_fetched": 1,
+                "lpr_fetched": 2,
+                "yc_fetched": 0,
+                "shibor_written": 1,
+            }
+        )
+        == 3
+    )
+    assert (
+        sync_runtime._fetched_count(
+            {"daily_fetched": 4, "top10_fetched": 5, "daily_written": 4}
+        )
+        == 9
+    )
+
+
+def test_us_etf_catalog_without_fetched_is_upstream_empty() -> None:
+    """2026-10-02 event_us_etf：表已写入，但摘要只有 qualified / etf_written。"""
+    produced = {
+        "ok": True,
+        "status": "complete",
+        "qualified": 5756,
+        "etf_written": 5756,
+        "deleted": 0,
+        "master": {"deleted": 0, "inserted": 1},
+    }
+    assert sync_runtime._fetched_count(produced) == 0
+    counted = {**produced, "fetched": produced["qualified"]}
+    # fetched 与 qualified / etf_written 同时存在时只计 fetched，避免翻倍。
+    assert sync_runtime._fetched_count(counted) == 5756
+
+
+def test_legacy_crawl_records_us_etf_fetched_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {
+        "ok": True,
+        "status": "complete",
+        "fetched": 5756,
+        "qualified": 5756,
+        "etf_written": 5756,
+        "deleted": 0,
+    }
+    definition = {
+        "dataset": "us_etf_basic",
+        "market": "US",
+        "source_policy": {"primary": "existing_crawl"},
+        "params": {
+            "source_id": "us_etf",
+            "completion_probes": [
+                {"table": "us_etf_basic", "date_column": "cached_at"}
+            ],
+        },
+    }
+
+    def _completed(stdout: str) -> SimpleNamespace:
+        return SimpleNamespace(returncode=0, stdout=stdout + "\n", stderr="")
+
+    monkeypatch.setattr(
+        sync_runtime.subprocess,
+        "run",
+        lambda *_args, **_kwargs: _completed(
+            '{"ok": true}\n' + json.dumps(payload)
+        ),
+    )
+    monkeypatch.setattr(
+        sync_runtime,
+        "_completion_probes",
+        lambda _specs: [
+            {
+                "table": "us_etf_basic",
+                "date_column": "cached_at",
+                "max_date": "2026-10-02 06:20:00",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        sync_runtime,
+        "_advance_event_watermark",
+        lambda *_args, **_kwargs: "us_etf_basic:US:ALL:existing_crawl",
+    )
+    outcome = sync_runtime._legacy_crawl(definition)
+    assert outcome.status == "success"
+    assert outcome.summary is not None
+    assert outcome.summary["fetched"] == 5756
+    assert outcome.summary["source_id"] == "us_etf"
+
+    monkeypatch.setattr(
+        sync_runtime.subprocess,
+        "run",
+        lambda *_args, **_kwargs: _completed(
+            json.dumps({"ok": True, "qualified": 5756, "etf_written": 5756})
+        ),
+    )
+    with pytest.raises(RuntimeError, match="upstream empty crawl payload source=us_etf"):
+        sync_runtime._legacy_crawl(definition)
 
 
 def test_dry_run_does_not_advance_watermark(monkeypatch: pytest.MonkeyPatch) -> None:
