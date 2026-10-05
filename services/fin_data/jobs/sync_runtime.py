@@ -14,9 +14,11 @@ from typing import Any, Self
 from zoneinfo import ZoneInfo
 
 from core.db_connection import get_connection
+from core.job_errors import RetryableJobError
 from jobs.job_manager import JobContext, append_log, get_job, mark_done, mark_failed
 from jobs.sync_definitions import (
     DEFINITIONS_BY_KEY,
+    US_DAILY_EMPTY_RETRY_DELAY_SECONDS,
     get_sync_definition,
     validate_definition,
 )
@@ -57,6 +59,20 @@ class LeaseBusyError(RuntimeError):
 
 class PartialSyncError(RuntimeError):
     """The writer returned but the acceptance gate found gaps."""
+
+
+class UpstreamEmptyRetry(RetryableJobError):
+    """A calendar trade day came back empty and may be published later.
+
+    This is only for ``us_daily``. Weekends and holidays are not requested:
+    the trade calendar resolves the cutoff to the last open day first. An
+    empty response still does not advance the watermark. The worker requeues
+    until ``max_retry`` and then leaves the run failed.
+    """
+
+    def __init__(self, message: str, *, retry_after_seconds: int) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = max(0, int(retry_after_seconds))
 
 
 @dataclass(frozen=True)
@@ -611,7 +627,16 @@ def _us_daily_incremental(definition: dict[str, Any]) -> SyncOutcome:
         raise RuntimeError(f"upstream failure: {report}")
     received = int(report.get("rows_received") or 0)
     if received <= 0:
-        raise RuntimeError(f"upstream empty source=us_daily trade_date={trade_date}")
+        # 日历已经把周末和休市日退回到上一个开市日。这里的空表是「该开市日
+        # 还没有行」，不是把休市日记成成功。延迟重试耗尽后仍失败，不推进水位。
+        delay = int(
+            (definition.get("retry_policy") or {}).get("delay_seconds")
+            or US_DAILY_EMPTY_RETRY_DELAY_SECONDS
+        )
+        raise UpstreamEmptyRetry(
+            f"upstream empty source=us_daily trade_date={trade_date}",
+            retry_after_seconds=delay,
+        )
     conn = get_connection()
     try:
         expected = count_us_daily_listed_equity_expected(conn, trade_date)

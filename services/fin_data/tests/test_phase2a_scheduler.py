@@ -21,8 +21,14 @@ def test_all_versioned_definitions_validate_and_start_disabled() -> None:
     by_key = {item.key: item for item in SYNC_DEFINITIONS}
     assert by_key["a_eod_bundle"].cron_expr == "5 21 * * 0-4"
     assert by_key["hk_daily"].cron_expr == "20 20 * * 0-4"
-    assert by_key["us_daily"].cron_expr == "10 6 * * 1-5"
+    assert by_key["us_daily"].cron_expr == "0 10 * * 1-5"
     assert by_key["us_daily"].version == 2
+    assert by_key["us_daily"].retry_policy["delay_seconds"] == 3600
+    assert by_key["us_daily"].retry_policy["max_attempts"] == 3
+    assert "upstream_empty" in by_key["us_daily"].retry_policy["retryable"]
+    assert "upstream_empty" not in by_key["hk_daily"].retry_policy["retryable"]
+    assert by_key["event_us_basic"].cron_expr == "0 6 * * 1-5"
+    assert by_key["event_us_etf"].cron_expr == "20 6 * * 1-5"
     assert by_key["us_daily"].params["readiness"] == "ready"
     assert by_key["us_daily"].params["adapter"] == "us_daily_incremental"
     assert by_key["us_daily"].params["api"] == ["tushare.us_daily"]
@@ -735,6 +741,152 @@ def test_us_daily_incremental_failure_never_advances_global_watermark(
         sync_runtime._us_daily_incremental(definition)
     integrity.assert_not_called()
     advance.assert_not_called()
+
+
+def test_us_daily_upstream_empty_is_delayed_retry_and_does_not_advance(
+    us_paged_runtime: tuple[dict, Mock, Mock, Mock],
+) -> None:
+    from core.job_errors import is_retryable_job_error
+
+    definition, pull, integrity, advance = us_paged_runtime
+    definition["retry_policy"] = {"delay_seconds": 3600, "max_attempts": 3}
+    pull.return_value = {"rows_received": 0, "status": "ok"}
+    with pytest.raises(
+        sync_runtime.UpstreamEmptyRetry, match="upstream empty"
+    ) as caught:
+        sync_runtime._us_daily_incremental(definition)
+    assert caught.value.retry_after_seconds == 3600
+    assert sync_runtime.classify_failure(caught.value) == "upstream_empty"
+    assert is_retryable_job_error(caught.value) is True
+    integrity.assert_not_called()
+    advance.assert_not_called()
+
+
+def test_us_daily_missing_calendar_is_not_an_empty_retry(
+    us_paged_runtime: tuple[dict, Mock, Mock, Mock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core.job_errors import is_retryable_job_error
+
+    definition, pull, integrity, advance = us_paged_runtime
+    monkeypatch.setattr(
+        sync_runtime,
+        "resolve_check_date",
+        lambda *_args, **_kwargs: {
+            "status": "SKIP",
+            "trade_date": None,
+            "reason": "no_open_day_in_core_trade_calendar",
+        },
+    )
+    with pytest.raises(ValueError, match="authoritative calendar"):
+        sync_runtime._us_daily_incremental(definition)
+    pull.assert_not_called()
+    integrity.assert_not_called()
+    advance.assert_not_called()
+    assert (
+        is_retryable_job_error(ValueError("authoritative calendar unavailable"))
+        is False
+    )
+
+
+def test_plain_upstream_empty_runtime_error_is_not_retried() -> None:
+    from core.job_errors import is_retryable_job_error
+
+    exc = RuntimeError("upstream empty source=hk_daily trade_date=2026-10-02")
+    assert sync_runtime.classify_failure(exc) == "upstream_empty"
+    assert is_retryable_job_error(exc) is False
+
+
+def test_pending_retry_not_before_blocks_until_stamp() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from jobs.job_manager import pending_retry_ready
+
+    beijing = timezone(timedelta(hours=8))
+    job = {"params": {"retry_not_before": "2026-10-06 11:00:00"}}
+    before = datetime(2026, 10, 6, 10, 59, 59, tzinfo=beijing)
+    ready = datetime(2026, 10, 6, 11, 0, tzinfo=beijing)
+    assert pending_retry_ready(job, before) is False
+    assert pending_retry_ready(job, ready) is True
+    assert pending_retry_ready({"params": {}}, ready) is True
+    assert pending_retry_ready({"params": {"retry_not_before": "not-a-time"}}) is True
+
+
+def test_worker_requeues_us_daily_empty_with_delay_until_max_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jobs import job_worker
+    from jobs.sync_runtime import UpstreamEmptyRetry
+
+    calls: dict[str, list] = {"requeue": [], "failed": []}
+
+    def get_job(job_id: int) -> dict:
+        return {
+            "id": job_id,
+            "status": "running",
+            "retry_count": calls.get("retry_count", 0),
+            "max_retry": 3,
+            "params": {"handler": "versioned_sync"},
+        }
+
+    monkeypatch.setattr(job_worker, "get_job", get_job)
+    monkeypatch.setattr(sync_runtime, "record_worker_failure", lambda *_a, **_k: None)
+    monkeypatch.setattr(job_worker, "append_log", lambda *_a, **_k: None)
+
+    def requeue(job_id: int, error: str, *, delay_seconds: int | None = None) -> dict:
+        calls["requeue"].append((job_id, delay_seconds, error))
+        return {"id": job_id, "status": "pending"}
+
+    monkeypatch.setattr(job_worker, "requeue_for_retry", requeue)
+    monkeypatch.setattr(
+        job_worker,
+        "mark_failed",
+        lambda job_id, error: calls["failed"].append((job_id, error)),
+    )
+
+    job_worker._handle_failure(
+        7, UpstreamEmptyRetry("upstream empty", retry_after_seconds=3600)
+    )
+    assert calls["requeue"] == [(7, 3600, "UpstreamEmptyRetry: upstream empty")]
+    assert calls["failed"] == []
+
+    calls["retry_count"] = 3
+    job_worker._handle_failure(
+        7, UpstreamEmptyRetry("upstream empty", retry_after_seconds=3600)
+    )
+    assert len(calls["requeue"]) == 1
+    assert calls["failed"] and calls["failed"][0][0] == 7
+
+
+def test_worker_does_not_delay_unrelated_retryable_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core.job_errors import RetryableJobError
+    from jobs import job_worker
+
+    monkeypatch.setattr(
+        job_worker,
+        "get_job",
+        lambda job_id: {
+            "id": job_id,
+            "status": "running",
+            "retry_count": 0,
+            "max_retry": 3,
+            "params": {},
+        },
+    )
+    monkeypatch.setattr(job_worker, "append_log", lambda *_a, **_k: None)
+    seen: list[int | None] = []
+    monkeypatch.setattr(
+        job_worker,
+        "requeue_for_retry",
+        lambda job_id, error, *, delay_seconds=None: (
+            seen.append(delay_seconds) or {"id": job_id}
+        ),
+    )
+    monkeypatch.setattr(job_worker, "mark_failed", lambda *_a, **_k: None)
+    job_worker._handle_failure(1, RetryableJobError("rate limit"))
+    assert seen == [None]
 
 
 @pytest.mark.parametrize("status,gaps", [("FAIL", 51), ("SKIP", 0)])

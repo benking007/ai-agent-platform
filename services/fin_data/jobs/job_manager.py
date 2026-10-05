@@ -275,6 +275,8 @@ def claim_next_pending(busy_scopes: set[str]) -> Optional[dict[str, Any]]:
         scope = job.get("scope") or ""
         if scope in busy_scopes:
             continue
+        if not pending_retry_ready(job):
+            continue
         if not _deps_ok(job):
             continue
         if not _cas_status(int(job["id"]), "pending", "running"):
@@ -389,23 +391,66 @@ def mark_failed(job_id: int, error: str) -> Optional[dict[str, Any]]:
     return job
 
 
-def requeue_for_retry(job_id: int, error: str) -> Optional[dict[str, Any]]:
+def pending_retry_ready(job: dict[str, Any], now: datetime | None = None) -> bool:
+    """False while ``params.retry_not_before`` is still in the future.
+
+    Missing or unparseable values are ready, so a bad stamp cannot stick a
+    job in pending forever. The stamp is naive Asia/Shanghai, matching ``_now``.
+    """
+
+    params = job.get("params") or {}
+    if not isinstance(params, dict):
+        return True
+    raw = params.get("retry_not_before")
+    if not raw:
+        return True
+    text = str(raw).strip().replace("T", " ")
+    if len(text) >= 19:
+        text = text[:19]
+    try:
+        when = datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return True
+    current = now if now is not None else _now()
+    if current.tzinfo is not None:
+        current = current.astimezone(BEIJING_TZ).replace(tzinfo=None)
+    return current >= when
+
+
+def requeue_for_retry(
+    job_id: int,
+    error: str,
+    *,
+    delay_seconds: int | None = None,
+) -> Optional[dict[str, Any]]:
     job = get_job(job_id)
     if not job or job["status"] != "running":
         return job
+    params = dict(job.get("params") or {})
+    if delay_seconds is not None and int(delay_seconds) > 0:
+        not_before = _now() + timedelta(seconds=int(delay_seconds))
+        params["retry_not_before"] = not_before.strftime("%Y-%m-%d %H:%M:%S")
+    else:
+        params.pop("retry_not_before", None)
     conn = _conn()
     try:
         cur = conn.cursor()
         cur.execute(
             "UPDATE `ops_jobs` SET `status` = 'pending', "
-            "retry_count = retry_count + 1, `error` = %s, finished_at = NULL "
+            "retry_count = retry_count + 1, `error` = %s, finished_at = NULL, "
+            "`params` = %s "
             "WHERE id = %s AND `status` = 'running'",
-            (error[:4000], int(job_id)),
+            (error[:4000], _dumps(params), int(job_id)),
         )
         conn.commit()
     finally:
         conn.close()
-    append_log(job_id, "WARN", f"requeue retry: {error[:300]}")
+    wait = params.get("retry_not_before")
+    append_log(
+        job_id,
+        "WARN",
+        f"requeue retry{f' not_before={wait}' if wait else ''}: {error[:300]}",
+    )
     return get_job(job_id)
 
 

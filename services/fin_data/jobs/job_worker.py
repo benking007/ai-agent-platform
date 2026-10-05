@@ -199,7 +199,11 @@ def _handle_failure(job_id: int, ex: Exception) -> None:
     max_retry = int((latest or {}).get("max_retry") or 3)
     retryable = _retryable(ex)
     if retryable and retry_count < max_retry:
-        requeue_for_retry(job_id, msg)
+        delay = getattr(ex, "retry_after_seconds", None)
+        delay_seconds = (
+            int(delay) if isinstance(delay, (int, float)) and int(delay) > 0 else None
+        )
+        requeue_for_retry(job_id, msg, delay_seconds=delay_seconds)
         return
     mark_failed(job_id, msg)
 
