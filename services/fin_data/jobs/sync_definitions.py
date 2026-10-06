@@ -45,6 +45,18 @@ _RETRY = {
     "retryable": ["rate_limit", "timeout", "connection"],
 }
 
+# us_daily 在北京时间 10:00 首次拉取上一美股交易日。06:10 连续三个交易日
+# 上游仍是空表。空响应按固定间隔再试，次数封顶；水位仍只在闭环 PASS 后推进。
+# max_attempts 写入 ops_jobs.max_retry：worker 在 retry_count < max_retry 时重新入队，
+# 因此 3 表示首次失败后再延迟重试 3 次（10:00、11:00、12:00、13:00）。
+US_DAILY_EMPTY_RETRY_DELAY_SECONDS = 3600
+_US_DAILY_RETRY = {
+    "max_attempts": 3,
+    "backoff": "fixed",
+    "delay_seconds": US_DAILY_EMPTY_RETRY_DELAY_SECONDS,
+    "retryable": ["rate_limit", "timeout", "connection", "upstream_empty"],
+}
+
 
 def _definition(
     key: str,
@@ -63,6 +75,7 @@ def _definition(
     rate_per_min: int = 60,
     sla_minutes: int = 120,
     params: dict[str, Any] | None = None,
+    retry_policy: dict[str, Any] | None = None,
 ) -> SyncDefinition:
     payload = {
         "adapter": adapter,
@@ -93,7 +106,7 @@ def _definition(
             "lineage_required": True,
         },
         watermark_spec=dict(_WATERMARK),
-        retry_policy=dict(_RETRY),
+        retry_policy=dict(retry_policy or _RETRY),
         rate_limit={"global_source_limiter": True, "per_minute": rate_per_min},
         sla={"finish_within_minutes": sla_minutes, "gap_count_max": 0},
         params=payload,
@@ -196,7 +209,11 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         "us_daily",
         "us_daily",
         "US",
-        "10 6 * * 1-5",
+        # 周二至周六 10:00（Asia/Shanghai）。美东收盘约在次日 04:00（夏令时）或
+        # 05:00（冬令时）。06:10 早于 us_daily 全市场入库，会拿到空表。
+        # 10:00 仍早于下一美股交易日收盘，market_cutoff 指向的还是上一交易日。
+        # 不改 event_us_basic（06:00）和 event_us_etf（06:20）。
+        "0 10 * * 1-5",
         "market:US:eod",
         version=2,
         adapter="us_daily_incremental",
@@ -206,6 +223,7 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         # 按目标交易日分页拉全市场，每轮约 3 次请求。
         rate_per_min=60,
         sla_minutes=240,
+        retry_policy=_US_DAILY_RETRY,
         params={"source": "tushare", "mode": "per_trade_date_paged"},
     ),
     _definition(
@@ -295,7 +313,7 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         "us_basic",
         "US",
         # APScheduler 0=周一，1-5=周二到周六，与 us_daily 同一组交易日。
-        # 06:00 先刷主数据，06:10 的 us_daily 再拉行情。seed 不启用。
+        # 06:00 先刷主数据。us_daily 在 10:00 拉上一交易日行情。seed 不启用。
         "0 6 * * 1-5",
         "crawl:us_basic",
         adapter="legacy_crawl",

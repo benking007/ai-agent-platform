@@ -66,7 +66,7 @@ FROM ops_sync_definitions
 WHERE definition_key='event_us_basic';
 ```
 
-生产当前行应看到 `0 6 * * 1-5`（北京时间周二至周六 06:00，早于 06:10 的 `us_daily`）、`active`、`enabled=1`、`is_current=1`。空库第一次 seed 才是 `registered`、`enabled=0`。
+生产当前行应看到 `0 6 * * 1-5`（北京时间周二至周六 06:00，早于 10:00 的 `us_daily`）、`active`、`enabled=1`、`is_current=1`。空库第一次 seed 才是 `registered`、`enabled=0`。
 
 ## 4. 手工补跑
 

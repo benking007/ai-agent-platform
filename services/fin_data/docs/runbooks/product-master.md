@@ -55,7 +55,7 @@ ORDER BY definition_key;
 | 美股主数据 | `event_us_basic` | 周二至周六 06:00 | `crawl/crawl_us_basic.py --backfill` | `us_basic` | 分页完整且合格行 ≥ 1000 才把缺席的合格美股标成 `other + unclassified`。已经是 `etf` 的行不用 EQ 改回去，也不因没出现在 `us_basic` 而降级 |
 | 美股 ETF | `event_us_etf` | 周二至周六 06:20 | `crawl/crawl_us_etf.py --backfill` | `us_etf_basic` | 只降级本镜像曾经 `accepted=1`、这次目录没有的美股 ETF。门槛 4000。不写 `us_basic.ingest_complete` |
 
-06:10 的 `us_daily` 是行情，不是主数据。顺序是 06:00 主数据、06:10 日线、06:20 ETF 目录。港股是 16:20 股票、16:45 ETF。
+10:00 的 `us_daily` 是行情，不是主数据。顺序是 06:00 主数据、06:20 ETF 目录、10:00 日线（上一美股交易日）。`us_daily` 在 2026-10-05 从 06:10 改到 10:00：06:10 连续三个交易日上游为空。空响应不推进水位，并按 1 小时间隔最多再试 3 次。港股是 16:20 股票、16:45 ETF。
 
 代码：
 
