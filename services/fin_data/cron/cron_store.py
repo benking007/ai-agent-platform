@@ -67,8 +67,9 @@ SOURCE_COMMANDS = {
     "hsgt_daily": [_PYTHON, "crawl/crawl_hsgt.py"],
     "block_trade_daily": [_PYTHON, "crawl/crawl_block_trade.py"],
     "rate_daily": [_PYTHON, "crawl/crawl_rate.py"],
-    # financial_statement_daily 已停用：income/bs/cf 全市场拉取需更高 Tushare 权限，
-    # 改为路由按需镜像（查询未命中时补拉单股落库，见 tushare_fina_routes._mirror_statement）。
+    # 三大表按公告日逐日拉全市场（period 全市场才要更高权限）。调度只补当天；
+    # 2026-09-02 起的缺口在主机上用 --since 补，先 --dry-run。路由按需镜像仍保留。
+    "financial_statement_daily": [_PYTHON, "crawl/crawl_financial_statement.py"],
     "fina_event_daily": [_PYTHON, "crawl/crawl_fina_event.py"],
     "local_freshness": [_PYTHON, "crawl/crawl_local_freshness.py"],
     "fund_market_snapshot": [_PYTHON, "crawl/crawl_fund_market.py"],
@@ -224,9 +225,11 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "3,13,23,33,43,53 * * * *",
         "enabled": 1,
     },
+    # APScheduler day_of_week 0=周一。0-4 = 周一至周五。不要写成 1-5（那是周二至周六）。
+    # 原先每 15 分钟全天跑，休市或题材未发布会被记成失败。收盘后三次即可。
     "yp_topic": {
         "label": "优品题材",
-        "cron_expr": "4,19,34,49 * * * *",
+        "cron_expr": "20 15,18,21 * * 0-4",
         "enabled": 1,
     },
     "xuangubao_pool": {
@@ -366,6 +369,12 @@ BUILTIN_CRON_TASKS = {
     "fina_event_daily": {
         "label": "财务事件增量（工作日 17:25）",
         "cron_expr": "25 17 * * 0-4",
+        "enabled": 1,
+    },
+    # APScheduler 0=周一：10 18 * * 0-4 = 周一至周五 18:10。不要写成 1-5。
+    "financial_statement_daily": {
+        "label": "财务三大表增量（工作日 18:10）",
+        "cron_expr": "10 18 * * 0-4",
         "enabled": 1,
     },
     "local_freshness": {
@@ -757,6 +766,43 @@ def run_sqlite_fallback_source_impl(source_id: str) -> dict:
         "db_path": info["db_path"],
         "created": info["created"],
     }
+
+
+ABANDONED_STATUS = "abandoned"
+DEFAULT_ABANDON_HOURS = 6
+
+
+def abandon_stale_running_logs(
+    max_age_hours: int = DEFAULT_ABANDON_HOURS,
+    db_path: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> int:
+    """把超时仍停在 running 的 cron_logs 标成 abandoned。
+
+    进程在写完 running 之后被杀掉时，行会永远停在 running。调度启动时
+    以及之后每小时扫一次。默认 6 小时，远大于单次任务 1800 秒超时。
+    """
+    hours = int(max_age_hours)
+    if hours <= 0:
+        raise ValueError("max_age_hours must be positive")
+    current = now or datetime.now(BEIJING_TZ)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=BEIJING_TZ)
+    current = current.astimezone(BEIJING_TZ)
+    cutoff = (current - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    finished = current.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    message = f"abandoned: still running after {hours}h (sweeper)"
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "UPDATE cron_logs SET finished_at = ?, status = ?, error_msg = ? "
+            "WHERE status = ? AND started_at IS NOT NULL AND started_at < ?",
+            (finished, ABANDONED_STATUS, message, "running", cutoff),
+        )
+        conn.commit()
+        return int(cur.rowcount or 0)
+    finally:
+        conn.close()
 
 
 def update_log(

@@ -1,15 +1,18 @@
 """Tushare 分红、回购、限售股解禁的每日增量采集。
 
-表结构由 ``migrations/`` 管理，本脚本不执行 DDL，也不提供历史回刷模式。
-本地没有历史数据时只抓取当天；历史查询由路由直接回退 Tushare。
+表结构由 ``migrations/`` 管理，本脚本不执行 DDL。增量从各表最新
+``ann_date`` 的次日补到目标日。``share_float`` 的 ``start_date/end_date``
+是解禁日而不是公告日，宽窗口再加 offset 会超过 Tushare 的 100000 上限；
+因此按 ``ann_date`` 逐日拉。单次调度默认最多补 14 天，一次补齐用
+``--max-days 0``。
 
 用法（在 ``services/fin_data`` 下）：
 
-    python3 crawl/crawl_fina_event.py
+    python3 crawl/crawl_fina_event.py --dry-run --max-days 0
+    python3 crawl/crawl_fina_event.py --max-days 0
     python3 crawl/crawl_fina_event.py --date 20260901
 
-三张表分别按 ``ann_date`` 的最新值构造增量窗口，重复执行通过业务键
-upsert，避免重复行。
+重复执行通过业务键 upsert，避免重复行。
 """
 
 from __future__ import annotations
@@ -35,6 +38,10 @@ BEIJING_TZ = timezone(timedelta(hours=8))
 UPSERT_BATCH_SIZE = 500
 DEFAULT_PAGE_SIZE = 2000
 MAX_PAGES = 100
+# Tushare 拒绝 offset>=100000。单日公告量远小于这个值；宽窗口才撞上。
+TUSHARE_MAX_OFFSET = 100_000
+# 调度每次只补这么多天，避免 7 个月缺口一次打满 1800s 超时。0 = 不封顶。
+SHARE_FLOAT_CATCHUP_DAYS = 14
 
 EVENT_APIS = ("dividend", "repurchase", "share_float")
 EVENT_TABLES = {
@@ -367,6 +374,11 @@ def fetch_event_pages(
     rows: list[dict[str, Any]] = []
     offset = 0
     for _ in range(MAX_PAGES):
+        if offset >= TUSHARE_MAX_OFFSET:
+            raise RuntimeError(
+                f"{event_type} offset {offset} exceeds Tushare limit "
+                f"{TUSHARE_MAX_OFFSET}; query a narrower ann_date window"
+            )
         page = fetch_event_page(
             event_type,
             start_date=start_date,
@@ -409,47 +421,141 @@ def _next_date_key(key: str) -> str:
     return (current + timedelta(days=1)).strftime("%Y%m%d")
 
 
+def _window_end(start_key: str, target_key: str, max_days: int) -> str:
+    """max_days<=0 表示一直补到 target_key。"""
+    if start_key > target_key or max_days <= 0:
+        return target_key
+    start = date(int(start_key[:4]), int(start_key[4:6]), int(start_key[6:8]))
+    cap = (start + timedelta(days=max_days - 1)).strftime("%Y%m%d")
+    return cap if cap < target_key else target_key
+
+
+def _catchup_cap(event_type: str, max_days: int | None) -> int:
+    """None：仅 share_float 默认封顶。0：全部不封顶。正数：公告日窗口共用这个上限。"""
+    if max_days is None:
+        return SHARE_FLOAT_CATCHUP_DAYS if event_type == "share_float" else 0
+    return max_days
+
+
+def _pull_ann_dates(
+    event_type: str,
+    start_key: str,
+    target_key: str,
+    *,
+    db_path: str | None,
+    page_size: int,
+    dry_run: bool,
+    max_days: int,
+) -> dict[str, Any]:
+    """按 ann_date 逐日拉。封顶窗口整段 0 行时继续下一段，避免空窗卡死水位。"""
+    fetched = 0
+    written = 0
+    planned: list[str] = []
+    cursor = start_key
+    windows = 0
+    while cursor <= target_key and windows < 40:
+        windows += 1
+        end_key = _window_end(cursor, target_key, max_days)
+        window_written = 0
+        for day_key in _date_range(cursor, end_key):
+            planned.append(day_key)
+            if dry_run:
+                continue
+            rows = fetch_event_pages(event_type, ann_date=day_key, page_size=page_size)
+            fetched += len(rows)
+            count = persist_event_items(event_type, rows, db_path=db_path)
+            written += count
+            window_written += count
+        # dry-run 只展示第一段。有写入、已到目标日、或不封顶时停。
+        if dry_run or max_days <= 0 or end_key >= target_key or window_written > 0:
+            break
+        cursor = _next_date_key(end_key)
+    full_days = (
+        sum(1 for _ in _date_range(start_key, target_key))
+        if start_key <= target_key
+        else 0
+    )
+    return {
+        "planned_dates": planned,
+        "planned_days": len(planned),
+        "remaining_days": full_days,
+        "fetched": fetched,
+        "written": written,
+        "end_date": planned[-1] if planned else target_key,
+        "capped": bool(planned) and planned[-1] < target_key,
+    }
+
+
 def run_incremental(
     ann_date: date | datetime | str | None = None,
     *,
     db_path: str | None = None,
     page_size: int = DEFAULT_PAGE_SIZE,
+    max_days: int | None = None,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
-    """按各表最新 ann_date 之后抓取；空表只抓当天，不回刷历史。"""
+    """按各表最新 ann_date 之后抓取。
+
+    dividend / share_float 用 ann_date 逐日窗口。share_float 不能用
+    start_date/end_date：那两个参数是解禁日，宽窗口会把 offset 打过 100000。
+    空表只抓目标日。dry_run 只读本地水位并打印计划，不请求 Tushare、不写库。
+    """
     target_key = _date_key(ann_date or _today_key())
     summary: dict[str, Any] = {
         "mode": "incremental",
         "ann_date": target_key,
+        "dry_run": dry_run,
         "events": {},
     }
     for event_type in EVENT_APIS:
         latest = latest_ann_date(event_type, db_path)
         start_key = _next_date_key(latest) if latest else target_key
+        cap = _catchup_cap(event_type, max_days)
         fetched = 0
         written = 0
-        if start_key <= target_key and event_type == "dividend":
-            # dividend 的官方过滤项是 ann_date；逐日补齐最新日期到目标日。
-            for day_key in _date_range(start_key, target_key):
-                rows = fetch_event_pages(
-                    event_type, ann_date=day_key, page_size=page_size
-                )
-                fetched += len(rows)
-                written += persist_event_items(event_type, rows, db_path=db_path)
-        elif start_key <= target_key:
-            rows = fetch_event_pages(
+        planned_days = 0
+        end_key = target_key
+        capped = False
+        remaining_days = 0
+        if start_key <= target_key and event_type in {"dividend", "share_float"}:
+            pulled = _pull_ann_dates(
                 event_type,
-                start_date=start_key,
-                end_date=target_key,
+                start_key,
+                target_key,
+                db_path=db_path,
                 page_size=page_size,
+                dry_run=dry_run,
+                max_days=cap,
             )
-            fetched = len(rows)
-            written = persist_event_items(event_type, rows, db_path=db_path)
+            fetched = pulled["fetched"]
+            written = pulled["written"]
+            planned_days = pulled["planned_days"]
+            end_key = pulled["end_date"]
+            capped = pulled["capped"]
+            remaining_days = pulled["remaining_days"]
+        elif start_key <= target_key:
+            end_key = target_key
+            planned_days = 1
+            remaining_days = 1
+            if not dry_run:
+                rows = fetch_event_pages(
+                    event_type,
+                    start_date=start_key,
+                    end_date=target_key,
+                    page_size=page_size,
+                )
+                fetched = len(rows)
+                written = persist_event_items(event_type, rows, db_path=db_path)
         summary["events"][event_type] = {
             "latest_ann_date_before": latest,
             "start_date": start_key,
-            "end_date": target_key,
+            "end_date": end_key,
+            "planned_days": planned_days,
+            "remaining_days": remaining_days,
+            "capped": capped,
             "fetched": fetched,
             "written": written,
+            "dry_run": dry_run,
         }
     return summary
 
@@ -464,6 +570,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--date", help="公告增量日 YYYYMMDD；默认北京时间当天")
     parser.add_argument("--db-path", default=None, help="可选 SQLite 路径（测试/本地）")
     parser.add_argument("--page-size", type=int, default=DEFAULT_PAGE_SIZE)
+    parser.add_argument(
+        "--max-days",
+        type=int,
+        default=None,
+        help=(
+            "公告日窗口单次最多补的日历天数。"
+            f"默认仅 share_float 封顶 {SHARE_FLOAT_CATCHUP_DAYS} 天；"
+            "0 表示从最新 ann_date 一直补到目标日"
+        ),
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只读本地水位并打印将要补的日期窗口，不请求 Tushare、不写库",
+    )
     args = parser.parse_args(argv)
     if args.backfill:
         parser.error(
@@ -471,10 +592,16 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.page_size <= 0:
         parser.error("--page-size 必须为正整数")
+    if args.max_days is not None and args.max_days < 0:
+        parser.error("--max-days 不能为负；0 表示不封顶")
 
     try:
         summary = run_incremental(
-            args.date, db_path=args.db_path, page_size=args.page_size
+            args.date,
+            db_path=args.db_path,
+            page_size=args.page_size,
+            max_days=args.max_days,
+            dry_run=args.dry_run,
         )
     except Exception as exc:  # pragma: no cover - CLI 错误由日志/退出码覆盖
         LOGGER.exception("fina event crawl failed")

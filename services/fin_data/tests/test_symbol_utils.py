@@ -45,6 +45,15 @@ def test_parse_fields():
     assert p["suffix"] == "HK"
 
 
+def test_shenwan_index_suffix():
+    p = parse_symbol("801010.SI")
+    assert p["code"] == "801010"
+    assert p["market"] == "SI"
+    assert p["suffix"] == "SI"
+    assert p["symbol"] == "801010.SI"
+    assert to_symbol("801080.SI") == "801080.SI"
+
+
 def test_invalid():
     try:
         to_symbol("", None)

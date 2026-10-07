@@ -26,7 +26,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin
 from urllib.request import Request, urlopen
 
-import _repo_root  # noqa: F401
+try:  # 直跑脚本时 sys.path[0] 是 crawl/；作为包导入时走 crawl._repo_root。
+    import _repo_root  # type: ignore  # noqa: F401
+except ModuleNotFoundError:  # pragma: no cover - 包导入路径
+    from crawl import _repo_root  # type: ignore  # noqa: F401
 from core.db import (
     list_yp_topic_by_date,
     upsert_yp_topic_daily,
@@ -34,6 +37,13 @@ from core.db import (
 )
 
 BEIJING_TZ = timezone(timedelta(hours=8))
+
+
+class TopicDataNotReady(RuntimeError):
+    """目标日还没有题材：未发布、休市，或接口只回了别的日期。
+
+    调度应记为跳过（退出码 0），不要记失败。结构损坏和上游错误仍用 RuntimeError。
+    """
 
 LEFT_API = "https://prx.upchina.com/json/specialTheme/getTSDataNewThemeByDate"
 # 右侧接口使用 gateway.upchina.com，与页面源码保持一致
@@ -171,15 +181,15 @@ def fetch_topics_for_date(date_str: str, verify_ssl: bool = True) -> List[Dict[s
     items_all = st_rsp.get("vThemeData") or []
     if not isinstance(items_all, list):
         raise RuntimeError(f"题材列表结构异常: {items_all!r}")
-    if not items_all:
-        raise RuntimeError(f"{date_str}: 题材列表为空")
     if any(not isinstance(it, dict) for it in items_all):
         raise RuntimeError(f"{date_str}: 题材列表包含非对象项")
+    if not items_all:
+        raise TopicDataNotReady(f"{date_str}: 题材列表为空（尚未发布或非交易日）")
     # 接口偶尔不按日期过滤；只接受明确标注为目标日期的项，不能把旧响应写入新日期。
     target_ymd = str(_ymd(date_str))
     items = [it for it in items_all if _effective_ymd(it.get("effectiveTime")) == target_ymd]
     if not items:
-        raise RuntimeError(
+        raise TopicDataNotReady(
             f"{date_str}: 题材列表无目标日期数据（响应 {len(items_all)} 项，拒绝按旧数据写入）"
         )
     return items
@@ -219,7 +229,7 @@ def crawl_one_date(
     """抓取单个日期的优品题材 + 个股，并写入 SQLite。"""
     topics = fetch_topics_for_date(date_str, verify_ssl=verify_ssl)
     if not topics:
-        raise RuntimeError(f"{date_str}: 题材列表为空")
+        raise TopicDataNotReady(f"{date_str}: 题材列表为空（尚未发布或非交易日）")
 
     staged_stocks: list[list[Dict[str, Any]]] = []
     for t in topics:
@@ -260,7 +270,33 @@ def crawl_one_date(
     )
 
 
-def main() -> int:
+def _trade_day_state(date_str: str) -> str:
+    """返回 open / closed / unknown。日历不可用时不阻断抓取。"""
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                "SELECT is_trade_day FROM core_trade_calendar "
+                "WHERE market IN ('SH', 'SZ') AND trade_date = %s "
+                "ORDER BY market LIMIT 1",
+                (date_str,),
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception:
+        return "unknown"
+    if not row:
+        return "unknown"
+    value = row["is_trade_day"] if isinstance(row, dict) else row[0]
+    try:
+        return "open" if int(value or 0) == 1 else "closed"
+    except (TypeError, ValueError):
+        return "unknown"
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="优品题材挖掘数据抓取（新题材）")
     ap.add_argument(
         "--date",
@@ -279,7 +315,7 @@ def main() -> int:
         action="store_true",
         help="跳过 SSL 校验（本地证书异常时使用）",
     )
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.date:
         dates = [args.date]
@@ -295,12 +331,22 @@ def main() -> int:
             dates = [today.strftime("%Y-%m-%d")]
 
     failed_dates = []
+    skipped_dates = []
     for d in dates:
+        if _trade_day_state(d) == "closed":
+            print(f"{d}: 跳过: 非交易日")
+            skipped_dates.append(d)
+            continue
         try:
             crawl_one_date(d, verify_ssl=not args.no_verify_ssl)
+        except TopicDataNotReady as e:
+            print(f"{d}: 跳过: {e}")
+            skipped_dates.append(d)
         except Exception as e:
             print(f"{d}: 抓取失败: {e}")
             failed_dates.append(d)
+    if skipped_dates:
+        print(f"跳过 {len(skipped_dates)} 天（未发布或非交易日）: {', '.join(skipped_dates)}")
     return 1 if failed_dates else 0
 
 

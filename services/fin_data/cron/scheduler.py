@@ -98,7 +98,48 @@ def reload_jobs(db_path: Optional[str] = None) -> None:
         }
     global _registration_health
     _registration_health = registration_health
+    _register_cron_log_sweeper(sched)
     return
+
+
+def _sweep_stale_cron_logs() -> None:
+    """把卡在 running 超过 N 小时的 cron_logs 标成 abandoned。"""
+    import os
+
+    from cron.cron_store import DEFAULT_ABANDON_HOURS, abandon_stale_running_logs
+
+    try:
+        hours = int(os.environ.get("FIN_DATA_CRON_ABANDON_HOURS", str(DEFAULT_ABANDON_HOURS)))
+    except ValueError:
+        hours = DEFAULT_ABANDON_HOURS
+    try:
+        abandoned = abandon_stale_running_logs(max_age_hours=hours)
+    except Exception:
+        _log.exception("cron_logs sweeper failed")
+        return
+    if abandoned:
+        _log.info(
+            "cron_logs sweeper marked %s running rows abandoned (>%sh)",
+            abandoned,
+            hours,
+        )
+
+
+def _register_cron_log_sweeper(sched) -> None:
+    """每小时扫一次孤儿 running。reload 会清空 job，所以在这里重新挂上。"""
+    try:
+        from apscheduler.triggers.interval import IntervalTrigger
+
+        sched.add_job(
+            _sweep_stale_cron_logs,
+            IntervalTrigger(hours=1),
+            id="cron_log_abandon_sweeper",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+        )
+    except Exception:
+        _log.exception("cron_logs sweeper 注册失败")
 
 
 # 三个独立时段：分钟不同，不能写成单个 '10,40 15,16,22'（会笛卡尔积出 6 个错误时刻）
@@ -279,6 +320,8 @@ def _start_ops_engine(sched) -> None:
 
 
 def start_scheduler(db_path: Optional[str] = None) -> None:
+    # 先清掉上次进程留下的 running，再挂周期扫描。
+    _sweep_stale_cron_logs()
     sched = get_scheduler()
     if not sched.running:
         reload_jobs(db_path)

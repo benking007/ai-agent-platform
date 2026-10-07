@@ -93,6 +93,11 @@ def _f(v: Any) -> Optional[float]:
     return x
 
 
+def _is_expected_empty_symbol_failure(message: str, symbol: str) -> bool:
+    """单只 A 股整窗日线为空：停牌、退市或无成交，不应让整批回填失败。"""
+    return str(message or "").strip() == f"daily {symbol} empty"
+
+
 def _records_issue(
     recs: list[dict],
     start: str,
@@ -833,7 +838,9 @@ def _fetch_symbol_kline(
         return []
     failure = source_issue or f"{api} {symbol} empty"
     failed.append(failure)
-    ctx.log(failure, "ERROR")
+    # 整窗为空常见于停牌/退市。调用方可以把它从 failed 里拿掉并继续其他标的。
+    level = "WARN" if _is_expected_empty_symbol_failure(failure, symbol) else "ERROR"
+    ctx.log(failure, level)
     return []
 
 
@@ -1121,6 +1128,32 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                     raise RuntimeError(failure)
                 failure_start = len(failed)
                 recs = _fetch_symbol_kline(ctx, sym, dates[0], dates[-1], failed)
+                new_failed = failed[failure_start:]
+                if (
+                    not recs
+                    and new_failed
+                    and all(_is_expected_empty_symbol_failure(msg, sym) for msg in new_failed)
+                ):
+                    del failed[failure_start:]
+                    ctx.log(
+                        f"A {sym} 日线为空（停牌/退市/无成交），跳过，不使整批失败",
+                        "WARN",
+                    )
+                    done += 1
+                    ctx.progress(
+                        done=min(done, units),
+                        total=units,
+                        cursor={
+                            "last_trade_date": last_done,
+                            "last_symbol": sym,
+                            "upserted": wrote_kline,
+                            "skipped_empty": sym,
+                            "failed": failed[-50:],
+                        },
+                        processed_key=f"A:{sym}:empty",
+                    )
+                    ctx.heartbeat()
+                    continue
                 if len(failed) > failure_start or not recs:
                     failure = "; ".join(failed[failure_start:]) or f"A {sym}: no usable data"
                     ctx.save_cursor({
