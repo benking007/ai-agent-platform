@@ -7,8 +7,12 @@ Tushare ``hk_daily`` 文档把 ``trade_date`` 写成「某一日所有股票」�
 不改 ``core_instruments.instrument_type``，ETF 仍是 ``etf``。
 
 ``jobs.rate_limit`` 里 ``hk_daily`` 的 3600 秒间隔是按日一次全市场留下的旧闸门，
-这条逐只路径不用它。2026-09-30 实测 0.3 秒间隔可以连续调用；客户端令牌桶默认
-100 次/分钟，调用量估算取两者里更慢的那个。
+这条逐只路径不用它。官方 ``hk_daily`` 文档没有每分钟配额。2026-09-02 的 10 次
+短突发大约到 220 次/分钟，那不是全量上限。全量基准是 20 次/分钟（间隔 3 秒），
+与上市股票逐只补抓相同，并且仍走主机上的全局 Tushare 限流器（默认 100 次/分钟）。
+调用量估算取更慢的那个。没有一次调用能返回全部港股 ETF 收盘行情：
+``hk_daily(trade_date=)`` 文档是当日股票，``fund_daily`` / ``rt_etf_k`` 是沪深
+ETF，``rt_hk_k`` 是盘中实时快照，不能写进这条收盘日线。
 """
 
 from __future__ import annotations
@@ -24,10 +28,11 @@ from core.symbol_utils import SymbolError, parse_symbol
 log = logging.getLogger("fin-data.sync.hk_etf_daily")
 
 HK_DAILY_ROW_LIMIT = 5_000
-# 2026-09-30 实测间隔。再短就不按这次测量往下压。
-DEFAULT_SLEEP_S = 0.3
+# 全量基准上限，与 jobs.hk_daily_gap_fill 的默认间隔相同。0.3 秒只在短突发里测过。
+DEFAULT_CALLS_PER_MIN = 20.0
+DEFAULT_SLEEP_S = 60.0 / DEFAULT_CALLS_PER_MIN
 MIN_SLEEP_S = 0.3
-# clients.tushare_client_pool 默认 TUSHARE_RATE_PER_MIN。
+# jobs.tushare_global_limiter 的主机配额。3 秒间隔下它比 20 次/分钟更松。
 DEFAULT_CLIENT_RATE_PER_MIN = 100.0
 
 FetchCall = Callable[..., Any]
@@ -143,10 +148,14 @@ def estimate_hk_etf_daily_calls(
         "client_bucket_s": round(bucket_s, 1),
         "elapsed_s": round(max(pacing_s, bucket_s), 1),
         "batch_trade_date_calls": calendar_days,
+        "calls_per_min": round(60.0 / paced, 2) if paced else None,
         "note": (
             "整批 hk_daily(trade_date=) 按文档是当日股票，生产上这批 ETF 没有日线行，"
-            "所以不把按日 1 次算进 ETF 调用量。逐只按区间拉；"
-            "jobs.rate_limit 的 hk_daily 3600 秒闸门不用于这条路径。"
+            "所以不把按日 1 次算进 ETF 调用量。逐只按区间拉。"
+            "默认间隔 3 秒（20 次/分钟），与上市股票逐只补抓相同；"
+            "官方 hk_daily 没有每分钟配额，10 次短突发约 220 次/分钟不作全量默认。"
+            "主机全局限流器默认 100 次/分钟仍适用。3600 秒旧闸门不用于这条路径。"
+            "fund_daily、rt_etf_k 是沪深 ETF，rt_hk_k 是盘中快照，都不能代替这次收盘补拉。"
         ),
     }
 
@@ -265,6 +274,15 @@ def _default_fetch(api_name: str, **kwargs: Any) -> Any:
     return tushare_call(api_name, ttl=0, **kwargs)
 
 
+def _default_limiter_wait() -> float:
+    from jobs.tushare_global_limiter import (
+        DEFAULT_GLOBAL_RATE_PER_MIN,
+        shared_tushare_limiter,
+    )
+
+    return float(shared_tushare_limiter(DEFAULT_GLOBAL_RATE_PER_MIN).wait())
+
+
 def _default_write(rows: list[dict[str, Any]]) -> Any:
     from data_mirror._cache import _upsert_mirror_result
     from data_mirror._schema import TABLE_COLS
@@ -296,6 +314,7 @@ def fetch_hk_daily_window(
     row_limit: int = HK_DAILY_ROW_LIMIT,
     sleep_s: float = 0.0,
     sleeper: Sleeper | None = None,
+    limiter_wait: Callable[[], Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """拉一只 ETF 的区间。顶到行数上限就对半拆，不把截断页写进去。
 
@@ -314,6 +333,8 @@ def fetch_hk_daily_window(
         nonlocal calls
         if calls and sleeper is not None and sleep_s > 0:
             sleeper(sleep_s)
+        if limiter_wait is not None:
+            limiter_wait()
         calls += 1
         if window_start == window_end:
             payload = fetch_call(
@@ -350,11 +371,13 @@ def supplement_hk_daily_etfs(
     write_rows: WriteRows | None = None,
     sleep_s: float = DEFAULT_SLEEP_S,
     sleeper: Sleeper = time.sleep,
+    limiter_wait: Callable[[], Any] | None = None,
     batch_rows: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """补当天还没有 canonical bar 的港股 ETF。失败的代码跳过，不挡股票日更。"""
     fetch = fetch_call or _default_fetch
     write = write_rows or _default_write
+    wait_global = limiter_wait or _default_limiter_wait
     paced = clamp_sleep(sleep_s)
     iso_day = _iso(trade_date)
     compact_day = _compact(trade_date)
@@ -371,6 +394,8 @@ def supplement_hk_daily_etfs(
         "written": 0,
         "deleted": 0,
         "instrument_type": "etf",
+        "interval_seconds": paced,
+        "calls_per_min": round(60.0 / paced, 2) if paced else None,
     }
     conn = connection_factory()
     try:
@@ -403,6 +428,7 @@ def supplement_hk_daily_etfs(
                 fetch_call=fetch,
                 sleep_s=paced,
                 sleeper=sleeper,
+                limiter_wait=wait_global,
             )
             report["api_calls"] += calls
         except Exception as exc:  # noqa: BLE001 - 一只失败不影响其余 ETF 和股票日更
@@ -431,6 +457,7 @@ def backfill_hk_etf_daily(
     write_rows: WriteRows | None = None,
     sleep_s: float = DEFAULT_SLEEP_S,
     sleeper: Sleeper = time.sleep,
+    limiter_wait: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     """按日期区间逐只回补。``dry_run`` 只估算调用量，不打上游、不写库。"""
     normalized: list[str] = []
@@ -458,6 +485,7 @@ def backfill_hk_etf_daily(
         return report
     fetch = fetch_call or _default_fetch
     write = write_rows or _default_write
+    wait_global = limiter_wait or _default_limiter_wait
     paced = clamp_sleep(sleep_s)
     calls = 0
     for index, symbol in enumerate(normalized):
@@ -471,6 +499,7 @@ def backfill_hk_etf_daily(
                 fetch_call=fetch,
                 sleep_s=paced,
                 sleeper=sleeper,
+                limiter_wait=wait_global,
             )
             calls += used
         except Exception as exc:  # noqa: BLE001

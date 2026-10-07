@@ -119,10 +119,14 @@ def test_batch_membership_and_call_estimate() -> None:
     assert short["calls_per_code"] == 1
     assert short["api_calls"] == 452
     assert short["calendar_days"] < 5000
+    assert short["sleep_s"] == 3.0
+    assert short["calls_per_min"] == 20.0
+    assert short["pacing_s"] == 1356.0
     assert short["client_bucket_s"] == 271.2
-    assert short["elapsed_s"] == short["client_bucket_s"]
+    assert short["elapsed_s"] == short["pacing_s"]
     assert short["batch_trade_date_calls"] == short["calendar_days"]
     assert "3600" in short["note"]
+    assert "20" in short["note"]
 
     start = date(2020, 1, 1)
     end = start + timedelta(days=5000)
@@ -258,6 +262,7 @@ def test_supplement_fetches_missing_etf_only(tmp_path) -> None:
         fetch_call=fetch,
         write_rows=write,
         sleeper=lambda _seconds: None,
+        limiter_wait=lambda: 0.0,
     )
     fetch.assert_called_once_with(
         "hk_daily", ts_code="02800.HK", trade_date="20261006"
@@ -285,6 +290,7 @@ def test_supplement_fetches_missing_etf_only(tmp_path) -> None:
         fetch_call=fetch,
         write_rows=write,
         sleeper=lambda _seconds: None,
+        limiter_wait=lambda: 0.0,
     )
     fetch.assert_not_called()
     assert second["api_calls"] == 0

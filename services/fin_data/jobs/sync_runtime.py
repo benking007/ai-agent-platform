@@ -552,7 +552,9 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
     hk_etf_report = None
     if definition["market"] == "HK" and "hk_daily" in sources:
         # 整批 trade_date 之后，主表里还没有当天 bar 的 ETF 按 ts_code 补拉。
+        # 默认 3 秒（20 次/分钟），并走全局限流器，与上市股票逐只补抓同一上限。
         # 写入仍是 mirror_hk_daily + hk_daily sink。失败不改股票覆盖率，也不改调度时刻。
+        # 股票缺 bar 的补抓并入同一循环之前，这条先单独跑，避免两套限速叠在一次任务里。
         try:
             from sync.hk_etf_daily import supplement_hk_daily_etfs
 
