@@ -557,6 +557,7 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
         # 这条任务没有墙钟超时（租约靠心跳续），但占着 sync_definition，会挡住
         # 同时段的其它 versioned sync。22:40 K 线统计和 23:30 质检不走这把锁。
         # 完整性在补抓返回之后才统计。覆盖率 bps 不变。
+        # Tushare 单只为空时再问东财/腾讯；确认无成交记 gap_no_trade，不改 78/74/90。
         # expected 仍是 hk_basic 上市股票，不能用本次上游行数，否则缺的名字永远 PASS。
         # 不把 Stooq 接进这条链路：导入脚本只读 hkex stocks，且不能写不复权 mirror。
         if "hk_daily" in sources:

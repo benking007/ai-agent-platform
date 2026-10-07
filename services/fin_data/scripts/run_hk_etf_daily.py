@@ -4,6 +4,7 @@
 ``cron_tasks.hk_etf_daily`` 的表达式是 ``20 21 * * 0-4``（APScheduler 里
 0=周一，周一至周五 21:20）。晚于 20:20–21:05 的批量同步，早于 22:40 港股红K。
 非港股交易日按 ``core_trade_calendar`` / ``tushare_trade_cal`` 跳过，不调 Tushare。
+Tushare 当天为空时再问东财，失败再问腾讯。``vol<=0`` 不写，类型保持 ``etf``。
 
 预算默认 1500 秒，环境变量 ``FIN_DATA_HK_ETF_DAILY_BUDGET_SECONDS`` 只能再缩短。
 cron_store 子进程超时是 1800 秒。约 452 只、20 次/分钟大约 1356 秒。超预算就停，

@@ -17,6 +17,11 @@ bar 的 ``vol`` 有值且 ``<=0`` 时跳过。预算 1500 秒，停在 cron_stor
 调用量估算取更慢的那个。没有一次调用能返回全部港股 ETF 收盘行情：
 ``hk_daily(trade_date=)`` 文档是当日股票，``fund_daily`` / ``rt_etf_k`` 是沪深
 ETF，``rt_hk_k`` 是盘中实时快照，不能写进这条收盘日线。
+
+Tushare 对这批 ETF 实测整段为空。空响应再走备用源：东财不复权（有成交额，
+港元）为主，失败再走腾讯不复权 ``day``（成交额 NULL）。``vol<=0`` 不写。
+写入同一张 ``mirror_hk_daily`` / ``market_daily_kline``，``source`` 标明
+来源，``instrument_type`` 仍是 ``etf``。不进红 K，也不进上市股票完整性。
 """
 
 from __future__ import annotations
@@ -165,7 +170,10 @@ def estimate_hk_etf_daily_calls(
             "官方 hk_daily 没有每分钟配额，10 次短突发约 220 次/分钟不作全量默认。"
             "主机全局限流器默认 100 次/分钟仍适用。3600 秒旧闸门不用于这条路径。"
             "fund_daily、rt_etf_k 是沪深 ETF，rt_hk_k 是盘中快照，都不能代替这次收盘补拉。"
+            "Tushare 整段为空时改走东财不复权（成交额为港元），东财失败再走腾讯 day"
+            "（成交额 NULL）。成交量≤0 的占位不写，也不覆盖已有行。"
         ),
+        "fallback_policy": _fallback_policy(),
     }
 
 
@@ -292,12 +300,80 @@ def _default_limiter_wait() -> float:
     return float(shared_tushare_limiter(DEFAULT_GLOBAL_RATE_PER_MIN).wait())
 
 
-def _default_write(rows: list[dict[str, Any]]) -> Any:
+def _fallback_policy() -> dict[str, Any]:
+    from clients.hk_daily_fallback import fallback_policy
+
+    return fallback_policy()
+
+
+def _select_fallback(fetch_call: FetchCall | None, override: FetchCall | None) -> FetchCall | None:
+    from clients.hk_daily_fallback import select_fallback
+
+    return select_fallback(injected=fetch_call is not None, override=override)
+
+
+def _default_write(rows: list[dict[str, Any]]) -> int:
     from data_mirror._cache import _upsert_mirror_result
     from data_mirror._schema import TABLE_COLS
+    from sync.hk_daily_fallback_store import write_hk_daily_if_absent
 
-    table, cols = TABLE_COLS["hk_daily"]
-    return _upsert_mirror_result(table, list(cols), rows)
+    tushare_rows = [
+        row for row in rows if (row.get("source") or "tushare") == "tushare"
+    ]
+    fallback_rows = [
+        row for row in rows if (row.get("source") or "tushare") != "tushare"
+    ]
+    written = 0
+    if tushare_rows:
+        table, cols = TABLE_COLS["hk_daily"]
+        written += _written_count(
+            _upsert_mirror_result(table, list(cols), tushare_rows),
+            len(tushare_rows),
+        )
+    if fallback_rows:
+        result = write_hk_daily_if_absent(fallback_rows)
+        written += int(result.get("mirror_written") or 0)
+    return written
+
+
+def _fill_from_fallback(
+    symbol: str,
+    start: str,
+    end: str,
+    rows: list[dict[str, Any]],
+    fallback: FetchCall | None,
+    report: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Tushare 这一窗为空时才问备用源。有行就原样返回。"""
+
+    if rows:
+        return rows
+    report["tushare_empty"] += 1
+    if fallback is None:
+        report["empty_codes"] += 1
+        return []
+    fetched = fallback(symbol, start, end)
+    if not getattr(fetched, "ok", False):
+        report["failed"] += 1
+        report["fallback_errors"] += 1
+        log.warning(
+            "hk etf fallback %s %s-%s failed: %s",
+            symbol,
+            start,
+            end,
+            getattr(fetched, "error", None),
+        )
+        return []
+    kept = [row for row in (getattr(fetched, "rows", None) or []) if _positive_vol(row.get("vol"))]
+    if not kept:
+        report["empty_codes"] += 1
+        report["no_trade"] += 1
+        return []
+    report["fallback_rows"] += len(kept)
+    source = str(getattr(fetched, "source", None) or "unknown")
+    sources = report.setdefault("fallback_sources", {})
+    sources[source] = int(sources.get(source) or 0) + 1
+    return list(kept)
 
 
 def _written_count(result: Any, fallback: int) -> int:
@@ -504,6 +580,7 @@ def supplement_hk_daily_etfs(
     *,
     connection_factory: ConnectionFactory,
     fetch_call: FetchCall | None = None,
+    fallback_fetch: FetchCall | None = None,
     write_rows: WriteRows | None = None,
     sleep_s: float = DEFAULT_SLEEP_S,
     sleeper: Sleeper = time.sleep,
@@ -517,6 +594,7 @@ def supplement_hk_daily_etfs(
     不走 versioned sync。超预算停止并记下仍缺数量。最近一根 vol<=0 的代码跳过。
     """
     fetch = fetch_call or _default_fetch
+    fallback = _select_fallback(fetch_call, fallback_fetch)
     write = write_rows or _default_write
     wait_global = limiter_wait or _default_limiter_wait
     clock = clock or time.monotonic
@@ -536,6 +614,12 @@ def supplement_hk_daily_etfs(
         "api_calls": 0,
         "fetched_rows": 0,
         "empty_codes": 0,
+        "tushare_empty": 0,
+        "no_trade": 0,
+        "fallback_rows": 0,
+        "fallback_errors": 0,
+        "fallback_sources": {},
+        "fallback_policy": _fallback_policy(),
         "failed": 0,
         "written": 0,
         "deleted": 0,
@@ -610,8 +694,8 @@ def supplement_hk_daily_etfs(
             report["failed"] += 1
             log.warning("hk etf daily %s %s failed: %s", symbol, iso_day, exc)
             continue
+        rows = _fill_from_fallback(symbol, compact_day, compact_day, rows, fallback, report)
         if not rows:
-            report["empty_codes"] += 1
             continue
         recovered += 1
         report["fetched_rows"] += len(rows)
@@ -671,6 +755,7 @@ def backfill_hk_etf_daily(
     *,
     dry_run: bool,
     fetch_call: FetchCall | None = None,
+    fallback_fetch: FetchCall | None = None,
     write_rows: WriteRows | None = None,
     sleep_s: float = DEFAULT_SLEEP_S,
     sleeper: Sleeper = time.sleep,
@@ -693,6 +778,11 @@ def backfill_hk_etf_daily(
         "fetched_rows": 0,
         "written": 0,
         "empty_codes": 0,
+        "tushare_empty": 0,
+        "no_trade": 0,
+        "fallback_rows": 0,
+        "fallback_errors": 0,
+        "fallback_sources": {},
         "failed": 0,
         "deleted": 0,
         "instrument_type": "etf",
@@ -701,6 +791,7 @@ def backfill_hk_etf_daily(
         report["status"] = "dry_run"
         return report
     fetch = fetch_call or _default_fetch
+    fallback = _select_fallback(fetch_call, fallback_fetch)
     write = write_rows or _default_write
     wait_global = limiter_wait or _default_limiter_wait
     paced = clamp_sleep(sleep_s)
@@ -723,8 +814,8 @@ def backfill_hk_etf_daily(
             report["failed"] += 1
             log.warning("hk etf backfill %s failed: %s", symbol, exc)
             continue
+        rows = _fill_from_fallback(symbol, start, end, rows, fallback, report)
         if not rows:
-            report["empty_codes"] += 1
             continue
         report["fetched_rows"] += len(rows)
         report["written"] += _written_count(write(rows), len(rows))

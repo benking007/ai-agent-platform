@@ -171,6 +171,7 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
     # 整批 hk_daily(trade_date=) 之后，对上市但缺 bar 的代码再按 ts_code 补一轮。
     # 夜间上限 240 只 / 720 秒，避免占住 sync_definition。更长的补抓用独立 CLI。
     # 间隔见 jobs/hk_daily_gap_fill.py。上面的 bps 阈值不变。
+    # 夜间 240 只 / 720 秒不变。Tushare 为空才问备用源，vol>0 才补缺行。
     _definition(
         "hk_daily",
         "hk_daily",
