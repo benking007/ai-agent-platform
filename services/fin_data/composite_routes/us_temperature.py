@@ -36,6 +36,10 @@ INDEXES = {
     "SPX": {"symbol": "^GSPC", "name": "S&P 500"},
     "NDX": {"symbol": "^NDX", "name": "Nasdaq 100"},
 }
+# 指数点位仍以 Yahoo 10 年日线为主。该序列停在旧交易日时，用 mirror_us_daily
+# 里跟踪同一指数的 ETF 日收益把序列接到最新交易日，不把 ETF 价格当成指数点位。
+INDEX_HISTORY_PROXY = {"SPX": "SPY", "NDX": "QQQ"}
+_MIRROR_ANCHOR_LOOKBACK_DAYS = 7
 VIX_SYMBOL = "^VIX"
 VIX_FRED_SERIES_ID = "VIXCLS"
 SAFE_ASSET_FRED_SERIES = {
@@ -528,6 +532,18 @@ def _db_fetchone(sql: str, params: Sequence[Any]) -> dict[str, Any] | None:
         conn.close()
 
 
+def _db_fetchall(sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:
+    from core.db_connection import get_connection
+
+    _ensure_temperature_cache_tables()
+    conn = get_connection()
+    try:
+        rows = conn.execute(sql, tuple(params)).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
 def _db_execute(sql: str, params: Sequence[Any]) -> None:
     from core.db_connection import get_connection
 
@@ -707,7 +723,10 @@ def _snapshot_response_from_row(index_key: str, row: dict[str, Any]) -> dict[str
         current_price is not None
         and previous_close is not None
         and previous_close != 0
-        and drawdown_raw.get("market_change_source") == "yahoo_v8_previous_close"
+        and drawdown_raw.get("market_change_source") in {
+            "yahoo_v8_previous_close",
+            "mirror_us_daily:proxy_return",
+        }
     )
     daily_change = _round(current_price - previous_close) if market_valid else None
     daily_change_pct = _round(daily_change / previous_close * 100.0) if market_valid and daily_change is not None else None
@@ -1240,7 +1259,9 @@ async def _fetch_yahoo_cached(
         market="US",
         timeout=timeout,
     )
-    if payload.get("success"):
+    # 上游失败时 yahoo client 会带 success=True 交回过期 yahoo_cdn。
+    # 不能把这份过期行情再放进路由缓存，否则温度任务会把它当成新快照。
+    if payload.get("success") and not _payload_is_stale(payload):
         _cache_put(cache, key, payload)
     payload["_route_cached"] = False
     return payload
@@ -2402,6 +2423,158 @@ def _history_source_as_of(rows: Sequence[dict[str, Any]]) -> str | None:
     return _as_date10(rows[-1].get("date"))
 
 
+def _normalize_trade_date(value: Any) -> str | None:
+    text = str(value or "").strip()
+    digits = text.replace("-", "")
+    if len(digits) >= 8 and digits[:8].isdigit():
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return None
+
+
+def _extend_index_history_from_proxy(
+    history: list[dict[str, Any]],
+    proxy_rows: Sequence[dict[str, Any]],
+    *,
+    max_anchor_gap_days: int = _MIRROR_ANCHOR_LOOKBACK_DAYS,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """用 ETF 日收益把指数序列接到 Yahoo 最后一根之后。
+
+    新点位 = 上一根指数收盘 × (ETF 当日收盘 / ETF 上一根收盘)。
+    ETF 价格本身不会写进指数序列。锚点必须落在指数最后交易日之前的
+    ``max_anchor_gap_days`` 天内，避免用太旧的 ETF 收盘去缩放。
+    """
+    meta: dict[str, Any] = {
+        "extended": False,
+        "anchor_date": None,
+        "proxy_as_of": None,
+        "appended": 0,
+    }
+    if not history:
+        return history, meta
+
+    closes_by_date: dict[str, float] = {}
+    for row in proxy_rows:
+        if not isinstance(row, dict):
+            continue
+        day = _normalize_trade_date(row.get("date") or row.get("trade_date"))
+        close = _as_float(row.get("close"))
+        if day and close is not None and close > 0:
+            closes_by_date[day] = close
+    proxy = sorted(closes_by_date.items())
+    if not proxy:
+        return history, meta
+
+    meta["proxy_as_of"] = proxy[-1][0]
+    index_date = _as_date10(history[-1].get("date"))
+    index_close = _as_float(history[-1].get("close"))
+    if not index_date or index_close is None or index_close <= 0:
+        return history, meta
+
+    anchor: tuple[str, float] | None = None
+    for day, close in proxy:
+        if day <= index_date:
+            anchor = (day, close)
+        else:
+            break
+    if anchor is None:
+        return history, meta
+
+    anchor_day = _date10_obj(anchor[0])
+    index_day = _date10_obj(index_date)
+    if anchor_day is None or index_day is None:
+        return history, meta
+    if (index_day - anchor_day).days > max_anchor_gap_days:
+        return history, meta
+
+    meta["anchor_date"] = anchor[0]
+    prev_proxy = anchor[1]
+    prev_index = index_close
+    extended = list(history)
+    for day, close in proxy:
+        if day <= index_date or prev_proxy <= 0:
+            continue
+        new_close = prev_index * (close / prev_proxy)
+        extended.append(
+            {
+                "date": day,
+                "open": new_close,
+                "high": new_close,
+                "low": new_close,
+                "close": new_close,
+                "volume": None,
+            }
+        )
+        prev_index = new_close
+        prev_proxy = close
+        meta["appended"] += 1
+    meta["extended"] = meta["appended"] > 0
+    return extended, meta
+
+
+def _index_series_refresh_problem(
+    *,
+    resolved_as_of: str | None,
+    proxy_as_of: str | None,
+    yahoo_stale: bool,
+    extended: bool,
+) -> tuple[list[str], bool]:
+    """陈旧指数序列不能再以旧 date 记成成功。
+
+    ``date`` 只来自指数序列最后一根，不是 source_as_of_map 的最大或最小日期。
+    Yahoo 本身过期、但 mirror 代理已经覆盖到同一交易日时，只记警告。
+    指数日期仍早于 mirror，或 Yahoo 过期且没有 mirror 可核对时，刷新失败。
+    """
+    warnings: list[str] = []
+    if yahoo_stale:
+        warnings.append("yahoo_index_history_stale")
+    if extended:
+        warnings.append("index_history_extended_from_mirror_us_daily")
+    behind = bool(proxy_as_of and resolved_as_of and resolved_as_of < proxy_as_of)
+    if behind:
+        warnings.append("index_as_of_behind_mirror_us_daily")
+    unverified_stale = bool(yahoo_stale and not extended and not proxy_as_of)
+    if unverified_stale:
+        warnings.append("yahoo_index_history_stale_unverified")
+    return warnings, behind or unverified_stale
+
+
+def _movement_from_history(history: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    price = _as_float(history[-1].get("close")) if history else None
+    previous = _as_float(history[-2].get("close")) if len(history) >= 2 else None
+    valid = price is not None and previous not in (None, 0)
+    change = price - previous if valid else None
+    change_pct = change / previous * 100.0 if valid and change is not None else None
+    return {
+        "valid": valid,
+        "price": price,
+        "previous_close": previous,
+        "change": _round(change),
+        "change_pct": _round(change_pct),
+    }
+
+
+def _load_mirror_proxy_bars(index_key: str, index_as_of: str | None) -> list[dict[str, Any]]:
+    """读取 mirror_us_daily 里指数代理 ETF 的近期收盘。缺表或断库时返回空。"""
+    symbol = INDEX_HISTORY_PROXY.get(index_key)
+    start = _date10_obj(index_as_of)
+    if not symbol or start is None:
+        return []
+    start_iso = (start - timedelta(days=_MIRROR_ANCHOR_LOOKBACK_DAYS)).isoformat()
+    start_compact = start_iso.replace("-", "")
+    try:
+        return _db_fetchall(
+            """
+            SELECT trade_date, close
+            FROM mirror_us_daily
+            WHERE ts_code = %s AND (trade_date >= %s OR trade_date >= %s)
+            ORDER BY trade_date ASC
+            """,
+            (symbol, start_compact, start_iso),
+        )
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _history_sample_years(rows: Sequence[dict[str, Any]]) -> float | None:
     dates = [_date10_obj(row.get("date")) for row in rows if isinstance(row, dict)]
     clean = [value for value in dates if value is not None]
@@ -3536,6 +3709,7 @@ _QUALITY_RANK = {"A": 5, "A-": 4, "B+": 3, "B": 2, "B-": 2, "C": 1, "D": 0, "F":
 _QUALITY_LABEL_BY_RANK = {5: "A", 4: "A-", 3: "B+", 2: "B", 1: "C", 0: "D", -1: "F"}
 _SOURCE_ROOTS = (
     "yahoo_finance",
+    "mirror_us_daily",
     "manual_sp500_eps",
     "danjuan_funds",
     "fred_api",
@@ -3932,9 +4106,8 @@ async def _assemble_snapshot(index_key: str) -> dict[str, Any] | JSONResponse:
                 vix_history_payload = yahoo_vix_history_payload
                 vix_history = yahoo_vix_history
 
-    current_price = _current_price(index_snapshot, history)  # type: ignore[arg-type]
     current_vix = _current_price(vix_snapshot, vix_history)  # type: ignore[arg-type]
-    if current_price is None or not history:
+    if not history:
         return JSONResponse(
             status_code=503,
             content={"error": "index_history_unavailable", "detail": f"{index_key} price/history missing"},
@@ -3945,6 +4118,55 @@ async def _assemble_snapshot(index_key: str) -> dict[str, Any] | JSONResponse:
             content={"error": "vix_history_unavailable", "detail": "VIX price/history missing"},
         )
 
+    yahoo_as_of = _history_source_as_of(history)
+    yahoo_history_stale = _payload_is_stale(index_history_payload)
+    yahoo_snapshot_stale = _payload_is_stale(index_snapshot)
+    proxy_symbol = INDEX_HISTORY_PROXY.get(index_key)
+    proxy_rows = _load_mirror_proxy_bars(index_key, yahoo_as_of)
+    history, extend_meta = _extend_index_history_from_proxy(history, proxy_rows)
+    resolved_as_of = _history_source_as_of(history)
+    history_warnings, history_blocked = _index_series_refresh_problem(
+        resolved_as_of=resolved_as_of,
+        proxy_as_of=extend_meta.get("proxy_as_of"),
+        yahoo_stale=yahoo_history_stale,
+        extended=bool(extend_meta.get("extended")),
+    )
+    index_history_meta = {
+        "yahooAsOf": yahoo_as_of,
+        "asOf": resolved_as_of,
+        "proxy": proxy_symbol,
+        "proxyAsOf": extend_meta.get("proxy_as_of"),
+        "anchorDate": extend_meta.get("anchor_date"),
+        "extended": bool(extend_meta.get("extended")),
+        "appended": int(extend_meta.get("appended") or 0),
+        "warnings": history_warnings,
+    }
+    if history_blocked:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "us_temperature_index_history_stale",
+                "detail": history_warnings,
+                "index": index_key,
+                "indexHistory": index_history_meta,
+                "date": resolved_as_of,
+            },
+        )
+
+    # 10 年历史过期时，1d 报价往往也是同一份旧缓存。接上 mirror 之后
+    # 用序列自身的最后两根计算涨跌，避免把旧指数点位写回新交易日。
+    if extend_meta.get("extended") and yahoo_snapshot_stale:
+        current_price = _as_float(history[-1].get("close"))
+        market_movement = _movement_from_history(history)
+    else:
+        current_price = _current_price(index_snapshot, history)  # type: ignore[arg-type]
+        market_movement = None
+    if current_price is None:
+        return JSONResponse(
+            status_code=503,
+            content={"error": "index_history_unavailable", "detail": f"{index_key} price/history missing"},
+        )
+
     closes = _history_with_current_close(history, current_price)
     vix_closes = _history_with_current_close(vix_history, current_vix)
     index_source_as_of = _history_source_as_of(history)
@@ -3953,7 +4175,8 @@ async def _assemble_snapshot(index_key: str) -> dict[str, Any] | JSONResponse:
         valuation_pe_payload = await _get_danjuan_index_valuation("SP500")
     else:
         valuation_pe_payload = await _fetch_qqq_pe_proxy_cached(source_as_of=index_source_as_of)
-    index_stale = _payload_is_stale(index_snapshot) or _payload_is_stale(index_history_payload)
+    # mirror 已经把指数序列接到最新交易日时，不再把 Yahoo 缓存的 _stale 传给因子。
+    index_stale = (yahoo_history_stale or yahoo_snapshot_stale) and not extend_meta.get("extended")
     vix_stale = _payload_is_stale(vix_snapshot) or _payload_is_stale(vix_history_payload)
     vix_source = (
         vix_history_payload.get("source")
@@ -3962,7 +4185,8 @@ async def _assemble_snapshot(index_key: str) -> dict[str, Any] | JSONResponse:
     )
 
     latest_date = str(history[-1].get("date") or _now_bj().date().isoformat())[:10]
-    market_movement = _yahoo_market_movement(index_snapshot)  # type: ignore[arg-type]
+    if market_movement is None:
+        market_movement = _yahoo_market_movement(index_snapshot)  # type: ignore[arg-type]
     factors = {
         "valuation": _factor_valuation(index_key, history, closes, current_price, index_source_as_of, index_stale),
         "trend": _factor_trend(index_key, closes, index_source_as_of, index_stale),
@@ -3994,6 +4218,16 @@ async def _assemble_snapshot(index_key: str) -> dict[str, Any] | JSONResponse:
                 "note": "VIX 数据日期与快照日期不一致，该因子已短路。",
             }
         )
+    if extend_meta.get("extended") and proxy_symbol:
+        proxy_source = f"mirror_us_daily:{proxy_symbol}"
+        for factor_key in ("trend", "drawdown"):
+            factor = factors.get(factor_key)
+            if not isinstance(factor, dict):
+                continue
+            factor["source"] = f"{factor.get('source') or ''}+{proxy_source}"
+            raw = factor.get("raw")
+            if isinstance(raw, dict) and raw.get("source"):
+                raw["source"] = factor["source"]
     _normalize_factor_weights(factors)
     temperature = _weighted_temperature(factors)
     _add_contributions(factors)
@@ -4006,7 +4240,11 @@ async def _assemble_snapshot(index_key: str) -> dict[str, Any] | JSONResponse:
             "previous_close": previous_close,
             "daily_change": daily_change,
             "daily_change_pct": daily_change_pct,
-            "market_change_source": "yahoo_v8_previous_close",
+            "market_change_source": (
+                "mirror_us_daily:proxy_return"
+                if extend_meta.get("extended") and yahoo_snapshot_stale
+                else "yahoo_v8_previous_close"
+            ),
         }
     )
     vix_previous = _as_float(vix_snapshot.get("previous_close") or vix_snapshot.get("prev_close"))  # type: ignore[union-attr]
@@ -4107,6 +4345,7 @@ async def _assemble_snapshot(index_key: str) -> dict[str, Any] | JSONResponse:
         },
         "sentiment": sentiment,
         "date": str(latest_date)[:10],
+        "indexHistory": index_history_meta,
         "generated_at": generated_at,
         "generatedAt": generated_at,
         "validated_at": None,
@@ -4284,17 +4523,33 @@ async def refresh_temperature_cache(
             continue
         _write_temperature_snapshot(response)
         _cache_put(_FACTOR_CACHE, f"{index_key}:{METHOD_VERSION}", response)
+        history_meta = response.get("indexHistory") if isinstance(response.get("indexHistory"), dict) else {}
+        warnings = [str(item) for item in (history_meta.get("warnings") or [])]
         results[index_key] = {
             "ok": True,
             "from_db": False,
             "date": response.get("date"),
             "temperature": response.get("temperature"),
             "quality_grade": response.get("quality_grade"),
+            "warnings": warnings,
+            "yahoo_as_of": history_meta.get("yahooAsOf"),
+            "proxy": history_meta.get("proxy"),
+            "proxy_as_of": history_meta.get("proxyAsOf"),
         }
+    warnings: list[str] = []
+    for item in results.values():
+        if not isinstance(item, dict):
+            continue
+        warnings.extend(str(warning) for warning in (item.get("warnings") or []))
+        detail = item.get("detail")
+        nested = detail.get("detail") if isinstance(detail, dict) else None
+        if isinstance(nested, list):
+            warnings.extend(str(warning) for warning in nested)
     return {
         "ok": ok,
         "method_version": METHOD_VERSION,
         "results": results,
+        "warnings": warnings,
         "tables": temperature_cache_table_counts(),
     }
 
