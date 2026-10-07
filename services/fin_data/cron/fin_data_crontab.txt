@@ -22,6 +22,9 @@ FIN_DATA_DIR=/root/workspace/ai-agent-platform/services/fin_data
 # 本 crontab 22:30 为 Tushare / incremental 日线齐备后的二次校准（系统 cron 星期 1-5=周一至周五）
 30 22 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_kline_stats.py >> $FIN_DATA_DIR/logs/kline_stats.log 2>&1
 # ---- 港股红K线统计（每天 22:40，晚于 A 股 22:30） ----
+# 本文件是系统 crontab：1-5 = 周一至周五（0 或 7 = 周日）。不要把 1-5 抄进 APScheduler。
+# 进程内任务是 cron_store.BUILTIN_CRON_TASKS["hk_kline_stats"] = "40 22 * * 0-4"
+# （APScheduler 0=周一，0-4 才是周一至周五）。us_daily 的 "0 10 * * 1-5" 是故意的周二至周六。
 40 22 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_hk_kline_stats.py >> $FIN_DATA_DIR/logs/hk_kline_stats.log 2>&1
 # ---- 全量端点健康探针（独立 probe_stats，不污染 usage_stats） ----
 */5 * * * * source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 strategies/health_probe.py >> $FIN_DATA_DIR/logs/health_probe.log 2>&1

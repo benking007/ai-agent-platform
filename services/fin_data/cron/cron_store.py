@@ -405,6 +405,19 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "20 16 * * *",
         "enabled": 1,
     },
+    # APScheduler from_crontab：0=周一。40 22 * * 0-4 = 北京时间周一至周五 22:40。
+    # 生产 cron_tasks 曾写成 1-5。在本调度器里那是周二至周六，所以周六会跑、周一不跑。
+    # 下面这些 1-5 是故意的周二至周六，不要改成 0-4：
+    #   us_temperature_daily_snapshot  30 6 * * 1-5
+    #   sync us_daily                  0 10 * * 1-5
+    #   event_us_basic                 0 6 * * 1-5
+    #   event_us_etf                   20 6 * * 1-5
+    # 系统 crontab（vixie，0=周日）里的 1-5 仍是周一至周五，见 cron/fin_data_crontab.txt。
+    "hk_kline_stats": {
+        "label": "港股红K线统计（周一至周五 22:40）",
+        "cron_expr": "40 22 * * 0-4",
+        "enabled": 1,
+    },
     "a_stock_basic": {
         # APScheduler 0=周一。0-4 = 周一到周五 16:10，早于 16:20 港股和 16:35 ETF。
         # 不带 --backfill，所以不会因为缺行降级。手工全量见 runbook。
