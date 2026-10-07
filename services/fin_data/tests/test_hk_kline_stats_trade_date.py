@@ -50,8 +50,8 @@ def test_builtin_hk_kline_cron_is_monday_to_friday() -> None:
     task = BUILTIN_CRON_TASKS["hk_kline_stats"]
     assert task["cron_expr"] == "40 22 * * 0-4"
     assert task["enabled"] == 1
-    # 这些 1-5 是美股收盘后的周二至周六，不是「把工作日写错」。
-    assert BUILTIN_CRON_TASKS["us_temperature_daily_snapshot"]["cron_expr"] == "30 6 * * 1-5"
+    # 这些 1-5 是周二至周六（本仓库 APScheduler 0=周一），不是「把工作日写错」。
+    assert BUILTIN_CRON_TASKS["us_temperature_daily_snapshot"]["cron_expr"] == "30 13 * * 1-5"
     by_key = {item.key: item.cron_expr for item in SYNC_DEFINITIONS}
     assert by_key["us_daily"] == "0 10 * * 1-5"
     assert by_key["event_us_basic"] == "0 6 * * 1-5"
