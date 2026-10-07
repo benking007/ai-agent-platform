@@ -5,10 +5,19 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from core.db_connection import get_connection
+
+logger = logging.getLogger("fin-data.quality")
+
+# status 列历史上是 VARCHAR(16)。skipped_no_channel 有 18 个字符，
+# 能加宽时存全名；加宽失败时退回 15 字符的 skip_no_channel，避免写失败后行仍停在 pending。
+ALERT_STATUS_SKIPPED_NO_CHANNEL = "skipped_no_channel"
+ALERT_STATUS_SKIPPED_NO_CHANNEL_NARROW = "skip_no_channel"
+_alert_status_width: Optional[int] = None
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 
@@ -270,6 +279,66 @@ def has_alert_today(check_id: int, scope: str) -> bool:
         conn.close()
 
 
+def alert_status_width() -> int:
+    """返回 status 列可用宽度。短于 32 时尝试 MODIFY 成 VARCHAR(32)。"""
+    global _alert_status_width
+    if _alert_status_width is not None:
+        return _alert_status_width
+    width = 16
+    conn = None
+    try:
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT CHARACTER_MAXIMUM_LENGTH AS n FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ops_quality_alerts' "
+            "AND COLUMN_NAME = 'status'"
+        )
+        row = cur.fetchone() or {}
+        raw = row.get("n") if isinstance(row, dict) else None
+        if raw is not None:
+            width = int(raw)
+        if width < 32:
+            cur.execute(
+                "ALTER TABLE `ops_quality_alerts` "
+                "MODIFY COLUMN `status` VARCHAR(32) DEFAULT NULL"
+            )
+            conn.commit()
+            width = 32
+        _alert_status_width = width
+        return width
+    except Exception as ex:  # noqa: BLE001 - 无 ALTER 权限时退回短状态
+        logger.warning("ops_quality_alerts.status width stays %s: %s", width, ex)
+        _alert_status_width = width
+        return width
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def fit_alert_status(status: str) -> str:
+    """把状态收成当前列能存下的值。"""
+    text = (status or "pending").strip() or "pending"
+    if len(text) <= 16:
+        return text
+    try:
+        width = alert_status_width()
+    except Exception as ex:  # noqa: BLE001
+        logger.warning("quality alert status width unknown: %s", ex)
+        width = 16
+    if len(text) <= width:
+        return text[:32]
+    if text == ALERT_STATUS_SKIPPED_NO_CHANNEL:
+        logger.warning(
+            "ops_quality_alerts.status is VARCHAR(%s); storing %s as %s",
+            width,
+            ALERT_STATUS_SKIPPED_NO_CHANNEL,
+            ALERT_STATUS_SKIPPED_NO_CHANNEL_NARROW,
+        )
+        return ALERT_STATUS_SKIPPED_NO_CHANNEL_NARROW
+    return text[:width]
+
+
 def insert_alert(
     result_id: int,
     level: str,
@@ -287,7 +356,7 @@ def insert_alert(
             "(`result_id`, `level`, `message`, `channel`, `sent_at`, `status`) "
             "VALUES (%s, %s, %s, %s, %s, %s)",
             (int(result_id), (level or "warn")[:8], (message or "")[:512],
-             (channel or "email")[:32], sent_at, (status or "pending")[:16]),
+             (channel or "email")[:32], sent_at, fit_alert_status(status or "pending")),
         )
         conn.commit()
         return int(cur.lastrowid)
@@ -301,9 +370,42 @@ def mark_alert_sent(alert_id: int, status: str = "sent") -> None:
         cur = conn.cursor()
         cur.execute(
             "UPDATE `ops_quality_alerts` SET status = %s, sent_at = %s WHERE id = %s",
-            (status, _now(), int(alert_id)),
+            (fit_alert_status(status), _now(), int(alert_id)),
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def mark_alert_failure(alert_id: int, error: str) -> None:
+    """标记发送失败。sent_at 保持 NULL，错误追加进 message。"""
+    err = (error or "email send failed").replace("\n", " ").strip()[:400]
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE `ops_quality_alerts` SET status = %s, sent_at = NULL, "
+            "message = LEFT(CONCAT(IFNULL(message, ''), ' | send_error: ', %s), 512) "
+            "WHERE id = %s",
+            ("failed", err or "email send failed", int(alert_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def relabel_pending_no_channel() -> int:
+    """把仍为 pending 的行改成缺通道状态。不发送、不删除、不写 sent_at。"""
+    status = fit_alert_status(ALERT_STATUS_SKIPPED_NO_CHANNEL)
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE `ops_quality_alerts` SET status = %s WHERE status = 'pending'",
+            (status,),
+        )
+        conn.commit()
+        return max(0, int(cur.rowcount or 0))
     finally:
         conn.close()
 

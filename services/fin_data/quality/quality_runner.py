@@ -19,6 +19,7 @@ from core.symbol_utils import (
     SymbolError,
 )
 from quality.quality_store import (
+    ALERT_STATUS_SKIPPED_NO_CHANNEL,
     count_pending_alerts,
     expire_stale_pending_alerts,
     has_alert_today,
@@ -26,7 +27,9 @@ from quality.quality_store import (
     insert_result,
     latest_results_by_type,
     list_checks,
+    mark_alert_failure,
     mark_alert_sent,
+    relabel_pending_no_channel,
     seed_default_checks,
 )
 
@@ -606,26 +609,48 @@ def _alert_recipient() -> str:
     ).strip()
 
 
-def _send_email(subject: str, body: str, to: str) -> bool:
+def _smtp_password_configured() -> bool:
+    return bool(
+        (os.environ.get("IMHUB_SMTP_PASS") or os.environ.get("EMAIL_PASSWORD") or "").strip()
+    )
+
+
+def quality_alert_block_reason() -> Optional[str]:
+    """缺收件人或 SMTP 授权码时返回原因。这条路径不导入 strategies.redk。"""
+    missing: list[str] = []
+    if not _alert_recipient():
+        missing.append("FIN_DATA_QUALITY_ALERT_TO or QUALITY_ALERT_EMAIL")
+    if not _smtp_password_configured():
+        missing.append("IMHUB_SMTP_PASS or EMAIL_PASSWORD")
+    if not missing:
+        return None
+    return "; ".join(f"missing {item}" for item in missing)
+
+
+def _send_email(subject: str, body: str, to: str) -> tuple[bool, str]:
     repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
     lib = os.path.join(repo, "lib")
     if lib not in sys.path:
         sys.path.insert(0, lib)
     try:
-        from email_sender import send_email_directly
-        return bool(send_email_directly(subject, body, to))
+        from email_sender import send_email_result
+        ok, err = send_email_result(subject, body, to)
+        return bool(ok), (err or "")
     except Exception as ex:  # noqa: BLE001
         logger.warning("quality alert email failed: %s", ex)
-        return False
+        return False, f"{ex.__class__.__name__}: {ex}"
 
 
 def _maybe_alert(check: dict, result_id: int, outcome: dict) -> Optional[dict[str, Any]]:
     """为本轮新结果写一条告警。不读取、不重发已有 pending 行。
 
-    渠道固定为 email。收件人取 ``FIN_DATA_QUALITY_ALERT_TO``，否则
-    ``QUALITY_ALERT_EMAIL``。未配置收件人时保持 ``pending`` 且 ``sent_at`` 为 NULL；
-    配置了则当场发送，并把状态改为 ``sent`` 或 ``failed``（两种都会写 ``sent_at``）。
-    同一 check/scope 当天已有告警则跳过。因此补上收件人后，历史积压不会被一次性发出。
+    渠道固定为 email，不经过 strategies.redk。收件人取
+    ``FIN_DATA_QUALITY_ALERT_TO``，否则 ``QUALITY_ALERT_EMAIL``。SMTP 授权码取
+    ``IMHUB_SMTP_PASS``，否则 ``EMAIL_PASSWORD``。缺任一配置时打 warning，
+    状态写成 ``skipped_no_channel``，``sent_at`` 保持 NULL。
+    配置齐全才发送：成功为 ``sent`` 并写 ``sent_at``；失败为 ``failed``，
+    ``sent_at`` 仍为 NULL，错误追加到 message。
+    同一 check/scope 当天已有告警则跳过。历史行不会被补发。
     """
     status = outcome.get("result")
     if status not in ("fail", "warn"):
@@ -642,26 +667,56 @@ def _maybe_alert(check: dict, result_id: int, outcome: dict) -> Optional[dict[st
     )
     to = _alert_recipient()
     channel = "email"
-    alert_status = "pending"
-    sent_at = None
-    alert_id = insert_alert(result_id, level, message, channel=channel, status=alert_status)
-    if to:
-        ok = _send_email(
+    block = quality_alert_block_reason()
+    if block:
+        logger.warning(
+            "quality alert skipped_no_channel check=%s scope=%s: %s",
+            check.get("name"),
+            scope,
+            block,
+        )
+        alert_id = insert_alert(
+            result_id,
+            level,
+            message,
+            channel=channel,
+            status=ALERT_STATUS_SKIPPED_NO_CHANNEL,
+        )
+        return {
+            "id": alert_id,
+            "level": level,
+            "message": message,
+            "channel": channel,
+            "status": ALERT_STATUS_SKIPPED_NO_CHANNEL,
+            "error": block,
+            "emailed": False,
+        }
+    alert_id = insert_alert(result_id, level, message, channel=channel, status="pending")
+    try:
+        ok, err = _send_email(
             f"[fin-data] 质量巡检{status}: {check.get('name')}",
             message + "\n\n" + str(outcome.get("details") or {}),
             to,
         )
-        alert_status = "sent" if ok else "failed"
-        mark_alert_sent(alert_id, alert_status)
+    except Exception as ex:  # noqa: BLE001 - 发送失败记在行上，不中断巡检
+        ok, err = False, f"{ex.__class__.__name__}: {ex}"
+    if ok:
+        mark_alert_sent(alert_id, "sent")
+        alert_status = "sent"
+        send_error = None
     else:
-        alert_status = "pending"
+        send_error = err or "email send returned false"
+        logger.warning("quality alert email failed id=%s: %s", alert_id, send_error)
+        mark_alert_failure(alert_id, send_error)
+        alert_status = "failed"
     return {
         "id": alert_id,
         "level": level,
         "message": message,
         "channel": channel,
         "status": alert_status,
-        "emailed": bool(to),
+        "error": send_error,
+        "emailed": bool(ok),
     }
 
 
@@ -669,17 +724,28 @@ def run_daily_check(*, scope: Optional[str] = None) -> dict[str, Any]:
     """执行启用中的巡检规则，写 results，必要时自动补全 + 告警。"""
     expired_pending = 0
     expire_error = None
+    relabeled_pending = 0
+    channel_block = quality_alert_block_reason()
     try:
-        max_age_hours = _quality_alert_max_age_hours()
-        expired_pending = expire_stale_pending_alerts(max_age_hours=max_age_hours)
-        if expired_pending:
-            logger.info(
-                "expired %s pending quality alerts older than %sh without sending",
-                expired_pending,
-                max_age_hours,
-            )
-    except Exception as ex:  # noqa: BLE001 - 过期失败不能挡住本轮巡检
-        logger.exception("expire stale quality alerts failed: %s", ex)
+        if channel_block:
+            logger.warning("quality alert channel is not configured: %s", channel_block)
+            relabeled_pending = relabel_pending_no_channel()
+            if relabeled_pending:
+                logger.warning(
+                    "relabeled %s pending quality alerts to skipped_no_channel without sending",
+                    relabeled_pending,
+                )
+        else:
+            max_age_hours = _quality_alert_max_age_hours()
+            expired_pending = expire_stale_pending_alerts(max_age_hours=max_age_hours)
+            if expired_pending:
+                logger.info(
+                    "expired %s pending quality alerts older than %sh without sending",
+                    expired_pending,
+                    max_age_hours,
+                )
+    except Exception as ex:  # noqa: BLE001 - 状态整理失败不能挡住本轮巡检
+        logger.exception("quality alert backlog update failed: %s", ex)
         expire_error = str(ex)[:400]
     seeded = seed_default_checks()
     checks = list_checks(enabled_only=True)
@@ -753,6 +819,8 @@ def run_daily_check(*, scope: Optional[str] = None) -> dict[str, Any]:
     report["ran"] = run_items
     report["auto_backfill"] = backfill
     report["expired_pending_alerts"] = expired_pending
+    report["relabeled_pending_alerts"] = relabeled_pending
+    report["channel_block"] = channel_block
     report["expire_error"] = expire_error
     return report
 

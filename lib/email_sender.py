@@ -50,20 +50,9 @@ def _get_password() -> str:
     return pwd
 
 
-def send_email_directly(subject: str, content: str, receiver_email: str = "",
-                        attachments=None) -> bool:
-    """
-    发送邮件（所有技能统一调用此函数）。
-
-    Args:
-        subject: 邮件主题
-        content: 邮件正文（纯文本）
-        receiver_email: 收件人邮箱。留空则发到 DEFAULT_RECEIVER。
-        attachments: 附件文件路径列表（可选）
-
-    Returns:
-        True 成功 / False 失败
-    """
+def send_email_result(subject: str, content: str, receiver_email: str = "",
+                      attachments=None) -> tuple[bool, str]:
+    """发送邮件，返回 (是否成功, 错误文本)。失败时错误文本不含授权码。"""
     try:
         password = _get_password()
         if not receiver_email:
@@ -97,12 +86,33 @@ def send_email_directly(subject: str, content: str, receiver_email: str = "",
             server.login(SENDER_EMAIL, password)
             server.sendmail(SENDER_EMAIL, receiver_email, msg.as_string())
 
-        print(f"✅ 邮件已发送 → {receiver_email} | 主题: {subject}")
-        return True
+        return True, ""
 
     except Exception as e:
-        print(f"❌ 邮件发送失败: {e}")
-        return False
+        return False, str(e)
+
+
+def send_email_directly(subject: str, content: str, receiver_email: str = "",
+                        attachments=None) -> bool:
+    """
+    发送邮件（所有技能统一调用此函数）。
+
+    Args:
+        subject: 邮件主题
+        content: 邮件正文（纯文本）
+        receiver_email: 收件人邮箱。留空则发到 DEFAULT_RECEIVER。
+        attachments: 附件文件路径列表（可选）
+
+    Returns:
+        True 成功 / False 失败
+    """
+    ok, err = send_email_result(subject, content, receiver_email, attachments)
+    if ok:
+        target = receiver_email or DEFAULT_RECEIVER
+        print(f"✅ 邮件已发送 → {target} | 主题: {subject}")
+    else:
+        print(f"❌ 邮件发送失败: {err}")
+    return ok
 
 
 # 兼容旧调用
