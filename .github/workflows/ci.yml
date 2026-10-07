@@ -33,11 +33,15 @@ jobs:
           # test_main_reexports_security_symbols imports app.main, which loads
           # mootdx and the rest of the data stack. The auth cases in that file
           # do not. Run those, plus small pure helpers, without the full install.
+          # hk_daily 逐只补抓用例 mock Tushare，只用内存 SQLite。
           python -m pytest -q \
             tests/test_main_app_split.py \
             tests/test_symbol_utils.py \
             tests/test_db_sql_adaptation.py \
             tests/test_instruments_api.py \
+            tests/test_hk_daily_gap_fill.py \
+            tests/test_hk_daily_listed_coverage.py \
+            tests/test_sync_runtime_cutoff.py \
             -k "not test_main_reexports_security_symbols"
 
   dashboard-proxy:

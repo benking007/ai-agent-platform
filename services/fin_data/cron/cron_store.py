@@ -110,6 +110,7 @@ SOURCE_COMMANDS = {
     "yahoo_cache_preheat": [_PYTHON, "strategies/yahoo_preheat.py"],
     "us_temperature_daily_snapshot": [
         _PYTHON,
+        "-u",
         "-c",
         "import asyncio,json,sys;"
         "from composite_routes.us_temperature import refresh_temperature_cache;"
@@ -416,7 +417,7 @@ BUILTIN_CRON_TASKS = {
     # APScheduler from_crontab：0=周一。40 22 * * 0-4 = 北京时间周一至周五 22:40。
     # 生产 cron_tasks 曾写成 1-5。在本调度器里那是周二至周六，所以周六会跑、周一不跑。
     # 下面这些 1-5 是故意的周二至周六，不要改成 0-4：
-    #   us_temperature_daily_snapshot  30 6 * * 1-5
+    #   us_temperature_daily_snapshot  30 13 * * 1-5
     #   sync us_daily                  0 10 * * 1-5
     #   event_us_basic                 0 6 * * 1-5
     #   event_us_etf                   20 6 * * 1-5
@@ -918,6 +919,7 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
             capture_output=True,
             text=True,
             timeout=1800,
+            env={**os.environ, "PYTHONUNBUFFERED": "1"},
         )
         out = (result.stdout or "") + (result.stderr or "")
         if result.returncode == 0:
@@ -930,8 +932,21 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
                 error_msg=f"exit code {result.returncode}",
                 db_path=db_path,
             )
-    except subprocess.TimeoutExpired:
-        update_log(log_id, "failed", error_msg="执行超时", db_path=db_path)
+    except subprocess.TimeoutExpired as exc:
+        chunks: list[str] = []
+        for part in (exc.stdout, exc.stderr):
+            if not part:
+                continue
+            if isinstance(part, bytes):
+                part = part.decode("utf-8", errors="replace")
+            chunks.append(part)
+        update_log(
+            log_id,
+            "failed",
+            output="".join(chunks),
+            error_msg="执行超时",
+            db_path=db_path,
+        )
     except Exception as e:
         update_log(log_id, "failed", error_msg=str(e), db_path=db_path)
     return log_id

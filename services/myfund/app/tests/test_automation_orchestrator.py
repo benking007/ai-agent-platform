@@ -346,14 +346,20 @@ class OrchestratorTests(unittest.TestCase):
         result["summary"] = "内部快讯称金价上涨。"
         result = _write_child_result(child_root, result)
 
-        gate = deterministic_gate([result], round_no=1, run_root=self.root)
+        # 夹具 as_of 固定在运行日 2026-09-06。news 新鲜度窗口是 30 天，
+        # gate 时钟必须钉在同一天；用墙钟时，过窗后会先报新鲜度缺口，双源门控走不到。
+        run_now = datetime(2026, 9, 6, tzinfo=timezone.utc)
+        gate = deterministic_gate(
+            [result], round_no=1, run_root=self.root, now=run_now
+        )
         self.assertFalse(gate["pass"])
-        dual = next(
+        dual_gaps = [
             item
             for item in gate["unresolved_gaps"]
             if "双源" in item["description"]
-        )
-        self.assertTrue(dual["retryable"])
+        ]
+        self.assertEqual(len(dual_gaps), 1, gate["unresolved_gaps"])
+        self.assertTrue(dual_gaps[0]["retryable"])
 
         web_evidence = child_root / "derived" / "tool_outputs" / "0002_web_search.json"
         web_evidence.write_text(
@@ -362,7 +368,9 @@ class OrchestratorTests(unittest.TestCase):
         )
         _register_child_file(child_root, web_evidence, source="tool_result")
         result = _write_child_result(child_root, result)
-        gate_with_dual = deterministic_gate([result], round_no=1, run_root=self.root)
+        gate_with_dual = deterministic_gate(
+            [result], round_no=1, run_root=self.root, now=run_now
+        )
         self.assertTrue(gate_with_dual["pass"])
 
     def test_real_child_assembly_forces_news_web_tools_and_gate_retry(self):

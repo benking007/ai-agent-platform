@@ -10,7 +10,6 @@ as .INX/.NDX/.VIX need reliable current/previous-close fields.
 from __future__ import annotations
 
 import asyncio as _asyncio
-import builtins as _builtins
 import json
 import math
 import os
@@ -566,23 +565,30 @@ def _error_or_stale(symbol: str, range_value: str, interval: str, payload: dict,
     return payload
 
 
-async def _throttle() -> None:
+async def _throttle(*, max_wait: float | None = None) -> None:
     global _last_request_time
 
     async with _THROTTLE_LOCK:
         elapsed = _time.time() - _last_request_time
-        if elapsed < _MIN_INTERVAL:
-            await _asyncio.sleep(_MIN_INTERVAL - elapsed)
+        delay = _MIN_INTERVAL - elapsed
+        if delay > 0:
+            if max_wait is not None:
+                delay = min(delay, max(0.0, max_wait))
+            if delay > 0:
+                await _asyncio.sleep(delay)
         _last_request_time = _time.time()
 
 
-async def _handle_429() -> None:
+async def _handle_429(*, max_wait: float | None = None) -> None:
     global _consecutive_429
 
     _consecutive_429 += 1
     wait = min(_BACKOFF_BASE * (2 ** (_consecutive_429 - 1)), _MAX_BACKOFF)
     wait += random.uniform(0, wait * 0.3)
-    await _asyncio.sleep(wait)
+    if max_wait is not None:
+        wait = min(wait, max(0.0, max_wait))
+    if wait > 0:
+        await _asyncio.sleep(wait)
 
 
 def _get_yahoo_session():
@@ -607,45 +613,68 @@ def _get_yahoo_session():
     return _yahoo_session
 
 
-async def _request_chart(url: str, params: dict, timeout: float):
-    resp = None
+def _timeout_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, _asyncio.TimeoutError, httpx.TimeoutException)):
+        return True
+    name = type(exc).__name__.lower()
+    return "timeout" in name
 
-    if _curl_requests is not None:
-        try:
-            client = _get_yahoo_session()
-            for attempt in _builtins.range(3):
-                resp = await client.get(url, params=params, timeout=timeout)
-                if resp.status_code not in _RETRY_STATUS_CODES:
-                    return resp
-                if attempt < 2:
-                    await _asyncio.sleep(0.25 * (attempt + 1))
-        except Exception:
-            resp = None
 
-    if resp is None or resp.status_code in _RETRY_STATUS_CODES:
+async def _send_chart(kind: str, url: str, params: dict, timeout: float):
+    """One HTTP attempt. asyncio.wait_for is the timeout that actually fires.
+
+    curl_cffi's session timeout (and a per-request timeout kwarg) has been
+    observed to keep the await running well past the caller's budget, and the
+    old 3x retry on each transport multiplied that into minutes per symbol.
+    """
+    left = max(0.05, float(timeout))
+
+    async def _curl():
+        client = _get_yahoo_session()
+        return await client.get(url, params=params, timeout=left)
+
+    async def _httpx():
         async with httpx.AsyncClient(
             headers=_BROWSER_HEADERS,
-            timeout=timeout,
+            timeout=httpx.Timeout(left),
             follow_redirects=True,
         ) as client:
-            for attempt in _builtins.range(3):
-                resp = await client.get(url, params=params)
-                if resp.status_code not in _RETRY_STATUS_CODES:
-                    break
-                if attempt < 2:
-                    await _asyncio.sleep(0.25 * (attempt + 1))
+            return await client.get(url, params=params)
 
-    if resp is not None and resp.status_code in _RETRY_STATUS_CODES and _curl_requests is not None:
+    if kind == "curl":
+        return await _asyncio.wait_for(_curl(), timeout=left)
+    if kind == "httpx":
+        return await _asyncio.wait_for(_httpx(), timeout=left)
+    raise RuntimeError(f"unknown yahoo transport {kind}")
+
+
+async def _request_chart(url: str, params: dict, timeout: float):
+    """Try curl_cffi once, then httpx once, inside a single timeout budget.
+
+    A 5xx or transport error may fall through to the other client, but neither
+    client is retried in a loop. The call returns when `timeout` elapses.
+    """
+    deadline = _time.monotonic() + max(0.05, float(timeout))
+    resp = None
+    kinds = ["httpx"]
+    if _curl_requests is not None:
+        kinds.insert(0, "curl")
+    for kind in kinds:
+        left = deadline - _time.monotonic()
+        if left <= 0.05:
+            break
         try:
-            resp = await _asyncio.to_thread(
-                _curl_requests.get,
-                url,
-                params=params,
-                impersonate="chrome120",
-                timeout=timeout,
-            )
-        except Exception:
-            pass
+            candidate = await _send_chart(kind, url, params, left)
+        except Exception as exc:
+            resp = None
+            if _timeout_error(exc) and deadline - _time.monotonic() <= 0.05:
+                break
+            continue
+        if candidate is None:
+            continue
+        resp = candidate
+        if resp.status_code not in _RETRY_STATUS_CODES:
+            return resp
     return resp
 
 
@@ -829,6 +858,10 @@ async def fetch_quote(
     interval: str = "1d",
     timeout: float = 8.0,
     market: str = "auto",
+    *,
+    max_attempts: int = 2,
+    respect_throttle: bool = True,
+    retry_429: bool = True,
 ) -> dict:
     """Yahoo Finance v8 chart JSON API.
 
@@ -855,19 +888,56 @@ async def fetch_quote(
 
     resp = None
     last_error = {"success": False, "symbol": norm_sym, "source": "yahoo_finance", "error": "no_response"}
+    # Host failover and 429 backoff share this budget. They must not multiply
+    # `timeout` (previously 3 curl + 3 httpx + 1 sync curl, twice, plus up to 120s).
+    deadline = _time.monotonic() + max(0.1, float(timeout))
+    attempts_left = max(1, int(max_attempts))
+
+    def _remaining() -> float:
+        return deadline - _time.monotonic()
+
     for base_url in (YAHOO_CHART_URL, YAHOO_CHART_FALLBACK_URL):
+        if attempts_left <= 0 or _remaining() <= 0.05:
+            last_error = {
+                "success": False,
+                "symbol": norm_sym,
+                "source": "yahoo_finance",
+                "error": "timeout",
+            }
+            break
         url = f"{base_url}/{_url_quote(norm_sym, safe='')}"
+        attempts_left -= 1
         try:
-            await _throttle()
-            candidate = await _request_chart(url, params, timeout)
-        except httpx.TimeoutException as exc:
+            if respect_throttle:
+                await _throttle(max_wait=max(0.0, _remaining()))
+            left = _remaining()
+            if left <= 0.05:
+                last_error = {
+                    "success": False,
+                    "symbol": norm_sym,
+                    "source": "yahoo_finance",
+                    "error": "timeout",
+                }
+                break
+            candidate = await _request_chart(url, params, left)
+        except (httpx.TimeoutException, TimeoutError, _asyncio.TimeoutError) as exc:
             last_error = {"success": False, "symbol": norm_sym, "source": "yahoo_finance", "error": f"timeout: {exc}"}
+            if _remaining() <= 0.05:
+                break
             continue
         except httpx.RequestError as exc:
             last_error = {"success": False, "symbol": norm_sym, "source": "yahoo_finance", "error": f"network: {str(exc)[:200]}"}
             continue
 
         if candidate is None:
+            last_error = {
+                "success": False,
+                "symbol": norm_sym,
+                "source": "yahoo_finance",
+                "error": "timeout" if _remaining() <= 0.05 else "no_response",
+            }
+            if _remaining() <= 0.05:
+                break
             continue
         resp = candidate
         if resp.status_code == 200:
@@ -882,11 +952,26 @@ async def fetch_quote(
             "status_code": resp.status_code,
         }
         if resp.status_code == 429:
-            await _handle_429()
+            if not retry_429 or _remaining() <= 0.05:
+                break
+            await _handle_429(max_wait=_remaining())
+            if attempts_left <= 0 or _remaining() <= 0.05:
+                break
+            attempts_left -= 1
             try:
-                await _throttle()
-                retry = await _request_chart(url, params, timeout)
-            except httpx.TimeoutException as exc:
+                if respect_throttle:
+                    await _throttle(max_wait=max(0.0, _remaining()))
+                left = _remaining()
+                if left <= 0.05:
+                    last_error = {
+                        "success": False,
+                        "symbol": norm_sym,
+                        "source": "yahoo_finance",
+                        "error": "timeout_after_429",
+                    }
+                    break
+                retry = await _request_chart(url, params, left)
+            except (httpx.TimeoutException, TimeoutError, _asyncio.TimeoutError) as exc:
                 return await _asyncio.to_thread(
                     _error_or_stale,
                     norm_sym,
