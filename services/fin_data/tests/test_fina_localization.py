@@ -323,7 +323,7 @@ def test_fina_crawlers_upsert_idempotently(local_db):
 def test_fina_crawlers_and_freshness_are_registered_in_cron_store():
     from cron import cron_store
 
-    # 按 ann_date 逐日拉，不走需要更高权限的 period 全市场接口。
+    # 三大表按股票逐只拉。调度时间不改。
     # APScheduler 0=周一，0-4 才是周一至周五。
     assert "crawl/crawl_financial_statement.py" in cron_store.SOURCE_COMMANDS[
         "financial_statement_daily"
