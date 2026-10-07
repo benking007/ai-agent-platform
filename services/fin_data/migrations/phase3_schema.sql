@@ -178,7 +178,7 @@ CREATE TABLE IF NOT EXISTS `ops_quality_alerts` (
   `message` VARCHAR(512) DEFAULT NULL,
   `channel` VARCHAR(32) DEFAULT NULL,
   `sent_at` DATETIME DEFAULT NULL,
-  `status` VARCHAR(16) DEFAULT NULL,
+  `status` VARCHAR(32) DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_quality_alerts_result_id` (`result_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

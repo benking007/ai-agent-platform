@@ -10,12 +10,19 @@ X-Fin-Data-Probe: 1, so this monitor traffic does not inflate user usage.
 Cron stall alerts are read from /health/dashboard and dispatched through the
 shared channel adapter. FIN_DATA_CRON_ALERT_CHANNELS accepts dingtalk,email;
 FIN_DATA_CRON_ALERT_EMAIL_TO selects the email recipient.
+
+The cron entry runs this file as a script (``python strategies/health_probe.py``).
+That puts ``strategies/`` first on ``sys.path``, so the sibling module
+``strategies.py`` shadows the ``strategies`` package. Alert dispatch therefore
+loads ``strategies.redk`` only after the service root is placed ahead of the
+script directory.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import sys
@@ -27,6 +34,8 @@ from typing import Any
 from urllib.parse import urlencode
 
 import requests
+
+logger = logging.getLogger("fin-data.health_probe")
 
 
 BJ_TZ = timezone(timedelta(hours=8))
@@ -373,20 +382,83 @@ def _alert_channels(raw: str | None = None) -> list[str]:
     ]
 
 
+def _prefer_service_root_on_path() -> None:
+    """Make ``import strategies`` resolve to the package, not ``strategies.py``.
+
+    Cron runs ``python strategies/health_probe.py`` with ``PYTHONPATH`` set to
+    the service root. Python still inserts the script directory at
+    ``sys.path[0]``, and ``strategies/strategies.py`` is a module. The import
+    ``strategies.redk`` then fails with ``ModuleNotFoundError: No module named
+    'strategies.redk'; 'strategies' is not a package``. The ``strategies/redk``
+    package itself is present; PRs #49/#50 did not move it.
+    """
+    root = str(ROOT)
+    loaded = sys.modules.get("strategies")
+    shadowed = loaded is not None and getattr(loaded, "__path__", None) is None
+    script_dir_first = False
+    if sys.path and sys.path[0]:
+        try:
+            script_dir_first = Path(sys.path[0]).resolve() == (ROOT / "strategies").resolve()
+        except OSError:
+            script_dir_first = False
+    if shadowed:
+        del sys.modules["strategies"]
+    if shadowed or script_dir_first or root not in sys.path:
+        if root in sys.path:
+            sys.path.remove(root)
+        sys.path.insert(0, root)
+
+
+def _load_dispatch_markdown():
+    """Return ``strategies.redk.common.dispatch_markdown`` despite script-dir shadowing."""
+    _prefer_service_root_on_path()
+    from strategies.redk.common import dispatch_markdown
+
+    return dispatch_markdown
+
+
+def _alert_source_id(alert: dict[str, Any]) -> str:
+    return str(alert.get("source_id") or "unknown")
+
+
+def _failed_dispatch(alert: dict[str, Any], exc: BaseException) -> dict[str, Any]:
+    return {
+        "source_id": _alert_source_id(alert),
+        "status": "failed",
+        "result": {"ok": False, "error": f"{exc.__class__.__name__}: {exc}"},
+    }
+
+
+def _dispatch_status(result: Any) -> str:
+    if isinstance(result, dict) and result.get("skipped"):
+        return "skipped"
+    if isinstance(result, dict) and result.get("ok"):
+        return "sent"
+    return "failed"
+
+
 def dispatch_cron_alerts(
     alerts: list[dict[str, Any]], *, dry_run: bool = False
 ) -> list[dict[str, Any]]:
-    """Send at most one alert per source/day through configured D3-style channels."""
+    """Send at most one alert per source/day through configured D3-style channels.
+
+    One source that fails to format or send is logged and marked ``failed``.
+    The remaining alerts are still dispatched, and this function does not raise.
+    """
     if not alerts:
         return []
-    from strategies.redk.common import dispatch_markdown
+    try:
+        dispatch_markdown = _load_dispatch_markdown()
+    except Exception as exc:  # noqa: BLE001 - probe must outlive a broken dispatcher
+        logger.exception("cron alert dispatcher import failed")
+        return [_failed_dispatch(alert, exc) for alert in alerts]
 
     channels = _alert_channels()
     mail_to = os.getenv(CRON_ALERT_EMAIL_ENV, "").strip()
     day = now_bj().strftime("%Y-%m-%d")
     dispatched: list[dict[str, Any]] = []
     for alert in alerts:
-        source_id = str(alert.get("source_id") or "unknown")
+        source_id = _alert_source_id(alert)
         health = alert.get("health") or {}
         reasons = "；".join(str(item) for item in health.get("reasons") or [])
         content = (
@@ -397,16 +469,23 @@ def dispatch_cron_alerts(
             f"- 原因: {reasons or 'cron 停滞'}\n"
             f"- last_error: {alert.get('last_error') or 'N/A'}"
         )
-        result = dispatch_markdown(
-            f"fin-data cron 停滞：{source_id}",
-            content,
-            event_key=f"cron_health_{source_id}_{day}",
-            report_name=f"cron-health-{source_id}-{day}.md",
-            dry_run=dry_run,
-            channels=channels,
-            mail_to=mail_to,
+        try:
+            result = dispatch_markdown(
+                f"fin-data cron 停滞：{source_id}",
+                content,
+                event_key=f"cron_health_{source_id}_{day}",
+                report_name=f"cron-health-{source_id}-{day}.md",
+                dry_run=dry_run,
+                channels=channels,
+                mail_to=mail_to,
+            )
+        except Exception as exc:  # noqa: BLE001 - one source must not abort the probe
+            logger.exception("cron alert dispatch failed source_id=%s", source_id)
+            dispatched.append(_failed_dispatch(alert, exc))
+            continue
+        dispatched.append(
+            {"source_id": source_id, "status": _dispatch_status(result), "result": result}
         )
-        dispatched.append({"source_id": source_id, "result": result})
     return dispatched
 
 
@@ -473,15 +552,20 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001 - endpoint probe remains successful
         cron_alerts = []
         alert_error = f"{exc.__class__.__name__}: {exc}"
-    alert_dispatches = (
-        [] if args.no_alert else dispatch_cron_alerts(cron_alerts)
-    )
+    dispatch_error = None
+    try:
+        alert_dispatches = [] if args.no_alert else dispatch_cron_alerts(cron_alerts)
+    except Exception as exc:  # noqa: BLE001 - endpoint probe remains successful
+        logger.exception("cron alert dispatch aborted")
+        alert_dispatches = []
+        dispatch_error = f"{exc.__class__.__name__}: {exc}"
     summary["cron_health"] = {
         "alerts": cron_alerts,
         "alert_count": len(cron_alerts),
         "dispatches": alert_dispatches,
         "dispatch_suppressed": bool(args.no_alert),
         "error": alert_error,
+        "dispatch_error": dispatch_error,
     }
     if not args.no_write:
         write_outputs(results, summary)

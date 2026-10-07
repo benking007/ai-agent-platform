@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
+import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from routes import health_routes
 from strategies import health_probe
+
+FIN_DATA_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_cron_health_alerts_after_three_consecutive_failures():
@@ -137,6 +142,145 @@ def test_health_probe_dispatches_configured_channels(monkeypatch):
     )
 
     assert result[0]["result"]["ok"] is True
+    assert result[0]["status"] == "sent"
     assert calls[0]["channels"] == ["email", "dingtalk"]
     assert calls[0]["mail_to"] == "ops@example.com"
     assert calls[0]["event_key"] == "cron_health_ths_flash_2026-09-06"
+
+
+def _cron_alert(source_id: str) -> dict:
+    return {
+        "task_id": 1,
+        "source_id": source_id,
+        "last_run_at": "2026-09-06T11:53:00+08:00",
+        "last_error": "exit code 1",
+        "health": {
+            "last_success_at": "2026-09-06T10:00:00+08:00",
+            "reasons": ["连续失败 3 次（阈值 3）"],
+        },
+    }
+
+
+def test_dispatch_continues_after_one_formatter_fails(monkeypatch, caplog):
+    monkeypatch.setattr(
+        health_probe,
+        "now_bj",
+        lambda: datetime(2026, 9, 6, tzinfo=health_probe.BJ_TZ),
+    )
+
+    def fake_dispatch(title, content, **kwargs):
+        if kwargs["event_key"].startswith("cron_health_bad_source_"):
+            raise RuntimeError("formatter blew up")
+        return {"ok": True, "event_key": kwargs["event_key"]}
+
+    monkeypatch.setattr(health_probe, "_load_dispatch_markdown", lambda: fake_dispatch)
+    with caplog.at_level("ERROR", logger="fin-data.health_probe"):
+        result = health_probe.dispatch_cron_alerts(
+            [_cron_alert("bad_source"), _cron_alert("ths_flash")]
+        )
+
+    assert [item["status"] for item in result] == ["failed", "sent"]
+    assert result[0]["result"]["ok"] is False
+    assert "RuntimeError" in result[0]["result"]["error"]
+    assert result[1]["result"]["ok"] is True
+    assert "bad_source" in caplog.text
+
+
+def test_dispatch_marks_channel_failure_without_raising(monkeypatch):
+    monkeypatch.setattr(
+        health_probe,
+        "_load_dispatch_markdown",
+        lambda: (lambda *args, **kwargs: {"ok": False, "error": "dispatch_not_found"}),
+    )
+    result = health_probe.dispatch_cron_alerts(
+        [_cron_alert("ths_flash"), _cron_alert("yp_topic")]
+    )
+
+    assert [item["source_id"] for item in result] == ["ths_flash", "yp_topic"]
+    assert [item["status"] for item in result] == ["failed", "failed"]
+    assert all(item["result"]["error"] == "dispatch_not_found" for item in result)
+
+
+def test_dispatch_marks_failed_when_loader_breaks(monkeypatch, caplog):
+    def boom():
+        raise ModuleNotFoundError("No module named 'strategies.redk'")
+
+    monkeypatch.setattr(health_probe, "_load_dispatch_markdown", boom)
+    with caplog.at_level("ERROR", logger="fin-data.health_probe"):
+        result = health_probe.dispatch_cron_alerts(
+            [_cron_alert("ths_flash"), _cron_alert("yp_topic")]
+        )
+
+    assert [item["status"] for item in result] == ["failed", "failed"]
+    assert all("ModuleNotFoundError" in item["result"]["error"] for item in result)
+    assert "strategies.redk" in caplog.text
+
+
+def _run_probe_import_snippet(code: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", code, str(FIN_DATA_ROOT)],
+        cwd=FIN_DATA_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_script_dir_shadows_strategies_package_until_probe_fixes_path():
+    """cron 的 ``python strategies/health_probe.py`` 会让 strategies.py 挡住包。"""
+    code = r"""
+import importlib.util
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / "strategies"))
+sys.path.append(str(root))
+try:
+    import strategies.redk  # noqa: F401
+except ModuleNotFoundError as exc:
+    message = str(exc)
+else:
+    raise SystemExit("shadowed import unexpectedly succeeded")
+if "strategies.redk" not in message or "not a package" not in message:
+    raise SystemExit("unexpected error: " + message)
+
+spec = importlib.util.spec_from_file_location(
+    "health_probe_script", root / "strategies" / "health_probe.py"
+)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+dispatch = module._load_dispatch_markdown()
+if dispatch.__name__ != "dispatch_markdown":
+    raise SystemExit("wrong callable " + repr(dispatch))
+if "strategies.redk.common" not in (dispatch.__module__ or ""):
+    raise SystemExit("wrong module " + repr(dispatch.__module__))
+print("ok")
+"""
+    completed = _run_probe_import_snippet(code)
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    assert "ok" in completed.stdout
+
+
+def test_probe_loader_imports_redk_when_only_script_dir_is_first():
+    code = r"""
+import importlib.util
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / "strategies"))
+sys.path.append(str(root))
+spec = importlib.util.spec_from_file_location(
+    "health_probe_script", root / "strategies" / "health_probe.py"
+)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+dispatch = module._load_dispatch_markdown()
+if not callable(dispatch) or dispatch.__name__ != "dispatch_markdown":
+    raise SystemExit("dispatch not loaded")
+print("ok")
+"""
+    completed = _run_probe_import_snippet(code)
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    assert "ok" in completed.stdout
