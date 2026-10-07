@@ -308,6 +308,39 @@ def mark_alert_sent(alert_id: int, status: str = "sent") -> None:
         conn.close()
 
 
+def expire_stale_pending_alerts(
+    *,
+    max_age_hours: int = 24,
+    now: Optional[datetime] = None,
+) -> int:
+    """把过期的 pending 质量告警标成 expired，不发送、不删除。
+
+    ``ops_quality_alerts`` 没有创建时间，年龄取关联 ``ops_quality_results.run_at``
+    （无关联结果的行也视为过期）。只改 ``status``，``sent_at`` 保持 NULL。
+    ``max_age_hours <= 0`` 时不做任何更新。历史 pending 没有重放入口，
+    这个更新是为了避免以后若有人按 pending 批量投递时把积压一次性打出。
+    """
+    hours = int(max_age_hours)
+    if hours <= 0:
+        return 0
+    cutoff = (now or _now()) - timedelta(hours=hours)
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE `ops_quality_alerts` a "
+            "LEFT JOIN `ops_quality_results` r ON r.id = a.result_id "
+            "SET a.status = 'expired' "
+            "WHERE a.status = 'pending' "
+            "AND (r.run_at IS NULL OR r.run_at < %s)",
+            (cutoff,),
+        )
+        conn.commit()
+        return max(0, int(cur.rowcount or 0))
+    finally:
+        conn.close()
+
+
 def count_pending_alerts() -> int:
     conn = get_connection()
     try:

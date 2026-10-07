@@ -20,6 +20,7 @@ from core.symbol_utils import (
 )
 from quality.quality_store import (
     count_pending_alerts,
+    expire_stale_pending_alerts,
     has_alert_today,
     insert_alert,
     insert_result,
@@ -28,6 +29,12 @@ from quality.quality_store import (
     mark_alert_sent,
     seed_default_checks,
 )
+
+# 质量告警只在插入当次投递，不扫描历史 pending。默认 24 小时前的 pending
+# 在每日巡检开头标成 expired（不发信、不删行、sent_at 保持 NULL）。
+# 设为 0 可关闭这次状态更新。
+QUALITY_ALERT_MAX_AGE_HOURS_ENV = "FIN_DATA_QUALITY_ALERT_MAX_AGE_HOURS"
+DEFAULT_QUALITY_ALERT_MAX_AGE_HOURS = 24
 
 logger = logging.getLogger("fin-data.quality")
 
@@ -580,6 +587,17 @@ def _maybe_backfill_missing_symbol(coverage_details: dict, trigger: str) -> Opti
     return {"job": job, "params": params, "log": msg}
 
 
+def _quality_alert_max_age_hours() -> int:
+    raw = os.environ.get(QUALITY_ALERT_MAX_AGE_HOURS_ENV, "").strip()
+    if not raw:
+        return DEFAULT_QUALITY_ALERT_MAX_AGE_HOURS
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("invalid %s=%r", QUALITY_ALERT_MAX_AGE_HOURS_ENV, raw)
+        return DEFAULT_QUALITY_ALERT_MAX_AGE_HOURS
+
+
 def _alert_recipient() -> str:
     return (
         os.environ.get("FIN_DATA_QUALITY_ALERT_TO")
@@ -602,6 +620,13 @@ def _send_email(subject: str, body: str, to: str) -> bool:
 
 
 def _maybe_alert(check: dict, result_id: int, outcome: dict) -> Optional[dict[str, Any]]:
+    """为本轮新结果写一条告警。不读取、不重发已有 pending 行。
+
+    渠道固定为 email。收件人取 ``FIN_DATA_QUALITY_ALERT_TO``，否则
+    ``QUALITY_ALERT_EMAIL``。未配置收件人时保持 ``pending`` 且 ``sent_at`` 为 NULL；
+    配置了则当场发送，并把状态改为 ``sent`` 或 ``failed``（两种都会写 ``sent_at``）。
+    同一 check/scope 当天已有告警则跳过。因此补上收件人后，历史积压不会被一次性发出。
+    """
     status = outcome.get("result")
     if status not in ("fail", "warn"):
         return None
@@ -642,6 +667,20 @@ def _maybe_alert(check: dict, result_id: int, outcome: dict) -> Optional[dict[st
 
 def run_daily_check(*, scope: Optional[str] = None) -> dict[str, Any]:
     """执行启用中的巡检规则，写 results，必要时自动补全 + 告警。"""
+    expired_pending = 0
+    expire_error = None
+    try:
+        max_age_hours = _quality_alert_max_age_hours()
+        expired_pending = expire_stale_pending_alerts(max_age_hours=max_age_hours)
+        if expired_pending:
+            logger.info(
+                "expired %s pending quality alerts older than %sh without sending",
+                expired_pending,
+                max_age_hours,
+            )
+    except Exception as ex:  # noqa: BLE001 - 过期失败不能挡住本轮巡检
+        logger.exception("expire stale quality alerts failed: %s", ex)
+        expire_error = str(ex)[:400]
     seeded = seed_default_checks()
     checks = list_checks(enabled_only=True)
     if scope:
@@ -713,6 +752,8 @@ def run_daily_check(*, scope: Optional[str] = None) -> dict[str, Any]:
     report["seeded"] = seeded
     report["ran"] = run_items
     report["auto_backfill"] = backfill
+    report["expired_pending_alerts"] = expired_pending
+    report["expire_error"] = expire_error
     return report
 
 
