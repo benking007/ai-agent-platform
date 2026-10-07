@@ -549,11 +549,23 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
             )
         if str(item.get("status") or "").startswith("fail"):
             raise RuntimeError(f"upstream failure: {item}")
+    gap_fill = None
     if definition["market"] == "HK":
-        # 日更仍是 tushare hk_daily(trade_date=) 一次全市场，不分页，也不按板块过滤。
-        # 上游返回多少就写多少；expected 不能再用这个行数，否则缺的名字永远 PASS。
-        # 口径是 hk_basic 上市股票。覆盖率见 classify_hk_listed_coverage。
+        # 日更先 tushare hk_daily(trade_date=) 一次全市场，不分页，也不按板块过滤。
+        # 整批写入后，对 hk_basic 上市但 mirror 缺 bar 的代码再按 ts_code 补一轮。
+        # 补抓有单次上限和时间预算，并走全局配额节流。覆盖率 bps 不变。
+        # expected 仍是 hk_basic 上市股票，不能用本次上游行数，否则缺的名字永远 PASS。
         # 不把 Stooq 接进这条链路：导入脚本只读 hkex stocks，且不能写不复权 mirror。
+        if "hk_daily" in sources:
+            from jobs.hk_daily_gap_fill import (
+                fill_hk_daily_listed_gaps,
+                stamp_hk_gap_fill,
+            )
+
+            gap_fill = fill_hk_daily_listed_gaps(
+                trade_date, connection_factory=get_connection
+            )
+            log.info("hk_daily_gap_fill %s", gap_fill.get("note"))
         count_conn = get_connection()
         try:
             expected = count_hk_daily_listed_equity_expected(count_conn)
@@ -587,6 +599,8 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
             )
             for item in integrity.get("checks") or []:
                 item["upstream_rows_received"] = upstream_rows
+        if gap_fill is not None:
+            stamp_hk_gap_fill(integrity, gap_fill)
     else:
         integrity = check_many(
             _datasets(definition), definition["market"], trade_date=trade_date
@@ -597,6 +611,8 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
             int(item.get("rows_received") or 0) for item in pulls
         )
         summary["listed_expected"] = expected
+        if gap_fill is not None:
+            summary["hk_daily_gap_fill"] = gap_fill
     gaps = int(integrity.get("gap_count") or 0)
     if definition["market"] != "HK" and gaps:
         return SyncOutcome("partial", gap_count=gaps, summary=summary)

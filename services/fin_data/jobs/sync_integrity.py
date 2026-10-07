@@ -419,6 +419,7 @@ def check_dataset_day(
 # hk_basic 上市股票覆盖率。2026-10-06 只读：上市 2793，当日 mirror/canonical 2211（79.2%）。
 # 换源后的健康区间约 79%–80%。78% 仍能推进水位；再低到 74% 记 WARN 并挡住水位；
 # 低于 74% 记 FAIL。90% 是「只缺零成交占位」的目标，低于它只写 advisory，不单独挡水位。
+# 逐只补抓的数量记在 check 的 gap_fill_* 字段，不改变下面的 bps。
 HK_LISTED_PASS_BPS = 7800
 HK_LISTED_WARN_BPS = 7400
 HK_LISTED_TARGET_BPS = 9000
