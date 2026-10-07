@@ -23,7 +23,10 @@ from jobs.sync_definitions import (
     validate_definition,
 )
 from jobs.sync_integrity import (
+    apply_hk_listed_coverage_policy,
     check_many,
+    classify_hk_listed_coverage,
+    count_hk_daily_listed_equity_expected,
     count_us_daily_listed_equity_expected,
     resolve_check_date,
 )
@@ -547,19 +550,53 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
         if str(item.get("status") or "").startswith("fail"):
             raise RuntimeError(f"upstream failure: {item}")
     if definition["market"] == "HK":
-        expected = sum(int(p.get("rows_received") or 0) for p in pulls)
-        integrity = check_many(
-            _datasets(definition),
-            definition["market"],
-            trade_date=trade_date,
-            expected_rows=expected,
-            max_gap=CLOSED_LOOP_MAX_GAP,
-        )
+        # 日更仍是 tushare hk_daily(trade_date=) 一次全市场，不分页，也不按板块过滤。
+        # 上游返回多少就写多少；expected 不能再用这个行数，否则缺的名字永远 PASS。
+        # 口径是 hk_basic 上市股票。覆盖率见 classify_hk_listed_coverage。
+        # 不把 Stooq 接进这条链路：导入脚本只读 hkex stocks，且不能写不复权 mirror。
+        count_conn = get_connection()
+        try:
+            expected = count_hk_daily_listed_equity_expected(count_conn)
+        finally:
+            count_conn.close()
+        upstream_rows = sum(int(p.get("rows_received") or 0) for p in pulls)
+        if not expected:
+            integrity = {
+                "status": "FAIL",
+                "gap_count": 1,
+                "checks": [
+                    {
+                        **classify_hk_listed_coverage(expected, 0),
+                        "dataset": "hk_daily",
+                        "market": "HK",
+                        "trade_date": trade_date,
+                        "upstream_rows_received": upstream_rows,
+                    }
+                ],
+            }
+        else:
+            integrity = apply_hk_listed_coverage_policy(
+                check_many(
+                    _datasets(definition),
+                    definition["market"],
+                    trade_date=trade_date,
+                    expected_rows=expected,
+                    max_gap=expected,
+                    log_gap=False,
+                )
+            )
+            for item in integrity.get("checks") or []:
+                item["upstream_rows_received"] = upstream_rows
     else:
         integrity = check_many(
             _datasets(definition), definition["market"], trade_date=trade_date
         )
     summary = {"trade_date": trade_date, "pulls": pulls, "integrity": integrity}
+    if definition["market"] == "HK":
+        summary["upstream_rows_received"] = sum(
+            int(item.get("rows_received") or 0) for item in pulls
+        )
+        summary["listed_expected"] = expected
     gaps = int(integrity.get("gap_count") or 0)
     if definition["market"] != "HK" and gaps:
         return SyncOutcome("partial", gap_count=gaps, summary=summary)

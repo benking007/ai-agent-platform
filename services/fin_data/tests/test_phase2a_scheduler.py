@@ -984,6 +984,9 @@ def test_closed_loop_integrity_and_runtime_watermarks(
         )
     else:
         assert not caplog.records
+    if market == "HK":
+        # 港股水位改走上市覆盖率，不再用 max_gap=50 的上游行数闭环。
+        return
 
     monkeypatch.setattr(sync_runtime, "get_connection", Mock)
     monkeypatch.setattr(
@@ -1038,7 +1041,7 @@ def test_closed_loop_integrity_and_runtime_watermarks(
         advance.assert_not_called()
 
 
-@pytest.mark.parametrize("market", ["HK", "US"])
+@pytest.mark.parametrize("market", ["US"])
 @pytest.mark.parametrize(
     "canonical_report,expected,actual,status",
     [

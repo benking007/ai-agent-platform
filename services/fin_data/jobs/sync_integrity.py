@@ -228,6 +228,7 @@ def check_dataset_day(
     connection: Any | None = None,
     expected_rows: int | None = None,
     max_gap: int = 0,
+    log_gap: bool = True,
 ) -> dict[str, Any]:
     """Compare the actual daily keys with the effective instrument key set."""
 
@@ -285,7 +286,7 @@ def check_dataset_day(
             actual = int(_row_get(cur.fetchone(), "c") or 0)
             gap = max(0, expected_rows - actual)
             status = "PASS" if gap <= max_gap else "FAIL"
-            if gap > 0:
+            if gap > 0 and log_gap:
                 log.warning(
                     "upstream_closed_loop_gap dataset=%s market=%s trade_date=%s "
                     "expected_rows=%d actual_count=%d gap_count=%d max_gap=%d status=%s",
@@ -415,6 +416,171 @@ def check_dataset_day(
             conn.close()
 
 
+# hk_basic 上市股票覆盖率。2026-10-06 只读：上市 2793，当日 mirror/canonical 2211（79.2%）。
+# 换源后的健康区间约 79%–80%。78% 仍能推进水位；再低到 74% 记 WARN 并挡住水位；
+# 低于 74% 记 FAIL。90% 是「只缺零成交占位」的目标，低于它只写 advisory，不单独挡水位。
+HK_LISTED_PASS_BPS = 7800
+HK_LISTED_WARN_BPS = 7400
+HK_LISTED_TARGET_BPS = 9000
+
+
+def count_hk_daily_listed_equity_expected(conn: Any) -> int | None:
+    """Count listed names in ``hk_basic`` (``list_status='L'``).
+
+    ``None`` means the table could not be read. An empty count is not a pass:
+    the caller must fail closed instead of treating upstream rows as expected.
+    """
+
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM `hk_basic` "
+            "WHERE UPPER(TRIM(COALESCE(list_status,'')))='L' "
+            "AND TRIM(COALESCE(ts_code,''))<>''"
+        )
+        return int(_row_get(cur.fetchone(), "c") or 0)
+    except Exception:  # noqa: BLE001 - missing table stays fail-closed
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001, S110
+            pass
+        return None
+
+
+def _hk_coverage_met(actual: int, expected: int, bps: int) -> bool:
+    return actual * 10000 >= expected * bps
+
+
+def classify_hk_listed_coverage(expected: int | None, actual: int) -> dict[str, Any]:
+    """Map listed-equity coverage to PASS / WARN / FAIL.
+
+    PASS still records an advisory when coverage is under the 90% target, so the
+    known hole versus actively traded names stays visible without freezing the
+    watermark on a source that does not emit zero-volume placeholders.
+    """
+
+    if expected is None:
+        return {
+            "status": "FAIL",
+            "reason": "hk_basic_unavailable",
+            "gap_count": 1,
+            "raw_gap_count": None,
+            "expected_rows": None,
+            "expected_count": None,
+            "actual_count": actual,
+            "coverage": None,
+            "advisory": None,
+            "expected_policy": "hk_basic list_status=L",
+            "pass_coverage": HK_LISTED_PASS_BPS / 10000,
+            "warn_coverage": HK_LISTED_WARN_BPS / 10000,
+            "target_coverage": HK_LISTED_TARGET_BPS / 10000,
+        }
+    if expected <= 0:
+        return {
+            "status": "FAIL",
+            "reason": "hk_basic_listed_empty",
+            "gap_count": 1,
+            "raw_gap_count": None,
+            "expected_rows": 0,
+            "expected_count": 0,
+            "actual_count": actual,
+            "coverage": None,
+            "advisory": None,
+            "expected_policy": "hk_basic list_status=L",
+            "pass_coverage": HK_LISTED_PASS_BPS / 10000,
+            "warn_coverage": HK_LISTED_WARN_BPS / 10000,
+            "target_coverage": HK_LISTED_TARGET_BPS / 10000,
+        }
+    gap = max(0, expected - actual)
+    coverage = actual / expected
+    if _hk_coverage_met(actual, expected, HK_LISTED_PASS_BPS):
+        status = "PASS"
+        reason = None
+    elif _hk_coverage_met(actual, expected, HK_LISTED_WARN_BPS):
+        status = "WARN"
+        reason = "hk_listed_coverage_warn"
+    else:
+        status = "FAIL"
+        reason = "hk_listed_coverage_fail"
+    advisory = None
+    if not _hk_coverage_met(actual, expected, HK_LISTED_TARGET_BPS):
+        advisory = (
+            "listed coverage is below 0.90. That target is the book after dropping "
+            "zero-volume placeholders only. The pass floor is 0.78 so a normal "
+            "post-2026-09-30 tushare day still advances the watermark."
+        )
+    return {
+        "status": status,
+        "reason": reason,
+        "gap_count": 0 if status == "PASS" else gap,
+        "raw_gap_count": gap,
+        "expected_rows": expected,
+        "expected_count": expected,
+        "actual_count": actual,
+        "coverage": coverage,
+        "advisory": advisory,
+        "expected_policy": "hk_basic list_status=L",
+        "pass_coverage": HK_LISTED_PASS_BPS / 10000,
+        "warn_coverage": HK_LISTED_WARN_BPS / 10000,
+        "target_coverage": HK_LISTED_TARGET_BPS / 10000,
+    }
+
+
+def apply_hk_listed_coverage_policy(result: dict[str, Any]) -> dict[str, Any]:
+    """Reclassify an hk_daily closed-loop result using listed coverage."""
+
+    checks = result.get("checks")
+    if not checks:
+        return result
+    rewritten: list[dict[str, Any]] = []
+    for item in checks:
+        if item.get("dataset") != "hk_daily" or item.get("status") == "SKIP":
+            rewritten.append(item)
+            continue
+        expected = item.get("expected_rows")
+        if expected is None:
+            expected = item.get("expected_count")
+        classified = classify_hk_listed_coverage(
+            None if expected is None else int(expected),
+            int(item.get("actual_count") or 0),
+        )
+        merged = dict(item)
+        merged.update(classified)
+        if merged["status"] in {"WARN", "FAIL"}:
+            log.warning(
+                "hk_listed_coverage status=%s trade_date=%s expected=%s actual=%s coverage=%s",
+                merged["status"],
+                merged.get("trade_date"),
+                merged.get("expected_rows"),
+                merged.get("actual_count"),
+                merged.get("coverage"),
+            )
+        elif merged.get("advisory"):
+            log.info(
+                "hk_listed_coverage advisory trade_date=%s expected=%s actual=%s coverage=%s",
+                merged.get("trade_date"),
+                merged.get("expected_rows"),
+                merged.get("actual_count"),
+                merged.get("coverage"),
+            )
+        rewritten.append(merged)
+    statuses = {str(item.get("status")) for item in rewritten}
+    if "FAIL" in statuses:
+        status = "FAIL"
+    elif "WARN" in statuses:
+        status = "WARN"
+    elif statuses == {"SKIP"}:
+        status = "SKIP"
+    else:
+        status = "PASS"
+    gap_count = sum(int(item.get("gap_count") or 0) for item in rewritten)
+    updated = dict(result)
+    updated["status"] = status
+    updated["gap_count"] = gap_count
+    updated["checks"] = rewritten
+    return updated
+
+
 def check_many(
     datasets: list[str],
     market: str,
@@ -423,6 +589,7 @@ def check_many(
     sample_limit: int = 50,
     expected_rows: int | None = None,
     max_gap: int = 0,
+    log_gap: bool = True,
 ) -> dict[str, Any]:
     items = [
         check_dataset_day(
@@ -432,6 +599,7 @@ def check_many(
             sample_limit=sample_limit,
             expected_rows=expected_rows,
             max_gap=max_gap,
+            log_gap=log_gap,
         )
         for dataset in datasets
     ]
