@@ -59,7 +59,15 @@ WEIGHTS = {
 BREADTH_TARGET_SIZES = {"SPX": 500, "NDX": 100}
 BREADTH_TOP_N_SPX = 100
 BREADTH_TOP_N_NDX = 100
-BREADTH_YAHOO_MAX_CONCURRENCY = 15
+BREADTH_YAHOO_MAX_CONCURRENCY = 4
+BREADTH_YAHOO_TIMEOUT_SEC = 8.0
+BREADTH_YAHOO_MAX_ATTEMPTS = 1
+# 整批 Yahoo 补洞的墙钟上限。cron 15 分钟会被超时杀掉，这里留在数分钟内。
+BREADTH_YAHOO_BUDGET_SEC = 150.0
+BREADTH_BACKFILL_BUDGET_SEC = 240.0
+BREADTH_LOCAL_LOOKBACK_DAYS = 450
+BREADTH_MA200_BARS = 200
+BREADTH_NDX_MIN_SAMPLE = 30
 BREADTH_NDX_NOTE = "Nasdaq 100 宽度——使用 QQQ ETF 持仓 MA200 比例"
 QQQ_HOLDINGS_URL = (
     "https://www.invesco.com/us/financial-products/etfs/holdings/main/holdings/0"
@@ -126,7 +134,8 @@ FORMULA_DISCLOSURE = {
         "Drawdown uses all-time peak drawdown. Trend uses 125-day EMA deviation. "
         "market_breadth: SPX uses SPY ETF top-100 weighted holdings (SSGA daily xlsx); "
         "NDX uses QQQ ETF holdings (Invesco download, with a maintained Nasdaq-100 ticker fallback). "
-        "Both use Yahoo Finance 200-day MA. Coverage rate is displayed in factor.raw.coveragePct."
+        "200-day MA prefers mirror_us_daily closes and calls Yahoo only for names still missing. "
+        "Coverage rate is displayed in factor.raw.coveragePct."
     ),
     "bands": [
         {"label": "极寒", "range": "[0,20)", "color": "#1a73e8"},
@@ -273,6 +282,17 @@ CREATE TABLE IF NOT EXISTS us_breadth_snapshots (
     INDEX idx_date (`date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS us_breadth_members (
+    index_code VARCHAR(10) NOT NULL,
+    ticker VARCHAR(32) NOT NULL,
+    as_of DATE NOT NULL,
+    current_price DECIMAL(18,6) NOT NULL,
+    ma200 DECIMAL(18,6) NOT NULL,
+    source VARCHAR(64) NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (index_code, ticker)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS us_pe_percentile (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     as_of_month DATE NOT NULL COMMENT '月末日期',
@@ -341,6 +361,17 @@ CREATE TABLE IF NOT EXISTS us_breadth_snapshots (
     UNIQUE(index_code, date)
 );
 CREATE INDEX IF NOT EXISTS idx_us_breadth_snapshots_date ON us_breadth_snapshots(date);
+
+CREATE TABLE IF NOT EXISTS us_breadth_members (
+    index_code TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    as_of TEXT NOT NULL,
+    current_price REAL NOT NULL,
+    ma200 REAL NOT NULL,
+    source TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (index_code, ticker)
+);
 
 CREATE TABLE IF NOT EXISTS us_pe_percentile (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -962,7 +993,12 @@ async def _get_breadth_factor_read_through(
     if limit == default_limit:
         cached = _read_breadth_snapshot(index_key)
         if cached:
+            _breadth_log(
+                f"{index_key} breadth cache hit date={_date_text(cached.get('date'))} "
+                f"score={cached.get('breadth_score')}"
+            )
             return _breadth_payload_from_row(cached)
+        _breadth_log(f"{index_key} breadth cache miss; incremental refresh")
     if index_key == "NDX":
         payload = await _fetch_qqq_breadth_factor_cached(limit=limit, ttl_sec=ttl_sec)
     else:
@@ -2259,16 +2295,331 @@ async def _fetch_qqq_holdings() -> dict[str, Any]:
         return _manual_nasdaq100_holdings(f"{type(exc).__name__}: {str(exc)}")
 
 
+def _breadth_log(message: str) -> None:
+    print(f"[us-breadth] {message}", flush=True)
+
+
+def _breadth_date_is_fresh(value: Any, *, anchor: dt_date | None = None) -> bool:
+    day = _date10_obj(value)
+    if day is None:
+        return False
+    anchor_day = anchor or _now_bj().date()
+    delta = (anchor_day - day).days
+    return -1 <= delta <= TEMPERATURE_CACHE_LOOKBACK_DAYS
+
+
+def _ndx_breadth_verified(payload: dict[str, Any] | None, index_as_of: str | None) -> bool:
+    """NDX 宽度必须是近期可核实样本。过期缓存不能当成刷新成功。"""
+    if not isinstance(payload, dict) or payload.get("success") is not True:
+        return False
+    source = str(payload.get("source") or "")
+    if not any(marker in source for marker in ("qqq_etf", "nasdaq100_manual")):
+        return False
+    sample = int(_as_float(payload.get("sample_count")) or 0)
+    if sample < BREADTH_NDX_MIN_SAMPLE:
+        return False
+    anchor = _date10_obj(index_as_of) or _now_bj().date()
+    return _breadth_date_is_fresh(payload.get("date"), anchor=anchor)
+
+
+def _mirror_symbol_candidates(ticker: str) -> list[str]:
+    raw = ticker.strip().upper()
+    dashed = raw.replace(".", "-")
+    dotted = raw.replace("-", ".")
+    out: list[str] = []
+    for item in (raw, dashed, dotted):
+        if item and item not in out:
+            out.append(item)
+    return out
+
+
+def _breadth_tickers(holdings: dict[str, Any], limit: int) -> list[str]:
+    stocks = holdings.get("stocks") if isinstance(holdings, dict) else None
+    if not isinstance(stocks, list):
+        return []
+    tickers: list[str] = []
+    for stock in stocks:
+        if not isinstance(stock, dict):
+            continue
+        ticker = str(stock.get("ticker") or "").strip().upper()
+        if not ticker:
+            continue
+        tickers.append(ticker)
+        if len(tickers) >= limit:
+            break
+    return tickers
+
+
+def _ma200_row_from_closes(
+    ticker: str,
+    series: Sequence[tuple[str, float]],
+    *,
+    source: str,
+) -> dict[str, Any] | None:
+    if len(series) < BREADTH_MA200_BARS:
+        return None
+    window = list(series)[-BREADTH_MA200_BARS:]
+    ma200 = sum(close for _, close in window) / float(BREADTH_MA200_BARS)
+    last_day, last_close = series[-1]
+    if ma200 <= 0 or last_close <= 0:
+        return None
+    return {
+        "ticker": ticker,
+        "current_price": _round(last_close, 4),
+        "ma200": _round(ma200, 4),
+        "latest_close_date": last_day,
+        "source": source,
+        "bar_count": len(series),
+    }
+
+
+def _load_mirror_ma200(tickers: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """用 mirror_us_daily 收盘价计算 MA200。缺表或断库时返回空，交给 Yahoo 补。"""
+    alias: dict[str, str] = {}
+    wanted: list[str] = []
+    for ticker in tickers:
+        key = str(ticker or "").strip().upper()
+        if not key or key in wanted:
+            continue
+        if key not in wanted:
+            wanted.append(key)
+        for cand in _mirror_symbol_candidates(key):
+            alias.setdefault(cand, key)
+    if not wanted:
+        return {}
+    start = (_now_bj().date() - timedelta(days=BREADTH_LOCAL_LOOKBACK_DAYS)).isoformat()
+    start_compact = start.replace("-", "")
+    symbols = list(alias)
+    placeholders = ", ".join(["%s"] * len(symbols))
+    try:
+        rows = _db_fetchall(
+            f"""
+            SELECT ts_code, trade_date, close
+            FROM mirror_us_daily
+            WHERE ts_code IN ({placeholders})
+              AND (trade_date >= %s OR trade_date >= %s)
+            ORDER BY ts_code, trade_date
+            """,
+            (*symbols, start_compact, start),
+        )
+    except Exception as exc:  # noqa: BLE001
+        _breadth_log(f"mirror_us_daily read failed: {type(exc).__name__}: {exc}")
+        return {}
+    grouped: dict[str, dict[str, float]] = {ticker: {} for ticker in wanted}
+    for row in rows:
+        code = str(row.get("ts_code") or "").strip().upper()
+        ticker = alias.get(code)
+        if not ticker:
+            continue
+        day = _normalize_trade_date(row.get("trade_date"))
+        close = _as_float(row.get("close"))
+        if day and close is not None and close > 0:
+            grouped[ticker][day] = close
+    out: dict[str, dict[str, Any]] = {}
+    for ticker, by_day in grouped.items():
+        series = sorted(by_day.items())
+        built = _ma200_row_from_closes(ticker, series, source="mirror_us_daily")
+        if built:
+            out[ticker] = built
+    return out
+
+
+def _read_breadth_members(index_key: str, tickers: Sequence[str]) -> dict[str, dict[str, Any]]:
+    wanted = [str(ticker or "").strip().upper() for ticker in tickers if str(ticker or "").strip()]
+    if not wanted:
+        return {}
+    placeholders = ", ".join(["%s"] * len(wanted))
+    try:
+        rows = _db_fetchall(
+            f"""
+            SELECT ticker, as_of, current_price, ma200, source
+            FROM us_breadth_members
+            WHERE index_code = %s AND ticker IN ({placeholders})
+            """,
+            (index_key, *wanted),
+        )
+    except Exception as exc:  # noqa: BLE001
+        _breadth_log(f"{index_key} member cache read failed: {type(exc).__name__}: {exc}")
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        ticker = str(row.get("ticker") or "").strip().upper()
+        as_of = _as_date10(row.get("as_of"))
+        price = _as_float(row.get("current_price"))
+        ma200 = _as_float(row.get("ma200"))
+        if not ticker or not as_of or price is None or ma200 is None:
+            continue
+        out[ticker] = {
+            "ticker": ticker,
+            "current_price": price,
+            "ma200": ma200,
+            "latest_close_date": as_of,
+            "source": str(row.get("source") or "member_cache"),
+        }
+    return out
+
+
+def _write_breadth_members(index_key: str, rows: dict[str, dict[str, Any]]) -> None:
+    if not rows:
+        return
+    from core.db_connection import get_connection
+
+    _ensure_temperature_cache_tables()
+    conn = get_connection()
+    try:
+        for ticker, row in rows.items():
+            as_of = _as_date10(row.get("latest_close_date") or row.get("as_of"))
+            price = _as_float(row.get("current_price"))
+            ma200 = _as_float(row.get("ma200"))
+            if not as_of or price is None or ma200 is None:
+                continue
+            conn.execute(
+                """
+                INSERT INTO us_breadth_members (
+                    index_code, ticker, as_of, current_price, ma200, source, updated_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT(index_code, ticker) DO UPDATE SET
+                    as_of = excluded.as_of,
+                    current_price = excluded.current_price,
+                    ma200 = excluded.ma200,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    index_key,
+                    str(ticker).upper(),
+                    as_of,
+                    price,
+                    ma200,
+                    str(row.get("source") or "mirror_us_daily")[:64],
+                    _db_datetime_text(),
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _breadth_ma_source(index_key: str, holdings: dict[str, Any], stats: dict[str, Any]) -> str:
+    if index_key == "NDX" and holdings.get("source") == "nasdaq100_manual_fallback":
+        origin = "nasdaq100_manual"
+    elif index_key == "NDX":
+        origin = "qqq_etf"
+    else:
+        origin = "spy_etf"
+    parts: list[str] = []
+    if stats.get("local"):
+        parts.append("mirror_us_daily")
+    if stats.get("member_cache"):
+        parts.append("member_cache")
+    if stats.get("yahoo"):
+        parts.append("yahoo_finance")
+    if not parts:
+        parts.append("yahoo_finance")
+    kind = "holding_ma200" if index_key == "NDX" else "top_weight_ma200"
+    return f"{origin}+{'+'.join(parts)}:{kind}"[:100]
+
+
+async def _collect_holding_ma200(
+    index_key: str,
+    holdings: dict[str, Any],
+    *,
+    limit: int,
+    budget_sec: float,
+    persist: bool,
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """本地日线优先，成员缓存增量复用，Yahoo 只补缺口，并且受总时间预算约束。"""
+    tickers = _breadth_tickers(holdings, limit)
+    _breadth_log(f"{index_key} ma200 start holdings={len(tickers)} budget={budget_sec:.0f}s")
+    local = _load_mirror_ma200(tickers)
+    fresh_local = {ticker: row for ticker, row in local.items() if _breadth_date_is_fresh(row.get("latest_close_date"))}
+    cached_members = _read_breadth_members(index_key, tickers)
+    fresh_members: dict[str, dict[str, Any]] = {}
+    for ticker, row in cached_members.items():
+        if ticker in fresh_local:
+            continue
+        if _breadth_date_is_fresh(row.get("latest_close_date")):
+            fresh_members[ticker] = row
+    known = {**fresh_members, **fresh_local}
+    missing = [ticker for ticker in tickers if ticker not in known]
+    _breadth_log(
+        f"{index_key} local={len(fresh_local)} member_cache={len(fresh_members)} yahoo_needed={len(missing)}"
+    )
+    yahoo_stats: dict[str, Any] = {}
+    fresh_yahoo: dict[str, dict[str, Any]] = {}
+    if missing:
+        missing_set = set(missing)
+        stocks = holdings.get("stocks") if isinstance(holdings.get("stocks"), list) else []
+        subset = {
+            **holdings,
+            "stocks": [
+                stock
+                for stock in stocks
+                if isinstance(stock, dict) and str(stock.get("ticker") or "").strip().upper() in missing_set
+            ],
+        }
+        yahoo_rows = await fetch_spy_ma200_data(
+            subset,
+            limit=max(1, len(missing)),
+            concurrency=BREADTH_YAHOO_MAX_CONCURRENCY,
+            timeout=BREADTH_YAHOO_TIMEOUT_SEC,
+            budget_sec=budget_sec,
+            max_attempts=BREADTH_YAHOO_MAX_ATTEMPTS,
+            respect_throttle=False,
+            retry_429=False,
+            progress=True,
+            stats=yahoo_stats,
+        )
+        fresh_yahoo = {
+            ticker: row
+            for ticker, row in yahoo_rows.items()
+            if _breadth_date_is_fresh(row.get("latest_close_date"))
+        }
+    merged = {**known, **fresh_yahoo}
+    if persist:
+        try:
+            _write_breadth_members(index_key, {**fresh_local, **fresh_yahoo})
+        except Exception as exc:  # noqa: BLE001
+            _breadth_log(f"{index_key} member cache write failed: {type(exc).__name__}: {exc}")
+    dates = [
+        _as_date10(row.get("latest_close_date"))
+        for row in merged.values()
+        if _as_date10(row.get("latest_close_date"))
+    ]
+    stats = {
+        "holdings": len(tickers),
+        "local": len(fresh_local),
+        "member_cache": len(fresh_members),
+        "yahoo": len(fresh_yahoo),
+        "yahoo_needed": len(missing),
+        "yahoo_fetched": int(yahoo_stats.get("fetched") or 0),
+        "yahoo_timeout": int(yahoo_stats.get("timeout") or 0),
+        "yahoo_skipped": int(yahoo_stats.get("skipped") or 0),
+        "budget_exhausted": bool(yahoo_stats.get("budget_exhausted")),
+        "as_of": min(dates) if dates else None,
+        "sample": len(merged),
+    }
+    _breadth_log(
+        f"{index_key} ma200 done sample={stats['sample']}/{stats['holdings']} "
+        f"as_of={stats['as_of']} budget_exhausted={stats['budget_exhausted']}"
+    )
+    return merged, stats
+
+
 async def _fetch_spy_breadth_factor_cached(
     *,
     limit: int = BREADTH_TOP_N_SPX,
     ttl_sec: int = SPY_BREADTH_TTL_SEC,
+    force: bool = False,
+    persist: bool = True,
+    budget_sec: float | None = None,
 ) -> dict[str, Any]:
     key = f"spy_breadth:top{limit}"
-    cached = _cache_get(_SPY_BREADTH_CACHE, key, ttl_sec)
-    if cached is not None:
-        cached["_route_cached"] = True
-        return cached
+    if not force:
+        cached = _cache_get(_SPY_BREADTH_CACHE, key, ttl_sec)
+        if cached is not None:
+            cached["_route_cached"] = True
+            return cached
 
     holdings = await fetch_spy_holdings()
     if not holdings.get("success", True):
@@ -2280,24 +2631,27 @@ async def _fetch_spy_breadth_factor_cached(
             "detail": holdings.get("detail"),
         }
 
-    ma200_data = await fetch_spy_ma200_data(
+    ma200_data, stats = await _collect_holding_ma200(
+        "SPX",
         holdings,
         limit=limit,
-        concurrency=BREADTH_YAHOO_MAX_CONCURRENCY,
+        budget_sec=BREADTH_YAHOO_BUDGET_SEC if budget_sec is None else budget_sec,
+        persist=persist,
     )
     breadth = spy_components_to_width(holdings, ma200_data)
     sample_count, above_count = _ma200_width_details(holdings, ma200_data)
     universe_count = int(holdings.get("total_holdings") or 0)
     quality = "A-" if sample_count >= 30 else ("B" if sample_count >= 10 else "C")
-    source = "spy_etf+yahoo_finance:top_weight_ma200" if sample_count else "spy_etf:holding_count_fallback"
+    source = _breadth_ma_source("SPX", holdings, stats) if sample_count else "spy_etf:holding_count_fallback"
     method = (
-        f"SPY official holdings + Yahoo 1y daily closes; top {limit} by ETF weight"
+        f"SPY official holdings; MA200 local={stats['local']} cache={stats['member_cache']} "
+        f"yahoo={stats['yahoo']}; top {limit} by ETF weight"
         if sample_count
         else "SPY holding count / 500 fallback because MA200 data is unavailable"
     )
     payload = {
         "success": True,
-        "date": holdings.get("date"),
+        "date": stats.get("as_of") or holdings.get("date"),
         "breadth": _round(breadth, 4),
         "above_200dma_pct": _round(breadth * 100.0, 2),
         "above_count": above_count if sample_count else None,
@@ -2309,7 +2663,10 @@ async def _fetch_spy_breadth_factor_cached(
         "method": method,
         "note": "Top-weight sample avoids 500 Yahoo requests; full-holding MA200 can be injected via ma200_data.",
         "holdings_source": holdings.get("source_url") or holdings.get("source"),
-        "ma200_source": "yahoo_finance" if sample_count else None,
+        "ma200_source": source if sample_count else None,
+        "budget_exhausted": stats.get("budget_exhausted"),
+        "partial": sample_count < stats.get("holdings", sample_count),
+        "ma200_stats": stats,
     }
     _cache_put(_SPY_BREADTH_CACHE, key, payload)
     payload["_route_cached"] = False
@@ -2320,41 +2677,58 @@ async def _fetch_qqq_breadth_factor_cached(
     *,
     limit: int = BREADTH_TOP_N_NDX,
     ttl_sec: int = SPY_BREADTH_TTL_SEC,
+    force: bool = False,
+    persist: bool = True,
+    budget_sec: float | None = None,
 ) -> dict[str, Any]:
     key = f"qqq_breadth:top{limit}"
-    cached = _cache_get(_SPY_BREADTH_CACHE, key, ttl_sec)
-    if cached is not None:
-        cached["_route_cached"] = True
-        return cached
+    if not force:
+        cached = _cache_get(_SPY_BREADTH_CACHE, key, ttl_sec)
+        if cached is not None:
+            cached["_route_cached"] = True
+            return cached
 
     holdings = await _fetch_qqq_holdings()
-    ma200_data = await fetch_spy_ma200_data(
+    ma200_data, stats = await _collect_holding_ma200(
+        "NDX",
         holdings,
         limit=limit,
-        concurrency=BREADTH_YAHOO_MAX_CONCURRENCY,
+        budget_sec=BREADTH_YAHOO_BUDGET_SEC if budget_sec is None else budget_sec,
+        persist=persist,
     )
     sample_count, above_count = _ma200_width_details(holdings, ma200_data)
-    if sample_count <= 0:
+    as_of = stats.get("as_of")
+    is_manual = holdings.get("source") == "nasdaq100_manual_fallback"
+    source = _breadth_ma_source("NDX", holdings, stats)
+    fresh = _breadth_date_is_fresh(as_of)
+    if sample_count < BREADTH_NDX_MIN_SAMPLE or not fresh:
+        error = "ndx_breadth_budget_exhausted" if stats.get("budget_exhausted") else "ndx_breadth_unverified"
+        _breadth_log(
+            f"NDX breadth not publishable error={error} sample={sample_count} as_of={as_of}"
+        )
         return {
             "success": False,
-            "source": holdings.get("source") or "qqq_etf",
+            "source": source,
             "quality": "F",
-            "error": "qqq_ma200_unavailable",
-            "detail": holdings.get("fallback_reason"),
+            "error": error,
+            "date": as_of,
+            "sample_count": sample_count,
+            "above_count": above_count,
+            "budget_exhausted": bool(stats.get("budget_exhausted")),
+            "ma200_stats": stats,
+            "detail": holdings.get("fallback_reason")
+            or f"sample={sample_count} min={BREADTH_NDX_MIN_SAMPLE} as_of={as_of}",
         }
 
     breadth = above_count / sample_count
     universe_count = int(holdings.get("total_holdings") or BREADTH_TARGET_SIZES["NDX"])
-    is_manual = holdings.get("source") == "nasdaq100_manual_fallback"
     quality = "B" if is_manual else ("A-" if sample_count >= 70 else ("B+" if sample_count >= 30 else "B"))
-    source = (
-        "nasdaq100_manual+yahoo_finance:ma200"
-        if is_manual
-        else "qqq_etf+yahoo_finance:holding_ma200"
-    )
+    note = BREADTH_NDX_NOTE
+    if stats.get("budget_exhausted"):
+        note += "；Yahoo 补洞超出时间预算，已用本地和已完成的样本做部分计算。"
     payload = {
         "success": True,
-        "date": holdings.get("date"),
+        "date": as_of,
         "breadth": _round(breadth, 4),
         "above_200dma_pct": _round(breadth * 100.0, 2),
         "above_count": above_count,
@@ -2363,12 +2737,18 @@ async def _fetch_qqq_breadth_factor_cached(
         "total_holdings": universe_count,
         "source": source,
         "quality": quality,
-        "method": f"QQQ holdings + Yahoo 1y daily closes; top {limit} holdings by ETF weight",
-        "note": BREADTH_NDX_NOTE,
+        "method": (
+            f"QQQ holdings; MA200 local={stats['local']} cache={stats['member_cache']} "
+            f"yahoo={stats['yahoo']}; top {limit}"
+        ),
+        "note": note,
         "holdings_source": holdings.get("source_url") or holdings.get("source"),
-        "ma200_source": "yahoo_finance",
+        "ma200_source": source,
         "is_fallback": is_manual,
         "fallback_reason": holdings.get("fallback_reason"),
+        "budget_exhausted": bool(stats.get("budget_exhausted")),
+        "partial": sample_count < int(stats.get("holdings") or sample_count),
+        "ma200_stats": stats,
     }
     _cache_put(_SPY_BREADTH_CACHE, key, payload)
     payload["_route_cached"] = False
@@ -3307,6 +3687,8 @@ def _factor_breadth(index_key: str, breadth_payload: dict[str, Any] | None = Non
                 "source": source,
                 "holdings_date": breadth_payload.get("date"),
                 "method": breadth_payload.get("method") or "成分股站上200日均线比例*100",
+                "budget_exhausted": bool(breadth_payload.get("budget_exhausted")),
+                "partial": bool(breadth_payload.get("partial")),
             },
             "note": (
                 BREADTH_NDX_NOTE
@@ -4152,6 +4534,35 @@ async def _assemble_snapshot(index_key: str) -> dict[str, Any] | JSONResponse:
                 "date": resolved_as_of,
             },
         )
+    if index_key == "NDX" and not _ndx_breadth_verified(
+        breadth_payload if isinstance(breadth_payload, dict) else None,
+        resolved_as_of,
+    ):
+        reasons = ["ndx_breadth_stale_unverified"]
+        breadth_date = None
+        sample_count = None
+        if isinstance(breadth_payload, dict):
+            breadth_date = breadth_payload.get("date")
+            sample_count = breadth_payload.get("sample_count")
+            if breadth_payload.get("error"):
+                reasons.append(str(breadth_payload.get("error")))
+            if breadth_payload.get("detail"):
+                reasons.append(str(breadth_payload.get("detail"))[:240])
+        elif isinstance(breadth_payload, Exception):
+            reasons.append(f"{type(breadth_payload).__name__}: {breadth_payload}")
+        else:
+            reasons.append("ndx_breadth_missing")
+        _breadth_log(f"NDX breadth unverified; refusing snapshot ({'; '.join(reasons)})")
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "us_temperature_breadth_stale",
+                "detail": reasons,
+                "index": index_key,
+                "date": resolved_as_of,
+                "breadth": {"date": breadth_date, "sample_count": sample_count},
+            },
+        )
 
     # 10 年历史过期时，1d 报价往往也是同一份旧缓存。接上 mirror 之后
     # 用序列自身的最后两根计算涨跌，避免把旧指数点位写回新交易日。
@@ -4500,7 +4911,9 @@ async def refresh_temperature_cache(
         if index_key not in INDEXES:
             ok = False
             results[index_key] = {"ok": False, "error": "bad_index"}
+            print(f"[us-temperature] skip index={index_key} error=bad_index", flush=True)
             continue
+        print(f"[us-temperature] start index={index_key} force={force}", flush=True)
         if not force:
             cached = _read_temperature_snapshot(index_key)
             if cached is not None:
@@ -4510,6 +4923,10 @@ async def refresh_temperature_cache(
                     "date": cached.get("date"),
                     "temperature": cached.get("temperature"),
                 }
+                print(
+                    f"[us-temperature] done index={index_key} ok=true from_db=true date={cached.get('date')}",
+                    flush=True,
+                )
                 continue
         response = await _assemble_snapshot(index_key)
         if isinstance(response, JSONResponse):
@@ -4520,6 +4937,8 @@ async def refresh_temperature_cache(
             except Exception:  # noqa: BLE001
                 detail = {"status_code": response.status_code}
             results[index_key] = {"ok": False, "detail": detail}
+            error = detail.get("error") if isinstance(detail, dict) else "failed"
+            print(f"[us-temperature] done index={index_key} ok=false error={error}", flush=True)
             continue
         _write_temperature_snapshot(response)
         _cache_put(_FACTOR_CACHE, f"{index_key}:{METHOD_VERSION}", response)
@@ -4536,6 +4955,11 @@ async def refresh_temperature_cache(
             "proxy": history_meta.get("proxy"),
             "proxy_as_of": history_meta.get("proxyAsOf"),
         }
+        print(
+            f"[us-temperature] done index={index_key} ok=true date={response.get('date')} "
+            f"temperature={response.get('temperature')}",
+            flush=True,
+        )
     warnings: list[str] = []
     for item in results.values():
         if not isinstance(item, dict):
@@ -4551,6 +4975,50 @@ async def refresh_temperature_cache(
         "results": results,
         "warnings": warnings,
         "tables": temperature_cache_table_counts(),
+    }
+
+
+async def refresh_ndx_breadth(*, dry_run: bool = False, budget_sec: float | None = None) -> dict[str, Any]:
+    """把 NDX 宽度算到最近可核实交易日。dry_run 不写 us_breadth_snapshots / 成员缓存。"""
+    budget = BREADTH_BACKFILL_BUDGET_SEC if budget_sec is None else float(budget_sec)
+    _breadth_log(f"NDX backfill start dry_run={dry_run} budget={budget:.0f}s")
+    payload = await _fetch_qqq_breadth_factor_cached(
+        limit=BREADTH_TOP_N_NDX,
+        ttl_sec=SPY_BREADTH_TTL_SEC,
+        force=True,
+        persist=not dry_run,
+        budget_sec=budget,
+    )
+    ok = bool(payload.get("success")) and _ndx_breadth_verified(payload, _now_bj().date().isoformat())
+    if ok and dry_run:
+        _breadth_log(
+            "NDX dry-run would write "
+            f"date={payload.get('date')} above_200dma_pct={payload.get('above_200dma_pct')} "
+            f"sample={payload.get('sample_count')}"
+        )
+    elif ok:
+        _write_breadth_snapshot("NDX", payload)
+        _breadth_log(
+            "NDX backfill wrote "
+            f"date={payload.get('date')} above_200dma_pct={payload.get('above_200dma_pct')} "
+            f"sample={payload.get('sample_count')}"
+        )
+    else:
+        ok = False
+        _breadth_log(
+            "NDX backfill unverified "
+            f"error={payload.get('error')} date={payload.get('date')} sample={payload.get('sample_count')}"
+        )
+    return {
+        "ok": ok,
+        "dry_run": dry_run,
+        "date": payload.get("date"),
+        "above_200dma_pct": payload.get("above_200dma_pct"),
+        "sample_count": payload.get("sample_count"),
+        "source": payload.get("source"),
+        "error": None if ok else (payload.get("error") or "ndx_breadth_unverified"),
+        "budget_exhausted": payload.get("budget_exhausted"),
+        "ma200_stats": payload.get("ma200_stats"),
     }
 
 

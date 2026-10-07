@@ -180,7 +180,7 @@ def test_assemble_extends_stale_ndx_history_from_qqq(monkeypatch):
     async def fake_breadth(*_args, **_kwargs):
         return {
             "success": True,
-            "date": "2026-09-28",
+            "date": "2026-10-06",
             "breadth": 0.5,
             "above_200dma_pct": 50.0,
             "sample_count": 80,
@@ -292,7 +292,8 @@ def test_temperature_cron_runs_after_us_daily_and_fails_on_stale():
     task = BUILTIN_CRON_TASKS["us_temperature_daily_snapshot"]
     assert task["cron_expr"] == "30 13 * * 1-5"
     assert task["enabled"] == 1
-    command = SOURCE_COMMANDS["us_temperature_daily_snapshot"][2]
+    command = "\n".join(str(part) for part in SOURCE_COMMANDS["us_temperature_daily_snapshot"])
+    assert "-u" in SOURCE_COMMANDS["us_temperature_daily_snapshot"]
     assert "sys.exit(0 if isinstance(result, dict) and result.get('ok') else 1)" in command
 
     us_daily = next(item for item in SYNC_DEFINITIONS if item.key == "us_daily")

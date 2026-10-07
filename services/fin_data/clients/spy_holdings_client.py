@@ -301,13 +301,31 @@ def spy_components_to_width(spy_holdings: dict[str, Any], ma200_data: dict[str, 
     return min(1.0, max(0.0, total / 500.0)) if total else 0.0
 
 
-async def _fetch_one_yahoo_ma200(ticker: str, *, timeout: float) -> dict[str, Any] | None:
+async def _fetch_one_yahoo_ma200(
+    ticker: str,
+    *,
+    timeout: float,
+    max_attempts: int = 1,
+    respect_throttle: bool = False,
+    retry_429: bool = False,
+) -> dict[str, Any] | None:
     now = time.time()
     cached = _MA200_CACHE.get(ticker)
     if cached and now - cached[0] < SPY_MA200_TTL_SEC:
         return _clone(cached[1])
 
-    payload = await fetch_quote(_yahoo_symbol(ticker), range="1y", interval="1d", market="US", timeout=timeout)
+    # One attempt, no 429 backoff. The caller's timeout is the whole budget for
+    # this symbol; fetch_quote must not stack retries past it.
+    payload = await fetch_quote(
+        _yahoo_symbol(ticker),
+        range="1y",
+        interval="1d",
+        market="US",
+        timeout=timeout,
+        max_attempts=max_attempts,
+        respect_throttle=respect_throttle,
+        retry_429=retry_429,
+    )
     if not payload.get("success"):
         return None
     history = payload.get("history")
@@ -336,8 +354,19 @@ async def fetch_spy_ma200_data(
     limit: int = 50,
     concurrency: int = 8,
     timeout: float = 8.0,
+    budget_sec: float | None = None,
+    max_attempts: int = 1,
+    respect_throttle: bool = False,
+    retry_429: bool = False,
+    progress: bool = False,
+    stats: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Fetch MA200 data for the highest-weight SPY holdings via Yahoo Finance."""
+    """Fetch MA200 data for the highest-weight holdings via Yahoo Finance.
+
+    `timeout` is the per-symbol cap and is enforced with asyncio.wait_for.
+    `budget_sec` is the wall-clock cap for the whole batch. Past the budget,
+    remaining symbols are skipped and whatever has already succeeded is returned.
+    """
     stocks = spy_holdings.get("stocks") if isinstance(spy_holdings, dict) else []
     if not isinstance(stocks, list):
         return {}
@@ -352,17 +381,104 @@ async def fetch_spy_ma200_data(
         if len(tickers) >= limit:
             break
 
-    sem = asyncio.Semaphore(max(1, concurrency))
+    started = time.monotonic()
+    deadline = None if budget_sec is None else started + max(0.0, float(budget_sec))
+    stats_out: dict[str, Any] = {
+        "requested": len(tickers),
+        "fetched": 0,
+        "miss": 0,
+        "timeout": 0,
+        "skipped": 0,
+        "budget_exhausted": False,
+    }
+    results: dict[str, dict[str, Any]] = {}
+    lock = asyncio.Lock()
+    done = {"n": 0}
+    queue: asyncio.Queue[str] = asyncio.Queue()
+    for ticker in tickers:
+        queue.put_nowait(ticker)
 
-    async def one(ticker: str) -> tuple[str, dict[str, Any] | None]:
-        async with sem:
+    async def _note(ticker: str, status: str, elapsed: float) -> None:
+        async with lock:
+            done["n"] += 1
+            n = done["n"]
+            if status == "ok":
+                stats_out["fetched"] += 1
+            elif status == "timeout":
+                stats_out["timeout"] += 1
+            elif status == "skipped":
+                stats_out["skipped"] += 1
+                stats_out["budget_exhausted"] = True
+            else:
+                stats_out["miss"] += 1
+        if progress and status != "skipped":
+            left = "inf" if deadline is None else f"{max(0.0, deadline - time.monotonic()):.1f}"
+            print(
+                f"[us-breadth] yahoo {n}/{len(tickers)} {ticker} {status} "
+                f"elapsed={elapsed:.1f}s budget_left={left}s",
+                flush=True,
+            )
+
+    async def worker() -> None:
+        while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                return
             try:
-                return ticker, await _fetch_one_yahoo_ma200(ticker, timeout=timeout)
+                ticker = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left < 0.4:
+                await _note(ticker, "skipped", 0.0)
+                continue
+            per_timeout = float(timeout) if left is None else min(float(timeout), left)
+            t0 = time.monotonic()
+            row = None
+            status = "miss"
+            try:
+                row = await asyncio.wait_for(
+                    _fetch_one_yahoo_ma200(
+                        ticker,
+                        timeout=per_timeout,
+                        max_attempts=max_attempts,
+                        respect_throttle=respect_throttle,
+                        retry_429=retry_429,
+                    ),
+                    timeout=per_timeout + 0.25,
+                )
+                status = "ok" if row else "miss"
+            except (asyncio.TimeoutError, TimeoutError):
+                status = "timeout"
+                row = None
             except Exception:
-                return ticker, None
+                status = "miss"
+                row = None
+            if row is not None:
+                async with lock:
+                    results[ticker] = row
+            await _note(ticker, status, time.monotonic() - t0)
 
-    results = await asyncio.gather(*(one(ticker) for ticker in tickers))
-    return {ticker: row for ticker, row in results if row is not None}
+    worker_count = max(1, min(int(concurrency or 1), len(tickers) or 1))
+    if tickers:
+        await asyncio.gather(*(worker() for _ in range(worker_count)))
+    while True:
+        try:
+            queue.get_nowait()
+        except asyncio.QueueEmpty:
+            break
+        stats_out["skipped"] += 1
+        stats_out["budget_exhausted"] = True
+    if stats is not None:
+        stats.update(stats_out)
+    if progress:
+        print(
+            "[us-breadth] yahoo done "
+            f"fetched={stats_out['fetched']} timeout={stats_out['timeout']} "
+            f"miss={stats_out['miss']} skipped={stats_out['skipped']} "
+            f"budget_exhausted={stats_out['budget_exhausted']}",
+            flush=True,
+        )
+    return results
 
 
 __all__ = [
