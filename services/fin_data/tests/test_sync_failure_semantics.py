@@ -368,6 +368,68 @@ def test_incremental_all_unmapped_does_not_advance_cursor(monkeypatch):
     )
 
 
+def test_a_share_empty_symbol_does_not_fail_the_batch(monkeypatch):
+    from jobs import handlers
+
+    def fetch(_ctx, symbol, _start, _end, failed):
+        if symbol == "300096.SZ":
+            failed.append(f"daily {symbol} empty")
+            return []
+        return [_bar("600519.SH")]
+
+    monkeypatch.setattr(handlers, "_list_trade_dates", lambda *_a, **_k: ["2026-09-30"])
+    monkeypatch.setattr(
+        handlers,
+        "_load_instrument_cache",
+        lambda *_a, **_k: {"300096.SZ": 9, "600519.SH": 7},
+    )
+    monkeypatch.setattr(handlers, "_fetch_symbol_kline", fetch)
+    monkeypatch.setattr(handlers, "_row_from_tushare", lambda _row, iid: (iid,))
+    monkeypatch.setattr(handlers, "_upsert_market_daily", lambda rows: len(rows))
+    ctx = _KlineCtx(
+        {
+            "start_date": "2026-09-30",
+            "end_date": "2026-09-30",
+            "markets": ["A"],
+            "ts_codes": ["300096.SZ", "600519.SH"],
+            "include_basic": False,
+            "include_adj": False,
+        }
+    )
+
+    assert handlers._run_kline_job(ctx, mode="backfill") == "done"
+    assert any("300096.SZ" in message and "跳过" in message for _level, message in ctx.logs)
+    assert ctx.progresses[-1]["cursor"]["failed"] == []
+    assert ctx.progresses[-1]["cursor"]["upserted"] == 1
+
+
+def test_a_share_only_empty_symbol_still_finishes(monkeypatch):
+    from jobs import handlers
+
+    def fetch(_ctx, symbol, _start, _end, failed):
+        failed.append(f"daily {symbol} empty")
+        return []
+
+    monkeypatch.setattr(handlers, "_list_trade_dates", lambda *_a, **_k: ["2026-09-30"])
+    monkeypatch.setattr(
+        handlers, "_load_instrument_cache", lambda *_a, **_k: {"300096.SZ": 9}
+    )
+    monkeypatch.setattr(handlers, "_fetch_symbol_kline", fetch)
+    ctx = _KlineCtx(
+        {
+            "start_date": "2026-09-30",
+            "end_date": "2026-09-30",
+            "markets": ["A"],
+            "ts_code": "300096.SZ",
+            "include_basic": False,
+            "include_adj": False,
+        }
+    )
+
+    assert handlers._run_kline_job(ctx, mode="backfill") == "done"
+    assert ctx.saved == []
+
+
 def test_incremental_clean_map_returns_done(monkeypatch):
     from jobs import handlers
 

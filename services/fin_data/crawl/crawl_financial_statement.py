@@ -10,8 +10,10 @@
     python3 crawl/crawl_financial_statement.py --date 20260901
 
 ``--backfill N`` 按公告日期回刷最近 N 年；不带 ``--backfill`` 时只补指定
-公告日（默认北京时间当天）。每次请求使用 ``limit/offset`` 分页，写入按
-``instrument_id + report_type + end_date + statement_type`` upsert，可安全重跑。
+公告日（默认北京时间当天）。缺口用 ``--since YYYYMMDD``，先 ``--dry-run``
+（只打印日期窗口，不请求、不写库）。每次请求使用 ``limit/offset`` 分页，
+写入按 ``instrument_id + report_type + end_date + statement_type`` upsert，
+可安全重跑。
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import argparse
 import json
 import logging
 import math
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -37,6 +40,7 @@ BEIJING_TZ = timezone(timedelta(hours=8))
 UPSERT_BATCH_SIZE = 500
 DEFAULT_PAGE_SIZE = 2000
 MAX_PAGES = 100
+TUSHARE_MAX_OFFSET = 100_000
 
 STATEMENT_APIS = ("income", "balancesheet", "cashflow")
 STATEMENT_TYPES = {
@@ -333,6 +337,11 @@ def fetch_statement_pages(
     rows: list[dict[str, Any]] = []
     offset = 0
     for _ in range(MAX_PAGES):
+        if offset >= TUSHARE_MAX_OFFSET:
+            raise RuntimeError(
+                f"{api_name} offset {offset} exceeds Tushare limit "
+                f"{TUSHARE_MAX_OFFSET}; query a narrower ann_date window"
+            )
         page = fetch_statement_page(
             api_name,
             start_date=start_date,
@@ -349,6 +358,58 @@ def fetch_statement_pages(
     else:
         LOGGER.warning("%s 分页达到 MAX_PAGES=%s，停止继续拉取", api_name, MAX_PAGES)
     return rows
+
+
+def _date_range(start_key: str, end_key: str):
+    start = date(int(start_key[:4]), int(start_key[4:6]), int(start_key[6:8]))
+    end = date(int(end_key[:4]), int(end_key[4:6]), int(end_key[6:8]))
+    while start <= end:
+        yield start.strftime("%Y%m%d")
+        start += timedelta(days=1)
+
+
+def run_ann_date_window(
+    start_date: date | datetime | str,
+    end_date: date | datetime | str | None = None,
+    *,
+    db_path: str | None = None,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    dry_run: bool = False,
+    pause_s: float = 0.2,
+) -> dict[str, Any]:
+    """按公告日逐日补三大表。dry_run 只列出日期，不请求 Tushare、不写库。"""
+    start_key = _date_key(start_date)
+    end_key = _date_key(end_date or _today_key())
+    if start_key > end_key:
+        raise ValueError(f"start_date {start_key} 晚于 end_date {end_key}")
+    days = list(_date_range(start_key, end_key))
+    summary: dict[str, Any] = {
+        "mode": "ann_date_window",
+        "start_date": start_key,
+        "end_date": end_key,
+        "days": len(days),
+        "dry_run": dry_run,
+        "apis": {},
+    }
+    if dry_run:
+        for api_name in STATEMENT_APIS:
+            summary["apis"][api_name] = {
+                "planned_days": len(days),
+                "fetched": 0,
+                "written": 0,
+            }
+        return summary
+    for api_name in STATEMENT_APIS:
+        fetched = 0
+        written = 0
+        for ann in days:
+            rows = fetch_statement_pages(api_name, ann_date=ann, page_size=page_size)
+            fetched += len(rows)
+            written += persist_statement_items(api_name, rows, db_path=db_path)
+            if pause_s:
+                time.sleep(pause_s)
+        summary["apis"][api_name] = {"fetched": fetched, "written": written}
+    return summary
 
 
 def run_backfill(
@@ -375,23 +436,17 @@ def run_backfill(
         "end_date": end_key,
         "apis": {},
     }
-    for api_name in STATEMENT_APIS:
-        rows: list[dict[str, Any]] = []
-        # income/bs/cf 的 period 全市场需更高权限（当前 token 报 ts_code 必填）：
-        # 按 ann_date 逐日拉全市场当天公告（财报季集中，非财报季空返回）
-        cur = date(int(start_key[:4]), int(start_key[4:6]), int(start_key[6:8]))
-        end_day2 = date(int(end_key[:4]), int(end_key[4:6]), int(end_key[6:8]))
-        while cur <= end_day2:
-            ann = cur.strftime("%Y%m%d")
-            rows.extend(
-                fetch_statement_pages(api_name, ann_date=ann, page_size=page_size)
-            )
-            time.sleep(0.2)
-            cur += timedelta(days=1)
-        summary["apis"][api_name] = {
-            "fetched": len(rows),
-            "written": persist_statement_items(api_name, rows, db_path=db_path),
-        }
+    # income/bs/cf 的 period 全市场需更高权限（当前 token 报 ts_code 必填）：
+    # 按 ann_date 逐日拉全市场当天公告（财报季集中，非财报季空返回）
+    window = run_ann_date_window(
+        start_key,
+        end_key,
+        db_path=db_path,
+        page_size=page_size,
+        dry_run=False,
+    )
+    summary["apis"] = window["apis"]
+    summary["days"] = window["days"]
     return summary
 
 
@@ -424,24 +479,73 @@ def main(argv: list[str] | None = None) -> int:
         help="回刷最近 N 年公告；不带值默认 1 年",
     )
     parser.add_argument("--date", help="增量公告日 YYYYMMDD；默认北京时间当天")
+    parser.add_argument(
+        "--since",
+        help="从该公告日（含）补到 --until 或今天，YYYYMMDD。先加 --dry-run",
+    )
+    parser.add_argument("--until", help="--since 的结束公告日，默认北京时间当天")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只打印将要补的公告日窗口，不请求 Tushare、不写库",
+    )
     parser.add_argument("--db-path", default=None, help="可选 SQLite 路径（测试/本地）")
     parser.add_argument("--page-size", type=int, default=DEFAULT_PAGE_SIZE)
     args = parser.parse_args(argv)
     if args.backfill is not None and args.backfill <= 0:
         parser.error("--backfill 必须为正整数")
-    if args.backfill is not None and args.date:
-        parser.error("--backfill 与 --date 不能同时使用")
+    if args.backfill is not None and (args.date or args.since):
+        parser.error("--backfill 与 --date/--since 不能同时使用")
+    if args.since and args.date:
+        parser.error("--since 与 --date 不能同时使用")
+    if args.until and not args.since:
+        parser.error("--until 只能和 --since 一起使用")
     if args.page_size <= 0:
         parser.error("--page-size 必须为正整数")
 
     try:
-        summary = (
-            run_backfill(args.backfill, db_path=args.db_path, page_size=args.page_size)
-            if args.backfill is not None
-            else run_incremental(
-                args.date, db_path=args.db_path, page_size=args.page_size
+        if args.dry_run and args.backfill is None and not args.since:
+            target = _date_key(args.date or _today_key())
+            summary = {
+                "mode": "incremental",
+                "dry_run": True,
+                "ann_date": target,
+                "apis": {
+                    api: {"planned_days": 1, "fetched": 0, "written": 0}
+                    for api in STATEMENT_APIS
+                },
+            }
+        elif args.since:
+            summary = run_ann_date_window(
+                args.since,
+                args.until,
+                db_path=args.db_path,
+                page_size=args.page_size,
+                dry_run=args.dry_run,
             )
-        )
+        elif args.backfill is not None and args.dry_run:
+            end_key = _today_key()
+            end_day = date(int(end_key[:4]), int(end_key[4:6]), int(end_key[6:8]))
+            start_key = (end_day - timedelta(days=365 * args.backfill)).strftime("%Y%m%d")
+            summary = run_ann_date_window(
+                start_key,
+                end_key,
+                db_path=args.db_path,
+                page_size=args.page_size,
+                dry_run=True,
+            )
+            summary["mode"] = "backfill"
+            summary["years"] = args.backfill
+        else:
+            summary = (
+                run_backfill(
+                    args.backfill, db_path=args.db_path, page_size=args.page_size
+                )
+                if args.backfill is not None
+                else run_incremental(
+                    args.date, db_path=args.db_path, page_size=args.page_size
+                )
+            )
     except Exception as exc:  # pragma: no cover - CLI 错误由日志/退出码覆盖
         LOGGER.exception("financial statement crawl failed")
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))

@@ -4,8 +4,11 @@
 cleanup_tables.py — 按 retention 天数定期清理 fin-data MySQL 库的旧数据。
 
 设计：
-  - 配置在 cleanup_config.json，每张表显式声明 column/type/retention_days
-  - 默认 dry-run（仅打印将删除的行数），加 --apply 才真实 DELETE
+  - 配置在 config/cleanup_config.json，每张表显式声明 column/type/retention_days
+  - 保留天数偏保守（见配置里的 _note），避免一次清掉排障需要的历史
+  - 默认 dry-run（打印 would_delete），加 --apply 才真实 DELETE；apply 前也会先打 would_delete
+  - DELETE 按 LIMIT 分批提交，避免首跑积压时长时间锁表
+  - 计数兼容 DictCursor（列名）和元组游标（row[0]）；不能对 dict 用下标 0
   - DELETE 后跑 OPTIMIZE TABLE 让 InnoDB 把空间还给 OS
   - 输出结构化日志（每张表一行 + 合计），方便注册成 cron_tasks 后查 cron_logs
 
@@ -22,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timedelta
@@ -33,6 +37,33 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pymysql
 from core.db_config import DB_CHARSET, DB_HOST, DB_NAME, DB_PORT, DB_USER
 from core.db_connection import get_connection
+
+# 首跑可能删掉停更以来的积压。2000 行一批并在批间让出锁，避免一次大 DELETE。
+DELETE_BATCH_SIZE = 2_000
+BATCH_PAUSE_SECONDS = 0.05
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _count_cell(row) -> int:
+    """DictCursor 的 COUNT 行没有下标 0；元组游标仍走 row[0]。"""
+    if row is None:
+        return 0
+    if isinstance(row, dict):
+        if "n" in row:
+            value = row["n"]
+        elif not row:
+            value = 0
+        else:
+            value = next(iter(row.values()))
+        return int(value or 0)
+    return int(row[0] or 0)
+
+
+def _ident(name: str) -> str:
+    if not _IDENT.fullmatch(str(name or "")):
+        raise ValueError(f"illegal identifier: {name!r}")
+    return str(name)
+
 
 # ── 时间字段类型 → cutoff 字符串（datetime → SQL 可比较的字面量） ─────
 
@@ -68,50 +99,66 @@ def cleanup_one_table(
     apply: bool,
     *,
     optimize: bool = True,
+    batch_size: int = DELETE_BATCH_SIZE,
 ) -> dict:
     """对一张表执行 dry-run 或 apply。返回结构化结果。
+
+    apply 之前一定先数出 rows_to_delete（would-delete）。真实删除按
+    batch_size 分批提交。
 
     Returns:
       {table, retention_days, cutoff, rows_total, rows_to_delete, deleted, error?}
     """
     out = {"table": table, "ok": False}
     try:
-        col = cfg["column"]
+        table_name = _ident(table)
+        col = _ident(cfg["column"])
         col_type = cfg["type"]
         days = int(cfg["retention_days"])
+        if days < 1:
+            raise ValueError(f"retention_days must be >= 1, got {days}")
+        batch = int(batch_size)
+        if batch < 1:
+            raise ValueError("batch_size must be positive")
         cutoff = cutoff_value(col_type, days)
 
         out.update(retention_days=days, column=col, cutoff=cutoff)
 
         with conn.cursor() as cur:
-            cur.execute(f"SELECT COUNT(*) FROM `{table}`")
-            n_total = cur.fetchone()[0]
+            cur.execute(f"SELECT COUNT(*) AS n FROM `{table_name}`")
+            n_total = _count_cell(cur.fetchone())
             cur.execute(
-                f"SELECT COUNT(*) FROM `{table}` WHERE `{col}` < %s",
+                f"SELECT COUNT(*) AS n FROM `{table_name}` WHERE `{col}` < %s",
                 (cutoff,),
             )
-            n_old = cur.fetchone()[0]
+            n_old = _count_cell(cur.fetchone())
             out.update(rows_total=n_total, rows_to_delete=n_old, deleted=0)
+            # apply 也先打出将会删除的行数，方便对账和首跑积压评估。
+            print(
+                f"  [would-delete] {table_name} retention={days}d "
+                f"cutoff={cutoff} rows={n_old}"
+            )
 
             if not apply or n_old == 0:
                 out["ok"] = True
                 return out
 
-            # 真实清理：分批 DELETE 避免一次性大事务（对于百万行表很重要）
-            batch = 50_000
             deleted_total = 0
             t0 = time.time()
             while True:
                 cur.execute(
-                    f"DELETE FROM `{table}` WHERE `{col}` < %s LIMIT {batch}",
+                    f"DELETE FROM `{table_name}` WHERE `{col}` < %s LIMIT {batch}",
                     (cutoff,),
                 )
                 conn.commit()
-                rc = cur.rowcount
+                rc = int(cur.rowcount or 0)
                 deleted_total += rc
                 if rc < batch:
                     break
+                if BATCH_PAUSE_SECONDS:
+                    time.sleep(BATCH_PAUSE_SECONDS)
                 if time.time() - t0 > 600:
+                    out["deleted"] = deleted_total
                     out["error"] = f"delete batched but timed out at {deleted_total}"
                     return out
             out["deleted"] = deleted_total
@@ -120,7 +167,7 @@ def cleanup_one_table(
             # 错误（如 MySQL 老版本不支持）日志化但不致命。
             if optimize and deleted_total > 0:
                 try:
-                    cur.execute(f"OPTIMIZE TABLE `{table}`")
+                    cur.execute(f"OPTIMIZE TABLE `{table_name}`")
                     cur.fetchall()
                     out["optimized"] = True
                 except Exception as e:

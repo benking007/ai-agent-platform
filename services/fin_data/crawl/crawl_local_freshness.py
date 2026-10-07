@@ -135,11 +135,57 @@ def _business_day_cutoff(today: date, count: int) -> date:
     return current
 
 
-def _cutoff(today: date, spec: dict[str, Any]) -> date:
+def _load_trade_days(connection: Any, today: date, count: int) -> list[date] | None:
+    """最近 count 个 A 股开市日（新到旧）。日历不可用时返回 None，调用方退回工作日。"""
+    needed = max(1, int(count))
+    queries = (
+        (
+            "SELECT DISTINCT trade_date AS d FROM core_trade_calendar "
+            "WHERE market IN ('SH', 'SZ') AND is_trade_day = 1 "
+            "AND trade_date <= %s ORDER BY d DESC LIMIT %s",
+            (today.isoformat(), needed),
+        ),
+        (
+            "SELECT DISTINCT cal_date AS d FROM tushare_trade_cal "
+            "WHERE is_open = 1 AND cal_date <= %s "
+            "ORDER BY d DESC LIMIT %s",
+            (today.strftime("%Y%m%d"), needed),
+        ),
+    )
+    for sql, params in queries:
+        try:
+            rows = connection.execute(sql, params).fetchall()
+        except Exception as exc:  # noqa: BLE001 - 日历表可能尚未建
+            LOGGER.info("交易日历查询跳过: %s", exc)
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+            continue
+        days: list[date] = []
+        seen: set[date] = set()
+        for row in rows or []:
+            raw = _row_value(row, "d")
+            parsed = _as_date(raw)
+            if parsed and parsed not in seen:
+                seen.add(parsed)
+                days.append(parsed)
+        if len(days) >= needed:
+            return days[:needed]
+    return None
+
+
+def _cutoff(
+    today: date,
+    spec: dict[str, Any],
+    trade_days: list[date] | None = None,
+) -> tuple[date, str]:
     days = int(spec["threshold_days"])
     if spec.get("business_days"):
-        return _business_day_cutoff(today, days)
-    return today - timedelta(days=days)
+        if trade_days and len(trade_days) >= days:
+            return trade_days[days - 1], "trade_calendar"
+        return _business_day_cutoff(today, days), "weekday"
+    return today - timedelta(days=days), "calendar_days"
 
 
 def _row_value(row: Any, key: str) -> Any:
@@ -170,15 +216,28 @@ def inspect_freshness(
         return {"ok": False, "checked": [], "skipped": [], "issues": [message]}
 
     try:
+        business_need = max(
+            (
+                int(spec["threshold_days"])
+                for spec in FRESHNESS_SPECS
+                if spec.get("business_days")
+            ),
+            default=1,
+        )
+        trade_days = _load_trade_days(connection, check_date, business_need)
         for spec in FRESHNESS_SPECS:
             table = str(spec["table"])
             date_column = str(spec["date_column"])
-            cutoff = _cutoff(check_date, spec)
+            cutoff, basis = _cutoff(check_date, spec, trade_days)
             try:
                 row = connection.execute(
                     f"SELECT MAX(`{date_column}`) AS max_date FROM `{table}`"
                 ).fetchone()
             except Exception as exc:  # noqa: BLE001  # database backends vary
+                try:
+                    connection.rollback()
+                except Exception:
+                    pass
                 if spec.get("optional"):
                     checked.append(
                         {
@@ -210,6 +269,7 @@ def inspect_freshness(
                 "date_column": date_column,
                 "latest": latest.isoformat() if latest else None,
                 "cutoff": cutoff.isoformat(),
+                "cutoff_basis": basis,
                 "status": "ok" if ok else "stale",
             }
             checked.append(item)

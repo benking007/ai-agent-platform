@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """统一标的代码归一，以及产品档案粗类型 / 交易所别名。
 
-代码形态：<code>.<SUFFIX>，SUFFIX ∈ {SH, SZ, BJ, HK, US}。
+代码形态：<code>.<SUFFIX>，SUFFIX ∈ {SH, SZ, BJ, HK, US, SI}。
+SI 是申万行业指数（801010.SI），不是非法代码。
 
 支持输入：
 - (code, market) 二元组，如 ("600000", "SH") / ("700", "HK") / ("AAPL", "US")
@@ -14,7 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping, Optional, Sequence
 
-VALID_SUFFIXES = ("SH", "SZ", "BJ", "HK", "US")
+VALID_SUFFIXES = ("SH", "SZ", "BJ", "HK", "US", "SI")
 
 # Tushare trade_cal.exchange / 常见交易所代码 → 内部 market
 EXCHANGE_TO_MARKET = {
@@ -146,11 +147,12 @@ def to_symbol(code: str, market: Optional[str] = None) -> str:
 
 
 def normalize_symbol(code: str, market: Optional[str] = None) -> str:
-    """归一为 ``<code>.<SUFFIX>``，SUFFIX ∈ {SH, SZ, BJ, HK, US}。
+    """归一为 ``<code>.<SUFFIX>``，SUFFIX ∈ {SH, SZ, BJ, HK, US, SI}。
 
     - A 股：6/9→SH，0/2/3→SZ，8/4→BJ（可只传 code）
     - 港股：数字补零到 5 位 → ``00700.HK``
     - 美股：原样大写 → ``AAPL.US``
+    - 申万指数：``801010.SI``
     - 兼容 Tushare ts_code：``600000.SH`` / ``00700.HK`` / ``AAPL`` / ``AAPL.US``
     """
     return to_symbol(code, market)
@@ -521,6 +523,8 @@ if __name__ == "__main__":
     assert normalize_symbol("AAPL") == "AAPL.US"
     assert normalize_symbol("AAPL", "US") == "AAPL.US"
     assert normalize_symbol("AAPL.US") == "AAPL.US"
+    assert normalize_symbol("801010.SI") == "801010.SI"
+    assert market_of_ts_code("801010.SI") == "SI"
     assert market_of_ts_code("600000.SH") == "SH"
     assert market_of_ts_code("000001.SZ") == "SZ"
     assert market_of_ts_code("00700.HK") == "HK"

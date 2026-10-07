@@ -323,10 +323,15 @@ def test_fina_crawlers_upsert_idempotently(local_db):
 def test_fina_crawlers_and_freshness_are_registered_in_cron_store():
     from cron import cron_store
 
-    # financial_statement_daily 已停用：全市场拉取需更高 Tushare 权限，
-    # 三大表改为路由按需镜像（tushare_fina_routes._mirror_statement）
-    assert "financial_statement_daily" not in cron_store.SOURCE_COMMANDS
-    assert "financial_statement_daily" not in cron_store.BUILTIN_CRON_TASKS
+    # 按 ann_date 逐日拉，不走需要更高权限的 period 全市场接口。
+    # APScheduler 0=周一，0-4 才是周一至周五。
+    assert "crawl/crawl_financial_statement.py" in cron_store.SOURCE_COMMANDS[
+        "financial_statement_daily"
+    ]
+    assert (
+        cron_store.BUILTIN_CRON_TASKS["financial_statement_daily"]["cron_expr"]
+        == "10 18 * * 0-4"
+    )
     assert "crawl/crawl_fina_event.py" in cron_store.SOURCE_COMMANDS["fina_event_daily"]
     assert (
         "crawl/crawl_local_freshness.py"

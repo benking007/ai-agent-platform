@@ -42,8 +42,9 @@ DEFAULT_QUALITY_ALERT_MAX_AGE_HOURS = 24
 logger = logging.getLogger("fin-data.quality")
 
 CN_MARKETS = ("SH", "SZ", "BJ")
-# 只校验后缀；美股优先股/双组股票（ABR^D.US / AGM.A.US）视为合法
-SYMBOL_RE = r"\.(SH|SZ|BJ|HK|US)$"
+# 只校验后缀；美股优先股/双组股票（ABR^D.US / AGM.A.US）视为合法。
+# 申万行业指数 801xxx.SI 在 core_instruments 里是合法指数，不能算 invalid_symbol。
+SYMBOL_RE = r"\.(SH|SZ|BJ|HK|US|SI)$"
 
 
 def _to_ymd(raw: Any) -> str:
