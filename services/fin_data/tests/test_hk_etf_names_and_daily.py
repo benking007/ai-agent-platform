@@ -14,15 +14,19 @@ from core.hk_product_master import (
 )
 from core.symbol_utils import listed_equity_sql
 from crawl import crawl_hk_kline_stats as hk_red
-from cron.cron_store import BUILTIN_CRON_TASKS
+from cron.cron_store import BUILTIN_CRON_TASKS, SOURCE_COMMANDS
 from jobs.sync_definitions import SYNC_DEFINITIONS
 from sync.canonical_sink import write_canonical_rows
 from sync.hk_etf_daily import (
+    CRON_BUDGET_CEILING_S,
+    CRON_EXPR,
     backfill_hk_etf_daily,
     estimate_hk_etf_daily_calls,
     fetch_hk_daily_window,
     load_listed_hk_etf_symbols,
     missing_etf_symbols,
+    resolve_cron_budget,
+    run_scheduled_hk_etf_daily,
     supplement_hk_daily_etfs,
 )
 
@@ -32,6 +36,13 @@ def test_schedule_times_stay_put() -> None:
     assert by_key["hk_daily"] == "20 20 * * 0-4"
     assert by_key["event_hk_etf_index"] == "45 16 * * 0-4"
     assert BUILTIN_CRON_TASKS["hk_kline_stats"]["cron_expr"] == "40 22 * * 0-4"
+    task = BUILTIN_CRON_TASKS["hk_etf_daily"]
+    assert task["cron_expr"] == CRON_EXPR == "20 21 * * 0-4"
+    assert task["enabled"] == 1
+    assert SOURCE_COMMANDS["hk_etf_daily"][-1] == "scripts/run_hk_etf_daily.py"
+    assert resolve_cron_budget(None) == CRON_BUDGET_CEILING_S == 1500
+    assert resolve_cron_budget(9000) == 1500
+    assert resolve_cron_budget(400) == 400
 
 
 def test_name_backfill_fills_blanks_and_is_idempotent(tmp_path) -> None:
@@ -371,23 +382,109 @@ def test_red_k_ranking_drops_etf_bars() -> None:
     assert hk_red.keep_hk_listed_equity_bars(rows, set()) == []
 
 
-def test_etf_supplement_failure_does_not_block_listed_equity_pass(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from tests.test_hk_daily_listed_coverage import LISTED, PRESENT, _run
-
-    import sync.hk_etf_daily as hk_etf_daily
-
-    monkeypatch.setattr(
-        hk_etf_daily,
-        "supplement_hk_daily_etfs",
-        Mock(side_effect=RuntimeError("etf down")),
+def test_holiday_skips_without_calling_tushare(tmp_path) -> None:
+    path = str(tmp_path / "cal.db")
+    conn = open_connection(path)
+    conn.executescript(
+        """
+        CREATE TABLE core_trade_calendar (
+            market TEXT, trade_date TEXT, is_trade_day INTEGER
+        );
+        INSERT INTO core_trade_calendar VALUES ('HK', '2026-10-06', 1);
+        """
     )
-    outcome, _pull, advance = _run(
-        monkeypatch, listed=LISTED, bars=PRESENT, upstream_rows=PRESENT
+    conn.commit()
+    conn.close()
+    fetch = Mock()
+    report = run_scheduled_hk_etf_daily(
+        today=date(2026, 10, 7),
+        connection_factory=lambda: open_connection(path),
+        fetch_call=fetch,
+        limiter_wait=lambda: 0.0,
+        sleeper=lambda _seconds: None,
     )
-    assert outcome.status == "success"
-    assert outcome.summary["hk_etf_daily"]["status"] == "failed"
-    assert outcome.summary["listed_expected"] == LISTED
-    assert outcome.summary["integrity"]["checks"][0]["actual_count"] == PRESENT
-    advance.assert_called_once()
+    fetch.assert_not_called()
+    assert report["status"] == "skipped"
+    assert report["stopped_reason"] == "non_trading_day"
+    assert report["api_calls"] == 0
+    assert report["lock"] is None
+
+
+def test_zero_volume_is_skipped_and_positive_volume_goes_first(tmp_path) -> None:
+    path = str(tmp_path / "vol.db")
+    conn = open_connection(path)
+    conn.executescript(
+        """
+        CREATE TABLE core_instruments (
+          id INTEGER PRIMARY KEY, symbol TEXT, code TEXT, market TEXT,
+          instrument_type TEXT, governance_flag TEXT, is_index INTEGER,
+          list_status TEXT
+        );
+        INSERT INTO core_instruments VALUES
+          (1, '02800.HK', '02800', 'HK', 'etf', 'active', 0, 'L'),
+          (2, '03033.HK', '03033', 'HK', 'etf', 'active', 0, 'L'),
+          (3, '02828.HK', '02828', 'HK', 'etf', 'active', 0, 'L');
+        CREATE TABLE market_daily_kline (
+          instrument_id INTEGER, trade_date TEXT, close REAL
+        );
+        CREATE TABLE mirror_hk_daily (
+          ts_code TEXT, trade_date TEXT, vol REAL
+        );
+        INSERT INTO mirror_hk_daily VALUES
+          ('02800.HK', '2026-10-02', 12),
+          ('03033.HK', '2026-10-02', 0),
+          ('03033.HK', '2026-09-30', 8);
+        """
+    )
+    conn.commit()
+    conn.close()
+    fetch = Mock(
+        return_value=[
+            {
+                "ts_code": "02800.HK",
+                "trade_date": "20261006",
+                "open": 1, "high": 1, "low": 1, "close": 1, "vol": 3,
+            }
+        ]
+    )
+    report = supplement_hk_daily_etfs(
+        "20261006",
+        connection_factory=lambda: open_connection(path),
+        fetch_call=fetch,
+        write_rows=lambda rows: len(rows),
+        sleeper=lambda _seconds: None,
+        limiter_wait=lambda: 0.0,
+        clock=lambda: 0.0,
+        budget_seconds=1500,
+    )
+    assert [call.kwargs["ts_code"] for call in fetch.call_args_list] == [
+        "02800.HK",
+        "02828.HK",
+    ]
+    assert report["skipped_inactive"] == 1
+    assert report["attempted"] == 2
+    assert report["status"] == "ok"
+    assert report["lock"] is None
+
+
+def test_budget_stops_and_records_remaining(tmp_path) -> None:
+    path = str(tmp_path / "budget.db")
+    _daily_db(path)
+    fetch = Mock()
+    report = supplement_hk_daily_etfs(
+        "20261006",
+        connection_factory=lambda: open_connection(path),
+        fetch_call=fetch,
+        write_rows=lambda rows: len(rows),
+        sleeper=lambda _seconds: None,
+        limiter_wait=lambda: 0.0,
+        clock=lambda: 0.0,
+        budget_seconds=0,
+    )
+    fetch.assert_not_called()
+    assert report["status"] == "budget"
+    assert report["stopped_reason"] == "budget"
+    assert report["attempted"] == 0
+    assert report["not_attempted"] == 1
+    assert report["still_missing"] == 1
+    assert report["budget_seconds"] == 0

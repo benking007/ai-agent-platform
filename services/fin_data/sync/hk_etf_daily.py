@@ -2,9 +2,13 @@
 
 Tushare ``hk_daily`` 文档把 ``trade_date`` 写成「某一日所有股票」，单次最多 5000 行。
 2026-10-01 港交所名单里交易所买卖产品约 452 只。生产主表有这些 ETF，日线表没有它们。
-整批返回里对得上的代码不再打第二次；对不上的按 ``ts_code`` 拉，写入
+日更不进 20:20 的 versioned sync，也不占 ``sync_definition`` 锁。它是
+cron_store 任务 ``hk_etf_daily``，``20 21 * * 0-4``（0=周一）。非港股交易日
+按交易日历跳过。当天还没有 bar 的上市 ETF 按 ``ts_code`` 拉，写入
 ``mirror_hk_daily``，再走 ``hk_daily`` canonical sink 进 ``market_daily_kline``。
-不改 ``core_instruments.instrument_type``，ETF 仍是 ``etf``。
+不改 ``core_instruments.instrument_type``，ETF 仍是 ``etf``。最近一根已入库
+bar 的 ``vol`` 有值且 ``<=0`` 时跳过。预算 1500 秒，停在 cron_store 1800 秒
+超时之前；超预算记下仍缺数量后退出。
 
 ``jobs.rate_limit`` 里 ``hk_daily`` 的 3600 秒间隔是按日一次全市场留下的旧闸门，
 这条逐只路径不用它。官方 ``hk_daily`` 文档没有每分钟配额。2026-09-02 的 10 次
@@ -18,6 +22,7 @@ ETF，``rt_hk_k`` 是盘中实时快照，不能写进这条收盘日线。
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, timedelta
@@ -34,6 +39,10 @@ DEFAULT_SLEEP_S = 60.0 / DEFAULT_CALLS_PER_MIN
 MIN_SLEEP_S = 0.3
 # jobs.tushare_global_limiter 的主机配额。3 秒间隔下它比 20 次/分钟更松。
 DEFAULT_CLIENT_RATE_PER_MIN = 100.0
+# cron_store.run_task_impl 的子进程超时是 1800 秒。1500 留出写库和退出。
+# 452 只 × 3 秒 = 1356 秒，落在这个预算里。环境变量只能再缩短。
+CRON_BUDGET_CEILING_S = 1500.0
+CRON_EXPR = "20 21 * * 0-4"
 
 FetchCall = Callable[..., Any]
 WriteRows = Callable[[list[dict[str, Any]]], Any]
@@ -363,6 +372,133 @@ def fetch_hk_daily_window(
     return _pull(start_compact, end_compact), calls
 
 
+class _BudgetExceeded(Exception):
+    """本轮时间预算用完。不是上游失败。"""
+
+
+def resolve_cron_budget(requested: float | None) -> float:
+    """日更预算。缺省 1500 秒；传入或环境变量大于上限时压回 1500。"""
+    if requested is None:
+        raw = os.environ.get("FIN_DATA_HK_ETF_DAILY_BUDGET_SECONDS")
+        if raw is None or str(raw).strip() == "":
+            requested = CRON_BUDGET_CEILING_S
+        else:
+            try:
+                requested = float(raw)
+            except ValueError:
+                requested = CRON_BUDGET_CEILING_S
+    return min(CRON_BUDGET_CEILING_S, max(0.0, float(requested)))
+
+
+def _non_positive_vol(value: Any) -> bool:
+    """有成交量且不大于 0。NULL / 空串不是停牌证据，仍可打。"""
+    if value is None:
+        return False
+    if isinstance(value, str) and not value.strip():
+        return False
+    try:
+        return float(value) <= 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _positive_vol(value: Any) -> bool:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return False
+    try:
+        return float(value) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def latest_mirror_vols(conn: Any, symbols: Sequence[str]) -> dict[str, Any] | None:
+    """每只代码最近一根 ``mirror_hk_daily`` 的成交量。表不可读时返回 None。"""
+    if not symbols:
+        return {}
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT 1 FROM `mirror_hk_daily` LIMIT 0")
+    except Exception:  # noqa: BLE001 - 没有 mirror 就不按成交量过滤
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+    found: dict[str, Any] = {}
+    chunk = 400
+    for offset in range(0, len(symbols), chunk):
+        part = list(symbols[offset : offset + chunk])
+        placeholders = ",".join(["%s"] * len(part))
+        try:
+            cur.execute(
+                "SELECT m.`ts_code` AS ts_code, MAX(m.`vol`) AS last_vol "
+                "FROM `mirror_hk_daily` m INNER JOIN ("
+                "SELECT `ts_code`, MAX(REPLACE(COALESCE(`trade_date`,''), '-', '')) AS trade_date "
+                "FROM `mirror_hk_daily` "
+                f"WHERE `ts_code` IN ({placeholders}) "
+                "GROUP BY `ts_code`"
+                ") latest ON latest.`ts_code`=m.`ts_code` "
+                "AND REPLACE(COALESCE(m.`trade_date`,''), '-', '')=latest.trade_date "
+                "GROUP BY m.`ts_code`",
+                part,
+            )
+            rows = cur.fetchall()
+        except Exception:  # noqa: BLE001
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            return None
+        for row in rows:
+            symbol = hk_symbol(_field(row, "ts_code"))
+            if symbol:
+                found[symbol] = _field(row, "last_vol", 1)
+    return found
+
+
+def split_inactive_etfs(
+    symbols: Sequence[str],
+    vols: Mapping[str, Any] | None,
+) -> tuple[list[str], list[str]]:
+    """最近一根 vol<=0 的代码放进跳过名单。正成交量排在没有成交量记录的前面。"""
+    if vols is None:
+        return list(symbols), []
+    active: list[str] = []
+    unknown: list[str] = []
+    inactive: list[str] = []
+    for symbol in symbols:
+        if symbol not in vols:
+            unknown.append(symbol)
+            continue
+        vol = vols[symbol]
+        if _non_positive_vol(vol):
+            inactive.append(symbol)
+        elif _positive_vol(vol):
+            active.append(symbol)
+        else:
+            unknown.append(symbol)
+    return active + unknown, inactive
+
+
+def _finish_etf_report(
+    report: dict[str, Any],
+    *,
+    planned: list[str],
+    stopped: str,
+    recovered: int,
+) -> dict[str, Any]:
+    report["stopped_reason"] = stopped
+    report["not_attempted"] = max(0, len(planned) - int(report["attempted"]))
+    report["still_missing"] = max(0, len(planned) - recovered)
+    if stopped == "budget":
+        report["status"] = "budget"
+    elif report["failed"]:
+        report["status"] = "partial"
+    elif report["status"] != "skipped":
+        report["status"] = "ok"
+    return report
+
+
 def supplement_hk_daily_etfs(
     trade_date: str,
     *,
@@ -372,35 +508,52 @@ def supplement_hk_daily_etfs(
     sleep_s: float = DEFAULT_SLEEP_S,
     sleeper: Sleeper = time.sleep,
     limiter_wait: Callable[[], Any] | None = None,
+    clock: Callable[[], float] | None = None,
+    budget_seconds: float | None = None,
     batch_rows: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """补当天还没有 canonical bar 的港股 ETF。失败的代码跳过，不挡股票日更。"""
+    """补当天还没有 canonical bar 的港股 ETF。
+
+    不走 versioned sync。超预算停止并记下仍缺数量。最近一根 vol<=0 的代码跳过。
+    """
     fetch = fetch_call or _default_fetch
     write = write_rows or _default_write
     wait_global = limiter_wait or _default_limiter_wait
+    clock = clock or time.monotonic
     paced = clamp_sleep(sleep_s)
+    budget = resolve_cron_budget(budget_seconds)
     iso_day = _iso(trade_date)
     compact_day = _compact(trade_date)
+    started = clock()
     report: dict[str, Any] = {
         "status": "ok",
         "trade_date": iso_day,
         "etf_universe": 0,
         "already_present": 0,
         "batch_covered": 0,
+        "skipped_inactive": 0,
+        "attempted": 0,
         "api_calls": 0,
         "fetched_rows": 0,
         "empty_codes": 0,
         "failed": 0,
         "written": 0,
         "deleted": 0,
+        "not_attempted": 0,
+        "still_missing": 0,
+        "stopped_reason": None,
+        "budget_seconds": budget,
         "instrument_type": "etf",
         "interval_seconds": paced,
         "calls_per_min": round(60.0 / paced, 2) if paced else None,
+        "lock": None,
     }
     conn = connection_factory()
     try:
         universe = load_listed_hk_etf_symbols(conn)
         present = canonical_symbols_on_date(conn, compact_day, universe)
+        absent = [symbol for symbol in universe if symbol not in present]
+        vols = latest_mirror_vols(conn, absent)
     finally:
         conn.close()
     report["etf_universe"] = len(universe)
@@ -408,17 +561,34 @@ def supplement_hk_daily_etfs(
     if batch_rows is not None:
         in_batch = symbols_in_rows(batch_rows)
         report["batch_covered"] = len(set(universe) & in_batch)
-    # 以主表日线为准。整批里有、但 sink 没写下的代码仍然逐只补一次。
-    missing = [symbol for symbol in universe if symbol not in present]
+    planned, inactive = split_inactive_etfs(absent, vols)
+    report["skipped_inactive"] = len(inactive)
     if not universe:
         report["status"] = "skipped"
-        return report
-    if not missing:
-        return report
+        return _finish_etf_report(report, planned=[], stopped="skipped", recovered=0)
+    if not planned:
+        return _finish_etf_report(report, planned=[], stopped="complete", recovered=0)
+
+    def guarded_wait() -> Any:
+        if clock() - started >= budget:
+            raise _BudgetExceeded()
+        waited = wait_global()
+        if clock() - started >= budget:
+            raise _BudgetExceeded()
+        return waited
 
     pending: list[dict[str, Any]] = []
-    for index, symbol in enumerate(missing):
-        if index:
+    recovered = 0
+    stopped = "complete"
+    for symbol in planned:
+        elapsed = clock() - started
+        if report["attempted"] and elapsed + paced > budget:
+            stopped = "budget"
+            break
+        if elapsed >= budget:
+            stopped = "budget"
+            break
+        if report["attempted"]:
             sleeper(paced)
         try:
             rows, calls = fetch_hk_daily_window(
@@ -428,22 +598,69 @@ def supplement_hk_daily_etfs(
                 fetch_call=fetch,
                 sleep_s=paced,
                 sleeper=sleeper,
-                limiter_wait=wait_global,
+                limiter_wait=guarded_wait,
             )
+            report["attempted"] += 1
             report["api_calls"] += calls
-        except Exception as exc:  # noqa: BLE001 - 一只失败不影响其余 ETF 和股票日更
+        except _BudgetExceeded:
+            stopped = "budget"
+            break
+        except Exception as exc:  # noqa: BLE001 - 一只失败不影响其余 ETF
+            report["attempted"] += 1
             report["failed"] += 1
             log.warning("hk etf daily %s %s failed: %s", symbol, iso_day, exc)
             continue
         if not rows:
             report["empty_codes"] += 1
             continue
+        recovered += 1
         report["fetched_rows"] += len(rows)
         pending.extend(rows)
     if pending:
         report["written"] = _written_count(write(pending), len(pending))
-    if report["failed"]:
-        report["status"] = "partial"
+    return _finish_etf_report(
+        report, planned=planned, stopped=stopped, recovered=recovered
+    )
+
+
+def run_scheduled_hk_etf_daily(
+    *,
+    today: date,
+    explicit: str | None = None,
+    connection_factory: ConnectionFactory,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """cron_store 入口。非港股交易日不调上游。不申请 sync_definition 锁。"""
+    from crawl.crawl_hk_kline_stats import resolve_hk_stats_date
+
+    conn = connection_factory()
+    try:
+        decision = resolve_hk_stats_date(conn, explicit=explicit, today=today)
+    finally:
+        conn.close()
+    if decision.action != "write" or not decision.trade_key:
+        return {
+            "status": "skipped",
+            "stopped_reason": decision.reason,
+            "trade_date": None,
+            "calendar": decision.calendar,
+            "api_calls": 0,
+            "attempted": 0,
+            "written": 0,
+            "deleted": 0,
+            "still_missing": 0,
+            "not_attempted": 0,
+            "instrument_type": "etf",
+            "lock": None,
+            "budget_seconds": resolve_cron_budget(kwargs.get("budget_seconds")),
+        }
+    report = supplement_hk_daily_etfs(
+        decision.trade_key,
+        connection_factory=connection_factory,
+        **kwargs,
+    )
+    report["calendar"] = decision.calendar
+    report["lock"] = None
     return report
 
 
