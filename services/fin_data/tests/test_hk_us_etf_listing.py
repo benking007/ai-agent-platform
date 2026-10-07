@@ -349,9 +349,14 @@ def test_hkex_xlsx_recovers_rows_with_truncated_dimension():
         for name in source.namelist():
             content = source.read(name)
             if name == "xl/worksheets/sheet1.xml":
-                original = b'<dimension ref="A1:R1008"/>'
-                assert original in content
-                content = content.replace(original, b'<dimension ref="A1:R8"/>')
+                # openpyxl 3.1 有的版本在自闭合标签前加空格。
+                compact = b'<dimension ref="A1:R1008"/>'
+                spaced = b'<dimension ref="A1:R1008" />'
+                assert compact in content or spaced in content
+                if compact in content:
+                    content = content.replace(compact, b'<dimension ref="A1:R8"/>', 1)
+                else:
+                    content = content.replace(spaced, b'<dimension ref="A1:R8" />', 1)
             target.writestr(name, content)
     payload = buffer.getvalue()
     assert len(payload) > 200_000
@@ -443,6 +448,9 @@ def test_hkex_reclassifies_equity_and_stock_job_does_not_flip_back(tmp_path):
     leveraged = core["07200.HK"]
     assert leveraged["instrument_type"] == "etf"
     assert leveraged["currency"] == "CNY"
+    # hk_basic 没有 07200，主表 name 用港交所英文短名，不再留空。
+    assert leveraged["name"] == "FL2 CSOP HSI"
+    assert leveraged["name_en"] == "FL2 CSOP HSI"
     assert core["00700.HK"]["instrument_type"] == "equity"
     assert core["00700.HK"]["governance_flag"] == "active"
     assert core["09999.HK"]["instrument_type"] == "other"
@@ -510,6 +518,9 @@ def test_missing_hk_basic_still_writes_listing(tmp_path):
     assert tracker["instrument_type"] == "etf"
     assert tracker["name_en"] == "TRACKER FUND"
     assert tracker["name"] == "盈富基金"
+    leveraged = _core(path)["07200.HK"]
+    assert leveraged["name"] == "FL2 CSOP HSI"
+    assert leveraged["name_en"] == "FL2 CSOP HSI"
 
 
 def test_hk_reconcile_stays_inside_hk_etf_when_below_min(tmp_path):

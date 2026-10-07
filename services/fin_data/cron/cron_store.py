@@ -92,6 +92,9 @@ SOURCE_COMMANDS = {
     "bond_freshness": [_PYTHON, "crawl/crawl_bond_freshness.py"],
     "bond_daily_brief": [_PYTHON, "crawl/crawl_bond_daily_brief.py"],
     "hk_kline_stats": [_PYTHON, "crawl/crawl_hk_kline_stats.py"],
+    # 港股 ETF 日线。独立 cron_store 子进程，不进 versioned sync，不占 sync_definition。
+    # 20:20 的 hk_daily 会拿着那把锁；这条放到 21:20，预算 1500 秒，低于 1800 秒超时。
+    "hk_etf_daily": [_PYTHON, "scripts/run_hk_etf_daily.py"],
     # ASPD 四任务（2026-08-20 修复）：默认全市场 5512 只会在 run_task_impl 1800s 超时。
     # 加 --limit 单批切片，脚本有 resume（state json），多日滚动扫完；勿传 --no-resume。
     "aspd_consensus_daily": [_PYTHON, "crawl/crawl_aspd_consensus.py", "--limit", "800"],
@@ -419,6 +422,13 @@ BUILTIN_CRON_TASKS = {
     #   event_us_basic                 0 6 * * 1-5
     #   event_us_etf                   20 6 * * 1-5
     # 系统 crontab（vixie，0=周日）里的 1-5 仍是周一至周五，见 cron/fin_data_crontab.txt。
+    # APScheduler 0=周一。20 21 * * 0-4 = 北京时间周一至周五 21:20。
+    # 晚于 20:20–21:05 的 versioned sync，早于 22:40 港股红K。非交易日由脚本按港股日历跳过。
+    "hk_etf_daily": {
+        "label": "港股ETF日线（周一至周五 21:20）",
+        "cron_expr": "20 21 * * 0-4",
+        "enabled": 1,
+    },
     "hk_kline_stats": {
         "label": "港股红K线统计（周一至周五 22:40）",
         "cron_expr": "40 22 * * 0-4",

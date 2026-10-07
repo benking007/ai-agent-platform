@@ -656,6 +656,161 @@ def _same(left: Any, right: Any) -> bool:
     return str(left if left is not None else "") == str(right if right is not None else "")
 
 
+def hk_master_name_fields(
+    *,
+    chinese: Any,
+    english: Any,
+    existing_name: Any = None,
+    existing_name_en: Any = None,
+    fill_blank_only: bool = False,
+) -> dict[str, str]:
+    """主表名称字段。
+
+    ``chinese`` 来自 hk_basic，``english`` 来自港交所 Name of Securities。
+    没有中文名时，用英文短名填 ``name``，但只填空，不盖掉已经写上的中文名。
+    ``fill_blank_only`` 为真时，``name_en`` 同样只补空，给回填脚本用。
+    """
+    chinese_text = _clip(_text(chinese))
+    english_text = _clip(_text(english))
+    current_name = _text(existing_name)
+    current_en = _text(existing_name_en)
+    fields: dict[str, str] = {}
+    if chinese_text and not (fill_blank_only and current_name):
+        fields["name"] = chinese_text
+    elif english_text and not current_name:
+        fields["name"] = english_text
+    if english_text and not (fill_blank_only and current_en):
+        fields["name_en"] = english_text
+    return fields
+
+
+def _hk_symbol_key(raw: Any) -> Optional[str]:
+    text = _text(raw)
+    if text is None:
+        return None
+    try:
+        parsed = parse_symbol(text, "HK")
+    except SymbolError:
+        return None
+    if parsed["market"] != "HK":
+        return None
+    return str(parsed["symbol"])
+
+
+def plan_hk_etf_name_backfill(
+    core_rows: Sequence[Mapping[str, Any]],
+    mirror_rows: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """只给主表里名称为空的港股 ETF 做 UPDATE 计划。不删除，不改类型。"""
+    by_symbol: dict[str, Mapping[str, Any]] = {}
+    for row in mirror_rows:
+        symbol = _hk_symbol_key(row.get("symbol") or row.get("ts_code") or row.get("code"))
+        if symbol is None:
+            continue
+        current = by_symbol.get(symbol)
+        if current is None:
+            by_symbol[symbol] = row
+            continue
+        current_named = _text(current.get("name")) or _text(current.get("enname"))
+        incoming_named = _text(row.get("name")) or _text(row.get("enname"))
+        if not current_named and incoming_named:
+            by_symbol[symbol] = row
+
+    updates: list[dict[str, Any]] = []
+    skipped_filled = 0
+    skipped_no_source = 0
+    skipped_other = 0
+    for row in core_rows:
+        if str(row.get("market") or "").upper() != "HK":
+            skipped_other += 1
+            continue
+        if str(row.get("instrument_type") or "").strip().lower() != "etf":
+            skipped_other += 1
+            continue
+        if row.get("id") is None:
+            skipped_other += 1
+            continue
+        symbol = _hk_symbol_key(row.get("symbol") or row.get("code"))
+        mirror = by_symbol.get(symbol or "")
+        if mirror is None:
+            skipped_no_source += 1
+            continue
+        fields = hk_master_name_fields(
+            chinese=mirror.get("name"),
+            english=mirror.get("enname"),
+            existing_name=row.get("name"),
+            existing_name_en=row.get("name_en"),
+            fill_blank_only=True,
+        )
+        if not fields:
+            skipped_filled += 1
+            continue
+        updates.append(
+            {
+                "id": row["id"],
+                "symbol": symbol,
+                "fields": fields,
+            }
+        )
+    return {
+        "updates": updates,
+        "skipped_filled": skipped_filled,
+        "skipped_no_source": skipped_no_source,
+        "skipped_other": skipped_other,
+        "deleted": 0,
+    }
+
+
+def apply_hk_etf_name_backfill(
+    cur: Any,
+    conn: Any,
+    plan: Mapping[str, Any],
+    *,
+    apply: bool,
+) -> dict[str, Any]:
+    """按计划补名称。只 UPDATE 空的 name / name_en，不 DELETE。"""
+    updates = list(plan.get("updates") or [])
+    summary = {
+        "dry_run": not apply,
+        "planned": len(updates),
+        "updated": 0,
+        "deleted": 0,
+    }
+    if not apply:
+        return summary
+    for item in updates:
+        raw_fields = item.get("fields") or {}
+        fields = {
+            key: raw_fields[key]
+            for key in ("name", "name_en")
+            if key in raw_fields and _text(raw_fields[key])
+        }
+        if not fields or item.get("id") is None:
+            continue
+        assignments = []
+        params: list[Any] = []
+        for column in ("name", "name_en"):
+            if column not in fields:
+                continue
+            # 空串和 NULL 都补；已经有字的格子保持原值。
+            assignments.append(
+                f"`{column}`=CASE WHEN `{column}` IS NULL OR TRIM(`{column}`)='' "
+                f"THEN %s ELSE `{column}` END"
+            )
+            params.append(fields[column])
+        params.append(item["id"])
+        cur.execute(
+            "UPDATE `core_instruments` SET "
+            + ", ".join(assignments)
+            + " WHERE `id`=%s AND `market`='HK' "
+            "AND LOWER(TRIM(COALESCE(`instrument_type`,'')))='etf'",
+            params,
+        )
+        summary["updated"] += 1
+    conn.commit()
+    return summary
+
+
 def _master_fields(record: Mapping[str, Any], existing: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "instrument_type": record["instrument_type"],
@@ -671,10 +826,17 @@ def _master_fields(record: Mapping[str, Any], existing: Optional[Mapping[str, An
             fields["list_status"] = record["list_status"]
     elif record.get("list_status") == "D" and record.get("delist_date"):
         fields["list_status"] = "D"
-    if record.get("name_core"):
-        fields["name"] = record["name_core"]
-    if record.get("enname_core"):
-        fields["name_en"] = record["enname_core"]
+    # 港交所列表只有英文短名。中文名只在 hk_basic 对得上时才有。
+    # 对不上时把英文短名写入主表 name，已有中文名不覆盖。
+    fields.update(
+        hk_master_name_fields(
+            chinese=record.get("name_core"),
+            english=record.get("enname_core"),
+            existing_name=existing.get("name") if existing is not None else None,
+            existing_name_en=existing.get("name_en") if existing is not None else None,
+            fill_blank_only=False,
+        )
+    )
     if record.get("list_date_iso"):
         fields["list_date"] = record["list_date_iso"]
     if record.get("delist_date_iso"):
