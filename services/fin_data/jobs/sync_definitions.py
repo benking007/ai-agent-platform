@@ -166,6 +166,8 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         canonical=("market_adj_factor",),
         params={"parent": "a_eod_bundle"},
     ),
+    # 完整性不再把本次上游行数当成 expected。见 sync_runtime 港股分支：
+    # hk_basic list_status=L，78% PASS、74% WARN、再低 FAIL。水位只在 PASS 推进。
     _definition(
         "hk_daily",
         "hk_daily",

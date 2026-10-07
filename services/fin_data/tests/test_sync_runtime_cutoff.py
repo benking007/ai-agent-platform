@@ -171,10 +171,20 @@ def test_mirror_integrity_arguments_preserve_a_bundle(
     advance = Mock(return_value=[])
     monkeypatch.setattr(sync_runtime, "check_many", integrity)
     monkeypatch.setattr(sync_runtime, "_advance_all_watermarks", advance)
+    monkeypatch.setattr(
+        sync_runtime,
+        "count_hk_daily_listed_equity_expected",
+        lambda _conn: 100,
+    )
     outcome = sync_runtime._legacy_mirror_refresh(definition)
     if market == "HK":
         integrity.assert_called_once_with(
-            ["hk_daily"], "HK", trade_date="2026-09-30", expected_rows=3, max_gap=50
+            ["hk_daily"],
+            "HK",
+            trade_date="2026-09-30",
+            expected_rows=100,
+            max_gap=100,
+            log_gap=False,
         )
     else:
         integrity.assert_called_once_with(sources, "A", trade_date="2026-09-30")
