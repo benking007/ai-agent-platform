@@ -107,9 +107,11 @@ SOURCE_COMMANDS = {
     "us_temperature_daily_snapshot": [
         _PYTHON,
         "-c",
-        "import asyncio,json;"
+        "import asyncio,json,sys;"
         "from composite_routes.us_temperature import refresh_temperature_cache;"
-        "print(json.dumps(asyncio.run(refresh_temperature_cache(force=True)), ensure_ascii=False))",
+        "result=asyncio.run(refresh_temperature_cache(force=True));"
+        "print(json.dumps(result, ensure_ascii=False));"
+        "sys.exit(0 if isinstance(result, dict) and result.get('ok') else 1)",
     ],
     "danjuan_pe_refresh": [
         _PYTHON,
@@ -316,9 +318,12 @@ BUILTIN_CRON_TASKS = {
         "enabled": 1,
     },
     "us_temperature_daily_snapshot": {
-        # APScheduler 星期语义 0=周一：1-5 = 周二~六，对应美东周一~五收盘后(北京时间06:30)
-        "label": "美股温度日报(周二~六06:30, 美东周一~五收盘后)",
-        "cron_expr": "30 6 * * 1-5",
+        # APScheduler 星期语义 0=周一：1-5 = 周二~六。
+        # us_daily 在 10:00 拉上一美股交易日，空表则 11/12/13:00 再试。
+        # 06:30 早于入库，温度任务若回退 mirror_us_daily 会少一个交易日。
+        # 13:30 在最后一次空表重试之后，北京时间仍早于美股开盘。
+        "label": "美股温度日报(周二~六13:30, us_daily入库后)",
+        "cron_expr": "30 13 * * 1-5",
         "enabled": 1,
     },
     "danjuan_pe_refresh": {
