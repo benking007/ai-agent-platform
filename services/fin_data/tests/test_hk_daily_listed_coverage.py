@@ -145,6 +145,13 @@ def test_hk_daily_uses_listed_universe_not_upstream_rows(
     assert check["advisory"]
     assert outcome.summary["listed_expected"] == LISTED
     assert outcome.summary["upstream_rows_received"] == PRESENT
+    gap_fill = outcome.summary["hk_daily_gap_fill"]
+    assert gap_fill["stopped_reason"] == "mirror_unavailable"
+    assert gap_fill["recovered"] == 0
+    assert gap_fill["attempted"] == 0
+    assert gap_fill["still_missing"] is None
+    assert outcome.summary["integrity"]["checks"][0]["gap_fill_recovered"] == 0
+    assert "mirror_hk_daily" in outcome.summary["integrity"]["checks"][0]["gap_fill_note"]
     pull.assert_called_once_with("hk_daily", "20261006")
     assert "page_size" not in pull.call_args.kwargs
     advance.assert_called_once()
@@ -185,5 +192,89 @@ def test_hk_daily_missing_basic_does_not_pass_on_upstream_rows(
 
 
 def test_hk_daily_empty_upstream_still_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    called: list[str] = []
+    monkeypatch.setattr(
+        "jobs.hk_daily_gap_fill.fill_hk_daily_listed_gaps",
+        lambda *_args, **_kwargs: called.append("fill"),
+    )
     with pytest.raises(RuntimeError, match="upstream empty"):
         _run(monkeypatch, listed=LISTED, bars=PRESENT, upstream_rows=0)
+    assert called == []
+
+
+def test_hk_daily_stamps_gap_fill_without_changing_pass_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake(trade_date: str, **_kwargs: object) -> dict:
+        assert trade_date == TRADE_DATE
+        return {
+            "recovered": 4,
+            "upstream_empty": 2,
+            "still_missing": 10,
+            "not_attempted": 7,
+            "attempted": 6,
+            "stopped_reason": "budget",
+            "dry_run": False,
+            "note": "逐只补抓：拿到 4，上游确认无数据 2，仍缺 10",
+        }
+
+    monkeypatch.setattr("jobs.hk_daily_gap_fill.fill_hk_daily_listed_gaps", fake)
+    outcome, _pull, advance = _run(
+        monkeypatch, listed=LISTED, bars=PRESENT, upstream_rows=PRESENT
+    )
+    check = outcome.summary["integrity"]["checks"][0]
+    assert outcome.status == "success"
+    assert check["status"] == "PASS"
+    assert check["actual_count"] == PRESENT
+    assert check["gap_fill_recovered"] == 4
+    assert check["gap_fill_upstream_empty"] == 2
+    assert check["gap_fill_still_missing"] == 10
+    assert check["gap_fill_not_attempted"] == 7
+    assert check["gap_fill"]["stopped_reason"] == "budget"
+    assert "拿到 4" in check["gap_fill_note"]
+    assert outcome.summary["hk_daily_gap_fill"]["upstream_empty"] == 2
+    advance.assert_called_once()
+
+
+def test_gap_fill_precedes_integrity_under_nightly_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    seen: dict[str, object] = {}
+
+    def fake(trade_date: str, **kwargs: object) -> dict:
+        order.append("fill")
+        seen["trade_date"] = trade_date
+        seen["kwargs"] = kwargs
+        return {
+            "recovered": 0,
+            "upstream_empty": 0,
+            "still_missing": 1,
+            "not_attempted": 1,
+            "skipped_likely_inactive": 1,
+            "attempted": 0,
+            "stopped_reason": "complete",
+            "dry_run": False,
+            "note": "另有 1 只未调用",
+        }
+
+    def wrapped(*args: object, **kwargs: object):
+        order.append("integrity")
+        return sync_integrity.check_many(*args, **kwargs)
+
+    monkeypatch.setattr("jobs.hk_daily_gap_fill.fill_hk_daily_listed_gaps", fake)
+    monkeypatch.setattr(sync_runtime, "check_many", wrapped)
+    outcome, _pull, _advance = _run(
+        monkeypatch, listed=LISTED, bars=PRESENT, upstream_rows=PRESENT
+    )
+    assert order == ["fill", "integrity"]
+    assert seen["trade_date"] == TRADE_DATE
+    kwargs = seen["kwargs"]
+    assert kwargs["nightly"] is True
+    assert kwargs["include_inactive"] is False
+    assert kwargs["connection_factory"] is sync_runtime.get_connection
+    assert "budget_seconds" not in kwargs
+    assert "max_codes" not in kwargs
+    check = outcome.summary["integrity"]["checks"][0]
+    assert check["gap_fill_skipped_likely_inactive"] == 1
+    assert outcome.summary["integrity"]["status"] == "PASS"
