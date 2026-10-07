@@ -169,7 +169,8 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
     # 完整性不再把本次上游行数当成 expected。见 sync_runtime 港股分支：
     # hk_basic list_status=L，78% PASS、74% WARN、再低 FAIL。水位只在 PASS 推进。
     # 整批 hk_daily(trade_date=) 之后，对上市但缺 bar 的代码再按 ts_code 补一轮。
-    # 上限、时间预算和间隔见 jobs/hk_daily_gap_fill.py。上面的 bps 阈值不变。
+    # 夜间上限 240 只 / 720 秒，避免占住 sync_definition。更长的补抓用独立 CLI。
+    # 间隔见 jobs/hk_daily_gap_fill.py。上面的 bps 阈值不变。
     _definition(
         "hk_daily",
         "hk_daily",

@@ -553,7 +553,10 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
     if definition["market"] == "HK":
         # 日更先 tushare hk_daily(trade_date=) 一次全市场，不分页，也不按板块过滤。
         # 整批写入后，对 hk_basic 上市但 mirror 缺 bar 的代码再按 ts_code 补一轮。
-        # 补抓有单次上限和时间预算，并走全局配额节流。覆盖率 bps 不变。
+        # nightly=True 把本轮压在 240 只 / 720 秒，环境变量只能再缩短，不能拉长。
+        # 这条任务没有墙钟超时（租约靠心跳续），但占着 sync_definition，会挡住
+        # 同时段的其它 versioned sync。22:40 K 线统计和 23:30 质检不走这把锁。
+        # 完整性在补抓返回之后才统计。覆盖率 bps 不变。
         # expected 仍是 hk_basic 上市股票，不能用本次上游行数，否则缺的名字永远 PASS。
         # 不把 Stooq 接进这条链路：导入脚本只读 hkex stocks，且不能写不复权 mirror。
         if "hk_daily" in sources:
@@ -563,7 +566,10 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
             )
 
             gap_fill = fill_hk_daily_listed_gaps(
-                trade_date, connection_factory=get_connection
+                trade_date,
+                connection_factory=get_connection,
+                nightly=True,
+                include_inactive=False,
             )
             log.info("hk_daily_gap_fill %s", gap_fill.get("note"))
         count_conn = get_connection()

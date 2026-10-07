@@ -10,6 +10,18 @@ through the same mirror/canonical upsert as the batch pull. Codes left uncalled
 because of the per-run cap or time budget stay in ``not_attempted`` so a
 quality mail can tell "confirmed no bar" from "not asked".
 
+``hk_basic`` has no halt flag, and ``suspend_d`` is A-share only. The nightly
+pass therefore skips a code when its latest stored bar has ``vol`` not null and
+``vol <= 0`` (treated as halt or zero-volume). Names with no history, or a null
+volume, stay callable. Recently positive volume is fetched first so a short
+budget does not keep retrying the same ``ts_code`` prefix.
+
+The 20:20 job holds the shared ``sync_definition`` scope and has no wall-clock
+kill (the lease is renewed by heartbeat; cron_store's 1800s timeout does not
+wrap this worker). Nightly therefore caps itself at 240 codes / 720 seconds.
+Environment variables may only shorten that cap. The operator CLI keeps the
+2400 second one-shot budget and does not take the scope lock.
+
 Defaults follow the documented full-run ceiling of 20 calls/minute
 (``tushare-backfill-plan``), not the 10-call burst that reached ~220/minute.
 The host-wide Tushare limiter still applies. ``HK_LISTED_*_BPS`` is unchanged.
@@ -30,10 +42,16 @@ from core.db_connection import get_connection
 
 log = logging.getLogger("fin-data.jobs.hk_daily_gap_fill")
 
+# 操作员一次性 CLI 的默认。不占 sync_definition 锁，但会吃全局 Tushare 配额。
 # 2026-10-06 只读缺口约 582（上市 2793，当日 bar 2211）。800 只盖住单日缺口并留余量。
 DEFAULT_MAX_CODES = 800
-# 800 只 × 3s = 2400s。582 只约 29 分钟，落在预算内。
+# 800 只 × 3s = 2400s。582 只约 29 分钟，只给独立 CLI，不放进 20:20 任务。
 DEFAULT_BUDGET_SECONDS = 2400.0
+# 20:20 hk_daily 与其它 versioned sync 共用 scope ``sync_definition``，跑完才放锁。
+# 720s 约在 20:32 结束，早于 20:35 晚报，也早于 21:00 镜像 cron。240×3s = 720s。
+# 22:40 港股 K 线统计、23:30 质检不走这条锁；完整性在本轮补抓返回后才执行。
+NIGHTLY_MAX_CODES = 240
+NIGHTLY_BUDGET_SECONDS = 720.0
 # 全量基准上限 20 次/分钟。0.3s 只在 6～10 次短突发里成功过，不作为默认。
 DEFAULT_INTERVAL_SECONDS = 3.0
 MIN_ENV_INTERVAL_SECONDS = 0.3
@@ -105,43 +123,154 @@ def _probe_table(conn: Any, table: str) -> bool:
         return False
 
 
-def load_listed_missing_codes(
-    conn: Any, trade_date: str
-) -> tuple[str | None, list[str]]:
-    """Listed ``hk_basic`` codes with no mirror bar on ``trade_date``.
+_LISTED_WHERE = (
+    "UPPER(TRIM(COALESCE(b.list_status,'')))='L' "
+    "AND TRIM(COALESCE(b.ts_code,''))<>'' "
+    "AND NOT EXISTS ("
+    "SELECT 1 FROM `mirror_hk_daily` m "
+    "WHERE m.ts_code=b.ts_code AND m.trade_date IN (%s, %s)"
+    ")"
+)
 
-    The first element is a stop reason when the universe cannot be read.
-    An empty list with reason ``None`` means every listed name already has a bar.
+# 最近一根已入库 bar 的成交量。按去掉连字符后的日期取最大，兼容两种 trade_date。
+# 同一天多行取 MAX(vol)：只要有正成交量就不要当成停牌。vol 列不存在时整句失败，走下面的简单查询。
+_MISSING_WITH_LAST_VOL = (
+    "SELECT DISTINCT TRIM(b.ts_code) AS ts_code, lv.last_vol AS last_vol "
+    "FROM `hk_basic` b "
+    "LEFT JOIN ("
+    "SELECT m.ts_code AS ts_code, MAX(m.vol) AS last_vol "
+    "FROM `mirror_hk_daily` m "
+    "INNER JOIN ("
+    "SELECT ts_code, MAX(REPLACE(COALESCE(trade_date,''), '-', '')) AS trade_date "
+    "FROM `mirror_hk_daily` "
+    "WHERE TRIM(COALESCE(trade_date,''))<>'' "
+    "GROUP BY ts_code"
+    ") latest ON latest.ts_code=m.ts_code "
+    "AND REPLACE(COALESCE(m.trade_date,''), '-', '')=latest.trade_date "
+    "GROUP BY m.ts_code"
+    ") lv ON lv.ts_code=b.ts_code "
+    f"WHERE {_LISTED_WHERE}"
+)
+
+_MISSING_SIMPLE = (
+    "SELECT DISTINCT TRIM(b.ts_code) AS ts_code FROM `hk_basic` b "
+    f"WHERE {_LISTED_WHERE}"
+)
+
+
+def _optional_field(row: Any, key: str) -> Any:
+    try:
+        keys = row.keys() if hasattr(row, "keys") else None
+    except Exception:  # noqa: BLE001 - a tuple row has no keys()
+        keys = None
+    if keys is not None and key not in keys:
+        return None
+    try:
+        return _row_get(row, key)
+    except Exception:  # noqa: BLE001 - missing column on a positional row
+        return None
+
+
+def _positive_vol(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str) and not value.strip():
+        return False
+    try:
+        return float(value) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _non_positive_vol(value: Any) -> bool:
+    """True only when a volume was stored and it is not positive.
+
+    Null and blank stay callable: a missing history is not evidence of a halt.
     """
 
-    _iso, compact = trade_date_forms(trade_date)
-    if not _probe_table(conn, "hk_basic"):
-        return "hk_basic_unavailable", []
-    if not _probe_table(conn, "mirror_hk_daily"):
-        return "mirror_unavailable", []
+    if value is None:
+        return False
+    if isinstance(value, str) and not value.strip():
+        return False
+    try:
+        return float(value) <= 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _fetch_missing_rows(conn: Any, iso: str, compact: str) -> list[Any] | None:
+    """Missing listed codes, with last volume when the column can be read."""
+
     cur = conn.cursor()
-    cur.execute(
-        "SELECT DISTINCT TRIM(b.ts_code) AS ts_code FROM `hk_basic` b "
-        "WHERE UPPER(TRIM(COALESCE(b.list_status,'')))='L' "
-        "AND TRIM(COALESCE(b.ts_code,''))<>'' "
-        "AND NOT EXISTS ("
-        "SELECT 1 FROM `mirror_hk_daily` m "
-        "WHERE m.ts_code=b.ts_code AND m.trade_date IN (%s, %s)"
-        ") ORDER BY ts_code",
-        (compact, _iso),
-    )
-    fetched = cur.fetchall()
+    try:
+        cur.execute(_MISSING_WITH_LAST_VOL, (compact, iso))
+        fetched = cur.fetchall()
+    except Exception:  # noqa: BLE001 - vol join is optional; fall back
+        log.warning("hk_daily_gap_fill last-vol query failed; not filtering inactive")
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001, S110
+            pass
+        try:
+            cur = conn.cursor()
+            cur.execute(_MISSING_SIMPLE, (compact, iso))
+            fetched = cur.fetchall()
+        except Exception:  # noqa: BLE001 - unreadable mirror must stop the pass
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001, S110
+                pass
+            return None
     if not isinstance(fetched, (list, tuple)):
-        return "mirror_unavailable", []
-    codes: list[str] = []
+        return None
+    return list(fetched)
+
+
+def load_listed_missing_codes(
+    conn: Any,
+    trade_date: str,
+    *,
+    include_inactive: bool = False,
+) -> tuple[str | None, list[str], list[str]]:
+    """Listed codes with no mirror bar on ``trade_date``.
+
+    Returns ``(reason, callable_codes, skipped_inactive)``. ``reason`` is set
+    when the universe cannot be read. Callable codes put a recent positive
+    volume first, then names with no usable volume. ``skipped_inactive`` holds
+    codes whose latest stored bar has ``vol <= 0``, unless ``include_inactive``.
+    """
+
+    iso, compact = trade_date_forms(trade_date)
+    if not _probe_table(conn, "hk_basic"):
+        return "hk_basic_unavailable", [], []
+    if not _probe_table(conn, "mirror_hk_daily"):
+        return "mirror_unavailable", [], []
+    fetched = _fetch_missing_rows(conn, iso, compact)
+    if fetched is None:
+        return "mirror_unavailable", [], []
+    active: list[str] = []
+    unknown: list[str] = []
+    inactive: list[str] = []
     seen: set[str] = set()
     for row in fetched:
         code = str(_row_get(row, "ts_code") or "").strip()
         if not code or code in seen:
             continue
         seen.add(code)
-        codes.append(code)
-    return None, codes
+        last_vol = _optional_field(row, "last_vol")
+        if _non_positive_vol(last_vol):
+            inactive.append(code)
+        elif _positive_vol(last_vol):
+            active.append(code)
+        else:
+            unknown.append(code)
+    active.sort()
+    unknown.sort()
+    inactive.sort()
+    callable_codes = active + unknown
+    if include_inactive:
+        return None, callable_codes + inactive, []
+    return None, callable_codes, inactive
 
 
 def _bars_for_code(
@@ -233,6 +362,7 @@ def _base_report(
         "canonical_not_ok": 0,
         "still_missing": None,
         "not_attempted": None,
+        "skipped_likely_inactive": 0,
         "written_rows": 0,
         "stopped_reason": None,
         "max_codes": max_codes,
@@ -241,6 +371,7 @@ def _base_report(
         "elapsed_seconds": 0.0,
         "estimated_seconds": 0.0,
         "missing_sample": [],
+        "skipped_likely_inactive_sample": [],
         "recovered_sample": [],
         "upstream_empty_sample": [],
         "error_sample": [],
@@ -263,6 +394,16 @@ def _finalize(report: dict[str, Any], started: float, clock: Clock) -> dict[str,
     return report
 
 
+def _inactive_clause(report: dict[str, Any]) -> str:
+    skipped = int(report.get("skipped_likely_inactive") or 0)
+    if skipped <= 0:
+        return ""
+    return (
+        f"另有 {skipped} 只未调用：最近一根已入库 bar 的成交量≤0，"
+        "按停牌或零成交跳过（CLI --include-inactive 可强制调用）。"
+    )
+
+
 def gap_fill_note(report: dict[str, Any]) -> str:
     """One line a quality mail can paste without interpreting raw counts."""
 
@@ -274,12 +415,14 @@ def gap_fill_note(report: dict[str, Any]) -> str:
     if reason == "hk_basic_unavailable":
         return "未能读取 hk_basic 上市清单，本轮不逐只补抓。"
     missing = report.get("listed_missing_before")
+    inactive = _inactive_clause(report)
     if report.get("dry_run"):
         return (
             f"dry-run：上市缺 bar {missing} 只，计划补抓 {report.get('planned')} 只，"
             "不调用 Tushare、不写库。"
             f"按间隔 {report.get('interval_seconds')}s 估算约 "
             f"{report.get('estimated_seconds')}s（另受全局配额节流）。"
+            f"{inactive}"
         )
     return (
         f"逐只补抓：尝试 {report.get('attempted')}，拿到 {report.get('recovered')}，"
@@ -292,6 +435,7 @@ def gap_fill_note(report: dict[str, Any]) -> str:
             if int(report.get("canonical_not_ok") or 0)
             else ""
         )
+        + inactive
     )
 
 
@@ -299,14 +443,20 @@ def _resolve_limits(
     max_codes: int | None,
     budget_seconds: float | None,
     interval_seconds: float | None,
+    *,
+    nightly: bool = False,
 ) -> tuple[int, float, float]:
+    """Resolve caps. Nightly clamps to ``NIGHTLY_*``; env can only shorten it."""
+
     if max_codes is None:
         max_codes = _env_int(
-            "FIN_DATA_HK_DAILY_GAP_FILL_MAX_CODES", DEFAULT_MAX_CODES
+            "FIN_DATA_HK_DAILY_GAP_FILL_MAX_CODES",
+            NIGHTLY_MAX_CODES if nightly else DEFAULT_MAX_CODES,
         )
     if budget_seconds is None:
         budget_seconds = _env_float(
-            "FIN_DATA_HK_DAILY_GAP_FILL_BUDGET_SECONDS", DEFAULT_BUDGET_SECONDS
+            "FIN_DATA_HK_DAILY_GAP_FILL_BUDGET_SECONDS",
+            NIGHTLY_BUDGET_SECONDS if nightly else DEFAULT_BUDGET_SECONDS,
         )
     if interval_seconds is None:
         interval_seconds = max(
@@ -315,9 +465,13 @@ def _resolve_limits(
                 "FIN_DATA_HK_DAILY_GAP_FILL_INTERVAL", DEFAULT_INTERVAL_SECONDS
             ),
         )
-    return max(0, int(max_codes)), max(0.0, float(budget_seconds)), max(
-        0.0, float(interval_seconds)
-    )
+    resolved_codes = max(0, int(max_codes))
+    resolved_budget = max(0.0, float(budget_seconds))
+    resolved_interval = max(0.0, float(interval_seconds))
+    if nightly:
+        resolved_codes = min(resolved_codes, NIGHTLY_MAX_CODES)
+        resolved_budget = min(resolved_budget, NIGHTLY_BUDGET_SECONDS)
+    return resolved_codes, resolved_budget, resolved_interval
 
 
 def fill_hk_daily_listed_gaps(
@@ -328,6 +482,8 @@ def fill_hk_daily_listed_gaps(
     max_codes: int | None = None,
     budget_seconds: float | None = None,
     interval_seconds: float | None = None,
+    include_inactive: bool = False,
+    nightly: bool = False,
     connection: Any | None = None,
     connection_factory: Callable[[], Any] | None = None,
     fetcher: Fetcher | None = None,
@@ -341,12 +497,13 @@ def fill_hk_daily_listed_gaps(
 
     ``force`` is for the operator CLI: it runs even when the nightly switch
     ``FIN_DATA_HK_DAILY_GAP_FILL`` is off. Dry-run reads the missing set and
-    does not call Tushare or write.
+    does not call Tushare or write. ``nightly`` clamps the cap to 240 codes
+    and 720 seconds so the 20:20 job cannot be stretched by env.
     """
 
     iso, compact = trade_date_forms(trade_date)
     max_codes, budget_seconds, interval_seconds = _resolve_limits(
-        max_codes, budget_seconds, interval_seconds
+        max_codes, budget_seconds, interval_seconds, nightly=nightly
     )
     enabled = gap_fill_enabled()
     clock = clock or time.monotonic
@@ -360,6 +517,8 @@ def fill_hk_daily_listed_gaps(
         budget_seconds=budget_seconds,
         interval_seconds=interval_seconds,
     )
+    report["nightly"] = nightly
+    report["include_inactive"] = include_inactive
     if not enabled and not force:
         report["stopped_reason"] = "disabled"
         return _finalize(report, started, clock)
@@ -367,20 +526,25 @@ def fill_hk_daily_listed_gaps(
     owns_connection = connection is None
     conn = connection if connection is not None else (connection_factory or get_connection)()
     try:
-        reason, codes = load_listed_missing_codes(conn, iso)
+        reason, codes, skipped = load_listed_missing_codes(
+            conn, iso, include_inactive=include_inactive
+        )
     finally:
-        # 名单读完就还连接。后面的逐只请求可能要几十分钟，不能占着池里的连接。
+        # 名单读完就还连接。后面的逐只请求可能要十几分钟，不能占着池里的连接。
         if owns_connection:
             conn.close()
     if reason:
         report["stopped_reason"] = reason
         return _finalize(report, started, clock)
 
-    report["listed_missing_before"] = len(codes)
+    missing_total = len(codes) + len(skipped)
+    report["listed_missing_before"] = missing_total
+    report["skipped_likely_inactive"] = len(skipped)
+    report["skipped_likely_inactive_sample"] = _sample(skipped)
     report["missing_sample"] = _sample(codes)
     report["planned"] = min(len(codes), max_codes)
-    report["still_missing"] = len(codes)
-    report["not_attempted"] = len(codes)
+    report["still_missing"] = missing_total
+    report["not_attempted"] = missing_total
     if dry_run:
         report["stopped_reason"] = "dry_run"
         return _finalize(report, started, clock)
@@ -492,8 +656,8 @@ def fill_hk_daily_listed_gaps(
     report["recovered_sample"] = recovered_sample
     report["upstream_empty_sample"] = empty_sample
     report["error_sample"] = error_sample
-    report["still_missing"] = len(codes) - int(report["recovered"])
-    report["not_attempted"] = len(codes) - int(report["attempted"])
+    report["still_missing"] = missing_total - int(report["recovered"])
+    report["not_attempted"] = missing_total - int(report["attempted"])
     return _finalize(report, started, clock)
 
 
@@ -505,6 +669,7 @@ def stamp_hk_gap_fill(integrity: dict[str, Any], report: dict[str, Any]) -> dict
         "upstream_empty": report.get("upstream_empty"),
         "still_missing": report.get("still_missing"),
         "not_attempted": report.get("not_attempted"),
+        "skipped_likely_inactive": report.get("skipped_likely_inactive"),
         "attempted": report.get("attempted"),
         "stopped_reason": report.get("stopped_reason"),
         "dry_run": report.get("dry_run"),
@@ -516,6 +681,9 @@ def stamp_hk_gap_fill(integrity: dict[str, Any], report: dict[str, Any]) -> dict
         item["gap_fill_upstream_empty"] = report.get("upstream_empty")
         item["gap_fill_still_missing"] = report.get("still_missing")
         item["gap_fill_not_attempted"] = report.get("not_attempted")
+        item["gap_fill_skipped_likely_inactive"] = report.get(
+            "skipped_likely_inactive"
+        )
         item["gap_fill_note"] = report.get("note")
         item["gap_fill"] = dict(brief)
     return integrity
@@ -535,9 +703,27 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="只列出上市缺 bar 的数量和调用估算，不调 Tushare、不写库",
     )
-    parser.add_argument("--max-codes", type=int, default=None)
-    parser.add_argument("--budget-seconds", type=float, default=None)
+    parser.add_argument(
+        "--max-codes",
+        type=int,
+        default=None,
+        help=f"本轮最多调用只数，默认 {DEFAULT_MAX_CODES}（夜间任务另有 240 只上限）",
+    )
+    parser.add_argument(
+        "--budget-seconds",
+        type=float,
+        default=None,
+        help=(
+            f"本轮时间预算秒数，默认 {int(DEFAULT_BUDGET_SECONDS)}"
+            "（夜间任务另有 720 秒上限，本命令不受该上限约束）"
+        ),
+    )
     parser.add_argument("--interval-seconds", type=float, default=None)
+    parser.add_argument(
+        "--include-inactive",
+        action="store_true",
+        help="连最近一根已入库 bar 成交量≤0 的代码也调用（默认跳过，减少空响应）",
+    )
     args = parser.parse_args(argv)
     report = fill_hk_daily_listed_gaps(
         args.trade_date,
@@ -546,6 +732,8 @@ def main(argv: list[str] | None = None) -> int:
         max_codes=args.max_codes,
         budget_seconds=args.budget_seconds,
         interval_seconds=args.interval_seconds,
+        include_inactive=args.include_inactive,
+        nightly=False,
     )
     print(report["note"], file=sys.stderr)
     print(json.dumps(report, ensure_ascii=False, indent=2, default=str))

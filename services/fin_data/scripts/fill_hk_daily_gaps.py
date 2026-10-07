@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """对指定交易日补抓上市但缺 bar 的港股日线。不部署、不改覆盖率阈值。
 
-先干跑 2026-10-06，确认缺 bar 数量后再实跑：
+这条命令是独立进程，不占 20:20 hk_daily 的 sync_definition 锁。
+默认预算 2400 秒 / 800 只。夜间任务自己的上限是 720 秒 / 240 只，互不影响。
+默认跳过最近一根已入库 bar 成交量≤0 的代码；要连这些也问，加 --include-inactive。
+
+先干跑 2026-10-06，确认缺 bar 数量和跳过数量后再实跑：
 
   python3 scripts/fill_hk_daily_gaps.py --trade-date 2026-10-06 --dry-run
   python3 scripts/fill_hk_daily_gaps.py --trade-date 2026-10-06 --max-codes 20 --budget-seconds 180

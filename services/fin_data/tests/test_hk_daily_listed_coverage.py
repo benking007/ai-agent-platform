@@ -234,3 +234,47 @@ def test_hk_daily_stamps_gap_fill_without_changing_pass_line(
     assert "拿到 4" in check["gap_fill_note"]
     assert outcome.summary["hk_daily_gap_fill"]["upstream_empty"] == 2
     advance.assert_called_once()
+
+
+def test_gap_fill_precedes_integrity_under_nightly_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    seen: dict[str, object] = {}
+
+    def fake(trade_date: str, **kwargs: object) -> dict:
+        order.append("fill")
+        seen["trade_date"] = trade_date
+        seen["kwargs"] = kwargs
+        return {
+            "recovered": 0,
+            "upstream_empty": 0,
+            "still_missing": 1,
+            "not_attempted": 1,
+            "skipped_likely_inactive": 1,
+            "attempted": 0,
+            "stopped_reason": "complete",
+            "dry_run": False,
+            "note": "另有 1 只未调用",
+        }
+
+    def wrapped(*args: object, **kwargs: object):
+        order.append("integrity")
+        return sync_integrity.check_many(*args, **kwargs)
+
+    monkeypatch.setattr("jobs.hk_daily_gap_fill.fill_hk_daily_listed_gaps", fake)
+    monkeypatch.setattr(sync_runtime, "check_many", wrapped)
+    outcome, _pull, _advance = _run(
+        monkeypatch, listed=LISTED, bars=PRESENT, upstream_rows=PRESENT
+    )
+    assert order == ["fill", "integrity"]
+    assert seen["trade_date"] == TRADE_DATE
+    kwargs = seen["kwargs"]
+    assert kwargs["nightly"] is True
+    assert kwargs["include_inactive"] is False
+    assert kwargs["connection_factory"] is sync_runtime.get_connection
+    assert "budget_seconds" not in kwargs
+    assert "max_codes" not in kwargs
+    check = outcome.summary["integrity"]["checks"][0]
+    assert check["gap_fill_skipped_likely_inactive"] == 1
+    assert outcome.summary["integrity"]["status"] == "PASS"

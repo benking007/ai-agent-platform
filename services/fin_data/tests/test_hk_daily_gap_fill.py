@@ -74,8 +74,9 @@ def _fill(conn: _SQLiteConnectionWrapper, **kwargs: Any) -> dict[str, Any]:
 
 def test_missing_codes_skip_delisted_and_existing_bars() -> None:
     conn = _connection()
-    reason, codes = gap_fill.load_listed_missing_codes(conn, TRADE_DATE)
+    reason, codes, skipped = gap_fill.load_listed_missing_codes(conn, TRADE_DATE)
     assert reason is None
+    assert skipped == []
     assert codes == ["00002.HK", "00005.HK"]
     assert gap_fill.load_listed_missing_codes(conn, "20261006")[1] == codes
 
@@ -329,6 +330,8 @@ def test_cli_dry_run_passes_trade_date(monkeypatch: pytest.MonkeyPatch, capsys: 
     assert seen["kwargs"]["force"] is True
     assert seen["kwargs"]["max_codes"] == 20
     assert seen["kwargs"]["budget_seconds"] == 90
+    assert seen["kwargs"]["nightly"] is False
+    assert seen["kwargs"]["include_inactive"] is False
     captured = capsys.readouterr()
     assert "dry-run" in captured.err
     assert "dry_run" in captured.out
@@ -338,6 +341,112 @@ def test_default_limits_match_documented_ceiling(monkeypatch: pytest.MonkeyPatch
     monkeypatch.delenv("FIN_DATA_HK_DAILY_GAP_FILL_MAX_CODES", raising=False)
     monkeypatch.delenv("FIN_DATA_HK_DAILY_GAP_FILL_BUDGET_SECONDS", raising=False)
     monkeypatch.delenv("FIN_DATA_HK_DAILY_GAP_FILL_INTERVAL", raising=False)
+    # CLI 一次跑完仍是 800 只 / 2400 秒。20:20 任务单独夹到 240 只 / 720 秒。
     assert gap_fill._resolve_limits(None, None, None) == (800, 2400.0, 3.0)
+    assert gap_fill._resolve_limits(None, None, None, nightly=True) == (240, 720.0, 3.0)
+    assert gap_fill._resolve_limits(800, 2400.0, 3.0, nightly=True) == (240, 720.0, 3.0)
+    monkeypatch.setenv("FIN_DATA_HK_DAILY_GAP_FILL_MAX_CODES", "900")
+    monkeypatch.setenv("FIN_DATA_HK_DAILY_GAP_FILL_BUDGET_SECONDS", "5000")
+    assert gap_fill._resolve_limits(None, None, None, nightly=True)[:2] == (240, 720.0)
+    monkeypatch.setenv("FIN_DATA_HK_DAILY_GAP_FILL_MAX_CODES", "10")
+    monkeypatch.setenv("FIN_DATA_HK_DAILY_GAP_FILL_BUDGET_SECONDS", "30")
+    assert gap_fill._resolve_limits(None, None, None, nightly=True)[:2] == (10, 30.0)
     monkeypatch.setenv("FIN_DATA_HK_DAILY_GAP_FILL_INTERVAL", "0.01")
     assert gap_fill._resolve_limits(None, None, None)[2] == gap_fill.MIN_ENV_INTERVAL_SECONDS
+
+
+def _history_connection() -> _SQLiteConnectionWrapper:
+    raw = sqlite3.connect(":memory:")
+    raw.row_factory = sqlite3.Row
+    raw.executescript(
+        """
+        CREATE TABLE hk_basic (ts_code TEXT, list_status TEXT, name TEXT);
+        CREATE TABLE mirror_hk_daily (
+          ts_code TEXT, trade_date TEXT, close REAL, vol REAL
+        );
+        INSERT INTO hk_basic VALUES ('00001.HK','L','has today');
+        INSERT INTO hk_basic VALUES ('00002.HK','L','no history');
+        INSERT INTO hk_basic VALUES ('00007.HK','L','traded');
+        INSERT INTO hk_basic VALUES ('00008.HK','L','halted');
+        INSERT INTO hk_basic VALUES ('00009.HK','L','null vol');
+        INSERT INTO mirror_hk_daily VALUES ('00001.HK','20261006',1,10);
+        INSERT INTO mirror_hk_daily VALUES ('00007.HK','20261001',2,100);
+        INSERT INTO mirror_hk_daily VALUES ('00008.HK','20261001',2,50);
+        INSERT INTO mirror_hk_daily VALUES ('00008.HK','2026-10-03',2,0);
+        INSERT INTO mirror_hk_daily VALUES ('00009.HK','20261005',2,NULL);
+        """
+    )
+    raw.commit()
+    return _SQLiteConnectionWrapper(raw)
+
+
+def test_skips_latest_non_positive_volume_and_calls_active_first() -> None:
+    conn = _history_connection()
+    reason, codes, skipped = gap_fill.load_listed_missing_codes(conn, TRADE_DATE)
+    assert reason is None
+    assert codes == ["00007.HK", "00002.HK", "00009.HK"]
+    assert skipped == ["00008.HK"]
+
+    calls: list[str] = []
+
+    def fetch(ts_code: str, trade_date: str) -> list[dict[str, Any]]:
+        calls.append(ts_code)
+        return [{"ts_code": ts_code, "trade_date": trade_date, "close": 1, "vol": 3}]
+
+    report = _fill(
+        conn,
+        fetcher=fetch,
+        writer=lambda rows: {"mirror_written": len(rows)},
+    )
+    assert calls == ["00007.HK", "00002.HK", "00009.HK"]
+    assert report["listed_missing_before"] == 4
+    assert report["skipped_likely_inactive"] == 1
+    assert report["recovered"] == 3
+    assert report["still_missing"] == 1
+    assert report["not_attempted"] == 1
+    assert report["planned"] == 3
+    assert "成交量≤0" in report["note"]
+
+    forced_calls: list[str] = []
+
+    def fetch_all(ts_code: str, trade_date: str) -> list[dict[str, Any]]:
+        forced_calls.append(ts_code)
+        return []
+
+    forced = _fill(
+        _history_connection(),
+        fetcher=fetch_all,
+        include_inactive=True,
+        dry_run=True,
+    )
+    assert forced["skipped_likely_inactive"] == 0
+    assert forced["planned"] == 4
+    assert forced["missing_sample"][-1] == "00008.HK"
+    live = _fill(
+        _history_connection(),
+        fetcher=fetch_all,
+        include_inactive=True,
+        max_codes=10,
+    )
+    assert forced_calls == ["00007.HK", "00002.HK", "00009.HK", "00008.HK"]
+    assert live["upstream_empty"] == 4
+    assert live["still_missing"] == 4
+
+
+def test_missing_vol_column_falls_back_without_skipping() -> None:
+    raw = sqlite3.connect(":memory:")
+    raw.row_factory = sqlite3.Row
+    raw.executescript(
+        """
+        CREATE TABLE hk_basic (ts_code TEXT, list_status TEXT);
+        CREATE TABLE mirror_hk_daily (ts_code TEXT, trade_date TEXT);
+        INSERT INTO hk_basic VALUES ('00002.HK','L');
+        INSERT INTO hk_basic VALUES ('00005.HK','L');
+        """
+    )
+    raw.commit()
+    conn = _SQLiteConnectionWrapper(raw)
+    reason, codes, skipped = gap_fill.load_listed_missing_codes(conn, TRADE_DATE)
+    assert reason is None
+    assert codes == ["00002.HK", "00005.HK"]
+    assert skipped == []
