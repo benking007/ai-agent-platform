@@ -3,6 +3,10 @@
 """
 港股红 K 线统计（基于 mirror_hk_daily，不调 Tushare 行情）。
 
+排名只保留港股 listed equity。ETF 日线可以写在同一张 mirror_hk_daily /
+market_daily_kline 里，但不进入红 K。宇宙条件和 hk_daily 完整性一样：
+粗类 equity（粗类为空时才看细类），排除隔离和指数。
+
 统计日不是跑批当天的日历日。22:40 的任务在 APScheduler 里按周一至周五触发
 （``40 22 * * 0-4``，0=周一）。落库日期取港股交易日历上不晚于北京今天的最近
 开市日；北京今天本身不是开市日（周末、假期）则整次跳过，不把上一交易日再写一遍。
@@ -251,6 +255,45 @@ def build_hk_red_stats(
     return results
 
 
+def _hk_symbol_key(ts_code: Any) -> str:
+    text = "" if ts_code is None else str(ts_code).strip()
+    if not text:
+        return ""
+    try:
+        from core.symbol_utils import SymbolError, parse_symbol
+
+        return str(parse_symbol(text, "HK")["symbol"])
+    except Exception:
+        return text.upper()
+
+
+def load_hk_listed_equity_symbols(conn: Any) -> set[str]:
+    """港股个股代码。ETF / 指数 / 隔离不在集合里。"""
+    from core.symbol_utils import listed_equity_sql
+
+    rows = conn.execute(
+        "SELECT symbol FROM core_instruments "
+        f"WHERE UPPER(TRIM(COALESCE(market,'')))='HK' AND {listed_equity_sql()}"
+    ).fetchall()
+    found: set[str] = set()
+    for row in rows:
+        key = _hk_symbol_key(_cell(row, "symbol"))
+        if key:
+            found.add(key)
+    return found
+
+
+def keep_hk_listed_equity_bars(rows: list[dict], equity_symbols: set[str]) -> list[dict]:
+    """丢掉不在个股宇宙里的 bar。空宇宙由调用方拒绝计算，这里不放行。"""
+    if not rows or not equity_symbols:
+        return []
+    return [
+        row
+        for row in rows
+        if _hk_symbol_key(row.get("ts_code")) in equity_symbols
+    ]
+
+
 # ─── 股票名称缓存 ──────────────────────────────────────────────────────────
 
 def _get_hk_name_map() -> dict[str, str]:
@@ -288,8 +331,14 @@ def calc_stats_from_mirror(lookback: int = 30, target_key: str = "") -> list[dic
 
     init_db()
     conn = get_connection()
+    equity_symbols: set[str] = set()
 
     try:
+        equity_symbols = load_hk_listed_equity_symbols(conn)
+        if not equity_symbols:
+            logger.error("港股个股宇宙为空，拒绝计算红K，避免把 ETF 写进排名")
+            return []
+        logger.info("红K个股宇宙 %s 只（港股 listed equity）", len(equity_symbols))
         from data_mirror import read_local_rows, source_relation
 
         relation = source_relation("hk_daily")
@@ -329,6 +378,11 @@ def calc_stats_from_mirror(lookback: int = 30, target_key: str = "") -> list[dic
     finally:
         conn.close()
 
+    if not rows:
+        return []
+    before = len(rows)
+    rows = keep_hk_listed_equity_bars(rows, equity_symbols)
+    logger.info("红K过滤 ETF 等非个股: %s -> %s", before, len(rows))
     if not rows:
         return []
     results = build_hk_red_stats(rows, target_key=target_key, lookback=lookback)

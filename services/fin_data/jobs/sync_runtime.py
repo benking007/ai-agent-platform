@@ -549,6 +549,26 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
             )
         if str(item.get("status") or "").startswith("fail"):
             raise RuntimeError(f"upstream failure: {item}")
+    hk_etf_report = None
+    if definition["market"] == "HK" and "hk_daily" in sources:
+        # 整批 trade_date 之后，主表里还没有当天 bar 的 ETF 按 ts_code 补拉。
+        # 写入仍是 mirror_hk_daily + hk_daily sink。失败不改股票覆盖率，也不改调度时刻。
+        try:
+            from sync.hk_etf_daily import supplement_hk_daily_etfs
+
+            hk_etf_report = supplement_hk_daily_etfs(
+                trade_date,
+                connection_factory=get_connection,
+            )
+        except Exception as exc:  # noqa: BLE001 - ETF 补拉不能把股票日更打成失败
+            log.warning("hk etf daily supplement failed: %s", exc)
+            hk_etf_report = {
+                "status": "failed",
+                "error": str(exc),
+                "api_calls": 0,
+                "deleted": 0,
+                "instrument_type": "etf",
+            }
     if definition["market"] == "HK":
         # 日更仍是 tushare hk_daily(trade_date=) 一次全市场，不分页，也不按板块过滤。
         # 上游返回多少就写多少；expected 不能再用这个行数，否则缺的名字永远 PASS。
@@ -592,6 +612,8 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
             _datasets(definition), definition["market"], trade_date=trade_date
         )
     summary = {"trade_date": trade_date, "pulls": pulls, "integrity": integrity}
+    if hk_etf_report is not None:
+        summary["hk_etf_daily"] = hk_etf_report
     if definition["market"] == "HK":
         summary["upstream_rows_received"] = sum(
             int(item.get("rows_received") or 0) for item in pulls

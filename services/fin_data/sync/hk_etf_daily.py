@@ -1,0 +1,487 @@
+"""港股 ETF 日线：整批 hk_daily(trade_date=) 不含的代码，按 ts_code 补进同一条写入路径。
+
+Tushare ``hk_daily`` 文档把 ``trade_date`` 写成「某一日所有股票」，单次最多 5000 行。
+2026-10-01 港交所名单里交易所买卖产品约 452 只。生产主表有这些 ETF，日线表没有它们。
+整批返回里对得上的代码不再打第二次；对不上的按 ``ts_code`` 拉，写入
+``mirror_hk_daily``，再走 ``hk_daily`` canonical sink 进 ``market_daily_kline``。
+不改 ``core_instruments.instrument_type``，ETF 仍是 ``etf``。
+
+``jobs.rate_limit`` 里 ``hk_daily`` 的 3600 秒间隔是按日一次全市场留下的旧闸门，
+这条逐只路径不用它。2026-09-30 实测 0.3 秒间隔可以连续调用；客户端令牌桶默认
+100 次/分钟，调用量估算取两者里更慢的那个。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable, Mapping, Sequence
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from core.symbol_utils import SymbolError, parse_symbol
+
+log = logging.getLogger("fin-data.sync.hk_etf_daily")
+
+HK_DAILY_ROW_LIMIT = 5_000
+# 2026-09-30 实测间隔。再短就不按这次测量往下压。
+DEFAULT_SLEEP_S = 0.3
+MIN_SLEEP_S = 0.3
+# clients.tushare_client_pool 默认 TUSHARE_RATE_PER_MIN。
+DEFAULT_CLIENT_RATE_PER_MIN = 100.0
+
+FetchCall = Callable[..., Any]
+WriteRows = Callable[[list[dict[str, Any]]], Any]
+Sleeper = Callable[[float], None]
+ConnectionFactory = Callable[[], Any]
+
+
+def clamp_sleep(sleep_s: float) -> float:
+    if sleep_s < MIN_SLEEP_S:
+        return MIN_SLEEP_S
+    return sleep_s
+
+
+def _compact(value: Any) -> str:
+    text = str(value or "").strip().replace("-", "")
+    digits = "".join(ch for ch in text if ch.isdigit())
+    if len(digits) < 8:
+        raise ValueError(f"invalid date: {value!r}")
+    return digits[:8]
+
+
+def _iso(value: Any) -> str:
+    compact = _compact(value)
+    return f"{compact[:4]}-{compact[4:6]}-{compact[6:8]}"
+
+
+def _parse_date(value: Any) -> date:
+    return datetime.strptime(_compact(value), "%Y%m%d").date()
+
+
+def hk_symbol(raw: Any) -> str | None:
+    text = "" if raw is None else str(raw).strip()
+    if not text:
+        return None
+    try:
+        parsed = parse_symbol(text, "HK")
+    except SymbolError:
+        return None
+    if parsed["market"] != "HK":
+        return None
+    return str(parsed["symbol"])
+
+
+def symbols_in_rows(rows: Sequence[Mapping[str, Any]]) -> set[str]:
+    found: set[str] = set()
+    for row in rows:
+        symbol = hk_symbol(row.get("ts_code") or row.get("symbol") or row.get("code"))
+        if symbol:
+            found.add(symbol)
+    return found
+
+
+def missing_etf_symbols(
+    batch_rows: Sequence[Mapping[str, Any]],
+    etf_symbols: Sequence[Any],
+) -> list[str]:
+    """整批结果里没有的 ETF。已经出现的不再逐只打。"""
+    present = symbols_in_rows(batch_rows)
+    missing: list[str] = []
+    seen: set[str] = set()
+    for raw in etf_symbols:
+        symbol = hk_symbol(raw)
+        if symbol is None or symbol in present or symbol in seen:
+            continue
+        seen.add(symbol)
+        missing.append(symbol)
+    return missing
+
+
+def estimate_hk_etf_daily_calls(
+    etf_count: int,
+    start: str,
+    end: str,
+    *,
+    sleep_s: float = DEFAULT_SLEEP_S,
+    row_limit: int = HK_DAILY_ROW_LIMIT,
+    client_rate_per_min: float = DEFAULT_CLIENT_RATE_PER_MIN,
+) -> dict[str, Any]:
+    """按 ts_code 拉区间的调用量。
+
+    一只代码一天最多一行。日历跨度不超过 ``row_limit`` 天时，一次
+    ``hk_daily(ts_code, start_date, end_date)`` 不会顶到 5000 行上限。
+    整批 ``trade_date`` 一天一次，但不含这些 ETF，不能拿来当调用量。
+    """
+    if etf_count < 0:
+        raise ValueError("etf_count must be >= 0")
+    start_day = _parse_date(start)
+    end_day = _parse_date(end)
+    if end_day < start_day:
+        raise ValueError("end before start")
+    if row_limit <= 0:
+        raise ValueError("row_limit must be positive")
+    calendar_days = (end_day - start_day).days + 1
+    calls_per_code = max(1, (calendar_days + row_limit - 1) // row_limit)
+    api_calls = int(etf_count) * calls_per_code
+    paced = clamp_sleep(sleep_s)
+    pacing_s = api_calls * paced
+    bucket_s = (
+        api_calls / client_rate_per_min * 60.0 if client_rate_per_min > 0 else pacing_s
+    )
+    return {
+        "etf_count": int(etf_count),
+        "start": _iso(start_day),
+        "end": _iso(end_day),
+        "calendar_days": calendar_days,
+        "row_limit": row_limit,
+        "calls_per_code": calls_per_code,
+        "api_calls": api_calls,
+        "sleep_s": paced,
+        "pacing_s": round(pacing_s, 1),
+        "client_rate_per_min": client_rate_per_min,
+        "client_bucket_s": round(bucket_s, 1),
+        "elapsed_s": round(max(pacing_s, bucket_s), 1),
+        "batch_trade_date_calls": calendar_days,
+        "note": (
+            "整批 hk_daily(trade_date=) 按文档是当日股票，生产上这批 ETF 没有日线行，"
+            "所以不把按日 1 次算进 ETF 调用量。逐只按区间拉；"
+            "jobs.rate_limit 的 hk_daily 3600 秒闸门不用于这条路径。"
+        ),
+    }
+
+
+def iter_calendar_windows(start: str, end: str, *, span_days: int = HK_DAILY_ROW_LIMIT):
+    """把闭区间切成不超过 ``span_days`` 个日历日的窗口。"""
+    if span_days <= 0:
+        raise ValueError("span_days must be positive")
+    cursor = _parse_date(start)
+    last = _parse_date(end)
+    while cursor <= last:
+        window_end = min(last, cursor + timedelta(days=span_days - 1))
+        yield cursor.strftime("%Y%m%d"), window_end.strftime("%Y%m%d")
+        cursor = window_end + timedelta(days=1)
+
+
+def _field(row: Any, key: str, index: int = 0) -> Any:
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return row.get(key)
+    try:
+        return row[key]
+    except Exception:
+        return row[index]
+
+
+def load_listed_hk_etf_symbols(conn: Any) -> list[str]:
+    """主表里上市的港股 ETF。不把 equity 算进来，也不改类型。"""
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT `symbol` FROM `core_instruments` "
+        "WHERE UPPER(TRIM(COALESCE(`market`,'')))='HK' "
+        "AND LOWER(TRIM(COALESCE(`instrument_type`,'')))='etf' "
+        "AND LOWER(TRIM(COALESCE(`governance_flag`,'active')))<>'quarantine' "
+        "AND COALESCE(`is_index`,0)=0 "
+        "AND (`list_status` IS NULL OR UPPER(TRIM(`list_status`))='L') "
+        "ORDER BY `symbol`"
+    )
+    symbols: list[str] = []
+    seen: set[str] = set()
+    for row in cur.fetchall():
+        symbol = hk_symbol(_field(row, "symbol"))
+        if symbol and symbol not in seen:
+            seen.add(symbol)
+            symbols.append(symbol)
+    return symbols
+
+
+def canonical_symbols_on_date(
+    conn: Any,
+    trade_date: str,
+    symbols: Sequence[str],
+) -> set[str]:
+    """当天 ``market_daily_kline`` 里已经有 bar 的代码。"""
+    if not symbols:
+        return set()
+    iso_day = _iso(trade_date)
+    compact_day = _compact(trade_date)
+    found: set[str] = set()
+    cur = conn.cursor()
+    chunk = 400
+    for offset in range(0, len(symbols), chunk):
+        part = list(symbols[offset : offset + chunk])
+        placeholders = ",".join(["%s"] * len(part))
+        cur.execute(
+            "SELECT i.`symbol` AS symbol FROM `market_daily_kline` t "
+            "JOIN `core_instruments` i ON i.`id`=t.`instrument_id` "
+            f"WHERE t.`trade_date` IN (%s,%s) AND i.`symbol` IN ({placeholders})",
+            [compact_day, iso_day, *part],
+        )
+        for row in cur.fetchall():
+            symbol = hk_symbol(_field(row, "symbol"))
+            if symbol:
+                found.add(symbol)
+    return found
+
+
+def _records(payload: Any) -> list[dict[str, Any]]:
+    if payload is None:
+        return []
+    if isinstance(payload, list):
+        return [dict(row) for row in payload]
+    from routes.tushare.routes_util import df_to_records
+
+    return [dict(row) for row in df_to_records(payload)]
+
+
+def _project_hk_daily(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    from data_mirror._schema import HK_DAILY_COLS
+
+    projected: list[dict[str, Any]] = []
+    for row in rows:
+        symbol = hk_symbol(row.get("ts_code") or row.get("symbol"))
+        if symbol is None:
+            continue
+        item = {column: row.get(column) for column in HK_DAILY_COLS}
+        item["ts_code"] = symbol
+        if item.get("trade_date") is not None:
+            item["trade_date"] = _compact(item["trade_date"])
+        projected.append(item)
+    return projected
+
+
+def _in_window(trade_date: Any, start: str, end: str) -> bool:
+    try:
+        compact = _compact(trade_date)
+    except ValueError:
+        return False
+    return _compact(start) <= compact <= _compact(end)
+
+
+def _default_fetch(api_name: str, **kwargs: Any) -> Any:
+    from clients.tushare_client_pool import call as tushare_call
+
+    return tushare_call(api_name, ttl=0, **kwargs)
+
+
+def _default_write(rows: list[dict[str, Any]]) -> Any:
+    from data_mirror._cache import _upsert_mirror_result
+    from data_mirror._schema import TABLE_COLS
+
+    table, cols = TABLE_COLS["hk_daily"]
+    return _upsert_mirror_result(table, list(cols), rows)
+
+
+def _written_count(result: Any, fallback: int) -> int:
+    if result is None:
+        return fallback
+    if isinstance(result, int):
+        return result
+    for name in ("mirror_written", "written"):
+        value = getattr(result, name, None)
+        if value is not None:
+            return int(value)
+    if isinstance(result, Mapping) and result.get("mirror_written") is not None:
+        return int(result["mirror_written"])
+    return fallback
+
+
+def fetch_hk_daily_window(
+    ts_code: str,
+    start: str,
+    end: str,
+    *,
+    fetch_call: FetchCall,
+    row_limit: int = HK_DAILY_ROW_LIMIT,
+    sleep_s: float = 0.0,
+    sleeper: Sleeper | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """拉一只 ETF 的区间。顶到行数上限就对半拆，不把截断页写进去。
+
+    返回 ``(rows, api_calls)``。截断后的拆分调用算进 ``api_calls``。
+    """
+    symbol = hk_symbol(ts_code)
+    if symbol is None:
+        raise ValueError(f"not an HK code: {ts_code!r}")
+    start_compact = _compact(start)
+    end_compact = _compact(end)
+    if end_compact < start_compact:
+        raise ValueError("end before start")
+    calls = 0
+
+    def _pull(window_start: str, window_end: str) -> list[dict[str, Any]]:
+        nonlocal calls
+        if calls and sleeper is not None and sleep_s > 0:
+            sleeper(sleep_s)
+        calls += 1
+        if window_start == window_end:
+            payload = fetch_call(
+                "hk_daily", ts_code=symbol, trade_date=window_start
+            )
+        else:
+            payload = fetch_call(
+                "hk_daily",
+                ts_code=symbol,
+                start_date=window_start,
+                end_date=window_end,
+            )
+        rows = [
+            row
+            for row in _project_hk_daily(_records(payload))
+            if _in_window(row.get("trade_date"), window_start, window_end)
+        ]
+        span = (_parse_date(window_end) - _parse_date(window_start)).days
+        if len(rows) >= row_limit and span > 0:
+            midpoint = _parse_date(window_start) + timedelta(days=span // 2)
+            left_end = midpoint.strftime("%Y%m%d")
+            right_start = (midpoint + timedelta(days=1)).strftime("%Y%m%d")
+            return _pull(window_start, left_end) + _pull(right_start, window_end)
+        return rows
+
+    return _pull(start_compact, end_compact), calls
+
+
+def supplement_hk_daily_etfs(
+    trade_date: str,
+    *,
+    connection_factory: ConnectionFactory,
+    fetch_call: FetchCall | None = None,
+    write_rows: WriteRows | None = None,
+    sleep_s: float = DEFAULT_SLEEP_S,
+    sleeper: Sleeper = time.sleep,
+    batch_rows: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """补当天还没有 canonical bar 的港股 ETF。失败的代码跳过，不挡股票日更。"""
+    fetch = fetch_call or _default_fetch
+    write = write_rows or _default_write
+    paced = clamp_sleep(sleep_s)
+    iso_day = _iso(trade_date)
+    compact_day = _compact(trade_date)
+    report: dict[str, Any] = {
+        "status": "ok",
+        "trade_date": iso_day,
+        "etf_universe": 0,
+        "already_present": 0,
+        "batch_covered": 0,
+        "api_calls": 0,
+        "fetched_rows": 0,
+        "empty_codes": 0,
+        "failed": 0,
+        "written": 0,
+        "deleted": 0,
+        "instrument_type": "etf",
+    }
+    conn = connection_factory()
+    try:
+        universe = load_listed_hk_etf_symbols(conn)
+        present = canonical_symbols_on_date(conn, compact_day, universe)
+    finally:
+        conn.close()
+    report["etf_universe"] = len(universe)
+    report["already_present"] = len(present)
+    if batch_rows is not None:
+        in_batch = symbols_in_rows(batch_rows)
+        report["batch_covered"] = len(set(universe) & in_batch)
+    # 以主表日线为准。整批里有、但 sink 没写下的代码仍然逐只补一次。
+    missing = [symbol for symbol in universe if symbol not in present]
+    if not universe:
+        report["status"] = "skipped"
+        return report
+    if not missing:
+        return report
+
+    pending: list[dict[str, Any]] = []
+    for index, symbol in enumerate(missing):
+        if index:
+            sleeper(paced)
+        try:
+            rows, calls = fetch_hk_daily_window(
+                symbol,
+                compact_day,
+                compact_day,
+                fetch_call=fetch,
+                sleep_s=paced,
+                sleeper=sleeper,
+            )
+            report["api_calls"] += calls
+        except Exception as exc:  # noqa: BLE001 - 一只失败不影响其余 ETF 和股票日更
+            report["failed"] += 1
+            log.warning("hk etf daily %s %s failed: %s", symbol, iso_day, exc)
+            continue
+        if not rows:
+            report["empty_codes"] += 1
+            continue
+        report["fetched_rows"] += len(rows)
+        pending.extend(rows)
+    if pending:
+        report["written"] = _written_count(write(pending), len(pending))
+    if report["failed"]:
+        report["status"] = "partial"
+    return report
+
+
+def backfill_hk_etf_daily(
+    symbols: Sequence[str],
+    start: str,
+    end: str,
+    *,
+    dry_run: bool,
+    fetch_call: FetchCall | None = None,
+    write_rows: WriteRows | None = None,
+    sleep_s: float = DEFAULT_SLEEP_S,
+    sleeper: Sleeper = time.sleep,
+) -> dict[str, Any]:
+    """按日期区间逐只回补。``dry_run`` 只估算调用量，不打上游、不写库。"""
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in symbols:
+        symbol = hk_symbol(raw)
+        if symbol and symbol not in seen:
+            seen.add(symbol)
+            normalized.append(symbol)
+    estimate = estimate_hk_etf_daily_calls(
+        len(normalized), start, end, sleep_s=sleep_s
+    )
+    report = {
+        **estimate,
+        "dry_run": dry_run,
+        "fetched_rows": 0,
+        "written": 0,
+        "empty_codes": 0,
+        "failed": 0,
+        "deleted": 0,
+        "instrument_type": "etf",
+    }
+    if dry_run:
+        report["status"] = "dry_run"
+        return report
+    fetch = fetch_call or _default_fetch
+    write = write_rows or _default_write
+    paced = clamp_sleep(sleep_s)
+    calls = 0
+    for index, symbol in enumerate(normalized):
+        if index:
+            sleeper(paced)
+        try:
+            rows, used = fetch_hk_daily_window(
+                symbol,
+                start,
+                end,
+                fetch_call=fetch,
+                sleep_s=paced,
+                sleeper=sleeper,
+            )
+            calls += used
+        except Exception as exc:  # noqa: BLE001
+            report["failed"] += 1
+            log.warning("hk etf backfill %s failed: %s", symbol, exc)
+            continue
+        if not rows:
+            report["empty_codes"] += 1
+            continue
+        report["fetched_rows"] += len(rows)
+        report["written"] += _written_count(write(rows), len(rows))
+    report["api_calls"] = calls
+    report["status"] = "partial" if report["failed"] else "ok"
+    return report

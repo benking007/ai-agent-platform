@@ -145,6 +145,10 @@ def test_hk_daily_uses_listed_universe_not_upstream_rows(
     assert check["advisory"]
     assert outcome.summary["listed_expected"] == LISTED
     assert outcome.summary["upstream_rows_received"] == PRESENT
+    # 预置的 ETF bar 不计入 expected/actual，也不再逐只打上游。
+    assert outcome.summary["hk_etf_daily"]["status"] == "ok"
+    assert outcome.summary["hk_etf_daily"]["api_calls"] == 0
+    assert outcome.summary["hk_etf_daily"]["etf_universe"] == 1
     pull.assert_called_once_with("hk_daily", "20261006")
     assert "page_size" not in pull.call_args.kwargs
     advance.assert_called_once()
