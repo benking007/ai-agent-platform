@@ -39,7 +39,7 @@ def _etf_type_sql(alias: str = "i") -> str:
 
 def preview_hk_etf_kline_stats_sql() -> str:
     return (
-        "SELECT COUNT(*) AS rows,\n"
+        "SELECT COUNT(*) AS row_count,\n"
         "       COUNT(DISTINCT k.instrument_id) AS instruments\n"
         "  FROM `market_hk_kline_stats` k\n"
         "  INNER JOIN `core_instruments` i ON i.id = k.instrument_id\n"
@@ -68,7 +68,7 @@ def _cell(row, key: str, index: int):
 def summarize_hk_etf_kline_stats(conn) -> dict:
     cur = conn.execute(preview_hk_etf_kline_stats_sql())
     row = cur.fetchone()
-    rows = int(_cell(row, "rows", 0) or 0) if row else 0
+    rows = int(_cell(row, "row_count", 0) or 0) if row else 0
     instruments = int(_cell(row, "instruments", 1) or 0) if row else 0
     return {"rows": rows, "instruments": instruments}
 
