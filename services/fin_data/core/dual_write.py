@@ -776,15 +776,39 @@ def write_kline_stats(stats: list[dict], date_str: str) -> int:
         conn.close()
 
 
-def write_hk_kline_stats(stats: list[dict], date_str: str) -> int:
-    if not stats or not date_str:
-        return 0
-    cache = load_symbol_ids()
+def load_hk_listed_equity_ids(conn) -> set[int]:
+    """港股红 K 允许写入的 instrument_id。口径与 listed_equity_sql 相同。
+
+    空集表示产品档案里没有可排名的港股个股，调用方必须拒绝写入。
+    """
+    from core.symbol_utils import listed_equity_sql
+
+    rows = conn.execute(
+        "SELECT id FROM `core_instruments` "
+        "WHERE UPPER(TRIM(COALESCE(market, ''))) = 'HK' "
+        f"AND {listed_equity_sql()}"
+    ).fetchall()
+    found: set[int] = set()
+    for row in rows:
+        raw = _cell(row, "id")
+        if raw is None:
+            continue
+        found.add(int(raw))
+    return found
+
+
+def hk_kline_stats_rows(
+    stats: list[dict],
+    date_str: str,
+    cache: dict[str, int],
+    equity_ids: set[int],
+) -> tuple[list[tuple], int]:
+    """只保留港股 listed equity。ETF、指数、隔离和对不上档案的代码不进 payload。"""
     payload: list[tuple] = []
     skipped = 0
     for it in stats:
         iid = lookup_iid(cache, it.get("ts_code") or it.get("code"), "HK")
-        if not iid:
+        if not iid or iid not in equity_ids:
             skipped += 1
             continue
         created = unix_to_dt(it.get("created_at")) or datetime.now(BEIJING).strftime("%Y-%m-%d %H:%M:%S")
@@ -799,27 +823,52 @@ def write_hk_kline_stats(stats: list[dict], date_str: str) -> int:
             it.get("period_change_pct") or 0,
             created,
         ))
-    if skipped:
-        logger.info("dual_write hk_kline_stats skipped=%s (no instrument_id) date=%s", skipped, date_str)
-    if not payload:
-        return 0
-    sql = """
-        INSERT INTO `market_hk_kline_stats` (
-            `instrument_id`,`trade_date`,`latest_close`,`latest_pct_chg`,
-            `consecutive_red_days`,`red_days_in_period`,`period_days`,
-            `period_change_pct`,`created_at`
-        ) VALUES (?,?,?,?,?,?,?,?,?)
-        ON DUPLICATE KEY UPDATE
-            latest_close=VALUES(latest_close),
-            latest_pct_chg=VALUES(latest_pct_chg),
-            consecutive_red_days=VALUES(consecutive_red_days),
-            red_days_in_period=VALUES(red_days_in_period),
-            period_days=VALUES(period_days),
-            period_change_pct=VALUES(period_change_pct),
-            created_at=VALUES(created_at)
+    return payload, skipped
+
+
+def write_hk_kline_stats(stats: list[dict], date_str: str) -> int:
+    """写入 market_hk_kline_stats。只含港股 listed equity，ETF 不进这张表。
+
+    计算阶段的代码白名单只挡 mirror bar。这里再按 instrument_id 复核，
+    避免 ETF 日线进了同一张 mirror 之后被 upsert 进红 K。
+    个股宇宙为空时整批拒绝，不把未分类标的写进去。
     """
+    if not stats or not date_str:
+        return 0
+    cache = load_symbol_ids()
     conn = _conn()
     try:
+        equity_ids = load_hk_listed_equity_ids(conn)
+        if not equity_ids:
+            logger.error(
+                "dual_write hk_kline_stats refused: empty HK listed equity universe date=%s",
+                date_str,
+            )
+            return 0
+        payload, skipped = hk_kline_stats_rows(stats, date_str, cache, equity_ids)
+        if skipped:
+            logger.info(
+                "dual_write hk_kline_stats skipped=%s (not HK listed equity) date=%s",
+                skipped,
+                date_str,
+            )
+        if not payload:
+            return 0
+        sql = """
+            INSERT INTO `market_hk_kline_stats` (
+                `instrument_id`,`trade_date`,`latest_close`,`latest_pct_chg`,
+                `consecutive_red_days`,`red_days_in_period`,`period_days`,
+                `period_change_pct`,`created_at`
+            ) VALUES (?,?,?,?,?,?,?,?,?)
+            ON DUPLICATE KEY UPDATE
+                latest_close=VALUES(latest_close),
+                latest_pct_chg=VALUES(latest_pct_chg),
+                consecutive_red_days=VALUES(consecutive_red_days),
+                red_days_in_period=VALUES(red_days_in_period),
+                period_days=VALUES(period_days),
+                period_change_pct=VALUES(period_change_pct),
+                created_at=VALUES(created_at)
+        """
         n = _flush(conn, sql, payload)
         logger.info("dual_write hk_kline_stats upserted=%s date=%s", n, date_str)
         return n

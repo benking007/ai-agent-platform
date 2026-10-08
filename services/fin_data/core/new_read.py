@@ -1537,5 +1537,82 @@ def get_hk_kline_stats_latest_date() -> Optional[str]:
         conn.close()
 
 
+# 排行列。港股表没有量能 / 自然红 K 列，不要套 A 股的排序字段。
+# 新鲜度仍读整表 MAX(trade_date)，不走这里。
+HK_KLINE_ORDER_ALLOWED = (
+    "consecutive_red_days",
+    "red_days_in_period",
+    "period_change_pct",
+    "latest_pct_chg",
+)
+
+
+def hk_kline_rank_sql(order_by: str = "consecutive_red_days") -> str:
+    """港股红 K 排行。只含 HK listed equity，ETF 即使已在表里也不出现。"""
+    from core.symbol_utils import listed_equity_sql
+
+    if order_by not in HK_KLINE_ORDER_ALLOWED:
+        order_by = "consecutive_red_days"
+    equity = listed_equity_sql("i")
+    return f"""
+        SELECT k.trade_date, k.latest_close, k.latest_pct_chg,
+               k.consecutive_red_days, k.red_days_in_period, k.period_days,
+               k.period_change_pct, k.created_at,
+               i.symbol AS ts_code, i.code, i.name
+          FROM `market_hk_kline_stats` k
+          JOIN `core_instruments` i ON i.id = k.instrument_id
+         WHERE k.trade_date = ?
+           AND UPPER(TRIM(COALESCE(i.market, ''))) = 'HK'
+           AND {equity}
+         ORDER BY k.{order_by} DESC, i.code ASC
+         LIMIT ?
+    """
+
+
+def _hk_kline_item(row: Any) -> dict:
+    data = dict(row)
+    created = data.get("created_at")
+    if hasattr(created, "isoformat"):
+        created = created.isoformat()
+    elif created is not None:
+        created = str(created)
+    return {
+        "date": _iso_date(data.get("trade_date")),
+        "ts_code": data.get("ts_code") or "",
+        "code": data.get("code") or "",
+        "name": data.get("name") or "",
+        "latest_close": data.get("latest_close"),
+        "latest_pct_chg": data.get("latest_pct_chg"),
+        "consecutive_red_days": data.get("consecutive_red_days") or 0,
+        "red_days_in_period": data.get("red_days_in_period") or 0,
+        "period_days": data.get("period_days") or 30,
+        "period_change_pct": data.get("period_change_pct") or 0,
+        "created_at": created,
+    }
+
+
+def fetch_hk_kline_rank(
+    conn,
+    date_str: str,
+    order_by: str = "consecutive_red_days",
+    limit: int = 500,
+) -> list[dict]:
+    cur = conn.execute(hk_kline_rank_sql(order_by), (date_str, int(limit)))
+    return [_hk_kline_item(row) for row in cur.fetchall()]
+
+
+def list_hk_kline_stats_by_date(
+    date_str: str,
+    order_by: str = "consecutive_red_days",
+    limit: int = 500,
+) -> list[dict]:
+    """某日港股红 K 排行。ETF 不返回。"""
+    conn = _conn()
+    try:
+        return fetch_hk_kline_rank(conn, date_str, order_by=order_by, limit=limit)
+    finally:
+        conn.close()
+
+
 # silence unused import if timegm stays unused
 _ = timegm
