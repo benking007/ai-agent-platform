@@ -6,6 +6,9 @@
 排名只保留港股 listed equity。ETF 日线可以写在同一张 mirror_hk_daily /
 market_daily_kline 里，但不进入红 K。宇宙条件和 hk_daily 完整性一样：
 粗类 equity（粗类为空时才看细类），排除隔离和指数。
+计算用代码白名单；写入 market_hk_kline_stats 时 dual_write 再按
+instrument_id 复核。排行查询是 new_read.list_hk_kline_stats_by_date，
+同样只 JOIN 这个宇宙。健康检查的整表 MAX(trade_date) 不改。
 
 统计日不是跑批当天的日历日。22:40 的任务在 APScheduler 里按周一至周五触发
 （``40 22 * * 0-4``，0=周一）。落库日期取港股交易日历上不晚于北京今天的最近
@@ -38,7 +41,6 @@ try:  # 直跑 crawl/*.py 时 sys.path[0] 是 crawl/；测试走包导入。
     import _repo_root  # type: ignore  # noqa: F401
 except ModuleNotFoundError:  # pragma: no cover - 仅包导入路径需要
     from crawl import _repo_root  # type: ignore  # noqa: F401
-import pandas as pd
 
 from core._timeutil import BJ_TZ
 
@@ -200,6 +202,8 @@ def build_hk_red_stats(
     """
     if not rows or len(target_key) != 8:
         return []
+    import pandas as pd
+
     frame = pd.DataFrame(rows)
     if "trade_date" not in frame.columns:
         return []
@@ -401,22 +405,46 @@ def calc_stats_from_mirror(lookback: int = 30, target_key: str = "") -> list[dic
 
 # ─── 存储 ──────────────────────────────────────────────────────────────────
 
+def filter_hk_listed_equity_stats(stats: list[dict], equity_symbols: set[str]) -> list[dict]:
+    """落库前再丢一次非个股。空宇宙不放行。"""
+    if not stats or not equity_symbols:
+        return []
+    return [
+        item
+        for item in stats
+        if _hk_symbol_key(item.get("ts_code") or item.get("code")) in equity_symbols
+    ]
+
+
 def save_stats_to_db(stats: list[dict], date_str: str = None):
     """写入 hk_kline_stats / market_hk_kline_stats。
 
     旧表按「本次交易日」先删后插，只替换这一天，不清理其它日期。
+    新旧表都只写港股 listed equity。个股宇宙为空则整批不写。
     非交易日脏数据由 scripts/cleanup_hk_kline_nontrade_days.py 在人工 --apply 时删除。
+    已经进 market_hk_kline_stats 的 ETF 行由 scripts/cleanup_hk_etf_kline_stats.py 清理。
     """
     if date_str is None:
         raise ValueError("hk kline stats require an explicit trade date")
     if not stats:
         return
-    if FIN_DATA_LEGACY_WRITE:
-        from core.db import get_connection, init_db
+    from core.db import get_connection, init_db
 
-        init_db()
-        conn = get_connection()
-        try:
+    init_db()
+    conn = get_connection()
+    try:
+        equity_symbols = load_hk_listed_equity_symbols(conn)
+        if not equity_symbols:
+            logger.error("港股个股宇宙为空，拒绝写入红K date=%s", date_str)
+            return
+        kept = filter_hk_listed_equity_stats(stats, equity_symbols)
+        dropped = len(stats) - len(kept)
+        if dropped:
+            logger.info("红K写入丢掉非个股 %s 条 date=%s", dropped, date_str)
+        if not kept:
+            logger.info("过滤后没有港股个股红K，跳过写入 date=%s", date_str)
+            return
+        if FIN_DATA_LEGACY_WRITE:
             conn.execute("DELETE FROM hk_kline_stats WHERE date = %s", (date_str,))
             conn.commit()
             created_at = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")
@@ -425,7 +453,7 @@ def save_stats_to_db(stats: list[dict], date_str: str = None):
                  item["latest_close"], item["latest_pct_chg"],
                  item["consecutive_red_days"], item["red_days_in_period"],
                  item["period_days"], item["period_change_pct"], created_at)
-                for item in stats
+                for item in kept
             ]
             sql = (
                 "INSERT INTO hk_kline_stats ("
@@ -439,10 +467,10 @@ def save_stats_to_db(stats: list[dict], date_str: str = None):
                 conn.executemany(sql, rows[i:i + chunk])
                 conn.commit()
             logger.info("hk_kline_stats 写入 %d 条 (date=%s)", len(rows), date_str)
-        finally:
-            conn.close()
+    finally:
+        conn.close()
     from core.db import _dual
-    _dual("hk_kline_stats", "write_hk_kline_stats", stats, date_str)
+    _dual("hk_kline_stats", "write_hk_kline_stats", kept, date_str)
 
 
 def save_stats_to_json(stats: list[dict], date_str: str = None):
