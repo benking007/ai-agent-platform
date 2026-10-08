@@ -4,11 +4,16 @@ The daily job still starts with one ``hk_daily(trade_date=)`` call. After that
 write, names in ``hk_basic`` (``list_status='L'``) with no ``mirror_hk_daily``
 row are requested one ``ts_code`` at a time for the same trade date.
 
-An empty per-code response is recorded as upstream-empty (suspended or
-zero-volume; this API does not distinguish them). A returned bar is written
-through the same mirror/canonical upsert as the batch pull. Codes left uncalled
-because of the per-run cap or time budget stay in ``not_attempted`` so a
-quality mail can tell "confirmed no bar" from "not asked".
+An empty per-code response used to be recorded as upstream-empty (suspended or
+zero-volume; this API does not distinguish them). It now asks the HK daily
+fallback: Eastmoney unadjusted bars first, Tencent ``day`` only when Eastmoney
+fails. A fallback bar is written only when ``vol>0``, and only for a missing
+``(ts_code, trade_date)``. Existing Tushare rows are left in place. ``vol<=0``
+placeholders and a fallback day with no row are ``no_trade`` and are not
+written. A returned Tushare bar is still written through the same
+mirror/canonical upsert as the batch pull. Codes left uncalled because of the
+per-run cap or time budget stay in ``not_attempted`` so a quality mail can
+tell "confirmed no bar" from "not asked".
 
 ``hk_basic`` has no halt flag, and ``suspend_d`` is A-share only. The nightly
 pass therefore skips a code when its latest stored bar has ``vol`` not null and
@@ -25,6 +30,8 @@ Environment variables may only shorten that cap. The operator CLI keeps the
 Defaults follow the documented full-run ceiling of 20 calls/minute
 (``tushare-backfill-plan``), not the 10-call burst that reached ~220/minute.
 The host-wide Tushare limiter still applies. ``HK_LISTED_*_BPS`` is unchanged.
+The nightly cap stays 240 codes / 720 seconds; fallback HTTP time counts
+against that budget and does not raise it.
 """
 
 from __future__ import annotations
@@ -304,6 +311,10 @@ def _default_writer(rows: list[dict[str, Any]]) -> dict[str, Any]:
     from data_mirror._cache import _upsert_mirror_result
     from data_mirror._schema import TABLE_COLS
 
+    if any((row.get("source") or "tushare") != "tushare" for row in rows):
+        from sync.hk_daily_fallback_store import write_hk_daily_if_absent
+
+        return write_hk_daily_if_absent(rows)
     table, cols = TABLE_COLS["hk_daily"]
     projected = [{column: row.get(column) for column in cols} for row in rows]
     result = _upsert_mirror_result(table, cols, projected)
@@ -357,6 +368,12 @@ def _base_report(
         "attempted": 0,
         "recovered": 0,
         "upstream_empty": 0,
+        "tushare_empty": 0,
+        "no_trade": 0,
+        "fallback_recovered": 0,
+        "fallback_errors": 0,
+        "fallback_sources": {},
+        "skipped_existing": 0,
         "errors": 0,
         "rate_limited": 0,
         "canonical_not_ok": 0,
@@ -374,7 +391,9 @@ def _base_report(
         "skipped_likely_inactive_sample": [],
         "recovered_sample": [],
         "upstream_empty_sample": [],
+        "no_trade_sample": [],
         "error_sample": [],
+        "fallback_policy": _fallback_policy(),
         "throttle": {
             "interval_seconds": interval_seconds,
             "per_minute_ceiling": per_minute,
@@ -394,6 +413,18 @@ def _finalize(report: dict[str, Any], started: float, clock: Clock) -> dict[str,
     return report
 
 
+def _fallback_policy() -> dict[str, Any]:
+    from clients.hk_daily_fallback import fallback_policy
+
+    return fallback_policy()
+
+
+def _select_fallback(fetcher: Fetcher | None, override: Any) -> Any:
+    from clients.hk_daily_fallback import select_fallback
+
+    return select_fallback(injected=fetcher is not None, override=override)
+
+
 def _inactive_clause(report: dict[str, Any]) -> str:
     skipped = int(report.get("skipped_likely_inactive") or 0)
     if skipped <= 0:
@@ -401,6 +432,22 @@ def _inactive_clause(report: dict[str, Any]) -> str:
     return (
         f"另有 {skipped} 只未调用：最近一根已入库 bar 的成交量≤0，"
         "按停牌或零成交跳过（CLI --include-inactive 可强制调用）。"
+    )
+
+
+def _fallback_clause(report: dict[str, Any]) -> str:
+    no_trade = int(report.get("no_trade") or 0)
+    recovered = int(report.get("fallback_recovered") or 0)
+    errors = int(report.get("fallback_errors") or 0)
+    if no_trade <= 0 and recovered <= 0 and errors <= 0:
+        return ""
+    sources = report.get("fallback_sources") or {}
+    return (
+        f" 备用源写入 {recovered}"
+        f"（东财 {int(sources.get('eastmoney') or 0)}，腾讯 {int(sources.get('tencent') or 0)}，"
+        "腾讯成交额为 NULL），"
+        f"确认无成交 {no_trade}（成交量≤0 或当天无行，未写入），"
+        f"备用源失败 {errors}。"
     )
 
 
@@ -419,9 +466,12 @@ def gap_fill_note(report: dict[str, Any]) -> str:
     if report.get("dry_run"):
         return (
             f"dry-run：上市缺 bar {missing} 只，计划补抓 {report.get('planned')} 只，"
-            "不调用 Tushare、不写库。"
+            "不调用 Tushare、不调用备用源、不写库。"
             f"按间隔 {report.get('interval_seconds')}s 估算约 "
             f"{report.get('estimated_seconds')}s（另受全局配额节流）。"
+            "实跑时 Tushare 单只为空会再问东财（不复权，成交额为港元），"
+            "东财失败再问腾讯（成交额 NULL）。只有成交量>0 才补缺失主键，"
+            "不覆盖已有行；成交量≤0 或当天无行记 no_trade，不写入。"
             f"{inactive}"
         )
     return (
@@ -430,6 +480,7 @@ def gap_fill_note(report: dict[str, Any]) -> str:
         f"调用失败 {report.get('errors')}，限频 {report.get('rate_limited')}，"
         f"仍缺 {report.get('still_missing')}（未打到 {report.get('not_attempted')}）。"
         f"停止原因 {reason}。"
+        + _fallback_clause(report)
         + (
             f" 其中 {report.get('canonical_not_ok')} 只 mirror 已写但 canonical 不是 ok。"
             if int(report.get("canonical_not_ok") or 0)
@@ -487,6 +538,7 @@ def fill_hk_daily_listed_gaps(
     connection: Any | None = None,
     connection_factory: Callable[[], Any] | None = None,
     fetcher: Fetcher | None = None,
+    fallback_fetch: Any | None = None,
     writer: Writer | None = None,
     sleeper: Sleeper | None = None,
     clock: Clock | None = None,
@@ -553,6 +605,7 @@ def fill_hk_daily_listed_gaps(
         return _finalize(report, started, clock)
 
     fetch = fetcher or _default_fetch
+    fallback = _select_fallback(fetcher, fallback_fetch)
     write = writer or _default_writer
     sleep = sleeper or time.sleep
     wait_global = limiter_wait or _default_limiter_wait
@@ -564,6 +617,7 @@ def fill_hk_daily_listed_gaps(
     stopped = "complete"
     recovered_sample: list[str] = []
     empty_sample: list[str] = []
+    no_trade_sample: list[str] = []
     error_sample: list[str] = []
 
     def pace() -> None:
@@ -616,10 +670,51 @@ def fill_hk_daily_listed_gaps(
             continue
         streak = 0
         if not rows:
-            report["upstream_empty"] += 1
-            if len(empty_sample) < SAMPLE_LIMIT:
-                empty_sample.append(code)
-            continue
+            report["tushare_empty"] += 1
+            if fallback is None:
+                report["upstream_empty"] += 1
+                if len(empty_sample) < SAMPLE_LIMIT:
+                    empty_sample.append(code)
+                continue
+            try:
+                fetched = fallback(code, compact, compact)
+            except Exception as ex:  # noqa: BLE001 - one code must not abort the pass
+                message = f"fallback {ex.__class__.__name__}: {ex}"[:300]
+                report["fallback_errors"] += 1
+                report["errors"] += 1
+                if len(error_sample) < SAMPLE_LIMIT:
+                    error_sample.append(message)
+                if "rate limit" in str(ex).lower():
+                    report["rate_limited"] += 1
+                    stopped = "fallback_rate_limit"
+                    break
+                streak += 1
+                if streak >= MAX_ERROR_STREAK:
+                    stopped = "error_streak"
+                    break
+                continue
+            if not getattr(fetched, "ok", False):
+                message = f"fallback: {getattr(fetched, 'error', None)}"[:300]
+                report["fallback_errors"] += 1
+                report["errors"] += 1
+                if len(error_sample) < SAMPLE_LIMIT:
+                    error_sample.append(message)
+                if "rate limit" in message.lower():
+                    report["rate_limited"] += 1
+                    stopped = "fallback_rate_limit"
+                    break
+                streak += 1
+                if streak >= MAX_ERROR_STREAK:
+                    stopped = "error_streak"
+                    break
+                continue
+            rows = _bars_for_code(list(getattr(fetched, "rows", None) or []), code, compact)
+            rows = [row for row in rows if _positive_vol(row.get("vol"))]
+            if not rows:
+                report["no_trade"] += 1
+                if len(no_trade_sample) < SAMPLE_LIMIT:
+                    no_trade_sample.append(code)
+                continue
         try:
             written = write(rows)
         except Exception as ex:  # noqa: BLE001 - stop before more upstream calls
@@ -629,6 +724,10 @@ def fill_hk_daily_listed_gaps(
             stopped = "write_failed"
             break
         mirror_written = int((written or {}).get("mirror_written") or 0)
+        skipped_existing = int((written or {}).get("skipped_existing") or 0)
+        if mirror_written <= 0 and skipped_existing > 0:
+            report["skipped_existing"] += skipped_existing
+            continue
         if mirror_written <= 0:
             report["errors"] += 1
             if len(error_sample) < SAMPLE_LIMIT:
@@ -640,23 +739,35 @@ def fill_hk_daily_listed_gaps(
             report["canonical_not_ok"] += 1
         report["recovered"] += 1
         report["written_rows"] += mirror_written
+        if any((row.get("source") or "") in {"eastmoney", "tencent"} for row in rows):
+            report["fallback_recovered"] += 1
+            source_name = str(rows[0].get("source") or "")
+            sources = report["fallback_sources"]
+            sources[source_name] = int(sources.get(source_name) or 0) + 1
         if len(recovered_sample) < SAMPLE_LIMIT:
             recovered_sample.append(code)
         if report["attempted"] % 50 == 0:
             log.info(
                 "hk_daily_gap_fill progress trade_date=%s attempted=%s recovered=%s "
-                "upstream_empty=%s",
+                "upstream_empty=%s no_trade=%s fallback_recovered=%s",
                 iso,
                 report["attempted"],
                 report["recovered"],
                 report["upstream_empty"],
+                report["no_trade"],
+                report["fallback_recovered"],
             )
 
     report["stopped_reason"] = stopped
     report["recovered_sample"] = recovered_sample
     report["upstream_empty_sample"] = empty_sample
+    report["no_trade_sample"] = no_trade_sample
     report["error_sample"] = error_sample
-    report["still_missing"] = missing_total - int(report["recovered"])
+    report["still_missing"] = (
+        missing_total
+        - int(report["recovered"])
+        - int(report["skipped_existing"])
+    )
     report["not_attempted"] = missing_total - int(report["attempted"])
     return _finalize(report, started, clock)
 
@@ -664,9 +775,12 @@ def fill_hk_daily_listed_gaps(
 def stamp_hk_gap_fill(integrity: dict[str, Any], report: dict[str, Any]) -> dict[str, Any]:
     """Copy catch-up counts onto hk_daily integrity checks for the quality mail."""
 
+    confirmed = int(report.get("no_trade") or 0)
     brief = {
         "recovered": report.get("recovered"),
         "upstream_empty": report.get("upstream_empty"),
+        "no_trade": confirmed,
+        "fallback_recovered": report.get("fallback_recovered"),
         "still_missing": report.get("still_missing"),
         "not_attempted": report.get("not_attempted"),
         "skipped_likely_inactive": report.get("skipped_likely_inactive"),
@@ -679,6 +793,9 @@ def stamp_hk_gap_fill(integrity: dict[str, Any], report: dict[str, Any]) -> dict
             continue
         item["gap_fill_recovered"] = report.get("recovered")
         item["gap_fill_upstream_empty"] = report.get("upstream_empty")
+        item["gap_fill_no_trade"] = confirmed
+        item["gap_no_trade"] = confirmed
+        item["gap_fill_fallback_recovered"] = report.get("fallback_recovered")
         item["gap_fill_still_missing"] = report.get("still_missing")
         item["gap_fill_not_attempted"] = report.get("not_attempted")
         item["gap_fill_skipped_likely_inactive"] = report.get(
@@ -686,6 +803,17 @@ def stamp_hk_gap_fill(integrity: dict[str, Any], report: dict[str, Any]) -> dict
         )
         item["gap_fill_note"] = report.get("note")
         item["gap_fill"] = dict(brief)
+        # 确认无成交从缺口里扣掉。覆盖率仍按 actual/expected，7800/7400/9000 不变。
+        raw = item.get("raw_gap_count")
+        if confirmed and raw is not None:
+            item["raw_gap_before_no_trade"] = raw
+            item["raw_gap_count"] = max(0, int(raw) - confirmed)
+            if item.get("status") != "PASS":
+                item["gap_count"] = max(0, int(item.get("gap_count") or 0) - confirmed)
+    if confirmed:
+        integrity["gap_count"] = sum(
+            int(item.get("gap_count") or 0) for item in (integrity.get("checks") or [])
+        )
     return integrity
 
 
@@ -701,7 +829,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="只列出上市缺 bar 的数量和调用估算，不调 Tushare、不写库",
+        help="只列出上市缺 bar 的数量和调用估算，不调 Tushare、不调备用源、不写库",
     )
     parser.add_argument(
         "--max-codes",

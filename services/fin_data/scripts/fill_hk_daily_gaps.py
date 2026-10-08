@@ -11,8 +11,17 @@
   python3 scripts/fill_hk_daily_gaps.py --trade-date 2026-10-06 --max-codes 20 --budget-seconds 180
   python3 scripts/fill_hk_daily_gaps.py --trade-date 2026-10-06
 
-干跑只读本地库，不调 Tushare、不写库。已写入的代码再跑会跳过；
-上游空响应没有落库，再跑会再问一次。
+干跑只读本地库，不调 Tushare、不调备用源、不写库。已写入的代码再跑会跳过。
+Tushare 单只为空时再问东财（不复权，有成交额），失败再问腾讯（成交额 NULL）。
+只有成交量>0 才补缺失的 (ts_code, trade_date)，不覆盖已有 Tushare 行。
+成交量≤0 的占位或备用源也无行记 no_trade，不写入。
+
+主机上先加载环境再跑（不要把这些命令写进生产 cron 以外的手工窗口里同时打）::
+
+    cd /root/workspace/ai-agent-platform/services/fin_data
+    set -a; . ./.env; . /etc/fin-data-prod.env; set +a
+    python3 scripts/fill_hk_daily_gaps.py --trade-date 2026-10-06 --dry-run
+    python3 scripts/fill_hk_daily_gaps.py --trade-date 2026-10-06
 """
 
 from __future__ import annotations

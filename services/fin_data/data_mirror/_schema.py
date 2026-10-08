@@ -63,6 +63,7 @@ CREATE INDEX IF NOT EXISTS idx_mirror_a_daily_basic_trade_date ON mirror_a_daily
 """
 
 # 港股日线（不复权）—— Tushare hk_daily 接口字段（与 A 股 daily 同 schema）
+# source：备用源 eastmoney / tencent。Tushare 路径不写这一列，NULL 表示 Tushare。
 MIRROR_HK_DAILY_DDL = """
 CREATE TABLE IF NOT EXISTS mirror_hk_daily (
     ts_code TEXT NOT NULL,
@@ -76,6 +77,7 @@ CREATE TABLE IF NOT EXISTS mirror_hk_daily (
     pct_chg REAL,
     vol REAL,
     amount REAL,
+    source TEXT,
     cached_at TEXT DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (ts_code, trade_date)
 );

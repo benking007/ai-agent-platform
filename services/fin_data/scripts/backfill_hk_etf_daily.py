@@ -6,7 +6,17 @@
 写入 ``mirror_hk_daily``，再经 hk_daily canonical sink 进 ``market_daily_kline``。
 不修改 ``instrument_type``，行仍挂在 etf 主档上。
 
-``--dry-run`` 只读主表 ETF 名单并打印调用量，不打 Tushare、不写日线。
+``--dry-run`` 只读主表 ETF 名单并打印调用量，不打 Tushare、不打备用源、不写日线。
+Tushare 整段为空时写东财不复权日线（成交额为港元）；东财失败再写腾讯
+不复权 ``day``（成交额 NULL）。``vol<=0`` 不写。``source`` 标在行上，
+``instrument_type`` 保持 ``etf``。
+
+主机::
+
+    cd /root/workspace/ai-agent-platform/services/fin_data
+    set -a; . ./.env; . /etc/fin-data-prod.env; set +a
+    python3 scripts/backfill_hk_etf_daily.py --start 20200101 --end $(date +%Y%m%d) --dry-run
+    python3 scripts/backfill_hk_etf_daily.py --start 20200101 --end $(date +%Y%m%d) --apply
 
 用法（在 services/fin_data 下）::
 
