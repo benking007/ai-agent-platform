@@ -4,7 +4,7 @@
  * 数据来源：
  *   services/myfund/data/factors/factor_catalog.json
  *   services/myfund/data/factors/screenable_fields.json（谓词注册表由此派生）
- * 生成时间：2026-09-22 13:25:15
+ * 生成时间：2026-10-09 23:36:38
  * 条目数：156
  * 同一 key 同时出现在目录与可筛选表时以可筛选表为准。
  * 重新生成：node scripts/generate-data-factors.mjs  （校验：--check）
@@ -14,7 +14,7 @@ export const DATA_FACTORS = [
   { key: "earnings_to_price", labelZh: "EP因子", labelEn: "EP Factor", keywords: ["市盈","pe","估值","#EP","EP因子","EP","Earnings Yield","Earnings-to-Price","EP Factor","价值","Value","earnings_to_price","earnings to price"], window: "quarterly", unit: "Value", source: "factor_catalog/tushare" },
   { key: "pegh5", labelZh: "PEG5Y因子", labelEn: "PEG5Y Factor", keywords: ["peg5y","五年peg","成长性价比","#PEG5Y","PEG5Y因子","PEG5Y","5-Year PEG","Growth Value","PEG5Y Factor","价值","估值","Value","pegh5"], window: "quarterly", unit: "Value", source: "factor_catalog/tushare" },
   { key: "peg_252d", labelZh: "PEG因子", labelEn: "PEG Factor", keywords: ["peg","成长估值","估值匹配","#PEG","PEG因子","PEG","Growth Valuation","PE to Growth","PEG Factor","成长","Growth","peg_252d","peg 252d"], window: "quarterly", unit: "Growth", source: "factor_catalog/tushare" },
-  { key: "yoy_net_profit", labelZh: "净利增速", labelEn: "Net Profit Growth", keywords: ["净利增速","利润同比","净利同比","#净利润增速","Net Profit YoY","Profit Growth","NP Growth","Net Profit Growth","成长","Growth","yoy_net_profit","yoy net profit"], window: "quarterly", unit: "Growth", source: "factor_catalog/tushare" },
+  { key: "yoy_net_profit", labelZh: "净利增速", labelEn: "Net Profit Growth", keywords: ["净利增速","利润同比","净利同比","净利润同比","#净利润增速","Net Profit YoY","Profit Growth","NP Growth","Net Profit Growth","成长","Growth","yoy_net_profit","yoy net profit"], window: "quarterly", unit: "Growth", source: "factor_catalog/tushare" },
   { key: "return_63d", labelZh: "60日动量", labelEn: "60-Day Momentum", keywords: ["动量","60日涨跌","63日涨跌","#63日动量","60日动量","63-Day Momentum","60D Momentum","Quarter Momentum","60-Day Momentum","收益动量","Momentum","return_63d","return 63d"], window: "daily", unit: "Momentum", source: "factor_catalog/tushare" },
   { key: "return_252d", labelZh: "年动量", labelEn: "1-Year Momentum", keywords: ["动量","年涨跌","252日涨跌","#252日动量","年动量","252-Day Momentum","Annual Momentum","Year Momentum","1-Year Momentum","收益动量","Momentum","return_252d","return 252d"], window: "daily", unit: "Momentum", source: "factor_catalog/tushare" },
   { key: "rsrs", labelZh: "RSRS", labelEn: "RSRS", keywords: ["支撑","阻力","趋势强度","#RSRS因子","RSRS","Support Resistance Strength","Trend Strength","动量","Momentum","rsrs"], window: "daily", unit: "Momentum", source: "factor_catalog/tushare" },
@@ -42,7 +42,7 @@ export const DATA_FACTORS = [
   { key: "ma_20d", labelZh: "20日均线", labelEn: "20-Day MA", keywords: ["20日均线","二十日线","#MA20","MA20","20-Day SMA","20-Day Moving Average","20-Day MA","动量","均线","Momentum","ma_20d","ma 20d"], window: "daily", unit: "Momentum", source: "factor_catalog/tushare" },
   { key: "return_5d", labelZh: "5日动量", labelEn: "5-Day Momentum", keywords: ["5日","五日涨跌","短线","#5日收益","5日动量","5-Day Return","5D Momentum","Short-Term Momentum","5-Day Momentum","动量","收益动量","Momentum","return_5d","return 5d"], window: "daily", unit: "Momentum", source: "factor_catalog/tushare" },
   { key: "yoy_ocf", labelZh: "现金流增速", labelEn: "OCF Growth", keywords: ["经营现金流","现金流同比","#经营现金流增速","现金流增速","Operating Cash Flow Growth","OCF YoY","Cash Flow Growth","OCF Growth","成长","Growth","yoy_ocf","yoy ocf"], window: "quarterly", unit: "Growth", source: "factor_catalog/tushare" },
-  { key: "ocf_to_market", labelZh: "现金流市值比", labelEn: "OCF-to-Market", keywords: ["现金流市值","ocf市值","#OCF市值比","现金流市值比","OCF to Market","Cash-Flow Yield","OCF/MV","OCF-to-Market","价值","估值","Value","ocf_to_market","ocf to market"], window: "quarterly", unit: "Value", source: "factor_catalog/tushare" },
+  { key: "ocf_to_market", labelZh: "现金流市值比", labelEn: "OCF-to-Market", keywords: ["现金流市值","ocf市值","市现率","现金流","#OCF市值比","现金流市值比","OCF to Market","Cash-Flow Yield","OCF/MV","OCF-to-Market","价值","估值","Value","ocf_to_market","ocf to market"], window: "quarterly", unit: "Value", source: "factor_catalog/tushare" },
   { key: "etp5", labelZh: "5年盈利市值比", labelEn: "5-Year Earnings Yield", keywords: ["5年盈利","五年盈利","长期盈利","#ETP5","5年盈利市值比","ETP5","5-Year Earnings-to-Price","Smoothed Earnings Yield","5-Year Earnings Yield","价值","估值","Value","etp5"], window: "quarterly", unit: "Value", source: "factor_catalog/tushare" },
   { key: "yoy_roe", labelZh: "ROE同比", labelEn: "ROE YoY", keywords: ["roe同比","净资产收益率同比","roe增速","#ROE同比增速","ROE同比","ROE YoY","ROE Growth","Return on Equity YoY","成长","Growth","yoy_roe","yoy roe"], window: "quarterly", unit: "Growth", source: "factor_catalog/tushare" },
   { key: "yoy_roa", labelZh: "ROA同比", labelEn: "ROA YoY", keywords: ["roa同比","总资产收益率同比","roa增速","#ROA同比增速","ROA同比","ROA YoY","ROA Growth","Return on Assets YoY","成长","Growth","yoy_roa","yoy roa"], window: "quarterly", unit: "Growth", source: "factor_catalog/tushare" },

@@ -306,6 +306,10 @@ _INTENT_KEYWORD_OVERRIDES = {
     # 金额仍由「回购金额」与泛词「回购」覆盖；「回购比例/占比」走目录条目。
     "act_repurchase_amt_90d": ("回购金额", "回购"),
 }
+# 裸「现金流」是市现率口语。经营/自由现金流是报表数值；同比、增速、增长留给 yoy_ocf。
+_OCF_VALUE_CASHFLOW_RE = re.compile(
+    r"(?<!经营)(?<!自由)现金流(?!同比|增速|增长)"
+)
 
 
 class FactorCatalogError(ValueError):
@@ -1095,6 +1099,19 @@ def extract_factor_mentions(
     return out[:MAX_FACTORS_PER_INSIGHT]
 
 
+def _intent_keyword_pattern(factor_key: str, keyword: str) -> tuple[str, int]:
+    """Regex and flags for one colloquial intent keyword."""
+
+    if str(factor_key or "").casefold() == "ocf_to_market" and keyword == "现金流":
+        return _OCF_VALUE_CASHFLOW_RE.pattern, 0
+    escaped = re.escape(keyword)
+    flags = re.IGNORECASE
+    if _ENGLISH_INTENT_KEYWORD_RE.fullmatch(keyword):
+        escaped = rf"\b{escaped}\b"
+        flags |= re.ASCII
+    return escaped, flags
+
+
 def detect_factor_intent(
     message: str,
     catalog: Iterable[dict[str, Any]] | None = None,
@@ -1108,16 +1125,13 @@ def detect_factor_intent(
         if not item.get("enabled"):
             continue
         intent_keywords = _intent_search_terms(item)
+        factor_key = str(item.get("factor_key") or "")
         for raw_keyword in intent_keywords:
             keyword = str(raw_keyword).strip()
             if not keyword:
                 continue
-            escaped = re.escape(keyword)
-            flags = re.IGNORECASE
-            if _ENGLISH_INTENT_KEYWORD_RE.fullmatch(keyword):
-                escaped = rf"\b{escaped}\b"
-                flags |= re.ASCII
-            match = re.search(escaped, text, flags)
+            pattern, flags = _intent_keyword_pattern(factor_key, keyword)
+            match = re.search(pattern, text, flags)
             if match:
                 matches.append(
                     (
@@ -1189,12 +1203,8 @@ def _occupied_factor_spans(
             name = str(raw_name or "").strip().lstrip("#")
             if not name:
                 continue
-            escaped = re.escape(name)
-            flags = re.IGNORECASE
-            if _ENGLISH_INTENT_KEYWORD_RE.fullmatch(name):
-                escaped = rf"\b{escaped}\b"
-                flags |= re.ASCII
-            for match in re.finditer(escaped, text, flags):
+            pattern, flags = _intent_keyword_pattern(key, name)
+            for match in re.finditer(pattern, text, flags):
                 occupied.append(match.span())
     return occupied
 
