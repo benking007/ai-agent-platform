@@ -76,6 +76,8 @@ EXEMPT_PATHS = frozenset(
 
 _DATE_LIKE = frozenset({"date", "start_date", "end_date", "trade_date"})
 _DATE_YMD = re.compile(r"^\d{8}$")
+_DATE_ISO = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATE_FLEX = re.compile(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$")
 # 带时间部分：放行且不得删时间。纯日期仍走 YYYYMMDD 规则。
 _DATETIME_RE = re.compile(
     r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}"
@@ -83,6 +85,67 @@ _DATETIME_RE = re.compile(
     r"(?:Z|[+-]\d{2}:?\d{2})?"
     r"$"
 )
+
+# 生产 badcase 高频端点：本地补枚举 / 别名 / 类型容错，不改 fin-data 契约。
+HK_STOCK_DOSSIER_PATH = "/api/v1/composite/hk-stock-dossier"
+KLINE_TOP_PATH = "/api/v1/kline/top"
+GOLD_FACTORS_PATH = "/api/v1/composite/gold-factors"
+P_GET_PATH = "/api/v1/tushare/raw/p_get"
+TOP_LIST_PATH = "/api/v1/tushare/flow/top-list"
+WATCHLIST_CALENDAR_PATH = "/api/v1/composite/watchlist-calendar"
+
+HK_DOSSIER_PRESETS = ("basic", "minimal")
+HK_DOSSIER_PRESET_ALIASES = {
+    "full": "basic",
+    "complete": "basic",
+    "detailed": "basic",
+    "all": "basic",
+    "rich": "basic",
+    "default": "basic",
+}
+HK_DOSSIER_INCLUDE_FIELDS = ("fundamentals", "ggt", "quote", "quote_5d")
+HK_DOSSIER_INCLUDE_ALIASES = {
+    "financial": "fundamentals",
+    "fina": "fundamentals",
+    "financials": "fundamentals",
+    "quotes": "quote",
+    "quote5d": "quote_5d",
+    "quote_5day": "quote_5d",
+    "southbound": "ggt",
+}
+KLINE_TOP_BY_VALUES = ("consecutive", "red_days", "change")
+KLINE_TOP_NAME_ALIASES = {
+    "order_by": "by",
+    "count": "limit",
+}
+GOLD_FACTOR_VALUES = (
+    "gold_etf_entry",
+    "gold_smart_money",
+    "gold_crowding",
+    "gold_anchoring",
+    "gold_sge_premium",
+    "gold_gsr",
+)
+_BOOL_INT = {
+    True: 1,
+    False: 0,
+    1: 1,
+    0: 0,
+    1.0: 1,
+    0.0: 0,
+    "true": 1,
+    "false": 0,
+    "yes": 1,
+    "no": 0,
+    "on": 1,
+    "off": 0,
+    "1": 1,
+    "0": 0,
+}
+_LOCAL_ENUMS: dict[str, dict[str, tuple[str, ...]]] = {
+    HK_STOCK_DOSSIER_PATH: {"preset": HK_DOSSIER_PRESETS},
+    KLINE_TOP_PATH: {"by": KLINE_TOP_BY_VALUES},
+}
 
 # 与 fin-data `app/param_compat.py` 同语义分类：只归一明显等价形式。
 _ENUM_PARAM_NAMES = frozenset(
@@ -223,6 +286,99 @@ def normalize_param_value(name: str, value: Any) -> Any:
     if kind == "date":
         return normalize_date_value(value)
     return value
+
+
+def _coerce_bool_int(value: Any) -> int | None:
+    if isinstance(value, str):
+        key: Any = value.strip().lower()
+    elif isinstance(value, bool):
+        key = value
+    elif isinstance(value, (int, float)) and value in (0, 1, 0.0, 1.0):
+        key = value
+    else:
+        return None
+    if key in _BOOL_INT:
+        return _BOOL_INT[key]
+    return None
+
+
+def _ymd_to_iso(value: Any) -> str | None:
+    text = str(value).strip()
+    if _DATE_YMD.fullmatch(text):
+        return f"{text[:4]}-{text[4:6]}-{text[6:8]}"
+    match = _DATE_FLEX.fullmatch(text)
+    if match:
+        year, month, day = match.groups()
+        return f"{year}-{int(month):02d}-{int(day):02d}"
+    return None
+
+
+def _split_include_tokens(value: Any) -> list[str]:
+    raw_parts: list[Any]
+    if isinstance(value, (list, tuple)):
+        raw_parts = list(value)
+    else:
+        raw_parts = str(value).replace(";", ",").split(",")
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for part in raw_parts:
+        token = normalize_enum_value(str(part)) if str(part).strip() else ""
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        tokens.append(token)
+    return tokens
+
+
+def _normalize_hk_include(value: Any) -> Any:
+    tokens = _split_include_tokens(value)
+    if tokens == ["all"]:
+        return ",".join(HK_DOSSIER_INCLUDE_FIELDS)
+    mapped: list[str] = []
+    unknown: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        canonical = HK_DOSSIER_INCLUDE_ALIASES.get(token, token)
+        if canonical in HK_DOSSIER_INCLUDE_FIELDS:
+            if canonical not in seen:
+                seen.add(canonical)
+                mapped.append(canonical)
+        else:
+            unknown.append(token)
+    if mapped:
+        return ",".join(mapped)
+    if unknown:
+        return value
+    return value
+
+
+def apply_path_param_overlay(path: str, params: dict[str, Any]) -> dict[str, Any]:
+    """端点级安全归一：别名、布尔→0/1、kline/top 日期改为 YYYY-MM-DD。"""
+    key = _norm_path(path)
+    out = dict(params)
+    if key == KLINE_TOP_PATH:
+        for alias, canonical in KLINE_TOP_NAME_ALIASES.items():
+            if alias in out and canonical not in out:
+                out[canonical] = out.pop(alias)
+            elif alias in out:
+                out.pop(alias, None)
+        if "date" in out:
+            iso = _ymd_to_iso(out["date"])
+            if iso:
+                out["date"] = iso
+        if "with_volume" in out:
+            coerced = _coerce_bool_int(out["with_volume"])
+            if coerced is not None:
+                out["with_volume"] = coerced
+    elif key == HK_STOCK_DOSSIER_PATH:
+        preset = out.get("preset")
+        if isinstance(preset, str):
+            alias = HK_DOSSIER_PRESET_ALIASES.get(normalize_enum_value(preset))
+            if alias:
+                out["preset"] = alias
+        if "include" in out:
+            out["include"] = _normalize_hk_include(out["include"])
+    return out
 
 
 @dataclass
@@ -425,6 +581,8 @@ def apply_param_compat(
             (resolve_declared_name(key, incoming, spec), value) for key, value in items
         ]
     rewritten = {name: normalize_param_value(name, value) for name, value in items}
+    if path:
+        rewritten = apply_path_param_overlay(path, rewritten)
     if isinstance(params, MutableMapping):
         for stale in [key for key in list(params) if key not in rewritten]:
             del params[stale]
@@ -539,15 +697,18 @@ def _validate_param_value(name: str, value: Any, info: Mapping[str, Any]) -> str
 
 
 def _validate_date_like(name: str, value: Any) -> str | None:
-    """日期类：纯日期要求 YYYYMMDD；带时间的 datetime 原样放行。"""
+    """日期类：纯日期接受 YYYYMMDD 或零填充 YYYY-MM-DD；datetime 原样放行。"""
     if name not in _DATE_LIKE:
         return None
     text = str(value).strip()
-    if _DATE_YMD.fullmatch(text):
+    if _DATE_YMD.fullmatch(text) or _DATE_ISO.fullmatch(text):
         return None
     if _looks_like_datetime(text):
         return None
-    return f"参数 {name} 取值 {text!r} 不是合法日期。请改成 YYYYMMDD（如 20260911）"
+    return (
+        f"参数 {name} 取值 {text!r} 不是合法日期。"
+        "请改成 YYYYMMDD（如 20260911）或 YYYY-MM-DD（如 2026-09-11）"
+    )
 
 
 def _business_rule_error(rule: Mapping[str, Any], given: set[str]) -> str | None:
@@ -793,6 +954,21 @@ def _required_and_rule_errors(
         aliases.append("本端点用 code（纯裸码，如 600519）")
     if "trade_date" in missing_set:
         aliases.append("trade_date 为交易日，格式 YYYYMMDD（如 20260911）")
+    if path == P_GET_PATH and "name" in missing_set:
+        aliases.append(
+            "name 是自选组合名称（必填）。本端点不是通用取数入口；"
+            "不知道组合名就不要调用 /api/v1/tushare/raw/p_get"
+        )
+    if path == WATCHLIST_CALENDAR_PATH and "codes" in missing_set:
+        aliases.append(
+            "codes 必填，逗号分隔且带 .SH/.SZ/.BJ/.HK 后缀，"
+            "如 000426.SZ,00700.HK。user_id 不是本端点参数"
+        )
+    if path == TOP_LIST_PATH and "trade_date" in missing_set:
+        aliases.append(
+            "trade_date 必填，格式 YYYYMMDD（如 20261009）；"
+            "不要传 null，查最新龙虎榜须先给出最近交易日"
+        )
     aliases.extend(hint for hint in alias_hints if hint not in aliases)
     hint = (
         _join_hint(*aliases, "请补齐必填参数后再查，不要原样重试。")
@@ -829,6 +1005,9 @@ def _param_contract_error_basic(
                 message=date_error,
                 hint="请把日期改成 YYYYMMDD（如 20260911），不要原样重试。",
             )
+    local_error = _local_overlay_errors(path, present)
+    if local_error:
+        return local_error
     return _required_and_rule_errors(path, present, supported, declared)
 
 
@@ -863,7 +1042,77 @@ def _param_contract_error_inner(
                     message=enum_error,
                     hint="请按提示改参数取值后再查，不要原样重试。",
                 )
+    local_error = _local_overlay_errors(path, present)
+    if local_error:
+        return local_error
     return _required_and_rule_errors(path, present, supported, declared)
+
+
+def _local_overlay_errors(
+    path: str, present: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """catalog/openapi 未声明的业务枚举与类型；只拦生产已确认的错误簇。"""
+    key = _norm_path(path)
+    if key == GOLD_FACTORS_PATH and "factor" in present:
+        value = present["factor"]
+        if (isinstance(value, str) and "," in value) or isinstance(value, (list, tuple)):
+            return _contract_payload(
+                message=(
+                    "参数 factor 只能传单个值，合法值："
+                    f"{' / '.join(GOLD_FACTOR_VALUES)}。"
+                    f"当前取值 {value!r} 无效"
+                ),
+                hint="请改成其中一个因子后再查，不要原样重试。",
+            )
+    enums = _LOCAL_ENUMS.get(key) or {}
+    for name, allowed in enums.items():
+        if name not in present:
+            continue
+        enum_error = _validate_param_value(name, present[name], {"enum": list(allowed)})
+        if enum_error:
+            return _contract_payload(
+                message=enum_error,
+                hint="请按提示改参数取值后再查，不要原样重试。",
+            )
+    if key == HK_STOCK_DOSSIER_PATH and "include" in present:
+        tokens = _split_include_tokens(present["include"])
+        unknown = [
+            token
+            for token in tokens
+            if HK_DOSSIER_INCLUDE_ALIASES.get(token, token)
+            not in HK_DOSSIER_INCLUDE_FIELDS
+            and token != "all"
+        ]
+        if unknown:
+            legal = "/".join(HK_DOSSIER_INCLUDE_FIELDS)
+            return _contract_payload(
+                message=(
+                    f"参数 include 含未知字段 {unknown}；"
+                    f"合法字段仅 {legal}（可用 all 表示全部）"
+                ),
+                hint="请改成合法字段或去掉未知字段后再查，不要原样重试。",
+            )
+    if key == KLINE_TOP_PATH and "with_volume" in present:
+        value = present["with_volume"]
+        if value not in (0, 1) or isinstance(value, bool):
+            return _contract_payload(
+                message=(
+                    f"参数 with_volume 取值 {value!r} 必须是整数 0 或 1"
+                    "（1=只返回放量红K，0=不过滤）"
+                ),
+                hint="请把 with_volume 改成 0 或 1，不要传 true/false。",
+            )
+    if key == KLINE_TOP_PATH and "date" in present:
+        text = str(present["date"]).strip()
+        if not _DATE_ISO.fullmatch(text) and _ymd_to_iso(text) is None:
+            return _contract_payload(
+                message=(
+                    f"参数 date 取值 {text!r} 不符合 kline/top 要求。"
+                    "请改成 YYYY-MM-DD（如 2026-09-16）"
+                ),
+                hint="kline/top 的 date 必须是 YYYY-MM-DD，不要用 YYYYMMDD。",
+            )
+    return None
 
 
 def param_contract_error(

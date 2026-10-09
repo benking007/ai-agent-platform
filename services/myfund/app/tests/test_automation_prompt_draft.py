@@ -53,6 +53,10 @@ class PromptDraftTests(unittest.TestCase):
         self.balance = self.enterContext(
             patch("app.points.get_balance", return_value=100)
         )
+        # 跑前闸门读账户，不读 get_balance。本文件账务与库都是 mock。
+        self.precheck = self.enterContext(
+            patch("app.points.ensure_points_for_run")
+        )
         self.resolve = self.enterContext(
             patch("app.chat.resolve_effective_model", return_value="chat-default")
         )
@@ -134,12 +138,21 @@ class PromptDraftTests(unittest.TestCase):
         self.assertEqual(self.post(task_id=42).status_code, 200)
 
     def test_zero_balance_does_not_call_model(self):
+        from app.points import InsufficientPointsError
+
         self.balance.return_value = 0
-        response = self.post()
-        self.assertEqual(response.status_code, 402)
-        self.assertEqual(response.json()["detail"]["code"], "insufficient_points")
-        self.llm.assert_not_called()
-        self.charge.assert_not_called()
+        self.precheck.side_effect = InsufficientPointsError(
+            "预估消耗 20 点，当前余额 0 点，请充值后再试"
+        )
+        try:
+            response = self.post()
+            self.assertEqual(response.status_code, 402)
+            self.assertEqual(response.json()["detail"]["code"], "insufficient_points")
+            self.assertIn("预估消耗", response.json()["detail"]["message"])
+            self.llm.assert_not_called()
+            self.charge.assert_not_called()
+        finally:
+            self.precheck.side_effect = None
 
     def test_invalid_context_rejected_before_llm(self):
         bad_range = copy.deepcopy(CONTEXT)

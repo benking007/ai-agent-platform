@@ -1407,3 +1407,193 @@ class TestDateTimeAndNameAliasContract(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("precheck_basic" in msg for msg in stages))
         self.assertTrue(all(DAILY_BASIC in msg for msg in stages))
         self.assertTrue(all("ts_code" in msg for msg in stages))
+
+
+HK_DOSSIER = "/api/v1/composite/hk-stock-dossier"
+KLINE_TOP = "/api/v1/kline/top"
+P_GET = "/api/v1/tushare/raw/p_get"
+TOP_LIST = "/api/v1/tushare/flow/top-list"
+
+
+class TestBadcaseParamOverlays(unittest.IsolatedAsyncioTestCase):
+    """生产 screen_badcase 参数簇：可安全归一的改掉，不能改的给出合法值。"""
+
+    def setUp(self):
+        fd_oa._inject_spec_for_tests(None)
+
+    def tearDown(self):
+        fd_oa._reset_for_tests()
+
+    async def _query(self, path: str, params: dict | None = None) -> dict:
+        return json.loads(
+            await invoke_tool(
+                "fin_data_query",
+                {"path": path, "params": params or {}},
+            )
+        )
+
+    def test_hk_dossier_preset_full_normalizes_to_basic(self):
+        from app.fin_data_param_contract import apply_param_compat, param_contract_error
+
+        params = {"code": "06693", "preset": "full"}
+        self.assertIsNone(param_contract_error(HK_DOSSIER, params))
+        self.assertEqual(params["preset"], "basic")
+        self.assertEqual(
+            apply_param_compat({"preset": "complete"}, path=HK_DOSSIER)["preset"],
+            "basic",
+        )
+
+    def test_hk_dossier_unknown_preset_lists_legal_values(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        error = param_contract_error(HK_DOSSIER, {"code": "03330", "preset": "rich-plus"})
+        self.assertIsNotNone(error)
+        self.assertIn("basic", error["message"])
+        self.assertIn("minimal", error["message"])
+
+    def test_hk_dossier_include_aliases_and_drops_unknown_when_safe(self):
+        from app.fin_data_param_contract import apply_param_compat, param_contract_error
+
+        mixed = {
+            "code": "03330",
+            "include": "quote,fundamentals,ggt,news",
+        }
+        self.assertIsNone(param_contract_error(HK_DOSSIER, mixed))
+        self.assertEqual(mixed["include"], "quote,fundamentals,ggt")
+
+        financial = apply_param_compat(
+            {"include": ["financial", "quote"]}, path=HK_DOSSIER
+        )
+        self.assertEqual(financial["include"], "fundamentals,quote")
+
+        all_fields = apply_param_compat({"include": "all"}, path=HK_DOSSIER)
+        self.assertEqual(
+            set(all_fields["include"].split(",")),
+            {"fundamentals", "ggt", "quote", "quote_5d"},
+        )
+
+    def test_hk_dossier_include_only_unknown_lists_legal_fields(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        error = param_contract_error(HK_DOSSIER, {"code": "03330", "include": "news"})
+        self.assertIsNotNone(error)
+        self.assertIn("fundamentals", error["message"])
+        self.assertIn("quote_5d", error["message"])
+        self.assertIn("news", error["message"])
+
+    def test_kline_top_date_and_with_volume_normalize(self):
+        from app.fin_data_param_contract import apply_param_compat, param_contract_error
+
+        params = {
+            "by": "consecutive",
+            "date": "20260916",
+            "with_volume": True,
+            "order_by": "consecutive",
+            "count": 30,
+        }
+        self.assertIsNone(param_contract_error(KLINE_TOP, params))
+        self.assertEqual(params["date"], "2026-09-16")
+        self.assertEqual(params["with_volume"], 1)
+        self.assertEqual(params["by"], "consecutive")
+        self.assertEqual(params["limit"], 30)
+        self.assertNotIn("order_by", params)
+        self.assertNotIn("count", params)
+        rewritten = apply_param_compat(
+            {"date": "2026-09-16", "with_volume": False}, path=KLINE_TOP
+        )
+        self.assertEqual(rewritten["date"], "2026-09-16")
+        self.assertEqual(rewritten["with_volume"], 0)
+
+    def test_kline_top_with_volume_rejects_uncoercible(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        error = param_contract_error(
+            KLINE_TOP, {"by": "consecutive", "with_volume": "maybe"}
+        )
+        self.assertIsNotNone(error)
+        self.assertIn("0", error["message"])
+        self.assertIn("1", error["message"])
+
+    def test_gold_factors_rejects_invented_or_comma_list(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        invented = param_contract_error(GOLD_FACTORS, {"factor": "gold_real_rate"})
+        self.assertIsNotNone(invented)
+        self.assertIn("gold_etf_entry", invented["message"])
+
+        comma = param_contract_error(
+            GOLD_FACTORS,
+            {"factor": "gold_etf_entry,gold_smart_money,gold_sge_premium"},
+        )
+        self.assertIsNotNone(comma)
+        self.assertIn("gold_etf_entry", comma["message"])
+        self.assertTrue(
+            "单个" in comma["message"] or "不在允许范围" in comma["message"]
+        )
+
+    def test_required_param_hints_are_actionable(self):
+        from app.fin_data_param_contract import param_contract_error
+
+        p_get = param_contract_error(P_GET, {})
+        self.assertIsNotNone(p_get)
+        self.assertIn("name", p_get["message"])
+        self.assertIn("自选组合", p_get["hint"])
+
+        calendar = param_contract_error(WATCHLIST, {"user_id": 1000004})
+        self.assertIsNotNone(calendar)
+        self.assertIn("codes", calendar["message"])
+        self.assertIn(".SH", calendar["hint"])
+        self.assertIn("user_id", calendar["hint"])
+
+        top_list = param_contract_error(TOP_LIST, {"ts_code": "600988.SH"})
+        self.assertIsNotNone(top_list)
+        self.assertIn("trade_date", top_list["message"])
+        self.assertIn("YYYYMMDD", top_list["hint"])
+
+    async def test_fin_data_query_forwards_normalized_kline_top(self):
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True, "items": []})
+        ) as mocked:
+            payload = await self._query(
+                KLINE_TOP,
+                {
+                    "date": "20260916",
+                    "with_volume": True,
+                    "by": "consecutive",
+                    "limit": 8,
+                },
+            )
+        mocked.assert_awaited_once()
+        sent = mocked.call_args.args[1]
+        self.assertEqual(sent["date"], "2026-09-16")
+        self.assertEqual(sent["with_volume"], 1)
+        self.assertTrue(payload.get("ok"))
+
+    async def test_fin_data_query_forwards_normalized_hk_dossier(self):
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            payload = await self._query(
+                HK_DOSSIER, {"code": "06693", "preset": "full", "include": "all"}
+            )
+        mocked.assert_awaited_once()
+        sent = mocked.call_args.args[1]
+        self.assertEqual(sent["preset"], "basic")
+        self.assertEqual(
+            set(str(sent["include"]).split(",")),
+            {"fundamentals", "ggt", "quote", "quote_5d"},
+        )
+        self.assertTrue(payload.get("ok"))
+
+    def test_fin_data_query_description_lists_legal_examples(self):
+        spec = at.TOOL_REGISTRY["fin_data_query"]
+        visible = next(
+            item["function"]["description"]
+            for item in at.openai_tools()
+            if item["function"]["name"] == "fin_data_query"
+        )
+        for text in (spec.description, visible):
+            self.assertIn("preset 仅 basic/minimal", text)
+            self.assertIn("YYYY-MM-DD", text)
+            self.assertIn("with_volume 必须整数 0 或 1", text)
+            self.assertIn("gold_etf_entry", text)

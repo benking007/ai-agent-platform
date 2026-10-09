@@ -22,6 +22,7 @@ from app.schema_sqlite import SCHEMA
 from app.screen_badcase_admin import router
 from app.screen_badcase_store import (
     FAIL_CATEGORIES,
+    INFRASTRUCTURE_FAIL_CODES,
     LOCAL_GUARD_FAIL_CODES,
     counts_as_call_failure,
     infer_fail_category,
@@ -445,6 +446,16 @@ class ScreenBadcaseStoreTests(unittest.TestCase):
             {"validation", "translation", "upstream", "semantic_mismatch"},
         )
         self.assertEqual(LOCAL_GUARD_FAIL_CODES, frozenset({"policy_blocked"}))
+        self.assertTrue(
+            {
+                "upstream_timeout",
+                "upstream_unreachable",
+                "upstream_http_error",
+                "upstream_unavailable",
+            }.issubset(INFRASTRUCTURE_FAIL_CODES)
+        )
+        self.assertFalse(counts_as_call_failure("upstream_unavailable"))
+        self.assertFalse(counts_as_call_failure("upstream_unreachable"))
 
         items = {item["id"]: item for item in list_screen_badcases(limit=20)["items"]}
         self.assertFalse(items[local_id]["counts_as_call_failure"])
