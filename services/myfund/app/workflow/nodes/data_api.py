@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from ...asset_identity import resolve_asset_identity
+from ...fin_data_param_contract import param_contract_error
 from ...factor_insight import (
     is_precious_dated_request_miss,
     precious_metal_factors_path,
@@ -232,6 +233,34 @@ def infer_params(
     return inferred
 
 
+def _blank_param(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def uninferable_required_params(
+    path: str, params: dict[str, Any], objective: str
+) -> dict[str, str]:
+    """目录里必填、且运行时无法从任务目标补上的参数。
+
+    能推断的证券/日期仍走原有 422 重试，避免改变可补齐路径的请求次数。
+    补不上的（p_get 的 name、watchlist-calendar 的 codes）直接不打上游。
+    """
+    present = {
+        key: value for key, value in params.items() if not _blank_param(value)
+    }
+    contract = param_contract_error(path, present)
+    if not isinstance(contract, dict):
+        return {}
+    missing = contract.get("missing")
+    if not isinstance(missing, list) or not missing:
+        return {}
+    missing_map = {str(name): "query" for name in missing if str(name).strip()}
+    if not missing_map:
+        return {}
+    inferred = infer_params(missing_map, present, objective)
+    return {name: loc for name, loc in missing_map.items() if name not in inferred}
+
+
 def missing_line(
     spec: dict, missing: dict[str, str], *, path: str | None = None
 ) -> str:
@@ -355,6 +384,11 @@ def collect_one(
     )
     method = str(spec.get("method") or "GET").upper()
     query = query_params(raw_params)
+    blocked = uninferable_required_params(path, raw_params, objective)
+    if blocked:
+        return failed(
+            missing_line(spec, blocked, path=path), "缺少必填参数", path=path
+        )
     payload = None
     fetch_error: BaseException | None = None
     try:

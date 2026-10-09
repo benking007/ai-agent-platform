@@ -380,3 +380,54 @@ class DataApiParameterTests(unittest.TestCase):
             material = self.collect(deadline=1)
         self.assertEqual(fetch.await_count, 1)
         self.assertIn("fin_data_query", material)
+
+    def test_empty_watchlist_params_do_not_call_upstream(self):
+        cases = (
+            ("/api/v1/tushare/raw/p_get", {}, "name"),
+            ("/api/v1/tushare/raw/p_get", {"name": "  "}, "name"),
+            ("/api/v1/composite/watchlist-calendar", {}, "codes"),
+            ("/api/v1/composite/watchlist-calendar", {"codes": ""}, "codes"),
+        )
+        for endpoint, params, missing_name in cases:
+            fetch = AsyncMock(return_value={"ok": True})
+            with (
+                self.subTest(endpoint=endpoint, params=params),
+                patch("app.workflow.fin_client.get_json", fetch),
+            ):
+                material = _collect_data_api_materials(
+                    [
+                        {
+                            "label": "自选",
+                            "endpoint": endpoint,
+                            "params": params,
+                        }
+                    ],
+                    "每天 08:30 看一下自选组合和观察池",
+                    cancel_event=None,
+                    deadline=float("inf"),
+                    tool_timeout_sec=1,
+                )
+            fetch.assert_not_awaited()
+            self.assertIn(f"缺少必填参数：{missing_name}", material)
+            self.assertIn("本次未注入材料", material)
+            self.assertTrue(material.startswith(_DATA_API_ALL_FAILED))
+
+    def test_supplied_watchlist_params_still_call_upstream(self):
+        fetch = AsyncMock(return_value={"items": []})
+        with patch("app.workflow.fin_client.get_json", fetch):
+            material = _collect_data_api_materials(
+                [
+                    {
+                        "label": "自选",
+                        "endpoint": "/api/v1/tushare/raw/p_get",
+                        "params": {"name": "我的组合"},
+                    }
+                ],
+                "每天 08:30 看自选",
+                cancel_event=None,
+                deadline=float("inf"),
+                tool_timeout_sec=1,
+            )
+        fetch.assert_awaited_once()
+        self.assertEqual(fetch.await_args.args[1], {"name": "我的组合"})
+        self.assertNotIn("缺少必填参数", material)

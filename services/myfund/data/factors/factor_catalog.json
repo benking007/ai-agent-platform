@@ -125,7 +125,8 @@
     "intent_keywords": [
       "净利增速",
       "利润同比",
-      "净利同比"
+      "净利同比",
+      "净利润同比"
     ],
     "description": "净利润同比增长；正值表示增长、负值表示收缩，财报披露存在滞后。",
     "source": "tushare",
@@ -1193,7 +1194,9 @@
     "factor_key": "ocf_to_market",
     "intent_keywords": [
       "现金流市值",
-      "ocf市值"
+      "ocf市值",
+      "市现率",
+      "现金流"
     ],
     "description": "仅A股；经营活动现金流净额TTM/总市值，并作横截面排名，值越高表示每单位市值对应的主营现金创造能力越强。",
     "source": "tushare",
