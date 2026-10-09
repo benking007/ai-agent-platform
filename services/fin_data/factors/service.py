@@ -1324,7 +1324,10 @@ class TushareFactorService:
                         break
                 if not rows:
                     as_of = None
-            self.cache.store(query, rows, as_of=as_of, fetched_at=self.now_fn())
+            # 交易所覆盖率不达标的快照不能进缓存，否则残缺截面会被反复对外提供。
+            degraded = bool(getattr(rows, "degraded", False))
+            if not degraded:
+                self.cache.store(query, rows, as_of=as_of, fetched_at=self.now_fn())
 
         if is_local:
             if (canonical_factor or "") in WINDOW_FACTOR_KEYS:
@@ -1375,6 +1378,11 @@ class TushareFactorService:
         if fetch_trade_date and as_of and as_of != fetch_trade_date:
             payload["requested_trade_date"] = fetch_trade_date
             payload["fallback"] = True
+        if not cache_hit and bool(getattr(rows, "degraded", False)):
+            payload["degraded"] = True
+            coverage = getattr(rows, "coverage", None)
+            if coverage:
+                payload["coverage"] = coverage
         if with_pct:
             payload["pct_method"] = (
                 "cross_sectional_rank_after_mean_plus_minus_5sigma_clip"

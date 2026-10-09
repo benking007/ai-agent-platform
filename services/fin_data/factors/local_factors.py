@@ -520,6 +520,45 @@ def _compute_pledge(
     return _sort_rows(rows)
 
 
+class LocalFactorResult(list):
+    """全市场快照。``degraded`` 为真时调用方不得写入缓存。"""
+
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        degraded: bool = False,
+        coverage: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(rows)
+        self.degraded = degraded
+        self.coverage = dict(coverage or {})
+
+
+# 下限来自 2026-09 生产截面，大约留出 15% 余量。
+# margin_detail 完整日是上交所约 1677、深交所约 1852，北交所不在这份截面里。
+# moneyflow / pledge 同样按交易所设下限，避免「只有一个交易所」被当成完整快照。
+MARKET_COVERAGE_FLOORS: dict[str, dict[str, int]] = {
+    "margin_balance": {"SH": 1400, "SZ": 1400},
+    "moneyflow_net": {"SH": 1500, "SZ": 1800},
+    "pledge_ratio": {"SH": 50, "SZ": 50},
+}
+
+
+def _exchange_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {"SH": 0, "SZ": 0, "BJ": 0}
+    for row in rows:
+        code = str(row.get("ts_code") or "")
+        suffix = code.rsplit(".", 1)[-1] if "." in code else ""
+        if suffix in counts:
+            counts[suffix] += 1
+    return counts
+
+
+def _coverage_met(counts: Mapping[str, int], floors: Mapping[str, int]) -> bool:
+    return all(int(counts.get(exchange, 0)) >= int(need) for exchange, need in floors.items())
+
+
 def _market_by_date(
     call_fn: Callable[..., Any],
     api_name: str,
@@ -531,8 +570,17 @@ def _market_by_date(
     requested: str,
     rollback_days: int | None = None,
     rollback_fridays: int | None = None,
-) -> list[dict[str, Any]]:
-    last_rows: list[dict[str, Any]] = []
+) -> LocalFactorResult:
+    """按日回退，直到某一天达到交易所覆盖率下限。
+
+    窗口里没有任何一天达标时，返回覆盖最好的那一天，并标 ``degraded``。
+    残缺结果由调用方拒绝写入缓存。
+    """
+
+    floors = MARKET_COVERAGE_FLOORS.get(factor_name, {})
+    best_rows: list[dict[str, Any]] = []
+    best_coverage: dict[str, Any] = {}
+    best_score = -1
     for as_of in _candidate_as_of_dates(
         requested, rollback_days=rollback_days, rollback_fridays=rollback_fridays
     ):
@@ -547,10 +595,20 @@ def _market_by_date(
             max_date=as_of,
             snapshot=True,
         )
-        if rows:
-            return rows
-        last_rows = rows
-    return last_rows
+        counts = _exchange_counts(rows)
+        coverage = {"as_of": as_of, "counts": counts, "floors": dict(floors)}
+        if not floors:
+            if rows:
+                return LocalFactorResult(rows, degraded=False, coverage=coverage)
+            continue
+        if rows and _coverage_met(counts, floors):
+            return LocalFactorResult(rows, degraded=False, coverage=coverage)
+        score = sum(int(counts.get(exchange, 0)) for exchange in floors)
+        if score > best_score:
+            best_rows = rows
+            best_coverage = coverage
+            best_score = score
+    return LocalFactorResult(best_rows, degraded=True, coverage=best_coverage)
 
 
 _COMPUTERS: dict[str, Callable[..., list[dict[str, Any]]]] = {

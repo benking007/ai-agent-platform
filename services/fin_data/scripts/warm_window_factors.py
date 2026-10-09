@@ -19,6 +19,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factors.window_factors import algo_version
+from factors.run_record import (
+    compact_date,
+    finish_factor_run,
+    is_a_share_trading_day,
+    start_factor_run,
+)
 from factors.window_pipeline import (
     DEFAULT_LOOKBACK,
     WarmWindowError,
@@ -130,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     has_date = bool(args.date)
     has_from = bool(args.backfill_from)
     has_to = bool(args.backfill_to)
+    run_id: int | None = None
     try:
         if has_date and (has_from or has_to):
             raise WarmWindowError(
@@ -146,6 +153,23 @@ def main(argv: list[str] | None = None) -> int:
                 "invalid_parameters",
                 "必须提供 --date，或同时提供 --backfill-from 与 --backfill-to",
             )
+        run_label = args.date or f"{args.backfill_from}-{args.backfill_to}"
+        if not has_from and is_a_share_trading_day(args.date) is False:
+            run_id = start_factor_run("window_factors", compact_date(args.date))
+            finish_factor_run(run_id, "skipped", row_count=0)
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "status": "skipped",
+                        "reason": "not_a_trading_day",
+                        "date": compact_date(args.date),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        run_id = start_factor_run("window_factors", compact_date(run_label) or run_label)
         listed_codes = load_listed_a_share_codes()
         if has_from:
             payload = backfill_window_factors(
@@ -173,6 +197,21 @@ def main(argv: list[str] | None = None) -> int:
             )
     except WarmWindowError as exc:
         elapsed_ms = int((time.monotonic() - started) * 1000)
+        if exc.code == "not_a_trading_day" and not has_from:
+            finish_factor_run(run_id, "skipped", error=exc.message)
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "status": "skipped",
+                        "reason": "not_a_trading_day",
+                        "date": args.date,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        finish_factor_run(run_id, "failed", error=exc.message)
         print(
             json.dumps(
                 _failure_payload(
@@ -189,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except Exception as exc:  # noqa: BLE001 — CLI 顶层要结构化失败
         elapsed_ms = int((time.monotonic() - started) * 1000)
+        finish_factor_run(run_id, "failed", error=str(exc))
         print(
             json.dumps(
                 _failure_payload(
@@ -202,6 +242,13 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+    finish_factor_run(
+        run_id,
+        "success",
+        row_count=payload.get("row_count"),
+        coverage=payload.get("coverage"),
+        gap_count=int(payload.get("missing_count") or 0),
+    )
     print(json.dumps(payload, ensure_ascii=False))
     return 0
 

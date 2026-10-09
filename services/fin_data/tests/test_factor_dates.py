@@ -141,7 +141,13 @@ def test_date_contract_all_sources_and_cache(
         assert body["requested_date"] == requested
         assert body["data_date"] == (None if empty else "20260910")
         assert body["count"] == (0 if empty else 1)
-        assert body["cached"] is bool(index)
+        # 全市场 moneyflow 只有一只股票，覆盖率不达标，残缺结果不缓存。
+        if factor == "moneyflow_net" and not code:
+            assert body["cached"] is False
+            assert body["degraded"] is True
+        else:
+            assert body["cached"] is bool(index)
+            assert "degraded" not in body
         if not empty:
             assert body["data_date"] == body["as_of"]
 
