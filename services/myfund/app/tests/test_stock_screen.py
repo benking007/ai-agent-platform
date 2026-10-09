@@ -352,6 +352,50 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
                     record_badcase.call_args.kwargs["fail_code"], expected_code
                 )
 
+    async def test_not_executed_is_not_empty_result(self):
+        payload = {
+            "query": "放量突破且5日振幅小于10%",
+            "fetched_at": "2026-10-09T21:03:52+08:00",
+            "items": [],
+            "execution_status": "not_executed",
+            "constraints": [
+                {
+                    "clause": "放量突破",
+                    "status": "dropped",
+                    "reason": "复合查询中尚无可确认的条件映射",
+                },
+                {
+                    "clause": "5日振幅小于10%",
+                    "status": "unsupported",
+                    "reason": "振幅/乖离率海通无此条件",
+                },
+            ],
+            "warnings": [
+                "条件「5日振幅小于10%」未被执行：振幅/乖离率海通无此条件",
+            ],
+        }
+        with (
+            patch.object(agent_tools, "_fin_get", new=AsyncMock(return_value=payload)),
+            patch.object(agent_tools, "insert_screen_badcase") as record_badcase,
+        ):
+            text = await agent_tools.invoke_tool(
+                "stock_screen", {"query": "放量突破且5日振幅小于10%", "limit": 100}
+            )
+        self.assertIn("未执行选股", text)
+        self.assertIn("振幅", text)
+        self.assertIn("factor_screen", text)
+        self.assertNotIn("未找到符合条件的股票。", text)
+        recorded = record_badcase.call_args.kwargs
+        self.assertEqual(recorded["fail_code"], "composite_untranslatable")
+        self.assertEqual(recorded["fail_category"], "translation")
+        self.assertIn("未被实时通道执行", recorded["reason"])
+
+    def test_description_points_unsupported_semantics_to_factor_screen(self):
+        spec = agent_tools.TOOL_REGISTRY["stock_screen"]
+        self.assertIn("factor_screen", spec.description)
+        self.assertIn("上市年限", spec.description)
+        self.assertIn("不会伪装成空结果", spec.description)
+
 
 if __name__ == "__main__":
     import unittest

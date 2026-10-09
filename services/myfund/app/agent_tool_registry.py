@@ -41,6 +41,17 @@ FIN_DATA_QUERY_CONDITIONS_NOTE = (
     f"（{FIN_DATA_PRESET_STRATEGY_COUNT} 个，如 volume_ratio_range），"
     "不确定时不要自造策略名，改用 q=自然语言条件"
     "（fin-data 会自动翻译为海通条件并对方言外语义明确拒绝）。"
+    "常见参数：/api/v1/composite/hk-stock-dossier 的 preset 仅 basic/minimal"
+    "（full/complete 会归一成 basic），include 仅 fundamentals/ggt/quote/quote_5d"
+    "（可用 all 表示全部，financial 会归一成 fundamentals）；"
+    "/api/v1/kline/top 的 date 必须 YYYY-MM-DD（如 2026-09-16）、"
+    "with_volume 必须整数 0 或 1（不要传 true/false）；"
+    "/api/v1/composite/gold-factors 的 factor 只能单值："
+    "gold_etf_entry/gold_smart_money/gold_crowding/gold_anchoring/"
+    "gold_sge_premium/gold_gsr；"
+    "/api/v1/tushare/raw/p_get 必填 name（自选组合名，不是通用取数）；"
+    "/api/v1/composite/watchlist-calendar 必填 codes（带 .SH/.SZ/.BJ/.HK 后缀）；"
+    "/api/v1/tushare/flow/top-list 必填 trade_date=YYYYMMDD。"
 )
 
 # Capability metadata is part of the registration contract.  Unlisted tools

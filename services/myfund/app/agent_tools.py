@@ -593,7 +593,7 @@ def _with_fix_params_hint(text: str) -> str:
 async def _fin_get(path: str, params: dict) -> Any:
     cleaned = {k: v for k, v in params.items() if v is not None and v != ""}
     try:
-        _apply_fin_data_param_compat(cleaned)
+        _apply_fin_data_param_compat(cleaned, path=path)
     except Exception:  # noqa: BLE001 - 归一失败仍按原参数发，不另开拦截
         pass
     # Agent runtime / invoke_tool 统一在外层执行 120s 超时；此处禁用 httpx 内层超时。
@@ -733,7 +733,7 @@ def _reject_param_contract(
     预检前把同语义归一写回 params，避免预检放行但上游仍收到旧格式。
     """
     try:
-        _apply_fin_data_param_compat(params)
+        _apply_fin_data_param_compat(params, path=path)
     except Exception:  # noqa: BLE001 - 归一失败退化为按原参数预检
         pass
     contract = _fin_data_param_contract_error(path, params)
@@ -3189,6 +3189,57 @@ def _stock_screen_number(
     return f"{number:.2f}"
 
 
+def _stock_screen_untranslated(data: Mapping[str, Any]) -> dict[str, str] | None:
+    """上游未执行/条件全部被丢弃时，不要伪装成「条件过严的空结果」。"""
+    constraints = data.get("constraints")
+    items = constraints if isinstance(constraints, list) else []
+    parsed = [
+        item
+        for item in items
+        if isinstance(item, Mapping) and str(item.get("clause") or "").strip()
+    ]
+    dropped = [
+        item
+        for item in parsed
+        if str(item.get("status") or "").strip() in {"unsupported", "dropped"}
+    ]
+    applied = [
+        item
+        for item in parsed
+        if str(item.get("status") or "").strip() in {"applied", "ok", "executed"}
+    ]
+    status = str(data.get("execution_status") or "").strip()
+    if status != "not_executed" and not (parsed and dropped and not applied):
+        return None
+    details: list[str] = []
+    for item in dropped:
+        clause = _stock_screen_field(item.get("clause"), "")
+        why = _stock_screen_field(item.get("reason"), "")
+        if clause and why:
+            details.append(f"「{clause}」：{why}")
+        elif clause:
+            details.append(f"「{clause}」无法翻译")
+        elif why:
+            details.append(why)
+    warnings = data.get("warnings")
+    if not details and isinstance(warnings, list):
+        details = [
+            _stock_screen_field(item, "")
+            for item in warnings
+            if _stock_screen_field(item, "")
+        ]
+    detail_text = "；".join(details) if details else "实时通道无法翻译这些条件"
+    return {
+        "reason": f"条件未被实时通道执行：{detail_text}",
+        "message": (
+            "未执行选股：实时条件选股通道无法翻译这些条件，并不是条件过严。"
+            f"{detail_text}。"
+            "振幅/乖离、上市年限、非ST/板块排除、财务比率请改用 factor_screen，"
+            "或去掉无对应概念的子句后再查。"
+        ),
+    }
+
+
 def _stock_screen_raw_summary(item: Mapping[str, Any]) -> str:
     """Compact original-field digest so missing quotes remain diagnosable."""
     parts: list[str] = []
@@ -3364,6 +3415,21 @@ async def _h_stock_screen(args: dict) -> str:
     if session_line:
         lines.append(session_line)
     if not selected:
+        untranslated = _stock_screen_untranslated(data)
+        if untranslated is not None:
+            _record_stock_screen_badcase(
+                args,
+                query=query,
+                limit=limit,
+                stage="empty_result",
+                fail_code="composite_untranslatable",
+                reason=untranslated["reason"],
+                parsed_contract=data.get("parsed_contract") or data.get("constraints"),
+                upstream_response=data,
+                fail_category="translation",
+            )
+            lines.append(untranslated["message"])
+            return "\n".join(lines)
         _record_stock_screen_badcase(
             args,
             query=query,
@@ -4123,7 +4189,9 @@ _reg(
     f"实时条件选股服务。支持 {FIN_DATA_PRESET_STRATEGY_COUNT} 个预设策略，包括箱体突破、"
     "老鸭头、W底、创历史新高、低市净率低市盈率、量比、均线多头排列、MACD金叉、"
     "储能、AI智能体等；自然语言会自动翻译为海通可执行的条件，部分语义"
-    "（滞涨/振幅/历史分位等）无对应概念时会明确拒绝并说明原因，不会空手而归或臆造结果。"
+    "（滞涨/振幅/乖离/上市年限/非ST或板块排除/财务比率/历史分位等）"
+    "无对应概念时会明确拒绝并说明原因，不会伪装成空结果或臆造名单。"
+    "这类条件请改用 factor_screen 或去掉无对应概念的子句。"
     "仅返回命中候选列表，不返回全市场长表。",
     _schema(
         {
