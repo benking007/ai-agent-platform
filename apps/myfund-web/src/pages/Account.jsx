@@ -482,6 +482,12 @@ function PointsSection({ language, t, username }) {
       <div className="points-overview-card">
         <div className="points-balance-label">{t('account.remainingPoints')}</div>
         <div className="points-balance-value">{formatNumber(summary.balance, language)}</div>
+        {Number(summary.balance) < 0 ? (
+          <div className="points-overdue" role="status">
+            <strong>{t('account.overdueBalance')}</strong>
+            <span>{t('account.overdueHint')}</span>
+          </div>
+        ) : null}
         <div className="points-summary-grid">
           <div><span>{t('account.totalGranted')}</span><strong>{formatNumber(summary.total_granted, language)}</strong></div>
           <div><span>{t('account.rechargeTotal')}</span><strong>{formatNumber(summary.recharge_total, language)}</strong></div>

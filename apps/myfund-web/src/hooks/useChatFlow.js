@@ -51,6 +51,9 @@ export function friendlyChatError(err, translateLabel = translate) {
   if (err?.status === 400) {
     return err.message || translateLabel('chat.scopeError');
   }
+  if (err?.status === 402) {
+    return err.message || translateLabel('chat.insufficientPoints');
+  }
   if (err?.status === 503) return translateLabel('chat.diagnosisUnavailable');
   if (err?.status === 501) return translateLabel('chat.diagnosisDisabled');
   if (err?.status === 422) return translateLabel('chat.requestInvalid');

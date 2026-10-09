@@ -2111,12 +2111,19 @@ async def prompt_draft(body: PromptDraftBody, user: dict = Depends(get_current_u
 def generate_prompt(body: GenerateBody, user: dict = Depends(get_current_user)):
     """生成双层 Markdown prompt，并并列返回机读 TaskDraft；不落库。"""
     from .automation_creator import generate_task_prompt_bundle
-    from .points import InsufficientPointsError, require_paid_run_balance
+    from .points import (
+        InsufficientPointsError,
+        ensure_points_for_run,
+        http_insufficient_points_body,
+    )
 
     try:
-        require_paid_run_balance(int(user["id"]))
+        ensure_points_for_run(int(user["id"]), "aux", "flash", reserve=False)
     except InsufficientPointsError as exc:
-        raise HTTPException(status_code=402, detail=str(exc)) from exc
+        return JSONResponse(
+            status_code=402,
+            content=http_insufficient_points_body(exc, surface="aux"),
+        )
 
     generated = generate_task_prompt_bundle(
         {
@@ -2144,6 +2151,23 @@ async def run_automation_now(task_id: int, user: dict = Depends(get_current_user
         _raise_if_not_runnable(row)
     if is_task_running(task_id):
         raise HTTPException(status_code=409, detail="任务正在运行中")
+    from .points import InsufficientPointsError, ensure_points_for_run, http_insufficient_points_body
+
+    try:
+        from .automation_runner import resolve_automation_backend
+
+        ensure_points_for_run(
+            int(user["id"]),
+            "automation",
+            resolve_automation_backend(),
+            hint={"task_id": int(task_id)},
+            reserve=False,
+        )
+    except InsufficientPointsError as exc:
+        return JSONResponse(
+            status_code=402,
+            content=http_insufficient_points_body(exc, surface="automation"),
+        )
 
     async def _run_manual() -> None:
         run_result = None

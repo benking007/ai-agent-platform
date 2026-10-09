@@ -1598,6 +1598,8 @@ def user_points(user: dict = Depends(get_current_user)):
         "total_granted": summary["total_granted"],
         "total_consumed": summary["total_consumed"],
         "recharge_total": summary["recharge_total"],
+        "reserved": summary.get("reserved", 0),
+        "available": summary.get("available", summary["balance"]),
     }
 
 

@@ -249,6 +249,12 @@ async def lifespan(_app: FastAPI):
     _set_component_status("database", "ready")
     cleanup_orphaned_automation_runs()
     cleanup_orphaned_chat_jobs()
+    try:
+        from .points import reconcile_point_reservations
+
+        reconcile_point_reservations()
+    except Exception:  # noqa: BLE001 - reservation reconcile must not block startup
+        logger.warning("point reservation reconcile skipped", exc_info=True)
     from .automation_runner import validate_automation_agent_config
 
     validate_automation_agent_config()

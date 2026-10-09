@@ -22,7 +22,7 @@ import time
 import uuid
 from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from . import config
 from .analysis_artifacts import detect_analysis_artifact, generate_analysis_artifacts
 from .agent_harness import (
@@ -71,7 +71,13 @@ from .orchestration_core import (
     ResearchMode,
     summarize_child_card_events,
 )
-from .points import get_balance, normalize_usage
+from .points import (
+    InsufficientPointsError,
+    ensure_points_for_run,
+    http_insufficient_points_body,
+    normalize_usage,
+    release_run_reservation,
+)
 from .session_store import default_store
 from .scope_resolution import inject_scope_material, resolve_scope_from_message
 from .uploads import (
@@ -1037,9 +1043,19 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         if user_id is not None and billing_usage is not None:
             # 降级摘要仍消耗了上游 token：只按提供方上报的真实用量计费；
             # 全部 attempt 都没拿到响应（无 usage）时不计费。
-            charge_llm_result(
-                user_id, {**payload, "usage": billing_usage}, prompt, handle.job_id
-            )
+            try:
+                charge_llm_result(
+                    user_id,
+                    {**payload, "usage": billing_usage},
+                    prompt,
+                    handle.job_id,
+                    raise_on_insufficient=False,
+                    release_reserved_ref=handle.job_id,
+                )
+            except Exception:
+                logger.exception(
+                    "chat degraded charge failed; keep answer job=%s", handle.job_id
+                )
         return JobOutcome(exit_code=0, payload=payload)
 
     assert result is not None
@@ -1084,7 +1100,19 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     )
     _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
     if user_id is not None and payload["ok"]:
-        charge_llm_result(user_id, payload, prompt, handle.job_id)
+        try:
+            charge_llm_result(
+                user_id,
+                payload,
+                prompt,
+                handle.job_id,
+                raise_on_insufficient=False,
+                release_reserved_ref=handle.job_id,
+            )
+        except Exception:
+            logger.exception(
+                "chat charge failed; keep answer job=%s", handle.job_id
+            )
         from .memory import schedule_turn_distill
 
         schedule_turn_distill(
@@ -1136,6 +1164,22 @@ def start_chat_job(
     slug = f"myfund-dx-{uuid.uuid4().hex}"
     trace_id = f"trace-{uuid.uuid4().hex}"
     model_norm = normalize_backend(model)
+    if user_id is not None:
+        try:
+            ensure_points_for_run(
+                int(user_id),
+                "chat",
+                model_norm,
+                hint={"mode": mode},
+                reserve=True,
+                ref_id=slug,
+            )
+        except InsufficientPointsError as exc:
+            if acquired:
+                _release_user_chat_slot(int(user_id))
+            raise HTTPException(
+                status_code=402, detail=str(exc)
+            ) from exc
 
     async def _factory(handle):
         factory_started_at = time.monotonic()
@@ -1266,16 +1310,19 @@ def start_chat_job(
                 _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
                 return JobOutcome(exit_code=0, payload=payload)
         finally:
+            release_run_reservation(handle.job_id)
             if acquired:
                 _release_user_chat_slot(int(user_id))
 
     try:
         handle = spawn_coro_job(slug, _factory, heartbeat=True)
     except JobError as exc:
+        release_run_reservation(slug)
         if acquired:
             _release_user_chat_slot(int(user_id))
         raise HTTPException(status_code=502, detail=f"任务启动失败: {exc}") from exc
     except RuntimeError as exc:
+        release_run_reservation(slug)
         if acquired:
             _release_user_chat_slot(int(user_id))
         raise HTTPException(status_code=502, detail=f"任务启动失败: {exc}") from exc
@@ -1853,6 +1900,12 @@ def chat_enabled_subagents(user: dict = Depends(get_current_user)):
     }
 
 
+def _points_http_402(exc: InsufficientPointsError, surface: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=402, content=http_insufficient_points_body(exc, surface=surface)
+    )
+
+
 @router.post("/api/chat", status_code=202)
 async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     """发起快速诊断（进程内 agent，立即返回 job id / 日志路径 / session_id）。"""
@@ -1860,8 +1913,10 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
 
     if not chat_jobs_accepting():
         raise HTTPException(status_code=503, detail="服务正在关闭，暂不接收新对话任务")
-    if get_balance(user["id"]) <= 0:
-        raise HTTPException(status_code=402, detail="点数不足，请联系管理员或稍后再试")
+    try:
+        ensure_points_for_run(int(user["id"]), "chat", "flash", reserve=False)
+    except InsufficientPointsError as exc:
+        return _points_http_402(exc, "chat")
     denied = check_input_gate(body.message) or check_input_gate(
         body.ask_user_answer or ""
     )
@@ -1999,6 +2054,16 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         diagnosis_kwargs["auto_meta"] = body.auto_meta
     if persona:
         diagnosis_kwargs["persona"] = persona
+    try:
+        ensure_points_for_run(
+            int(user["id"]),
+            "chat",
+            chat_model,
+            hint={"mode": chat_mode},
+            reserve=False,
+        )
+    except InsufficientPointsError as exc:
+        return _points_http_402(exc, "chat")
     result = start_chat_job(prompt_message, body.symbols, **diagnosis_kwargs)
     with get_conn() as conn:
         # 不再写 job_id；读取优先 chat_job，chat_session.job_id 仅存量回退。
@@ -2049,8 +2114,10 @@ async def resume_chat_job(
 
     if not chat_jobs_accepting():
         raise HTTPException(status_code=503, detail="服务正在关闭，暂不接收新对话任务")
-    if get_balance(user["id"]) <= 0:
-        raise HTTPException(status_code=402, detail="点数不足，请联系管理员或稍后再试")
+    try:
+        ensure_points_for_run(int(user["id"]), "chat", "flash", reserve=False)
+    except InsufficientPointsError as exc:
+        return _points_http_402(exc, "chat")
 
     with get_conn() as conn:
         _ensure_chat_session_columns(conn)
@@ -2104,6 +2171,16 @@ async def resume_chat_job(
     symbols = _stored_session_symbols(session["symbols"])
     session_uuid = _session_public_id(session)
     persona = _agent_persona_from_user(user) or None
+    try:
+        ensure_points_for_run(
+            int(user["id"]),
+            "chat",
+            model,
+            hint={"mode": str(job_row.get("mode") or "")},
+            reserve=False,
+        )
+    except InsufficientPointsError as exc:
+        return _points_http_402(exc, "chat")
     result = start_chat_job(
         prompt,
         symbols or None,
@@ -2363,17 +2440,22 @@ async def chat_job_status(
         from .automation_runner import charge_llm_result
 
         _charged_jobs.add(job_id)
-        charge_llm_result(
-            user["id"],
-            {
-                "ok": True,
-                "answer": answer,
-                "usage": billing_usage,
-                "model": job_model or "flash",
-            },
-            session_message,
-            job_id,
-        )
+        try:
+            charge_llm_result(
+                user["id"],
+                {
+                    "ok": True,
+                    "answer": answer,
+                    "usage": billing_usage,
+                    "model": job_model or "flash",
+                },
+                session_message,
+                job_id,
+                raise_on_insufficient=False,
+                release_reserved_ref=job_id,
+            )
+        except Exception:
+            logger.exception("chat poll charge failed; keep answer job=%s", job_id)
 
     proposal_id = None
     proposal = None

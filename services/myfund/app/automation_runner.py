@@ -1146,6 +1146,7 @@ def _charge_automation_run(
                 int(normalized["output_tokens"]),
                 ref_id=f"automation:{run_id}:{current_model}",
                 cached_input_tokens=int(normalized["cached_input_tokens"]),
+                allow_overdraft=True,
             )
         return balance
     input_tokens, output_tokens, cached_input_tokens = estimate_usage_tokens_with_cache(
@@ -1158,6 +1159,7 @@ def _charge_automation_run(
         output_tokens,
         ref_id=str(run_id),
         cached_input_tokens=cached_input_tokens,
+        allow_overdraft=True,
     )
 
 
@@ -1211,14 +1213,26 @@ def charge_automation_run(
 
 
 def charge_llm_result(
-    user_id: int | None, result: object, prompt: str, ref_id: str
+    user_id: int | None,
+    result: object,
+    prompt: str,
+    ref_id: str,
+    *,
+    raise_on_insufficient: bool = True,
+    allow_overdraft: bool | None = None,
+    estimate: int | None = None,
+    release_reserved_ref: str | None = None,
 ) -> int | None:
-    """对成功产出 answer 的辅助 LLM 调用计费。
+    """对成功产出 answer 的 LLM 调用计费。
 
-    InsufficientPointsError 上抛并写入待补扣；其它异常只记日志，不影响主流程。
+    aux 默认 ``raise_on_insufficient=True``：不足则 pending 后上抛。
+    chat / automation 主收尾关 raise，并允许有上限超支入账。
     """
     from .pending_charges import KIND_AUX, clear_pending_charge, record_pending_charge
 
+    overdraft = (
+        (not raise_on_insufficient) if allow_overdraft is None else bool(allow_overdraft)
+    )
     try:
         if user_id is None or not isinstance(result, dict):
             return None
@@ -1236,6 +1250,9 @@ def charge_llm_result(
             output_tokens,
             ref_id=ref_id,
             cached_input_tokens=cached_input_tokens,
+            allow_overdraft=overdraft,
+            estimate=estimate,
+            release_reserved_ref=release_reserved_ref,
         )
         clear_pending_charge(str(ref_id))
         return balance
@@ -1251,7 +1268,12 @@ def charge_llm_result(
                 "ref_id": str(ref_id),
             },
         )
-        raise
+        if raise_on_insufficient:
+            raise
+        logger.warning(
+            "chat/automation charge pending user_id=%s ref_id=%s", user_id, ref_id
+        )
+        return None
     except Exception:
         logger.exception(
             "consume auxiliary points failed user_id=%s ref_id=%s", user_id, ref_id

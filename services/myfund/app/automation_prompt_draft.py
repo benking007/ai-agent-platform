@@ -194,13 +194,15 @@ def _prepare(body: PromptDraftBody, user_id: int, material: str) -> str:
     from .automation import _get_task_or_404
     from .chat import resolve_effective_model
     from .db import get_conn
-    from .points import get_balance
+    from .points import InsufficientPointsError, ensure_points_for_run
 
     if body.task_id is not None:
         with get_conn() as conn:
             _get_task_or_404(conn, body.task_id, user_id)
-    if get_balance(user_id) <= 0:
-        raise draft_error(402, "insufficient_points", "点数不足，请稍后再试")
+    try:
+        ensure_points_for_run(user_id, "aux", "flash", reserve=False)
+    except InsufficientPointsError as exc:
+        raise draft_error(402, "insufficient_points", str(exc)) from exc
     return resolve_effective_model("auto", material, user_id=user_id)
 
 

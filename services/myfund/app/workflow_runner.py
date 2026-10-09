@@ -27,7 +27,12 @@ from .run_workspace import (
     create_run_workspace,
     write_run_report,
 )
-from .points import InsufficientPointsError, require_paid_run_balance
+from .points import (
+    InsufficientPointsError,
+    ensure_points_for_run,
+    get_balance,
+    release_run_reservation,
+)
 from .validation_contracts import report_artifact_relpath
 from .workflow import activation as _activation
 from .workflow import contract as _contract
@@ -88,12 +93,21 @@ def run_workflow_task(
     activation = None
     status, stage = "failed", "load"
     send_conclusion = True
+    reserve_ref: str | None = None
     try:
         task = _load_task(task_id)
         if task is None:
             raise ValueError("任务不存在")
         uid = int(task["user_id"])
-        require_paid_run_balance(uid)
+        reserve_ref = f"workflow-task:{int(task_id)}"
+        ensure_points_for_run(
+            uid,
+            "workflow",
+            resolve_automation_backend(),
+            hint={"task_id": int(task_id)},
+            reserve=True,
+            ref_id=reserve_ref,
+        )
         if run_id is None:
             run_id = _insert_run(
                 task_id=task_id,
@@ -217,6 +231,9 @@ def run_workflow_task(
             logger.exception("workflow billing failed run_id=%s", run_id)
             warning = _join_warning(warning, f"计费失败，待补扣：{exc}")
             status = "partial"
+        else:
+            if get_balance(uid) < 0:
+                warning = _join_warning(warning, "已超支入账")
         if notify_nodes and content and send_conclusion:
             stage = "notify"
             notify_warning = kernel.notify(
@@ -245,6 +262,8 @@ def run_workflow_task(
             exc_info=True,
         )
     finally:
+        if reserve_ref:
+            release_run_reservation(reserve_ref)
         # 既有 DB CHECK / 调度 / 通知契约用 success 表示完成。
         storage_status = "success" if status == "completed" else status
         sentinel = kernel.sentinel if kernel is not None else {"results": []}

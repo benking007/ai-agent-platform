@@ -26,8 +26,15 @@ os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from app import config  # noqa: E402
+from app.agent_harness import (  # noqa: E402
+    AgentExecutionMode,
+    AgentHarnessResult,
+    AgentRunIdentity,
+    AgentSurface,
+)
 from app.agent_runtime import AgentResult  # noqa: E402
 from app.chat import _reported_billing_usage, _run_chat_agent_job  # noqa: E402
+from app.points import InsufficientPointsError  # noqa: E402
 from app.chat_job_recovery import (  # noqa: E402
     CHAT_JOB_LOST_ERROR,
     finalize_orphan_chat_jobs,
@@ -148,6 +155,57 @@ class PartialResultBillingTests(unittest.IsolatedAsyncioTestCase):
 
         charge_llm_result(user_id, outcome.payload, "查行情", handle.job_id)
         self.assertEqual(len(_consume_rows(user_id, handle.job_id)), 1)
+
+    async def test_charge_failure_keeps_real_answer_and_completed_status(self):
+        user_id = _new_user()
+        handle = self._handle()
+        real_answer = "这是已经生成的真答案，不能被降级摘要覆盖。"
+
+        async def fake_harness(*_args, **_kwargs):
+            identity = AgentRunIdentity.create(
+                surface=AgentSurface.CHAT,
+                mode=AgentExecutionMode.SINGLE,
+                role="invest",
+                backend="flash",
+                run_id=handle.job_id,
+                trace_id="trace-keep-answer",
+            )
+            return AgentHarnessResult(
+                identity=identity,
+                result=AgentResult(
+                    answer=real_answer,
+                    usage={"input_tokens": 2000, "output_tokens": 1000},
+                    finish_reason="stop",
+                ),
+                context={},
+            )
+
+        with (
+            patch("app.chat.execute_async_agent_run", side_effect=fake_harness),
+            patch(
+                "app.automation_runner.charge_llm_result",
+                side_effect=InsufficientPointsError("点数不足：需要 2713，余额 474"),
+            ),
+            patch("app.chat.asyncio.sleep", return_value=None),
+        ):
+            outcome = await _run_chat_agent_job(
+                handle,
+                message="查行情",
+                symbols=None,
+                model="flash",
+                persona=None,
+                user_id=user_id,
+                image_paths=None,
+                history=None,
+                mode="single",
+            )
+
+        self.assertEqual(outcome.payload["answer"], real_answer)
+        self.assertFalse(outcome.payload.get("partial"))
+        self.assertEqual(
+            (outcome.payload.get("agent_run") or {}).get("status"), "completed"
+        )
+        self.assertEqual(_consume_rows(user_id, handle.job_id), [])
 
     async def test_partial_without_reported_usage_is_not_charged(self):
         user_id = _new_user()

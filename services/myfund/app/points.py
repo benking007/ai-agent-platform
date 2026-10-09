@@ -3,19 +3,42 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import sqlite3
+import threading
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from . import config
-from .db import get_conn
+from .db import get_conn, table_columns
 from .orchestration_core import billable_input_tokens, normalize_usage
 
 DEFAULT_INPUT_PRICE = 1.0
 DEFAULT_OUTPUT_PRICE = 2.0
 DEFAULT_SIGNUP_BONUS = 10000
+
+OVERDRAFT_ABS_DEFAULT = 500
+OVERDRAFT_RATIO_DEFAULT = 0.25
+BALANCE_FLOOR_DEFAULT = -500
+ESTIMATE_SAFETY_DEFAULT = 1.3
+ESTIMATE_USER_SAMPLE_N = 20
+ESTIMATE_USER_MIN_SAMPLES = 3
+SURFACE_POINT_FLOOR = {
+    "chat": 800,
+    "automation": 400,
+    "workflow": 400,
+    "aux": 20,
+}
+CHAT_DEEP_POINT_FLOOR = 2000
+
+logger = logging.getLogger(__name__)
+
+_RESERVATIONS: dict[str, tuple[int, int]] = {}
+_RESERVATIONS_LOCK = threading.Lock()
+_reserved_column_known: bool | None = None
 
 
 class InsufficientPointBalanceError(ValueError):
@@ -23,7 +46,45 @@ class InsufficientPointBalanceError(ValueError):
 
 
 class InsufficientPointsError(ValueError):
-    """consume 应扣大于余额；未写入 consume 流水，同一 ref_id 可在充值后重放。"""
+    """consume 应扣大于可用余额，或跑前预估拦截。
+
+    未入账的不足（aux / 默认 consume）不写流水，同一 ref_id 可在充值后重放。
+    """
+
+    def __init__(self, message: str, *, estimate: RunPointsEstimate | None = None):
+        super().__init__(message)
+        self.estimate = estimate
+
+
+@dataclass(frozen=True)
+class RunPointsEstimate:
+    points: int
+    input_tokens: int
+    output_tokens: int
+    cached_input_tokens: int
+    model_key: str
+    source: str
+    sample_n: int
+    balance: int
+    available: int
+    reserved: int = 0
+    surface: str = ""
+
+
+def overdraft_abs() -> int:
+    return _env_int("MYFUND_OVERDRAFT_ABS", OVERDRAFT_ABS_DEFAULT, minimum=0)
+
+
+def overdraft_ratio() -> float:
+    return _env_float("MYFUND_OVERDRAFT_RATIO", OVERDRAFT_RATIO_DEFAULT, minimum=0.0)
+
+
+def balance_floor() -> int:
+    return _env_int("MYFUND_BALANCE_FLOOR", BALANCE_FLOOR_DEFAULT)
+
+
+def estimate_safety() -> float:
+    return max(1.0, _env_float("MYFUND_ESTIMATE_SAFETY", ESTIMATE_SAFETY_DEFAULT, minimum=1.0))
 
 
 def _signup_bonus_points() -> int:
@@ -37,7 +98,87 @@ def _signup_bonus_points() -> int:
         return DEFAULT_SIGNUP_BONUS
 
 
+def _env_int(name: str, default: int, *, minimum: int | None = None) -> int:
+    raw = os.getenv(name, str(default))
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = default
+    if minimum is not None:
+        return max(minimum, value)
+    return value
+
+
+def _env_float(name: str, default: float, *, minimum: float | None = None) -> float:
+    raw = os.getenv(name, str(default))
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = default
+    if not math.isfinite(value):
+        value = default
+    if minimum is not None:
+        return max(minimum, value)
+    return value
+
+
+def reset_reserved_column_cache() -> None:
+    global _reserved_column_known
+    _reserved_column_known = None
+
+
+def _has_reserved_column(conn: sqlite3.Connection) -> bool:
+    global _reserved_column_known
+    if _reserved_column_known is not None:
+        return _reserved_column_known
+    try:
+        cols = table_columns(conn, "user_point_account")
+        _reserved_column_known = bool(cols) and "reserved" in cols
+    except Exception:  # noqa: BLE001 - missing table/column is a soft fallback
+        _reserved_column_known = False
+    return _reserved_column_known
+
+
+def ensure_user_point_reserved_column(conn: sqlite3.Connection | None = None) -> None:
+    """幂等补 ``user_point_account.reserved``；无 DDL 权限时只记日志。"""
+
+    def apply(owned: sqlite3.Connection) -> None:
+        cols = table_columns(owned, "user_point_account")
+        if not cols or "reserved" in cols:
+            return
+        from .db import _is_mysql_conn
+
+        decl = (
+            "BIGINT NOT NULL DEFAULT 0"
+            if _is_mysql_conn(owned)
+            else "INTEGER NOT NULL DEFAULT 0"
+        )
+        try:
+            owned.execute(f"ALTER TABLE user_point_account ADD COLUMN reserved {decl}")
+        except Exception as exc:  # noqa: BLE001 - production account may lack ALTER
+            logger.warning("user_point_account.reserved unavailable: %s", exc)
+            return
+        reset_reserved_column_cache()
+
+    if conn is not None:
+        apply(conn)
+        return
+    try:
+        with get_conn() as owned:
+            apply(owned)
+    except Exception as exc:  # noqa: BLE001 - startup must not die on ledger ALTER
+        logger.warning("user_point_account.reserved ensure skipped: %s", exc)
+
+
 def _ensure_account(conn: sqlite3.Connection, user_id: int) -> None:
+    if _has_reserved_column(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO user_point_account "
+            "(user_id, balance, total_granted, reserved, updated_at) "
+            "VALUES (?, 0, 0, 0, datetime('now'))",
+            (int(user_id),),
+        )
+        return
     conn.execute(
         "INSERT OR IGNORE INTO user_point_account "
         "(user_id, balance, total_granted, updated_at) "
@@ -51,6 +192,18 @@ def _balance_from_conn(conn: sqlite3.Connection, user_id: int) -> int:
         "SELECT balance FROM user_point_account WHERE user_id = ?", (int(user_id),)
     ).fetchone()
     return int(row["balance"] or 0) if row is not None else 0
+
+
+def _account_snapshot(conn: sqlite3.Connection, user_id: int) -> tuple[int, int]:
+    if _has_reserved_column(conn):
+        row = conn.execute(
+            "SELECT balance, reserved FROM user_point_account WHERE user_id = ?",
+            (int(user_id),),
+        ).fetchone()
+        if row is None:
+            return 0, 0
+        return int(row["balance"] or 0), max(0, int(row["reserved"] or 0))
+    return _balance_from_conn(conn, user_id), 0
 
 
 def _lock_account(conn: sqlite3.Connection, user_id: int) -> None:
@@ -67,7 +220,7 @@ def _lock_account(conn: sqlite3.Connection, user_id: int) -> None:
 
 
 def get_balance(user_id: int) -> int:
-    """读取账户余额；没有账户的老用户按 0 点处理。"""
+    """读取账户账面余额；没有账户的老用户按 0 点处理。可为负。"""
     try:
         with get_conn() as conn:
             return _balance_from_conn(conn, user_id)
@@ -76,12 +229,66 @@ def get_balance(user_id: int) -> int:
         return 0
 
 
+def get_reserved(user_id: int) -> int:
+    try:
+        with get_conn() as conn:
+            return _account_snapshot(conn, user_id)[1]
+    except sqlite3.OperationalError:
+        return 0
+
+
+def get_available(user_id: int) -> int:
+    """可用余额 = 账面余额 - 预留；禁止再用 max(0, balance) 当闸门。"""
+    try:
+        with get_conn() as conn:
+            balance, reserved = _account_snapshot(conn, user_id)
+            return balance - reserved
+    except sqlite3.OperationalError:
+        return 0
+
+
 def require_paid_run_balance(user_id: int) -> int:
-    """付费自动化开始前检查余额；0 点不得开跑。"""
-    balance = get_balance(user_id)
-    if balance <= 0:
-        raise InsufficientPointsError("点数不足，请充值后再运行自动化任务")
-    return balance
+    """付费自动化开始前检查可用余额；0 点 / 欠费不得开跑。"""
+    available = get_available(user_id)
+    if available <= 0:
+        balance = get_balance(user_id)
+        raise InsufficientPointsError(
+            format_insufficient_points_message(0, balance, available)
+        )
+    return available
+
+
+def format_insufficient_points_message(
+    estimated: int, balance: int, available: int
+) -> str:
+    if available < 0:
+        return (
+            f"账户欠费 {abs(available)} 点，预估消耗 {int(estimated)} 点，"
+            f"当前余额 {int(balance)} 点，请先充值"
+        )
+    return (
+        f"预估消耗 {int(estimated)} 点，当前余额 {int(balance)} 点，请充值后再试"
+    )
+
+
+def http_insufficient_points_body(
+    exc: InsufficientPointsError, *, surface: str
+) -> dict[str, Any]:
+    estimate = exc.estimate
+    if estimate is not None:
+        return {
+            "detail": str(exc),
+            "code": "insufficient_points",
+            "estimated_points": estimate.points,
+            "balance": estimate.balance,
+            "available": estimate.available,
+            "surface": estimate.surface or surface,
+        }
+    return {
+        "detail": str(exc),
+        "code": "insufficient_points",
+        "surface": surface,
+    }
 
 
 def _model_prices(conn: sqlite3.Connection, model_key: str) -> tuple[float, float]:
@@ -192,6 +399,421 @@ def _configured_cache_discount_percent() -> int:
         return 50
 
 
+def _surface_ref_clause(
+    surface: str, *, mysql: bool = False
+) -> tuple[str, tuple[Any, ...]]:
+    key = str(surface or "").strip().lower()
+    if key == "chat":
+        return "ref_id LIKE ?", ("myfund-dx-%",)
+    if key in {"automation", "workflow"}:
+        numeric = (
+            "ref_id REGEXP '^[0-9]+$'"
+            if mysql
+            else "ref_id GLOB '[0-9]*'"
+        )
+        return (
+            f"(ref_id LIKE ? OR ({numeric} AND ref_id NOT LIKE '%:%'))",
+            ("automation:%",),
+        )
+    return (
+        (
+            "(ref_id LIKE ? OR ref_id LIKE ? OR ref_id LIKE ? OR "
+            "ref_id LIKE ? OR ref_id LIKE ? OR ref_id LIKE ?)"
+        ),
+        ("sum:%", "prompt-draft-%", "gen:%", "judge:%", "build:%", "creator:%"),
+    )
+
+
+def _p75(values: list[int]) -> int:
+    if not values:
+        return 0
+    ordered = sorted(int(item) for item in values)
+    idx = max(0, min(len(ordered) - 1, math.ceil(0.75 * len(ordered)) - 1))
+    return max(0, ordered[idx])
+
+
+def _surface_floor(surface: str, hint: Mapping[str, Any] | None) -> int:
+    key = str(surface or "").strip().lower()
+    extra = hint or {}
+    mode = str(extra.get("mode") or extra.get("research_depth") or "").strip().lower()
+    if key == "chat" and mode in {
+        "deep_research",
+        "orchestrated",
+        "deep",
+        "high",
+    }:
+        return CHAT_DEEP_POINT_FLOOR
+    return SURFACE_POINT_FLOOR.get(key, SURFACE_POINT_FLOOR["aux"])
+
+
+def _points_from_tokens(
+    conn: sqlite3.Connection,
+    model_key: str,
+    input_tokens: int,
+    output_tokens: int,
+    cached_input_tokens: int,
+    *,
+    implied_per_1k: float = 0.0,
+) -> int:
+    price_input, price_output = _model_prices(conn, model_key)
+    discount = _configured_cache_discount_percent()
+    charged_input = billable_input_tokens(
+        input_tokens, cached_input_tokens, discount
+    )
+    if price_input <= 0 and price_output <= 0 and implied_per_1k > 0:
+        billable_k = (charged_input + output_tokens) / 1000.0
+        return max(0, int(round(billable_k * implied_per_1k)))
+    return int(
+        round(charged_input / 1000 * price_input)
+        + round(output_tokens / 1000 * price_output)
+    )
+
+
+def _history_token_samples(
+    conn: sqlite3.Connection,
+    *,
+    user_id: int | None,
+    surface: str,
+    limit: int,
+    recent_days: int | None = None,
+) -> list[tuple[int, int, int, int]]:
+    from .db import _is_mysql_conn
+
+    clause, params = _surface_ref_clause(surface, mysql=_is_mysql_conn(conn))
+    where = ["type = 'consume'", "tokens_input IS NOT NULL", clause]
+    values: list[Any] = list(params)
+    if user_id is not None:
+        where.append("user_id = ?")
+        values.append(int(user_id))
+    if recent_days is not None:
+        from .db import _is_mysql_conn
+
+        if _is_mysql_conn(conn):
+            where.append("created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)")
+        else:
+            where.append("created_at >= datetime('now', ?)")
+            values.append(f"-{int(recent_days)} days")
+            recent_days = None
+        if recent_days is not None:
+            values.append(int(recent_days))
+    sql = (
+        "SELECT tokens_input, tokens_output, points, "
+        "COALESCE(tokens_input, 0) AS input_tokens "
+        "FROM user_point_transaction WHERE "
+        + " AND ".join(where)
+        + " ORDER BY id DESC LIMIT ?"
+    )
+    values.append(int(limit))
+    try:
+        rows = conn.execute(sql, tuple(values)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    samples: list[tuple[int, int, int, int]] = []
+    for row in rows:
+        samples.append(
+            (
+                _token_count(row["tokens_input"]),
+                _token_count(row["tokens_output"]),
+                0,
+                _token_count(row["points"]),
+            )
+        )
+    return samples
+
+
+def estimate_run_points(
+    user_id: int,
+    surface: str,
+    model_key: str,
+    *,
+    hint: Mapping[str, Any] | None = None,
+) -> RunPointsEstimate:
+    """只读预估：现价 × 历史 token p75 × 缓存折扣 × 安全系数，再夹地板。"""
+    user_id = int(user_id)
+    surface_key = str(surface or "aux").strip().lower() or "aux"
+    model = str(model_key or "flash") or "flash"
+    floor = _surface_floor(surface_key, hint)
+    with get_conn() as conn:
+        _ensure_account(conn, user_id)
+        balance, reserved = _account_snapshot(conn, user_id)
+        available = balance - reserved
+        user_samples = _history_token_samples(
+            conn, user_id=user_id, surface=surface_key, limit=ESTIMATE_USER_SAMPLE_N
+        )
+        source = "floor"
+        sample_n = 0
+        samples = user_samples
+        if len(user_samples) >= ESTIMATE_USER_MIN_SAMPLES:
+            source = "user_p75"
+            sample_n = len(user_samples)
+        else:
+            site_samples = _history_token_samples(
+                conn,
+                user_id=None,
+                surface=surface_key,
+                limit=ESTIMATE_USER_SAMPLE_N,
+                recent_days=14,
+            )
+            if len(site_samples) >= ESTIMATE_USER_MIN_SAMPLES:
+                samples = site_samples
+                source = "site_p75"
+                sample_n = len(site_samples)
+            else:
+                samples = []
+        if samples:
+            input_tokens = _p75([row[0] for row in samples])
+            output_tokens = _p75([row[1] for row in samples])
+            cached_tokens = _p75([row[2] for row in samples])
+            billed = sum(row[3] for row in samples)
+            billable_k = sum(
+                (
+                    billable_input_tokens(row[0], row[2], _configured_cache_discount_percent())
+                    + row[1]
+                )
+                / 1000.0
+                for row in samples
+            )
+            implied = (billed / billable_k) if billable_k > 0 else 0.0
+        else:
+            input_tokens = output_tokens = cached_tokens = 0
+            implied = 0.0
+        raw = _points_from_tokens(
+            conn,
+            model,
+            input_tokens,
+            output_tokens,
+            cached_tokens,
+            implied_per_1k=implied,
+        )
+    estimate = max(floor, int(math.ceil(raw * estimate_safety())))
+    result = RunPointsEstimate(
+        points=estimate,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_input_tokens=cached_tokens,
+        model_key=model,
+        source=source,
+        sample_n=sample_n,
+        balance=balance,
+        available=available,
+        reserved=reserved,
+        surface=surface_key,
+    )
+    logger.info(
+        "points estimate user_id=%s surface=%s estimated_points=%s source=%s "
+        "sample_n=%s balance=%s available=%s reserved=%s model=%s",
+        user_id,
+        surface_key,
+        result.points,
+        result.source,
+        result.sample_n,
+        result.balance,
+        result.available,
+        result.reserved,
+        model,
+    )
+    return result
+
+
+def _add_reserved(conn: sqlite3.Connection, user_id: int, points: int) -> None:
+    if points <= 0 or not _has_reserved_column(conn):
+        return
+    conn.execute(
+        "UPDATE user_point_account SET reserved = reserved + ?, "
+        "updated_at = datetime('now') WHERE user_id = ?",
+        (int(points), int(user_id)),
+    )
+
+
+def _sub_reserved(conn: sqlite3.Connection, user_id: int, points: int) -> None:
+    if points <= 0 or not _has_reserved_column(conn):
+        return
+    conn.execute(
+        "UPDATE user_point_account SET reserved = CASE "
+        "WHEN reserved > ? THEN reserved - ? ELSE 0 END, "
+        "updated_at = datetime('now') WHERE user_id = ?",
+        (int(points), int(points), int(user_id)),
+    )
+
+
+def ensure_points_for_run(
+    user_id: int,
+    surface: str,
+    model_key: str,
+    *,
+    hint: Mapping[str, Any] | None = None,
+    reserve: bool = False,
+    ref_id: str | None = None,
+) -> RunPointsEstimate:
+    """跑前闸门。available < estimate 或 available<=0 时抛 InsufficientPointsError。"""
+    user_id = int(user_id)
+    estimate = estimate_run_points(user_id, surface, model_key, hint=hint)
+    ref = str(ref_id or "").strip()
+    with get_conn() as conn:
+        _ensure_account(conn, user_id)
+        _lock_account(conn, user_id)
+        balance, reserved = _account_snapshot(conn, user_id)
+        available = balance - reserved
+        estimate = RunPointsEstimate(
+            points=estimate.points,
+            input_tokens=estimate.input_tokens,
+            output_tokens=estimate.output_tokens,
+            cached_input_tokens=estimate.cached_input_tokens,
+            model_key=estimate.model_key,
+            source=estimate.source,
+            sample_n=estimate.sample_n,
+            balance=balance,
+            available=available,
+            reserved=reserved,
+            surface=estimate.surface,
+        )
+        if available <= 0 or available < estimate.points:
+            raise InsufficientPointsError(
+                format_insufficient_points_message(
+                    estimate.points, balance, available
+                ),
+                estimate=estimate,
+            )
+        if reserve and ref:
+            with _RESERVATIONS_LOCK:
+                existing = _RESERVATIONS.get(ref)
+            if existing is None:
+                _add_reserved(conn, user_id, estimate.points)
+                with _RESERVATIONS_LOCK:
+                    _RESERVATIONS[ref] = (user_id, estimate.points)
+    return estimate
+
+
+def release_run_reservation(ref_id: str | None) -> int:
+    """终态释放预留，幂等。"""
+    ref = str(ref_id or "").strip()
+    if not ref:
+        return 0
+    with _RESERVATIONS_LOCK:
+        item = _RESERVATIONS.pop(ref, None)
+    if item is None:
+        return 0
+    user_id, points = item
+    try:
+        with get_conn() as conn:
+            _ensure_account(conn, user_id)
+            _lock_account(conn, user_id)
+            _sub_reserved(conn, user_id, points)
+    except Exception:
+        logger.exception("release reservation failed ref_id=%s", ref)
+        with _RESERVATIONS_LOCK:
+            _RESERVATIONS.setdefault(ref, (user_id, points))
+        return 0
+    return int(points)
+
+
+def _release_reserved_locked(
+    conn: sqlite3.Connection, ref_id: str | None
+) -> int:
+    ref = str(ref_id or "").strip()
+    if not ref:
+        return 0
+    with _RESERVATIONS_LOCK:
+        item = _RESERVATIONS.pop(ref, None)
+    if item is None:
+        return 0
+    user_id, points = item
+    _sub_reserved(conn, user_id, points)
+    return int(points)
+
+
+def reconcile_point_reservations() -> int:
+    """启动对账：进程重启后清零 reserved，避免预留泄漏永久挡新任务。"""
+    with _RESERVATIONS_LOCK:
+        _RESERVATIONS.clear()
+    try:
+        with get_conn() as conn:
+            if not _has_reserved_column(conn):
+                return 0
+            cur = conn.execute(
+                "UPDATE user_point_account SET reserved = 0 WHERE reserved <> 0"
+            )
+            cleared = max(0, int(getattr(cur, "rowcount", 0) or 0))
+            if cleared:
+                logger.warning("reconciled leaked point reservations accounts=%s", cleared)
+            return cleared
+    except Exception as exc:  # noqa: BLE001 - startup must stay up
+        logger.warning("reconcile point reservations skipped: %s", exc)
+        return 0
+
+
+def _overdraft_slack(estimate: int | None) -> int:
+    est = max(0, int(estimate or 0))
+    return max(overdraft_abs(), math.ceil(est * overdraft_ratio()))
+
+
+def _record_remainder_pending(
+    user_id: int, ref_id: str, remaining_points: int
+) -> None:
+    if remaining_points <= 0:
+        return
+    from .pending_charges import KIND_REMAINDER, record_pending_charge
+
+    remainder_ref = f"{ref_id}:remainder"
+    record_pending_charge(
+        ref_id=remainder_ref,
+        user_id=int(user_id),
+        kind=KIND_REMAINDER,
+        payload={
+            "user_id": int(user_id),
+            "remaining_points": int(remaining_points),
+            "ref_id": remainder_ref,
+            "original_ref_id": ref_id,
+        },
+    )
+
+
+def consume_fixed_points(
+    user_id: int,
+    points: int,
+    ref_id: str,
+    *,
+    note: str | None = None,
+) -> int:
+    """按固定点数入账（地板差额重放）；同一 ref_id 幂等。"""
+    user_id = int(user_id)
+    deduct = max(0, int(points))
+    ref = str(ref_id).strip()
+    if not ref:
+        raise ValueError("consume_fixed_points 需要非空 ref_id")
+    with get_conn() as conn:
+        _ensure_account(conn, user_id)
+        _lock_account(conn, user_id)
+        existing = conn.execute(
+            "SELECT id FROM user_point_transaction "
+            "WHERE user_id = ? AND type = 'consume' AND ref_id = ? LIMIT 1",
+            (user_id, ref),
+        ).fetchone()
+        if existing is not None:
+            return _balance_from_conn(conn, user_id)
+        balance, reserved = _account_snapshot(conn, user_id)
+        available = balance - reserved
+        if deduct > available:
+            raise InsufficientPointsError(
+                f"点数不足：需要 {deduct}，余额 {available}"
+            )
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO user_point_transaction "
+            "(user_id, delta, type, points, ref_id, note) "
+            "VALUES (?, ?, 'consume', ?, ?, ?)",
+            (user_id, -deduct, deduct, ref, (note or "").strip() or None),
+        )
+        if cur.rowcount == 0:
+            return _balance_from_conn(conn, user_id)
+        if deduct:
+            conn.execute(
+                "UPDATE user_point_account SET balance = balance - ?, "
+                "updated_at = datetime('now') WHERE user_id = ?",
+                (deduct, user_id),
+            )
+        return _balance_from_conn(conn, user_id)
+
+
 def consume_points(
     user_id: int,
     model_key: str,
@@ -201,11 +823,16 @@ def consume_points(
     *,
     cached_input_tokens: int = 0,
     cache_discount_percent: int | None = None,
+    allow_overdraft: bool = False,
+    estimate: int | None = None,
+    release_reserved_ref: str | None = None,
+    note: str | None = None,
 ) -> int:
-    """按模型价格全额扣点，并返回扣减后的余额。
+    """按模型价格扣点，并返回扣减后的账面余额。
 
-    ref_id 必填：同一业务引用不会重复扣点。应扣大于余额时抛
-    InsufficientPointsError 且不写流水，充值后可按同一 ref_id 重放。
+    默认不允许负余额（aux / 单测契约）。chat/automation 主收尾传
+    ``allow_overdraft=True``：落入 slack 且不低于 BALANCE_FLOOR 时全额入账，
+    ``note='overdraft'``；超地板部分写入 pending 差额，不抛。
     """
     user_id = int(user_id)
     input_tokens = _token_count(input_tokens)
@@ -220,9 +847,11 @@ def consume_points(
     if not ref:
         raise ValueError("consume_points 需要非空 ref_id")
 
+    remainder = 0
     with get_conn() as conn:
         _ensure_account(conn, user_id)
         _lock_account(conn, user_id)
+        _release_reserved_locked(conn, release_reserved_ref)
         existing = conn.execute(
             "SELECT id FROM user_point_transaction "
             "WHERE user_id = ? AND type = 'consume' AND ref_id = ? LIMIT 1",
@@ -241,16 +870,30 @@ def consume_points(
             round(charged_input / 1000 * price_input)
             + round(output_tokens / 1000 * price_output)
         )
-        available = max(0, _balance_from_conn(conn, user_id))
-        if points > available:
-            raise InsufficientPointsError(
-                f"点数不足：需要 {points}，余额 {available}"
-            )
+        balance, reserved = _account_snapshot(conn, user_id)
+        available = balance - reserved
         deduct = max(0, points)
+        ledger_note = (note or "").strip() or None
+        if deduct > available:
+            if not allow_overdraft:
+                raise InsufficientPointsError(
+                    f"点数不足：需要 {points}，余额 {available}"
+                )
+            slack = _overdraft_slack(estimate)
+            floor = balance_floor()
+            over_by = deduct - available
+            if over_by <= slack and (balance - deduct) >= floor:
+                ledger_note = ledger_note or "overdraft"
+            else:
+                max_deduct = max(0, balance - floor)
+                remainder = max(0, deduct - max_deduct)
+                deduct = max_deduct
+                ledger_note = ledger_note or ("overdraft" if deduct else None)
         cur = conn.execute(
             "INSERT OR IGNORE INTO user_point_transaction "
-            "(user_id, delta, type, model_key, tokens_input, tokens_output, points, ref_id) "
-            "VALUES (?, ?, 'consume', ?, ?, ?, ?, ?)",
+            "(user_id, delta, type, model_key, tokens_input, tokens_output, "
+            "points, ref_id, note) "
+            "VALUES (?, ?, 'consume', ?, ?, ?, ?, ?, ?)",
             (
                 user_id,
                 -deduct,
@@ -259,6 +902,7 @@ def consume_points(
                 output_tokens,
                 deduct,
                 ref,
+                ledger_note,
             ),
         )
         if cur.rowcount == 0:
@@ -269,7 +913,10 @@ def consume_points(
                 "updated_at = datetime('now') WHERE user_id = ?",
                 (deduct, user_id),
             )
-        return _balance_from_conn(conn, user_id)
+        new_balance = _balance_from_conn(conn, user_id)
+    if remainder:
+        _record_remainder_pending(user_id, ref, remainder)
+    return new_balance
 
 
 def _grant_signup_with_conn(conn: sqlite3.Connection, user_id: int) -> int:
@@ -307,7 +954,7 @@ def adjust_points(
     note: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> int:
-    """管理员调点，正数充值、负数扣减，返回新余额。"""
+    """管理员调点：正数还债/充值，负数不得把余额调到 0 以下。"""
     user_id = int(user_id)
     delta = int(delta)
 
@@ -315,7 +962,7 @@ def adjust_points(
         _ensure_account(owned, user_id)
         _lock_account(owned, user_id)
         balance = _balance_from_conn(owned, user_id)
-        if delta < -balance:
+        if delta < 0 and balance + delta < 0:
             raise InsufficientPointBalanceError("点数调整后余额不能小于 0")
         owned.execute(
             "UPDATE user_point_account SET balance = balance + ?, "
@@ -338,13 +985,16 @@ def adjust_points(
 
 def get_point_summary(conn: sqlite3.Connection, user_id: int) -> dict[str, int]:
     """在已有连接上读取管理员列表所需的余额摘要。"""
+    balance, reserved = _account_snapshot(conn, int(user_id))
     row = conn.execute(
-        "SELECT balance, total_granted FROM user_point_account WHERE user_id = ?",
+        "SELECT total_granted FROM user_point_account WHERE user_id = ?",
         (int(user_id),),
     ).fetchone()
     return {
-        "balance": int(row["balance"] or 0) if row is not None else 0,
+        "balance": balance,
         "total_granted": int(row["total_granted"] or 0) if row is not None else 0,
+        "reserved": reserved,
+        "available": balance - reserved,
     }
 
 

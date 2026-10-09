@@ -1715,6 +1715,8 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         if isinstance(result.get("freshness"), dict):
             obs_freshness = dict(result["freshness"])
 
+    reserve_ref: str | None = None
+
     def _finish(
         st: str,
         err: str | None,
@@ -1727,6 +1729,10 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     ) -> dict:
         nonlocal current_run_id
         _raise_if_cancelled()
+        if reserve_ref:
+            from .points import release_run_reservation
+
+            release_run_reservation(reserve_ref)
         quality_score = obs_report_quality.get("quality_score")
         if not isinstance(quality_score, (int, float)) or isinstance(
             quality_score, bool
@@ -1754,6 +1760,12 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 warn = f"{warn}\n{extra}" if warn else extra
                 if st == "success":
                     st = "partial"
+            else:
+                from .points import get_balance
+
+                if get_balance(uid) < 0:
+                    extra = "已超支入账"
+                    warn = f"{warn}\n{extra}" if warn else extra
         finished_at = _now_text()
         current_run_id = _finalize_run_safely(
             current_run_id,
@@ -1828,10 +1840,20 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     from .automation_policy import judge_timeout_for_emit, resolve_spectrum
 
     uid = int(task["user_id"])
-    from .points import InsufficientPointsError, require_paid_run_balance
+    from .points import InsufficientPointsError, ensure_points_for_run
 
+    reserve_ref = f"automation-task:{int(task_id)}"
     try:
-        require_paid_run_balance(uid)
+        from .automation_runner import resolve_automation_backend
+
+        ensure_points_for_run(
+            uid,
+            "automation",
+            resolve_automation_backend(),
+            hint={"task_id": int(task_id)},
+            reserve=True,
+            ref_id=reserve_ref,
+        )
     except InsufficientPointsError as exc:
         return _finish("failed", str(exc), notify=False)
     task_name = (task.get("name") or "").strip() or None

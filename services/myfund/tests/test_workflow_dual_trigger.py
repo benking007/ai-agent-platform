@@ -223,6 +223,7 @@ class DualTriggerIntegrationTests(unittest.TestCase):
         with get_conn() as conn:
             conn.execute("UPDATE automation_task SET enabled = 0")
         self.enterContext(patch("app.points.get_balance", return_value=1000))
+        self.enterContext(patch("app.points.ensure_points_for_run"))
 
     def create(self, *, mixed=True, **overrides):
         body = {
