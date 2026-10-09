@@ -129,8 +129,12 @@ class TestEventKinds(unittest.TestCase):
                 "todo_clear",
                 "answer_delta",
                 "answer_reset",
+                "answer_draft_progress",
                 "answer_stream_fallback",
             },
+        )
+        self.assertFalse(
+            _is_reason_event({"kind": "answer_draft_progress", "chars": 120})
         )
         # tool 被 chat.py 显式当成非 reason（工具活动）
         self.assertFalse(_is_reason_event({"kind": "tool", "text": "行情 00700"}))

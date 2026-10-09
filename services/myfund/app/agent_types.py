@@ -16,6 +16,7 @@ from typing import Any
 #   todo_step → 显式非 reason（仅本轮执行过工具且存在对应计划项时发送）
 #   todo_clear → 显式非 reason（清除已有计划；供编排器/前端协议使用）
 #   answer_delta / answer_reset → 轮询通道中的临时正文，不进入终态 events
+#   answer_draft_progress → 初稿隐藏时的字数进度，同样只在轮询通道
 #   answer_stream_fallback → 上游不支持完整 SSE 时的非阻塞降级提示
 EVENT_KINDS = (
     "thinking",
@@ -27,6 +28,7 @@ EVENT_KINDS = (
     "todo_clear",
     "answer_delta",
     "answer_reset",
+    "answer_draft_progress",
     "answer_stream_fallback",
 )
 
