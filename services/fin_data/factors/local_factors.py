@@ -12,8 +12,12 @@ from typing import Any, NoReturn
 from core._timeutil import BJ_TZ
 
 SERIES_LIMIT = 10
+# 北交所 2025-10 代码切换后，在册证券统一为 92xxxx.BJ（a_stock_basic 全是这一段）。
+# 83/87/43.BJ 是切换前代码，不是另一批在市证券。这里直接剔除、不做旧→新映射：
+# 因子链路没有权威对照表，同一窗口里新旧码并存会把一只股票算成两行；
+# 切换日前后的 bar 也不能按代码拼接。pro / 衍生 / 窗口 / 事件共用本校验。
 A_SHARE_TS_RE = re.compile(
-    r"^(?:(?:60|68)\d{4}\.SH|(?:00|30)\d{4}\.SZ|[48]\d{5}\.BJ)$",
+    r"^(?:(?:60|68)\d{4}\.SH|(?:00|30)\d{4}\.SZ|92\d{4}\.BJ)$",
     re.IGNORECASE,
 )
 LOCAL_VALUE_NOTE = (

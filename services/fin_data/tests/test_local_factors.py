@@ -7,7 +7,8 @@ from datetime import datetime
 import pytest
 
 from core._timeutil import BJ_TZ
-from factors.local_factors import compute_local_values
+from factors.local_factors import compute_local_values, is_a_share_ts_code
+from factors.pro_tech_factors import compute_pro_values, reset_dataset_cache_for_test
 from factors.service import FactorError
 
 NOW = datetime(2026, 9, 9, 15, 0, tzinfo=BJ_TZ)
@@ -321,6 +322,39 @@ def test_non_a_share_ts_code_is_skipped():
         )
         == []
     )
+
+
+def test_bse_92_codes_pass_shared_gate_legacy_prefixes_do_not():
+    """92xxxx.BJ 是北交所现行代码；83/87/43 是切换前代码，剔除不映射。"""
+
+    assert is_a_share_ts_code("920118.BJ")
+    assert is_a_share_ts_code("920992.bj")
+    for legacy in ("830001.BJ", "831234.BJ", "870123.BJ", "430047.BJ", "400001.BJ"):
+        assert not is_a_share_ts_code(legacy)
+    assert is_a_share_ts_code("600519.SH")
+    assert is_a_share_ts_code("688981.SH")
+    assert is_a_share_ts_code("000001.SZ")
+    assert is_a_share_ts_code("300750.SZ")
+    assert not is_a_share_ts_code("510050.SH")
+    assert not is_a_share_ts_code("00700.HK")
+
+
+def test_pro_factor_keeps_bse_92_and_drops_legacy_bj():
+    reset_dataset_cache_for_test()
+
+    def call_fn(api_name, **_kwargs):
+        assert api_name == "stk_factor_pro"
+        return [
+            {"ts_code": "920118.BJ", "trade_date": "20260909", "ma_qfq_5": 1.5},
+            {"ts_code": "830001.BJ", "trade_date": "20260909", "ma_qfq_5": 9.0},
+            {"ts_code": "430047.BJ", "trade_date": "20260909", "ma_qfq_5": 8.0},
+            {"ts_code": "870001.BJ", "trade_date": "20260909", "ma_qfq_5": 7.0},
+            {"ts_code": "600519.SH", "trade_date": "20260909", "ma_qfq_5": 3.0},
+        ]
+
+    rows = compute_pro_values("pro_ma_5", call_fn=call_fn, trade_date="20260909")
+    assert {row["ts_code"] for row in rows} == {"920118.BJ", "600519.SH"}
+    assert rows[0]["factor_name"] == "pro_ma_5"
 
 
 def test_market_range_without_trade_date_is_rejected():

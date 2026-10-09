@@ -33,6 +33,9 @@ from factors.window_factors_vector import (
 )
 
 DEFAULT_LOOKBACK = 320
+# a_stock_basic 在册 A 股大约 5000+。低于这个数视为清单残缺，不用它当过滤白名单，
+# 退回「目标日有 bar + 现行代码」的在册口径，避免半张清单把全市场滤空。
+MIN_LISTED_UNIVERSE = 4000
 _PANEL_GROW = 4096
 _PANEL_FIELDS = (
     "close",
@@ -161,6 +164,46 @@ def lookback_sessions(
             {"date": target, "lookback": lookback, "available": len(ordered)},
         )
     return ordered[-lookback:]
+
+
+def load_listed_a_share_codes(
+    *,
+    db_path: str | None = None,
+    min_count: int = MIN_LISTED_UNIVERSE,
+) -> set[str] | None:
+    """读 a_stock_basic 里 list_status=L 的现行 A 股代码。
+
+    读不到、表空、或行数低于 ``min_count`` 时返回 None：调用方退回
+    「目标日当天有 bar + ``is_a_share_ts_code``」的等价在册口径。
+    """
+
+    try:
+        from core.db_connection import get_connection
+    except Exception:
+        return None
+    conn = None
+    try:
+        conn = get_connection(db_path)
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT ts_code FROM a_stock_basic "
+            "WHERE list_status = %s OR list_status IS NULL",
+            ("L",),
+        )
+        codes: set[str] = set()
+        for row in cur.fetchall():
+            raw = row["ts_code"] if isinstance(row, dict) else row[0]
+            code = str(raw or "").strip().upper()
+            if is_a_share_ts_code(code):
+                codes.add(code)
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+    if len(codes) < min_count:
+        return None
+    return codes
 
 
 def _extract_day_bars(
@@ -343,6 +386,29 @@ def load_bars_matrix(
     )
 
 
+def _eligible_on_target(
+    codes: list[str],
+    target_present: np.ndarray,
+    listed_codes: set[str] | None,
+) -> np.ndarray:
+    """目标日当天有 bar，且是现行 A 股；给了在册清单时再与清单求交。
+
+    回看窗里只在更早日期出现过的代码（停牌、退市、已换代码）不输出。
+    北交所旧码 83/87/43 即使当天还有残留 bar，也不再视为在册。
+    """
+
+    eligible = np.asarray(target_present, dtype=bool).copy()
+    for index, code in enumerate(codes):
+        if not bool(eligible[index]):
+            continue
+        if not is_a_share_ts_code(code):
+            eligible[index] = False
+            continue
+        if listed_codes is not None and code not in listed_codes:
+            eligible[index] = False
+    return eligible
+
+
 def write_values_from_panel(
     target: str,
     window_lo: int,
@@ -350,8 +416,13 @@ def write_values_from_panel(
     panel: WindowBarPanel,
     *,
     root: str | Path | None,
+    listed_codes: set[str] | None = None,
 ) -> dict[str, Any]:
-    """按 session 下标切片，向量化算一日因子并落盘；调用方应丢弃返回的 items。"""
+    """按 session 下标切片，向量化算一日因子并落盘；调用方应丢弃返回的 items。
+
+    只写出目标日（切片最后一列）当天有 bar 的在册代码。窗口内更早的 bar
+    只参与计算，不再单独构成一行。
+    """
 
     lo = max(int(window_lo), 0)
     hi = min(int(window_hi), panel.present.shape[1] - 1) if panel.present.size else -1
@@ -362,8 +433,8 @@ def write_values_from_panel(
     present = panel.present[:, lo : hi + 1]
     arrays = {name: arr[:, lo : hi + 1] for name, arr in panel.fields.items()}
     matrix = compute_window_factors_from_arrays(present=present, **arrays)
-    present_any = present.any(axis=1)
-    items, missing = matrix_to_items(panel.codes, present_any, matrix)
+    eligible = _eligible_on_target(panel.codes, present[:, -1], listed_codes)
+    items, missing = matrix_to_items(panel.codes, eligible, matrix)
     payload = write_values(target, items, root=root, missing_count=missing)
     items.clear()
     return payload
@@ -374,9 +445,17 @@ def compute_values_for_date(
     target: str,
     *,
     root: str | Path | None,
+    listed_codes: set[str] | None = None,
 ) -> dict[str, Any]:
     panel = load_bars_matrix(sessions, root=root)
-    return write_values_from_panel(target, 0, len(sessions) - 1, panel, root=root)
+    return write_values_from_panel(
+        target,
+        0,
+        len(sessions) - 1,
+        panel,
+        root=root,
+        listed_codes=listed_codes,
+    )
 
 
 def _default_call_fn() -> Callable[..., Any]:
@@ -400,6 +479,7 @@ def warm_window_factors(
     root: str | Path | None = None,
     call_fn: Callable[..., Any] | None = None,
     now_fn: Callable[[], datetime] | None = None,
+    listed_codes: set[str] | None = None,
 ) -> dict[str, Any]:
     """预热目标日：补齐回看窗口瘦 bar，再算全市场 6 因子并落盘。
 
@@ -407,6 +487,7 @@ def warm_window_factors(
     缺 bar 且缺口达到整个 lookback、又未 ``--bootstrap`` 时拒绝，避免误跑 320 日全量。
     ``--force`` 只重算 values，不把已有 bar 当成缺失、不重拉已有 bar。
     已有 values 且未 ``--force`` 时跳过，保证幂等。
+    ``listed_codes`` 为 a_stock_basic 在册代码；None 时只用目标日 bar + 现行代码。
     """
 
     started = time.monotonic()
@@ -441,7 +522,9 @@ def warm_window_factors(
     t_compute = time.monotonic()
     values_written = False
     if force or not values_exist(target, root):
-        value_payload = compute_values_for_date(sessions, target, root=root)
+        value_payload = compute_values_for_date(
+            sessions, target, root=root, listed_codes=listed_codes
+        )
         values_written = True
     else:
         existing = read_values(target, root)
@@ -462,6 +545,7 @@ def warm_window_factors(
         "bars_fetched": bars_fetched,
         "bars_skipped": bars_skipped,
         "values_written": values_written,
+        "listed_universe": None if listed_codes is None else len(listed_codes),
         "upstream_calls": counter["upstream_calls"],
         "elapsed_ms": elapsed_ms,
         "idempotent": not values_written and bars_fetched == 0,
@@ -485,6 +569,7 @@ def backfill_window_factors(
     call_fn: Callable[..., Any] | None = None,
     now_fn: Callable[[], datetime] | None = None,
     progress_fn: Callable[[dict[str, Any]], None] | None = None,
+    listed_codes: set[str] | None = None,
 ) -> dict[str, Any]:
     """区间回填：一次加载所需瘦 bar，按日滚动窗口算因子并逐日落盘。
 
@@ -595,7 +680,7 @@ def backfill_window_factors(
             hi = session_pos[target]
             lo = hi - lookback + 1
             value_payload = write_values_from_panel(
-                target, lo, hi, panel, root=root
+                target, lo, hi, panel, root=root, listed_codes=listed_codes
             )
             days_written += 1
             status = "written"

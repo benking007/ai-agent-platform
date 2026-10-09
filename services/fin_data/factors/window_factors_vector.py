@@ -480,7 +480,10 @@ def matrix_to_items(
     present_any: np.ndarray,
     matrix: dict[str, np.ndarray],
 ) -> tuple[dict[str, dict[str, float | None]], int]:
-    """矩阵 → 落盘 items；无在场 bar 的股票不写。返回 (items, missing_count)。"""
+    """矩阵 → 落盘 items。``present_any`` 为真才写该行。返回 (items, missing_count)。
+
+    窗口落盘传入的是「目标日当天有 bar」的掩码，不是回看窗内任意一天。
+    """
 
     items: dict[str, dict[str, float | None]] = {}
     missing = 0
