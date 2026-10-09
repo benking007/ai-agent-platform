@@ -139,6 +139,9 @@ HARNESS_BADCASE_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
     default=None,
 )
 
+ANSWER_STREAM_PHASE_DRAFT_HIDDEN = "draft_hidden"
+ANSWER_DRAFT_PROGRESS_INTERVAL_SEC = 1.0
+
 TOOL_RESULT_FILE_THRESHOLD_CHARS = 2_000
 TOOL_RESULT_FILE_PREVIEW_CHARS = 300
 CHILD_CHECKPOINT_PREVIEW_CHARS = 400
@@ -2117,8 +2120,25 @@ async def run_agent(
     )
     answer_stream_generation = 0
     active_answer_stream_id = ""
+    # chat 终稿要先经 humanizer：初稿正文不外推，只推节流后的字数进度。
+    answer_draft_hidden = bool(
+        answer_stream_enabled
+        and context.get("_answer_stream_phase") == ANSWER_STREAM_PHASE_DRAFT_HIDDEN
+    )
+    draft_progress = {"chars": 0, "emitted_at": float("-inf")}
 
     def _answer_stream_event(kind: str, text: str, **metadata: Any) -> None:
+        if answer_draft_hidden and kind in {"answer_delta", "answer_reset"}:
+            if kind == "answer_reset":
+                draft_progress["chars"] = 0
+                return
+            draft_progress["chars"] += len(text)
+            now = time.monotonic()
+            if now - draft_progress["emitted_at"] < ANSWER_DRAFT_PROGRESS_INTERVAL_SEC:
+                return
+            draft_progress["emitted_at"] = now
+            kind, text = "answer_draft_progress", ""
+            metadata = {**metadata, "chars": draft_progress["chars"]}
         _emit(
             events,
             kind,

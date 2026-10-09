@@ -1,5 +1,6 @@
 const DELTA_KIND = 'answer_delta';
 const RESET_KIND = 'answer_reset';
+const PROGRESS_KIND = 'answer_draft_progress';
 
 export function answerFromDeltaEvents(events = [], fallback = '') {
   let answer = '';
@@ -18,6 +19,27 @@ export function answerFromDeltaEvents(events = [], fallback = '') {
     else answer += String(event?.text || '');
   }
   return started ? answer : String(fallback || '');
+}
+
+const HUMANIZING_RESETS = new Set(['humanize', 'humanize_retry']);
+const HUMANIZE_DONE_RESETS = new Set(['humanize_fallback', 'humanize_final', 'humanize_cancelled']);
+
+/** 终稿润色阶段：drafting（初稿隐藏，只有字数）/ humanizing（润色稿流式中）/ null。 */
+export function answerPhaseFromEvents(events = []) {
+  let phase = null;
+  let chars = 0;
+  for (const event of Array.isArray(events) ? events : []) {
+    const kind = event?.kind || event?.type;
+    if (kind === PROGRESS_KIND) {
+      phase = 'drafting';
+      chars = Math.max(0, Number(event?.chars) || 0);
+    } else if (kind === RESET_KIND && HUMANIZING_RESETS.has(event?.reason)) {
+      phase = 'humanizing';
+    } else if (kind === RESET_KIND && HUMANIZE_DONE_RESETS.has(event?.reason)) {
+      phase = null;
+    }
+  }
+  return { phase, chars };
 }
 
 export function nextTypewriterText(current, target, maxStep = 12) {

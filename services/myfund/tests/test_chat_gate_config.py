@@ -155,6 +155,9 @@ class ChatGateConfigTests(unittest.TestCase):
                 "orchestration_required_coverage_threshold": 1.0,
                 "orchestration_guide_accountability_threshold": 1.0,
                 "orchestration_request_coverage_threshold": 1.0,
+                "humanizer_enabled": 1,
+                "humanizer_timeout_sec": 180.0,
+                "humanizer_max_output_tokens": 12_000,
             },
         )
         self.assertEqual(set(body["sources"].values()), {"default"})

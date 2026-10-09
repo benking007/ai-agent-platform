@@ -58,6 +58,7 @@ def _is_reason_event(ev: dict) -> bool:
         "answer",
         "answer_delta",
         "answer_reset",
+        "answer_draft_progress",
         "answer_stream_fallback",
         "error",
     ):
@@ -101,6 +102,15 @@ def _upsert_activity_event(events: list, ev: dict) -> None:
         return
     kind = str(ev.get("kind") or ev.get("type") or "")
     if kind in {"answer_delta", "answer_reset"}:
+        events.append(ev)
+        return
+    if kind == "answer_draft_progress":
+        # 每秒一条的字数进度只保留最新一条，长初稿不会撑大轮询快照。
+        events[:] = [
+            prev
+            for prev in events
+            if not (isinstance(prev, dict) and prev.get("kind") == kind)
+        ]
         events.append(ev)
         return
     if _is_placeholder_event(ev):

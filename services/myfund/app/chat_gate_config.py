@@ -193,6 +193,30 @@ FIELD_SPECS: dict[str, _FieldSpec] = {
         "CHAT_ORCHESTRATION_REQUEST_COVERAGE_THRESHOLD",
         "MYFUND_CHAT_ORCHESTRATION_REQUEST_COVERAGE_THRESHOLD",
     ),
+    "humanizer_enabled": _FieldSpec(
+        int,
+        0,
+        1,
+        "CHAT_HUMANIZER_ENABLED_DEFAULT",
+        "CHAT_HUMANIZER_ENABLED",
+        "MYFUND_CHAT_HUMANIZER_ENABLED",
+    ),
+    "humanizer_timeout_sec": _FieldSpec(
+        float,
+        10,
+        900,
+        "CHAT_HUMANIZER_TIMEOUT_SEC_DEFAULT",
+        "CHAT_HUMANIZER_TIMEOUT_SEC",
+        "MYFUND_CHAT_HUMANIZER_TIMEOUT_SEC",
+    ),
+    "humanizer_max_output_tokens": _FieldSpec(
+        int,
+        1_024,
+        64_000,
+        "CHAT_HUMANIZER_MAX_OUTPUT_TOKENS_DEFAULT",
+        "CHAT_HUMANIZER_MAX_OUTPUT_TOKENS",
+        "MYFUND_CHAT_HUMANIZER_MAX_OUTPUT_TOKENS",
+    ),
 }
 
 ORCHESTRATION_FIELD_NAMES = frozenset(
@@ -244,6 +268,9 @@ class ChatGateConfig:
     orchestration_required_coverage_threshold: float
     orchestration_guide_accountability_threshold: float
     orchestration_request_coverage_threshold: float
+    humanizer_enabled: int
+    humanizer_timeout_sec: float
+    humanizer_max_output_tokens: int
 
     @classmethod
     def defaults(cls) -> ChatGateConfig:

@@ -66,6 +66,21 @@ class ChatTraceEventsTest(unittest.TestCase):
         ])
         self.assertEqual(len(evs), 3)
 
+    def test_compact_keeps_only_latest_draft_progress(self):
+        evs = _compact_activity_events([
+            {"kind": "tool", "text": "查询行情 510300.SH"},
+            {"kind": "answer_draft_progress", "text": "", "chars": 40},
+            {"kind": "answer_draft_progress", "text": "", "chars": 900},
+            {"kind": "answer_reset", "text": "", "reason": "humanize"},
+            {"kind": "answer_draft_progress", "text": "", "chars": 1200},
+        ])
+        progress = [e for e in evs if e.get("kind") == "answer_draft_progress"]
+        self.assertEqual([e["chars"] for e in progress], [1200])
+        self.assertEqual(
+            [e["kind"] for e in evs],
+            ["tool", "answer_reset", "answer_draft_progress"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

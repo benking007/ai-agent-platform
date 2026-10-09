@@ -66,6 +66,11 @@ class ChatGateConfigUpdate(BaseModel):
     orchestration_request_coverage_threshold: float | None = Field(
         default=None, ge=0, le=1
     )
+    humanizer_enabled: int | None = Field(default=None, ge=0, le=1)
+    humanizer_timeout_sec: float | None = Field(default=None, ge=10, le=900)
+    humanizer_max_output_tokens: int | None = Field(
+        default=None, ge=1_024, le=64_000
+    )
 
 
 @router.get("")
