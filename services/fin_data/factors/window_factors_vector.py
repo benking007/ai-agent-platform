@@ -27,6 +27,7 @@ from factors.window_factors import (
     VOL_SHORT_WINDOW,
     WINDOW_BARS,
     WINDOW_FACTOR_KEYS,
+    consistent_ohlc,
 )
 
 _CLOSE_KEYS = ("close_qfq", "close")
@@ -83,10 +84,11 @@ def _canonical_or_alias(bar: Mapping[str, Any], key: str, aliases: tuple[str, ..
 def extract_bar_fields(bar: Mapping[str, Any]) -> tuple[float, ...]:
     """瘦 bar / 原始行 → 10 个内部字段（NaN=缺失）。映射同 ``_normalize_bar``。"""
 
+    close, high, low = consistent_ohlc(bar)
     return (
-        _canonical_or_alias(bar, "close_qfq", _CLOSE_KEYS),
-        _canonical_or_alias(bar, "high_qfq", _HIGH_KEYS),
-        _canonical_or_alias(bar, "low_qfq", _LOW_KEYS),
+        close if close is not None else math.nan,
+        high if high is not None else math.nan,
+        low if low is not None else math.nan,
         _canonical_or_alias(bar, "vol", _VOL_KEYS),
         _canonical_or_alias(bar, "rsi_qfq_12", _RSI_KEYS),
         _canonical_or_alias(bar, "macd_qfq", _MACD_KEYS),

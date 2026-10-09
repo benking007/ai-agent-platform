@@ -22,6 +22,7 @@ from factors.service import (
 from factors.window_factor_store import (
     atomic_write_json_gz,
     bars_path,
+    read_bars,
     read_values,
     values_exist,
     values_path,
@@ -41,6 +42,13 @@ from routes import tushare_factor_routes
 from scripts.warm_window_factors import main as warm_main
 
 NOW = datetime(2026, 9, 9, 15, 0, tzinfo=BJ_TZ)
+
+
+@pytest.fixture(autouse=True)
+def _low_bar_floor(monkeypatch):
+    """生产阈值约 4000。这里的夹具市场只有两只股票。"""
+
+    monkeypatch.setenv("FIN_DATA_WINDOW_MIN_BAR_ROWS", "1")
 PRODUCTION_TUSHARE_CATALOG = (
     Path(__file__).resolve().parents[1] / "factors" / "tushare_factor_catalog.json"
 )
@@ -52,12 +60,18 @@ def _trade_cal_payload():
 
 
 def _pro_row(ts_code: str, trade_date: str, **fields):
+    close = fields.get("close", fields.get("close_qfq", 10.0))
+    high = fields.get("high", fields.get("high_qfq", 11.0))
+    low = fields.get("low", fields.get("low_qfq", 9.0))
     return {
         "ts_code": ts_code,
         "trade_date": trade_date,
-        "close_qfq": fields.get("close_qfq", 10.0),
-        "high_qfq": fields.get("high_qfq", 11.0),
-        "low_qfq": fields.get("low_qfq", 9.0),
+        "close": close,
+        "high": high,
+        "low": low,
+        "close_qfq": fields.get("close_qfq", close),
+        "high_qfq": fields.get("high_qfq", high),
+        "low_qfq": fields.get("low_qfq", low),
         "vol": fields.get("vol", 1000.0),
         "rsi_qfq_12": fields.get("rsi_qfq_12", 50.0),
         "macd_qfq": fields.get("macd_qfq", 1.0),
@@ -96,6 +110,12 @@ def _call_fn_factory(calls: list):
         if api_name == "stk_factor_pro":
             session = kwargs.get("trade_date")
             return _market_rows(session or "20260909")
+        if api_name == "adj_factor":
+            session = kwargs.get("trade_date") or "20260909"
+            return [
+                {"ts_code": "000001.SZ", "trade_date": session, "adj_factor": 1.0},
+                {"ts_code": "600519.SH", "trade_date": session, "adj_factor": 1.0},
+            ]
         raise AssertionError(f"unexpected api {api_name}")
 
     return call_fn
@@ -401,7 +421,8 @@ def test_backfill_reads_each_bar_file_once_after_ensure(tmp_path, monkeypatch):
         root=tmp_path,
         call_fn=_call_fn_factory([]),
     )
-    assert reads == SESSIONS
+    # 完整性检查读一遍，矩阵装载再读一遍；不能按目标日把同一文件读多次。
+    assert reads == [*SESSIONS, *SESSIONS]
 
 
 def _lean(trade_date: str, close: float = 10.0) -> dict:
@@ -479,6 +500,18 @@ def test_warm_keeps_bse_92_in_fresh_bars(tmp_path):
                 _pro_row("830001.BJ", session or "20260909", close_qfq=8.0),
                 _pro_row("430047.BJ", session or "20260909", close_qfq=7.0),
             ]
+        if api_name == "adj_factor":
+            session = kwargs.get("trade_date")
+            return [
+                {"ts_code": code, "trade_date": session, "adj_factor": 1.0}
+                for code in (
+                    "000001.SZ",
+                    "600519.SH",
+                    "920118.BJ",
+                    "830001.BJ",
+                    "430047.BJ",
+                )
+            ]
         raise AssertionError(api_name)
 
     payload = warm_window_factors(
@@ -519,6 +552,102 @@ def test_listed_universe_rejects_short_basic_table(tmp_path):
     assert load_listed_a_share_codes(db_path=str(db_path), min_count=4000) is None
     loaded = load_listed_a_share_codes(db_path=str(db_path), min_count=1)
     assert loaded == {"920118.BJ"}
+
+
+def test_short_bars_are_rejected_and_later_refetched(tmp_path, monkeypatch):
+    monkeypatch.setenv("FIN_DATA_WINDOW_MIN_BAR_ROWS", "3")
+    with pytest.raises(WarmWindowError) as exc:
+        warm_window_factors(
+            trade_date="20260909",
+            lookback=3,
+            bootstrap=True,
+            root=tmp_path,
+            call_fn=_call_fn_factory([]),
+        )
+    assert exc.value.code == "bars_incomplete"
+    assert exc.value.payload["retry"] is True
+    assert not bars_path("20260909", tmp_path).is_file()
+
+    for session in SESSIONS:
+        write_bars(
+            session,
+            {
+                "000001.SZ": _lean(session),
+                "600519.SH": _lean(session, 20.0),
+            },
+            root=tmp_path,
+        )
+
+    def call_fn(api_name, **kwargs):
+        session = kwargs.get("trade_date") or "20260909"
+        if api_name == "trade_cal":
+            return _trade_cal_payload()
+        if api_name == "stk_factor_pro":
+            return _market_rows(session) + [
+                _pro_row("920118.BJ", session, close=12.0, high=13.0, low=11.0)
+            ]
+        if api_name == "adj_factor":
+            return [
+                {"ts_code": code, "trade_date": session, "adj_factor": 1.0}
+                for code in ("000001.SZ", "600519.SH", "920118.BJ")
+            ]
+        raise AssertionError(api_name)
+
+    reset_dataset_cache_for_test()
+    payload = warm_window_factors(
+        trade_date="20260909",
+        lookback=3,
+        bootstrap=False,
+        root=tmp_path,
+        call_fn=call_fn,
+    )
+    assert payload["bars_fetched"] == 3
+    stored = read_bars("20260909", tmp_path)
+    assert stored is not None
+    assert stored["row_count"] == 3
+    assert stored["price_basis"] == "raw_x_adj"
+    values = read_values("20260909", tmp_path)
+    assert values is not None
+    assert values["target_bar_count"] == 3
+    assert values["coverage"] == 1.0
+    assert values["price_basis"] == "raw_x_adj"
+    assert payload["coverage"] == 1.0
+
+
+def test_refresh_basis_refetches_legacy_qfq_files(tmp_path):
+    for session in SESSIONS:
+        write_bars(
+            session,
+            {
+                "000001.SZ": _lean(session),
+                "600519.SH": _lean(session, 20.0),
+            },
+            root=tmp_path,
+        )
+    skipped = warm_window_factors(
+        trade_date="20260909",
+        lookback=3,
+        bootstrap=False,
+        force=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory([]),
+    )
+    assert skipped["bars_fetched"] == 0
+
+    reset_dataset_cache_for_test()
+    refreshed = warm_window_factors(
+        trade_date="20260909",
+        lookback=3,
+        bootstrap=False,
+        force=True,
+        refresh_basis=True,
+        root=tmp_path,
+        call_fn=_call_fn_factory([]),
+    )
+    assert refreshed["bars_fetched"] == 3
+    stored = read_bars("20260908", tmp_path)
+    assert stored is not None
+    assert stored["price_basis"] == "raw_x_adj"
 
 
 def test_cli_backfill_rejects_date_combo():

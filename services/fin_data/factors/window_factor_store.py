@@ -24,6 +24,10 @@ VALUES_SUBDIR = "values"
 
 LEAN_BAR_KEYS = (
     "trade_date",
+    "close",
+    "high",
+    "low",
+    "adj_factor",
     "close_qfq",
     "high_qfq",
     "low_qfq",
@@ -37,7 +41,7 @@ LEAN_BAR_KEYS = (
 )
 
 WINDOW_BAR_FETCH_FIELDS = (
-    "ts_code,trade_date,close_qfq,high_qfq,low_qfq,vol,"
+    "ts_code,trade_date,close,high,low,close_qfq,high_qfq,low_qfq,vol,"
     "rsi_qfq_12,macd_qfq,macd_dif_qfq,macd_dea_qfq,obv_qfq,vr_qfq"
 )
 
@@ -94,9 +98,14 @@ def lean_bar_from_pro_row(row: dict[str, Any], trade_date: str) -> dict[str, Any
 
     return {
         "trade_date": trade_date,
-        "close_qfq": _first_finite(row, "close_qfq", "close"),
-        "high_qfq": _first_finite(row, "high_qfq", "high"),
-        "low_qfq": _first_finite(row, "low_qfq", "low"),
+        # 不复权价与 qfq 分开存。qfq 不能回填到 close，否则除权后无法自行复权。
+        "close": _first_finite(row, "close") if "close" in row else None,
+        "high": _first_finite(row, "high") if "high" in row else None,
+        "low": _first_finite(row, "low") if "low" in row else None,
+        "adj_factor": _first_finite(row, "adj_factor"),
+        "close_qfq": _first_finite(row, "close_qfq"),
+        "high_qfq": _first_finite(row, "high_qfq"),
+        "low_qfq": _first_finite(row, "low_qfq"),
         "vol": _first_finite(row, "vol", "volume"),
         "rsi_qfq_12": _first_finite(row, "rsi_qfq_12", "pro_rsi_12", "rsi_12", "rsi"),
         "macd_qfq": _first_finite(row, "macd_qfq", "pro_macd", "macd"),
@@ -108,6 +117,16 @@ def lean_bar_from_pro_row(row: dict[str, Any], trade_date: str) -> dict[str, Any
 
 
 def _bar_missing(bar: dict[str, Any]) -> bool:
+    adj = bar.get("adj_factor")
+    if (
+        isinstance(adj, (int, float))
+        and not isinstance(adj, bool)
+        and adj > 0
+        and bar.get("close") is not None
+        and bar.get("high") is not None
+        and bar.get("low") is not None
+    ):
+        return False
     return (
         bar.get("close_qfq") is None
         or bar.get("high_qfq") is None
@@ -167,6 +186,7 @@ def write_bars(
     *,
     root: str | Path | None = None,
     generated_at: str | None = None,
+    price_basis: str | None = None,
 ) -> dict[str, Any]:
     missing = sum(1 for bar in items.values() if _bar_missing(bar))
     payload = build_payload(
@@ -175,6 +195,8 @@ def write_bars(
         missing_count=missing,
         generated_at=generated_at,
     )
+    if price_basis:
+        payload["price_basis"] = price_basis
     atomic_write_json_gz(bars_path(trade_date, root), payload)
     return payload
 
@@ -186,6 +208,7 @@ def write_values(
     root: str | Path | None = None,
     generated_at: str | None = None,
     missing_count: int | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if missing_count is None:
         missing_count = sum(
@@ -197,6 +220,9 @@ def write_values(
         missing_count=missing_count,
         generated_at=generated_at,
     )
+    for key, value in (extra or {}).items():
+        if key not in payload:
+            payload[key] = value
     atomic_write_json_gz(values_path(trade_date, root), payload)
     return payload
 
