@@ -2584,9 +2584,9 @@ async def run_agent(
             return PROTOCOL_ERROR, "", "cancelled", _cancelled_message(context)
         uid = (context or {}).get("user_id")
         if uid is not None:
-            from .points import get_balance
+            from .points import balance_floor, get_balance
 
-            if get_balance(int(uid)) <= 0:
+            if get_balance(int(uid)) <= balance_floor():
                 return PROTOCOL_ERROR, "", "points", "点数不足，已中止"
         # Keep the contract at system priority and repeat it as the final user
         # turn.  Some OpenAI-compatible backends otherwise continue emitting
@@ -2852,9 +2852,9 @@ async def run_agent(
                 return _fail(_cancelled_message(context), "cancelled")
             uid = (context or {}).get("user_id")
             if uid is not None:
-                from .points import get_balance
+                from .points import balance_floor, get_balance
 
-                if get_balance(int(uid)) <= 0:
+                if get_balance(int(uid)) <= balance_floor():
                     return _fail("点数不足，已中止", "points")
             if not _bounded_child_runtime(role_key, context) and _main_phase_expired(context):
                 return await _finish_on_main_deadline("主执行墙钟已耗尽")

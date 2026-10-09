@@ -149,6 +149,7 @@ class SimpleRuntimeTests(unittest.TestCase):
         self.enterContext(patch("app.automation_runner.charge_automation_run"))
         self.enterContext(patch("app.automation_runner._notify_run_result"))
         self.enterContext(patch("app.points.get_balance", return_value=1000))
+        self.enterContext(patch("app.points.ensure_points_for_run"))
 
     @staticmethod
     def disable_tasks():

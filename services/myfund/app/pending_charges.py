@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 
 KIND_AUTOMATION_RUN = "automation_run"
 KIND_AUX = "aux"
+KIND_REMAINDER = "remainder"
 
 _SQLITE_DDL = """
 CREATE TABLE IF NOT EXISTS pending_point_charge (
@@ -146,7 +147,16 @@ def replay_pending_charges(user_id: int) -> int:
         if not isinstance(payload, dict):
             continue
         try:
-            if row["kind"] == KIND_AUTOMATION_RUN:
+            if row["kind"] == KIND_REMAINDER:
+                from .points import consume_fixed_points
+
+                consume_fixed_points(
+                    int(payload.get("user_id") or user_id),
+                    int(payload.get("remaining_points") or 0),
+                    str(payload.get("ref_id") or ref),
+                    note="overdraft-remainder",
+                )
+            elif row["kind"] == KIND_AUTOMATION_RUN:
                 charge_automation_run(
                     user_id=int(payload["user_id"]),
                     run_id=int(payload["run_id"]),

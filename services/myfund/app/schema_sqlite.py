@@ -196,6 +196,7 @@ CREATE TABLE IF NOT EXISTS user_point_account (
     user_id       INTEGER PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,
     balance       INTEGER NOT NULL DEFAULT 0,
     total_granted INTEGER NOT NULL DEFAULT 0,
+    reserved      INTEGER NOT NULL DEFAULT 0,
     updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

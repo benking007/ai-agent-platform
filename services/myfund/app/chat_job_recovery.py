@@ -273,18 +273,25 @@ def _charge_orphan_answer(
     if not billing:
         return
     from .automation_runner import charge_llm_result
+    from .points import release_run_reservation
 
-    charge_llm_result(
-        billing["user_id"],
-        {
-            "ok": True,
-            "answer": answer,
-            "usage": billing.get("usage"),
-            "model": billing.get("model") or "flash",
-        },
-        str(billing.get("prompt") or ""),
-        job_id,
-    )
+    try:
+        charge_llm_result(
+            billing["user_id"],
+            {
+                "ok": True,
+                "answer": answer,
+                "usage": billing.get("usage"),
+                "model": billing.get("model") or "flash",
+            },
+            str(billing.get("prompt") or ""),
+            job_id,
+            raise_on_insufficient=False,
+            release_reserved_ref=job_id,
+        )
+    except Exception:
+        logger.exception("orphan charge failed; keep answer job_id=%s", job_id)
+    release_run_reservation(job_id)
 
 
 def _orphan_snapshot_persist_target(
@@ -455,7 +462,7 @@ def finalize_orphan_chat_jobs(
             except Exception:
                 logger.exception("orphan assistant persist failed job_id=%s", job_id)
                 continue
-            # 答案已入库可读，计费与之同步；charge_llm_result 内部吞异常并记日志。
+            # 答案已入库可读，计费与之同步。扣费失败不得覆盖答案、不得上抛成 5xx。
             _charge_orphan_answer(job_id, content, billing)
 
     return finalized

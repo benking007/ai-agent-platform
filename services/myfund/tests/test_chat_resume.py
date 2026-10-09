@@ -230,7 +230,7 @@ class ChatResumeApiStateTests(unittest.IsolatedAsyncioTestCase):
             patch("app.chat.get_conn", side_effect=manager),
             patch("app.chat._ensure_chat_session_columns"),
             patch("app.chat.get_chat_job", return_value=job),
-            patch("app.chat.get_balance", return_value=1),
+            patch("app.chat.ensure_points_for_run"),
             patch("app.jobs.has_live_job", return_value=False),
             patch(
                 "app.jobs.job_status",
@@ -271,7 +271,7 @@ class ChatResumeApiStateTests(unittest.IsolatedAsyncioTestCase):
             patch("app.chat.get_conn", side_effect=manager),
             patch("app.chat._ensure_chat_session_columns"),
             patch("app.chat.get_chat_job", return_value=job),
-            patch("app.chat.get_balance", return_value=1),
+            patch("app.chat.ensure_points_for_run"),
             patch("app.chat.is_enabled_model", return_value=True),
             patch("app.chat.load_chat_resume_state", return_value=state),
             patch("app.chat.start_chat_job", return_value=started) as start,

@@ -157,6 +157,11 @@ class ChargeHelperTests(AuxiliaryChargeSetup):
 
 
 class JudgeChargeTests(AuxiliaryChargeSetup):
+    def setUp(self):
+        need = 1000 - get_balance(USER_ID)
+        if need > 0:
+            adjust_points(USER_ID, need, "judge 用例补点")
+
     def test_deterministic_judge_miss_does_not_call_or_charge_agent(
         self,
     ):

@@ -298,6 +298,7 @@ CREATE TABLE IF NOT EXISTS user_point_account (
     user_id       BIGINT NOT NULL,
     balance       BIGINT NOT NULL DEFAULT 0,
     total_granted BIGINT NOT NULL DEFAULT 0,
+    reserved      BIGINT NOT NULL DEFAULT 0,
     updated_at    {TS},
     PRIMARY KEY (user_id),
     CONSTRAINT fk_upa_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE

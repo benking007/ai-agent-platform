@@ -423,7 +423,10 @@ class PointsModelsAdminApiTests(unittest.TestCase):
                 json={"message": "分析下 600519"},
             )
         self.assert_status(response, 402)
-        self.assertEqual(response.json()["detail"], "点数不足，请联系管理员或稍后再试")
+        detail = response.json()["detail"]
+        self.assertIn("预估消耗", detail)
+        self.assertIn("当前余额 0 点", detail)
+        self.assertEqual(response.json().get("code"), "insufficient_points")
         run.assert_not_called()
 
     def test_06_admin_adjustment_rejects_negative_balance(self):

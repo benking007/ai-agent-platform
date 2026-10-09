@@ -631,6 +631,9 @@ def _migrate_mysql(conn) -> None:
             "group_id": "BIGINT NULL",
             "exchange": "VARCHAR(32) NULL",
         },
+        "user_point_account": {
+            "reserved": "BIGINT NOT NULL DEFAULT 0",
+        },
         "chat_job": {
             "user_id": "BIGINT NULL",
         },
@@ -838,6 +841,15 @@ def init_db() -> None:
                     exc_info=True,
                 )
             try:
+                from .points import ensure_user_point_reserved_column
+
+                ensure_user_point_reserved_column(conn)
+            except Exception:
+                logger.warning(
+                    "user_point_account.reserved unavailable; estimates fall back to raw balance",
+                    exc_info=True,
+                )
+            try:
                 from .automation_config import ensure_automation_config_table
 
                 ensure_automation_config_table(conn)
@@ -878,6 +890,15 @@ def init_db() -> None:
         except Exception:
             logger.warning(
                 "pending_point_charge table unavailable; replay after top-up is skipped",
+                exc_info=True,
+            )
+        try:
+            from .points import ensure_user_point_reserved_column
+
+            ensure_user_point_reserved_column(conn)
+        except Exception:
+            logger.warning(
+                "user_point_account.reserved unavailable; estimates fall back to raw balance",
                 exc_info=True,
             )
         try:
