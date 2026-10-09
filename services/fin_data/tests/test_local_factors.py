@@ -7,9 +7,18 @@ from datetime import datetime
 import pytest
 
 from core._timeutil import BJ_TZ
-from factors.local_factors import compute_local_values, is_a_share_ts_code
+from factors.local_factors import (
+    MARKET_COVERAGE_FLOORS,
+    compute_local_values,
+    is_a_share_ts_code,
+)
 from factors.pro_tech_factors import compute_pro_values, reset_dataset_cache_for_test
-from factors.service import FactorError
+from factors.service import (
+    FactorCacheStore,
+    FactorCatalog,
+    FactorError,
+    TushareFactorService,
+)
 
 NOW = datetime(2026, 9, 9, 15, 0, tzinfo=BJ_TZ)
 
@@ -355,6 +364,98 @@ def test_pro_factor_keeps_bse_92_and_drops_legacy_bj():
     rows = compute_pro_values("pro_ma_5", call_fn=call_fn, trade_date="20260909")
     assert {row["ts_code"] for row in rows} == {"920118.BJ", "600519.SH"}
     assert rows[0]["factor_name"] == "pro_ma_5"
+
+
+def _listed_rows(day: str, *, sh: int, sz: int, field: str, value: float = 1.0) -> list[dict]:
+    rows = [
+        {"ts_code": f"{600000 + index:06d}.SH", "trade_date": day, field: value}
+        for index in range(sh)
+    ]
+    rows.extend(
+        {"ts_code": f"{index:06d}.SZ", "trade_date": day, field: value}
+        for index in range(sz)
+    )
+    return rows
+
+
+def test_margin_sh_only_snapshot_rolls_back_to_a_covered_day():
+    """20260930 只有上交所 1676 行时，应退到同时满足沪深下限的更早交易日。"""
+
+    calls: list[str] = []
+
+    def call_fn(api_name, **kwargs):
+        assert api_name == "margin_detail"
+        day = kwargs["trade_date"]
+        calls.append(day)
+        if day == "20260930":
+            return _listed_rows(day, sh=1676, sz=0, field="rzye")
+        if day == "20260929":
+            return _listed_rows(day, sh=1677, sz=1852, field="rzye", value=2.0)
+        raise AssertionError(day)
+
+    rows = _compute("margin_balance", call_fn, trade_date="20260930")
+    assert calls == ["20260930", "20260929"]
+    assert rows.degraded is False
+    assert rows.coverage["as_of"] == "20260929"
+    assert rows.coverage["counts"]["SH"] == 1677
+    assert rows.coverage["counts"]["SZ"] == 1852
+    assert all(row["trade_date"] == "20260929" for row in rows)
+    assert len(rows) == 1677 + 1852
+
+
+def test_margin_exchange_gap_stays_degraded_when_no_day_meets_the_floor():
+    def call_fn(api_name, **kwargs):
+        assert api_name == "margin_detail"
+        day = kwargs["trade_date"]
+        return _listed_rows(day, sh=1676, sz=0, field="rzye")
+
+    rows = _compute("margin_balance", call_fn, trade_date="20260930")
+    assert rows.degraded is True
+    assert rows.coverage["counts"] == {"SH": 1676, "SZ": 0, "BJ": 0}
+    assert len(rows) == 1676
+    assert all(row["ts_code"].endswith(".SH") for row in rows)
+
+
+def test_complete_margin_snapshot_is_cached_and_partial_is_not(tmp_path, monkeypatch):
+    calls: list[str] = []
+
+    def call_fn(api_name, **kwargs):
+        calls.append(kwargs["trade_date"])
+        day = kwargs["trade_date"]
+        if day == "20260930":
+            return _listed_rows(day, sh=1676, sz=0, field="rzye")
+        return _listed_rows(day, sh=1, sz=1, field="rzye")
+
+    monkeypatch.setitem(MARKET_COVERAGE_FLOORS, "margin_balance", {"SH": 1, "SZ": 1})
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text("[]", encoding="utf-8")
+    service = TushareFactorService(
+        FactorCatalog(catalog, call_fn=call_fn),
+        FactorCacheStore(str(tmp_path / "cache.db")),
+        call_fn=call_fn,
+        now_fn=lambda: datetime(2026, 10, 8, 21, tzinfo=BJ_TZ),
+    )
+    covered = service.query_values(factor_name="margin_balance", trade_date="20260929")
+    again = service.query_values(factor_name="margin_balance", trade_date="20260929")
+    assert covered["cached"] is False
+    assert covered.get("degraded") is not True
+    assert covered["count"] == 2
+    assert again["cached"] is True
+    assert calls == ["20260929"]
+
+    calls.clear()
+    monkeypatch.setitem(
+        MARKET_COVERAGE_FLOORS, "margin_balance", {"SH": 1400, "SZ": 1400}
+    )
+    partial = service.query_values(factor_name="margin_balance", trade_date="20260930")
+    partial_again = service.query_values(
+        factor_name="margin_balance", trade_date="20260930"
+    )
+    assert partial["degraded"] is True
+    assert partial["cached"] is False
+    assert partial["coverage"]["counts"]["SZ"] == 0
+    assert partial_again["cached"] is False
+    assert len(calls) > 1
 
 
 def test_market_range_without_trade_date_is_rejected():

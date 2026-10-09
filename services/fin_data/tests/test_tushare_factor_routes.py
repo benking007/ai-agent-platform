@@ -729,6 +729,8 @@ def test_value_serves_local_factor_via_compute(tmp_path):
     assert all(item["factor_name"] == "moneyflow_net" for item in body["items"])
     assert all("factor_value" in item for item in body["items"])
     assert "直接计算" in body["note"]
+    assert body["cached"] is False
+    assert body["degraded"] is True
     assert calls and calls[0][0] == "moneyflow"
 
     folded = client.get(
@@ -736,8 +738,11 @@ def test_value_serves_local_factor_via_compute(tmp_path):
         params={"factor_name": "MoneyFlow_Net", "trade_date": "20260909"},
     )
     assert folded.status_code == 200
-    assert folded.json()["cached"] is True
-    assert folded.json()["items"][0]["factor_name"] == "moneyflow_net"
+    folded_body = folded.json()
+    # 两只股票达不到交易所覆盖率下限，残缺快照不进缓存，大小写折叠仍回源计算。
+    assert folded_body["cached"] is False
+    assert folded_body["degraded"] is True
+    assert folded_body["items"][0]["factor_name"] == "moneyflow_net"
 
 
 def _pct_market_rows():
