@@ -1,0 +1,112 @@
+/* Platform presentation only; all business components live in myfund-web/src. */
+html[data-desktop] {
+  --app-vvh: calc(100dvh - 42px) !important;
+  --page-max-width: 1080px;
+  --font-family: 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'PingFang SC', Arial, sans-serif;
+  font-synthesis: none;
+}
+html[data-desktop='darwin'] {
+  --font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', Arial, sans-serif;
+}
+html[data-desktop='darwin'] .desktop-titlebar { padding: 0 20px 0 88px; }
+html[data-desktop='darwin'] .desktop-titlebar-brand { margin-inline: auto; font-weight: 500; }
+html[data-desktop], html[data-desktop] body, html[data-desktop] #root { height: 100%; overflow: hidden; }
+html[data-desktop] #root { display: flex; flex-direction: column; }
+/* Chromium on Windows otherwise draws a classic opaque track and arrow buttons.
+   Keep a fixed, narrow hit area (no hover-time layout shift); only the thumb is
+   revealed. Do not remove scrolling or use scrollbar-width:none. */
+html[data-desktop], html[data-desktop] * { scrollbar-width: auto; scrollbar-color: auto; }
+html[data-desktop]::-webkit-scrollbar, html[data-desktop] *::-webkit-scrollbar {
+  width: 10px; height: 10px; background: transparent;
+}
+html[data-desktop]::-webkit-scrollbar-track, html[data-desktop] *::-webkit-scrollbar-track,
+html[data-desktop]::-webkit-scrollbar-corner, html[data-desktop] *::-webkit-scrollbar-corner {
+  background: transparent; border: 0; box-shadow: none;
+}
+html[data-desktop]::-webkit-scrollbar-button, html[data-desktop] *::-webkit-scrollbar-button {
+  display: none; width: 0; height: 0;
+}
+html[data-desktop]::-webkit-scrollbar-thumb, html[data-desktop] *::-webkit-scrollbar-thumb {
+  background: transparent; border: 2px solid transparent; background-clip: padding-box;
+  border-radius: 999px; min-height: 36px; min-width: 36px;
+}
+html[data-desktop]:hover::-webkit-scrollbar-thumb,
+html[data-desktop] *:hover::-webkit-scrollbar-thumb,
+html[data-desktop] *:focus-within::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--text-main) 35%, transparent);
+}
+html[data-desktop] *::-webkit-scrollbar-thumb:hover,
+html[data-desktop] *::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--text-main) 55%, transparent);
+}
+/* High contrast must retain a discoverable thumb without requiring hover. */
+@media (forced-colors: active) {
+  html[data-desktop]::-webkit-scrollbar-thumb, html[data-desktop] *::-webkit-scrollbar-thumb {
+    background-color: CanvasText;
+  }
+}
+.desktop-titlebar {
+  height: 42px; min-height: 42px; display: flex; align-items: center; gap: 20px;
+  padding: 0 156px 0 20px; background: var(--bg); border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag; user-select: none;
+}
+.desktop-titlebar-brand { font-size: 12px; font-weight: 600; letter-spacing: -.2px; }
+.desktop-titlebar-brand span { font-weight: 400; color: var(--text-sub); }
+.desktop-storage-warning { font-size: 12px; color: var(--danger); }
+.desktop-qa .sidebar-item { border: 0; text-align: left; font: inherit; }
+html[data-desktop] .app-shell { height: var(--app-vvh); min-height: 0; overflow: hidden; flex: 1; }
+html[data-desktop] .sidebar { height: var(--app-vvh); min-height: 0; }
+html[data-desktop] .app-main { height: var(--app-vvh); min-height: 0; overflow-y: auto; padding: 32px 36px 48px; }
+html[data-desktop] .app-main-chat, html[data-desktop] .app-main:has(.chat-stream) { padding: 0; overflow: hidden; }
+/* Account is a standalone route, not an AppShell child. Its web-only 100vh
+   columns overflow below our 42px titlebar even when the outer flex item shrinks.
+   Only the root owns viewport sizing; both scroll panes inherit that height. */
+html[data-desktop] .account-page { flex: 1 1 0; height: var(--app-vvh); min-height: 0; overflow: hidden; }
+html[data-desktop] .account-sidebar, html[data-desktop] .account-main { height: 100%; min-height: 0; overflow-y: auto; }
+html[data-desktop] .account-sidebar > * { flex-shrink: 0; }
+@media (max-width: 700px) {
+  html[data-desktop] .account-page { display: flex; flex-direction: column; }
+  html[data-desktop] .account-sidebar { height: auto; flex: 0 0 auto; }
+  html[data-desktop] .account-main { height: auto; flex: 1 1 0; }
+}
+html[data-desktop] .sidebar-brand { gap: 8px; padding-inline: 4px; }
+html[data-desktop] .sidebar-logo { flex: 0 0 auto; white-space: nowrap; font-size: 22px; gap: 6px; }
+html[data-desktop] .sidebar-search { flex: 0 0 32px; }
+html[data-desktop] .sidebar { min-width: 240px; }
+html[data-desktop] .is-sidebar-collapsed .sidebar { min-width: 64px; }
+html[data-desktop] .logo-domain { align-self: flex-start; margin-top: 5px; }
+html[data-desktop] .template-card { padding: 26px 28px; gap: 12px; border: 1px solid var(--border); border-radius: 18px; }
+html[data-desktop] .template-title { font-size: 16px; line-height: 1.6; font-weight: 600; }
+html[data-desktop] .template-desc, html[data-desktop] .template-prompt { font-size: 14px; font-weight: 400; line-height: 1.9; }
+html[data-desktop] .home-hero { padding-top: 48px; }
+html[data-desktop] .hero-title { font-size: 30px; font-weight: 400; line-height: 1.5; }
+html[data-desktop] .markdown-body { font-size: 15px; font-weight: 400; line-height: 1.85; user-select: text; }
+html[data-desktop] .markdown-body strong { font-weight: 600; }
+html[data-desktop] .markdown-body table {
+  display: table; table-layout: auto; border-collapse: collapse; width: 100%;
+  font-size: 13px; line-height: 1.8; margin-block: 24px; border: 0; background: transparent;
+}
+html[data-desktop] .markdown-body th, html[data-desktop] .markdown-body td {
+  padding: 14px 16px; border: 0; border-bottom: 1px solid var(--border);
+  white-space: normal; overflow-wrap: anywhere; vertical-align: top; font-weight: 400; background: transparent;
+}
+html[data-desktop] .markdown-body th { font-weight: 600; }
+html[data-desktop] .markdown-body tr:last-child td { border-bottom: 0; }
+html[data-desktop] .msg-body { overflow-x: auto; }
+html[data-desktop] .msg-user-card.is-expanded .msg-user-text { max-height: 50vh; overflow-y: auto; }
+html[data-desktop] .chat-messages { padding-bottom: calc(var(--composer-space) + 48px); }
+html[data-desktop] .chat-composer { background: transparent; }
+html[data-desktop] .prompt-placeholder { top: 10px; transform: none; line-height: 1.7; }
+html[data-desktop] .command-bar-dock.command-bar-compact .prompt-placeholder { top: 4px; transform: none; line-height: 1.7; }
+html[data-desktop] .command-bar-badge-btn { border: 0; background: transparent; color: var(--text-sub); gap: 7px; padding: 6px 8px; font-weight: 400; }
+html[data-desktop] .command-bar-badge-btn svg { width: 12px; height: 12px; opacity: .65; }
+html[data-desktop] .command-bar-badge-btn:hover:not(:disabled) { background: var(--primary-soft); color: var(--text-main); }
+html[data-desktop] .subagent-status-cards { align-items: stretch; }
+html[data-desktop] .workflow-port { width: 22px; height: 22px; border: 5px solid var(--card-bg); }
+html[data-desktop] .react-flow__edge-interaction { stroke-width: 24px; }
+html[data-desktop] .react-flow__edge.selected .react-flow__edge-path { stroke: #1683ff; stroke-width: 2.5px; }
+html[data-desktop] .workflow-designer-canvas { touch-action: none; }
+html[data-desktop] .auth-page { flex: 1 1 0; height: var(--app-vvh); min-height: 0; overflow-y: auto; align-items: safe center; }
+html[data-desktop] .auth-page > .auth-card { margin-block: auto; flex-shrink: 0; }
+html[data-desktop] button:focus-visible, html[data-desktop] a:focus-visible { outline: 2px solid #1683ff; outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { html[data-desktop] * { scroll-behavior: auto !important; transition-duration: 0s !important; animation-duration: .01ms !important; } }

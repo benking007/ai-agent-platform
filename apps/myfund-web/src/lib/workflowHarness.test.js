@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import * as React from 'react';
 import { renderToString } from 'react-dom/server';
+import { adoptUserNodes } from '@xyflow/system';
 import * as workflow from './workflowGraph.js';
 import * as workflowReadiness from './workflowReadiness.js';
 import * as workflowCanvasHost from './workflowCanvasHost.js';
@@ -62,6 +63,7 @@ function component(name, language = 'zh', moduleOverrides = {}) {
   const module = { exports: {} };
   runInNewContext(code, {
     module, exports: module.exports,
+    document: { addEventListener() {}, removeEventListener() {} },
     require: (id) => {
       if (modules[id]) return modules[id];
       if (id.endsWith('.css')) return {};
@@ -105,6 +107,131 @@ function html(tree) {
 }
 const find = (root, predicate) => elements(root).find(predicate);
 const byType = (root, type) => find(root, (element) => element.type === type);
+
+test('successful click-to-connect does not show a false error from the library stale end state', () => {
+  const render = component('WorkflowDesigner');
+  const product = workflow.createNode('product');
+  const indicator = workflow.createNode('indicator');
+  let graph = workflow.deserializeGraph({ nodes: [product, indicator] });
+  const props = () => ({ value: graph, onChange: next => { graph = next; } });
+  const flow = byType(render(props()), 'ReactFlow').props;
+  flow.onClickConnectStart();
+  flow.onConnect({ source: product.id, target: indicator.id, sourceHandle: 'dataset', targetHandle: 'dataset' });
+  flow.onClickConnectEnd({ target: null }, { isValid: false });
+  assert.equal(graph.edges.length, 1);
+  assert.equal(find(render(props()), element => element.props.className === 'workflow-designer-error'), undefined);
+});
+
+test('desktop canvas reconnects without treating the original edge as a duplicate, and deletes explicitly', () => {
+  workflowCanvasHost.resetWorkflowCanvasHost();
+  const render = component('WorkflowDesigner');
+  const product = workflow.createNode('product');
+  const indicator = workflow.createNode('indicator');
+  const replacement = workflow.createNode('indicator');
+  const connection = { source: product.id, target: indicator.id, sourceHandle: 'dataset', targetHandle: 'dataset' };
+  let graph = workflow.deserializeGraph({ nodes: [product, indicator, replacement], edges: [{ id: 'existing-edge', ...connection }] });
+  const props = () => ({ value: graph, onChange: next => { graph = next; } });
+  let flow = byType(render(props()), 'ReactFlow').props;
+  flow.onReconnectStart(null, graph.edges[0]);
+  assert.equal(flow.isValidConnection(connection), true);
+  flow.onReconnect(graph.edges[0], { ...connection, target: replacement.id });
+  assert.equal(graph.edges.length, 1);
+  assert.equal(graph.edges[0].id, 'existing-edge');
+  assert.equal(graph.edges[0].target, replacement.id);
+  flow.onReconnectEnd();
+  flow = byType(render(props()), 'ReactFlow').props;
+  assert.equal(flow.isValidConnection({ ...connection, target: replacement.id }), false);
+  flow.onReconnect(graph.edges[0], { ...connection, target: product.id });
+  assert.equal(graph.edges[0].target, replacement.id, 'invalid drops preserve the original edge');
+  flow.onDelete({ nodes: [], edges: [graph.edges[0]] });
+  assert.deepEqual(graph.edges, []);
+});
+
+test('desktop canvas permits unbounded four-way movement and pan/zoom with accessible hit radii', () => {
+  const render = component('WorkflowDesigner');
+  const node = workflow.createNode('prompt', { x: 0, y: 0 });
+  let graph = workflow.deserializeGraph({ nodes: [node] });
+  const flow = byType(render({ value: graph, onChange: next => { graph = next; } }), 'ReactFlow').props;
+  assert.deepEqual(Array.from(flow.panOnDrag), [0, 1, 2]);
+  assert.equal(flow.zoomOnScroll, true);
+  assert.equal(flow.zoomOnPinch, true);
+  assert.equal(flow.translateExtent, undefined);
+  assert.equal(flow.nodeExtent, undefined);
+  assert.ok(flow.reconnectRadius >= 24);
+  assert.ok(flow.connectionRadius >= 30);
+  for (const position of [{ x: -900, y: -800 }, { x: 900, y: 800 }]) {
+    const current = byType(render({ value: graph, onChange: next => { graph = next; } }), 'ReactFlow').props;
+    current.onNodesChange([{ id: node.id, type: 'position', position }]);
+    assert.deepEqual(graph.nodes[0].position, position);
+  }
+});
+
+test('dragging every node preserves all measured ports and edges without persisting UI metadata', () => {
+  const render = component('WorkflowDesigner');
+  const nodes = ['product', 'indicator', 'trigger', 'prompt', 'output', 'notify']
+    .map((type, i) => workflow.createNode(type, { x: i * 260, y: 0 }));
+  let graph = workflow.deserializeGraph({ nodes, edges: nodes.slice(1).map((node, i) => ({
+    id: `drag-edge-${i}`, source: nodes[i].id, target: node.id,
+  })) });
+  const edgesBefore = structuredClone(graph.edges);
+  let emitted = 0;
+  const props = () => ({ value: graph, onChange: next => { graph = next; emitted++; } });
+  let flow = byType(render(props()), 'ReactFlow').props;
+  flow.onNodesChange(nodes.map(node => ({ id: node.id, type: 'dimensions',
+    dimensions: { width: workflow.NODE_WIDTH, height: workflow.NODE_HEIGHT } })));
+  assert.equal(emitted, 0, 'measurement does not mark a task dirty');
+  const lookup = new Map();
+  const parents = new Map();
+  flow = byType(render(props()), 'ReactFlow').props;
+  adoptUserNodes(flow.nodes, lookup, parents);
+  const handleBounds = new Map();
+  for (const node of lookup.values()) {
+    // The browser measures these once. Exercise the real library's retention
+    // branch: later renders must not invalidate every node's handleBounds.
+    const bounds = { source: [{ id: 'source', x: 224, y: 52 }], target: [{ id: 'target', x: 0, y: 52 }] };
+    node.internals.handleBounds = bounds;
+    handleBounds.set(node.id, bounds);
+  }
+  for (const dragged of nodes) {
+    for (let tick = 1; tick <= 8; tick++) {
+      flow = byType(render(props()), 'ReactFlow').props;
+      adoptUserNodes(flow.nodes, lookup, parents);
+      for (const node of lookup.values()) assert.equal(node.internals.handleBounds, handleBounds.get(node.id),
+        `${dragged.type}: real React Flow retains ${node.type} port geometry`);
+      flow.onNodesChange([{ id: dragged.id, type: 'position', dragging: tick < 8,
+        position: { x: tick * 17 - 120, y: tick * 19 - 160 } }]);
+      flow = byType(render(props()), 'ReactFlow').props;
+      assert.deepEqual(graph.edges, edgesBefore, `${dragged.type}: drag never changes links`);
+      for (const node of flow.nodes) {
+        assert.deepEqual({ ...node.measured }, { width: workflow.NODE_WIDTH, height: workflow.NODE_HEIGHT },
+          `${dragged.type}: ${node.type} keeps measured dimensions`);
+      }
+      assert.ok(graph.nodes.every(node => !Object.hasOwn(node, 'measured')));
+      assert.deepEqual(workflow.deserializeGraph(workflow.serializeGraph(graph)).edges, edgesBefore);
+    }
+  }
+  const added = workflow.createNode('indicator');
+  graph = workflow.deserializeGraph({ ...graph, nodes: [...graph.nodes, added] });
+  flow = byType(render(props()), 'ReactFlow').props;
+  flow.onNodesChange([{ id: added.id, type: 'dimensions', dimensions: { width: 224, height: 104 } }]);
+  flow = byType(render(props()), 'ReactFlow').props;
+  assert.equal(flow.nodes.find(node => node.id === added.id).measured.width, 224);
+  assert.ok(flow.nodes.every(node => node.measured));
+});
+
+test('desktop pencil editor exposes only one inspector and a labelled modal close action', () => {
+  const render = component('WorkflowDesigner');
+  const node = workflow.createNode('indicator');
+  const props = { value: { nodes: [node], edges: [] }, onChange() {} };
+  byType(render(props), 'ReactFlow').props.nodes[0].data.onEdit();
+  let tree = render(props);
+  assert.equal(elements(tree).filter(element => element.type === 'WorkflowNodeInspector').length, 1);
+  const dialog = find(tree, element => element.props.role === 'dialog');
+  assert.equal(dialog.props['aria-modal'], 'true');
+  find(dialog, element => element.type === 'button' && element.props.className === 'modal-close').props.onClick();
+  tree = render(props);
+  assert.equal(find(tree, element => element.props.role === 'dialog'), undefined);
+});
 
 test('new workflow drafts start with one independent Harness; hydration and deletion never seed', () => {
   const graph = workflow.createDefaultWorkflowGraph();

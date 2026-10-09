@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import AuthCard from '../components/AuthCard.jsx';
 import CaptchaField from '../components/CaptchaField.jsx';
+import DesktopGoogleLogin from '../components/DesktopGoogleLogin.jsx';
 import { authApi, persistAuthSession } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
 
@@ -28,6 +29,7 @@ export default function Login() {
       : (expired ? t('auth.sessionExpired') : ''),
   );
   const [loading, setLoading] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   const from = location.state?.from?.pathname || '/';
 
@@ -167,7 +169,7 @@ export default function Login() {
       {info && !error && <div className="auth-success">{info}</div>}
 
       {tab === 'password' ? (
-        <form onSubmit={handlePasswordSubmit}>
+        <form onSubmit={handlePasswordSubmit}><fieldset disabled={googleBusy} style={{ border: 0, padding: 0, margin: 0 }}>
           <div className="auth-field">
             <label className="field-label" htmlFor="login-account">
               {t('auth.usernameOrEmail')}
@@ -212,9 +214,9 @@ export default function Login() {
           <button className="btn-primary auth-submit" type="submit" disabled={loading}>
             {loading ? t('auth.loggingIn') : t('auth.login')}
           </button>
-        </form>
+        </fieldset></form>
       ) : (
-        <form onSubmit={codeSent ? handleCodeLogin : handleSendLoginCode}>
+        <form onSubmit={codeSent ? handleCodeLogin : handleSendLoginCode}><fieldset disabled={googleBusy} style={{ border: 0, padding: 0, margin: 0 }}>
           <div className="auth-field">
             <label className="field-label" htmlFor="login-email">
               {t('auth.email')}
@@ -278,9 +280,10 @@ export default function Login() {
               {t('auth.resendCode')}
             </button>
           )}
-        </form>
+        </fieldset></form>
       )}
 
+      <DesktopGoogleLogin disabled={loading} onBusy={setGoogleBusy} onSuccess={data => finishLogin(data, data?.username || '')} />
       <div className="auth-footer">
         {t('auth.noAccount')}<Link to="/register">{t('auth.signUpNow')}</Link>
       </div>

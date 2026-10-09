@@ -7,10 +7,19 @@ import {
   yuanToPoints,
 } from '../lib/rechargeCheckout.js';
 
-export default function RechargeCheckoutModal({ username, t, onClose }) {
+export default function RechargeCheckoutModal({ username, t, onClose, desktopCheckout }) {
   const [checkoutUrl, setCheckoutUrl] = useState('');
   const [iframeFailed, setIframeFailed] = useState(false);
   const iframeReadyRef = useRef(false);
+  const openingRef = useRef(false);
+  const closedRef = useRef(false);
+  const [desktopOpening, setDesktopOpening] = useState(false);
+  const [desktopError, setDesktopError] = useState(false);
+
+  useEffect(() => {
+    closedRef.current = false;
+    return () => { closedRef.current = true; };
+  }, []);
 
   useEffect(() => {
     if (!checkoutUrl) return undefined;
@@ -23,6 +32,7 @@ export default function RechargeCheckoutModal({ username, t, onClose }) {
   }, [checkoutUrl]);
 
   const handleClose = () => {
+    closedRef.current = true;
     iframeReadyRef.current = false;
     setCheckoutUrl('');
     setIframeFailed(false);
@@ -32,6 +42,25 @@ export default function RechargeCheckoutModal({ username, t, onClose }) {
   const markReady = () => {
     iframeReadyRef.current = true;
     setIframeFailed(false);
+  };
+  const chooseTier = async money => {
+    const bridge = typeof window !== 'undefined' ? window.myfundDesktop : undefined;
+    if (!bridge && !desktopCheckout) { setCheckoutUrl(buildRechargeCheckoutUrl(username, money)); return; }
+    if (openingRef.current) return;
+    openingRef.current = true;
+    setDesktopOpening(true);
+    setDesktopError(false);
+    try {
+      const open = desktopCheckout || bridge.openCheckout;
+      const result = await open({ username, money });
+      if (!result?.opened) throw new Error('Checkout did not open');
+      if (!closedRef.current) { closedRef.current = true; onClose?.(); }
+    } catch {
+      if (!closedRef.current) setDesktopError(true);
+    } finally {
+      openingRef.current = false;
+      if (!closedRef.current) setDesktopOpening(false);
+    }
   };
 
   return (
@@ -68,7 +97,8 @@ export default function RechargeCheckoutModal({ username, t, onClose }) {
                 key={money}
                 type="button"
                 className="btn-secondary account-recharge-tier"
-                onClick={() => setCheckoutUrl(buildRechargeCheckoutUrl(username, money))}
+                onClick={() => chooseTier(money)}
+                disabled={desktopOpening}
               >
                 <span className="account-recharge-tier-amount">{t('account.rechargeTier', { amount: money })}</span>
                 <span className="account-recharge-tier-points">{t('account.rechargeTierPoints', { n: yuanToPoints(money) })}</span>
@@ -76,6 +106,8 @@ export default function RechargeCheckoutModal({ username, t, onClose }) {
             ))}
           </div>
         )}
+        {desktopOpening && <p role="status">{t('account.rechargeDesktopOpening')}</p>}
+        {desktopError && <p role="alert">{t('account.rechargeDesktopFailed')}</p>}
       </div>
     </div>
   );

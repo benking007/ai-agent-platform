@@ -1,6 +1,6 @@
 // myfund API client
 // - 基础地址：VITE_API_BASE（默认 /api，dev 下由 vite proxy 转发到后端）
-// - 鉴权：JWT 存 localStorage（key: myfund_token），请求自动带 Authorization: Bearer
+// - Web 鉴权：localStorage JWT；桌面鉴权：仅保存非机密标记，JWT 在主进程加密存储。
 
 const TOKEN_KEY = 'myfund_token';
 const USER_STORAGE_KEY = 'myfund_user';
@@ -20,6 +20,9 @@ export function getToken() {
 }
 
 export function setToken(token) {
+  if (typeof window !== 'undefined' && window.myfundDesktop && token && token !== 'desktop-session') {
+    throw new Error('Desktop credentials must remain in the main process');
+  }
   if (token) {
     localStorage.setItem(TOKEN_KEY, token);
   } else {
@@ -29,6 +32,7 @@ export function setToken(token) {
 
 export function clearToken() {
   localStorage.removeItem(TOKEN_KEY);
+  if (typeof window !== 'undefined') window.myfundDesktop?.logout().catch(() => {});
 }
 
 let _sessionExpiredHandled = false;
@@ -45,6 +49,7 @@ export function resetSessionExpiredGuardForTests() {
 export function handleAuthExpired(options = {}) {
   if (_sessionExpiredHandled) return false;
   _sessionExpiredHandled = true;
+  if (typeof window !== 'undefined') window.myfundDesktop?.logout().catch(() => {});
   const storage = options.storage
     || (typeof localStorage !== 'undefined' ? localStorage : null);
   if (storage) {
@@ -189,6 +194,9 @@ function requestTransportError(error, abortState) {
  * @param {object} options { method, body, headers, auth, signal, timeoutMs }
  */
 export async function apiFetch(path, options = {}) {
+  if (import.meta.env?.DEV && typeof window !== 'undefined' && window.myfundLocalQA) {
+    throw new ApiError('开发界面样本未连接业务接口', 0, { code: 'local_qa' });
+  }
   const {
     method = 'GET',
     body,
@@ -304,6 +312,7 @@ export const authApi = {
   googleExchange: (payload) => api.post('/auth/oauth/google/exchange', payload, { auth: false }),
   // 后端没有 /auth/logout 端点（JWT 无状态）：前端本地清理所有 myfund_* 即可
   logout: () => {
+    clearToken();
     Object.keys(localStorage)
       .filter((k) => k.startsWith('myfund_'))
       .forEach((k) => localStorage.removeItem(k));

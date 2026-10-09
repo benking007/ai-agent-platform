@@ -89,8 +89,14 @@ export function WorkflowDesigner({ value, onChange }) {
   const initialFit = useRef(graph.nodes.length > 0);
   const [selectedId, setSelectedId] = useState(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState(null);
+  // React Flow resets handleBounds whenever a controlled node loses `measured`.
+  // Serialization intentionally strips UI metadata, so keep measurements outside
+  // the persisted graph and restore them on every render (including drag ticks).
+  const [nodeMeasurements, setNodeMeasurements] = useState(() => new Map());
   const [instance, setInstance] = useState(null);
   const [linkRejected, setLinkRejected] = useState(false);
+  const reconnectingEdge = useRef(null);
+  const connectionAccepted = useRef(false);
   const [scriptLibrary, setScriptLibrary] = useState([]);
   useEffect(() => {
     let cancelled = false;
@@ -105,9 +111,17 @@ export function WorkflowDesigner({ value, onChange }) {
   const summary = useMemo(() => readinessSummary(graph), [graph]);
   const host = readWorkflowCanvasHost();
   const [editingId, setEditingId] = useState(null);
+  useEffect(() => {
+    if (!editingId) return undefined;
+    const closeOnEscape = event => { if (event.key === 'Escape') setEditingId(null); };
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [editingId]);
   const editing = graph.nodes.find(({ id }) => id === editingId);
   const emit = (next) => { setLinkRejected(false); onChange?.(deserializeGraph(next)); };
   const connectionEnded = (event, state) => {
+    // Click-to-connect may report an outdated drag state after onConnect succeeds.
+    if (connectionAccepted.current) { connectionAccepted.current = false; return; }
     // React Flow does not invoke onConnect when its validity check rejects a drop.
     const element = event.target instanceof Element ? event.target : null;
     if (!state.isValid && (state.toNode || element?.closest('.react-flow__node'))) setLinkRejected(true);
@@ -127,6 +141,8 @@ export function WorkflowDesigner({ value, onChange }) {
     if (nodeIds.includes(selectedId)) setSelectedId(null);
     if (edgeIds.includes(selectedEdgeId)) setSelectedEdgeId(null);
     if (nodeIds.includes(editingId)) setEditingId(null);
+    if (nodeIds.length) setNodeMeasurements(previous => new Map(
+      [...previous].filter(([id]) => !nodeIds.includes(id))));
   };
   const patchNode = (node) => emit(reconcileProductIndicators({ ...graph, nodes: graph.nodes.map((n) => n.id === node.id ? node : n) }));
   const duplicateNode = (id) => {
@@ -161,7 +177,8 @@ export function WorkflowDesigner({ value, onChange }) {
           const type = event.dataTransfer.getData(WORKFLOW_DRAG_TYPE) || event.dataTransfer.getData('text/plain');
           addNode(type, instance.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
         }}>
-        <ReactFlow nodes={graph.nodes.map((node) => ({ ...node, width: NODE_WIDTH, height: NODE_HEIGHT, selected: node.id === selectedId,
+        <ReactFlow nodes={graph.nodes.map((node) => ({ ...node, width: NODE_WIDTH, height: NODE_HEIGHT,
+          measured: nodeMeasurements.get(node.id), selected: node.id === selectedId,
           data: { ...node.data,
             ...(node.type === 'watch' ? {
               conditionFields: collectGateFieldOptions({ node, graph, scripts: scriptLibrary, scriptFields: host.scriptFields }),
@@ -175,6 +192,18 @@ export function WorkflowDesigner({ value, onChange }) {
           edges={graph.edges.map((edge) => ({ ...edge, type: 'smoothstep', selected: edge.id === selectedEdgeId, animated: Boolean(host.running) }))}
           nodeTypes={nodeTypes} onInit={setInstance} colorMode={theme}
           onNodesChange={(changes) => {
+            const dimensions = changes.filter(change => change.type === 'dimensions' && change.dimensions);
+            if (dimensions.length) setNodeMeasurements(previous => {
+              const next = new Map(previous);
+              let changed = false;
+              for (const { id, dimensions: size } of dimensions) {
+                if (!graph.nodes.some(node => node.id === id)) continue;
+                if (previous.get(id)?.width === size.width && previous.get(id)?.height === size.height) continue;
+                next.set(id, { width: size.width, height: size.height });
+                changed = true;
+              }
+              return changed ? next : previous;
+            });
             const positions = new Map(changes.filter((c) => c.type === 'position' && c.position).map((c) => [c.id, c.position]));
             if (positions.size) emit({ ...graph, nodes: graph.nodes.map((node) => positions.has(node.id) ? { ...node, position: positions.get(node.id) } : node) });
             const selection = changes.find((c) => c.type === 'select' && c.selected);
@@ -187,11 +216,23 @@ export function WorkflowDesigner({ value, onChange }) {
           onNodeClick={(_, node) => { setSelectedId(node.id); setSelectedEdgeId(null); }}
           onEdgeClick={(_, edge) => { setSelectedEdgeId(edge.id); setSelectedId(null); }}
           onPaneClick={() => { setSelectedId(null); setSelectedEdgeId(null); }}
-          isValidConnection={(connection) => canConnect(graph, connection)}
-          onConnectStart={() => setLinkRejected(false)} onClickConnectStart={() => setLinkRejected(false)}
+          isValidConnection={(connection) => canConnect({ ...graph, edges: graph.edges.filter(edge => edge.id !== reconnectingEdge.current) }, connection)}
+          onReconnectStart={(_, edge) => { reconnectingEdge.current = edge.id; setLinkRejected(false); }}
+          onReconnect={(edge, connection) => {
+            const remaining = { ...graph, edges: graph.edges.filter(item => item.id !== edge.id) };
+            if (!canConnect(remaining, connection)) { setLinkRejected(true); return; }
+            emit(reconcileProductIndicators({ ...graph, edges: graph.edges.map(item => item.id === edge.id ? { ...item, ...connection } : item) }));
+          }}
+          onReconnectEnd={() => { reconnectingEdge.current = null; }}
+          edgesReconnectable reconnectRadius={24} connectionRadius={30}
+          panOnDrag={[0, 1, 2]} zoomOnScroll zoomOnPinch zoomOnDoubleClick={false}
+          panOnScroll={false} autoPanOnNodeDrag autoPanOnConnect
+          onConnectStart={() => { connectionAccepted.current = false; setLinkRejected(false); }}
+          onClickConnectStart={() => { connectionAccepted.current = false; setLinkRejected(false); }}
           onConnectEnd={connectionEnded} onClickConnectEnd={connectionEnded}
           onConnect={(connection) => {
             if (!canConnect(graph, connection)) { setLinkRejected(true); return; }
+            connectionAccepted.current = true;
             emit(reconcileProductIndicators({ ...graph, edges: [...graph.edges, { id: `edge-${createNode('prompt').id}`, ...connection }] }));
           }}
           onDelete={({ nodes, edges }) => remove(nodes.map((n) => n.id), edges.map((e) => e.id))}
@@ -231,14 +272,15 @@ export function WorkflowDesigner({ value, onChange }) {
     </div>
     <aside className="workflow-designer-sidebar">
       <WorkflowPalette graph={graph} onAdd={addNode} />
-      <WorkflowNodeInspector node={selected} onChange={inspector.onChange}
+      {!editing && <WorkflowNodeInspector node={selected} onChange={inspector.onChange}
         canDuplicate={inspector.canDuplicate}
         onDelete={inspector.onDelete} onDuplicate={inspector.onDuplicate}
-        graph={graph} scriptFields={host.scriptFields} />
+        graph={graph} scriptFields={host.scriptFields} />}
     </aside>
     {editing && <div className="workflow-node-edit-overlay" role="presentation" onClick={() => setEditingId(null)}>
-      <div className="workflow-node-edit-modal" role="dialog" aria-label={t('workflowRun.editNode')}
+      <div className="workflow-node-edit-modal" role="dialog" aria-modal="true" aria-label={t('workflowRun.editNode')}
         onClick={(event) => event.stopPropagation()}>
+        <button type="button" className="modal-close" aria-label={t('common.close')} onClick={() => setEditingId(null)}>×</button>
         <WorkflowNodeInspector node={editing} onChange={inspector.onChange}
           canDuplicate={canAddNode(graph, editing.type)}
           onDelete={(id) => { inspector.onDelete(id); setEditingId(null); }}

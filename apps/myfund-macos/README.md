@@ -1,5 +1,7 @@
 # myfund for macOS
 
+> 原生回退版本保留。Mac / Windows 的统一客户端位于 `../myfund-desktop`，业务 UI 直接复用 `../myfund-web/src`；共享版通过真实账号与平台对照验收之前，不删除、不强制替换现有安装。新的共用业务界面优先在共享前端开发。
+
 原生 macOS 客户端，最低支持 macOS 14。项目使用 Swift 6、SwiftUI 和少量 AppKit，直接复用 `https://myfund.work/api/*`。
 
 ## 已实现范围

@@ -12,6 +12,10 @@
 .skillpubs-step p { margin: 0; }
 .skillpubs-intro-actions { margin-top: 32px; text-align: center; }
 .skillpubs-intro-actions a { text-decoration: none; }
+.skillpubs-store-launch { display: inline-flex; flex-direction: column; align-items: center; gap: 10px; }
+.skillpubs-store-launch p { margin: 0; font-size: 13px; line-height: 1.7; color: var(--text-sub); }
+.skillpubs-store-launch [role="alert"] { color: var(--red, #b42318); }
+.skillpubs-store-launch button:disabled { opacity: .6; cursor: wait; }
 .skillpubs-intro-actions p a { color: var(--text-sub); text-decoration: underline; text-underline-offset: 3px; }
 .skillpubs-page :focus-visible, .skillpubs-dialog :focus-visible { outline: 2px solid var(--text-main); outline-offset: 4px; }
 .skillpubs-empty .skillpubs-intro { padding-bottom: 0; }

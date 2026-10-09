@@ -108,7 +108,7 @@ function ChevronIcon() {
   return <span className="account-nav-chevron" aria-hidden="true">›</span>;
 }
 
-function AccountNav({ section, onSectionChange, profile, language, onLanguageChange, t }) {
+export function AccountNav({ section, onSectionChange, profile, language, onLanguageChange, t }) {
   return (
     <aside className="account-sidebar">
       <Link to="/" className="account-back-link">‹ <span>{t('account.returnHome')}</span></Link>
@@ -154,7 +154,7 @@ function AccountNav({ section, onSectionChange, profile, language, onLanguageCha
   );
 }
 
-function ProfileSection({
+export function ProfileSection({
   profile,
   setProfile,
   onSave,
@@ -421,6 +421,14 @@ function PointsSection({ language, t, username }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [rechargeOpen, setRechargeOpen] = useState(false);
+  const [checkoutRefresh, setCheckoutRefresh] = useState(0);
+
+  useEffect(() => {
+    if (!window.myfundDesktop) return undefined;
+    const refresh = () => setCheckoutRefresh(value => value + 1);
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -443,7 +451,7 @@ function PointsSection({ language, t, username }) {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [t]);
+  }, [t, checkoutRefresh]);
 
   useEffect(() => {
     let cancelled = false;
@@ -455,7 +463,7 @@ function PointsSection({ language, t, username }) {
         if (!cancelled) setError(err.message || t('account.transactionsLoadFailed'));
       });
     return () => { cancelled = true; };
-  }, [appliedFilters, page, t]);
+  }, [appliedFilters, page, t, checkoutRefresh]);
 
   const totalPages = Math.max(1, Math.ceil((transactions.total || 0) / PAGE_SIZE));
   const applyFilters = (event) => {

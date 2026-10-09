@@ -168,7 +168,7 @@ function find(root, predicate) {
   assert.ok(node, 'Expected rendered element');
   return node;
 }
-const button = (root, label) => find(root, (node) => node.type === 'button' && text(node) === label);
+const button = (root, label) => find(root, (node) => node.type === 'button' && text(node).replace(/\s+/g, ' ').trim() === label);
 const tab = (root, value) => find(root, (node) => node.props.id === `skillpubs-tab-${value}`);
 const watch = (overrides = {}) => ({
   id: 'ext:w_1', name: '03330 价格低于 20', source: 'channel', readonly: true,
@@ -179,6 +179,45 @@ const watch = (overrides = {}) => ({
     hit_count: 2, notify_count_today: 1, created_at: '2026-09-24 13:42:11',
     install: { install_masked: 'ins#masked', display_name: 'My Agent', status: 'active' }, quota: { used: 1, limit: 10 },
   }, ...overrides,
+});
+
+describe('SkillHubs desktop store bridge', () => {
+  it('opens the built-in store without passing renderer URLs or account information', async () => {
+    const opened = [];
+    window.myfundDesktop = { openSkillStore: async (...args) => { opened.push(args); return { opened: true }; } };
+    const app = mount(); const tree = app.render();
+    assert.equal(nodes(tree).some(node => node.type === 'a' && node.props.href === skillpubs.SKILLPUBS_STORE_URL), false);
+    await button(tree, '进入 Skill 商店 ↗').props.onClick();
+    assert.deepEqual(opened, [[]]);
+    assert.equal(button(app.render(), '进入 Skill 商店 ↗').props.disabled, false);
+    assert.equal(calls.length, 0); app.unmount();
+  });
+
+  it('prevents duplicate requests while opening and re-enables the button on completion', async () => {
+    let resolve, count = 0;
+    window.myfundDesktop = { openSkillStore: () => { count++; return new Promise(done => { resolve = done; }); } };
+    const app = mount(); const launch = button(app.render(), '进入 Skill 商店 ↗');
+    const first = launch.props.onClick(); await launch.props.onClick();
+    let tree = app.render(); assert.equal(count, 1);
+    assert.equal(button(tree, '进入 Skill 商店 ↗').props.disabled, true);
+    assert.equal(text(find(tree, node => node.props.role === 'status')), '正在打开内置 Skill 商店…');
+    resolve({ opened: true }); await first;
+    tree = app.render(); assert.equal(button(tree, '进入 Skill 商店 ↗').props.disabled, false);
+    assert.equal(nodes(tree).some(node => node.props.role === 'status'), false); app.unmount();
+  });
+
+  it('shows an actionable failure and supports retry, including missing bridge methods', async () => {
+    window.myfundDesktop = {};
+    const app = mount(); await button(app.render(), '进入 Skill 商店 ↗').props.onClick();
+    let tree = app.render();
+    assert.match(text(find(tree, node => node.props.role === 'alert')), /点击按钮重试/);
+    window.myfundDesktop.openSkillStore = async () => ({ opened: false });
+    await button(tree, '进入 Skill 商店 ↗').props.onClick();
+    tree = app.render(); assert.ok(nodes(tree).some(node => node.props.role === 'alert'));
+    window.myfundDesktop.openSkillStore = async () => ({ opened: true });
+    await button(tree, '进入 Skill 商店 ↗').props.onClick();
+    assert.equal(nodes(app.render()).some(node => node.props.role === 'alert'), false); app.unmount();
+  });
 });
 
 describe('SkillHubs static introduction and navigation', () => {

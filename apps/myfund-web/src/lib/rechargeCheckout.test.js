@@ -44,14 +44,20 @@ function extractAtMediaBlock(cssText, query) {
   return '';
 }
 
-function mountRechargeModal() {
+function mountRechargeModal({ strictEffects = false } = {}) {
   const states = [];
   let cursor = 0;
   const hooks = {
     ...React,
     useMemo: (fn) => fn(),
-    useRef: (current) => ({ current }),
-    useEffect: () => {},
+    useRef: (current) => {
+      const index = cursor++;
+      if (!(index in states)) states[index] = { current };
+      return states[index];
+    },
+    useEffect: (fn, deps) => {
+      if (strictEffects && deps.length === 0) { fn()?.(); fn(); }
+    },
     useState: (initial) => {
       const index = cursor++;
       if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial;
@@ -94,6 +100,43 @@ function elements(root) {
   if (!React.isValidElement(root)) return [];
   return [root, ...React.Children.toArray(root.props.children).flatMap(elements)];
 }
+
+test('desktop recharge opens isolated browser with amount/account only, never an iframe', async () => {
+  for (const money of RECHARGE_TIERS) {
+    const modal = mountRechargeModal(), calls = [];
+    let closed = 0;
+    const props = { username: 'qa-only', t, onClose: () => { closed++; }, desktopCheckout: async request => { calls.push(request); return { opened: true }; } };
+    const tree = modal.render(props);
+    await find(tree, node => node.type === 'button' && textOf(node).startsWith(`${money} 元`)).props.onClick();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].username, 'qa-only'); assert.equal(calls[0].money, money);
+    assert.deepEqual(Object.keys(calls[0]).sort(), ['money', 'username']);
+    assert.equal(closed, 1); assert.equal(find(modal.render(props), node => node.type === 'iframe'), undefined);
+  }
+});
+
+test('pending desktop checkout disables tiers and suppresses repeated clicks', async () => {
+  const modal = mountRechargeModal(); let resolveOpen, calls = 0, closed = 0;
+  const props = { username: 'qa-only', t, onClose: () => { closed++; }, desktopCheckout: () => { calls++; return new Promise(resolve => { resolveOpen = resolve; }); } };
+  const tree = modal.render(props), tier = find(tree, node => node.type === 'button' && textOf(node).startsWith('25 元'));
+  const pending = tier.props.onClick(); await tier.props.onClick();
+  const waiting = modal.render(props);
+  assert.equal(calls, 1); assert.match(textOf(waiting), /正在打开内置充值浏览器/);
+  assert.ok(elements(waiting).filter(node => String(node.props.className || '').includes('btn-secondary account-recharge-tier')).every(node => node.props.disabled));
+  find(waiting, node => node.type === 'button' && node.props.className === 'modal-close').props.onClick();
+  resolveOpen({ opened: true }); await pending; assert.equal(closed, 1);
+});
+
+test('desktop checkout rejection shows retry without insecure iframe fallback, including StrictMode effect replay', async () => {
+  const modal = mountRechargeModal({ strictEffects: true }); let calls = 0, closed = 0;
+  const props = { username: 'qa-only', t, onClose: () => { closed++; }, desktopCheckout: async () => { if (++calls === 1) throw new Error('blocked'); return { opened: true }; } };
+  await find(modal.render(props), node => node.type === 'button' && textOf(node).startsWith('50 元')).props.onClick();
+  const error = modal.render(props);
+  assert.match(textOf(find(error, node => node.props.role === 'alert')), /请重试/);
+  assert.equal(find(error, node => node.type === 'iframe'), undefined); assert.equal(closed, 0);
+  await find(error, node => node.type === 'button' && textOf(node).startsWith('50 元')).props.onClick();
+  assert.equal(calls, 2); assert.equal(closed, 1);
+});
 
 function find(root, predicate) {
   return elements(root).find(predicate);

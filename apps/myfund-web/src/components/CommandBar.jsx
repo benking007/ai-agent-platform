@@ -13,6 +13,7 @@ import { removeFactorSegment } from '../lib/factorComposer.js';
 import { useTranslation } from '../lib/i18n.js';
 import { shouldOpenMenuUp } from '../lib/menuPlacement.js';
 import ImagePreviewDialog from './ImagePreviewDialog.jsx';
+import { desktopModelLabel } from '../desktop/modelLabels.js';
 
 // 与 .prompt-editor 的 max-height 保持一致：多行输入撑高的上限
 const PROMPT_MAX_HEIGHT = 220;
@@ -356,8 +357,9 @@ function normalizeModelOptions(payload, translateLabel) {
 }
 
 function ModelPicker({ model, onChange, disabled, options = MODEL_OPTIONS }) {
-  const { t } = useTranslation();
-  const optionLabel = (option) => option?.isAuto ? t('chat.autoModel') : option?.label;
+  const { t, language } = useTranslation();
+  const optionLabel = (option) => option?.isAuto ? t('chat.autoModel')
+    : (typeof window !== 'undefined' && (window.myfundDesktop || window.myfundLocalQA)) ? desktopModelLabel(option, language) : option?.label;
   const [open, setOpen] = useState(false);
   const [menuPlacement, setMenuPlacement] = useState('down');
   const rootRef = useRef(null);
@@ -664,7 +666,7 @@ export default function CommandBar({
     }
     const timer = setTimeout(() => {
       setDelayedCompact(true);
-    }, 2500);
+    }, 3000);
     return () => clearTimeout(timer);
   }, [shouldCompact]);
 

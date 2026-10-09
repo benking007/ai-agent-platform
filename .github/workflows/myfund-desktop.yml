@@ -1,0 +1,44 @@
+name: myfund-shared-desktop
+on:
+  pull_request:
+    branches: [main]
+    paths: ['apps/myfund-web/**', 'apps/myfund-desktop/**', 'apps/myfund-windows/**', 'services/myfund/contracts/**', 'services/myfund/templates/**', '.github/workflows/myfund-desktop.yml']
+  push:
+    branches: [main]
+    paths: ['apps/myfund-web/**', 'apps/myfund-desktop/**', 'apps/myfund-windows/**', 'services/myfund/contracts/**', 'services/myfund/templates/**', '.github/workflows/myfund-desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shared-ui-and-shell:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            apps/myfund-web/package-lock.json
+            apps/myfund-desktop/package-lock.json
+      - run: npm ci
+        working-directory: apps/myfund-web
+      - run: npm ci
+        working-directory: apps/myfund-desktop
+      - run: npm test
+        working-directory: apps/myfund-web
+      - run: npm test
+        working-directory: apps/myfund-desktop
+      - run: npm run build
+        working-directory: apps/myfund-web
+      - run: npm run build
+        working-directory: apps/myfund-desktop

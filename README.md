@@ -9,7 +9,7 @@ AI 金融工作台 monorepo：统一承载**金融数据服务（fin-data）+ �
 | `services/fin_data` | 核心金融数据服务（FastAPI，默认 `:8000`）：行情 / 财务 / 资金流 / 情绪 / 快讯 / 题材 / 研报等 HTTP API 与数据采集、调度、质检；含聚合 dossier 综述 9 端点、A股 / 基金 / 宏观 / 贵金属 / 债券 / 美股市场看板、XTick 实时补充源 |
 | `services/myfund` | 自选股 / 自选基金 + 诊断与自动化后端（FastAPI，`:8010`）。行情与档案经 fin-data 代理 |
 | `apps/myfund-web` | myfund Web（Vite + React）。开发服务器 `:5173`，把 `/api` 代理到 `:8010` |
-| `apps/myfund-desktop` | myfund Linux 桌面入口（Electron）。窗口打开线上 `https://myfund.work/`，不另起一套后端 |
+| `apps/myfund-desktop` | Mac / Windows 共享 Electron 壳，直接编译 myfund-web 业务源码；原 Linux 远端网站壳保留为 legacy 入口 |
 | `services/aoth-jobs` | 白猪账号运营相关定时任务 |
 | `apps/dashboard` | Web 看板（AI 工作台前端，`:8001`）：已并入 fin-data SPA、AI 金融分析师 chat、任务管理面板 |
 | `agents/gold-intraday` | 黄金盘中（短线）智能体 |
@@ -81,7 +81,7 @@ myfund 与 fin-data 并列：后端在 `services/myfund`，浏览器在 `apps/my
 |---|---|---|
 | `services/myfund` | `:8010` | FastAPI。`8002` 被 resonance 占用，所以用 8010 |
 | `apps/myfund-web` | `http://localhost:5173` | 开发时 Vite 把 `/api` 转到 `http://localhost:8010`。可用 `VITE_API_BASE` 覆盖 |
-| `apps/myfund-desktop` | 本机窗口 | 打开 `https://myfund.work/`，会话走线上站点 |
+| `apps/myfund-desktop` | 本机窗口 | 本地共享 UI，安全代理固定官方 API；Mac 原生回退版仍保留 |
 
 ### 关键环境变量
 
@@ -107,10 +107,11 @@ cd apps/myfund-web
 npm install
 npm run dev                   # http://localhost:5173
 
-# 桌面（Linux 检查 / 打 deb）
+# 桌面（Mac / Windows 共享 UI；Linux 见该项目 README）
 cd apps/myfund-desktop
-npm install
-npm run check
+npm run setup
+npm test
+npm run build
 ```
 
 ### 测试

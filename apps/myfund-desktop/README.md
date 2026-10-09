@@ -1,42 +1,63 @@
-# MyFund Desktop
+# MyFund Desktop — 共享桌面客户端
 
-MyFund 官方在线服务的 Linux 桌面入口，基于 Electron；界面直接打开 `https://myfund.work/`，业务 API 使用同源 `https://myfund.work/api`。登录、账户、投资数据、自动化运行和报告均由 MyFund 服务管理，本应用不复制后端、不注入账号密码，也不假造离线行情。
+Mac / Windows 共用一个 Electron 壳，直接编译 `../myfund-web/src` 中的业务页面、状态、API、国际化和样式，不再保存 Web 快照。业务依赖也从 Web 安装目录解析，避免两套 React / 路由 / 图表引擎。
 
-## 探查到的 MyFund 功能
+- `apps/myfund-web/src`：唯一业务前端；浏览器入口仍为 Web 的 `src/main.jsx`。
+- `apps/myfund-web/src/desktop`：桌面展示适配和仅开发模式存在的体验样本。
+- `apps/myfund-desktop/renderer/main.jsx`：薄桌面入口，不复制页面。
+- `electron`：固定来源 API 代理、系统加密登录存储、系统浏览器 Google 登录、隔离的公开页面窗口。
+- `electron/platform.cjs`：Mac 标题栏 / 编辑菜单 / Dock 生命周期与 Windows 标题栏的少量差异。
+- `apps/myfund-windows`：旧命令兼容入口；不再维护渲染器或 Electron 实现。
+- `apps/myfund-macos`：SwiftUI 原生回退版本保留，暂不替换现有安装。
 
-根据 MyFund 官网、公开 OpenAPI 描述和仓库中的 `apps/myfund-web` / `services/myfund`：
+## 安装与验证
 
-- **投资观察**：自选股票与基金；
-- **AI 诊断/对话**：围绕投资标的进行问答与诊断；
-- **自动化策略**：创建、编辑、调度与执行任务；官网举例包括黄金价格监控、资讯收集和市场复盘；
-- **报告与产物**：查看任务运行结果、报告和相关产物；
-- **账户能力**：登录、注册、验证码/邮箱登录，以及账户设置。实际可用能力以线上账户权限、当前服务状态及公开 API 为准。
+使用 Node 24 LTS。在本目录执行：
 
-公开 API 的 OpenAPI 信息将服务描述为“自选股 / 自选基金 + 诊断自动化后端服务”。桌面端直接加载官方站点，使其沿用同源会话、现有页面路由和官方 API，而不是维护另一套不匹配的界面。
+```sh
+npm run setup              # 分别 npm ci Web 和桌面工具链
+npm run test:ui            # 共享业务和界面回归
+npm test                   # 壳、安全边界、平台与窗口生命周期
+npm run build
+npm start
+npm run dev -- --port 5182 # /desktop-qa：无账号、无保存、无执行、无费用
+```
 
-## 安全与行为
+依赖必须安装到真实目录，开发和打包不需要绝对路径或本机 node_modules 链接。桌面 API 固定为官方服务；浏览器开发代理仍按 Web 的配置指向本地后端。此次没有修改或部署后端。
 
-- Electron 使用隔离上下文、关闭 Node 集成和 sandbox；应用不给远程网页暴露桌面文件/命令接口。
-- MyFund 及 Google OAuth 的必要页面留在窗口内；其他 HTTPS 链接交给系统浏览器；非 HTTPS 或危险协议导航会被阻止。
-- 桌面端拒绝网页申请摄像头、麦克风、地理位置等权限。
-- 应用需要网络访问 MyFund。离线时显示重试页；不提供本地缓存数据或自动化执行。
-- 登录态按 MyFund 现有站点行为保存在 Electron 用户配置目录中；请只在可信设备登录，并使用站点自身的退出登录功能。
+## 打包
 
-## 云电脑构建
+```sh
+npm run package:mac:arm64  # Mac 上生成未签名 Apple Silicon .app
+npm run package:mac:x64    # Mac 上生成未签名 Intel .app
+npm run package:win:arm64  # 完整解压 ZIP 后运行 MyFund.exe
+npm run package:win:x64
+npm run package:win        # NSIS，两种 Windows 架构
+```
 
-此仓库的当前构建目标是 **Linux x86_64 / Debian、Ubuntu `.deb`**：
+输出在 `.artifacts/packages`；这是内部验证包，不是公开发行。Windows 原应用标识 `work.myfund.windows` 与发布版 `MyFund` 数据目录保持不变。Mac 使用 `work.myfund.desktop`，不覆盖原生版 `work.myfund.mac`，不自动读取或迁移 Swift Keychain 登录凭据，需自行登录。
 
-```bash
-cd apps/myfund-desktop
-npm install
-npm run check
+Windows 打包可设置 `MYFUND_ELECTRON_CACHE` 指向已有官方 Electron ZIP 缓存；脚本逐个核对 Electron 官方校验值，错误则中止。不要关闭系统安全保护来测试安装包。
+
+`package:mac:release` 要求 Developer ID 和 Apple 公证配置（CSC_LINK、CSC_NAME、APPLE_ID、APPLE_APP_SPECIFIC_PASSWORD、APPLE_TEAM_ID）；缺少配置就失败，不能把未签名包误当成公开发布包。此次未签名、未公证、未增加自动更新，也未部署 Google 登录所依赖的线上接口。
+
+## 安全边界
+
+本地 `app://myfund` 页面保持 sandbox、contextIsolation、无 Node 与 CSP；主进程仅访问固定官方 API。JWT 只进入系统安全存储，渲染器只有无授权能力的会话标记；Google 授权在系统浏览器完成。充值和商店使用不共享登录凭据、无 preload 的隔离窗口。网页权限默认拒绝，未知导航和 webview 注入被阻止。开发样本与测试文件不进入发行包。
+
+## 原 Linux 入口保留
+
+现有 `src/main.cjs`、导航规则、离线页、图标与导航测试未移除，仍是远端网站壳，与上述本地 UI 模式不同：
+
+```sh
+npm run start:linux:legacy
 npm run dist:deb
 ```
 
-生成物位于 `release/`。在兼容的 Debian/Ubuntu 电脑上可用系统包管理器安装，例如：
+Linux 旧配置在 `linux-legacy-builder.cjs`。本次不宣称完成 Linux 的构建或实际桌面验收。
 
-```bash
-sudo apt install ./release/MyFund-0.1.0-amd64.deb
-```
+## 替代原生 Mac 前的门槛
 
-开发预览（需有桌面会话）：`npm start`。
+先做真实账号多轮 SSE、附件/下载、历史状态、自选持仓详情、自动化保存/执行/通知，以及线上 Google 回跳、充值页面的逐项对照。付费与外部通知不得用正式账号随意试跑。还需真实中文输入法组合态、触控板、高 DPI、Intel Mac、Windows 10 / 11、安装升级测试，以及签名、公证、更新策略。通过前保留 SwiftUI 回退，不强制迁移。
+
+本轮结果和边界记录在 `MIGRATION-QA.md`。后续业务功能修改 Web 共享源码，OS 专属行为只改平台适配层。

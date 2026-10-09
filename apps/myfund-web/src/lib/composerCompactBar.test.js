@@ -41,8 +41,8 @@ describe('composer compact bar contract', () => {
     );
   });
 
-  it('delays collapse by 2500ms and expands immediately', () => {
-    assert.match(commandBar, /2500/);
+  it('delays collapse by 3000ms and expands immediately', () => {
+    assert.match(commandBar, /3000/);
     assert.match(commandBar, /setTimeout/);
     assert.match(commandBar, /clearTimeout/);
     assert.match(

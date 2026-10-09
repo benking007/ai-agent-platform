@@ -1,47 +1,76 @@
 {
   "name": "myfund-desktop",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "private": true,
-  "description": "MyFund official desktop shell for myfund.work",
+  "description": "Shared MyFund desktop client for macOS and Windows",
   "author": "MyFund",
-  "homepage": "https://myfund.work/",
-  "main": "src/main.cjs",
-  "license": "UNLICENSED",
+  "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
     "start": "electron .",
-    "test": "node --test test/*.test.cjs",
-    "check": "node --check src/main.cjs && node --check src/navigation.cjs && node --test test/*.test.cjs",
+    "test": "node --test tests/*.test.cjs test/*.test.cjs",
+    "test:desktop": "node --test tests/*.test.cjs",
+    "icon": "node scripts/generate-icon.cjs",
+    "package:win": "npm run icon && npm run build && node scripts/package-windows.cjs nsis x64 arm64",
+    "package:win:arm64": "npm run icon && npm run build && node scripts/package-windows.cjs zip arm64",
+    "package:win:x64": "npm run icon && npm run build && node scripts/package-windows.cjs zip x64",
+    "package:preview": "npm run package:mac:arm64",
+    "test:ui": "npm --prefix ../myfund-web test",
+    "start:linux:legacy": "electron src/main.cjs",
+    "dist:deb": "npm run render-icon && electron-builder --config linux-legacy-builder.cjs --linux deb --x64",
     "render-icon": "python3 scripts/render_icon.py",
-    "dist:deb": "npm run render-icon && electron-builder --linux deb --x64",
-    "dist:dir": "npm run render-icon && electron-builder --dir --linux --x64"
+    "package:mac:arm64": "npm run icon:mac && npm run build && electron-builder --mac dir --arm64",
+    "package:mac:x64": "npm run icon:mac && npm run build && electron-builder --mac dir --x64",
+    "package:mac:release": "npm run icon:mac && npm run build && node scripts/package-mac-release.cjs",
+    "setup": "npm --prefix ../myfund-web ci && npm ci",
+    "icon:mac": "npm run icon && node scripts/generate-mac-icon.cjs",
+    "test:native-ui": "electron tests/fixtures/mac-ui-smoke.cjs",
+    "package:public:mac": "npm run icon:mac && npm run build && node scripts/package-public.cjs mac",
+    "package:public:win": "npm run icon && npm run build && node scripts/package-public.cjs windows",
+    "package:public:site": "npm --prefix ../myfund-web run build && node scripts/assemble-site-release.cjs"
   },
   "devDependencies": {
-    "electron": "^44.5.1",
-    "electron-builder": "^26.15.3"
+    "@vitejs/plugin-react": "6.1.1",
+    "electron": "44.5.1",
+    "electron-builder": "26.15.3",
+    "esbuild": "0.28.2",
+    "vite": "8.3.4"
   },
   "build": {
     "appId": "work.myfund.desktop",
     "productName": "MyFund",
-    "asar": true,
-    "files": [
-      "src/**/*",
-      "package.json"
-    ],
     "directories": {
-      "buildResources": "resources",
-      "output": "release"
+      "output": ".artifacts/packages"
     },
-    "artifactName": "MyFund-${version}-${arch}.${ext}",
-    "linux": {
-      "target": ["deb"],
-      "category": "Office",
-      "icon": "resources/icon.png",
-      "maintainer": "MyFund",
-      "synopsis": "AI investing assistant and automation workspace",
-      "description": "MyFund desktop access to the official myfund.work AI finance assistant."
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "assets/icon.png",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/icon.ico",
+      "signExecutable": false
     },
-    "deb": {
-      "priority": "optional"
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "MyFund-${version}-${arch}-setup.${ext}"
+    },
+    "mac": {
+      "identity": null,
+      "category": "public.app-category.finance",
+      "icon": "assets/icon.icns",
+      "artifactName": "MyFund-${version}-${arch}.${ext}"
     }
   }
 }

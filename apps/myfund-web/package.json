@@ -15,15 +15,16 @@
   "dependencies": {
     "@dagrejs/dagre": "^3.1.1",
     "@xyflow/react": "^12.11.6",
-    "echarts": "^5.6.0",
+    "echarts": "6.1.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",
-    "react-router-dom": "^6.26.2",
+    "react-router-dom": "7.18.4",
     "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "^4.3.1",
-    "vite": "^5.4.8"
+    "esbuild": "0.28.2",
+    "@vitejs/plugin-react": "6.1.1",
+    "vite": "8.3.4"
   }
 }

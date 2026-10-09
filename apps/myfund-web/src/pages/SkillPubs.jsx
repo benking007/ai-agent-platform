@@ -20,9 +20,29 @@ function StepIcon({ step }) {
   return <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[step - 1]} /></svg>;
 }
 
-function StoreLink() {
+export function StoreLink({ desktopStore } = {}) {
   const { t } = useTranslation();
-  return <a className="btn-primary" href={SKILLPUBS_STORE_URL} target="_blank" rel="noopener noreferrer">{t('skillpubs.intro.storeCta')} <span aria-hidden="true">↗</span></a>;
+  const bridge = typeof window !== 'undefined' ? window.myfundDesktop : undefined;
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState(false);
+  const pending = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const open = async () => {
+    if (pending.current) return;
+    pending.current = true; setOpening(true); setError(false);
+    try {
+      const result = await (desktopStore || bridge.openSkillStore)();
+      if (!result?.opened) throw new Error('Store did not open');
+    } catch { if (mounted.current) setError(true); }
+    finally { pending.current = false; if (mounted.current) setOpening(false); }
+  };
+  if (!bridge && !desktopStore) return <a className="btn-primary" href={SKILLPUBS_STORE_URL} target="_blank" rel="noopener noreferrer">{t('skillpubs.intro.storeCta')} <span aria-hidden="true">↗</span></a>;
+  return <div className="skillpubs-store-launch">
+    <button type="button" className="btn-primary" disabled={opening} onClick={open}>{t('skillpubs.intro.storeCta')} <span aria-hidden="true">↗</span></button>
+    {opening && <p role="status">{t('skillpubs.intro.storeOpening')}</p>}
+    {error && <p role="alert">{t('skillpubs.intro.storeFailed')}</p>}
+  </div>;
 }
 
 function SkillPubsIntro() {

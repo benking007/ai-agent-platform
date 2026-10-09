@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
+import DesktopDownload from '../components/DesktopDownload.jsx';
 import CommandBar, { PromptPreview } from '../components/CommandBar.jsx';
 import ComposerMenus from '../components/ComposerMenus.jsx';
 import ChatStream from '../components/ChatStream.jsx';
@@ -287,6 +288,7 @@ export default function NewTask() {
 
   return (
     <AppShell>
+      {!inConversation && <DesktopDownload />}
       {!inConversation && (
         <div className="home-hero" data-testid="home-hero">
           <h1 className="hero-title" data-testid="home-hero-title">{t(heroKey)}</h1>

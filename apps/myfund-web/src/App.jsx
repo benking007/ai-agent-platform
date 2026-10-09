@@ -37,6 +37,7 @@ const UsersAdmin = lazy(() => import('./pages/UsersAdmin.jsx'));
 const Settings = lazy(() => import('./pages/Settings.jsx'));
 const Account = lazy(() => import('./pages/Account.jsx'));
 const SharePage = lazy(() => import('./pages/SharePage.jsx'));
+const DesktopQA = import.meta.env.DEV ? lazy(() => import('./desktop/DesktopQA.jsx')) : null;
 
 function PageLoadingFallback() {
   const { t } = useTranslation();
@@ -88,7 +89,7 @@ function RequireAuth({ children }) {
 }
 
 function HomeRoute() {
-  return getToken() ? <NewTask /> : <Landing />;
+  return getToken() ? <NewTask /> : window.myfundDesktop ? <Navigate to="/login" replace /> : <Landing />;
 }
 
 export default function App() {
@@ -120,6 +121,7 @@ export default function App() {
     <ErrorBoundary>
     <Suspense fallback={<PageLoadingFallback />}>
       <Routes>
+      {DesktopQA && <Route path="/desktop-qa" element={<DesktopQA />} />}
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
       <Route path="/forgot" element={<ForgotPassword />} />

@@ -18,3 +18,5 @@ coverage/
 *.log
 *.tsbuildinfo
 .DS_Store
+.artifacts/
+测试包/

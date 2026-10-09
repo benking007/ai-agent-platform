@@ -1,83 +1,11 @@
-# MyFund Windows — 初始移植与验收状态
+# MyFund Windows — 兼容入口
 
-目标为 Windows 10/11，提供 x64 与 ARM64。Electron 官方支持 Windows 10 及以上，参见 [平台说明](https://github.com/electron/electron#platform-support)。目前是内部测试版，不是已完成验收的公开发行版。
+实现已经迁入 `../myfund-desktop`。Windows 和 Mac 直接使用 `../myfund-web/src` 的同一套业务前端，不再复制 Web 快照。
 
-## 实现基础
+首次安装：`npm --prefix ../myfund-desktop run setup`。
 
-Electron 沙盒桌面壳 + 本地 React 渲染器。渲染器来自仓库 `4c8f118` 的 myfund-web 快照，按 macOS 的交互要求增加桌面适配。没有改写 Swift 项目，也没有恢复或覆盖工作区原有的批量暂存删除。
+原有 `npm run dev`、`npm run build`、`npm start`、`npm test`、`npm run package:win:arm64`、`npm run package:win:x64` 等命令转发到统一项目。开发参数可正常透传，如 `npm run dev -- --port 5182`。
 
-入口包含登录、新任务、对话、自选/持仓、自动化、SkillHubs、产物与设置。页面存在不等于全功能已经验收；与 macOS 的逐项对齐仍需真实 Windows 账号测试。
+新安装包输出在 `../myfund-desktop/.artifacts/packages`。既有可见的 `Windows测试包/`、本地运行时缓存和历史 QA 资料不会被迁移或覆盖；旧版本的说明可通过 Git 历史查看。
 
-安全边界：
-
-- 本地 `app://myfund` 协议加载 UI，不直接加载远端网站。
-- 渲染器关闭 Node，开启沙盒、上下文隔离和 CSP。
-- 主进程仅代理固定 `https://myfund.work/api/`，不转发渲染器提供的 Cookie/Authorization，也不跟随重定向。
-- 登录凭据交给系统安全存储加密；前端只持有无授权能力的会话标记。不导入 macOS 账号凭据。
-- 本版不包含自动更新。代码签名关闭，仅供内部测试，公开发布前必须完成签名与安装器验收。
-
-## 开发与构建
-
-使用 Node 24 LTS 和 npm，首次安装执行 `npm ci`。Electron 运行时由官方安装器下载，受网络影响可能较慢。
-
-```sh
-npm test
-npm run build
-npm start
-npm run package:win:arm64  # ARM64 zip，完整解压后运行 MyFund.exe
-npm run package:win:x64    # x64 zip
-npm run package:win        # 两种架构的 NSIS 安装包
-```
-
-产物位于 `.artifacts/packages/`。本地 `.artifacts/runtime/` 若存在对应 Electron zip，打包脚本必须核对 npm 官方 Electron 包中的 SHA256 后才使用；不匹配则终止。运行时、账号数据与打包产物均不提交仓库。
-
-浏览器仅供样本体验测试：`npm run dev -- --port 5180`，访问 `/desktop-qa`。该路由只在开发模式存在，禁止请求后台、不保存任务、不运行自动化、不产生付费调用。它不是实际账号业务链路测试。
-
-## 2026-10-04 已验证
-
-- 2,212 项自动化测试全部通过；覆盖原业务模型、64 个股票/贵金属指标字段的条件组合、序列化、连线限制、节点拖动测量状态、透明滚动条、账户独立页高度、充值浏览器与桌面安全边界。
-- npm 审计 0 个已知漏洞；构建通过。
-- 浏览器实测：指标中文可视化编辑、放大/适应画布、选择并删除连线、点击两端重建连线。发现并修复了“成功连线仍显示失败”的回调误报。
-- 表格使用 13px 常规字重、14×16px 留白和单横线；长用户消息四行折叠，点击展开、外部点击重新折叠。
-- 输入框填入内容后可发送、清空后禁用；快速/专业菜单可选择；样本侧栏 64px 收起时不溢出，240px 展开时 logo 不换行。
-- 同一桌面代码在 macOS Electron 中启动成功，沙盒预加载与真实登录验证码接口可用。未登录、未完成验证码、未发送聊天。
-- ARM64、x64 的 Electron 运行时 SHA256 与官方一致。ARM64 应用确认是 Windows AArch64 PE；ASAR 包含主进程、预加载和品牌图标，不包含测试路由或 node_modules。
-- 用户已在 Parallels Windows 11 打开并登录；截图确认真实自动化列表已加载。该结果是用户操作后的视觉观察，不是代理完成的交互测试。
-- 0.1.1 统一侧栏、正文、弹窗与横向表格的透明滚动条槽，移除上下箭头，悬停或键盘聚焦时显示细滑块。浏览器样本已验证透明槽、无箭头与纵横键盘滚动；Windows 实际包仍需复验。
-- 0.1.2 修复拖动重绘丢弃 React Flow `measured`、进而重置全图连接点几何的问题。尺寸独立保留在画布层，不写入任务 JSON。回归测试覆盖产品、指标、触发、Harness、输出、通知的 48 个拖动更新，调用真实 React Flow 库确认连接点缓存不被清空。本地浏览器实拖多类节点后连线保留、初始化告警消失；尚未在 Windows 新包中复验。
-- 0.1.3 修复主窗口 CSP `frame-src 'self' blob:` 拦截外部充值 iframe 后白屏的问题。金额选择改为主进程构造固定收银台 URL，独立、非持久浏览器窗口打开；无 preload、Node 或桌面接口，不共享应用凭据。提供加载超时/错误页、重试、返回、系统浏览器兜底，限制跳转和子窗口。重复金额复用窗口，切换金额需先关闭旧窗口，返回账户页重新查询账单与点数，不推断支付成功。远程页面标题不能覆盖主进程设置的域名标题。
-- 充值验收：本地 React 样本验证金额选择、等待禁用与失败重试；实际 macOS Electron 同代码离线窗口验证加载、允许的 HTTPS 跳转、未知域名拦截与错误页重新加载，画面确认 `myfundDesktop` / `require` 均不可用。所有 HTTPS 在测试会话内由本地页面拦截，未创建订单、未付款。真实 Windows 商户加载、平台跳转、付款到账仍未验收；不能据此声明充值端到端通过。离线入口为 `tests/fixtures/checkout-smoke.cjs`，不包含在发行包中。
-- 0.1.4 修复账户独立页侧栏与内容区仍使用 `100vh`，比标题栏下的可用高度多出 42px，造成头像和页面底部被裁切的问题。账户容器占据根列布局的剩余空间，两栏继承容器高度并独立滚动；侧栏子项不被压缩，窄布局保留内容滚动。开发样本复用真实 AccountNav / ProfileSection，未读取或修改真实账户。浏览器检查 980×660、1280×720、1920×1080、980×480，头像下方均有 22px 留白；980×660 右侧键盘滚动到底后底部完整可见。640×660 窄布局无横向溢出且内容底部可达。真实 Windows 新包仍需复验。
-
-日志与截图见 `.artifacts/qa/`。测试数量包含大量条件组合，不能代替鼠标手感、真实行情或后台执行结果验收。
-
-## 2026-10-05 · 0.1.5 Skill 商店入口
-
-- 原来的 `target="_blank"` 商店链接被主窗口新窗口策略拒绝：外链规则仅允许 MyFund 与 Google 登录，未允许 `skillpay.alipay.com`。这与充值 iframe 的 CSP 白屏原因不同。
-- 桌面入口改用 `openSkillStore()`，由主进程打开固定公开货架 `https://skillpay.alipay.com/public/myfund`，不接受渲染器传入 URL，不携带 MyFund token 或账户信息。商店独立、非持久会话，无 preload、Node 或桌面权限；充值与商店共用安全浏览器核心，但两者存储隔离。
-- 提供打开期间禁用、重复点击复用窗口、20 秒加载超时、失败页重新打开，以及「浏览」菜单返回/刷新/系统浏览器兜底。子窗口同样隔离和限制导航；关闭商店后关闭子窗口并清理该会话。没有扩大主窗口通用外链权限。
-- 2,220 项自动化测试全部通过，构建通过（仍有既有的大于 500kB chunk 提示）。新回归覆盖桌面商店入口、失败重试、重复点击、固定 URL、安全边界和超时，充值原有测试保持通过。
-- 在 macOS 的实际 Electron 44.5.1 窗口中使用相同浏览器代码加载真实公开货架成功，商品详情可在隔离子窗口打开，关闭详情返回主页，搜索「盯盘」筛选为 1 项。未登录、未点击购买、未创建订单、未授权钱包。截图：`.artifacts/qa/skill-store-public.png`、`skill-store-product.png`。
-- 离线原生窗口验证未知地址拦截、失败页可重试恢复，页面确认 `myfundDesktop` / `require` 均为 `undefined`。测试入口 `tests/fixtures/skill-store-smoke.cjs --offline` 不包含在发行包。真实商店加载测试不加 `--offline`，仅检查公开页面。
-- ARM64 / x64 0.1.5 ZIP 放在可见的 `Windows测试包/`。Windows 虚拟机新包实际点击、商店登录与购买没有验收；不能将同代码 macOS 窗口测试等同于 Windows 端到端通过。
-
-## 2026-10-09 · 0.1.6 系统浏览器 Google 登录
-
-- 已重新获取远端 main，Web / MyFund 服务端改动基于 `b45317be8c94ed5cec1a6a188218a9dae4e18997`。独立工作树保存跨端源码，未覆盖原工作区的 2,668 项暂存删除。Windows UI 仍沿用原桌面基线，本轮没有以最新 Web 全量覆盖桌面适配。
-- 登录页增加 Google 入口，使用系统默认浏览器，不在 Electron 内嵌 Google 授权页。主进程生成随机 verifier，服务端绑定其 SHA256 challenge；客户端凭 verifier 通过 POST 领取一次性结果。JWT 仅进入系统安全存储，渲染器只有 `desktop-session`；授权和完成页 URL 不包含 JWT / verifier。渲染器 API 代理禁止直接访问桌面结果领取接口。
-- 支持等待、取消、重新打开浏览器、10 分钟超时、失败重试、重复点击合并、离开登录页自动取消；其他登录方式成功或退出登录时会取消尚未完成的 Google 登录。既有邮箱账户仍通过密码验证完成 Google 关联，浏览器仅显示桌面完成页，不保存该桌面会话。
-- 发布依赖：必须先部署同工作树的 MyFund 后端与 Web。沿用现有 Google Web client / secret / redirect URI，无须创建桌面 client 或修改 Google 回调地址。服务端沿用项目单进程运行约束；待领结果只保留最多 60 秒，服务重启会使未完成请求失效，客户端需重新发起。
-- 代码验收：Windows 2,236 项、Web 906 项通过，两端构建通过。后端桌面流程与临时凭证 18 项、邮箱认证 27 项通过；邮箱认证旧测试需在隔离测试进程中设置 `MYFUND_ALLOW_LEGACY_REGISTER=1`，没有更改生产注册开关。
-- 本地 HTTP 集成验证：真实桌面控制器 → 真实 FastAPI 路由 → 模拟 Google 回调 → 一次性证明校验 → vault → 脱敏渲染器结果。临时 SQLite，无真实账户或生产数据库。入口为 `tests/fixtures/google-login-smoke.py --service-dir <services/myfund>` 和 `node tests/fixtures/google-login-smoke.cjs`；不包含在发行包。
-- 浏览器样本实际点击验证等待、重开、取消、完成与授权失败重试。截图见 `.artifacts/qa/google-login-pending.jpg`。这不是线上 Google 授权或 Windows 虚拟机端到端通过；生产接口尚未发布，真实授权由用户完成后再验收。
-
-## 尚未通过的验收门槛
-
-1. Parallels Windows 11 的重启恢复与系统安全存储；Windows 10 x64 单独测试。启动与登录已由用户实际完成并通过截图确认。
-2. 鼠标拖动四方向平移、节点拖动、拖出连线与重新连接、触控板缩放、高 DPI、多窗口尺寸。本轮只验证了浏览器点击连线与回调逻辑，不能据此声称拖动手感通过。
-3. 真账号多轮 SSE、历史轮次执行细节、自选/持仓弹窗、行情提示生命周期、股票代码/名称实时搜索、产物下载。
-4. 自动化真实保存、读取、执行、停止、定时和通知；执行可能产生账号副作用或费用，必须先选定安全测试账号与测试任务。
-5. macOS 完整功能对齐：跟随系统主题与账号同步、支付页面、外部 OAuth 回调等仍需适配，不应宣称已实现完整等价。
-6. NSIS 安装/升级/卸载、签名、系统权限与 SmartScreen。不要为了测试而关闭系统安全保护。
-
-当前虚拟机截图可以读取，但鼠标控制返回没有可操作窗口；Parallels CLI 执行命令要求 Pro/Business 版本。本轮没有绕过这些限制。用户已自行解压运行并登录；实际鼠标交互验收尚受控制接口限制。
+发布 Windows 应用标识仍为 `work.myfund.windows`，发布版用户数据目录仍为 `MyFund`。系统安全存储与 Google 浏览器授权机制不变。完整架构、构建方式、验收边界见统一项目 README 和 MIGRATION-QA。
