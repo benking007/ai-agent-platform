@@ -290,7 +290,7 @@ class ChatJobPromptTests(unittest.TestCase):
     def _handle(prefix):
         job_id = f"{prefix}-{uuid.uuid4().hex}"
         return SimpleNamespace(
-            job_id=job_id, log_path=Path(_jobs_dir) / f"{job_id}.log"
+            job_id=job_id, log_path=Path(_jobs_dir) / f"{job_id}.log", events=[]
         )
 
     def test_auto_task_hint_and_auto_meta_are_only_in_runtime_prompt(self):

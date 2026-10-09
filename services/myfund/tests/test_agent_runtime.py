@@ -338,6 +338,40 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(deltas, ["# 实时报告\n", "已完成分析并给出结论。"])
         self.assertTrue(any(event.kind == "answer_reset" for event in observed))
 
+    async def test_invest_draft_hidden_streams_progress_instead_of_text(self):
+        observed: list[AgentEvent] = []
+        report = "# 实时报告\n已完成分析并给出结论。"
+
+        async def fake_chat(_backend_key, _messages, **kwargs):
+            callback = kwargs.get("on_delta")
+            if callback is None:
+                return _answer_resp("[]")
+            callback("# 实时报告\n")
+            callback("已完成分析并给出结论。")
+            return _answer_resp(report)
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "pro",
+                "生成报告",
+                role="invest",
+                tools_allowlist=[],
+                context={
+                    "_answer_streaming_enabled": True,
+                    "_answer_stream_phase": "draft_hidden",
+                },
+                on_event=observed.append,
+            )
+
+        self.assertEqual(result.answer, report)
+        kinds = {event.kind for event in observed}
+        self.assertNotIn("answer_delta", kinds)
+        self.assertNotIn("answer_reset", kinds)
+        progress = [e for e in observed if e.kind == "answer_draft_progress"]
+        self.assertEqual(len(progress), 1)
+        self.assertEqual(progress[0].text, "")
+        self.assertEqual(progress[0].metadata["chars"], len("# 实时报告\n"))
+
     async def test_invest_stream_error_resets_and_falls_back_to_terminal(self):
         observed: list[AgentEvent] = []
         nonstream_calls = 0

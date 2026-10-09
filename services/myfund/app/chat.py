@@ -20,6 +20,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -471,6 +472,75 @@ def _write_event_lines(log_path, ev) -> None:
     _append_log(log_path, f"[event] {payload}")
 
 
+_LIVE_ONLY_EVENT_KINDS = frozenset(
+    {"answer_delta", "answer_reset", "answer_draft_progress"}
+)
+HUMANIZE_STREAM_ID = "answer-humanize"
+
+
+async def _humanize_final_answer(
+    draft: str,
+    *,
+    backend: str,
+    gate_config: ChatGateConfig,
+    on_event: Callable[[Any], None],
+    log_path: Any,
+) -> Any:
+    """chat 终稿统一过 humanizer；正文区改推润色稿，失败时回推初稿。"""
+    from .agent_runtime import AgentEvent
+    from .answer_humanizer import STATUS_APPLIED, humanize_chat_answer
+    from .jobs import _append_log
+
+    streamed: list[str] = []
+
+    def stream(kind: str, text: str, **metadata: Any) -> None:
+        if kind == "answer_reset":
+            streamed.clear()
+        elif kind == "answer_delta":
+            if not text:
+                return
+            streamed.append(text)
+        on_event(
+            AgentEvent(
+                kind=kind,
+                text=text,
+                metadata={"stream_id": HUMANIZE_STREAM_ID, "phase": "final", **metadata},
+            )
+        )
+
+    on_event(AgentEvent(kind="thinking", text="正文已成稿，正在去 AI 味润色", label="润色"))
+    stream("answer_reset", "", reason="humanize")
+    try:
+        outcome = await humanize_chat_answer(
+            draft,
+            backend=backend,
+            timeout_sec=float(gate_config.humanizer_timeout_sec),
+            max_output_tokens=int(gate_config.humanizer_max_output_tokens),
+            on_delta=lambda delta: stream("answer_delta", delta),
+            on_reset=lambda: stream("answer_reset", "", reason="humanize_retry"),
+        )
+    except asyncio.CancelledError:
+        stream("answer_reset", "", reason="humanize_cancelled")
+        stream("answer_delta", draft)
+        raise
+    if outcome.status != STATUS_APPLIED:
+        _append_log(
+            log_path, f"[myfund] humanizer {outcome.status}: {outcome.reason}"
+        )
+        stream("answer_reset", "", reason="humanize_fallback")
+        stream("answer_delta", outcome.text)
+    else:
+        _append_log(
+            log_path,
+            f"[myfund] humanizer applied draft_chars={len(draft)} "
+            f"final_chars={len(outcome.text)} duration_ms={outcome.duration_ms}",
+        )
+        if "".join(streamed).strip() != outcome.text.strip():
+            stream("answer_reset", "", reason="humanize_final")
+            stream("answer_delta", outcome.text)
+    return outcome
+
+
 def _chat_single_research_decision() -> AdaptiveResearchDecision:
     """Return the retired-adaptive compatibility envelope for normal chat."""
 
@@ -516,7 +586,11 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         run_orchestrated_chat,
     )
     from .agent_prompts import AUTO_TASK_HINT
-    from .agent_runtime import AgentEvent, run_agent
+    from .agent_runtime import (
+        ANSWER_STREAM_PHASE_DRAFT_HIDDEN,
+        AgentEvent,
+        run_agent,
+    )
     from .automation_runner import charge_llm_result
     from .jobs import _append_log
     from .subagent_dispatch import (
@@ -534,6 +608,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         session_id=session_key,
     )
     gate_config = gate_config or get_chat_gate_config()
+    humanizer_enabled = bool(getattr(gate_config, "humanizer_enabled", 0))
     automation_config = (
         dict(automation_config)
         if isinstance(automation_config, dict)
@@ -684,7 +759,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             # terminal interaction is always the answer summary below.
             payload["kind"] = "thinking"
             payload.setdefault("label", "执行降级")
-        live_only = payload.get("kind") in {"answer_delta", "answer_reset"}
+        live_only = payload.get("kind") in _LIVE_ONLY_EVENT_KINDS
         if not live_only:
             streamed_events.append(payload)
         handle.events.append(dict(payload))
@@ -756,6 +831,11 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 "_trace_writer": trace_writer,
                 "_specialist_event_callback": on_event,
                 "_answer_streaming_enabled": True,
+                **(
+                    {"_answer_stream_phase": ANSWER_STREAM_PHASE_DRAFT_HIDDEN}
+                    if humanizer_enabled
+                    else {}
+                ),
                 "_input_gate_text": (
                     shadow_request_text if shadow_request_text is not None else message
                 ),
@@ -795,13 +875,15 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     )
                     summary = str(item.get("summary") or "").strip()
                     if summary:
+                        # 初稿隐藏时正文区只承载润色后的终稿，专职摘要改走过程事件。
                         on_event(
                             AgentEvent(
-                                kind="answer_delta",
+                                kind="thinking" if humanizer_enabled else "answer_delta",
                                 text=(
                                     f"{item.get('subagent') or 'subagent'}："
                                     f"{summary[:500]}\n\n"
                                 ),
+                                label="专职代理摘要" if humanizer_enabled else None,
                                 metadata={"source": "specialist_summary"},
                             )
                         )
@@ -1059,6 +1141,19 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         return JobOutcome(exit_code=0, payload=payload)
 
     assert result is not None
+    humanize_meta: dict[str, Any] | None = None
+    if humanizer_enabled:
+        humanized = await _humanize_final_answer(
+            answer,
+            backend=runtime_key,
+            gate_config=gate_config,
+            on_event=on_event,
+            log_path=handle.log_path,
+        )
+        answer = humanized.text
+        humanize_meta = humanized.as_meta()
+        if humanized.usage:
+            result.usage = _merge_chat_usage(result.usage, humanized.usage)
     payload = {
         "ok": True,
         "answer": answer,
@@ -1089,6 +1184,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         payload["specialist_dispatch"] = specialist_dispatch
     if resume_metadata is not None:
         payload["resume"] = resume_metadata
+    if humanize_meta is not None:
+        payload["humanize"] = humanize_meta
     trace_writer.record_terminal(
         status=("partial" if payload.get("partial") else "completed"),
         duration_ms=(time.monotonic() - started_at) * 1000,
@@ -1115,9 +1212,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             )
         from .memory import schedule_turn_distill
 
-        schedule_turn_distill(
-            user_id, message, result.answer or "", source=handle.job_id
-        )
+        schedule_turn_distill(user_id, message, answer, source=handle.job_id)
     return JobOutcome(exit_code=0, payload=payload)
 
 
