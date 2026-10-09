@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -36,6 +37,10 @@ DEFAULT_LOOKBACK = 320
 # a_stock_basic 在册 A 股大约 5000+。低于这个数视为清单残缺，不用它当过滤白名单，
 # 退回「目标日有 bar + 现行代码」的在册口径，避免半张清单把全市场滤空。
 MIN_LISTED_UNIVERSE = 4000
+# 全市场 stk_factor_pro 一个开市日大约 5000 行。低于这个数视为上游空/残缺，
+# 不落盘，留给下一次预热重拉。可用 FIN_DATA_WINDOW_MIN_BAR_ROWS 覆盖。
+DEFAULT_MIN_BAR_ROWS = 4000
+MIN_BAR_ROWS_ENV = "FIN_DATA_WINDOW_MIN_BAR_ROWS"
 _PANEL_GROW = 4096
 _PANEL_FIELDS = (
     "close",
@@ -59,6 +64,7 @@ class WindowBarPanel:
     sessions: list[str]
     present: np.ndarray
     fields: dict[str, np.ndarray]
+    price_bases: list[str] | None = None
 
     @property
     def n_stocks(self) -> int:
@@ -206,6 +212,92 @@ def load_listed_a_share_codes(
     return codes
 
 
+def configured_min_bar_rows() -> int:
+    raw = (os.environ.get(MIN_BAR_ROWS_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_MIN_BAR_ROWS
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_MIN_BAR_ROWS
+
+
+def _positive(value: Any) -> float | None:
+    if isinstance(value, bool) or value in (None, ""):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if number <= 0 or number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _stored_bar_count(payload: dict[str, Any] | None) -> int:
+    if not payload:
+        return 0
+    raw = payload.get("row_count")
+    if raw is not None:
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            pass
+    items = payload.get("items") or {}
+    return len(items) if isinstance(items, dict) else 0
+
+
+def _bar_self_adjusted(bar: dict[str, Any]) -> bool:
+    return (
+        _positive(bar.get("adj_factor")) is not None
+        and _positive(bar.get("close")) is not None
+        and bar.get("high") is not None
+        and bar.get("low") is not None
+    )
+
+
+def _bars_usable(
+    payload: dict[str, Any] | None,
+    floor: int,
+    *,
+    refresh_basis: bool,
+) -> bool:
+    if payload is None or _stored_bar_count(payload) < floor:
+        return False
+    if refresh_basis and payload.get("price_basis") != "raw_x_adj":
+        return False
+    return True
+
+
+def _session_basis(payload: dict[str, Any]) -> str:
+    basis = str(payload.get("price_basis") or "")
+    if basis in {"raw_x_adj", "qfq_legacy", "mixed"}:
+        return basis
+    return "qfq_legacy"
+
+
+def _fetch_adj_factors(
+    call_fn: Callable[..., Any], session: str
+) -> dict[str, float]:
+    payload = call_fn(
+        "adj_factor",
+        trade_date=session,
+        fields="ts_code,trade_date,adj_factor",
+    )
+    factors: dict[str, float] = {}
+    for row in _records(payload):
+        code = str(row.get("ts_code") or "").strip().upper()
+        if not is_a_share_ts_code(code):
+            continue
+        compact = _compact_date(row.get("trade_date"))
+        if compact and compact != session:
+            continue
+        number = _positive(row.get("adj_factor"))
+        if number is not None:
+            factors[code] = number
+    return factors
+
+
 def _extract_day_bars(
     rows: list[dict[str, Any]], session: str
 ) -> dict[str, dict[str, Any]]:
@@ -226,10 +318,23 @@ def ensure_session_bars(
     session: str,
     *,
     root: str | Path | None,
+    min_bar_rows: int | None = None,
+    refresh_basis: bool = False,
 ) -> tuple[dict[str, Any], bool]:
-    """确保某日瘦 bar 存在。已有文件直接跳过（不重拉）。返回 (payload, fetched)。"""
+    """确保某日瘦 bar 达到行数阈值，并且带上不复权价与复权因子。
 
-    if bars_exist(session, root):
+    文件已经存在但行数不够时重拉。低于阈值不写文件（已有残缺文件保持原样），
+    抛 ``bars_incomplete`` 留给下一次预热重试。``refresh_basis`` 时，还没标成
+    ``raw_x_adj`` 的旧 qfq 文件也重拉。返回 (payload, fetched)。
+    """
+
+    floor = (
+        configured_min_bar_rows()
+        if min_bar_rows is None
+        else max(0, int(min_bar_rows))
+    )
+    existing = read_bars(session, root) if bars_exist(session, root) else None
+    if _bars_usable(existing, floor, refresh_basis=refresh_basis):
         return {}, False
     rows = fetch_pro_dataset(
         call_fn,
@@ -240,7 +345,30 @@ def ensure_session_bars(
         fields=WINDOW_BAR_FETCH_FIELDS,
     )
     items = _extract_day_bars(rows, session)
-    payload = write_bars(session, items, root=root)
+    adj_map = _fetch_adj_factors(call_fn, session)
+    adjustable = 0
+    for code, bar in items.items():
+        factor = adj_map.get(code)
+        if factor is not None:
+            bar["adj_factor"] = factor
+        if _bar_self_adjusted(bar):
+            adjustable += 1
+    if floor > 0 and (len(items) < floor or adjustable < floor):
+        raise WarmWindowError(
+            "bars_incomplete",
+            (
+                f"{session} 瘦 bar 不完整（股票 {len(items)}，"
+                f"可自行复权 {adjustable}，阈值 {floor}），拒绝写入并待重试"
+            ),
+            {
+                "date": session,
+                "row_count": len(items),
+                "adj_count": adjustable,
+                "min_bar_rows": floor,
+                "retry": True,
+            },
+        )
+    payload = write_bars(session, items, root=root, price_basis="raw_x_adj")
     return payload, True
 
 
@@ -274,8 +402,13 @@ def fill_session_bars(
     bootstrap: bool,
     lookback: int,
     extra: dict[str, Any],
+    min_bar_rows: int | None = None,
+    refresh_basis: bool = False,
 ) -> tuple[int, int]:
-    """按实际存在性补齐瘦 bar；``force`` 不参与判定。"""
+    """按实际存在性补齐瘦 bar；``force`` 不参与判定。
+
+    行数不够的已有文件会重拉，但不算进「整窗缺失」——那条只拦第一次全量拉取。
+    """
 
     _raise_if_bootstrap_required(
         _missing_bar_sessions(sessions, root),
@@ -286,7 +419,13 @@ def fill_session_bars(
     fetched = 0
     skipped = 0
     for session in sessions:
-        _payload, was_fetched = ensure_session_bars(call_fn, session, root=root)
+        _payload, was_fetched = ensure_session_bars(
+            call_fn,
+            session,
+            root=root,
+            min_bar_rows=min_bar_rows,
+            refresh_basis=refresh_basis,
+        )
         if was_fetched:
             fetched += 1
         else:
@@ -335,6 +474,7 @@ def load_bars_matrix(
     code_index: dict[str, int] = {}
     capacity = _PANEL_GROW
     present, fields = _empty_panel_arrays(capacity, n_sessions)
+    price_bases: list[str] = []
 
     for pos, session in enumerate(sessions):
         payload = read_bars(session, root)
@@ -344,6 +484,7 @@ def load_bars_matrix(
                 f"瘦 bar 缺失：{session}",
                 {"date": session},
             )
+        price_bases.append(_session_basis(payload))
         raw_items = payload.get("items") or {}
         if not isinstance(raw_items, dict):
             raise WarmWindowError(
@@ -382,7 +523,11 @@ def load_bars_matrix(
     present = present[:n_stocks]
     trimmed = {name: arr[:n_stocks] for name, arr in fields.items()}
     return WindowBarPanel(
-        codes=codes, sessions=list(sessions), present=present, fields=trimmed
+        codes=codes,
+        sessions=list(sessions),
+        present=present,
+        fields=trimmed,
+        price_bases=price_bases,
     )
 
 
@@ -435,7 +580,35 @@ def write_values_from_panel(
     matrix = compute_window_factors_from_arrays(present=present, **arrays)
     eligible = _eligible_on_target(panel.codes, present[:, -1], listed_codes)
     items, missing = matrix_to_items(panel.codes, eligible, matrix)
-    payload = write_values(target, items, root=root, missing_count=missing)
+    target_bar_count = int(
+        sum(
+            1
+            for index, code in enumerate(panel.codes)
+            if bool(present[index, -1]) and is_a_share_ts_code(code)
+        )
+    )
+    bases = list(panel.price_bases or [])
+    window_bases = bases[lo : hi + 1] if bases else []
+    if window_bases and set(window_bases) == {"raw_x_adj"}:
+        price_basis = "raw_x_adj"
+    elif window_bases and set(window_bases) <= {"qfq_legacy"}:
+        price_basis = "qfq_legacy"
+    elif window_bases:
+        price_basis = "mixed"
+    else:
+        price_basis = None
+    coverage = (len(items) / target_bar_count) if target_bar_count else None
+    payload = write_values(
+        target,
+        items,
+        root=root,
+        missing_count=missing,
+        extra={
+            "target_bar_count": target_bar_count,
+            "coverage": coverage,
+            "price_basis": price_basis,
+        },
+    )
     items.clear()
     return payload
 
@@ -480,6 +653,8 @@ def warm_window_factors(
     call_fn: Callable[..., Any] | None = None,
     now_fn: Callable[[], datetime] | None = None,
     listed_codes: set[str] | None = None,
+    min_bar_rows: int | None = None,
+    refresh_basis: bool = False,
 ) -> dict[str, Any]:
     """预热目标日：补齐回看窗口瘦 bar，再算全市场 6 因子并落盘。
 
@@ -516,6 +691,8 @@ def warm_window_factors(
         bootstrap=bootstrap,
         lookback=lookback,
         extra={"date": target},
+        min_bar_rows=min_bar_rows,
+        refresh_basis=refresh_basis,
     )
     bars_ms = int((time.monotonic() - t_bars) * 1000)
 
@@ -546,6 +723,9 @@ def warm_window_factors(
         "bars_skipped": bars_skipped,
         "values_written": values_written,
         "listed_universe": None if listed_codes is None else len(listed_codes),
+        "coverage": value_payload.get("coverage"),
+        "price_basis": value_payload.get("price_basis"),
+        "target_bar_count": value_payload.get("target_bar_count"),
         "upstream_calls": counter["upstream_calls"],
         "elapsed_ms": elapsed_ms,
         "idempotent": not values_written and bars_fetched == 0,
@@ -570,6 +750,8 @@ def backfill_window_factors(
     now_fn: Callable[[], datetime] | None = None,
     progress_fn: Callable[[dict[str, Any]], None] | None = None,
     listed_codes: set[str] | None = None,
+    min_bar_rows: int | None = None,
+    refresh_basis: bool = False,
 ) -> dict[str, Any]:
     """区间回填：一次加载所需瘦 bar，按日滚动窗口算因子并逐日落盘。
 
@@ -643,6 +825,8 @@ def backfill_window_factors(
         bootstrap=bootstrap,
         lookback=lookback,
         extra={"date": f"{start}-{end}", "from": start, "to": end},
+        min_bar_rows=min_bar_rows,
+        refresh_basis=refresh_basis,
     )
     panel = load_bars_matrix(bar_sessions, root=root)
     bars_ms = int((time.monotonic() - t_bars) * 1000)

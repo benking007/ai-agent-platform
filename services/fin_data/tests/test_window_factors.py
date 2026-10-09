@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import statistics
 
+import pytest
+
 from factors.window_factors import (
     WINDOW_BARS,
     WINDOW_FACTOR_KEYS,
+    _normalize_bar,
     algo_version,
     compute_window_factor,
+    consistent_ohlc,
     dist_to_252d_high,
     dist_to_252d_low,
     macd_golden_cross_days,
@@ -16,6 +20,50 @@ from factors.window_factors import (
     price_vol_div,
     vol_compress_21_252,
 )
+from factors.window_factors_vector import extract_bar_fields
+
+
+def test_ex_rights_qfq_snapshot_gaps_but_raw_times_adj_does_not():
+    """当天拉取的 qfq 等于不复权价；除权后直接拼接会假跳空，自行复权不会。"""
+
+    before = {
+        "close": 20.0,
+        "high": 21.0,
+        "low": 19.0,
+        "adj_factor": 1.0,
+        "close_qfq": 20.0,
+        "high_qfq": 21.0,
+        "low_qfq": 19.0,
+    }
+    # 10 送 10 后不复权价约腰斩，当天再拉 qfq 时最新因子就是当日因子，qfq 仍等于不复权价。
+    after = {
+        "close": 10.1,
+        "high": 10.6,
+        "low": 9.9,
+        "adj_factor": 2.0,
+        "close_qfq": 10.1,
+        "high_qfq": 10.6,
+        "low_qfq": 9.9,
+    }
+    naive = after["close_qfq"] / before["close_qfq"] - 1.0
+    assert naive == pytest.approx(10.1 / 20.0 - 1.0)
+    assert naive < -0.4
+
+    close_before, _, _ = consistent_ohlc(before)
+    close_after, high_after, _low_after = consistent_ohlc(after)
+    assert close_before == pytest.approx(20.0)
+    assert close_after / close_before - 1.0 == pytest.approx(0.01)
+    assert high_after / close_after == pytest.approx(10.6 / 10.1)
+
+    norm_before = _normalize_bar(before)
+    norm_after = _normalize_bar(after)
+    assert norm_after["close"] / norm_before["close"] - 1.0 == pytest.approx(0.01)
+    fields_before = extract_bar_fields(before)
+    fields_after = extract_bar_fields(after)
+    assert fields_after[0] / fields_before[0] - 1.0 == pytest.approx(0.01)
+
+    legacy = {"close_qfq": 20.0, "high_qfq": 21.0, "low_qfq": 19.0}
+    assert consistent_ohlc(legacy) == (20.0, 21.0, 19.0)
 
 
 def _iso(index: int, start: int = 20240101) -> str:

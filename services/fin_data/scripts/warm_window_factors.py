@@ -64,6 +64,19 @@ def _parser() -> argparse.ArgumentParser:
         help="忽略已有 values，重算当日/区间因子值；不影响已有瘦 bar",
     )
     parser.add_argument(
+        "--refresh-basis",
+        dest="refresh_basis",
+        action="store_true",
+        help="重拉尚未按不复权价×复权因子落盘的瘦 bar（旧 qfq 文件）",
+    )
+    parser.add_argument(
+        "--min-bar-rows",
+        dest="min_bar_rows",
+        type=int,
+        default=None,
+        help="瘦 bar 行数下限；默认 FIN_DATA_WINDOW_MIN_BAR_ROWS 或 4000。低于阈值拒绝写入",
+    )
+    parser.add_argument(
         "--root",
         default=None,
         help="落盘根目录，默认 FIN_DATA_WINDOW_DIR 或 services/fin_data/data/window_factors",
@@ -144,6 +157,8 @@ def main(argv: list[str] | None = None) -> int:
                 root=args.root,
                 progress_fn=_progress,
                 listed_codes=listed_codes,
+                min_bar_rows=args.min_bar_rows,
+                refresh_basis=args.refresh_basis,
             )
         else:
             payload = warm_window_factors(
@@ -153,6 +168,8 @@ def main(argv: list[str] | None = None) -> int:
                 force=args.force,
                 root=args.root,
                 listed_codes=listed_codes,
+                min_bar_rows=args.min_bar_rows,
+                refresh_basis=args.refresh_basis,
             )
     except WarmWindowError as exc:
         elapsed_ms = int((time.monotonic() - started) * 1000)

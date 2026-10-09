@@ -72,14 +72,49 @@ def _first_finite(row: Mapping[str, Any], *keys: str) -> float | None:
     return None
 
 
+def consistent_ohlc(
+    raw: Mapping[str, Any],
+) -> tuple[float | None, float | None, float | None]:
+    """跨日可比的 OHLC（后复权）。
+
+    ``stk_factor_pro`` 的 ``*_qfq`` 是静态前复权：不复权价 × 当日复权因子 /
+    查询当时的最新复权因子。按 ``trade_date`` 当天拉取时，分母就是当天因子，
+    所以落盘的 ``close_qfq`` 等于不复权价。文件之后不再重拉。下一次除权后，
+    新的一天仍然等于当天不复权价，和已经落盘的历史 qfq 基准不同，
+    ``dist_to_252d_high/low`` 与 ``vol_compress_21_252`` 会看到假跳空。
+
+    后复权 = 不复权价 × 当日复权因子。过去日期的复权因子不随新的除权日改写，
+    比值在除权前后连续。旧文件没有这两列时退回 qfq。
+    """
+
+    adj = _finite(raw.get("adj_factor"))
+    close = _finite(raw.get("close"))
+    high = _finite(raw.get("high"))
+    low = _finite(raw.get("low"))
+    if (
+        adj is not None
+        and adj > 0
+        and close is not None
+        and high is not None
+        and low is not None
+    ):
+        return close * adj, high * adj, low * adj
+    return (
+        _first_finite(raw, "close_qfq", "close"),
+        _first_finite(raw, "high_qfq", "high"),
+        _first_finite(raw, "low_qfq", "low"),
+    )
+
+
 def _normalize_bar(raw: Mapping[str, Any]) -> dict[str, Any]:
     """瘦 bar → 内部字段。映射搬自 myfund ``extract_pro_bars`` 93-121 行。"""
 
+    close, high, low = consistent_ohlc(raw)
     return {
         "trade_date": str(raw.get("trade_date") or ""),
-        "close": _first_finite(raw, "close_qfq", "close"),
-        "high": _first_finite(raw, "high_qfq", "high"),
-        "low": _first_finite(raw, "low_qfq", "low"),
+        "close": close,
+        "high": high,
+        "low": low,
         "vol": _first_finite(raw, "vol", "volume"),
         "rsi": _first_finite(raw, "rsi_qfq_12", "pro_rsi_12", "rsi_12", "rsi"),
         "macd": _first_finite(raw, "macd_qfq", "pro_macd", "macd"),

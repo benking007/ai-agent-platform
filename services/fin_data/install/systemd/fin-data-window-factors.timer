@@ -2,7 +2,9 @@
 Description=Weekday warm for fin-data window factors after Tushare daily publish
 
 [Timer]
-OnCalendar=Mon-Fri *-*-* 19:45:00
+# stk_factor_pro 大约 18:30–19:30 发布。19:45 只留十几分钟，上游空文件会被写成残缺 bar。
+# 挪到 20:15，发布窗口结束后留约 45 分钟；行数仍不够时任务拒绝写入，下一交易日重拉。
+OnCalendar=Mon-Fri *-*-* 20:15:00
 Persistent=true
 RandomizedDelaySec=90
 Unit=fin-data-window-factors.service
