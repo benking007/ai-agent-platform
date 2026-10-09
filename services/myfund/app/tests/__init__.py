@@ -18,3 +18,37 @@ def activate_created(data: dict) -> dict:
 def post_automation_ready(client, headers, payload):
     with patch("app.build_service.submit_build"):
         return client.post("/api/automations", headers=headers, json=payload)
+
+
+def set_points_balance(user_id: int, balance: int) -> None:
+    """把测试账户账面余额设成绝对值，并清掉预留。
+
+    #75 跑前预检读 ``user_point_account``（available = balance - reserved），
+    不走 ``get_balance``。只 mock ``get_balance`` 挡不住 ``ensure_points_for_run``。
+    """
+    from app import points as points_mod
+
+    user_id = int(user_id)
+    balance = int(balance)
+    with points_mod._RESERVATIONS_LOCK:
+        stale = [
+            ref
+            for ref, item in points_mod._RESERVATIONS.items()
+            if item[0] == user_id
+        ]
+        for ref in stale:
+            points_mod._RESERVATIONS.pop(ref, None)
+    with points_mod.get_conn() as conn:
+        points_mod._ensure_account(conn, user_id)
+        if points_mod._has_reserved_column(conn):
+            conn.execute(
+                "UPDATE user_point_account SET balance = ?, reserved = 0, "
+                "updated_at = datetime('now') WHERE user_id = ?",
+                (balance, user_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE user_point_account SET balance = ?, "
+                "updated_at = datetime('now') WHERE user_id = ?",
+                (balance, user_id),
+            )

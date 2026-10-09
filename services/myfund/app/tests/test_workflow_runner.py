@@ -614,6 +614,9 @@ class WorkflowIntegrationTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.notify = self.patch("app.automation_runner._notify_run_result")
         self.patch("app.points.get_balance", return_value=1000)
+        from app.tests import set_points_balance
+
+        set_points_balance(1, 1_000_000)
         self.summary_llm = self.patch(
             "app.workflow_notifications.chat_completion",
             new_callable=AsyncMock,
@@ -904,10 +907,15 @@ class WorkflowIntegrationTests(unittest.TestCase):
         )
 
     def test_zero_balance_does_not_complete(self):
+        from app.tests import set_points_balance
+
+        set_points_balance(1, 0)
         self.patch("app.points.get_balance", return_value=0)
         result = run_automation_task(self.create()["id"], "manual")
         self.assertEqual(result["status"], "failed", result)
-        self.assertIn("点数不足", result.get("error") or "")
+        error = result.get("error") or ""
+        self.assertIn("预估消耗", error)
+        self.assertIn("当前余额 0", error)
         self.agent.assert_not_called()
         self.charge.assert_not_called()
 

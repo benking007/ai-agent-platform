@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import uuid
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
@@ -239,6 +240,15 @@ class LegacyTaskSmokeTests(unittest.TestCase):
                 tools_allowlist=[],
             )
 
+        from app.db import get_conn
+        from app.tests import set_points_balance
+
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT IGNORE INTO user (id, username, password_hash) VALUES (7, ?, ?)",
+                (f"unified-smoke-{uuid.uuid4().hex}", "test"),
+            )
+        set_points_balance(7, 1_000_000)
         with (
             patch("app.automation_runner.try_acquire_task", return_value=True),
             patch("app.automation_runner._load_task", return_value=task),
@@ -274,7 +284,7 @@ class LegacyTaskSmokeTests(unittest.TestCase):
         ):
             out = run_automation_task(task_id, "manual")
 
-        self.assertEqual(out["status"], "success")
+        self.assertEqual(out["status"], "success", out)
         self.assertRegex(out["output_name"], r"^旧任务冒烟_\d{8}_\d{4}\.md$")
         self.assertEqual(mock_agent.call_count, 1)
         self.assertEqual(mock_agent.call_args.kwargs.get("role"), "executor")

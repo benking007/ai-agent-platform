@@ -425,6 +425,8 @@ class UserProfileApiTests(unittest.TestCase):
                 "total_granted": 10250,
                 "total_consumed": 3,
                 "recharge_total": 10250,
+                "reserved": 0,
+                "available": 10227,
             },
         )
 

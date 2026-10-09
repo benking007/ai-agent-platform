@@ -472,6 +472,9 @@ class SignalIntegrationTests(unittest.TestCase):
         balance = patch("app.points.get_balance", return_value=1000)
         balance.start()
         self.addCleanup(balance.stop)
+        from app.tests import set_points_balance
+
+        set_points_balance(1, 1_000_000)
 
     def create(self, **kwargs):
         response = self.client.post(
