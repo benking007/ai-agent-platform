@@ -25,13 +25,16 @@ from factors.window_factor_store import (
     read_values,
     values_exist,
     values_path,
+    write_bars,
     write_values,
 )
 from factors.window_factors import WINDOW_FACTOR_KEYS, algo_version
 from factors.window_pipeline import (
     WarmWindowError,
     backfill_window_factors,
+    compute_values_for_date,
     compute_window_values,
+    load_listed_a_share_codes,
     warm_window_factors,
 )
 from routes import tushare_factor_routes
@@ -399,6 +402,123 @@ def test_backfill_reads_each_bar_file_once_after_ensure(tmp_path, monkeypatch):
         call_fn=_call_fn_factory([]),
     )
     assert reads == SESSIONS
+
+
+def _lean(trade_date: str, close: float = 10.0) -> dict:
+    return {
+        "trade_date": trade_date,
+        "close_qfq": close,
+        "high_qfq": close + 1.0,
+        "low_qfq": close - 1.0,
+        "vol": 1000.0,
+        "rsi_qfq_12": 50.0,
+        "macd_qfq": 1.0,
+        "dif": 2.0,
+        "dea": 1.0,
+        "obv_qfq": 100.0,
+        "vr_qfq": 80.0,
+    }
+
+
+def test_values_omit_absent_target_day_and_legacy_bse(tmp_path):
+    """目标日没有 bar 的股票不输出；北交所旧码即使在清单里也不输出。"""
+
+    write_bars(
+        "20260908",
+        {
+            "000001.SZ": _lean("20260908"),
+            "600519.SH": _lean("20260908", 20.0),
+            "830001.BJ": _lean("20260908", 8.0),
+            "430047.BJ": _lean("20260908", 7.0),
+            "870001.BJ": _lean("20260908", 6.0),
+        },
+        root=tmp_path,
+    )
+    write_bars(
+        "20260909",
+        {
+            "000001.SZ": _lean("20260909"),
+            "920118.BJ": _lean("20260909", 12.0),
+            "830001.BJ": _lean("20260909", 8.0),
+        },
+        root=tmp_path,
+    )
+    listed = {"000001.SZ", "600519.SH", "920118.BJ", "830001.BJ"}
+    payload = compute_values_for_date(
+        ["20260908", "20260909"],
+        "20260909",
+        root=tmp_path,
+        listed_codes=listed,
+    )
+    # write_values 返回的 items 会在落盘后清空以释放内存，以文件为准。
+    stored = read_values("20260909", tmp_path)
+    assert stored is not None
+    assert payload["row_count"] == 2
+    assert set(stored["items"]) == {"000001.SZ", "920118.BJ"}
+
+    unlisted = compute_values_for_date(
+        ["20260908", "20260909"],
+        "20260909",
+        root=tmp_path,
+        listed_codes={"000001.SZ"},
+    )
+    stored_unlisted = read_values("20260909", tmp_path)
+    assert stored_unlisted is not None
+    assert unlisted["row_count"] == 1
+    assert set(stored_unlisted["items"]) == {"000001.SZ"}
+
+
+def test_warm_keeps_bse_92_in_fresh_bars(tmp_path):
+    def call_fn(api_name, **kwargs):
+        if api_name == "trade_cal":
+            return _trade_cal_payload()
+        if api_name == "stk_factor_pro":
+            session = kwargs.get("trade_date")
+            return _market_rows(session or "20260909") + [
+                _pro_row("920118.BJ", session or "20260909", close_qfq=12.0),
+                _pro_row("830001.BJ", session or "20260909", close_qfq=8.0),
+                _pro_row("430047.BJ", session or "20260909", close_qfq=7.0),
+            ]
+        raise AssertionError(api_name)
+
+    payload = warm_window_factors(
+        trade_date="20260909",
+        lookback=3,
+        bootstrap=True,
+        root=tmp_path,
+        call_fn=call_fn,
+        listed_codes={"000001.SZ", "600519.SH", "920118.BJ", "830001.BJ"},
+    )
+    assert payload["listed_universe"] == 4
+    values = read_values("20260909", tmp_path)
+    assert values is not None
+    assert set(values["items"]) == {"000001.SZ", "600519.SH", "920118.BJ"}
+
+
+def test_listed_universe_rejects_short_basic_table(tmp_path):
+    from core.db_connection import get_connection
+
+    db_path = tmp_path / "basic.db"
+    conn = get_connection(str(db_path))
+    try:
+        conn.execute(
+            "CREATE TABLE a_stock_basic (ts_code TEXT PRIMARY KEY, list_status TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO a_stock_basic (ts_code, list_status) VALUES (%s, %s)",
+            ("920118.BJ", "L"),
+        )
+        conn.execute(
+            "INSERT INTO a_stock_basic (ts_code, list_status) VALUES (%s, %s)",
+            ("830001.BJ", "L"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert load_listed_a_share_codes(db_path=str(db_path), min_count=4000) is None
+    loaded = load_listed_a_share_codes(db_path=str(db_path), min_count=1)
+    assert loaded == {"920118.BJ"}
 
 
 def test_cli_backfill_rejects_date_combo():

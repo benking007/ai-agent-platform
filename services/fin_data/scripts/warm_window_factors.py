@@ -23,6 +23,7 @@ from factors.window_pipeline import (
     DEFAULT_LOOKBACK,
     WarmWindowError,
     backfill_window_factors,
+    load_listed_a_share_codes,
     warm_window_factors,
 )
 
@@ -132,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
                 "invalid_parameters",
                 "必须提供 --date，或同时提供 --backfill-from 与 --backfill-to",
             )
+        listed_codes = load_listed_a_share_codes()
         if has_from:
             payload = backfill_window_factors(
                 start_date=args.backfill_from,
@@ -141,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
                 force=args.force,
                 root=args.root,
                 progress_fn=_progress,
+                listed_codes=listed_codes,
             )
         else:
             payload = warm_window_factors(
@@ -149,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
                 bootstrap=args.bootstrap,
                 force=args.force,
                 root=args.root,
+                listed_codes=listed_codes,
             )
     except WarmWindowError as exc:
         elapsed_ms = int((time.monotonic() - started) * 1000)
