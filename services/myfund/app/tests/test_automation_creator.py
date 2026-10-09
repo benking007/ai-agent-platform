@@ -594,14 +594,29 @@ class GenerateApiUsesCreatorTests(unittest.TestCase):
         self.assertTrue(body["task_draft"]["completion_criteria"])
 
     def test_generate_zero_balance_is_402(self):
-        with patch("app.points.get_balance", return_value=0):
+        from app.db import get_conn
+        from app.tests import set_points_balance
+
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT id FROM user WHERE username = ?",
+                ("creator_owner",),
+            ).fetchone()
+        user_id = int(row["id"])
+        set_points_balance(user_id, 0)
+        try:
             res = self.client.post(
                 "/api/automations/generate",
                 headers=self.headers,
                 json={"name": "零余额", "task_type": "W6_SCHEDULED_REPORT"},
             )
-        self.assertEqual(res.status_code, 402, res.text)
-        self.assertIn("点数不足", res.text)
+            self.assertEqual(res.status_code, 402, res.text)
+            body = res.json()
+            self.assertEqual(body["code"], "insufficient_points")
+            self.assertIn("预估消耗", str(body["detail"]))
+            self.assertIn("当前余额 0", str(body["detail"]))
+        finally:
+            set_points_balance(user_id, 10000)
 
     @patch("app.automation_runner.invoke_agent")
     def test_generate_api_accepts_arbitrary_task_type(self, mock_ask):

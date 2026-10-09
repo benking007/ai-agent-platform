@@ -290,7 +290,11 @@ class ChatJobPromptTests(unittest.TestCase):
     def _handle(prefix):
         job_id = f"{prefix}-{uuid.uuid4().hex}"
         return SimpleNamespace(
-            job_id=job_id, log_path=Path(_jobs_dir) / f"{job_id}.log", events=[]
+            job_id=job_id,
+            log_path=Path(_jobs_dir) / f"{job_id}.log",
+            status_path=Path(_jobs_dir) / f"{job_id}.status.json",
+            status_extra={},
+            events=[],
         )
 
     def test_auto_task_hint_and_auto_meta_are_only_in_runtime_prompt(self):
@@ -418,8 +422,8 @@ class ChatEntryTests(unittest.TestCase):
             )
             user_id = int(cur.lastrowid)
             conn.execute(
-                "INSERT INTO user_point_account (user_id, balance) VALUES (?, 10)",
-                (user_id,),
+                "INSERT INTO user_point_account (user_id, balance) VALUES (?, ?)",
+                (user_id, 1_000_000),
             )
         return user_id
 

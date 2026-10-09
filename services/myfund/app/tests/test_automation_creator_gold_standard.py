@@ -149,6 +149,9 @@ class Run864Task76GoldStandardTests(unittest.TestCase):
                     ("run864_task76_gold", "test-only"),
                 ).lastrowid
             )
+        from app.tests import set_points_balance
+
+        set_points_balance(cls.user_id, 1_000_000)
 
     def _build_clone(self) -> tuple[dict, dict]:
         task = insert_automation(
