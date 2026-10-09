@@ -17,11 +17,11 @@ from pathlib import Path
 from typing import Any
 
 from ..agent_runtime import run_agent_sync
+from ..answer_humanizer import load_humanizer_skill
 from ..artifact_charts import CHART_OUTPUT_INSTRUCTIONS
 from ..automation_config import get_automation_config
 from ..automation_policy import AUTOMATION_CHILD_TOOLS, filter_executor_tools
 
-SERVICE_DIR = Path(__file__).resolve().parent.parent.parent
 DEFAULT_TOOL_TIMEOUT_SEC = 120.0
 CANCELLED_MESSAGE = "工作流执行已取消"
 
@@ -201,9 +201,7 @@ def render_workflow_report(
     tool_names, llm_round_ms = [], []
     warning = None
     draft = None
-    humanizer = (SERVICE_DIR / "skills/humanizer-zh/SKILL.md").read_text(
-        encoding="utf-8"
-    )
+    humanizer = load_humanizer_skill()
     if materials is None:
         materials = [
             (
