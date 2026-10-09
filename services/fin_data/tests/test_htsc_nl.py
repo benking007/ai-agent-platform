@@ -127,3 +127,42 @@ def test_amplitude_unsupported():
     kind, text = _decide(_normalize_q("近20日振幅小于10%且上涨"))
     assert kind == "unsupported"
     assert "振幅" in text
+    assert "factor_screen" in text
+
+
+@pytest.mark.parametrize(
+    "raw,expect",
+    [
+        ("放量突破", "成交额放大"),
+        ("非ST", "非ST"),
+        ("排除ST", "非ST"),
+        ("剔除ST", "非ST"),
+        ("非科创板", "非科创板"),
+        ("排除科创", "非科创板"),
+        ("非北交所", "非北交所"),
+        ("去掉北交所", "非北交所"),
+        ("小市值", "小市值"),
+        ("小盘股", "小市值"),
+        ("总市值最小的40只", "总市值最小的40只"),
+        ("总市值最低40只", "总市值最小的40只"),
+    ],
+)
+def test_confirmed_short_dialects(raw, expect):
+    kind, text = _decide(_normalize_q(raw))
+    assert kind == "dialect"
+    assert text == expect
+
+
+@pytest.mark.parametrize(
+    "raw,needle",
+    [
+        ("5日振幅小于10%", "振幅"),
+        ("上市满375天", "上市"),
+    ],
+)
+def test_unsupported_concepts_point_to_factor_screen(raw, needle):
+    kind, text = _decide(_normalize_q(raw))
+    assert kind == "unsupported"
+    assert needle in text
+    assert "factor_screen" in text
+    assert "成交额放大" not in text

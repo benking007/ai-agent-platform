@@ -314,24 +314,18 @@ def test_explicit_strategy_still_takes_priority_over_compound_q(fake_session) ->
 def test_q_with_explicit_compound_connector_prefers_preset(
     fake_session, connector
 ) -> None:
-    # 预设执行后，排除 ST 必须保留状态并警告。
+    # 「排除ST」已有确认方言「非ST」，与箱体突破一起提交，不再丢弃。
     q = f"　箱体突破{connector}排除ST　"
 
     result = _fetch(fake_session, q=q)
 
-    assert result["strategy"] == "box_breakout"
-    assert result["query"] == realtime_conditions.STRATEGY_QUERIES["box_breakout"]
-
+    assert result["strategy"] is None
+    assert result["query"] == "箱体突破 非ST"
     assert result["constraints"] == [
         {"clause": "箱体突破", "status": "executed"},
-        {
-            "clause": "排除ST",
-            "status": "dropped",
-            "reason": "复合查询中尚无可确认的条件映射",
-        },
+        {"clause": "排除ST", "status": "executed"},
     ]
-    assert len(result["warnings"]) == 1
-    assert "排除ST" in result["warnings"][0]
+    assert result["warnings"] == []
 
 
 def test_compound_q_with_preset_keyword_maps_to_preset(fake_session) -> None:
@@ -388,6 +382,37 @@ def test_all_unsupported_returns_status_without_upstream_empty_set(
     ]
     assert len(result["warnings"]) == 2
     assert fake_session.posts == []
+
+
+@pytest.mark.parametrize(
+    "q,expected_query,statuses",
+    [
+        ("放量突破", "成交额放大", ["executed"]),
+        ("箱体突破且非科创板", "箱体突破 非科创板", ["executed", "executed"]),
+        ("箱体突破且非北交所", "箱体突破 非北交所", ["executed", "executed"]),
+        ("箱体突破且小市值", "箱体突破 小市值", ["executed", "executed"]),
+        ("箱体突破且小盘股", "箱体突破 小市值", ["executed", "executed"]),
+        (
+            "箱体突破且总市值最小的40只",
+            "箱体突破 总市值最小的40只",
+            ["executed", "executed"],
+        ),
+        ("5日振幅小于10%", "", ["unsupported"]),
+        ("上市满375天", "", ["unsupported"]),
+    ],
+)
+def test_high_frequency_dropped_clauses(fake_session, q, expected_query, statuses):
+    if expected_query:
+        result = _fetch(fake_session, q=q)
+        assert fake_session.posts[-1]["data"]["query"] == expected_query
+    else:
+        result = realtime_conditions.fetch_realtime_conditions(q=q)
+        assert fake_session.posts == []
+    assert result["query"] == expected_query
+    assert [item["status"] for item in result["constraints"]] == statuses
+    if not expected_query:
+        assert result["execution_status"] == "not_executed"
+        assert any("factor_screen" in item.get("reason", "") for item in result["constraints"])
 
 
 def test_noop_query_falls_back_to_raw_passthrough(fake_session) -> None:

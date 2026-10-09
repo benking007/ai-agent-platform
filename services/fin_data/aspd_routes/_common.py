@@ -24,6 +24,33 @@ ASPD_CODES_HINT = (
 )
 
 
+_DATA_NOT_FOUND_MARKERS = ("该股不存在", "请求分类无内容", "tencent quote returned empty")
+_INFRA_FAILURE_MARKERS = ("TCP failed", "fallback failed", "HTTP ")
+
+
+def is_data_not_found_error(detail: str) -> bool:
+    """空行情/该股不存在是数据缺失，不是上游不可用。
+
+    TCP/HTTP 失败后再落到空行情时，原文里会带 fallback failed，仍算基础设施失败。
+    """
+    text = str(detail or "")
+    if any(marker in text for marker in _INFRA_FAILURE_MARKERS):
+        return False
+    return any(marker in text for marker in _DATA_NOT_FOUND_MARKERS)
+
+
+def data_not_found_or_unavailable(detail: str, *, source: str) -> JSONResponse:
+    """该股不存在 / 腾讯空行情 → 404 data_not_found；其余上游故障保持 503。"""
+    if is_data_not_found_error(detail):
+        return value_error_response(
+            "data_not_found",
+            detail,
+            status_code=404,
+            extra={"source": source, "fail_code": "data_not_found"},
+        )
+    return service_unavailable(detail, source=source)
+
+
 def service_unavailable(detail: str, *, source: str, url: str | None = None) -> JSONResponse:
     """503 with structured error。用于上游失败（东财/同花顺/cninfo/通达信），
     让 caller 能区分 "我们坏了" vs "上游坏了"。"""
