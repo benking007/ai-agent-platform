@@ -40,6 +40,15 @@ _STAGNANT = re.compile(r"滞涨|滞胀|放量滞涨|-2%|−2%")
 _E_AMPLITUDE = re.compile(r"振幅|乖离")
 _E_PCTILE = re.compile(r"分位|百分位")
 _E_LISTING = re.compile(r"次新股?|上市(?:不足|超过|满|时间)?")
+_FACTOR_SCREEN_GUIDE = "请改走 factor_screen，不要留在海通条件选股"
+
+# ---- 已确认的短句方言（只匹配整句，避免吞掉同一句里的其他条件） ----
+_VOLUME_BREAKOUT = re.compile(r"放量突破")
+_EXCLUDE_ST = re.compile(r"(?:非|排除|剔除|去掉)\*?ST", re.IGNORECASE)
+_EXCLUDE_STAR = re.compile(r"(?:非|排除|剔除|去掉)科创(?:板)?")
+_EXCLUDE_BJ = re.compile(r"(?:非|排除|剔除|去掉)北交(?:所)?")
+_SMALL_CAP = re.compile(r"小市值|小盘股")
+_SMALLEST_MCAP = re.compile(r"总市值最[小低]的?(\d+)只")
 
 
 def _ma250_dialect(qn: str) -> Optional[str]:
@@ -70,23 +79,68 @@ def _lowval_dialect(qn: str) -> Optional[str]:
     return None
 
 
+def _compact_clause(text: str) -> str:
+    return re.sub(r"\s+", "", text or "")
+
+
+def _confirmed_short_dialect(qn: str) -> Optional[str]:
+    """整句就是已确认短条件时改写成海通短句；含振幅/上市等不支持概念则不改写。"""
+    compact = _compact_clause(qn)
+    if (
+        not compact
+        or _STAGNANT.search(compact)
+        or _E_AMPLITUDE.search(compact)
+        or _E_PCTILE.search(compact)
+        or _E_LISTING.search(compact)
+    ):
+        return None
+    if _VOLUME_BREAKOUT.fullmatch(compact):
+        # 文档实测「放量」→「成交额放大」。不补 250 日线或量比，避免假映射。
+        return "成交额放大"
+    if _EXCLUDE_ST.fullmatch(compact):
+        return "非ST"
+    if _EXCLUDE_STAR.fullmatch(compact):
+        return "非科创板"
+    if _EXCLUDE_BJ.fullmatch(compact):
+        return "非北交所"
+    if _SMALL_CAP.fullmatch(compact):
+        return "小市值"
+    match = _SMALLEST_MCAP.fullmatch(compact)
+    if match:
+        return f"总市值最小的{match.group(1)}只"
+    return None
+
+
+def clause_matches_confirmed_dialect(clause: str, query: str) -> bool:
+    """复合查询里，已确认短句改写后仍应标成 executed，而不是近似丢弃。"""
+    dialect = _confirmed_short_dialect(clause)
+    if not dialect:
+        return False
+    return _compact_clause(dialect) == _compact_clause(query)
+
+
 def _unsupported_reason(qn: str) -> Optional[str]:
     """方言全部未命中时的拒绝原因；无原因返回 None(走原样兜底)。"""
     reasons: list[str] = []
     if _STAGNANT.search(qn):
         reasons.append("放量滞涨(当日涨幅收窄)海通无对应条件,可改查「放量」或「涨跌幅连续N天」")
     if _E_AMPLITUDE.search(qn):
-        reasons.append("振幅/乖离率海通无此条件")
+        reasons.append(f"振幅/乖离率海通无此条件，{_FACTOR_SCREEN_GUIDE}")
     if _E_PCTILE.search(qn) and not (_LOWVAL_DIRECT.search(qn) or _LOWVAL_PCT.search(qn)):
         reasons.append("历史分位条件海通无此概念")
     if _E_LISTING.search(qn):
-        reasons.append("上市年限/次新过滤海通无此条件")
+        reasons.append(f"上市年限/次新过滤海通无此条件，{_FACTOR_SCREEN_GUIDE}")
     return "；".join(reasons) or None
 
 
 def translate_dialect(qn: str) -> Tuple[Optional[str], Optional[str]]:
     """方言改写层入口。返回 (dialect_text|None, unsupported_note|None)。"""
-    for builder in (_ma250_dialect, _amount_dialect, _lowval_dialect):
+    for builder in (
+        _ma250_dialect,
+        _amount_dialect,
+        _lowval_dialect,
+        _confirmed_short_dialect,
+    ):
         text = builder(qn)
         if text:
             return text, None

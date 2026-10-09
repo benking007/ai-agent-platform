@@ -308,6 +308,59 @@ def test_quote_realtime_falls_back_to_tencent_when_mootdx_empty(monkeypatch):
     assert aspd_mootdx_client.quotes_realtime(["000001"]) == fallback
 
 
+def test_empty_tencent_quote_is_data_not_found_not_503(monkeypatch):
+    from aspd_routes import mootdx as mootdx_routes
+    from clients.aspd_mootdx_client import MootdxError
+
+    def empty(_codes):
+        raise MootdxError("tencent quote returned empty")
+
+    monkeypatch.setattr(mootdx_routes, "mootdx_quotes_realtime", empty)
+    response = mootdx_routes.aspd_quote_realtime(codes="000001")
+    body = json.loads(response.body)
+
+    assert response.status_code == 404
+    assert body["error"] == "data_not_found"
+    assert body["fail_code"] == "data_not_found"
+    assert "tencent quote returned empty" in body["message"]
+
+
+def test_tcp_failure_with_empty_fallback_stays_upstream_unavailable(monkeypatch):
+    from aspd_routes import mootdx as mootdx_routes
+    from clients.aspd_mootdx_client import MootdxError
+
+    def failed(_codes):
+        raise MootdxError(
+            "quotes TCP failed: TimeoutError: timed out; "
+            "fallback failed: tencent quote returned empty"
+        )
+
+    monkeypatch.setattr(mootdx_routes, "mootdx_quotes_realtime", failed)
+    response = mootdx_routes.aspd_quote_realtime(codes="000001")
+    body = json.loads(response.body)
+
+    assert response.status_code == 503
+    assert body["error"] == "upstream_unavailable"
+    assert "fail_code" not in body
+
+
+def test_f10_missing_stock_is_data_not_found(monkeypatch):
+    from aspd_routes import mootdx as mootdx_routes
+    from clients.aspd_mootdx_client import MootdxError
+
+    def missing(_code, _cats):
+        raise MootdxError("f10 returned empty for 000001: 请求分类无内容 / 该股不存在")
+
+    monkeypatch.setattr(mootdx_routes, "mootdx_f10", missing)
+    response = mootdx_routes.aspd_f10(code="000001")
+    body = json.loads(response.body)
+
+    assert response.status_code == 404
+    assert body["error"] == "data_not_found"
+    assert body["fail_code"] == "data_not_found"
+    assert "该股不存在" in body["message"]
+
+
 # ─── aspd_health ─────────────────────────────────────────────────────────────
 
 

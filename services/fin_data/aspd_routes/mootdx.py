@@ -19,6 +19,7 @@ from clients.aspd_mootdx_client import transaction_recent as mootdx_transaction
 from ._common import (
     bad_code_response,
     bad_codes_response,
+    data_not_found_or_unavailable,
     first_valid_code,
     log,
     service_unavailable,
@@ -75,7 +76,7 @@ def aspd_f10(
         sections = mootdx_f10(code, cats)
     except MootdxError as e:
         log.warning("aspd.f10.upstream_failed code=%s err=%s", code, e)
-        return service_unavailable(str(e), source="mootdx.tcp7709.f10")
+        return data_not_found_or_unavailable(str(e), source="mootdx.tcp7709.f10")
 
     # truncate 每类
     truncated: dict[str, str] = {}
@@ -125,7 +126,9 @@ def aspd_quote_realtime(
         rows = mootdx_quotes_realtime(code_list)
     except MootdxError as e:
         log.warning("aspd.quote_realtime.upstream_failed codes=%s err=%s", code_list, e)
-        return service_unavailable(str(e), source="mootdx.tcp7709.quotes/tencent.qt.gtimg.quote5")
+        return data_not_found_or_unavailable(
+            str(e), source="mootdx.tcp7709.quotes/tencent.qt.gtimg.quote5"
+        )
 
     return {"count": len(rows), "records": rows}
 

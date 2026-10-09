@@ -22,6 +22,7 @@ import requests
 from fastapi.responses import JSONResponse
 from requests.adapters import HTTPAdapter
 
+from .htsc_nl import clause_matches_confirmed_dialect as _clause_matches_confirmed_dialect
 from .htsc_nl import translate_dialect as _translate_htsc_dialect
 
 # 关键词配置文件路径（与当前脚本同目录）
@@ -713,6 +714,8 @@ def _coverage_status(
         r"(?:股价|收盘价)?(?:突破|上穿|站上|超过)(?:年线|250日线|250日均线)", compact
     ):
         return "executed", None
+    if _clause_matches_confirmed_dialect(clause, query):
+        return "executed", None
     return "dropped", f"仅执行近似条件「{query}」，未保留原条件的完整限定"
 
 
@@ -752,7 +755,9 @@ def _plan_conditions(
             )
             continue
         if resolved is None and query == clause:
-            if len(clauses) > 1:
+            if len(clauses) > 1 and not _clause_matches_confirmed_dialect(
+                clause, query
+            ):
                 constraints.append(
                     {
                         "clause": clause,
