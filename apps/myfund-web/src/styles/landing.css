@@ -138,11 +138,26 @@ html[data-theme='dark'] .landing::before {
 }
 
 .landing-top-actions {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 12px;
   min-width: 0;
   flex-wrap: wrap;
+  margin-left: auto;
+}
+
+/* Share the authenticated download menu without its page-toolbar spacing.
+   Keep the header above the hero; wrapped mobile headers need room to scroll
+   the menu even on short landscape screens. */
+.landing-top { position: relative; z-index: 2; }
+.landing .desktop-download-inline { display: flex; flex-shrink: 0; }
+/* Align the popup to all header actions, not to the download button before
+   the language switch: that button's right edge is too far left on phones. */
+.landing .desktop-download { position: static; }
+.landing .desktop-download-panel {
+  width: min(390px, calc(100vw - 32px));
+  max-height: min(520px, calc(100dvh - 140px));
 }
 
 .landing-group {

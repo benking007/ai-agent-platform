@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import CoinBackground from '../components/CoinBackground.jsx';
 import LogoMark from '../components/LogoMark.jsx';
+import DesktopDownload from '../components/DesktopDownload.jsx';
 import { useTranslation } from '../lib/i18n.js';
 import '../styles/landing.css';
 
@@ -202,6 +203,7 @@ export default function Landing() {
           </span>
         </Link>
         <div className="landing-top-actions">
+          <DesktopDownload placement="inline" />
           {SHOW_LANDING_GROUP && <GroupPopover t={t} />}
           <div className="landing-lang" role="group" aria-label={t('nav.language')}>
             <button

@@ -48,3 +48,18 @@ test('catalog is immutable, versioned, matches app version and every label is bi
   const page = readFileSync(new URL('../pages/NewTask.jsx', import.meta.url), 'utf8');
   assert.match(page, /!inConversation && <DesktopDownload/);
 });
+
+test('public home reuses downloads outside authentication with responsive header placement', () => {
+  const page = readFileSync(new URL('../pages/Landing.jsx', import.meta.url), 'utf8');
+  const component = readFileSync(new URL('../components/DesktopDownload.jsx', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../styles/landing.css', import.meta.url), 'utf8');
+  assert.match(page, /import DesktopDownload from '\.\.\/components\/DesktopDownload\.jsx'/);
+  assert.match(page, /className="landing-top-actions">\s*<DesktopDownload placement="inline" \/>/);
+  assert.doesNotMatch(page, /getToken\(|api\.(get|post)\(/);
+  assert.match(component, /placement = 'toolbar'/);
+  assert.match(component, /placement === 'inline' \? 'desktop-download-inline'/);
+  assert.match(css, /\.landing-top-actions\s*\{[^}]*flex-wrap: wrap;[^}]*margin-left: auto;/s);
+  assert.match(css, /\.landing-top-actions\s*\{[^}]*position: relative;/s);
+  assert.match(css, /\.landing \.desktop-download\s*\{ position: static; \}/);
+  assert.match(css, /\.landing \.desktop-download-panel\s*\{[^}]*100vw - 32px[^}]*100dvh - 140px/s);
+});

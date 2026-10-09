@@ -12,7 +12,7 @@ function PlatformIcon({ os }) {
     : <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="m2 4 9-1.3V11H2zm11-1.6L22 1v10h-9zM2 13h9v8.3L2 20zm11 0h9v10l-9-1.4z" /></svg>;
 }
 
-export default function DesktopDownload() {
+export default function DesktopDownload({ placement = 'toolbar' }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [device, setDevice] = useState({ os: null, arch: null });
@@ -48,7 +48,7 @@ export default function DesktopDownload() {
   }, [open]);
   if (isDesktop) return null;
 
-  return <div className="desktop-download-toolbar">
+  return <div className={placement === 'inline' ? 'desktop-download-inline' : 'desktop-download-toolbar'}>
     <div className="desktop-download" ref={root}>
       <button className="desktop-download-trigger" type="button" ref={trigger} aria-expanded={open} aria-controls={id}
         onClick={() => setOpen(value => !value)} onKeyDown={event => {
