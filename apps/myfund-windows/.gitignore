@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.artifacts/
+Windows测试包/
+.env.local
+*.log

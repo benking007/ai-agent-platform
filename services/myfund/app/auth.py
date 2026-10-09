@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from . import config
 from .db import get_conn
+from .desktop_oauth import desktop_oauth_flows, FlowError
 from .points import get_balance, get_user_point_summary, grant_signup
 from .time_semantics import format_utc_storage
 from .uploads import (
@@ -92,7 +93,7 @@ _google_bind_lock = threading.Lock()
 _google_bind_store: dict[str, dict] = {}  # bind_token -> {email, google_sub, expire}
 
 _oauth_state_lock = threading.Lock()
-_oauth_state_store: dict[str, float] = {}  # state -> expire
+_oauth_state_store: dict[str, float | dict] = {}  # web: expire; desktop: {expire, flow_id}
 _oauth_code_lock = threading.Lock()
 _oauth_code_store: dict[str, dict] = {}  # one-time code -> {token, username, id, balance, expire}
 
@@ -983,8 +984,63 @@ def _oauth_configured() -> bool:
     return bool(config.GOOGLE_CLIENT_ID and config.GOOGLE_CLIENT_SECRET)
 
 
+class DesktopGoogleStartIn(BaseModel):
+    code_challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class DesktopGooglePollIn(BaseModel):
+    flow_id: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    code_verifier: str = Field(pattern=r"^[A-Za-z0-9._~-]{43,128}$")
+
+
+@router.post("/oauth/google/desktop/start")
+def desktop_google_start(body: DesktopGoogleStartIn):
+    if not _oauth_configured():
+        raise HTTPException(status_code=501, detail="Google 登录暂未启用")
+    try:
+        flow_id = desktop_oauth_flows.create(body.code_challenge)
+    except FlowError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    base = config.MYFUND_PUBLIC_BASE_URL.rstrip("/")
+    return JSONResponse({"flow_id": flow_id, "expires_in": 600,
+                         "authorize_url": f"{base}/api/auth/oauth/google?{urlencode({'desktop_flow': flow_id})}"},
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.post("/oauth/google/desktop/poll")
+def desktop_google_poll(body: DesktopGooglePollIn):
+    try:
+        result = desktop_oauth_flows.poll(body.flow_id, body.code_verifier)
+    except FlowError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/oauth/google/desktop/cancel")
+def desktop_google_cancel(body: DesktopGooglePollIn):
+    try:
+        desktop_oauth_flows.cancel(body.flow_id, body.code_verifier)
+    except FlowError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse({"cancelled": True}, headers={"Cache-Control": "no-store"})
+
+
+def _desktop_google_done(result: str):
+    base = config.MYFUND_PUBLIC_BASE_URL.rstrip("/")
+    return RedirectResponse(f"{base}/oauth/google/desktop/complete?{urlencode({'result': result})}",
+                            status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+def _desktop_google_failed(flow_id: str, error: str):
+    try:
+        desktop_oauth_flows.finish(flow_id, error=error)
+    except FlowError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _desktop_google_done("cancelled" if error == "cancelled" else "error")
+
+
 @router.get("/oauth/google")
-def oauth_google_start():
+def oauth_google_start(desktop_flow: Optional[str] = None):
     """跳转到 Google 授权页。未配置 GOOGLE_CLIENT_ID/SECRET 时返回 501。"""
     if not _oauth_configured():
         raise HTTPException(
@@ -995,12 +1051,17 @@ def oauth_google_start():
             ),
         )
     state = secrets.token_urlsafe(32)
+    if desktop_flow:
+        try:
+            desktop_oauth_flows.authorize(desktop_flow, state)
+        except FlowError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     with _oauth_state_lock:
         now = time.time()
         _prune_expiring_store_locked(
-            _oauth_state_store, lambda expire: float(expire), now=now
+            _oauth_state_store, lambda entry: float(entry["expire"] if isinstance(entry, dict) else entry), now=now
         )
-        _oauth_state_store[state] = now + 600
+        _oauth_state_store[state] = {"expire": now + 600, "flow_id": desktop_flow} if desktop_flow else now + 600
     params = {
         "client_id": config.GOOGLE_CLIENT_ID,
         "redirect_uri": config.GOOGLE_REDIRECT_URI,
@@ -1013,7 +1074,7 @@ def oauth_google_start():
 
 
 @router.get("/oauth/google/callback")
-async def oauth_google_callback(code: str, state: Optional[str] = None):
+async def oauth_google_callback(code: Optional[str] = None, state: Optional[str] = None, error: Optional[str] = None):
     """Google 授权回调：换 token -> 取用户信息 -> 建号/登录 -> 返回 JWT。"""
     if not _oauth_configured():
         raise HTTPException(
@@ -1025,9 +1086,20 @@ async def oauth_google_callback(code: str, state: Optional[str] = None):
         )
     incoming = (state or "").strip()
     with _oauth_state_lock:
-        expire = _oauth_state_store.pop(incoming, None) if incoming else None
+        entry = _oauth_state_store.pop(incoming, None) if incoming else None
+    expire = entry.get("expire") if isinstance(entry, dict) else entry
     if not incoming or expire is None or expire < time.time():
         raise HTTPException(status_code=400, detail="OAuth state 无效或已过期")
+    desktop_flow = entry.get("flow_id") if isinstance(entry, dict) else None
+    if desktop_flow:
+        try:
+            desktop_oauth_flows.claim(desktop_flow, incoming)
+        except FlowError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if error or not code:
+        if desktop_flow:
+            return _desktop_google_failed(desktop_flow, "cancelled")
+        raise HTTPException(status_code=400, detail="Google 登录已取消或未返回授权码")
     token_data = {
         "code": code,
         "client_id": config.GOOGLE_CLIENT_ID,
@@ -1047,6 +1119,8 @@ async def oauth_google_callback(code: str, state: Optional[str] = None):
             user_resp.raise_for_status()
             info = user_resp.json()
     except Exception as exc:  # 网络 / 上游错误统一归为 502
+        if desktop_flow:
+            return _desktop_google_failed(desktop_flow, "upstream_failed")
         raise HTTPException(status_code=502, detail=f"Google OAuth 换取用户信息失败: {exc}")
 
     google_sub = str(info.get("id") or info.get("sub") or "")
@@ -1055,9 +1129,18 @@ async def oauth_google_callback(code: str, state: Optional[str] = None):
     if verified is None:
         verified = info.get("email_verified")
     if verified not in (True, "true", "True", 1, "1"):
+        if desktop_flow:
+            return _desktop_google_failed(desktop_flow, "email_unverified")
         raise HTTPException(status_code=400, detail="Google 邮箱尚未验证")
-    if not google_sub:
+    if not google_sub or not email:
+        if desktop_flow:
+            return _desktop_google_failed(desktop_flow, "invalid_identity")
         raise HTTPException(status_code=502, detail="Google 未返回用户标识")
+    if desktop_flow:
+        try:
+            desktop_oauth_flows.check_processing(desktop_flow)
+        except FlowError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     username = email.split("@")[0] or f"google_{google_sub[:8]}"
 
     with get_conn() as conn:
@@ -1071,10 +1154,10 @@ async def oauth_google_callback(code: str, state: Optional[str] = None):
             ).fetchone()
             if existing is not None:
                 # 邮箱已被注册（如 benking 绑定过）→ 引导绑定：验证该账号密码后关联 google_sub
-                bind_token = _issue_google_bind_token(email, google_sub)
+                bind_token = _issue_google_bind_token(email, google_sub, desktop_flow=desktop_flow)
                 base = config.MYFUND_PUBLIC_BASE_URL.rstrip("/")
                 redirect = f"{base}/oauth/google/bind?email={urlencode({'email': email})[6:]}&token={bind_token}"
-                return RedirectResponse(url=redirect)
+                return RedirectResponse(url=redirect, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
             base, suffix = username, 1
             while conn.execute(
                 "SELECT 1 FROM user WHERE username = ?", (base,)
@@ -1091,9 +1174,20 @@ async def oauth_google_callback(code: str, state: Optional[str] = None):
             balance = grant_signup(user_id, conn=conn)
         else:
             user_id, username = row["id"], row["username"]
+            enabled = conn.execute("SELECT enabled FROM user WHERE id = ?", (user_id,)).fetchone()
+            if not enabled or not bool(enabled["enabled"]):
+                if desktop_flow:
+                    return _desktop_google_failed(desktop_flow, "account_disabled")
+                raise HTTPException(status_code=403, detail="账号已禁用")
             balance = get_balance(user_id)
 
     token = create_token(user_id, username)
+    if desktop_flow:
+        try:
+            desktop_oauth_flows.finish(desktop_flow, result={"token": token, "username": username, "id": user_id, "balance": balance})
+        except FlowError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _desktop_google_done("complete")
     # 不把 JWT 放进 302 query：签发一次性短期 code，前端 POST 换 token。
     one_time = secrets.token_urlsafe(32)
     with _oauth_code_lock:
@@ -1140,9 +1234,11 @@ def oauth_google_exchange(body: GoogleExchangeIn):
     }
 
 
-def _issue_google_bind_token(email: str, google_sub: str) -> str:
+def _issue_google_bind_token(email: str, google_sub: str, *, desktop_flow: Optional[str] = None) -> str:
     """签发一次性 Google 绑定凭证（5 分钟有效）。"""
     bind_token = secrets.token_urlsafe(32)
+    if desktop_flow:
+        desktop_oauth_flows.binding(desktop_flow)
     with _google_bind_lock:
         now = time.time()
         _prune_expiring_store_locked(
@@ -1154,6 +1250,7 @@ def _issue_google_bind_token(email: str, google_sub: str) -> str:
             "email": email,
             "google_sub": google_sub,
             "expire": now + 300,
+            "desktop_flow": desktop_flow,
         }
     return bind_token
 
@@ -1178,6 +1275,12 @@ def oauth_google_bind(body: GoogleBindIn):
     if pending is None:
         raise HTTPException(status_code=400, detail="绑定凭证无效或已过期，请重新登录")
     email, google_sub = pending["email"], pending["google_sub"]
+    desktop_flow = pending.get("desktop_flow")
+    if desktop_flow:
+        try:
+            desktop_oauth_flows.check_binding(desktop_flow)
+        except FlowError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     with get_conn() as conn:
         row = conn.execute(
@@ -1207,6 +1310,12 @@ def oauth_google_bind(body: GoogleBindIn):
         _google_bind_store.pop(body.bind_token, None)
 
     token = create_token(user_id, username)
+    if desktop_flow:
+        try:
+            desktop_oauth_flows.finish(desktop_flow, result={"id": user_id, "username": username, "token": token, "balance": balance})
+        except FlowError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"desktop_complete": True}
     return {"id": user_id, "username": username, "token": token, "balance": balance}
 
 

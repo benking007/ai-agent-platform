@@ -27,6 +27,10 @@ export default function GoogleBind() {
     setLoading(true);
     try {
       const data = await authApi.googleBind({ bind_token: bindToken, password });
+      if (data?.desktop_complete === true) {
+        navigate('/oauth/google/desktop/complete?result=complete', { replace: true });
+        return;
+      }
       const token = persistAuthSession(data, data.username || '');
       if (!token) throw new Error(t('auth.loginResponseMissingToken'));
       navigate('/', { replace: true });

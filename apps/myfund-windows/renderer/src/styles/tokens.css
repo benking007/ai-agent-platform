@@ -1,0 +1,547 @@
+/* ============================================================
+   myfund 风格 Token — 灰黑系
+   浅灰底 + 黑胶囊主按钮 · 涨跌红涨绿跌
+   ============================================================ */
+
+:root {
+  /* 品牌/强调色（灰黑） */
+  --primary: #111111;          /* 主按钮黑 */
+  --primary-hover: #333333;    /* 主按钮 hover */
+  --primary-light: #3F3F40;    /* 浅一级深灰 */
+  --primary-lighter: #707070;  /* 更浅灰（描边强调） */
+  --primary-active: #141414;   /* 侧栏激活深灰/黑 */
+  --primary-soft: rgba(20, 20, 20, 0.06); /* 极浅灰底（选中/hover） */
+
+  /* 背景层级（由外到内） */
+  --bg: #FCFCFC;               /* 页面背景 */
+  --content-bg: #FAFAFA;       /* 主内容区 */
+  --sidebar: #F7F7F7;          /* 侧栏 */
+  --card-bg: #FFFFFF;          /* 卡片白底 */
+
+  /* 描边/分隔 */
+  --border: #E7E7E8;
+
+  /* 文字层级 */
+  --text-main: #141414;        /* 主文字/近黑 */
+  --text-strong: #0A0A0A;      /* 大标题/徽标 */
+  --text-sub: #707070;         /* 次级文字 */
+  --text-muted: #9C9C9C;       /* 弱化/占位 */
+
+  /* 输入框 */
+  --input-bg: #F2F2F2;
+  --input-border: #E3E3E3;
+
+  /* primary 背景上的前景（dark 下 primary 为浅色，文字须深） */
+  --on-primary: #ffffff;
+  --on-primary-muted: rgba(255, 255, 255, 0.70);
+  --on-primary-soft: rgba(255, 255, 255, 0.08);
+  --on-primary-border: rgba(255, 255, 255, 0.15);
+
+  /* 代码 / 预格式化块（浅色模式也是深底浅字） */
+  --code-bg: #111111;
+  --code-fg: #ffffff;
+
+  /* 金色强调（待确认 / 等待用户等） */
+  --gold: #b8860b;
+  --gold-bg: #fff8e8;
+  --gold-bg-strong: #fff3d6;
+  --gold-fg: #8a6d3b;
+  --success: #14b8a6;           /* teal-500 完成/成功（浅色主题） */
+  --success-strong: #0d9488;    /* teal-600 */
+  --success-soft: #f0fdfa;      /* teal-50 */
+
+  /* 遮罩 / 骨架屏 */
+  --overlay: rgba(177, 177, 177, 0.55);
+  --overlay-strong: rgba(20, 20, 20, 0.32);
+  --skel-from: #ececec;
+  --skel-mid: #f6f6f6;
+
+  /* 涨跌语义：红涨绿跌（中国市场习惯） */
+  --up: #E0352B;
+  --up-bg: rgba(224, 53, 43, 0.10);
+  --down: #118A3C;
+  --down-bg: rgba(17, 138, 60, 0.12);
+  /* 错误 / 危险（与跌色解耦，避免报错被染成绿色） */
+  --danger: #E0352B;
+  --danger-bg: rgba(224, 53, 43, 0.10);
+
+  /* 圆角 / 阴影 */
+  --radius-pill: 999px;
+  --radius-sm: 8px;
+  --radius: 10px;              /* 卡片/弹窗统一圆角 */
+  --radius-lg: 12px;
+  --shadow-card: 0 1px 3px rgba(20, 20, 20, 0.05), 0 1px 2px rgba(20, 20, 20, 0.04);
+  --shadow-modal: 0 12px 32px rgba(20, 20, 20, 0.14), 0 2px 8px rgba(20, 20, 20, 0.08);
+
+  /* 布局尺寸 */
+  --sidebar-w: 288px;
+  --sidebar-rail-w: 64px; /* 桌面折叠窄条，与 SIDEBAR_RAIL_W 对齐 */
+  --sidebar-resize-w: 6px; /* .sidebar-resize 占位 */
+  --gap: 16px;
+  --page-max-width: 1200px; /* 主内容居中；AppShell/main 本身不设 max-width（chat 需撑满） */
+  --sheet-bottom-offset: 0px; /* 历史变量；通用弹窗已垂直居中，child-result 用 --child-result-sheet-bottom-offset */
+
+  /* 字体 */
+  --font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+
+  /* 等宽字体栈：对齐 DeepSeek 顺序（Menlo/Monaco/Consolas/...），中文回退不丢 */
+  --font-family-code: Menlo, Monaco, Consolas, 'Cascadia Mono', 'Ubuntu Mono',
+    'DejaVu Sans Mono', 'Liberation Mono', 'JetBrains Mono', 'Fira Code', Cousine,
+    'Roboto Mono', 'Courier New', Courier, 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', monospace;
+}
+
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --primary: #f4f4f5;
+  --primary-hover: #ffffff;
+  --primary-light: #d4d4d8;
+  --primary-lighter: #a1a1aa;
+  --primary-active: #ffffff;
+  --primary-soft: rgba(255, 255, 255, 0.10);
+  --bg: #101010;
+  --content-bg: #151515;
+  --sidebar: #111111;
+  --card-bg: #1d1d1f;
+  --border: #363638;
+  --text-main: #eeeeef;
+  --text-strong: #ffffff;
+  --text-sub: #b4b4b8;
+  --text-muted: #85858c;
+  --input-bg: #262628;
+  --input-border: #414145;
+  --on-primary: #111111;
+  --on-primary-muted: rgba(17, 17, 17, 0.68);
+  --on-primary-soft: rgba(17, 17, 17, 0.08);
+  --on-primary-border: rgba(17, 17, 17, 0.18);
+  --code-bg: #0d0d0f;
+  --code-fg: #e6e6e6;
+  --gold: #e0b84a;
+  --gold-bg: rgba(224, 184, 74, 0.16);
+  --gold-bg-strong: rgba(224, 184, 74, 0.28);
+  --gold-fg: #e8c96a;
+  --success: #2dd4bf;           /* teal-400 完成/成功（深色主题） */
+  --success-strong: #14b8a6;    /* teal-500 */
+  --success-soft: rgba(45, 212, 191, 0.16);
+  --overlay: rgba(0, 0, 0, 0.55);
+  --overlay-strong: rgba(0, 0, 0, 0.48);
+  --skel-from: #2a2a2c;
+  --skel-mid: #3a3a3c;
+  --up: #ff6b61;
+  --up-bg: rgba(255, 107, 97, 0.16);
+  --down: #50d890;
+  --down-bg: rgba(80, 216, 144, 0.16);
+  --danger: #ff6b61;
+  --danger-bg: rgba(255, 107, 97, 0.16);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28), 0 1px 2px rgba(0, 0, 0, 0.22);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+
+/* ---------- 基础重置 ---------- */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text-main);
+  font-family: var(--font-family);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.18s ease, color 0.18s ease;
+}
+
+h1, h2, h3, h4 {
+  margin: 0;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+input,
+textarea,
+select {
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--text-main);
+}
+
+a {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* ---------- 通用工具类 ---------- */
+.text-main { color: var(--text-main); }
+.text-sub { color: var(--text-sub); }
+.text-muted { color: var(--text-muted); }
+
+.up { color: var(--up); }
+.down { color: var(--down); }
+
+.card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+}
+
+/* 主按钮：黑色胶囊 */
+.btn-primary {
+  background: var(--primary);
+  color: var(--on-primary);
+  border: none;
+  border-radius: var(--radius-pill);
+  padding: 0 26px;
+  height: 42px;
+  font-size: 14px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* 次按钮：浅灰底 + 灰描边 + 深灰文字，胶囊 */
+.btn-secondary {
+  background: var(--input-bg);
+  color: var(--text-main);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-pill);
+  padding: 0 24px;
+  height: 42px;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--content-bg);
+}
+
+/* 幽灵/文字按钮 */
+.btn-ghost {
+  background: transparent;
+  color: var(--text-sub);
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  font-size: 14px;
+}
+
+.btn-ghost:hover {
+  background: var(--input-bg);
+  color: var(--text-main);
+}
+
+/* 输入框 */
+.input {
+  width: 100%;
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.input::placeholder {
+  color: var(--text-muted);
+}
+
+.input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+/* 涨跌色徽章 */
+.pill-up,
+.pill-down {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pill-up {
+  color: var(--up);
+  background: var(--up-bg);
+}
+
+.pill-down {
+  color: var(--down);
+  background: var(--down-bg);
+}
+
+/* 标签（表单 label） */
+.field-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-sub);
+  margin-bottom: 6px;
+}
+
+/* 遮罩全屏 + 卡片垂直居中；水平居中于 .app-main（见下方 padding-left）
+   child-result 仍走底部 sheet，由 .child-result-* 专属规则隔离 */
+@keyframes modal-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes modal-overlay-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes modal-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(48px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes modal-sheet-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(48px);
+  }
+}
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.24);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  animation: modal-overlay-in 240ms ease-out both;
+}
+
+/* 桌面展开：遮罩仍铺满视口，content box 左移侧栏+手柄，flex 居中 = 右侧面板中心 */
+.app-shell:not(.is-sidebar-collapsed):not(.is-mobile) .modal-overlay:not(.child-result-overlay) {
+  padding-left: calc(var(--sidebar-w, 0px) + var(--sidebar-resize-w, 6px) + 16px);
+}
+
+/* 桌面折叠：窄条 64px 仍占位，--sidebar-w 仍是展开宽度，不能直接用 */
+.app-shell.is-sidebar-collapsed:not(.is-mobile) .modal-overlay:not(.child-result-overlay) {
+  padding-left: calc(var(--sidebar-rail-w, 64px) + 16px);
+}
+
+/* 移动端侧栏 display:none / fixed 抽屉，不占位；Account 等无 AppShell 页也不偏移 */
+.app-shell.is-mobile .modal-overlay:not(.child-result-overlay) {
+  padding-left: 16px;
+}
+
+.modal-card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: 0 16px 48px rgba(15, 23, 42, 0.18);
+  width: min(880px, 100%);
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 40px 44px 36px;
+  max-height: min(72%, 720px);
+  overflow: auto;
+  transform: translateY(48px);
+  animation: modal-sheet-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* child-result 自管 is-ready / is-closing，避免基座入场动画抢跑 */
+.modal-overlay.child-result-overlay {
+  animation: none;
+}
+
+.modal-card.child-result-modal {
+  animation: none;
+}
+
+.wl-close-circle {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 18px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.wl-close-circle:hover {
+  background: var(--input-bg);
+  color: var(--text-main);
+}
+
+@media (max-width: 699px) {
+  .modal-overlay:not(.child-result-overlay),
+  .app-shell.is-mobile .modal-overlay:not(.child-result-overlay) {
+    padding: 8px;
+  }
+
+  .modal-card {
+    width: 100%;
+    max-width: 100%;
+    border-radius: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-overlay:not(.child-result-overlay),
+  .modal-card:not(.child-result-modal) {
+    animation: none;
+  }
+
+  .modal-card:not(.child-result-modal) {
+    transform: none;
+  }
+}
+
+/* 纯左右两栏（无顶栏） */
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: row;
+}
+
+.app-main {
+  flex: 1;
+  background: var(--content-bg);
+  padding: 32px 40px 48px;
+  min-width: 0;
+  min-height: 100vh;
+}
+
+/* 页内内容居中：复用 --page-max-width，避免各页再叠一套 max-width */
+.page-wrap {
+  width: 100%;
+  max-width: var(--page-max-width);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.app-main:has(.chat-stream) {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--content-bg);
+}
+
+/* chat 页显式布局锁定（不依赖 :has 兼容性）：
+   主区 = 100vh 列布局，消息区内部滚动，输入条固定底部 */
+.app-main-chat {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--content-bg);
+}
+
+.page-title {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--text-strong);
+  letter-spacing: -0.4px;
+}
+
+.page-sub {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+/* 手机侧栏收起时，左上角 FAB（12 + 44）不得压住左对齐页标题 */
+@media (max-width: 767px) {
+  .app-shell.is-mobile.is-sidebar-collapsed .dashboard-header,
+  .app-shell.is-mobile.is-sidebar-collapsed .admin-page-head,
+  .app-shell.is-mobile.is-sidebar-collapsed .templates-page-head,
+  .app-shell.is-mobile.is-sidebar-collapsed .art-header {
+    padding-left: 56px;
+  }
+
+  .app-shell.is-mobile.is-sidebar-collapsed .page-wrap > .page-title,
+  .app-shell.is-mobile.is-sidebar-collapsed .page-wrap > .page-sub {
+    margin-left: 56px;
+  }
+
+  .dashboard-header {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 12px;
+  }
+}
+
+/* 表格风格列表（自选看板行） */
+.list-card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+/* 空态 */
+.empty-state {
+  text-align: center;
+  padding: 64px 24px;
+  color: var(--text-muted);
+}
+
+.empty-state .empty-title {
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--text-sub);
+  margin-bottom: 6px;
+}

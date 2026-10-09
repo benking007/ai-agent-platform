@@ -1,0 +1,143 @@
+.harness-page {
+  display: grid;
+  gap: 20px;
+}
+
+.harness-page .admin-page-head {
+  margin-bottom: 4px;
+}
+
+.harness-page-banner {
+  margin: 0;
+}
+
+.harness-section {
+  overflow: visible;
+}
+
+.harness-section-index {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  margin: 0 0 8px;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-radius: 999px;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.harness-section-body {
+  padding: 22px;
+}
+
+.harness-tool-scope-note {
+  margin: 0 0 18px;
+}
+
+.harness-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.harness-tool-card {
+  min-width: 0;
+  padding: 16px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.harness-tool-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.harness-tool-head h3 {
+  margin: 3px 0 4px;
+  font-size: 15px;
+}
+
+.harness-tool-head code,
+.harness-member-list code {
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+}
+
+.harness-tool-label {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.harness-tool-toggle {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-sub);
+  font-size: 11px;
+}
+
+.harness-tool-description {
+  min-height: 38px;
+  margin: 13px 0;
+  color: var(--text-sub);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.harness-tool-members {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.harness-member-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.harness-member-list code {
+  max-width: 100%;
+  padding: 4px 7px;
+  overflow: hidden;
+  background: var(--card-bg);
+  border-radius: 6px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.harness-save-tools {
+  margin-top: 22px;
+}
+
+@media (max-width: 860px) {
+  .harness-tool-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  .harness-section-body {
+    padding: 18px;
+  }
+
+  .harness-tool-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .harness-tool-toggle {
+    justify-content: space-between;
+  }
+}

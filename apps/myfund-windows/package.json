@@ -1,0 +1,69 @@
+{
+  "name": "myfund-windows",
+  "version": "0.1.6",
+  "private": true,
+  "description": "MyFund desktop for Windows 10 and later",
+  "author": "MyFund",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "start": "electron .",
+    "test": "node --test tests/*.test.cjs renderer/src/lib/*.test.js renderer/src/api/*.test.js renderer/src/data/*.test.js",
+    "test:desktop": "node --test tests/*.test.cjs",
+    "icon": "node scripts/generate-icon.cjs",
+    "package:win": "npm run icon && npm run build && node scripts/package-windows.cjs nsis x64 arm64",
+    "package:win:arm64": "npm run icon && npm run build && node scripts/package-windows.cjs zip arm64",
+    "package:win:x64": "npm run icon && npm run build && node scripts/package-windows.cjs zip x64",
+    "package:preview": "npm run build && electron-builder --mac dir --arm64"
+  },
+  "devDependencies": {
+    "@dagrejs/dagre": "3.1.1",
+    "@xyflow/react": "12.11.6",
+    "echarts": "6.1.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-markdown": "10.1.0",
+    "react-router-dom": "7.18.4",
+    "remark-gfm": "4.0.1",
+    "@vitejs/plugin-react": "6.1.1",
+    "electron": "44.5.1",
+    "electron-builder": "26.15.3",
+    "esbuild": "0.28.2",
+    "vite": "8.3.2"
+  },
+  "build": {
+    "appId": "work.myfund.windows",
+    "productName": "MyFund",
+    "directories": {
+      "output": ".artifacts/packages"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "assets/icon.png",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/icon.ico",
+      "signExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "MyFund-${version}-${arch}-setup.${ext}"
+    },
+    "mac": {
+      "identity": null,
+      "category": "public.app-category.finance"
+    }
+  }
+}

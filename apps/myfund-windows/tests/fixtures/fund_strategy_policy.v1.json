@@ -1,0 +1,237 @@
+{
+  "schema_version": 1,
+  "policy_version": "fund-estimate-2026-09-07.v1",
+  "source": "legacy defaults audited from app/fund_estimate.py and app/fund_nav.py",
+  "fund_strategy_policy": {
+    "version": "strategy-formulas.v1",
+    "source": "app/fund_estimate.py legacy production behavior",
+    "strategies": {
+      "etf_linkage": {
+        "source": "legacy etf linkage formula",
+        "default_positions": {"stock": 0.95, "bond": 0.0, "cash": 0.05},
+        "tracking_coefficient": 0.95,
+        "confidence": 0.9
+      },
+      "passive": {
+        "source": "legacy passive index formula",
+        "default_positions": {"stock": 0.995, "bond": 0.0, "cash": 0.005},
+        "feeder_positions": {"stock": 0.92, "bond": 0.0, "cash": 0.08},
+        "stock_weight": {"default": 0.995, "feeder": 0.92, "etf": 0.995, "observed_min": 0.8, "observed_max": 0.995},
+        "confidence": 0.85
+      },
+      "enhanced": {
+        "source": "legacy enhanced index formula",
+        "default_positions": {"stock": 0.92, "bond": 0.0, "cash": 0.08},
+        "theta": 0.7,
+        "confidence_with_holdings": 0.75,
+        "confidence_without_holdings": 0.55
+      },
+      "sector": {
+        "source": "legacy sector formula",
+        "default_positions": {"stock": 0.8, "bond": 0.1, "cash": 0.1},
+        "industry_market_coefficient": 0.2,
+        "confidence": 0.7
+      },
+      "equity": {
+        "source": "legacy active equity formula",
+        "default_positions": {"stock": 0.8, "bond": 0.1, "cash": 0.1},
+        "holdings_decay_floor": 0.7,
+        "holdings_decay_days": 180.0,
+        "coverage_full_threshold": 0.6,
+        "market_adjustment_max": 0.5,
+        "confidence_with_holdings": 0.65,
+        "confidence_without_holdings": 0.4
+      },
+      "bond": {
+        "source": "legacy bond formula",
+        "default_positions": {"stock": 0.0, "bond": 0.95, "cash": 0.05},
+        "tracking_coefficient": 0.95,
+        "convertible_confidence": 0.75,
+        "index_confidence": 0.7,
+        "duration_confidence": 0.6,
+        "proxy_confidence": 0.5,
+        "duration_default": 4.0,
+        "duration_long": 7.5,
+        "duration_short": 2.0,
+        "ytm_default": 2.0,
+        "annualization_days": 365.0
+      },
+      "money": {
+        "source": "legacy money-market formula",
+        "default_positions": {"stock": 0.0, "bond": 0.0, "cash": 1.0},
+        "annualization_days": 365.0,
+        "weekly_nav_points": 8,
+        "monthly_to_annual_multiplier": 12.0,
+        "confidence": 0.9
+      },
+      "gold": {
+        "source": "legacy gold formula",
+        "default_positions": {"stock": 0.95, "bond": 0.0, "cash": 0.05},
+        "minimum_gold_weight": 0.8,
+        "confidence": 0.8
+      },
+      "qdii": {
+        "source": "legacy QDII formula",
+        "default_positions": {"stock": 0.92, "bond": 0.0, "cash": 0.08},
+        "fallback_equity_weight": 0.9,
+        "maximum_fx_weight": 0.25,
+        "confidence": 0.6
+      },
+      "fof": {
+        "source": "legacy fund-of-funds formula",
+        "default_positions": {"stock": 0.0, "bond": 0.0, "cash": 0.0},
+        "maximum_depth": 2,
+        "maximum_children": 8,
+        "confidence": 0.55
+      }
+    }
+  },
+  "classification_rules": {
+    "version": "classification.v1",
+    "source": "legacy ordered classify_strategy rules",
+    "priority": [
+      "authoritative_fund_class",
+      "money_keywords",
+      "gold_keywords",
+      "fof_keywords",
+      "qdii_keywords",
+      "bond_keywords",
+      "enhanced_keywords",
+      "sector_keywords",
+      "sector_ai_kind",
+      "passive_broad_index",
+      "passive_linkage",
+      "passive_index",
+      "equity_positions_or_holdings",
+      "equity_name"
+    ],
+    "keywords": {
+      "money": ["货币", "余额宝", "理财货币"],
+      "gold": ["黄金", "商品", "白银", "原油"],
+      "qdii": ["qdii", "纳斯达克", "标普500", "恒生", "全球股票", "德国", "dax"],
+      "fof": ["fof", "基金中基金"],
+      "bond": ["纯债", "短债", "中债", "信用债", "利率债", "国债", "转债", "债券"],
+      "enhanced": ["增强"],
+      "sector": ["白酒", "医药", "银行", "证券", "新能源", "消费", "行业", "主题", "芯片", "人工智能", "军工", "地产", "传媒"],
+      "passive": ["etf联接", "指数联接", "联接", "指数"],
+      "broad_index": ["沪深300", "中证500", "中证1000", "中证800", "上证50", "创业板", "上证指数"],
+      "sector_markers": ["指数", "主题", "行业", "lof"],
+      "index_markers": ["指数", "etf"],
+      "linkage_markers": ["etf联接", "指数联接"],
+      "equity_name": ["混合", "股票"],
+      "overseas_index": ["纳指", "标普", "恒生", "日经", "德国", "dax"]
+    },
+    "thresholds": {
+      "bond_position_min_pct": 70.0,
+      "bond_stock_max_pct": 15.0,
+      "equity_stock_min_pct": 20.0
+    }
+  },
+  "benchmark_proxy_registry": {
+    "version": "benchmark-proxy.v1",
+    "source": "legacy index aliases and SW 2021 level-one proxy table",
+    "market_symbol": "sh000300",
+    "aliases": [
+      {"keywords": ["沪深300", "hs300", "csi300"], "symbol": "sh000300"},
+      {"keywords": ["中证500", "csi500"], "symbol": "sh000905"},
+      {"keywords": ["中证1000", "csi1000"], "symbol": "sh000852"},
+      {"keywords": ["中证800"], "symbol": "sh000906"},
+      {"keywords": ["上证50"], "symbol": "sh000016"},
+      {"keywords": ["创业板"], "symbol": "sz399006"},
+      {"keywords": ["上证指数", "上证综指"], "symbol": "sh000001"},
+      {"keywords": ["中证转债"], "symbol": "sh000832"},
+      {"keywords": ["中证白酒", "白酒指数"], "symbol": "sz399997"},
+      {"keywords": ["中证银行"], "symbol": "sz399986"},
+      {"keywords": ["恒生"], "symbol": "hkHSI"},
+      {"keywords": ["纳斯达克100", "nasdaq100"], "symbol": "usNDX"},
+      {"keywords": ["纳斯达克", "nasdaq"], "symbol": "usNDX"},
+      {"keywords": ["标普500", "s&p 500", "spx"], "symbol": "usSPX"},
+      {"keywords": ["国债指数", "上证国债"], "symbol": "sh000012"},
+      {"keywords": ["企债指数"], "symbol": "sh000013"},
+      {"keywords": ["中证油气产业", "油气产业指数"], "symbol": "sh561360"},
+      {"keywords": ["中证沪深港黄金产业", "沪深港黄金产业"], "symbol": "sz159562"}
+    ],
+    "industry_proxies": {
+      "农林牧渔": "801010.SI", "基础化工": "801030.SI", "钢铁": "801040.SI", "有色金属": "801050.SI",
+      "电子": "sz399811", "家用电器": "801110.SI", "食品饮料": "sz399997", "纺织服饰": "801130.SI",
+      "轻工制造": "801140.SI", "医药生物": "sz399989", "公用事业": "801160.SI", "交通运输": "801170.SI",
+      "房地产": "801180.SI", "商贸零售": "801200.SI", "社会服务": "801210.SI", "综合": "801230.SI",
+      "建筑材料": "801710.SI", "建筑装饰": "801720.SI", "电力设备": "sz399808", "国防军工": "801740.SI",
+      "计算机": "sz399996", "传媒": "801760.SI", "通信": "sz399813", "银行": "sz399986",
+      "非银金融": "sz399975", "汽车": "sz399637", "机械设备": "801890.SI", "煤炭": "801950.SI",
+      "石油石化": "801960.SI", "环保": "801970.SI", "美容护理": "801980.SI"
+    },
+    "industry_aliases": {"化工": "801030.SI", "电气设备": "sz399808", "证券": "sz399975", "非银": "sz399975"},
+    "realtime_industry_proxies": {
+      "食品饮料": "sz399997", "医药生物": "sz399989", "银行": "sz399986", "非银金融": "sz399975",
+      "电子": "sz399811", "计算机": "sz399996", "通信": "sz399813", "电力设备": "sz399808", "汽车": "sz399637"
+    },
+    "style_rules": [
+      {"id": "growth_board_all", "prefixes": ["30", "68"], "minimum_share": 1.0, "symbol": "sz399006"},
+      {"id": "small_mid_half", "prefixes": ["00", "30"], "minimum_share": 0.5, "symbol": "sh000905"}
+    ],
+    "unmatched_behavior": "gap"
+  },
+  "statistical_policy": {
+    "version": "statistical-correction.v1",
+    "source": "legacy beta, error window and bias correction",
+    "error_window": 20,
+    "bias_apply_min_samples": 5,
+    "bias_correction_enabled": true,
+    "beta_min_samples": 20,
+    "beta_clip_min": -0.5,
+    "beta_clip_max": 3.0,
+    "confidence_age_penalty": 0.3,
+    "confidence_age_days": 120.0,
+    "confidence_mae_floor": 0.5,
+    "confidence_mae_scale": 2.0,
+    "confidence_hit_base": 0.6,
+    "confidence_hit_weight": 0.4
+  },
+  "trading_calendar": {
+    "version": "cn-calendar-fallback-2026.v1",
+    "source": "legacy incomplete 2026 static fallback; iFund latest trade date remains authoritative when available",
+    "timezone_offset_hours": 8,
+    "coverage_start": "2026-01-01",
+    "coverage_end": "2026-12-31",
+    "coverage_complete": false,
+    "holidays": ["2026-01-01", "2026-02-16", "2026-02-17", "2026-02-18", "2026-04-06", "2026-05-01", "2026-06-19", "2026-09-25", "2026-10-01", "2026-10-02", "2026-10-03", "2026-10-05", "2026-10-06", "2026-10-07"],
+    "sessions": [["09:30", "11:30"], ["13:00", "15:00"]],
+    "estimate_cache_ttl_seconds": {"in_session": 90, "out_of_session": 3600}
+  },
+  "underlying_assets": {
+    "version": "underlying-assets.v1",
+    "source": "legacy fixed quote basket and product references",
+    "quote_basket": ["sh000300", "sh000905", "sh000852", "sz399006", "sh000001", "sh000012", "sh000013", "sh000832", "hkHSI", "usNDX"],
+    "bond_index": "sh000012",
+    "convertible_bond_index": "sh000832",
+    "overseas_default_index": "hkHSI",
+    "beta_benchmark": "000300.SH",
+    "fx_symbols": ["USDCNY", "usdcny"],
+    "gold": {
+      "international": "hf_XAU",
+      "domestic_spot": "AU9999",
+      "domestic_deferred": "gds_AUTD",
+      "deferred_cache_product": "AUTD",
+      "international_name_keywords": ["qdii", "伦敦", "全球"],
+      "deferred_name_keywords": ["上海金"]
+    },
+    "industry_history_lookback_days": 5
+  },
+  "nav_source_policy": {
+    "version": "nav-source-selection.v1",
+    "source": "legacy iFund primary with Tushare fallback, upgraded with explicit freshness and quality metadata",
+    "source_priority": ["ifund", "tushare"],
+    "primary_min_history_rows": 30,
+    "history_limit": 400,
+    "unit_nav_fallback_limit": 8,
+    "selection_order": ["latest_date", "source_priority", "quality"],
+    "live_cache_ttl_seconds": 60.0,
+    "live_cache_max_stale_seconds": null
+  },
+  "backtest": {
+    "status": "not_run",
+    "source": "no policy-specific backtest artifact attached",
+    "as_of": null
+  }
+}

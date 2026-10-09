@@ -8,6 +8,7 @@ const Login = lazy(() => import('./pages/Login.jsx'));
 const Register = lazy(() => import('./pages/Register.jsx'));
 const OAuthCallback = lazy(() => import('./pages/OAuthCallback.jsx'));
 const GoogleBind = lazy(() => import('./pages/GoogleBind.jsx'));
+const DesktopGoogleComplete = lazy(() => import('./pages/DesktopGoogleComplete.jsx'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword.jsx'));
 const NewTask = lazy(() => import('./pages/NewTask.jsx'));
 const Landing = lazy(() => import('./pages/Landing.jsx'));
@@ -124,6 +125,7 @@ export default function App() {
       <Route path="/forgot" element={<ForgotPassword />} />
       <Route path="/oauth/google/callback" element={<OAuthCallback />} />
       <Route path="/oauth/google/bind" element={<GoogleBind />} />
+      <Route path="/oauth/google/desktop/complete" element={<DesktopGoogleComplete />} />
       <Route path="/share/:token" element={<SharePage />} />
       <Route path="/" element={<HomeRoute />} />
       <Route
