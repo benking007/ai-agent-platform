@@ -1040,7 +1040,13 @@ def _child_assignment_directives(assignment: Mapping[str, Any], config: Any) -> 
             "你拥有已批准的全部只读金融数据访问权。遇到 assignment 未点名的长尾数据，"
             "先用 data_index_search 按语义发现端点，再用 fin_data_query 取数；"
             "fin_data_catalog 仅用于分类浏览。不要猜路径，也不要请求写入或交互工具。"
-        )
+        ),
+        (
+            "定时任务禁止空参探测："
+            "/api/v1/tushare/raw/p_get 须带自选组合 name，不知名改用 myfunds_list / myfunds_quotes；"
+            "/api/v1/composite/watchlist-calendar 须带带后缀 codes（如 000426.SZ），无代码勿调。"
+            "缺参勿发 fin_data_query，也不要传空 params。"
+        ),
     ]
     if requested_tools & {"kline_a_daily", "kline_hk_daily"}:
         directives.append(

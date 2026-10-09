@@ -396,6 +396,57 @@ class StockScreenToolTests(IsolatedAsyncioTestCase):
         self.assertIn("上市年限", spec.description)
         self.assertIn("不会伪装成空结果", spec.description)
 
+    async def test_financial_ratios_hard_route_to_factor_screen(self):
+        queries = (
+            "ROE最高",
+            "净利润同比前20",
+            "市现率最低",
+            "PB最低",
+            "现金流",
+        )
+        for query in queries:
+            with self.subTest(query=query):
+                factor = AsyncMock(return_value="因子选股结果")
+                upstream = AsyncMock()
+                with (
+                    patch.object(agent_tools, "_h_factor_screen", factor),
+                    patch.object(agent_tools, "_fin_get", upstream),
+                ):
+                    text = await agent_tools.invoke_tool(
+                        "stock_screen", {"query": query, "limit": 20}
+                    )
+                upstream.assert_not_awaited()
+                factor.assert_awaited_once()
+                routed = factor.await_args.args[0]
+                self.assertEqual(routed["query"], query)
+                self.assertEqual(routed["limit"], 20)
+                self.assertEqual(text, "因子选股结果")
+
+    async def test_haitong_presets_and_mixed_queries_stay_on_stock_screen(self):
+        queries = ("低市净率低市盈率", "箱体突破", "ROE最高且箱体突破", "市净率3-10")
+        for query in queries:
+            with self.subTest(query=query):
+                upstream = AsyncMock(
+                    return_value={
+                        "query": query,
+                        "fetched_at": "2026-10-09T10:00:00+08:00",
+                        "items": [],
+                        "execution_status": "executed",
+                    }
+                )
+                factor = AsyncMock(return_value="不应改走因子")
+                with (
+                    patch.object(agent_tools, "_fin_get", upstream),
+                    patch.object(agent_tools, "_h_factor_screen", factor),
+                    patch.object(agent_tools, "insert_screen_badcase"),
+                ):
+                    await agent_tools.invoke_tool("stock_screen", {"query": query})
+                factor.assert_not_awaited()
+                upstream.assert_awaited_once()
+                self.assertEqual(
+                    upstream.await_args.args[0], "/api/v1/realtime/conditions"
+                )
+
 
 if __name__ == "__main__":
     import unittest

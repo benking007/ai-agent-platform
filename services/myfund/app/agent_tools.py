@@ -3341,6 +3341,13 @@ async def _h_stock_screen(args: dict) -> str:
     limit = _int(args, "limit", 50, 1, 100)
     if isinstance(limit, str):
         return _err(limit)
+    from .stock_screen_route import should_hard_route_stock_screen_to_factor
+
+    if should_hard_route_stock_screen_to_factor(query):
+        routed = dict(args)
+        routed["query"] = query
+        routed["limit"] = limit
+        return await _h_factor_screen(routed)
 
     try:
         data = await _fin_get(
