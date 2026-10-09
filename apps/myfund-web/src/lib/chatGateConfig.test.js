@@ -35,6 +35,9 @@ describe('chat gate config form helpers', () => {
       orchestration_required_coverage_threshold: 0.9,
       orchestration_guide_accountability_threshold: 0.8,
       orchestration_request_coverage_threshold: 0.75,
+      humanizer_enabled: 0,
+      humanizer_timeout_sec: 900,
+      humanizer_max_output_tokens: 1024,
     };
     const result = validateChatGateForm(form);
     assert.deepEqual(result.errors, {});

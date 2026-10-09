@@ -10,7 +10,7 @@ import { isSpecialistEvent, subagentEventKey } from './subagentLive.js';
 export function keepLiveEvent(ev) {
   if (!ev) return false;
   const kind = ev.kind || ev.type;
-  if (kind === 'answer_delta' || kind === 'answer_reset') return true;
+  if (kind === 'answer_delta' || kind === 'answer_reset' || kind === 'answer_draft_progress') return true;
   if (kind === 'todo_clear') return true;
   if (kind === 'todo_step') return true;
   if (kind === 'todo' && ev.items?.length) return true;
@@ -70,6 +70,9 @@ export function pickEventFields(obj) {
     stream_id: obj.stream_id,
     generation: obj.generation,
     source: obj.source,
+    reason: obj.reason,
+    phase: obj.phase,
+    chars: obj.chars,
   };
 }
 
@@ -103,7 +106,7 @@ export function compactLiveEvents(list) {
       out.push(ev);
       continue;
     }
-    if (!ev.text && kind !== 'answer_reset' && !(kind === 'todo' && ev.items?.length) && !isResearchChildKind(kind)) continue;
+    if (!ev.text && kind !== 'answer_reset' && kind !== 'answer_draft_progress' && !(kind === 'todo' && ev.items?.length) && !isResearchChildKind(kind)) continue;
     const isReason = kind === 'reason' || kind === 'reflect' || kind === 'status' || !kind;
     if (isReason && isPlaceholderReason(ev.text)) continue;
     const last = out[out.length - 1];

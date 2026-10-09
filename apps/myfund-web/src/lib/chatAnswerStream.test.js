@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'assert/strict';
 import { readFileSync } from 'node:fs';
+import { eventsFromStatus } from './liveEvents.js';
 import {
   answerFromDeltaEvents,
+  answerPhaseFromEvents,
   applySubagentHint,
   getSubagentHintFragment,
   matchSubagentHints,
@@ -25,6 +27,57 @@ describe('chat answer delta stream', () => {
   it('advances smoothly and restarts when the server resets the target', () => {
     assert.equal(nextTypewriterText('abc', 'abcdef', 2), 'abcd');
     assert.equal(nextTypewriterText('旧稿', '新稿', 1), '新');
+  });
+});
+
+describe('chat answer humanizer phase', () => {
+  it('reports drafting progress while the draft is hidden', () => {
+    const events = [
+      'chat.analyzing',
+      { seq: 1, kind: 'thinking', text: '查行情' },
+      { seq: 2, kind: 'answer_draft_progress', text: '', chars: 120 },
+      { seq: 3, kind: 'answer_draft_progress', text: '', chars: 860 },
+    ];
+    assert.deepEqual(answerPhaseFromEvents(events), { phase: 'drafting', chars: 860 });
+    assert.equal(answerFromDeltaEvents(events), '');
+  });
+
+  it('switches to humanizing on the humanize reset and streams only the polished text', () => {
+    const events = [
+      { seq: 1, kind: 'answer_draft_progress', text: '', chars: 400 },
+      { seq: 2, kind: 'answer_reset', text: '', reason: 'humanize' },
+      { seq: 3, kind: 'answer_delta', text: '润色后' },
+      { seq: 4, kind: 'answer_delta', text: '正文' },
+    ];
+    assert.deepEqual(answerPhaseFromEvents(events), { phase: 'humanizing', chars: 400 });
+    assert.equal(answerFromDeltaEvents(events), '润色后正文');
+  });
+
+  it('clears the phase when the server falls back to the draft', () => {
+    const events = [
+      { seq: 1, kind: 'answer_reset', text: '', reason: 'humanize' },
+      { seq: 2, kind: 'answer_delta', text: '半截' },
+      { seq: 3, kind: 'answer_reset', text: '', reason: 'humanize_fallback' },
+      { seq: 4, kind: 'answer_delta', text: '初稿全文' },
+    ];
+    assert.equal(answerPhaseFromEvents(events).phase, null);
+    assert.equal(answerFromDeltaEvents(events), '初稿全文');
+  });
+
+  it('keeps empty progress events through live-event filtering', () => {
+    const status = {
+      events: [{ seq: 7, kind: 'answer_draft_progress', text: '', chars: 42, stream_id: 'answer-1' }],
+    };
+    const live = eventsFromStatus(status);
+    assert.equal(live.length, 1);
+    assert.deepEqual(answerPhaseFromEvents(live), { phase: 'drafting', chars: 42 });
+  });
+
+  it('shows the phase above the live answer and hides progress from the trace', () => {
+    const component = readFileSync(new URL('../components/ChatStream.jsx', import.meta.url), 'utf8');
+    assert.match(component, /answerPhaseFromEvents\(statusLines\)/);
+    assert.match(component, /data-testid="chat-answer-phase"/);
+    assert.match(component, /kind !== 'answer_draft_progress'/);
   });
 });
 

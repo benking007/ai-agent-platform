@@ -1642,6 +1642,12 @@ html[data-theme='dark'] .logo-domain {
   .chat-live-answer::after { animation: none; }
 }
 
+.chat-answer-phase {
+  margin: 6px 0 2px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
 .chat-context-inline {
   width: 100%;
   max-width: 880px;

@@ -19,6 +19,9 @@ export const DEFAULT_CHAT_GATE_CONFIG = Object.freeze({
   orchestration_required_coverage_threshold: 1,
   orchestration_guide_accountability_threshold: 1,
   orchestration_request_coverage_threshold: 1,
+  humanizer_enabled: 1,
+  humanizer_timeout_sec: 180,
+  humanizer_max_output_tokens: 12000,
 });
 
 export const CHAT_GATE_FIELDS = Object.freeze([
@@ -42,6 +45,9 @@ export const CHAT_GATE_FIELDS = Object.freeze([
   { key: 'orchestration_required_coverage_threshold', min: 0, max: 1, integer: false, step: 0.01, labelKey: 'admin.chatRequiredCoverage', hintKey: 'admin.chatRequiredCoverageHint' },
   { key: 'orchestration_guide_accountability_threshold', min: 0, max: 1, integer: false, step: 0.01, labelKey: 'admin.chatGuideAccountability', hintKey: 'admin.chatGuideAccountabilityHint' },
   { key: 'orchestration_request_coverage_threshold', min: 0, max: 1, integer: false, step: 0.01, labelKey: 'admin.chatRequestCoverage', hintKey: 'admin.chatRequestCoverageHint' },
+  { key: 'humanizer_enabled', min: 0, max: 1, labelKey: 'admin.chatHumanizerEnabled', hintKey: 'admin.chatHumanizerEnabledHint' },
+  { key: 'humanizer_timeout_sec', min: 10, max: 900, labelKey: 'admin.chatHumanizerTimeout', hintKey: 'admin.chatHumanizerTimeoutHint' },
+  { key: 'humanizer_max_output_tokens', min: 1024, max: 64000, labelKey: 'admin.chatHumanizerMaxOutput', hintKey: 'admin.chatHumanizerMaxOutputHint' },
 ]);
 
 export function normalizeChatGateConfig(config) {

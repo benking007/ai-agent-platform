@@ -40,6 +40,7 @@ import {
   extractArtifactMeta,
 } from '../lib/artifactCard.js';
 import { mergeSpecialistEvents, toolStepState } from '../lib/subagentLive.js';
+import { answerPhaseFromEvents } from '../lib/chatAnswerStream.js';
 import {
   composerSegmentsToText,
   textToComposerSegments,
@@ -704,7 +705,7 @@ export function formatRuntimeSchedule(proposal = {}, language = 'zh') {
 function visibleEvents(events) {
   return (Array.isArray(events) ? events : []).filter((ev) => {
     const kind = ev?.kind || ev?.type;
-    return kind !== 'proposal' && kind !== 'clarification' && kind !== 'ask_user' && kind !== 'todo' && kind !== 'todo_step' && kind !== 'child_started' && kind !== 'child_complete' && kind !== 'subagent_queued' && kind !== 'subagent_started' && kind !== 'subagent_terminal' && kind !== 'answer_delta' && kind !== 'answer_reset';
+    return kind !== 'proposal' && kind !== 'clarification' && kind !== 'ask_user' && kind !== 'todo' && kind !== 'todo_step' && kind !== 'child_started' && kind !== 'child_complete' && kind !== 'subagent_queued' && kind !== 'subagent_started' && kind !== 'subagent_terminal' && kind !== 'answer_delta' && kind !== 'answer_reset' && kind !== 'answer_draft_progress';
   });
 }
 
@@ -1420,9 +1421,17 @@ export default function ChatStream({
   };
 
   const turns = groupMessagesIntoTurns(messages);
+  const answerPhase = diagnosing ? answerPhaseFromEvents(statusLines) : { phase: null, chars: 0 };
   const liveAssistant = diagnosing ? (
     <div className="msg msg-assistant">
       <AssistantTrace events={statusLines} fallbackLines={statusLines} live onInteraction={suspendAutoFollow} />
+      {answerPhase.phase && (
+        <div className="chat-answer-phase" data-testid="chat-answer-phase" aria-live="polite">
+          {answerPhase.phase === 'drafting'
+            ? t('chat.answerDrafting', { chars: answerPhase.chars })
+            : t('chat.answerHumanizing')}
+        </div>
+      )}
       {liveAnswer && (
         <div className="msg-body markdown-body chat-live-answer" data-testid="chat-live-answer" aria-live="polite">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{stripStructuredJson(liveAnswer)}</ReactMarkdown>
