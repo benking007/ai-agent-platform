@@ -17,15 +17,17 @@ FACTOR_CATALOG_PATH = (
     Path(__file__).resolve().parent.parent / "data" / "factors" / "factor_catalog.json"
 )
 USAGE_PLAIN_PATH = FACTOR_CATALOG_PATH.with_name("usage_plain.json")
-CATALOG_SOURCES = ("tushare", "local", "pro", "event", "gold", "silver")
+CATALOG_SOURCES = ("tushare", "local", "pro", "event", "market", "gold", "silver")
 FIN_DATA_CATALOG_FILES = {
     "tushare": "tushare_factor_catalog.json",
     "local": "local_factor_catalog.json",
     "pro": "pro_factor_catalog.json",
     "event": "event_factor_catalog.json",
+    "market": "market_factor_catalog.json",
     "gold": "gold_factor_catalog.json",
     "silver": "silver_factor_catalog.json",
 }
+MARKET_FACTOR_SOURCE = "market"
 GOLD_CATALOG_SOURCE = "gold"
 SILVER_CATALOG_SOURCE = "silver"
 MARKET_CATALOG_SOURCES = (GOLD_CATALOG_SOURCE, SILVER_CATALOG_SOURCE)
@@ -752,10 +754,23 @@ def is_combo_tech_factor(item: Mapping[str, Any] | None) -> bool:
 
 
 def is_market_agg_factor(item: Mapping[str, Any] | None) -> bool:
-    """True for whole-market aggregates served locally (scope=market)."""
+    """True when local_fallback.calc_type is market_agg.
+
+    这只标记本地兜底计算器，不是主读路径。主路径是 fin-data ``source=market``。
+    """
 
     fallback = (item or {}).get("local_fallback") or {}
     return str(fallback.get("calc_type") or "").casefold() == "market_agg"
+
+
+def is_fin_data_market_factor(item: Mapping[str, Any] | None) -> bool:
+    """市场级 mkt_*：由 fin-data market catalog 经 /factor/value 提供。"""
+
+    if not item:
+        return False
+    source = str(item.get("source") or "").casefold()
+    key = str(item.get("factor_key") or item.get("factor_name") or "").casefold()
+    return source == MARKET_FACTOR_SOURCE or key.startswith("mkt_")
 
 
 def factor_supports_pct(item: Mapping[str, Any] | None) -> bool:
@@ -765,14 +780,13 @@ def factor_supports_pct(item: Mapping[str, Any] | None) -> bool:
 
 
 def is_local_overlay_factor(item: Mapping[str, Any] | None) -> bool:
-    """Local-only combo/market overlays — not served by fin-data factor/value.
+    """Local-only combo overlays — not served by fin-data factor/value.
 
     Combo keys with ``pct_supported`` have been sunk to fin-data; they keep a
-    local compute fallback but are no longer overlay-only.
+    local compute fallback but are no longer overlay-only. Market mkt_* factors
+    are served by the fin-data market catalog and are not overlays.
     """
 
-    if is_market_agg_factor(item):
-        return True
     return is_combo_tech_factor(item) and not factor_supports_pct(item)
 
 
@@ -807,7 +821,7 @@ def validate_upstream_factor_keys(
 ) -> list[str]:
     """Return missing enabled keys for every requested source.
 
-    ``sources`` defaults to tushare/local/pro/event/gold/silver. Callers that only have a
+    ``sources`` defaults to tushare/local/pro/event/market/gold/silver. Callers that only have a
     single-source upstream payload should pass ``sources`` explicitly.
     """
 

@@ -24,6 +24,7 @@ from .factor_catalog import (
     SILVER_FACTORS_PATH,
     factor_supports_pct,
     is_combo_tech_factor,
+    is_fin_data_market_factor,
     is_local_overlay_factor,
     is_market_agg_factor,
     resolve_factor_requests,
@@ -1230,6 +1231,54 @@ def _pct_snapshot_date(
     return trade_date
 
 
+async def _primary_market_factor(
+    item: dict[str, Any], trade_date: str, fetcher: FactorFetcher
+) -> tuple[dict[str, Any] | None, str]:
+    """市场级因子只读 fin-data /factor/value，不传 with_pct，也不按个股过滤。"""
+
+    factor_key = str(item["factor_key"])
+    payload, error = await _safe_fetch(
+        fetcher,
+        _FACTOR_VALUE_PATH,
+        {"factor_name": factor_key, "trade_date": trade_date},
+    )
+    if error or not isinstance(payload, Mapping):
+        return None, error or "市场因子暂不可用"
+    rows = [
+        row
+        for row in _payload_items(payload)
+        if str(row.get("factor_name") or "").casefold() == factor_key.casefold()
+    ]
+    row = max(rows, key=_row_date) if rows else None
+    current = _value(row or {}, "factor_value")
+    if row is None or current is None:
+        return None, ""
+    series = _series_tail(rows)
+    data_date, requested_date = resolve_factor_value_dates(
+        payload,
+        requested_fallback=trade_date,
+        rows=[row],
+    )
+    as_of = _iso_date(data_date) or _iso_date(_row_date(row))
+    note = str(payload.get("note") or item.get("description") or "")
+    return {
+        "current": _round(current),
+        "pct_rank_market": None,
+        "pct_rank_industry": None,
+        "pct_rank_market_note": (
+            "市场级因子由 fin-data /factor/value 提供，无个股横截面分位"
+        ),
+        "pct_rank_industry_note": "市场级因子无行业分位",
+        "series": series[-_SERIES_LIMIT:],
+        "as_of": as_of,
+        "data_date": data_date or None,
+        "requested_date": requested_date or trade_date,
+        "note": note,
+        "flags": [],
+        "market_sample_size": 1,
+    }, ""
+
+
 async def _primary_factor(
     item: dict[str, Any],
     ts_code: str,
@@ -1238,6 +1287,8 @@ async def _primary_factor(
     *,
     cross_section_date: str = "",
 ) -> tuple[dict[str, Any] | None, str]:
+    if is_fin_data_market_factor(item):
+        return await _primary_market_factor(item, trade_date, fetcher)
     factor_key = str(item["factor_key"])
     is_local = str(item.get("source") or "").casefold() == "local"
     want_pct = (not is_local) or factor_supports_pct(item)
@@ -1504,8 +1555,25 @@ async def _build_one(
         )
     elif primary is not None:
         evidence = primary
-        source = "tushare"
+        source = "market" if is_fin_data_market_factor(item) else "tushare"
         source_status = "primary"
+    elif is_fin_data_market_factor(item) and not primary_error:
+        evidence = {
+            "current": None,
+            "series": [],
+            "as_of": None,
+            "note": str(item.get("description") or ""),
+            "flags": ["DATA_GAP"],
+            "pct_rank_market": None,
+            "pct_rank_market_note": (
+                "市场级因子由 fin-data /factor/value 提供，当日无读数；"
+                "不回退本地重算"
+            ),
+            "pct_rank_industry": None,
+            "pct_rank_industry_note": "市场级因子无行业分位",
+        }
+        source = "unavailable"
+        source_status = "gap"
     elif declared_source == "local" and not (
         is_combo_tech_factor(item) and factor_supports_pct(item)
     ):
@@ -1544,12 +1612,27 @@ async def _build_one(
             }
         source = "local" if evidence.get("current") is not None else "unavailable"
         source_status = "fallback" if source == "local" else "gap"
+        market_fallback = is_fin_data_market_factor(item)
+        if market_fallback:
+            flags = list(evidence.get("flags") or [])
+            if "MARKET_AGG_FALLBACK" not in flags:
+                flags.append("MARKET_AGG_FALLBACK")
+            evidence["flags"] = flags
         evidence.update(
             {
                 "pct_rank_market": None,
-                "pct_rank_market_note": "本地兜底未计算横截面分位；仅展示原始值",
+                "pct_rank_market_note": (
+                    "本地聚合兜底（market_agg_factors），主路径是 fin-data /factor/value；"
+                    "市场级因子无个股横截面分位"
+                    if market_fallback
+                    else "本地兜底未计算横截面分位；仅展示原始值"
+                ),
                 "pct_rank_industry": None,
-                "pct_rank_industry_note": "本地兜底未计算行业分位；仅展示原始值",
+                "pct_rank_industry_note": (
+                    "本地聚合兜底（market_agg_factors）；市场级因子无行业分位"
+                    if market_fallback
+                    else "本地兜底未计算行业分位；仅展示原始值"
+                ),
                 "primary_error": primary_error,
             }
         )
@@ -1600,7 +1683,7 @@ async def _build_one(
         result["local_error"] = evidence["local_error"]
     if degraded:
         result["fallback"] = {
-            "from": "tushare",
+            "from": "market" if is_fin_data_market_factor(item) else "tushare",
             "reason": primary_error,
             "local_error": evidence.get("local_error"),
             "same_metric_not_same_method": True,

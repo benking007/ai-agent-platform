@@ -87,11 +87,18 @@ class FactorCatalogTests(unittest.TestCase):
             all(item["local_fallback"]["calc_type"] == "combo" for item in combo_items)
         )
         self.assertTrue(all(item.get("scope") == "market" for item in market_items))
+        self.assertTrue(all(item.get("source") == "market" for item in market_items))
+        self.assertTrue(
+            all(not is_local_overlay_factor(item) for item in market_items)
+        )
         self.assertTrue(
             all(
                 item["local_fallback"]["calc_type"] == "market_agg"
                 for item in market_items
             )
+        )
+        self.assertTrue(
+            all("非主路径" in item["local_fallback"]["note"] for item in market_items)
         )
         self.assertEqual(
             len([item for item in items if item["tier"] == "P0"]), P0_FACTOR_COUNT
@@ -124,10 +131,11 @@ class FactorCatalogTests(unittest.TestCase):
         )
         self.assertEqual(
             len([item for item in items if item["source"] == "tushare"]),
-            35
-            + COMBO_TECH_FACTOR_COUNT
-            + MARKET_AGG_FACTOR_COUNT
-            - len(FINDATA_PCT_COMBO_KEYS),
+            35 + COMBO_TECH_FACTOR_COUNT - len(FINDATA_PCT_COMBO_KEYS),
+        )
+        self.assertEqual(
+            len([item for item in items if item["source"] == "market"]),
+            MARKET_AGG_FACTOR_COUNT,
         )
         self.assertEqual(
             len([item for item in items if item["source"] == "local"]),
@@ -210,6 +218,11 @@ class FactorCatalogTests(unittest.TestCase):
         for source in CATALOG_SOURCES:
             self.assertIn(source, report["by_source"])
             self.assertGreater(report["by_source"][source]["fin_data_count"], 0)
+        market_report = report["by_source"]["market"]
+        self.assertEqual(market_report["catalog_count"], MARKET_AGG_FACTOR_COUNT)
+        self.assertEqual(market_report["fin_data_count"], MARKET_AGG_FACTOR_COUNT)
+        self.assertEqual(market_report["catalog_only"], [])
+        self.assertFalse(report["source_mismatches"])
         catalog_fp = factor_file_fingerprint(
             ROOT / "data" / "factors" / "factor_catalog.json"
         )
@@ -341,7 +354,21 @@ class FactorsAdminApiTests(unittest.TestCase):
         self.assertEqual(local.status_code, 200, local.text)
         self.assertEqual(
             local.json()["count"],
-            P0_FACTOR_COUNT + 6 + COMBO_TECH_FACTOR_COUNT + MARKET_AGG_FACTOR_COUNT,
+            P0_FACTOR_COUNT + 6 + COMBO_TECH_FACTOR_COUNT,
+        )
+        market = self.client.get(
+            "/api/admin/factors",
+            params={"source": "market"},
+            headers=self.admin_headers,
+        )
+        self.assertEqual(market.status_code, 200, market.text)
+        self.assertEqual(market.json()["count"], MARKET_AGG_FACTOR_COUNT)
+        self.assertTrue(
+            all(
+                str(item["factor_key"]).startswith("mkt_")
+                and item["source"] == "market"
+                for item in market.json()["items"]
+            )
         )
 
         detail = self.client.get("/api/admin/factors/pegh5", headers=self.admin_headers)

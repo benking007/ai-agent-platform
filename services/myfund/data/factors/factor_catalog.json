@@ -4493,11 +4493,10 @@
       "涨停数"
     ],
     "description": "全市场当日 limit_list_d 中 limit=U 的家数；家数越多短线情绪越热。无涨停的交易日为 0，非交易日或列表不可用返回缺失。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Heat",
     "category": "热度",
@@ -4511,11 +4510,11 @@
       "涨停家数",
       "涨停几家"
     ],
-    "as_of_note": "limit_list_d 按日计数，日更、非实时；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。limit_list_d 按日计数，日更、非实时；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "GET /api/v1/tushare/stock/limit/list 按日计 limit=U。个股 insight 入口返回的是全市场值，与 ts_code 无关。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。GET /api/v1/tushare/stock/limit/list 按日计 limit=U。个股 insight 入口返回的是全市场值，与 ts_code 无关。不支持横截面分位。"
     },
     "display_name_en": "#Limit-Up Count",
     "description_en": "Market-wide names with limit=U on that day’s limit_list_d. More prints mean hotter short-term mood. A session with none is 0; non-sessions or a missing list stay missing.",
@@ -4534,11 +4533,10 @@
       "跌停数"
     ],
     "description": "全市场当日 limit_list_d 中 limit=D 的家数；家数越多短线情绪越冷。无跌停的交易日为 0，非交易日或列表不可用返回缺失。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Heat",
     "category": "热度",
@@ -4552,11 +4550,11 @@
       "跌停家数",
       "跌停几家"
     ],
-    "as_of_note": "limit_list_d 按日计数，日更、非实时；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。limit_list_d 按日计数，日更、非实时；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "GET /api/v1/tushare/stock/limit/list 按日计 limit=D。个股 insight 入口返回全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。GET /api/v1/tushare/stock/limit/list 按日计 limit=D。个股 insight 入口返回全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Limit-Down Count",
     "description_en": "Market-wide names with limit=D on that day’s limit_list_d. More prints mean colder short-term mood. A session with none is 0; non-sessions or a missing list stay missing.",
@@ -4575,11 +4573,10 @@
       "连板天梯"
     ],
     "description": "当日涨停样本 limit_times 的最大值，即连续涨停天数的最高层。无涨停或天数缺失返回缺失，不用 0 冒充。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Heat",
     "category": "热度",
@@ -4593,11 +4590,11 @@
       "连板高度",
       "连板天数"
     ],
-    "as_of_note": "limit_list_d 涨停样本的 limit_times，日更、非实时；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。limit_list_d 涨停样本的 limit_times，日更、非实时；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "涨停行 limit_times 取最大。无涨停则缺失。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。涨停行 limit_times 取最大。无涨停则缺失。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Limit-Up Streak Height",
     "description_en": "Max limit_times among that day’s limit-up names — the tallest consecutive-limit-up streak. No limit-ups or missing day-counts stay missing; never fake a 0.",
@@ -4616,11 +4613,10 @@
       "二板以上"
     ],
     "description": "当日涨停且 limit_times≥2 的家数（连续涨停分层中的连板段）。无连板的交易日为 0。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Heat",
     "category": "热度",
@@ -4634,11 +4630,11 @@
       "连板家数",
       "二板家数"
     ],
-    "as_of_note": "limit_list_d 涨停样本 limit_times≥2，日更、非实时；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。limit_list_d 涨停样本 limit_times≥2，日更、非实时；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "涨停行中 limit_times≥2 计数。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。涨停行中 limit_times≥2 计数。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Multi-Board Count",
     "description_en": "Names that closed limit-up with limit_times≥2 (the multi-board slice of the ladder). A session with none is 0.",
@@ -4657,11 +4653,10 @@
       "炸板"
     ],
     "description": "limit_list_d 中炸板家数/(涨停+炸板)；越高表示触及涨停后未封住的占比越大、板质量越差。无触及涨停样本返回缺失，不用 0 冒充。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Heat",
     "category": "热度",
@@ -4675,11 +4670,11 @@
       "炸板率",
       "炸板占比"
     ],
-    "as_of_note": "limit_list_d 的 Z/(U+Z)，日更、非实时；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。limit_list_d 的 Z/(U+Z)，日更、非实时；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "Z/(U+Z)。U+Z=0 则缺失。越高板质量越差。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。Z/(U+Z)。U+Z=0 则缺失。越高板质量越差。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Failed Limit-Up Rate",
     "description_en": "limit_list_d failed-limit names / (limit-up + failed-limit). Higher means more names tagged the limit and failed to hold — weaker board quality. No limit-touch sample stays missing; never fake a 0.",
@@ -4698,11 +4693,10 @@
       "封板"
     ],
     "description": "limit_list_d 中涨停家数/(涨停+炸板)；越高表示触及涨停后仍封住的占比越大。无触及涨停样本返回缺失。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Heat",
     "category": "热度",
@@ -4716,11 +4710,11 @@
       "封板率",
       "封板占比"
     ],
-    "as_of_note": "limit_list_d 的 U/(U+Z)，日更、非实时；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。limit_list_d 的 U/(U+Z)，日更、非实时；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "U/(U+Z)。U+Z=0 则缺失。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。U/(U+Z)。U+Z=0 则缺失。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Sealed Limit-Up Rate",
     "description_en": "limit_list_d limit-up names / (limit-up + failed-limit). Higher means more names that tagged the limit stayed sealed. No limit-touch sample stays missing.",
@@ -4739,11 +4733,10 @@
       "红盘"
     ],
     "description": "全市场日线快照中 pct_chg>0 且成交量>0 的家数。停牌（成交量缺失或为 0）不计入，不用 0 冒充停牌。快照不可用返回缺失。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Heat",
     "category": "热度",
@@ -4757,11 +4750,11 @@
       "上涨家数",
       "上涨几家"
     ],
-    "as_of_note": "stock/quote/daily 单日全市场快照聚合，日更、非实时；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。stock/quote/daily 单日全市场快照聚合，日更、非实时；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "GET /api/v1/tushare/stock/quote/daily?trade_date= 一次取全日。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。GET /api/v1/tushare/stock/quote/daily?trade_date= 一次取全日。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Advancers",
     "description_en": "Names in the daily snapshot with pct_chg>0 and volume>0. Halts (missing or zero volume) are excluded — a halt is not a 0. A missing snapshot stays missing.",
@@ -4780,11 +4773,10 @@
       "绿盘"
     ],
     "description": "全市场日线快照中 pct_chg<0 且成交量>0 的家数。停牌不计入；快照不可用返回缺失。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Heat",
     "category": "热度",
@@ -4798,11 +4790,11 @@
       "下跌家数",
       "下跌几家"
     ],
-    "as_of_note": "stock/quote/daily 单日全市场快照聚合，日更、非实时；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。stock/quote/daily 单日全市场快照聚合，日更、非实时；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "日线快照 pct_chg<0 且 vol>0。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。日线快照 pct_chg<0 且 vol>0。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Decliners",
     "description_en": "Names in the daily snapshot with pct_chg<0 and volume>0. Halts are excluded. A missing snapshot stays missing.",
@@ -4821,11 +4813,10 @@
       "收平"
     ],
     "description": "全市场日线快照中 pct_chg=0 且成交量>0 的家数。停牌不计入平盘；快照不可用返回缺失。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Heat",
     "category": "热度",
@@ -4839,11 +4830,11 @@
       "平盘家数",
       "平盘几家"
     ],
-    "as_of_note": "stock/quote/daily 单日全市场快照聚合，日更、非实时；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。stock/quote/daily 单日全市场快照聚合，日更、非实时；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "日线快照 pct_chg=0 且 vol>0；vol<=0 不计入。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。日线快照 pct_chg=0 且 vol>0；vol<=0 不计入。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Unchanged Count",
     "description_en": "Names in the daily snapshot with pct_chg=0 and volume>0. Halts are not unchanged. A missing snapshot stays missing.",
@@ -4862,11 +4853,10 @@
       "涨跌差"
     ],
     "description": "近 10 个交易日窗口内累计(上涨家数-下跌家数)。水位随窗口起点变化，看方向与变动不看绝对水平；样本日不足返回缺失。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Heat",
     "category": "热度",
@@ -4880,11 +4870,11 @@
       "腾落线",
       "涨跌家数差"
     ],
-    "as_of_note": "对最近约 10 个交易日各拉一次 daily 快照后累计，日更、非实时；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。对最近约 10 个交易日各拉一次 daily 快照后累计，日更、非实时；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "用 000001.SH 日线取交易日，再按日拉 daily 快照。窗口累计而非历史永久水位。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。用 000001.SH 日线取交易日，再按日拉 daily 快照。窗口累计而非历史永久水位。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#ADL",
     "description_en": "10-session cumulative (advancers − decliners). The level moves with the window start — read direction and change, not the absolute number. Too few session days stay missing.",
@@ -4903,11 +4893,10 @@
       "超大单"
     ],
     "description": "东财大盘资金流（moneyflow_mkt_dc）超大单净额+大单净额，单位元；正流入负流出。缺任一腿返回缺失，不用 0 冒充。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Flow",
     "category": "资金",
@@ -4921,11 +4910,11 @@
       "大单净额",
       "大单净流入"
     ],
-    "as_of_note": "moneyflow_mkt_dc 的 buy_elg_amount+buy_lg_amount（字段已是净额），日更；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。moneyflow_mkt_dc 的 buy_elg_amount+buy_lg_amount（字段已是净额），日更；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "GET /api/v1/tushare/raw/moneyflow_mkt_dc，不扫个股。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。GET /api/v1/tushare/raw/moneyflow_mkt_dc，不扫个股。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Large-Order Net",
     "description_en": "Eastmoney market moneyflow (moneyflow_mkt_dc) extra-large + large-order net, in yuan. Positive is inflow. A missing leg stays missing; never fake a 0.",
@@ -4944,11 +4933,10 @@
       "中单资金"
     ],
     "description": "东财大盘资金流中单净额，单位元；正流入负流出。缺字段返回缺失。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Flow",
     "category": "资金",
@@ -4962,11 +4950,11 @@
       "中单净额",
       "中单净流入"
     ],
-    "as_of_note": "moneyflow_mkt_dc 的 buy_md_amount（字段已是净额），日更；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。moneyflow_mkt_dc 的 buy_md_amount（字段已是净额），日更；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "moneyflow_mkt_dc.buy_md_amount。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。moneyflow_mkt_dc.buy_md_amount。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Mid-Order Net",
     "description_en": "Eastmoney market mid-order net, in yuan. Positive is inflow. A missing field stays missing.",
@@ -4985,11 +4973,10 @@
       "散户资金"
     ],
     "description": "东财大盘资金流小单净额，单位元；正流入负流出。缺字段返回缺失。",
-    "source": "tushare",
+    "source": "market",
     "fallback_source": "local",
     "sources": [
-      "tushare",
-      "local"
+      "market"
     ],
     "factor_type": "Flow",
     "category": "资金",
@@ -5003,11 +4990,11 @@
       "小单净额",
       "小单净流入"
     ],
-    "as_of_note": "moneyflow_mkt_dc 的 buy_sm_amount（字段已是净额），日更；市场级，无横截面分位",
+    "as_of_note": "由 fin-data /factor/value 提供（市场目录）。moneyflow_mkt_dc 的 buy_sm_amount（字段已是净额），日更；市场级，无横截面分位",
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "moneyflow_mkt_dc.buy_sm_amount。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。moneyflow_mkt_dc.buy_sm_amount。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Small-Order Net",
     "description_en": "Eastmoney market small-order net, in yuan. Positive is inflow. A missing field stays missing.",
