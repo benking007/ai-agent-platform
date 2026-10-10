@@ -16,6 +16,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const CONTRACT_JSON = path.resolve(here, '../../../services/myfund/contracts/workflow-node-contract.json');
 export const CONTRACT_MODULE = path.resolve(here, '../src/lib/workflowContract.js');
 
+/** Checkout on Windows rewrites LF to CRLF; comparisons ignore that and writes stay LF. */
+export function normalizeNewlines(text) {
+  return String(text).replace(/\r\n/g, '\n');
+}
+
 export function renderContractModule(jsonText) {
   const contract = JSON.parse(jsonText);
   const body = JSON.stringify(contract, null, 2);
@@ -52,12 +57,12 @@ function main(argv) {
       + `export const ${constant} = ${JSON.stringify(fields, null, 2)};\n`;
     let fieldsCurrent = '';
     try { fieldsCurrent = readFileSync(fieldsTarget, 'utf8'); } catch { /* first generation */ }
-    if (fieldsCurrent !== fieldsExpected) {
+    if (normalizeNewlines(fieldsCurrent) !== fieldsExpected) {
       if (check) { console.error(`${file}.js is out of sync`); return 1; }
       writeFileSync(fieldsTarget, fieldsExpected);
     }
   }
-  if (current === expected) {
+  if (normalizeNewlines(current) === expected) {
     console.log(`workflowContract.js is in sync with ${path.relative(process.cwd(), CONTRACT_JSON)}`);
     return 0;
   }
