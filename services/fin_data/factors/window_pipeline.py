@@ -976,6 +976,30 @@ def _value_rows(
     return rows
 
 
+class WindowFactorResult(list):
+    """gzip values 读出的长表行。版本字段只来自结果文件，不来自进程内常量。"""
+
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        algo_version: str | None,
+        price_basis: str | None,
+        generated_at: str | None,
+    ) -> None:
+        super().__init__(rows)
+        self.algo_version = algo_version
+        self.price_basis = price_basis
+        self.generated_at = generated_at
+
+
+def _file_version(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
 def compute_window_values(
     factor_name: str,
     *,
@@ -986,8 +1010,11 @@ def compute_window_values(
     end_date: str | None = None,
     now: datetime | None = None,
     root: str | Path | None = None,
-) -> list[dict[str, Any]]:
-    """从预热结果文件读一个窗口因子，返回 /factor/value 长表行。"""
+) -> WindowFactorResult:
+    """从预热 gzip 读一个窗口因子，返回 /factor/value 长表行。
+
+    结果文件缺失时抛 window_factor_unavailable，不回退空数组，也不读 factor_cache。
+    """
 
     if factor_name not in WINDOW_FACTOR_KEYS:
         _factor_error(
@@ -1030,12 +1057,18 @@ def compute_window_values(
             "window_factor_unavailable",
             f"{factor_name} 在最近已预热日 {session} 无该股读数",
         )
-    return rows
+    return WindowFactorResult(
+        rows,
+        algo_version=_file_version(payload.get("algo_version")),
+        price_basis=_file_version(payload.get("price_basis")),
+        generated_at=_file_version(payload.get("generated_at")),
+    )
 
 
 __all__ = [
     "DEFAULT_LOOKBACK",
     "WarmWindowError",
+    "WindowFactorResult",
     "backfill_window_factors",
     "compute_window_values",
     "list_open_sessions",

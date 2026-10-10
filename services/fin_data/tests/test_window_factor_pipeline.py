@@ -707,7 +707,14 @@ def test_query_existing_value_and_percent_rank(tmp_path, monkeypatch):
     assert body["count"] == 1
     assert body["items"][0]["factor_value"] == 0.9
     assert body["items"][0]["ts_code"] == "600519.SH"
+    assert body["cached"] is False
+    assert body["algo_version"] == algo_version
+    assert body["price_basis"] is None
+    assert body["generated_at"]
     assert "预计算落盘" in body["note"]
+    assert f"algo_version={algo_version}" in body["note"]
+    assert "price_basis=null" in body["note"]
+    assert body["generated_at"] in body["note"]
 
     ranked = client.get(
         "/api/v1/tushare/factor/value",
@@ -723,6 +730,177 @@ def test_query_existing_value_and_percent_rank(tmp_path, monkeypatch):
     assert ranked_body["count"] == 1
     assert ranked_body["items"][0]["pct_rank"] == 1.0
     assert ranked_body["pct_scope"] == "market"
+    assert ranked_body["cached"] is False
+    assert ranked_body["algo_version"] == body["algo_version"]
+    assert ranked_body["price_basis"] is None
+    assert ranked_body["generated_at"] == body["generated_at"]
+
+
+def _cache_snapshot(service) -> tuple[list[dict], list[dict]]:
+    conn = service.cache._connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT trade_date, factor_name, ts_code, factor_value, fetched_at "
+            "FROM factor_cache ORDER BY trade_date, factor_name, ts_code"
+        )
+        values = [dict(row) for row in cur.fetchall()]
+        cur.execute(
+            "SELECT query_key, params_json, as_of, row_count, fetched_at "
+            "FROM factor_cache_requests ORDER BY query_key"
+        )
+        markers = [dict(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
+    return values, markers
+
+
+def _plant_stale_window_cache(service) -> None:
+    """模拟旧 query_values 写入的 30 分钟缓存，数值与 gzip 故意不同。"""
+
+    stale = [
+        {
+            "factor_name": "dist_to_252d_high",
+            "ts_code": "600519.SH",
+            "trade_date": "20260909",
+            "factor_value": 9.9,
+        }
+    ]
+    service.cache.store(
+        {
+            "factor_name": "dist_to_252d_high",
+            "ts_code": "600519.SH",
+            "trade_date": "20260909",
+        },
+        stale,
+        as_of="20260909",
+        fetched_at=NOW,
+    )
+    service.cache.store(
+        {"factor_name": "dist_to_252d_high", "trade_date": "20260909"},
+        stale,
+        as_of="20260909",
+        fetched_at=NOW,
+    )
+
+
+def _rewrite_gzip_version(
+    root: Path,
+    trade_date: str,
+    *,
+    by_code: dict[str, float],
+    algo: str,
+    basis: str,
+    generated_at: str,
+) -> None:
+    payload = read_values(trade_date, root)
+    assert payload is not None
+    payload["algo_version"] = algo
+    payload["price_basis"] = basis
+    payload["generated_at"] = generated_at
+    for ts_code, value in by_code.items():
+        payload["items"][ts_code]["dist_to_252d_high"] = value
+    atomic_write_json_gz(values_path(trade_date, root), payload)
+
+
+def _assert_gzip_version(body: dict, *, algo: str, basis: str, generated_at: str, value: float) -> None:
+    assert body["cached"] is False
+    assert body["algo_version"] == algo
+    assert body["price_basis"] == basis
+    assert body["generated_at"] == generated_at
+    assert body["items"][0]["factor_value"] == pytest.approx(value)
+    assert body["items"][0]["factor_value"] != pytest.approx(9.9)
+    assert "预计算落盘" in body["note"]
+    assert f"algo_version={algo}" in body["note"]
+    assert f"price_basis={basis}" in body["note"]
+    assert f"generated_at={generated_at}" in body["note"]
+
+
+def test_window_query_serves_gzip_not_stale_factor_cache(tmp_path, monkeypatch):
+    _seed_values(tmp_path, "20260909", {"000001.SZ": 0.1, "600519.SH": 0.2})
+    _rewrite_gzip_version(
+        tmp_path,
+        "20260909",
+        by_code={"000001.SZ": 0.1, "600519.SH": 0.2},
+        algo="combo_tech_v1",
+        basis="raw_x_adj",
+        generated_at="2026-09-09T18:00:00+08:00",
+    )
+    client = _make_client(tmp_path, lambda *_a, **_k: [], monkeypatch)
+    service = tushare_factor_routes._service
+    _plant_stale_window_cache(service)
+    before = _cache_snapshot(service)
+
+    params = {
+        "factor_name": "dist_to_252d_high",
+        "ts_code": "600519.SH",
+        "trade_date": "20260909",
+    }
+    first = client.get("/api/v1/tushare/factor/value", params=params)
+    assert first.status_code == 200
+    _assert_gzip_version(
+        first.json(),
+        algo="combo_tech_v1",
+        basis="raw_x_adj",
+        generated_at="2026-09-09T18:00:00+08:00",
+        value=0.2,
+    )
+
+    ranked = client.get(
+        "/api/v1/tushare/factor/value",
+        params={**params, "with_pct": "true"},
+    )
+    assert ranked.status_code == 200
+    ranked_body = ranked.json()
+    _assert_gzip_version(
+        ranked_body,
+        algo="combo_tech_v1",
+        basis="raw_x_adj",
+        generated_at="2026-09-09T18:00:00+08:00",
+        value=0.2,
+    )
+    assert ranked_body["items"][0]["pct_rank"] == 1.0
+
+    _rewrite_gzip_version(
+        tmp_path,
+        "20260909",
+        by_code={"000001.SZ": 0.1, "600519.SH": 0.77},
+        algo="combo_tech_v2",
+        basis="raw_x_adj",
+        generated_at="2026-09-09T21:30:00+08:00",
+    )
+    bumped = client.get("/api/v1/tushare/factor/value", params=params)
+    assert bumped.status_code == 200
+    _assert_gzip_version(
+        bumped.json(),
+        algo="combo_tech_v2",
+        basis="raw_x_adj",
+        generated_at="2026-09-09T21:30:00+08:00",
+        value=0.77,
+    )
+    assert _cache_snapshot(service) == before
+
+
+def test_missing_gzip_does_not_serve_factor_cache(tmp_path, monkeypatch):
+    client = _make_client(tmp_path, lambda *_a, **_k: [], monkeypatch)
+    service = tushare_factor_routes._service
+    _plant_stale_window_cache(service)
+    before = _cache_snapshot(service)
+    response = client.get(
+        "/api/v1/tushare/factor/value",
+        params={
+            "factor_name": "dist_to_252d_high",
+            "ts_code": "600519.SH",
+            "trade_date": "20260909",
+        },
+    )
+    assert response.status_code == 503
+    body = response.json()
+    assert body["code"] == "window_factor_unavailable"
+    assert body["error"] == "window_factor_unavailable"
+    assert "尚未预热" in body["message"]
+    assert "items" not in body
+    assert _cache_snapshot(service) == before
 
 
 def test_query_missing_file_is_503_without_items(tmp_path, monkeypatch):
@@ -793,6 +971,9 @@ def test_query_without_date_uses_latest_preheated(tmp_path, monkeypatch):
     assert len(rows) == 1
     assert rows[0]["trade_date"] == "20260908"
     assert rows[0]["factor_value"] == 0.33
+    assert rows.algo_version == algo_version
+    assert rows.price_basis is None
+    assert rows.generated_at
 
 
 def test_query_without_date_errors_when_no_preheat(tmp_path, monkeypatch):
