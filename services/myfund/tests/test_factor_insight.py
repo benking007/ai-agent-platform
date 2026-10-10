@@ -575,16 +575,24 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["insights"][0]["window"], 14)
 
     async def test_market_factor_allows_empty_ts_code(self):
-        async def fetch(path, _params):
-            if path.endswith("/index/quote/daily"):
-                return {"items": [{"trade_date": "20260911", "close": 1}]}
-            if path.endswith("/stock/limit/list"):
-                return {
-                    "items": [
-                        {"trade_date": "20260911", "limit": "U", "ts_code": "000001.SZ"}
-                    ]
-                }
-            raise AssertionError(path)
+        calls: list[tuple[str, dict]] = []
+
+        async def fetch(path, params):
+            calls.append((path, dict(params)))
+            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertNotIn("with_pct", params)
+            self.assertNotIn("ts_code", params)
+            return {
+                "as_of": "20260911",
+                "items": [
+                    {
+                        "factor_name": "mkt_limit_up_cnt",
+                        "ts_code": "",
+                        "trade_date": "20260911",
+                        "factor_value": 1,
+                    }
+                ],
+            }
 
         result = await build_factor_insight(
             "",
@@ -592,8 +600,10 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
             fetcher=fetch,
             trade_date="20260911",
         )
+        self.assertEqual(calls[0][1]["factor_name"], "mkt_limit_up_cnt")
         self.assertEqual(result["ts_code"], "")
         self.assertEqual(result["insights"][0]["current"], 1.0)
+        self.assertEqual(result["insights"][0]["source"], "market")
         self.assertNotIn("未能确定标的代码", result.get("material_text") or "")
 
     async def test_gold_factor_uses_composite_endpoint(self):

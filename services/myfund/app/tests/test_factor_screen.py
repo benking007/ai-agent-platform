@@ -372,6 +372,54 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         self.assertLess(text.index("000001.SZ"), text.index("600519.SH"))
         self.assertIn("市场分位=-", text)
 
+    async def test_market_scope_does_not_send_with_pct(self):
+        calls: list[tuple[str, dict]] = []
+
+        async def fetch(path, params):
+            calls.append((path, dict(params)))
+            return {
+                "count": 1,
+                "as_of": "20260911",
+                "items": [
+                    {
+                        "factor_name": "mkt_limit_up_cnt",
+                        "ts_code": "",
+                        "trade_date": "20260911",
+                        "factor_value": 12,
+                    }
+                ],
+            }
+
+        text = await build_factor_screen(
+            {"query": "mkt_limit_up_cnt", "trade_date": "20260911", "limit": 5},
+            fetcher=fetch,
+        )
+
+        self.assertEqual(calls[0][0], "/api/v1/tushare/factor/value")
+        self.assertEqual(
+            calls[0][1],
+            {"factor_name": "mkt_limit_up_cnt", "trade_date": "20260911"},
+        )
+        self.assertNotIn("with_pct", calls[0][1])
+        self.assertIn("mkt_limit_up_cnt", text)
+        self.assertIn("12", text)
+
+    async def test_market_scope_rejects_percentile_filter(self):
+        async def fetch(_path, _params):
+            raise AssertionError("市场级因子不应为分位过滤调用上游")
+
+        text = await build_factor_screen(
+            {
+                "query": "mkt_limit_up_cnt",
+                "trade_date": "20260911",
+                "pct_min": 0.8,
+            },
+            fetcher=fetch,
+        )
+        payload = json.loads(text)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"], "market_factor_pct_unsupported")
+
     async def test_local_margin_ranks_via_factor_value(self):
         calls: list[tuple[str, dict]] = []
 

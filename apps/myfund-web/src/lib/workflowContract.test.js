@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { WORKFLOW_NODE_CONTRACT as CONTRACT } from './workflowContract.js';
-import { renderContractModule } from '../../scripts/sync-workflow-contract.mjs';
+import { normalizeNewlines, renderContractModule } from '../../scripts/sync-workflow-contract.mjs';
 import {
   NODE_TYPES, NOTIFY_CHANNELS, OUTPUT_FORMATS, PALETTE_NODE_TYPES, PORT_TYPES, SINGLETON_NODE_TYPES,
   edgeAllowed, nodePorts,
@@ -18,7 +18,10 @@ const CONTRACT_MODULE = new URL('./workflowContract.js', import.meta.url);
 
 test('the generated module is byte-identical to what the sync script renders from the JSON contract', () => {
   const jsonText = readFileSync(CONTRACT_JSON, 'utf8');
-  assert.equal(readFileSync(CONTRACT_MODULE, 'utf8'), renderContractModule(jsonText));
+  assert.equal(
+    normalizeNewlines(readFileSync(CONTRACT_MODULE, 'utf8')),
+    normalizeNewlines(renderContractModule(jsonText)),
+  );
   assert.deepEqual(CONTRACT, JSON.parse(jsonText));
 });
 

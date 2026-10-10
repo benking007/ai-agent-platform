@@ -14,6 +14,7 @@ from .factor_catalog import (
     detect_factor_intent,
     detect_residual_realtime_conditions,
     factor_lookup,
+    is_fin_data_market_factor,
     load_factor_catalog,
     parse_factor_group_ref,
     resolve_factor_group,
@@ -421,7 +422,17 @@ async def build_factor_screen(
     # 上游 /factor/value 不接受 limit，截断在本工具内完成（ranked[:limit]）；
     # 曾因透传 limit 被参数契约预检拦下，勿再加回。
     wants_percentile = pct_min is not None or pct_max is not None
-    if (
+    if is_fin_data_market_factor(factor):
+        if wants_percentile:
+            return _compact_json(
+                {
+                    "ok": False,
+                    "error": "market_factor_pct_unsupported",
+                    "message": "市场级因子无个股横截面分位，不支持 pct_min/pct_max，也不传 with_pct",
+                    "factor_name": factor_name,
+                }
+            )
+    elif (
         wants_percentile
         or str(factor.get("source") or "").casefold() != "local"
         or bool(factor.get("pct_supported"))

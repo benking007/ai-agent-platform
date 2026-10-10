@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
 const components = readFileSync(new URL('../styles/components.css', import.meta.url), 'utf8');
-const chatStream = readFileSync(new URL('../components/ChatStream.jsx', import.meta.url), 'utf8');
+// Windows CI checks out CRLF; the effect locator below matches LF source shape.
+const chatStream = readFileSync(new URL('../components/ChatStream.jsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
 function extractAtMediaBlock(cssText, query) {
   const marker = `@media ${query}`;

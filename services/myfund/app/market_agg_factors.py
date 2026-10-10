@@ -1,8 +1,8 @@
-"""Market-wide aggregate factors from limit_list_d / daily / moneyflow_mkt_dc.
+"""本地市场聚合兜底，不是 mkt_* 的主读路径。
 
-Same serving path as combo tech: ``factor_insight._local_fallback``. No new
-pipeline. Missing inputs stay missing — never filled with 0 unless 0 is the
-observed count (e.g. a trading day with no limit-up names).
+主路径是 fin-data ``/api/v1/tushare/factor/value``（目录 source=market）。
+仅当该请求失败时，``factor_insight`` 才调用这里，并标 ``MARKET_AGG_FALLBACK``。
+缺数保持缺失，不用 0 冒充（交易日确实没有涨停时，计数 0 是真值）。
 """
 
 from __future__ import annotations
