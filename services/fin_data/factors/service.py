@@ -577,8 +577,8 @@ def _normalise_query(query: dict[str, str | None]) -> dict[str, str]:
 
 
 def _query_key(query: dict[str, str | None]) -> tuple[str, str]:
-    # TODO(CR-03): 公式/复权版本尚未纳入 key；历史修订与覆盖标记的快照版本绑定
-    # 需要另行迁移，当前 TTL 只限制抓取年龄，不保证公式/复权版本一致。
+    # 公式/复权版本尚未纳入 key，TTL 只限制抓取年龄。
+    # 窗口因子不走这张缓存：只读 gzip，避免 --force / --refresh-basis 被挡住。
     payload = json.dumps(
         _normalise_query(query),
         ensure_ascii=False,
@@ -906,6 +906,25 @@ def _percent_rank(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
+def _format_window_factor_note(
+    algo_version: str | None,
+    price_basis: str | None,
+    generated_at: str | None,
+) -> str:
+    """窗口因子说明：版本字段与 gzip 结果文件一致，供调用方核对重算。"""
+
+    def shown(value: str | None) -> str:
+        return value if value else "null"
+
+    return (
+        "由 fin-data 预计算落盘提供（gzip 为唯一读路径，不写入 factor_cache）；"
+        f"algo_version={shown(algo_version)}，"
+        f"price_basis={shown(price_basis)}，"
+        f"generated_at={shown(generated_at)}；"
+        "窗口类技术因子仅已预热日可查，支持全市场横截面分位"
+    )
+
+
 class TushareFactorService:
     def __init__(
         self,
@@ -1178,6 +1197,7 @@ class TushareFactorService:
         is_pro = bool(canonical_factor and lookup_pro_factor(canonical_factor))
         is_event = bool(canonical_factor and lookup_event_factor(canonical_factor))
         is_market = bool(canonical_factor and lookup_market_factor(canonical_factor))
+        is_window = bool(canonical_factor and canonical_factor in WINDOW_FACTOR_KEYS)
         if with_pct and is_market:
             raise FactorError(
                 "market_factor_pct_unsupported",
@@ -1235,8 +1255,13 @@ class TushareFactorService:
             }
         )
         now = self.now_fn()
-        entry = self.cache.load(query)
-        cache_hit = entry is not None and self._can_use_cache(query, entry, now)
+        # 窗口因子的权威结果在 gzip。factor_cache 的 key 不含 algo_version /
+        # price_basis，命中后会把 --force / --refresh-basis 的新版本挡住最多 30 分钟。
+        if is_window:
+            cache_hit = False
+        else:
+            entry = self.cache.load(query)
+            cache_hit = entry is not None and self._can_use_cache(query, entry, now)
         if cache_hit:
             assert entry is not None
             rows = entry.rows
@@ -1325,15 +1350,18 @@ class TushareFactorService:
                 if not rows:
                     as_of = None
             # 交易所覆盖率不达标的快照不能进缓存，否则残缺截面会被反复对外提供。
+            # 窗口因子同样不写 factor_cache：重算后的 gzip 必须立刻可见。
             degraded = bool(getattr(rows, "degraded", False))
-            if not degraded:
+            if not degraded and not is_window:
                 self.cache.store(query, rows, as_of=as_of, fetched_at=self.now_fn())
 
+        window_algo = getattr(rows, "algo_version", None) if is_window else None
+        window_basis = getattr(rows, "price_basis", None) if is_window else None
+        window_generated = getattr(rows, "generated_at", None) if is_window else None
         if is_local:
-            if (canonical_factor or "") in WINDOW_FACTOR_KEYS:
-                note = (
-                    "由 fin-data 预计算落盘提供（同 /factor/value）；"
-                    "窗口类技术因子仅已预热日可查，支持全市场横截面分位"
+            if is_window:
+                note = _format_window_factor_note(
+                    window_algo, window_basis, window_generated
                 )
             elif (canonical_factor or "") in CROSS_SECTION_PCT_LOCAL_FACTORS:
                 note = (
@@ -1362,7 +1390,7 @@ class TushareFactorService:
             )
         else:
             note = "Tushare 因子值日更、非实时；每日约 18:30-19:30 更新"
-        output_rows = _percent_rank(rows) if with_pct else rows
+        output_rows = _percent_rank(rows) if with_pct else list(rows)
         if with_pct and codes:
             output_rows = _filter_rows_by_ts_codes(output_rows, codes)
         payload: dict[str, Any] = {
@@ -1375,6 +1403,10 @@ class TushareFactorService:
             "items": output_rows,
             "note": note,
         }
+        if is_window:
+            payload["algo_version"] = window_algo
+            payload["price_basis"] = window_basis
+            payload["generated_at"] = window_generated
         if fetch_trade_date and as_of and as_of != fetch_trade_date:
             payload["requested_trade_date"] = fetch_trade_date
             payload["fallback"] = True

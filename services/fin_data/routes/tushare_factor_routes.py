@@ -132,6 +132,9 @@ def factor_value(
     或日期区间（横截面日取 end_date，无则 trade_date）；完全无日期才 400
     pct_requires_market_snapshot；未列入白名单的本地因子 400 local_factor_pct_unsupported；
     ④ factor_name 不在 /list 目录 → 404 unknown_factor。
+    窗口因子只读预热 gzip，不读写 factor_cache；响应含 algo_version、
+    price_basis、generated_at（与结果文件一致）。文件缺失返回 503
+    window_factor_unavailable，不回退空数组。
     """
     try:
         return _service.query_values(
