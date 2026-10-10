@@ -31,3 +31,17 @@ export function normalizeSessionId(raw) {
 export function shouldApplyUrlSession(urlSessionId, currentSessionId) {
   return normalizeSessionId(urlSessionId) !== normalizeSessionId(currentSessionId);
 }
+
+/** A historical URL owns the conversation layout even before messages arrive.
+ * Do not use a cached session id: a genuinely new task must remain the home. */
+export function shouldShowConversation({ urlSessionId, isNewTask = false, messageCount = 0, diagnosing = false } = {}) {
+  return (!isNewTask && normalizeSessionId(urlSessionId) != null) || messageCount > 0 || Boolean(diagnosing);
+}
+
+/** Only a newly created session may fill an empty URL. Explicit navigation to
+ * the home clears the URL before the hook resets its old session state. */
+export function shouldSyncNewTaskSession({ sessionId, urlSessionId, previousUrlSessionId }) {
+  return normalizeSessionId(sessionId) != null
+    && normalizeSessionId(urlSessionId) == null
+    && normalizeSessionId(previousUrlSessionId) == null;
+}

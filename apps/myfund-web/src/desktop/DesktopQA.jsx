@@ -14,6 +14,7 @@ import { StoreLink } from '../pages/SkillPubs.jsx';
 import DesktopGoogleLogin from '../components/DesktopGoogleLogin.jsx';
 import AuthCard from '../components/AuthCard.jsx';
 import NewTask from '../pages/NewTask.jsx';
+import DesktopLayoutQA from './DesktopLayoutQA.jsx';
 
 const paragraph = '这是一段仅供界面验收的示例内容，用来检查中文字号、行距与跨段选中。并非行情或投资建议。';
 const table = `| 往下压的 | 往上托的 |\n| --- | --- |\n| 港股 10 月 2 日跌超 2%，年内第二次跌破 24000 | 9·29 政策组合拳（房贷贴息 + PSL 降息 25bp + 再贷款） |\n| 美债 10 年期 5.28%、30 年期 5.62%，24 年新高 | 9 月制造业 PMI 回到 50.1，重上扩张区 |\n| 布伦特原油破 100 美元，输入型通胀 | 三季报近七成预喜，134 家节后集中披露 |`;
@@ -65,6 +66,7 @@ export default function DesktopQA() {
     setNotice(`本地模拟：已请求打开 ${money} 元的独立充值浏览器（没有网络请求，没有付款）`);
     return { opened: true };
   };
+  if (tab === 'layout') return <DesktopLayoutQA onBack={() => setTab('home')} />;
   if (tab === 'download') return <>
     <NewTask />
     <div style={{ position: 'fixed', bottom: 8, left: 8, zIndex: 100, background: 'var(--card-bg)', padding: 8, border: '1px solid var(--border)', fontSize: 11 }}>
@@ -85,7 +87,7 @@ export default function DesktopQA() {
       <div className="sidebar-brand"><span className="sidebar-logo"><LogoMark />{!collapsed && <>myfund<sup className="logo-domain">.work</sup></>}</span></div>
       <button className="btn-secondary" onClick={() => setCollapsed(value => !value)} aria-label="展开或收起侧栏">{collapsed ? '›' : '收起'}</button>
       <nav className="sidebar-nav" style={{ marginTop: 20 }}>
-        {[['home', '新任务'], ['download', '下载布局验收'], ['chat', '对话与表格'], ['canvas', '自动化画布'], ['scrollbars', '滚动条验收'], ['checkout', '充值交互验收'], ['account', '账户布局验收'], ['store', 'Skill 商店验收'], ['google', 'Google 登录验收']].map(([key, label]) => <button className={`sidebar-item${tab === key ? ' active' : ''}`} key={key} onClick={() => setTab(key)}>{collapsed ? label.slice(0, 1) : label}</button>)}
+        {[['home', '新任务'], ['layout', '页面宽度验收'], ['download', '下载布局验收'], ['chat', '对话与表格'], ['canvas', '自动化画布'], ['scrollbars', '滚动条验收'], ['checkout', '充值交互验收'], ['account', '账户布局验收'], ['store', 'Skill 商店验收'], ['google', 'Google 登录验收']].map(([key, label]) => <button className={`sidebar-item${tab === key ? ' active' : ''}`} key={key} onClick={() => setTab(key)}>{collapsed ? label.slice(0, 1) : label}</button>)}
       </nav>
       <span className="text-muted" style={{ fontSize: 11 }}>本地 QA</span>
     </aside>

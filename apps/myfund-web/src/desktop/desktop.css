@@ -2,6 +2,9 @@
 html[data-desktop] {
   --app-vvh: calc(100dvh - 42px) !important;
   --page-max-width: 1080px;
+  --desktop-page-gutter: clamp(20px, 2.5vw, 36px);
+  --desktop-scrollbar-size: 10px;
+  --desktop-chat-frame-width: calc(var(--page-max-width) + 2 * var(--desktop-page-gutter) + 2 * var(--desktop-scrollbar-size));
   --font-family: 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'PingFang SC', Arial, sans-serif;
   font-synthesis: none;
 }
@@ -56,13 +59,35 @@ html[data-desktop] *::-webkit-scrollbar-thumb:active {
 .desktop-qa .sidebar-item { border: 0; text-align: left; font: inherit; }
 html[data-desktop] .app-shell { height: var(--app-vvh); min-height: 0; overflow: hidden; flex: 1; }
 html[data-desktop] .sidebar { height: var(--app-vvh); min-height: 0; }
-html[data-desktop] .app-main { height: var(--app-vvh); min-height: 0; overflow-y: auto; padding: 32px 36px 48px; }
-html[data-desktop] .app-main-chat, html[data-desktop] .app-main:has(.chat-stream) { padding: 0; overflow: hidden; }
+/* Reserve the same symmetric scroll gutter before and after asynchronous data
+   arrives. Page width is viewport-owned, never derived from its loaded content. */
+html[data-desktop] .app-main { height: var(--app-vvh); min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; padding: 32px var(--desktop-page-gutter) 48px; }
+html[data-desktop] .page-wrap,
+html[data-desktop] .home-hero,
+html[data-desktop] .template-grid {
+  width: 100%; min-width: 0; max-width: var(--page-max-width); margin-inline: auto;
+}
+/* The message scrollport, not its non-scrolling parent, owns the gutter. */
+html[data-desktop] .app-main-chat, html[data-desktop] .app-main:has(.chat-stream) { padding: 0; overflow: hidden; scrollbar-gutter: auto; }
+html[data-desktop] .chat-stream { --chat-messages-max-width: var(--page-max-width); min-width: 0; }
+html[data-desktop] .chat-messages { padding-inline: var(--desktop-page-gutter); scrollbar-gutter: stable both-edges; }
+html[data-desktop] .chat-messages-content { max-width: var(--page-max-width); padding-inline: 0; }
+/* Context cards match the message frame. Input widths retain their existing
+   independent sizing in components.css. */
+html[data-desktop] .chat-context-inline {
+  max-width: var(--desktop-chat-frame-width);
+  padding-inline: calc(var(--desktop-page-gutter) + var(--desktop-scrollbar-size));
+}
+html[data-desktop] .chat-scroll-to-bottom {
+  right: max(calc(var(--desktop-page-gutter) + var(--desktop-scrollbar-size)), calc((100% - var(--page-max-width)) / 2));
+}
 /* Account is a standalone route, not an AppShell child. Its web-only 100vh
    columns overflow below our 42px titlebar even when the outer flex item shrinks.
    Only the root owns viewport sizing; both scroll panes inherit that height. */
 html[data-desktop] .account-page { flex: 1 1 0; height: var(--app-vvh); min-height: 0; overflow: hidden; }
 html[data-desktop] .account-sidebar, html[data-desktop] .account-main { height: 100%; min-height: 0; overflow-y: auto; }
+html[data-desktop] .account-main { padding: 32px var(--desktop-page-gutter) 48px; scrollbar-gutter: stable both-edges; }
+html[data-desktop] .account-content-section { width: min(var(--page-max-width), 100%); }
 html[data-desktop] .account-sidebar > * { flex-shrink: 0; }
 @media (max-width: 700px) {
   html[data-desktop] .account-page { display: flex; flex-direction: column; }

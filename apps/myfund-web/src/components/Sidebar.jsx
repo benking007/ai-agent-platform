@@ -531,7 +531,7 @@ export default function Sidebar({
       }
     } catch {}
     if (sid) {
-      navigate(`/?session=${sid}`);
+      navigate(`/?session=${sid}&new=1`);
     } else {
       navigate('/');
     }

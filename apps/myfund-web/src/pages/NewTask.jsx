@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
 import DesktopDownload from '../components/DesktopDownload.jsx';
@@ -21,7 +21,7 @@ import {
 import { localizeTemplate } from '../lib/templateCopy.js';
 import { pickHeroBenefitKey } from '../lib/heroBenefits.js';
 import { autoMetaFromSchedule, hasAutoSchedule, isAutoMessage } from '../lib/autoConfirm.js';
-import { normalizeSessionId } from '../lib/chatSession.js';
+import { normalizeSessionId, shouldShowConversation, shouldSyncNewTaskSession } from '../lib/chatSession.js';
 import { useTranslation } from '../lib/i18n.js';
 import '../styles/templates.css';
 
@@ -170,6 +170,7 @@ export default function NewTask() {
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialSessionId = searchParams.get('session');
+  const previousUrlSession = useRef(initialSessionId);
   const [heroKey] = useState(() => pickHeroBenefitKey());
   const [tab, setTab] = useState('watch');
   const [templates, setTemplates] = useState(TASK_TEMPLATES);
@@ -193,12 +194,16 @@ export default function NewTask() {
     running,
     diagnosing,
     statusLines,
+    liveAnswer,
     handleSend: sendMessage,
     handleStop,
     sessionId,
     model,
     setModel,
-  } = useChatFlow({ initialSessionId });
+    historyError,
+    historyLoading,
+    retryHistory,
+  } = useChatFlow({ initialSessionId, restoreCachedSession: false });
   const heroComposerMenus = useChatComposerMenus({
     segments,
     onSegmentsChange: setSegments,
@@ -209,10 +214,10 @@ export default function NewTask() {
   useEffect(() => {
     // 仅在 URL 尚无 session 参数时补充（新会话创建后首次同步）；
     // URL 已有 session 参数（用户/侧栏导航）时绝不覆盖，避免用旧 sessionId 回写 URL。
-    if (!sessionId) return;
     const urlSid = normalizeSessionId(searchParams.get('session'));
-    if (urlSid === sessionId) return;
-    if (urlSid) return;
+    const shouldSync = shouldSyncNewTaskSession({ sessionId, urlSessionId: urlSid, previousUrlSessionId: previousUrlSession.current });
+    previousUrlSession.current = urlSid;
+    if (!shouldSync) return;
     const next = new URLSearchParams(searchParams);
     next.set('session', String(sessionId));
     setSearchParams(next, { replace: true });
@@ -239,7 +244,16 @@ export default function NewTask() {
     };
   }, []);
 
-  const inConversation = messages.length > 0 || diagnosing;
+  const inConversation = shouldShowConversation({ urlSessionId: initialSessionId, isNewTask: searchParams.get('new') === '1', messageCount: messages.length, diagnosing });
+
+  // Sidebar reserves a UUID without creating a server session. Keep that fresh
+  // task on the home, then discard its marker as soon as conversation begins.
+  useEffect(() => {
+    if (searchParams.get('new') !== '1' || (!messages.length && !diagnosing)) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('new');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, messages.length, diagnosing, setSearchParams]);
 
   useEffect(() => {
     if (inConversation) return undefined;
@@ -287,7 +301,7 @@ export default function NewTask() {
   };
 
   return (
-    <AppShell>
+    <AppShell mainClassName={inConversation ? 'app-main-chat' : ''}>
       {!inConversation && <DesktopDownload />}
       {!inConversation && (
         <div className="home-hero" data-testid="home-hero">
@@ -343,13 +357,17 @@ export default function NewTask() {
           disabled={sending}
           diagnosing={diagnosing}
           statusLines={statusLines}
+          liveAnswer={liveAnswer}
           draft={draft}
           onDraftChange={setDraft}
           model={model}
           onModelChange={setModel}
-          sessionId={sessionId}
+          sessionId={normalizeSessionId(initialSessionId) || sessionId}
           running={running}
           onStop={handleStop}
+          historyError={historyError}
+          historyLoading={historyLoading}
+          onRetryHistory={retryHistory}
         />
       ) : (
         <div className="template-grid">

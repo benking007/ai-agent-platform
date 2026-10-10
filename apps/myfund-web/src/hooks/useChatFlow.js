@@ -152,7 +152,7 @@ function clearTimer(timerRef) {
   }
 }
 
-export default function useChatFlow({ initialSessionId = null } = {}) {
+export default function useChatFlow({ initialSessionId = null, restoreCachedSession = true } = {}) {
   const { pathname } = useLocation();
   const storageKey = `myfund_chat_session_${pathname}`;
   const { t } = useTranslation();
@@ -165,6 +165,7 @@ export default function useChatFlow({ initialSessionId = null } = {}) {
   const [sessionId, setSessionId] = useState(() => {
     const urlSid = normalizeSessionId(initialSessionId);
     if (urlSid != null) return urlSid;
+    if (!restoreCachedSession) return null;
     try {
       return normalizeSessionId(sessionStorage.getItem(storageKey));
     } catch {
