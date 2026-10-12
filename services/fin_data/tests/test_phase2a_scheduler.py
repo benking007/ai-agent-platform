@@ -11,7 +11,11 @@ import pytest
 from core.db_connection import _SQLiteConnectionWrapper
 from jobs import sync_integrity, sync_runtime
 from jobs.sync_definitions import SYNC_DEFINITIONS, validate_definition
-from jobs.sync_integrity import check_dataset_day, resolve_check_date
+from jobs.sync_integrity import (
+    check_dataset_day,
+    resolve_check_date,
+    us_daily_equity_max_gap,
+)
 
 
 def test_all_versioned_definitions_validate_and_start_disabled() -> None:
@@ -24,7 +28,7 @@ def test_all_versioned_definitions_validate_and_start_disabled() -> None:
     assert by_key["us_daily"].cron_expr == "0 10 * * 1-5"
     assert by_key["us_daily"].version == 2
     assert by_key["us_daily"].retry_policy["delay_seconds"] == 3600
-    assert by_key["us_daily"].retry_policy["max_attempts"] == 3
+    assert by_key["us_daily"].retry_policy["max_attempts"] == 7
     assert "upstream_empty" in by_key["us_daily"].retry_policy["retryable"]
     assert "upstream_empty" not in by_key["hk_daily"].retry_policy["retryable"]
     assert by_key["event_us_basic"].cron_expr == "0 6 * * 1-5"
@@ -696,6 +700,12 @@ def us_paged_runtime(monkeypatch: pytest.MonkeyPatch) -> tuple[dict, Mock, Mock,
     monkeypatch.setattr(
         sync_runtime, "count_us_daily_listed_equity_expected", equity_expected
     )
+    monkeypatch.setattr(sync_runtime, "_repair_us_daily_lookback", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        sync_runtime,
+        "assess_us_daily_coverage",
+        lambda *_a, **_k: {"status": "PASS", "gap_count": 0, "upstream_short": False},
+    )
     return definition, pull, integrity, advance
 
 
@@ -713,7 +723,11 @@ def test_us_daily_incremental_uses_paged_pull_and_advances_after_integrity(
     assert outcome.status == "success"
     pull.assert_called_once_with("us_daily", "20260929", page_size=8000)
     integrity.assert_called_once_with(
-        ["us_daily"], "US", trade_date="2026-09-29", expected_rows=10379, max_gap=50
+        ["us_daily"],
+        "US",
+        trade_date="2026-09-29",
+        expected_rows=10379,
+        max_gap=us_daily_equity_max_gap(10379, floor=sync_runtime.CLOSED_LOOP_MAX_GAP),
     )
     advance.assert_called_once_with(definition, "2026-09-29")
     assert [call[0] for call in calls.mock_calls] == ["pull", "integrity", "advance"]
@@ -994,6 +1008,12 @@ def test_closed_loop_integrity_and_runtime_watermarks(
         "resolve_check_date",
         Mock(return_value={"status": "READY", "trade_date": "2026-09-29"}),
     )
+    monkeypatch.setattr(sync_runtime, "_repair_us_daily_lookback", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        sync_runtime,
+        "assess_us_daily_coverage",
+        lambda *_a, **_k: {"status": "PASS", "gap_count": 0, "upstream_short": False},
+    )
     monkeypatch.setattr(
         _cron,
         "pull_one_day_detailed",
@@ -1090,6 +1110,12 @@ def test_canonical_status_defers_to_integrity_before_advancing_watermarks(
     }
     monkeypatch.setattr(sync_integrity, "get_connection", canonical_connection)
     monkeypatch.setattr(sync_runtime, "get_connection", Mock)
+    monkeypatch.setattr(sync_runtime, "_repair_us_daily_lookback", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        sync_runtime,
+        "assess_us_daily_coverage",
+        lambda *_a, **_k: {"status": "PASS", "gap_count": 0, "upstream_short": False},
+    )
     monkeypatch.setattr(
         sync_runtime,
         "resolve_check_date",

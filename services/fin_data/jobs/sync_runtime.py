@@ -23,12 +23,16 @@ from jobs.sync_definitions import (
     validate_definition,
 )
 from jobs.sync_integrity import (
+    US_DAILY_LOOKBACK_OPEN_DAYS,
     apply_hk_listed_coverage_policy,
+    assess_us_daily_coverage,
     check_many,
     classify_hk_listed_coverage,
     count_hk_daily_listed_equity_expected,
     count_us_daily_listed_equity_expected,
+    list_prior_us_open_dates,
     resolve_check_date,
+    us_daily_equity_max_gap,
 )
 
 log = logging.getLogger("fin-data.jobs.sync_runtime")
@@ -65,12 +69,13 @@ class PartialSyncError(RuntimeError):
 
 
 class UpstreamEmptyRetry(RetryableJobError):
-    """A calendar trade day came back empty and may be published later.
+    """A calendar trade day came back empty or incomplete and may fill in later.
 
     This is only for ``us_daily``. Weekends and holidays are not requested:
     the trade calendar resolves the cutoff to the last open day first. An
-    empty response still does not advance the watermark. The worker requeues
-    until ``max_retry`` and then leaves the run failed.
+    empty page, or a page below the independent coverage bar, does not advance
+    the watermark. The worker requeues until ``max_retry`` and then leaves the
+    run failed. The class name stays on the ``upstream_empty`` retry path.
     """
 
     def __init__(self, message: str, *, retry_after_seconds: int) -> None:
@@ -657,13 +662,90 @@ def _legacy_mirror_refresh(definition: dict[str, Any]) -> SyncOutcome:
     return SyncOutcome("success", summary=summary)
 
 
+def _us_daily_retry_delay_seconds(definition: dict[str, Any]) -> int:
+    return int(
+        (definition.get("retry_policy") or {}).get("delay_seconds")
+        or US_DAILY_EMPTY_RETRY_DELAY_SECONDS
+    )
+
+
+def _repair_us_daily_lookback(trade_date: str) -> list[dict[str, Any]]:
+    """Re-pull recent open days that are still under the coverage bar.
+
+    Upsert is INSERT OR REPLACE / MySQL REPLACE. This does not delete rows
+    that the short page omitted. A day with no independent baseline is left
+    alone. A day that is still short after the refetch is alerted and does
+    not, by itself, block today's watermark.
+    """
+
+    from data_mirror._cron import pull_one_day_detailed
+
+    conn = get_connection()
+    try:
+        days = list_prior_us_open_dates(
+            conn, trade_date, US_DAILY_LOOKBACK_OPEN_DAYS
+        )
+        pending: list[tuple[str, dict[str, Any]]] = []
+        for day in reversed(days):
+            verdict = assess_us_daily_coverage(conn, day)
+            pending.append((day, verdict))
+    finally:
+        conn.close()
+
+    repairs: list[dict[str, Any]] = []
+    for day, before in pending:
+        if before.get("status") == "PASS" or before.get("reason") in {
+            "us_daily_baseline_unavailable",
+            "us_daily_mirror_unreadable",
+        }:
+            repairs.append({"trade_date": day, "action": "skip", "before": before})
+            continue
+        report = pull_one_day_detailed(
+            "us_daily", day.replace("-", ""), page_size=8000
+        )
+        conn = get_connection()
+        try:
+            after = assess_us_daily_coverage(
+                conn,
+                day,
+                rows_received=int(report.get("rows_received") or 0),
+            )
+        finally:
+            conn.close()
+        item = {
+            "trade_date": day,
+            "action": "refetch",
+            "before": before,
+            "after": after,
+            "report_status": report.get("status"),
+            "rows_received": report.get("rows_received"),
+        }
+        repairs.append(item)
+        if after.get("status") != "PASS":
+            log.error(
+                "alert=us_daily_lookback_short trade_date=%s baseline=%s "
+                "baseline_date=%s rows=%s coverage=%s drop=%s status=%s",
+                day,
+                after.get("baseline_rows"),
+                after.get("baseline_date"),
+                after.get("actual_rows"),
+                after.get("coverage"),
+                after.get("drop"),
+                report.get("status"),
+            )
+    return repairs
+
+
 def _us_daily_incremental(definition: dict[str, Any]) -> SyncOutcome:
     """Synchronize one US trade date with paged all-market pulls.
 
     Fetch 8,000 rows per page until a short page, then write mirror/canonical.
-    Integrity ``expected_rows`` counts listed-equity mirror rows for that
-    trade date (same universe as ``check_many`` actual), not the full-market
-    ``rows_received``. Global watermarks advance only after that gate passes.
+    Coverage uses an earlier open day's stored row count (or listed us_basic
+    when no mirror history exists), never today's just-written rows. Below
+    95%, or a drop of more than 20% versus that baseline, raises
+    ``UpstreamEmptyRetry`` and does not advance the watermark. Listed-equity
+    ``expected_rows`` is the same baseline session. Recent open days that
+    still fail the bar are re-fetched first.
     """
 
     from data_mirror._cron import pull_one_day_detailed
@@ -680,28 +762,61 @@ def _us_daily_incremental(definition: dict[str, Any]) -> SyncOutcome:
     if calendar["status"] != "READY" or not calendar.get("trade_date"):
         raise ValueError(f"authoritative calendar unavailable: {calendar}")
     trade_date = str(calendar["trade_date"])
+    lookback = _repair_us_daily_lookback(trade_date)
     report = pull_one_day_detailed(
         "us_daily", trade_date.replace("-", ""), page_size=8000
     )
     if str(report.get("status") or "").startswith("fail"):
         raise RuntimeError(f"upstream failure: {report}")
     received = int(report.get("rows_received") or 0)
+    delay = _us_daily_retry_delay_seconds(definition)
     if received <= 0:
         # 日历已经把周末和休市日退回到上一个开市日。这里的空表是「该开市日
         # 还没有行」，不是把休市日记成成功。延迟重试耗尽后仍失败，不推进水位。
-        delay = int(
-            (definition.get("retry_policy") or {}).get("delay_seconds")
-            or US_DAILY_EMPTY_RETRY_DELAY_SECONDS
-        )
         raise UpstreamEmptyRetry(
             f"upstream empty source=us_daily trade_date={trade_date}",
             retry_after_seconds=delay,
         )
     conn = get_connection()
     try:
+        coverage = assess_us_daily_coverage(
+            conn, trade_date, rows_received=received
+        )
         expected = count_us_daily_listed_equity_expected(conn, trade_date)
     finally:
         conn.close()
+    if coverage.get("status") != "PASS":
+        log.error(
+            "alert=us_daily_coverage status=%s reason=%s trade_date=%s "
+            "rows=%s baseline=%s baseline_date=%s baseline_source=%s "
+            "coverage=%s drop=%s rows_received=%s watermark_advanced=0",
+            coverage.get("status"),
+            coverage.get("reason"),
+            trade_date,
+            coverage.get("actual_rows"),
+            coverage.get("baseline_rows"),
+            coverage.get("baseline_date"),
+            coverage.get("baseline_source"),
+            coverage.get("coverage"),
+            coverage.get("drop"),
+            received,
+        )
+        raise UpstreamEmptyRetry(
+            "upstream incomplete source=us_daily "
+            f"trade_date={trade_date} rows={coverage.get('actual_rows')} "
+            f"baseline={coverage.get('baseline_rows')} "
+            f"coverage={coverage.get('coverage')} reason={coverage.get('reason')}",
+            retry_after_seconds=delay,
+        )
+    if coverage.get("upstream_short"):
+        log.error(
+            "alert=us_daily_rows_received_short trade_date=%s rows_received=%s "
+            "stored_rows=%s baseline=%s",
+            trade_date,
+            received,
+            coverage.get("actual_rows"),
+            coverage.get("baseline_rows"),
+        )
     if expected != received:
         log.info(
             "us_daily listed_equity expected_rows=%d rows_received=%d trade_date=%s",
@@ -709,15 +824,22 @@ def _us_daily_incremental(definition: dict[str, Any]) -> SyncOutcome:
             received,
             trade_date,
         )
+    max_gap = us_daily_equity_max_gap(expected, floor=CLOSED_LOOP_MAX_GAP)
     integrity = check_many(
         ["us_daily"],
         "US",
         trade_date=trade_date,
         expected_rows=expected,
-        max_gap=CLOSED_LOOP_MAX_GAP,
+        max_gap=max_gap,
     )
     gaps = int(integrity.get("gap_count") or 0)
-    summary = {"trade_date": trade_date, "report": report, "integrity": integrity}
+    summary = {
+        "trade_date": trade_date,
+        "report": report,
+        "integrity": integrity,
+        "us_daily_coverage": coverage,
+        "us_daily_lookback": lookback,
+    }
     if integrity["status"] != "PASS":
         return SyncOutcome("partial", gap_count=gaps, summary=summary)
     summary["watermarks_advanced"] = _advance_all_watermarks(definition, trade_date)
