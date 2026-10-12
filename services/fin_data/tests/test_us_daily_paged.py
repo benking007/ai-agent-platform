@@ -249,6 +249,12 @@ def test_incremental_uses_filtered_count_and_preserves_dropped_summary(
     monkeypatch.setattr(
         sync_runtime, "count_us_daily_listed_equity_expected", equity_expected
     )
+    monkeypatch.setattr(sync_runtime, "_repair_us_daily_lookback", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        sync_runtime,
+        "assess_us_daily_coverage",
+        lambda *_a, **_k: {"status": "PASS", "gap_count": 0, "upstream_short": False},
+    )
     if all_dirty:
         with pytest.raises(RuntimeError, match="upstream empty"):
             sync_runtime._us_daily_incremental({"market": "US"})

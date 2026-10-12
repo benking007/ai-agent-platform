@@ -45,13 +45,15 @@ _RETRY = {
     "retryable": ["rate_limit", "timeout", "connection"],
 }
 
-# us_daily 在北京时间 10:00 首次拉取上一美股交易日。06:10 连续三个交易日
-# 上游仍是空表。空响应按固定间隔再试，次数封顶；水位仍只在闭环 PASS 后推进。
-# max_attempts 写入 ops_jobs.max_retry：worker 在 retry_count < max_retry 时重新入队，
-# 因此 3 表示首次失败后再延迟重试 3 次（10:00、11:00、12:00、13:00）。
+# us_daily 在北京时间 10:00 首次拉取上一美股交易日。空表，或覆盖率低于独立基线
+# 的 95%（相对前一开市日跌超 20% 同样算失败），都走 upstream_empty 延迟重试。
+# 水位只在覆盖率 PASS 且权益闭环 PASS 后推进。
+# max_attempts 写入 ops_jobs.max_retry：worker 在 retry_count < max_retry 时重新入队。
+# 7 表示首次失败后再每小时重试 7 次：10:00、11:00、12:00、13:00、14:00、15:00、16:00、17:00。
 US_DAILY_EMPTY_RETRY_DELAY_SECONDS = 3600
+US_DAILY_INCOMPLETE_RETRY_MAX_ATTEMPTS = 7
 _US_DAILY_RETRY = {
-    "max_attempts": 3,
+    "max_attempts": US_DAILY_INCOMPLETE_RETRY_MAX_ATTEMPTS,
     "backoff": "fixed",
     "delay_seconds": US_DAILY_EMPTY_RETRY_DELAY_SECONDS,
     "retryable": ["rate_limit", "timeout", "connection", "upstream_empty"],
@@ -218,7 +220,10 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         # 周二至周六 10:00（Asia/Shanghai）。美东收盘约在次日 04:00（夏令时）或
         # 05:00（冬令时）。06:10 早于 us_daily 全市场入库，会拿到空表。
         # 10:00 仍早于下一美股交易日收盘，market_cutoff 指向的还是上一交易日。
-        # 不改 event_us_basic（06:00）和 event_us_etf（06:20）。
+        # 2026-10-08 在北京 10:00 只回到约 60% 行。不完整日由覆盖率门禁拦住，
+        # 并按上面的 retry_policy 每小时重试到北京 17:00。本次不改钟点。
+        # 可选的一行改点（不启用）：把下面 cron 改成 "0 16 * * 1-5"，
+        # 即北京 16:00 再拉上一美股交易日。不改 event_us_basic（06:00）和 event_us_etf（06:20）。
         "0 10 * * 1-5",
         "market:US:eod",
         version=2,

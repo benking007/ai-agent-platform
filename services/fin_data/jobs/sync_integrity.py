@@ -167,20 +167,281 @@ def _normalize_us_code(value: Any) -> str:
     return str(value).strip().upper().replace(".US", "")
 
 
-def count_us_daily_listed_equity_expected(conn: Any, trade_date: str) -> int:
-    """Count distinct listed-equity instruments present in ``mirror_us_daily``.
+# 覆盖率相对独立基线。低于 95% 记 FAIL；相对前一开市日跌超 20% 同样 FAIL，
+# 并单独标成 drop，方便告警。基线不是「当天刚写入的 mirror 行」。
+US_DAILY_COVERAGE_MIN_BPS = 9500
+US_DAILY_DROP_FAIL_BPS = 2000
+US_DAILY_BASELINE_WINDOW = 10
+US_DAILY_LOOKBACK_OPEN_DAYS = 3
 
-    This is the closed-loop ``expected_rows`` for ``us_daily``. It uses the
-    same universe as the actual count in ``check_dataset_day``: coarse equity
-    (legacy fine type only when the coarse type is empty), excluding
-    quarantine and indices. Full-market ``rows_received`` also includes ETFs
-    and other instruments, so it must not be compared with that actual count.
 
-    Mirror ``ts_code`` may be ``AAPL`` or ``AAPL.US``. ``trade_date`` may be
-    ``YYYY-MM-DD`` or ``YYYYMMDD``. Both forms are equality probes so
-    ``idx_mirror_us_daily_trade_date`` can be used. The listed-equity match
-    happens in process; it is not a full-table expression JOIN.
+def count_mirror_us_daily_rows(conn: Any, trade_date: str) -> int:
+    """Count stored ``mirror_us_daily`` rows for one session.
+
+    ``trade_date`` may be ``YYYY-MM-DD`` or ``YYYYMMDD``. Both forms are
+    equality probes so ``idx_mirror_us_daily_trade_date`` can be used.
+    Primary key is ``(ts_code, trade_date)``, so this is the session's
+    symbol count in whichever code form was stored.
     """
+
+    iso_day = _ymd(trade_date)
+    compact_day = iso_day.replace("-", "")
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT COUNT(*) AS c FROM `mirror_us_daily` WHERE trade_date IN (%s, %s)",
+        (compact_day, iso_day),
+    )
+    return int(_row_get(cur.fetchone(), "c") or 0)
+
+
+def _rollback_quietly(conn: Any) -> None:
+    try:
+        conn.rollback()
+    except Exception:  # noqa: BLE001, S110
+        pass
+
+
+def list_prior_us_open_dates(conn: Any, trade_date: str, limit: int) -> list[str]:
+    """Open US sessions strictly before ``trade_date``, newest first.
+
+    Prefer ``core_trade_calendar``. If that calendar has no earlier open day,
+    fall back to distinct ``mirror_us_daily`` dates so a partial mirror day
+    can still be scored against older stored sessions.
+    """
+
+    iso_day = _ymd(trade_date)
+    limit = max(1, int(limit))
+    found: list[str] = []
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT trade_date AS d FROM `core_trade_calendar` "
+            "WHERE market=%s AND is_trade_day=1",
+            ("US",),
+        )
+        for row in cur.fetchall():
+            raw = _row_get(row, "d")
+            if not raw:
+                continue
+            try:
+                day = _ymd(raw)
+            except ValueError:
+                continue
+            if day < iso_day:
+                found.append(day)
+    except Exception:  # noqa: BLE001 - missing calendar falls through to mirror
+        _rollback_quietly(conn)
+        found = []
+    if not found:
+        try:
+            cur.execute("SELECT DISTINCT trade_date AS d FROM `mirror_us_daily`")
+            for row in cur.fetchall():
+                raw = _row_get(row, "d")
+                if not raw:
+                    continue
+                try:
+                    day = _ymd(raw)
+                except ValueError:
+                    continue
+                if day < iso_day:
+                    found.append(day)
+        except Exception:  # noqa: BLE001 - mirror missing is an unavailable baseline
+            _rollback_quietly(conn)
+            return []
+    ordered = sorted(set(found), reverse=True)
+    return ordered[:limit]
+
+
+def _count_us_basic_listed(conn: Any) -> int | None:
+    """Listed ``us_basic`` rows. ``None`` when the table cannot be read.
+
+    Used only when no earlier ``mirror_us_daily`` session exists. A normal
+    day keeps the prior-open-day row count so ETF-heavy ``us_daily`` is not
+    scored against the equity-only basic book.
+    """
+
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM `us_basic` "
+            "WHERE COALESCE(accepted, 0)=1 "
+            "AND UPPER(TRIM(COALESCE(list_status, 'L')))='L' "
+            "AND (delist_date IS NULL OR TRIM(delist_date)='')"
+        )
+        return int(_row_get(cur.fetchone(), "c") or 0)
+    except Exception:  # noqa: BLE001 - optional table
+        _rollback_quietly(conn)
+        return None
+
+
+def resolve_us_daily_row_baseline(conn: Any, trade_date: str) -> dict[str, Any]:
+    """Independent row baseline for ``trade_date``.
+
+    The baseline is the fullest earlier open session inside
+    ``US_DAILY_BASELINE_WINDOW`` (equity and ETF rows together). One short
+    prior day does not lower the bar when an older full day is still in the
+    window. Today's own mirror rows are never the baseline. With no mirror
+    history, listed ``us_basic`` is the fallback. Neither source means the
+    caller must fail closed.
+    """
+
+    iso_day = _ymd(trade_date)
+    priors = list_prior_us_open_dates(conn, iso_day, US_DAILY_BASELINE_WINDOW)
+    prior_counts: list[dict[str, Any]] = []
+    best_rows = 0
+    best_date: str | None = None
+    for day in priors:
+        try:
+            rows = count_mirror_us_daily_rows(conn, day)
+        except Exception:  # noqa: BLE001
+            _rollback_quietly(conn)
+            rows = 0
+        prior_counts.append({"trade_date": day, "rows": rows})
+        # Newest day is first. Strict ``>`` keeps the latest session on a tie.
+        if rows > best_rows:
+            best_rows = rows
+            best_date = day
+    if best_rows > 0 and best_date:
+        return {
+            "baseline_rows": best_rows,
+            "baseline_date": best_date,
+            "source": "prior_open_day",
+            "prior_counts": prior_counts,
+        }
+    basic = _count_us_basic_listed(conn)
+    if basic:
+        return {
+            "baseline_rows": basic,
+            "baseline_date": None,
+            "source": "us_basic_listed",
+            "prior_counts": prior_counts,
+        }
+    return {
+        "baseline_rows": None,
+        "baseline_date": None,
+        "source": "unavailable",
+        "prior_counts": prior_counts,
+    }
+
+
+def classify_us_daily_coverage(baseline: int | None, actual: int) -> dict[str, Any]:
+    """Map a session row count onto PASS / FAIL against an independent baseline.
+
+    PASS requires at least 95% of the baseline. A drop of more than 20% is the
+    same failure with reason ``us_daily_coverage_drop`` so the log can tell a
+    Tushare partial page (about 40% missing on 2026-10-08) from a smaller hole.
+    ``baseline is None`` or ``<= 0`` fails closed: the same day's just-written
+    rows are not a substitute.
+    """
+
+    actual_rows = max(0, int(actual))
+    policy = (
+        "max mirror_us_daily row count among earlier open days "
+        f"(window={US_DAILY_BASELINE_WINDOW}); else listed us_basic; "
+        "never today's own write"
+    )
+    floors = {
+        "pass_coverage": US_DAILY_COVERAGE_MIN_BPS / 10000,
+        "max_drop": US_DAILY_DROP_FAIL_BPS / 10000,
+        "expected_policy": policy,
+    }
+    if baseline is None or int(baseline) <= 0:
+        return {
+            "status": "FAIL",
+            "reason": "us_daily_baseline_unavailable",
+            "gap_count": 1,
+            "baseline_rows": None if baseline is None else int(baseline),
+            "actual_rows": actual_rows,
+            "coverage": None,
+            "drop": None,
+            "coverage_bps": None,
+            "drop_bps": None,
+            **floors,
+        }
+    baseline_rows = int(baseline)
+    coverage_bps = actual_rows * 10000 // baseline_rows
+    drop_bps = max(0, baseline_rows - actual_rows) * 10000 // baseline_rows
+    short = (
+        coverage_bps < US_DAILY_COVERAGE_MIN_BPS or drop_bps > US_DAILY_DROP_FAIL_BPS
+    )
+    if not short:
+        status, reason = "PASS", None
+    elif drop_bps > US_DAILY_DROP_FAIL_BPS:
+        status, reason = "FAIL", "us_daily_coverage_drop"
+    else:
+        status, reason = "FAIL", "us_daily_coverage_fail"
+    return {
+        "status": status,
+        "reason": reason,
+        "gap_count": 0 if status == "PASS" else max(0, baseline_rows - actual_rows),
+        "baseline_rows": baseline_rows,
+        "actual_rows": actual_rows,
+        "coverage": actual_rows / baseline_rows,
+        "drop": max(0, baseline_rows - actual_rows) / baseline_rows,
+        "coverage_bps": coverage_bps,
+        "drop_bps": drop_bps,
+        **floors,
+    }
+
+
+def assess_us_daily_coverage(
+    conn: Any,
+    trade_date: str,
+    *,
+    rows_received: int | None = None,
+) -> dict[str, Any]:
+    """Score stored rows for ``trade_date`` against the independent baseline.
+
+    The stored count is the acceptance number: an upsert does not delete
+    symbols missing from a later short page, so a complete day stays complete.
+    ``rows_received`` is attached for the alert when this pull itself is short.
+    """
+
+    iso_day = _ymd(trade_date)
+    baseline = resolve_us_daily_row_baseline(conn, iso_day)
+    try:
+        actual = count_mirror_us_daily_rows(conn, iso_day)
+    except Exception:  # noqa: BLE001
+        _rollback_quietly(conn)
+        classified = classify_us_daily_coverage(None, 0)
+        classified["reason"] = "us_daily_mirror_unreadable"
+        classified["trade_date"] = iso_day
+        classified["baseline_date"] = baseline.get("baseline_date")
+        classified["baseline_source"] = baseline.get("source")
+        classified["prior_counts"] = baseline.get("prior_counts") or []
+        classified["rows_received"] = rows_received
+        return classified
+    classified = classify_us_daily_coverage(baseline.get("baseline_rows"), actual)
+    classified["trade_date"] = iso_day
+    classified["baseline_date"] = baseline.get("baseline_date")
+    classified["baseline_source"] = baseline.get("source")
+    classified["prior_counts"] = baseline.get("prior_counts") or []
+    classified["rows_received"] = rows_received
+    if (
+        rows_received is not None
+        and baseline.get("baseline_rows")
+        and int(rows_received) * 10000
+        < int(baseline["baseline_rows"]) * US_DAILY_COVERAGE_MIN_BPS
+    ):
+        classified["upstream_short"] = True
+    return classified
+
+
+def us_daily_equity_max_gap(expected: int, *, floor: int = 50) -> int:
+    """Absolute equity gap that still matches the 95% coverage floor.
+
+    Small fixtures keep the historical ``floor`` (50 names). A full US book
+    uses 5% of the independent equity baseline so a 51-name drift does not
+    freeze the watermark, while a 40% hole still fails.
+    """
+
+    expected_rows = max(0, int(expected))
+    percent_gap = expected_rows * (10000 - US_DAILY_COVERAGE_MIN_BPS) // 10000
+    return max(int(floor), percent_gap)
+
+
+def _listed_equity_on_mirror_day(conn: Any, trade_date: str) -> int:
+    """Listed-equity instruments that have a mirror row on ``trade_date`` only."""
 
     iso_day = _ymd(trade_date)
     compact_day = iso_day.replace("-", "")
@@ -207,6 +468,29 @@ def count_us_daily_listed_equity_expected(conn: Any, trade_date: str) -> int:
         if code and code in mirror_codes:
             matched.add(_row_get(row, "id"))
     return len(matched)
+
+
+def count_us_daily_listed_equity_expected(conn: Any, trade_date: str) -> int:
+    """Listed equity on the independent baseline session, not on ``trade_date``.
+
+    This is the closed-loop ``expected_rows`` for ``us_daily``. It uses the
+    same universe as the actual count in ``check_dataset_day``: coarse equity
+    (legacy fine type only when the coarse type is empty), excluding
+    quarantine and indices. The session is the prior open day that supplied
+    the row baseline (or nothing, when that baseline is ``us_basic`` / missing).
+    Intersecting today's just-written mirror codes made expected track actual,
+    so a partial Tushare page passed with gap 0.
+
+    Mirror ``ts_code`` may be ``AAPL`` or ``AAPL.US``. Dates may be
+    ``YYYY-MM-DD`` or ``YYYYMMDD``. The listed-equity match happens in
+    process; it is not a full-table expression JOIN.
+    """
+
+    baseline = resolve_us_daily_row_baseline(conn, trade_date)
+    day = baseline.get("baseline_date")
+    if not day:
+        return 0
+    return _listed_equity_on_mirror_day(conn, str(day))
 
 
 def _active_exception_sql(dataset: str, market: str, day: str) -> tuple[str, list[Any]]:

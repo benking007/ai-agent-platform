@@ -71,7 +71,9 @@ def _connection(*, extra_equity_missing: int = 0) -> _SQLiteConnectionWrapper:
           ('FUND','20260930'),
           ('600000.SH','20260930'),
           ('XYZ','20260930'),
-          ('AAPL','20260929');
+          ('AAPL','20260929'),
+          ('msft','20260929'),
+          ('BRK.B','20260929');
         """
     )
     if extra_equity_missing:
@@ -83,9 +85,16 @@ def _connection(*, extra_equity_missing: int = 0) -> _SQLiteConnectionWrapper:
                 "INSERT INTO core_instruments VALUES (?,?, 'US', 0, 'EQUITY', 'L', 'equity', 'active')",
                 (instrument_id, symbol),
             )
+            code = symbol.removesuffix(".US")
+            # Prior session is the independent book. Today's mirror row alone
+            # must not define expected_rows; canonical still lacks these names.
+            cur.execute(
+                "INSERT INTO mirror_us_daily VALUES (?, '20260929')",
+                (code,),
+            )
             cur.execute(
                 "INSERT INTO mirror_us_daily VALUES (?, '20260930')",
-                (symbol.removesuffix(".US"),),
+                (code,),
             )
         raw.commit()
     return _SQLiteConnectionWrapper(raw)
@@ -127,7 +136,7 @@ def test_listed_equity_expected_matches_equity_keys_not_full_mirror(
 
 
 def test_expected_count_reads_trade_date_without_expression_join() -> None:
-    """Day codes use equality on trade_date; equity match is not a SQL join."""
+    """Baseline-day codes use equality on trade_date; equity match is not a SQL join."""
 
     conn = _connection()
     statements: list[str] = []
@@ -158,15 +167,30 @@ def test_expected_count_reads_trade_date_without_expression_join() -> None:
 
     assert expected == len(EQUITY_SYMBOLS)
     assert empty == 0
-    assert len(statements) == 3
-    mirror_sql, instrument_sql, empty_mirror_sql = statements
-    assert "JOIN" not in mirror_sql.upper()
-    assert "REPLACE(" not in mirror_sql.upper()
-    assert "trade_date IN" in mirror_sql
-    assert "JOIN" not in instrument_sql.upper()
-    assert "core_instruments" in instrument_sql
-    assert "trade_date IN" in empty_mirror_sql
+    assert statements
+    assert any("trade_date IN" in sql for sql in statements)
+    assert any("core_instruments" in sql for sql in statements)
+    for sql in statements:
+        assert "JOIN" not in sql.upper()
+        assert "REPLACE(" not in sql.upper()
     assert "idx_mirror_us_daily_trade_date" in MIRROR_US_DAILY_DDL
+
+
+def test_expected_count_ignores_symbols_only_on_the_requested_day() -> None:
+    """A name written only on the session being checked must not raise expected."""
+
+    conn = _connection()
+    try:
+        conn.execute(
+            "INSERT INTO core_instruments VALUES "
+            "(9,'ONLY.US','US',0,'EQUITY','L','equity','active')"
+        )
+        conn.execute("INSERT INTO mirror_us_daily VALUES ('ONLY','20260930')")
+        conn.commit()
+        expected = count_us_daily_listed_equity_expected(conn, TRADE_DATE)
+    finally:
+        conn.close()
+    assert expected == len(EQUITY_SYMBOLS)
 
 
 def _run_incremental(
@@ -221,14 +245,20 @@ def test_us_daily_incremental_passes_when_equity_keys_match(
 def test_us_daily_incremental_equity_shortfall_still_blocks_watermark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Canonical lag versus the prior-day equity book still blocks the watermark.
+
+    The shortfall is against the independent baseline, not symbols inserted
+    only into today's mirror. ``max_gap`` stays 50 for this small book, so the
+    extra missing names have to clear that floor.
+    """
+
     missing = sync_runtime.CLOSED_LOOP_MAX_GAP + 1
     outcome, _pull, advance = _run_incremental(
         monkeypatch, extra_equity_missing=missing
     )
 
-    expected = len(EQUITY_SYMBOLS) + missing
     check = outcome.summary["integrity"]["checks"][0]
-    assert check["expected_rows"] == expected
+    assert check["expected_rows"] == len(EQUITY_SYMBOLS) + missing
     assert check["actual_count"] == len(EQUITY_SYMBOLS)
     assert outcome.summary["integrity"]["status"] == "FAIL"
     assert outcome.status == "partial"
