@@ -449,7 +449,9 @@ def get_or_fetch_daily(
         _dbg("upsert %d rows into %s", result.mirror_written, table)
         rows = _query_mirror(table, cols, date_col, ts_code, s, e)
 
-    # 5. 按 date_col desc 排序、truncate
+    # 5. 按 date_col desc 排序、truncate。canonical shadow 查询用的是同一个 limit
+    # （onepage 展示 250、K 线 750）。比较时再按两侧最旧日期对齐，见
+    # compare_rows / align_capped_sides。
     rows.sort(key=lambda r: r.get(date_col) or "", reverse=True)
     if limit:
         rows = rows[:limit]

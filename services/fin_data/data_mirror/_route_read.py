@@ -17,12 +17,12 @@ do not read the variables yet.
   reserved for the process-wide ``FIN_DATA_READ_SOURCE`` switch and must not
   be reused here.
 
-Market mode is fail-closed when the mirror window has a key the projection
-lacks, or a comparable column differs. The request returns an error payload
-and does not fall through to Tushare. Both sides empty is not incomplete:
-there is no mirror key to miss, so the response is an empty list and nothing
-is fetched or written. ``canonical_only`` rows are returned; they are not a
-gap.
+Market mode is fail-closed when the latest trade date in the aligned window
+is missing from the projection, or a comparable column on that date differs.
+Older missing keys and ``canonical_only`` rows (holes in the old mirror) do
+not 503. The request returns an error payload and does not fall through to
+Tushare. Both sides empty is not incomplete: there is no mirror key to miss,
+so the response is an empty list and nothing is fetched or written.
 
 The flag is read from the process environment on each request. It does not
 consult ``FIN_DATA_READ_SOURCE``.
@@ -209,7 +209,9 @@ def read_market_quote_daily(
         _audit("ERROR", ts_code, start, end, {"mirror_count": 0}, error=repr(ex))
         raise MarketReadError("query_failed") from ex
 
-    metrics = compare_rows(QUOTE_DAILY_SOURCE, mirror_rows, market_rows)
+    # 两边都查完整窗口（limit=None）。阻断只看对齐后的最新交易日。
+    # 更早的 missing 和 canonical_only（旧 mirror 空洞）不 503。
+    metrics = compare_rows(QUOTE_DAILY_SOURCE, mirror_rows, market_rows, limit=None)
     reasons: list[str] = []
     if metrics["missing_in_canonical"]:
         reasons.append("missing_in_canonical")
@@ -219,10 +221,12 @@ def read_market_quote_daily(
         reason = ",".join(reasons)
         log.warning(
             "quote/daily market read incomplete ts_code=%s window=[%s,%s] reason=%s "
-            "mirror=%s canonical=%s missing=%s value_diff=%s",
-            ts_code, start, end, reason,
+            "session=%s mirror=%s canonical=%s same_day_missing=%s same_day_value_diff=%s "
+            "historical_missing=%s canonical_only=%s",
+            ts_code, start, end, reason, metrics.get("session_date"),
             metrics["mirror_count"], metrics["canonical_count"],
             metrics["missing_in_canonical"], metrics["value_diff"],
+            metrics.get("historical_missing"), metrics.get("canonical_only"),
         )
         _audit("INCOMPLETE", ts_code, start, end, metrics, error=reason)
         raise MarketReadIncomplete(reason, metrics)
@@ -236,6 +240,12 @@ def read_market_quote_daily(
         return []
 
     _audit("PASS", ts_code, start, end, metrics)
+    log.info(
+        "quote/daily market read day_ok ts_code=%s window=[%s,%s] session=%s "
+        "historical_missing=%s canonical_only=%s",
+        ts_code, start, end, metrics.get("session_date"),
+        metrics.get("historical_missing"), metrics.get("canonical_only"),
+    )
     if limit:
         return list(market_rows[:limit])
     return list(market_rows)
@@ -315,6 +325,9 @@ def read_stock_quote_daily(
             "canonical_count": int(metrics.get("canonical_count", 0)),
             "missing_in_canonical": int(metrics.get("missing_in_canonical", 0)),
             "value_diff": int(metrics.get("value_diff", 0)),
+            "historical_missing": int(metrics.get("historical_missing", 0)),
+            "canonical_only": int(metrics.get("canonical_only", 0)),
+            "session_date": metrics.get("session_date"),
         })
     except MarketReadError as ex:
         return _fail({

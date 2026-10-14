@@ -130,7 +130,7 @@ def test_flag_market_returns_projection_without_upsert(monkeypatch, audits):
     assert audits[0][0][0] == "PASS"
 
 
-def test_flag_market_fail_closed_when_mirror_key_missing(monkeypatch, audits):
+def test_flag_market_historical_missing_does_not_fail(monkeypatch, audits):
     monkeypatch.setenv(QUOTE_DAILY_ENV, "market")
     calls: dict = {}
     present = _bar("20260902")
@@ -144,11 +144,36 @@ def test_flag_market_fail_closed_when_mirror_key_missing(monkeypatch, audits):
         start_date="20260901", end_date="20260902", limit=10,
         mirror_enabled=True,
     )
+    assert routed.action == "ok"
+    assert routed.payload["_read_source"] == "market"
+    assert routed.payload["items"] == [present]
+    assert audits[0][0][0] == "PASS"
+    metrics = audits[0][0][4]
+    assert metrics["historical_missing"] == 1
+    assert metrics["missing_in_canonical"] == 0
+    assert metrics["day_ok"] is True
+
+
+def test_flag_market_same_day_missing_still_fails(monkeypatch, audits):
+    monkeypatch.setenv(QUOTE_DAILY_ENV, "market")
+    calls: dict = {}
+    latest = _bar("20260902")
+    older = _bar("20260901")
+    _patch_queries(monkeypatch, [latest, older], [older], calls)
+    monkeypatch.setattr(route_read, "get_or_fetch_daily", _boom_fetch)
+    monkeypatch.setattr("data_mirror._cache._upsert_mirror_result", _boom_upsert)
+
+    routed = read_stock_quote_daily(
+        ts_code="600519.SH", trade_date=None,
+        start_date="20260901", end_date="20260902", limit=10,
+        mirror_enabled=True,
+    )
     assert routed.action == "fail"
     assert routed.status == 503
     assert routed.payload["error"] == "a_share_quote_daily_market_incomplete"
     assert routed.payload["reason"] == "missing_in_canonical"
     assert routed.payload["missing_in_canonical"] == 1
+    assert routed.payload["session_date"] == "20260902"
     assert audits[0][0][0] == "INCOMPLETE"
 
 
@@ -333,7 +358,7 @@ def test_http_flag_on_incomplete_does_not_fall_through(api_client, monkeypatch, 
     client, captured = api_client
     monkeypatch.setenv(QUOTE_DAILY_ENV, "market")
     calls: dict = {}
-    _patch_queries(monkeypatch, [_bar(), _bar("20260901")], [_bar()], calls)
+    _patch_queries(monkeypatch, [_bar("20260902"), _bar("20260901")], [_bar("20260901")], calls)
     monkeypatch.setattr(route_read, "get_or_fetch_daily", _boom_fetch)
     monkeypatch.setattr("data_mirror._cache._upsert_mirror_result", _boom_upsert)
     response = client.get(
@@ -342,6 +367,25 @@ def test_http_flag_on_incomplete_does_not_fall_through(api_client, monkeypatch, 
     )
     assert response.status_code == 503
     assert response.json()["error"] == "a_share_quote_daily_market_incomplete"
+    assert response.json()["reason"] == "missing_in_canonical"
+    assert captured == []
+
+
+def test_http_historical_missing_stays_on_market(api_client, monkeypatch, audits):
+    client, captured = api_client
+    monkeypatch.setenv(QUOTE_DAILY_ENV, "market")
+    calls: dict = {}
+    _patch_queries(monkeypatch, [_bar("20260902"), _bar("20260901")], [_bar("20260902")], calls)
+    monkeypatch.setattr(route_read, "get_or_fetch_daily", _boom_fetch)
+    monkeypatch.setattr("data_mirror._cache._upsert_mirror_result", _boom_upsert)
+    response = client.get(
+        "/api/v1/tushare/stock/quote/daily",
+        params={"ts_code": "600519.SH", "start_date": "20260901", "end_date": "20260902"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["_read_source"] == "market"
+    assert body["items"][0]["trade_date"] == "20260902"
     assert captured == []
 
 
