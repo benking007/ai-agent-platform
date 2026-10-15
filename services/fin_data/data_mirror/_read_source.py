@@ -59,6 +59,7 @@ class ShadowProbe:
     started: float
     future: Future[list[dict[str, Any]]] | None
     unsupported_reason: str | None = None
+    limit: int | None = None
 
 
 _DAILY_COLUMNS = (
@@ -549,14 +550,85 @@ def _values_equal(source: str, column: str, left: Any, right: Any) -> bool:
     return str(left).strip() == str(right).strip()
 
 
+def _row_compact_date(source: str, row: dict[str, Any]) -> str:
+    raw = _compact_date(row.get(LOCAL_DATE_COL.get(source, "trade_date")))
+    return str(raw or "")
+
+
+def align_capped_sides(
+    source: str,
+    mirror_rows: list[dict[str, Any]],
+    canonical_rows: list[dict[str, Any]],
+    limit: int | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Drop dates older than the shared floor when either side hit ``limit``.
+
+    Callers such as onepage pass ``limit=250`` (display) or ``750`` (kline).
+    Canonical applies that as ``ORDER BY date DESC LIMIT n``. Mirror in
+    ``get_or_fetch`` has no SQL limit and is sliced in Python, so the two
+    "latest N" sets can start on different dates when one side has holes.
+    Rows strictly older than the newer of those floors are cap artifacts.
+    They are counted as ``cap_excluded`` and are not missing or canonical-only.
+    """
+    if not limit or limit <= 0:
+        return list(mirror_rows), list(canonical_rows), 0
+
+    def _oldest(rows: list[dict[str, Any]]) -> str:
+        dates = [day for row in rows if (day := _row_compact_date(source, row))]
+        return min(dates) if dates else ""
+
+    floors: list[str] = []
+    if len(mirror_rows) >= limit:
+        oldest = _oldest(mirror_rows)
+        if oldest:
+            floors.append(oldest)
+    if len(canonical_rows) >= limit:
+        oldest = _oldest(canonical_rows)
+        if oldest:
+            floors.append(oldest)
+    if not floors:
+        return list(mirror_rows), list(canonical_rows), 0
+    floor = max(floors)
+
+    def _keep(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        kept: list[dict[str, Any]] = []
+        dropped = 0
+        for row in rows:
+            day = _row_compact_date(source, row)
+            if day and day < floor:
+                dropped += 1
+                continue
+            kept.append(row)
+        return kept, dropped
+
+    mirror_kept, mirror_dropped = _keep(mirror_rows)
+    canonical_kept, canonical_dropped = _keep(canonical_rows)
+    return mirror_kept, canonical_kept, mirror_dropped + canonical_dropped
+
+
 def compare_rows(
     source: str,
     mirror_rows: list[dict[str, Any]],
     canonical_rows: list[dict[str, Any]],
+    limit: int | None = None,
 ) -> dict[str, Any]:
+    """Compare one window.
+
+    Blocking counts (``missing_in_canonical``, ``value_diff``) are the latest
+    trade date in the aligned key set only. Older mirror gaps and
+    ``canonical_only`` (holes in the old mirror table) stay in the judgment
+    sample and do not make ``day_ok`` false. ``mirror_count`` /
+    ``canonical_count`` stay the fetched lengths, so a 250-vs-262 cap is still
+    visible. ``a_daily`` and ``hk_daily`` share this function.
+    """
     spec = CANONICAL_SPECS[source]
-    mirror_by_key = {_key(source, row): row for row in mirror_rows}
-    canonical_by_key = {_key(source, row): row for row in canonical_rows}
+    fetched_mirror = len(mirror_rows)
+    fetched_canonical = len(canonical_rows)
+    aligned_mirror, aligned_canonical, cap_excluded = align_capped_sides(
+        source, mirror_rows, canonical_rows, limit,
+    )
+    mirror_by_key = {_key(source, row): row for row in aligned_mirror}
+    canonical_by_key = {_key(source, row): row for row in aligned_canonical}
     mirror_keys = set(mirror_by_key)
     canonical_keys = set(canonical_by_key)
     common = mirror_keys & canonical_keys
@@ -572,40 +644,86 @@ def compare_rows(
         if fields:
             differing.append((key, fields))
 
-    samples: list[dict[str, Any]] = []
-    for key in sorted(mirror_keys - canonical_keys):
-        samples.append({"kind": "missing_in_canonical", "key": list(key)})
-        if len(samples) == 3:
+    session_dates = [key[1] for key in (mirror_keys | canonical_keys) if key[1]]
+    session_date = max(session_dates) if session_dates else None
+    missing_keys = sorted(mirror_keys - canonical_keys)
+    canonical_only_keys = sorted(canonical_keys - mirror_keys)
+    same_day_missing = [key for key in missing_keys if key[1] == session_date]
+    historical_missing = [key for key in missing_keys if key[1] != session_date]
+    same_day_diffs = [item for item in differing if item[0][1] == session_date]
+    historical_diffs = [item for item in differing if item[0][1] != session_date]
+    day_ok = not same_day_missing and not same_day_diffs
+
+    def _value_sample(key: tuple[str, str], fields: list[str]) -> dict[str, Any]:
+        return {
+            "kind": "value_diff",
+            "key": list(key),
+            "fields": {
+                field: {
+                    "mirror": mirror_by_key[key].get(field),
+                    "canonical": canonical_by_key[key].get(field),
+                }
+                for field in fields[:3]
+            },
+        }
+
+    judgment = {
+        "kind": "judgment",
+        "session_date": session_date,
+        "day_ok": day_ok,
+        "same_day_missing": len(same_day_missing),
+        "same_day_value_diff": len(same_day_diffs),
+        "historical_missing": len(historical_missing),
+        "historical_value_diff": len(historical_diffs),
+        "canonical_only": len(canonical_only_keys),
+        "cap_excluded": cap_excluded,
+        "mirror_fetched": fetched_mirror,
+        "canonical_fetched": fetched_canonical,
+        "limit": limit,
+    }
+    examples: list[dict[str, Any]] = []
+    for key in same_day_missing:
+        examples.append({"kind": "missing_in_canonical", "key": list(key), "scope": "session"})
+        if len(examples) == 3:
             break
-    if len(samples) < 3:
-        for key, fields in differing:
-            samples.append({
-                "kind": "value_diff",
-                "key": list(key),
-                "fields": {
-                    field: {
-                        "mirror": mirror_by_key[key].get(field),
-                        "canonical": canonical_by_key[key].get(field),
-                    }
-                    for field in fields[:3]
-                },
-            })
-            if len(samples) == 3:
+    if len(examples) < 3:
+        for key, fields in same_day_diffs:
+            examples.append(_value_sample(key, fields))
+            if len(examples) == 3:
                 break
-    if len(samples) < 3:
-        for key in sorted(canonical_keys - mirror_keys):
-            samples.append({"kind": "canonical_only_improvement", "key": list(key)})
-            if len(samples) == 3:
+    if len(examples) < 3:
+        for key in historical_missing:
+            examples.append({"kind": "missing_in_canonical", "key": list(key), "scope": "historical"})
+            if len(examples) == 3:
+                break
+    if len(examples) < 3:
+        for key, fields in historical_diffs:
+            sample = _value_sample(key, fields)
+            sample["scope"] = "historical"
+            examples.append(sample)
+            if len(examples) == 3:
+                break
+    if len(examples) < 3:
+        for key in canonical_only_keys:
+            examples.append({"kind": "canonical_only_improvement", "key": list(key)})
+            if len(examples) == 3:
                 break
 
     return {
-        "mirror_count": len(mirror_rows),
-        "canonical_count": len(canonical_rows),
+        "mirror_count": fetched_mirror,
+        "canonical_count": fetched_canonical,
         "matched": len(common) - len(differing),
-        "missing_in_canonical": len(mirror_keys - canonical_keys),
-        "canonical_only": len(canonical_keys - mirror_keys),
-        "value_diff": len(differing),
-        "samples": samples,
+        "missing_in_canonical": len(same_day_missing),
+        "canonical_only": len(canonical_only_keys),
+        "value_diff": len(same_day_diffs),
+        "samples": [judgment, *examples],
+        "day_ok": day_ok,
+        "session_date": session_date,
+        "same_day_missing": len(same_day_missing),
+        "same_day_value_diff": len(same_day_diffs),
+        "historical_missing": len(historical_missing),
+        "historical_value_diff": len(historical_diffs),
+        "cap_excluded": cap_excluded,
     }
 
 
@@ -686,6 +804,7 @@ def start_shadow_probe(
         return ShadowProbe(
             source, path, ts_code, start_date, end_date, started, None,
             UNSUPPORTED_CANONICAL.get(source, "canonical mapping unavailable"),
+            limit,
         )
     future = _SHADOW_POOL.submit(
         query_canonical_rows,
@@ -697,7 +816,9 @@ def start_shadow_probe(
         limit=limit,
         descending=descending,
     )
-    return ShadowProbe(source, path, ts_code, start_date, end_date, started, future)
+    return ShadowProbe(
+        source, path, ts_code, start_date, end_date, started, future, limit=limit,
+    )
 
 
 def finish_shadow_probe(probe: ShadowProbe | None, mirror_rows: list[dict[str, Any]]) -> None:
@@ -716,8 +837,10 @@ def finish_shadow_probe(probe: ShadowProbe | None, mirror_rows: list[dict[str, A
     timeout_s = max(0.1, float(os.environ.get("FIN_DATA_SHADOW_TIMEOUT_SECONDS", "3")))
     try:
         canonical_rows = probe.future.result(timeout=timeout_s) if probe.future else []
-        metrics = compare_rows(probe.source, mirror_rows, canonical_rows)
-        status = "PASS" if not metrics["missing_in_canonical"] and not metrics["value_diff"] else "DIFF"
+        metrics = compare_rows(
+            probe.source, mirror_rows, canonical_rows, limit=probe.limit,
+        )
+        status = "PASS" if metrics["day_ok"] else "DIFF"
         _safe_write_audit(
             source=probe.source, path=probe.path, mode="shadow",
             ts_code=probe.ts_code, start_date=probe.start_date, end_date=probe.end_date,
@@ -725,9 +848,12 @@ def finish_shadow_probe(probe: ShadowProbe | None, mirror_rows: list[dict[str, A
             duration_ms=int((monotonic() - probe.started) * 1000),
         )
         log.info(
-            "shadow read path=%s source=%s status=%s matched=%d missing=%d value_diff=%d canonical_only=%d",
-            probe.path, probe.source, status, metrics["matched"],
-            metrics["missing_in_canonical"], metrics["value_diff"], metrics["canonical_only"],
+            "shadow read path=%s source=%s status=%s day_ok=%s session=%s "
+            "same_day_missing=%d same_day_value_diff=%d historical_missing=%d "
+            "canonical_only=%d cap_excluded=%d",
+            probe.path, probe.source, status, metrics["day_ok"], metrics["session_date"],
+            metrics["same_day_missing"], metrics["same_day_value_diff"],
+            metrics["historical_missing"], metrics["canonical_only"], metrics["cap_excluded"],
         )
     except TimeoutError:
         if probe.future:

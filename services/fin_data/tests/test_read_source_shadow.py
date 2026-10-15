@@ -332,13 +332,99 @@ def test_shadow_audit_classifies_key_value_and_improvement(localized_db, monkeyp
         ).fetchone()
     finally:
         conn.close()
-    assert audit["status"] == "DIFF"
+    # 最新日是 canonical-only（20260903）。列差在 20260902，缺行在 20260901，
+    # 都早于 session，不写入阻断列，状态仍是 PASS。
+    assert audit["status"] == "PASS"
     assert audit["mirror_count"] == 2
     assert audit["canonical_count"] == 2
     assert audit["matched"] == 0
-    assert audit["missing_in_canonical"] == 1
-    assert audit["value_diff"] == 1
+    assert audit["missing_in_canonical"] == 0
+    assert audit["value_diff"] == 0
     assert audit["canonical_only"] == 1
+    import json
+    samples = json.loads(audit["samples_json"])
+    judgment = samples[0]
+    assert judgment["kind"] == "judgment"
+    assert judgment["session_date"] == "20260903"
+    assert judgment["day_ok"] is True
+    assert judgment["historical_missing"] == 1
+    assert judgment["historical_value_diff"] == 1
+    assert judgment["canonical_only"] == 1
+
+
+def test_shadow_same_day_value_diff_still_fails(localized_db, monkeypatch):
+    import data_mirror._read_source as read_source
+
+    _path, factory = localized_db
+    conn = factory()
+    try:
+        conn.execute(
+            "UPDATE market_daily_kline SET close=%s "
+            "WHERE instrument_id=%s AND trade_date=%s",
+            (999, 1, "2026-09-02"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setenv("FIN_DATA_READ_SOURCE", "shadow")
+    read_source.read_local_rows(
+        "a_daily",
+        path="tests.shadow.same_day_value",
+        ts_code="600519.SH",
+        start_date="20260902",
+        end_date="20260902",
+    )
+    conn = factory()
+    try:
+        audit = conn.execute(
+            "SELECT status, value_diff, missing_in_canonical, samples_json "
+            "FROM shadow_read_audit WHERE route_path=%s ORDER BY id DESC LIMIT 1",
+            ("tests.shadow.same_day_value",),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert audit["status"] == "DIFF"
+    assert audit["value_diff"] == 1
+    assert audit["missing_in_canonical"] == 0
+
+
+def test_shadow_same_day_missing_still_fails(localized_db, monkeypatch):
+    import data_mirror._read_source as read_source
+
+    _path, factory = localized_db
+    conn = factory()
+    try:
+        conn.execute(
+            "INSERT INTO mirror_a_daily "
+            "(ts_code,trade_date,open,high,low,close,pre_close,change,pct_chg,vol,amount) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            ("600519.SH", "20260904", 1, 1, 1, 1, 1, 0, 0, 1, 1),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setenv("FIN_DATA_READ_SOURCE", "shadow")
+    read_source.read_local_rows(
+        "a_daily",
+        path="tests.shadow.same_day_missing",
+        ts_code="600519.SH",
+        start_date="20260902",
+        end_date="20260904",
+    )
+    conn = factory()
+    try:
+        audit = conn.execute(
+            "SELECT status, missing_in_canonical, value_diff "
+            "FROM shadow_read_audit WHERE route_path=%s ORDER BY id DESC LIMIT 1",
+            ("tests.shadow.same_day_missing",),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert audit["status"] == "DIFF"
+    assert audit["missing_in_canonical"] == 1
+    assert audit["value_diff"] == 0
 
 
 def test_shadow_unsupported_is_audited_without_error(localized_db, monkeypatch):
