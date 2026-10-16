@@ -11,7 +11,7 @@ import { translate } from '../lib/i18n.js';
 import '../styles/account.css';
 import { AccountNav, ProfileSection } from '../pages/Account.jsx';
 import { StoreLink } from '../pages/SkillPubs.jsx';
-import DesktopGoogleLogin from '../components/DesktopGoogleLogin.jsx';
+import GoogleLogin from '../components/GoogleLogin.jsx';
 import AuthCard from '../components/AuthCard.jsx';
 import NewTask from '../pages/NewTask.jsx';
 import DesktopLayoutQA from './DesktopLayoutQA.jsx';
@@ -97,7 +97,7 @@ export default function DesktopQA() {
       {tab === 'chat' && <ChatStream messages={messages} onSend={() => setNotice('未发送：这是本地界面样本')} />}
       {tab === 'google' && <>
         <AuthCard title="登录" subtitle="本地交互样本 · 不授权、不读取账户">
-          <DesktopGoogleLogin desktopAuth={googleFixture} onBusy={busy => { if (busy) setNotice(''); }} onSuccess={() => { googlePending.current = null; setNotice('本地模拟：客户端已接到成功结果，没有保存登录状态'); }} />
+          <GoogleLogin desktopAuth={googleFixture} onBusy={busy => { if (busy) setNotice(''); }} onSuccess={() => { googlePending.current = null; setNotice('本地模拟：客户端已接到成功结果，没有保存登录状态'); }} />
           <p className="account-help-text">点击 Google 后，可用下方按钮模拟浏览器返回结果；也可测试取消与重新打开。</p>
           <label><input type="checkbox" checked={googleFailure} onChange={event => setGoogleFailure(event.target.checked)} /> 模拟授权失败</label>
           <p><button className="btn-secondary" onClick={() => {

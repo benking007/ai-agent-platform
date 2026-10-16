@@ -8,7 +8,7 @@ import * as React from 'react';
 import { translate } from './i18n.js';
 
 const require = createRequire(import.meta.url);
-function mount(props, language = 'zh', strict = false) {
+function mount(props, language = 'zh', strict = false, win = {}) {
   const slots = [], effects = []; let cursor = 0;
   const hooks = { ...React,
     useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = initial;
@@ -19,11 +19,14 @@ function mount(props, language = 'zh', strict = false) {
     } },
   };
   const module = { exports: {} };
-  const source = readFileSync(new URL('../components/DesktopGoogleLogin.jsx', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../components/GoogleLogin.jsx', import.meta.url), 'utf8');
+  const imports = {
+    react: hooks,
+    '../lib/i18n.js': { useTranslation: () => ({ language, t: (key, values) => translate(key, values, language) }) },
+    '../api/client.js': { authApi: { oauthGoogleUrl: () => '/api/auth/oauth/google' } },
+  };
   runInNewContext(transformSync(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' }).code, {
-    module, exports: module.exports, window: {},
-    require: id => id === 'react' ? hooks : id === '../lib/i18n.js'
-      ? { useTranslation: () => ({ language, t: (key, values) => translate(key, values, language) }) } : require(id),
+    module, exports: module.exports, window: win, require: id => imports[id] || require(id),
   });
   return { render() { cursor = 0; const tree = module.exports.default(props); effects.splice(0).forEach(fn => fn()); return tree; },
     unmount() { slots.forEach(value => { if (typeof value === 'function') value(); }); } };
@@ -72,9 +75,42 @@ test('unmount cancels pending authorization and never applies its late result', 
   const pending = googleButton(ui.render()).props.onClick(); ui.unmount(); await pending;
   assert.deepEqual(f.calls, ['login', 'cancel']); assert.equal(f.successes.length, 0);
 });
-test('English, disabled form and browser-only development modes remain safe', async () => {
+test('English and disabled form never start desktop authorization', async () => {
   const f = fixture(); f.props.disabled = true;
   const ui = mount(f.props, 'en'); assert.match(text(ui.render()), /Continue with Google/);
   await googleButton(ui.render()).props.onClick(); assert.equal(f.calls.length, 0);
-  assert.equal(mount({ onSuccess() {} }).render(), null);
+});
+function webWindow() {
+  const visits = [];
+  return { visits, win: { location: { assign: url => visits.push(url) } } };
+}
+test('browser without desktop bridge renders the Web Google button and redirects to backend OAuth', () => {
+  for (const [language, label] of [['zh', /使用 Google 账户登录/], ['en', /Continue with Google/]]) {
+    const { visits, win } = webWindow(), busy = [];
+    const ui = mount({ onSuccess() { assert.fail('web flow finishes on /oauth/google/callback'); }, onBusy: value => busy.push(value) }, language, false, win);
+    const tree = ui.render();
+    assert.notEqual(tree, null);
+    assert.match(text(tree), label);
+    googleButton(tree).props.onClick();
+    googleButton(ui.render()).props.onClick();
+    assert.deepEqual(visits, ['/api/auth/oauth/google', '/api/auth/oauth/google']);
+    assert.equal(googleButton(ui.render()).props.disabled, false);
+    assert.deepEqual(busy, []);
+  }
+});
+test('Web Google button respects the disabled form state', () => {
+  const { visits, win } = webWindow();
+  const ui = mount({ onSuccess() {}, disabled: true }, 'zh', false, win);
+  const button = googleButton(ui.render());
+  assert.equal(button.props.disabled, true);
+  button.props.onClick(); assert.deepEqual(visits, []);
+});
+test('injected desktop bridge takes precedence over the Web redirect', async () => {
+  const f = fixture(), { visits, win } = webWindow();
+  win.myfundDesktop = f.props.desktopAuth; delete f.props.desktopAuth;
+  const ui = mount(f.props, 'zh', false, win);
+  const pending = googleButton(ui.render()).props.onClick();
+  f.resolve({ token: 'desktop-session', username: 'sample' }); await pending;
+  assert.deepEqual(f.calls, ['login']); assert.deepEqual(visits, []);
+  assert.equal(f.successes[0].username, 'sample');
 });

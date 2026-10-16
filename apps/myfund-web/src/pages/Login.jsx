@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import AuthCard from '../components/AuthCard.jsx';
 import CaptchaField from '../components/CaptchaField.jsx';
-import DesktopGoogleLogin from '../components/DesktopGoogleLogin.jsx';
+import GoogleLogin from '../components/GoogleLogin.jsx';
 import { authApi, persistAuthSession } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
 
@@ -283,7 +283,7 @@ export default function Login() {
         </fieldset></form>
       )}
 
-      <DesktopGoogleLogin disabled={loading} onBusy={setGoogleBusy} onSuccess={data => finishLogin(data, data?.username || '')} />
+      <GoogleLogin disabled={loading} onBusy={setGoogleBusy} onSuccess={data => finishLogin(data, data?.username || '')} />
       <div className="auth-footer">
         {t('auth.noAccount')}<Link to="/register">{t('auth.signUpNow')}</Link>
       </div>
