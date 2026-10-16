@@ -310,6 +310,8 @@ export const authApi = {
   reset: (payload) => api.post('/auth/reset', payload, { auth: false }),
   googleBind: (payload) => api.post('/auth/oauth/google/bind', payload, { auth: false }),
   googleExchange: (payload) => api.post('/auth/oauth/google/exchange', payload, { auth: false }),
+  // Web 端整页跳转到后端 OAuth 入口；桌面端走 window.myfundDesktop.loginGoogle 系统浏览器流程。
+  oauthGoogleUrl: () => `${API_BASE}/auth/oauth/google`,
   // 后端没有 /auth/logout 端点（JWT 无状态）：前端本地清理所有 myfund_* 即可
   logout: () => {
     clearToken();

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import AuthCard from '../components/AuthCard.jsx';
 import CaptchaField from '../components/CaptchaField.jsx';
+import GoogleLogin from '../components/GoogleLogin.jsx';
 import { authApi, persistAuthSession } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
 
@@ -30,6 +31,7 @@ export default function Register() {
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [loading, setLoading] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   const refreshCaptcha = () => {
     captchaRef.current?.refresh();
@@ -108,6 +110,14 @@ export default function Register() {
     }
   };
 
+  const finishGoogleLogin = (data) => {
+    if (!persistAuthSession(data, data?.username || '')) {
+      setError(t('auth.loginResponseMissingToken'));
+      return;
+    }
+    navigate('/', { replace: true });
+  };
+
   return (
     <AuthCard
       title={step === 1 ? t('auth.register') : t('auth.verifyEmailTitle')}
@@ -172,10 +182,11 @@ export default function Register() {
               onRefresh={setCaptchaId}
             />
 
-            <button className="btn-primary auth-submit" type="submit" disabled={loading}>
+            <button className="btn-primary auth-submit" type="submit" disabled={loading || googleBusy}>
               {loading ? t('auth.registering') : t('auth.nextStep')}
             </button>
           </form>
+          <GoogleLogin disabled={loading} onBusy={setGoogleBusy} onSuccess={finishGoogleLogin} />
         </>
       ) : (
         <form onSubmit={handleStep2}>

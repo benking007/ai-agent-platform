@@ -18,4 +18,19 @@ function applicationMenu(platform) {
 }
 
 function quitOnLastWindowClosed(platform) { return platform !== 'darwin'; }
-module.exports = { windowChrome, applicationMenu, quitOnLastWindowClosed };
+
+// After system-browser sign-in the app is in the background. macOS ignores
+// BrowserWindow.focus() for an inactive app; Windows foreground-lock may refuse
+// it, so flash the taskbar button until the user switches back.
+function bringToFront(window, app, platform) {
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  if (platform === 'darwin') app.focus({ steal: true });
+  window.show();
+  window.focus();
+  if (platform === 'win32' && !window.isFocused()) {
+    window.flashFrame(true);
+    window.once('focus', () => { if (!window.isDestroyed()) window.flashFrame(false); });
+  }
+}
+module.exports = { windowChrome, applicationMenu, quitOnLastWindowClosed, bringToFront };
