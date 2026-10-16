@@ -7,7 +7,7 @@ const { createApiProxy } = require('./api-proxy.cjs');
 const { createCheckoutBrowser } = require('./checkout-browser.cjs');
 const { createSkillStoreBrowser } = require('./skill-store-browser.cjs');
 const { createGoogleLogin } = require('./google-login.cjs');
-const { windowChrome, applicationMenu, quitOnLastWindowClosed } = require('./platform.cjs');
+const { windowChrome, applicationMenu, quitOnLastWindowClosed, bringToFront } = require('./platform.cjs');
 
 // Packaged Windows releases already use MyFund as their user-data directory.
 // Keep that identity across the repository rename; never import Swift Keychain tokens.
@@ -26,9 +26,7 @@ else {
   app.whenReady().then(async () => {
     const vault = new SessionVault(app.getPath('userData'), safeStorage);
     await vault.load();
-    const googleLogin = createGoogleLogin({ shell, vault, focus: () => {
-      if (window && !window.isDestroyed()) { if (window.isMinimized()) window.restore(); window.focus(); }
-    } });
+    const googleLogin = createGoogleLogin({ shell, vault, focus: () => bringToFront(window, app, process.platform) });
     const proxy = createApiProxy(vault, fetch, { beforeAuthSave: () => googleLogin.cancel() });
     const checkoutBrowser = createCheckoutBrowser({ BrowserWindow, Menu, shell });
     const skillStoreBrowser = createSkillStoreBrowser({ BrowserWindow, Menu, shell });

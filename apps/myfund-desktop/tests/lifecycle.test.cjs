@@ -8,7 +8,7 @@ const { runInNewContext } = require('node:vm');
 async function boot(platform) {
   const app = new EventEmitter(), profile = new EventEmitter();
   const windows = [], handlers = new Map(), menus = [], vaults = [];
-  let quit = 0, cancelled = 0;
+  let quit = 0, cancelled = 0, googleOptions;
   app.setName = value => { app.name = value; };
   app.setAppUserModelId = value => { app.appId = value; };
   app.requestSingleInstanceLock = () => true;
@@ -27,6 +27,9 @@ async function boot(platform) {
     isDestroyed() { return false; }
     isMinimized() { return false; }
     focus() { this.focused = true; }
+    show() { this.shown = true; }
+    isFocused() { return Boolean(this.focused && this.foreground); }
+    flashFrame(value) { this.flashing = value; }
     close() { this.emit('closed'); }
   }
   class Vault {
@@ -41,7 +44,7 @@ async function boot(platform) {
   const dirname = path.join(__dirname, '../electron');
   const overrides = {
     electron, './session-vault.cjs': { SessionVault: Vault },
-    './google-login.cjs': { createGoogleLogin: () => ({ cancel: async () => { cancelled++; } }) },
+    './google-login.cjs': { createGoogleLogin: options => { googleOptions = options; return { cancel: async () => { cancelled++; } }; } },
     './api-proxy.cjs': { createApiProxy: () => async () => {} },
     './checkout-browser.cjs': { createCheckoutBrowser: () => ({ close() {} }) },
     './skill-store-browser.cjs': { createSkillStoreBrowser: () => ({ close() {} }) },
@@ -52,7 +55,7 @@ async function boot(platform) {
     require: id => overrides[id] || (id.startsWith('./') ? require(path.join(dirname, id)) : require(id)),
   });
   await new Promise(resolve => setImmediate(resolve));
-  return { app, profile, windows, handlers, menus, vaults, quit: () => quit, cancelled: () => cancelled };
+  return { app, profile, windows, handlers, menus, vaults, quit: () => quit, cancelled: () => cancelled, google: () => googleOptions };
 }
 
 test('actual Mac main-process wiring reopens after close without duplicating vault, IPC or session listeners', async () => {
@@ -80,4 +83,27 @@ test('actual Windows main-process wiring retains exit-on-close and published app
   assert.equal(f.menus[0], null);
   f.windows[0].close(); f.app.emit('window-all-closed');
   assert.equal(f.quit(), 1);
+});
+for (const platform of ['darwin', 'win32']) {
+  test(`${platform} exposes Google sign-in IPC and returns to the app after browser authorization`, async () => {
+    const f = await boot(platform);
+    for (const name of ['auth:google', 'auth:google:cancel', 'auth:google:reopen']) assert.equal(typeof f.handlers.get(name), 'function');
+    const steals = []; f.app.focus = options => { steals.push(options); };
+    f.google().focus();
+    const [window] = f.windows;
+    assert.equal(window.shown, true); assert.equal(window.focused, true);
+    assert.deepEqual(steals, platform === 'darwin' ? [{ steal: true }] : []);
+    assert.equal(window.flashing, platform === 'win32' ? true : undefined);
+    if (platform === 'win32') { window.emit('focus'); assert.equal(window.flashing, false); }
+  });
+}
+test('Google sign-in needs no custom protocol or loopback server on either platform', () => {
+  const config = JSON.parse(readFileSync(path.join(__dirname, '../package.json'), 'utf8')).build;
+  assert.equal(config.protocols, undefined);
+  assert.ok(config.files.includes('electron/**/*'));
+  const main = readFileSync(path.join(__dirname, '../electron/main.cjs'), 'utf8');
+  assert.doesNotMatch(main, /setAsDefaultProtocolClient|open-url|createServer/);
+  const preload = readFileSync(path.join(__dirname, '../electron/preload.cjs'), 'utf8');
+  for (const call of ["loginGoogle: () => ipcRenderer.invoke('auth:google')", "cancelGoogleLogin: () => ipcRenderer.invoke('auth:google:cancel')",
+    "reopenGoogleLogin: () => ipcRenderer.invoke('auth:google:reopen')"]) assert.ok(preload.includes(call));
 });
