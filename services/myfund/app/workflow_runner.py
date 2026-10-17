@@ -100,6 +100,7 @@ def run_workflow_task(
             raise ValueError("任务不存在")
         uid = int(task["user_id"])
         reserve_ref = f"workflow-task:{int(task_id)}"
+        # 1213/1205 由 ensure_points_for_run 整段重放（最多 3 次）；此处不要只重试一条 SQL。
         ensure_points_for_run(
             uid,
             "workflow",

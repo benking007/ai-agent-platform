@@ -8,6 +8,7 @@ import math
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -39,6 +40,68 @@ logger = logging.getLogger(__name__)
 _RESERVATIONS: dict[str, tuple[int, int]] = {}
 _RESERVATIONS_LOCK = threading.Lock()
 _reserved_column_known: bool | None = None
+
+# 同一 user 的积分变更在本进程内排队。锁字典本身用 guard 保护，避免并发创建两把锁。
+# 用 RLock：扣费/结算入口若在已持有该用户锁时再进入 ensure 或 release（或重试重入），
+# 不可重入的 Lock 会把本线程卡死。当前这几个入口互不嵌套，RLock 用来杜绝自锁。
+#
+# 当前部署是 uvicorn 单进程单 worker（config 拒绝 WORKERS>1），这把锁足够挡住
+# 同一进程里两个 18:00 任务对同一行的 S→X 升级。多 worker / 多进程时各进程的锁
+# 互不可见，必须改成 DB 层串行化（例如 GET_LOCK(user_id)，或所有连接都先
+# SELECT ... FOR UPDATE，且不再对已存在行 INSERT IGNORE）。
+_USER_ACCOUNT_LOCKS: dict[int, threading.RLock] = {}
+_USER_ACCOUNT_LOCKS_GUARD = threading.Lock()
+
+# 1213 deadlock，1205 lock wait timeout。db_engine._run 明确不重试单条 SQL，
+# 因为 InnoDB 已经回滚整个事务；这里重放的是完整的 ensure_points_for_run。
+_INNODB_LOCK_CODES = frozenset({1205, 1213})
+_INNODB_LOCK_BACKOFF_SEC = (0.05, 0.15, 0.45)
+
+
+def _user_account_lock(user_id: int) -> threading.RLock:
+    """返回该 user 的进程内账户锁（不存在则创建）。"""
+    uid = int(user_id)
+    with _USER_ACCOUNT_LOCKS_GUARD:
+        lock = _USER_ACCOUNT_LOCKS.get(uid)
+        if lock is None:
+            lock = threading.RLock()
+            _USER_ACCOUNT_LOCKS[uid] = lock
+        return lock
+
+
+def _is_retryable_innodb_lock_error(exc: BaseException) -> bool:
+    """只重试带 1213/1205 错误码的 OperationalError，其它错误原样抛出。"""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    args = getattr(exc, "args", ())
+    code = args[0] if args else None
+    return isinstance(code, int) and code in _INNODB_LOCK_CODES
+
+
+def _retry_innodb_lock(op_name: str, user_id: int, fn):
+    """1213/1205 时重放 ``fn`` 整个事务，最多 3 次，退避 50/150/450ms。
+
+    次数用尽后抛出最后一次的原始异常，不包装。``fn`` 在失败时必须已经回滚，
+    且不能留下会让下一次重放跳过或叠加预留/扣点的内存状态。
+    """
+    max_retries = len(_INNODB_LOCK_BACKOFF_SEC)
+    for attempt in range(max_retries + 1):
+        try:
+            return fn()
+        except sqlite3.OperationalError as exc:
+            if not _is_retryable_innodb_lock_error(exc) or attempt >= max_retries:
+                raise
+            delay = _INNODB_LOCK_BACKOFF_SEC[attempt]
+            logger.warning(
+                "points %s lock retry user_id=%s attempt=%s/%s code=%s",
+                op_name,
+                int(user_id),
+                attempt + 1,
+                max_retries,
+                exc.args[0],
+            )
+            time.sleep(delay)
+    raise RuntimeError("points lock retry exhausted")
 
 
 class InsufficientPointBalanceError(ValueError):
@@ -171,19 +234,37 @@ def ensure_user_point_reserved_column(conn: sqlite3.Connection | None = None) ->
 
 
 def _ensure_account(conn: sqlite3.Connection, user_id: int) -> None:
+    """确保账户行存在。已有行不改余额。
+
+    MySQL 先 ``SELECT ... FOR UPDATE``：行已在则直接持有 X 锁并返回，不再
+    ``INSERT OR IGNORE``（到 MySQL 上是 INSERT IGNORE）。INSERT IGNORE 碰到已存在行
+    会给重复键加 S 锁，紧接着 ``_lock_account`` 的 UPDATE 要把 S 升级成 X。两个事务
+    同时卡在这一步就会 1213。不存在才插入，结果与原来的 INSERT OR IGNORE 相同。
+    SQLite 没有 FOR UPDATE，保持 INSERT OR IGNORE。
+    """
+    user_id = int(user_id)
+    from .db import _is_mysql_conn
+
+    if _is_mysql_conn(conn):
+        locked = conn.execute(
+            "SELECT user_id FROM user_point_account WHERE user_id = ? FOR UPDATE",
+            (user_id,),
+        ).fetchone()
+        if locked is not None:
+            return
     if _has_reserved_column(conn):
         conn.execute(
             "INSERT OR IGNORE INTO user_point_account "
             "(user_id, balance, total_granted, reserved, updated_at) "
             "VALUES (?, 0, 0, 0, datetime('now'))",
-            (int(user_id),),
+            (user_id,),
         )
         return
     conn.execute(
         "INSERT OR IGNORE INTO user_point_account "
         "(user_id, balance, total_granted, updated_at) "
         "VALUES (?, 0, 0, datetime('now'))",
-        (int(user_id),),
+        (user_id,),
     )
 
 
@@ -212,6 +293,9 @@ def _lock_account(conn: sqlite3.Connection, user_id: int) -> None:
     A no-op UPDATE obtains the InnoDB row lock and also starts a SQLite write
     transaction.  This makes the subsequent balance read authoritative until
     the ledger and account update commit together.
+
+    本进程内还要先拿到 ``_user_account_lock``。否则两个事务可以同时停在
+    INSERT IGNORE 的 S 锁上，再一起把这行升级成 X 锁（1213）。
     """
     conn.execute(
         "UPDATE user_point_account SET balance = balance WHERE user_id = ?",
@@ -636,7 +720,7 @@ def _sub_reserved(conn: sqlite3.Connection, user_id: int, points: int) -> None:
     )
 
 
-def ensure_points_for_run(
+def _ensure_points_for_run_locked(
     user_id: int,
     surface: str,
     model_key: str,
@@ -645,10 +729,13 @@ def ensure_points_for_run(
     reserve: bool = False,
     ref_id: str | None = None,
 ) -> RunPointsEstimate:
-    """跑前闸门。available < estimate 或 available<=0 时抛 InsufficientPointsError。"""
-    user_id = int(user_id)
+    """在已持有该 user 账户锁时跑完一次闸门事务。"""
     estimate = estimate_run_points(user_id, surface, model_key, hint=hint)
     ref = str(ref_id or "").strip()
+    # 内存预留只在事务提交成功后写入。写在提交前的话，1213 回滚后重放会看见
+    # 已有 ref 而跳过 _add_reserved，DB 里反而不再预留。
+    reserved_points = 0
+    should_publish = False
     with get_conn() as conn:
         _ensure_account(conn, user_id)
         _lock_account(conn, user_id)
@@ -679,9 +766,43 @@ def ensure_points_for_run(
                 existing = _RESERVATIONS.get(ref)
             if existing is None:
                 _add_reserved(conn, user_id, estimate.points)
-                with _RESERVATIONS_LOCK:
-                    _RESERVATIONS[ref] = (user_id, estimate.points)
+                reserved_points = int(estimate.points)
+                should_publish = True
+    if should_publish and ref:
+        with _RESERVATIONS_LOCK:
+            _RESERVATIONS.setdefault(ref, (user_id, reserved_points))
     return estimate
+
+
+def ensure_points_for_run(
+    user_id: int,
+    surface: str,
+    model_key: str,
+    *,
+    hint: Mapping[str, Any] | None = None,
+    reserve: bool = False,
+    ref_id: str | None = None,
+) -> RunPointsEstimate:
+    """跑前闸门。available < estimate 或 available<=0 时抛 InsufficientPointsError。
+
+    同一 user 在本进程内串行化。InnoDB 1213/1205 时整段重放（预估 + 加锁 + 预留），
+    最多 3 次。预留在提交成功后才记入内存，重放不会叠第二次，也不会因为半笔内存
+    记录跳过真正的预留。余额不足等其它错误不重试。
+    """
+    user_id = int(user_id)
+
+    def attempt() -> RunPointsEstimate:
+        with _user_account_lock(user_id):
+            return _ensure_points_for_run_locked(
+                user_id,
+                surface,
+                model_key,
+                hint=hint,
+                reserve=reserve,
+                ref_id=ref_id,
+            )
+
+    return _retry_innodb_lock("ensure_points_for_run", user_id, attempt)
 
 
 def release_run_reservation(ref_id: str | None) -> int:
@@ -690,21 +811,27 @@ def release_run_reservation(ref_id: str | None) -> int:
     if not ref:
         return 0
     with _RESERVATIONS_LOCK:
-        item = _RESERVATIONS.pop(ref, None)
-    if item is None:
+        pending = _RESERVATIONS.get(ref)
+    if pending is None:
         return 0
-    user_id, points = item
-    try:
-        with get_conn() as conn:
-            _ensure_account(conn, user_id)
-            _lock_account(conn, user_id)
-            _sub_reserved(conn, user_id, points)
-    except Exception:
-        logger.exception("release reservation failed ref_id=%s", ref)
+    user_id = int(pending[0])
+    with _user_account_lock(user_id):
         with _RESERVATIONS_LOCK:
-            _RESERVATIONS.setdefault(ref, (user_id, points))
-        return 0
-    return int(points)
+            item = _RESERVATIONS.pop(ref, None)
+        if item is None:
+            return 0
+        user_id, points = item
+        try:
+            with get_conn() as conn:
+                _ensure_account(conn, user_id)
+                _lock_account(conn, user_id)
+                _sub_reserved(conn, user_id, points)
+        except Exception:
+            logger.exception("release reservation failed ref_id=%s", ref)
+            with _RESERVATIONS_LOCK:
+                _RESERVATIONS.setdefault(ref, (user_id, points))
+            return 0
+        return int(points)
 
 
 def _release_reserved_locked(
@@ -781,37 +908,38 @@ def consume_fixed_points(
     ref = str(ref_id).strip()
     if not ref:
         raise ValueError("consume_fixed_points 需要非空 ref_id")
-    with get_conn() as conn:
-        _ensure_account(conn, user_id)
-        _lock_account(conn, user_id)
-        existing = conn.execute(
-            "SELECT id FROM user_point_transaction "
-            "WHERE user_id = ? AND type = 'consume' AND ref_id = ? LIMIT 1",
-            (user_id, ref),
-        ).fetchone()
-        if existing is not None:
-            return _balance_from_conn(conn, user_id)
-        balance, reserved = _account_snapshot(conn, user_id)
-        available = balance - reserved
-        if deduct > available:
-            raise InsufficientPointsError(
-                f"点数不足：需要 {deduct}，余额 {available}"
+    with _user_account_lock(user_id):
+        with get_conn() as conn:
+            _ensure_account(conn, user_id)
+            _lock_account(conn, user_id)
+            existing = conn.execute(
+                "SELECT id FROM user_point_transaction "
+                "WHERE user_id = ? AND type = 'consume' AND ref_id = ? LIMIT 1",
+                (user_id, ref),
+            ).fetchone()
+            if existing is not None:
+                return _balance_from_conn(conn, user_id)
+            balance, reserved = _account_snapshot(conn, user_id)
+            available = balance - reserved
+            if deduct > available:
+                raise InsufficientPointsError(
+                    f"点数不足：需要 {deduct}，余额 {available}"
+                )
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO user_point_transaction "
+                "(user_id, delta, type, points, ref_id, note) "
+                "VALUES (?, ?, 'consume', ?, ?, ?)",
+                (user_id, -deduct, deduct, ref, (note or "").strip() or None),
             )
-        cur = conn.execute(
-            "INSERT OR IGNORE INTO user_point_transaction "
-            "(user_id, delta, type, points, ref_id, note) "
-            "VALUES (?, ?, 'consume', ?, ?, ?)",
-            (user_id, -deduct, deduct, ref, (note or "").strip() or None),
-        )
-        if cur.rowcount == 0:
+            if cur.rowcount == 0:
+                return _balance_from_conn(conn, user_id)
+            if deduct:
+                conn.execute(
+                    "UPDATE user_point_account SET balance = balance - ?, "
+                    "updated_at = datetime('now') WHERE user_id = ?",
+                    (deduct, user_id),
+                )
             return _balance_from_conn(conn, user_id)
-        if deduct:
-            conn.execute(
-                "UPDATE user_point_account SET balance = balance - ?, "
-                "updated_at = datetime('now') WHERE user_id = ?",
-                (deduct, user_id),
-            )
-        return _balance_from_conn(conn, user_id)
 
 
 def consume_points(
@@ -848,72 +976,73 @@ def consume_points(
         raise ValueError("consume_points 需要非空 ref_id")
 
     remainder = 0
-    with get_conn() as conn:
-        _ensure_account(conn, user_id)
-        _lock_account(conn, user_id)
-        _release_reserved_locked(conn, release_reserved_ref)
-        existing = conn.execute(
-            "SELECT id FROM user_point_transaction "
-            "WHERE user_id = ? AND type = 'consume' AND ref_id = ? LIMIT 1",
-            (user_id, ref),
-        ).fetchone()
-        if existing is not None:
-            return _balance_from_conn(conn, user_id)
+    with _user_account_lock(user_id):
+        with get_conn() as conn:
+            _ensure_account(conn, user_id)
+            _lock_account(conn, user_id)
+            _release_reserved_locked(conn, release_reserved_ref)
+            existing = conn.execute(
+                "SELECT id FROM user_point_transaction "
+                "WHERE user_id = ? AND type = 'consume' AND ref_id = ? LIMIT 1",
+                (user_id, ref),
+            ).fetchone()
+            if existing is not None:
+                return _balance_from_conn(conn, user_id)
 
-        price_input, price_output = _model_prices(conn, model_key)
-        charged_input = billable_input_tokens(
-            input_tokens,
-            cached_input_tokens,
-            discount,
-        )
-        points = int(
-            round(charged_input / 1000 * price_input)
-            + round(output_tokens / 1000 * price_output)
-        )
-        balance, reserved = _account_snapshot(conn, user_id)
-        available = balance - reserved
-        deduct = max(0, points)
-        ledger_note = (note or "").strip() or None
-        if deduct > available:
-            if not allow_overdraft:
-                raise InsufficientPointsError(
-                    f"点数不足：需要 {points}，余额 {available}"
-                )
-            slack = _overdraft_slack(estimate)
-            floor = balance_floor()
-            over_by = deduct - available
-            if over_by <= slack and (balance - deduct) >= floor:
-                ledger_note = ledger_note or "overdraft"
-            else:
-                max_deduct = max(0, balance - floor)
-                remainder = max(0, deduct - max_deduct)
-                deduct = max_deduct
-                ledger_note = ledger_note or ("overdraft" if deduct else None)
-        cur = conn.execute(
-            "INSERT OR IGNORE INTO user_point_transaction "
-            "(user_id, delta, type, model_key, tokens_input, tokens_output, "
-            "points, ref_id, note) "
-            "VALUES (?, ?, 'consume', ?, ?, ?, ?, ?, ?)",
-            (
-                user_id,
-                -deduct,
-                str(model_key or "") or None,
+            price_input, price_output = _model_prices(conn, model_key)
+            charged_input = billable_input_tokens(
                 input_tokens,
-                output_tokens,
-                deduct,
-                ref,
-                ledger_note,
-            ),
-        )
-        if cur.rowcount == 0:
-            return _balance_from_conn(conn, user_id)
-        if deduct:
-            conn.execute(
-                "UPDATE user_point_account SET balance = balance - ?, "
-                "updated_at = datetime('now') WHERE user_id = ?",
-                (deduct, user_id),
+                cached_input_tokens,
+                discount,
             )
-        new_balance = _balance_from_conn(conn, user_id)
+            points = int(
+                round(charged_input / 1000 * price_input)
+                + round(output_tokens / 1000 * price_output)
+            )
+            balance, reserved = _account_snapshot(conn, user_id)
+            available = balance - reserved
+            deduct = max(0, points)
+            ledger_note = (note or "").strip() or None
+            if deduct > available:
+                if not allow_overdraft:
+                    raise InsufficientPointsError(
+                        f"点数不足：需要 {points}，余额 {available}"
+                    )
+                slack = _overdraft_slack(estimate)
+                floor = balance_floor()
+                over_by = deduct - available
+                if over_by <= slack and (balance - deduct) >= floor:
+                    ledger_note = ledger_note or "overdraft"
+                else:
+                    max_deduct = max(0, balance - floor)
+                    remainder = max(0, deduct - max_deduct)
+                    deduct = max_deduct
+                    ledger_note = ledger_note or ("overdraft" if deduct else None)
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO user_point_transaction "
+                "(user_id, delta, type, model_key, tokens_input, tokens_output, "
+                "points, ref_id, note) "
+                "VALUES (?, ?, 'consume', ?, ?, ?, ?, ?, ?)",
+                (
+                    user_id,
+                    -deduct,
+                    str(model_key or "") or None,
+                    input_tokens,
+                    output_tokens,
+                    deduct,
+                    ref,
+                    ledger_note,
+                ),
+            )
+            if cur.rowcount == 0:
+                return _balance_from_conn(conn, user_id)
+            if deduct:
+                conn.execute(
+                    "UPDATE user_point_account SET balance = balance - ?, "
+                    "updated_at = datetime('now') WHERE user_id = ?",
+                    (deduct, user_id),
+                )
+            new_balance = _balance_from_conn(conn, user_id)
     if remainder:
         _record_remainder_pending(user_id, ref, remainder)
     return new_balance
