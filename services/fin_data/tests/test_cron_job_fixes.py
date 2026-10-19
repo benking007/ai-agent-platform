@@ -99,7 +99,9 @@ def test_cleanup_dict_cursor_counts_and_batches(monkeypatch, capsys):
     assert result["deleted"] == 5
     assert conn.commits == 3
     assert all("LIMIT 2" in sql for sql in cur.sql if sql.startswith("DELETE"))
-    assert "would-delete" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "[delete]" in out
+    assert "would-delete" not in out
     assert result["retention_days"] == 30
 
 
@@ -116,7 +118,9 @@ def test_cleanup_dry_run_does_not_delete(capsys):
     assert result["deleted"] == 0
     assert result["rows_to_delete"] == 2
     assert not any(sql.startswith("DELETE") for sql in cur.sql)
-    assert "would-delete" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "[would-delete]" in out
+    assert "[delete]" not in out
 
 
 def test_cleanup_retention_is_conservative():
