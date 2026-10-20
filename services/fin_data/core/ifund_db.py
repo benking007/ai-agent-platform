@@ -4,6 +4,7 @@
 默认连与 fin-data 同一 MySQL 实例上的 ``ifund`` 库（复用 ``DB_HOST`` /
 ``DB_PORT`` / ``DB_USER`` / ``DB_PASSWORD``，库名默认 ``ifund``）。
 显式 ``IFUND_DB_BACKEND=sqlite`` 或 sqlite/file URI 才回退到遗留 SQLite。
+MySQL 连接或查询失败时抛 ``IfundDbError``，不会改去打开 SQLite。
 
 SQL 仍用 ``?`` 占位。MySQL 执行前把字面 ``%`` 转成 ``%%``、再把 ``?`` 转成 ``%s``，
 避免 ``LIKE '%ETF%'`` 被 PyMySQL 当成格式化符。
@@ -29,7 +30,8 @@ _FRESH_LOCK = threading.Lock()
 _FRESH_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 _PROBES: tuple[tuple[str, str], ...] = (
-    ("fund_nav.nav_date", "SELECT MAX(nav_date) AS d FROM fund_nav"),
+    # ifund.fund_nav 没有 nav_date。MySQL 与 schema_sqlite.sql 都是 trade_date。
+    ("fund_nav.trade_date", "SELECT MAX(trade_date) AS d FROM fund_nav"),
     ("fund_details.trade_date", "SELECT MAX(trade_date) AS d FROM fund_details"),
     ("fund_details.fetch_time", "SELECT MAX(fetch_time) AS d FROM fund_details"),
 )
@@ -183,6 +185,10 @@ def resolve_ifund_config() -> IfundConfig:
     )
 
 
+class IfundDbError(RuntimeError):
+    """ifund 库读取失败。调用方不得因此改连 SQLite。"""
+
+
 def adapt_mysql_sql(sql: str) -> str:
     """有 ``?`` 时才转写。无占位符的 ``LIKE '%ETF%'`` 原样交给 MySQL。"""
     if "?" not in sql:
@@ -263,37 +269,91 @@ def connect_sqlite(path: str, *, timeout: float = 5.0) -> IfundConnection:
     return IfundConnection(raw, cfg)
 
 
+def _connect_mysql(cfg: IfundConfig, *, timeout: float = 5.0) -> IfundConnection:
+    """只连 MySQL。失败抛 IfundDbError，不打开 SQLite。"""
+    try:
+        import pymysql
+        import pymysql.cursors
+
+        raw = pymysql.connect(
+            host=cfg.host,
+            port=int(cfg.port),
+            user=cfg.user,
+            password=cfg.password,
+            database=cfg.database,
+            charset=cfg.charset or "utf8mb4",
+            cursorclass=pymysql.cursors.DictCursor,
+            autocommit=True,
+            connect_timeout=max(1, int(timeout)),
+            read_timeout=120,
+            write_timeout=5,
+            init_command="SET SESSION TRANSACTION READ ONLY",
+        )
+    except IfundDbError:
+        raise
+    except Exception as exc:
+        raise IfundDbError(
+            f"ifund MySQL 连接失败（{cfg.locator}），未回退 SQLite："
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+    return IfundConnection(raw, cfg)
+
+
 def connect_ifund(sqlite_path: str | None = None, *, timeout: float = 5.0) -> IfundConnection:
     if sqlite_path:
         return connect_sqlite(sqlite_path, timeout=timeout)
     cfg = resolve_ifund_config()
     if cfg.backend == "sqlite":
         return connect_sqlite(cfg.path, timeout=timeout)
-    import pymysql
-    import pymysql.cursors
-
-    raw = pymysql.connect(
-        host=cfg.host,
-        port=int(cfg.port),
-        user=cfg.user,
-        password=cfg.password,
-        database=cfg.database,
-        charset=cfg.charset or "utf8mb4",
-        cursorclass=pymysql.cursors.DictCursor,
-        autocommit=True,
-        connect_timeout=5,
-        read_timeout=120,
-        write_timeout=5,
-        init_command="SET SESSION TRANSACTION READ ONLY",
-    )
-    return IfundConnection(raw, cfg)
+    return _connect_mysql(cfg, timeout=timeout)
 
 
 def is_ifund_db_error(exc: BaseException) -> bool:
-    if isinstance(exc, sqlite3.Error):
+    if isinstance(exc, (IfundDbError, sqlite3.Error)):
         return True
     name = type(exc).__module__
     return name.startswith("pymysql")
+
+
+def ifund_read_failure(exc: BaseException) -> dict[str, Any]:
+    """MySQL/SQLite 读取失败的端点 payload。不探测其他数据源。"""
+    try:
+        cfg = resolve_ifund_config()
+    except Exception:  # noqa: BLE001
+        cfg = None
+    detail = f"{type(exc).__name__}: {exc}"
+    if cfg is not None and cfg.backend == "sqlite":
+        alert = f"ifund SQLite 读取失败，未改用其他数据源：{detail}"
+        source = cfg.source_token
+        data_source = cfg.data_source
+        backend = cfg.backend
+        locator = cfg.locator
+    else:
+        alert = f"ifund MySQL 读取失败，结果未写入快照，未回退 SQLite：{detail}"
+        source = cfg.source_token if cfg else "ifund_mysql_ro"
+        data_source = cfg.data_source if cfg else "ifund_mysql"
+        backend = cfg.backend if cfg else "mysql"
+        locator = cfg.locator if cfg else None
+    return {
+        "success": False,
+        "fetch_time": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00"),
+        "source": source,
+        "data_source": data_source,
+        "data_backend": backend,
+        "data_locator": locator,
+        "data_as_of": None,
+        "data_as_of_field": None,
+        "data_as_of_detail": {},
+        "reference_trading_day": reference_trading_day().isoformat(),
+        "lag_days": None,
+        "stale": True,
+        "stale_threshold_days": stale_lag_days(),
+        "freshness_calendar": "weekdays_only",
+        "freshness_status": "unavailable",
+        "freshness_alert": alert,
+        "note": alert,
+        "error": type(exc).__name__,
+    }
 
 
 def _cell(row: Any) -> Any:

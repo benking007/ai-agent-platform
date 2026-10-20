@@ -110,7 +110,17 @@ def _query_stock_holdings(code: str, db_path: str | None) -> dict[str, Any]:
         try:
             conn = connect_ifund()
         except Exception as exc:  # noqa: BLE001
-            return _empty(error=type(exc).__name__, note="ifund 数据库不可用")
+            # 默认路径是 MySQL。失败就停，不改读 IFUND_DB_PATH 里的遗留 SQLite。
+            return {
+                **_empty(
+                    error=type(exc).__name__,
+                    note="ifund MySQL 读取失败，未回退 SQLite",
+                ),
+                "stale": True,
+                "freshness_status": "unavailable",
+                "freshness_alert": "ifund MySQL 读取失败，未回退 SQLite",
+                "data_source": "ifund_mysql",
+            }
     try:
         quarter_rows = conn.execute(
             """

@@ -10,14 +10,26 @@ from pathlib import Path
 
 from core.fund_market import (
     _inherit_freshness,
+    _load_ai_pick_universe,
     _stale_risk_lines,
     _with_ifund_freshness,
     annotate_from_snapshot,
+    build_ai_themes,
+    build_companies,
+    build_etf,
+    build_flows,
+    build_holdings,
+    build_managers,
     build_overview,
     build_performance,
+    build_report,
+    build_style,
+    build_types,
 )
 from core.ifund_db import (
     IfundConfig,
+    IfundDbError,
+    _PROBES,
     adapt_mysql_sql,
     assess_freshness,
     clear_freshness_cache,
@@ -79,8 +91,13 @@ def _seed_market(path: Path, nav_date: str, trade_date: str) -> None:
         );
         CREATE TABLE fund_nav (
             fund_code TEXT,
-            nav_date TEXT,
-            unit_nav REAL
+            trade_date TEXT,
+            nav REAL,
+            acc_nav REAL,
+            daily_return REAL,
+            adj_nav REAL,
+            adj_src TEXT,
+            fetch_time TEXT
         );
         """
     )
@@ -105,7 +122,7 @@ def _seed_market(path: Path, nav_date: str, trade_date: str) -> None:
         (f"{trade_date} 18:00:00", trade_date),
     )
     conn.execute(
-        "INSERT INTO fund_nav (fund_code, nav_date, unit_nav) VALUES ('000001', ?, 1.23)",
+        "INSERT INTO fund_nav (fund_code, trade_date, nav, acc_nav) VALUES ('000001', ?, 1.23, 1.40)",
         (nav_date,),
     )
     conn.commit()
@@ -178,14 +195,14 @@ def test_parse_as_of_accepts_mysql_dates() -> None:
 
 def test_assess_freshness_marks_week_old_sqlite_freeze() -> None:
     markers = {
-        "fund_nav.nav_date": date(2026, 8, 31),
+        "fund_nav.trade_date": date(2026, 8, 31),
         "fund_details.trade_date": date(2026, 8, 31),
         "fund_details.fetch_time": date(2026, 9, 4),
     }
     info = assess_freshness(markers, _cfg(), today=date(2026, 10, 20), threshold_days=8)
     assert info["data_source"] == "ifund_mysql"
     assert info["data_as_of"] == "2026-08-31"
-    assert info["data_as_of_field"] == "fund_nav.nav_date"
+    assert info["data_as_of_field"] == "fund_nav.trade_date"
     assert info["reference_trading_day"] == "2026-10-20"
     assert info["lag_days"] == 50
     assert info["stale"] is True
@@ -196,7 +213,7 @@ def test_assess_freshness_marks_week_old_sqlite_freeze() -> None:
 
 def test_assess_freshness_uses_older_table_not_the_fresh_one() -> None:
     markers = {
-        "fund_nav.nav_date": date(2026, 10, 20),
+        "fund_nav.trade_date": date(2026, 10, 20),
         "fund_details.trade_date": date(2026, 8, 31),
         "fund_details.fetch_time": date(2026, 10, 20),
     }
@@ -208,7 +225,7 @@ def test_assess_freshness_uses_older_table_not_the_fresh_one() -> None:
 
 def test_assess_freshness_fresh_and_weekend_reference() -> None:
     markers = {
-        "fund_nav.nav_date": date(2026, 10, 16),
+        "fund_nav.trade_date": date(2026, 10, 16),
         "fund_details.trade_date": date(2026, 10, 16),
         "fund_details.fetch_time": date(2026, 10, 16),
     }
@@ -396,3 +413,223 @@ def test_holdings_sqlite_path_reports_source_and_does_not_look_fresh(tmp_path: P
     assert payload["stale"] is None
     assert payload["freshness_status"] == "unknown"
     assert "无法确认是否过期" in (payload["note"] or "")
+
+
+def _schema_path() -> Path:
+    return Path(__file__).resolve().parent / "fixtures" / "ifund_schema.sql"
+
+
+def _seed_schema_db(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.executescript(_schema_path().read_text(encoding="utf-8"))
+    conn.execute(
+        "INSERT INTO funds (code, name, fund_type) VALUES ('000001', '示例混合', '混合型')"
+    )
+    conn.execute(
+        "INSERT INTO funds (code, name, fund_type) VALUES ('510300', '示例ETF', '指数型ETF')"
+    )
+    detail = (
+        "INSERT INTO fund_details ("
+        "fund_code, fund_name, fund_type, fund_company, fund_manager, scale, "
+        "fetch_time, trade_date, establish_date, position_stock, "
+        "return_1y, return_3y, return_ytd, sharpe_1y, drawdown_1y, "
+        "volatility_1y, max_drawdown_1y"
+        ") VALUES (?, ?, ?, '示例基金', '张三', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    )
+    conn.execute(
+        detail,
+        (
+            "000001", "示例混合", "混合型", 12.5,
+            "2026-10-16 18:00:00", "2026-10-16", "2020-01-02", 80,
+            8.2, 20, 6, 1.1, -6, 12, -8,
+        ),
+    )
+    conn.execute(
+        detail,
+        (
+            "510300", "示例ETF", "指数型ETF", 80,
+            "2026-10-16 18:00:00", "2026-10-16", "2026-09-01", 95,
+            5, 15, 4, 0.8, -10, 18, -15,
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO fund_nav
+        (fund_code, trade_date, nav, acc_nav, daily_return, adj_nav, adj_src, fetch_time)
+        VALUES ('000001', '2026-10-16', 1.23, 2.40, 0.01, 1.25, 'event', '2026-10-16 20:00:00')
+        """
+    )
+    conn.execute("INSERT INTO trade_dates (trade_date) VALUES ('2026-10-16')")
+    conn.execute(
+        """
+        INSERT INTO fund_holdings
+        (fund_code, quarter, holding_type, asset_code, asset_name, hold_ratio, hold_market_value)
+        VALUES ('000001', '2026Q2', 'stock', '600519', '贵州茅台', 8.5, 1200)
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO fund_manager_tenure
+        (fund_code, seq, is_current, managers, tenure_days, tenure_return, start_date)
+        VALUES ('000001', 0, 1, '张三', 800, 30, '2024-01-02')
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO stock_industry (stock_code, stock_name, sw_l1, sw_l2, sw_l3)
+        VALUES ('600519', '贵州茅台', '食品饮料', '白酒', '白酒')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_probe_sql_uses_fund_nav_trade_date() -> None:
+    joined = "\n".join(sql for _, sql in _PROBES)
+    assert "nav_date" not in joined
+    assert _PROBES[0] == (
+        "fund_nav.trade_date",
+        "SELECT MAX(trade_date) AS d FROM fund_nav",
+    )
+
+
+def test_queries_run_against_ifund_schema(monkeypatch, tmp_path: Path) -> None:
+    """看板 SQL 对着 ifund DDL 跑。funds.code / fund_nav.trade_date 列名错误会在这里失败。"""
+    monkeypatch.setattr("core.ifund_db.reference_today", lambda: date(2026, 10, 20))
+    monkeypatch.setattr("core.fund_market.today_bj", lambda: date(2026, 10, 20))
+    monkeypatch.setattr(
+        "core.fund_market.fetch_tushare",
+        lambda path, params=None: (
+            (
+                [{
+                    "ts_code": "600519.SH",
+                    "trade_date": "20261016",
+                    "circ_mv": 2_000_000,
+                    "total_mv": 2_200_000,
+                    "pe_ttm": 25,
+                    "pb": 8,
+                }],
+                None,
+            )
+            if "daily-basic" in path
+            else ([], "schema test skips tushare")
+        ),
+    )
+    db = tmp_path / "ifund-schema.db"
+    _seed_schema_db(db)
+    _use_sqlite(monkeypatch, str(db))
+    monkeypatch.setattr("core.fund_market.read_snapshot", lambda *_a, **_k: None)
+    import core.fund_market as fund_market
+
+    fund_market._AI_HOLDINGS_DS = None
+
+    overview = build_overview()
+    assert overview["success"] is True
+    assert overview["fund_total"] == 2
+    assert overview["data_as_of"] == "2026-10-16"
+    assert overview["data_as_of_field"] == "fund_nav.trade_date"
+    assert overview["stale"] is False
+    assert "nav_date" not in str(overview.get("data_as_of_detail"))
+
+    types = build_types()
+    assert types["success"] is True
+    mixed = next(item for item in types["categories"] if item["category"] == "混合")
+    assert mixed["count"] == 1
+
+    ranked = build_performance("指数", "1y", "return", 5)
+    assert [item["fund_code"] for item in ranked["items"]] == ["510300"]
+
+    companies = build_companies()
+    assert companies["success"] is True
+    assert companies["top20"][0]["fund_company"] == "示例基金"
+
+    holdings = build_holdings()
+    assert holdings["success"] is True
+    assert holdings["quarter"] == "2026Q2"
+    assert holdings["top50"][0]["asset_code"] == "600519"
+    assert holdings["industry_l1"][0]["sw_l1"] == "食品饮料"
+
+    managers = build_managers()
+    assert managers["success"] is True
+    assert managers["top30"][0]["manager"] == "张三"
+
+    themes = build_ai_themes()
+    assert themes["success"] is True
+    assert themes["quarter"] == "2026Q2"
+
+    style = build_style()
+    assert style["success"] is True
+    assert style["annotated_count"] == 1
+
+    etf = build_etf()
+    assert etf["success"] is True
+    assert etf["etf_count"] == 1
+
+    flows = build_flows()
+    assert flows["success"] is True
+    assert flows["new_count"] >= 1
+
+    details, tenure_years, err = _load_ai_pick_universe()
+    assert err is None
+    assert {row["fund_code"] for row in details} == {"000001", "510300"}
+    assert tenure_years["000001"] > 0
+
+    page = _holdings_module()
+    page.clear_cache()
+    stock = page.fetch_stock_holdings("600519.SH", db_path=str(db), use_cache=False)
+    assert stock["available"] is True
+    assert stock["quarter"] == "2026Q2"
+    assert stock["data_as_of_field"] == "fund_nav.trade_date"
+
+
+def test_mysql_read_failure_does_not_fall_back_to_sqlite(monkeypatch, tmp_path: Path) -> None:
+    legacy = tmp_path / "legacy.db"
+    _seed_market(legacy, "2026-10-20", "2026-10-20")
+    monkeypatch.delenv("IFUND_DB_URI", raising=False)
+    monkeypatch.delenv("IFUND_DB_BACKEND", raising=False)
+    monkeypatch.setenv("IFUND_DB_PATH", str(legacy))
+    clear_freshness_cache()
+
+    opened = {"n": 0}
+    real_sqlite = connect_sqlite
+
+    def _spy_sqlite(path: str, timeout: float = 5.0):
+        opened["n"] += 1
+        return real_sqlite(path, timeout=timeout)
+
+    def _boom(_cfg, timeout: float = 5.0):
+        raise IfundDbError("Access denied for user 'fin_data'@'%' to database 'ifund'")
+
+    monkeypatch.setattr("core.ifund_db.connect_sqlite", _spy_sqlite)
+    monkeypatch.setattr("core.ifund_db._connect_mysql", _boom)
+    monkeypatch.setattr("core.fund_market.read_snapshot", lambda *_a, **_k: None)
+
+    overview = build_overview()
+    assert overview["success"] is False
+    assert overview["freshness_status"] == "unavailable"
+    assert overview["stale"] is True
+    assert overview["data_source"] == "ifund_mysql"
+    assert "未回退 SQLite" in overview["note"]
+    assert overview.get("fund_total") is None
+    assert str(legacy) not in str(overview.get("data_locator"))
+    assert opened["n"] == 0
+
+    style = build_style()
+    assert style["success"] is False
+    assert style["freshness_status"] == "unavailable"
+    assert "未回退 SQLite" in style["note"]
+
+    report = build_report()
+    assert report["success"] is False
+    assert report["freshness_status"] == "unavailable"
+    assert "overview" in report["failed_inputs"]
+    assert "未回退 SQLite" in report["note"]
+    assert opened["n"] == 0
+
+    page = _holdings_module()
+    page.clear_cache()
+    stock = page.fetch_stock_holdings("600519.SH", use_cache=False)
+    assert stock["available"] is False
+    assert stock["freshness_status"] == "unavailable"
+    assert "未回退 SQLite" in stock["note"]
+    assert opened["n"] == 0

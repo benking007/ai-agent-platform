@@ -23,7 +23,13 @@ from typing import Any, Callable
 
 import httpx
 
-from core.ifund_db import apply_ifund_freshness, connect_ifund, is_ifund_db_error
+from core.ifund_db import (
+    apply_ifund_freshness,
+    connect_ifund,
+    ifund_read_failure,
+    is_ifund_db_error,
+    resolve_ifund_config,
+)
 
 log = logging.getLogger("fin-data.fund-market")
 
@@ -106,7 +112,13 @@ def _connect():
 def _with_ifund_freshness(fn: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
     @wraps(fn)
     def wrapped(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        data = fn(*args, **kwargs)
+        try:
+            data = fn(*args, **kwargs)
+        except Exception as exc:
+            if not is_ifund_db_error(exc):
+                raise
+            # 连接/查询失败直接标不可用。这里不再打开 SQLite，也不再探测其他库。
+            return ifund_read_failure(exc)
         if not isinstance(data, dict):
             return data
         stamped = apply_ifund_freshness(data)
@@ -167,6 +179,45 @@ def _inherit_freshness(payloads: list[dict[str, Any] | None]) -> dict[str, Any]:
         "data_as_of": stale_hit.get("data_as_of"),
         "data_as_of_field": stale_hit.get("data_as_of_field"),
         "data_source": stale_hit.get("data_source"),
+    }
+
+
+def _ifund_inputs_failed(kind: str, named: dict[str, Any]) -> dict[str, Any]:
+    """任一输入读取失败时，拼装端点也失败，避免周报/日报看起来成功。"""
+    failed = [
+        name
+        for name, payload in named.items()
+        if isinstance(payload, dict) and payload.get("success") is False
+    ]
+    sample: dict[str, Any] = next(
+        (
+            named[name]
+            for name in failed
+            if isinstance(named[name], dict) and named[name].get("data_source")
+        ),
+        {},
+    )
+    child = str(sample.get("freshness_alert") or sample.get("note") or "").strip()
+    alert = f"ifund 读取失败，{kind}未生成，未回退 SQLite。失败端点：{', '.join(failed)}。"
+    if child and child not in alert:
+        alert = f"{alert}{child}"
+    return {
+        "success": False,
+        "fetch_time": now_iso(),
+        "source": "snapshot_or_aggregate",
+        "stale": True,
+        "freshness_status": "unavailable",
+        "freshness_alert": alert,
+        "data_source": sample.get("data_source") or "ifund_mysql",
+        "data_backend": sample.get("data_backend"),
+        "data_locator": sample.get("data_locator"),
+        "data_as_of": None,
+        "note": alert,
+        "failed_inputs": failed,
+        "inputs": {
+            name: (payload.get("_from") if isinstance(payload, dict) else None)
+            for name, payload in named.items()
+        },
     }
 
 
@@ -1449,6 +1500,17 @@ def build_style() -> dict[str, Any]:
     else:
         hold = build_holdings()
         notes = [hold.get("note") or "持仓现场聚合"]
+    if isinstance(hold, dict) and hold.get("success") is False:
+        note = "持仓读取失败，风格分布未生成，未回退 SQLite。" + str(hold.get("note") or "")
+        out = dict(hold)
+        out["success"] = False
+        out["stale"] = True
+        out["freshness_status"] = hold.get("freshness_status") or "unavailable"
+        out["freshness_alert"] = hold.get("freshness_alert") or note
+        out["note"] = note
+        if not out.get("data_source"):
+            out["data_source"] = "ifund_mysql"
+        return out
     top50 = list(hold.get("top50") or [])
     quarter = hold.get("quarter")
     if not top50:
@@ -1785,13 +1847,15 @@ def build_report() -> dict[str, Any]:
     companies = _snap_or_build("companies", build_companies)
 
     sources = {
-        "overview": ov.get("_from"),
-        "types": types.get("_from"),
-        "performance": perf.get("_from"),
-        "etf": etf.get("_from"),
-        "flows": flows.get("_from"),
-        "companies": companies.get("_from"),
+        "overview": ov,
+        "types": types,
+        "performance": perf,
+        "etf": etf,
+        "flows": flows,
+        "companies": companies,
     }
+    if any(isinstance(p, dict) and p.get("success") is False for p in sources.values()):
+        return _ifund_inputs_failed("周报", sources)
 
     def _s(v: Any, nd: int | None = 2) -> str:
         if v is None or v == "":
@@ -1903,7 +1967,11 @@ def build_report() -> dict[str, Any]:
         f"## ETF 要点\n\n{etf_txt}\n\n"
         f"## 风险提示\n\n- " + "\n- ".join(risks) + "\n"
     )
-    used_live = [k for k, v in sources.items() if v == "live"]
+    input_from = {
+        name: (payload.get("_from") if isinstance(payload, dict) else None)
+        for name, payload in sources.items()
+    }
+    used_live = [k for k, v in input_from.items() if v == "live"]
     note = (
         "周报只拼装已有快照/聚合，不新采集；"
         + (
@@ -1920,7 +1988,7 @@ def build_report() -> dict[str, Any]:
         "snap_date": snap_date,
         "sections": sections,
         "markdown": md,
-        "inputs": sources,
+        "inputs": input_from,
         "note": note,
     }
     body.update(inherited)
@@ -2404,16 +2472,18 @@ def build_daily_brief() -> dict[str, Any]:
     herding = _snap_or_build("ai_herding", build_ai_herding)
 
     sources = {
-        "overview": ov.get("_from"),
-        "types": types.get("_from"),
-        "performance": perf.get("_from"),
-        "etf": etf.get("_from"),
-        "flows": flows.get("_from"),
-        "companies": companies.get("_from"),
-        "report": report.get("_from"),
-        "ai_themes": themes.get("_from"),
-        "ai_herding": herding.get("_from"),
+        "overview": ov,
+        "types": types,
+        "performance": perf,
+        "etf": etf,
+        "flows": flows,
+        "companies": companies,
+        "report": report,
+        "ai_themes": themes,
+        "ai_herding": herding,
     }
+    if any(isinstance(p, dict) and p.get("success") is False for p in sources.values()):
+        return _ifund_inputs_failed("日报", sources)
 
     def _s(v: Any, nd: int | None = 2) -> str:
         if v is None or v == "":
@@ -2567,7 +2637,11 @@ def build_daily_brief() -> dict[str, Any]:
         f"## AI 洞察摘要\n\n{ai_txt}\n\n"
         f"## 风险提示\n\n- " + "\n- ".join(risks) + "\n"
     )
-    used_live = [k for k, v in sources.items() if v == "live"]
+    input_from = {
+        name: (payload.get("_from") if isinstance(payload, dict) else None)
+        for name, payload in sources.items()
+    }
+    used_live = [k for k, v in input_from.items() if v == "live"]
     note = (
         "日报只拼装已有快照/聚合，规则引擎非 LLM；"
         + (
@@ -2584,7 +2658,7 @@ def build_daily_brief() -> dict[str, Any]:
         "snap_date": snap_date,
         "sections": sections,
         "markdown": md,
-        "inputs": sources,
+        "inputs": input_from,
         "rules": rules,
         "note": note,
     }
@@ -3414,16 +3488,32 @@ def build_ai_pick(q: str, top_n: int = 10) -> dict[str, Any]:
     ret_field = AI_PICK_RET_FIELDS.get(ret_period, "return_1y")
     details, tenure_years, load_err = _load_ai_pick_universe()
     if load_err:
+        try:
+            cfg = resolve_ifund_config()
+        except Exception:  # noqa: BLE001
+            cfg = None
+        if cfg is not None and cfg.backend == "sqlite":
+            tail = "未改用其他数据源"
+        else:
+            tail = "未回退 SQLite"
         notes.append(load_err)
+        notes.append(tail)
+        alert = f"{load_err}；{tail}"
         return {
-            "success": True,
+            "success": False,
             "fetch_time": now_iso(),
-            "source": "ifund_sqlite_ro",
+            "source": cfg.source_token if cfg else "ifund_mysql_ro",
+            "stale": True,
+            "freshness_status": "unavailable",
+            "freshness_alert": alert,
+            "data_source": cfg.data_source if cfg else "ifund_mysql",
+            "data_locator": cfg.locator if cfg else None,
             "constraints": _constraints_public(constraint),
             "count": 0,
             "candidates": [],
             "explain": None,
             "note": "；".join(notes),
+            "error": "ifund_read_failed",
         }
 
     sector_ds = _load_ai_pick_sector_map()

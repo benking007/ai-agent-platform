@@ -9,7 +9,7 @@
 基金市场看板把 **ifund MySQL**（默认库名 `ifund`，与 fin-data 同实例；账号复用 `DB_*`）做成市场级只读视图：
 总规模、类型结构、业绩/风险榜、指数/ETF、新发与份额流、公司分析、持仓赛道、风格、基金经理、周报、赛道押注、抱团预警、日报、自然语言选基。
 主源只读直连（MySQL `SET SESSION TRANSACTION READ ONLY`；仅当 `IFUND_DB_BACKEND=sqlite` 时才打开遗留 SQLite `mode=ro`）。tushare 仅补 ETF 名单对照、份额序列、重仓股市值/PE。补缺失败**如实 note，不伪造**。
-每个端点 payload 带 `data_source`、`data_as_of`、`stale`。`snap_date` / `fetch_time` 是生成时间；数据截至日落后参考交易日超过 `IFUND_STALE_LAG_DAYS`（默认 8，只跳过周末）时 `stale=true` 并写入 `freshness_alert` 和 `note`。
+每个端点 payload 带 `data_source`、`data_as_of`、`stale`。`snap_date` / `fetch_time` 是生成时间；数据截至日落后参考交易日超过 `IFUND_STALE_LAG_DAYS`（默认 8，只跳过周末）时 `stale=true` 并写入 `freshness_alert` 和 `note`。MySQL 连接或查询失败时端点 `success=false`、`freshness_status=unavailable`，不打开 SQLite，cron 也不把这次结果写入快照。
 
 相关页面：dashboard「基金」→「基金市场」（`page_fund_market.js`）。
 
@@ -18,7 +18,7 @@
 | 源 | 路径 / 表 | 用途 | 写？ |
 |---|---|---|---|
 | ifund MySQL（默认） | `funds` / `fund_details` / `fund_types` | 总数、规模、类型、业绩、新发、公司 | **只读** |
-| ifund MySQL | `fund_nav.nav_date`、`fund_details.trade_date` / `fetch_time` | 数据截至日；取已读到的最早一天，避免新表盖住旧表 | **只读** |
+| ifund MySQL | `fund_nav.trade_date`、`fund_details.trade_date` / `fetch_time` | 数据截至日；取已读到的最早一天，避免新表盖住旧表。`fund_nav` 没有 `nav_date` | **只读** |
 | ifund MySQL | `fund_holdings`（必须 `quarter=` 过滤） | 持仓赛道 / 风格重仓股 / AI 赛道与抱团 | **只读** |
 | ifund MySQL | `stock_industry` | 申万一/二级映射；未命中归「未分类」 | **只读** |
 | ifund MySQL | `fund_manager_tenure`（`is_current=1`） | 在任经理任期 / 任期收益 | **只读** |
