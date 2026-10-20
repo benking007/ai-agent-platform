@@ -6,9 +6,10 @@
 
 ## 1. 定位
 
-基金市场看板把 **ifund SQLite**（`/root/workspace/ifund/backend/data.db`）做成市场级只读视图：
+基金市场看板把 **ifund MySQL**（默认库名 `ifund`，与 fin-data 同实例；账号复用 `DB_*`）做成市场级只读视图：
 总规模、类型结构、业绩/风险榜、指数/ETF、新发与份额流、公司分析、持仓赛道、风格、基金经理、周报、赛道押注、抱团预警、日报、自然语言选基。
-主源只读直连（`mode=ro`，禁止写）；tushare 仅补 ETF 名单对照、份额序列、重仓股市值/PE。补缺失败**如实 note，不伪造**。
+主源只读直连（MySQL `SET SESSION TRANSACTION READ ONLY`；仅当 `IFUND_DB_BACKEND=sqlite` 时才打开遗留 SQLite `mode=ro`）。tushare 仅补 ETF 名单对照、份额序列、重仓股市值/PE。补缺失败**如实 note，不伪造**。
+每个端点 payload 带 `data_source`、`data_as_of`、`stale`。`snap_date` / `fetch_time` 是生成时间；数据截至日落后参考交易日超过 `IFUND_STALE_LAG_DAYS`（默认 8，只跳过周末）时 `stale=true` 并写入 `freshness_alert` 和 `note`。MySQL 连接或查询失败时端点 `success=false`、`freshness_status=unavailable`，不打开 SQLite，cron 也不把这次结果写入快照。
 
 相关页面：dashboard「基金」→「基金市场」（`page_fund_market.js`）。
 
@@ -16,10 +17,12 @@
 
 | 源 | 路径 / 表 | 用途 | 写？ |
 |---|---|---|---|
-| ifund SQLite | `funds` / `fund_details` / `fund_types` | 总数、规模、类型、业绩、新发、公司 | **只读** |
-| ifund SQLite | `fund_holdings`（必须 `quarter=` 过滤） | 持仓赛道 / 风格重仓股 / AI 赛道与抱团 | **只读** |
-| ifund SQLite | `stock_industry` | 申万一/二级映射；未命中归「未分类」 | **只读** |
-| ifund SQLite | `fund_manager_tenure`（`is_current=1`） | 在任经理任期 / 任期收益 | **只读** |
+| ifund MySQL（默认） | `funds` / `fund_details` / `fund_types` | 总数、规模、类型、业绩、新发、公司 | **只读** |
+| ifund MySQL | `fund_nav.trade_date`、`fund_details.trade_date` / `fetch_time` | 数据截至日；取已读到的最早一天，避免新表盖住旧表。`fund_nav` 没有 `nav_date` | **只读** |
+| ifund MySQL | `fund_holdings`（必须 `quarter=` 过滤） | 持仓赛道 / 风格重仓股 / AI 赛道与抱团 | **只读** |
+| ifund MySQL | `stock_industry` | 申万一/二级映射；未命中归「未分类」 | **只读** |
+| ifund MySQL | `fund_manager_tenure`（`is_current=1`） | 在任经理任期 / 任期收益 | **只读** |
+| ifund SQLite（仅显式回退） | 同上各表，`IFUND_DB_BACKEND=sqlite` | 遗留文件，生产不要用 | **只读** |
 | tushare | `/api/v1/tushare/etf/basic` | ETF 只数对照 | 否 |
 | tushare | `/api/v1/tushare/etf/share-size`、`/fund/share` | 近 10 日份额变动 | 否 |
 | tushare | `/api/v1/tushare/fund/basic` | 近 90 天成立对照（E+O） | 否 |
@@ -30,8 +33,11 @@
 打开方式：
 
 ```python
-sqlite3.connect('file:/root/workspace/ifund/backend/data.db?mode=ro', uri=True)
+# 默认：mysql://<DB_USER>@<DB_HOST>:<DB_PORT>/ifund   （密码不进 payload）
+# 回退：IFUND_DB_BACKEND=sqlite
 ```
+
+`composite_routes/data_board.py` 的 ifund 健康段仍请求 `http://127.0.0.1:8003/api/stats`。该 HTTP 服务在 ifund 仓库里，若仍读旧 SQLite，数据板这块不会跟着本次切换变新。
 
 限制：不对 `fund_nav` / `fund_cum_return` 做全表 COUNT。`fund_holdings` **必须**带 `quarter=`（最新完整季）才能走 `ix_fund_holdings_quarter`，禁止全表扫。
 
@@ -55,7 +61,7 @@ GET /fund-market-*
 ## 3.1 并发模型
 
 uvicorn **单 worker**。快照 / 内存缓存命中走事件循环（毫秒级，不阻塞）。
-快照缺失时的 **ifund SQLite 聚合** 与 **tushare HTTP** 是纯同步函数，由路由层
+快照缺失时的 **ifund 聚合** 与 **tushare HTTP** 是纯同步函数，由路由层
 `asyncio.to_thread` 丢进默认线程池再 `await` 结果；线程内异常仍映射为
 `{success:false, note}`，不抛 500。
 

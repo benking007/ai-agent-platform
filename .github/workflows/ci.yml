@@ -44,6 +44,7 @@ jobs:
             tests/test_hk_daily_listed_coverage.py \
             tests/test_hk_kline_etf_excluded.py \
             tests/test_sync_runtime_cutoff.py \
+            tests/test_ifund_source.py \
             -k "not test_main_reexports_security_symbols"
 
   dashboard-proxy:

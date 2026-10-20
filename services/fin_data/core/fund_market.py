@@ -3,6 +3,10 @@
 
 供 composite 路由与 crawl/crawl_fund_market.py 复用。
 写快照失败仅日志，不抛、不阻塞调用方。
+
+ifund 默认只读 MySQL 库 ``ifund``（见 ``core.ifund_db``）。
+``IFUND_DB_BACKEND=sqlite`` 才回退遗留 SQLite。payload 带 ``data_as_of`` /
+``stale``，避免 snap_date 是当天、底层数据已过期却看不出来。
 """
 
 from __future__ import annotations
@@ -12,17 +16,24 @@ import json
 import logging
 import os
 import re
-import sqlite3
 import time
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from functools import wraps
+from typing import Any, Callable
 
 import httpx
+
+from core.ifund_db import (
+    apply_ifund_freshness,
+    connect_ifund,
+    ifund_read_failure,
+    is_ifund_db_error,
+    resolve_ifund_config,
+)
 
 log = logging.getLogger("fin-data.fund-market")
 
 BJ_TZ = timezone(timedelta(hours=8))
-IFUND_DB_URI = "file:/root/workspace/ifund/backend/data.db?mode=ro"
 
 ENDPOINTS = (
     "overview",
@@ -93,10 +104,136 @@ def now_iso() -> str:
     return datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")
 
 
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(IFUND_DB_URI, uri=True)
-    conn.row_factory = sqlite3.Row
-    return conn
+def _connect():
+    """只读 ifund。默认 MySQL；显式 sqlite 配置才打开遗留文件。"""
+    return connect_ifund()
+
+
+def _with_ifund_freshness(fn: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    @wraps(fn)
+    def wrapped(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            data = fn(*args, **kwargs)
+        except Exception as exc:
+            if not is_ifund_db_error(exc):
+                raise
+            # 连接/查询失败直接标不可用。这里不再打开 SQLite，也不再探测其他库。
+            return ifund_read_failure(exc)
+        if not isinstance(data, dict):
+            return data
+        stamped = apply_ifund_freshness(data)
+        # 拼装端点可能读到未标注/已过期的旧快照。实时探针即使是新的，也不能把这份结果标成新鲜。
+        carried = data.get("freshness_status")
+        if data.get("stale") is True or carried in {"stale", "unmarked"}:
+            stamped = dict(stamped)
+            stamped["stale"] = True
+            stamped["freshness_status"] = carried or "stale"
+            stamped["data_as_of"] = data.get("data_as_of")
+            if data.get("data_as_of_field"):
+                stamped["data_as_of_field"] = data["data_as_of_field"]
+            if data.get("data_source"):
+                stamped["data_source"] = data["data_source"]
+            alert = str(data.get("freshness_alert") or stamped.get("freshness_alert") or "")
+            if alert:
+                stamped["freshness_alert"] = alert
+                note = str(stamped.get("note") or "")
+                if alert not in note:
+                    stamped["note"] = f"{alert}；{note}" if note else alert
+                markdown = stamped.get("markdown")
+                if isinstance(markdown, str) and alert not in markdown:
+                    stamped["markdown"] = f"> **数据时效**：{alert}\n\n{markdown}"
+        return stamped
+
+    return wrapped
+
+
+_UNMARKED_SNAPSHOT_ALERT = (
+    "快照未标注数据截至日期（snap_date 只是生成日，不代表底层数据新）。"
+    "请重跑 fund_market_snapshot"
+)
+
+
+def _inherit_freshness(payloads: list[dict[str, Any] | None]) -> dict[str, Any]:
+    """拼装端点继承输入里更差的时效。未标注的快照优先于实时探针。"""
+    stale_hit: dict[str, Any] | None = None
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            continue
+        unmarked = payload.get("_from") == "snapshot" and not payload.get("data_as_of")
+        if unmarked or payload.get("freshness_status") == "unmarked":
+            return {
+                "stale": True,
+                "freshness_status": "unmarked",
+                "freshness_alert": payload.get("freshness_alert") or _UNMARKED_SNAPSHOT_ALERT,
+                "data_as_of": payload.get("data_as_of"),
+                "data_source": payload.get("data_source"),
+            }
+        if payload.get("stale") is True and stale_hit is None:
+            stale_hit = payload
+    if stale_hit is None:
+        return {}
+    return {
+        "stale": True,
+        "freshness_status": "stale",
+        "freshness_alert": stale_hit.get("freshness_alert"),
+        "data_as_of": stale_hit.get("data_as_of"),
+        "data_as_of_field": stale_hit.get("data_as_of_field"),
+        "data_source": stale_hit.get("data_source"),
+    }
+
+
+def _ifund_inputs_failed(kind: str, named: dict[str, Any]) -> dict[str, Any]:
+    """任一输入读取失败时，拼装端点也失败，避免周报/日报看起来成功。"""
+    failed = [
+        name
+        for name, payload in named.items()
+        if isinstance(payload, dict) and payload.get("success") is False
+    ]
+    sample: dict[str, Any] = next(
+        (
+            named[name]
+            for name in failed
+            if isinstance(named[name], dict) and named[name].get("data_source")
+        ),
+        {},
+    )
+    child = str(sample.get("freshness_alert") or sample.get("note") or "").strip()
+    alert = f"ifund 读取失败，{kind}未生成，未回退 SQLite。失败端点：{', '.join(failed)}。"
+    if child and child not in alert:
+        alert = f"{alert}{child}"
+    return {
+        "success": False,
+        "fetch_time": now_iso(),
+        "source": "snapshot_or_aggregate",
+        "stale": True,
+        "freshness_status": "unavailable",
+        "freshness_alert": alert,
+        "data_source": sample.get("data_source") or "ifund_mysql",
+        "data_backend": sample.get("data_backend"),
+        "data_locator": sample.get("data_locator"),
+        "data_as_of": None,
+        "note": alert,
+        "failed_inputs": failed,
+        "inputs": {
+            name: (payload.get("_from") if isinstance(payload, dict) else None)
+            for name, payload in named.items()
+        },
+    }
+
+
+def _stale_risk_lines(*payloads: dict[str, Any] | None) -> list[str]:
+    lines: list[str] = []
+    seen: set[str] = set()
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            continue
+        alert = str(payload.get("freshness_alert") or "").strip()
+        if not alert or alert in seen:
+            continue
+        if payload.get("stale") or payload.get("freshness_status") == "unknown":
+            seen.add(alert)
+            lines.append(alert)
+    return lines
 
 
 def _f(v: Any) -> float | None:
@@ -375,7 +512,11 @@ def read_snapshot(endpoint: str, snap_date: date | None = None) -> dict[str, Any
         payload = _parse_payload(item.get("payload"))
         if not payload:
             return None
-        return {"payload": payload, "fetched_at": _fmt_fetched(item.get("fetched_at"))}
+        return {
+            "payload": payload,
+            "fetched_at": _fmt_fetched(item.get("fetched_at")),
+            "snap_date": d.isoformat(),
+        }
     except Exception as exc:  # noqa: BLE001
         log.warning("fund_market_snapshot read fail endpoint=%s: %s", ep, exc)
         return None
@@ -386,12 +527,29 @@ def read_snapshot(endpoint: str, snap_date: date | None = None) -> dict[str, Any
             pass
 
 
-def annotate_from_snapshot(payload: dict[str, Any], fetched_at: str) -> dict[str, Any]:
+def annotate_from_snapshot(
+    payload: dict[str, Any],
+    fetched_at: str,
+    snap_date: str | None = None,
+) -> dict[str, Any]:
     out = dict(payload)
     out["source"] = "db_snapshot"
     out["fetched_at"] = fetched_at
+    if snap_date:
+        out["snap_date"] = snap_date
+    elif not out.get("snap_date"):
+        out["snap_date"] = today_bj().isoformat()
     if out.get("fetch_time"):
         out["fetch_time"] = _fmt_fetched(out["fetch_time"])
+    # 旧快照没有 data_as_of：snap_date 看起来是当天，底层可能仍是冻结库。
+    if not out.get("data_as_of"):
+        alert = _UNMARKED_SNAPSHOT_ALERT
+        out["stale"] = True
+        out["freshness_status"] = out.get("freshness_status") or "unmarked"
+        out["freshness_alert"] = out.get("freshness_alert") or alert
+        note = str(out.get("note") or "")
+        if alert not in note and str(out.get("freshness_alert") or "") not in note:
+            out["note"] = f"{out['freshness_alert']}；{note}" if note else out["freshness_alert"]
     return out
 
 
@@ -474,8 +632,8 @@ def build_overview_sync() -> dict[str, Any]:
               COUNT(*) AS n,
               SUM(CASE WHEN scale IS NOT NULL THEN scale ELSE 0 END) AS scale
             FROM fund_details
-            GROUP BY fund_type
-            ORDER BY scale DESC
+            GROUP BY 1, 2
+            ORDER BY SUM(CASE WHEN scale IS NOT NULL THEN scale ELSE 0 END) DESC
             LIMIT 20
             """
         ).fetchall()
@@ -494,7 +652,7 @@ def build_overview_sync() -> dict[str, Any]:
             SELECT {TYPE_CASE_SQL} AS category,
                    SUM(CASE WHEN scale IS NOT NULL THEN scale ELSE 0 END) AS scale
             FROM fund_details
-            GROUP BY category
+            GROUP BY 1
             """
         ).fetchall()
         cat_scale = {r["category"]: float(r["scale"] or 0) for r in cat_rows}
@@ -509,7 +667,7 @@ def build_overview_sync() -> dict[str, Any]:
             FROM fund_details
             WHERE fund_company IS NOT NULL AND TRIM(fund_company) != ''
             GROUP BY fund_company
-            ORDER BY scale DESC
+            ORDER BY SUM(CASE WHEN scale IS NOT NULL THEN scale ELSE 0 END) DESC
             LIMIT 10
             """
         ).fetchall()
@@ -563,6 +721,7 @@ def build_overview_sync() -> dict[str, Any]:
         conn.close()
 
 
+@_with_ifund_freshness
 def build_overview() -> dict[str, Any]:
     return build_overview_sync()
 
@@ -584,7 +743,7 @@ def build_types_sync() -> dict[str, Any]:
               AVG(return_3y) AS avg_ret_3y,
               AVG(sharpe_1y) AS avg_sharpe_1y
             FROM fund_details
-            GROUP BY category
+            GROUP BY 1
             """
         ).fetchall()
         by_cat = {r["category"]: r for r in rows}
@@ -616,6 +775,7 @@ def build_types_sync() -> dict[str, Any]:
         conn.close()
 
 
+@_with_ifund_freshness
 def build_types() -> dict[str, Any]:
     return build_types_sync()
 
@@ -695,6 +855,7 @@ def build_performance_sync(type_key: str | None, period: str, sort: str, limit: 
         conn.close()
 
 
+@_with_ifund_freshness
 def build_performance(type_key: str | None, period: str, sort: str, limit: int) -> dict[str, Any]:
     return build_performance_sync(type_key, period, sort, limit)
 
@@ -745,6 +906,7 @@ def build_etf_ifund_sync() -> dict[str, Any]:
         conn.close()
 
 
+@_with_ifund_freshness
 def build_etf() -> dict[str, Any]:
     base = build_etf_ifund_sync()
     notes: list[str] = [
@@ -846,6 +1008,7 @@ def build_new_issues_sync(since: str) -> list[dict[str, Any]]:
         conn.close()
 
 
+@_with_ifund_freshness
 def build_flows() -> dict[str, Any]:
     since_d = today_bj() - timedelta(days=90)
     since = since_d.isoformat()
@@ -936,6 +1099,7 @@ def build_flows() -> dict[str, Any]:
 # 公司分析
 # ---------------------------------------------------------------------------
 
+@_with_ifund_freshness
 def build_companies() -> dict[str, Any]:
     conn = _connect()
     try:
@@ -951,7 +1115,7 @@ def build_companies() -> dict[str, Any]:
             FROM fund_details
             WHERE fund_company IS NOT NULL AND TRIM(fund_company) != ''
             GROUP BY fund_company
-            ORDER BY scale DESC
+            ORDER BY SUM(CASE WHEN scale IS NOT NULL THEN scale ELSE 0 END) DESC
             """
         ).fetchall()
         total_scale = sum(float(r["scale"] or 0) for r in rows)
@@ -981,7 +1145,7 @@ def build_companies() -> dict[str, Any]:
                        SUM(CASE WHEN scale IS NOT NULL THEN scale ELSE 0 END) AS scale
                 FROM fund_details
                 WHERE fund_company IN ({ph})
-                GROUP BY fund_company, category
+                GROUP BY 1, 2
                 ORDER BY fund_company, n DESC
                 """,
                 top20_names,
@@ -1026,7 +1190,7 @@ def build_companies() -> dict[str, Any]:
 # 持仓赛道
 # ---------------------------------------------------------------------------
 
-def _pick_holdings_quarter(conn: sqlite3.Connection) -> tuple[str | None, bool, list[str]]:
+def _pick_holdings_quarter(conn: Any) -> tuple[str | None, bool, list[str]]:
     notes: list[str] = []
     types = [
         str(r[0])
@@ -1100,6 +1264,7 @@ def _holdings_stock_where(quarter: str, stock_type: bool) -> tuple[str, list[Any
     return " AND ".join(where), params
 
 
+@_with_ifund_freshness
 def build_holdings() -> dict[str, Any]:
     conn = _connect()
     try:
@@ -1142,7 +1307,7 @@ def build_holdings() -> dict[str, Any]:
             FROM fund_holdings h
             LEFT JOIN stock_industry s ON s.stock_code = h.asset_code
             WHERE {where_sql}
-            GROUP BY sw_l1
+            GROUP BY 1
             ORDER BY mv DESC
             """,
             params,
@@ -1175,7 +1340,7 @@ def build_holdings() -> dict[str, Any]:
             FROM fund_holdings h
             LEFT JOIN stock_industry s ON s.stock_code = h.asset_code
             WHERE {where_sql}
-            GROUP BY sw_l2, sw_l1
+            GROUP BY 1, 2
             ORDER BY mv DESC
             """,
             params,
@@ -1261,7 +1426,7 @@ def build_holdings() -> dict[str, Any]:
 # 风格
 # ---------------------------------------------------------------------------
 
-def _latest_trade_ymd(conn: sqlite3.Connection) -> str | None:
+def _latest_trade_ymd(conn: Any) -> str | None:
     today = today_bj().isoformat()
     queries = (
         "SELECT MAX(trade_date) AS d FROM trade_dates WHERE trade_date <= ?",
@@ -1270,7 +1435,9 @@ def _latest_trade_ymd(conn: sqlite3.Connection) -> str | None:
     for sql in queries:
         try:
             row = conn.execute(sql, (today,)).fetchone()
-        except sqlite3.Error:
+        except Exception as exc:  # noqa: BLE001 - 缺表时换下一条探针
+            if not is_ifund_db_error(exc):
+                raise
             continue
         d = str((row["d"] if row else "") or "").replace("-", "")[:8]
         if len(d) == 8 and d.isdigit():
@@ -1324,6 +1491,7 @@ def _daily_basic_map(trade_ymd: str | None, ts_codes: list[str]) -> tuple[dict[s
     return by_code, notes
 
 
+@_with_ifund_freshness
 def build_style() -> dict[str, Any]:
     snap = read_snapshot("holdings")
     if snap and isinstance(snap.get("payload"), dict) and snap["payload"].get("success") is not False:
@@ -1332,6 +1500,17 @@ def build_style() -> dict[str, Any]:
     else:
         hold = build_holdings()
         notes = [hold.get("note") or "持仓现场聚合"]
+    if isinstance(hold, dict) and hold.get("success") is False:
+        note = "持仓读取失败，风格分布未生成，未回退 SQLite。" + str(hold.get("note") or "")
+        out = dict(hold)
+        out["success"] = False
+        out["stale"] = True
+        out["freshness_status"] = hold.get("freshness_status") or "unavailable"
+        out["freshness_alert"] = hold.get("freshness_alert") or note
+        out["note"] = note
+        if not out.get("data_source"):
+            out["data_source"] = "ifund_mysql"
+        return out
     top50 = list(hold.get("top50") or [])
     quarter = hold.get("quarter")
     if not top50:
@@ -1501,6 +1680,7 @@ def _tenure_bucket(days: Any) -> str:
     return "≥5年"
 
 
+@_with_ifund_freshness
 def build_managers() -> dict[str, Any]:
     conn = _connect()
     try:
@@ -1649,6 +1829,7 @@ def _md_table(headers: list[str], rows: list[list[str]]) -> str:
     return f"{line1}\n{line2}\n{body}"
 
 
+@_with_ifund_freshness
 def build_report() -> dict[str, Any]:
     ov = _snap_or_build("overview", build_overview)
     types = _snap_or_build("types", build_types)
@@ -1666,13 +1847,15 @@ def build_report() -> dict[str, Any]:
     companies = _snap_or_build("companies", build_companies)
 
     sources = {
-        "overview": ov.get("_from"),
-        "types": types.get("_from"),
-        "performance": perf.get("_from"),
-        "etf": etf.get("_from"),
-        "flows": flows.get("_from"),
-        "companies": companies.get("_from"),
+        "overview": ov,
+        "types": types,
+        "performance": perf,
+        "etf": etf,
+        "flows": flows,
+        "companies": companies,
     }
+    if any(isinstance(p, dict) and p.get("success") is False for p in sources.values()):
+        return _ifund_inputs_failed("周报", sources)
 
     def _s(v: Any, nd: int | None = 2) -> str:
         if v is None or v == "":
@@ -1757,6 +1940,11 @@ def build_report() -> dict[str, Any]:
         risks.append(f"业绩榜 top5 收益极差 {round(max(rets) - min(rets), 2)} 个百分点，分化明显")
     if not (etf.get("share_inflow") or etf.get("share_outflow") or flows.get("share_inflow")):
         risks.append("份额申赎序列缺失，资金流结论不可外推")
+    inherited = _inherit_freshness([ov, types, perf, etf, flows, companies])
+    risks = _stale_risk_lines(ov, types, perf, etf, flows, companies) + risks
+    inherited_alert = str(inherited.get("freshness_alert") or "")
+    if inherited_alert and inherited_alert not in risks:
+        risks.insert(0, inherited_alert)
     if not risks:
         risks.append("未见规则触发的额外风险项；规模为披露口径，非实时")
 
@@ -1779,7 +1967,11 @@ def build_report() -> dict[str, Any]:
         f"## ETF 要点\n\n{etf_txt}\n\n"
         f"## 风险提示\n\n- " + "\n- ".join(risks) + "\n"
     )
-    used_live = [k for k, v in sources.items() if v == "live"]
+    input_from = {
+        name: (payload.get("_from") if isinstance(payload, dict) else None)
+        for name, payload in sources.items()
+    }
+    used_live = [k for k, v in input_from.items() if v == "live"]
     note = (
         "周报只拼装已有快照/聚合，不新采集；"
         + (
@@ -1789,16 +1981,18 @@ def build_report() -> dict[str, Any]:
         )
         + "规模为 ifund 最新披露；不构成投资建议。"
     )
-    return {
+    body = {
         "success": True,
         "fetch_time": now_iso(),
         "source": "snapshot_or_aggregate",
         "snap_date": snap_date,
         "sections": sections,
         "markdown": md,
-        "inputs": sources,
+        "inputs": input_from,
         "note": note,
     }
+    body.update(inherited)
+    return body
 
 
 # ---------------------------------------------------------------------------
@@ -1958,6 +2152,7 @@ def _ai_herding_rules() -> dict[str, Any]:
     }
 
 
+@_with_ifund_freshness
 def build_ai_themes() -> dict[str, Any]:
     ds = _load_ai_holdings_dataset()
     notes = list(ds.get("notes") or [])
@@ -2091,6 +2286,7 @@ def build_ai_themes() -> dict[str, Any]:
     }
 
 
+@_with_ifund_freshness
 def build_ai_herding() -> dict[str, Any]:
     ds = _load_ai_holdings_dataset()
     notes = list(ds.get("notes") or [])
@@ -2255,6 +2451,7 @@ def build_ai_herding() -> dict[str, Any]:
     }
 
 
+@_with_ifund_freshness
 def build_daily_brief() -> dict[str, Any]:
     ov = _snap_or_build("overview", build_overview)
     types = _snap_or_build("types", build_types)
@@ -2275,16 +2472,18 @@ def build_daily_brief() -> dict[str, Any]:
     herding = _snap_or_build("ai_herding", build_ai_herding)
 
     sources = {
-        "overview": ov.get("_from"),
-        "types": types.get("_from"),
-        "performance": perf.get("_from"),
-        "etf": etf.get("_from"),
-        "flows": flows.get("_from"),
-        "companies": companies.get("_from"),
-        "report": report.get("_from"),
-        "ai_themes": themes.get("_from"),
-        "ai_herding": herding.get("_from"),
+        "overview": ov,
+        "types": types,
+        "performance": perf,
+        "etf": etf,
+        "flows": flows,
+        "companies": companies,
+        "report": report,
+        "ai_themes": themes,
+        "ai_herding": herding,
     }
+    if any(isinstance(p, dict) and p.get("success") is False for p in sources.values()):
+        return _ifund_inputs_failed("日报", sources)
 
     def _s(v: Any, nd: int | None = 2) -> str:
         if v is None or v == "":
@@ -2401,6 +2600,11 @@ def build_daily_brief() -> dict[str, Any]:
         risks.append(
             f"拥挤赛道（重仓基金≥{CROWDED_THEME_MIN_FUNDS}）{crowded_n} 个，未达数量阈值"
         )
+    inherited = _inherit_freshness([ov, types, perf, etf, flows, companies, themes, herding])
+    risks = _stale_risk_lines(ov, types, perf, etf, flows, companies, themes, herding) + risks
+    inherited_alert = str(inherited.get("freshness_alert") or "")
+    if inherited_alert and inherited_alert not in risks:
+        risks.insert(0, inherited_alert)
     if not risks:
         risks.append("未见规则触发的额外风险项；规模为披露口径，非实时")
 
@@ -2433,7 +2637,11 @@ def build_daily_brief() -> dict[str, Any]:
         f"## AI 洞察摘要\n\n{ai_txt}\n\n"
         f"## 风险提示\n\n- " + "\n- ".join(risks) + "\n"
     )
-    used_live = [k for k, v in sources.items() if v == "live"]
+    input_from = {
+        name: (payload.get("_from") if isinstance(payload, dict) else None)
+        for name, payload in sources.items()
+    }
+    used_live = [k for k, v in input_from.items() if v == "live"]
     note = (
         "日报只拼装已有快照/聚合，规则引擎非 LLM；"
         + (
@@ -2443,17 +2651,19 @@ def build_daily_brief() -> dict[str, Any]:
         )
         + "规模为 ifund 最新披露；不构成投资建议。"
     )
-    return {
+    body = {
         "success": True,
         "fetch_time": now_iso(),
         "source": "snapshot_or_aggregate",
         "snap_date": snap_date,
         "sections": sections,
         "markdown": md,
-        "inputs": sources,
+        "inputs": input_from,
         "rules": rules,
         "note": note,
     }
+    body.update(inherited)
+    return body
 
 
 # ---------------------------------------------------------------------------
@@ -3221,7 +3431,9 @@ def _load_ai_pick_universe() -> tuple[list[dict[str, Any]], dict[str, float], st
                 }
             )
         return details, tenure_years, None
-    except sqlite3.Error as exc:
+    except Exception as exc:  # noqa: BLE001 - 选基必须降级，不把驱动异常抛到页面
+        if not is_ifund_db_error(exc):
+            raise
         return [], {}, f"ifund 读取失败：{exc}"
     finally:
         conn.close()
@@ -3244,6 +3456,7 @@ def _reason_num(v: Any, nd: int = 2) -> str:
     return f"{n:.{nd}f}"
 
 
+@_with_ifund_freshness
 def build_ai_pick(q: str, top_n: int = 10) -> dict[str, Any]:
     """自然语言选基。纯同步，须在 to_thread 内调用。"""
     notes: list[str] = []
@@ -3275,16 +3488,32 @@ def build_ai_pick(q: str, top_n: int = 10) -> dict[str, Any]:
     ret_field = AI_PICK_RET_FIELDS.get(ret_period, "return_1y")
     details, tenure_years, load_err = _load_ai_pick_universe()
     if load_err:
+        try:
+            cfg = resolve_ifund_config()
+        except Exception:  # noqa: BLE001
+            cfg = None
+        if cfg is not None and cfg.backend == "sqlite":
+            tail = "未改用其他数据源"
+        else:
+            tail = "未回退 SQLite"
         notes.append(load_err)
+        notes.append(tail)
+        alert = f"{load_err}；{tail}"
         return {
-            "success": True,
+            "success": False,
             "fetch_time": now_iso(),
-            "source": "ifund_sqlite_ro",
+            "source": cfg.source_token if cfg else "ifund_mysql_ro",
+            "stale": True,
+            "freshness_status": "unavailable",
+            "freshness_alert": alert,
+            "data_source": cfg.data_source if cfg else "ifund_mysql",
+            "data_locator": cfg.locator if cfg else None,
             "constraints": _constraints_public(constraint),
             "count": 0,
             "candidates": [],
             "explain": None,
             "note": "；".join(notes),
+            "error": "ifund_read_failed",
         }
 
     sector_ds = _load_ai_pick_sector_map()
