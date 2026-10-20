@@ -1,20 +1,19 @@
 """OnePage 基金持仓：只读查询 ifund ``fund_holdings``。
 
 ifund HTTP（:8003）只有 ``GET /api/fund/{code}/holdings``（按基金代码取前十大），
-没有「股票 → 重仓该股的基金」反查接口，因此本模块直连 SQLite。
+没有「股票 → 重仓该股的基金」反查接口，因此本模块直连 ifund 库。
 
 访问约定：
-- 默认库 ``/root/workspace/ifund/backend/data.db``（可用 ``IFUND_DB_PATH`` 覆盖）
-- ``file:?mode=ro`` + ``PRAGMA query_only=ON``，不写 ifund 库
-- WAL 下只读安全：不 checkpoint、不 immutable（避免丢掉 WAL 未合并提交）
+- 默认 MySQL 库 ``ifund``（``IFUND_DB_URI`` 或复用 fin-data 的 ``DB_*``，见 ``core.ifund_db``）
+- 显式 ``IFUND_DB_BACKEND=sqlite`` / ``db_path=`` 才读遗留 SQLite（``mode=ro`` + ``query_only``）
 - 5s 超时 + 300s 进程内短缓存
 - 失败返回 ``available=False``，不抛到页面主路径
+- payload 带 ``data_source`` / ``data_as_of`` / ``stale``，库冻结时能看出来
 """
 
 from __future__ import annotations
 
 import os
-import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -22,10 +21,7 @@ from concurrent.futures import TimeoutError as FuturesTimeout
 from pathlib import Path
 from typing import Any
 
-DEFAULT_DB_PATH = os.getenv(
-    "IFUND_DB_PATH",
-    "/root/workspace/ifund/backend/data.db",
-)
+from core.ifund_db import connect_ifund, freshness_from_conn, merge_freshness
 TIMEOUT_SECONDS = float(os.getenv("IFUND_HOLDINGS_TIMEOUT", "5"))
 CACHE_TTL_SECONDS = float(os.getenv("IFUND_HOLDINGS_CACHE_TTL", "300"))
 # 跳过仅少数基金提前披露的最新季：样本须达到历史峰值的该比例。
@@ -84,23 +80,37 @@ def _pick_report_quarter(rows: list[tuple[str, int, float | None]]) -> tuple[str
     return max(rows, key=lambda item: (item[1], item[0]))
 
 
-def _open_readonly(db_path: str) -> sqlite3.Connection:
-    uri = f"file:{db_path}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True, timeout=TIMEOUT_SECONDS)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA query_only=ON")
-    return conn
+def _with_freshness(conn: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        info = freshness_from_conn(conn)
+    except Exception:  # noqa: BLE001 - 持仓结果仍返回，时效标未知
+        backend = getattr(conn, "backend", None)
+        info = {
+            "data_source": "ifund_mysql" if backend == "mysql" else "ifund_sqlite",
+            "data_backend": backend,
+            "data_locator": getattr(conn, "locator", None),
+            "data_as_of": None,
+            "stale": None,
+            "freshness_status": "unknown",
+            "freshness_alert": "未能读取 ifund 数据截至日期，无法确认是否过期",
+        }
+    return merge_freshness(payload, info)
 
 
-def _query_stock_holdings(code: str, db_path: str) -> dict[str, Any]:
+def _query_stock_holdings(code: str, db_path: str | None) -> dict[str, Any]:
     asset = normalize_asset_code(code)
     if not asset:
         return _empty(error="bad_code", note="股票代码无效")
-    path = Path(db_path)
-    if not path.is_file():
-        return _empty(error="db_missing", note="ifund 数据库不可用")
-
-    conn = _open_readonly(str(path))
+    if db_path is not None:
+        path = Path(db_path)
+        if not path.is_file():
+            return _empty(error="db_missing", note="ifund 数据库不可用")
+        conn = connect_ifund(str(path))
+    else:
+        try:
+            conn = connect_ifund()
+        except Exception as exc:  # noqa: BLE001
+            return _empty(error=type(exc).__name__, note="ifund 数据库不可用")
     try:
         quarter_rows = conn.execute(
             """
@@ -134,25 +144,31 @@ def _query_stock_holdings(code: str, db_path: str) -> dict[str, Any]:
             note = "ifund 无该股基金持仓"
             if latest_available:
                 note += f"（库内最近季度 {latest_available}）"
-            return _empty(note=note, latest_available_quarter=latest_available)
+            return _with_freshness(
+                conn,
+                _empty(note=note, latest_available_quarter=latest_available),
+            )
         quarter, holder_count, total_mkv = picked
-        return {
-            "available": holder_count > 0,
-            "source": "ifund",
-            "quarter": quarter,
-            "latest_available_quarter": latest_available,
-            "holder_count": holder_count,
-            "total_mkv": total_mkv,
-            "float_ratio": None,
-            "mkv_unit": "万元",
-            "note": (
-                f"ifund fund_holdings，报告期 {quarter}；"
-                "重仓口径=holding_type=stock；"
-                "市值=hold_market_value 合计（万元）；"
-                "占流通=合计市值/流通市值（同为万元）"
-            ),
-            "error": None,
-        }
+        return _with_freshness(
+            conn,
+            {
+                "available": holder_count > 0,
+                "source": "ifund",
+                "quarter": quarter,
+                "latest_available_quarter": latest_available,
+                "holder_count": holder_count,
+                "total_mkv": total_mkv,
+                "float_ratio": None,
+                "mkv_unit": "万元",
+                "note": (
+                    f"ifund fund_holdings，报告期 {quarter}；"
+                    "重仓口径=holding_type=stock；"
+                    "市值=hold_market_value 合计（万元）；"
+                    "占流通=合计市值/流通市值（同为万元）"
+                ),
+                "error": None,
+            },
+        )
     finally:
         conn.close()
 
@@ -181,18 +197,18 @@ def fetch_stock_holdings(
 ) -> dict[str, Any]:
     """按股票代码取最近一期重仓基金汇总。失败不抛异常。"""
     asset = normalize_asset_code(code)
-    path = db_path or DEFAULT_DB_PATH
+    cache_key = f"{asset}|{db_path or 'default'}"
     wait = TIMEOUT_SECONDS if timeout is None else timeout
     now = time.monotonic()
     if use_cache:
         with _CACHE_LOCK:
-            cached = _CACHE.get(asset)
+            cached = _CACHE.get(cache_key)
             if cached and now - cached[0] < CACHE_TTL_SECONDS:
                 return attach_float_ratio(cached[1], circ_mv)
 
     try:
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="ifund-hold") as pool:
-            payload = pool.submit(_query_stock_holdings, asset, path).result(timeout=wait)
+            payload = pool.submit(_query_stock_holdings, asset, db_path).result(timeout=wait)
     except FuturesTimeout:
         payload = _empty(error="timeout", note="基金持仓查询超时")
     except Exception as exc:  # noqa: BLE001 - 页面侧必须降级
@@ -200,7 +216,7 @@ def fetch_stock_holdings(
 
     if use_cache and payload.get("error") != "timeout":
         with _CACHE_LOCK:
-            _CACHE[asset] = (time.monotonic(), dict(payload))
+            _CACHE[cache_key] = (time.monotonic(), dict(payload))
     return attach_float_ratio(payload, circ_mv)
 
 

@@ -64,13 +64,24 @@ async def _run_one(endpoint: str, force: bool) -> dict:
             (data or {}).get("note") or (data or {}).get("error"),
         )
     rows = payload_row_hint(endpoint, data) if ok else 0
+    data_as_of = data.get("data_as_of") if isinstance(data, dict) else None
+    stale = data.get("stale") if isinstance(data, dict) else None
+    if stale:
+        logger.warning(
+            "stale endpoint=%s data_as_of=%s alert=%s",
+            endpoint,
+            data_as_of,
+            data.get("freshness_alert") if isinstance(data, dict) else None,
+        )
     logger.info(
-        "endpoint=%s ok=%s rows=%s elapsed=%.3fs written=%s",
+        "endpoint=%s ok=%s rows=%s elapsed=%.3fs written=%s data_as_of=%s stale=%s",
         endpoint,
         ok,
         rows,
         elapsed,
         written,
+        data_as_of,
+        stale,
     )
     return {
         "endpoint": endpoint,
@@ -79,6 +90,9 @@ async def _run_one(endpoint: str, force: bool) -> dict:
         "rows": rows,
         "elapsed_s": elapsed,
         "written": written,
+        "data_as_of": data_as_of,
+        "data_source": data.get("data_source") if isinstance(data, dict) else None,
+        "stale": stale,
         "note": (data or {}).get("note") if isinstance(data, dict) else None,
     }
 
@@ -99,13 +113,17 @@ def main() -> int:
     results = asyncio.run(_run_all(args.force))
     written_n = sum(1 for r in results if r.get("written"))
     ok_n = sum(1 for r in results if r.get("ok"))
+    stale_n = sum(1 for r in results if r.get("stale"))
     summary = {
         "snap_date": snap_date,
         "force": bool(args.force),
         "ok": ok_n,
         "written": written_n,
+        "stale": stale_n,
         "results": results,
     }
+    if stale_n:
+        logger.warning("stale endpoints %s/%s（snap_date 仍是今天，请看 data_as_of）", stale_n, len(results))
     print(json.dumps(summary, ensure_ascii=False))
     logger.info("done snap_date=%s ok=%s/%s written=%s", snap_date, ok_n, len(ENDPOINTS), written_n)
     if written_n <= 0 and ok_n <= 0:

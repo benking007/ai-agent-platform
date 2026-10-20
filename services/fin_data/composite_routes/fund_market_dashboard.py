@@ -2,7 +2,8 @@
 
 读链：进程内 30min 缓存 → 当日 fund_market_snapshot → ifund 实时聚合。
 聚合成功后幂等回写快照（失败仅日志）。聚合函数在 core.fund_market。
-并发模型：快照/缓存命中走事件循环；实时聚合（SQLite + tushare HTTP）经
+ifund 默认只读 MySQL（库名 ifund）；实时聚合结果带 data_as_of / stale。
+并发模型：快照/缓存命中走事件循环；实时聚合（ifund + tushare HTTP）经
 asyncio.to_thread 进线程池，避免单 worker 堵死事件循环。
 异常一律 200 + {success:false, note}，不抛 500。
 AI 选基 POST 例外：空 q / 超 200 字 → 400；无快照、无 30min 缓存。
@@ -85,7 +86,11 @@ def _try_snapshot(endpoint: str) -> dict[str, Any] | None:
     payload = snap.get("payload")
     if not isinstance(payload, dict) or payload.get("success") is False:
         return None
-    return annotate_from_snapshot(payload, str(snap.get("fetched_at") or ""))
+    return annotate_from_snapshot(
+        payload,
+        str(snap.get("fetched_at") or ""),
+        str(snap.get("snap_date") or "") or None,
+    )
 
 
 def _write_snapshot(endpoint: str | None, data: dict[str, Any]) -> None:
