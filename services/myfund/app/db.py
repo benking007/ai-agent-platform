@@ -1355,6 +1355,7 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
         and "waiting_proposal" in sql
         and "silent" in sql
         and "no_hit" in sql
+        and "insufficient_points" in sql
         and "'partial'" in sql
     ):
         return
@@ -1381,6 +1382,7 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
             output_name  TEXT,
             error        TEXT,
             warning      TEXT,
+            sentinel_results TEXT,
             outcome_status TEXT CHECK (outcome_status IN ('success', 'partial', 'emergency')),
             report_quality_score REAL,
             report_quality_band TEXT,
@@ -1403,7 +1405,7 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
         INSERT INTO automation_run_new (
             id, task_id, user_id, task_name, status, trigger,
             started_at, finished_at, output_path, output_name, error, warning,
-            outcome_status, report_quality_score, report_quality_band,
+            sentinel_results, outcome_status, report_quality_score, report_quality_band,
             pending_question, pending_choices, confirm_answer, confirmed_at,
             pending_proposal, proposal_status, strategy_id,
             strategy_revision_id, portfolio_snapshot_id, strategy_hash, created_at
@@ -1413,7 +1415,7 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
             status, {src("trigger", "'schedule'")},
             {src("started_at")}, {src("finished_at")},
             {src("output_path")}, {src("output_name")}, {src("error")},
-            {src("warning")},
+            {src("warning")}, {src("sentinel_results")},
             {src("outcome_status")}, {src("report_quality_score")},
             {src("report_quality_band")},
             {src("pending_question")}, {src("pending_choices")},
@@ -1427,6 +1429,16 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
     )
     conn.execute("DROP TABLE automation_run")
     conn.execute("ALTER TABLE automation_run_new RENAME TO automation_run")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_run_task ON automation_run(task_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_run_user ON automation_run(user_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_run_strategy "
+        "ON automation_run(strategy_id, strategy_revision_id)"
+    )
     conn.execute("PRAGMA foreign_keys = ON")
 
 

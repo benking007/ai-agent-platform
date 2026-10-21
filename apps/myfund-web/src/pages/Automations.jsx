@@ -508,6 +508,9 @@ export default function Automations() {
                             {noHit && reason && (
                               <div className="auto-run-nohit-reason">{t('workflowRun.noHitReason')}: {reason}{duration ? ` · ${duration}` : ''}</div>
                             )}
+                            {String(run.status || '').toLowerCase() === 'insufficient_points' && run.error && (
+                              <div className="auto-run-nohit-reason">{run.error}</div>
+                            )}
                             {hitMessage && (
                               <div className="auto-run-hit-message">{t('workflowRun.hitMessage')}: {hitMessage}</div>
                             )}

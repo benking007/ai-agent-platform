@@ -297,6 +297,7 @@ export function isFinishedRunStatus(status) {
     || tone === 'waiting'
     || tone === 'confirmed'
     || tone === 'silent'
+    || tone === 'warning'
   );
 }
 
@@ -343,6 +344,7 @@ export function runStatusTone(status) {
   if (s === 'waiting_user' || s === 'waiting_proposal') return 'waiting';
   if (s === 'confirmed') return 'confirmed';
   if (s === 'silent' || s === 'no_hit' || s === 'nohit') return 'silent';
+  if (s === 'insufficient_points') return 'warning';
   if (s === 'running' || s === 'pending') return 'running';
   return 'muted';
 }
@@ -358,6 +360,7 @@ export function runStatusLabel(status, translateLabel) {
     }
     if (s === 'partial') return translateLabel('automations.partial');
     if (s === 'emergency') return translateLabel('automations.emergency');
+    if (s === 'insufficient_points') return translateLabel('automations.insufficientPoints');
     const tone = runStatusTone(status);
     if (tone === 'success') return translateLabel('automations.success');
     if (tone === 'failed') return translateLabel('automations.failure');
@@ -370,6 +373,7 @@ export function runStatusLabel(status, translateLabel) {
   if (s === 'silent' || s === 'no_hit' || s === 'nohit') return '未命中';
   if (s === 'partial') return '完成';
   if (s === 'emergency') return '紧急成稿';
+  if (s === 'insufficient_points') return '积分不足';
   const tone = runStatusTone(status);
   if (tone === 'success') return '成功';
   if (tone === 'failed') return '失败';

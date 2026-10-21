@@ -912,7 +912,8 @@ class WorkflowIntegrationTests(unittest.TestCase):
         set_points_balance(1, 0)
         self.patch("app.points.get_balance", return_value=0)
         result = run_automation_task(self.create()["id"], "manual")
-        self.assertEqual(result["status"], "failed", result)
+        self.assertEqual(result["status"], "insufficient_points", result)
+        self.assertEqual(result.get("storage_status"), "insufficient_points")
         error = result.get("error") or ""
         self.assertIn("预估消耗", error)
         self.assertIn("当前余额 0", error)

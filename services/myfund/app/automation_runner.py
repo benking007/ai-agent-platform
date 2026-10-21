@@ -50,7 +50,12 @@ from .points import (
     normalize_usage,
 )
 from .report_quality import strip_process_preamble_before_heading
-from .time_semantics import display_timezone, format_utc_storage, utc_now
+from .time_semantics import (
+    display_timezone,
+    format_utc_storage,
+    resolve_timezone,
+    utc_now,
+)
 from .validation_contracts import ARTIFACT_TYPES, validation_contract_defaults
 
 logger = logging.getLogger(__name__)
@@ -1635,6 +1640,13 @@ def _write_run_observability(record: dict) -> None:
 SILENT_STATUS = "silent"
 SILENT_FALLBACK_STATUS = "failed"
 SILENT_ERROR = "条件未达成（silent）：无任务包命中/无产物，不视为成功"
+INSUFFICIENT_POINTS_STATUS = "insufficient_points"
+INSUFFICIENT_POINTS_NOTIFY_KIND = "run_insufficient_points"
+# 调度把这些状态当成「已经跑过」的终态，避免单次任务在闸门拒绝后每拍重入。
+# 不放进 once completion：余额补上后，下一次到达点仍会再跑，任务不会被关掉。
+_DUE_TERMINAL_STATUSES_SQL = (
+    "'success', 'partial', 'silent', 'failed', 'no_hit', 'insufficient_points'"
+)
 
 
 def classify_report_outcome(
@@ -2228,6 +2240,7 @@ _STATUS_LABEL = {
     "failed": "失败",
     "silent": "未达成",
     "running": "运行中",
+    INSUFFICIENT_POINTS_STATUS: "积分不足",
 }
 
 
@@ -2353,6 +2366,100 @@ def _summarize_for_push(
     )
 
 
+def insufficient_points_local_day(task: dict, when: datetime | None = None) -> str:
+    """任务时区里的日历日。同一任务同一天的积分不足通知共用这一天。"""
+    tz = resolve_timezone(
+        str((task or {}).get("timezone") or "").strip() or "Asia/Shanghai",
+        fallback="Asia/Shanghai",
+    )
+    moment = when or datetime.now(tz)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=tz)
+    return moment.astimezone(tz).date().isoformat()
+
+
+def insufficient_points_idempotency_key(
+    task: dict, when: datetime | None = None
+) -> str:
+    task_id = int((task or {}).get("id") or 0)
+    day = insufficient_points_local_day(task or {}, when)
+    return f"run-insufficient-points:{task_id}:{day}"
+
+
+def format_insufficient_points_notice(
+    task_name: str,
+    *,
+    estimated: int,
+    balance: int,
+    available: int,
+) -> tuple[str, str]:
+    """客户可见的积分不足说明：没执行、没扣费、余额、预估、充值后怎么处理。"""
+    name = (task_name or "").strip() or "定时任务"
+    title = f"【积分不足】{name}"
+    lines = [
+        f"定时任务「{name}」因积分不足，本次没有执行，也没有扣费。",
+        f"当前余额 {int(balance)} 点，本次所需预估 {int(estimated)} 点。",
+    ]
+    if int(available) != int(balance):
+        lines.append(
+            f"当前可用 {int(available)} 点（账面余额已扣除尚未释放的预留）。"
+        )
+    lines.append(
+        "请打开账户页充值。充值后，这个定时任务会在下一次到达点自动再跑，"
+        "也可以在任务页手动再执行一次。"
+    )
+    return title, "\n".join(lines)
+
+
+def notify_insufficient_points_run(
+    task: dict,
+    run_id: int | None,
+    exc: InsufficientPointsError,
+    *,
+    when: datetime | None = None,
+) -> None:
+    """走现有 send_notification / outbox。同一任务同一天的幂等键只投递一次。"""
+    from .notify import send_notification
+
+    estimate = getattr(exc, "estimate", None)
+    estimated = int(getattr(estimate, "points", 0) or 0)
+    balance = int(getattr(estimate, "balance", 0) or 0)
+    available = int(getattr(estimate, "available", balance) or 0)
+    task_name = (task.get("name") or "").strip() or "定时任务"
+    title, body = format_insufficient_points_notice(
+        task_name,
+        estimated=estimated,
+        balance=balance,
+        available=available,
+    )
+    payload = {
+        "title": title,
+        "body": body,
+        "link": "",
+        "task_name": task_name,
+        "summary": body,
+        "run_id": int(run_id) if run_id else None,
+        "balance": balance,
+        "available": available,
+        "estimated_points": estimated,
+        "status": INSUFFICIENT_POINTS_STATUS,
+    }
+    try:
+        send_notification(
+            int(task["user_id"]),
+            INSUFFICIENT_POINTS_NOTIFY_KIND,
+            payload,
+            task_notify_channel=task.get("notify_channel"),
+            idempotency_key=insufficient_points_idempotency_key(task, when),
+        )
+    except Exception:
+        logger.exception(
+            "insufficient points notification failed task_id=%s run_id=%s",
+            task.get("id"),
+            run_id,
+        )
+
+
 def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches
     task: dict,
     status: str,
@@ -2370,11 +2477,17 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
     """任务收尾推送。失败不影响 run 结果。提案不推送 IM（用户到产物页批准）。
 
     status=success 且 warning 非空时走预警分支：标题【预警】，正文为摘要+预警说明。
+    积分不足由 notify_insufficient_points_run 单独发送，这里不再走报告摘要。
     """
     from .automation_public_text import business_text
     from .notify import send_notification
 
-    if status in ("waiting_proposal", SILENT_STATUS, "running"):
+    if status in (
+        "waiting_proposal",
+        SILENT_STATUS,
+        "running",
+        INSUFFICIENT_POINTS_STATUS,
+    ):
         return
     task_name = (task.get("name") or "").strip() or "任务"
     label = _STATUS_LABEL.get(status, "通知")
@@ -2915,11 +3028,11 @@ def collect_due_tasks(now: datetime | None = None) -> list[dict]:
             "    ORDER BY sr.id DESC LIMIT 1) AS last_schedule_started_at, "
             "  (SELECT started_at FROM automation_run tr "
             "    WHERE tr.task_id = t.id "
-            "      AND tr.status IN ('success', 'partial', 'silent', 'failed', 'no_hit') "
+            f"      AND tr.status IN ({_DUE_TERMINAL_STATUSES_SQL}) "
             "    ORDER BY tr.id DESC LIMIT 1) AS last_terminal_started_at, "
             "  (SELECT status FROM automation_run tr "
             "    WHERE tr.task_id = t.id "
-            "      AND tr.status IN ('success', 'partial', 'silent', 'failed', 'no_hit') "
+            f"      AND tr.status IN ({_DUE_TERMINAL_STATUSES_SQL}) "
             "    ORDER BY tr.id DESC LIMIT 1) AS last_terminal_status "
             "FROM automation_task t "
             "WHERE t.enabled = 1 AND IFNULL(t.status, 'active') = 'active'"
