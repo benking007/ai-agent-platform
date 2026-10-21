@@ -4,9 +4,14 @@
 存储：``flow_hsgt_flow``，其中 ``record_type`` 区分每日汇总和十大成交股。
 所有写入使用日期/业务键 upsert，可重复执行。
 
+默认不抓「今天」。ggt_daily 在当日 17:30 还没发布，旧任务因此每天
+抓到 0 行却以 0 退出，flow_hsgt_flow 停在最后一次真正发布的交易日。
+现在默认覆盖今天之前最近若干个港股开市日；重复行靠 upsert 吸收。
+整窗入库 0 行、而港股日历认为这段有开市日时，以非 0 退出。
+
 用法：
     python3 crawl/crawl_hsgt.py --backfill 3   # 回刷最近 3 个月
-    python3 crawl/crawl_hsgt.py                # 抓取最近完成交易日
+    python3 crawl/crawl_hsgt.py                # 最近若干个已发布港股交易日
     python3 crawl/crawl_hsgt.py --date 20260831
 """
 
@@ -33,6 +38,11 @@ from routes.tushare.routes_util import df_to_records
 
 logger = logging.getLogger("crawl_hsgt")
 BJ_TZ = timezone(timedelta(hours=8))
+
+# 今天的南向成交在次日早上才稳定可取。8 个已发布港股交易日盖住数日发布延迟，
+# 也盖住任务漏跑数日；更早的缺口用 --backfill，不在这条日常命令里回补。
+HSGT_LOOKBACK_SESSIONS = 8
+_HK_EXCHANGES = ("HKEX", "HK", "XHKG", "SEHK")
 
 HSGT_DB_COLUMNS = (
     "market",
@@ -396,10 +406,117 @@ def _subtract_months(day: date, months: int) -> date:
     return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
 
 
-def _latest_completed_date() -> str:
-    from core.trade_date import last_completed_trade_date
+def _today() -> date:
+    return datetime.now(BJ_TZ).date()
 
-    return _compact_date(last_completed_trade_date(cutoff="17:30")) or ""
+
+def _rollback(connection: Any) -> None:
+    try:
+        connection.rollback()
+    except Exception:
+        return
+
+
+def published_hsgt_window(
+    open_days: set[str],
+    *,
+    today: date,
+    sessions: int = HSGT_LOOKBACK_SESSIONS,
+) -> tuple[str, str] | None:
+    """今天之前最近 ``sessions`` 个港股开市日，返回 ``(start, end)`` 的 YYYYMMDD。
+
+    不含今天。当日 17:30 南向成交还没发布，08:20 当天会话也还没结束。
+    ``open_days`` 必须是 YYYYMMDD。没有更早的开市日时返回 None。
+    """
+    today_key = today.strftime("%Y%m%d")
+    eligible = sorted(
+        day for day in open_days if len(day) == 8 and day.isdigit() and day < today_key
+    )
+    if not eligible:
+        return None
+    chosen = eligible[-max(1, int(sessions)) :]
+    return chosen[0], chosen[-1]
+
+
+def empty_daily_reason(
+    *,
+    start_date: str,
+    end_date: str,
+    daily_fetched: int,
+    daily_written: int,
+    open_days: set[str],
+    calendar: str,
+) -> str | None:
+    """整段没有入库、但日历认为应该有数时，返回要打印的失败原因。"""
+    if daily_written > 0:
+        return None
+    start = _compact_date(start_date) or ""
+    end = _compact_date(end_date) or ""
+    expected = [day for day in sorted(open_days) if start <= day <= end]
+    if expected:
+        return (
+            f"ggt_daily 入库 0 行（fetched={daily_fetched}），"
+            f"港股日历 {calendar} 在 {start}..{end} 有 {len(expected)} 个开市日"
+        )
+    if not open_days or calendar == "unavailable":
+        return (
+            f"ggt_daily 入库 0 行（fetched={daily_fetched}），"
+            f"港股交易日历不可用，无法确认 {start}..{end} 是否休市"
+        )
+    return None
+
+
+def _query_hk_open_days(connection: Any) -> tuple[set[str], str]:
+    """港股开市日（YYYYMMDD）。
+
+    先读 ``core_trade_calendar``（market='HK'）。没有港股行时再试
+    ``tushare_trade_cal`` 里交易所是 HKEX/HK/XHKG/SEHK 的开市日。
+    不使用不带交易所过滤的 ``tushare_trade_cal``，那是 A 股日历。
+    """
+    try:
+        rows = connection.execute(
+            "SELECT trade_date FROM core_trade_calendar "
+            "WHERE market = %s AND is_trade_day = 1",
+            ("HK",),
+        ).fetchall()
+    except Exception as exc:
+        logger.warning("core_trade_calendar 港股日历查询失败: %s", exc)
+        _rollback(connection)
+        rows = []
+    opened = {
+        key
+        for row in rows or []
+        if (key := _compact_date(_row_value(row, "trade_date")))
+    }
+    if opened:
+        return opened, "core_trade_calendar"
+    try:
+        placeholders = ", ".join(["%s"] * len(_HK_EXCHANGES))
+        rows = connection.execute(
+            "SELECT cal_date FROM tushare_trade_cal "
+            f"WHERE is_open = 1 AND UPPER(COALESCE(exchange,'')) IN ({placeholders})",
+            _HK_EXCHANGES,
+        ).fetchall()
+    except Exception as exc:
+        logger.warning("tushare_trade_cal 港股日历不可用: %s", exc)
+        _rollback(connection)
+        return set(), "unavailable"
+    opened = {
+        key
+        for row in rows or []
+        if (key := _compact_date(_row_value(row, "cal_date")))
+    }
+    if not opened:
+        return set(), "unavailable"
+    return opened, "tushare_trade_cal"
+
+
+def load_hsgt_open_days() -> tuple[set[str], str]:
+    connection = get_connection()
+    try:
+        return _query_hk_open_days(connection)
+    finally:
+        connection.close()
 
 
 def _date_chunks(start_date: str, end_date: str, *, days: int = 31):
@@ -417,7 +534,13 @@ def _date_chunks(start_date: str, end_date: str, *, days: int = 31):
         start = chunk_end + timedelta(days=1)
 
 
-def fetch_ggt(api_name: str, *, start_date: str, end_date: str) -> list[dict[str, Any]]:
+def fetch_ggt(
+    api_name: str,
+    *,
+    start_date: str,
+    end_date: str,
+    hk_open_days: set[str] | None = None,
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     if api_name == "ggt_daily":
         for chunk_start, chunk_end in _date_chunks(start_date, end_date):
@@ -426,24 +549,38 @@ def fetch_ggt(api_name: str, *, start_date: str, end_date: str) -> list[dict[str
                     tushare_call(api_name, start_date=chunk_start, end_date=chunk_end)
                 )
             )
-    else:
-        # ggt_top10 只支持 trade_date 单日：按交易日逐日拉取
-        from core.trade_date import _is_open_trade_date
-
-        cur = date(int(start_date[:4]), int(start_date[4:6]), int(start_date[6:8]))
-        end = date(int(end_date[:4]), int(end_date[4:6]), int(end_date[6:8]))
-        while cur <= end:
-            if _is_open_trade_date(cur):
-                compact = cur.strftime("%Y%m%d")
-                rows.extend(df_to_records(tushare_call(api_name, trade_date=compact)))
-                time.sleep(0.25)
-            cur += timedelta(days=1)
+        return rows
+    # ggt_top10 只支持 trade_date 单日。只打港股开市日，不用 A 股日历。
+    # 港股休市而 A 股开市的日子没有南向成交，按 A 股日去打会得到 0 行。
+    start_text = _compact_date(start_date)
+    end_text = _compact_date(end_date)
+    if not start_text or not end_text:
+        raise ValueError("date must be YYYYMMDD or YYYY-MM-DD")
+    opened = hk_open_days or set()
+    cur = date(int(start_text[:4]), int(start_text[4:6]), int(start_text[6:8]))
+    end = date(int(end_text[:4]), int(end_text[4:6]), int(end_text[6:8]))
+    while cur <= end:
+        compact = cur.strftime("%Y%m%d")
+        if compact in opened:
+            rows.extend(df_to_records(tushare_call(api_name, trade_date=compact)))
+            time.sleep(0.25)
+        cur += timedelta(days=1)
     return rows
 
 
-def run_hsgt(start_date: str, end_date: str) -> dict[str, Any]:
+def run_hsgt(
+    start_date: str,
+    end_date: str,
+    *,
+    hk_open_days: set[str] | None = None,
+) -> dict[str, Any]:
     daily = fetch_ggt("ggt_daily", start_date=start_date, end_date=end_date)
-    top10 = fetch_ggt("ggt_top10", start_date=start_date, end_date=end_date)
+    top10 = fetch_ggt(
+        "ggt_top10",
+        start_date=start_date,
+        end_date=end_date,
+        hk_open_days=hk_open_days,
+    )
     return {
         "daily_written": persist_hsgt_items("daily", daily),
         "top10_written": persist_hsgt_items("top10", top10),
@@ -454,44 +591,95 @@ def run_hsgt(start_date: str, end_date: str) -> dict[str, Any]:
     }
 
 
+def _fail(message: str, **extra: Any) -> int:
+    logger.error("%s", message)
+    print(message)
+    print(json.dumps({"ok": False, "error": message, **extra}, ensure_ascii=False, default=str))
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="南向资金 ggt_daily/ggt_top10 入库")
     parser.add_argument(
         "--backfill", nargs="?", const=3, type=int, metavar="MONTHS",
         help="回刷最近 N 个月；不带值默认 3 个月",
     )
-    parser.add_argument("--date", help="单个交易日 YYYYMMDD；默认最近完成交易日")
+    parser.add_argument("--date", help="单个交易日 YYYYMMDD；默认最近若干个已发布港股交易日")
+    parser.add_argument(
+        "--sessions",
+        type=int,
+        default=HSGT_LOOKBACK_SESSIONS,
+        help=f"默认窗口的港股开市日数（默认 {HSGT_LOOKBACK_SESSIONS}）",
+    )
     args = parser.parse_args(argv)
     if args.backfill is not None and args.backfill <= 0:
         parser.error("--backfill 必须为正整数")
+    if args.sessions <= 0:
+        parser.error("--sessions 必须为正整数")
     if args.backfill is not None and args.date:
         parser.error("--backfill 与 --date 不能同时使用")
-
-    if args.date:
-        start_date = end_date = _compact_date(args.date)
-    else:
-        end_date = _latest_completed_date()
-        if args.backfill is None:
-            start_date = end_date
-        else:
-            start_date = _subtract_months(
-                datetime.strptime(end_date, "%Y%m%d").replace(tzinfo=BJ_TZ).date(),
-                args.backfill,
-            ).strftime("%Y%m%d")
-    if not start_date or not end_date:
-        parser.error("日期格式必须是 YYYYMMDD 或 YYYY-MM-DD")
 
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     try:
-        summary = run_hsgt(start_date, end_date)
+        open_days, calendar = load_hsgt_open_days()
+    except Exception:
+        logger.exception("读取港股交易日历失败")
+        return _fail("读取港股交易日历失败")
+    today = _today()
+    window_sessions: int | None = None
+    if args.date:
+        start_date = end_date = _compact_date(args.date)
+        if not start_date or not end_date:
+            parser.error("日期格式必须是 YYYYMMDD 或 YYYY-MM-DD")
+    elif not open_days or calendar == "unavailable":
+        return _fail("港股交易日历不可用，拒绝按工作日猜测南向资金窗口")
+    elif args.backfill is None:
+        window = published_hsgt_window(open_days, today=today, sessions=args.sessions)
+        if window is None:
+            return _fail(
+                f"港股日历 {calendar} 没有早于 {today.isoformat()} 的开市日",
+                calendar=calendar,
+            )
+        start_date, end_date = window
+        window_sessions = args.sessions
+    else:
+        latest = published_hsgt_window(open_days, today=today, sessions=1)
+        if latest is None:
+            return _fail(
+                f"港股日历 {calendar} 没有早于 {today.isoformat()} 的开市日",
+                calendar=calendar,
+            )
+        end_date = latest[1]
+        start_date = _subtract_months(
+            datetime.strptime(end_date, "%Y%m%d").replace(tzinfo=BJ_TZ).date(),
+            args.backfill,
+        ).strftime("%Y%m%d")
+
+    try:
+        summary = run_hsgt(start_date, end_date, hk_open_days=open_days)
     except Exception:
         logger.exception("南向资金采集失败 start=%s end=%s", start_date, end_date)
         return 1
-    print(json.dumps({"ok": True, **summary}, ensure_ascii=False, default=str))
-    return 0
+    reason = empty_daily_reason(
+        start_date=start_date,
+        end_date=end_date,
+        daily_fetched=summary["daily_fetched"],
+        daily_written=summary["daily_written"],
+        open_days=open_days,
+        calendar=calendar,
+    )
+    payload: dict[str, Any] = {"ok": reason is None, **summary, "calendar": calendar}
+    if window_sessions is not None:
+        payload["window_sessions"] = window_sessions
+    if reason:
+        payload["error"] = reason
+        logger.error("%s", reason)
+        print(reason)
+    print(json.dumps(payload, ensure_ascii=False, default=str))
+    return 0 if reason is None else 1
 
 
 if __name__ == "__main__":

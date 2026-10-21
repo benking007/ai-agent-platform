@@ -362,8 +362,11 @@ BUILTIN_CRON_TASKS = {
         "enabled": 1,
     },
     "hsgt_daily": {
-        "label": "南向资金增量入库（工作日 17:30）",
-        "cron_expr": "30 17 * * 0-4",
+        # ggt_daily 在当日 17:30 还没发布，旧点每天 0 行却记成 success。
+        # 改到下一工作日 08:20：上一港股交易日已经发布，09:05 freshness 能看到。
+        # APScheduler 0=周一。20 8 * * 0-4 = 周一至周五 08:20。不要写成 1-5。
+        "label": "南向资金增量入库（工作日 08:20）",
+        "cron_expr": "20 8 * * 0-4",
         "enabled": 1,
     },
     "block_trade_daily": {
@@ -895,6 +898,26 @@ def get_log(log_id: int, db_path: Optional[str] = None) -> Optional[dict]:
         conn.close()
 
 
+_OUTPUT_SUMMARY_LIMIT = 200
+
+
+def _output_summary(output: Optional[str], limit: int = _OUTPUT_SUMMARY_LIMIT) -> str:
+    """把任务输出收成一行。超长时保留开头，失败原因通常打在最前面。"""
+    text = " ".join((output or "").split())
+    if not text:
+        return ""
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
+
+
+def _error_with_output(prefix: str, output: Optional[str]) -> str:
+    summary = _output_summary(output)
+    if not summary:
+        return prefix
+    return f"{prefix}: {summary}"
+
+
 def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[str] = None) -> Optional[int]:
     """同步执行一次任务并写日志（在后台线程中调用）。若传入 log_id 则复用该条日志，否则新建。返回 log_id。"""
     task = get_task(task_id, db_path)
@@ -930,7 +953,7 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
                 log_id,
                 "failed",
                 output=out,
-                error_msg=f"exit code {result.returncode}",
+                error_msg=_error_with_output(f"exit code {result.returncode}", out),
                 db_path=db_path,
             )
     except subprocess.TimeoutExpired as exc:
@@ -941,11 +964,12 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
             if isinstance(part, bytes):
                 part = part.decode("utf-8", errors="replace")
             chunks.append(part)
+        timeout_output = "".join(chunks)
         update_log(
             log_id,
             "failed",
-            output="".join(chunks),
-            error_msg="执行超时",
+            output=timeout_output,
+            error_msg=_error_with_output("执行超时", timeout_output),
             db_path=db_path,
         )
     except Exception as e:
