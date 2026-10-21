@@ -553,7 +553,7 @@ def test_local_crawl_cron_tasks_are_registered():
     assert cron_store.SOURCE_COMMANDS["hsgt_daily"][-1] == "crawl/crawl_hsgt.py"
     assert cron_store.SOURCE_COMMANDS["block_trade_daily"][-1] == "crawl/crawl_block_trade.py"
     assert cron_store.SOURCE_COMMANDS["rate_daily"][-1] == "crawl/crawl_rate.py"
-    assert cron_store.BUILTIN_CRON_TASKS["hsgt_daily"]["cron_expr"] == "30 17 * * 0-4"
+    assert cron_store.BUILTIN_CRON_TASKS["hsgt_daily"]["cron_expr"] == "20 8 * * 0-4"
     assert cron_store.BUILTIN_CRON_TASKS["block_trade_daily"]["cron_expr"] == "40 17 * * 0-4"
     assert cron_store.BUILTIN_CRON_TASKS["rate_daily"]["cron_expr"] == "45 17 * * 0-4"
 
@@ -561,7 +561,6 @@ def test_local_crawl_cron_tasks_are_registered():
 @pytest.mark.parametrize(
     ("module_name", "cutoff"),
     [
-        ("crawl_hsgt", "17:30"),
         ("crawl_block_trade", "17:40"),
         ("crawl_rate", "17:45"),
     ],

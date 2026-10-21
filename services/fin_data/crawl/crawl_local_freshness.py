@@ -79,6 +79,8 @@ FRESHNESS_SPECS: tuple[dict[str, Any], ...] = (
         "label": "沪深港通资金",
         "threshold_days": 3,
         "business_days": True,
+        # 南向成交跟港股开市日。用 A 股日历时，港股休市而 A 股开市会把阈值推过真实数据。
+        "calendar": "HK",
         "optional": True,
     },
     {
@@ -135,23 +137,58 @@ def _business_day_cutoff(today: date, count: int) -> date:
     return current
 
 
-def _load_trade_days(connection: Any, today: date, count: int) -> list[date] | None:
-    """最近 count 个 A 股开市日（新到旧）。日历不可用时返回 None，调用方退回工作日。"""
+_HK_EXCHANGES = ("HKEX", "HK", "XHKG", "SEHK")
+
+
+def _calendar_name(spec: dict[str, Any]) -> str:
+    return "HK" if spec.get("calendar") == "HK" else "CN"
+
+
+def _load_trade_days(
+    connection: Any,
+    today: date,
+    count: int,
+    *,
+    market: str = "CN",
+) -> list[date] | None:
+    """最近 count 个开市日（新到旧）。日历不可用时返回 None，调用方退回工作日。
+
+    ``market='HK'`` 只认港股日历。不带交易所过滤的 ``tushare_trade_cal`` 是 A 股，
+    不能拿来当港股阈值。
+    """
     needed = max(1, int(count))
-    queries = (
-        (
-            "SELECT DISTINCT trade_date AS d FROM core_trade_calendar "
-            "WHERE market IN ('SH', 'SZ') AND is_trade_day = 1 "
-            "AND trade_date <= %s ORDER BY d DESC LIMIT %s",
-            (today.isoformat(), needed),
-        ),
-        (
-            "SELECT DISTINCT cal_date AS d FROM tushare_trade_cal "
-            "WHERE is_open = 1 AND cal_date <= %s "
-            "ORDER BY d DESC LIMIT %s",
-            (today.strftime("%Y%m%d"), needed),
-        ),
-    )
+    if market == "HK":
+        placeholders = ", ".join(["%s"] * len(_HK_EXCHANGES))
+        queries = (
+            (
+                "SELECT DISTINCT trade_date AS d FROM core_trade_calendar "
+                "WHERE market = %s AND is_trade_day = 1 "
+                "AND trade_date <= %s ORDER BY d DESC LIMIT %s",
+                ("HK", today.isoformat(), needed),
+            ),
+            (
+                "SELECT DISTINCT cal_date AS d FROM tushare_trade_cal "
+                "WHERE is_open = 1 AND UPPER(COALESCE(exchange,'')) "
+                f"IN ({placeholders}) AND cal_date <= %s "
+                "ORDER BY d DESC LIMIT %s",
+                (*_HK_EXCHANGES, today.strftime("%Y%m%d"), needed),
+            ),
+        )
+    else:
+        queries = (
+            (
+                "SELECT DISTINCT trade_date AS d FROM core_trade_calendar "
+                "WHERE market IN ('SH', 'SZ') AND is_trade_day = 1 "
+                "AND trade_date <= %s ORDER BY d DESC LIMIT %s",
+                (today.isoformat(), needed),
+            ),
+            (
+                "SELECT DISTINCT cal_date AS d FROM tushare_trade_cal "
+                "WHERE is_open = 1 AND cal_date <= %s "
+                "ORDER BY d DESC LIMIT %s",
+                (today.strftime("%Y%m%d"), needed),
+            ),
+        )
     for sql, params in queries:
         try:
             rows = connection.execute(sql, params).fetchall()
@@ -216,18 +253,25 @@ def inspect_freshness(
         return {"ok": False, "checked": [], "skipped": [], "issues": [message]}
 
     try:
-        business_need = max(
-            (
-                int(spec["threshold_days"])
-                for spec in FRESHNESS_SPECS
-                if spec.get("business_days")
-            ),
-            default=1,
-        )
-        trade_days = _load_trade_days(connection, check_date, business_need)
+        needs: dict[str, int] = {}
+        for spec in FRESHNESS_SPECS:
+            if not spec.get("business_days"):
+                continue
+            calendar = _calendar_name(spec)
+            needs[calendar] = max(needs.get(calendar, 1), int(spec["threshold_days"]))
+        trade_days_by_calendar = {
+            calendar: _load_trade_days(
+                connection, check_date, count, market=calendar
+            )
+            for calendar, count in needs.items()
+        }
         for spec in FRESHNESS_SPECS:
             table = str(spec["table"])
             date_column = str(spec["date_column"])
+            calendar = _calendar_name(spec)
+            trade_days = (
+                trade_days_by_calendar.get(calendar) if spec.get("business_days") else None
+            )
             cutoff, basis = _cutoff(check_date, spec, trade_days)
             try:
                 row = connection.execute(
@@ -270,6 +314,7 @@ def inspect_freshness(
                 "latest": latest.isoformat() if latest else None,
                 "cutoff": cutoff.isoformat(),
                 "cutoff_basis": basis,
+                "calendar": calendar if spec.get("business_days") else None,
                 "status": "ok" if ok else "stale",
             }
             checked.append(item)

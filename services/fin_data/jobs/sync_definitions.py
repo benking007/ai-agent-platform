@@ -402,6 +402,9 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         "event_hsgt",
         "hsgt",
         "A_HK",
+        # 活调度是 cron_tasks.hsgt_daily（工作日 08:20，见 cron_store）。
+        # 本版本保持 registered/disabled，不要启用，否则会和内置任务双跑。
+        # 表达式仍是历史 17:30；真要启用必须先发新版本，不能靠改这一行。
         "30 17 * * 0-4",
         "crawl:hsgt_daily",
         adapter="legacy_crawl",
