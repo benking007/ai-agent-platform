@@ -439,7 +439,8 @@ CREATE TABLE IF NOT EXISTS automation_run (
     task_name    TEXT,
     status       TEXT NOT NULL CHECK (status IN (
                      'success', 'partial', 'failed', 'running', 'waiting_user',
-                     'waiting_proposal', 'confirmed', 'silent', 'no_hit'
+                     'waiting_proposal', 'confirmed', 'silent', 'no_hit',
+                     'insufficient_points'
                  )),
     trigger      TEXT NOT NULL DEFAULT 'schedule',
     started_at   TEXT,
@@ -854,7 +855,8 @@ _AUTOMATION_TASK_STATUSES_SQL = (
 _AUTOMATION_RUN_STATUSES_SQL = (
     "status TEXT NOT NULL CHECK (status IN ("
     "'success', 'partial', 'failed', 'running', 'waiting_user', "
-    "'waiting_proposal', 'confirmed', 'silent', 'no_hit'))"
+    "'waiting_proposal', 'confirmed', 'silent', 'no_hit', "
+    "'insufficient_points'))"
 )
 
 _NOTIFICATION_DDL = """

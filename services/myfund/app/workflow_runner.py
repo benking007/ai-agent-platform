@@ -67,6 +67,7 @@ def run_workflow_task(
 ) -> dict[str, Any]:
     """装载最新定义、执行、落盘、通知并收尾一次 run。"""
     from .automation_runner import (
+        INSUFFICIENT_POINTS_STATUS,
         _finalize_run_safely,
         _insert_run,
         _load_task,
@@ -76,6 +77,7 @@ def run_workflow_task(
         _user_cancel_requested,
         automation_artifact_stem,
         charge_automation_run,
+        notify_insufficient_points_run,
         resolve_automation_backend,
     )
     from .scripts_runner import notify_enabled
@@ -94,6 +96,7 @@ def run_workflow_task(
     status, stage = "failed", "load"
     send_conclusion = True
     reserve_ref: str | None = None
+    points_block: InsufficientPointsError | None = None
     try:
         task = _load_task(task_id)
         if task is None:
@@ -249,9 +252,17 @@ def run_workflow_task(
     except NoHit:
         status = "no_hit"
     except InsufficientPointsError as exc:
-        status = "failed"
+        status = INSUFFICIENT_POINTS_STATUS
+        stage = INSUFFICIENT_POINTS_STATUS
         error = str(exc)
+        points_block = exc
         send_conclusion = False
+        logger.info(
+            "workflow run blocked insufficient points task_id=%s user_id=%s error=%s",
+            task_id,
+            uid,
+            exc,
+        )
     except (Exception, asyncio.CancelledError) as exc:
         status = "failed"
         error = str(exc) or "工作流执行已取消"
@@ -334,7 +345,17 @@ def run_workflow_task(
             trace.record_event(
                 {"kind": "workflow_finished", "status": status, "error": error}
             )
-        if (
+        if points_block is not None and task is not None:
+            try:
+                notify_insufficient_points_run(
+                    task, run_id, points_block, when=started
+                )
+            except Exception:
+                logger.exception(
+                    "workflow insufficient-points notification failed run_id=%s",
+                    run_id,
+                )
+        elif (
             status != "no_hit"
             and task
             and notify_enabled(task, None)

@@ -5,7 +5,7 @@ TS_NULL = "VARCHAR(32) NULL"
 
 AUTOMATION_RUN_STATUS_VALUES_SQL = (
     "'success','partial','failed','running','waiting_user',"
-    "'waiting_proposal','confirmed','silent','no_hit'"
+    "'waiting_proposal','confirmed','silent','no_hit','insufficient_points'"
 )
 
 # 投递独立表：无外键，DROP/TRUNCATE 顺序放在 chat_message 之前即可。

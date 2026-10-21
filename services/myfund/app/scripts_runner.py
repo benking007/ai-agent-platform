@@ -1640,6 +1640,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     是否调用 Agent。唯一 Agent 前短路是 judge.continue=false。
     """
     from .automation_runner import (
+        INSUFFICIENT_POINTS_STATUS,
         INVALID_REPORT_ERROR,
         SILENT_STATUS,
         _finalize_run_safely,
@@ -1648,6 +1649,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         _load_task,
         _notify_run_result,
         _now_local,
+        notify_insufficient_points_run,
         _now_text,
         _strip_leading_process_text,
         _summarize_error,
@@ -1716,6 +1718,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             obs_freshness = dict(result["freshness"])
 
     reserve_ref: str | None = None
+    points_block = None
 
     def _finish(
         st: str,
@@ -1800,7 +1803,16 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         )
         if _user_cancel_requested(task_id):
             raise asyncio.CancelledError("用户终止")
-        if notify and notify_allowed and st != SILENT_STATUS and task is not None:
+        if (
+            st == INSUFFICIENT_POINTS_STATUS
+            and task is not None
+            and points_block is not None
+        ):
+            # 余额不足必须通知。不看任务的 notify 开关，也不走报告摘要（那会再调模型）。
+            notify_insufficient_points_run(
+                task, current_run_id, points_block, when=started
+            )
+        elif notify and notify_allowed and st != SILENT_STATUS and task is not None:
             _notify_run_result(
                 task,
                 st,
@@ -1855,7 +1867,15 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             ref_id=reserve_ref,
         )
     except InsufficientPointsError as exc:
-        return _finish("failed", str(exc), notify=False)
+        points_block = exc
+        obs_stage_failed = INSUFFICIENT_POINTS_STATUS
+        logger.info(
+            "script run blocked insufficient points task_id=%s user_id=%s error=%s",
+            task_id,
+            uid,
+            exc,
+        )
+        return _finish(INSUFFICIENT_POINTS_STATUS, str(exc), notify=False)
     task_name = (task.get("name") or "").strip() or None
     if current_run_id is None:
         current_run_id = _insert_run(

@@ -61,11 +61,12 @@ def migrate_mysql(conn) -> None:
         ).fetchall()
     for row in rows:
         clause = str(row["clause"])
-        # Older production checks predate both silent and no_hit. Only inspect
-        # the run status check; outcome_status is a separate report-quality enum.
+        # Older production checks predate silent, no_hit, and insufficient_points.
+        # Only inspect the run status check; outcome_status is a separate enum.
+        # 已经有 no_hit 的生产库仍要放宽到 insufficient_points，不能看到 no_hit 就跳过。
         if not re.search(r'\bstatus[`"]?\s+IN\s*\(', clause, re.IGNORECASE):
             continue
-        if "'no_hit'" in clause:
+        if "insufficient_points" in clause:
             continue
         name = str(row["name"]).replace("`", "``")
         replacement = f"status IN ({AUTOMATION_RUN_STATUS_VALUES_SQL})"

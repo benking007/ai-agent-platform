@@ -26,6 +26,7 @@ STATUSES = {
     "confirmed",
     "silent",
     "no_hit",
+    "insufficient_points",
 }
 OUTCOMES = {"success", "partial", "emergency"}
 
@@ -109,6 +110,39 @@ class MysqlMigrationDialectTests(unittest.TestCase):
                         self.assertIn(
                             f"{drop} `{name}`, ADD CONSTRAINT `{name}`", alters[0]
                         )
+
+    def test_check_that_already_has_no_hit_still_adds_insufficient_points(self):
+        conn = MagicMock()
+        values = LEGACY_VALUES + ",'silent','no_hit'"
+        rows = [
+            {
+                "name": "automation_run_status_chk",
+                "clause": f"(`status` in ({values}))",
+            }
+        ]
+
+        def execute(sql, rows=rows):
+            result = MagicMock()
+            if sql.startswith("SELECT VERSION"):
+                result.fetchone.return_value = {"v": "8.0.36"}
+            elif sql.startswith("SELECT"):
+                result.fetchall.return_value = rows
+            else:
+                rows[0]["clause"] = f"status IN ({AUTOMATION_RUN_STATUS_VALUES_SQL})"
+            return result
+
+        conn.execute.side_effect = execute
+        with patch("app.db.table_columns", return_value={"sentinel_results"}):
+            migrate_mysql(conn)
+            migrate_mysql(conn)
+        alters = [
+            call.args[0]
+            for call in conn.execute.call_args_list
+            if call.args[0].startswith("ALTER")
+        ]
+        self.assertEqual(len(alters), 1, alters)
+        self.assertEqual(check_values(alters[0], "status"), STATUSES)
+        self.assertIn("insufficient_points", alters[0])
 
 
 class LocalMysqlMigrationTests(unittest.TestCase):
@@ -241,3 +275,39 @@ class SqliteMigrationTests(unittest.TestCase):
             ).fetchone()[0]
             self.assertEqual(check_values(ddl, "status"), STATUSES)
             self.assertEqual(check_values(ddl, "outcome_status"), OUTCOMES)
+
+    def test_no_hit_without_insufficient_points_is_rebuilt(self):
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        values = LEGACY_VALUES + ",'silent','no_hit'"
+        conn.execute(
+            "CREATE TABLE automation_run (id INTEGER PRIMARY KEY, "
+            "task_id INTEGER, user_id INTEGER, task_name TEXT, "
+            f"status TEXT NOT NULL CHECK (status IN ({values})), "
+            "trigger TEXT NOT NULL DEFAULT 'schedule', "
+            "sentinel_results TEXT, "
+            "outcome_status TEXT CHECK (outcome_status IN ('success','partial','emergency')))"
+        )
+        conn.execute(
+            "INSERT INTO automation_run (id, task_name, status, sentinel_results) "
+            "VALUES (1, 'preserved', 'no_hit', '[{\"kind\":\"gate\"}]')"
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute(
+                "UPDATE automation_run SET status = 'insufficient_points' WHERE id = 1"
+            )
+        _rebuild_automation_run_if_status_stale(conn)
+        _rebuild_automation_run_if_status_stale(conn)
+        conn.execute(
+            "UPDATE automation_run SET status = 'insufficient_points' WHERE id = 1"
+        )
+        row = conn.execute(
+            "SELECT status, task_name, sentinel_results FROM automation_run"
+        ).fetchone()
+        self.assertEqual(row[0], "insufficient_points")
+        self.assertEqual(row[1], "preserved")
+        self.assertIn("gate", row[2])
+        ddl = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'automation_run'"
+        ).fetchone()[0]
+        self.assertEqual(check_values(ddl, "status"), STATUSES)

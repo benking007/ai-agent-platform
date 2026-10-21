@@ -326,6 +326,15 @@ describe('status + runs helpers', () => {
     assert.equal(isFinishedRunStatus('silent'), true);
     assert.equal(isFinishedRunStatus('no_hit'), true);
     assert.equal(runStatusLabel('no_hit', (key) => key === 'automations.noHit' ? '未命中' : key), '未命中');
+    assert.equal(runStatusTone('insufficient_points'), 'warning');
+    assert.equal(runStatusLabel('insufficient_points'), '积分不足');
+    assert.equal(runStatusTone('failed'), 'failed');
+    assert.notEqual(runStatusLabel('insufficient_points'), runStatusLabel('failed'));
+    assert.equal(isFinishedRunStatus('insufficient_points'), true);
+    assert.equal(
+      runStatusLabel('insufficient_points', (key) => key === 'automations.insufficientPoints' ? '积分不足' : key),
+      '积分不足',
+    );
   });
 
   it('detects waiting_user and normalizes pending / confirm payload', () => {
