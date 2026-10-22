@@ -263,26 +263,58 @@ export function isPaused(row) {
   return false;
 }
 
+export function isInsufficientPointsTask(row) {
+  return String(row?.latest_run_status || '').toLowerCase() === 'insufficient_points';
+}
+
+/** 进行中、构建态、暂停、待批准仍保留原徽章；其余活跃任务改标积分不足。 */
+export function showsInsufficientPointsBadge(row) {
+  if (!isInsufficientPointsTask(row)) return false;
+  if (isBuilding(row) || isBuildFailed(row) || row?.executing) return false;
+  if (row?.status === 'pending_approval') return false;
+  if (isPaused(row)) return false;
+  return true;
+}
+
+export function insufficientPointsCardCopy(row, translateLabel) {
+  const error = String(row?.latest_run_error || '').trim();
+  const label = translateLabel
+    ? translateLabel('automations.insufficientPoints')
+    : '积分不足';
+  const hint = translateLabel
+    ? translateLabel('automations.insufficientPointsHint')
+    : '本次没有执行，也没有扣费。请充值后再试。';
+  const detail = error || hint;
+  if (showsInsufficientPointsBadge(row) || detail.startsWith(label)) return detail;
+  return `${label}：${detail}`;
+}
+
 export function taskStatusLabel(row, translateLabel) {
   const labels = translateLabel ? {
     paused: translateLabel('automations.paused'), building: translateLabel('chat.statusBuilding'), failed: translateLabel('automations.failed'),
     executing: translateLabel('automations.executing'), pending: translateLabel('chat.statusPending'), checking: translateLabel('automations.checking'),
-  } : { paused: '已暂停', building: '创建中', failed: '构建失败', executing: '执行中', pending: '待批准', checking: '检测中' };
+    insufficientPoints: translateLabel('automations.insufficientPoints'),
+  } : {
+    paused: '已暂停', building: '创建中', failed: '构建失败', executing: '执行中', pending: '待批准', checking: '检测中',
+    insufficientPoints: '积分不足',
+  };
   if (!row) return labels.paused;
   if (isBuilding(row)) return labels.building;
   if (isBuildFailed(row)) return labels.failed;
   if (row.executing) return labels.executing;
+  if (showsInsufficientPointsBadge(row)) return labels.insufficientPoints;
   if (row.status === 'pending_approval') return labels.pending;
   if (row.status === 'running') return labels.checking;
   if (isPaused(row)) return labels.paused;
   return labels.checking;
 }
 
-/** running | paused | pending | building | failed */
+/** running | paused | pending | building | failed | warning */
 export function taskStatusTone(row) {
   if (isBuilding(row)) return 'building';
   if (isBuildFailed(row)) return 'failed';
   if (row?.executing) return 'running';
+  if (showsInsufficientPointsBadge(row)) return 'warning';
   if (row?.status === 'pending_approval') return 'pending';
   if (row?.status === 'running') return 'running';
   if (isPaused(row)) return 'paused';

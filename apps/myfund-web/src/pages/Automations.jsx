@@ -20,7 +20,9 @@ import {
   hasBuildingTasks,
   hasExecutingTasks,
   humanizeRejectedReason,
+  insufficientPointsCardCopy,
   isBuilding,
+  isInsufficientPointsTask,
   isPaused,
   isWaitingUser,
   isWaitingProposal,
@@ -334,6 +336,9 @@ export default function Automations() {
                       const canRun = canRunAutomation(row);
                       const lockTitle = building ? t('chat.taskBuilding') : undefined;
                       const runLockTitle = building ? t('chat.taskBuilding') : !canRun ? t('chat.buildFailed') : undefined;
+                      const pointsCopy = isInsufficientPointsTask(row)
+                        ? insufficientPointsCardCopy(row, t)
+                        : '';
                       return (
                         <article
                           key={row.id}
@@ -367,6 +372,11 @@ export default function Automations() {
                           {tone === 'failed' && row.rejected_reason && (
                             <p className="auto-tofu-fail-reason" title={row.rejected_reason}>
                               {humanizeRejectedReason(row.rejected_reason, t)}
+                            </p>
+                          )}
+                          {pointsCopy && (
+                            <p className="auto-tofu-points-reason" title={pointsCopy}>
+                              {pointsCopy}
                             </p>
                           )}
                           <p className="auto-tofu-desc">{row.description || t('automations.noDescription')}</p>

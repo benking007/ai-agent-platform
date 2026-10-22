@@ -250,6 +250,14 @@
   word-break: break-word;
 }
 
+.auto-tofu-points-reason {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--gold-fg);
+  word-break: break-word;
+}
+
 .auto-tpl-badge {
   display: inline-flex;
   align-items: center;
