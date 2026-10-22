@@ -39,6 +39,8 @@ import {
   SUPPLEMENT_MAX_LEN,
   scheduleText,
   splitTime,
+  insufficientPointsCardCopy,
+  isInsufficientPointsTask,
   taskStatusLabel,
   taskStatusTone,
   templateBadge,
@@ -246,6 +248,38 @@ describe('status + runs helpers', () => {
     assert.equal(taskStatusLabel({ status: 'failed', enabled: true }), '构建失败');
     assert.equal(taskStatusLabel({ status: 'failed', enabled: false }), '构建失败');
     assert.equal(taskStatusTone({ status: 'failed' }), 'failed');
+
+    const points = {
+      enabled: true,
+      status: 'active',
+      latest_run_status: 'insufficient_points',
+      latest_run_error: '预估消耗 690 点，当前余额 100 点，请充值后再试',
+    };
+    assert.equal(isInsufficientPointsTask(points), true);
+    assert.equal(isInsufficientPointsTask({ ...points, latest_run_status: 'INSUFFICIENT_POINTS' }), true);
+    assert.equal(taskStatusLabel(points), '积分不足');
+    assert.equal(taskStatusTone(points), 'warning');
+    assert.equal(insufficientPointsCardCopy(points), points.latest_run_error);
+    assert.equal(
+      taskStatusLabel(points, (key) => (key === 'automations.insufficientPoints' ? '积分不足' : key)),
+      '积分不足',
+    );
+    assert.equal(taskStatusLabel({ ...points, status: 'building' }), '创建中');
+    assert.equal(taskStatusLabel({ ...points, executing: true }), '执行中');
+    assert.equal(taskStatusLabel({ ...points, enabled: false }), '已暂停');
+    assert.equal(taskStatusTone({ ...points, enabled: false }), 'paused');
+    assert.match(insufficientPointsCardCopy({ ...points, enabled: false }), /^积分不足：/);
+    assert.equal(
+      insufficientPointsCardCopy({
+        enabled: true,
+        status: 'active',
+        latest_run_status: 'insufficient_points',
+      }),
+      '本次没有执行，也没有扣费。请充值后再试。',
+    );
+    assert.equal(taskStatusLabel({ ...points, latest_run_status: 'success' }), '检测中');
+    assert.equal(taskStatusTone({ ...points, latest_run_status: 'success' }), 'running');
+    assert.equal(isInsufficientPointsTask({ ...points, latest_run_status: 'success' }), false);
 
     assert.equal(canOpenAutomationDetail({ status: 'building' }), false);
     assert.equal(canOpenAutomationDetail({ status: 'failed' }), true);

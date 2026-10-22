@@ -1808,7 +1808,8 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             and task is not None
             and points_block is not None
         ):
-            # 余额不足必须通知。不看任务的 notify 开关，也不走报告摘要（那会再调模型）。
+            # 不看任务的 notify 开关，也不走报告摘要（那会再调模型）。
+            # 没有启用渠道时 notify_insufficient_points_run 自己跳过投递。
             notify_insufficient_points_run(
                 task, current_run_id, points_block, when=started
             )

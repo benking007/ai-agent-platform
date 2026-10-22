@@ -10,8 +10,10 @@ import {
   displayPromptText,
   fromSchedule,
   humanizeRejectedReason,
+  insufficientPointsCardCopy,
   isBuilding,
   isConflictError,
+  isInsufficientPointsTask,
   scheduleText,
   taskStatusLabel,
   taskStatusTone,
@@ -130,6 +132,9 @@ export default function AutomationDetailModal({
 
   const tone = taskStatusTone(row);
   const badge = templateBadge(row.task_type);
+  const pointsCopy = isInsufficientPointsTask(row)
+    ? insufficientPointsCardCopy(row, t)
+    : '';
   const promptView = displayPromptText(row.prompt, row.description);
   const paused = tone === 'paused';
   const building = isBuilding(row);
@@ -281,6 +286,11 @@ export default function AutomationDetailModal({
           {tone === 'failed' && row.rejected_reason && (
             <p className="auto-tofu-fail-reason" title={row.rejected_reason}>
               {humanizeRejectedReason(row.rejected_reason, t)}
+            </p>
+          )}
+          {pointsCopy && (
+            <p className="auto-tofu-points-reason" title={pointsCopy}>
+              {pointsCopy}
             </p>
           )}
         </div>

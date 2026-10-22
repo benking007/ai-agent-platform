@@ -1338,6 +1338,47 @@ def insert_automation(
     return _row_to_dict(row)
 
 
+def _attach_latest_run(payload: dict, run) -> dict:
+    """任务卡片用最近一次运行的状态。没有运行记录时三个字段都是 null。"""
+    if run is None:
+        return {
+            **payload,
+            "latest_run_id": None,
+            "latest_run_status": None,
+            "latest_run_error": None,
+        }
+    return {
+        **payload,
+        "latest_run_id": int(run["id"]),
+        "latest_run_status": run["status"],
+        "latest_run_error": run["error"],
+    }
+
+
+def _latest_run_row(conn, user_id: int, task_id: int):
+    return conn.execute(
+        "SELECT id, status, error FROM automation_run "
+        "WHERE user_id = ? AND task_id = ? "
+        "ORDER BY id DESC LIMIT 1",
+        (int(user_id), int(task_id)),
+    ).fetchone()
+
+
+def _latest_runs_for_user(conn, user_id: int) -> dict[int, Any]:
+    rows = conn.execute(
+        "SELECT r.task_id, r.id, r.status, r.error "
+        "FROM automation_run r "
+        "JOIN ("
+        "  SELECT task_id, MAX(id) AS max_id "
+        "  FROM automation_run "
+        "  WHERE user_id = ? AND task_id IS NOT NULL "
+        "  GROUP BY task_id"
+        ") latest ON r.id = latest.max_id",
+        (int(user_id),),
+    ).fetchall()
+    return {int(row["task_id"]): row for row in rows}
+
+
 def list_automations_summary(user_id: int, limit: int = 20) -> list[dict]:
     """给 chat 注入的轻量摘要（避免把完整 proposal 打进 prompt）。"""
     with get_conn() as conn:
@@ -1402,8 +1443,13 @@ def list_automations(user: dict = Depends(get_current_user)):
                 (user["id"], cutoff),
             ).fetchall()
         }
+        latest_runs = _latest_runs_for_user(conn, int(user["id"]))
     return [
-        {**_row_to_dict(r), "executing": r["id"] in executing_task_ids} for r in rows
+        _attach_latest_run(
+            {**_row_to_dict(r), "executing": r["id"] in executing_task_ids},
+            latest_runs.get(int(r["id"])),
+        )
+        for r in rows
     ]
 
 
@@ -2334,8 +2380,9 @@ def get_automation(task_id: int, user: dict = Depends(get_current_user)):
         feedback = list_task_feedback(
             conn, task_id=task_id, user_id=int(user["id"]), limit=20
         )
+        latest = _latest_run_row(conn, int(user["id"]), task_id)
     return {
-        **_row_to_dict(row),
+        **_attach_latest_run(_row_to_dict(row), latest),
         "feedback_preferences": feedback["feedback_preferences"],
         "feedback_aggregate": feedback["aggregate"],
     }

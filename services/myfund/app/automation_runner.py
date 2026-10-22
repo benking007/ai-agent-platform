@@ -2417,36 +2417,51 @@ def notify_insufficient_points_run(
     exc: InsufficientPointsError,
     *,
     when: datetime | None = None,
-) -> None:
-    """走现有 send_notification / outbox。同一任务同一天的幂等键只投递一次。"""
-    from .notify import send_notification
+) -> dict | None:
+    """有启用渠道时走 send_notification / outbox。同一任务同一天只投递一次。
 
-    estimate = getattr(exc, "estimate", None)
-    estimated = int(getattr(estimate, "points", 0) or 0)
-    balance = int(getattr(estimate, "balance", 0) or 0)
-    available = int(getattr(estimate, "available", balance) or 0)
-    task_name = (task.get("name") or "").strip() or "定时任务"
-    title, body = format_insufficient_points_notice(
-        task_name,
-        estimated=estimated,
-        balance=balance,
-        available=available,
-    )
-    payload = {
-        "title": title,
-        "body": body,
-        "link": "",
-        "task_name": task_name,
-        "summary": body,
-        "run_id": int(run_id) if run_id else None,
-        "balance": balance,
-        "available": available,
-        "estimated_points": estimated,
-        "status": INSUFFICIENT_POINTS_STATUS,
-    }
+    客户没有任何启用中的通知渠道时直接跳过：不调用 send_notification，
+    因此不会写 outbox，也不会走静默 no_channel 返回。积分不足状态由任务
+    卡片展示。渠道已配置时（含微信激活窗过期）仍交给 send_notification。
+    """
+    from .notify import resolve_channel, send_notification
+
     try:
-        send_notification(
-            int(task["user_id"]),
+        user_id = int(task["user_id"])
+        channel_id, reason = resolve_channel(user_id, task.get("notify_channel"))
+        if channel_id is None and reason == "no_channel":
+            logger.info(
+                "skip insufficient-points notification, no channel "
+                "task_id=%s run_id=%s",
+                task.get("id"),
+                run_id,
+            )
+            return {"ok": False, "sent": [], "reason": "no_channel", "skipped": True}
+        estimate = getattr(exc, "estimate", None)
+        estimated = int(getattr(estimate, "points", 0) or 0)
+        balance = int(getattr(estimate, "balance", 0) or 0)
+        available = int(getattr(estimate, "available", balance) or 0)
+        task_name = (task.get("name") or "").strip() or "定时任务"
+        title, body = format_insufficient_points_notice(
+            task_name,
+            estimated=estimated,
+            balance=balance,
+            available=available,
+        )
+        payload = {
+            "title": title,
+            "body": body,
+            "link": "",
+            "task_name": task_name,
+            "summary": body,
+            "run_id": int(run_id) if run_id else None,
+            "balance": balance,
+            "available": available,
+            "estimated_points": estimated,
+            "status": INSUFFICIENT_POINTS_STATUS,
+        }
+        return send_notification(
+            user_id,
             INSUFFICIENT_POINTS_NOTIFY_KIND,
             payload,
             task_notify_channel=task.get("notify_channel"),
@@ -2458,6 +2473,7 @@ def notify_insufficient_points_run(
             task.get("id"),
             run_id,
         )
+        return None
 
 
 def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches

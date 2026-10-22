@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""定时任务积分闸门：余额不足拒绝且通知，余额足够照常跑，同一天不重复通知。"""
+"""定时任务积分闸门：余额不足拒绝；有渠道才通知，无渠道只在任务卡片标出。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import config
+from app.automation import get_automation, list_automations
 from app.automation_runner import (
     INSUFFICIENT_POINTS_NOTIFY_KIND,
     INSUFFICIENT_POINTS_STATUS,
@@ -258,6 +259,90 @@ class ScheduledGateTests(unittest.TestCase):
         self.assertEqual(payload["balance"], 100)
         self.assertEqual(payload["estimated_points"], estimated)
         self.assertEqual(payload["status"], INSUFFICIENT_POINTS_STATUS)
+        listed = {
+            item["id"]: item for item in list_automations({"id": user_id})
+        }
+        self.assertEqual(
+            listed[task_id]["latest_run_status"], INSUFFICIENT_POINTS_STATUS
+        )
+        self.assertIn("当前余额 100", listed[task_id]["latest_run_error"] or "")
+        detail = get_automation(task_id, {"id": user_id})
+        self.assertEqual(detail["latest_run_status"], INSUFFICIENT_POINTS_STATUS)
+        self.assertEqual(detail["latest_run_id"], runs[0]["id"])
+
+    def test_no_channel_skips_notify_and_surfaces_status_on_task_card(self):
+        user_id = _insert_user("gate_no_channel")
+        set_points_balance(user_id, 100)
+        task_id = _insert_task(
+            user_id, "无渠道定时", notify_channel="email", notify_enabled=False
+        )
+
+        with patch("app.notify.send_notification") as send:
+            result = run_automation_task(task_id, "schedule")
+
+        send.assert_not_called()
+        self.assertFalse(result.get("skipped"), result)
+        self.assertEqual(result["status"], INSUFFICIENT_POINTS_STATUS, result)
+        runs = _runs(task_id)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["status"], INSUFFICIENT_POINTS_STATUS)
+        self.assertNotEqual(runs[0]["status"], "failed")
+        self.assertIn("当前余额 100", runs[0]["error"] or "")
+        self.assertEqual(self.email.messages, [])
+        self.assertEqual(_outbox(user_id), [])
+        self.assertEqual(get_balance(user_id), 100)
+        self.assertEqual(_consume_count(user_id), 0)
+        listed = {
+            item["id"]: item for item in list_automations({"id": user_id})
+        }
+        card = listed[task_id]
+        self.assertEqual(card["latest_run_status"], INSUFFICIENT_POINTS_STATUS)
+        self.assertEqual(card["latest_run_id"], runs[0]["id"])
+        self.assertIn("当前余额 100", card["latest_run_error"] or "")
+        self.assertIn("预估消耗", card["latest_run_error"] or "")
+        detail = get_automation(task_id, {"id": user_id})
+        self.assertEqual(detail["latest_run_status"], card["latest_run_status"])
+        self.assertEqual(detail["latest_run_error"], card["latest_run_error"])
+
+    def test_task_card_uses_latest_run_not_an_older_points_failure(self):
+        user_id = _insert_user("gate_card_latest")
+        blocked_id = _insert_task(user_id, "仍不足", notify_channel=None)
+        recovered_id = _insert_task(user_id, "已恢复", notify_channel=None)
+        points_error = "预估消耗 690 点，当前余额 100 点，请充值后再试"
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO automation_run (task_id, user_id, status, trigger) "
+                "VALUES (?, ?, 'success', 'schedule')",
+                (blocked_id, user_id),
+            )
+            conn.execute(
+                "INSERT INTO automation_run "
+                "(task_id, user_id, status, trigger, error) "
+                "VALUES (?, ?, 'insufficient_points', 'schedule', ?)",
+                (blocked_id, user_id, points_error),
+            )
+            conn.execute(
+                "INSERT INTO automation_run "
+                "(task_id, user_id, status, trigger, error) "
+                "VALUES (?, ?, 'insufficient_points', 'schedule', ?)",
+                (recovered_id, user_id, "更早的积分不足"),
+            )
+            conn.execute(
+                "INSERT INTO automation_run (task_id, user_id, status, trigger) "
+                "VALUES (?, ?, 'success', 'schedule')",
+                (recovered_id, user_id),
+            )
+
+        listed = {item["id"]: item for item in list_automations({"id": user_id})}
+        self.assertEqual(
+            listed[blocked_id]["latest_run_status"], INSUFFICIENT_POINTS_STATUS
+        )
+        self.assertEqual(listed[blocked_id]["latest_run_error"], points_error)
+        self.assertEqual(listed[recovered_id]["latest_run_status"], "success")
+        self.assertIsNone(listed[recovered_id]["latest_run_error"])
+        detail = get_automation(blocked_id, {"id": user_id})
+        self.assertEqual(detail["latest_run_status"], INSUFFICIENT_POINTS_STATUS)
+        self.assertEqual(detail["latest_run_error"], points_error)
 
     def test_same_task_same_day_notifies_once_other_task_still_notifies(self):
         user_id = _insert_user("gate_dedup")
