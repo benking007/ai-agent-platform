@@ -1,16 +1,18 @@
-# A 股 quote/daily 读切换（ADR 0006 Phase 3 第一步）
+# A 股按接口读切换（ADR 0006 Phase 3）
 
-这一步只给一个接口加开关。默认关闭，对外仍读 mirror。双写还在：15:10、16:40、22:10 的 incremental，以及 21:00 的 mirror 刷新，都不要停。不要把 `a_eod_bundle.enabled` 改成 1。不要设置 `FIN_DATA_READ_SOURCE=canonical`。
+每个接口一个开关，默认关闭，对外仍读 mirror。双写还在：15:10、16:40、22:10 的 incremental，以及 21:00 的 mirror 刷新，都不要停。不要把 `a_eod_bundle.enabled` 改成 1。不要设置 `FIN_DATA_READ_SOURCE=canonical`。不要设置 `FIN_DATA_A_SHARE_API_CANONICAL_SINK`。
 
-云端变更不连生产库。下面的核对用只读账号；打开开关是运维在生产进程环境里做的事，不在仓库配置里做。
+云端变更不连生产库，也不改生产进程环境。下面的核对用只读账号；打开开关是运维在生产进程环境里做的事，不在仓库配置里做。
+
+2026-10-23 生产已经把 `FIN_DATA_A_SHARE_QUOTE_DAILY_READ` 设成 `market`。`daily-basic` 和 A 股 `adj-factor` 这次只把读路径接上，部署后仍是默认 mirror，要等各自对账通过再单独打开。
 
 ## 开关
 
 | 变量 | 谁读 | 默认 |
 | --- | --- | --- |
-| `FIN_DATA_A_SHARE_QUOTE_DAILY_READ` | `GET /api/v1/tushare/stock/quote/daily` 的单 `ts_code` 窗口 | 不设置 = `mirror` |
-| `FIN_DATA_A_SHARE_DAILY_BASIC_READ` | 还不读 | 设了也没有效果 |
-| `FIN_DATA_A_SHARE_ADJ_FACTOR_READ` | 还不读 | 设了也没有效果 |
+| `FIN_DATA_A_SHARE_QUOTE_DAILY_READ` | `GET /api/v1/tushare/stock/quote/daily` 的单 `ts_code` 窗口 | 不设置 = `mirror`。生产 2026-10-23 起为 `market` |
+| `FIN_DATA_A_SHARE_DAILY_BASIC_READ` | `GET /api/v1/tushare/stock/daily-basic` 的单 `ts_code` 窗口，且不传 `fields` | 不设置 = `mirror` |
+| `FIN_DATA_A_SHARE_ADJ_FACTOR_READ` | `GET /api/v1/tushare/stock/quote/adj-factor` 的单 `ts_code` 窗口。港股、美股复权因子不读 | 不设置 = `mirror` |
 | `FIN_DATA_A_SHARE_RED_K_FILL_READ` | 还不读 | 设了也没有效果 |
 
 `quote/daily` 认这些值：
@@ -21,7 +23,15 @@
 
 只传 `trade_date`、或 `ts_code` 里带逗号的请求不看这个开关，仍打上游。
 
-`GET /api/v1/mirror/stats` 的 `a_share_route_reads.stock_quote_daily.mode` 能看到进程里的解析结果。保留名的 `wired` 是 `false`。
+`GET /api/v1/mirror/stats` 的 `a_share_route_reads` 能看到进程里的解析结果。`stock_quote_daily`、`stock_daily_basic`、`stock_quote_adj_factor` 的 `wired` 是 `true`。红 K 的 `wired` 仍是 `false`，`effect` 是 `ignored`。
+
+`daily-basic` 和 A 股 `adj-factor` 认同一组值，错误码把 `quote_daily` 换成 `daily_basic` 或 `adj_factor`：
+
+- 不设置、空、`mirror`、`shadow`、`off`：现有 `get_or_fetch`。
+- `market`：读该数据集的 canonical 投影。`daily-basic` 是 `market_daily_basic`，复权因子是 `market_adj_factor` 里与请求 `ts_code` 对应的行。不调用 `get_or_fetch`，不写 mirror，不写主表。
+- 其他值，包括 `canonical`：单代码窗口返回 503，`invalid_a_share_daily_basic_read_flag` 或 `invalid_a_share_adj_factor_read_flag`。
+
+`daily-basic` 传了 `fields` 时不看开关，仍打上游。只传 `trade_date`、或 `ts_code` 里带逗号，同样不看开关。
 
 ## 打开之前对什么
 
@@ -96,20 +106,60 @@ curl -sS "http://127.0.0.1:8000/api/v1/tushare/stock/quote/daily?ts_code=600519.
 
 投影查询失败同样 503（`a_share_quote_daily_market_unavailable`），不回退上游。
 
-## 回滚
+## 回滚 quote/daily
 
-只动这一个变量：删掉它，或改成 `mirror`，然后重启 fin-data。
+只动 `FIN_DATA_A_SHARE_QUOTE_DAILY_READ`：删掉它，或改成 `mirror`，然后重启 fin-data。
 
 回滚后，单代码窗口不再带 `_read_source=market`，重新走 mirror/shadow。不要为了回滚去停 15:10、16:40、22:10 或 21:00，也不要打开 `a_eod_bundle`。
 
-## 后面三个读者怎么接
+## 部署后怎么开 daily-basic 和 A 股复权因子
 
-现在不要设那三个保留变量。接线时沿用同一个模式：默认不读主表；显式 `market` 才读该数据集的投影；mirror 键缺失或可比列不一致就 503，不回退上游，不写库。仍不要动 `FIN_DATA_READ_SOURCE`。
+这次部署只把两个路由接上。进程环境里不要预先写这两行。重启之后，未设置时行为与部署前相同：单代码窗口走 `get_or_fetch`，响应里没有 `_read_source=market`。
 
-| 顺序 | 变量 | 投影 | 代码位置 |
-| --- | --- | --- | --- |
-| daily-basic | `FIN_DATA_A_SHARE_DAILY_BASIC_READ` | `market_daily_basic` | `routes/tushare_stock_aux_routes.py` 的 `stock_daily_basic` |
-| A 股复权因子 | `FIN_DATA_A_SHARE_ADJ_FACTOR_READ` | `market_adj_factor` 的 A 股个股行 | `routes/tushare_stock_routes.py` 的 `stock_quote_adj_factor`。HK/US 读者保持原路径 |
-| 红 K 历史补洞 | `FIN_DATA_A_SHARE_RED_K_FILL_READ` | 主表个股日线 | `crawl/crawl_kline_stats.py` 的 `_fetch_mirror_daily`。15:30 东财快照不动 |
+先确认 quote/daily 已经在 `market` 上稳定，并且目标数据集连续 5 个开市日 `mirror_only=0`、当日业务列差为 0。键差脚本：
 
-daily-basic 和复权因子要等 quote/daily 已经在 `market` 上稳定，并且各自数据集也有连续 5 个开市日 `mirror_only=0`、业务列差为 0。红 K 补洞更靠后。cache miss 改成只入队 repair、连 mirror 也不写，仍不是这一步。
+```bash
+cd services/fin_data
+python3 scripts/reconcile_a_share_daily_gap.py \
+  --dates YYYYMMDD,YYYYMMDD,YYYYMMDD,YYYYMMDD,YYYYMMDD \
+  --datasets a_daily_basic
+```
+
+复权因子把 `--datasets` 换成 `adj_factor`。业务列差看 `shadow_read_audit`：`source_key` 用 `a_daily_basic` 或 `adj_factor`，`route_path` 用 `routes.stock.daily_basic` 或 `routes.stock.quote.adj_factor`。判定与上面的 quote/daily 相同，只看最新交易日。
+
+对账通过后，在 `/etc/fin-data-prod.env` 里只加要切的那一行，然后重启 fin-data。可以一次只开一个：
+
+```
+FIN_DATA_A_SHARE_DAILY_BASIC_READ=market
+```
+
+```
+FIN_DATA_A_SHARE_ADJ_FACTOR_READ=market
+```
+
+同时确认这些没有被改：
+
+- `FIN_DATA_READ_SOURCE` 不设置，或仍是 `shadow`。不要设成 `canonical`。
+- `FIN_DATA_A_SHARE_API_CANONICAL_SINK` 不设置（默认关）。
+- `a_eod_bundle` 仍是 `enabled=0`。
+- 15:10 / 16:40 / 22:10 incremental 与 21:00 mirror cron 仍在。
+- `FIN_DATA_A_SHARE_RED_K_FILL_READ` 不设置。红 K 历史补洞还不读它。
+
+重启后抽一只已对账通过的代码：
+
+```bash
+curl -sS "http://127.0.0.1:8000/api/v1/tushare/stock/daily-basic?ts_code=600519.SH&start_date=YYYYMMDD&end_date=YYYYMMDD&limit=5"
+curl -sS "http://127.0.0.1:8000/api/v1/tushare/stock/quote/adj-factor?ts_code=600519.SH&start_date=YYYYMMDD&end_date=YYYYMMDD&limit=5"
+```
+
+成功时 HTTP 200，体里 `_read_source` 为 `market`。最新交易日 mirror 有、投影没有，或当日可比列不一致，应是 HTTP 503，`error` 为 `a_share_daily_basic_market_incomplete` 或 `a_share_adj_factor_market_incomplete`。这条请求不会去打 Tushare，也不会写库。两边都没有行时返回 200 和空 `items`。
+
+`GET /api/v1/mirror/stats` 里对应项的 `mode` 应为 `market`，`wired` 为 `true`。
+
+### 回滚这两个接口
+
+只删掉刚加的那一个变量，或改成 `mirror`，然后重启 fin-data。另一个已打开的接口不要一起动。不要为了回滚去改 `FIN_DATA_READ_SOURCE`、打开 `FIN_DATA_A_SHARE_API_CANONICAL_SINK`、打开 `a_eod_bundle`，也不要停 15:10、16:40、22:10 或 21:00。
+
+## 还没接的读者
+
+红 K 历史补洞仍不读 `FIN_DATA_A_SHARE_RED_K_FILL_READ`。`crawl/crawl_kline_stats.py` 的 `_fetch_mirror_daily` 继续走 `read_local_rows`。15:30 东财快照不动。cache miss 改成只入队 repair、连 mirror 也不写，仍不是这一步。

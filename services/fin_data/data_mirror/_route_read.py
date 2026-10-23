@@ -1,18 +1,22 @@
 """Per-route A-share read cutover. Default stays on the mirror/shadow path.
 
-ADR 0006 Phase 3 wants each quote API to leave ``FIN_DATA_READ_SOURCE`` at
-``shadow`` and use its own switch. This module wires only
-``GET /api/v1/tushare/stock/quote/daily``. The daily-basic, adj-factor, and
-red-K fill names are reserved so operators can see them, and those callers
-do not read the variables yet.
+ADR 0006 Phase 3 keeps ``FIN_DATA_READ_SOURCE`` at ``shadow`` and gives each
+quote API its own switch. Wired routes:
 
-``FIN_DATA_A_SHARE_QUOTE_DAILY_READ``:
+* ``GET /api/v1/tushare/stock/quote/daily`` — ``FIN_DATA_A_SHARE_QUOTE_DAILY_READ``
+* ``GET /api/v1/tushare/stock/daily-basic`` — ``FIN_DATA_A_SHARE_DAILY_BASIC_READ``
+* ``GET /api/v1/tushare/stock/quote/adj-factor`` — ``FIN_DATA_A_SHARE_ADJ_FACTOR_READ``
+  (A-share route only; HK/US adj-factor handlers do not read this variable)
+
+``FIN_DATA_A_SHARE_RED_K_FILL_READ`` is still reserved. Crawl history fill
+does not read it.
+
+Each wired flag:
 
 * unset, empty, ``mirror``, ``shadow``, ``off``: existing ``get_or_fetch``
   (mirror rows, shadow probe, mirror gap-fill). This is the default.
-* ``market``: read the ``a_daily`` canonical projection
-  (``market_daily_kline``) for the same window. Do not call ``get_or_fetch``
-  and do not upsert mirror or the market tables.
+* ``market``: read that source's canonical projection for the same window.
+  Do not call ``get_or_fetch`` and do not upsert mirror or the market tables.
 * anything else, including ``canonical``: fail closed. ``canonical`` is
   reserved for the process-wide ``FIN_DATA_READ_SOURCE`` switch and must not
   be reused here.
@@ -24,7 +28,7 @@ not 503. The request returns an error payload and does not fall through to
 Tushare. Both sides empty is not incomplete: there is no mirror key to miss,
 so the response is an empty list and nothing is fetched or written.
 
-The flag is read from the process environment on each request. It does not
+Flags are read from the process environment on each request. They do not
 consult ``FIN_DATA_READ_SOURCE``.
 """
 
@@ -46,28 +50,57 @@ from ._schema import TABLE_DATE_COL
 
 log = logging.getLogger("fin-data.route-read")
 
-QUOTE_DAILY_ENV = "FIN_DATA_A_SHARE_QUOTE_DAILY_READ"
-QUOTE_DAILY_SOURCE = "a_daily"
-QUOTE_DAILY_PATH = "routes.stock.quote.daily"
-
 MIRROR_FLAG_VALUES = frozenset({"", "mirror", "shadow", "off"})
 MARKET_FLAG_VALUES = frozenset({"market"})
 
-# Names reserved for the next Phase 3 readers. Nothing in the request or
-# crawl path consults them. Setting one does not change behavior.
+
+@dataclass(frozen=True)
+class RouteReadSpec:
+    key: str
+    env: str
+    source: str
+    path: str
+    projection: str
+    label: str
+    error_slug: str
+
+
+QUOTE_DAILY = RouteReadSpec(
+    key="stock_quote_daily",
+    env="FIN_DATA_A_SHARE_QUOTE_DAILY_READ",
+    source="a_daily",
+    path="routes.stock.quote.daily",
+    projection="market_daily_kline",
+    label="quote/daily",
+    error_slug="quote_daily",
+)
+DAILY_BASIC = RouteReadSpec(
+    key="stock_daily_basic",
+    env="FIN_DATA_A_SHARE_DAILY_BASIC_READ",
+    source="a_daily_basic",
+    path="routes.stock.daily_basic",
+    projection="market_daily_basic",
+    label="daily-basic",
+    error_slug="daily_basic",
+)
+ADJ_FACTOR = RouteReadSpec(
+    key="stock_quote_adj_factor",
+    env="FIN_DATA_A_SHARE_ADJ_FACTOR_READ",
+    source="adj_factor",
+    path="routes.stock.quote.adj_factor",
+    projection="market_adj_factor",
+    label="quote/adj-factor",
+    error_slug="adj_factor",
+)
+
+QUOTE_DAILY_ENV = QUOTE_DAILY.env
+QUOTE_DAILY_SOURCE = QUOTE_DAILY.source
+QUOTE_DAILY_PATH = QUOTE_DAILY.path
+
+WIRED_ROUTE_SPECS: tuple[RouteReadSpec, ...] = (QUOTE_DAILY, DAILY_BASIC, ADJ_FACTOR)
+
+# Still unwired. Setting it does not change crawl history fill.
 RESERVED_ROUTE_FLAGS: dict[str, dict[str, str]] = {
-    "stock_daily_basic": {
-        "env": "FIN_DATA_A_SHARE_DAILY_BASIC_READ",
-        "source": "a_daily_basic",
-        "path": "routes.stock.daily_basic",
-        "wire": "routes/tushare_stock_aux_routes.py stock_daily_basic",
-    },
-    "stock_quote_adj_factor": {
-        "env": "FIN_DATA_A_SHARE_ADJ_FACTOR_READ",
-        "source": "adj_factor",
-        "path": "routes.stock.quote.adj_factor",
-        "wire": "routes/tushare_stock_routes.py stock_quote_adj_factor",
-    },
     "red_k_fill": {
         "env": "FIN_DATA_A_SHARE_RED_K_FILL_READ",
         "source": "a_daily",
@@ -120,26 +153,33 @@ def classify_flag(raw: str | None) -> str:
     return "invalid"
 
 
-def quote_daily_flag_mode() -> str:
-    """Resolve the wired quote/daily flag. Invalid values raise."""
-    raw = os.environ.get(QUOTE_DAILY_ENV)
+def route_flag_mode(env_name: str) -> str:
+    """Resolve one wired route flag. Invalid values raise."""
+    raw = os.environ.get(env_name)
     mode = classify_flag(raw)
     if mode == "invalid":
-        raise RouteReadFlagError(QUOTE_DAILY_ENV, (raw or "")[:64])
+        raise RouteReadFlagError(env_name, (raw or "")[:64])
     return mode
 
 
+def quote_daily_flag_mode() -> str:
+    """Resolve the wired quote/daily flag. Invalid values raise."""
+    return route_flag_mode(QUOTE_DAILY_ENV)
+
+
 def describe_route_reads() -> dict[str, Any]:
-    """Operator view. Reserved flags stay ``wired: false`` even if set."""
-    raw = os.environ.get(QUOTE_DAILY_ENV)
+    """Operator view. Wired flags report ``mode``; red-K stays ``wired: false``."""
     wired = {
-        "env": QUOTE_DAILY_ENV,
-        "wired": True,
-        "raw": raw,
-        "mode": classify_flag(raw),
-        "source": QUOTE_DAILY_SOURCE,
-        "projection": "market_daily_kline",
-        "path": QUOTE_DAILY_PATH,
+        spec.key: {
+            "env": spec.env,
+            "wired": True,
+            "raw": os.environ.get(spec.env),
+            "mode": classify_flag(os.environ.get(spec.env)),
+            "source": spec.source,
+            "projection": spec.projection,
+            "path": spec.path,
+        }
+        for spec in WIRED_ROUTE_SPECS
     }
     reserved = {
         key: {
@@ -153,17 +193,27 @@ def describe_route_reads() -> dict[str, Any]:
         }
         for key, spec in RESERVED_ROUTE_FLAGS.items()
     }
-    return {"stock_quote_daily": wired, **reserved}
+    return {**wired, **reserved}
 
 
 def _eligible(ts_code: str | None, trade_date: str | None) -> bool:
     return bool(ts_code) and "," not in ts_code and trade_date is None
 
 
-def _audit(status: str, ts_code: str, start: str, end: str, metrics: dict[str, Any], error: str | None = None) -> None:
+def _audit(
+    status: str,
+    ts_code: str,
+    start: str,
+    end: str,
+    metrics: dict[str, Any],
+    error: str | None = None,
+    *,
+    source: str,
+    path: str,
+) -> None:
     _safe_write_audit(
-        source=QUOTE_DAILY_SOURCE,
-        path=QUOTE_DAILY_PATH,
+        source=source,
+        path=path,
         mode="market",
         ts_code=ts_code,
         start_date=start,
@@ -175,18 +225,19 @@ def _audit(status: str, ts_code: str, start: str, end: str, metrics: dict[str, A
     )
 
 
-def read_market_quote_daily(
+def read_market_window(
+    spec: RouteReadSpec,
     ts_code: str,
     start_date: str | None,
     end_date: str | None,
     limit: int | None,
 ) -> list[dict[str, Any]]:
     """Return projection rows, or raise when the window is not provably complete."""
-    date_col = TABLE_DATE_COL[QUOTE_DAILY_SOURCE]
+    date_col = TABLE_DATE_COL[spec.source]
     start, end = _normalize_window(start_date, end_date, limit, date_col=date_col)
     try:
         market_rows = query_canonical_rows(
-            QUOTE_DAILY_SOURCE,
+            spec.source,
             ts_code=ts_code,
             start_date=start,
             end_date=end,
@@ -194,7 +245,7 @@ def read_market_quote_daily(
             descending=True,
         )
         mirror_rows = query_mirror_rows(
-            QUOTE_DAILY_SOURCE,
+            spec.source,
             ts_code=ts_code,
             start_date=start,
             end_date=end,
@@ -203,15 +254,18 @@ def read_market_quote_daily(
         )
     except Exception as ex:  # noqa: BLE001
         log.warning(
-            "quote/daily market read failed ts_code=%s window=[%s,%s] err=%r",
-            ts_code, start, end, ex,
+            "%s market read failed ts_code=%s window=[%s,%s] err=%r",
+            spec.label, ts_code, start, end, ex,
         )
-        _audit("ERROR", ts_code, start, end, {"mirror_count": 0}, error=repr(ex))
+        _audit(
+            "ERROR", ts_code, start, end, {"mirror_count": 0}, error=repr(ex),
+            source=spec.source, path=spec.path,
+        )
         raise MarketReadError("query_failed") from ex
 
     # 两边都查完整窗口（limit=None）。阻断只看对齐后的最新交易日。
     # 更早的 missing 和 canonical_only（旧 mirror 空洞）不 503。
-    metrics = compare_rows(QUOTE_DAILY_SOURCE, mirror_rows, market_rows, limit=None)
+    metrics = compare_rows(spec.source, mirror_rows, market_rows, limit=None)
     reasons: list[str] = []
     if metrics["missing_in_canonical"]:
         reasons.append("missing_in_canonical")
@@ -220,30 +274,33 @@ def read_market_quote_daily(
     if reasons:
         reason = ",".join(reasons)
         log.warning(
-            "quote/daily market read incomplete ts_code=%s window=[%s,%s] reason=%s "
+            "%s market read incomplete ts_code=%s window=[%s,%s] reason=%s "
             "session=%s mirror=%s canonical=%s same_day_missing=%s same_day_value_diff=%s "
             "historical_missing=%s canonical_only=%s",
-            ts_code, start, end, reason, metrics.get("session_date"),
+            spec.label, ts_code, start, end, reason, metrics.get("session_date"),
             metrics["mirror_count"], metrics["canonical_count"],
             metrics["missing_in_canonical"], metrics["value_diff"],
             metrics.get("historical_missing"), metrics.get("canonical_only"),
         )
-        _audit("INCOMPLETE", ts_code, start, end, metrics, error=reason)
+        _audit(
+            "INCOMPLETE", ts_code, start, end, metrics, error=reason,
+            source=spec.source, path=spec.path,
+        )
         raise MarketReadIncomplete(reason, metrics)
 
     if not market_rows and not mirror_rows:
         log.info(
-            "quote/daily market read empty window ts_code=%s window=[%s,%s]",
-            ts_code, start, end,
+            "%s market read empty window ts_code=%s window=[%s,%s]",
+            spec.label, ts_code, start, end,
         )
-        _audit("EMPTY", ts_code, start, end, metrics)
+        _audit("EMPTY", ts_code, start, end, metrics, source=spec.source, path=spec.path)
         return []
 
-    _audit("PASS", ts_code, start, end, metrics)
+    _audit("PASS", ts_code, start, end, metrics, source=spec.source, path=spec.path)
     log.info(
-        "quote/daily market read day_ok ts_code=%s window=[%s,%s] session=%s "
+        "%s market read day_ok ts_code=%s window=[%s,%s] session=%s "
         "historical_missing=%s canonical_only=%s",
-        ts_code, start, end, metrics.get("session_date"),
+        spec.label, ts_code, start, end, metrics.get("session_date"),
         metrics.get("historical_missing"), metrics.get("canonical_only"),
     )
     if limit:
@@ -251,8 +308,116 @@ def read_market_quote_daily(
     return list(market_rows)
 
 
+def read_market_quote_daily(
+    ts_code: str,
+    start_date: str | None,
+    end_date: str | None,
+    limit: int | None,
+) -> list[dict[str, Any]]:
+    """quote/daily projection. Raises when the window is not provably complete."""
+    return read_market_window(QUOTE_DAILY, ts_code, start_date, end_date, limit)
+
+
 def _fail(payload: dict[str, Any], status: int = 503) -> RoutedRead:
     return RoutedRead("fail", payload, status)
+
+
+def _invalid_payload(spec: RouteReadSpec, raw: str) -> dict[str, Any]:
+    return {
+        "error": f"invalid_a_share_{spec.error_slug}_read_flag",
+        "env": spec.env,
+        "read_source": "rejected",
+        "value": raw,
+    }
+
+
+def _unavailable_payload(spec: RouteReadSpec, reason: str) -> dict[str, Any]:
+    return {
+        "error": f"a_share_{spec.error_slug}_market_unavailable",
+        "read_source": "market",
+        "reason": reason,
+    }
+
+
+def _incomplete_payload(spec: RouteReadSpec, ex: MarketReadIncomplete) -> dict[str, Any]:
+    metrics = ex.metrics
+    return {
+        "error": f"a_share_{spec.error_slug}_market_incomplete",
+        "read_source": "market",
+        "reason": ex.reason,
+        "mirror_count": int(metrics.get("mirror_count", 0)),
+        "canonical_count": int(metrics.get("canonical_count", 0)),
+        "missing_in_canonical": int(metrics.get("missing_in_canonical", 0)),
+        "value_diff": int(metrics.get("value_diff", 0)),
+        "historical_missing": int(metrics.get("historical_missing", 0)),
+        "canonical_only": int(metrics.get("canonical_only", 0)),
+        "session_date": metrics.get("session_date"),
+    }
+
+
+def read_routed(
+    spec: RouteReadSpec,
+    *,
+    ts_code: str | None,
+    trade_date: str | None,
+    start_date: str | None,
+    end_date: str | None,
+    limit: int | None,
+    mirror_enabled: bool,
+) -> RoutedRead:
+    """Choose mirror or market for one single-code window.
+
+    ``skip`` means the caller keeps today's upstream path (trade_date,
+    multi-code, or a mirror-mode failure). ``fail`` must be returned to the
+    client as-is.
+    """
+    if not _eligible(ts_code, trade_date):
+        return RoutedRead("skip")
+
+    try:
+        mode = route_flag_mode(spec.env)
+    except RouteReadFlagError as ex:
+        log.error("%s read flag rejected value=%r", spec.label, ex.raw)
+        return _fail(_invalid_payload(spec, ex.raw))
+
+    if mode == "mirror":
+        if not mirror_enabled:
+            return RoutedRead("skip")
+        try:
+            rows = get_or_fetch_daily(
+                spec.source,
+                ts_code or "",
+                start_date,
+                end_date,
+                limit,
+                path=spec.path,
+            )
+        except Exception as ex:  # noqa: BLE001
+            log.warning("%s mirror read failed; falling through err=%r", spec.label, ex)
+            return RoutedRead("skip")
+        return RoutedRead("ok", {
+            "count": len(rows),
+            "items": rows,
+            "_mirror": spec.source,
+        })
+
+    if not mirror_enabled:
+        log.error("%s market read refused because mirror is disabled", spec.label)
+        return _fail(_unavailable_payload(spec, "mirror_disabled"))
+
+    try:
+        rows = read_market_window(spec, ts_code or "", start_date, end_date, limit)
+    except MarketReadIncomplete as ex:
+        return _fail(_incomplete_payload(spec, ex))
+    except MarketReadError as ex:
+        return _fail(_unavailable_payload(spec, ex.reason))
+
+    return RoutedRead("ok", {
+        "count": len(rows),
+        "items": rows,
+        "_mirror": spec.source,
+        "_read_source": "market",
+    })
 
 
 def read_stock_quote_daily(
@@ -264,81 +429,66 @@ def read_stock_quote_daily(
     limit: int | None,
     mirror_enabled: bool,
 ) -> RoutedRead:
-    """Choose mirror or market for one quote/daily request.
+    """Choose mirror or market for one quote/daily request."""
+    return read_routed(
+        QUOTE_DAILY,
+        ts_code=ts_code,
+        trade_date=trade_date,
+        start_date=start_date,
+        end_date=end_date,
+        limit=limit,
+        mirror_enabled=mirror_enabled,
+    )
 
-    ``skip`` means the caller keeps today's upstream path (trade_date,
-    multi-code, or a mirror-mode failure). ``fail`` must be returned to the
-    client as-is.
+
+def read_stock_daily_basic(
+    *,
+    ts_code: str | None,
+    trade_date: str | None,
+    start_date: str | None,
+    end_date: str | None,
+    limit: int | None,
+    fields: str | None,
+    mirror_enabled: bool,
+) -> RoutedRead:
+    """Choose mirror or market for one daily-basic request.
+
+    A non-empty ``fields`` projection stays on the upstream path. The market
+    projection is a fixed column set and does not honor that subset.
     """
-    if not _eligible(ts_code, trade_date):
+    if fields:
         return RoutedRead("skip")
+    return read_routed(
+        DAILY_BASIC,
+        ts_code=ts_code,
+        trade_date=trade_date,
+        start_date=start_date,
+        end_date=end_date,
+        limit=limit,
+        mirror_enabled=mirror_enabled,
+    )
 
-    try:
-        mode = quote_daily_flag_mode()
-    except RouteReadFlagError as ex:
-        log.error("quote/daily read flag rejected value=%r", ex.raw)
-        return _fail({
-            "error": "invalid_a_share_quote_daily_read_flag",
-            "env": QUOTE_DAILY_ENV,
-            "read_source": "rejected",
-            "value": ex.raw,
-        })
 
-    if mode == "mirror":
-        if not mirror_enabled:
-            return RoutedRead("skip")
-        try:
-            rows = get_or_fetch_daily(
-                QUOTE_DAILY_SOURCE,
-                ts_code or "",
-                start_date,
-                end_date,
-                limit,
-                path=QUOTE_DAILY_PATH,
-            )
-        except Exception as ex:  # noqa: BLE001
-            log.warning("quote/daily mirror read failed; falling through err=%r", ex)
-            return RoutedRead("skip")
-        return RoutedRead("ok", {
-            "count": len(rows),
-            "items": rows,
-            "_mirror": QUOTE_DAILY_SOURCE,
-        })
+def read_stock_adj_factor(
+    *,
+    ts_code: str | None,
+    trade_date: str | None,
+    start_date: str | None,
+    end_date: str | None,
+    limit: int | None,
+    mirror_enabled: bool,
+) -> RoutedRead:
+    """Choose mirror or market for one A-share adj-factor request.
 
-    if not mirror_enabled:
-        log.error("quote/daily market read refused because mirror is disabled")
-        return _fail({
-            "error": "a_share_quote_daily_market_unavailable",
-            "read_source": "market",
-            "reason": "mirror_disabled",
-        })
-
-    try:
-        rows = read_market_quote_daily(ts_code or "", start_date, end_date, limit)
-    except MarketReadIncomplete as ex:
-        metrics = ex.metrics
-        return _fail({
-            "error": "a_share_quote_daily_market_incomplete",
-            "read_source": "market",
-            "reason": ex.reason,
-            "mirror_count": int(metrics.get("mirror_count", 0)),
-            "canonical_count": int(metrics.get("canonical_count", 0)),
-            "missing_in_canonical": int(metrics.get("missing_in_canonical", 0)),
-            "value_diff": int(metrics.get("value_diff", 0)),
-            "historical_missing": int(metrics.get("historical_missing", 0)),
-            "canonical_only": int(metrics.get("canonical_only", 0)),
-            "session_date": metrics.get("session_date"),
-        })
-    except MarketReadError as ex:
-        return _fail({
-            "error": "a_share_quote_daily_market_unavailable",
-            "read_source": "market",
-            "reason": ex.reason,
-        })
-
-    return RoutedRead("ok", {
-        "count": len(rows),
-        "items": rows,
-        "_mirror": QUOTE_DAILY_SOURCE,
-        "_read_source": "market",
-    })
+    HK and US adj-factor routes must not call this. The canonical projection
+    is ``market_adj_factor`` filtered by the request symbol.
+    """
+    return read_routed(
+        ADJ_FACTOR,
+        ts_code=ts_code,
+        trade_date=trade_date,
+        start_date=start_date,
+        end_date=end_date,
+        limit=limit,
+        mirror_enabled=mirror_enabled,
+    )
