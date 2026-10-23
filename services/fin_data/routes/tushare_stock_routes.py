@@ -353,13 +353,13 @@ def stock_quote_adj_factor(
     end_date: Optional[str] = Query(None, description=DESC_END_DATE),
     limit: int = Query(500, ge=1, le=6000, description=DESC_LIMIT),
 ):
-    """复权因子（adj_factor）。
+    """复权因子（adj_factor）。只覆盖 A 股这个路由。
 
-    本端点接入 data_mirror 读穿透：单 ts_code + (start/end_date 或 limit) 模式
-    优先查 mirror_adj_factor，缺失部分自动补齐。
-
-    ``FIN_DATA_A_SHARE_ADJ_FACTOR_READ`` 已留名，本路由不读它。A 股切到
-    ``market_adj_factor`` 要等 quote/daily 之后，见 ADR 0006 第 2 节。
+    单 ts_code、不传 trade_date 时走 data_mirror。默认仍是 mirror/shadow
+    （``get_or_fetch``）。只有 ``FIN_DATA_A_SHARE_ADJ_FACTOR_READ=market``
+    才读 ``market_adj_factor`` 投影；不完整则 503，不回退上游。
+    不读 ``FIN_DATA_READ_SOURCE``。港股、美股复权因子不看这个开关。
+    逗号多代码和只传 trade_date 仍打上游。
     """
     if not any([ts_code, trade_date, start_date, end_date]):
         return _err(
@@ -367,18 +367,21 @@ def stock_quote_adj_factor(
             status=400,
         )
 
-    from data_mirror import MIRROR_ENABLED, get_or_fetch
-    if (MIRROR_ENABLED and ts_code and "," not in ts_code
-            and trade_date is None):
-        try:
-            rows = get_or_fetch("adj_factor", ts_code,
-                                start_date=start_date,
-                                end_date=end_date,
-                                limit=limit,
-                                path="routes.stock.quote.adj_factor")
-            return {"count": len(rows), "items": rows, "_mirror": "adj_factor"}
-        except Exception:
-            pass
+    from data_mirror import MIRROR_ENABLED
+    from data_mirror._route_read import read_stock_adj_factor
+
+    routed = read_stock_adj_factor(
+        ts_code=ts_code,
+        trade_date=trade_date,
+        start_date=start_date,
+        end_date=end_date,
+        limit=limit,
+        mirror_enabled=MIRROR_ENABLED,
+    )
+    if routed.action == "ok":
+        return routed.payload
+    if routed.action == "fail":
+        return JSONResponse(status_code=routed.status, content=routed.payload)
 
     try:
         df = _wrap(

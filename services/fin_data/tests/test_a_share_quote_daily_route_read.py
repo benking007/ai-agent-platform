@@ -239,7 +239,7 @@ def test_query_failure_fail_closed(monkeypatch, audits):
     assert audits[0][0][0] == "ERROR"
 
 
-def test_reserved_flags_stay_unwired_even_when_set(monkeypatch):
+def test_red_k_flag_stays_unwired_even_when_set(monkeypatch):
     monkeypatch.delenv(QUOTE_DAILY_ENV, raising=False)
     monkeypatch.setenv("FIN_DATA_A_SHARE_DAILY_BASIC_READ", "market")
     monkeypatch.setenv("FIN_DATA_A_SHARE_ADJ_FACTOR_READ", "market")
@@ -247,13 +247,16 @@ def test_reserved_flags_stay_unwired_even_when_set(monkeypatch):
     described = describe_route_reads()
     assert described["stock_quote_daily"]["wired"] is True
     assert described["stock_quote_daily"]["mode"] == "mirror"
-    for key in ("stock_daily_basic", "stock_quote_adj_factor", "red_k_fill"):
-        assert described[key]["wired"] is False
-        assert described[key]["effect"] == "ignored"
-        assert described[key]["raw"] == "market"
-    assert "stock_daily_basic" in described["stock_daily_basic"]["wire"]
+    assert described["stock_daily_basic"]["wired"] is True
+    assert described["stock_daily_basic"]["mode"] == "market"
+    assert described["stock_daily_basic"]["projection"] == "market_daily_basic"
+    assert described["stock_quote_adj_factor"]["wired"] is True
+    assert described["stock_quote_adj_factor"]["mode"] == "market"
+    assert described["stock_quote_adj_factor"]["projection"] == "market_adj_factor"
+    assert described["red_k_fill"]["wired"] is False
+    assert described["red_k_fill"]["effect"] == "ignored"
+    assert described["red_k_fill"]["raw"] == "market"
     assert "_fetch_mirror_daily" in described["red_k_fill"]["wire"]
-    assert "stock_quote_adj_factor" in described["stock_quote_adj_factor"]["wire"]
 
 
 def test_trade_date_and_multi_code_skip_the_flag(monkeypatch):
@@ -402,11 +405,11 @@ def test_http_trade_date_stays_upstream_when_flag_on(api_client, monkeypatch):
     assert "_read_source" not in response.json()
 
 
-def test_http_daily_basic_and_adj_ignore_reserved_flags(api_client, monkeypatch):
+def test_http_daily_basic_and_adj_default_still_mirror(api_client, monkeypatch):
     client, captured = api_client
-    monkeypatch.setenv("FIN_DATA_A_SHARE_DAILY_BASIC_READ", "market")
-    monkeypatch.setenv("FIN_DATA_A_SHARE_ADJ_FACTOR_READ", "market")
-    monkeypatch.delenv(QUOTE_DAILY_ENV, raising=False)
+    monkeypatch.delenv("FIN_DATA_A_SHARE_DAILY_BASIC_READ", raising=False)
+    monkeypatch.delenv("FIN_DATA_A_SHARE_ADJ_FACTOR_READ", raising=False)
+    monkeypatch.setenv("FIN_DATA_READ_SOURCE", "canonical")
     seen: list[str] = []
 
     def _fetch(source, *_args, **_kwargs):
@@ -417,7 +420,7 @@ def test_http_daily_basic_and_adj_ignore_reserved_flags(api_client, monkeypatch)
             return [{"ts_code": "600519.SH", "trade_date": "20260902", "adj_factor": 1.0}]
         raise AssertionError(source)
 
-    monkeypatch.setattr(data_mirror, "get_or_fetch", _fetch)
+    monkeypatch.setattr(route_read, "get_or_fetch_daily", _fetch)
     monkeypatch.setattr(route_read, "query_canonical_rows", _boom_fetch)
     basic = client.get(
         "/api/v1/tushare/stock/daily-basic",
