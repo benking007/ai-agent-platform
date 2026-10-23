@@ -49,6 +49,17 @@ from scripts.probe_global_metals_etf import (
 LOG = logging.getLogger("metals")
 
 
+class MembersEndDateLag(Exception):
+    """Expected lag: fut_holding for the collection --end date is not published yet."""
+
+
+def members_missing_is_end_lag(missing, end):
+    """True when the only membership gap is the collection --end date."""
+    if not missing or end is None:
+        return False
+    return {str(day) for day in missing} == {str(end)}
+
+
 def windows(start, end, days=28):
     while start <= end:
         last = min(start + timedelta(days=days - 1), end)
@@ -68,6 +79,7 @@ class Collector:
             else {}
         )
         self.failures = []
+        self.soft_failures = []
         self.expired = False
 
     def save(self):
@@ -91,6 +103,11 @@ class Collector:
             count = action()
             self.state[key] = {"status": "ok", "rows": count}
             LOG.info("unit=%s rows=%s status=ok", key, count)
+        except MembersEndDateLag:
+            # Retryable on --resume; do not fail the process for unpublished --end.
+            self.state[key] = {"status": "soft", "error_type": "MembersEndDateLag"}
+            self.soft_failures.append(key)
+            LOG.warning("unit=%s status=soft type=MembersEndDateLag", key)
         except Exception as exc:  # noqa: BLE001 -- independent upstream jobs must continue
             # Exceptions may embed URLs/credentials: record type, never raw auth text.
             self.state[key] = {"status": "error", "error_type": type(exc).__name__}
@@ -193,7 +210,18 @@ class Collector:
                     if code == contract and day not in found
                 )
         if missing:
-            LOG.warning("members metal=%s missing_dates=%s", metal, sorted(missing))
+            unique = sorted(set(missing))
+            LOG.warning("members metal=%s missing_dates=%s", metal, unique)
+            if members_missing_is_end_lag(missing, getattr(self.args, "end", None)):
+                LOG.warning(
+                    "members metal=%s missing only collection --end=%s; "
+                    "treating as expected fut_holding lag",
+                    metal,
+                    self.args.end,
+                )
+                raise MembersEndDateLag(
+                    "Missing main-contract membership only on collection --end"
+                )
             raise ValueError("Missing main-contract membership dates")
         return count
 
@@ -430,8 +458,9 @@ class Collector:
                 self.spreads,
             )
         LOG.info(
-            "run complete failures=%s time_budget_exhausted=%s state=%s",
+            "run complete failures=%s soft_failures=%s time_budget_exhausted=%s state=%s",
             self.failures,
+            self.soft_failures,
             self.expired,
             self.state_file,
         )
