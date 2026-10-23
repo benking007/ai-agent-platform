@@ -400,19 +400,60 @@ def _upsert_market_daily(rows: list[tuple]) -> int:
     return _executemany(sql, rows)
 
 
-def _upsert_daily_basic(rows: list[tuple]) -> int:
-    sql = (
-        "INSERT INTO `market_daily_basic` "
-        "(`instrument_id`,`trade_date`,`pe`,`pe_ttm`,`pb`,`ps`,`dv_ratio`,"
-        "`total_mv`,`circ_mv`,`turnover_rate`,`volume_ratio`) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-        "ON DUPLICATE KEY UPDATE "
-        "`pe`=VALUES(`pe`), `pe_ttm`=VALUES(`pe_ttm`), `pb`=VALUES(`pb`), "
-        "`ps`=VALUES(`ps`), `dv_ratio`=VALUES(`dv_ratio`), "
-        "`total_mv`=VALUES(`total_mv`), `circ_mv`=VALUES(`circ_mv`), "
-        "`turnover_rate`=VALUES(`turnover_rate`), `volume_ratio`=VALUES(`volume_ratio`)"
+# 与 canonical sink 的 a_daily_basic 业务列对齐。2026-10-08 之前这些列主要由
+# 21:00 sink 写入；国庆后新交易日只走 incremental，旧 INSERT 不含 close / ps_ttm /
+# turnover_rate_f / 股本 / source，首写会把它们留空。读路径按这些列对 mirror 做
+# value_diff，空值会让 market 默认的 daily-basic 返回 503。
+_DAILY_BASIC_WRITE_COLUMNS = (
+    "close",
+    "pe",
+    "pe_ttm",
+    "pb",
+    "ps",
+    "ps_ttm",
+    "dv_ratio",
+    "dv_ttm",
+    "total_share",
+    "float_share",
+    "free_share",
+    "total_mv",
+    "circ_mv",
+    "turnover_rate",
+    "turnover_rate_f",
+    "volume_ratio",
+)
+
+
+def _daily_basic_upsert_sql() -> str:
+    """SQLite ON CONFLICT；MySQL 连接层改写成 ON DUPLICATE + VALUES()。
+
+    业务列和 source 用 COALESCE：上游缺字段时保留已有非空值，不把主表冲成 NULL。
+    fetched_at 每次刷新。ingest_run_id / raw_hash / quality_status 不在本语句里，
+    避免盖掉 sink 已经写下的 lineage。
+    """
+    columns = (
+        "instrument_id",
+        "trade_date",
+        *_DAILY_BASIC_WRITE_COLUMNS,
+        "source",
+        "fetched_at",
     )
-    return _executemany(sql, rows)
+    column_sql = ",".join(f"`{column}`" for column in columns)
+    placeholders = ",".join(["%s"] * len(columns))
+    updates = [
+        f"`{column}`=COALESCE(excluded.{column},`{column}`)"
+        for column in (*_DAILY_BASIC_WRITE_COLUMNS, "source")
+    ]
+    updates.append("`fetched_at`=excluded.fetched_at")
+    return (
+        f"INSERT INTO `market_daily_basic` ({column_sql}) VALUES ({placeholders}) "
+        "ON CONFLICT(instrument_id,trade_date) DO UPDATE SET "
+        + ",".join(updates)
+    )
+
+
+def _upsert_daily_basic(rows: list[tuple]) -> int:
+    return _executemany(_daily_basic_upsert_sql(), rows)
 
 
 def _upsert_adj_factor(rows: list[tuple]) -> int:
@@ -447,15 +488,9 @@ def _basic_row(rec: dict, instrument_id: int) -> tuple:
     return (
         instrument_id,
         _to_ymd(rec.get("trade_date")),
-        _f(rec.get("pe")),
-        _f(rec.get("pe_ttm")),
-        _f(rec.get("pb")),
-        _f(rec.get("ps")),
-        _f(rec.get("dv_ratio")),
-        _f(rec.get("total_mv")),
-        _f(rec.get("circ_mv")),
-        _f(rec.get("turnover_rate")),
-        _f(rec.get("volume_ratio")),
+        *(_f(rec.get(name)) for name in _DAILY_BASIC_WRITE_COLUMNS),
+        "tushare",
+        datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
     )
 
 
