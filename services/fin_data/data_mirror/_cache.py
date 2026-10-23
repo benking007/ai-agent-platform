@@ -40,6 +40,8 @@ from routes.tushare.routes_util import df_to_records as _df_to_records
 from sync.canonical_sink import (
     SHADOW_WRITE_AUDIT_DDL,
     CanonicalWriteResult,
+    restore_audit,
+    snapshot_audit,
     write_canonical_rows,
 )
 
@@ -187,6 +189,34 @@ _SOURCE_BY_TABLE = {table: source for source, (table, _cols) in TABLE_COLS.items
 A_SHARE_API_SINK_SOURCES = frozenset({"a_daily", "a_daily_basic", "adj_factor"})
 
 
+class AShareCanonicalWriteError(RuntimeError):
+    """A 股日频三源的主表 upsert 失败。本批 mirror 没有提交。
+
+    调用方不得把这次写入当成成功，也不得推进水位。失败审计单独提交，
+    方便以后按 payload 重放，但对外读到的不是「mirror 有、market 空」。
+    """
+
+    def __init__(
+        self,
+        source_key: str,
+        canonical_status: str,
+        detail: str | None = None,
+        *,
+        audit_id: int | None = None,
+    ):
+        self.source_key = source_key
+        self.canonical_status = canonical_status
+        self.detail = detail
+        self.audit_id = audit_id
+        message = (
+            f"a-share canonical {canonical_status} source={source_key} "
+            "mirror_committed=0"
+        )
+        if detail:
+            message = f"{message} detail={detail}"
+        super().__init__(message)
+
+
 def a_share_api_canonical_sink_enabled(source: str) -> bool:
     """A 股日频三条在 get_or_fetch 里默认只写 mirror。
 
@@ -207,7 +237,16 @@ def _upsert_mirror_result(
     lineage_source: str = "tushare",
     canonical: bool = True,
 ) -> MirrorWriteResult:
-    """Write mirror first, then canonical inside a savepoint in the same transaction."""
+    """Write mirror, then canonical.
+
+    A 股 ``a_daily`` / ``a_daily_basic`` / ``adj_factor`` 且 ``canonical=True``
+    时，canonical ``failed`` 会把本批 mirror 回滚到 ``a_share_mirror``
+    savepoint，只留下失败审计，并抛 ``AShareCanonicalWriteError``。
+    ``partial``（未映射）仍提交已映射的主表行；任务层不能把这记成干净成功。
+
+    其他源保持 mirror-first：canonical 失败只回滚自己的 savepoint，mirror 照提交。
+    ``canonical=False`` 是 API 遗留补洞，只写 mirror，不走这条失败语义。
+    """
     run_id = str(uuid.uuid4())
     if not rows:
         return MirrorWriteResult(0, 0, "ok", run_id, ())
@@ -229,7 +268,10 @@ def _upsert_mirror_result(
         for i in range(0, len(rows), _UPSERT_CHUNK):
             chunk = rows[i : i + _UPSERT_CHUNK]
             values = [tuple(r.get(c) for c in cols) for r in chunk]
+            strict = canonical and source_key in A_SHARE_API_SINK_SOURCES
             try:
+                if strict:
+                    cur.execute("SAVEPOINT a_share_mirror")
                 cur.executemany(mirror_sql, values)
                 if canonical:
                     sink_result: CanonicalWriteResult = write_canonical_rows(
@@ -241,13 +283,32 @@ def _upsert_mirror_result(
                         fetched_at=fetched_at,
                         ingest_run_id=run_id,
                     )
+                    if strict and sink_result.status == "failed":
+                        audit_row = snapshot_audit(conn, sink_result.audit_id)
+                        try:
+                            cur.execute("ROLLBACK TO SAVEPOINT a_share_mirror")
+                            cur.execute("RELEASE SAVEPOINT a_share_mirror")
+                        except Exception:
+                            conn.rollback()
+                        restored = restore_audit(conn, audit_row)
+                        conn.commit()
+                        raise AShareCanonicalWriteError(
+                            source_key,
+                            sink_result.status,
+                            sink_result.error,
+                            audit_id=restored,
+                        )
                     canonical_written += sink_result.written
                     statuses.append(sink_result.status)
                     if sink_result.audit_id is not None:
                         audit_ids.append(sink_result.audit_id)
                 else:
                     statuses.append("mirror_only")
+                if strict:
+                    cur.execute("RELEASE SAVEPOINT a_share_mirror")
                 conn.commit()
+            except AShareCanonicalWriteError:
+                raise
             except Exception:
                 conn.rollback()
                 raise
@@ -338,8 +399,9 @@ def get_or_fetch_daily(
     table, cols = TABLE_COLS[source]
     date_col = TABLE_DATE_COL[source]
     s, e = _normalize_window(start_date, end_date, limit, date_col=date_col)
-    # 单接口切主表不走这个进程级开关。quote/daily、daily-basic、A 股
-    # adj-factor 各用自己的 FIN_DATA_A_SHARE_*_READ（默认 mirror），见 _route_read。
+    # 单接口切主表不走这个进程级开关。quote/daily 的
+    # FIN_DATA_A_SHARE_QUOTE_DAILY_READ 不设置仍是 mirror。daily-basic 与
+    # A 股 adj-factor 不设置即 market，见 _route_read。
     read_mode = get_read_source()
     if read_mode == "canonical" and canonical_supported(source):
         return query_canonical_rows(

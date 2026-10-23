@@ -4,15 +4,15 @@
 
 云端变更不连生产库，也不改生产进程环境。下面的核对用只读账号；打开开关是运维在生产进程环境里做的事，不在仓库配置里做。
 
-2026-10-23 生产已经把 `FIN_DATA_A_SHARE_QUOTE_DAILY_READ` 设成 `market`。`daily-basic` 和 A 股 `adj-factor` 这次只把读路径接上，部署后仍是默认 mirror，要等各自对账通过再单独打开。
+2026-10-23 生产已经把 `FIN_DATA_A_SHARE_QUOTE_DAILY_READ` 设成 `market`。2026-10-24 起 `daily-basic` 和 A 股 `adj-factor` 的代码默认就是 `market`：不设置即读主表，显式 `mirror` 才回到旧路径。mirror 是缓冲，`market_*` 是 A 股日频三件套的事实源。见 [a-share-daily-triad-authority.md](../a-share-daily-triad-authority.md)。
 
 ## 开关
 
 | 变量 | 谁读 | 默认 |
 | --- | --- | --- |
 | `FIN_DATA_A_SHARE_QUOTE_DAILY_READ` | `GET /api/v1/tushare/stock/quote/daily` 的单 `ts_code` 窗口 | 不设置 = `mirror`。生产 2026-10-23 起为 `market` |
-| `FIN_DATA_A_SHARE_DAILY_BASIC_READ` | `GET /api/v1/tushare/stock/daily-basic` 的单 `ts_code` 窗口，且不传 `fields` | 不设置 = `mirror` |
-| `FIN_DATA_A_SHARE_ADJ_FACTOR_READ` | `GET /api/v1/tushare/stock/quote/adj-factor` 的单 `ts_code` 窗口。港股、美股复权因子不读 | 不设置 = `mirror` |
+| `FIN_DATA_A_SHARE_DAILY_BASIC_READ` | `GET /api/v1/tushare/stock/daily-basic` 的单 `ts_code` 窗口，且不传 `fields` | 不设置 = `market`。显式 `mirror` 才回退 |
+| `FIN_DATA_A_SHARE_ADJ_FACTOR_READ` | `GET /api/v1/tushare/stock/quote/adj-factor` 的单 `ts_code` 窗口。港股、美股复权因子不读 | 不设置 = `market`。显式 `mirror` 才回退 |
 | `FIN_DATA_A_SHARE_RED_K_FILL_READ` | 还不读 | 设了也没有效果 |
 
 `quote/daily` 认这些值：
@@ -25,10 +25,10 @@
 
 `GET /api/v1/mirror/stats` 的 `a_share_route_reads` 能看到进程里的解析结果。`stock_quote_daily`、`stock_daily_basic`、`stock_quote_adj_factor` 的 `wired` 是 `true`。红 K 的 `wired` 仍是 `false`，`effect` 是 `ignored`。
 
-`daily-basic` 和 A 股 `adj-factor` 认同一组值，错误码把 `quote_daily` 换成 `daily_basic` 或 `adj_factor`：
+`daily-basic` 和 A 股 `adj-factor` 认同一组值，错误码把 `quote_daily` 换成 `daily_basic` 或 `adj_factor`。和 quote/daily 不同的是：**不设置 = `market`**。
 
-- 不设置、空、`mirror`、`shadow`、`off`：现有 `get_or_fetch`。
-- `market`：读该数据集的 canonical 投影。`daily-basic` 是 `market_daily_basic`，复权因子是 `market_adj_factor` 里与请求 `ts_code` 对应的行。不调用 `get_or_fetch`，不写 mirror，不写主表。
+- 不设置、或显式 `market`：读该数据集的 canonical 投影。`daily-basic` 是 `market_daily_basic`，复权因子是 `market_adj_factor` 里与请求 `ts_code` 对应的行。不调用 `get_or_fetch`，不写 mirror，不写主表。成功时 `_read_source=market`。最新交易日 mirror 有而投影没有，或当日可比列不一致，返回 503，不打上游。
+- 空、`mirror`、`shadow`、`off`：现有 `get_or_fetch`。这是遗留读，不是产品默认。
 - 其他值，包括 `canonical`：单代码窗口返回 503，`invalid_a_share_daily_basic_read_flag` 或 `invalid_a_share_adj_factor_read_flag`。
 
 `daily-basic` 传了 `fields` 时不看开关，仍打上游。只传 `trade_date`、或 `ts_code` 里带逗号，同样不看开关。
@@ -112,11 +112,21 @@ curl -sS "http://127.0.0.1:8000/api/v1/tushare/stock/quote/daily?ts_code=600519.
 
 回滚后，单代码窗口不再带 `_read_source=market`，重新走 mirror/shadow。不要为了回滚去停 15:10、16:40、22:10 或 21:00，也不要打开 `a_eod_bundle`。
 
-## 部署后怎么开 daily-basic 和 A 股复权因子
+## daily-basic 和 A 股复权因子
 
-这次部署只把两个路由接上。进程环境里不要预先写这两行。重启之后，未设置时行为与部署前相同：单代码窗口走 `get_or_fetch`，响应里没有 `_read_source=market`。
+2026-10-24 起这两个接口的代码默认是 `market`。部署后不要在进程环境里预先写成 `market`，也不要为了“打开”去改 `FIN_DATA_READ_SOURCE`。重启之后，未设置时单代码窗口读主表投影，响应里 `_read_source=market`。最新交易日不完整是 503，不会悄悄打 Tushare。
 
-先确认 quote/daily 已经在 `market` 上稳定，并且目标数据集连续 5 个开市日 `mirror_only=0`、当日业务列差为 0。键差脚本：
+回滚才写下面这种显式遗留值，然后重启 fin-data：
+
+```
+FIN_DATA_A_SHARE_DAILY_BASIC_READ=mirror
+```
+
+```
+FIN_DATA_A_SHARE_ADJ_FACTOR_READ=mirror
+```
+
+打开之前的对账仍然有用，用来确认主表盖住 mirror 全日集合。键差脚本：
 
 ```bash
 cd services/fin_data
@@ -126,16 +136,6 @@ python3 scripts/reconcile_a_share_daily_gap.py \
 ```
 
 复权因子把 `--datasets` 换成 `adj_factor`。业务列差看 `shadow_read_audit`：`source_key` 用 `a_daily_basic` 或 `adj_factor`，`route_path` 用 `routes.stock.daily_basic` 或 `routes.stock.quote.adj_factor`。判定与上面的 quote/daily 相同，只看最新交易日。
-
-对账通过后，在 `/etc/fin-data-prod.env` 里只加要切的那一行，然后重启 fin-data。可以一次只开一个：
-
-```
-FIN_DATA_A_SHARE_DAILY_BASIC_READ=market
-```
-
-```
-FIN_DATA_A_SHARE_ADJ_FACTOR_READ=market
-```
 
 同时确认这些没有被改：
 
@@ -158,7 +158,7 @@ curl -sS "http://127.0.0.1:8000/api/v1/tushare/stock/quote/adj-factor?ts_code=60
 
 ### 回滚这两个接口
 
-只删掉刚加的那一个变量，或改成 `mirror`，然后重启 fin-data。另一个已打开的接口不要一起动。不要为了回滚去改 `FIN_DATA_READ_SOURCE`、打开 `FIN_DATA_A_SHARE_API_CANONICAL_SINK`、打开 `a_eod_bundle`，也不要停 15:10、16:40、22:10 或 21:00。
+把要退回的那一个变量写成 `mirror`（或 `shadow` / `off`），然后重启 fin-data。删掉变量会回到代码默认 `market`，不是回到旧的 mirror 读。另一个接口不要一起动。不要为了回滚去改 `FIN_DATA_READ_SOURCE`、打开 `FIN_DATA_A_SHARE_API_CANONICAL_SINK`、打开 `a_eod_bundle`，也不要停 15:10、16:40、22:10 或 21:00。
 
 ## 还没接的读者
 

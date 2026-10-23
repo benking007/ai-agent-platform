@@ -355,9 +355,10 @@ def stock_quote_adj_factor(
 ):
     """复权因子（adj_factor）。只覆盖 A 股这个路由。
 
-    单 ts_code、不传 trade_date 时走 data_mirror。默认仍是 mirror/shadow
-    （``get_or_fetch``）。只有 ``FIN_DATA_A_SHARE_ADJ_FACTOR_READ=market``
-    才读 ``market_adj_factor`` 投影；不完整则 503，不回退上游。
+    单 ts_code、不传 trade_date 时走 data_mirror。不设置
+    ``FIN_DATA_A_SHARE_ADJ_FACTOR_READ`` 时读 ``market_adj_factor`` 投影，
+    响应带 ``_read_source=market``。最新交易日不完整则 503，不回退上游，
+    不写库。显式 ``mirror`` / ``shadow`` / ``off`` 才走 ``get_or_fetch``。
     不读 ``FIN_DATA_READ_SOURCE``。港股、美股复权因子不看这个开关。
     逗号多代码和只传 trade_date 仍打上游。
     """

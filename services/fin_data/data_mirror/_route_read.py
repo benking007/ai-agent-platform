@@ -1,22 +1,27 @@
-"""Per-route A-share read cutover. Default stays on the mirror/shadow path.
+"""Per-route A-share read cutover.
 
 ADR 0006 Phase 3 keeps ``FIN_DATA_READ_SOURCE`` at ``shadow`` and gives each
 quote API its own switch. Wired routes:
 
 * ``GET /api/v1/tushare/stock/quote/daily`` — ``FIN_DATA_A_SHARE_QUOTE_DAILY_READ``
+  Unset stays on mirror. Production sets this to ``market``.
 * ``GET /api/v1/tushare/stock/daily-basic`` — ``FIN_DATA_A_SHARE_DAILY_BASIC_READ``
+  Unset reads ``market_daily_basic``. Explicit ``mirror`` is the legacy path.
 * ``GET /api/v1/tushare/stock/quote/adj-factor`` — ``FIN_DATA_A_SHARE_ADJ_FACTOR_READ``
-  (A-share route only; HK/US adj-factor handlers do not read this variable)
+  Unset reads ``market_adj_factor``. HK/US adj-factor handlers do not read this.
 
 ``FIN_DATA_A_SHARE_RED_K_FILL_READ`` is still reserved. Crawl history fill
 does not read it.
 
 Each wired flag:
 
-* unset, empty, ``mirror``, ``shadow``, ``off``: existing ``get_or_fetch``
-  (mirror rows, shadow probe, mirror gap-fill). This is the default.
-* ``market``: read that source's canonical projection for the same window.
-  Do not call ``get_or_fetch`` and do not upsert mirror or the market tables.
+* ``market``, or unset when that route's default is ``market``: read the
+  canonical projection for the same window. Do not call ``get_or_fetch`` and
+  do not upsert mirror or the market tables. The latest trade date in the
+  window must be complete or the request is 503.
+* empty, ``mirror``, ``shadow``, ``off``, or unset when that route's default
+  is ``mirror``: existing ``get_or_fetch`` (mirror rows, shadow probe, mirror
+  gap-fill).
 * anything else, including ``canonical``: fail closed. ``canonical`` is
   reserved for the process-wide ``FIN_DATA_READ_SOURCE`` switch and must not
   be reused here.
@@ -39,7 +44,11 @@ import os
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from ._cache import _normalize_window, get_or_fetch_daily
+from ._cache import (
+    AShareCanonicalWriteError,
+    _normalize_window,
+    get_or_fetch_daily,
+)
 from ._read_source import (
     _safe_write_audit,
     compare_rows,
@@ -63,6 +72,7 @@ class RouteReadSpec:
     projection: str
     label: str
     error_slug: str
+    default_mode: str = "mirror"
 
 
 QUOTE_DAILY = RouteReadSpec(
@@ -82,6 +92,7 @@ DAILY_BASIC = RouteReadSpec(
     projection="market_daily_basic",
     label="daily-basic",
     error_slug="daily_basic",
+    default_mode="market",
 )
 ADJ_FACTOR = RouteReadSpec(
     key="stock_quote_adj_factor",
@@ -91,6 +102,7 @@ ADJ_FACTOR = RouteReadSpec(
     projection="market_adj_factor",
     label="quote/adj-factor",
     error_slug="adj_factor",
+    default_mode="market",
 )
 
 QUOTE_DAILY_ENV = QUOTE_DAILY.env
@@ -138,13 +150,14 @@ class RoutedRead:
     status: int = 200
 
 
-def classify_flag(raw: str | None) -> str:
+def classify_flag(raw: str | None, *, default: str = "mirror") -> str:
     """Return ``mirror``, ``market``, or ``invalid``.
 
-    ``None`` is mirror. This does not read ``FIN_DATA_READ_SOURCE``.
+    ``None`` uses ``default`` (``mirror`` or ``market``). An empty string is
+    an explicit mirror choice. This does not read ``FIN_DATA_READ_SOURCE``.
     """
     if raw is None:
-        return "mirror"
+        return default if default in {"mirror", "market"} else "invalid"
     value = raw.strip().lower()
     if value in MIRROR_FLAG_VALUES:
         return "mirror"
@@ -153,10 +166,19 @@ def classify_flag(raw: str | None) -> str:
     return "invalid"
 
 
+def _spec_for_env(env_name: str) -> RouteReadSpec | None:
+    for spec in WIRED_ROUTE_SPECS:
+        if spec.env == env_name:
+            return spec
+    return None
+
+
 def route_flag_mode(env_name: str) -> str:
     """Resolve one wired route flag. Invalid values raise."""
+    spec = _spec_for_env(env_name)
+    default = spec.default_mode if spec is not None else "mirror"
     raw = os.environ.get(env_name)
-    mode = classify_flag(raw)
+    mode = classify_flag(raw, default=default)
     if mode == "invalid":
         raise RouteReadFlagError(env_name, (raw or "")[:64])
     return mode
@@ -174,7 +196,10 @@ def describe_route_reads() -> dict[str, Any]:
             "env": spec.env,
             "wired": True,
             "raw": os.environ.get(spec.env),
-            "mode": classify_flag(os.environ.get(spec.env)),
+            "mode": classify_flag(
+                os.environ.get(spec.env), default=spec.default_mode
+            ),
+            "default_mode": spec.default_mode,
             "source": spec.source,
             "projection": spec.projection,
             "path": spec.path,
@@ -392,6 +417,15 @@ def read_routed(
                 limit,
                 path=spec.path,
             )
+        except AShareCanonicalWriteError as ex:
+            # 显式 mirror 且打开了 API canonical sink。主表没写上就不能把
+            # 上游或半截 mirror 当成这次请求的本地事实。
+            log.error(
+                "%s canonical write failed during mirror read err=%s",
+                spec.label,
+                ex,
+            )
+            return _fail(_unavailable_payload(spec, "canonical_write_failed"))
         except Exception as ex:  # noqa: BLE001
             log.warning("%s mirror read failed; falling through err=%r", spec.label, ex)
             return RoutedRead("skip")

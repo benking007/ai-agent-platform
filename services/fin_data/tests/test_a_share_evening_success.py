@@ -143,6 +143,59 @@ def test_a_bundle_non_ok_canonical_does_not_advance_watermark(
     advance.assert_not_called()
 
 
+def test_a_bundle_canonical_fail_status_does_not_advance_watermark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def pull(source: str, trade_date: str, **_kwargs):
+        return {
+            "source": source,
+            "trade_date": trade_date,
+            "rows_received": 100,
+            "mirror_written": 0,
+            "canonical_written": 0,
+            "canonical_status": "failed",
+            "status": "fail:AShareCanonicalWriteError",
+        }
+
+    monkeypatch.setattr(_cron, "pull_one_day_detailed", pull)
+    monkeypatch.setattr(sync_runtime, "get_connection", Mock)
+    monkeypatch.setattr(
+        sync_runtime,
+        "resolve_check_date",
+        Mock(return_value={"status": "READY", "trade_date": "2026-09-29"}),
+    )
+    advance = Mock(return_value=["a_daily::A::ALL::tushare"])
+    monkeypatch.setattr(sync_runtime, "_advance_all_watermarks", advance)
+    definition = {
+        "definition_key": "a_eod_bundle",
+        "dataset": "a_daily+a_daily_basic+adj_factor",
+        "market": "A",
+        "params": {"sources": ["a_daily", "a_daily_basic", "adj_factor"]},
+    }
+    with pytest.raises(RuntimeError, match="upstream failure"):
+        sync_runtime._legacy_mirror_refresh(definition)
+    advance.assert_not_called()
+
+
+def test_a_share_only_refresh_is_not_http_success_when_canonical_fails() -> None:
+    failed = {"a_share": {"attempted": True, "ok": False, "watermark_advanced": False}}
+    assert _cron.a_share_refresh_status_code(failed, ["a_daily"]) == 503
+    assert (
+        _cron.a_share_refresh_status_code(
+            failed, ["a_daily", "a_daily_basic", "adj_factor"]
+        )
+        == 503
+    )
+    assert _cron.a_share_refresh_status_code(failed, ["a_daily", "hk_daily"]) == 200
+    assert (
+        _cron.a_share_refresh_status_code(
+            {"a_share": {"attempted": True, "ok": True}},
+            ["a_daily_basic"],
+        )
+        == 200
+    )
+
+
 def test_a_bundle_ok_canonical_still_advances_when_integrity_passes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
