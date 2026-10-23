@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from datetime import date, datetime, timezone
 from itertools import pairwise
 from pathlib import Path
@@ -17,7 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from core import gold_pm_db
-from scripts.collect_metals import Collector, windows
+from scripts.collect_metals import (
+    Collector,
+    MembersEndDateLag,
+    members_missing_is_end_lag,
+    windows,
+)
 from scripts.metals_store import (
     build_warehouse_rows,
     flow_rows,
@@ -30,6 +36,46 @@ from scripts.metals_store import (
 from services.ishares_metals import parse_tonnes
 
 FIXTURES = ROOT / "docs/metals_phase1_samples"
+
+
+def _members_collector(directory, end):
+    return Collector(
+        SimpleNamespace(
+            state=Path(directory),
+            resume=False,
+            max_seconds=60,
+            end=end,
+            only="",
+            start=end,
+            fx_start=end,
+        )
+    )
+
+
+def _holding(trade_date, broker="A"):
+    return {
+        "trade_date": trade_date,
+        "broker": broker,
+        "vol": 1,
+        "long_hld": 100,
+        "short_hld": 20,
+        "long_chg": 0,
+        "short_chg": 0,
+    }
+
+
+def _patch_members(*, mapping, holdings):
+    conn = MagicMock()
+    conn.execute.return_value.fetchall.return_value = mapping
+
+    def fake_fetch(_api, _start, _end, _cap, **params):
+        return list(holdings.get(params["symbol"], []))
+
+    stack = ExitStack()
+    stack.enter_context(patch("scripts.collect_metals.connect", return_value=conn))
+    stack.enter_context(patch.object(Collector, "fetch", side_effect=fake_fetch))
+    stack.enter_context(patch("scripts.collect_metals.upsert", return_value=0))
+    return stack
 
 
 class MetalsTests(unittest.TestCase):
@@ -312,6 +358,138 @@ class MetalsTests(unittest.TestCase):
             runner.job("good", lambda: 7)
             self.assertEqual(runner.state["bad"]["status"], "error")
             self.assertEqual(runner.state["good"]["rows"], 7)
+
+    def test_members_missing_only_end_is_soft_lag(self):
+        end = date(2026, 10, 22)
+        self.assertTrue(members_missing_is_end_lag(["2026-10-22"], end))
+        self.assertTrue(members_missing_is_end_lag(["2026-10-22", "2026-10-22"], end))
+        self.assertTrue(members_missing_is_end_lag([end], "2026-10-22"))
+
+    def test_members_missing_historical_or_mixed_is_hard(self):
+        end = date(2026, 10, 22)
+        self.assertFalse(members_missing_is_end_lag(["2026-10-21"], end))
+        self.assertFalse(
+            members_missing_is_end_lag(["2026-10-21", "2026-10-22"], end)
+        )
+        self.assertFalse(members_missing_is_end_lag(["2026-10-22"], date(2026, 10, 21)))
+        self.assertFalse(members_missing_is_end_lag([], end))
+        self.assertFalse(members_missing_is_end_lag(["2026-10-22"], None))
+
+    def test_members_job_end_date_lag_is_soft_and_does_not_exit_2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = _members_collector(directory, date(2026, 10, 22))
+            with _patch_members(
+                mapping=[
+                    {"trade_date": date(2026, 10, 21), "contract_code": "AU2612.SHF"},
+                    {"trade_date": date(2026, 10, 22), "contract_code": "AU2612.SHF"},
+                ],
+                holdings={"AU2612": [_holding("2026-10-21")], "AU": []},
+            ):
+                runner.job(
+                    "members/AU/2026-10-09/2026-10-22",
+                    lambda: runner.members(
+                        "AU", date(2026, 10, 9), date(2026, 10, 22)
+                    ),
+                )
+            key = "members/AU/2026-10-09/2026-10-22"
+            self.assertEqual(runner.failures, [])
+            self.assertEqual(runner.soft_failures, [key])
+            self.assertEqual(runner.state[key]["status"], "soft")
+            self.assertEqual(runner.state[key]["error_type"], "MembersEndDateLag")
+            self.assertEqual(runner.run(), 0)
+
+    def test_members_job_historical_gap_is_hard_and_exits_2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = _members_collector(directory, date(2026, 10, 22))
+            with _patch_members(
+                mapping=[
+                    {"trade_date": date(2026, 10, 20), "contract_code": "AU2612.SHF"},
+                    {"trade_date": date(2026, 10, 21), "contract_code": "AU2612.SHF"},
+                    {"trade_date": date(2026, 10, 22), "contract_code": "AU2612.SHF"},
+                ],
+                holdings={
+                    "AU2612": [_holding("2026-10-21"), _holding("2026-10-22")],
+                    "AU": [],
+                },
+            ):
+                runner.job(
+                    "members/AU/2026-10-09/2026-10-22",
+                    lambda: runner.members(
+                        "AU", date(2026, 10, 9), date(2026, 10, 22)
+                    ),
+                )
+            key = "members/AU/2026-10-09/2026-10-22"
+            self.assertEqual(runner.failures, [key])
+            self.assertEqual(runner.soft_failures, [])
+            self.assertEqual(runner.state[key]["status"], "error")
+            self.assertEqual(runner.run(), 2)
+
+    def test_members_mixed_end_and_historical_gap_is_hard(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = _members_collector(directory, date(2026, 10, 22))
+            with _patch_members(
+                mapping=[
+                    {"trade_date": date(2026, 10, 21), "contract_code": "AU2612.SHF"},
+                    {"trade_date": date(2026, 10, 22), "contract_code": "AU2612.SHF"},
+                ],
+                holdings={"AU2612": [], "AU": []},
+            ):
+                with self.assertRaises(ValueError) as raised:
+                    runner.members("AU", date(2026, 10, 9), date(2026, 10, 22))
+            self.assertEqual(
+                str(raised.exception), "Missing main-contract membership dates"
+            )
+
+    def test_members_complete_window_is_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = _members_collector(directory, date(2026, 10, 22))
+            with _patch_members(
+                mapping=[
+                    {"trade_date": date(2026, 10, 21), "contract_code": "AU2612.SHF"},
+                    {"trade_date": date(2026, 10, 22), "contract_code": "AU2612.SHF"},
+                ],
+                holdings={
+                    "AU2612": [_holding("2026-10-21"), _holding("2026-10-22")],
+                    "AU": [_holding("2026-10-21")],
+                },
+            ):
+                runner.job(
+                    "members/AU/2026-10-09/2026-10-22",
+                    lambda: runner.members(
+                        "AU", date(2026, 10, 9), date(2026, 10, 22)
+                    ),
+                )
+            key = "members/AU/2026-10-09/2026-10-22"
+            self.assertEqual(runner.failures, [])
+            self.assertEqual(runner.soft_failures, [])
+            self.assertEqual(runner.state[key]["status"], "ok")
+            self.assertEqual(runner.state[key]["rows"], 3)
+            self.assertEqual(runner.run(), 0)
+
+    def test_members_end_lag_raises_typed_soft_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = _members_collector(directory, date(2026, 10, 22))
+            with _patch_members(
+                mapping=[
+                    {"trade_date": date(2026, 10, 21), "contract_code": "AU2612.SHF"},
+                    {"trade_date": date(2026, 10, 22), "contract_code": "AU2612.SHF"},
+                ],
+                holdings={"AU2612": [_holding("2026-10-21")], "AU": []},
+            ):
+                with self.assertRaises(MembersEndDateLag):
+                    runner.members("AU", date(2026, 10, 9), date(2026, 10, 22))
+
+    def test_soft_members_do_not_mask_other_hard_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = _members_collector(directory, date(2026, 10, 22))
+            runner.job(
+                "members/AU/x/y",
+                MagicMock(side_effect=MembersEndDateLag("end lag")),
+            )
+            runner.job("warehouse/AU/x/y", MagicMock(side_effect=ValueError("wsr")))
+            self.assertEqual(runner.soft_failures, ["members/AU/x/y"])
+            self.assertEqual(runner.failures, ["warehouse/AU/x/y"])
+            self.assertEqual(runner.run(), 2)
 
     def test_slv_live_fallback_and_conflict_retains_official_response(self):
         from composite_routes import gold_market_extra as gme
