@@ -229,12 +229,16 @@ _SPECS: dict[str, _SourceSpec] = {
         frozenset({"SI"}),
         frozenset({"SW_INDEX"}),
     ),
+    # preserve_non_null：缺键或显式 NULL 不覆盖已有业务列。lineage 仍整列更新。
+    # 申万 sw_sector_daily_basic 仍允许把 ps_ttm / turnover_rate_f 写成空，
+    # 但那只落到 SI 指数，不和沪深京个股共用 instrument_id。
     "a_daily_basic": _SourceSpec(
         "market_daily_basic",
         "trade_date",
         ("instrument_id", "trade_date"),
         _DAILY_BASIC_COLUMNS,
         frozenset({"SH", "SZ", "BJ"}),
+        preserve_non_null=True,
     ),
     "adj_factor": _SourceSpec(
         "market_adj_factor",
