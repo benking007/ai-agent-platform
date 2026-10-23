@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 from core.db_connection import get_connection as open_connection
 from jobs.registry import list_registered, resolve_handler
 from jobs.tushare_global_limiter import GlobalAdaptiveLimiter
@@ -540,6 +542,50 @@ def test_canonical_failure_keeps_mirror_and_records_replay_audit(tmp_path):
         ).fetchone()
         assert tuple(audit)[:4] == ("adj_factor", "FAILED", 1, 1)
         assert "00700.HK" in audit["payload_json"]
+    finally:
+        conn.close()
+
+
+def test_a_share_canonical_failure_rolls_back_mirror_and_watermark(tmp_path):
+    path = _install_db(tmp_path)
+    conn = open_connection(path)
+    conn.executescript(
+        """
+        CREATE TRIGGER reject_canonical BEFORE INSERT ON market_adj_factor
+        BEGIN
+          SELECT RAISE(ABORT, 'injected canonical failure');
+        END;
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(backfill.AdjFactorBackfillError, match="mirror not committed"):
+        backfill.write_adj_factor_rows(
+            [backfill.AdjFactorRow(1, "600519.SH", "2026-09-01", 1.2)],
+            endpoint="adj_factor",
+            market="SH",
+            covered_through="2026-09-01",
+            connection_factory=_factory(path),
+        )
+
+    conn = open_connection(path)
+    try:
+        assert (
+            conn.execute("SELECT COUNT(*) AS n FROM mirror_adj_factor").fetchone()["n"]
+            == 0
+        )
+        assert (
+            conn.execute("SELECT COUNT(*) AS n FROM market_adj_factor").fetchone()["n"]
+            == 0
+        )
+        assert conn.execute("SELECT COUNT(*) AS n FROM watermark").fetchone()["n"] == 0
+        audit = conn.execute(
+            "SELECT source_key,status,payload_json FROM shadow_write_audit"
+        ).fetchone()
+        assert audit["source_key"] == "adj_factor"
+        assert audit["status"] == "FAILED"
+        assert "600519.SH" in audit["payload_json"]
     finally:
         conn.close()
 

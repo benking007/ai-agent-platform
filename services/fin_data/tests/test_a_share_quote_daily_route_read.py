@@ -405,14 +405,14 @@ def test_http_trade_date_stays_upstream_when_flag_on(api_client, monkeypatch):
     assert "_read_source" not in response.json()
 
 
-def test_http_daily_basic_and_adj_default_still_mirror(api_client, monkeypatch):
+def test_http_daily_basic_and_adj_default_to_market(api_client, monkeypatch, audits):
     client, captured = api_client
     monkeypatch.delenv("FIN_DATA_A_SHARE_DAILY_BASIC_READ", raising=False)
     monkeypatch.delenv("FIN_DATA_A_SHARE_ADJ_FACTOR_READ", raising=False)
     monkeypatch.setenv("FIN_DATA_READ_SOURCE", "canonical")
     seen: list[str] = []
 
-    def _fetch(source, *_args, **_kwargs):
+    def _market(source, *_args, **_kwargs):
         seen.append(source)
         if source == "a_daily_basic":
             return [_bar()]
@@ -420,8 +420,9 @@ def test_http_daily_basic_and_adj_default_still_mirror(api_client, monkeypatch):
             return [{"ts_code": "600519.SH", "trade_date": "20260902", "adj_factor": 1.0}]
         raise AssertionError(source)
 
-    monkeypatch.setattr(route_read, "get_or_fetch_daily", _fetch)
-    monkeypatch.setattr(route_read, "query_canonical_rows", _boom_fetch)
+    monkeypatch.setattr(route_read, "get_or_fetch_daily", _boom_fetch)
+    monkeypatch.setattr(route_read, "query_mirror_rows", lambda *_a, **_k: [])
+    monkeypatch.setattr(route_read, "query_canonical_rows", _market)
     basic = client.get(
         "/api/v1/tushare/stock/daily-basic",
         params={"ts_code": "600519.SH", "start_date": "20260902", "end_date": "20260902"},
@@ -432,7 +433,7 @@ def test_http_daily_basic_and_adj_default_still_mirror(api_client, monkeypatch):
     )
     assert basic.status_code == 200
     assert adj.status_code == 200
-    assert "_read_source" not in basic.json()
-    assert "_read_source" not in adj.json()
+    assert basic.json()["_read_source"] == "market"
+    assert adj.json()["_read_source"] == "market"
     assert seen == ["a_daily_basic", "adj_factor"]
     assert captured == []

@@ -26,7 +26,7 @@ from core.db_config import require_mysql_production
 from core.db_connection import get_connection
 from core.job_errors import is_retryable_job_error
 from jobs.tushare_global_limiter import GlobalAdaptiveLimiter
-from sync.canonical_sink import write_canonical_rows
+from sync.canonical_sink import restore_audit, snapshot_audit, write_canonical_rows
 from sync.watermark import (
     advance_watermark,
     build_watermark_key,
@@ -394,7 +394,16 @@ def write_adj_factor_rows(
     connection_factory: ConnectionFactory = get_connection,
     replay: bool = False,
 ) -> WriteResult:
-    """Write mirror first; canonical failure is audited and does not roll it back."""
+    """Write mirror and canonical in one transaction.
+
+    HK/US keep the previous rule: a canonical failure is audited, the mirror
+    rows still commit, and the watermark does not advance.
+
+    A-share markets (SH/SZ/BJ) do not. Canonical ``failed`` or ``partial``
+    rolls the mirror rows back, does not advance the watermark, and raises.
+    The failure audit is committed on its own so the payload can still be
+    replayed. A batch is success only when ``market_adj_factor`` accepted it.
+    """
     if not rows:
         raise ValueError("refusing to write an empty adjustment-factor batch")
     fetched_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
@@ -422,6 +431,15 @@ def write_adj_factor_rows(
                     f"mirror={after_mirror}/{len(rows)}"
                 )
             canonical_complete = sink_result.ok and after_canonical == len(rows)
+            if market.upper() in A_MARKETS and not sink_result.ok:
+                err = AdjFactorBackfillError(
+                    "a-share canonical "
+                    f"status={sink_result.status} "
+                    f"canonical={after_canonical}/{len(rows)}; "
+                    "mirror not committed watermark_advanced=0"
+                )
+                err.audit_row = snapshot_audit(conn, sink_result.audit_id)
+                raise err
             if sink_result.ok and not canonical_complete:
                 raise AdjFactorBackfillError(
                     "post-write canonical key validation failed: "
@@ -470,8 +488,15 @@ def write_adj_factor_rows(
             replay_new_keys=replay_new,
             watermark_advanced=watermark_advanced,
         )
-    except Exception:
+    except Exception as exc:
         conn.rollback()
+        audit_row = getattr(exc, "audit_row", None)
+        if audit_row:
+            try:
+                restore_audit(conn, audit_row)
+                conn.commit()
+            except Exception:
+                conn.rollback()
         raise
     finally:
         conn.close()

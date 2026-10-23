@@ -77,11 +77,12 @@ def stock_daily_basic(
 ):
     """个股每日指标（daily_basic）：PE/PB/换手/总市值等。
 
-    单 ts_code、不传 trade_date、不传 fields 时走 data_mirror。默认仍是
-    mirror/shadow（``get_or_fetch``）。只有
-    ``FIN_DATA_A_SHARE_DAILY_BASIC_READ=market`` 才读 ``market_daily_basic``
-    投影；不完整则 503，不回退上游。不读 ``FIN_DATA_READ_SOURCE``。
-    fields 非空、逗号多代码、只传 trade_date 仍打上游。
+    单 ts_code、不传 trade_date、不传 fields 时走 data_mirror。不设置
+    ``FIN_DATA_A_SHARE_DAILY_BASIC_READ`` 时读 ``market_daily_basic`` 投影，
+    响应带 ``_read_source=market``。最新交易日不完整则 503，不回退上游，
+    不写库。显式 ``mirror`` / ``shadow`` / ``off`` 才走 ``get_or_fetch``。
+    不读 ``FIN_DATA_READ_SOURCE``。fields 非空、逗号多代码、只传 trade_date
+    仍打上游。
     """
     pre = _need_one(ts_code, trade_date, start_date, end_date)
     if pre is not None:

@@ -24,7 +24,11 @@ from zoneinfo import ZoneInfo
 from routes.tushare.routes_util import call as _tushare_call
 from routes.tushare.routes_util import df_to_records as _df_to_records
 
-from ._cache import _upsert_mirror_result, ensure_mirror_tables_inner
+from ._cache import (
+    AShareCanonicalWriteError,
+    _upsert_mirror_result,
+    ensure_mirror_tables_inner,
+)
 from ._schema import TABLE_COLS, TUSHARE_API
 
 log = logging.getLogger("fin-data.data_mirror.cron")
@@ -100,6 +104,23 @@ def _a_share_verdict(pulls: list[dict[str, Any]]) -> dict[str, Any]:
         ],
         "watermark_advanced": False,
     }
+
+
+def a_share_refresh_status_code(
+    summary: dict[str, Any], sources: list[str] | None
+) -> int:
+    """纯 A 股刷新在 canonical 非 ok 时不能返回成功。
+
+    和港股、申万混跑时仍是 200：那两份已经写完，整轮不因此失败。
+    响应里的 ``a_share.ok`` 仍然是 false。
+    """
+    verdict = summary.get("a_share") or {}
+    if not verdict.get("attempted") or verdict.get("ok"):
+        return 200
+    requested = list(sources) if sources else list(_DEFAULT_SOURCES)
+    if requested and all(item in A_SHARE_CANONICAL_SOURCES for item in requested):
+        return 503
+    return 200
 
 
 def _recent_weekdays(n: int) -> list[str]:
@@ -212,6 +233,27 @@ def pull_one_day_detailed(
                 "canonical_status": result.canonical_status,
                 "ingest_run_id": result.ingest_run_id,
                 "status": status,
+            }
+        except AShareCanonicalWriteError as ex:
+            # mirror 已回滚。状态以 fail 开头，任务不得推进水位，也不得记成功。
+            log.error(
+                "cron a-share canonical failed source=%s trade_date=%s "
+                "mirror_committed=0 err=%s",
+                source,
+                trade_date,
+                ex,
+            )
+            return {
+                "source": source,
+                "trade_date": trade_date,
+                "rows_received": len(rows_raw),
+                "dropped_rows": dropped_rows,
+                **({"page_rows": page_rows} if page_size is not None else {}),
+                "mirror_written": 0,
+                "canonical_written": 0,
+                "canonical_status": ex.canonical_status,
+                "ingest_run_id": None,
+                "status": f"fail:{type(ex).__name__}",
             }
         except Exception as ex:  # noqa: BLE001
             if _is_rate_limit(ex) and attempt < _RATE_LIMIT_RETRIES:

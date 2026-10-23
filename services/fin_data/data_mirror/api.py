@@ -150,17 +150,24 @@ def mirror_refresh(
                 status_code=400,
                 content={"error": "bad_sources", "invalid": bad, "valid": sorted(TABLE_COLS)},
             )
+    from ._cron import a_share_refresh_status_code
+
     try:
         summary = run_daily_refresh(sources=src_list, backfill_days=backfill_days)
     except Exception as ex:  # noqa: BLE001
         return safe_error("mirror_refresh_failed", ex, status=500)
     a_share = summary.get("a_share")
     by_source = {key: value for key, value in summary.items() if key != "a_share"}
-    # A 股 canonical 非 ok 时 a_share.ok 为 false，HTTP 仍是 200：港股和申万已经写入。
-    # 整轮不因此失败，也不要把 a_share.ok=false 读成全部源失败。
-    return {
+    # 混跑时港股、申万已经写入，HTTP 仍是 200，但 a_share.ok=false 不是 A 股成功。
+    # 只刷 A 股三源且 canonical 非 ok 时返回 503，避免把 mirror-only 读成成功。
+    body = {
         "sources": src_list or "default",
         "backfill_days": backfill_days,
         "summary": by_source,
         "a_share": a_share,
     }
+    status = a_share_refresh_status_code(summary, src_list)
+    if status != 200:
+        body["error"] = "a_share_canonical_failed"
+        return JSONResponse(status_code=status, content=body)
+    return body

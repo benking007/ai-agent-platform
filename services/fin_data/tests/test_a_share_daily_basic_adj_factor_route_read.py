@@ -1,7 +1,8 @@
 """daily-basic 与 A 股 adj-factor 按接口读切换。
 
-默认 mirror。显式 market 才读各自的 canonical 投影。最新交易日不完整则 503，
-不回退上游。不读 FIN_DATA_READ_SOURCE。红 K 补洞仍不接线。
+不设置时读各自的 canonical 投影，响应带 _read_source=market。显式 mirror 才走
+get_or_fetch。最新交易日不完整则 503，不回退上游。不读 FIN_DATA_READ_SOURCE。
+红 K 补洞仍不接线。
 """
 
 from __future__ import annotations
@@ -109,29 +110,45 @@ def _boom_upsert(*_args, **_kwargs):
 
 
 @pytest.mark.parametrize("spec,reader,row,path,slug,marker", CASES)
-def test_flag_off_uses_mirror_and_ignores_global_canonical(
+def test_unset_defaults_to_market_and_ignores_global_canonical(
     monkeypatch, audits, spec, reader, row, path, slug, marker,
 ):
     monkeypatch.delenv(spec.env, raising=False)
     monkeypatch.setenv("FIN_DATA_READ_SOURCE", "canonical")
     calls: dict = {}
-
-    def _fetch(*args, **kwargs):
-        calls["fetch"] = (args, kwargs)
-        return [row()]
-
-    monkeypatch.setattr(route_read, "get_or_fetch_daily", _fetch)
     _patch_queries(monkeypatch, [row()], [row()], calls)
+    monkeypatch.setattr(route_read, "get_or_fetch_daily", _boom_fetch)
 
     routed = _call(reader)
     assert routed.action == "ok"
     assert routed.payload["items"] == [row()]
-    assert "_read_source" not in routed.payload
-    assert calls["fetch"][0][0] == spec.source
-    assert calls["fetch"][1]["path"] == spec.path
-    assert "market" not in calls
+    assert routed.payload["_read_source"] == "market"
+    assert calls["market"][0][0] == spec.source
+    assert calls["market"][1]["limit"] is None
+    assert "fetch" not in calls
     assert os.environ["FIN_DATA_READ_SOURCE"] == "canonical"
-    assert route_read.route_flag_mode(spec.env) == "mirror"
+    assert route_read.route_flag_mode(spec.env) == "market"
+    assert audits[0][0][0] == "PASS"
+
+
+@pytest.mark.parametrize("spec,reader,row,path,slug,marker", CASES)
+def test_explicit_mirror_canonical_failure_is_503(
+    monkeypatch, spec, reader, row, path, slug, marker,
+):
+    from data_mirror._cache import AShareCanonicalWriteError
+
+    monkeypatch.setenv(spec.env, "mirror")
+
+    def _boom(*_args, **_kwargs):
+        raise AShareCanonicalWriteError(spec.source, "failed", "upsert")
+
+    monkeypatch.setattr(route_read, "get_or_fetch_daily", _boom)
+    routed = _call(reader)
+    assert routed.action == "fail"
+    assert routed.status == 503
+    assert routed.payload["read_source"] == "market"
+    assert routed.payload["reason"] == "canonical_write_failed"
+    assert routed.payload["error"] == f"{slug}_market_unavailable"
 
 
 @pytest.mark.parametrize("raw", ["mirror", "shadow", "off", ""])
@@ -176,11 +193,15 @@ def test_flag_market_returns_projection_without_upsert(
     assert audits[0][1]["path"] == spec.path
 
 
+@pytest.mark.parametrize("raw", [None, "market"])
 @pytest.mark.parametrize("spec,reader,row,path,slug,marker", CASES)
 def test_flag_market_same_day_missing_is_503(
-    monkeypatch, audits, spec, reader, row, path, slug, marker,
+    monkeypatch, audits, raw, spec, reader, row, path, slug, marker,
 ):
-    monkeypatch.setenv(spec.env, "market")
+    if raw is None:
+        monkeypatch.delenv(spec.env, raising=False)
+    else:
+        monkeypatch.setenv(spec.env, raw)
     calls: dict = {}
     latest, older = row("20260902"), row("20260901")
     _patch_queries(monkeypatch, [latest, older], [older], calls)
@@ -261,7 +282,8 @@ def test_describe_marks_both_wired_and_leaves_red_k(monkeypatch):
     monkeypatch.setenv("FIN_DATA_A_SHARE_RED_K_FILL_READ", "market")
     described = describe_route_reads()
     assert described["stock_daily_basic"]["wired"] is True
-    assert described["stock_daily_basic"]["mode"] == "mirror"
+    assert described["stock_daily_basic"]["mode"] == "market"
+    assert described["stock_daily_basic"]["default_mode"] == "market"
     assert described["stock_daily_basic"]["projection"] == "market_daily_basic"
     assert described["stock_quote_adj_factor"]["wired"] is True
     assert described["stock_quote_adj_factor"]["mode"] == "mirror"
@@ -301,17 +323,14 @@ def api_client(monkeypatch):
 
 
 @pytest.mark.parametrize("spec,reader,row,path,slug,marker", CASES)
-def test_http_flag_off_serves_mirror_rows(
+def test_http_unset_serves_market_rows(
     api_client, monkeypatch, audits, spec, reader, row, path, slug, marker,
 ):
     client, captured = api_client
     monkeypatch.delenv(spec.env, raising=False)
-
-    def _fetch(*_args, **_kwargs):
-        return [row()]
-
-    monkeypatch.setattr(route_read, "get_or_fetch_daily", _fetch)
-    monkeypatch.setattr(route_read, "query_canonical_rows", _boom_fetch)
+    calls: dict = {}
+    _patch_queries(monkeypatch, [row()], [row()], calls)
+    monkeypatch.setattr(route_read, "get_or_fetch_daily", _boom_fetch)
     response = client.get(
         path,
         params={"ts_code": "600519.SH", "start_date": "20260902", "end_date": "20260902"},
@@ -319,7 +338,7 @@ def test_http_flag_off_serves_mirror_rows(
     assert response.status_code == 200
     body = response.json()
     assert body["items"][0][next(iter(marker))] == marker[next(iter(marker))]
-    assert "_read_source" not in body
+    assert body["_read_source"] == "market"
     assert captured == []
 
 

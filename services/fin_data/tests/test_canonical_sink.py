@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from core.db_connection import get_connection as open_connection
 from data_mirror import _cache, _cron
 from data_mirror._schema import A_DAILY_COLS, SW_SECTOR_DAILY_COLS
@@ -250,7 +252,7 @@ def test_sink_is_idempotent_and_persists_full_lineage_and_extra_basic_columns(tm
         conn.close()
 
 
-def test_mirror_survives_canonical_failure_and_audit_can_replay(monkeypatch, tmp_path):
+def test_a_share_canonical_failure_does_not_commit_mirror(monkeypatch, tmp_path):
     path = _install_db(tmp_path)
     factory = _factory(path)
     conn = factory()
@@ -266,17 +268,16 @@ def test_mirror_survives_canonical_failure_and_audit_can_replay(monkeypatch, tmp
     conn.close()
     monkeypatch.setattr(_cache, "get_connection", factory)
 
-    result = _cache._upsert_mirror_result("mirror_a_daily", A_DAILY_COLS, [_bar()])
-    assert result.mirror_written == 1
-    assert result.canonical_written == 0
-    assert result.canonical_status == "failed"
-    assert result.audit_ids
+    with pytest.raises(_cache.AShareCanonicalWriteError) as caught:
+        _cache._upsert_mirror_result("mirror_a_daily", A_DAILY_COLS, [_bar()])
+    assert caught.value.canonical_status == "failed"
+    assert caught.value.audit_id
 
     conn = factory()
     try:
         assert (
             conn.execute("SELECT COUNT(*) AS n FROM mirror_a_daily").fetchone()["n"]
-            == 1
+            == 0
         )
         assert (
             conn.execute("SELECT COUNT(*) AS n FROM market_daily_kline").fetchone()["n"]
@@ -286,6 +287,7 @@ def test_mirror_survives_canonical_failure_and_audit_can_replay(monkeypatch, tmp
             "SELECT id,status,payload_json FROM shadow_write_audit"
         ).fetchone()
         assert audit["status"] == "FAILED"
+        assert "000001.SZ" in audit["payload_json"]
         conn.execute("DROP TRIGGER reject_kline")
         conn.commit()
         audit_id = int(audit["id"])
@@ -297,6 +299,10 @@ def test_mirror_survives_canonical_failure_and_audit_can_replay(monkeypatch, tmp
     conn = factory()
     try:
         assert (
+            conn.execute("SELECT COUNT(*) AS n FROM mirror_a_daily").fetchone()["n"]
+            == 0
+        )
+        assert (
             conn.execute("SELECT COUNT(*) AS n FROM market_daily_kline").fetchone()["n"]
             == 1
         )
@@ -304,6 +310,76 @@ def test_mirror_survives_canonical_failure_and_audit_can_replay(monkeypatch, tmp
             "SELECT status FROM shadow_write_audit WHERE id=%s", (audit_id,)
         ).fetchone()["status"]
         assert status == "REPLAYED"
+    finally:
+        conn.close()
+
+
+def test_a_share_partial_keeps_mapped_market_rows(monkeypatch, tmp_path):
+    path = _install_db(tmp_path)
+    factory = _factory(path)
+    monkeypatch.setattr(_cache, "get_connection", factory)
+
+    result = _cache._upsert_mirror_result(
+        "mirror_a_daily",
+        A_DAILY_COLS,
+        [_bar(), _bar("999999.SZ")],
+    )
+    assert result.canonical_status == "partial"
+    assert result.mirror_written == 2
+    assert result.canonical_written == 1
+
+    conn = factory()
+    try:
+        assert (
+            conn.execute("SELECT COUNT(*) AS n FROM mirror_a_daily").fetchone()["n"]
+            == 2
+        )
+        assert (
+            conn.execute("SELECT COUNT(*) AS n FROM market_daily_kline").fetchone()["n"]
+            == 1
+        )
+        audit = conn.execute(
+            "SELECT status FROM shadow_write_audit"
+        ).fetchone()
+        assert audit["status"] == "PARTIAL"
+    finally:
+        conn.close()
+
+
+def test_cron_a_share_canonical_failure_is_fail_status(monkeypatch, tmp_path):
+    path = _install_db(tmp_path)
+    factory = _factory(path)
+    conn = factory()
+    conn.executescript(
+        """
+        CREATE TRIGGER reject_kline BEFORE INSERT ON market_daily_kline
+        BEGIN
+          SELECT RAISE(ABORT, 'canonical unavailable');
+        END;
+        """
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(_cache, "get_connection", factory)
+    monkeypatch.setattr(_cron, "_df_to_records", lambda rows: rows)
+    monkeypatch.setattr(_cron, "_tushare_call", lambda *_args, **_kwargs: [_bar()])
+
+    result = _cron.pull_one_day_detailed("a_daily", "20260903")
+    assert str(result["status"]).startswith("fail:")
+    assert result["canonical_status"] == "failed"
+    assert result["mirror_written"] == 0
+    assert result["canonical_written"] == 0
+
+    conn = factory()
+    try:
+        assert (
+            conn.execute("SELECT COUNT(*) AS n FROM mirror_a_daily").fetchone()["n"]
+            == 0
+        )
+        assert (
+            conn.execute("SELECT COUNT(*) AS n FROM market_daily_kline").fetchone()["n"]
+            == 0
+        )
     finally:
         conn.close()
 

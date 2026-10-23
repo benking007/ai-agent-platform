@@ -1,10 +1,12 @@
 """Canonical write sink for the Tushare localization transition.
 
-Mirror writers remain the serving source during Phase 1-5.  Callers write the
-mirror row first, then invoke this sink on the same connection.  Canonical DML
-is isolated by a savepoint: a canonical failure rolls back only the savepoint,
-records a replayable ``shadow_write_audit`` row, and lets the caller commit the
-mirror write.
+Callers write the mirror row first, then invoke this sink on the same
+connection.  Canonical DML is isolated by a savepoint: a canonical failure
+rolls back only that savepoint, records a replayable ``shadow_write_audit``
+row, and returns ``status="failed"`` without raising.  HK/US callers may still
+commit the mirror write.  A-share daily triad callers (``a_daily``,
+``a_daily_basic``, ``adj_factor``) must not: product truth is ``market_*``,
+so a failed canonical upsert has to roll the mirror DML back as well.
 """
 
 from __future__ import annotations
@@ -827,6 +829,51 @@ def _write_sw_sector_rows(
         )
 
 
+_AUDIT_COPY_COLUMNS = (
+    "ingest_run_id",
+    "source_key",
+    "lineage_source",
+    "mirror_table",
+    "canonical_table",
+    "status",
+    "row_count",
+    "mapped_count",
+    "skipped_count",
+    "error_class",
+    "error_message",
+    "payload_json",
+)
+
+
+def snapshot_audit(conn: Any, audit_id: int | None) -> dict[str, Any] | None:
+    """Copy an uncommitted audit row before the caller rolls mirror DML back."""
+    if not audit_id:
+        return None
+    columns = ", ".join(_AUDIT_COPY_COLUMNS)
+    cur = conn.cursor()
+    cur.execute(f"SELECT {columns} FROM {AUDIT_TABLE} WHERE id=%s", (audit_id,))
+    row = cur.fetchone()
+    if not row:
+        return None
+    if isinstance(row, Mapping):
+        return {column: row[column] for column in _AUDIT_COPY_COLUMNS}
+    return dict(zip(_AUDIT_COPY_COLUMNS, row, strict=True))
+
+
+def restore_audit(conn: Any, row: Mapping[str, Any] | None) -> int | None:
+    """Re-insert a snapshotted audit row. The caller commits."""
+    if not row:
+        return None
+    columns = ", ".join(_AUDIT_COPY_COLUMNS)
+    placeholders = ", ".join(["%s"] * len(_AUDIT_COPY_COLUMNS))
+    cur = conn.cursor()
+    cur.execute(
+        f"INSERT INTO {AUDIT_TABLE} ({columns}) VALUES ({placeholders})",
+        tuple(row.get(column) for column in _AUDIT_COPY_COLUMNS),
+    )
+    return int(cur.lastrowid) if cur.lastrowid is not None else None
+
+
 def _record_audit(
     conn: Any,
     *,
@@ -886,7 +933,9 @@ def write_canonical_rows(
 
     When ``conn`` is supplied, the caller owns commit/rollback.  The caller may
     already have uncommitted mirror DML; only canonical statements are wrapped
-    in the ``canonical_sink`` savepoint.
+    in the ``canonical_sink`` savepoint.  A ``failed`` result means the market
+    upsert was rolled back.  A-share triad callers must roll their mirror DML
+    back too.  HK/US callers may still commit the mirror rows.
     """
 
     materialized = [dict(row) for row in rows]
@@ -1127,5 +1176,7 @@ __all__ = [
     "CanonicalWriteResult",
     "ensure_canonical_sink_schema",
     "replay_audit",
+    "restore_audit",
+    "snapshot_audit",
     "write_canonical_rows",
 ]
