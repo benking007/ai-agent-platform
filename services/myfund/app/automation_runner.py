@@ -1290,8 +1290,9 @@ def _lease_seconds() -> int:
     return _normalize_lease_seconds(_LEASE_SECONDS)
 
 
-def _lease_expiry_text(now: datetime | None = None) -> str:
-    return _now_text((now or _now_local()) + timedelta(seconds=_lease_seconds()))
+def _lease_expiry_text(now: datetime | None = None, ttl_seconds: int | None = None) -> str:
+    seconds = _lease_seconds() if ttl_seconds is None else max(30, int(ttl_seconds))
+    return _now_text((now or _now_local()) + timedelta(seconds=seconds))
 
 
 def _try_db_lease(task_id: int) -> bool:
@@ -1312,9 +1313,18 @@ def _try_db_lease(task_id: int) -> bool:
         return False
 
 
-def renew_task_lease(task_id: int) -> bool:
+LEASE_HEARTBEAT_INTERVAL_SEC = 30.0
+LEASE_HEARTBEAT_TTL_SEC = 90
+AUTOMATION_RESTART_ERROR = "执行被服务重启中断"
+AUTOMATION_RESTART_NOTIFIED_ERROR = (
+    "执行被服务重启中断。通知可能已经发出，请到通知渠道核对，系统不会再次推送。"
+)
+_REQUEUE_BLOCKING_NOTIFY = ("sent", "outcome_unknown", "delivering")
+
+
+def renew_task_lease(task_id: int, ttl_seconds: int | None = None) -> bool:
     """Extend a held lease; no-op when the row is not leased."""
-    expiry = _lease_expiry_text()
+    expiry = _lease_expiry_text(ttl_seconds=ttl_seconds)
     try:
         with get_conn() as conn:
             cur = conn.execute(
@@ -1349,6 +1359,28 @@ def try_acquire_task(task_id: int, cancel_event: threading.Event | None = None) 
         _running[task_id] = time.time()
         _run_controls[task_id] = _RunControl(cancel_event or threading.Event())
         return True
+
+
+def lease_heartbeat_loop(
+    task_id: int,
+    stop: threading.Event,
+    interval: float = LEASE_HEARTBEAT_INTERVAL_SEC,
+) -> None:
+    """Renew the execution lease until the run asks the loop to stop."""
+    while not stop.wait(interval):
+        renew_task_lease(int(task_id), ttl_seconds=LEASE_HEARTBEAT_TTL_SEC)
+
+
+def _start_lease_heartbeat(task_id: int) -> tuple[threading.Event, threading.Thread]:
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=lease_heartbeat_loop,
+        args=(int(task_id), stop),
+        name=f"automation-lease-{int(task_id)}",
+        daemon=True,
+    )
+    thread.start()
+    return stop, thread
 
 
 def release_task(task_id: int) -> None:
@@ -1417,6 +1449,177 @@ def settle_stale_runs(task_id: int) -> None:
             "WHERE task_id = ? AND status = 'running'",
             (finished, task_id),
         )
+
+
+def _row_has(row, name: str) -> bool:
+    try:
+        keys = row.keys()
+    except AttributeError:
+        return False
+    return name in keys
+
+
+def _notification_blocks_requeue(conn, run_id: int) -> bool:
+    """True when this run already sent, or may have sent, a notification.
+
+    A missing ``automation_run_id`` column cannot prove the send did not happen,
+    so requeue stays off until the column exists.
+    """
+    return _blocking_notification_status(conn, run_id) is not None
+
+
+def _blocking_notification_status(conn, run_id: int) -> str | None:
+    from .db import table_columns
+
+    columns = table_columns(conn, "notification_outbox")
+    if "automation_run_id" not in columns:
+        return "unlinked"
+    marks = ", ".join("?" for _ in _REQUEUE_BLOCKING_NOTIFY)
+    found = conn.execute(
+        "SELECT status FROM notification_outbox "
+        f"WHERE automation_run_id = ? AND status IN ({marks}) LIMIT 1",
+        (int(run_id), *_REQUEUE_BLOCKING_NOTIFY),
+    ).fetchone()
+    if found is None:
+        return None
+    return str(found["status"] or "")
+
+
+def _arm_schedule_requeue(conn, task_id: int) -> None:
+    from .db import table_columns
+
+    if "schedule_requeue_pending" not in table_columns(conn, "automation_task"):
+        return
+    conn.execute(
+        "UPDATE automation_task SET schedule_requeue_pending = 1 WHERE id = ?",
+        (int(task_id),),
+    )
+
+
+def _lease_still_held(conn, task_id: int) -> bool:
+    from .db import table_columns
+
+    if "exec_lease_until" not in table_columns(conn, "automation_task"):
+        return False
+    row = conn.execute(
+        "SELECT exec_lease_until FROM automation_task WHERE id = ?",
+        (int(task_id),),
+    ).fetchone()
+    lease = (row["exec_lease_until"] if row is not None else None) or ""
+    return bool(lease) and str(lease) > _now_text()
+
+
+def finalize_orphaned_runs(
+    conn,
+    *,
+    clear_all_leases: bool = False,
+    only_unleased: bool = False,
+) -> int:
+    """Fail leftover running rows. Requeue a schedule slot once when nothing was sent.
+
+    ``only_unleased`` is the in-process sweep: a live owner, or a lease that is
+    still being heartbeated, is left alone. Startup passes ``only_unleased``
+    false because this process owns no runs yet.
+    """
+    from .db import table_columns
+
+    run_cols = table_columns(conn, "automation_run")
+    if "status" not in run_cols or "id" not in run_cols:
+        return 0
+    selected = ["id"]
+    for name in ("task_id", "trigger", "schedule_requeue"):
+        if name in run_cols:
+            selected.append(name)
+    rows = conn.execute(
+        f"SELECT {', '.join(selected)} FROM automation_run WHERE status = 'running'"
+    ).fetchall()
+    cleaned = 0
+    locally_running: set[int] = set()
+    if only_unleased:
+        with _running_lock:
+            locally_running = set(_running)
+    for row in rows:
+        run_id = int(row["id"])
+        task_id = int(row["task_id"]) if _row_has(row, "task_id") and row["task_id"] else 0
+        if only_unleased and task_id and task_id in locally_running:
+            continue
+        if only_unleased and task_id and _lease_still_held(conn, task_id):
+            continue
+        blocking = (
+            _blocking_notification_status(conn, run_id) if task_id else None
+        )
+        error = (
+            AUTOMATION_RESTART_NOTIFIED_ERROR
+            if blocking not in (None, "unlinked")
+            else AUTOMATION_RESTART_ERROR
+        )
+        cur = conn.execute(
+            "UPDATE automation_run SET status = 'failed', error = ?, "
+            "finished_at = COALESCE(finished_at, CURRENT_TIMESTAMP) "
+            "WHERE id = ? AND status = 'running'",
+            (error, run_id),
+        )
+        if int(getattr(cur, "rowcount", 0) or 0) <= 0:
+            continue
+        cleaned += 1
+        trigger = row["trigger"] if _row_has(row, "trigger") else None
+        already_requeued = bool(row["schedule_requeue"]) if _row_has(row, "schedule_requeue") else False
+        if (
+            task_id
+            and trigger == "schedule"
+            and not already_requeued
+            and not _notification_blocks_requeue(conn, run_id)
+        ):
+            _arm_schedule_requeue(conn, task_id)
+        if task_id and not clear_all_leases:
+            try:
+                conn.execute(
+                    "UPDATE automation_task SET exec_lease_until = NULL WHERE id = ?",
+                    (task_id,),
+                )
+            except Exception:  # noqa: BLE001 - older schemas may lack the column
+                logger.debug("clear dead automation lease skipped", exc_info=True)
+    if clear_all_leases:
+        try:
+            if "exec_lease_until" in table_columns(conn, "automation_task"):
+                conn.execute("UPDATE automation_task SET exec_lease_until = NULL")
+        except Exception:  # noqa: BLE001 - older schemas may lack the column
+            logger.debug("clear automation leases on startup skipped", exc_info=True)
+    return cleaned
+
+
+def sweep_dead_automation_runs() -> int:
+    """Fail runs whose lease heartbeat has stopped and this process is not running them."""
+    try:
+        with get_conn() as conn:
+            cleaned = finalize_orphaned_runs(
+                conn, clear_all_leases=False, only_unleased=True
+            )
+        if cleaned:
+            logger.warning("swept dead automation runs count=%s", cleaned)
+        return cleaned
+    except Exception:
+        logger.warning("sweep dead automation runs skipped", exc_info=True)
+        return 0
+
+
+def claim_schedule_requeue(task_id: int) -> bool:
+    """Consume the one-time slot requeue flag. False when this start is not that retry."""
+    from .db import table_columns
+
+    try:
+        with get_conn() as conn:
+            if "schedule_requeue_pending" not in table_columns(conn, "automation_task"):
+                return False
+            cur = conn.execute(
+                "UPDATE automation_task SET schedule_requeue_pending = 0 "
+                "WHERE id = ? AND schedule_requeue_pending = 1",
+                (int(task_id),),
+            )
+            return int(getattr(cur, "rowcount", 0) or 0) > 0
+    except Exception:
+        logger.warning("claim schedule requeue skipped task_id=%s", task_id, exc_info=True)
+        return False
 
 
 def _safe_artifact_stem(name: str) -> str:
@@ -1698,6 +1901,7 @@ def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
     outcome_status: str | None = None,
     report_quality_score: float | None = None,
     report_quality_band: str | None = None,
+    schedule_requeue: int = 0,
 ) -> int:
     def _write(run_status: str, run_error: str | None) -> int:
         columns = [
@@ -1718,6 +1922,7 @@ def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
             "outcome_status",
             "report_quality_score",
             "report_quality_band",
+            "schedule_requeue",
         ]
         values: list = [
             task_id,
@@ -1737,6 +1942,7 @@ def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
             outcome_status,
             report_quality_score,
             report_quality_band,
+            int(schedule_requeue or 0),
         ]
         with get_conn() as conn:
             run_columns = table_columns(conn, "automation_run")
@@ -2466,6 +2672,7 @@ def notify_insufficient_points_run(
             payload,
             task_notify_channel=task.get("notify_channel"),
             idempotency_key=insufficient_points_idempotency_key(task, when),
+            automation_run_id=int(run_id) if run_id else None,
         )
     except Exception:
         logger.exception(
@@ -2566,6 +2773,7 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
             f"run_{status}",
             payload,
             task_notify_channel=task.get("notify_channel"),
+            automation_run_id=int(run_id),
         )
     except Exception:
         logger.exception(
@@ -2705,6 +2913,8 @@ def _run_automation_task_unified(
     cancel_event = cancel_event or threading.Event()
     if not try_acquire_task(task_id, cancel_event):
         return {"skipped": True}
+    stop_heartbeat, heartbeat_thread = _start_lease_heartbeat(task_id)
+    schedule_requeue = 1 if claim_schedule_requeue(task_id) else 0
     try:
         _replay_finalization_retries()
         settle_stale_runs(task_id)
@@ -2725,6 +2935,7 @@ def _run_automation_task_unified(
             output_name=None,
             error=None,
             task_name=task_name,
+            schedule_requeue=schedule_requeue,
         )
         with _running_lock:
             control = _run_controls.get(task_id)
@@ -2870,6 +3081,8 @@ def _run_automation_task_unified(
             _complete_one_off_task(task, trigger, result)
         return result
     finally:
+        stop_heartbeat.set()
+        heartbeat_thread.join(timeout=1)
         release_task(task_id)
 
 
@@ -3083,7 +3296,38 @@ def collect_due_tasks(now: datetime | None = None) -> list[dict]:
                 due.append({"id": task_id, "user_id": int(row["user_id"] or 0)})
         except Exception:  # noqa: S112, BLE001 - legacy scheduler skips malformed task rows
             continue
+    due_ids = {int(item["id"]) for item in due}
+    for item in _pending_schedule_requeues():
+        if int(item["id"]) not in due_ids:
+            due.append(item)
+            due_ids.add(int(item["id"]))
     return due
+
+
+def _pending_schedule_requeues() -> list[dict]:
+    """Tasks whose interrupted schedule slot is waiting for its one retry."""
+    from .db import table_columns
+
+    try:
+        with get_conn() as conn:
+            if "schedule_requeue_pending" not in table_columns(conn, "automation_task"):
+                return []
+            rows = conn.execute(
+                "SELECT id, user_id FROM automation_task "
+                "WHERE enabled = 1 AND IFNULL(status, 'active') = 'active' "
+                "AND schedule_requeue_pending = 1"
+            ).fetchall()
+    except Exception:
+        logger.warning("pending schedule requeue scan skipped", exc_info=True)
+        return []
+    return [
+        {
+            "id": int(row["id"]),
+            "user_id": int(row["user_id"] or 0),
+            "schedule_requeue": True,
+        }
+        for row in rows
+    ]
 
 
 def collect_due_task_ids(now: datetime | None = None) -> list[int]:

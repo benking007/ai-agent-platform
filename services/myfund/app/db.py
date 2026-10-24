@@ -588,6 +588,7 @@ def _migrate_mysql(conn) -> None:
             "notify_channel": "TEXT",
             "build_started_at": "VARCHAR(32) NULL",
             "exec_lease_until": "DATETIME NULL",
+            "schedule_requeue_pending": "TINYINT NOT NULL DEFAULT 0",
             "definition": "LONGTEXT NULL",
             "source": "VARCHAR(64) NOT NULL DEFAULT 'custom'",
             "template_id": "VARCHAR(64) NULL",
@@ -613,6 +614,7 @@ def _migrate_mysql(conn) -> None:
             "strategy_revision_id": "BIGINT NULL",
             "portfolio_snapshot_id": "BIGINT NULL",
             "strategy_hash": "CHAR(64) NULL",
+            "schedule_requeue": "TINYINT NOT NULL DEFAULT 0",
         },
         "notification_channel": {
             "is_default": "TINYINT(1) NOT NULL DEFAULT 0",
@@ -622,6 +624,7 @@ def _migrate_mysql(conn) -> None:
             "max_attempts": "INT NOT NULL DEFAULT 3",
             "backoff_seconds": "DOUBLE NOT NULL DEFAULT 3",
             "idempotency_key": "VARCHAR(128) NULL",
+            "automation_run_id": "BIGINT NULL",
         },
         "fund_estimate_cache": {
             "bias": "DOUBLE NULL",
@@ -697,6 +700,7 @@ def _migrate_mysql(conn) -> None:
     from .workflow_signal_schema import migrate_mysql
 
     migrate_mysql(conn)
+    _ensure_notification_outbox_delivery_status(conn)
     conn.execute(
         "UPDATE chat_session SET updated_at = COALESCE(updated_at, created_at, NOW()) "
         "WHERE updated_at IS NULL OR updated_at = ''"
@@ -1291,6 +1295,22 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
         run_cols.add("warning")
     if run_cols:
         _rebuild_automation_run_if_status_stale(conn)
+    run_cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()
+    }
+    if run_cols and "schedule_requeue" not in run_cols:
+        conn.execute(
+            "ALTER TABLE automation_run ADD COLUMN schedule_requeue "
+            "INTEGER NOT NULL DEFAULT 0"
+        )
+    task_cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()
+    }
+    if task_cols and "schedule_requeue_pending" not in task_cols:
+        conn.execute(
+            "ALTER TABLE automation_task ADD COLUMN schedule_requeue_pending "
+            "INTEGER NOT NULL DEFAULT 0"
+        )
     conn.execute(
         "CREATE TABLE IF NOT EXISTS automation_confirm ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -1475,6 +1495,156 @@ def _migrate_notification_tables(conn: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_notification_outbox_idempotency "
         "ON notification_outbox(idempotency_key)"
     )
+    outbox_cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(notification_outbox)").fetchall()
+    }
+    if outbox_cols and "automation_run_id" not in outbox_cols:
+        conn.execute(
+            "ALTER TABLE notification_outbox ADD COLUMN automation_run_id INTEGER"
+        )
+    _ensure_notification_outbox_delivery_status(conn)
+
+
+_OUTBOX_STATUS_CHECK = (
+    "'pending','sent','failed','expired','delivering','outcome_unknown'"
+)
+
+
+def _ensure_notification_outbox_delivery_status(conn) -> None:
+    """Allow delivering / outcome_unknown on outbox rows created before the claim."""
+    if not table_columns(conn, "notification_outbox"):
+        return
+    if _is_mysql_conn(conn):
+        _ensure_mysql_outbox_status_check(conn)
+        return
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox'"
+    ).fetchone()
+    ddl = ""
+    if row is not None:
+        ddl = row["sql"] if hasattr(row, "keys") else row[0]
+    if "outcome_unknown" in str(ddl or ""):
+        return
+    _rebuild_sqlite_notification_outbox(conn)
+
+
+def _ensure_mysql_outbox_status_check(conn) -> None:
+    import re
+
+    version = str(conn.execute("SELECT VERSION() AS v").fetchone()["v"])
+    mariadb = "MariaDB" in version
+    if mariadb:
+        rows = conn.execute(
+            "SELECT CONSTRAINT_NAME AS name, CHECK_CLAUSE AS clause "
+            "FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS "
+            "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'notification_outbox'"
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT tc.CONSTRAINT_NAME AS name, cc.CHECK_CLAUSE AS clause "
+            "FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc "
+            "JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc "
+            "ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA "
+            "AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME "
+            "WHERE tc.TABLE_SCHEMA = DATABASE() "
+            "AND tc.TABLE_NAME = 'notification_outbox' "
+            "AND tc.CONSTRAINT_TYPE = 'CHECK'"
+        ).fetchall()
+    replacement = f"status IN ({_OUTBOX_STATUS_CHECK})"
+    for row in rows:
+        clause = str(row["clause"])
+        if not re.search(r"\bstatus[`\"]?\s+IN\s*\(", clause, re.IGNORECASE):
+            continue
+        if "outcome_unknown" in clause:
+            continue
+        name = str(row["name"]).replace("`", "``")
+        if mariadb and name == "status":
+            conn.execute(
+                "ALTER TABLE notification_outbox MODIFY COLUMN status "
+                "VARCHAR(32) NOT NULL DEFAULT 'pending' "
+                f"CHECK ({replacement})"
+            )
+        else:
+            drop = "DROP CONSTRAINT" if mariadb else "DROP CHECK"
+            conn.execute(
+                "ALTER TABLE notification_outbox "
+                f"{drop} `{name}`, ADD CONSTRAINT `{name}` CHECK ({replacement})"
+            )
+
+
+def _rebuild_sqlite_notification_outbox(conn) -> None:
+    """Rebuild a pre-claim outbox so the status CHECK accepts the new values."""
+    cols = table_columns(conn, "notification_outbox")
+    if not cols:
+        return
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(
+        """
+        CREATE TABLE notification_outbox_new (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id       INTEGER NOT NULL,
+            channel_id    INTEGER,
+            binding_id    INTEGER,
+            kind          TEXT NOT NULL,
+            payload       TEXT NOT NULL DEFAULT '{}',
+            status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN (
+                              'pending', 'sent', 'failed', 'expired', 'delivering',
+                              'outcome_unknown'
+                          )),
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at TEXT,
+            max_attempts  INTEGER NOT NULL DEFAULT 3,
+            backoff_seconds REAL NOT NULL DEFAULT 3,
+            idempotency_key TEXT NOT NULL UNIQUE,
+            automation_run_id INTEGER,
+            last_error    TEXT,
+            created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+            sent_at       TEXT
+        )
+        """
+    )
+    shared = [
+        name
+        for name in (
+            "id",
+            "user_id",
+            "channel_id",
+            "binding_id",
+            "kind",
+            "payload",
+            "status",
+            "attempt_count",
+            "next_attempt_at",
+            "max_attempts",
+            "backoff_seconds",
+            "idempotency_key",
+            "automation_run_id",
+            "last_error",
+            "created_at",
+            "sent_at",
+        )
+        if name in cols
+    ]
+    col_sql = ", ".join(shared)
+    conn.execute(
+        f"INSERT INTO notification_outbox_new ({col_sql}) "
+        f"SELECT {col_sql} FROM notification_outbox"
+    )
+    conn.execute("DROP TABLE notification_outbox")
+    conn.execute("ALTER TABLE notification_outbox_new RENAME TO notification_outbox")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_notification_outbox_user "
+        "ON notification_outbox(user_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_notification_outbox_status "
+        "ON notification_outbox(status)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_notification_outbox_idempotency "
+        "ON notification_outbox(idempotency_key)"
+    )
+    conn.execute("PRAGMA foreign_keys = ON")
 
 
 def _ensure_user_memory_table(conn: sqlite3.Connection) -> None:

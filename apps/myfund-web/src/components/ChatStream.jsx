@@ -1252,6 +1252,8 @@ export default function ChatStream({
   historyError = '',
   historyLoading = false,
   onRetryHistory,
+  interruptJobId = null,
+  onContinueInterrupted,
 }) {
   const { t } = useTranslation();
   const [innerDraft, setInnerDraft] = useState('');
@@ -1542,6 +1544,18 @@ export default function ChatStream({
             </section>
           ))}
           {turns.length === 0 ? liveAssistant : null}
+          {interruptJobId && !diagnosing ? (
+            <div className="chat-interrupt-banner" data-testid="chat-interrupt-banner">
+              <button
+                type="button"
+                className="btn-secondary"
+                data-testid="chat-continue-interrupted"
+                onClick={() => onContinueInterrupted?.(interruptJobId)}
+              >
+                {t('chat.continueInterrupted')}
+              </button>
+            </div>
+          ) : null}
         </div>
       </div>
 

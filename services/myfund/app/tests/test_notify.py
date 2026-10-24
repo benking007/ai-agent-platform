@@ -1544,6 +1544,78 @@ class NotifyDecisionTests(unittest.TestCase):
         self.assertEqual(row["backoff_seconds"], 1)
         self.assertTrue(row["idempotency_key"])
 
+    def test_send_marks_delivering_before_adapter_and_does_not_resend(self):
+        from app.db import get_conn
+
+        self._create_email(config={**EMAIL_CONFIG, "recipients": ["a@example.com"]})
+        seen = {}
+
+        def _send(_channel, _binding, _message):
+            with get_conn() as conn:
+                seen["status"] = conn.execute(
+                    "SELECT status FROM notification_outbox ORDER BY id DESC LIMIT 1"
+                ).fetchone()["status"]
+            return SendResult(ok=True)
+
+        mock = MagicMock()
+        mock.send.side_effect = _send
+        with patch.object(ADAPTER_REGISTRY, "get", return_value=mock):
+            send_notification(
+                self._uid(),
+                "alert",
+                {"title": "T"},
+                idempotency_key="delivering-once",
+                automation_run_id=42,
+            )
+            again = send_notification(
+                self._uid(),
+                "alert",
+                {"title": "T"},
+                idempotency_key="delivering-once",
+                automation_run_id=42,
+            )
+        self.assertEqual(seen["status"], "delivering")
+        self.assertEqual(mock.send.call_count, 1)
+        self.assertTrue(again["sent"][0]["idempotent"])
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, automation_run_id FROM notification_outbox "
+                "WHERE automation_run_id = 42"
+            ).fetchone()
+        self.assertEqual(row["status"], "sent")
+        self.assertEqual(int(row["automation_run_id"]), 42)
+
+    def test_interrupted_delivery_becomes_outcome_unknown_and_is_not_retried(self):
+        from app.db import get_conn
+        from app.notify import settle_interrupted_deliveries
+
+        self._create_email(config={**EMAIL_CONFIG, "recipients": ["a@example.com"]})
+        with get_conn() as conn:
+            channel = conn.execute(
+                "SELECT id FROM notification_channel WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+                (self._uid(),),
+            ).fetchone()
+            conn.execute(
+                "INSERT INTO notification_outbox "
+                "(user_id, channel_id, kind, payload, status, attempt_count, "
+                "max_attempts, backoff_seconds, idempotency_key, automation_run_id) "
+                "VALUES (?, ?, 'alert', '{}', 'delivering', 0, 3, 1, ?, 7)",
+                (self._uid(), channel["id"], "inflight-delivery-key"),
+            )
+        settled = settle_interrupted_deliveries()
+        self.assertGreaterEqual(settled, 1)
+        mock = MagicMock()
+        mock.send.return_value = SendResult(ok=True)
+        with patch.object(ADAPTER_REGISTRY, "get", return_value=mock):
+            process_notification_outbox()
+        mock.send.assert_not_called()
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status FROM notification_outbox WHERE idempotency_key = ?",
+                ("inflight-delivery-key",),
+            ).fetchone()
+        self.assertEqual(row["status"], "outcome_unknown")
+
     def test_extract_notify_channel_aliases_and_invalid(self):
         self.assertEqual(extract_notify_channel("请推送到微信"), "wechat")
         self.assertEqual(extract_notify_channel("通知渠道：iLink"), "wechat")

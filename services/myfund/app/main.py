@@ -184,21 +184,16 @@ def cleanup_orphaned_automation_runs() -> int:
     """启动时收口上个进程遗留的 running 记录；失败不得阻断服务启动。
 
     当前生产部署明确为单实例，因此本实例启动时可以把全部 running 视为
-    上个服务进程的孤儿；若未来改为多实例，需改成按 instance/lease 归属清理。
+    上个服务进程的孤儿。未发出通知的 schedule 档会标记一次补跑；已经发出
+    或可能已发出的不再补跑。
     """
     try:
         with get_conn() as conn:
-            cur = conn.execute(
-                "UPDATE automation_run "
-                "SET status = 'failed', error = ?, finished_at = CURRENT_TIMESTAMP "
-                "WHERE status = 'running'",
-                ("执行被服务重启中断",),
+            from .automation_runner import finalize_orphaned_runs
+
+            cleaned = finalize_orphaned_runs(
+                conn, clear_all_leases=True, only_unleased=False
             )
-            cleaned = max(0, int(getattr(cur, "rowcount", 0) or 0))
-            try:
-                conn.execute("UPDATE automation_task SET exec_lease_until = NULL")
-            except Exception:  # noqa: BLE001 - older schemas may lack the column
-                logger.debug("clear automation leases on startup skipped", exc_info=True)
         if cleaned:
             logger.warning(
                 "marked orphaned automation runs failed on startup count=%s",
@@ -247,6 +242,9 @@ async def lifespan(_app: FastAPI):
         warm_pool(config)
     init_db()
     _set_component_status("database", "ready")
+    from .notify import settle_interrupted_deliveries
+
+    settle_interrupted_deliveries()
     cleanup_orphaned_automation_runs()
     cleanup_orphaned_chat_jobs()
     try:

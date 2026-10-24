@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from . import config
 from .auth import get_current_user
-from .db import get_conn
+from .db import get_conn, table_columns
 from .secret_store import decrypt_config_secrets, encrypt_config_secrets
 from .time_semantics import format_utc_storage
 
@@ -1945,6 +1945,45 @@ def _message_from_payload(payload: Dict[str, Any]) -> Message:
     )
 
 
+def _commit_conn(conn) -> None:
+    commit = getattr(conn, "commit", None)
+    if callable(commit):
+        commit()
+
+
+def _claim_outbox_delivery(conn, outbox_id: int) -> bool:
+    """Commit ``delivering`` before the adapter runs, so a crash cannot retry it."""
+    cur = conn.execute(
+        "UPDATE notification_outbox SET status = 'delivering' "
+        "WHERE id = ? AND status = 'pending'",
+        (int(outbox_id),),
+    )
+    claimed = int(getattr(cur, "rowcount", 0) or 0) > 0
+    _commit_conn(conn)
+    return claimed
+
+
+def settle_interrupted_deliveries() -> int:
+    """Startup: a row left in ``delivering`` may already have reached the channel."""
+    try:
+        with get_conn() as conn:
+            cur = conn.execute(
+                "UPDATE notification_outbox SET status = 'outcome_unknown', "
+                "last_error = ? WHERE status = 'delivering'",
+                ("投递结果未知：进程在发送途中退出",),
+            )
+            settled = max(0, int(getattr(cur, "rowcount", 0) or 0))
+        if settled:
+            logger.warning(
+                "notification deliveries left in-flight marked outcome_unknown count=%s",
+                settled,
+            )
+        return settled
+    except Exception:
+        logger.warning("settle interrupted notification deliveries skipped", exc_info=True)
+        return 0
+
+
 def _insert_outbox(
     conn: sqlite3.Connection,
     user_id: int,
@@ -1956,6 +1995,7 @@ def _insert_outbox(
     max_attempts: int,
     backoff_seconds: float,
     idempotency_key: str,
+    automation_run_id: Optional[int] = None,
 ) -> tuple[int, bool]:
     existing = conn.execute(
         "SELECT id FROM notification_outbox WHERE idempotency_key = ?",
@@ -1963,21 +2003,42 @@ def _insert_outbox(
     ).fetchone()
     if existing is not None:
         return int(existing["id"]), False
+    fields = [
+        "user_id",
+        "channel_id",
+        "binding_id",
+        "kind",
+        "payload",
+        "status",
+        "attempt_count",
+        "next_attempt_at",
+        "max_attempts",
+        "backoff_seconds",
+        "idempotency_key",
+    ]
+    params: list[Any] = [
+        user_id,
+        channel_id,
+        binding_id,
+        kind,
+        json.dumps(payload, ensure_ascii=False),
+        "pending",
+        0,
+        None,
+        max(1, min(10, int(max_attempts))),
+        max(0.0, min(3600.0, float(backoff_seconds))),
+        idempotency_key,
+    ]
+    if (
+        automation_run_id is not None
+        and "automation_run_id" in table_columns(conn, "notification_outbox")
+    ):
+        fields.append("automation_run_id")
+        params.append(int(automation_run_id))
+    placeholders = ", ".join("?" for _ in fields)
     cur = conn.execute(
-        "INSERT INTO notification_outbox "
-        "(user_id, channel_id, binding_id, kind, payload, status, attempt_count, "
-        "next_attempt_at, max_attempts, backoff_seconds, idempotency_key) "
-        "VALUES (?, ?, ?, ?, ?, 'pending', 0, NULL, ?, ?, ?)",
-        (
-            user_id,
-            channel_id,
-            binding_id,
-            kind,
-            json.dumps(payload, ensure_ascii=False),
-            max(1, min(10, int(max_attempts))),
-            max(0.0, min(3600.0, float(backoff_seconds))),
-            idempotency_key,
-        ),
+        f"INSERT INTO notification_outbox ({', '.join(fields)}) VALUES ({placeholders})",
+        params,
     )
     return int(cur.lastrowid), True
 
@@ -2046,12 +2107,34 @@ def _deliver_one(
     binding: Optional[Binding],
     message: Message,
 ) -> tuple[SendResult, str]:
+    if not _claim_outbox_delivery(conn, outbox_id):
+        existing = conn.execute(
+            "SELECT status, last_error FROM notification_outbox WHERE id = ?",
+            (outbox_id,),
+        ).fetchone()
+        status = str(existing["status"] or "failed") if existing else "failed"
+        return (
+            SendResult(
+                ok=status == "sent",
+                error=(existing["last_error"] if existing and status != "sent" else None),
+                detail={"idempotent": True},
+            ),
+            status,
+        )
     adapter = ADAPTER_REGISTRY.get(channel.platform)
     if adapter is None:
         result = SendResult(ok=False, error=PLACEHOLDER_HINT)
-        return result, _mark_outbox(conn, outbox_id, result)
-    result = adapter.send(channel, binding, message)
-    return result, _mark_outbox(conn, outbox_id, result)
+    else:
+        try:
+            result = adapter.send(channel, binding, message)
+        except Exception as exc:  # noqa: BLE001 - adapter bugs are explicit send failures
+            logger.warning(
+                "notification adapter raised outbox_id=%s: %s", outbox_id, exc
+            )
+            result = SendResult(ok=False, error=str(exc)[:500])
+    status = _mark_outbox(conn, outbox_id, result)
+    _commit_conn(conn)
+    return result, status
 
 
 def _delivery_idempotency_key(
@@ -2076,6 +2159,7 @@ def _record_delivery(
     idempotency_base: str,
     max_attempts: int,
     backoff_seconds: float,
+    automation_run_id: Optional[int] = None,
 ) -> SendResult:
     binding_id = binding.id if binding else None
     idempotency_key = _delivery_idempotency_key(
@@ -2093,6 +2177,7 @@ def _record_delivery(
         max_attempts=max_attempts,
         backoff_seconds=backoff_seconds,
         idempotency_key=idempotency_key,
+        automation_run_id=automation_run_id,
     )
     if created:
         result, status = _deliver_one(conn, oid, channel, binding, message)
@@ -2134,6 +2219,7 @@ def _deliver_channel(
     idempotency_base: str,
     max_attempts: int,
     backoff_seconds: float,
+    automation_run_id: Optional[int] = None,
 ) -> tuple:
     """投递一个通道全部 binding。返回 (any_ok, wechat_expired)。"""
     any_ok = False
@@ -2153,6 +2239,7 @@ def _deliver_channel(
             idempotency_base=idempotency_base,
             max_attempts=max_attempts,
             backoff_seconds=backoff_seconds,
+            automation_run_id=automation_run_id,
         )
         if result.ok:
             any_ok = True
@@ -2172,6 +2259,7 @@ def send_notification(
     max_attempts: Optional[int] = None,
     backoff_seconds: Optional[float] = None,
     idempotency_key: Optional[str] = None,
+    automation_run_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Resolve one channel and enqueue/deliver; cross-platform fallback is opt-in.
 
@@ -2219,6 +2307,7 @@ def send_notification(
                     idempotency_base=idempotency_base,
                     max_attempts=attempts,
                     backoff_seconds=backoff,
+                    automation_run_id=automation_run_id,
                 )
         else:
             rows = conn.execute(
@@ -2252,6 +2341,7 @@ def send_notification(
                     idempotency_base=idempotency_base,
                     max_attempts=attempts,
                     backoff_seconds=backoff,
+                    automation_run_id=automation_run_id,
                 )
                 if wechat_expired:
                     skip_wechat = True
@@ -2342,7 +2432,8 @@ def process_notification_outbox(
                     )
                     del result
                 summary["processed"] += 1
-                summary[status] += 1
+                if status in summary:
+                    summary[status] += 1
         return summary
     finally:
         _OUTBOX_WORKER_LOCK.release()

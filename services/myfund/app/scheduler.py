@@ -496,9 +496,14 @@ async def scheduler_loop() -> None:
 
 
 async def _tick() -> None:
-    from .automation_runner import collect_due_tasks, run_automation_task_async
+    from .automation_runner import (
+        collect_due_tasks,
+        run_automation_task_async,
+        sweep_dead_automation_runs,
+    )
     from .build_service import expire_stale_builds
 
+    await asyncio.to_thread(sweep_dead_automation_runs)
     await asyncio.to_thread(expire_stale_builds)
     from .workflow_signals import poll_watches
 

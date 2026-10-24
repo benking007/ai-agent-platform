@@ -26,6 +26,8 @@ export default function Chat() {
     historyError,
     historyLoading,
     retryHistory,
+    interruptJobId,
+    continueInterrupted,
   } = useChatFlow({ initialSessionId });
 
   useEffect(() => {
@@ -67,6 +69,8 @@ export default function Chat() {
         historyError={historyError}
         historyLoading={historyLoading}
         onRetryHistory={retryHistory}
+        interruptJobId={interruptJobId}
+        onContinueInterrupted={continueInterrupted}
       />
     </AppShell>
   );
