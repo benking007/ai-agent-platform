@@ -14,6 +14,7 @@ import { isAutoMessage } from '../lib/autoConfirm.js';
 import { answerFromDeltaEvents, nextTypewriterText } from '../lib/chatAnswerStream.js';
 import { fetchWithHistoryRetry, isHistoryRetryCancelled } from '../lib/historyRetry.js';
 import { translate, useTranslation } from '../lib/i18n.js';
+import { isInterruptedByRestart } from '../lib/chatInterrupt.js';
 
 // chat 状态接口直接读取进程内 events；1 秒刷新让工具/子代理状态接近流式，同时保持轮询兼容。
 const POLL_INTERVAL_MS = 1000;
@@ -62,6 +63,9 @@ export function friendlyChatError(err, translateLabel = translate) {
 }
 
 function formatResult(status, translateLabel = translate) {
+  if (isInterruptedByRestart(status?.error) || isInterruptedByRestart(status?.finish_reason)) {
+    return translateLabel('chat.interruptedByRestart');
+  }
   if (status?.status === 'done' || status?.status === 'ok') {
     const answer = extractAnswer(status);
     if (answer) return answer;
@@ -176,6 +180,7 @@ export default function useChatFlow({ initialSessionId = null, restoreCachedSess
   const [historyError, setHistoryError] = useState('');
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyRetryNonce, setHistoryRetryNonce] = useState(0);
+  const [interruptJobId, setInterruptJobId] = useState(null);
   const setModel = (id) => {
     setModelState(persistModel(id));
   };
@@ -235,6 +240,7 @@ export default function useChatFlow({ initialSessionId = null, restoreCachedSess
     setDiagnosing(false);
     setHistoryError('');
     setHistoryLoading(false);
+    setInterruptJobId(null);
     loadedSession.current = false;
     runningResumed.current = false;
     stoppingRef.current = false;
@@ -362,15 +368,16 @@ export default function useChatFlow({ initialSessionId = null, restoreCachedSess
     setStatusLines([]);
     setLiveAnswerTarget('');
     setLiveAnswer('');
+    if (isInterruptedByRestart(result?.error) || isInterruptedByRestart(result?.finish_reason)) {
+      setInterruptJobId(result.job_id || null);
+    }
     if (TERMINAL_JOB.has(result?.status)) {
       notifySessionsChanged();
     }
     return true;
   };
 
-  const resumeJob = async (jobId, pollGen) => {
-    if (runningResumed.current) return;
-    runningResumed.current = true;
+  const pollExistingJob = async (jobId, pollGen) => {
     stoppingRef.current = false;
     setSending(true);
     setDiagnosing(true);
@@ -406,6 +413,40 @@ export default function useChatFlow({ initialSessionId = null, restoreCachedSess
     }
   };
 
+  const resumeJob = async (jobId, pollGen) => {
+    if (runningResumed.current) return;
+    runningResumed.current = true;
+    await pollExistingJob(jobId, pollGen);
+  };
+
+  const continueInterrupted = async (jobId) => {
+    const target = jobId || interruptJobId;
+    if (!target) return;
+    const myGen = genRef.current;
+    setSending(true);
+    setDiagnosing(true);
+    setStatusLines([t('chat.analyzing')]);
+    setLiveAnswerTarget('');
+    setLiveAnswer('');
+    try {
+      const started = await chatApi.resume(target);
+      if (!mountedRef.current || genRef.current !== myGen) return;
+      setInterruptJobId(null);
+      runningResumed.current = true;
+      await pollExistingJob(started.job_id, myGen);
+    } catch (err) {
+      if (!mountedRef.current || genRef.current !== myGen) return;
+      setMessages((prev) => [...prev, buildPollErrorMessage(
+        err,
+        friendlyChatError(err, t),
+        sessionIdRef.current,
+      )]);
+      setStatusLines([]);
+      setSending(false);
+      setDiagnosing(false);
+    }
+  };
+
   useEffect(() => {
     if (loadedSession.current || !sessionId) return;
     loadedSession.current = true;
@@ -425,6 +466,7 @@ export default function useChatFlow({ initialSessionId = null, restoreCachedSess
         }
         setHistoryError('');
         const hasAssistant = mapped.some((m) => m.role === 'assistant');
+        setInterruptJobId(isInterruptedByRestart(data?.job_error) ? (data.job_id || null) : null);
         if (shouldResumeJob({
           status: data?.status,
           jobId: data?.job_id,
@@ -568,6 +610,8 @@ export default function useChatFlow({ initialSessionId = null, restoreCachedSess
     setModel,
     handleSend,
     handleStop,
+    interruptJobId,
+    continueInterrupted,
     historyError,
     historyLoading,
     retryHistory,

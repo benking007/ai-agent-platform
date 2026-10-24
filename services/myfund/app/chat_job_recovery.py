@@ -16,7 +16,8 @@ from .db import _is_mysql_conn, get_conn
 
 logger = logging.getLogger(__name__)
 
-CHAT_JOB_RESTART_ERROR = "执行被服务重启中断"
+# Stable reason, separate from the sentence shown in the chat UI.
+CHAT_JOB_RESTART_ERROR = "interrupted_by_restart"
 CHAT_JOB_SHUTDOWN_ERROR = "执行被服务关闭中断"
 CHAT_JOB_LOST_ERROR = "执行进程异常丢失"
 CHAT_JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0

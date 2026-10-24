@@ -345,6 +345,7 @@ CREATE TABLE IF NOT EXISTS automation_task (
     notify_channel TEXT,
     build_started_at TEXT,
     exec_lease_until TEXT,
+    schedule_requeue_pending INTEGER NOT NULL DEFAULT 0,
     definition    TEXT NOT NULL DEFAULT '{}',
     source        TEXT NOT NULL DEFAULT 'custom',
     template_id   TEXT,
@@ -463,6 +464,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     strategy_revision_id INTEGER,
     portfolio_snapshot_id INTEGER,
     strategy_hash    TEXT,
+    schedule_requeue INTEGER NOT NULL DEFAULT 0,
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_automation_run_task ON automation_run(task_id);
@@ -607,13 +609,15 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
     kind          TEXT NOT NULL,
     payload       TEXT NOT NULL DEFAULT '{}',
     status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN (
-                      'pending', 'sent', 'failed', 'expired'
+                      'pending', 'sent', 'failed', 'expired', 'delivering',
+                      'outcome_unknown'
                   )),
     attempt_count INTEGER NOT NULL DEFAULT 0,
     next_attempt_at TEXT,
     max_attempts INTEGER NOT NULL DEFAULT 3,
     backoff_seconds REAL NOT NULL DEFAULT 3,
     idempotency_key TEXT NOT NULL UNIQUE,
+    automation_run_id INTEGER,
     last_error    TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
     sent_at       TEXT
@@ -894,13 +898,15 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
     kind          TEXT NOT NULL,
     payload       TEXT NOT NULL DEFAULT '{}',
     status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN (
-                      'pending', 'sent', 'failed', 'expired'
+                      'pending', 'sent', 'failed', 'expired', 'delivering',
+                      'outcome_unknown'
                   )),
     attempt_count INTEGER NOT NULL DEFAULT 0,
     next_attempt_at TEXT,
     max_attempts INTEGER NOT NULL DEFAULT 3,
     backoff_seconds REAL NOT NULL DEFAULT 3,
     idempotency_key TEXT NOT NULL UNIQUE,
+    automation_run_id INTEGER,
     last_error    TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
     sent_at       TEXT

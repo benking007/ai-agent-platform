@@ -3036,14 +3036,18 @@ def chat_session_history(
         row = _resolve_owned_session(conn, session_id, user["id"])
         pk = int(row["id"])
         public_id = _session_public_id(row)
+        job_error = None
         try:
             latest_job = conn.execute(
-                "SELECT job_id FROM chat_job WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+                "SELECT job_id, error FROM chat_job "
+                "WHERE session_id = ? ORDER BY id DESC LIMIT 1",
                 (public_id,),
             ).fetchone()
             job_id = latest_job["job_id"] if latest_job else None
+            job_error = latest_job["error"] if latest_job else None
         except Exception:
             job_id = None
+            job_error = None
         if not job_id:
             job_id = row["job_id"] if "job_id" in row.keys() else None
         stored = _session_store_messages(public_id, include_events=True)
@@ -3052,6 +3056,7 @@ def chat_session_history(
                 "session_id": public_id,
                 "status": row["status"],
                 "job_id": job_id,
+                "job_error": job_error,
                 "messages": [
                     {
                         "id": rec.get("id"),
@@ -3098,6 +3103,7 @@ def chat_session_history(
         "session_id": public_id,
         "status": row["status"],
         "job_id": job_id,
+        "job_error": job_error,
         "messages": messages,
     }
 

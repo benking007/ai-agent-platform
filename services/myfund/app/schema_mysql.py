@@ -450,6 +450,7 @@ CREATE TABLE IF NOT EXISTS automation_task (
     notify_channel  TEXT NULL,
     build_started_at {TS_NULL},
     exec_lease_until DATETIME NULL,
+    schedule_requeue_pending TINYINT NOT NULL DEFAULT 0,
     definition      LONGTEXT NULL,
     source          VARCHAR(64) NOT NULL DEFAULT 'custom',
     template_id     VARCHAR(64) NULL,
@@ -579,6 +580,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     strategy_revision_id BIGINT NULL,
     portfolio_snapshot_id BIGINT NULL,
     strategy_hash    CHAR(64) NULL,
+    schedule_requeue TINYINT NOT NULL DEFAULT 0,
     created_at       {TS},
     PRIMARY KEY (id),
     KEY idx_automation_run_task (task_id),
@@ -740,13 +742,14 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
     kind          VARCHAR(64) NOT NULL,
     payload       TEXT NOT NULL,
     status        VARCHAR(32) NOT NULL DEFAULT 'pending' CHECK (status IN (
-                      'pending','sent','failed','expired'
+                      'pending','sent','failed','expired','delivering','outcome_unknown'
                   )),
     attempt_count INT NOT NULL DEFAULT 0,
     next_attempt_at {TS_NULL},
     max_attempts  INT NOT NULL DEFAULT 3,
     backoff_seconds DOUBLE NOT NULL DEFAULT 3,
     idempotency_key VARCHAR(128) NOT NULL,
+    automation_run_id BIGINT NULL,
     last_error    TEXT NULL,
     created_at    {TS},
     sent_at       {TS_NULL},

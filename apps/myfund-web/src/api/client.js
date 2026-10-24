@@ -927,6 +927,7 @@ export const chatApi = {
   },
   // 轮询诊断任务状态：{ job_id, session_id, status, answer, events, ask_user?, clarification?, proposal_id? }
   status: (jobId) => api.get(`/chat/jobs/${encodeURIComponent(jobId)}`),
+  resume: (jobId) => api.post(`/chat/jobs/${encodeURIComponent(jobId)}/resume`, {}),
   stop: (sessionId) => api.post(`/chat/sessions/${encodeURIComponent(sessionId)}/stop`, {}),
   session: (sessionId) => api.get(`/chat/sessions/${encodeURIComponent(sessionId)}`),
   listSessions: () => api.get('/chat/sessions'),

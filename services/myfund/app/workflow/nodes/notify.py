@@ -124,6 +124,7 @@ def send_outcomes(
                 },
                 task_notify_channel=channel,
                 idempotency_key=f"workflow-notify-{run_id}-{spec.get('id') or channel}",
+                automation_run_id=int(run_id) if run_id is not None else None,
             )
         except Exception as exc:  # noqa: BLE001 - never block a finished draft
             outcome.status = "failed"
