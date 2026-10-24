@@ -200,7 +200,7 @@
             "gross_margin": 89.5552,
             "net_margin": 50.7516,
             "debt_to_assets": 15.1931,
-            "source": "/api/v1/tushare/fina/indicator",
+            "source": "/api/v1/findata/fina/indicator",
             "raw": {
               "ts_code": "600519.SH",
               "end_date": "20260630",
