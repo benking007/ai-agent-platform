@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8');
+const thread = readFileSync(new URL('./thread.js', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+
+test('the chat thread renders status text, not tool or step detail', () => {
+  assert.match(chat, /threadItems/);
+  assert.match(thread, /正在处理/);
+  assert.equal(chat.includes('tool_calls'), false);
+  assert.equal(chat.includes('events'), false);
+  assert.equal(chat.includes('步骤'), false);
+  assert.match(chat, /item\.role === 'status'/);
+});
+
+test('bot bubbles use the markdown renderer and the ask card sits in the thread', () => {
+  assert.match(chat, /ReactMarkdown/);
+  assert.match(chat, /remarkGfm/);
+  const streamAt = chat.indexOf('className="stream"');
+  const cardAt = chat.indexOf('<AskCard');
+  const composerAt = chat.indexOf('className="composer"');
+  assert.ok(streamAt >= 0 && cardAt > streamAt && composerAt > cardAt);
+  assert.match(chat, /也可以在下面直接回复/);
+  assert.equal(chat.includes('createPortal'), false);
+  assert.match(css, /\.ask-card/);
+  assert.doesNotMatch(css, /\.ask-card\s*\{[^}]*position\s*:\s*(fixed|sticky)/);
+  assert.match(css, /\.ask-letter/);
+});
