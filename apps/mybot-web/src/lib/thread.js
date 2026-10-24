@@ -70,12 +70,33 @@ export function itemsForRun(run) {
 export function threadItems(runs) {
   const items = (Array.isArray(runs) ? runs : []).flatMap(itemsForRun);
   let laterUser = false;
+  let laterUserText = '';
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i];
-    if (item.role === 'user') laterUser = true;
-    else if (item.role === 'bot' && item.ask) {
-      items[i] = { ...item, askAnswered: laterUser };
+    if (item.role === 'user') {
+      laterUser = true;
+      laterUserText = item.text;
+    } else if (item.role === 'bot' && item.ask) {
+      items[i] = {
+        ...item,
+        askAnswered: laterUser,
+        askChoice: laterUser ? laterUserText : '',
+      };
     }
   }
   return items;
+}
+
+export function applyPendingChoice(items, pendingText) {
+  const choice = String(pendingText || '').trim();
+  if (!choice || !Array.isArray(items)) return items;
+  const next = items.slice();
+  for (let i = next.length - 1; i >= 0; i -= 1) {
+    const item = next[i];
+    if (item.role === 'bot' && item.ask && !item.askAnswered) {
+      next[i] = { ...item, askAnswered: true, askChoice: choice };
+      break;
+    }
+  }
+  return next;
 }

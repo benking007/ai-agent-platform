@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { mybotsApi, setToken } from '../api.js';
-import { splitAskUser, threadItems } from '../lib/thread.js';
+import { applyPendingChoice, splitAskUser, threadItems } from '../lib/thread.js';
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
@@ -21,32 +21,37 @@ function BotMarkdown({ text }) {
   );
 }
 
-function AskCard({ ask, disabled, onChoose, onDismiss }) {
+function AskCard({ ask, disabled, onChoose, onDismiss, answered, selected }) {
   return (
-    <div className="ask-block">
+    <div className={`ask-block${answered ? ' answered' : ''}`}>
       <div className="ask-card">
         <div className="ask-head">
           <p className="ask-question">{ask.question}</p>
-          <button type="button" className="ask-x" aria-label="关闭" onClick={onDismiss}>
-            ×
-          </button>
+          {answered ? null : (
+            <button type="button" className="ask-x" aria-label="关闭" onClick={onDismiss}>
+              ×
+            </button>
+          )}
         </div>
         <div className="ask-choices">
-          {ask.choices.map((choice, index) => (
-            <button
-              key={choice}
-              type="button"
-              className="ask-choice"
-              disabled={disabled}
-              onClick={() => onChoose(choice)}
-            >
-              <span className="ask-letter">{LETTERS[index] || String(index + 1)}</span>
-              <span>{choice}</span>
-            </button>
-          ))}
+          {ask.choices.map((choice, index) => {
+            const picked = answered && selected === choice;
+            return (
+              <button
+                key={choice}
+                type="button"
+                className={`ask-choice${picked ? ' picked' : ''}`}
+                disabled={disabled || answered}
+                onClick={() => onChoose(choice)}
+              >
+                <span className="ask-letter">{LETTERS[index] || String(index + 1)}</span>
+                <span>{choice}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
-      <p className="ask-hint">也可以在下面直接回复</p>
+      {answered ? null : <p className="ask-hint">也可以在下面直接回复</p>}
     </div>
   );
 }
@@ -135,7 +140,7 @@ export default function Chat() {
 
   const bot = bots.find((item) => String(item.id) === String(id));
   const running = runs.some((run) => run.status === 'running' || run.status === 'queued');
-  const items = threadItems(runs);
+  const items = applyPendingChoice(threadItems(runs), pendingText);
   const lastUser = [...items].reverse().find((item) => item.role === 'user');
   const showPending = Boolean(pendingText) && lastUser?.text !== pendingText;
   const displayItems = showPending
@@ -286,7 +291,7 @@ export default function Chat() {
                 );
               }
               const askKey = `${index}:${item.ask?.question || ''}`;
-              const showAsk = item.ask && !item.askAnswered && !hiddenAsks[askKey];
+              const showAsk = item.ask && (item.askAnswered || !hiddenAsks[askKey]);
               return (
                 <div key={`bot-${index}`} className="bot-turn">
                   {item.text ? (
@@ -298,6 +303,8 @@ export default function Chat() {
                     <AskCard
                       ask={item.ask}
                       disabled={sending}
+                      answered={Boolean(item.askAnswered)}
+                      selected={item.askChoice || ''}
                       onDismiss={() => setHiddenAsks((prev) => ({ ...prev, [askKey]: true }))}
                       onChoose={sendText}
                     />
@@ -324,7 +331,13 @@ export default function Chat() {
                 disabled={!bot || !bot.enabled}
                 enterKeyHint="send"
               />
-              <button type="submit" className={draft.trim() ? 'send on' : 'send'} disabled={!draft.trim() || !bot || sending}>
+              <button
+                type="submit"
+                className={draft.trim() ? 'send on' : 'send'}
+                disabled={!draft.trim() || !bot || sending}
+                aria-label="发送"
+                title="发送"
+              >
                 <IconSend />
               </button>
             </form>

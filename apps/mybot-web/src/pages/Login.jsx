@@ -201,9 +201,11 @@ export default function Login({ onDone }) {
                   onChange={setCaptchaText}
                   onRefresh={setCaptchaId}
                 />
-                <button type="submit" className="primary" disabled={busy}>
-                  {busy ? '登录中…' : '登录'}
-                </button>
+                <div className="login-actions">
+                  <button type="submit" className="primary" disabled={busy}>
+                    {busy ? '登录中…' : '登录'}
+                  </button>
+                </div>
               </form>
             ) : (
               <form onSubmit={codeSent ? verifyCode : sendCode}>
@@ -234,16 +236,18 @@ export default function Login({ onDone }) {
                     placeholder="8 位邮箱验证码"
                   />
                 )}
-                <button type="submit" className="primary" disabled={busy}>
-                  {busy
-                    ? (codeSent ? '登录中…' : '发送中…')
-                    : (codeSent ? '登录' : '发送验证码')}
-                </button>
-                {codeSent ? (
-                  <button type="button" className="link" onClick={resend}>
-                    重新发送
+                <div className="login-actions">
+                  <button type="submit" className="primary" disabled={busy}>
+                    {busy
+                      ? (codeSent ? '登录中…' : '发送中…')
+                      : (codeSent ? '登录' : '发送验证码')}
                   </button>
-                ) : null}
+                  {codeSent ? (
+                    <button type="button" className="link" onClick={resend}>
+                      重新发送
+                    </button>
+                  ) : null}
+                </div>
               </form>
             )}
           </div>

@@ -42,3 +42,14 @@ test('chat uses an app shell with a drawer, bottom composer and enter-to-send', 
   assert.match(css, /safe-area-inset/);
   assert.match(css, /overflow-x:\s*hidden/);
 });
+
+test('send has an accessible label and ask stays visible after it is answered', () => {
+  assert.match(chat, /aria-label="发送"/);
+  assert.match(chat, /applyPendingChoice/);
+  assert.match(chat, /answered=\{Boolean\(item\.askAnswered\)\}/);
+  assert.match(chat, /ask-choice\$\{picked/);
+  assert.match(css, /\.ask-choice\s*\{[^}]*min-height:\s*44px/s);
+  assert.match(css, /\.ask-letter\s*\{[^}]*background:\s*var\(--accent\)/s);
+  assert.match(css, /\.primary\s*\{[^}]*background:\s*var\(--accent\)/s);
+  assert.match(css, /\.send\.on\s*\{[^}]*background:\s*var\(--accent\)/s);
+});

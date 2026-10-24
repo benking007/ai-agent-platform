@@ -40,3 +40,11 @@ test('login is a full-bleed app shell and stacks captcha on a phone width', () =
   assert.match(css, /@media \(max-width:\s*439px\)/);
   assert.match(css, /flex-direction:\s*column/);
 });
+
+test('login primary is solid and docks in the thumb zone on a phone', () => {
+  assert.match(login, /login-actions/);
+  assert.match(css, /\.primary\s*\{[^}]*background:\s*var\(--accent\)/s);
+  assert.match(css, /\.primary\s*\{[^}]*color:\s*#fff/s);
+  assert.match(css, /@media \(max-width:\s*480px\)/);
+  assert.match(css, /\.login-actions\s*\{[^}]*margin-top:\s*auto/s);
+});
