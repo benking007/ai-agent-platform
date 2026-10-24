@@ -1,11 +1,54 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { mybotsApi, setToken } from '../api.js';
-import { threadItems } from '../lib/thread.js';
+import { splitAskUser, threadItems } from '../lib/thread.js';
+
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 function initial(name) {
   const text = String(name || '').trim();
   return text ? text.slice(0, 1) : '?';
+}
+
+function BotMarkdown({ text }) {
+  if (!text) return null;
+  return (
+    <div className="markdown-body">
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+    </div>
+  );
+}
+
+function AskCard({ ask, disabled, onChoose, onDismiss }) {
+  return (
+    <div className="ask-block">
+      <div className="ask-card">
+        <div className="ask-head">
+          <p className="ask-question">{ask.question}</p>
+          <button type="button" className="ask-x" aria-label="关闭" onClick={onDismiss}>
+            ×
+          </button>
+        </div>
+        <div className="ask-choices">
+          {ask.choices.map((choice, index) => (
+            <button
+              key={choice}
+              type="button"
+              className="ask-choice"
+              disabled={disabled}
+              onClick={() => onChoose(choice)}
+            >
+              <span className="ask-letter">{LETTERS[index] || String(index + 1)}</span>
+              <span>{choice}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="ask-hint">也可以在下面直接回复</p>
+    </div>
+  );
 }
 
 export default function Chat() {
@@ -17,6 +60,7 @@ export default function Chat() {
   const [error, setError] = useState('');
   const [manager, setManager] = useState(false);
   const [sending, setSending] = useState(false);
+  const [hiddenAsks, setHiddenAsks] = useState({});
 
   const loadBots = useCallback(async () => {
     const data = await mybotsApi.list();
@@ -68,22 +112,26 @@ export default function Chat() {
     return () => clearInterval(timer);
   }, [id, running, loadRuns]);
 
-  async function send(event) {
-    event.preventDefault();
-    const text = draft.trim();
-    if (!text || !id || sending) return;
+  async function sendText(text) {
+    const value = String(text || '').trim();
+    if (!value || !id || sending) return;
     setSending(true);
     setError('');
     setDraft('');
     try {
-      await mybotsApi.send(id, text);
+      await mybotsApi.send(id, value);
       await loadRuns(id);
     } catch (err) {
       setError(err.message || '发送失败');
-      setDraft(text);
+      setDraft(value);
     } finally {
       setSending(false);
     }
+  }
+
+  function send(event) {
+    event.preventDefault();
+    sendText(draft);
   }
 
   const items = threadItems(runs);
@@ -118,18 +166,40 @@ export default function Chat() {
             </button>
           ) : null}
           <div className="stream">
-            {items.map((item, index) => (
-              item.role === 'status' ? (
-                <div key={`status-${index}`} className="status-row">
-                  <span className="chip-avatar">{initial(bot?.name)}</span>
-                  <span>{item.text}</span>
+            {items.map((item, index) => {
+              if (item.role === 'status') {
+                return (
+                  <div key={`status-${index}`} className="status-row">
+                    <span className="chip-avatar">{initial(bot?.name)}</span>
+                    <span>{item.text}</span>
+                  </div>
+                );
+              }
+              if (item.role === 'user') {
+                return (
+                  <div key={`user-${index}`} className="bubble user">{item.text}</div>
+                );
+              }
+              const askKey = `${index}:${item.ask?.question || ''}`;
+              const showAsk = item.ask && !item.askAnswered && !hiddenAsks[askKey];
+              return (
+                <div key={`bot-${index}`} className="bot-turn">
+                  {item.text ? (
+                    <div className="bubble bot">
+                      <BotMarkdown text={item.text} />
+                    </div>
+                  ) : null}
+                  {showAsk ? (
+                    <AskCard
+                      ask={item.ask}
+                      disabled={sending}
+                      onDismiss={() => setHiddenAsks((prev) => ({ ...prev, [askKey]: true }))}
+                      onChoose={sendText}
+                    />
+                  ) : null}
                 </div>
-              ) : (
-                <div key={`${item.role}-${index}`} className={item.role === 'user' ? 'bubble user' : 'bubble bot'}>
-                  {item.text}
-                </div>
-              )
-            ))}
+              );
+            })}
             {error ? <p className="error">{error}</p> : null}
           </div>
           <form className="composer" onSubmit={send}>
@@ -153,14 +223,17 @@ export default function Chat() {
               <button type="button" className="text" onClick={() => setManager(false)}>关闭</button>
             </div>
             <ul className="history">
-              {[...runs].reverse().map((run) => (
-                <li key={run.id}>
-                  <span>{run.created_at}</span>
-                  <span>{run.status}</span>
-                  <p>{run.user_message}</p>
-                  {run.answer ? <p>{run.answer}</p> : null}
-                </li>
-              ))}
+              {[...runs].reverse().map((run) => {
+                const answer = splitAskUser(run.answer || '');
+                return (
+                  <li key={run.id}>
+                    <span>{run.created_at}</span>
+                    <span>{run.status}</span>
+                    <p>{run.user_message}</p>
+                    {answer.text ? <BotMarkdown text={answer.text} /> : null}
+                  </li>
+                );
+              })}
             </ul>
           </div>
         </div>
