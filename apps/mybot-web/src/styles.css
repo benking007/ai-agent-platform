@@ -1,0 +1,236 @@
+:root {
+  color: #11191c;
+  background: #fcfcfc;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+* { box-sizing: border-box; }
+
+body { margin: 0; background: #fcfcfc; }
+
+button, input, textarea { font: inherit; color: inherit; }
+
+.top {
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  border-bottom: 1px solid #eeeef0;
+}
+
+.mark { font-weight: 600; letter-spacing: -0.25px; }
+
+.text {
+  background: none;
+  border: 0;
+  color: #697176;
+  cursor: pointer;
+}
+
+.body {
+  display: flex;
+  min-height: calc(100vh - 64px);
+  justify-content: center;
+}
+
+.rail {
+  width: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding-top: 16px;
+}
+
+.avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #edf7fd;
+  color: #1473c8;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.avatar.on { box-shadow: 0 0 0 2px #1473c8; }
+
+.avatar.add { background: #f1f2f3; color: #11191c; }
+
+.thread {
+  width: min(680px, calc(100vw - 88px));
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 64px);
+  position: relative;
+}
+
+.chip {
+  position: sticky;
+  top: 12px;
+  align-self: center;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 6px 14px 6px 6px;
+  border: 0;
+  border-radius: 22px;
+  background: #f0f1f2;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.chip-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #edf7fd;
+  color: #1473c8;
+  font-size: 13px;
+}
+
+.stream {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 24px 0 16px;
+}
+
+.bubble {
+  max-width: 70%;
+  padding: 10px 14px;
+  white-space: pre-wrap;
+}
+
+.bubble.user {
+  align-self: flex-end;
+  background: #11191c;
+  color: #fff;
+  border-radius: 18px 18px 6px 18px;
+}
+
+.bubble.bot {
+  align-self: flex-start;
+  background: #f0f1f2;
+  color: #11191c;
+  border-radius: 18px 18px 18px 6px;
+}
+
+.status-row {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #697176;
+  font-size: 14px;
+}
+
+.composer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  height: 44px;
+  margin-bottom: 16px;
+  padding: 0 8px 0 14px;
+  background: #fff;
+  border: 1px solid #eeeef0;
+  border-radius: 22px;
+}
+
+.composer input {
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: transparent;
+  height: 40px;
+}
+
+.send {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  background: #f3f5f6;
+  color: #9cb5c5;
+}
+
+.send.on { background: #c8e7ff; color: #11191c; cursor: pointer; }
+
+.shade {
+  position: fixed;
+  inset: 0;
+  background: rgba(35, 48, 44, 0.25);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.manager {
+  width: min(560px, 100%);
+  max-height: 80vh;
+  overflow: auto;
+  background: #fcfcfc;
+  border-radius: 22px;
+  padding: 20px;
+}
+
+.manager-head { display: flex; justify-content: space-between; align-items: center; }
+
+.history { list-style: none; padding: 0; margin: 16px 0 0; display: flex; flex-direction: column; gap: 12px; }
+
+.history li {
+  background: #f0f1f2;
+  border-radius: 22px;
+  padding: 14px 16px;
+}
+
+.history span { color: #697176; font-size: 11px; margin-right: 8px; }
+
+.login, .editor {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.login form, .editor form {
+  width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: #f0f1f2;
+  border-radius: 22px;
+  padding: 20px;
+}
+
+input, textarea {
+  border: 1px solid #eeeef0;
+  border-radius: 19px;
+  padding: 12px 16px;
+  background: #fff;
+}
+
+.primary {
+  min-height: 42px;
+  border: 0;
+  border-radius: 24px;
+  background: #c8e7ff;
+  color: #11191c;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.editor-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+.check { display: flex; gap: 8px; align-items: center; }
+
+.error { color: #aa4a45; margin: 0; }

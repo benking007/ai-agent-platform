@@ -241,6 +241,8 @@ CHAT_HUMANIZER_MAX_OUTPUT_TOKENS = int(
     )
 )
 # CORS 额外 origin（逗号分隔）；始终包含 MYFUND_PUBLIC_BASE_URL。
+# mybot 是另一个源站，子域还没定。上线时把那个浏览器 origin 追加到
+# MYFUND_CORS_ORIGINS。不要在代码里写死生产域名。本地 Vite 代理 /api 时不必加。
 CORS_ORIGINS = [
     x.strip()
     for x in (os.getenv("MYFUND_CORS_ORIGINS") or "").split(",")

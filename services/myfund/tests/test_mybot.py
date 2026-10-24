@@ -1,0 +1,129 @@
+# -*- coding: utf-8 -*-
+"""mybot 注册表：用户隔离，以及消息只绑定路径上的 bot。"""
+from __future__ import annotations
+
+import asyncio
+import threading
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+
+from app.agent_types import AgentResult
+from app.db import get_conn, init_db
+from app.main import app
+
+
+def _register(client: TestClient, username: str) -> dict:
+    response = client.post(
+        "/api/auth/register",
+        json={"username": username, "password": "pass1234"},
+    )
+    if response.status_code >= 400:
+        response = client.post(
+            "/api/auth/login",
+            json={"email": f"{username}@example.com", "password": "pass1234"},
+        )
+    assert response.status_code < 400, response.text
+    token = response.json()["token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _run_spawn(coro, *, name):
+    error: list[BaseException] = []
+
+    def go() -> None:
+        try:
+            asyncio.run(coro)
+        except BaseException as exc:  # noqa: BLE001 - surface worker failures
+            error.append(exc)
+
+    thread = threading.Thread(target=go, name=name)
+    thread.start()
+    thread.join(20)
+    if error:
+        raise error[0]
+
+
+class MybotApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        cls.client = TestClient(app)
+        cls.alice = _register(cls.client, "mybot_alice")
+        cls.bob = _register(cls.client, "mybot_bob")
+
+    def test_user_cannot_see_another_users_bots(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "盯盘", "persona": "只看自选", "enabled": True},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        bot_id = created.json()["id"]
+
+        listing = self.client.get("/api/mybots", headers=self.bob)
+        self.assertEqual(listing.status_code, 200, listing.text)
+        self.assertNotIn(bot_id, [item["id"] for item in listing.json()["bots"]])
+
+        foreign = self.client.get(f"/api/mybots/{bot_id}", headers=self.bob)
+        self.assertEqual(foreign.status_code, 404, foreign.text)
+        runs = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.bob)
+        self.assertEqual(runs.status_code, 404, runs.text)
+
+    def test_message_run_uses_server_bot_id(self):
+        first = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "甲", "persona": "看公告"},
+        )
+        second = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "乙", "persona": "看基金"},
+        )
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual(second.status_code, 201, second.text)
+        bot_id = first.json()["id"]
+        other_id = second.json()["id"]
+
+        async def fake_agent(*_args, **kwargs):
+            self.assertEqual(kwargs["context"]["_mybot_id"], bot_id)
+            self.assertNotEqual(kwargs["context"]["_mybot_id"], other_id)
+            return AgentResult(answer="盘前没有新公告。")
+
+        with (
+            patch("app.mybot.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "今天有公告吗", "bot_id": other_id},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        self.assertEqual(sent.json()["bot_id"], bot_id)
+        self.assertNotEqual(sent.json()["bot_id"], other_id)
+
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT bot_id, user_id, status, answer FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(int(row["bot_id"]), bot_id)
+        self.assertNotIn("events", row.keys())
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("公告", row["answer"])
+
+        listed = self.client.get(
+            f"/api/mybots/{bot_id}/runs", headers=self.alice
+        )
+        payload = listed.json()["runs"]
+        self.assertTrue(payload)
+        self.assertNotIn("events", payload[-1])
+        self.assertNotIn("tool_calls", payload[-1])
+        self.assertEqual(payload[-1]["bot_id"], bot_id)
+
+
+if __name__ == "__main__":
+    unittest.main()

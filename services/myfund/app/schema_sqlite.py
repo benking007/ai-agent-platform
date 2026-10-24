@@ -1005,6 +1005,33 @@ CREATE TABLE IF NOT EXISTS gold_close_cache (
 );
 """
 
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS mybot (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    name       TEXT NOT NULL,
+    persona    TEXT NOT NULL DEFAULT '',
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_user ON mybot(user_id, id);
+
+CREATE TABLE IF NOT EXISTS mybot_run (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL,
+    bot_id       INTEGER NOT NULL,
+    status       TEXT NOT NULL,
+    user_message TEXT NOT NULL,
+    answer       TEXT,
+    error        TEXT,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_run_bot ON mybot_run(bot_id, id);
+CREATE INDEX IF NOT EXISTS idx_mybot_run_user ON mybot_run(user_id, id);
+"""
+
 from .workflow_signal_schema import signal_ddl
 
 SCHEMA += signal_ddl(False)
