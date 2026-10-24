@@ -21,15 +21,17 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.types import ASGIApp
 
+from app.tushare_brand import branded_path_aliases
+
 _log = logging.getLogger("fin-data.param_compat")
 
 PARAM_COMPAT_HEADER = "X-Param-Compat"
 
 EXEMPT_PATHS = frozenset(
     {
-        "/api/v1/tushare/flow/hsgt/hold",
-        "/api/v1/tushare/fund/portfolio",
         "/api/v1/composite/stock-signals",
+        *branded_path_aliases("/api/v1/tushare/flow/hsgt/hold"),
+        *branded_path_aliases("/api/v1/tushare/fund/portfolio"),
     }
 )
 

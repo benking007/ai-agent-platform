@@ -1,5 +1,7 @@
 # A 股日频三件套：mirror 是缓冲，market 是事实源
 
+对外公共 HTTP 前缀是 `/api/v1/findata`；`/api/v1/tushare` 是过渡期兼容别名，同一 handler。品牌与读源正交，见 [findata-http-brand.md](./findata-http-brand.md)。
+
 2026-10-24（Asia/Shanghai）只读差分：最近 5 个 mirror 全日上，`mirror_a_daily` / `mirror_a_daily_basic` / `mirror_adj_factor` 相对 `market_*`（经 `core_instruments`，SH/SZ/BJ）的 `mirror_only` 都是 0。10 月 8 日之后 mirror 当日只剩几十只甚至个位数，主表仍是全日覆盖。产品读不能再默认 mirror。
 
 不改这些运维开关：`a_eod_bundle.enabled`、`FIN_DATA_READ_SOURCE`、`FIN_DATA_A_SHARE_API_CANONICAL_SINK`。红 K 历史补洞仍不读 `FIN_DATA_A_SHARE_RED_K_FILL_READ`。不删 mirror 表。
