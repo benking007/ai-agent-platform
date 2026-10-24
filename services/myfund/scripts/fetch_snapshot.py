@@ -31,7 +31,7 @@ from app.snapshot import prepare_kline_payload, write_snapshot  # noqa: E402
 FIN_DATA_BASE_URL = os.getenv("FIN_DATA_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
 KLINE_LOCAL_PATH = "/api/v1/xtick/kline-local"
-TUSHARE_DAILY_PATH = "/api/v1/tushare/stock/quote/daily"
+TUSHARE_DAILY_PATH = "/api/v1/findata/stock/quote/daily"
 KLINE_LOCAL_LIMIT = 1000
 TUSHARE_DAILY_LIMIT = 6000
 HTTP_TIMEOUT = 10.0
@@ -188,7 +188,7 @@ def fetch_kline_payload(
     if ts_code:
         try:
             daily = _http_get(
-                TUSHARE_DAILY_PATH if market == "a" else "/api/v1/tushare/hk/quote/daily",
+                TUSHARE_DAILY_PATH if market == "a" else "/api/v1/findata/hk/quote/daily",
                 {
                     "ts_code": ts_code,
                     "start_date": _to_ymd(start_date),
@@ -202,7 +202,7 @@ def fetch_kline_payload(
         daily_rows = _rows_of(daily)
         if daily_rows:
             return {
-                "source": TUSHARE_DAILY_PATH if market == "a" else "/api/v1/tushare/hk/quote/daily",
+                "source": TUSHARE_DAILY_PATH if market == "a" else "/api/v1/findata/hk/quote/daily",
                 "fallback": True,
                 "market": market,
                 "symbol": symbol,

@@ -1,7 +1,8 @@
 # myfund harness 金融数据轻量索引（自动生成）
 
-> 请勿手改；版本 `ec2b414b51dc`，生成时间 2026-09-07T00:00:00+08:00（Asia/Shanghai）。
+> 请勿手改；版本 `6a3965e79c9f`，生成时间 2026-09-07T00:00:00+08:00（Asia/Shanghai）。
 > 数据源：仓库内 OpenAPI 基线 + fin-data 当前代码路由 + 经核验的 243 调用名清单；只注入顶层能力，不注入全量 schema。
+> 公共 HTTP 前缀是 `/api/v1/findata`；`/api/v1/tushare` 是同一 handler 的过渡别名。
 
 ## 使用规则
 
@@ -67,12 +68,12 @@ agent 可见 catalog 已剔除以下 20 个 `deprecated=True` 端点（管理可
 | `/api/v1/decision/run` | services/fin_data/routes/decision_routes.py |
 | `/api/v1/decision/score/{stock_code}` | services/fin_data/routes/decision_routes.py |
 | `/api/v1/decision/strategies` | services/fin_data/routes/decision_routes.py |
+| `/api/v1/findata/etf/cache-stats` | services/fin_data/routes/tushare_etf_routes.py |
+| `/api/v1/findata/etf/health` | services/fin_data/routes/tushare_etf_routes.py |
 | `/api/v1/sources/tushare_finance/financial-indicator` | services/fin_data/routes/api_routes.py |
 | `/api/v1/sources/tushare_finance/income` | services/fin_data/routes/api_routes.py |
 | `/api/v1/sources/tushare_finance/index-daily` | services/fin_data/routes/api_routes.py |
 | `/api/v1/sources/tushare_finance/stock-daily` | services/fin_data/routes/api_routes.py |
-| `/api/v1/tushare/etf/cache-stats` | services/fin_data/routes/tushare_etf_routes.py |
-| `/api/v1/tushare/etf/health` | services/fin_data/routes/tushare_etf_routes.py |
 | `/flash` | services/fin_data/routes/flash_routes.py |
 | `/flash/latest` | services/fin_data/routes/flash_routes.py |
 | `/flash/meta/count` | services/fin_data/routes/flash_routes.py |

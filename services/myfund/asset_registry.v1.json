@@ -138,7 +138,7 @@
       "priority": 140,
       "pattern": "^(?P<code>[0-9]{6})\\.OF$",
       "outputs": {"canonical": "{code}.OF", "ts_code": "{code}.OF"},
-      "search_path": "/api/v1/tushare/fund/basic"
+      "search_path": "/api/v1/findata/fund/basic"
     },
     {
       "id": "fund_sh_explicit",
@@ -148,7 +148,7 @@
       "pattern": "^(?:SH(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.SH)$",
       "code_groups": ["prefix_code", "suffix_code"],
       "outputs": {"canonical": "{code}.SH", "ts_code": "{code}.SH"},
-      "search_path": "/api/v1/tushare/fund/basic"
+      "search_path": "/api/v1/findata/fund/basic"
     },
     {
       "id": "fund_sz_explicit",
@@ -158,7 +158,7 @@
       "pattern": "^(?:SZ(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.SZ)$",
       "code_groups": ["prefix_code", "suffix_code"],
       "outputs": {"canonical": "{code}.SZ", "ts_code": "{code}.SZ"},
-      "search_path": "/api/v1/tushare/fund/basic"
+      "search_path": "/api/v1/findata/fund/basic"
     },
     {
       "id": "stock_hk_explicit",
@@ -169,7 +169,7 @@
       "code_groups": ["prefix_code", "suffix_code"],
       "code_width": 5,
       "outputs": {"canonical": "{code}.HK", "ts_code": "{code}.HK", "realtime": "hk{code}"},
-      "search_path": "/api/v1/tushare/hk/basic"
+      "search_path": "/api/v1/findata/hk/basic"
     },
     {
       "id": "stock_sh_explicit",
@@ -179,7 +179,7 @@
       "pattern": "^(?:SH(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.SH)$",
       "code_groups": ["prefix_code", "suffix_code"],
       "outputs": {"canonical": "{code}.SH", "ts_code": "{code}.SH", "realtime": "sh{code}"},
-      "search_path": "/api/v1/tushare/stock/basic"
+      "search_path": "/api/v1/findata/stock/basic"
     },
     {
       "id": "stock_sz_explicit",
@@ -189,7 +189,7 @@
       "pattern": "^(?:SZ(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.SZ)$",
       "code_groups": ["prefix_code", "suffix_code"],
       "outputs": {"canonical": "{code}.SZ", "ts_code": "{code}.SZ", "realtime": "sz{code}"},
-      "search_path": "/api/v1/tushare/stock/basic"
+      "search_path": "/api/v1/findata/stock/basic"
     },
     {
       "id": "stock_bj_explicit",
@@ -199,7 +199,7 @@
       "pattern": "^(?:BJ(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.BJ)$",
       "code_groups": ["prefix_code", "suffix_code"],
       "outputs": {"canonical": "{code}.BJ", "ts_code": "{code}.BJ", "realtime": "bj{code}"},
-      "search_path": "/api/v1/tushare/stock/basic"
+      "search_path": "/api/v1/findata/stock/basic"
     },
     {
       "id": "stock_us_qualified",
@@ -217,7 +217,7 @@
       "priority": 90,
       "pattern": "^(?P<code>5[0-9]{5})$",
       "outputs": {"canonical": "{code}.SH", "ts_code": "{code}.SH"},
-      "search_path": "/api/v1/tushare/fund/basic"
+      "search_path": "/api/v1/findata/fund/basic"
     },
     {
       "id": "fund_sh_expected",
@@ -227,7 +227,7 @@
       "pattern": "^(?P<code>6[0-9]{5})$",
       "auto_detect": false,
       "outputs": {"canonical": "{code}.SH", "ts_code": "{code}.SH"},
-      "search_path": "/api/v1/tushare/fund/basic"
+      "search_path": "/api/v1/findata/fund/basic"
     },
     {
       "id": "fund_sz_inferred",
@@ -236,7 +236,7 @@
       "priority": 90,
       "pattern": "^(?P<code>1[0-9]{5})$",
       "outputs": {"canonical": "{code}.SZ", "ts_code": "{code}.SZ"},
-      "search_path": "/api/v1/tushare/fund/basic"
+      "search_path": "/api/v1/findata/fund/basic"
     },
     {
       "id": "fund_exchange_inferred",
@@ -246,7 +246,7 @@
       "pattern": "^(?P<code>[0-9]{6})$",
       "auto_detect": false,
       "outputs": {"canonical": "{code}.OF", "ts_code": "{code}.OF"},
-      "search_path": "/api/v1/tushare/fund/basic"
+      "search_path": "/api/v1/findata/fund/basic"
     },
     {
       "id": "stock_hk_bare",
@@ -256,7 +256,7 @@
       "pattern": "^(?P<code>[0-9]{5})$",
       "code_width": 5,
       "outputs": {"canonical": "{code}.HK", "ts_code": "{code}.HK", "realtime": "hk{code}"},
-      "search_path": "/api/v1/tushare/hk/basic"
+      "search_path": "/api/v1/findata/hk/basic"
     },
     {
       "id": "stock_sh_inferred",
@@ -265,7 +265,7 @@
       "priority": 70,
       "pattern": "^(?P<code>[569][0-9]{5})$",
       "outputs": {"canonical": "{code}.SH", "ts_code": "{code}.SH", "realtime": "sh{code}"},
-      "search_path": "/api/v1/tushare/stock/basic"
+      "search_path": "/api/v1/findata/stock/basic"
     },
     {
       "id": "stock_bj_inferred",
@@ -274,7 +274,7 @@
       "priority": 70,
       "pattern": "^(?P<code>[48][0-9]{5})$",
       "outputs": {"canonical": "{code}.BJ", "ts_code": "{code}.BJ", "realtime": "bj{code}"},
-      "search_path": "/api/v1/tushare/stock/basic"
+      "search_path": "/api/v1/findata/stock/basic"
     },
     {
       "id": "stock_sz_inferred",
@@ -283,7 +283,7 @@
       "priority": 60,
       "pattern": "^(?P<code>[0-9]{6})$",
       "outputs": {"canonical": "{code}.SZ", "ts_code": "{code}.SZ", "realtime": "sz{code}"},
-      "search_path": "/api/v1/tushare/stock/basic"
+      "search_path": "/api/v1/findata/stock/basic"
     }
   ]
 }

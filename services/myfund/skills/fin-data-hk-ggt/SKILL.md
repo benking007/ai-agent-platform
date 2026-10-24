@@ -25,15 +25,15 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/hk/ggt/top10` — 港股通十大成交股（ggt_top10）
+### `GET /api/v1/findata/hk/ggt/top10` — 港股通十大成交股（ggt_top10）
 参数（**ts_code 与 trade_date 二选一**）：`ts_code` / `trade_date` / `start_date` / `end_date` / `market_type`(2 港股通沪 / 4 港股通深)
 返回：`items[{ts_code, trade_date, name, rank, amount, net_amount, buy, sell, market_type}]`
 
-### `GET /api/v1/tushare/hk/ggt/daily` — 港股通每日成交统计（ggt_daily）
+### `GET /api/v1/findata/hk/ggt/daily` — 港股通每日成交统计（ggt_daily）
 参数（**至少一个**）：`trade_date` / `start_date` / `end_date`
 返回：`items[{trade_date, buy_amount, sell_amount, net_amount, ...}]`
 
-### `GET /api/v1/tushare/hk/ggt/monthly` — 港股通每月成交统计（ggt_monthly）
+### `GET /api/v1/findata/hk/ggt/monthly` — 港股通每月成交统计（ggt_monthly）
 参数（**至少一个**，**注意是 YYYYMM 格式 + 参数名是 month**）：`month`(单月或多月逗号) / `start_month` / `end_month`
 返回：`items[{month, total_amount, buy_amount, sell_amount, ...}]`
 
@@ -68,14 +68,14 @@ description: >-
 
 ```bash
 # 20260430 港股通(沪) top10
-curl "http://localhost:8000/api/v1/tushare/hk/ggt/top10?trade_date=20260430&market_type=2"
+curl "http://localhost:8000/api/v1/findata/hk/ggt/top10?trade_date=20260430&market_type=2"
 
 # 腾讯港股通成交历史
-curl "http://localhost:8000/api/v1/tushare/hk/ggt/top10?ts_code=00700.HK&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/hk/ggt/top10?ts_code=00700.HK&start_date=20260401&end_date=20260430"
 
 # 4 月每日港股通净流入
-curl "http://localhost:8000/api/v1/tushare/hk/ggt/daily?start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/hk/ggt/daily?start_date=20260401&end_date=20260430"
 
 # 2025 全年港股通月度
-curl "http://localhost:8000/api/v1/tushare/hk/ggt/monthly?start_month=202501&end_month=202512"
+curl "http://localhost:8000/api/v1/findata/hk/ggt/monthly?start_month=202501&end_month=202512"
 ```

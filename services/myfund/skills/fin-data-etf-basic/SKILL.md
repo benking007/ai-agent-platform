@@ -25,7 +25,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/etf/basic` — ETF 基础信息（etf_basic）
+### `GET /api/v1/findata/etf/basic` — ETF 基础信息（etf_basic）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | ETF 代码 |
@@ -37,7 +37,7 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限，≤5000 |
 返回：`{count, items[{ts_code, csname, extname, cname, index_code, index_name, setup_date, list_date, list_status, exchange, mgr_name, custod_name, mgt_fee, etf_type}]}`
 
-### `GET /api/v1/tushare/etf/index` — ETF 跟踪基准指数（etf_index）
+### `GET /api/v1/findata/etf/index` — ETF 跟踪基准指数（etf_index）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | ETF 代码 |
@@ -47,7 +47,7 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限 |
 返回：`items[{ts_code, indx_name, indx_csname, pub_party_name, pub_date, base_date, bp, adj_circle}]`
 
-### `GET /api/v1/tushare/etf/share-size` — 每日份额规模（etf_share_size）
+### `GET /api/v1/findata/etf/share-size` — 每日份额规模（etf_share_size）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | ETF 代码 |
@@ -58,7 +58,7 @@ description: >-
 返回：`items[{trade_date, ts_code, etf_name, total_share(万份), total_size(万元), nav, close, exchange}]`
 注：单日全市场或单只历史，二选一。19:00 后入库。
 
-### `GET /api/v1/tushare/etf/adj` — 复权因子（fund_adj）
+### `GET /api/v1/findata/etf/adj` — 复权因子（fund_adj）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | ETF 代码 |

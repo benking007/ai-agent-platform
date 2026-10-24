@@ -28,7 +28,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/stock/limit/price` — 每日涨跌停价（stk_limit）
+### `GET /api/v1/findata/stock/limit/price` — 每日涨跌停价（stk_limit）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -37,7 +37,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, pre_close, up_limit, down_limit}]`
 
-### `GET /api/v1/tushare/stock/limit/list` — 涨跌停 / 炸板列表（limit_list_d）
+### `GET /api/v1/findata/stock/limit/list` — 涨跌停 / 炸板列表（limit_list_d）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -49,7 +49,7 @@ description: >-
 返回：`items[{ts_code, trade_date, name, close, pct_chg, amount, limit, fd_amount, first_time, last_time, open_times, up_stat, limit_times}]`
 注：`exchange` 是 SH/SZ/BJ（两位字母），与 `stock_basic` 的 SSE/SZSE/BSE 不同。
 
-### `GET /api/v1/tushare/stock/limit/step` — 涨停连板天梯（limit_step）
+### `GET /api/v1/findata/stock/limit/step` — 涨停连板天梯（limit_step）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -59,7 +59,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, name, nums, ...}]`
 
-### `GET /api/v1/tushare/stock/limit/cpt` — 涨停最强板块统计（limit_cpt_list）
+### `GET /api/v1/findata/stock/limit/cpt` — 涨停最强板块统计（limit_cpt_list）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 板块代码 |
@@ -68,7 +68,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, name, days, up_stat, cons_nums, up_nums}]`
 
-### `GET /api/v1/tushare/stock/limit/ths` — 同花顺涨跌停榜单（limit_list_ths）
+### `GET /api/v1/findata/stock/limit/ths` — 同花顺涨跌停榜单（limit_list_ths）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -95,17 +95,17 @@ description: >-
 
 ```bash
 # 茅台 20260430 涨跌停价
-curl "http://localhost:8000/api/v1/tushare/stock/limit/price?ts_code=600519.SH&trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/stock/limit/price?ts_code=600519.SH&trade_date=20260430"
 
 # 20260430 沪市涨停股
-curl "http://localhost:8000/api/v1/tushare/stock/limit/list?trade_date=20260430&limit_type=U&exchange=SH"
+curl "http://localhost:8000/api/v1/findata/stock/limit/list?trade_date=20260430&limit_type=U&exchange=SH"
 
 # 最近一周 4-5 连板梯队
-curl "http://localhost:8000/api/v1/tushare/stock/limit/step?start_date=20260424&end_date=20260430&nums=4,5"
+curl "http://localhost:8000/api/v1/findata/stock/limit/step?start_date=20260424&end_date=20260430&nums=4,5"
 
 # 20260430 最强板块
-curl "http://localhost:8000/api/v1/tushare/stock/limit/cpt?trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/stock/limit/cpt?trade_date=20260430"
 
 # 同花顺连板池
-curl "http://localhost:8000/api/v1/tushare/stock/limit/ths?trade_date=20260430&limit_type=连板池"
+curl "http://localhost:8000/api/v1/findata/stock/limit/ths?trade_date=20260430&limit_type=连板池"
 ```

@@ -22,6 +22,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
+from app.findata_http import public_brand_path
 from app.screen_spec import PREDICATE_FIELD_REGISTRY
 from app.workflow import fin_policy
 
@@ -65,6 +66,11 @@ def _normalize_path(path: str) -> str:
     return _TYPED_PARAM_RE.sub(r"{\1}", path)
 
 
+def _canonical_route_pair(method: str, path: str) -> tuple[str, str]:
+    """findata / tushare 双挂是同一 handler；比较时归一到公共前缀。"""
+    return (str(method).upper(), public_brand_path(_normalize_path(path)))
+
+
 def _dump_frontend(pairs: list[list[str]]) -> dict:
     script = (
         "import { DATA_INTERFACES } from './src/data/dataInterfaces.js';"
@@ -96,7 +102,7 @@ class FrontendCatalogDriftTests(unittest.TestCase):
     def setUpClass(cls):
         baseline = json.loads(OPENAPI_BASELINE.read_text(encoding="utf-8"))["paths"]
         cls.baseline_pairs = {
-            (method.upper(), path)
+            _canonical_route_pair(method, path)
             for path, record in baseline.items()
             for method in record.get("methods", [])
         }
@@ -159,7 +165,7 @@ class FrontendCatalogDriftTests(unittest.TestCase):
     def _frontend_pairs(self) -> dict[tuple[str, str], dict]:
         pairs: dict[tuple[str, str], dict] = {}
         for item in self.interfaces:
-            pair = (str(item["method"]).upper(), _normalize_path(item["path"]))
+            pair = _canonical_route_pair(item["method"], item["path"])
             self.assertNotIn(pair, pairs, f"前端接口重复：{pair}")
             pairs[pair] = item
         return pairs
@@ -220,7 +226,7 @@ class FrontendCatalogDriftTests(unittest.TestCase):
 
     def test_every_runnable_baseline_route_is_selectable_in_the_frontend(self):
         visible_pairs = {
-            (str(item["method"]).upper(), _normalize_path(item["path"]))
+            _canonical_route_pair(item["method"], item["path"])
             for item in self.interfaces
             if item["key"] in set(self.visible_keys)
         }

@@ -35,7 +35,7 @@
             "type": "data_api",
             "data": {
               "apiKey": "old",
-              "legacyEndpoint": "/api/v1/tushare/stock/daily",
+              "legacyEndpoint": "/api/v1/findata/stock/daily",
               "params": {},
               "method": "put"
             }
@@ -190,7 +190,7 @@
           "endpoint": "",
           "params": {},
           "method": "GET",
-          "legacyEndpoint": "/api/v1/tushare/stock/daily"
+          "legacyEndpoint": "/api/v1/findata/stock/daily"
         }
       ],
       [

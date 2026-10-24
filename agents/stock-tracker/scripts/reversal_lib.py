@@ -110,7 +110,7 @@ def trade_days(start: str, end: str) -> list[str]:
     key = (start, end)
     if key in _CAL_CACHE:
         return _CAL_CACHE[key]
-    r = api("/api/v1/tushare/stock/trade-cal", start_date=start, end_date=end, limit=2000)
+    r = api("/api/v1/findata/stock/trade-cal", start_date=start, end_date=end, limit=2000)
     if not r or "items" not in r:
         return []
     days = sorted([it["cal_date"] for it in r["items"] if it.get("is_open") == 1])
@@ -132,7 +132,7 @@ def stock_basic_all() -> list[dict]:
     offset = 0
     while True:
         # Try to get all in one pull with limit (most endpoints accept large limit)
-        r = api("/api/v1/tushare/stock/basic", limit=6000, offset=offset)
+        r = api("/api/v1/findata/stock/basic", limit=6000, offset=offset)
         if not r or "items" not in r:
             break
         batch = r["items"]
@@ -195,7 +195,7 @@ def fetch_factor_day(trade_date: str, force: bool = False) -> list[dict]:
             return json.loads(cache.read_text())
         except json.JSONDecodeError:
             pass
-    r = api("/api/v1/tushare/stock/quote/factor", trade_date=trade_date, limit=6000)
+    r = api("/api/v1/findata/stock/quote/factor", trade_date=trade_date, limit=6000)
     if not r or "items" not in r:
         return []
     items = r["items"]
@@ -211,7 +211,7 @@ def fetch_daily_basic_day(trade_date: str, force: bool = False) -> list[dict]:
             return json.loads(cache.read_text())
         except json.JSONDecodeError:
             pass
-    r = api("/api/v1/tushare/stock/daily-basic", trade_date=trade_date, limit=6000)
+    r = api("/api/v1/findata/stock/daily-basic", trade_date=trade_date, limit=6000)
     if not r or "items" not in r:
         return []
     items = r["items"]
@@ -227,7 +227,7 @@ def fetch_fina_indicator(ts_code: str) -> list[dict]:
             return json.loads(cache.read_text())
         except json.JSONDecodeError:
             pass
-    r = api("/api/v1/tushare/fina/indicator", ts_code=ts_code, limit=20)
+    r = api("/api/v1/findata/fina/indicator", ts_code=ts_code, limit=20)
     if not r or "items" not in r:
         return []
     items = r["items"]
@@ -248,7 +248,7 @@ def fetch_income_history(ts_code: str) -> list[dict]:
         except json.JSONDecodeError:
             pass
     r = api(
-        "/api/v1/tushare/fina/income",
+        "/api/v1/findata/fina/income",
         ts_code=ts_code,
         start_date="20220101",
         end_date=latest_completed_quarter_end(),

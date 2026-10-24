@@ -328,14 +328,14 @@ def snapshot(symbol, market=None, days=120):
     segment = {"A": "stock", "HK": "hk", "US": "us"}[market]
     listed_fund = market == "A" and is_listed_fund(code, market)
     daily_path = (
-        "/api/v1/tushare/etf/daily"
+        "/api/v1/findata/etf/daily"
         if listed_fund
-        else f"/api/v1/tushare/{segment}/quote/daily"
+        else f"/api/v1/findata/{segment}/quote/daily"
     )
     adj_path = (
-        "/api/v1/tushare/etf/adj"
+        "/api/v1/findata/etf/adj"
         if listed_fund
-        else f"/api/v1/tushare/{segment}/quote/adj-factor"
+        else f"/api/v1/findata/{segment}/quote/adj-factor"
     )
     with ThreadPoolExecutor(max_workers=4) as pool:
         daily_future = pool.submit(
@@ -358,7 +358,7 @@ def snapshot(symbol, market=None, days=120):
         basic_future = (
             pool.submit(
                 fetch_json,
-                "/api/v1/tushare/stock/daily-basic",
+                "/api/v1/findata/stock/daily-basic",
                 {"ts_code": code, "limit": 3},
             )
             if market == "A" and not listed_fund

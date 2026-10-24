@@ -33,15 +33,15 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/stock/company` — 上市公司基本信息（stock_company）
+### `GET /api/v1/findata/stock/company` — 上市公司基本信息（stock_company）
 参数：`ts_code` / `exchange`(SSE/SZSE/BSE) / `fields` / `limit`(≤15000)
 返回：`items[{ts_code, exchange, chairman, manager, secretary, reg_capital, setup_date, province, city, introduction, website, employees, main_business, business_scope, ...}]`
 
-### `GET /api/v1/tushare/stock/managers` — 上市公司管理层（stk_managers）
+### `GET /api/v1/findata/stock/managers` — 上市公司管理层（stk_managers）
 参数：`ts_code`（多个用逗号）/ `ann_date` / `start_date` / `end_date` / `limit`
 返回：`items[{ts_code, ann_date, name, gender, lev, title, edu, national, birthday, begin_date, end_date, resume}]`
 
-### `GET /api/v1/tushare/stock/anns` — 上市公司全量公告（anns_d）
+### `GET /api/v1/findata/stock/anns` — 上市公司全量公告（anns_d）
 参数（**至少一个**）：`ts_code` / `ann_date` / `start_date` / `end_date` / `limit`(≤2000)
 返回：`items[{ts_code, name, ann_date, title, url}]`，`url` 是 PDF 下载链接。
 注：单次最大 2000 条，跨日范围请按 `ann_date` 循环获取。
@@ -62,16 +62,16 @@ description: >-
 
 ```bash
 # 贵州茅台基本信息
-curl "http://localhost:8000/api/v1/tushare/stock/company?ts_code=600519.SH"
+curl "http://localhost:8000/api/v1/findata/stock/company?ts_code=600519.SH"
 
 # 茅台董事会成员
-curl "http://localhost:8000/api/v1/tushare/stock/managers?ts_code=600519.SH"
+curl "http://localhost:8000/api/v1/findata/stock/managers?ts_code=600519.SH"
 
 # 2026-04-01 至 2026-04-30 茅台的所有公告
-curl "http://localhost:8000/api/v1/tushare/stock/anns?ts_code=600519.SH&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/stock/anns?ts_code=600519.SH&start_date=20260401&end_date=20260430"
 
 # 某日全市场公告（用 ann_date）
-curl "http://localhost:8000/api/v1/tushare/stock/anns?ann_date=20260430&limit=200"
+curl "http://localhost:8000/api/v1/findata/stock/anns?ann_date=20260430&limit=200"
 ```
 
 ---

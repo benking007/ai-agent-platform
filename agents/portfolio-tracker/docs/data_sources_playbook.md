@@ -55,11 +55,11 @@
 - 小盘港股 dossier 的 quote 字段经常 503（不影响 quote_5d）
 
 ### 2.3 美股个股
-**通用接口**：`/api/v1/tushare/us/quote/daily?ts_code=NVDA`
+**通用接口**：`/api/v1/findata/us/quote/daily?ts_code=NVDA`
 
 | 项 | 说明 |
 |---|---|
-| 接口示例 | `GET /api/v1/tushare/us/quote/daily?ts_code=NVDA&start_date=20260601&end_date=20260609` |
+| 接口示例 | `GET /api/v1/findata/us/quote/daily?ts_code=NVDA&start_date=20260601&end_date=20260609` |
 | 代码格式 | **裸 ts_code，不要带 .O/.N 后缀**（如 `NVDA`, `QQQ`, `AAPL`） |
 | 返回字段 | `close, pct_chg, vol, trade_date` |
 | 时间口径 | **T-1 美股交易日**（北京时间 6/9 跑到的最新是 6/8 周一收盘） |
@@ -88,7 +88,7 @@
 
 ### 2.5 指数（中证500/沪深300/中证 A500/恒指）
 **A 股指数实时**：`/api/v1/realtime/quotes?symbols=sh000905`（中证500 索引代码 000905）
-**A 股指数 daily**：`/api/v1/tushare/index_daily?ts_code=000905.SH`
+**A 股指数 daily**：`/api/v1/findata/index_daily?ts_code=000905.SH`
 
 常用：
 - `sh000001` 上证 / `sh000016` 上证50 / `sh000300` 沪深300 / `sh000905` 中证500 / `sh000510` 中证 A500
@@ -96,7 +96,7 @@
 - `hk hsi` 恒生指数（接口需测试）
 
 ### 2.6 申万行业指数
-**接口**：`/api/v1/tushare/index/sector/sw?ts_code=801080.SI&start_date=...&end_date=...`
+**接口**：`/api/v1/findata/index/sector/sw?ts_code=801080.SI&start_date=...&end_date=...`
 
 | 项 | 说明 |
 |---|---|
@@ -145,7 +145,7 @@ QDII 持仓 fin-data Tushare **不覆盖**。
 - `hf_XPT` 铂金
 - `hf_XPD` 钯金
 
-**上金所合约**：`/api/v1/tushare/sge_daily?ts_code=Au99.99`
+**上金所合约**：`/api/v1/findata/sge_daily?ts_code=Au99.99`
 
 **口径**：
 - 实物金 / 黄金 ETF / 积存金 → 都跟伦敦金 hf_XAU 走，β ≈ 1
@@ -230,33 +230,33 @@ GET /api/v1/realtime/precious-metals           # 贵金属实时
 
 # 港股
 GET /api/v1/composite/hk-stock-dossier?code=XXXXX&preset=basic
-GET /api/v1/tushare/hk/fina/indicator?ts_code=XXXXX.HK
-GET /api/v1/tushare/hk/quote/daily?ts_code=XXXXX.HK&start_date=...
-GET /api/v1/tushare/hk/quote/realtime?ts_code=XXXXX.HK    # 限频，避用
+GET /api/v1/findata/hk/fina/indicator?ts_code=XXXXX.HK
+GET /api/v1/findata/hk/quote/daily?ts_code=XXXXX.HK&start_date=...
+GET /api/v1/findata/hk/quote/realtime?ts_code=XXXXX.HK    # 限频，避用
 
 # A 股
 GET /api/v1/composite/stock-dossier?code=XXXXXX&preset=full
-GET /api/v1/tushare/daily_basic?ts_code=XXXXXX.SH&trade_date=YYYYMMDD  # PE/PB
-GET /api/v1/tushare/index_daily?ts_code=000905.SH&start_date=...
+GET /api/v1/findata/daily_basic?ts_code=XXXXXX.SH&trade_date=YYYYMMDD  # PE/PB
+GET /api/v1/findata/index_daily?ts_code=000905.SH&start_date=...
 
 # 美股
-GET /api/v1/tushare/us/quote/daily?ts_code=NVDA&start_date=...
-GET /api/v1/tushare/index/quote/global?ts_code=IXIC&start_date=...
+GET /api/v1/findata/us/quote/daily?ts_code=NVDA&start_date=...
+GET /api/v1/findata/index/quote/global?ts_code=IXIC&start_date=...
 
 # 基金
 GET /api/v1/composite/fund-dossier?code=XXXXXX&preset=basic
-GET /api/v1/tushare/fund/portfolio?ts_code=XXXXXX.OF&period=YYYYMMDD  # QDII 不覆盖
-GET /api/v1/tushare/fund/nav?ts_code=XXXXXX.OF
+GET /api/v1/findata/fund/portfolio?ts_code=XXXXXX.OF&period=YYYYMMDD  # QDII 不覆盖
+GET /api/v1/findata/fund/nav?ts_code=XXXXXX.OF
 
 # 行业 / 板块
-GET /api/v1/tushare/index/sector/sw?ts_code=801XXX.SI&start_date=...
+GET /api/v1/findata/index/sector/sw?ts_code=801XXX.SI&start_date=...
 
 # 贵金属
-GET /api/v1/tushare/sge_daily?ts_code=Au99.99&start_date=...
+GET /api/v1/findata/sge_daily?ts_code=Au99.99&start_date=...
 
 # 大盘 / 市场
 GET /api/v1/composite/market-dossier?preset=basic
-GET /api/v1/tushare/trade_cal?start_date=YYYYMMDD  # 交易日判断
+GET /api/v1/findata/trade_cal?start_date=YYYYMMDD  # 交易日判断
 
 # 妙想（节省配额）
 POST mx_data via /root/.claude/skills/mx_data/script.py

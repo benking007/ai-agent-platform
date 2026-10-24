@@ -952,7 +952,7 @@ class FactorSDKTests(unittest.TestCase):
         fake = FinDataClient("http://127.0.0.1:8000")
 
         def get(path, params, **kwargs):
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             return {
                 "source": "TS",
                 "as_of": "20260904",

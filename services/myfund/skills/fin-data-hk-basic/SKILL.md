@@ -26,7 +26,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/hk/basic` — 港股基础信息（hk_basic）
+### `GET /api/v1/findata/hk/basic` — 港股基础信息（hk_basic）
 参数（全可选）：`ts_code` / `list_status`(L/D/P) / `fields` / `limit`
 
 **上市状态默认只有 L。** 不传 `list_status`，或传空字符串 / 空白时，与 Tushare 省略该参数一致，只返回上市（L）。退市、暂停必须显式传 `D` 或 `P`；显式 `L` 也按上市过滤。本地镜像 `hk_basic` 用同一条规则。镜像里有表、但按该状态过滤后没有行（例如只有 D/P、没有 L）**不算命中**，会回退 Tushare，空本地不会挡住在线列表。命中本地时响应带 `source=local`。
@@ -40,7 +40,7 @@ description: >-
 - 不传 `fields` 且本地命中时，**没有** `fullname` / `curr_type`。要公司全称或货币，必须在 `fields` 里点名（例如 `fields=ts_code,name,fullname,curr_type`）。只要请求了白名单以外的列，本地不服务，整请求走 Tushare，这时才有这些在线字段。
 - 在线（无 `source=local`）常见字段：`items[{ts_code, name, fullname, enname, cn_spell, list_date, list_status, trade_unit(交易单位股数), isin, curr_type(货币 HKD)}]`。在线默认响应不一定带 `list_board`。
 
-### `GET /api/v1/tushare/hk/trade-cal` — 港股交易日历（hk_tradecal）
+### `GET /api/v1/findata/hk/trade-cal` — 港股交易日历（hk_tradecal）
 参数（全可选）：`start_date` / `end_date` / `is_open`("0" 休 / "1" 交易)
 返回：`items[{cal_date, is_open, pretrade_date}]`
 
@@ -65,11 +65,11 @@ description: >-
 
 ```bash
 # 找腾讯
-curl "http://localhost:8000/api/v1/tushare/hk/basic?ts_code=00700.HK"
+curl "http://localhost:8000/api/v1/findata/hk/basic?ts_code=00700.HK"
 
 # 全部上市港股（前 100 条）
-curl "http://localhost:8000/api/v1/tushare/hk/basic?limit=100"
+curl "http://localhost:8000/api/v1/findata/hk/basic?limit=100"
 
 # 2026 年 5 月港交所交易日
-curl "http://localhost:8000/api/v1/tushare/hk/trade-cal?start_date=20260501&end_date=20260531"
+curl "http://localhost:8000/api/v1/findata/hk/trade-cal?start_date=20260501&end_date=20260531"
 ```

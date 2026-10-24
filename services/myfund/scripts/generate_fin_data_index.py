@@ -2,10 +2,12 @@
 """Generate myfund's compact fin-data prompt index and runtime catalogue.
 
 The Tushare call inventory comes from the reviewed 243-row manifest.  Route
-membership comes from the current fin-data Python sources, while the cached
-OpenAPI document contributes the existing non-Tushare surface.  This lets the
-generated catalogue describe code that has not yet been loaded by the process
-on port 8000 without treating that old process as authoritative.
+membership comes from the current fin-data Python sources (still declared on
+``/api/v1/tushare``), while emitted catalog / index paths use the public
+``/api/v1/findata`` prefix.  The cached OpenAPI document contributes the
+existing non-Tushare surface.  This lets the generated catalogue describe
+code that has not yet been loaded by the process on port 8000 without
+treating that old process as authoritative.
 
 The default inputs are frozen, reviewable files in ``scripts/`` so a clean
 checkout can regenerate byte-stable outputs without a running fin-data service
@@ -22,6 +24,7 @@ import ast
 import hashlib
 import json
 import re
+import sys
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +32,18 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 SERVICE_DIR = Path(__file__).resolve().parents[1]
+if str(SERVICE_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVICE_DIR))
+
+from app.findata_http import (  # noqa: E402
+    FINDATA_API_PREFIX,
+    TUSHARE_API_PREFIX,
+    is_branded_fin_path,
+    is_raw_fin_path,
+    public_brand_path,
+    rewrite_branded_text,
+    rewrite_path_map,
+)
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FIN_DATA_DIR = REPO_ROOT / "services" / "fin_data"
 DEFAULT_OPENAPI = SERVICE_DIR / "scripts" / "fin_data_openapi_baseline.json"
@@ -84,8 +99,10 @@ PARAM_CONSTRAINT_OVERRIDES: dict[str, dict[str, str]] = {
         "q": ("与 strategy 至少提供一个，否则 400 query_is_empty；优先使用 strategy。"),
     },
     # OpenAPI 只说缓存刷新，未说明「查合法名 / 调 value 前先查目录」。
-    "/api/v1/tushare/factor/list": {
-        "_purpose": "用于查询合法因子名；调 /api/v1/tushare/factor/value 前先查本目录。",
+    f"{FINDATA_API_PREFIX}/factor/list": {
+        "_purpose": (
+            f"用于查询合法因子名；调 {FINDATA_API_PREFIX}/factor/value 前先查本目录。"
+        ),
     },
 }
 
@@ -102,7 +119,7 @@ _GOLD_FACTOR_ENUM = [
 ]
 PARAM_CONSTRAINT_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     **{
-        f"/api/v1/tushare/macro/{endpoint}": {
+        f"{FINDATA_API_PREFIX}/macro/{endpoint}": {
             name: {
                 "description": "至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。",
                 "example": "202604",
@@ -114,7 +131,7 @@ PARAM_CONSTRAINT_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     # 来源：rate/us-trycr 等缺参调用触发上游 400；逐端点实测确认 13 条 any_of。
     # rate 本轮只补参数描述，保留既有 purpose 和 example。
     **{
-        f"/api/v1/tushare/rate/{endpoint}": {
+        f"{FINDATA_API_PREFIX}/rate/{endpoint}": {
             name: {"description": "date / start_date / end_date 至少提供一个。"}
             for name in ("date", "start_date", "end_date")
         }
@@ -133,7 +150,7 @@ PARAM_CONSTRAINT_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
             "wenzhou",
         )
     },
-    "/api/v1/tushare/rate/yc-cb": {
+    f"{FINDATA_API_PREFIX}/rate/yc-cb": {
         name: {
             "description": "ts_code / trade_date / start_date / end_date 至少提供一个。"
         }
@@ -350,7 +367,7 @@ def parse_manifest(path: Path) -> tuple[list[dict[str, Any]], str]:
         if call_match is None:
             raise ValueError(f"manifest row lacks pro.* call name: {line[:120]}")
         endpoints = [
-            {"method": method.lower(), "path": route}
+            {"method": method.lower(), "path": public_brand_path(route)}
             for method, route in _PATH_RE.findall(cells[4])
         ]
         if not endpoints:
@@ -365,7 +382,7 @@ def parse_manifest(path: Path) -> tuple[list[dict[str, Any]], str]:
                 "category_root": category.split("/", 1)[0].strip(),
                 "endpoints": endpoints,
                 "availability": cells[7],
-                "is_raw": any("/tushare/raw/" in item["path"] for item in endpoints),
+                "is_raw": any(is_raw_fin_path(item["path"]) for item in endpoints),
                 "is_write": call_match.group(1) in WRITE_CALLS,
             }
         )
@@ -464,7 +481,7 @@ def scan_tushare_routes(root: Path) -> dict[str, dict[str, Any]]:
                 full = f"{prefix.rstrip('/')}/{route.lstrip('/')}" if route else prefix
                 if not full.startswith("/"):
                     full = f"/{full}"
-                if not full.startswith("/api/v1/tushare/"):
+                if not full.startswith(TUSHARE_API_PREFIX + "/"):
                     continue
                 record = paths.setdefault(
                     full,
@@ -496,7 +513,7 @@ def scan_tushare_routes(root: Path) -> dict[str, dict[str, Any]]:
         for keyword in node.keywords:
             if keyword.arg == "method":
                 method = str(_literal(keyword.value, "GET")).lower()
-        route = f"/api/v1/tushare/raw/{call_name}"
+        route = f"{TUSHARE_API_PREFIX}/raw/{call_name}"
         paths[route] = {
             "methods": [method],
             "tags": ["Tushare 全量透传"],
@@ -504,7 +521,7 @@ def scan_tushare_routes(root: Path) -> dict[str, dict[str, Any]]:
         }
     for record in paths.values():
         record["methods"].sort()
-    return dict(sorted(paths.items()))
+    return dict(sorted(rewrite_path_map(paths).items()))
 
 
 def scan_deprecated_routes(root: Path) -> dict[str, dict[str, Any]]:
@@ -623,7 +640,7 @@ def scan_deprecated_routes(root: Path) -> dict[str, dict[str, Any]]:
                 record["methods"].append(method)
     for record in paths.values():
         record["methods"].sort()
-    return dict(sorted(paths.items()))
+    return dict(sorted(rewrite_path_map(paths).items()))
 
 
 def _schema_type(schema: dict[str, Any]) -> str:
@@ -744,6 +761,23 @@ def _response_metadata(
     }
 
 
+def _rewrite_parameter_text(parameters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rewritten: list[dict[str, Any]] = []
+    for item in parameters:
+        param = dict(item)
+        if isinstance(param.get("description"), str):
+            param["description"] = rewrite_branded_text(param["description"])
+        rewritten.append(param)
+    return rewritten
+
+
+def _rewrite_response_text(response: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(response)
+    if isinstance(payload.get("description"), str):
+        payload["description"] = rewrite_branded_text(payload["description"])
+    return payload
+
+
 def load_openapi_baseline(
     path: Path,
 ) -> tuple[dict[str, dict[str, Any]], str]:
@@ -818,15 +852,17 @@ def load_openapi_baseline(
                 response = _response_metadata(get_operation, components)
             paths[route] = {
                 "methods": methods,
-                "summary": summary,
-                "description": re.sub(r"\s+", " ", description)[:500],
+                "summary": rewrite_branded_text(summary),
+                "description": rewrite_branded_text(
+                    re.sub(r"\s+", " ", description)[:500]
+                ),
                 "tags": tags,
-                "parameters": parameters,
-                "response": response,
+                "parameters": _rewrite_parameter_text(parameters),
+                "response": _rewrite_response_text(response),
                 "deprecated": deprecated,
                 "source": "openapi-baseline",
             }
-    return dict(sorted(paths.items())), captured_at
+    return dict(sorted(rewrite_path_map(paths).items())), captured_at
 
 
 def _frozen_openapi_record(route: str, record: dict[str, Any]) -> dict[str, Any]:
@@ -1005,7 +1041,7 @@ def _semantic_purpose(
     notes = dict.fromkeys(
         patch["description"]
         for patch in PARAM_CONSTRAINT_PATCHES.get(route, {}).values()
-        if patch.get("description") and not route.startswith("/api/v1/tushare/rate/")
+        if patch.get("description") and not route.startswith(FINDATA_API_PREFIX + "/rate/")
     )
     for note in notes:
         if note not in purpose:
@@ -1089,7 +1125,7 @@ def _example_call(route: str, parameters: list[dict[str, Any]]) -> dict[str, Any
             **(PARAM_CONSTRAINT_OVERRIDES.get(route) or {}),
             **(
                 PARAM_CONSTRAINT_PATCHES.get(route) or {}
-                if not route.startswith("/api/v1/tushare/rate/")
+                if not route.startswith(FINDATA_API_PREFIX + "/rate/")
                 else {}
             ),
         }
@@ -1323,8 +1359,8 @@ def build_catalog(
             "call_names": call_names,
             "categories": categories,
             "title": title,
-            "is_tushare": route.startswith("/api/v1/tushare/"),
-            "is_raw": "/api/v1/tushare/raw/" in route,
+            "is_tushare": is_branded_fin_path(route),
+            "is_raw": is_raw_fin_path(route),
             "is_template": "{" in route,
         }
         query_endpoints.append(
@@ -1336,8 +1372,8 @@ def build_catalog(
                 "category_root": category_root,
                 "call_names": call_names,
                 "automation_groups": groups,
-                "is_tushare": route.startswith("/api/v1/tushare/"),
-                "is_raw": "/api/v1/tushare/raw/" in route,
+                "is_tushare": is_branded_fin_path(route),
+                "is_raw": is_raw_fin_path(route),
                 "is_template": "{" in route,
                 **semantics,
             }
@@ -1386,11 +1422,9 @@ def build_catalog(
         if len(samples[entry["category_root"]]) < 3:
             samples[entry["category_root"]].append(entry["call_name"])
 
-    runtime_tushare = sum(
-        route.startswith("/api/v1/tushare/") for route in baseline_paths
-    )
-    runtime_raw = sum("/api/v1/tushare/raw/" in route for route in baseline_paths)
-    raw_paths = [route for route in code_paths if "/api/v1/tushare/raw/" in route]
+    runtime_tushare = sum(is_branded_fin_path(route) for route in baseline_paths)
+    runtime_raw = sum(is_raw_fin_path(route) for route in baseline_paths)
+    raw_paths = [route for route in code_paths if is_raw_fin_path(route)]
     raw_get = sum("get" in code_paths[route]["methods"] for route in raw_paths)
     raw_post = sum("post" in code_paths[route]["methods"] for route in raw_paths)
     return {
@@ -1533,6 +1567,7 @@ def render_index(catalog: dict[str, Any]) -> str:
 
 > 请勿手改；版本 `{catalog["inventory_hash"]}`，生成时间 {catalog["generated_at"]}（Asia/Shanghai）。
 > 数据源：仓库内 OpenAPI 基线 + fin-data 当前代码路由 + 经核验的 243 调用名清单；只注入顶层能力，不注入全量 schema。
+> 公共 HTTP 前缀是 `{FINDATA_API_PREFIX}`；`{TUSHARE_API_PREFIX}` 是同一 handler 的过渡别名。
 
 ## 使用规则
 

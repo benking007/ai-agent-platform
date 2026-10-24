@@ -30,19 +30,19 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/stock/basic` — A 股股票列表（stock_basic）
+### `GET /api/v1/findata/stock/basic` — A 股股票列表（stock_basic）
 参数：`ts_code` / `name` / `market`(主板/创业板/科创板/CDR/北交所) / `list_status`(L上市/D退市/P暂停，默认 L) / `exchange`(SSE/SZSE/BSE) / `is_hs`(N/H/S) / `fields` / `limit`(≤15000)
 返回：`items[{ts_code, symbol, name, area, industry, market, list_status, list_date, ...}]`
 
-### `GET /api/v1/tushare/stock/namechange` — 股票曾用名（namechange）
+### `GET /api/v1/findata/stock/namechange` — 股票曾用名（namechange）
 参数：`ts_code` / `start_date` / `end_date` / `limit`
 返回：`items[{ts_code, name, start_date, end_date, ann_date, change_reason}]`
 
-### `GET /api/v1/tushare/stock/st-list` — ST 股票列表（stock_st，20160101 起）
+### `GET /api/v1/findata/stock/st-list` — ST 股票列表（stock_st，20160101 起）
 参数（**至少一个**）：`ts_code` / `trade_date` / `start_date` / `end_date` / `limit`
 返回：`items[{ts_code, name, trade_date}]`
 
-### `GET /api/v1/tushare/stock/trade-cal` — 交易日历（trade_cal）
+### `GET /api/v1/findata/stock/trade-cal` — 交易日历（trade_cal）
 参数：`exchange`(SSE/SZSE/CFFEX/SHFE/CZCE/DCE/INE，缺省 SSE) / `start_date` / `end_date` / `is_open`(0/1) / `limit`
 返回：`items[{exchange, cal_date, is_open, pretrade_date}]`
 
@@ -62,16 +62,16 @@ description: >-
 
 ```bash
 # 主板上市中的沪股通标的，前 10 条
-curl "http://localhost:8000/api/v1/tushare/stock/basic?market=主板&list_status=L&is_hs=H&limit=10"
+curl "http://localhost:8000/api/v1/findata/stock/basic?market=主板&list_status=L&is_hs=H&limit=10"
 
 # 平安银行的曾用名变更
-curl "http://localhost:8000/api/v1/tushare/stock/namechange?ts_code=000001.SZ"
+curl "http://localhost:8000/api/v1/findata/stock/namechange?ts_code=000001.SZ"
 
 # 20260430 当日 ST 名单
-curl "http://localhost:8000/api/v1/tushare/stock/st-list?trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/stock/st-list?trade_date=20260430"
 
 # 上交所 2026 年 5 月交易日历
-curl "http://localhost:8000/api/v1/tushare/stock/trade-cal?exchange=SSE&start_date=20260501&end_date=20260531"
+curl "http://localhost:8000/api/v1/findata/stock/trade-cal?exchange=SSE&start_date=20260501&end_date=20260531"
 ```
 
 ---

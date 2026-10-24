@@ -47,7 +47,7 @@ def main():
     ymd = now.strftime("%Y%m%d"); flags=[]
 
     # --- AxisL: XAUUSD 日线 pivot ---
-    g = safe(lambda: _get("/api/v1/tushare/fx/daily", ts_code="XAUUSD.FXCM",
+    g = safe(lambda: _get("/api/v1/findata/fx/daily", ts_code="XAUUSD.FXCM",
              start_date=(now-datetime.timedelta(days=12)).strftime("%Y%m%d"), end_date=ymd), "XAUUSD", flags)
     pivots={}; cur=None
     if g and len(_items(g))>=2:
@@ -75,7 +75,7 @@ def main():
     au = None
     if sge:
         au = next((float(x['current_price']) for x in _items(sge) if x.get('ts_code')=='AU9999' and x.get('current_price')), None)
-    cnh = safe(lambda: _get("/api/v1/tushare/fx/daily", ts_code="USDCNH.FXCM",
+    cnh = safe(lambda: _get("/api/v1/findata/fx/daily", ts_code="USDCNH.FXCM",
                start_date=(now-datetime.timedelta(days=8)).strftime("%Y%m%d"), end_date=ymd), "USDCNH", flags)
     usdcny = 7.1
     if cnh and _items(cnh):
@@ -93,7 +93,7 @@ def main():
     # --- AxisS 门控 (时段感知) ---
     gate="数据缺口"; gate_src=""
     if win=="afternoon":
-        em = safe(lambda: _get("/api/v1/tushare/etf/min", ts_code="518880.SH", freq="30min"), "etf/min", flags)
+        em = safe(lambda: _get("/api/v1/findata/etf/min", ts_code="518880.SH", freq="30min"), "etf/min", flags)
         if em and len(_items(em))>=10:
             cl=[float(x['close']) for x in sorted(_items(em),key=lambda x:x['trade_time'])]
             ma5,ma10=sum(cl[-5:])/5,sum(cl[-10:])/10

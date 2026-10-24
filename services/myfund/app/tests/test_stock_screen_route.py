@@ -46,7 +46,7 @@ class StockScreenRouteTests(unittest.TestCase):
             {"objective": "每天 08:30 盘前看自选"},
             SimpleNamespace(tool_groups=None),
         )
-        self.assertIn("/api/v1/tushare/raw/p_get", text)
+        self.assertIn("/api/v1/findata/raw/p_get", text)
         self.assertIn("/api/v1/composite/watchlist-calendar", text)
         self.assertIn("不要传空 params", text)
         self.assertIn("myfunds_list", text)

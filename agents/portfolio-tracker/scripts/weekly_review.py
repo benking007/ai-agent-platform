@@ -100,7 +100,7 @@ def fetch_trade_cal_recent(end_yyyymmdd: str, days_back: int = 10) -> list[dict]
     start = yyyymmdd_offset(end_yyyymmdd, -days_back)
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/stock/trade-cal",
+            "/api/v1/findata/stock/trade-cal",
             {"start_date": start, "end_date": end_yyyymmdd},
         )
         return payload.get("items") or []
@@ -121,7 +121,7 @@ def fetch_index_5d(ts_code: str, end_yyyymmdd: str) -> dict:
     start = yyyymmdd_offset(end_yyyymmdd, -15)
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/index/quote/daily",
+            "/api/v1/findata/index/quote/daily",
             {"ts_code": ts_code, "start_date": start, "end_date": end_yyyymmdd},
         )
         items = payload.get("items") or []
@@ -134,7 +134,7 @@ def fetch_stock_5d(ts_code: str, end_yyyymmdd: str) -> dict:
     start = yyyymmdd_offset(end_yyyymmdd, -15)
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/stock/daily",
+            "/api/v1/findata/stock/daily",
             {"ts_code": ts_code, "start_date": start, "end_date": end_yyyymmdd},
         )
         return {"ts_code": ts_code, "items": (payload.get("items") or [])[:5]}
@@ -146,7 +146,7 @@ def fetch_hk_5d(ts_code: str, end_yyyymmdd: str) -> dict:
     start = yyyymmdd_offset(end_yyyymmdd, -15)
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/hk/quote/daily",
+            "/api/v1/findata/hk/quote/daily",
             {"ts_code": ts_code, "start_date": start, "end_date": end_yyyymmdd},
         )
         return {"ts_code": ts_code, "items": (payload.get("items") or [])[:5]}
@@ -184,7 +184,7 @@ def fetch_xyyx_basic(end_yyyymmdd: str) -> dict:
     start = yyyymmdd_offset(end_yyyymmdd, -15)
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/stock/daily-basic",
+            "/api/v1/findata/stock/daily-basic",
             {"ts_code": "000426.SZ", "start_date": start, "end_date": end_yyyymmdd},
         )
         return {"items": (payload.get("items") or [])[:5]}

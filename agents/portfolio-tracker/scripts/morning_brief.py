@@ -53,7 +53,7 @@ def is_trading_day(date_str_yyyymmdd: str) -> tuple[bool, dict]:
     """Returns (is_open, raw_payload)."""
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/stock/trade-cal",
+            "/api/v1/findata/stock/trade-cal",
             {"start_date": date_str_yyyymmdd, "end_date": date_str_yyyymmdd},
         )
     except Exception as exc:  # noqa: BLE001

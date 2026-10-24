@@ -41,7 +41,7 @@ model: deepseek/deepseek-v4-flash
 1. 本地 fin-data API (http://localhost:8000)
    - 持仓基本面：/api/v1/composite/{stock,hk-stock,us-stock,fund,commodity}-dossier
    - 实时行情：/api/v1/realtime/quotes、/realtime/precious-metals
-   - 日 K：/api/v1/tushare/stock/daily、hk/daily
+   - 日 K：/api/v1/findata/stock/daily、hk/daily
    - 财务：fina-indicator、fina-statement
    - 基金净值：fund-nav
 

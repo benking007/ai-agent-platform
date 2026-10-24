@@ -359,7 +359,7 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                         "source": data["quote"]["source"],
                     },
                     "/api/v1/aspd/news/global": data["news"],
-                    "/api/v1/tushare/fina/indicator": {
+                    "/api/v1/findata/fina/indicator": {
                         "items": [data["fundamentals"]["raw"]],
                     },
                 }

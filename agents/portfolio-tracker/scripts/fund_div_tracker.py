@@ -37,7 +37,7 @@ def check_fund_divs(code: str, lookback_days: int = 30) -> dict:
     start = _yyyymmdd_n_days_ago(lookback_days)
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/fund/div",
+            "/api/v1/findata/fund/div",
             {"ts_code": code, "start_date": start, "end_date": end},
         )
     except Exception as exc:  # noqa: BLE001

@@ -13,7 +13,7 @@
 沪深京 etf 映射为 type=fund。不用名称猜类型。
 
 降级：只有主表 API 第一页就失败（网络，或 HTTP 401/403/404/408/429/5xx）才整段
-改走 ``/api/v1/tushare/*/basic``。主表 200 且 items 为空视为空宇宙，不再灌
+改走 ``/api/v1/findata/*/basic``。主表 200 且 items 为空视为空宇宙，不再灌
 Tushare，避免两套语义叠写。降级时基金仍用 fund/basic 的场内 E，并排除摘牌。
 """
 
@@ -112,7 +112,7 @@ def _fetch(client: httpx.Client, path: str, params: dict) -> list[dict] | None:
         print(f"SKIP {path}: non-json", file=sys.stderr)
         return None
     if (
-        path == "/api/v1/tushare/fund/basic"
+        path == "/api/v1/findata/fund/basic"
         and data.get("meta", {}).get("source") != "tushare"
     ):
         raise RuntimeError("fund/basic did not select Tushare; catalog left unchanged")
@@ -212,7 +212,7 @@ def _fetch_listed_funds(client: httpx.Client) -> list[dict]:
         params = {"source": "tushare", "market": "E", "limit": 15000}
         if offset:
             params["offset"] = offset
-        page = _fetch(client, "/api/v1/tushare/fund/basic", params)
+        page = _fetch(client, "/api/v1/findata/fund/basic", params)
         if page is None:
             raise RuntimeError("fund/basic unavailable; catalog left unchanged")
         keys = {str(row.get("ts_code") or "") for row in page}
@@ -329,20 +329,20 @@ def _load_tushare_basic(client: httpx.Client) -> tuple[list[dict], list[dict]]:
     """整段降级。返回 (mapped, raw fund rows)。"""
     mapped: list[dict] = []
     cn = _fetch(
-        client, "/api/v1/tushare/stock/basic", {"limit": 6000, "list_status": "L"}
+        client, "/api/v1/findata/stock/basic", {"limit": 6000, "list_status": "L"}
     )
     if cn:
         for row in cn:
             item = map_cn(row)
             if item:
                 mapped.append(item)
-    hk = _fetch(client, "/api/v1/tushare/hk/basic", {"limit": 3000})
+    hk = _fetch(client, "/api/v1/findata/hk/basic", {"limit": 3000})
     if hk:
         for row in hk:
             item = map_hk(row)
             if item:
                 mapped.append(item)
-    us = _fetch(client, "/api/v1/tushare/us/basic", {"limit": 8000})
+    us = _fetch(client, "/api/v1/findata/us/basic", {"limit": 8000})
     if us:
         for row in us:
             item = map_us(row)

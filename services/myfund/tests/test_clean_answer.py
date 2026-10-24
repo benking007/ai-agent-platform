@@ -42,7 +42,7 @@ class CleanAnswerTest(unittest.TestCase):
 
     def test_preserves_proposal_json(self):
         raw = (
-            "今日涨了，来源 http://127.0.0.1:8000/api/v1/tushare/etf/daily\n"
+            "今日涨了，来源 http://127.0.0.1:8000/api/v1/findata/etf/daily\n"
             '{"proposal":{"name":"盯盘","task_type":"W1_WATCH_TIME",'
             '"schedule_type":"daily","schedule_value":"18:00",'
             '"description":"http://127.0.0.1:8000/keep",'

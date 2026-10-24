@@ -237,9 +237,9 @@ def _nav_from_tushare(code: str, http: FinDataClient) -> tuple[float | None, str
     ts = to_of_code(code)
     try:
         payload = http.get(
-            "/api/v1/tushare/fund/nav",
+            "/api/v1/findata/fund/nav",
             {"ts_code": ts, "limit": 8},
-            source="/api/v1/tushare/fund/nav",
+            source="/api/v1/findata/fund/nav",
         )
     except DataError as exc:
         logger.info("tushare nav skip %s: %s", code, exc)
@@ -260,9 +260,9 @@ def _portfolio_rows(code: str, http: FinDataClient) -> list[dict[str, Any]]:
     ts = to_of_code(code)
     try:
         payload = http.get(
-            "/api/v1/tushare/fund/portfolio",
+            "/api/v1/findata/fund/portfolio",
             {"ts_code": ts, "limit": 80},
-            source="/api/v1/tushare/fund/portfolio",
+            source="/api/v1/findata/fund/portfolio",
         )
     except DataError as exc:
         logger.info("tushare portfolio skip %s: %s", code, exc)

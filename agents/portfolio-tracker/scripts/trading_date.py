@@ -9,9 +9,9 @@ All date math is deterministic and lives here; LLMs only consume pre-rendered la
 
 | 市场 | 日历来源 (fin-data) | 时区 | 收市时点（T 日"完成"判定） |
 |---|---|---|---|
-| ASH | /api/v1/tushare/stock/trade-cal | CST (UTC+8) | 15:00 CST |
-| HK  | /api/v1/tushare/hk/trade-cal    | HKT (UTC+8) | 16:10 HKT |
-| US  | /api/v1/tushare/us/trade-cal    | ET (UTC-4/5) | 16:00 ET |
+| ASH | /api/v1/findata/stock/trade-cal | CST (UTC+8) | 15:00 CST |
+| HK  | /api/v1/findata/hk/trade-cal    | HKT (UTC+8) | 16:10 HKT |
+| US  | /api/v1/findata/us/trade-cal    | ET (UTC-4/5) | 16:00 ET |
 
 The "T day" is the **most recent trading day whose close has passed at ref_time**.
 For markets still in session (e.g. HK at 14:00 HKT), T = today (in-session counts).
@@ -76,9 +76,9 @@ _CAL_LOCK = threading.Lock()
 
 def _endpoint_for(market: Market) -> str:
     return {
-        "ASH": "/api/v1/tushare/stock/trade-cal",
-        "HK":  "/api/v1/tushare/hk/trade-cal",
-        "US":  "/api/v1/tushare/us/trade-cal",
+        "ASH": "/api/v1/findata/stock/trade-cal",
+        "HK":  "/api/v1/findata/hk/trade-cal",
+        "US":  "/api/v1/findata/us/trade-cal",
     }[market]
 
 

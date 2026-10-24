@@ -18,13 +18,13 @@ from app.workflow_runner import (
 class PathTemplateBindingTests(unittest.TestCase):
     def test_concrete_paths_bind_to_themselves(self):
         bound = fin_policy.bind_fin_path_template(
-            "/api/v1/tushare/stock/daily", {"x": 1}
+            "/api/v1/findata/stock/daily", {"x": 1}
         )
         self.assertTrue(bound.ok)
-        self.assertEqual(bound.path, "/api/v1/tushare/stock/daily")
+        self.assertEqual(bound.path, "/api/v1/findata/stock/daily")
         self.assertEqual(bound.bound, {})
         self.assertEqual(
-            fin_policy.path_template_params("/api/v1/tushare/stock/daily"), ()
+            fin_policy.path_template_params("/api/v1/findata/stock/daily"), ()
         )
 
     def test_template_segments_bind_from_params_in_order(self):
@@ -107,7 +107,7 @@ class PathTemplateBindingTests(unittest.TestCase):
             ("POST", "/api/v1/paper-trade/positions/{position_id}/close"): "post",
             ("GET", "/flash/{flash_id:int}"): "prefix",
             ("GET", "/api/v1/cron/tasks/{task_id}"): "deny",
-            ("GET", "/api/v1/tushare/stock/daily"): None,
+            ("GET", "/api/v1/findata/stock/daily"): None,
             ("GET", "/onepage"): "prefix",
         }
         for (method, path), expected in cases.items():

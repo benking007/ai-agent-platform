@@ -18,7 +18,7 @@
 |---|---|
 | 贵金属实时价格 | `/api/v1/realtime/precious-metals`；核对伦敦金/银/铂/钯及黄金 T+D 的价格类型。盘口与日内区间曾出现 `high < low`、`bid > ask`；按字段独立校验，不默认现价和涨跌可信 |
 | 上金所盘中 | `/api/v1/realtime/sge`；Au99.99 的实时产品代码为 `AU9999`。上游失败时不得用旧缓存冒充实时 |
-| 上金所日线及基础信息 | `/api/v1/tushare/spot/gold/daily`、`/api/v1/tushare/spot/gold/basic`；对应 Tushare 合约代码为 `Au99.99`，不能与盘中代码直接混用。确认透传来源及实际历史覆盖 |
+| 上金所日线及基础信息 | `/api/v1/findata/spot/gold/daily`、`/api/v1/findata/spot/gold/basic`；对应 Tushare 合约代码为 `Au99.99`，不能与盘中代码直接混用。确认透传来源及实际历史覆盖 |
 | 多空背景与稀疏快照 | `/api/v1/composite/gold-context`、`/api/v1/composite/gold-snapshot`；TIPS、CFTC、ETF、价格等字段逐项判空和核对日期，不用快照外层日期覆盖全部字段 |
 | 市场补充快照 | `/api/v1/composite/gold-market-extra`；GLD/SLV、DXY、仓单、伦敦金银等逐项确认定义、来源和更新时间 |
 | 金铜/金油/金铂比 | `/api/v1/composite/gold-cross-ratios`；不含金银比。伦敦金/WTI 与沪金/国内原油为不同口径；核验公式及单位后解释 |
@@ -26,12 +26,12 @@
 | 内外盘价差 | `/api/v1/composite/gold-spread`；先检查 `spread.available`，再检查输入。现货不足时返回的 AU 主力 vs GC 参考值不得当作现货溢价 |
 | 异动解释线索 | `/api/v1/composite/gold-move-attribution`；返回规则化新闻与宏观论据组合，不检测实际价格变动；无匹配新闻时回退静态宏观论据；不得直接作为真实归因结果 |
 | 新闻情绪线索 | `/api/v1/composite/gold-news-sentiment`；可能出现样本少、相关性弱或 `matched_terms` 为空；不作为情绪主判据，不据此推断市场整体情绪 |
-| 10Y TIPS | `/api/v1/tushare/rate/us-trycr`，参数 `date=YYYYMMDD`、`fields=y10`；核验日期、字段单位和空值。历史使用 `gold-context`，或 `/api/v1/composite/gold-extra-history` 配 `metric=tips_10y`，保留同口径序列 |
+| 10Y TIPS | `/api/v1/findata/rate/us-trycr`，参数 `date=YYYYMMDD`、`fields=y10`；核验日期、字段单位和空值。历史使用 `gold-context`，或 `/api/v1/composite/gold-extra-history` 配 `metric=tips_10y`，保留同口径序列 |
 | DXY | 当前优先检查 `gold-market-extra`；历史用 `/api/v1/composite/gold-extra-history` 配 `metric=dxy`；`/api/v1/composite/macro-external` 可交叉核对。默认优先 `gold-market-extra`；副本差异按来源、日期和字段口径处理，不静默拼接 |
 | 通胀与金融条件 | `/api/v1/composite/macro-inflation`、`/api/v1/composite/macro-fincond`；逐字段检查统计期、发布时间、稀疏与过期情况。其他宏观指标按实际工具能力补查 |
 | GLD 历史及 GLD/SLV 当前值 | `/api/v1/composite/gold-etf-history`，参数 `product=GLD`；当前持仓使用 `gold-market-extra`。区分持有量、份额、资金流和资产规模；必要时用基金官方披露复核 |
 | IAU | 本地无 IAU 数据，使用基金官方披露，不从 GLD 推断 IAU 状况 |
-| 国内黄金 ETF 份额 | `/api/v1/tushare/etf/share-size`；核验具体基金、日期与份额单位，不把份额变化直接表述为成交资金流 |
+| 国内黄金 ETF 份额 | `/api/v1/findata/etf/share-size`；核验具体基金、日期与份额单位，不把份额变化直接表述为成交资金流 |
 | CFTC | `/api/v1/composite/gold-cot-history`；当前背景使用 `gold-context`。必须识别报告类别、期权范围、市场、观察日期和单位；官方历史用于复核或补更长序列 |
 | 矿业股相对表现 | `/api/v1/composite/gold-miner-spread`；GDX 历史块缺失时只描述实际可用范围，不用 A 股结果替代 GDX 历史 |
 | 黄金波动率 | `/api/v1/composite/gold-vol-index`；辨别已实现波动率代理与真实 GVZ 字段。`gvz` 为空时不能称为 GVZ 或完整隐含波动率数据 |

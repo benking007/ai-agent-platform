@@ -199,7 +199,7 @@
     {
       "path": "fundamentals",
       "type": "object",
-      "example": "{\"symbol\": \"600519.SH\", \"end_date\": \"2026-06-30\", \"roe\": 17.9543, \"roa\": 19.9688, \"gross_margin\": 89.5552, \"net_margin\": 50.7516, \"debt_to_assets\": 15.1931, \"source\": \"/api/v1/tushare/fina/indicator\",",
+      "example": "{\"symbol\": \"600519.SH\", \"end_date\": \"2026-06-30\", \"roe\": 17.9543, \"roa\": 19.9688, \"gross_margin\": 89.5552, \"net_margin\": 50.7516, \"debt_to_assets\": 15.1931, \"source\": \"/api/v1/findata/fina/indicator\",",
       "label": "财务指标",
       "unit": "",
       "labelEn": "Financial indicators",
@@ -271,7 +271,7 @@
     {
       "path": "fundamentals.source",
       "type": "string",
-      "example": "/api/v1/tushare/fina/indicator",
+      "example": "/api/v1/findata/fina/indicator",
       "label": "财务指标 · 数据来源",
       "unit": "",
       "labelEn": "Financial indicators · Data source",

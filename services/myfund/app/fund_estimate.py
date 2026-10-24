@@ -1632,7 +1632,7 @@ class FundDataClient:
 
     async def tushare_nav(self, ts_code: str, limit: int = 400) -> dict | None:
         data = await _soft_get(
-            f"{self.fin_base}/api/v1/tushare/fund/nav",
+            f"{self.fin_base}/api/v1/findata/fund/nav",
             {"ts_code": ts_code, "limit": limit},
             timeout=12.0,
         )
@@ -1642,7 +1642,7 @@ class FundDataClient:
         """Tushare fund/div 分红记录（已实施）。返回 [{'ex_date': 'YYYYMMDD', 'div_cash': float}, ...]。"""
         try:
             data = await _soft_get(
-                f"{self.fin_base}/api/v1/tushare/fund/div",
+                f"{self.fin_base}/api/v1/findata/fund/div",
                 {"ts_code": ts_code, "limit": limit},
                 timeout=12.0,
             )
@@ -1672,7 +1672,7 @@ class FundDataClient:
         end = end_date or _today().strftime("%Y%m%d")
         start = start_date or (_today() - timedelta(days=max(limit, 120) * 2)).strftime("%Y%m%d")
         data = await _soft_get(
-            f"{self.fin_base}/api/v1/tushare/index/quote/daily",
+            f"{self.fin_base}/api/v1/findata/index/quote/daily",
             {"ts_code": ts_code, "start_date": start, "end_date": end, "limit": limit},
             timeout=12.0,
         )
@@ -1692,7 +1692,7 @@ class FundDataClient:
         if not params:
             params["trade_date"] = _today().strftime("%Y%m%d")
         data = await _soft_get(
-            f"{self.fin_base}/api/v1/tushare/index/sector/sw",
+            f"{self.fin_base}/api/v1/findata/index/sector/sw",
             params,
             timeout=12.0,
         )

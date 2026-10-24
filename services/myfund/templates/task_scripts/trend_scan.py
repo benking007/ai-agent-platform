@@ -31,9 +31,9 @@ from zoneinfo import ZoneInfo
 from _common import add_common_args, emit, load_params
 
 DAILY = "/api/v1/sources/tushare_finance/stock-daily"
-BASIC = "/api/v1/tushare/stock/basic"
-HK_DAILY = "/api/v1/tushare/hk/quote/daily"
-HK_BASIC = "/api/v1/tushare/hk/basic"
+BASIC = "/api/v1/findata/stock/basic"
+HK_DAILY = "/api/v1/findata/hk/quote/daily"
+HK_BASIC = "/api/v1/findata/hk/basic"
 HK_BASIC_PARAMS = {"list_status": "L", "limit": 15000}
 # Add future markets here together with their code rules in infer_market.
 MARKETS = {
@@ -45,7 +45,7 @@ MARKETS = {
         "close": (16, 10),
     },
 }
-CI = "/api/v1/tushare/index/member/ci"
+CI = "/api/v1/findata/index/member/ci"
 LOCK = Lock()
 NEXT_REQUEST = 0.0
 COUNTS = [
@@ -342,7 +342,7 @@ def resolve_pool(p):
         source = "/api/v1/kline/top"
         rows = fetch_json(source, {"by": p["top_by"], "limit": p["top_limit"]})["items"]
     elif kind == "index":
-        source = "/api/v1/tushare/index/weight"
+        source = "/api/v1/findata/index/weight"
         try:
             rows = fetch_json(source, {"index_code": p["index_code"], "limit": 10000})[
                 "items"
@@ -875,7 +875,7 @@ def scan(p, now=None):
                     raise ValueError("no daily bars for market-cap date")
                 day = bars[-1]["date"].replace("-", "")
                 rows = fetch_json(
-                    "/api/v1/tushare/stock/daily-basic",
+                    "/api/v1/findata/stock/daily-basic",
                     {"ts_code": code, "trade_date": day},
                 )["items"]
                 rows = [

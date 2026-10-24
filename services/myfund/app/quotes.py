@@ -224,7 +224,7 @@ async def _fetch_52w_etf_daily(
             await asyncio.sleep(1.5)
         try:
             data = await _proxy_get(
-                "/api/v1/tushare/etf/daily",
+                "/api/v1/findata/etf/daily",
                 {
                     "ts_code": ts_code,
                     "start_date": start.strftime("%Y%m%d"),
@@ -289,8 +289,8 @@ async def fetch_52w(symbol: str, kind: str = "stock", *, rate_limit: bool = Fals
 
 
 _52W_DAILY_PATHS = {
-    "stock": "/api/v1/tushare/stock/quote/daily",
-    "hk": "/api/v1/tushare/hk/quote/daily",
+    "stock": "/api/v1/findata/stock/quote/daily",
+    "hk": "/api/v1/findata/hk/quote/daily",
 }
 
 

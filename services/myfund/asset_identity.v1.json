@@ -77,11 +77,11 @@
     {"priority":300,"when":{"exchange":"XSHG"},"outputs":{"realtime":"sh{code}","ts_code":"{code}.SH"}},
     {"priority":300,"when":{"exchange":"XSHE"},"outputs":{"realtime":"sz{code}","ts_code":"{code}.SZ"}},
     {"priority":300,"when":{"exchange":"BSE"},"outputs":{"realtime":"bj{code}","ts_code":"{code}.BJ"}},
-    {"priority":300,"when":{"exchange":"HKEX"},"outputs":{"realtime":"hk{code}","ts_code":"{code}.HK"},"search_path":"/api/v1/tushare/hk/basic"},
-    {"priority":300,"when":{"market":"US"},"outputs":{"realtime":"us{code}","ts_code":"{code}"},"search_path":"/api/v1/tushare/us/basic"},
-    {"priority":290,"when":{"exchange":"OF"},"outputs":{"ts_code":"{code}.OF","legacy_realtime":"sz{code}"},"search_path":"/api/v1/tushare/fund/basic"},
-    {"priority":280,"when":{"asset_kind":"etf"},"search_path":"/api/v1/tushare/fund/basic"},
-    {"priority":270,"when":{"asset_kind":"index"},"search_path":"/api/v1/tushare/index/basic"},
-    {"priority":260,"when":{"asset_kind":"equity","market":"CN"},"search_path":"/api/v1/tushare/stock/basic"}
+    {"priority":300,"when":{"exchange":"HKEX"},"outputs":{"realtime":"hk{code}","ts_code":"{code}.HK"},"search_path":"/api/v1/findata/hk/basic"},
+    {"priority":300,"when":{"market":"US"},"outputs":{"realtime":"us{code}","ts_code":"{code}"},"search_path":"/api/v1/findata/us/basic"},
+    {"priority":290,"when":{"exchange":"OF"},"outputs":{"ts_code":"{code}.OF","legacy_realtime":"sz{code}"},"search_path":"/api/v1/findata/fund/basic"},
+    {"priority":280,"when":{"asset_kind":"etf"},"search_path":"/api/v1/findata/fund/basic"},
+    {"priority":270,"when":{"asset_kind":"index"},"search_path":"/api/v1/findata/index/basic"},
+    {"priority":260,"when":{"asset_kind":"equity","market":"CN"},"search_path":"/api/v1/findata/stock/basic"}
   ]
 }

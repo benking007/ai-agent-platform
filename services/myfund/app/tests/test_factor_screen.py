@@ -146,7 +146,7 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
             )
 
         mocked.assert_awaited_once_with(
-            "/api/v1/tushare/factor/value",
+            "/api/v1/findata/factor/value",
             {
                 "factor_name": "ocf_to_market",
                 "trade_date": "20260909",
@@ -261,12 +261,12 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(
-            mocked.await_args_list[0].args, ("/api/v1/tushare/factor/list", {})
+            mocked.await_args_list[0].args, ("/api/v1/findata/factor/list", {})
         )
         self.assertEqual(
             mocked.await_args_list[1].args,
             (
-                "/api/v1/tushare/factor/value",
+                "/api/v1/findata/factor/value",
                 {
                     "factor_name": "alpha101_1",
                     "trade_date": "20260908",
@@ -357,7 +357,7 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(
-            [path for path, _params in calls], ["/api/v1/tushare/factor/value"]
+            [path for path, _params in calls], ["/api/v1/findata/factor/value"]
         )
         self.assertEqual(
             calls[0][1],
@@ -395,7 +395,7 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
             fetcher=fetch,
         )
 
-        self.assertEqual(calls[0][0], "/api/v1/tushare/factor/value")
+        self.assertEqual(calls[0][0], "/api/v1/findata/factor/value")
         self.assertEqual(
             calls[0][1],
             {"factor_name": "mkt_limit_up_cnt", "trade_date": "20260911"},
@@ -451,7 +451,7 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             [path for path, _params in calls],
-            ["/api/v1/tushare/factor/value"],
+            ["/api/v1/findata/factor/value"],
         )
         self.assertEqual(
             calls[0][1],
@@ -501,7 +501,7 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(
-            [path for path, _params in calls], ["/api/v1/tushare/factor/value"]
+            [path for path, _params in calls], ["/api/v1/findata/factor/value"]
         )
         self.assertEqual(
             calls[0][1],
@@ -543,7 +543,7 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
                 self.assertEqual(payload["factor_name"], factor_key)
         self.assertTrue(calls)
         self.assertTrue(
-            all(path == "/api/v1/tushare/factor/value" for path, _params in calls)
+            all(path == "/api/v1/findata/factor/value" for path, _params in calls)
         )
         self.assertTrue(all("with_pct" not in params for _path, params in calls))
 
@@ -569,7 +569,7 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
             )
         )
         self.assertEqual(
-            [path for path, _params in calls], ["/api/v1/tushare/factor/value"]
+            [path for path, _params in calls], ["/api/v1/findata/factor/value"]
         )
         self.assertEqual(calls[0][1]["with_pct"], True)
         self.assertEqual(payload["error"], "local_factor_pct_unsupported")
@@ -803,7 +803,7 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
             },
             fetcher=fetch,
         )
-        self.assertEqual(calls[0][0], "/api/v1/tushare/factor/value")
+        self.assertEqual(calls[0][0], "/api/v1/findata/factor/value")
         self.assertEqual(calls[0][1]["factor_name"], "ma_tightness")
         self.assertTrue(calls[0][1]["with_pct"])
         self.assertIn("分位区间：10.00% - 50.00%", text)
@@ -861,7 +861,7 @@ class FactorScreenToolTests(IsolatedAsyncioTestCase):
             },
             fetcher=fetch,
         )
-        self.assertEqual(calls[0][0], "/api/v1/tushare/factor/value")
+        self.assertEqual(calls[0][0], "/api/v1/findata/factor/value")
         self.assertEqual(calls[0][1]["factor_name"], "dist_to_252d_high")
         self.assertTrue(calls[0][1]["with_pct"])
         self.assertIn("分位区间：20.00% - 80.00%", text)

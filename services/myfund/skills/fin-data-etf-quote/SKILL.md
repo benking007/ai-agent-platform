@@ -23,16 +23,16 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/etf/daily` — ETF 日线（fund_daily）
+### `GET /api/v1/findata/etf/daily` — ETF 日线（fund_daily）
 参数：`ts_code` / `trade_date`(单日) / `start_date` / `end_date` / `fields` / `limit`(≤2000)
 返回：`items[{ts_code, trade_date, open, high, low, close, pre_close, change, pct_chg, vol(手), amount(千元)}]`
 
-### `GET /api/v1/tushare/etf/min` — ETF 分钟行情（stk_mins）
+### `GET /api/v1/findata/etf/min` — ETF 分钟行情（stk_mins）
 参数：`ts_code`(必填) / `freq`(1min/5min/15min/30min/60min，默认 5min) / `start_date` / `end_date` / `limit`(≤8000)
 日期格式：`YYYY-MM-DD HH:MM:SS`（注意带空格的日期时间，与日线不同）。
 返回：`items[{ts_code, trade_time, open, close, high, low, vol, amount}]`
 
-### `GET /api/v1/tushare/etf/realtime` — 实时日 K（rt_etf_k）⚠️
+### `GET /api/v1/findata/etf/realtime` — 实时日 K（rt_etf_k）⚠️
 参数：`ts_code`(必填，支持通配符如 `5*.SH` / `1*.SZ` / `159101.SZ`) / `topic`(上海 ETF 用 `HQ_FND_TICK`)
 返回：`items[{ts_code, name, pre_close, open, high, low, close, vol, amount, num, ask_volume1, bid_volume1, trade_time}]`
 **注意**：rt_etf_k 是单独权限项，未开通会返回 503 + "您没有接口访问权限"。看到 503 直接告知用户"Tushare 实时 ETF 权限未开通"，不要重试。

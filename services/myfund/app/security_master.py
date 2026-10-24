@@ -257,7 +257,7 @@ def _sync_from_tushare_basic(client, conn, kinds, stats) -> None:
     ):
         if kinds is not None and kind not in kinds:
             continue
-        path = f"/api/v1/tushare/{kind}/basic"
+        path = f"/api/v1/findata/{kind}/basic"
         batch = []
         offset = 0
         previous_first = None
@@ -304,7 +304,7 @@ def sync_security_master(conn, *, kinds=None):
 
     主表默认列表已经排除 quarantine，这里不再加 ``active_only``。美股按 offset
     翻页，直到短页。主表第一次请求失败（网络或 401/403/404/408/429/5xx）才整段
-    改走 ``/api/v1/tushare/*/basic``。200 的空列表不降级。
+    改走 ``/api/v1/findata/*/basic``。200 的空列表不降级。
 
     调用方持有连接。某个源失败时，已提交的批次保留，其它市场继续。
     ``kinds`` 可限制家族，不含的家族不动。

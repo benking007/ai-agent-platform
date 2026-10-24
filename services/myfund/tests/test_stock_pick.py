@@ -187,7 +187,7 @@ class DividendIntersectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_fetch_does_not_invent_a_list(self):
         async def fetcher(factor_key: str, trade_date: str):
-            raise RuntimeError("upstream /api/v1/tushare/factor/value")
+            raise RuntimeError("upstream /api/v1/findata/factor/value")
 
         text = await run_pick(
             {"angle": "红利价值", "trade_date": DATE},
@@ -573,7 +573,7 @@ class TrendScanPerformanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(params, universe_query()["params"])
             self.assertGreater(timeout, 0)
             return {"items": self.basic_items}
-        self.assertEqual(path, "/api/v1/tushare/index/weight")
+        self.assertEqual(path, "/api/v1/findata/index/weight")
         self.assertEqual(params["limit"], 10000)
         self.assertGreater(timeout, 0)
         index = params["index_code"]

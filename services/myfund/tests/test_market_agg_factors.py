@@ -256,7 +256,7 @@ class MarketInsightTests(unittest.IsolatedAsyncioTestCase):
 
         async def fetch(path, params):
             calls.append((path, dict(params)))
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             self.assertNotIn("with_pct", params)
             self.assertNotIn("ts_code", params)
             self.assertNotIn("start_date", params)
@@ -290,7 +290,7 @@ class MarketInsightTests(unittest.IsolatedAsyncioTestCase):
 
         async def fetch(path, params):
             calls.append(path)
-            if path == "/api/v1/tushare/factor/value":
+            if path == "/api/v1/findata/factor/value":
                 raise RuntimeError("upstream /factor/value down")
             if path.endswith("/index/quote/daily"):
                 return {
@@ -331,7 +331,7 @@ class MarketInsightTests(unittest.IsolatedAsyncioTestCase):
             fetcher=fetch,
             trade_date="20260911",
         )
-        self.assertIn("/api/v1/tushare/factor/value", calls)
+        self.assertIn("/api/v1/findata/factor/value", calls)
         by_key = {item["factor_key"]: item for item in result["insights"]}
         self.assertEqual(by_key["mkt_limit_up_cnt"]["current"], 1.0)
         self.assertEqual(by_key["mkt_limit_up_cnt"]["source"], "local")
@@ -348,7 +348,7 @@ class MarketInsightTests(unittest.IsolatedAsyncioTestCase):
 
         async def fetch(path, params):
             calls.append(path)
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             self.assertNotIn("with_pct", params)
             return {"as_of": "20260911", "items": []}
 
@@ -359,7 +359,7 @@ class MarketInsightTests(unittest.IsolatedAsyncioTestCase):
             trade_date="20260911",
         )
         self.assertTrue(calls)
-        self.assertTrue(all(path == "/api/v1/tushare/factor/value" for path in calls))
+        self.assertTrue(all(path == "/api/v1/findata/factor/value" for path in calls))
         for insight in result["insights"]:
             self.assertIsNone(insight["current"])
             self.assertNotEqual(insight["current"], 0)
@@ -371,7 +371,7 @@ class MarketInsightTests(unittest.IsolatedAsyncioTestCase):
         values = {"mkt_adv_cnt": 1.0, "mkt_dec_cnt": 1.0, "mkt_flat_cnt": 1.0}
 
         async def fetch(path, params):
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             self.assertNotIn("with_pct", params)
             return _factor_value_body(params["factor_name"], values[params["factor_name"]])
 
@@ -391,7 +391,7 @@ class MarketInsightTests(unittest.IsolatedAsyncioTestCase):
         values = {"mkt_limit_up_cnt": 0.0, "mkt_limit_down_cnt": 1.0}
 
         async def fetch(path, params):
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             self.assertNotIn("with_pct", params)
             return _factor_value_body(params["factor_name"], values[params["factor_name"]])
 

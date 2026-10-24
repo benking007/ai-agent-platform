@@ -11,7 +11,7 @@
 - 美股 → ``us``。没有 venue 时 catalog.exchange 留空，不补 NASDAQ / OTC
 - ``governance_flag=quarantine`` 丢弃。列表 API 默认也不返回这些行
 
-旧 ``/api/v1/tushare/*/basic`` 只在主表 API 第一次请求就失败时整段降级
+旧 ``/api/v1/findata/*/basic`` 只在主表 API 第一次请求就失败时整段降级
 （网络错误，或 HTTP 401 / 403 / 404 / 408 / 429 / 5xx）。主表返回 200 且为空
 不算失败，不能再去灌 Tushare basic，避免两套语义叠在一起。
 """

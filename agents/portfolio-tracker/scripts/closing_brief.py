@@ -99,7 +99,7 @@ FUNDS = [
 def is_trading_day(date_str_yyyymmdd: str) -> tuple[bool, dict]:
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/stock/trade-cal",
+            "/api/v1/findata/stock/trade-cal",
             {"start_date": date_str_yyyymmdd, "end_date": date_str_yyyymmdd},
         )
     except Exception as exc:  # noqa: BLE001
@@ -164,7 +164,7 @@ def fetch_index_close(today_yyyymmdd: str) -> dict:
             code = INDICES[label]
             try:
                 payload = query_fin_data(
-                    "/api/v1/tushare/index/quote/daily",
+                    "/api/v1/findata/index/quote/daily",
                     {"ts_code": code, "start_date": start_dt, "end_date": end},
                 )
                 items = payload.get("items") or []
@@ -265,7 +265,7 @@ def fetch_xyyx(today_yyyymmdd: str) -> dict:
 
     try:
         daily = query_fin_data(
-            "/api/v1/tushare/stock/daily",
+            "/api/v1/findata/stock/daily",
             {"ts_code": ts, "start_date": start_dt, "end_date": today_yyyymmdd},
         )
         items = daily.get("items") or []
@@ -285,7 +285,7 @@ def fetch_xyyx(today_yyyymmdd: str) -> dict:
 
     try:
         basic = query_fin_data(
-            "/api/v1/tushare/stock/daily-basic",
+            "/api/v1/findata/stock/daily-basic",
             {"ts_code": ts, "start_date": start_dt, "end_date": today_yyyymmdd},
         )
         items = basic.get("items") or []
@@ -295,7 +295,7 @@ def fetch_xyyx(today_yyyymmdd: str) -> dict:
     # 龙虎榜
     try:
         top_list = query_fin_data(
-            "/api/v1/tushare/flow/top-list",
+            "/api/v1/findata/flow/top-list",
             {"trade_date": today_yyyymmdd, "ts_code": ts},
         )
         result["top_list"] = top_list.get("items", [])
@@ -353,7 +353,7 @@ def fetch_south_top10(today_yyyymmdd: str) -> dict:
     """Pull south-bound top10. Returns {items: [...], holdings_in_top10: [...]}."""
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/hk/ggt/top10", {"trade_date": today_yyyymmdd}
+            "/api/v1/findata/hk/ggt/top10", {"trade_date": today_yyyymmdd}
         )
     except Exception as exc:  # noqa: BLE001
         return {"error": str(exc), "holdings_in_top10": []}

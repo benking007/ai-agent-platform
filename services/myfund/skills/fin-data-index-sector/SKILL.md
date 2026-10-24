@@ -26,18 +26,18 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/index/sector/sw` — 申万行业指数日行情（sw_daily）
+### `GET /api/v1/findata/index/sector/sw` — 申万行业指数日行情（sw_daily）
 参数（**至少一个**）：`ts_code` / `trade_date` / `start_date` / `end_date`
 返回：`items[{ts_code, trade_date, name, open, high, low, close, change, pct_change, vol, amount}]`
 
-### `GET /api/v1/tushare/index/sector/ci` — 中信行业指数日行情（ci_daily）
+### `GET /api/v1/findata/index/sector/ci` — 中信行业指数日行情（ci_daily）
 参数同上。返回结构类似。
 
-### `GET /api/v1/tushare/index/sector/dc` — 东财概念/行业/地域指数行情（dc_daily）
+### `GET /api/v1/findata/index/sector/dc` — 东财概念/行业/地域指数行情（dc_daily）
 参数（**至少一个**）：`ts_code` / `trade_date` / `start_date` / `end_date` / `idx_type`(中文枚举：**概念板块** / **行业板块** / **地域板块**)
 返回：`items[{ts_code, trade_date, name, close, pct_change, ...}]`
 
-### `GET /api/v1/tushare/index/sector/ths` — 同花顺概念/行业指数行情（ths_daily）
+### `GET /api/v1/findata/index/sector/ths` — 同花顺概念/行业指数行情（ths_daily）
 参数同 sw / ci。
 
 ---
@@ -75,14 +75,14 @@ description: >-
 
 ```bash
 # 申万电子 4 月日线
-curl "http://localhost:8000/api/v1/tushare/index/sector/sw?ts_code=801080.SI&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/index/sector/sw?ts_code=801080.SI&start_date=20260401&end_date=20260430"
 
 # 中信银行单日
-curl "http://localhost:8000/api/v1/tushare/index/sector/ci?ts_code=CI005021.WI&trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/index/sector/ci?ts_code=CI005021.WI&trade_date=20260430"
 
 # 东财所有概念板块当日表现
-curl "http://localhost:8000/api/v1/tushare/index/sector/dc?trade_date=20260430&idx_type=概念板块"
+curl "http://localhost:8000/api/v1/findata/index/sector/dc?trade_date=20260430&idx_type=概念板块"
 
 # 同花顺某指数走势
-curl "http://localhost:8000/api/v1/tushare/index/sector/ths?ts_code=885000.TI&start_date=20260401"
+curl "http://localhost:8000/api/v1/findata/index/sector/ths?ts_code=885000.TI&start_date=20260401"
 ```

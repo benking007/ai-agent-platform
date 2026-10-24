@@ -6,10 +6,9 @@
 
 **主依赖以白名单为准，不是本页全量路径。** L5（myfund / Skill / Agent）只把
 [l5-main-dependency-whitelist.md](../../fin_data/docs/l5-main-dependency-whitelist.md)
-里的 product 级当成功标准。新引用写 `/api/v1/findata/...`；下表仍大量写
-`/api/v1/tushare/...`，那是同一 handler 的过渡别名（#98 双挂），不是第二套 SLA。
-catalog 运行时默认前缀与 `dependability=product|passthrough|aux` 标签尚未落地，
-勿手改 `FIN_DATA_CATALOG.json` / `FIN_DATA_INDEX.md`。
+里的 product 级当成功标准。运行时默认前缀是 `/api/v1/findata/...`（本 PR 已落地）。
+`/api/v1/tushare/...` 是同一 handler 的过渡别名（#98 双挂），不是第二套 SLA。
+`dependability=product|passthrough|aux` catalog 标签尚未落地，另开 PR。
 
 产品主档不在下面的 Tushare `/basic` 里。读 `GET /api/v1/instruments`；任务和开关见 `services/fin_data/docs/runbooks/product-master.md`。
 
@@ -60,9 +59,9 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 | `GET /api/v1/realtime/hsgt` `/history` `/intraday` | — | 北向实时 | 免 key |
 | `GET /api/v1/realtime/market-breadth` `/market-flow` | — | 涨跌家数 / 资金 | 免 key |
 
-### tushare/stock（B1，需积分）
+### findata/stock（B1，需积分；旧前缀 `/tushare/stock` 为别名）
 
-前缀 `/api/v1/tushare/stock`。
+前缀 `/api/v1/findata/stock`。
 
 | 路径 | 关键参数 | 返回 | 备注 |
 |---|---|---|---|
@@ -78,7 +77,7 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 | `/quote/weekly-adj` `/monthly-adj` | 同上 | 同上 | 复权周月 |
 | `/quote/adj-factor` | 同上 | 同上 | 复权因子 |
 
-### tushare/stock-aux（B1.5，同前缀 `/stock`）
+### findata/stock-aux（B1.5，同前缀 `/stock`）
 
 | 路径 | 关键参数 | 返回 | 备注 |
 |---|---|---|---|
@@ -91,9 +90,9 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 | `/cyq/chips` `/perf` | `ts_code` / 日期 | 筹码分布 / 胜率 | 需积分 |
 | `/quote/factor` `/factor-pro` | `ts_code` / 日期 | 技术因子；pro 含静态前复权 OHLC | 需积分 |
 
-### tushare/fina（B2）
+### findata/fina（B2）
 
-前缀 `/api/v1/tushare/fina`。`ts_code` 多数字段必填。返回 `{count,items}`。
+前缀 `/api/v1/findata/fina`。`ts_code` 多数字段必填。返回 `{count,items}`。
 
 | 路径 | 关键参数 | 备注 |
 |---|---|---|
@@ -104,9 +103,9 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 | `/express` `/forecast` `/disclosure-date` | `ts_code` / 日期 | 快报 / 预告 / 披露日历 |
 | `/dividend` `/share-float` `/repurchase` `/pledge-detail` `/pledge-stat` `/holdernumber` | `ts_code` / 日期 | 分红 / 解禁 / 回购 / 质押 / 股东户数 |
 
-### tushare/flow（B3）
+### findata/flow（B3）
 
-前缀 `/api/v1/tushare/flow`。返回 `{count,items}`。
+前缀 `/api/v1/findata/flow`。返回 `{count,items}`。
 
 | 路径 | 关键参数 | 备注 |
 |---|---|---|
@@ -158,7 +157,7 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 
 | 路径 | 关键参数 | 返回 | 备注 |
 |---|---|---|---|
-| `GET /api/v1/tushare/us/basic` | `ts_code` / 分类 | `{count,items}` | 需积分 |
+| `GET /api/v1/findata/us/basic` | `ts_code` / 分类 | `{count,items}` | 需积分 |
 | `/trade-cal` | 日期 | 同上 | |
 | `/quote/daily` | `ts_code` e.g. `AAPL` + 日期四选一 | `{count,items,_mirror?}` | **tasksdk.kline(US)**；`mirror_us_daily` |
 | `/quote/daily-adj` `/adj-factor` | 同上 | 同上 | 复权 |
@@ -174,7 +173,7 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 
 | 路径 | 关键参数 | 返回 | 备注 |
 |---|---|---|---|
-| `GET /api/v1/tushare/hk/basic` `/trade-cal` | `ts_code` / 日期 | `{count,items}` | 需积分 |
+| `GET /api/v1/findata/hk/basic` `/trade-cal` | `ts_code` / 日期 | `{count,items}` | 需积分 |
 | `/quote/daily` | `ts_code=00700.HK` + 日期 | `{count,items,_mirror?}` | **1 次/分钟**；优先 `mirror_hk_daily`。**tasksdk.kline(HK)** |
 | `/quote/daily-adj` `/adj-factor` `/mins` `/realtime` | `ts_code` / 周期 | 同上 | 分钟 / 实时日 K |
 | `/fina/indicator` `/income` `/balancesheet` `/cashflow` | `ts_code` | 同上 | **tasksdk.fundamentals(HK)** |
@@ -187,7 +186,7 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 
 ## 指数
 
-前缀 `/api/v1/tushare/index`。返回 `{count,items}`。需积分。
+前缀 `/api/v1/findata/index`。返回 `{count,items}`。需积分。
 
 | 路径 | 关键参数 | 备注 |
 |---|---|---|
@@ -210,7 +209,7 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 | `GET /api/v1/realtime/precious-metals` | `products` e.g. `hf_XAU`；空=默认 6 种 | `{success,source,timestamp,items:[{product_key,name,current_price,change,change_percent,...}],data,total_products}` | 黄金价格网，免 key。**tasksdk.gold** 取 `hf_XAU` |
 | `GET /api/v1/realtime/sge` | `products` e.g. `AU9999` | 上金所现货实时 | 东财 push2，免 Tushare |
 | `/realtime/sge/products` | — | `{total,items}` 合约清单 | |
-| `GET /api/v1/tushare/spot/gold/basic` | `ts_code` | `{count,items}` | sge_basic，**5000 积分** |
+| `GET /api/v1/findata/spot/gold/basic` | `ts_code` | `{count,items}` | sge_basic，**5000 积分** |
 | `/spot/gold/daily` | `ts_code` e.g. `Au99.99` + 日期 | 同上 | sge_daily，**2000 积分** |
 | `/fx/basic` `/fx/daily` | `ts_code` / `classify` | 外汇/金属 FXCM | GMT -1 日 |
 | composite `/gold-spread` `/gold-context` `/gold-vol-index` `/gold-etf-history` `/gold-extra-history` `/gold-cot-history` `/gold-snapshot` `/gold-market-extra` `/gold-cross-ratios` `/gold-miner-spread` `/gold-news-sentiment` `/gold-move-attribution` | 各有 `trade_date` / `window` / `fund_code` 等 | 看板聚合 | 免直接 Tushare 调用（内部已缓存） |
@@ -220,7 +219,7 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 
 ## 债券
 
-### 利率 / 国债（`/api/v1/tushare/rate`，需积分）
+### 利率 / 国债（`/api/v1/findata/rate`，需积分）
 
 | 路径 | 关键参数 | 返回 | 备注 |
 |---|---|---|---|
@@ -229,7 +228,7 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 | `/us-trycr` `/us-tltr` `/us-trltr` `/us-tbr` | 日期 | 同上 | TIPS / 长期 / 短期 |
 | `/shibor` `/shibor-quote` `/libor` `/hibor` `/lpr` `/wenzhou` `/guangzhou` | 日期 | 同上 | 货币市场 |
 
-### 可转债 + 回购（`/tushare/cb` `/tushare/bond`）
+### 可转债 + 回购（`/findata/cb` `/findata/bond`）
 
 | 路径 | 关键参数 | 备注 |
 |---|---|---|
@@ -246,7 +245,7 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 
 ## 基金
 
-### Tushare（`/api/v1/tushare/fund`，多数字段需 1500–2000 积分）
+### Tushare（`/api/v1/findata/fund`，多数字段需 1500–2000 积分）
 
 | 路径 | 关键参数 | 返回 | 备注 |
 |---|---|---|---|
@@ -255,7 +254,7 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 | `/nav` | `ts_code` 或 `nav_date`；可走 `mirror_fund_nav` | `{count,items:[{ts_code,nav_date,unit_nav,accum_nav,...}]}` | **tasksdk.fund 回退** |
 | `/div` `/portfolio` `/factor` `/sales-ratio` `/sales-vol` | `ts_code` / 日期 | 分红 / 持仓 / 因子 / 保有规模 | |
 
-### ETF（`/api/v1/tushare/etf`）
+### ETF（`/api/v1/findata/etf`）
 
 `/basic` `/index` `/share-size` `/daily` `/min` `/adj` `/realtime` — `ts_code` + 日期/周期。返回 `{count,items}`。
 
@@ -279,7 +278,7 @@ composite：`/fund-dossier?code=001302`（裸码）、`/fund-overlap?codes=`、`
 
 ## 期货 / 期权
 
-`/api/v1/tushare/fut` + `/opt`。返回 `{count,items}`。需积分。
+`/api/v1/findata/fut` + `/opt`。返回 `{count,items}`。需积分。
 
 | 路径 | 关键参数 | 备注 |
 |---|---|---|
@@ -294,7 +293,7 @@ composite：`/fund-dossier?code=001302`（裸码）、`/fund-overlap?codes=`、`
 
 | 路径 | 关键参数 | 返回 | 备注 |
 |---|---|---|---|
-| `GET /api/v1/tushare/macro/gdp` | `q/start_q/end_q` 至少一 | `{count,items}` | 季度 GDP |
+| `GET /api/v1/findata/macro/gdp` | `q/start_q/end_q` 至少一 | `{count,items}` | 季度 GDP |
 | `/sf` | `m/start_m/end_m` | 同上 | 社融 **sf_month**（非 cn_sf） |
 | `/m` | 月度 | 同上 | M0/M1/M2 |
 | `/pmi` | 月度 | 同上 | PMI |
@@ -308,15 +307,15 @@ composite：`/fund-dossier?code=001302`（裸码）、`/fund-overlap?codes=`、`
 | 方法 | 契约 | 主端点 |
 |---|---|---|
 | `quote(symbol, market="A")` | `{symbol,name,last,prev_close,change,change_percent,time,source}` | A=`/realtime/quotes`；US/HK=`/web/quote` |
-| `kline(symbol, market="A", days=250)` | `[{date,open,high,low,close,volume}]` | `/tushare/{stock\|hk\|us}/quote/daily` |
+| `kline(symbol, market="A", days=250)` | `[{date,open,high,low,close,volume}]` | `/findata/{stock\|hk\|us}/quote/daily` |
 | `money_flow(symbol)` | `{symbol,unit,records,source}` | `/aspd/moneyflow/daily120` |
 | `announcements(symbol)` | `{symbol,count,records,source}` | `/aspd/announcements` |
 | `news()` | `{count,records,source}` | `/aspd/news/global` |
-| `fundamentals(symbol, market="A")` | `{symbol,end_date,roe,roa,...,source,raw}` | `/tushare/fina/indicator` 等 |
+| `fundamentals(symbol, market="A")` | `{symbol,end_date,roe,roa,...,source,raw}` | `/findata/fina/indicator` 等 |
 | `research(symbol)` | `{symbol,total,records,source}` | `/aspd/research/reports` |
 | `gold()` | `{symbol,name,last,change_percent,source}` | `/realtime/precious-metals?products=hf_XAU` |
-| `bond()` | `{yield_cn_10y,yield_us_10y,...}` 缺则为 None | `/composite/bond-overview`，回退 `/tushare/rate/yc-cb` + `/us-tycr` |
-| `fund(nav="000001")` | `{code,name,nav,acc_nav,date}` | iFund `/api/fund/{code}`+`/nav`，回退 `/tushare/fund/nav` |
+| `bond()` | `{yield_cn_10y,yield_us_10y,...}` 缺则为 None | `/composite/bond-overview`，回退 `/findata/rate/yc-cb` + `/us-tycr` |
+| `fund(nav="000001")` | `{code,name,nav,acc_nav,date}` | iFund `/api/fund/{code}`+`/nav`，回退 `/findata/fund/nav` |
 | `calc.ma/pct_change/volume_ratio` | 纯函数 | 无网络 |
 
 错误一律 `tasksdk.DataError`（带 `source`）。超时 8s。

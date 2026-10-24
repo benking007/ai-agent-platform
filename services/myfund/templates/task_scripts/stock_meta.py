@@ -99,7 +99,7 @@ def main() -> int:
             "industry": "",
         }
         try:
-            basic = fetch_json("/api/v1/tushare/stock/basic", {"ts_code": ts_code}, timeout=15)
+            basic = fetch_json("/api/v1/findata/stock/basic", {"ts_code": ts_code}, timeout=15)
             b = (basic.get("items") or [{}])[0]
             row["list_date"] = str(b.get("list_date") or "")
             row["industry"] = str(b.get("industry") or "")
@@ -108,7 +108,7 @@ def main() -> int:
             pass
         try:
             daily = fetch_json(
-                "/api/v1/tushare/stock/daily-basic",
+                "/api/v1/findata/stock/daily-basic",
                 {"ts_code": ts_code, "trade_date": td_compact},
                 timeout=15,
             )

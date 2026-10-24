@@ -64,14 +64,14 @@ description: >-
 
 返回 9 种 SGE 现货合约（`AU9999/AU9995/AU100G/iAu999/iAu9999/iAu995/PT9995/Ag9999/Ag999`），每条含 `ts_code/name/unit/type/secid`。
 
-### `GET /api/v1/tushare/spot/gold/basic` — 现货合约基础信息（sge_basic）
+### `GET /api/v1/findata/spot/gold/basic` — 现货合约基础信息（sge_basic）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 合约代码，可逗号分隔多只；留空返回全部 |
 | `limit` | int | ❌ | 返回条数上限，≤100 |
 返回：`items[{ts_code, ts_name, trade_type, t_unit(交易单位克/手), p_unit(报价单位), min_change(最小变动价位), price_limit(每日波幅限制), min_vol, max_vol, trade_mode, ...}]`
 
-### `GET /api/v1/tushare/spot/gold/daily` — 现货**日线**（sge_daily，T+1）
+### `GET /api/v1/findata/spot/gold/daily` — 现货**日线**（sge_daily，T+1）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 合约代码 |

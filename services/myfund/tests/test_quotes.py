@@ -31,6 +31,7 @@ def tearDownModule():
         os.environ["DB_PATH"] = _prev_db_path
 
 
+from app.findata_http import public_brand_path  # noqa: E402
 from app.quotes import (  # noqa: E402
     _etf_ts_codes,
     _extrema_hl,
@@ -40,6 +41,11 @@ from app.quotes import (  # noqa: E402
     is_otc_fund,
     to_quote_symbol,
 )
+
+
+def _branded_http_suffix(path: str, suffix: str) -> bool:
+    """Match default findata path or the dual-mount tushare alias."""
+    return public_brand_path(path).endswith(f"/findata/{suffix}")
 
 
 class EligibilityTests(unittest.TestCase):
@@ -102,7 +108,7 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fund_52w_uses_tushare_etf_daily(self):
         async def fake_get(path, params, timeout=15):
-            if path.endswith("/tushare/etf/daily"):
+            if _branded_http_suffix(path, "etf/daily"):
                 self.assertEqual(params["ts_code"], "588200.SH")
                 return {
                     "items": [
@@ -118,7 +124,7 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stock_52w_uses_tushare_stock_daily(self):
         async def fake_get(path, params, timeout=15):
-            if path.endswith("/tushare/stock/quote/daily"):
+            if _branded_http_suffix(path, "stock/quote/daily"):
                 self.assertEqual(params["ts_code"], "600519.SH")
                 return {
                     "items": [
@@ -137,7 +143,7 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_hk_52w_uses_tushare_hk_daily(self):
         async def fake_get(path, params, timeout=15):
-            if path.endswith("/tushare/hk/quote/daily"):
+            if _branded_http_suffix(path, "hk/quote/daily"):
                 self.assertEqual(params["ts_code"], "00700.HK")
                 return {"items": [{"high": 300.0, "low": 250.0}]}
             raise AssertionError(path)

@@ -34,7 +34,7 @@ def check_recent_forecasts(codes: list[str], days: int = 7) -> list[dict]:
     for code in codes:
         try:
             p = query_fin_data(
-                "/api/v1/tushare/fina/forecast",
+                "/api/v1/findata/fina/forecast",
                 {"ts_code": code, "start_date": cutoff},
             )
         except Exception as exc:  # noqa: BLE001

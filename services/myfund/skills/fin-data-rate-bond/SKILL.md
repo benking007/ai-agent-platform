@@ -27,7 +27,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/rate/yc-cb` — 中国国债收益率曲线（yc_cb）
+### `GET /api/v1/findata/rate/yc-cb` — 中国国债收益率曲线（yc_cb）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 曲线代码，默认 `1001.CB` = 中国国债收益率曲线 |
@@ -38,7 +38,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, curve_type, curve_term, yield}]`
 
-### `GET /api/v1/tushare/rate/us-tycr` — 美国国债收益率曲线（us_tycr）
+### `GET /api/v1/findata/rate/us-tycr` — 美国国债收益率曲线（us_tycr）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -47,7 +47,7 @@ description: >-
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回：含各期限收益率列 `m1, m2, m3, m6, y1, y2, y3, y5, y7, y10, y20, y30`。
 
-### `GET /api/v1/tushare/rate/us-trycr` — 美国国债**实际**收益率曲线（us_trycr，TIPS）
+### `GET /api/v1/findata/rate/us-trycr` — 美国国债**实际**收益率曲线（us_trycr，TIPS）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -57,7 +57,7 @@ description: >-
 TIPS = Treasury Inflation-Protected Securities（通胀保值债券）。
 返回：扣除通胀预期后的实际收益率，主要期限 `y5, y7, y10, y20, y30`。
 
-### `GET /api/v1/tushare/rate/us-tltr` — 美国国债长期利率（us_tltr）
+### `GET /api/v1/findata/rate/us-tltr` — 美国国债长期利率（us_tltr）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -66,7 +66,7 @@ TIPS = Treasury Inflation-Protected Securities（通胀保值债券）。
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回 LTC（Long-Term Composite，长期综合利率）。
 
-### `GET /api/v1/tushare/rate/us-trltr` — 美国国债长期利率平均值（us_trltr）
+### `GET /api/v1/findata/rate/us-trltr` — 美国国债长期利率平均值（us_trltr）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -75,7 +75,7 @@ TIPS = Treasury Inflation-Protected Securities（通胀保值债券）。
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回长期利率的滚动平均。
 
-### `GET /api/v1/tushare/rate/us-tbr` — 美国短期国债利率（us_tbr，T-Bill）
+### `GET /api/v1/findata/rate/us-tbr` — 美国短期国债利率（us_tbr，T-Bill）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -127,17 +127,17 @@ TIPS = Treasury Inflation-Protected Securities（通胀保值债券）。
 
 ```bash
 # 中国 10Y 国债 4 月走势
-curl "http://localhost:8000/api/v1/tushare/rate/yc-cb?ts_code=1001.CB&start_date=20260401&end_date=20260430&curve_term=10.0&curve_type=0"
+curl "http://localhost:8000/api/v1/findata/rate/yc-cb?ts_code=1001.CB&start_date=20260401&end_date=20260430&curve_term=10.0&curve_type=0"
 
 # 美国 10Y 国债 4 月
-curl "http://localhost:8000/api/v1/tushare/rate/us-tycr?start_date=20260401&end_date=20260430&fields=y10"
+curl "http://localhost:8000/api/v1/findata/rate/us-tycr?start_date=20260401&end_date=20260430&fields=y10"
 
 # 美国 TIPS 5Y/10Y/30Y
-curl "http://localhost:8000/api/v1/tushare/rate/us-trycr?date=20260430&fields=y5,y10,y30"
+curl "http://localhost:8000/api/v1/findata/rate/us-trycr?date=20260430&fields=y5,y10,y30"
 
 # 美国 4 周 / 52 周短期国债
-curl "http://localhost:8000/api/v1/tushare/rate/us-tbr?date=20260430&fields=w4_bd,w52_ce"
+curl "http://localhost:8000/api/v1/findata/rate/us-tbr?date=20260430&fields=w4_bd,w52_ce"
 
 # 美国长期综合利率
-curl "http://localhost:8000/api/v1/tushare/rate/us-tltr?date=20260430"
+curl "http://localhost:8000/api/v1/findata/rate/us-tltr?date=20260430"
 ```

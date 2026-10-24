@@ -33,7 +33,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/fina/indicator` — 财务指标（fina_indicator）
+### `GET /api/v1/findata/fina/indicator` — 财务指标（fina_indicator）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ✅ | A 股代码，如 `600519.SH` |
@@ -49,7 +49,7 @@ description: >-
 - 现金：`fcff / fcfe / ocfps / cfps`
 - 每股：`eps / dt_eps / total_revenue_ps / bps / ocfps`
 
-### `GET /api/v1/tushare/fina/mainbz` — 主营业务构成（fina_mainbz）
+### `GET /api/v1/findata/fina/mainbz` — 主营业务构成（fina_mainbz）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ✅ | A 股代码，如 `600519.SH` |
@@ -60,7 +60,7 @@ description: >-
 返回：`items[{ts_code, end_date, bz_item, bz_sales, bz_profit, bz_cost, curr_type, type}]`
 注：`type` 大写字母 P/D/I。
 
-### `GET /api/v1/tushare/fina/express` — 业绩快报（express）
+### `GET /api/v1/findata/fina/express` — 业绩快报（express）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ✅ | A 股代码，如 `600519.SH` |
@@ -70,7 +70,7 @@ description: >-
 返回：`items[{ts_code, end_date, revenue, n_income, basic_eps, yoy_net_profit, yoy_sales, yoy_op, ...}]`
 说明：业绩快报是公司在年报前发布的预披露财务，与正式年报数据可能略有差异。
 
-### `GET /api/v1/tushare/fina/forecast` — 业绩预告（forecast）
+### `GET /api/v1/findata/fina/forecast` — 业绩预告（forecast）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码，如 `600519.SH` |
@@ -101,17 +101,17 @@ type 取值：`预增 / 预减 / 扭亏 / 首亏 / 续亏 / 续盈 / 略增 / �
 
 ```bash
 # 茅台 2025 年报财务指标
-curl "http://localhost:8000/api/v1/tushare/fina/indicator?ts_code=600519.SH&period=20251231"
+curl "http://localhost:8000/api/v1/findata/fina/indicator?ts_code=600519.SH&period=20251231"
 
 # 茅台 2025 年报主营产品构成
-curl "http://localhost:8000/api/v1/tushare/fina/mainbz?ts_code=600519.SH&period=20251231&type=P"
+curl "http://localhost:8000/api/v1/findata/fina/mainbz?ts_code=600519.SH&period=20251231&type=P"
 
 # 茅台 2025 业绩快报
-curl "http://localhost:8000/api/v1/tushare/fina/express?ts_code=600519.SH&period=20251231"
+curl "http://localhost:8000/api/v1/findata/fina/express?ts_code=600519.SH&period=20251231"
 
 # 20260115 当天所有"预增"预告
-curl "http://localhost:8000/api/v1/tushare/fina/forecast?ann_date=20260115&type=预增"
+curl "http://localhost:8000/api/v1/findata/fina/forecast?ann_date=20260115&type=预增"
 
 # 茅台过去 5 年所有业绩预告
-curl "http://localhost:8000/api/v1/tushare/fina/forecast?ts_code=600519.SH&start_date=20210101"
+curl "http://localhost:8000/api/v1/findata/fina/forecast?ts_code=600519.SH&start_date=20210101"
 ```

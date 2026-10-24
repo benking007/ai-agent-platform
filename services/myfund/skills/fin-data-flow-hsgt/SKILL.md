@@ -29,7 +29,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/flow/hsgt/list` — 沪深港通股票名单（stock_hsgt）
+### `GET /api/v1/findata/flow/hsgt/list` — 沪深港通股票名单（stock_hsgt）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `type` | string | ✅ | 1 沪股通 / 2 深股通 / 3 港股通 |
@@ -38,7 +38,7 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限 |
 返回：`items[{ts_code, type, name, in_date(纳入日), out_date(剔除日)}]`
 
-### `GET /api/v1/tushare/flow/hsgt/top10` — 沪深股通十大成交股（hsgt_top10）
+### `GET /api/v1/findata/flow/hsgt/top10` — 沪深股通十大成交股（hsgt_top10）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -49,7 +49,7 @@ description: >-
 | `_constraint` | - | ✅ | `ts_code` 与 `trade_date` 至少给一个 |
 返回：`items[{ts_code, trade_date, name, rank, amount, net_amount, buy, sell, market_type}]`
 
-### `GET /api/v1/tushare/flow/hsgt/hold` — 沪深股通 / 港股通持股（hk_hold）
+### `GET /api/v1/findata/flow/hsgt/hold` — 沪深股通 / 港股通持股（hk_hold）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 股票代码，如 `600519.SH` / `00700.HK` |
@@ -60,7 +60,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, exchange, vol(持股数), ratio(占总股本%), name}]`
 
-### `GET /api/v1/tushare/flow/ccass/detail` — 中央结算持股明细（ccass_hold_detail）
+### `GET /api/v1/findata/flow/ccass/detail` — 中央结算持股明细（ccass_hold_detail）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 港股代码，如 `00700.HK` |
@@ -70,7 +70,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, col_participant_id, col_participant_name(经纪商名), col_shareholding(持股), ...}]`
 
-### `GET /api/v1/tushare/flow/ccass/stat` — 中央结算持股统计（ccass_hold）
+### `GET /api/v1/findata/flow/ccass/stat` — 中央结算持股统计（ccass_hold）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 港股代码，如 `00700.HK` |
@@ -119,17 +119,17 @@ description: >-
 curl "http://localhost:8000/api/v1/realtime/hsgt/intraday"
 
 # 20260430 沪市北向 top10
-curl "http://localhost:8000/api/v1/tushare/flow/hsgt/top10?trade_date=20260430&market_type=1"
+curl "http://localhost:8000/api/v1/findata/flow/hsgt/top10?trade_date=20260430&market_type=1"
 
 # 茅台北向持股最近一周
-curl "http://localhost:8000/api/v1/tushare/flow/hsgt/hold?ts_code=600519.SH&start_date=20260424&end_date=20260430&exchange=SH"
+curl "http://localhost:8000/api/v1/findata/flow/hsgt/hold?ts_code=600519.SH&start_date=20260424&end_date=20260430&exchange=SH"
 
 # 茅台 CCASS 持仓 TopN 经纪商
-curl "http://localhost:8000/api/v1/tushare/flow/ccass/detail?ts_code=600519.SH&trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/flow/ccass/detail?ts_code=600519.SH&trade_date=20260430"
 
 # 茅台 CCASS 持仓汇总
-curl "http://localhost:8000/api/v1/tushare/flow/ccass/stat?ts_code=600519.SH&trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/flow/ccass/stat?ts_code=600519.SH&trade_date=20260430"
 
 # 当前沪股通标的列表
-curl "http://localhost:8000/api/v1/tushare/flow/hsgt/list?type=1&trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/flow/hsgt/list?type=1&trade_date=20260430"
 ```

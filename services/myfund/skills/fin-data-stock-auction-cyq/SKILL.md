@@ -26,19 +26,19 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/stock/auction/open` — 开盘集合竞价（stk_auction_o）
+### `GET /api/v1/findata/stock/auction/open` — 开盘集合竞价（stk_auction_o）
 参数（**至少一个**）：`ts_code` / `trade_date` / `start_date` / `end_date`
 返回：`items[{ts_code, trade_date, open, vol, amount, close_pre, q_change, q_amount, ...}]`
 权限：需股票分钟权限。
 
-### `GET /api/v1/tushare/stock/auction/close` — 收盘集合竞价（stk_auction_c）
+### `GET /api/v1/findata/stock/auction/close` — 收盘集合竞价（stk_auction_c）
 参数同上。最后 3 分钟（14:57–15:00）的集合竞价数据。
 
-### `GET /api/v1/tushare/stock/cyq/chips` — 每日筹码分布（cyq_chips，**ts_code 必填**）
+### `GET /api/v1/findata/stock/cyq/chips` — 每日筹码分布（cyq_chips，**ts_code 必填**）
 参数：`ts_code`(必填) / `trade_date` / `start_date` / `end_date`
 返回：每个价位的筹码占比，`items[{ts_code, trade_date, price, percent}]`
 
-### `GET /api/v1/tushare/stock/cyq/perf` — 每日筹码及胜率（cyq_perf，**ts_code 必填**）
+### `GET /api/v1/findata/stock/cyq/perf` — 每日筹码及胜率（cyq_perf，**ts_code 必填**）
 参数：`ts_code`(必填) / `trade_date` / `start_date` / `end_date`
 返回：`items[{ts_code, trade_date, his_low, his_high, cost_5pct, cost_15pct, cost_50pct, cost_85pct, cost_95pct, weight_avg, winner_rate}]`
 - `winner_rate`：股民胜率（持仓盈利占比）
@@ -61,14 +61,14 @@ description: >-
 
 ```bash
 # 茅台 20260430 开盘竞价
-curl "http://localhost:8000/api/v1/tushare/stock/auction/open?ts_code=600519.SH&trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/stock/auction/open?ts_code=600519.SH&trade_date=20260430"
 
 # 收盘竞价（单日全市场）
-curl "http://localhost:8000/api/v1/tushare/stock/auction/close?trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/stock/auction/close?trade_date=20260430"
 
 # 茅台某日筹码分布
-curl "http://localhost:8000/api/v1/tushare/stock/cyq/chips?ts_code=600519.SH&trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/stock/cyq/chips?ts_code=600519.SH&trade_date=20260430"
 
 # 茅台过去一个月的胜率走势
-curl "http://localhost:8000/api/v1/tushare/stock/cyq/perf?ts_code=600519.SH&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/stock/cyq/perf?ts_code=600519.SH&start_date=20260401&end_date=20260430"
 ```

@@ -46,7 +46,7 @@ from .market_agg_factors import (
 
 FactorFetcher = Callable[[str, dict[str, Any]], Awaitable[Any]]
 _TZ_SH = timezone(timedelta(hours=8))
-_FACTOR_VALUE_PATH = "/api/v1/tushare/factor/value"
+_FACTOR_VALUE_PATH = "/api/v1/findata/factor/value"
 _SERIES_LIMIT = 10
 _SUMMARY_GROUP = {"动量": "趋势"}
 LOCAL_FACTOR_ERROR_CODES = (
@@ -1047,7 +1047,7 @@ async def _local_fallback(
     if factor_key in {"earnings_to_price", "avg_turnover_21d"}:
         limit = 40 if factor_key == "avg_turnover_21d" else 12
         payload = await cache.get(
-            "/api/v1/tushare/stock/daily-basic",
+            "/api/v1/findata/stock/daily-basic",
             {"ts_code": ts_code, "limit": limit},
         )
         rows = _sorted_rows(payload)
@@ -1073,7 +1073,7 @@ async def _local_fallback(
         return _local_result(values, note, flags=[] if values else ["DATA_GAP"])
     if factor_key in {"peg_252d", "yoy_net_profit"}:
         indicator = await cache.get(
-            "/api/v1/tushare/fina/indicator", {"ts_code": ts_code, "limit": 10}
+            "/api/v1/findata/fina/indicator", {"ts_code": ts_code, "limit": 10}
         )
         indicator_rows = _sorted_rows(indicator)
         growth_values = []
@@ -1091,7 +1091,7 @@ async def _local_fallback(
         if factor_key == "yoy_net_profit":
             return _local_result(growth_values, note)
         daily = await cache.get(
-            "/api/v1/tushare/stock/daily-basic",
+            "/api/v1/findata/stock/daily-basic",
             {"ts_code": ts_code, "limit": 1},
         )
         daily_rows = _sorted_rows(daily)
@@ -1112,7 +1112,7 @@ async def _local_fallback(
         *COMBO_TECH_FACTOR_KEYS,
     }:
         stock_payload = await cache.get(
-            "/api/v1/tushare/stock/quote/factor-pro",
+            "/api/v1/findata/stock/quote/factor-pro",
             {"ts_code": ts_code, "limit": 320},
         )
         if factor_key in COMBO_TECH_FACTOR_KEYS:
@@ -1129,7 +1129,7 @@ async def _local_fallback(
             values = _rolling_stat(_daily_returns(stock), 60, "sharpe")
         else:
             index_payload = await cache.get(
-                "/api/v1/tushare/index/quote/daily",
+                "/api/v1/findata/index/quote/daily",
                 {"ts_code": "000300.SH", "limit": 320},
             )
             benchmark = []
@@ -1142,7 +1142,7 @@ async def _local_fallback(
         return _local_result(values, note, flags=[] if values else ["DATA_GAP"])
     if factor_key in {"rsi", "rsrs"}:
         payload = await cache.get(
-            "/api/v1/tushare/stock/quote/factor",
+            "/api/v1/findata/stock/quote/factor",
             {"ts_code": ts_code, "limit": 12},
         )
         rows = _sorted_rows(payload)

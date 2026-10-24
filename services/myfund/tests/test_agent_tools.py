@@ -84,7 +84,7 @@ EXPECTED_STATIC_TOOL_KEYS = (
     "web_fetch",
 )
 EXPECTED_STATIC_CONTRACT_SHA256 = (
-    "e32e8a4dac2406110c4c6f9992be178df8bc66c77c694502e45f77605929d6ea"
+    "6a856be15a7a4e4e7e6a9309a7fee992774f3d3d0819255f0fdb93159d98f8c9"
 )
 
 
@@ -434,10 +434,10 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
 
     async def test_stock_search_expands_market_candidates_and_tags_results(self):
         async def fake_get(path, params):
-            if path == "/api/v1/tushare/hk/basic":
+            if path == "/api/v1/findata/hk/basic":
                 self.assertEqual(params["ts_code"], "00700.HK")
                 return {"items": [{"ts_code": "00700.HK", "name": "腾讯控股"}]}
-            if path == "/api/v1/tushare/stock/basic":
+            if path == "/api/v1/findata/stock/basic":
                 return {"items": []}
             raise AssertionError(path)
 
@@ -448,8 +448,8 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
 
         payload = json.loads(text)
         paths = [call.args[0] for call in mocked.await_args_list]
-        self.assertIn("/api/v1/tushare/hk/basic", paths)
-        self.assertIn("/api/v1/tushare/stock/basic", paths)
+        self.assertIn("/api/v1/findata/hk/basic", paths)
+        self.assertIn("/api/v1/findata/stock/basic", paths)
         self.assertEqual(payload["items"][0]["market"], "HK")
         self.assertEqual(payload["items"][0]["market_label"], "港股·港交所")
         self.assertNotEqual(payload["items"][0].get("asset_kind"), "equity")
@@ -519,7 +519,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             )
 
         mocked.assert_awaited_once()
-        self.assertEqual(mocked.await_args.args[0], "/api/v1/tushare/hk/quote/daily")
+        self.assertEqual(mocked.await_args.args[0], "/api/v1/findata/hk/quote/daily")
         self.assertEqual(mocked.await_args.args[1]["ts_code"], "00700.HK")
         payload = json.loads(text)
         self.assertTrue(payload["available"])
@@ -546,7 +546,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         with patch.object(at, "_proxy_get", new=AsyncMock(side_effect=reject)):
             query_text = await invoke_tool(
                 "fin_data_query",
-                {"path": "/api/v1/tushare/stock/quote/daily"},
+                {"path": "/api/v1/findata/stock/quote/daily"},
             )
             quote_text = await invoke_tool(
                 "web_quote", {"symbol": "AAPL", "market": "US"}
@@ -567,7 +567,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         with patch.object(at, "_proxy_get", new=AsyncMock(side_effect=fault)):
             query_text = await invoke_tool(
                 "fin_data_query",
-                {"path": "/api/v1/tushare/stock/quote/daily"},
+                {"path": "/api/v1/findata/stock/quote/daily"},
             )
             quote_text = await invoke_tool(
                 "web_quote", {"symbol": "AAPL", "market": "US"}
@@ -746,7 +746,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             )
 
         mocked.assert_awaited_once_with(
-            "/api/v1/tushare/stock/quote/daily",
+            "/api/v1/findata/stock/quote/daily",
             {
                 "ts_code": "002155.SZ",
                 "start_date": "20260101",
@@ -756,7 +756,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         )
         payload = json.loads(text)
         self.assertEqual(payload["source"], "tushare_stock_daily")
-        self.assertEqual(payload["source_path"], "/api/v1/tushare/stock/quote/daily")
+        self.assertEqual(payload["source_path"], "/api/v1/findata/stock/quote/daily")
         self.assertEqual(payload["ts_code"], "002155.SZ")
         self.assertTrue(payload["available"])
         self.assertEqual(payload["requested_period"], "1d")
@@ -776,7 +776,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             )
 
         args = mocked.await_args.args
-        self.assertEqual(args[0], "/api/v1/tushare/index/quote/daily")
+        self.assertEqual(args[0], "/api/v1/findata/index/quote/daily")
         self.assertEqual(args[1]["ts_code"], "000001.SH")
         self.assertEqual(args[1]["limit"], 120)
         payload = json.loads(text)
@@ -846,7 +846,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
                     )
 
                 self.assertEqual(
-                    mocked.await_args.args[0], "/api/v1/tushare/stock/quote/daily"
+                    mocked.await_args.args[0], "/api/v1/findata/stock/quote/daily"
                 )
                 payload = json.loads(text)
                 self.assertEqual(payload["requested_period"], requested_period)
@@ -873,7 +873,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(mocked.await_count, 1)
         self.assertEqual(
-            mocked.await_args_list[0].args[0], "/api/v1/tushare/stock/quote/daily"
+            mocked.await_args_list[0].args[0], "/api/v1/findata/stock/quote/daily"
         )
         payload = json.loads(text)
         self.assertFalse(payload["available"])
@@ -937,7 +937,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(
-            mocked.await_args.args[0], "/api/v1/tushare/stock/quote/daily"
+            mocked.await_args.args[0], "/api/v1/findata/stock/quote/daily"
         )
         self.assertEqual(
             mocked.await_args.args[1],
@@ -958,7 +958,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
                 "kline_a_daily", {"symbol": "sh000001", "period": "1d"}
             )
 
-        self.assertEqual(mocked.await_args.args[0], "/api/v1/tushare/index/quote/daily")
+        self.assertEqual(mocked.await_args.args[0], "/api/v1/findata/index/quote/daily")
         self.assertEqual(mocked.await_args.args[1]["ts_code"], "000001.SH")
         self.assertNotIn("xtick", mocked.await_args.args[0])
         payload = json.loads(text)
@@ -975,7 +975,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
                 "kline_a_daily", {"symbol": "510300", "period": "1d"}
             )
 
-        self.assertEqual(mocked.await_args.args[0], "/api/v1/tushare/etf/daily")
+        self.assertEqual(mocked.await_args.args[0], "/api/v1/findata/etf/daily")
         self.assertEqual(mocked.await_args.args[1]["ts_code"], "510300.SH")
         payload = json.loads(text)
         self.assertEqual(payload["source"], "tushare_etf_daily")
@@ -1018,7 +1018,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
                 {"symbol": "sh000001", "period": "1d", "limit": 5},
             )
 
-        self.assertEqual(mocked.await_args.args[0], "/api/v1/tushare/index/quote/daily")
+        self.assertEqual(mocked.await_args.args[0], "/api/v1/findata/index/quote/daily")
         self.assertNotIn("xtick", mocked.await_args.args[0])
         payload = json.loads(text)
         dates = [row["trade_date"] for row in payload["rows"]]
@@ -1055,7 +1055,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
                 {"symbol": "sh000001", "period": "1d", "limit": 5},
             )
 
-        self.assertEqual(mocked.await_args.args[0], "/api/v1/tushare/index/quote/daily")
+        self.assertEqual(mocked.await_args.args[0], "/api/v1/findata/index/quote/daily")
         self.assertNotIn("xtick", mocked.await_args.args[0])
         payload = json.loads(text)
         dates = [row["trade_date"] for row in payload["rows"]]
@@ -1082,7 +1082,7 @@ class TestFinDataParamCompatWriteback(unittest.IsolatedAsyncioTestCase):
             "end_date": "2026-09-11",
         }
         blocked = at._reject_param_contract(
-            "/api/v1/tushare/stock/daily-basic",
+            "/api/v1/findata/stock/daily-basic",
             params,
             tool="fin_data_query",
         )
@@ -1096,7 +1096,7 @@ class TestFinDataParamCompatWriteback(unittest.IsolatedAsyncioTestCase):
             at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
         ) as mocked:
             await at._fin_get(
-                "/api/v1/tushare/factor/value",
+                "/api/v1/findata/factor/value",
                 {
                     "ts_code": "300308.SZ",
                     "factor_name": "pro_ma_250",
@@ -1131,7 +1131,7 @@ class TestFinDataParamCompatWriteback(unittest.IsolatedAsyncioTestCase):
                 text = await invoke_tool(
                     "fin_data_query",
                     {
-                        "path": "/api/v1/tushare/stock/daily-basic",
+                        "path": "/api/v1/findata/stock/daily-basic",
                         "params": {
                             "ts_code": "600519.SH",
                             "end_date": "2026-9-11",

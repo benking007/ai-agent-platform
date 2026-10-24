@@ -383,8 +383,8 @@ class DataApiParameterTests(unittest.TestCase):
 
     def test_empty_watchlist_params_do_not_call_upstream(self):
         cases = (
-            ("/api/v1/tushare/raw/p_get", {}, "name"),
-            ("/api/v1/tushare/raw/p_get", {"name": "  "}, "name"),
+            ("/api/v1/findata/raw/p_get", {}, "name"),
+            ("/api/v1/findata/raw/p_get", {"name": "  "}, "name"),
             ("/api/v1/composite/watchlist-calendar", {}, "codes"),
             ("/api/v1/composite/watchlist-calendar", {"codes": ""}, "codes"),
         )
@@ -419,7 +419,7 @@ class DataApiParameterTests(unittest.TestCase):
                 [
                     {
                         "label": "自选",
-                        "endpoint": "/api/v1/tushare/raw/p_get",
+                        "endpoint": "/api/v1/findata/raw/p_get",
                         "params": {"name": "我的组合"},
                     }
                 ],

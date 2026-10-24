@@ -27,11 +27,11 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/fx/basic` — 外汇基础信息（fx_obasic）
+### `GET /api/v1/findata/fx/basic` — 外汇基础信息（fx_obasic）
 参数：`ts_code` / `classify`(FX货币对 / INDEX 指数 / METAL / COMMODITY / BOND) / `exchange`(目前只有 FXCM) / `limit`
 返回：`items[{ts_code, name, classify, exchange, min_unit, max_unit, pip, pip_cost, traget_spread, min_stop_distance, ...}]`
 
-### `GET /api/v1/tushare/fx/daily` — 外汇日线行情（fx_daily）
+### `GET /api/v1/findata/fx/daily` — 外汇日线行情（fx_daily）
 参数：`ts_code`(可多只逗号) / `trade_date` / `start_date` / `end_date` / `exchange`(FXCM) / `limit`(≤1000)
 返回：`items[{ts_code, trade_date, bid_open, bid_close, bid_high, bid_low, ask_open, ask_close, ask_high, ask_low, ...}]`
 

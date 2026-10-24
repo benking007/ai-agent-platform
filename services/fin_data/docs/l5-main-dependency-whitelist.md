@@ -4,7 +4,7 @@
 
 契约分列与 sole-writer 见 [api-contract-product-vs-tushare-passthrough.md](./api-contract-product-vs-tushare-passthrough.md)。A 股三件套读开关与 503 见 [a-share-daily-triad-authority.md](./a-share-daily-triad-authority.md)。品牌双挂见 [findata-http-brand.md](./findata-http-brand.md)。
 
-**本页不改** myfund catalog / `FIN_DATA_INDEX` / 运行时默认前缀（那是优先级第 5 项）。这里只定「允许当主依赖」的消费契约。
+运行时默认前缀已切到 `/api/v1/findata`（优先级第 5 项，已落地）。这里只定「允许当主依赖」的消费契约。
 
 ---
 
@@ -120,7 +120,7 @@
 | 阶段 | 调用方该做什么 | 本页是否覆盖 |
 |---|---|---|
 | 现在（#98 已部署） | 新代码 / 新文档写 `/api/v1/findata/...`；旧 `/api/v1/tushare/...` 仍打到同一 handler | 是（文档） |
-| 优先级第 5 项 | myfund catalog / `FIN_DATA_INDEX` / `fin_data_query` 默认前缀切 findata | **否**（另开代码 PR） |
+| 优先级第 5 项（已落地） | myfund catalog / `FIN_DATA_INDEX` / `fin_data_query` 默认前缀切 findata | 是（本变更） |
 | 双挂结束后 | 再弃用 tushare 前缀 | 否 |
 
 品牌改名 **不** 改变读源。不要借切 URL 把港美 / fina 升格成产品面。
@@ -141,7 +141,7 @@ dependability = product | passthrough | aux
 | `passthrough` | 禁止当成功标准 | `get_or_fetch`、`/raw/...`、live wrap、`fund/nav` |
 | `aux` | 可调用、非 EOD 权威 | realtime、factor |
 
-**本轮不改** `FIN_DATA_CATALOG.json`、`FIN_DATA_INDEX.md`、catalog 生成器或运行时校验。标签落地另开 PR；在此之前以本白名单为准。
+默认前缀已切到 findata。`dependability` 标签落地另开 PR；在此之前以本白名单为准。
 
 消费侧端点清单（tasksdk）见 `services/myfund/docs/fin-data-endpoints.md`，该页顶部有指向本文的备注。
 
@@ -151,5 +151,5 @@ dependability = product | passthrough | aux
 
 - 把港股 / 美股日线、fina 批量标成 `product`（须单条升格，见契约第 5 节）。
 - 退役 mirror、设 `FIN_DATA_READ_SOURCE=canonical`、打开 `a_eod_bundle` / `API_CANONICAL_SINK`。
-- 改 myfund 运行时默认前缀（优先级第 5 项）。
+- 改 myfund 运行时默认前缀（优先级第 5 项已落地，见本仓库 L5 客户端变更）。
 - 编辑 Library Canvas Pages。

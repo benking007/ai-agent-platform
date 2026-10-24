@@ -149,7 +149,7 @@ def fetch_north_flow() -> dict:
     """Try multiple endpoint shapes; tolerate any individual failure."""
     try:
         return query_fin_data(
-            "/api/v1/tushare/stock/moneyflow-hsgt",
+            "/api/v1/findata/stock/moneyflow-hsgt",
             {"start_date": _today_yyyymmdd(), "end_date": _today_yyyymmdd()},
         )
     except Exception as exc:  # noqa: BLE001
@@ -186,7 +186,7 @@ def fetch_macro_anchors() -> dict:
     for ts_code in ("SPX", "IXIC", "DJI"):
         try:
             r = query_fin_data(
-                "/api/v1/tushare/index/quote/global",
+                "/api/v1/findata/index/quote/global",
                 {"ts_code": ts_code, "limit": 95},
             )
             items = r.get("items") or []
@@ -220,8 +220,8 @@ def fetch_macro_anchors() -> dict:
     start = end - timedelta(days=14)
     sd, ed = start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
     for key, path in (
-        ("us_10y", "/api/v1/tushare/rate/us-tycr"),
-        ("tips_10y", "/api/v1/tushare/rate/us-trycr"),
+        ("us_10y", "/api/v1/findata/rate/us-tycr"),
+        ("tips_10y", "/api/v1/findata/rate/us-trycr"),
     ):
         try:
             r = query_fin_data(path, {"start_date": sd, "end_date": ed})

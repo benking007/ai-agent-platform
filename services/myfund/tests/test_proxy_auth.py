@@ -23,7 +23,13 @@ from fastapi.testclient import TestClient
 
 from app import proxy
 from app.db import init_db
+from app.findata_http import public_brand_path
 from app.main import app
+
+
+def _branded_http_suffix(path: str, suffix: str) -> bool:
+    """Match default findata path or the dual-mount tushare alias."""
+    return public_brand_path(path).endswith(f"/findata/{suffix}")
 
 
 class ProxyLoopIsolationTest(unittest.TestCase):
@@ -103,10 +109,10 @@ class ProxyAuthApiTest(unittest.TestCase):
 
     def test_search_six_digit_falls_back_to_etf(self):
         async def fake_get(path, params, timeout=5.0):
-            if path.endswith("/tushare/stock/basic"):
+            if _branded_http_suffix(path, "stock/basic"):
                 return {"items": []}
             if (
-                path.endswith("/tushare/etf/basic")
+                _branded_http_suffix(path, "etf/basic")
                 and params.get("ts_code") == "588200.SH"
             ):
                 return {
@@ -133,9 +139,9 @@ class ProxyAuthApiTest(unittest.TestCase):
 
     def test_search_name_includes_etf(self):
         async def fake_get(path, params, timeout=5.0):
-            if path.endswith("/tushare/stock/basic"):
+            if _branded_http_suffix(path, "stock/basic"):
                 return {"items": []}
-            if path.endswith("/tushare/etf/basic"):
+            if _branded_http_suffix(path, "etf/basic"):
                 return {
                     "items": [
                         {
