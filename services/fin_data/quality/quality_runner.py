@@ -18,6 +18,10 @@ from core.symbol_utils import (
     parse_symbol,
     SymbolError,
 )
+from quality.a_share_gates import (
+    assess_a_share_mirror_only,
+    assess_daily_basic_columns,
+)
 from quality.quality_store import (
     ALERT_STATUS_SKIPPED_NO_CHANNEL,
     count_pending_alerts,
@@ -388,6 +392,64 @@ def _check_completeness(check: dict) -> dict[str, Any]:
     return {"result": result, "score": score, "details": details, "gaps": []}
 
 
+def _check_daily_basic_columns(check: dict) -> dict[str, Any]:
+    """写后同一套口径：close / turnover_rate_f / source 硬门，ps_ttm 只 warn。"""
+    rule = _rule(check)
+    hard_threshold = _num(rule.get("hard_threshold") or check.get("threshold"), 0.99)
+    warn_threshold = _num(rule.get("warn_threshold"), hard_threshold)
+    trade_date = rule.get("trade_date") or _latest_trade_day("SH")
+    if not trade_date:
+        return {
+            "result": "fail",
+            "score": 0.0,
+            "details": {"error": "no_trade_date"},
+            "gaps": [],
+        }
+    conn = get_connection()
+    try:
+        verdict = assess_daily_basic_columns(
+            conn,
+            trade_date,
+            hard_threshold=hard_threshold,
+            warn_threshold=warn_threshold,
+        )
+    finally:
+        conn.close()
+    return {
+        "result": verdict["result"],
+        "score": verdict.get("score"),
+        "details": verdict,
+        "gaps": [],
+    }
+
+
+def _check_a_share_mirror_only(check: dict) -> dict[str, Any]:
+    """全日样本上 triad mirror_only>0 则 fail；稀疏 mirror 不当硬失败。"""
+    rule = _rule(check)
+    full_day_min = int(rule.get("full_day_min") or 5000)
+    trade_date = rule.get("trade_date") or _latest_trade_day("SH")
+    if not trade_date:
+        return {
+            "result": "fail",
+            "score": 0.0,
+            "details": {"error": "no_trade_date"},
+            "gaps": [],
+        }
+    conn = get_connection()
+    try:
+        verdict = assess_a_share_mirror_only(
+            conn, trade_date, full_day_min=full_day_min
+        )
+    finally:
+        conn.close()
+    return {
+        "result": verdict["result"],
+        "score": verdict.get("score"),
+        "details": verdict,
+        "gaps": [],
+    }
+
+
 def _check_consistency(check: dict) -> dict[str, Any]:
     conn = get_connection()
     try:
@@ -481,6 +543,8 @@ CHECK_FUNCS = {
     "completeness": _check_completeness,
     "consistency": _check_consistency,
     "interruption": _check_interruption,
+    "daily_basic_columns": _check_daily_basic_columns,
+    "a_share_mirror_only": _check_a_share_mirror_only,
 }
 
 
@@ -829,7 +893,15 @@ def run_daily_check(*, scope: Optional[str] = None) -> dict[str, Any]:
 def build_report() -> dict[str, Any]:
     latest = latest_results_by_type()
     dims = {}
-    for key in ("coverage", "freshness", "completeness", "consistency", "interruption"):
+    for key in (
+        "coverage",
+        "freshness",
+        "completeness",
+        "consistency",
+        "interruption",
+        "daily_basic_columns",
+        "a_share_mirror_only",
+    ):
         item = latest.get(key)
         if not item:
             dims[key] = None

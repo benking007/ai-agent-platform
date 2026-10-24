@@ -19,3 +19,11 @@
 A 股 `a_daily` / `a_daily_basic` / `adj_factor` 的 dual-write：canonical upsert 失败时，本批 mirror 与主表一起回滚，失败审计单独提交。拉取状态以 `fail:` 开头。`a_eod_bundle` 因此失败，不推进 `ALL` 水位。不能出现「接口或任务报成功，而 `market_*` 是空的」。
 
 `partial`（未映射代码）仍提交已映射的主表行，任务不是干净成功，不推进 `ALL` 水位。港股、美股、申万仍是 mirror-first。21:00 混跑不因 A 股失败停掉港股和申万。只刷新 A 股三源且 canonical 非 ok 时，`POST /api/v1/mirror/refresh` 返回 503。
+
+## P1 硬门（2026-10-24）
+
+不打开 `a_eod_bundle`，不设 `FIN_DATA_READ_SOURCE=canonical`，不设 `API_CANONICAL_SINK`。
+
+1. **列完整性**：全市场 `a_daily_basic` / incremental 写完后，对当日沪深京个股统计 `close` / `turnover_rate_f` / `source`（列存在时）非空率。低于 0.99 → 任务 FAILED，不推进游标或 `ALL` 水位，与 #94 fail-loud 对齐。`ps_ttm` 已知上游会空约几十行，只 warn，不单独把整天打成失败。
+2. **空壳重建**：`migrate_phase1.py` / `execute_schema` 在非显式 `FIN_DATA_ENV=dev|test|ci` 且未设 `FIN_DATA_ALLOW_MARKET_SHELL_RECREATE=1` 时，拒绝 `DROP` 或对空/缺失 `market_*` 做 `CREATE`。已有数据的 `CREATE TABLE IF NOT EXISTS` 仍可走。
+3. **晚间 QC**：`ops_quality_daily_check` 增 `daily_basic_columns` 与 `a_share_mirror_only`。三表 `mirror_only>0` 只在 mirror 当日像全日（约 >=5000）时 fail；稀疏 mirror 不当硬失败。检查只读。

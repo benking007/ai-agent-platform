@@ -177,6 +177,50 @@ def test_a_bundle_canonical_fail_status_does_not_advance_watermark(
     advance.assert_not_called()
 
 
+def test_a_daily_basic_column_gate_marks_canonical_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from quality.a_share_gates import apply_column_gate_to_pull
+
+    def pull(source: str, trade_date: str, **_kwargs):
+        item = {
+            "source": source,
+            "trade_date": trade_date,
+            "rows_received": 100,
+            "canonical_status": "ok",
+            "status": "ok",
+        }
+        if source == "a_daily_basic":
+            item = apply_column_gate_to_pull(
+                item,
+                {
+                    "hard_fail": True,
+                    "result": "fail",
+                    "message": "daily_basic_columns: trade_date=2026-09-29 close=0.0",
+                },
+            )
+        return item
+
+    monkeypatch.setattr(_cron, "pull_one_day_detailed", pull)
+    monkeypatch.setattr(sync_runtime, "get_connection", Mock)
+    monkeypatch.setattr(
+        sync_runtime,
+        "resolve_check_date",
+        Mock(return_value={"status": "READY", "trade_date": "2026-09-29"}),
+    )
+    advance = Mock(return_value=["a_daily::A::ALL::tushare"])
+    monkeypatch.setattr(sync_runtime, "_advance_all_watermarks", advance)
+    definition = {
+        "definition_key": "a_eod_bundle",
+        "dataset": "a_daily+a_daily_basic+adj_factor",
+        "market": "A",
+        "params": {"sources": ["a_daily", "a_daily_basic", "adj_factor"]},
+    }
+    with pytest.raises(RuntimeError, match="fail:daily_basic_columns"):
+        sync_runtime._legacy_mirror_refresh(definition)
+    advance.assert_not_called()
+
+
 def test_a_share_only_refresh_is_not_http_success_when_canonical_fails() -> None:
     failed = {"a_share": {"attempted": True, "ok": False, "watermark_advanced": False}}
     assert _cron.a_share_refresh_status_code(failed, ["a_daily"]) == 503

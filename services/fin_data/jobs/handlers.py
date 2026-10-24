@@ -34,6 +34,7 @@ from jobs.backfill_handlers import (  # noqa: F401 - compatibility re-exports
     tushare_financial_backfill,
 )
 from jobs.job_manager import JobContext
+from quality.a_share_gates import evaluate_daily_basic_column_gate
 from jobs.rate_limit import (
     is_permanent,
     is_rate_limit,
@@ -1051,6 +1052,18 @@ def _a_day_batch(
         stats["adj"] = _upsert_adj_factor(adj_payload)
         ctx.log(f"A adj_factor {trade_date} recs={len(adj_payload)} wrote={stats['adj']}")
 
+    # 全市场写完再量列完整性。单代码回补不套全日 0.99 门。
+    # close / turnover_rate_f / source 低于阈值 → fail，不推进游标/水位。
+    # ps_ttm 只 warn。
+    if want_basic and stats["basic"] and symbol_filter is None:
+        gate = evaluate_daily_basic_column_gate(trade_date)
+        if gate.get("result") == "warn":
+            ctx.log(gate.get("message") or "daily_basic_columns warn", "WARN")
+        if gate.get("hard_fail"):
+            message = gate.get("message") or f"daily_basic_columns:{trade_date}"
+            failed.append(message)
+            ctx.log(message, "ERROR")
+
     return stats
 
 
@@ -1314,7 +1327,11 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                 # 已有映射行写入时，游标记到该日，避免一个未映射代码把游标打回本轮开始。
                 # 缺口仍留在 failed：函数末尾不会 return done，job_worker 记 failed。
                 # 这里不调用 advance_watermark，dataset::MARKET::ALL 不会当成干净成功推进。
-                if new_failed and not wrote_any:
+                # 列完整性硬失败同样不推进游标：半行已经落库，必须重跑当天。
+                column_gate_failed = any(
+                    "daily_basic_columns" in str(item) for item in new_failed
+                )
+                if new_failed and (not wrote_any or column_gate_failed):
                     failure = "; ".join(new_failed)
                     ctx.save_cursor({
                         "last_trade_date": run_start_last_done,

@@ -222,7 +222,7 @@ def pull_one_day_detailed(
                     result.ingest_run_id,
                     result.audit_ids,
                 )
-            return {
+            pull = {
                 "source": source,
                 "trade_date": trade_date,
                 "rows_received": len(rows_raw),
@@ -234,6 +234,23 @@ def pull_one_day_detailed(
                 "ingest_run_id": result.ingest_run_id,
                 "status": status,
             }
+            if source == "a_daily_basic" and result.canonical_status == "ok":
+                from quality.a_share_gates import (
+                    apply_column_gate_to_pull,
+                    evaluate_daily_basic_column_gate,
+                )
+
+                gate = evaluate_daily_basic_column_gate(trade_date)
+                pull = apply_column_gate_to_pull(pull, gate)
+                if pull.get("canonical_status") != "ok":
+                    log.error(
+                        "alert=daily_basic_columns source=%s trade_date=%s "
+                        "watermark_advanced=0 %s",
+                        source,
+                        trade_date,
+                        gate.get("message"),
+                    )
+            return pull
         except AShareCanonicalWriteError as ex:
             # mirror 已回滚。状态以 fail 开头，任务不得推进水位，也不得记成功。
             log.error(

@@ -595,7 +595,11 @@ def _ensure_kline_stats_tables(conn) -> None:
 
 
 def init_db(db_path: Optional[str] = None) -> None:
-    """创建表、索引和数据目录。"""
+    """创建遗留爬虫表、索引和数据目录。
+
+    这里不建 ``market_daily_*`` / ``market_adj_factor``。那些主表走
+    ``scripts/migrate_phase1.py`` + ``core.schema_guard``，避免生产空壳重建。
+    """
     key = _db_guard_key(db_path)
     if key in _INIT_DB_READY:
         return

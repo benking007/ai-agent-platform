@@ -62,6 +62,31 @@ DEFAULT_CHECKS: list[dict[str, Any]] = [
         "threshold": "30",
         "schedule": "0 22 * * *",
     },
+    {
+        "scope": "daily_basic",
+        "name": "column_completeness",
+        "check_type": "daily_basic_columns",
+        "rule": {
+            "hard_fields": ["close", "turnover_rate_f", "source"],
+            "warn_fields": ["ps_ttm"],
+            "hard_threshold": 0.99,
+            "warn_threshold": 0.99,
+            "ps_ttm_policy": "warn_only",
+        },
+        "threshold": "0.99",
+        "schedule": "0 22 * * *",
+    },
+    {
+        "scope": "a_share_triad",
+        "name": "mirror_only",
+        "check_type": "a_share_mirror_only",
+        "rule": {
+            "full_day_min": 5000,
+            "datasets": ["kline", "basic", "adj"],
+        },
+        "threshold": "0",
+        "schedule": "0 22 * * *",
+    },
 ]
 
 
