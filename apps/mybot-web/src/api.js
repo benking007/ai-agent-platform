@@ -43,9 +43,18 @@ async function request(path, { method = 'GET', body } = {}) {
 }
 
 export const authApi = {
-  login: (email, password) => request('/api/auth/login', {
+  captcha: () => request('/api/auth/captcha'),
+  login: ({ email, password, captcha_id, captcha_text }) => request('/api/auth/login', {
     method: 'POST',
-    body: { email, password },
+    body: { email, password, captcha_id, captcha_text },
+  }),
+  loginCode: ({ email, captcha_id, captcha_text }) => request('/api/auth/login/code', {
+    method: 'POST',
+    body: { email, captcha_id, captcha_text },
+  }),
+  loginCodeVerify: ({ email, code }) => request('/api/auth/login/code/verify', {
+    method: 'POST',
+    body: { email, code },
   }),
 };
 
