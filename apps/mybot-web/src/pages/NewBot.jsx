@@ -28,37 +28,46 @@ export default function NewBot() {
   }
 
   return (
-    <main className="editor">
-      <form onSubmit={submit}>
-        <input
-          placeholder="名称"
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          required
-          maxLength={64}
-        />
-        <textarea
-          placeholder="人设"
-          value={persona}
-          onChange={(event) => setPersona(event.target.value)}
-          rows={4}
-        />
-        <label className="check">
+    <main className="app-shell editor">
+      <header className="app-top">
+        <button type="button" className="icon-btn" aria-label="返回" onClick={() => navigate(-1)}>
+          ←
+        </button>
+        <span className="mark">新 bot</span>
+        <span className="top-spacer" />
+      </header>
+      <div className="editor-body">
+        <form onSubmit={submit}>
           <input
-            type="checkbox"
-            checked={enabled}
-            onChange={(event) => setEnabled(event.target.checked)}
+            placeholder="名称"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            required
+            maxLength={64}
           />
-          启用
-        </label>
-        {error ? <p className="error">{error}</p> : null}
-        <div className="editor-actions">
-          <button type="button" onClick={() => navigate(-1)}>取消</button>
-          <button type="submit" className="primary" disabled={busy || !name.trim()}>
-            创建
-          </button>
-        </div>
-      </form>
+          <textarea
+            placeholder="人设"
+            value={persona}
+            onChange={(event) => setPersona(event.target.value)}
+            rows={4}
+          />
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={enabled}
+              onChange={(event) => setEnabled(event.target.checked)}
+            />
+            启用
+          </label>
+          {error ? <p className="error">{error}</p> : null}
+          <div className="editor-actions">
+            <button type="button" onClick={() => navigate(-1)}>取消</button>
+            <button type="submit" className="primary" disabled={busy || !name.trim()}>
+              创建
+            </button>
+          </div>
+        </form>
+      </div>
     </main>
   );
 }

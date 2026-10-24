@@ -8,7 +8,7 @@ const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 
 test('the chat thread renders status text, not tool or step detail', () => {
   assert.match(chat, /threadItems/);
-  assert.match(thread, /正在处理/);
+  assert.match(thread, /正在思考/);
   assert.equal(chat.includes('tool_calls'), false);
   assert.equal(chat.includes('events'), false);
   assert.equal(chat.includes('步骤'), false);
@@ -27,4 +27,18 @@ test('bot bubbles use the markdown renderer and the ask card sits in the thread'
   assert.match(css, /\.ask-card/);
   assert.doesNotMatch(css, /\.ask-card\s*\{[^}]*position\s*:\s*(fixed|sticky)/);
   assert.match(css, /\.ask-letter/);
+});
+
+test('chat uses an app shell with a drawer, bottom composer and enter-to-send', () => {
+  assert.match(chat, /app-shell chat-shell/);
+  assert.match(chat, /className=\{`drawer/);
+  assert.match(chat, /composer-dock/);
+  assert.match(chat, /<textarea/);
+  assert.match(chat, /onComposerKeyDown/);
+  assert.match(chat, /event\.key === 'Enter' && !event\.shiftKey/);
+  assert.match(chat, /scrollIntoView/);
+  assert.match(chat, /stream-spacer/);
+  assert.match(css, /100dvh/);
+  assert.match(css, /safe-area-inset/);
+  assert.match(css, /overflow-x:\s*hidden/);
 });

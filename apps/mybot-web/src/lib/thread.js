@@ -54,7 +54,7 @@ export function itemsForRun(run) {
   const user = { role: 'user', text: String(run?.user_message || '') };
   const status = String(run?.status || '');
   if (status === 'running' || status === 'queued') {
-    return [user, { role: 'status', text: '正在处理' }];
+    return [user, { role: 'status', text: '正在思考' }];
   }
   const answer = String(run?.answer || '').trim();
   if (answer) {

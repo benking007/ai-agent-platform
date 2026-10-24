@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+const demo = readFileSync(new URL('./demoSession.js', import.meta.url), 'utf8');
+
+test('demo session is development-only and does not add auth endpoints', () => {
+  assert.match(demo, /import\.meta\.env\.DEV/);
+  assert.match(demo, /params\.has\('demo'\)/);
+  assert.equal(demo.includes('/api/auth'), false);
+});

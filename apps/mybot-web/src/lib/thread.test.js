@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { threadItems } from './thread.js';
 
-test('a running turn is only the user line and 正在处理', () => {
+test('a running turn is only the user line and 正在思考', () => {
   const items = threadItems([
     {
       id: 7,
@@ -17,7 +17,7 @@ test('a running turn is only the user line and 正在处理', () => {
   ]);
   assert.deepEqual(items, [
     { role: 'user', text: '今天有公告吗' },
-    { role: 'status', text: '正在处理' },
+    { role: 'status', text: '正在思考' },
   ]);
   const packed = JSON.stringify(items);
   assert.equal(packed.includes('tool'), false);

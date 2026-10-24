@@ -31,3 +31,12 @@ test('CaptchaField loads on mount and refreshes on image click', () => {
   assert.match(css, /\.login-tabs/);
   assert.match(css, /\.captcha-row/);
 });
+
+test('login is a full-bleed app shell and stacks captcha on a phone width', () => {
+  assert.match(login, /app-shell login/);
+  assert.match(login, /login-split/);
+  assert.match(login, /密码登录/);
+  assert.match(login, /邮箱验证码/);
+  assert.match(css, /@media \(max-width:\s*439px\)/);
+  assert.match(css, /flex-direction:\s*column/);
+});
