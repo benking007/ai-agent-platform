@@ -138,103 +138,120 @@ export default function Login({ onDone }) {
   }
 
   return (
-    <main className="login">
-      <div className="login-card">
-        <div className="login-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'password'}
-            className={`login-tab${tab === 'password' ? ' active' : ''}`}
-            onClick={() => switchTab('password')}
-          >
-            密码登录
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'code'}
-            className={`login-tab${tab === 'code' ? ' active' : ''}`}
-            onClick={() => switchTab('code')}
-          >
-            邮箱验证码
-          </button>
-        </div>
-
-        {error ? <p className="error">{error}</p> : null}
-        {info && !error ? <p className="info">{info}</p> : null}
-
-        {tab === 'password' ? (
-          <form onSubmit={submitPassword}>
-            <input
-              type="email"
-              autoComplete="username"
-              placeholder="邮箱"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              required
-            />
-            <input
-              type="password"
-              autoComplete="current-password"
-              placeholder="密码"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              required
-            />
-            <CaptchaField
-              key={`password-${captchaKey}`}
-              ref={captchaRef}
-              id="login-captcha"
-              value={captchaText}
-              onChange={setCaptchaText}
-              onRefresh={setCaptchaId}
-            />
-            <button type="submit" className="primary" disabled={busy}>
-              {busy ? '登录中…' : '登录'}
-            </button>
-          </form>
-        ) : (
-          <form onSubmit={codeSent ? verifyCode : sendCode}>
-            <input
-              type="email"
-              autoComplete="email"
-              placeholder="邮箱"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              required
-            />
-            {!codeSent ? (
-              <CaptchaField
-                key={`code-${captchaKey}`}
-                ref={captchaRef}
-                id="login-code-captcha"
-                value={captchaText}
-                onChange={setCaptchaText}
-                onRefresh={setCaptchaId}
-              />
-            ) : (
-              <input
-                value={code}
-                onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 8))}
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={8}
-                placeholder="8 位邮箱验证码"
-              />
-            )}
-            <button type="submit" className="primary" disabled={busy}>
-              {busy
-                ? (codeSent ? '登录中…' : '发送中…')
-                : (codeSent ? '登录' : '发送验证码')}
-            </button>
-            {codeSent ? (
-              <button type="button" className="link" onClick={resend}>
-                重新发送
+    <main className="app-shell login">
+      <div className="login-split">
+        <section className="login-brand">
+          <p className="login-kicker">mybot</p>
+          <h1>和你的助手直接聊</h1>
+          <p>像手机聊天一样，把行情、公告和提醒放在一句话里。</p>
+        </section>
+        <div className="login-body">
+          <div className="login-card">
+            <div className="login-lead">
+              <h1>登录</h1>
+              <p>使用已有账号继续</p>
+            </div>
+            <div className="login-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'password'}
+                className={`login-tab${tab === 'password' ? ' active' : ''}`}
+                onClick={() => switchTab('password')}
+              >
+                密码登录
               </button>
-            ) : null}
-          </form>
-        )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'code'}
+                className={`login-tab${tab === 'code' ? ' active' : ''}`}
+                onClick={() => switchTab('code')}
+              >
+                邮箱验证码
+              </button>
+            </div>
+
+            {error ? <p className="error">{error}</p> : null}
+            {info && !error ? <p className="info">{info}</p> : null}
+
+            {tab === 'password' ? (
+              <form onSubmit={submitPassword}>
+                <input
+                  type="email"
+                  autoComplete="username"
+                  placeholder="邮箱"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  required
+                />
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="密码"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  required
+                />
+                <CaptchaField
+                  key={`password-${captchaKey}`}
+                  ref={captchaRef}
+                  id="login-captcha"
+                  value={captchaText}
+                  onChange={setCaptchaText}
+                  onRefresh={setCaptchaId}
+                />
+                <div className="login-actions">
+                  <button type="submit" className="primary" disabled={busy}>
+                    {busy ? '登录中…' : '登录'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={codeSent ? verifyCode : sendCode}>
+                <input
+                  type="email"
+                  autoComplete="email"
+                  placeholder="邮箱"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  required
+                />
+                {!codeSent ? (
+                  <CaptchaField
+                    key={`code-${captchaKey}`}
+                    ref={captchaRef}
+                    id="login-code-captcha"
+                    value={captchaText}
+                    onChange={setCaptchaText}
+                    onRefresh={setCaptchaId}
+                  />
+                ) : (
+                  <input
+                    value={code}
+                    onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 8))}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={8}
+                    placeholder="8 位邮箱验证码"
+                  />
+                )}
+                <div className="login-actions">
+                  <button type="submit" className="primary" disabled={busy}>
+                    {busy
+                      ? (codeSent ? '登录中…' : '发送中…')
+                      : (codeSent ? '登录' : '发送验证码')}
+                  </button>
+                  {codeSent ? (
+                    <button type="button" className="link" onClick={resend}>
+                      重新发送
+                    </button>
+                  ) : null}
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
       </div>
     </main>
   );

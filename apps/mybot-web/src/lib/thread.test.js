@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { threadItems } from './thread.js';
+import { applyPendingChoice, threadItems } from './thread.js';
 
-test('a running turn is only the user line and 正在处理', () => {
+test('a running turn is only the user line and 正在思考', () => {
   const items = threadItems([
     {
       id: 7,
@@ -17,7 +17,7 @@ test('a running turn is only the user line and 正在处理', () => {
   ]);
   assert.deepEqual(items, [
     { role: 'user', text: '今天有公告吗' },
-    { role: 'status', text: '正在处理' },
+    { role: 'status', text: '正在思考' },
   ]);
   const packed = JSON.stringify(items);
   assert.equal(packed.includes('tool'), false);
@@ -65,6 +65,22 @@ test('ask_user json leaves the bubble and stays on the unanswered turn', () => {
     { status: 'running', user_message: '涨到 20 元', answer: '' },
   ]);
   assert.equal(answered[1].askAnswered, true);
+  assert.equal(answered[1].askChoice, '涨到 20 元');
   assert.equal(answered[2].role, 'user');
   assert.equal(answered[3].role, 'status');
+});
+
+test('applyPendingChoice marks the open ask with the chosen reply', () => {
+  const pending = threadItems([
+    {
+      status: 'succeeded',
+      user_message: '到了 20 块提醒我',
+      answer: '{"ask_user":{"question":"往哪个方向提醒？","choices":["跌破","涨到 20 元"]}}',
+    },
+  ]);
+  assert.equal(pending[1].askAnswered, false);
+  const next = applyPendingChoice(pending, '跌破');
+  assert.equal(next[1].askAnswered, true);
+  assert.equal(next[1].askChoice, '跌破');
+  assert.equal(pending[1].askAnswered, false);
 });
