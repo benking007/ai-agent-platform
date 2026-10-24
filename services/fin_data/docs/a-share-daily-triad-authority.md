@@ -4,6 +4,8 @@
 
 2026-10-24（Asia/Shanghai）只读差分：最近 5 个 mirror 全日上，`mirror_a_daily` / `mirror_a_daily_basic` / `mirror_adj_factor` 相对 `market_*`（经 `core_instruments`，SH/SZ/BJ）的 `mirror_only` 都是 0。10 月 8 日之后 mirror 当日只剩几十只甚至个位数，主表仍是全日覆盖。产品读不能再默认 mirror。
 
+`mirror_*` 不退役：它继续作为 `/api/v1/tushare/...` 透传的 Tushare 额度缓存（`get_or_fetch`），与产品读 `market_*` 不互相取代。产品面 / 透传面清单与三源 sole-writer 见 [api-contract-product-vs-tushare-passthrough.md](./api-contract-product-vs-tushare-passthrough.md)。
+
 不改这些运维开关：`a_eod_bundle.enabled`、`FIN_DATA_READ_SOURCE`、`FIN_DATA_A_SHARE_API_CANONICAL_SINK`。红 K 历史补洞仍不读 `FIN_DATA_A_SHARE_RED_K_FILL_READ`。不删 mirror 表。
 
 ## 读
