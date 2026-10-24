@@ -28,6 +28,7 @@ _FINDATA_ROOT = os.path.dirname(_HERE)
 if _FINDATA_ROOT not in sys.path:
     sys.path.insert(0, _FINDATA_ROOT)
 
+from core.schema_guard import guard_market_shell_ddl  # noqa: E402
 from core.db_config import (  # noqa: E402
     DB_CHARSET,
     DB_HOST,
@@ -231,6 +232,7 @@ def norm_date(v: Any) -> Optional[str]:
 def exec_schema_sql(cur, path: str) -> list[tuple[str, str, bool, str]]:
     """执行 phase1_schema.sql，返回 [(表名, 唯一键摘要, 成功, 备注)]."""
     sql = open(path, encoding="utf-8").read()
+    guard_market_shell_ddl(sql, conn=cur, path=path)
     statements: list[str] = []
     buf: list[str] = []
     for line in sql.splitlines():
@@ -405,7 +407,7 @@ def _insert_instruments(cur, conn, payload: list[tuple]) -> tuple[int, int]:
         "`governance_flag`=IF(`instrument_type` IS NULL, VALUES(`governance_flag`), `governance_flag`),"
         "`instrument_type`=COALESCE(`instrument_type`, VALUES(`instrument_type`)),"
         "`asset_type`=COALESCE(`asset_type`, VALUES(`asset_type`)),"
-        "`list_board`=COALESCE(`list_board`, VALUES(`list_board`))"
+        "`list_board`=COALESCE(`list_board`, VALUES(`list_board`))",
         payload,
     )
     conn.commit()

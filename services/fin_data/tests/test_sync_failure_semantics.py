@@ -98,6 +98,15 @@ def test_a_day_batch_does_not_write_when_auxiliary_data_is_empty(monkeypatch):
         "_upsert_daily_basic",
         lambda rows: writes.append(("basic", rows)) or len(rows),
     )
+    monkeypatch.setattr(
+        handlers,
+        "evaluate_daily_basic_column_gate",
+        lambda *_args, **_kwargs: {
+            "hard_fail": False,
+            "result": "pass",
+            "message": "",
+        },
+    )
 
     failed = []
     stats = handlers._a_day_batch(
@@ -204,6 +213,15 @@ def _install_a_day(monkeypatch, rows):
         handlers,
         "_audit_mapping_gaps",
         lambda *_args, **kwargs: audits.append(kwargs),
+    )
+    monkeypatch.setattr(
+        handlers,
+        "evaluate_daily_basic_column_gate",
+        lambda *_args, **_kwargs: {
+            "hard_fail": False,
+            "result": "pass",
+            "message": "",
+        },
     )
     return writes, audits
 
@@ -428,6 +446,70 @@ def test_a_share_only_empty_symbol_still_finishes(monkeypatch):
 
     assert handlers._run_kline_job(ctx, mode="backfill") == "done"
     assert ctx.saved == []
+
+
+def test_incremental_column_completeness_fail_does_not_advance_cursor(monkeypatch):
+    from jobs import handlers
+
+    writes, _audits = _install_a_day(monkeypatch, [_bar("600519.SH")])
+    monkeypatch.setattr(
+        handlers,
+        "evaluate_daily_basic_column_gate",
+        lambda *_args, **_kwargs: {
+            "hard_fail": True,
+            "result": "fail",
+            "message": "daily_basic_columns: trade_date=2026-09-30 close=0.0",
+        },
+    )
+    monkeypatch.setattr(handlers, "_list_trade_dates", lambda *_a, **_k: ["2026-09-30"])
+    monkeypatch.setattr(handlers, "_load_instrument_cache", lambda *_a, **_k: {"600519.SH": 7})
+    ctx = _KlineCtx(
+        {
+            "start_date": "2026-09-30",
+            "end_date": "2026-09-30",
+            "markets": ["A"],
+        }
+    )
+
+    with pytest.raises(RuntimeError, match="daily_basic_columns"):
+        handlers._run_kline_job(ctx, mode="incremental")
+
+    assert [name for name, _rows in writes] == ["kline", "basic", "adj"]
+    assert ctx.saved
+    assert ctx.saved[-1]["last_trade_date"] is None
+    assert "daily_basic_columns" in ctx.saved[-1]["failed"][0]
+    assert all(
+        item.get("cursor", {}).get("last_trade_date") != "2026-09-30"
+        for item in ctx.progresses
+    )
+
+
+def test_incremental_ps_ttm_warn_does_not_fail_the_job(monkeypatch):
+    from jobs import handlers
+
+    writes, _audits = _install_a_day(monkeypatch, [_bar("600519.SH")])
+    monkeypatch.setattr(
+        handlers,
+        "evaluate_daily_basic_column_gate",
+        lambda *_args, **_kwargs: {
+            "hard_fail": False,
+            "result": "warn",
+            "message": "daily_basic_columns: trade_date=2026-09-30 ps_ttm=0.98",
+        },
+    )
+    monkeypatch.setattr(handlers, "_list_trade_dates", lambda *_a, **_k: ["2026-09-30"])
+    monkeypatch.setattr(handlers, "_load_instrument_cache", lambda *_a, **_k: {"600519.SH": 7})
+    ctx = _KlineCtx(
+        {
+            "start_date": "2026-09-30",
+            "end_date": "2026-09-30",
+            "markets": ["A"],
+        }
+    )
+
+    assert handlers._run_kline_job(ctx, mode="incremental") == "done"
+    assert [name for name, _rows in writes] == ["kline", "basic", "adj"]
+    assert ctx.progresses[-1]["cursor"]["last_trade_date"] == "2026-09-30"
 
 
 def test_incremental_clean_map_returns_done(monkeypatch):

@@ -1036,7 +1036,13 @@ def execute_schema(conn, schema_sql: str) -> None:
 
     进程级去重：同一个 schema_sql 片段只会被实际执行一次，避免
     init_db() 与各 _ensure_*_tables() 反复触发相同 DDL 把 stderr 刷屏。
+
+    ``market_daily_*`` / ``market_adj_factor`` 的 DROP 或空壳 CREATE
+    在非显式开发环境会被 ``core.schema_guard`` 拦住。
     """
+    from core.schema_guard import guard_market_shell_ddl
+
+    guard_market_shell_ddl(schema_sql, conn=conn)
     for_mysql = _schema_uses_mysql(conn)
     key = _schema_cache_key(conn, schema_sql, for_mysql)
     if key in _SCHEMA_EXECUTED:
