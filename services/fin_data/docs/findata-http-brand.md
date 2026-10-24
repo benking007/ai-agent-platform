@@ -20,11 +20,11 @@ Tushare 是独立第三方品牌，不能当数据中心对外出口名。公共
 - **产品面**（例如 A 股日频三件套）读 `market_*`，缺口 503，带 `_read_source`。公共路径写成 `/api/v1/findata/stock/quote/daily` 等；旧 `/api/v1/tushare/...` 仍可用。
 - **透传面**（绝大多数领域路由与 `/raw/{api}`）仍走 mirror / 上游额度缓存，**不是**产品权威。品牌改为 findata 后，实现仍可打 Tushare。
 
-更细的路径分列（权威等级 / 失败语义 / 是否允许产品主依赖）见后续消费契约文档（draft #97）。本文不依赖它合入。
+更细的路径分列（权威等级 / 失败语义 / sole-writer）见已合入的 [api-contract-product-vs-tushare-passthrough.md](./api-contract-product-vs-tushare-passthrough.md)。L5 允许当主依赖的路径见 [l5-main-dependency-whitelist.md](./l5-main-dependency-whitelist.md)。
 
 ## L5
 
-myfund catalog、`FIN_DATA_INDEX`、Skill 白名单本轮不改。部署双挂后，L5 默认引用应迁到 `/api/v1/findata`；旧前缀兼容期后再弃用。
+文档白名单已写：新产品 / Skill 主链路只绑 product 级，URL 写 `/api/v1/findata`。**myfund catalog、`FIN_DATA_INDEX`、运行时默认前缀本轮仍不改**（优先级第 5 项另开代码 PR）。旧前缀双挂窗口内可用，兼容期后再弃用。
 
 ## 明确不做
 

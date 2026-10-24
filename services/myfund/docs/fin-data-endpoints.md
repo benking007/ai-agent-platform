@@ -4,6 +4,13 @@
 `aspd_routes/*.py` / `composite_routes/*.py` 路由函数体整理。返回示例来自源码
 `return` 语句，**不是**全量 curl。日期：2026-08-27。
 
+**主依赖以白名单为准，不是本页全量路径。** L5（myfund / Skill / Agent）只把
+[l5-main-dependency-whitelist.md](../../fin_data/docs/l5-main-dependency-whitelist.md)
+里的 product 级当成功标准。新引用写 `/api/v1/findata/...`；下表仍大量写
+`/api/v1/tushare/...`，那是同一 handler 的过渡别名（#98 双挂），不是第二套 SLA。
+catalog 运行时默认前缀与 `dependability=product|passthrough|aux` 标签尚未落地，
+勿手改 `FIN_DATA_CATALOG.json` / `FIN_DATA_INDEX.md`。
+
 产品主档不在下面的 Tushare `/basic` 里。读 `GET /api/v1/instruments`；任务和开关见 `services/fin_data/docs/runbooks/product-master.md`。
 
 约定：
