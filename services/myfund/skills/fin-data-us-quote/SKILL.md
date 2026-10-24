@@ -29,7 +29,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/us/basic` — 美股基础信息（us_basic）
+### `GET /api/v1/findata/us/basic` — 美股基础信息（us_basic）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 美股代码，如 `AAPL` |
@@ -38,7 +38,7 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限 |
 返回：`items[{ts_code, name, classify, list_date, delist_date, exchange(NAS/NYS/OTC), curr_iso}]`
 
-### `GET /api/v1/tushare/us/trade-cal` — 美股交易日历（us_tradecal）
+### `GET /api/v1/findata/us/trade-cal` — 美股交易日历（us_tradecal）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `start_date` / `end_date` | string | ❌ | 日期区间，格式 YYYYMMDD |
@@ -47,7 +47,7 @@ description: >-
 返回：`items[{cal_date, is_open}]`
 注：美股有自己的休市日历（Memorial Day, Independence Day, Thanksgiving, Christmas, MLK Day, Presidents' Day, Good Friday, Labor Day）。
 
-### `GET /api/v1/tushare/us/quote/daily` — 美股日线（us_daily，不复权）
+### `GET /api/v1/findata/us/quote/daily` — 美股日线（us_daily，不复权）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 美股代码，如 `AAPL` |
@@ -56,7 +56,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, open, high, low, close, pre_close, change, pct_change, vol, amount}]`
 
-### `GET /api/v1/tushare/us/quote/daily-adj` — 美股复权日线（us_daily_adj）
+### `GET /api/v1/findata/us/quote/daily-adj` — 美股复权日线（us_daily_adj）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 美股代码，如 `AAPL` |
@@ -66,7 +66,7 @@ description: >-
 | `_constraint` | - | ✅ | `ts_code` / `trade_date` / `start_date` / `end_date` / `exchange` 至少给一个 |
 返回：`items[{ts_code, trade_date, open, close, ..., adj_factor}]`
 
-### `GET /api/v1/tushare/us/quote/adj-factor` — 美股复权因子（us_adjfactor）
+### `GET /api/v1/findata/us/quote/adj-factor` — 美股复权因子（us_adjfactor）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 美股代码，如 `AAPL` |
@@ -112,17 +112,17 @@ description: >-
 
 ```bash
 # 苹果信息
-curl "http://localhost:8000/api/v1/tushare/us/basic?ts_code=AAPL"
+curl "http://localhost:8000/api/v1/findata/us/basic?ts_code=AAPL"
 
 # 纳斯达克 5 月日历
-curl "http://localhost:8000/api/v1/tushare/us/trade-cal?start_date=20260501&end_date=20260531"
+curl "http://localhost:8000/api/v1/findata/us/trade-cal?start_date=20260501&end_date=20260531"
 
 # 苹果 4 月日线
-curl "http://localhost:8000/api/v1/tushare/us/quote/daily?ts_code=AAPL&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/us/quote/daily?ts_code=AAPL&start_date=20260401&end_date=20260430"
 
 # 纳斯达克 20260430 单日全市场复权
-curl "http://localhost:8000/api/v1/tushare/us/quote/daily-adj?trade_date=20260430&exchange=NAS&page_limit=5000"
+curl "http://localhost:8000/api/v1/findata/us/quote/daily-adj?trade_date=20260430&exchange=NAS&page_limit=5000"
 
 # 苹果复权因子
-curl "http://localhost:8000/api/v1/tushare/us/quote/adj-factor?ts_code=AAPL"
+curl "http://localhost:8000/api/v1/findata/us/quote/adj-factor?ts_code=AAPL"
 ```

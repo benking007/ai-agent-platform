@@ -21,8 +21,43 @@ const OPENAPI_TTL_MS = Number(process.env.FIN_DATA_OPENAPI_TTL_MS || 24 * 3600 *
 const OPENAPI_CACHE_FILE = join(__dirname, '.fin_data_openapi_cache.json');
 const OPENAPI_BASELINE_FILE = join(__dirname, 'fin_data_openapi_baseline.json');
 const PROTOCOL = '2024-11-05';
+const TUSHARE_API_PREFIX = '/api/v1/tushare';
+const FINDATA_API_PREFIX = '/api/v1/findata';
 const WRITEISH_RE = /admin|write|submit|create|update|delete|modify|publish/i;
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'];
+
+function isTushareBrandPath(path) {
+  return path === TUSHARE_API_PREFIX || path.startsWith(`${TUSHARE_API_PREFIX}/`);
+}
+
+function isFindataBrandPath(path) {
+  return path === FINDATA_API_PREFIX || path.startsWith(`${FINDATA_API_PREFIX}/`);
+}
+
+function publicBrandPath(path) {
+  return isTushareBrandPath(path)
+    ? FINDATA_API_PREFIX + path.slice(TUSHARE_API_PREFIX.length)
+    : path;
+}
+
+function brandedPathAliases(path) {
+  if (isTushareBrandPath(path)) {
+    return [path, FINDATA_API_PREFIX + path.slice(TUSHARE_API_PREFIX.length)];
+  }
+  if (isFindataBrandPath(path)) {
+    return [TUSHARE_API_PREFIX + path.slice(FINDATA_API_PREFIX.length), path];
+  }
+  return [path];
+}
+
+function rewritePathMap(paths) {
+  const out = {};
+  for (const [path, item] of Object.entries(paths || {})) {
+    const key = publicBrandPath(path);
+    if (!(key in out)) out[key] = item;
+  }
+  return out;
+}
 const COMMON_PARAM_RE = /^(limit|ts_code|code|symbol|trade_date|start_date|end_date|start_m|end_m|start_q|end_q|date|m|q|fields|market|source)$/i;
 const GROUP_ALIASES = {
   fund: ['fund', 'tushare-fund'],
@@ -184,7 +219,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'openapi 路径，如 /api/v1/tushare/macro/pmi' },
+        path: { type: 'string', description: 'openapi 路径，如 /api/v1/findata/macro/pmi' },
         params: { type: 'object', description: '查询参数，可空', additionalProperties: true },
       },
       required: ['path'],
@@ -309,14 +344,14 @@ function latestBarAgeDays(bars) {
 }
 
 const PATH_HUMAN_LABELS = {
-  '/api/v1/tushare/macro/pmi': '宏观-PMI 数据',
+  '/api/v1/findata/macro/pmi': '宏观-PMI 数据',
   '/api/v1/realtime/quotes': '腾讯行情接口',
-  '/api/v1/tushare/etf/daily': 'Tushare ETF 日线',
-  '/api/v1/tushare/fund/nav': 'Tushare 基金净值',
-  '/api/v1/tushare/stock/quote/daily': 'Tushare A股日线',
-  '/api/v1/tushare/hk/quote/daily': 'Tushare 港股日线',
-  '/api/v1/tushare/hk/quote/daily-adj': 'Tushare 港股复权日线',
-  '/api/v1/tushare/hk/ggt/top10': 'Tushare 港股通十大成交',
+  '/api/v1/findata/etf/daily': 'Tushare ETF 日线',
+  '/api/v1/findata/fund/nav': 'Tushare 基金净值',
+  '/api/v1/findata/stock/quote/daily': 'Tushare A股日线',
+  '/api/v1/findata/hk/quote/daily': 'Tushare 港股日线',
+  '/api/v1/findata/hk/quote/daily-adj': 'Tushare 港股复权日线',
+  '/api/v1/findata/hk/ggt/top10': 'Tushare 港股通十大成交',
   '/api/v1/aspd/moneyflow/daily120': '个股资金流向（日）',
   '/api/v1/aspd/moneyflow/minute': '个股资金流向（分钟）',
   '/api/v1/aspd/research/reports': '个股研报',
@@ -381,11 +416,11 @@ export function pathToHumanLabel(path) {
   if (PATH_HUMAN_LABELS[p]) return PATH_HUMAN_LABELS[p];
   const parts = p.replace(/^\/api\/v1\/?/, '').replace(/^\//, '').split('/').filter(Boolean);
   if (!parts.length) return '内部数据源';
-  const hasTushare = parts.some((seg) => seg.toLowerCase() === 'tushare');
+  const hasTushare = parts.some((seg) => ['tushare', 'findata'].includes(seg.toLowerCase()));
   const words = [];
   for (const seg of parts) {
     const key = seg.toLowerCase();
-    if (key === 'tushare') continue;
+    if (key === 'tushare' || key === 'findata') continue;
     const lab = Object.prototype.hasOwnProperty.call(PATH_SEGMENT_LABELS, key)
       ? PATH_SEGMENT_LABELS[key]
       : seg;
@@ -525,7 +560,7 @@ function compactOpenapi(spec) {
         };
       }
     }
-    if (Object.keys(entry).length) paths[path] = entry;
+    if (Object.keys(entry).length) paths[publicBrandPath(path)] = entry;
   }
   return { fetchedAt: Date.now(), pathCount: Object.keys(paths).length, paths };
 }
@@ -541,7 +576,7 @@ function compactRepositoryBaseline(raw) {
         params: Array.isArray(item.parameters_normalized) ? item.parameters_normalized : [],
       };
     }
-    if (Object.keys(entry).length) paths[path] = entry;
+    if (Object.keys(entry).length) paths[publicBrandPath(path)] = entry;
   }
   return { fetchedAt: 0, pathCount: Object.keys(paths).length, paths };
 }
@@ -557,6 +592,8 @@ function readOpenapiFile(path) {
         ? compactRepositoryBaseline(raw)
         : raw;
     if (!compact.paths || !Object.keys(compact.paths).length) return null;
+    compact.paths = rewritePathMap(compact.paths);
+    compact.pathCount = Object.keys(compact.paths).length;
     return compact;
   } catch {
     return null;
@@ -737,7 +774,13 @@ async function runQuery(args = {}) {
   } catch (err) {
     return denyQuery(path, `openapi 缓存不可用: ${err instanceof Error ? err.message : String(err)}`);
   }
-  const entry = index.paths?.[path];
+  let entry = index.paths?.[path];
+  if (!entry) {
+    for (const alias of brandedPathAliases(path)) {
+      entry = index.paths?.[alias];
+      if (entry) break;
+    }
+  }
   if (!entry) return denyQuery(path, 'path 不在本地缓存的 openapi 中');
   const methods = Object.keys(entry);
   if (!entry.get) {
@@ -874,7 +917,7 @@ async function callTool(name, args = {}) {
       const ts = String(args.ts_code || guessTsCode(args.code || '')).trim();
       if (!ts) return toolResult('ts_code 必填，例如 600519.SH', true);
       const limit = Math.min(30, Math.max(1, Number(args.limit) || 10));
-      const r = await httpGet('/api/v1/tushare/stock/quote/daily', { ts_code: ts, limit });
+      const r = await httpGet('/api/v1/findata/stock/quote/daily', { ts_code: ts, limit });
       if (r.status >= 400) return toolResult(wrapSource(r.url, r.body, 'Tushare A股日线'), true);
       return toolResult(wrapSource(r.url, r.body, 'Tushare A股日线'));
     }
@@ -915,7 +958,7 @@ async function callTool(name, args = {}) {
       const limit = Math.min(320, Math.max(1, Number(args.limit) || 60));
       const ts = `${hk}.HK`;
       const tushareTried = [];
-      for (const path of ['/api/v1/tushare/hk/quote/daily', '/api/v1/tushare/hk/quote/daily-adj']) {
+      for (const path of ['/api/v1/findata/hk/quote/daily', '/api/v1/findata/hk/quote/daily-adj']) {
         const r = await httpGet(path, { ts_code: ts, limit });
         const bars = normalizeTushareBars(r.body);
         tushareTried.push({
@@ -965,7 +1008,7 @@ async function callTool(name, args = {}) {
       if (!ts && !tradeDate) {
         return toolResult('hk_ggt 需要 ts_code（如 00700.HK）或 trade_date（YYYYMMDD）之一', true);
       }
-      const r = await httpGet('/api/v1/tushare/hk/ggt/top10', {
+      const r = await httpGet('/api/v1/findata/hk/ggt/top10', {
         ts_code: ts,
         trade_date: tradeDate,
         market_type: marketType,
@@ -979,7 +1022,7 @@ async function callTool(name, args = {}) {
       const ts = String(args.ts_code || '').trim();
       if (!ts) return toolResult('ts_code 必填', true);
       const limit = Math.min(20, Math.max(1, Number(args.limit) || 5));
-      const r = await httpGet('/api/v1/tushare/fund/nav', { ts_code: ts, limit });
+      const r = await httpGet('/api/v1/findata/fund/nav', { ts_code: ts, limit });
       if (r.status >= 400) return toolResult(wrapSource(r.url, r.body, 'Tushare 基金净值'), true);
       return toolResult(wrapSource(r.url, r.body, 'Tushare 基金净值'));
     }
@@ -987,7 +1030,7 @@ async function callTool(name, args = {}) {
       const ts = String(args.ts_code || '').trim();
       if (!ts) return toolResult('ts_code 必填', true);
       const limit = Math.min(20, Math.max(1, Number(args.limit) || 5));
-      const r = await httpGet('/api/v1/tushare/etf/daily', { ts_code: ts, limit });
+      const r = await httpGet('/api/v1/findata/etf/daily', { ts_code: ts, limit });
       if (r.status >= 400) return toolResult(wrapSource(r.url, r.body, 'Tushare ETF 日线'), true);
       return toolResult(wrapSource(r.url, r.body, 'Tushare ETF 日线'));
     }
@@ -1071,7 +1114,7 @@ async function runSelfTest() {
     {
       name: 'query',
       args: {
-        path: '/api/v1/tushare/macro/pmi',
+        path: '/api/v1/findata/macro/pmi',
         params: { start_m: '202501', end_m: '202608', limit: 3, fields: 'month,pmi010000' },
       },
       expect: 'ok',

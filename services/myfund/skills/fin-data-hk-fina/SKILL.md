@@ -29,18 +29,18 @@ description: >-
 
 四个端点都**强制 ts_code**（必填）。
 
-### `GET /api/v1/tushare/hk/fina/indicator` — 港股财务指标（hk_fina_indicator）
+### `GET /api/v1/findata/hk/fina/indicator` — 港股财务指标（hk_fina_indicator）
 参数：`ts_code`(**必填**) / `period` / `report_type`(Q1/Q2/Q3/Q4) / `start_date` / `end_date`
 返回：`items[{ts_code, end_date, report_type, roe, roa, grossprofit_margin, netprofit_margin, debt_to_assets, ...}]`
 
-### `GET /api/v1/tushare/hk/fina/income` — 港股利润表（hk_income）
+### `GET /api/v1/findata/hk/fina/income` — 港股利润表（hk_income）
 参数：`ts_code`(**必填**) / `period` / `ind_name`(指标名 e.g. "营业额") / `start_date` / `end_date`
 返回：长表格式 `items[{ts_code, name, end_date, ind_name, ind_value}]（**值字段是 `ind_value`** 不是 `value`）`
 
-### `GET /api/v1/tushare/hk/fina/balancesheet` — 港股资产负债表（hk_balancesheet）
+### `GET /api/v1/findata/hk/fina/balancesheet` — 港股资产负债表（hk_balancesheet）
 参数：`ts_code`(**必填**) / `period` / `ind_name`(e.g. "应收帐款") / `start_date` / `end_date`
 
-### `GET /api/v1/tushare/hk/fina/cashflow` — 港股现金流量表（hk_cashflow）
+### `GET /api/v1/findata/hk/fina/cashflow` — 港股现金流量表（hk_cashflow）
 参数：`ts_code`(**必填**) / `period` / `ind_name`(e.g. "新增贷款") / `start_date` / `end_date`
 
 ---
@@ -72,14 +72,14 @@ description: >-
 
 ```bash
 # 腾讯 2025 年报指标
-curl "http://localhost:8000/api/v1/tushare/hk/fina/indicator?ts_code=00700.HK&period=20251231&report_type=Q4"
+curl "http://localhost:8000/api/v1/findata/hk/fina/indicator?ts_code=00700.HK&period=20251231&report_type=Q4"
 
 # 腾讯 2025 年报利润表（整张）
-curl "http://localhost:8000/api/v1/tushare/hk/fina/income?ts_code=00700.HK&period=20251231"
+curl "http://localhost:8000/api/v1/findata/hk/fina/income?ts_code=00700.HK&period=20251231"
 
 # 腾讯过去 3 年的"营业额"序列
-curl "http://localhost:8000/api/v1/tushare/hk/fina/income?ts_code=00700.HK&start_date=20230101&end_date=20260430&ind_name=营业额"
+curl "http://localhost:8000/api/v1/findata/hk/fina/income?ts_code=00700.HK&start_date=20230101&end_date=20260430&ind_name=营业额"
 
 # 阿里港股资产负债表
-curl "http://localhost:8000/api/v1/tushare/hk/fina/balancesheet?ts_code=09988.HK&period=20251231"
+curl "http://localhost:8000/api/v1/findata/hk/fina/balancesheet?ts_code=09988.HK&period=20251231"
 ```

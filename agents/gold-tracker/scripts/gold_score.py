@@ -112,7 +112,7 @@ def rsi(vals, n=14):
 
 
 def gold_series(start, end):
-    d = _get("/api/v1/tushare/fx/daily", ts_code="XAUUSD.FXCM", start_date=start, end_date=end)
+    d = _get("/api/v1/findata/fx/daily", ts_code="XAUUSD.FXCM", start_date=start, end_date=end)
     out = {}
     for x in _items(d):
         out[str(x["trade_date"])] = (float(x["bid_close"]) + float(x["ask_close"])) / 2
@@ -147,7 +147,7 @@ def main():
     # 1a 实际利率 4 周变化 ΔTIPS
     tips_score = 0.0
     tips_note = "数据缺口→0"
-    t, err = safe(lambda: _get("/api/v1/tushare/rate/us-trycr",
+    t, err = safe(lambda: _get("/api/v1/findata/rate/us-trycr",
                                start_date=(today - datetime.timedelta(days=45)).strftime("%Y%m%d"),
                                end_date=ymd), "us-trycr")
     if err:
@@ -192,7 +192,7 @@ def main():
     # 2a 美元强度: EURUSD RSI 反向
     usd_score = 0.0
     usd_note = "数据缺口→0"
-    eur, err = safe(lambda: _get("/api/v1/tushare/fx/daily", ts_code="EURUSD.FXCM",
+    eur, err = safe(lambda: _get("/api/v1/findata/fx/daily", ts_code="EURUSD.FXCM",
                                  start_date=start_1y, end_date=ymd), "EURUSD")
     if err:
         flags.append(err)
@@ -228,7 +228,7 @@ def main():
     # 3b 黄金ETF流: 518880 份额月变动 vs 金价月变动
     etf_score = 0.0
     etf_note = "数据缺口→0"
-    es, err = safe(lambda: _get("/api/v1/tushare/etf/share-size", ts_code="518880.SH",
+    es, err = safe(lambda: _get("/api/v1/findata/etf/share-size", ts_code="518880.SH",
                                 start_date=(today - datetime.timedelta(days=40)).strftime("%Y%m%d"),
                                 end_date=ymd), "etf-share")
     g_recent, gerr = safe(lambda: gold_series(
@@ -295,10 +295,10 @@ def main():
     M = 1.0
     M_notes = []
     # 流动性 TED 代理 = 3M Libor - 3M T-bill
-    lib, e1 = safe(lambda: _get("/api/v1/tushare/rate/libor",
+    lib, e1 = safe(lambda: _get("/api/v1/findata/rate/libor",
                                 start_date=(today - datetime.timedelta(days=15)).strftime("%Y%m%d"),
                                 end_date=ymd), "libor")
-    tb, e2 = safe(lambda: _get("/api/v1/tushare/rate/us-tycr",
+    tb, e2 = safe(lambda: _get("/api/v1/findata/rate/us-tycr",
                                start_date=(today - datetime.timedelta(days=15)).strftime("%Y%m%d"),
                                end_date=ymd), "us-tycr")
     # TED 仅作监测展示；阈值触发需日内飙升，这里给近端水平
@@ -308,7 +308,7 @@ def main():
     if e2:
         flags.append(e2)
     # 股金 20 日相关
-    spx, e3 = safe(lambda: _get("/api/v1/tushare/index/quote/global", ts_code="SPX",
+    spx, e3 = safe(lambda: _get("/api/v1/findata/index/quote/global", ts_code="SPX",
                                 start_date=(today - datetime.timedelta(days=45)).strftime("%Y%m%d"),
                                 end_date=ymd), "SPX")
     corr_note = "股金相关: 数据缺口"

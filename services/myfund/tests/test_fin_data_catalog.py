@@ -116,12 +116,12 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
 
     def test_data_index_search_semantic_hits_empty_no_hit_and_limit(self):
         expected = {
-            "个股资金流": "/api/v1/tushare/raw/moneyflow",
-            "ETF日线": "/api/v1/tushare/etf/daily",
-            "龙虎榜": "/api/v1/tushare/flow/top-list",
-            "机构调研": "/api/v1/tushare/raw/stk_surv",
-            "股东数据": "/api/v1/tushare/fina/holdernumber",
-            "港股通": "/api/v1/tushare/hk/ggt/daily",
+            "个股资金流": "/api/v1/findata/raw/moneyflow",
+            "ETF日线": "/api/v1/findata/etf/daily",
+            "龙虎榜": "/api/v1/findata/flow/top-list",
+            "机构调研": "/api/v1/findata/raw/stk_surv",
+            "股东数据": "/api/v1/findata/fina/holdernumber",
+            "港股通": "/api/v1/findata/hk/ggt/daily",
         }
         for query, path in expected.items():
             payload = data_index_search_payload(query, limit=10)
@@ -166,7 +166,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
 
         northbound = data_index_search_payload("北向资金")
         self.assertIn(
-            "/api/v1/tushare/flow/hsgt/hold",
+            "/api/v1/findata/flow/hsgt/hold",
             {item["path"] for item in northbound["items"]},
         )
 
@@ -187,37 +187,37 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
     def test_data_index_search_recalls_bond_domain_synonyms(self):
         expected = {
             "美债": {
-                "/api/v1/tushare/rate/us-tycr",
-                "/api/v1/tushare/rate/us-tbr",
-                "/api/v1/tushare/rate/us-tltr",
-                "/api/v1/tushare/rate/us-trltr",
-                "/api/v1/tushare/rate/us-trycr",
+                "/api/v1/findata/rate/us-tycr",
+                "/api/v1/findata/rate/us-tbr",
+                "/api/v1/findata/rate/us-tltr",
+                "/api/v1/findata/rate/us-trltr",
+                "/api/v1/findata/rate/us-trycr",
             },
             "柜台债": {
-                "/api/v1/tushare/bond/otc-quote",
-                "/api/v1/tushare/bond/otc-best-quote",
+                "/api/v1/findata/bond/otc-quote",
+                "/api/v1/findata/bond/otc-best-quote",
             },
-            "OTC": {"/api/v1/tushare/bond/otc-quote"},
-            "DR007": {"/api/v1/tushare/bond/repo"},
-            "R007": {"/api/v1/tushare/bond/repo"},
-            "回购": {"/api/v1/tushare/bond/repo"},
+            "OTC": {"/api/v1/findata/bond/otc-quote"},
+            "DR007": {"/api/v1/findata/bond/repo"},
+            "R007": {"/api/v1/findata/bond/repo"},
+            "回购": {"/api/v1/findata/bond/repo"},
             "国债期货": {
-                "/api/v1/tushare/fut/daily",
+                "/api/v1/findata/fut/daily",
                 "/api/v1/composite/bond-overview",
             },
-            "同业存单": {"/api/v1/tushare/rate/shibor-quote"},
-            "存单": {"/api/v1/tushare/rate/shibor-quote"},
+            "同业存单": {"/api/v1/findata/rate/shibor-quote"},
+            "存单": {"/api/v1/findata/rate/shibor-quote"},
             "债券基金": {"/api/v1/composite/fund-dossier"},
             "可转债指数": {
-                "/api/v1/tushare/cb/basic",
+                "/api/v1/findata/cb/basic",
                 "/api/v1/realtime/quotes",
             },
             "转债": {
-                "/api/v1/tushare/cb/basic",
+                "/api/v1/findata/cb/basic",
                 "/api/v1/realtime/quotes",
             },
             "convertible": {
-                "/api/v1/tushare/cb/basic",
+                "/api/v1/findata/cb/basic",
                 "/api/v1/realtime/quotes",
             },
         }
@@ -253,7 +253,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         rate_paths = catalog_payload(group="bond", keyword="rate", max_bytes=100_000)[
             "items"
         ]
-        self.assertTrue(any("/api/v1/tushare/rate/" in line for line in rate_paths))
+        self.assertTrue(any("/api/v1/findata/rate/" in line for line in rate_paths))
 
     def test_default_inputs_are_repository_local_and_regeneration_is_identical(self):
         self.assertTrue(DEFAULT_MANIFEST.is_relative_to(ROOT))
@@ -393,8 +393,8 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             "/api/v1/sources/tushare_finance/index-daily",
             "/api/v1/sources/tushare_finance/financial-indicator",
             "/api/v1/sources/tushare_finance/income",
-            "/api/v1/tushare/etf/health",
-            "/api/v1/tushare/etf/cache-stats",
+            "/api/v1/findata/etf/health",
+            "/api/v1/findata/etf/cache-stats",
             "/api/v1/composite/a-share-sentiment",
             "/api/v1/composite/a-share-dragon-tiger",
             "/api/v1/composite/a-share-valuation-risk",
@@ -434,7 +434,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
     def test_badcase_constraints_reach_both_model_visible_tools(self):
         expected = {
             **{
-                f"/api/v1/tushare/macro/{endpoint}": [
+                f"/api/v1/findata/macro/{endpoint}": [
                     "至少提供 m/start_m/end_m 之一",
                 ]
                 for endpoint in ("m", "pmi", "sf")
@@ -474,7 +474,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         paths = [
             item["path"]
             for item in catalog["query_endpoints"]
-            if item["path"].startswith("/api/v1/tushare/rate/")
+            if item["path"].startswith("/api/v1/findata/rate/")
         ]
         self.assertEqual(len(paths), 13)
         for path in paths:
@@ -515,17 +515,17 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
     def test_daily_basic_family_and_factor_value_use_fin_data_descriptions(self):
         catalog = load_catalog(force=True)
         withdrawn = (
-            "/api/v1/tushare/stock/daily-basic",
-            "/api/v1/tushare/stock/index-daily-basic",
-            "/api/v1/tushare/stock/premarket",
-            "/api/v1/tushare/stock/suspend",
-            "/api/v1/tushare/factor/value",
+            "/api/v1/findata/stock/daily-basic",
+            "/api/v1/findata/stock/index-daily-basic",
+            "/api/v1/findata/stock/premarket",
+            "/api/v1/findata/stock/suspend",
+            "/api/v1/findata/factor/value",
         )
         for path in withdrawn:
             self.assertNotIn(path, PARAM_CONSTRAINT_OVERRIDES)
         by_path = {item["path"]: item for item in catalog["query_endpoints"]}
 
-        daily = by_path["/api/v1/tushare/stock/daily-basic"]
+        daily = by_path["/api/v1/findata/stock/daily-basic"]
         daily_ts = next(
             item for item in daily["key_parameters"] if item["name"] == "ts_code"
         )
@@ -533,14 +533,14 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         self.assertIn("至少提供一个", daily_ts["description"])
         self.assertNotIn("query_is_empty", daily["purpose"])
 
-        premarket = by_path["/api/v1/tushare/stock/premarket"]
+        premarket = by_path["/api/v1/findata/stock/premarket"]
         premarket_ts = next(
             item for item in premarket["key_parameters"] if item["name"] == "ts_code"
         )
         self.assertEqual(premarket_ts["description"].count("不是 symbol"), 1)
         self.assertIn("至少提供一个", premarket_ts["description"])
 
-        factor = by_path["/api/v1/tushare/factor/value"]
+        factor = by_path["/api/v1/findata/factor/value"]
         factor_name = next(
             item for item in factor["key_parameters"] if item["name"] == "factor_name"
         )
@@ -549,7 +549,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         )
         self.assertIn("/list", factor_name["description"])
         self.assertEqual(
-            factor_name["description"].count("/api/v1/tushare/factor/list"), 1
+            factor_name["description"].count("/api/v1/findata/factor/list"), 1
         )
         self.assertIn("unknown_factor", factor_name["description"])
         self.assertIn("ma_250", factor_name["description"])
@@ -566,8 +566,8 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         self.assertIn("至少提供一个", factor_ts["description"])
         self.assertIn("至少一个", factor["purpose"])
 
-        factor_list = by_path["/api/v1/tushare/factor/list"]
-        self.assertIn("/api/v1/tushare/factor/list", PARAM_CONSTRAINT_OVERRIDES)
+        factor_list = by_path["/api/v1/findata/factor/list"]
+        self.assertIn("/api/v1/findata/factor/list", PARAM_CONSTRAINT_OVERRIDES)
         self.assertIn("合法因子名", factor_list["purpose"])
         self.assertIn("factor/value", factor_list["purpose"])
         self.assertIn("本地计算因子", factor_list["purpose"])
@@ -630,7 +630,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
     def test_write_only_raw_endpoints_are_inventory_only_and_denied(self):
         catalog = load_catalog(force=True)
         for call_name in ("p_save", "p_delete"):
-            path = f"/api/v1/tushare/raw/{call_name}"
+            path = f"/api/v1/findata/raw/{call_name}"
             self.assertNotIn(path, catalog["paths"])
             error = endpoint_policy_error(path)
             self.assertEqual(error["error"], "fin_data_endpoint_not_found")
@@ -711,7 +711,7 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(text)
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["returned"], 1)
-        self.assertEqual(payload["items"][0]["path"], "/api/v1/tushare/etf/daily")
+        self.assertEqual(payload["items"][0]["path"], "/api/v1/findata/etf/daily")
 
     async def test_unknown_openapi_member_returns_structured_404_without_proxy(self):
         with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
@@ -732,7 +732,7 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
             text = await invoke_tool(
                 "fin_data_query",
-                {"path": "/api/v1/tushare/stock/quote/daily"},
+                {"path": "/api/v1/findata/stock/quote/daily"},
                 context=context,
             )
         mocked.assert_not_awaited()
@@ -757,7 +757,7 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(text)["error"], "fin_data_path_template_unresolved")
 
     async def test_automation_roles_fail_closed_without_config(self):
-        path = "/api/v1/tushare/stock/quote/daily"
+        path = "/api/v1/findata/stock/quote/daily"
         contexts = (
             {"_agent_role": "automation_child"},
             {"_agent_role": "automation_parent"},
@@ -794,7 +794,7 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_private_policy_arguments_cannot_be_forged(self):
-        path = "/api/v1/tushare/stock/quote/daily"
+        path = "/api/v1/findata/stock/quote/daily"
         forged = {
             "path": path,
             "_agent_role": "invest",
@@ -839,7 +839,7 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(at, "_proxy_get", new=AsyncMock(return_value=fake)) as mocked:
             text = await invoke_tool(
                 "fin_data_query",
-                {"path": "/api/v1/tushare/stock/quote/daily"},
+                {"path": "/api/v1/findata/stock/quote/daily"},
                 context=context,
             )
         mocked.assert_awaited_once()
@@ -864,7 +864,7 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
             text = await invoke_tool(
                 "fin_data_query",
                 {
-                    "path": "/api/v1/tushare/stock/quote/daily",
+                    "path": "/api/v1/findata/stock/quote/daily",
                     "params": {
                         "ts_code": "600570.SH",
                         "start_date": "20260101",
@@ -898,7 +898,7 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(at._compact_kline_response("/api/v1/macro/query", fake, {}))
 
     async def test_fina_indicator_symbol_is_normalized_before_proxy(self):
-        path = "/api/v1/tushare/fina/indicator"
+        path = "/api/v1/findata/fina/indicator"
         with patch.object(
             at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
         ) as mocked:
@@ -910,7 +910,7 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(json.loads(text)["ok"])
 
     async def test_fina_indicator_ts_code_is_proxied(self):
-        path = "/api/v1/tushare/fina/indicator"
+        path = "/api/v1/findata/fina/indicator"
         with patch.object(
             at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
         ) as mocked:
@@ -922,7 +922,7 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(json.loads(text)["ok"])
 
     async def test_empty_key_parameters_skips_contract_and_proxies(self):
-        path = "/api/v1/tushare/raw/st"
+        path = "/api/v1/findata/raw/st"
         self.assertIsNone(endpoint_key_parameters(path))
         with patch.object(
             at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
@@ -932,7 +932,7 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(json.loads(text)["ok"])
 
     async def test_fina_indicator_empty_params_mentions_ts_code(self):
-        path = "/api/v1/tushare/fina/indicator"
+        path = "/api/v1/findata/fina/indicator"
         with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
             text = await invoke_tool("fin_data_query", {"path": path, "params": {}})
         mocked.assert_not_awaited()

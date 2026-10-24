@@ -41,15 +41,15 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/opt/basic` — 期权合约信息（opt_basic）
+### `GET /api/v1/findata/opt/basic` — 期权合约信息（opt_basic）
 参数（全可选）：`ts_code` / `list_date` / `opt_code`(标准合约名 e.g. OPP2207.DCE 棕榈油 2207) / `call_put`(C 看涨 / P 看跌) / `exchange`
 返回：`items[{ts_code, name, exercise_type, call_put, exercise_price, s_month, maturity_date, list_date, delist_date, list_price, ...}]`
 
-### `GET /api/v1/tushare/opt/daily` — 期权日线（opt_daily）
+### `GET /api/v1/findata/opt/daily` — 期权日线（opt_daily）
 参数（**ts_code 与 trade_date 至少一个**）+ start/end/exchange
 返回：`items[{ts_code, trade_date, exchange, pre_settle, pre_close, open, high, low, close, settle, vol, amount, oi(持仓量)}]`
 
-### `GET /api/v1/tushare/opt/mins` — 期权分钟（opt_mins）
+### `GET /api/v1/findata/opt/mins` — 期权分钟（opt_mins）
 参数：`ts_code`(**必填**) / `freq`(**必填** 1min/5min/15min/30min/60min) + start_date / end_date
 **注意：日期格式带空格 + 冒号** `"2026-04-30 09:30:00"`（与 hk_mins 同）。
 返回：`items[{ts_code, trade_time, open, high, low, close, vol, amount, oi}]`
@@ -80,14 +80,14 @@ description: >-
 
 ```bash
 # 50ETF 看涨期权全部合约
-curl "http://localhost:8000/api/v1/tushare/opt/basic?exchange=SSE&call_put=C&limit=100"
+curl "http://localhost:8000/api/v1/findata/opt/basic?exchange=SSE&call_put=C&limit=100"
 
 # 沪深300 股指期权 4 月到期合约
-curl "http://localhost:8000/api/v1/tushare/opt/basic?exchange=CFFEX&list_date=20260101"
+curl "http://localhost:8000/api/v1/findata/opt/basic?exchange=CFFEX&list_date=20260101"
 
 # 单合约日线
-curl "http://localhost:8000/api/v1/tushare/opt/daily?ts_code=10007976.SH&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/opt/daily?ts_code=10007976.SH&start_date=20260401&end_date=20260430"
 
 # 单合约 5 分钟线
-curl "http://localhost:8000/api/v1/tushare/opt/mins?ts_code=10007976.SH&freq=5min&start_date=2026-04-30%2009:30:00&end_date=2026-04-30%2015:00:00"
+curl "http://localhost:8000/api/v1/findata/opt/mins?ts_code=10007976.SH&freq=5min&start_date=2026-04-30%2009:30:00&end_date=2026-04-30%2015:00:00"
 ```

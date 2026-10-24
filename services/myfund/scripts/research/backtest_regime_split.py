@@ -332,7 +332,7 @@ def main():
         combo.read_json(combo.CACHE / "universe.json.gz")["items"]
     )
     bars = load_cached(
-        "000985.CSI", "/api/v1/tushare/index/quote/daily", args.fetch_start, args.as_of
+        "000985.CSI", "/api/v1/findata/index/quote/daily", args.fetch_start, args.as_of
     )
     regimes = regime_by_date(bars)
     benchmark = {b["date"]: b["close"] for b in bars}

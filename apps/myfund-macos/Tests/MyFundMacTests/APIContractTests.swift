@@ -2268,7 +2268,7 @@ final class APIContractTests: XCTestCase {
     func testChatPublicProgressHidesRawPayloadsAndImplementationNames() throws {
         let events = try JSONDecoder().decode([ChatEvent].self, from: Data(#"""
         [
-          {"seq":1,"kind":"tool","label":"corporate_events","detail":"{\"source\":\"/api/v1/tushare/fina/share-float\",\"event\":\"share-float\",\"count\":8}"},
+          {"seq":1,"kind":"tool","label":"corporate_events","detail":"{\"source\":\"/api/v1/findata/fina/share-float\",\"event\":\"share-float\",\"count\":8}"},
           {"seq":2,"kind":"tool","label":"kline_a_daily","detail":"{\"source\":\"local\",\"items_compact\":[\"600570.SH\"]}"},
           {"seq":3,"kind":"tool","label":"data_index_search","detail":"{\"ok\":true,\"query\":\"EPS forecast\",\"matched\":1}"},
           {"seq":4,"kind":"status","text":"{\"ok\":true,\"path\":\"/api/v1/aspd/eps-forecast\"}"},

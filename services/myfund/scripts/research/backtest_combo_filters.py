@@ -315,7 +315,7 @@ def main():
     if universe_path.exists():
         raw_stocks = read_json(universe_path)["items"]
     else:
-        raw_stocks = base.get_items("/api/v1/tushare/stock/basic", limit=6000)
+        raw_stocks = base.get_items("/api/v1/findata/stock/basic", limit=6000)
         if len(raw_stocks) >= 6000:
             raise RuntimeError("stock list hit 6000 limit")
         write_json(universe_path, {"fetched_at": now.isoformat(), "items": raw_stocks})
@@ -325,7 +325,7 @@ def main():
         raise RuntimeError("empty eligible universe")
     benchmark_bars, range_requests = cached_bars(
         "000985.CSI",
-        "/api/v1/tushare/index/quote/daily",
+        "/api/v1/findata/index/quote/daily",
         args.fetch_start,
         args.as_of,
     )

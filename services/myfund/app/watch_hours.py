@@ -51,7 +51,7 @@ def is_trading_day(market: str, day, *, today) -> bool:
         kind = {"A": "stock", "HK": "hk", "US": "us"}[market]
         try:
             response = httpx.get(
-                f"{config.FIN_DATA_BASE_URL}/api/v1/tushare/{kind}/trade-cal",
+                f"{config.FIN_DATA_BASE_URL}/api/v1/findata/{kind}/trade-cal",
                 params={"start_date": key[1], "end_date": key[1]},
                 timeout=3,
             )

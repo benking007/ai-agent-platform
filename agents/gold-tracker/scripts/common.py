@@ -464,7 +464,7 @@ def realtime_quotes(symbols: list[str]) -> dict[str, dict]:
 def is_trading_day(date_str_yyyymmdd: str) -> tuple[bool, dict]:
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/stock/trade-cal",
+            "/api/v1/findata/stock/trade-cal",
             {"start_date": date_str_yyyymmdd, "end_date": date_str_yyyymmdd},
         )
     except Exception as exc:  # noqa: BLE001
@@ -486,7 +486,7 @@ def previous_trading_day(date_str_yyyymmdd: str) -> str | None:
         start = (d - timedelta(days=14)).strftime("%Y%m%d")
         end = (d - timedelta(days=1)).strftime("%Y%m%d")
         payload = query_fin_data(
-            "/api/v1/tushare/stock/trade-cal",
+            "/api/v1/findata/stock/trade-cal",
             {"start_date": start, "end_date": end},
         )
         items = payload.get("items") or []
@@ -504,7 +504,7 @@ if __name__ == "__main__":
     print("[smoke] fin-data trade-cal today:")
     try:
         print(json.dumps(
-            query_fin_data("/api/v1/tushare/stock/trade-cal",
+            query_fin_data("/api/v1/findata/stock/trade-cal",
                            {"start_date": yyyymmdd(), "end_date": yyyymmdd()}),
             ensure_ascii=False, indent=2))
     except Exception as exc:

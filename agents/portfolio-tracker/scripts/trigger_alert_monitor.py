@@ -135,7 +135,7 @@ def _fetch_eps_ttm_xyyx() -> float | None:
     """兴业银锡 EPS-TTM。从 fin-data 拿 fina-indicator。"""
     try:
         p = query_fin_data(
-            "/api/v1/tushare/fina/indicator",
+            "/api/v1/findata/fina/indicator",
             {"ts_code": "000426.SZ", "limit": 4},
         )
         items = p.get("items") or []
@@ -151,7 +151,7 @@ def _fetch_eps_ttm_xyyx() -> float | None:
 def _fetch_eps_ttm_tencent() -> float | None:
     try:
         p = query_fin_data(
-            "/api/v1/tushare/hk/fina/indicator",
+            "/api/v1/findata/hk/fina/indicator",
             {"ts_code": "00700.HK", "limit": 4},
         )
         items = p.get("items") or []
@@ -191,7 +191,7 @@ def _fetch_fund_nav_history(ts_code: str, limit: int = 40) -> list[dict] | None:
     """
     try:
         p = query_fin_data(
-            "/api/v1/tushare/fund/nav",
+            "/api/v1/findata/fund/nav",
             {"ts_code": ts_code, "limit": limit},
         )
         items = p.get("items") or []
@@ -211,7 +211,7 @@ def _fetch_tencent_southbound_recent() -> list[dict] | None:
         end = datetime.now()
         start = end - timedelta(days=14)
         p = query_fin_data(
-            "/api/v1/tushare/hk/ggt/top10",
+            "/api/v1/findata/hk/ggt/top10",
             {
                 "ts_code": "00700.HK",
                 "start_date": start.strftime("%Y%m%d"),

@@ -271,9 +271,9 @@ class SecurityNormalizationTests(unittest.TestCase):
             ("aapl.us", "us", "AAPL"),
         ):
             path = (
-                "/api/v1/tushare/etf/daily"
+                "/api/v1/findata/etf/daily"
                 if segment == "etf"
-                else f"/api/v1/tushare/{segment}/quote/daily"
+                else f"/api/v1/findata/{segment}/quote/daily"
             )
             with (
                 self.subTest(value=value),

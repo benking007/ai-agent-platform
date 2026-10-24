@@ -23,7 +23,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/fund/nav` — 基金净值（fund_nav）
+### `GET /api/v1/findata/fund/nav` — 基金净值（fund_nav）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 基金代码，如 `005827.OF` / `510330.SH` |
@@ -34,7 +34,7 @@ description: >-
 | `_constraint` | - | ✅ | `ts_code` 与 `nav_date` 必须二选一 |
 返回：`items[{ts_code, ann_date, nav_date, unit_nav, accum_nav, accum_div, net_asset, total_netasset, ...}]`
 
-### `GET /api/v1/tushare/fund/div` — 基金分红（fund_div）
+### `GET /api/v1/findata/fund/div` — 基金分红（fund_div）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 基金代码 |

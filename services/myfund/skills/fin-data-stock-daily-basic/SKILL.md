@@ -27,7 +27,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/stock/daily-basic` — 个股每日指标（daily_basic）
+### `GET /api/v1/findata/stock/daily-basic` — 个股每日指标（daily_basic）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码，多只逗号分隔 |
@@ -37,7 +37,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, close, turnover_rate, turnover_rate_f, volume_ratio, pe, pe_ttm, pb, ps, ps_ttm, dv_ratio, dv_ttm, total_share, float_share, free_share, total_mv, circ_mv}]`
 
-### `GET /api/v1/tushare/stock/index-daily-basic` — 大盘指数每日指标（index_dailybasic）
+### `GET /api/v1/findata/stock/index-daily-basic` — 大盘指数每日指标（index_dailybasic）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 指数代码，如 `000001.SH` |
@@ -48,7 +48,7 @@ description: >-
 返回：`items[{ts_code, trade_date, total_mv, float_mv, total_share, float_share, free_share, turnover_rate, turnover_rate_f, pe, pe_ttm, pb}]`
 需 400 积分。
 
-### `GET /api/v1/tushare/stock/premarket` — 每日股本盘前（stk_premarket）
+### `GET /api/v1/findata/stock/premarket` — 每日股本盘前（stk_premarket）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -58,7 +58,7 @@ description: >-
 返回：`items[{ts_code, trade_date, total_share, float_share, free_share}]`
 需单独权限。
 
-### `GET /api/v1/tushare/stock/suspend` — 每日停复牌（suspend_d）
+### `GET /api/v1/findata/stock/suspend` — 每日停复牌（suspend_d）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码，多只逗号分隔 |
@@ -83,14 +83,14 @@ description: >-
 
 ```bash
 # 茅台最新 PE/PB
-curl "http://localhost:8000/api/v1/tushare/stock/daily-basic?ts_code=600519.SH&trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/stock/daily-basic?ts_code=600519.SH&trade_date=20260430"
 
 # 全市场单日 PE/换手 排行（取前 6000，自己排序）
-curl "http://localhost:8000/api/v1/tushare/stock/daily-basic?trade_date=20260430&limit=6000"
+curl "http://localhost:8000/api/v1/findata/stock/daily-basic?trade_date=20260430&limit=6000"
 
 # 上证综指最近一年 PE 走势
-curl "http://localhost:8000/api/v1/tushare/stock/index-daily-basic?ts_code=000001.SH&start_date=20250501&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/stock/index-daily-basic?ts_code=000001.SH&start_date=20250501&end_date=20260430"
 
 # 20260430 停牌名单
-curl "http://localhost:8000/api/v1/tushare/stock/suspend?trade_date=20260430&suspend_type=S"
+curl "http://localhost:8000/api/v1/findata/stock/suspend?trade_date=20260430&suspend_type=S"
 ```

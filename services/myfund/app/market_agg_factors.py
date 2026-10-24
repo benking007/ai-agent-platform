@@ -1,6 +1,6 @@
 """本地市场聚合兜底，不是 mkt_* 的主读路径。
 
-主路径是 fin-data ``/api/v1/tushare/factor/value``（目录 source=market）。
+主路径是 fin-data ``/api/v1/findata/factor/value``（目录 source=market）。
 仅当该请求失败时，``factor_insight`` 才调用这里，并标 ``MARKET_AGG_FALLBACK``。
 缺数保持缺失，不用 0 冒充（交易日确实没有涨停时，计数 0 是真值）。
 """
@@ -45,10 +45,10 @@ BREADTH_KEYS = frozenset(
 MONEYFLOW_KEYS = frozenset(
     {"mkt_mf_lg_net", "mkt_mf_md_net", "mkt_mf_sm_net"}
 )
-LIMIT_LIST_PATH = "/api/v1/tushare/stock/limit/list"
-DAILY_PATH = "/api/v1/tushare/stock/quote/daily"
-INDEX_DAILY_PATH = "/api/v1/tushare/index/quote/daily"
-MONEYFLOW_MKT_PATH = "/api/v1/tushare/raw/moneyflow_mkt_dc"
+LIMIT_LIST_PATH = "/api/v1/findata/stock/limit/list"
+DAILY_PATH = "/api/v1/findata/stock/quote/daily"
+INDEX_DAILY_PATH = "/api/v1/findata/index/quote/daily"
+MONEYFLOW_MKT_PATH = "/api/v1/findata/raw/moneyflow_mkt_dc"
 BREADTH_LOOKBACK_DAYS = 10
 
 

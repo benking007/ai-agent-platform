@@ -18,7 +18,7 @@ test('policy constants derive from the contract data_api section', () => {
 
 test('GET data-plane paths pass; ops families, traversal and foreign prefixes are rejected', () => {
   for (const path of [
-    '/api/v1/aspd/announcements', '/api/v1/tushare/stock/daily', '/api/v1/kline/stock/600519.SH',
+    '/api/v1/aspd/announcements', '/api/v1/findata/stock/daily', '/api/v1/kline/stock/600519.SH',
     '/api/v1/industry-leaders/by-stock/600519', '/api/v1/sentiment/report/download/2026-09-16.pdf',
   ]) assert.equal(finRequestPolicyViolation(path, 'GET'), null, path);
   const rejected = {
@@ -45,7 +45,7 @@ test('GET data-plane paths pass; ops families, traversal and foreign prefixes ar
 test('POST is allowlisted only', () => {
   for (const path of CONTRACT.data_api.post_allow_exact) assert.equal(finRequestPolicyViolation(path, 'POST'), null, path);
   assert.equal(finRequestPolicyViolation('/api/v1/qieman/tools/fund_detail', 'POST'), null);
-  for (const path of ['/api/v1/sentiment/refresh', '/api/v1/paper-trade/runs/execute', '/api/v1/tushare/raw/p_delete', '/api/v1/quote']) {
+  for (const path of ['/api/v1/sentiment/refresh', '/api/v1/paper-trade/runs/execute', '/api/v1/findata/raw/p_delete', '/api/v1/quote']) {
     assert.equal(finRequestPolicyViolation(path, 'POST'), 'post', path);
   }
 });
@@ -53,7 +53,7 @@ test('POST is allowlisted only', () => {
 test('templates are bindable only as whole {name} / {name:conv} segments', () => {
   assert.deepEqual(pathTemplateParams('/api/v1/sources/{source_id}/item/{item_id}'), ['source_id', 'item_id']);
   assert.deepEqual(pathTemplateParams('/flash/{flash_id:int}'), ['flash_id']);
-  assert.deepEqual(pathTemplateParams('/api/v1/tushare/stock/daily'), []);
+  assert.deepEqual(pathTemplateParams('/api/v1/findata/stock/daily'), []);
   for (const path of ['/api/v1/x/{a}b', '/api/v1/x/{A}', '/api/v1/x/{a-b}', '/api/v1/x/{}']) {
     assert.deepEqual(pathTemplateParams(path), [], path);
     assert.equal(finRequestRunnableViolation(path), 'template', path);
@@ -69,8 +69,8 @@ test('the runnable face probes bindable templates with the request method', () =
 });
 
 test('bindFinPathTemplate mirrors the backend binder', () => {
-  assert.deepEqual(bindFinPathTemplate('/api/v1/tushare/stock/daily', { x: 1 }), {
-    path: '/api/v1/tushare/stock/daily', template: '/api/v1/tushare/stock/daily', bound: {}, missing: [], invalid: [],
+  assert.deepEqual(bindFinPathTemplate('/api/v1/findata/stock/daily', { x: 1 }), {
+    path: '/api/v1/findata/stock/daily', template: '/api/v1/findata/stock/daily', bound: {}, missing: [], invalid: [],
   });
   assert.deepEqual(
     bindFinPathTemplate('/api/v1/sources/{source_id}/item/{item_id}', { source_id: 'tushare_finance', item_id: 42, limit: 5 }),

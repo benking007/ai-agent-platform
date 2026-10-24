@@ -1020,24 +1020,24 @@ async def _kline_daily(args: dict, *, market: str) -> str:
     if not ts_code:
         return _no_source()
     # 日线源对照（均为未复权日线；fq 参数只记录不执行）：
-    # A 股个股 → /api/v1/tushare/stock/quote/daily（Tushare daily，不复权）
-    # A 股指数 → /api/v1/tushare/index/quote/daily（Tushare index_daily）
-    # 港股个股 → /api/v1/tushare/hk/quote/daily
-    # 场内 ETF → /api/v1/tushare/etf/daily
+    # A 股个股 → /api/v1/findata/stock/quote/daily（Tushare daily，不复权）
+    # A 股指数 → /api/v1/findata/index/quote/daily（Tushare index_daily）
+    # 港股个股 → /api/v1/findata/hk/quote/daily
+    # 场内 ETF → /api/v1/findata/etf/daily
     # 依据：fin-data OpenAPI 对各端点的 description；不再消费已停采的 xtick/kline-local。
     if identity.asset_kind == "index":
-        source_path = "/api/v1/tushare/index/quote/daily"
+        source_path = "/api/v1/findata/index/quote/daily"
         source_label = "tushare_index_daily"
     elif identity.market == "HK":
-        source_path = "/api/v1/tushare/hk/quote/daily"
+        source_path = "/api/v1/findata/hk/quote/daily"
         source_label = "tushare_hk_daily"
     elif identity.asset_kind == "etf" or (
         identity.asset_kind == "fund" and identity.listing_type == "on_exchange"
     ):
-        source_path = "/api/v1/tushare/etf/daily"
+        source_path = "/api/v1/findata/etf/daily"
         source_label = "tushare_etf_daily"
     elif identity.market == "CN" and identity.asset_kind == "equity":
-        source_path = "/api/v1/tushare/stock/quote/daily"
+        source_path = "/api/v1/findata/stock/quote/daily"
         source_label = "tushare_stock_daily"
     else:
         return _no_source()
@@ -1346,14 +1346,14 @@ async def _h_daily_basic(args: dict) -> str:
     if isinstance(limit_raw, str):
         return limit_raw
     return await _fin_text(
-        "/api/v1/tushare/stock/daily-basic",
+        "/api/v1/findata/stock/daily-basic",
         {
             "ts_code": ts_code,
             "trade_date": _str(args, "trade_date") or None,
             "limit": limit_raw,
         },
         max_rows=limit_raw,
-        extra={"source": "/api/v1/tushare/stock/daily-basic"},
+        extra={"source": "/api/v1/findata/stock/daily-basic"},
     )
 
 
@@ -1372,17 +1372,17 @@ async def _h_fina_indicator(args: dict) -> str:
     if period:
         params["period"] = period
     return await _fin_text(
-        "/api/v1/tushare/fina/indicator",
+        "/api/v1/findata/fina/indicator",
         params,
         max_rows=limit_raw,
-        extra={"source": "/api/v1/tushare/fina/indicator"},
+        extra={"source": "/api/v1/findata/fina/indicator"},
     )
 
 
 _STMT_PATH = {
-    "income": "/api/v1/tushare/fina/income",
-    "balancesheet": "/api/v1/tushare/fina/balancesheet",
-    "cashflow": "/api/v1/tushare/fina/cashflow",
+    "income": "/api/v1/findata/fina/income",
+    "balancesheet": "/api/v1/findata/fina/balancesheet",
+    "cashflow": "/api/v1/findata/fina/cashflow",
 }
 
 
@@ -1766,8 +1766,8 @@ async def _h_news(args: dict) -> str:
 
 
 _FLOW_PATH = {
-    "block-trade": "/api/v1/tushare/flow/block-trade",
-    "top-list": "/api/v1/tushare/flow/top-list",
+    "block-trade": "/api/v1/findata/flow/block-trade",
+    "top-list": "/api/v1/findata/flow/top-list",
 }
 
 
@@ -1801,9 +1801,9 @@ async def _h_flow_trade(args: dict) -> str:
 
 
 _EVENT_PATH = {
-    "dividend": "/api/v1/tushare/fina/dividend",
-    "share-float": "/api/v1/tushare/fina/share-float",
-    "repurchase": "/api/v1/tushare/fina/repurchase",
+    "dividend": "/api/v1/findata/fina/dividend",
+    "share-float": "/api/v1/findata/fina/share-float",
+    "repurchase": "/api/v1/findata/fina/repurchase",
 }
 
 
@@ -1847,10 +1847,10 @@ async def _h_fund_nav(args: dict) -> str:
     if isinstance(limit_raw, str):
         return limit_raw
     return await _fin_text(
-        "/api/v1/tushare/fund/nav",
+        "/api/v1/findata/fund/nav",
         {"ts_code": ts_code, "limit": limit_raw},
         max_rows=limit_raw,
-        extra={"source": "/api/v1/tushare/fund/nav"},
+        extra={"source": "/api/v1/findata/fund/nav"},
     )
 
 
@@ -1860,10 +1860,10 @@ async def _h_fund_basic(args: dict) -> str:
         return _err("缺少 ts_code：如 510300.SH / 000001.OF")
     market = _str(args, "market") or None
     return await _fin_text(
-        "/api/v1/tushare/fund/basic",
+        "/api/v1/findata/fund/basic",
         {"ts_code": ts_code, "market": market, "limit": 5},
         max_rows=5,
-        extra={"source": "/api/v1/tushare/fund/basic"},
+        extra={"source": "/api/v1/findata/fund/basic"},
     )
 
 
@@ -1875,10 +1875,10 @@ async def _h_fund_portfolio(args: dict) -> str:
     if isinstance(limit_raw, str):
         return limit_raw
     return await _fin_text(
-        "/api/v1/tushare/fund/portfolio",
+        "/api/v1/findata/fund/portfolio",
         {"ts_code": ts_code, "limit": limit_raw},
         max_rows=limit_raw,
-        extra={"source": "/api/v1/tushare/fund/portfolio"},
+        extra={"source": "/api/v1/findata/fund/portfolio"},
     )
 
 
@@ -1890,10 +1890,10 @@ async def _h_etf_daily(args: dict) -> str:
     if isinstance(limit_raw, str):
         return limit_raw
     return await _fin_text(
-        "/api/v1/tushare/etf/daily",
+        "/api/v1/findata/etf/daily",
         {"ts_code": ts_code, "limit": limit_raw},
         max_rows=limit_raw,
-        extra={"source": "/api/v1/tushare/etf/daily"},
+        extra={"source": "/api/v1/findata/etf/daily"},
     )
 
 
@@ -1908,7 +1908,7 @@ async def _h_rate_shibor(args: dict) -> str:
     if isinstance(limit_raw, str):
         return limit_raw
     return await _fin_text(
-        "/api/v1/tushare/rate/shibor",
+        "/api/v1/findata/rate/shibor",
         {
             "date": _str(args, "date") or None,
             "start_date": _str(args, "start_date") or start,
@@ -1916,7 +1916,7 @@ async def _h_rate_shibor(args: dict) -> str:
             "limit": limit_raw,
         },
         max_rows=limit_raw,
-        extra={"source": "/api/v1/tushare/rate/shibor"},
+        extra={"source": "/api/v1/findata/rate/shibor"},
     )
 
 
@@ -1932,7 +1932,7 @@ async def _h_rate_yc_cb(args: dict) -> str:
     except (TypeError, ValueError):
         return _err("参数错误: curve_term 应为数字（年），如 10")
     return await _fin_text(
-        "/api/v1/tushare/rate/yc-cb",
+        "/api/v1/findata/rate/yc-cb",
         {
             "ts_code": ts_code,
             "curve_term": curve_term,
@@ -1941,7 +1941,7 @@ async def _h_rate_yc_cb(args: dict) -> str:
             "limit": limit_raw,
         },
         max_rows=limit_raw,
-        extra={"source": "/api/v1/tushare/rate/yc-cb"},
+        extra={"source": "/api/v1/findata/rate/yc-cb"},
     )
 
 
@@ -1951,14 +1951,14 @@ async def _h_rate_lpr(args: dict) -> str:
     if isinstance(limit_raw, str):
         return limit_raw
     return await _fin_text(
-        "/api/v1/tushare/rate/lpr",
+        "/api/v1/findata/rate/lpr",
         {
             "start_date": _str(args, "start_date") or start,
             "end_date": _str(args, "end_date") or end,
             "limit": limit_raw,
         },
         max_rows=limit_raw,
-        extra={"source": "/api/v1/tushare/rate/lpr"},
+        extra={"source": "/api/v1/findata/rate/lpr"},
     )
 
 
@@ -1968,14 +1968,14 @@ async def _h_macro_pmi(args: dict) -> str:
     if isinstance(limit_raw, str):
         return limit_raw
     return await _fin_text(
-        "/api/v1/tushare/macro/pmi",
+        "/api/v1/findata/macro/pmi",
         {
             "start_m": _str(args, "start_m") or start_m,
             "end_m": _str(args, "end_m") or end_m,
             "limit": limit_raw,
         },
         max_rows=limit_raw,
-        extra={"source": "/api/v1/tushare/macro/pmi"},
+        extra={"source": "/api/v1/findata/macro/pmi"},
     )
 
 
@@ -2214,7 +2214,7 @@ async def _h_stock_search(args: dict) -> str:
     # Unrecognized text remains a name search.  Existing A-share name lookup is
     # retained, while returned rows now carry the same canonical market labels.
     if not searchable:
-        path = "/api/v1/tushare/stock/basic"
+        path = "/api/v1/findata/stock/basic"
         try:
             data = await _fin_get(path, {"name": q, "limit": limit_raw})
         except Exception as exc:  # noqa: BLE001
@@ -2312,13 +2312,13 @@ async def _h_hk_ggt(args: dict) -> str:
         # top10 必须 ts_code 或 trade_date；裸查改走每日成交统计
         start, end = _ymd_window(14)
         return await _fin_text(
-            "/api/v1/tushare/hk/ggt/daily",
+            "/api/v1/findata/hk/ggt/daily",
             {"start_date": start, "end_date": end, "limit": limit_raw},
             max_rows=limit_raw,
-            extra={"source": "/api/v1/tushare/hk/ggt/daily"},
+            extra={"source": "/api/v1/findata/hk/ggt/daily"},
         )
     return await _fin_text(
-        "/api/v1/tushare/hk/ggt/top10",
+        "/api/v1/findata/hk/ggt/top10",
         {
             "ts_code": ts_code or None,
             "trade_date": trade_date or None,
@@ -2326,7 +2326,7 @@ async def _h_hk_ggt(args: dict) -> str:
             "limit": limit_raw,
         },
         max_rows=limit_raw,
-        extra={"source": "/api/v1/tushare/hk/ggt/top10"},
+        extra={"source": "/api/v1/findata/hk/ggt/top10"},
     )
 
 

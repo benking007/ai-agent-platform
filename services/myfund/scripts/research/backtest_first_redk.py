@@ -321,7 +321,7 @@ def main():
     fetch_start = args.start - timedelta(days=120)
     if args.start > fetch_end:
         parser.error("signal start is later than the latest possible completed close")
-    raw_stocks = get_items("/api/v1/tushare/stock/basic", limit=6000)
+    raw_stocks = get_items("/api/v1/findata/stock/basic", limit=6000)
     if len(raw_stocks) >= 6000:
         raise RuntimeError("stock list reached limit=6000; completeness not guaranteed")
     stocks, excluded = eligible_stocks(raw_stocks)
@@ -330,7 +330,7 @@ def main():
         raise RuntimeError("empty eligible stock universe")
     benchmark_bars = normalize_bars(
         get_items(
-            "/api/v1/tushare/index/quote/daily",
+            "/api/v1/findata/index/quote/daily",
             ts_code="000985.CSI",
             start_date=fetch_start.strftime("%Y%m%d"),
             end_date=fetch_end.strftime("%Y%m%d"),

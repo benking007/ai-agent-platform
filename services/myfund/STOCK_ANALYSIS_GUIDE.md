@@ -65,17 +65,17 @@
 | 风险收益 | 因子优先 | `#Beta` / `#波动率` / `#夏普` / `#振幅`；因子自带市场分位与判读 |
 | 资金流向 | 因子可替代读数 | `moneyflow`；超时或限流允许缺字段降级。读数可用 `#主力净流入` 等替代；明细（名单/十大/历史）仍需原端点 |
 | 研报 | 保留原端点 | `research`；记录机构、作者、发布日期和覆盖窗口。研报原文不可替代 |
-| 日线/复权因子 | 保留原端点 | `kline_a_daily` 当前返回本地未复权日线；复权因子用 `fin_data_query` → `/api/v1/tushare/stock/quote/adj-factor`，不得把 `fq` 兼容参数当作已复权。日线/复权因子原始序列不可替代 |
-| 每日估值/交易指标 | 因子优先 | 估值分位用 `#EP因子` / `#BP因子` / `#PEG5Y因子` / `#股息率因子` / `#现金流市值比` / `#5年盈利市值比`；因子自带市场分位与判读。换手、股本、市值等仍可回源 `/api/v1/tushare/stock/daily-basic` |
-| 财务指标 | 因子优先 | `#ROE因子` / `#毛利率因子` / `#净利率因子` / `#资产负债率` / `#流动比率` / `#资产周转率` / `#净利增速` / `#营收增速` / `#ROE同比` / `#ROA同比`；因子自带市场分位与判读。因子缺失时回源 `/api/v1/tushare/fina/indicator` |
-| 财务三大表 | 保留原端点 | `/api/v1/tushare/fina/income`、`/api/v1/tushare/fina/balancesheet`、`/api/v1/tushare/fina/cashflow`。原始科目不可替代 |
+| 日线/复权因子 | 保留原端点 | `kline_a_daily` 当前返回本地未复权日线；复权因子用 `fin_data_query` → `/api/v1/findata/stock/quote/adj-factor`，不得把 `fq` 兼容参数当作已复权。日线/复权因子原始序列不可替代 |
+| 每日估值/交易指标 | 因子优先 | 估值分位用 `#EP因子` / `#BP因子` / `#PEG5Y因子` / `#股息率因子` / `#现金流市值比` / `#5年盈利市值比`；因子自带市场分位与判读。换手、股本、市值等仍可回源 `/api/v1/findata/stock/daily-basic` |
+| 财务指标 | 因子优先 | `#ROE因子` / `#毛利率因子` / `#净利率因子` / `#资产负债率` / `#流动比率` / `#资产周转率` / `#净利增速` / `#营收增速` / `#ROE同比` / `#ROA同比`；因子自带市场分位与判读。因子缺失时回源 `/api/v1/findata/fina/indicator` |
+| 财务三大表 | 保留原端点 | `/api/v1/findata/fina/income`、`/api/v1/findata/fina/balancesheet`、`/api/v1/findata/fina/cashflow`。原始科目不可替代 |
 | 一致预期 | 保留原端点 | 与因子两口径并列，不得互相替代：`/api/v1/aspd/eps-forecast`（覆盖机构数、更新时间、预测年度）；因子 `#一致预期` 为当前年度 Q4 预测净利中位数 |
-| 公告 | 保留原端点 | 结构化首选 `/api/v1/aspd/announcements`；`/api/v1/tushare/stock/anns` 仅作补充。公告原文不可替代 |
+| 公告 | 保留原端点 | 结构化首选 `/api/v1/aspd/announcements`；`/api/v1/findata/stock/anns` 仅作补充。公告原文不可替代 |
 | 事件窗口 | 因子优先 | `#业绩预告类型` / `#预告净利变动` / `#快报净利同比`；因子自带市场分位与判读。原文仍走公告端点 |
-| 互联互通 | 因子可替代读数 | `/api/v1/realtime/hsgt`、`/api/v1/realtime/hsgt/intraday`、`/api/v1/realtime/hsgt/history`；名单/十大成交/持股用 `/api/v1/tushare/flow/hsgt/list`、`/api/v1/tushare/flow/hsgt/top10`、`/api/v1/tushare/flow/hsgt/hold`。读数可用 `#北向持股` / `#北向季度变化` 替代；明细（名单/十大/历史）仍需原端点。HSGT 名单保留原端点 |
-| 融资融券 | 因子可替代读数 | `/api/v1/tushare/flow/margin`、`margin-detail`。读数可用 `#融资余额` 替代；明细（名单/十大/历史）仍需原端点 |
-| 龙虎榜 | 因子可替代读数 | `/api/v1/tushare/flow/top-list`、`top-inst`。读数可用 `#龙虎榜净买入` 替代；明细（名单/十大/历史）仍需原端点。龙虎榜明细保留原端点 |
-| 限售解禁 | 因子优先 | `#解禁比例`；因子自带市场分位与判读。明细仍可回源 `/api/v1/tushare/fina/share-float` |
+| 互联互通 | 因子可替代读数 | `/api/v1/realtime/hsgt`、`/api/v1/realtime/hsgt/intraday`、`/api/v1/realtime/hsgt/history`；名单/十大成交/持股用 `/api/v1/findata/flow/hsgt/list`、`/api/v1/findata/flow/hsgt/top10`、`/api/v1/findata/flow/hsgt/hold`。读数可用 `#北向持股` / `#北向季度变化` 替代；明细（名单/十大/历史）仍需原端点。HSGT 名单保留原端点 |
+| 融资融券 | 因子可替代读数 | `/api/v1/findata/flow/margin`、`margin-detail`。读数可用 `#融资余额` 替代；明细（名单/十大/历史）仍需原端点 |
+| 龙虎榜 | 因子可替代读数 | `/api/v1/findata/flow/top-list`、`top-inst`。读数可用 `#龙虎榜净买入` 替代；明细（名单/十大/历史）仍需原端点。龙虎榜明细保留原端点 |
+| 限售解禁 | 因子优先 | `#解禁比例`；因子自带市场分位与判读。明细仍可回源 `/api/v1/findata/fina/share-float` |
 | 热度 / 调研 | 因子优先 | `#涨停次数` / `#机构调研`；因子自带市场分位与判读 |
 | 股东变化 | 因子可替代读数 | 增减持 `stk_holdertrade`；户数 `holdernumber`；十大股东 `top10_holders`；十大流通股东 `top10_floatholders`。读数可用 `#股东户数` / `#净增持比例` / `#回购金额` / `#回购比例` / `#质押比例` 替代；明细（名单/十大/历史）仍需原端点。十大股东明细保留原端点 |
 
@@ -91,12 +91,12 @@
 | 基本面/目标价/一致预期 | 保留原端点 | `web_quote`（`market=HK`） |
 | 最新行情 | 保留原端点 | `quote_hk_realtime`；校验交易时段和时间戳 |
 | 日线 | 保留原端点 | `kline_hk_daily`；当前实际返回本地未复权日线，粗周期请求不会聚合 |
-| 财务指标 | 保留原端点 | `/api/v1/tushare/hk/fina/indicator` |
-| 财务三大表 | 保留原端点 | `/api/v1/tushare/hk/fina/income`、`/api/v1/tushare/hk/fina/balancesheet`、`/api/v1/tushare/hk/fina/cashflow` |
-| 南向成交 | 保留原端点 | `hk_ggt` 或 `/api/v1/tushare/hk/ggt/top10`、`/api/v1/tushare/hk/ggt/daily`、`/api/v1/tushare/hk/ggt/monthly` |
-| 港股通持股 | 保留原端点 | `/api/v1/tushare/flow/hsgt/hold`，参数 `exchange=HK` |
+| 财务指标 | 保留原端点 | `/api/v1/findata/hk/fina/indicator` |
+| 财务三大表 | 保留原端点 | `/api/v1/findata/hk/fina/income`、`/api/v1/findata/hk/fina/balancesheet`、`/api/v1/findata/hk/fina/cashflow` |
+| 南向成交 | 保留原端点 | `hk_ggt` 或 `/api/v1/findata/hk/ggt/top10`、`/api/v1/findata/hk/ggt/daily`、`/api/v1/findata/hk/ggt/monthly` |
+| 港股通持股 | 保留原端点 | `/api/v1/findata/flow/hsgt/hold`，参数 `exchange=HK` |
 | 卖空/淡仓 | 保留原端点 | HKEX 和监管官方披露优先；卖空成交、申报淡仓和数据商估算必须分开 |
-| AH 溢价 | 保留原端点 | `/api/v1/tushare/raw/stk_ah_comparison`；校验股份权利、两地收盘日和汇率 |
+| AH 溢价 | 保留原端点 | `/api/v1/findata/raw/stk_ah_comparison`；校验股份权利、两地收盘日和汇率 |
 | 公司公告 | 保留原端点 | HKEX 披露易和公司公告优先，web 用于检索与交叉验证 |
 
 ### 2.3 美股
@@ -108,9 +108,9 @@
 | 个股综述 | 保留原端点 | `/api/v1/composite/us-stock-dossier`；首次正式采用前做单股 smoke test |
 | 基本面/目标价/一致预期 | 保留原端点 | `web_quote`（`market=US`） |
 | 最新行情 | 保留原端点 | `quote_us_realtime`；无 session/可靠时间戳时不得判断盘前盘后 |
-| 日线 | 保留原端点 | `/api/v1/tushare/us/quote/daily`；复权序列用 `/api/v1/tushare/us/quote/daily-adj` 并记录口径 |
-| 财务指标 | 保留原端点 | `/api/v1/tushare/us/fina/indicator` |
-| 财务三大表 | 保留原端点 | `/api/v1/tushare/us/fina/income`、`/api/v1/tushare/us/fina/balancesheet`、`/api/v1/tushare/us/fina/cashflow` |
+| 日线 | 保留原端点 | `/api/v1/findata/us/quote/daily`；复权序列用 `/api/v1/findata/us/quote/daily-adj` 并记录口径 |
+| 财务指标 | 保留原端点 | `/api/v1/findata/us/fina/indicator` |
+| 财务三大表 | 保留原端点 | `/api/v1/findata/us/fina/income`、`/api/v1/findata/us/fina/balancesheet`、`/api/v1/findata/us/fina/cashflow` |
 | 机构持仓 | 保留原端点 | SEC EDGAR 13F；注明报告期、提交日及并非实时持仓 |
 | 个股做空 | 保留原端点 | 交易所/监管官方源；区分 short volume、short interest 和借券数据 |
 | 市场级期权情绪 | 保留原端点 | `/api/v1/composite/us-temperature/put-call-ratio`；不可替代个股期权数据 |
@@ -122,8 +122,8 @@
 表中未标专用工具的完整 `/api/v1/...` 路径均通过 `fin_data_query` 调用；查询条件放入 `params`，不要拼进 `path`。
 
 - 新闻、公告和舆情：结构化端点优先用于检索，关键事实回到交易所、监管或公司原文。
-- 行业与大盘：SW 行业行情 `/api/v1/tushare/index/sector/sw`，成分 `/api/v1/tushare/index/member/sw`；行业综述 `/api/v1/composite/industry-dossier`；行业估值使用 `/api/v1/composite/industry-valuation`、`/api/v1/composite/industry-valuation/rank`、`/api/v1/composite/industry-valuation/summary`。
-- 指数与权重：指数行情 `/api/v1/tushare/index/quote/daily`，成分权重 `/api/v1/tushare/index/weight`；方法论、收益版本、调样公告和境外指数优先查指数发布方原文。基金或 ETF 数据不能替代指数本身的数据。
+- 行业与大盘：SW 行业行情 `/api/v1/findata/index/sector/sw`，成分 `/api/v1/findata/index/member/sw`；行业综述 `/api/v1/composite/industry-dossier`；行业估值使用 `/api/v1/composite/industry-valuation`、`/api/v1/composite/industry-valuation/rank`、`/api/v1/composite/industry-valuation/summary`。
+- 指数与权重：指数行情 `/api/v1/findata/index/quote/daily`，成分权重 `/api/v1/findata/index/weight`；方法论、收益版本、调样公告和境外指数优先查指数发布方原文。基金或 ETF 数据不能替代指数本身的数据。
 - 市场情绪：`/api/v1/sentiment/market`、`analysis`、`advice`、`factors`、`report/latest`；数据商“主力”“情绪”等字段按其定义解释。
 - 财务补充：法定财报和公告优先，特别核验港美披露时滞及 GAAP/Non-GAAP、IFRS/HKFRS 调整。
 

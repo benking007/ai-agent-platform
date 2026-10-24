@@ -29,8 +29,8 @@ from .proxy import canonical_upstream_error_code, public_message_for_upstream_co
 
 FactorFetcher = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
-_FACTOR_VALUE_PATH = "/api/v1/tushare/factor/value"
-_FACTOR_LIST_PATH = "/api/v1/tushare/factor/list"
+_FACTOR_VALUE_PATH = "/api/v1/findata/factor/value"
+_FACTOR_LIST_PATH = "/api/v1/findata/factor/list"
 _DEFAULT_LIMIT = 30
 _MAX_LIMIT = 100
 _TZ_SH = timezone(timedelta(hours=8))

@@ -18,35 +18,35 @@
 |---|---|
 | 债市总览与汇总 | `/api/v1/composite/bond-overview`、`/api/v1/composite/bond-summary`；总览包含 T/TF/TS 快照，逐字段检查日期与定义，不推断 TL 或历史必然齐全 |
 | 曲线总览 | `/api/v1/composite/bond-curve`；辨别中债/美债、名义/实际及平价/即期等曲线类型 |
-| 中债曲线明细 | 优先 `rate_yc_cb`，或 `/api/v1/tushare/rate/yc-cb`；参数示例 `ts_code=1001.CB`、`curve_term=10`，需先确认曲线代码含义和期限单位，通用路由带日期窗口 |
+| 中债曲线明细 | 优先 `rate_yc_cb`，或 `/api/v1/findata/rate/yc-cb`；参数示例 `ts_code=1001.CB`、`curve_term=10`，需先确认曲线代码含义和期限单位，通用路由带日期窗口 |
 | 信用曲线与历史利差 | `/api/v1/composite/bond-credit-curve`、`/api/v1/composite/bond-credit-spread-history`；历史带日期窗口，核验评级、期限、品种、基准与利差定义 |
 | 期限/跨市场利差 | `/api/v1/composite/bond-spreads`；确认相减顺序、期限、币种、日期及曲线，不混用信用利差和期限利差 |
 | 新闻情绪 | `/api/v1/composite/bond-news-sentiment`；只作线索，检查样本量、相关性与时间，不能直接输出因果归因 |
 | 宏观延伸与历史 | `/api/v1/composite/bond-macro-ext`、`/api/v1/composite/bond-macro-history`；逐字段核验统计期与发布期，历史带日期窗口 |
 | 海外债券 ETF 历史 | `/api/v1/composite/bond-etf-history`；支持 TLT、IEF、SHY、HYG、LQD；核验复权、分红、币种和风险类型，不把 HYG/LQD 当国债敞口 |
-| Shibor | 优先 `rate_shibor`，或 `/api/v1/tushare/rate/shibor`；提供日期或窗口，核验期限、报价定义和单位 |
-| Shibor 报价行 | `/api/v1/tushare/rate/shibor-quote`；与最终发布基准分开，核验日期、银行和期限 |
-| LPR | 优先 `rate_lpr`，或 `/api/v1/tushare/rate/lpr`；确认期限、发布日和生效语义，不当作每日市场成交利率 |
-| LIBOR 历史 | `/api/v1/tushare/rate/libor`；仅用于历史/遗留分析，核验币种、期限、停止发布与过渡阶段，不声称提供当前 LIBOR |
-| Hibor | `/api/v1/tushare/rate/hibor`；提供日期或窗口，确认港币、期限与报价口径，不与其他币种利率直接混比 |
-| 美国短期国债利率 | `/api/v1/tushare/rate/us-tbr`；确认银行贴现收益率、票息等价收益率等字段区别，换算前不直接与票息债 YTM 比较 |
-| 美国国债收益率曲线 | `/api/v1/tushare/rate/us-tycr`；明确日期窗口与所需 `fields`，如 `y2,y10`，识别平价曲线节点 |
-| 美国长期平均利率 | `/api/v1/tushare/rate/us-tltr`；核验平均指标的样本与期限范围，不能直接命名为某个固定期限点 |
-| 美国实际长期平均利率 | `/api/v1/tushare/rate/us-trltr`；与实际收益率曲线固定期限点分开，不静默替代 10Y TIPS |
-| 美国实际收益率曲线 | `/api/v1/tushare/rate/us-trycr`；按日期窗口及所需期限字段查询，核对实际利率类型、单位和观察日 |
-| 债券回购行情 | `/api/v1/tushare/bond/repo`；提供 `trade_date`、日期/代码等适用筛选及 `limit`；先识别市场、代码和统计口径，不假定结果就是 DR007/R007 |
-| 柜台流通式报价 | `/api/v1/tushare/bond/otc-quote`、`/api/v1/tushare/bond/otc-best-quote`；按日期/代码查询，核验报价方向、净全价、时间、有效性及是否可执行 |
-| 国债期货基础与行情 | `/api/v1/tushare/fut/basic`、`/api/v1/tushare/fut/daily`、`/api/v1/tushare/fut/weekly-monthly`；限定 CFFEX 的 TS/TF/T/TL，区分具体合约、最新/收盘/结算及采样频率 |
-| 国债期货映射/持仓/结算 | `/api/v1/tushare/fut/mapping`、`/api/v1/tushare/fut/holding`、`/api/v1/tushare/fut/settle`；核验换月映射、持仓定义、交割与结算字段；不假定已包含全部 CTD/转换因子资料 |
-| 转债基础/行情/因子/票息 | `/api/v1/tushare/cb/basic`、`/api/v1/tushare/cb/daily`、`/api/v1/tushare/cb/factor`、`/api/v1/tushare/cb/rate`；按代码/窗口查询，溢价等优先取因子但仍须校验定义与日期 |
-| 转债发行与条款事件 | `/api/v1/tushare/cb/issue`、`/api/v1/tushare/cb/call`、`/api/v1/tushare/cb/price-chg`、`/api/v1/tushare/cb/share`；区分发行、触发、决议、实施、生效及转股结果，关键条款以公告核验 |
-| 转债评级与持有人 | `/api/v1/tushare/raw/cb_rating`、`/api/v1/tushare/raw/top10_cb_holders`；核验公告期、评级机构/对象、持有人观察期，不当作实时持仓 |
+| Shibor | 优先 `rate_shibor`，或 `/api/v1/findata/rate/shibor`；提供日期或窗口，核验期限、报价定义和单位 |
+| Shibor 报价行 | `/api/v1/findata/rate/shibor-quote`；与最终发布基准分开，核验日期、银行和期限 |
+| LPR | 优先 `rate_lpr`，或 `/api/v1/findata/rate/lpr`；确认期限、发布日和生效语义，不当作每日市场成交利率 |
+| LIBOR 历史 | `/api/v1/findata/rate/libor`；仅用于历史/遗留分析，核验币种、期限、停止发布与过渡阶段，不声称提供当前 LIBOR |
+| Hibor | `/api/v1/findata/rate/hibor`；提供日期或窗口，确认港币、期限与报价口径，不与其他币种利率直接混比 |
+| 美国短期国债利率 | `/api/v1/findata/rate/us-tbr`；确认银行贴现收益率、票息等价收益率等字段区别，换算前不直接与票息债 YTM 比较 |
+| 美国国债收益率曲线 | `/api/v1/findata/rate/us-tycr`；明确日期窗口与所需 `fields`，如 `y2,y10`，识别平价曲线节点 |
+| 美国长期平均利率 | `/api/v1/findata/rate/us-tltr`；核验平均指标的样本与期限范围，不能直接命名为某个固定期限点 |
+| 美国实际长期平均利率 | `/api/v1/findata/rate/us-trltr`；与实际收益率曲线固定期限点分开，不静默替代 10Y TIPS |
+| 美国实际收益率曲线 | `/api/v1/findata/rate/us-trycr`；按日期窗口及所需期限字段查询，核对实际利率类型、单位和观察日 |
+| 债券回购行情 | `/api/v1/findata/bond/repo`；提供 `trade_date`、日期/代码等适用筛选及 `limit`；先识别市场、代码和统计口径，不假定结果就是 DR007/R007 |
+| 柜台流通式报价 | `/api/v1/findata/bond/otc-quote`、`/api/v1/findata/bond/otc-best-quote`；按日期/代码查询，核验报价方向、净全价、时间、有效性及是否可执行 |
+| 国债期货基础与行情 | `/api/v1/findata/fut/basic`、`/api/v1/findata/fut/daily`、`/api/v1/findata/fut/weekly-monthly`；限定 CFFEX 的 TS/TF/T/TL，区分具体合约、最新/收盘/结算及采样频率 |
+| 国债期货映射/持仓/结算 | `/api/v1/findata/fut/mapping`、`/api/v1/findata/fut/holding`、`/api/v1/findata/fut/settle`；核验换月映射、持仓定义、交割与结算字段；不假定已包含全部 CTD/转换因子资料 |
+| 转债基础/行情/因子/票息 | `/api/v1/findata/cb/basic`、`/api/v1/findata/cb/daily`、`/api/v1/findata/cb/factor`、`/api/v1/findata/cb/rate`；按代码/窗口查询，溢价等优先取因子但仍须校验定义与日期 |
+| 转债发行与条款事件 | `/api/v1/findata/cb/issue`、`/api/v1/findata/cb/call`、`/api/v1/findata/cb/price-chg`、`/api/v1/findata/cb/share`；区分发行、触发、决议、实施、生效及转股结果，关键条款以公告核验 |
+| 转债评级与持有人 | `/api/v1/findata/raw/cb_rating`、`/api/v1/findata/raw/top10_cb_holders`；核验公告期、评级机构/对象、持有人观察期，不当作实时持仓 |
 | 转债指数实时 | `/api/v1/realtime/quotes`；实时参数 `symbols=sh000832`，核对指数行情时间及返回状态，不虚构专属转债指数端点 |
-| 转债指数历史 | `/api/v1/tushare/index/basic` 后查 `/api/v1/tushare/index/daily`；先确认代码和价格/全收益指数类型，不将不同指数静默拼接 |
-| 境内债券 ETF | `/api/v1/tushare/etf/basic`、`/api/v1/tushare/etf/index`、`/api/v1/tushare/etf/daily`、`/api/v1/tushare/etf/share-size`；先按产品及跟踪指数筛选，再查行情和份额；份额变化不等于二级市场净买入金额 |
+| 转债指数历史 | `/api/v1/findata/index/basic` 后查 `/api/v1/findata/index/daily`；先确认代码和价格/全收益指数类型，不将不同指数静默拼接 |
+| 境内债券 ETF | `/api/v1/findata/etf/basic`、`/api/v1/findata/etf/index`、`/api/v1/findata/etf/daily`、`/api/v1/findata/etf/share-size`；先按产品及跟踪指数筛选，再查行情和份额；份额变化不等于二级市场净买入金额 |
 | 基金总览与分类表现 | `/api/v1/composite/fund-dossier`、`/api/v1/composite/fund-market-types`、`/api/v1/composite/fund-market-performance`；适用时传 `type: "债券"`，再细分类型；myfund 侧个体分析优先 `ifund_detail` |
-| 基金净值/份额/持仓 | `/api/v1/tushare/fund/nav`、`/api/v1/tushare/fund/share`；myfund 侧优先用 `ifund_nav`、`ifund_holdings`，债券持仓参数 `holding_type=bond`；按实际披露期记录覆盖与滞后 |
-| 债券大宗成交 | `/api/v1/tushare/raw/bond_blk`、`/api/v1/tushare/raw/bond_blk_detail`；汇总/明细按日期或代码查，核验成交条件与代表性，不将少量大宗成交推为全市场风险偏好 |
+| 基金净值/份额/持仓 | `/api/v1/findata/fund/nav`、`/api/v1/findata/fund/share`；myfund 侧优先用 `ifund_nav`、`ifund_holdings`，债券持仓参数 `holding_type=bond`；按实际披露期记录覆盖与滞后 |
+| 债券大宗成交 | `/api/v1/findata/raw/bond_blk`、`/api/v1/findata/raw/bond_blk_detail`；汇总/明细按日期或代码查，核验成交条件与代表性，不将少量大宗成交推为全市场风险偏好 |
 | 发行人财务 | 使用目标环境实际支持的企业财务工具/路由，核验发行主体、合并范围与财务期；无已知路径时不编造，通过相关财报补足 |
 | 外部事实 | 政策、供给、评级、违约、重大条款及产品规则查相关官方或主体公开资料，保留日期和可读来源 |
 
@@ -56,7 +56,7 @@
 
 ```json
 {
-  "path": "/api/v1/tushare/bond/repo",
+  "path": "/api/v1/findata/bond/repo",
   "params": {"trade_date": "<YYYYMMDD>", "limit": 50}
 }
 ```

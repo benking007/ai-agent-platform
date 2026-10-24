@@ -34,7 +34,7 @@ def query_fin_data(path: str, params: dict[str, Any] | None = None) -> dict:
     """GET against local fin-data. Returns parsed JSON.
 
     Args:
-        path: endpoint path, e.g. "/api/v1/tushare/stock/trade-cal"
+        path: endpoint path, e.g. "/api/v1/findata/stock/trade-cal"
         params: query string dict (None / empty allowed)
 
     Raises RuntimeError on transport / JSON failure.
@@ -419,7 +419,7 @@ def hk_realtime_quote(ts_code: str) -> dict:
     """Fetch HK stock realtime quote via Tencent (qt.gtimg.cn) through fin-data.
 
     Primary: /api/v1/realtime/quotes?symbols=hk{bare5}  (stable, no rate limit)
-    Fallback 1: /api/v1/tushare/hk/quote/realtime       (often 503 rate-limited)
+    Fallback 1: /api/v1/findata/hk/quote/realtime       (often 503 rate-limited)
     Fallback 2: dossier quote_5d (T-1 daily, marked stale)
 
     Returns dict (never raises):
@@ -468,7 +468,7 @@ def hk_realtime_quote(ts_code: str) -> dict:
 
     # Fallback 1: tushare hk realtime (often 503)
     try:
-        payload = query_fin_data("/api/v1/tushare/hk/quote/realtime", {"ts_code": raw})
+        payload = query_fin_data("/api/v1/findata/hk/quote/realtime", {"ts_code": raw})
         if isinstance(payload, dict) and not payload.get("error"):
             close = (
                 payload.get("close")
@@ -539,8 +539,8 @@ def hk_pe_ttm(ts_code: str, price: float | None = None) -> dict:
     """Compute Hong Kong stock PE-TTM from Tushare hk fina indicator + price.
 
     1. Normalize ts_code to 5-digit + .HK
-    2. Pull eps_ttm from /api/v1/tushare/hk/fina/indicator
-    3. If price not provided, pull close from /api/v1/tushare/hk/quote/realtime
+    2. Pull eps_ttm from /api/v1/findata/hk/fina/indicator
+    3. If price not provided, pull close from /api/v1/findata/hk/quote/realtime
     4. PE-TTM = price / eps_ttm
 
     Returns dict on success:
@@ -552,7 +552,7 @@ def hk_pe_ttm(ts_code: str, price: float | None = None) -> dict:
     source = "tushare/hk/fina/indicator"
     try:
         ind = query_fin_data(
-            "/api/v1/tushare/hk/fina/indicator",
+            "/api/v1/findata/hk/fina/indicator",
             {"ts_code": raw, "limit": 1},
         )
     except Exception as exc:  # noqa: BLE001
@@ -578,7 +578,7 @@ def hk_pe_ttm(ts_code: str, price: float | None = None) -> dict:
     price_source = "caller_provided"
     if not isinstance(used_price, (int, float)) or not used_price:
         try:
-            rt = query_fin_data("/api/v1/tushare/hk/quote/realtime", {"ts_code": raw})
+            rt = query_fin_data("/api/v1/findata/hk/quote/realtime", {"ts_code": raw})
             if isinstance(rt, dict):
                 if rt.get("error"):
                     return {
@@ -651,7 +651,7 @@ def hk_fundamental_fallback(ts_code: str, name: str | None = None) -> dict:
     source = "tushare/hk/fina/indicator"
     try:
         ind = query_fin_data(
-            "/api/v1/tushare/hk/fina/indicator",
+            "/api/v1/findata/hk/fina/indicator",
             {"ts_code": raw, "limit": 1},
         )
     except Exception as exc:  # noqa: BLE001
@@ -878,7 +878,7 @@ def _sw_index_pct_today(ts_code: str, today_yyyymmdd: str) -> tuple[float | None
         start_dt = today_yyyymmdd
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/index/sector/sw",
+            "/api/v1/findata/index/sector/sw",
             {"ts_code": ts_code, "start_date": start_dt, "end_date": today_yyyymmdd},
         )
     except Exception:  # noqa: BLE001
@@ -913,7 +913,7 @@ def _global_index_pct_today(ts_code: str) -> tuple[float | None, str | None]:
     """
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/index/quote/global", {"ts_code": ts_code, "limit": 1}
+            "/api/v1/findata/index/quote/global", {"ts_code": ts_code, "limit": 1}
         )
     except Exception:  # noqa: BLE001
         return None, None
@@ -932,7 +932,7 @@ def _global_index_pct_today(ts_code: str) -> tuple[float | None, str | None]:
 
 def _etf_us_daily_pct_today(ts_code: str) -> tuple[float | None, str | None]:
     """Fetch latest available US ETF / stock daily pct_change via fin-data
-    `/api/v1/tushare/us/quote/daily`. Examples: QQQ, SPY, IWM, AAPL.
+    `/api/v1/findata/us/quote/daily`. Examples: QQQ, SPY, IWM, AAPL.
 
     Same semantic as `_global_index_pct_today` — for QDII proxy use,
     "most-recent K" = previous US trading session = exactly what CN-listed
@@ -951,7 +951,7 @@ def _etf_us_daily_pct_today(ts_code: str) -> tuple[float | None, str | None]:
             break
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/us/quote/daily", {"ts_code": code, "limit": 1}
+            "/api/v1/findata/us/quote/daily", {"ts_code": code, "limit": 1}
         )
     except Exception:  # noqa: BLE001
         return None, None
@@ -2084,9 +2084,9 @@ def em_holder_number(code: str, periods: int = 8) -> dict:
 # ----------------------------------------------------------------------------
 # 数据源：
 #   - fin-data /api/v1/composite/market-dossier (汇总：hsgt_north + sector_top + topics)
-#   - fin-data /api/v1/tushare/hk/ggt/daily      (南向 buy/sell 总量，亿元)
-#   - fin-data /api/v1/tushare/flow/hsgt/top10   (北向 top10 5d, 净额字段可能为 null)
-#   - fin-data /api/v1/tushare/hk/ggt/top10      (南向 top10 含 sh_net/sz_net)
+#   - fin-data /api/v1/findata/hk/ggt/daily      (南向 buy/sell 总量，亿元)
+#   - fin-data /api/v1/findata/flow/hsgt/top10   (北向 top10 5d, 净额字段可能为 null)
+#   - fin-data /api/v1/findata/hk/ggt/top10      (南向 top10 含 sh_net/sz_net)
 #   - EM push2 m:90+t:2 (行业 主力净流入，best-effort，可能 502)
 #
 # 严格 graceful：所有 wrapper 失败时返回 {error: ...}，绝不 raise
@@ -2184,7 +2184,7 @@ def capital_flow_north_south(days: int = 5, end_yyyymmdd: str | None = None) -> 
     try:
         # 先拿最近 days*2 个交易日
         cal = query_fin_data(
-            "/api/v1/tushare/stock/trade-cal",
+            "/api/v1/findata/stock/trade-cal",
             {"start_date": start, "end_date": end_yyyymmdd},
         )
         open_dates = sorted(
@@ -2203,7 +2203,7 @@ def capital_flow_north_south(days: int = 5, end_yyyymmdd: str | None = None) -> 
             # top10 成交结构（保留兼容）
             try:
                 day_payload = query_fin_data(
-                    "/api/v1/tushare/flow/hsgt/top10",
+                    "/api/v1/findata/flow/hsgt/top10",
                     {"trade_date": td, "limit": 20},
                 )
                 items = day_payload.get("items") or []
@@ -2231,7 +2231,7 @@ def capital_flow_north_south(days: int = 5, end_yyyymmdd: str | None = None) -> 
     # === 南向 ggt/daily ===
     try:
         s_payload = query_fin_data(
-            "/api/v1/tushare/hk/ggt/daily",
+            "/api/v1/findata/hk/ggt/daily",
             {"start_date": start, "end_date": end_yyyymmdd, "limit": days + 2},
         )
         s_items = s_payload.get("items") or []
@@ -2263,7 +2263,7 @@ def capital_flow_north_south(days: int = 5, end_yyyymmdd: str | None = None) -> 
     # === 南向 top10（用于风向判断）===
     try:
         s_top = query_fin_data(
-            "/api/v1/tushare/hk/ggt/top10", {"trade_date": end_yyyymmdd, "limit": 30}
+            "/api/v1/findata/hk/ggt/top10", {"trade_date": end_yyyymmdd, "limit": 30}
         )
         items = s_top.get("items") or []
         # 同一只股可能有 market_type=2 (沪) 和 4 (深) 两行，合并 net_amount
@@ -2672,7 +2672,7 @@ def capital_flow_weekly_sector_consistency(days: int = 15) -> dict:
     # === SW 一级行业累计涨跌 ===
     try:
         sw = query_fin_data(
-            "/api/v1/tushare/index/sector/sw",
+            "/api/v1/findata/index/sector/sw",
             {"start_date": start, "end_date": end_yyyymmdd, "limit": 5000},
         )
         items = sw.get("items") or []
@@ -2712,7 +2712,7 @@ def capital_flow_weekly_sector_consistency(days: int = 15) -> dict:
     # hsgt/top10 必须按单日查询，循环最近 days 个交易日
     try:
         cal = query_fin_data(
-            "/api/v1/tushare/stock/trade-cal",
+            "/api/v1/findata/stock/trade-cal",
             {"start_date": start, "end_date": end_yyyymmdd},
         )
         open_dates = sorted(
@@ -2723,7 +2723,7 @@ def capital_flow_weekly_sector_consistency(days: int = 15) -> dict:
         for td in open_dates:
             try:
                 day_p = query_fin_data(
-                    "/api/v1/tushare/flow/hsgt/top10",
+                    "/api/v1/findata/flow/hsgt/top10",
                     {"trade_date": td, "limit": 20},
                 )
                 for it in day_p.get("items") or []:
@@ -3298,7 +3298,7 @@ if __name__ == "__main__":
     print("[smoke] fin-data trade-cal today:")
     try:
         cal = query_fin_data(
-            "/api/v1/tushare/stock/trade-cal",
+            "/api/v1/findata/stock/trade-cal",
             {"start_date": yyyymmdd(), "end_date": yyyymmdd()},
         )
         print(json.dumps(cal, ensure_ascii=False, indent=2))

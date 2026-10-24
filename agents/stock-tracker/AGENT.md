@@ -70,7 +70,7 @@ primary: deepseek/deepseek-v4-pro
 
 详见 `scripts/reversal_lib.py::compute_quarterly_yoy` + `reports/reversal_v2_strategy.md` §3。
 
-- 数据源：`/api/v1/tushare/fina/income` 全历史
+- 数据源：`/api/v1/findata/fina/income` 全历史
 - 关键 caveat：Tushare income 接口是**累计值**，单季 = 本期累计 − 上期累计（Q1 例外）
 - 负值除法陷阱用 `abs(prior)` 处理：去年亏 1 亿、今年赚 2 亿 → yoy = +300% 不是 -300%
 - 置信度：`high` / `medium`（分母小）入选，`low`（新上市 / 数据缺失）丢弃

@@ -128,7 +128,7 @@ class KlineMappingTests(unittest.TestCase):
     def test_kline_maps_tushare_daily(self):
         fake = FakeClient(
             {
-                "/api/v1/tushare/stock/quote/daily": {
+                "/api/v1/findata/stock/quote/daily": {
                     "count": 2,
                     "items": [
                         {
@@ -236,7 +236,7 @@ class GoldBondFundTests(unittest.TestCase):
 
         fake = FakeClient(
             {
-                "/api/v1/tushare/fund/nav": {
+                "/api/v1/findata/fund/nav": {
                     "items": [
                         {
                             "ts_code": "000001.OF",
@@ -246,7 +246,7 @@ class GoldBondFundTests(unittest.TestCase):
                         }
                     ]
                 },
-                "/api/v1/tushare/fund/basic": {
+                "/api/v1/findata/fund/basic": {
                     "items": [{"ts_code": "000001.OF", "name": "华夏成长"}]
                 },
             }
@@ -282,7 +282,7 @@ class AuxMappingTests(unittest.TestCase):
                     "total": 1,
                     "records": [{"title": "买入"}],
                 },
-                "/api/v1/tushare/fina/indicator": {
+                "/api/v1/findata/fina/indicator": {
                     "items": [
                         {"ts_code": "600519.SH", "end_date": "20251231", "roe": 30.1}
                     ]

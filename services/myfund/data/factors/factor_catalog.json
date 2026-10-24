@@ -4514,7 +4514,7 @@
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。GET /api/v1/tushare/stock/limit/list 按日计 limit=U。个股 insight 入口返回的是全市场值，与 ts_code 无关。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。GET /api/v1/findata/stock/limit/list 按日计 limit=U。个股 insight 入口返回的是全市场值，与 ts_code 无关。不支持横截面分位。"
     },
     "display_name_en": "#Limit-Up Count",
     "description_en": "Market-wide names with limit=U on that day’s limit_list_d. More prints mean hotter short-term mood. A session with none is 0; non-sessions or a missing list stay missing.",
@@ -4554,7 +4554,7 @@
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。GET /api/v1/tushare/stock/limit/list 按日计 limit=D。个股 insight 入口返回全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。GET /api/v1/findata/stock/limit/list 按日计 limit=D。个股 insight 入口返回全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Limit-Down Count",
     "description_en": "Market-wide names with limit=D on that day’s limit_list_d. More prints mean colder short-term mood. A session with none is 0; non-sessions or a missing list stay missing.",
@@ -4754,7 +4754,7 @@
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。GET /api/v1/tushare/stock/quote/daily?trade_date= 一次取全日。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。GET /api/v1/findata/stock/quote/daily?trade_date= 一次取全日。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Advancers",
     "description_en": "Names in the daily snapshot with pct_chg>0 and volume>0. Halts (missing or zero volume) are excluded — a halt is not a 0. A missing snapshot stays missing.",
@@ -4914,7 +4914,7 @@
     "local_fallback": {
       "supported": true,
       "calc_type": "market_agg",
-      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。GET /api/v1/tushare/raw/moneyflow_mkt_dc，不扫个股。个股入口读全市场值。不支持横截面分位。"
+      "note": "本地聚合兜底（market_agg_factors），非主路径。主路径是 fin-data /factor/value，不传 with_pct。GET /api/v1/findata/raw/moneyflow_mkt_dc，不扫个股。个股入口读全市场值。不支持横截面分位。"
     },
     "display_name_en": "#Large-Order Net",
     "description_en": "Eastmoney market moneyflow (moneyflow_mkt_dc) extra-large + large-order net, in yuan. Positive is inflow. A missing leg stays missing; never fake a 0.",

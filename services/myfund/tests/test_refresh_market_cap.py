@@ -60,7 +60,7 @@ class EtfMvTests(unittest.TestCase):
         client = MagicMock()
 
         def fake_fetch(_client, path, params):
-            self.assertEqual(path, "/api/v1/tushare/etf/share-size")
+            self.assertEqual(path, "/api/v1/findata/etf/share-size")
             self.assertEqual(params["ts_code"], "588200.SH")
             return {
                 "items": [

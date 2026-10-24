@@ -1043,7 +1043,7 @@ def _child_assignment_directives(assignment: Mapping[str, Any], config: Any) -> 
         ),
         (
             "定时任务禁止空参探测："
-            "/api/v1/tushare/raw/p_get 须带自选组合 name，不知名改用 myfunds_list / myfunds_quotes；"
+            "/api/v1/findata/raw/p_get 须带自选组合 name，不知名改用 myfunds_list / myfunds_quotes；"
             "/api/v1/composite/watchlist-calendar 须带带后缀 codes（如 000426.SZ），无代码勿调。"
             "缺参勿发 fin_data_query，也不要传空 params。"
         ),

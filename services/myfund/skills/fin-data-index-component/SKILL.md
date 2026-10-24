@@ -26,18 +26,18 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/index/weight` — 指数成分股权重（index_weight）
+### `GET /api/v1/findata/index/weight` — 指数成分股权重（index_weight）
 参数（**至少一个**）：`index_code` / `trade_date` / `start_date` / `end_date`
 返回：`items[{index_code, con_code, trade_date, weight}]`
 - `con_code`：成分股 ts_code
 - `weight`：权重（百分比）
 适用：沪深300、中证500、上证50、科创50、中证白酒等中证 / 申万发布的指数。
 
-### `GET /api/v1/tushare/index/member/sw` — 申万行业成分（index_member_all）
+### `GET /api/v1/findata/index/member/sw` — 申万行业成分（index_member_all）
 参数（全可选）：`l1_code` / `l2_code` / `l3_code` / `ts_code` / `is_new`(Y 是 / N 否，默认 Y)
 返回：`items[{l1_code, l1_name, l2_code, l2_name, l3_code, l3_name, ts_code, name, in_date, out_date, is_new}]`
 
-### `GET /api/v1/tushare/index/member/ci` — 中信行业成分（ci_index_member）
+### `GET /api/v1/findata/index/member/ci` — 中信行业成分（ci_index_member）
 参数同申万。返回结构类似。
 注：申万与中信是 **两套独立的行业分类体系**，代码不通用。
 
@@ -70,14 +70,14 @@ description: >-
 
 ```bash
 # 沪深300 当日权重
-curl "http://localhost:8000/api/v1/tushare/index/weight?index_code=000300.SH&trade_date=20260430&limit=300"
+curl "http://localhost:8000/api/v1/findata/index/weight?index_code=000300.SH&trade_date=20260430&limit=300"
 
 # 申万半导体二级行业成分
-curl "http://localhost:8000/api/v1/tushare/index/member/sw?l2_code=801081.SI&is_new=Y"
+curl "http://localhost:8000/api/v1/findata/index/member/sw?l2_code=801081.SI&is_new=Y"
 
 # 茅台属于申万哪个行业（反查）
-curl "http://localhost:8000/api/v1/tushare/index/member/sw?ts_code=600519.SH&is_new=Y"
+curl "http://localhost:8000/api/v1/findata/index/member/sw?ts_code=600519.SH&is_new=Y"
 
 # 中信银行行业成分
-curl "http://localhost:8000/api/v1/tushare/index/member/ci?l1_code=CI005021.WI&is_new=Y"
+curl "http://localhost:8000/api/v1/findata/index/member/ci?l1_code=CI005021.WI&is_new=Y"
 ```

@@ -18,9 +18,9 @@ _CATALOG_GET_SAMPLES = (
     "/api/v1/aspd/eps-forecast",
     "/api/v1/composite/a-share-overview",
     "/api/v1/composite/gold-factors",
-    "/api/v1/tushare/stock/daily",
-    "/api/v1/tushare/fund/basic",
-    "/api/v1/tushare/rate/us-tbr",
+    "/api/v1/findata/stock/daily",
+    "/api/v1/findata/fund/basic",
+    "/api/v1/findata/rate/us-tbr",
     "/api/v1/realtime/quotes",
     "/api/v1/kline/stock/600519.SH",
     "/api/v1/decision/run",
@@ -37,6 +37,11 @@ class FinRequestPolicyTests(unittest.TestCase):
                 self.assertIsNone(fin_request_policy_error(path, "GET"))
                 self.assertEqual(_safe_fin_path({"endpoint": path}), path)
 
+    def test_tushare_alias_still_passes_prefix_policy(self):
+        alias = "/api/v1/tushare/stock/quote/daily"
+        self.assertIsNone(fin_request_policy_error(alias, "GET"))
+        self.assertEqual(_safe_fin_path({"endpoint": alias}), alias)
+
     def test_query_type_post_allowlist(self):
         for path in (
             "/api/v1/screen/execute",
@@ -51,7 +56,7 @@ class FinRequestPolicyTests(unittest.TestCase):
             "/api/v1/sentiment/refresh",
             "/api/v1/paper-trade/runs/execute",
             "/api/v1/paper-trade/positions/import",
-            "/api/v1/tushare/raw/p_delete",
+            "/api/v1/findata/raw/p_delete",
             "/api/v1/redk-short-wave/actions/force-close",
             "/api/v1/quote",
         ):
@@ -117,7 +122,7 @@ class FinRequestPolicyTests(unittest.TestCase):
         self.assertTrue(fin_path_has_traversal("/api/../x"))
         self.assertTrue(fin_path_has_traversal("/api/v1//x"))
         self.assertFalse(fin_path_has_traversal("/api/v1/kline/stock/{code}"))
-        self.assertFalse(fin_path_has_traversal("/api/v1/tushare/stock/daily"))
+        self.assertFalse(fin_path_has_traversal("/api/v1/findata/stock/daily"))
 
         def definition(endpoint):
             return {
@@ -151,7 +156,7 @@ class FinRequestPolicyTests(unittest.TestCase):
             }
 
         # 目录端点与模板端点保存不受影响（模板在运行期降级，行为与之前一致）。
-        for endpoint in ("/api/v1/tushare/stock/daily", "/api/v1/kline/stock/{code}"):
+        for endpoint in ("/api/v1/findata/stock/daily", "/api/v1/kline/stock/{code}"):
             with self.subTest(endpoint=endpoint):
                 _prompt, _contract, _factors, apis, _notifies = parse_workflow(
                     definition(endpoint)

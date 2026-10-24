@@ -65,7 +65,7 @@
 
 ### 2026-06-09 QDII top10 接入
 
-- Tushare `/api/v1/tushare/fund/portfolio` 对 016665 / 021277 全部 period 返回 count=0；fund-dossier 同样返回 no_portfolio（对工作基准 A 股基金 519066 验证接口本身 OK，QDII 覆盖缺失是 Tushare 数据集本身）。
+- Tushare `/api/v1/findata/fund/portfolio` 对 016665 / 021277 全部 period 返回 count=0；fund-dossier 同样返回 no_portfolio（对工作基准 A 股基金 519066 验证接口本身 OK，QDII 覆盖缺失是 Tushare 数据集本身）。
 - 妙想 mx_data 可以拿到 QDII top10（latest 报告期 2025-12-31），但今天 MX_APIKEY 配额已达每日 10 次上限（status=113，账户休眠），后续调用回退到 holdings.yaml 的 `top10_static` 字段（季度披露后手动更新）。
 - common.py 新增：
   - `_fetch_qdii_top10_mx(code)`：调用 mx API，解析嵌套 envelope，按市场标签（us/a/hk/intl）分类

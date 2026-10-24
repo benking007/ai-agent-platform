@@ -41,15 +41,15 @@ def _spec_for(path: str, parameters: list[dict]) -> dict:
 GOLD_ETF = "/api/v1/composite/gold-etf-history"
 GOLD_EXTRA = "/api/v1/composite/gold-extra-history"
 GOLD_FACTORS = "/api/v1/composite/gold-factors"
-DAILY_BASIC = "/api/v1/tushare/stock/daily-basic"
+DAILY_BASIC = "/api/v1/findata/stock/daily-basic"
 EPS = "/api/v1/aspd/eps-forecast"
 REALTIME = "/api/v1/aspd/quote/realtime"
 INDUSTRY = "/api/v1/composite/industry-valuation"
-FACTOR_VALUE = "/api/v1/tushare/factor/value"
+FACTOR_VALUE = "/api/v1/findata/factor/value"
 WATCHLIST = "/api/v1/composite/watchlist-calendar"
-ETF_MIN = "/api/v1/tushare/etf/min"
-HSGT_HOLD = "/api/v1/tushare/flow/hsgt/hold"
-FUND_PORTFOLIO = "/api/v1/tushare/fund/portfolio"
+ETF_MIN = "/api/v1/findata/etf/min"
+HSGT_HOLD = "/api/v1/findata/flow/hsgt/hold"
+FUND_PORTFOLIO = "/api/v1/findata/fund/portfolio"
 STOCK_SIGNALS = "/api/v1/composite/stock-signals"
 IGNORED_NOTE_MARK = "注: 参数"
 
@@ -179,7 +179,7 @@ _BOUNDS_SPEC = {
                 ]
             }
         },
-        "/api/v1/tushare/fina/indicator": {
+        "/api/v1/findata/fina/indicator": {
             "get": {
                 "parameters": [
                     _oa_query("ts_code", type="string"),
@@ -768,7 +768,7 @@ class TestUpstreamFailCodeClassification(unittest.IsolatedAsyncioTestCase):
                     patch.object(at, "_record_fin_get_badcase") as rec,
                 ):
                     with self.assertRaises(HTTPException) as ctx:
-                        await at._fin_get("/api/v1/tushare/stock/daily-basic", {})
+                        await at._fin_get("/api/v1/findata/stock/daily-basic", {})
                 self.assertEqual(ctx.exception.status_code, status)
                 self.assertEqual(rec.call_args.kwargs["fail_code"], fail_code)
 
@@ -823,8 +823,8 @@ class TestOpenApiCache(unittest.TestCase):
 class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
     """公共预检 + 直连工具入口：required / 至少其一 / 不误拦。"""
 
-    TOP_LIST = "/api/v1/tushare/flow/top-list"
-    US_TYCR = "/api/v1/tushare/rate/us-tycr"
+    TOP_LIST = "/api/v1/findata/flow/top-list"
+    US_TYCR = "/api/v1/findata/rate/us-tycr"
     RATE_DATE_ENDPOINTS = (
         "guangzhou",
         "hibor",
@@ -839,9 +839,9 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
         "us-tycr",
         "wenzhou",
     )
-    GGT_TOP10 = "/api/v1/tushare/hk/ggt/top10"
+    GGT_TOP10 = "/api/v1/findata/hk/ggt/top10"
     RT_QUOTES = "/api/v1/realtime/quotes"
-    UNDECLARED = "/api/v1/tushare/raw/st"
+    UNDECLARED = "/api/v1/findata/raw/st"
 
     def setUp(self):
         fd_oa._inject_spec_for_tests(None)
@@ -892,7 +892,7 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
 
     async def test_rate_missing_dates_blocks_locally(self):
         for endpoint in self.RATE_DATE_ENDPOINTS:
-            path = f"/api/v1/tushare/rate/{endpoint}"
+            path = f"/api/v1/findata/rate/{endpoint}"
             with self.subTest(path=path):
                 with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
                     text = await invoke_tool(
@@ -908,7 +908,7 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
         with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
             text = await invoke_tool(
                 "fin_data_query",
-                {"path": "/api/v1/tushare/rate/yc-cb", "params": {}},
+                {"path": "/api/v1/findata/rate/yc-cb", "params": {}},
             )
         mocked.assert_not_awaited()
         payload = json.loads(text)
@@ -920,7 +920,7 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
 
     async def test_rate_any_single_date_is_proxied(self):
         for endpoint in self.RATE_DATE_ENDPOINTS:
-            path = f"/api/v1/tushare/rate/{endpoint}"
+            path = f"/api/v1/findata/rate/{endpoint}"
             for name in ("date", "start_date", "end_date"):
                 params = {name: "20260911"}
                 with self.subTest(path=path, params=params):
@@ -945,7 +945,7 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(name=name):
                 self.assertIsNone(
-                    param_contract_error("/api/v1/tushare/rate/yc-cb", {name: value})
+                    param_contract_error("/api/v1/findata/rate/yc-cb", {name: value})
                 )
 
     async def test_any_of_ggt_top10_missing_ts_code_and_trade_date(self):
@@ -1121,7 +1121,7 @@ class TestInternalCallersRespectParamContract(unittest.IsolatedAsyncioTestCase):
         )
 
         value_calls = [
-            params for path, params in calls if path == "/api/v1/tushare/factor/value"
+            params for path, params in calls if path == "/api/v1/findata/factor/value"
         ]
         self.assertTrue(value_calls, f"factor_screen 未向上游取因子值：{calls}")
         self.assertNotIn(
@@ -1145,7 +1145,7 @@ class TestFactorValueAnyOfRule(unittest.TestCase):
         from app.fin_data_param_contract import PARAM_CONTRACT_ANY_OF_RULES
 
         self.assertEqual(
-            PARAM_CONTRACT_ANY_OF_RULES.get("/api/v1/tushare/factor/value"),
+            PARAM_CONTRACT_ANY_OF_RULES.get("/api/v1/findata/factor/value"),
             ("ts_code", "factor_name"),
         )
 
@@ -1153,7 +1153,7 @@ class TestFactorValueAnyOfRule(unittest.TestCase):
         from app.fin_data_param_contract import param_contract_error
 
         error = param_contract_error(
-            "/api/v1/tushare/factor/value", {"limit": 30, "trade_date": "20260911"}
+            "/api/v1/findata/factor/value", {"limit": 30, "trade_date": "20260911"}
         )
         self.assertIsNotNone(error, "缺 ts_code/factor_name 时应在本地拦下")
         self.assertIn("ts_code", json.dumps(error, ensure_ascii=False))
@@ -1163,7 +1163,7 @@ class TestFactorValueAnyOfRule(unittest.TestCase):
 
         self.assertIsNone(
             param_contract_error(
-                "/api/v1/tushare/factor/value",
+                "/api/v1/findata/factor/value",
                 {"factor_name": "earnings_to_price", "trade_date": "20260911", "limit": 30},
             )
         )
@@ -1178,7 +1178,7 @@ class TestBadcaseCatalogContracts(unittest.TestCase):
 
         fd_oa._inject_spec_for_tests(None)
         for endpoint in ("m", "pmi", "sf"):
-            path = f"/api/v1/tushare/macro/{endpoint}"
+            path = f"/api/v1/findata/macro/{endpoint}"
             for missing in ({"limit": 3}, {"m": "", "start_m": None, "limit": 3}):
                 with self.subTest(path=path, params=missing):
                     error = param_contract_error(path, missing)
@@ -1411,8 +1411,8 @@ class TestDateTimeAndNameAliasContract(unittest.IsolatedAsyncioTestCase):
 
 HK_DOSSIER = "/api/v1/composite/hk-stock-dossier"
 KLINE_TOP = "/api/v1/kline/top"
-P_GET = "/api/v1/tushare/raw/p_get"
-TOP_LIST = "/api/v1/tushare/flow/top-list"
+P_GET = "/api/v1/findata/raw/p_get"
+TOP_LIST = "/api/v1/findata/flow/top-list"
 
 
 class TestBadcaseParamOverlays(unittest.IsolatedAsyncioTestCase):

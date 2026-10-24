@@ -1037,7 +1037,7 @@ class AutoMarketTests(unittest.TestCase):
                         {"ts_code": "00939.HK", "list_date": "20250410"},
                     ]
                 }
-            self.assertEqual(path, "/api/v1/tushare/stock/daily-basic")
+            self.assertEqual(path, "/api/v1/findata/stock/daily-basic")
             self.assertEqual(params["ts_code"], "000933.SZ")
             return {"items": [{"total_mv": 99}]}
 
@@ -1064,7 +1064,7 @@ class AutoMarketTests(unittest.TestCase):
                 {
                     scan.BASIC: 1,
                     scan.HK_BASIC: 1,
-                    "/api/v1/tushare/stock/daily-basic": 1,
+                    "/api/v1/findata/stock/daily-basic": 1,
                 }
             ),
         )

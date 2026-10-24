@@ -27,7 +27,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/rate/shibor` — Shibor 利率（shibor）
+### `GET /api/v1/findata/rate/shibor` — Shibor 利率（shibor）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -35,7 +35,7 @@ description: >-
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回：`items[{date, on, 1w, 2w, 1m, 3m, 6m, 9m, 1y}]`
 
-### `GET /api/v1/tushare/rate/shibor-quote` — Shibor 报价（shibor_quote）
+### `GET /api/v1/findata/rate/shibor-quote` — Shibor 报价（shibor_quote）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -44,7 +44,7 @@ description: >-
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回：18 家报价行的双边报价（_b 买价 / _a 卖价）
 
-### `GET /api/v1/tushare/rate/libor` — Libor 利率（libor）
+### `GET /api/v1/findata/rate/libor` — Libor 利率（libor）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -53,7 +53,7 @@ description: >-
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回：`items[{date, curr_type, on, 1w, 1m, 2m, 3m, 6m, 1y}]`
 
-### `GET /api/v1/tushare/rate/hibor` — Hibor 利率（hibor）
+### `GET /api/v1/findata/rate/hibor` — Hibor 利率（hibor）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -61,7 +61,7 @@ description: >-
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 香港同业拆借。
 
-### `GET /api/v1/tushare/rate/lpr` — LPR 贷款基础利率（**shibor_lpr**，注意非 lpr）
+### `GET /api/v1/findata/rate/lpr` — LPR 贷款基础利率（**shibor_lpr**，注意非 lpr）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -69,7 +69,7 @@ description: >-
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回：`items[{date, 1y, 5y}]`
 
-### `GET /api/v1/tushare/rate/wenzhou` — 温州民间借贷利率（wz_index）
+### `GET /api/v1/findata/rate/wenzhou` — 温州民间借贷利率（wz_index）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -77,7 +77,7 @@ description: >-
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回：温州指数综合利率 + 各期限分项。
 
-### `GET /api/v1/tushare/rate/guangzhou` — 广州民间借贷利率（gz_index）
+### `GET /api/v1/findata/rate/guangzhou` — 广州民间借贷利率（gz_index）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -116,17 +116,17 @@ description: >-
 
 ```bash
 # Shibor 4 月数据
-curl "http://localhost:8000/api/v1/tushare/rate/shibor?start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/rate/shibor?start_date=20260401&end_date=20260430"
 
 # 农业银行 Shibor 报价
-curl "http://localhost:8000/api/v1/tushare/rate/shibor-quote?date=20260430&bank=农业银行"
+curl "http://localhost:8000/api/v1/findata/rate/shibor-quote?date=20260430&bank=农业银行"
 
 # 美元 Libor 4 月
-curl "http://localhost:8000/api/v1/tushare/rate/libor?start_date=20260401&end_date=20260430&curr_type=USD"
+curl "http://localhost:8000/api/v1/findata/rate/libor?start_date=20260401&end_date=20260430&curr_type=USD"
 
 # LPR 最近一年
-curl "http://localhost:8000/api/v1/tushare/rate/lpr?start_date=20250501&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/rate/lpr?start_date=20250501&end_date=20260430"
 
 # 温州民间借贷
-curl "http://localhost:8000/api/v1/tushare/rate/wenzhou?date=20260430"
+curl "http://localhost:8000/api/v1/findata/rate/wenzhou?date=20260430"
 ```

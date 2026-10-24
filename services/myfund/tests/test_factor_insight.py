@@ -58,7 +58,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         }
 
         async def fetch(path, params):
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             sample = samples[params["factor_name"]]
             row = {
                 "factor_name": params["factor_name"],
@@ -98,7 +98,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_market_table_is_reduced_to_target_and_rules_are_applied(self):
         async def fetch(path, params):
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             factor = params["factor_name"]
             if params.get("with_pct"):
                 rows = [
@@ -209,7 +209,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_local_peg_fallback_is_marked_and_method_difference_is_explicit(self):
         async def fetch(path, params):
-            if path == "/api/v1/tushare/factor/value":
+            if path == "/api/v1/findata/factor/value":
                 raise RuntimeError("tushare_rate_limit")
             if path.endswith("/daily-basic"):
                 return {
@@ -234,7 +234,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rsi_gap_does_not_substitute_another_period(self):
         async def fetch(path, _params):
-            if path == "/api/v1/tushare/factor/value":
+            if path == "/api/v1/findata/factor/value":
                 raise RuntimeError("upstream unavailable")
             if path.endswith("/quote/factor"):
                 return {
@@ -258,7 +258,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
 
         async def fetch(path, _params):
             nonlocal factor_pro_calls
-            if path == "/api/v1/tushare/factor/value":
+            if path == "/api/v1/findata/factor/value":
                 raise RuntimeError("factor service unavailable")
             if path.endswith("/quote/factor-pro"):
                 factor_pro_calls += 1
@@ -313,7 +313,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         }
 
         async def fetch(path, params):
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             calls.append((path, dict(params)))
             factor = params["factor_name"]
             if params.get("ts_code"):
@@ -378,7 +378,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
         insights = {item["factor_key"]: item for item in result["insights"]}
         self.assertTrue(calls)
         self.assertTrue(
-            all(path == "/api/v1/tushare/factor/value" for path, _params in calls)
+            all(path == "/api/v1/findata/factor/value" for path, _params in calls)
         )
         self.assertTrue(all("with_pct" not in params for _path, params in calls))
         self.assertTrue(all(item["source"] == "tushare" for item in insights.values()))
@@ -405,7 +405,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_local_factor_market_unsupported_is_passed_through(self):
         async def fetch(path, _params):
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             return {
                 "error": "local_factor_market_unsupported",
                 "code": "local_factor_market_unsupported",
@@ -429,7 +429,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_local_factor_pct_unsupported_is_passed_through(self):
         async def fetch(path, _params):
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             return {
                 "error": "local_factor_pct_unsupported",
                 "code": "local_factor_pct_unsupported",
@@ -453,7 +453,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_local_factor_empty_sample_is_explicit(self):
         async def fetch(path, _params):
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             return {"items": []}
 
         result = await build_factor_insight(
@@ -551,7 +551,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_window_is_echoed_when_provided(self):
         async def fetch(path, params):
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             return {
                 "as_of": "20260904",
                 "items": [
@@ -579,7 +579,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
 
         async def fetch(path, params):
             calls.append((path, dict(params)))
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             self.assertNotIn("with_pct", params)
             self.assertNotIn("ts_code", params)
             return {
@@ -768,7 +768,7 @@ class FactorInsightTests(unittest.IsolatedAsyncioTestCase):
     def test_precious_date_miss_helper_and_path(self):
         self.assertTrue(precious_metal_factors_path("/api/v1/composite/gold-factors"))
         self.assertTrue(precious_metal_factors_path("/api/v1/composite/silver-factors/"))
-        self.assertFalse(precious_metal_factors_path("/api/v1/tushare/factor/value"))
+        self.assertFalse(precious_metal_factors_path("/api/v1/findata/factor/value"))
         self.assertTrue(
             is_precious_dated_request_miss(
                 error="404: 无该日因子数据", factor_key="gold_etf_entry"

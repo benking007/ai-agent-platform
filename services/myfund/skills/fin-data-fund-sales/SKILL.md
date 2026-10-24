@@ -22,12 +22,12 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/fund/sales-ratio` — 渠道销售保有规模占比（fund_sales_ratio，年度）
+### `GET /api/v1/findata/fund/sales-ratio` — 渠道销售保有规模占比（fund_sales_ratio，年度）
 参数：`year` / `limit`(≤100)
 返回：`items[{year, bank(%), sec_comp(%), fund_comp(%), indep_comp(%), rests(%)}]`
 口径：商业银行 / 证券公司 / 基金公司直销 / 独立基金销售机构 / 其他。从 2015 年公布。
 
-### `GET /api/v1/tushare/fund/sales-vol` — 销售机构保有规模（fund_sales_vol，季度）
+### `GET /api/v1/findata/fund/sales-vol` — 销售机构保有规模（fund_sales_vol，季度）
 参数：`year` / `quarter`(1/2/3/4) / `name`(机构名) / `limit`(≤500)
 返回：`items[{year, quarter, inst_name, fund_scale(亿元，股票+混合), scale(亿元，非货), rank}]`
 说明：从 2021 Q1 公布；当前总数据约 100~500 行。

@@ -44,10 +44,10 @@ _CLOSE_CONFIRM = (
 )
 
 # 取数路径只留在服务端。响应、技能说明和下面的文案都不带这些字符串。
-_FACTOR_VALUE_PATH = "/api/v1/tushare/factor/value"
-_STOCK_BASIC_PATH = "/api/v1/tushare/stock/basic"
+_FACTOR_VALUE_PATH = "/api/v1/findata/factor/value"
+_STOCK_BASIC_PATH = "/api/v1/findata/stock/basic"
 _BASIC_PARAMS = {"list_status": "L", "limit": 15000}
-_INDEX_WEIGHT_PATH = "/api/v1/tushare/index/weight"
+_INDEX_WEIGHT_PATH = "/api/v1/findata/index/weight"
 _TREND_INDEXES = {"000300.SH": "沪深300", "000905.SH": "中证500"}
 
 FactorFetcher = Callable[[str, str], Awaitable[Sequence[Mapping[str, Any]]]]

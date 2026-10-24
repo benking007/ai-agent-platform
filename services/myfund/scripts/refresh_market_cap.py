@@ -2,10 +2,10 @@
 # -*- coding: utf-8 -*-
 """刷新 quote_cache.market_cap（腾讯实时价不含市值，需独立拉源）。
 
-A 股：fin-data /api/v1/tushare/stock/daily-basic 的 total_mv（万元）×10000 → 元。
+A 股：fin-data /api/v1/findata/stock/daily-basic 的 total_mv（万元）×10000 → 元。
       tushare 限频：每次调用间隔 1.5s，失败跳过留空。
 港股 / 美股：/api/v1/web/quote 的 market_cap / marketCap（元）。
-场内 ETF：/api/v1/tushare/etf/share-size 的 total_size（万元）×10000 → 元；
+场内 ETF：/api/v1/findata/etf/share-size 的 total_size（万元）×10000 → 元；
          取最近可用 trade_date；场外（.OF）仍跳过。
 
 独立运行：
@@ -160,7 +160,7 @@ def fetch_cn_mv(client: httpx.Client, symbol: str, exchange: str | None) -> floa
         _tushare_wait()
         payload = _fetch(
             client,
-            "/api/v1/tushare/stock/daily-basic",
+            "/api/v1/findata/stock/daily-basic",
             {"ts_code": f"{code}.{suf}"},
         )
         total_mv = _extract_total_mv(payload or {})
@@ -182,7 +182,7 @@ def fetch_etf_mv(client: httpx.Client, symbol: str, exchange: str | None) -> flo
         _tushare_wait()
         payload = _fetch(
             client,
-            "/api/v1/tushare/etf/share-size",
+            "/api/v1/findata/etf/share-size",
             {"ts_code": f"{code}.{suf}", "limit": 5},
         )
         total_size = _extract_total_size(payload or {})

@@ -49,9 +49,9 @@ FIN_DATA_QUERY_CONDITIONS_NOTE = (
     "/api/v1/composite/gold-factors 的 factor 只能单值："
     "gold_etf_entry/gold_smart_money/gold_crowding/gold_anchoring/"
     "gold_sge_premium/gold_gsr；"
-    "/api/v1/tushare/raw/p_get 必填 name（自选组合名，不是通用取数）；"
+    "/api/v1/findata/raw/p_get 必填 name（自选组合名，不是通用取数）；"
     "/api/v1/composite/watchlist-calendar 必填 codes（带 .SH/.SZ/.BJ/.HK 后缀）；"
-    "/api/v1/tushare/flow/top-list 必填 trade_date=YYYYMMDD。"
+    "/api/v1/findata/flow/top-list 必填 trade_date=YYYYMMDD。"
 )
 
 # Capability metadata is part of the registration contract.  Unlisted tools

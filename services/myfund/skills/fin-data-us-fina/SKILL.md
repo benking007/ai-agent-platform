@@ -29,20 +29,20 @@ description: >-
 
 四个端点都**强制 ts_code**（必填，缺失返 422）。
 
-### `GET /api/v1/tushare/us/fina/indicator` — 美股财务指标（us_fina_indicator）
+### `GET /api/v1/findata/us/fina/indicator` — 美股财务指标（us_fina_indicator）
 参数：`ts_code`(**必填**) / `period` / `report_type`(Q1/Q2/Q3/Q4) / `start_date` / `end_date`
 返回：宽表，`items[{ts_code, end_date, report_type, roe, roa, grossprofit_margin, netprofit_margin, debt_to_assets, ...}]`
 
-### `GET /api/v1/tushare/us/fina/income` — 美股利润表（us_income）
+### `GET /api/v1/findata/us/fina/income` — 美股利润表（us_income）
 参数：`ts_code`(**必填**) / `period` / `ind_name`(指标名，**中文** e.g. "营业收入") / `report_type` / `start_date` / `end_date`
 返回：长表，`items[{ts_code, name, end_date, ind_type, ind_name, ind_value, report_type}]`
 **值字段是 `ind_value`**（不是 `value`），`ind_type` 与 `report_type` 都表示报告期类型 Q1/Q2/Q3/Q4。
 
-### `GET /api/v1/tushare/us/fina/balancesheet` — 美股资产负债表（us_balancesheet）
+### `GET /api/v1/findata/us/fina/balancesheet` — 美股资产负债表（us_balancesheet）
 参数：`ts_code`(**必填**) / `period` / `ind_name`(中文 e.g. "总资产") / `report_type` / `start_date` / `end_date`
 返回：`items[{ts_code, name, end_date, ind_name, ind_value, report_type}]`
 
-### `GET /api/v1/tushare/us/fina/cashflow` — 美股现金流量表（us_cashflow）
+### `GET /api/v1/findata/us/fina/cashflow` — 美股现金流量表（us_cashflow）
 参数：`ts_code`(**必填**) / `period` / `ind_name`(中文 e.g. "经营活动现金流") / `report_type` / `start_date` / `end_date`
 返回：`items[{ts_code, name, end_date, ind_name, ind_value, report_type}]`
 
@@ -87,16 +87,16 @@ description: >-
 
 ```bash
 # 苹果 2024 财年 Q4（注意苹果财年 9 月底结束，period=20240928 才是真年报；20241231 是日历 Q4）
-curl "http://localhost:8000/api/v1/tushare/us/fina/indicator?ts_code=AAPL&period=20251231&report_type=Q4"
+curl "http://localhost:8000/api/v1/findata/us/fina/indicator?ts_code=AAPL&period=20251231&report_type=Q4"
 
 # 苹果 2024 净销售额
-curl "http://localhost:8000/api/v1/tushare/us/fina/income?ts_code=AAPL&period=20251231&ind_name=Net%20sales"
+curl "http://localhost:8000/api/v1/findata/us/fina/income?ts_code=AAPL&period=20251231&ind_name=Net%20sales"
 
 # 苹果过去 4 个季度的 Operating cash flow
-curl "http://localhost:8000/api/v1/tushare/us/fina/cashflow?ts_code=AAPL&start_date=20250101&end_date=20251231&ind_name=Operating%20cash%20flow"
+curl "http://localhost:8000/api/v1/findata/us/fina/cashflow?ts_code=AAPL&start_date=20250101&end_date=20251231&ind_name=Operating%20cash%20flow"
 
 # 英伟达资产负债表
-curl "http://localhost:8000/api/v1/tushare/us/fina/balancesheet?ts_code=NVDA&period=20251231"
+curl "http://localhost:8000/api/v1/findata/us/fina/balancesheet?ts_code=NVDA&period=20251231"
 ```
 
 ---

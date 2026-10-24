@@ -27,7 +27,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/macro/gdp` — 国内生产总值（cn_gdp，**季度**）
+### `GET /api/v1/findata/macro/gdp` — 国内生产总值（cn_gdp，**季度**）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `q` | string | ❌ | 季度，如 `2025Q4` |
@@ -38,7 +38,7 @@ description: >-
 返回：`items[{quarter, gdp(亿元), gdp_yoy(同比%), pi(第一产业), pi_yoy, si(第二产业), si_yoy, ti(第三产业), ti_yoy}]`
 **注意**：用季度参数 `q`（YYYYQ_）而非月度 `m`。
 
-### `GET /api/v1/tushare/macro/sf` — 社融增量（**sf_month**，月度）
+### `GET /api/v1/findata/macro/sf` — 社融增量（**sf_month**，月度）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `m` | string | ❌ | 月份 YYYYMM，多个用逗号分隔 |
@@ -49,7 +49,7 @@ description: >-
 社融分项含：人民币贷款、外币贷款、委托贷款、信托贷款、未贴现承兑汇票、企业债券、政府债券、股票融资 等。
 **注意**：接口名是 `sf_month`，**不是 cn_sf**。
 
-### `GET /api/v1/tushare/macro/m` — 货币供应量（cn_m，月度）
+### `GET /api/v1/findata/macro/m` — 货币供应量（cn_m，月度）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `m` | string | ❌ | 月份 YYYYMM，多个用逗号分隔 |
@@ -59,7 +59,7 @@ description: >-
 | `_constraint` | - | ✅ | `m` / `start_m` / `end_m` 至少给一个 |
 返回：`items[{month, m0(亿元), m0_yoy, m0_mom, m1, m1_yoy, m1_mom, m2, m2_yoy, m2_mom}]`
 
-### `GET /api/v1/tushare/macro/pmi` — PMI 采购经理指数（cn_pmi，月度）
+### `GET /api/v1/findata/macro/pmi` — PMI 采购经理指数（cn_pmi，月度）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `m` | string | ❌ | 月份 YYYYMM，多个用逗号分隔 |
@@ -107,19 +107,19 @@ PMI > 50 表示**扩张**，< 50 表示**收缩**。
 
 ```bash
 # 2025 全年 GDP（4 季）
-curl "http://localhost:8000/api/v1/tushare/macro/gdp?start_q=2025Q1&end_q=2025Q4"
+curl "http://localhost:8000/api/v1/findata/macro/gdp?start_q=2025Q1&end_q=2025Q4"
 
 # 4 月社融
-curl "http://localhost:8000/api/v1/tushare/macro/sf?m=202604"
+curl "http://localhost:8000/api/v1/findata/macro/sf?m=202604"
 
 # 4 月 M2
-curl "http://localhost:8000/api/v1/tushare/macro/m?m=202604&fields=month,m0,m1,m2,m2_yoy"
+curl "http://localhost:8000/api/v1/findata/macro/m?m=202604&fields=month,m0,m1,m2,m2_yoy"
 
 # 4 月 PMI 主项
-curl "http://localhost:8000/api/v1/tushare/macro/pmi?m=202604&fields=month,pmi010000,pmi020100,pmi030000"
+curl "http://localhost:8000/api/v1/findata/macro/pmi?m=202604&fields=month,pmi010000,pmi020100,pmi030000"
 
 # 2026 全年 PMI 走势（按月）
-curl "http://localhost:8000/api/v1/tushare/macro/pmi?start_m=202601&end_m=202612"
+curl "http://localhost:8000/api/v1/findata/macro/pmi?start_m=202601&end_m=202612"
 ```
 
 ---

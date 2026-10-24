@@ -56,7 +56,7 @@ def project_root() -> Path:
 def is_trading_day(today_yyyymmdd: str) -> bool:
     try:
         payload = query_fin_data(
-            "/api/v1/tushare/trade-cal",
+            "/api/v1/findata/trade-cal",
             {"start_date": today_yyyymmdd, "end_date": today_yyyymmdd, "exchange": "SSE"},
         )
         items = payload.get("items") if isinstance(payload, dict) else None

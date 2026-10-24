@@ -27,11 +27,11 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/index/basic` — 指数基本信息（index_basic）
+### `GET /api/v1/findata/index/basic` — 指数基本信息（index_basic）
 参数（全可选）：`ts_code` / `name` / `market`(SSE/SZSE/CSI/CICC/SW/MSCI/...) / `publisher` / `category` / `fields` / `limit`
 返回：`items[{ts_code, name, fullname, market, publisher, index_type, category, base_date, base_point, list_date, weight_rule, desc, exp_date}]`
 
-### `GET /api/v1/tushare/index/classify` — 申万行业分类（index_classify）
+### `GET /api/v1/findata/index/classify` — 申万行业分类（index_classify）
 参数（全可选）：`index_code` / `level`(L1/L2/L3) / `parent_code`(一级填 0) / `src`(SW2014/**SW2021** 默认推荐 2021)
 返回：`items[{index_code, industry_name, level, parent_code, src, industry_code, is_pub}]`
 
@@ -73,14 +73,14 @@ description: >-
 
 ```bash
 # 找沪深 300
-curl "http://localhost:8000/api/v1/tushare/index/basic?ts_code=000300.SH"
+curl "http://localhost:8000/api/v1/findata/index/basic?ts_code=000300.SH"
 
 # 中证公司综合指数列表
-curl "http://localhost:8000/api/v1/tushare/index/basic?publisher=中证公司&category=综合指数&limit=50"
+curl "http://localhost:8000/api/v1/findata/index/basic?publisher=中证公司&category=综合指数&limit=50"
 
 # 申万一级行业（SW2021）
-curl "http://localhost:8000/api/v1/tushare/index/classify?level=L1&src=SW2021"
+curl "http://localhost:8000/api/v1/findata/index/classify?level=L1&src=SW2021"
 
 # 申万电子下的二级
-curl "http://localhost:8000/api/v1/tushare/index/classify?parent_code=801080.SI&level=L2&src=SW2021"
+curl "http://localhost:8000/api/v1/findata/index/classify?parent_code=801080.SI&level=L2&src=SW2021"
 ```

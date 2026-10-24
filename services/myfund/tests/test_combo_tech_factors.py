@@ -505,7 +505,7 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
             if path.endswith("/quote/factor-pro"):
                 factor_pro_calls += 1
                 raise AssertionError("fin-data hit must not fall back to factor-pro")
-            if path != "/api/v1/tushare/factor/value":
+            if path != "/api/v1/findata/factor/value":
                 raise AssertionError((path, params))
             factor = params["factor_name"]
             self.assertIn(factor, expected)
@@ -555,7 +555,7 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
         calls: list[dict] = []
 
         async def fetch(path, params):
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             calls.append(dict(params))
             factor = params["factor_name"]
             self.assertIn(factor, expected)
@@ -629,7 +629,7 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
 
         async def fetch(path, params):
             nonlocal probe_calls
-            if path == "/api/v1/tushare/factor/value":
+            if path == "/api/v1/findata/factor/value":
                 if (
                     params.get("ts_code")
                     and "trade_date" not in params
@@ -677,7 +677,7 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
             if path.endswith("/quote/factor-pro"):
                 factor_pro_calls += 1
                 raise AssertionError("fin-data hit must not fall back to factor-pro")
-            if path != "/api/v1/tushare/factor/value":
+            if path != "/api/v1/findata/factor/value":
                 raise AssertionError((path, params))
             factor = params["factor_name"]
             self.assertIn(factor, FINDATA_PCT_COMBO_KEYS)
@@ -727,7 +727,7 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
 
         async def fetch(path, params):
             nonlocal probes
-            self.assertEqual(path, "/api/v1/tushare/factor/value")
+            self.assertEqual(path, "/api/v1/findata/factor/value")
             factor = params["factor_name"]
             self.assertIn(factor, expected)
             value, pct = expected[factor]
@@ -778,7 +778,7 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
         rows = _price_rows(closes)
 
         async def fetch(path, params):
-            if path == "/api/v1/tushare/factor/value":
+            if path == "/api/v1/findata/factor/value":
                 raise TimeoutError("fin-data timeout")
             if path.endswith("/quote/factor-pro"):
                 return {"items": rows}
@@ -814,7 +814,7 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
             later["macd_dea_qfq"] = 0.1
 
         async def fetch(path, params):
-            if path == "/api/v1/tushare/factor/value":
+            if path == "/api/v1/findata/factor/value":
                 raise HTTPException(
                     status_code=503,
                     detail={
@@ -858,7 +858,7 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_insight_gap_is_missing_not_zero(self):
         async def fetch(path, _params):
-            if path == "/api/v1/tushare/factor/value":
+            if path == "/api/v1/findata/factor/value":
                 return {"items": []}
             if path.endswith("/quote/factor-pro"):
                 return {
@@ -887,7 +887,7 @@ class ComboInsightTests(unittest.IsolatedAsyncioTestCase):
 
         async def fetch(path, _params):
             nonlocal calls
-            if path == "/api/v1/tushare/factor/value":
+            if path == "/api/v1/findata/factor/value":
                 raise RuntimeError("factor service unavailable")
             if path.endswith("/quote/factor-pro"):
                 calls += 1

@@ -10,6 +10,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
+from .findata_http import branded_path_aliases
+
 SERVICE_DIR = Path(__file__).resolve().parent.parent
 CATALOG_PATH = SERVICE_DIR / "FIN_DATA_CATALOG.json"
 
@@ -61,68 +63,68 @@ _SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
     "美债": (
         "美国国债",
         "美国利率",
-        "/api/v1/tushare/rate/us-tycr",
-        "/api/v1/tushare/rate/us-tbr",
-        "/api/v1/tushare/rate/us-tltr",
-        "/api/v1/tushare/rate/us-trltr",
-        "/api/v1/tushare/rate/us-trycr",
+        "/api/v1/findata/rate/us-tycr",
+        "/api/v1/findata/rate/us-tbr",
+        "/api/v1/findata/rate/us-tltr",
+        "/api/v1/findata/rate/us-trltr",
+        "/api/v1/findata/rate/us-trycr",
         "us treasury",
     ),
     "柜台债": (
         "柜台流通式债券",
-        "/api/v1/tushare/bond/otc-quote",
-        "/api/v1/tushare/bond/otc-best-quote",
+        "/api/v1/findata/bond/otc-quote",
+        "/api/v1/findata/bond/otc-best-quote",
     ),
     "otc": (
         "柜台流通式债券",
-        "/api/v1/tushare/bond/otc-quote",
-        "/api/v1/tushare/bond/otc-best-quote",
+        "/api/v1/findata/bond/otc-quote",
+        "/api/v1/findata/bond/otc-best-quote",
     ),
     "dr007": (
         "债券回购",
         "repo_daily",
-        "/api/v1/tushare/bond/repo",
+        "/api/v1/findata/bond/repo",
     ),
     "r007": (
         "债券回购",
         "repo_daily",
-        "/api/v1/tushare/bond/repo",
+        "/api/v1/findata/bond/repo",
     ),
     "回购": (
         "债券回购",
         "repo_daily",
-        "/api/v1/tushare/bond/repo",
+        "/api/v1/findata/bond/repo",
     ),
     "国债期货": (
         "fut_basic",
         "fut_daily",
-        "/api/v1/tushare/fut/basic",
-        "/api/v1/tushare/fut/daily",
+        "/api/v1/findata/fut/basic",
+        "/api/v1/findata/fut/daily",
         "债券看板总览",
         "/api/v1/composite/bond-overview",
     ),
     "同业存单": (
         "shibor_quote",
         "shibor 报价",
-        "/api/v1/tushare/rate/shibor-quote",
+        "/api/v1/findata/rate/shibor-quote",
     ),
     "存单": (
         "shibor_quote",
         "shibor 报价",
-        "/api/v1/tushare/rate/shibor-quote",
+        "/api/v1/findata/rate/shibor-quote",
     ),
     "债券基金": (
         "fund_basic",
         "fund dossier",
         "fund market types",
-        "/api/v1/tushare/fund/basic",
+        "/api/v1/findata/fund/basic",
         "/api/v1/composite/fund-dossier",
         "/api/v1/composite/fund-market-types",
     ),
     "可转债指数": (
         "可转债",
         "tushare-cb",
-        "/api/v1/tushare/cb",
+        "/api/v1/findata/cb",
         "api realtime quotes",
         "/api/v1/realtime/quotes",
         "sh000832",
@@ -130,7 +132,7 @@ _SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
     "可转债": (
         "可转债",
         "tushare-cb",
-        "/api/v1/tushare/cb",
+        "/api/v1/findata/cb",
         "api realtime quotes",
         "/api/v1/realtime/quotes",
         "sh000832",
@@ -138,7 +140,7 @@ _SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
     "转债": (
         "可转债",
         "tushare-cb",
-        "/api/v1/tushare/cb",
+        "/api/v1/findata/cb",
         "api realtime quotes",
         "/api/v1/realtime/quotes",
         "sh000832",
@@ -146,7 +148,7 @@ _SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
     "convertible": (
         "可转债",
         "tushare-cb",
-        "/api/v1/tushare/cb",
+        "/api/v1/findata/cb",
         "api realtime quotes",
         "/api/v1/realtime/quotes",
         "sh000832",
@@ -155,23 +157,23 @@ _SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
 _SEARCH_NOTES: dict[str, str] = {
     "dr007": (
         "DR007/R007 是银行间质押式回购利率；当前目录无专门端点。召回的 "
-        "/api/v1/tushare/bond/repo 是交易所债券回购日行情，仅作近似入口，口径不可混用。"
+        "/api/v1/findata/bond/repo 是交易所债券回购日行情，仅作近似入口，口径不可混用。"
     ),
     "r007": (
         "DR007/R007 是银行间质押式回购利率；当前目录无专门端点。召回的 "
-        "/api/v1/tushare/bond/repo 是交易所债券回购日行情，仅作近似入口，口径不可混用。"
+        "/api/v1/findata/bond/repo 是交易所债券回购日行情，仅作近似入口，口径不可混用。"
     ),
     "回购": (
-        "当前目录的 /api/v1/tushare/bond/repo 是交易所债券回购日行情；"
+        "当前目录的 /api/v1/findata/bond/repo 是交易所债券回购日行情；"
         "它不是银行间 DR007/R007 专门端点。"
     ),
     "同业存单": (
         "当前目录无同业存单发行利率或到期收益率专门端点；"
-        "/api/v1/tushare/rate/shibor-quote 仅是报价行利率的近似流动性参照。"
+        "/api/v1/findata/rate/shibor-quote 仅是报价行利率的近似流动性参照。"
     ),
     "存单": (
         "当前目录无同业存单发行利率或到期收益率专门端点；"
-        "/api/v1/tushare/rate/shibor-quote 仅是报价行利率的近似流动性参照。"
+        "/api/v1/findata/rate/shibor-quote 仅是报价行利率的近似流动性参照。"
     ),
     "债券基金": (
         "当前目录无 type=债券 的专用筛选端点；可先用基金列表或市场分类定位债券型基金，"
@@ -759,6 +761,11 @@ def endpoint_record(
     if "{" in path or "}" in path:
         return None
     record = catalog["paths"].get(path)
+    if not isinstance(record, dict):
+        for alias in branded_path_aliases(path):
+            record = catalog["paths"].get(alias)
+            if isinstance(record, dict):
+                break
     if isinstance(record, dict):
         return dict(record)
     for template, candidate in catalog["paths"].items():
@@ -777,8 +784,9 @@ def endpoint_key_parameters(
     if "{" in path:
         return None
     catalog = load_catalog(catalog_path=catalog_path)
+    wanted = set(branded_path_aliases(path))
     for entry in catalog.get("query_endpoints") or []:
-        if not isinstance(entry, Mapping) or entry.get("path") != path:
+        if not isinstance(entry, Mapping) or entry.get("path") not in wanted:
             continue
         declared = entry.get("key_parameters")
         if not isinstance(declared, list) or not declared:

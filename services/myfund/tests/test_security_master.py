@@ -474,7 +474,7 @@ class SecuritySyncTests(unittest.TestCase):
         def handler(request):
             if request.url.path.endswith("/instruments"):
                 return httpx.Response(404)
-            self.assertEqual(request.url.path, "/api/v1/tushare/fund/basic")
+            self.assertEqual(request.url.path, "/api/v1/findata/fund/basic")
             self.assertEqual(
                 dict(request.url.params),
                 {"source": "tushare", "market": "E", "limit": "15000"},

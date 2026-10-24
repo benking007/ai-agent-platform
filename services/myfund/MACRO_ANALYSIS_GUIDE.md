@@ -17,10 +17,10 @@
 | 宏观简报 | `fin_data_query` → `/api/v1/composite/macro-brief` |
 | 异动归因 | `fin_data_query` → `/api/v1/composite/macro-diagnostics` |
 | 九大模块趋势 | `fin_data_query` → `/api/v1/composite/macro-money|growth|inflation|fiscal|fincond|property|employment|external|leading` |
-| 黄金常用美国指标路由 | 10Y TIPS：`fin_data_query` → `/api/v1/tushare/rate/us-trycr`，参数 `date=YYYYMMDD`、`fields=y10`；DXY：`/api/v1/composite/macro-external`（黄金分析当前值优先 `/api/v1/composite/gold-market-extra`，历史用 `/api/v1/composite/gold-extra-history` 配 `metric=dxy`，各副本必须注明来源与 `as-of`） |
+| 黄金常用美国指标路由 | 10Y TIPS：`fin_data_query` → `/api/v1/findata/rate/us-trycr`，参数 `date=YYYYMMDD`、`fields=y10`；DXY：`/api/v1/composite/macro-external`（黄金分析当前值优先 `/api/v1/composite/gold-market-extra`，历史用 `/api/v1/composite/gold-extra-history` 配 `metric=dxy`，各副本必须注明来源与 `as-of`） |
 | 指标目录/原始序列 | `fin_data_query` → `/api/v1/composite/macro-indicators`、`/macro-series` |
 | 数据新鲜度 | `fin_data_query` → `/api/v1/composite/macro-freshness` |
-| GDP/社融/货币/PMI | `fin_data_query` → `/api/v1/tushare/macro/gdp|sf|m|pmi` |
+| GDP/社融/货币/PMI | `fin_data_query` → `/api/v1/findata/macro/gdp|sf|m|pmi` |
 | 资金流量表（国民经济核算） | `fin_data_query` → `/api/v1/composite/macro-economy-flow` |
 | 市场一致预期数据 | web_search（如彭博调查、路透调查、国内券商预测汇总）或 fin-data 如有预期模块 |
 | 政策利率/央行操作 | `fin_data_query` → 宏观端点；需要核验最新政策时按需用 `web_search` 定位央行或美联储官网原文 |

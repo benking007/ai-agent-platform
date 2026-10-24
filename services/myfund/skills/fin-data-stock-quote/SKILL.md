@@ -32,7 +32,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/stock/quote/daily` — A 股日线（daily，**不复权**）
+### `GET /api/v1/findata/stock/quote/daily` — A 股日线（daily，**不复权**）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 股票代码，多只用逗号分隔 |
@@ -41,7 +41,7 @@ description: >-
 | `_constraint` | - | ✅ | `ts_code` / `trade_date` / `start_date` / `end_date` / `limit` 至少给一个 |
 返回：`items[{ts_code, trade_date, open, high, low, close, pre_close, change, pct_chg, vol(手), amount(千元)}]`
 
-### `GET /api/v1/tushare/stock/quote/weekly` — 周线（不复权）
+### `GET /api/v1/findata/stock/quote/weekly` — 周线（不复权）
 基于 `stk_weekly_monthly` + `freq=week`。
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
@@ -50,7 +50,7 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限 |
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 
-### `GET /api/v1/tushare/stock/quote/monthly` — 月线（不复权）
+### `GET /api/v1/findata/stock/quote/monthly` — 月线（不复权）
 基于 `stk_weekly_monthly` + `freq=month`。
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
@@ -59,7 +59,7 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限 |
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 
-### `GET /api/v1/tushare/stock/quote/weekly-adj` — 复权周线
+### `GET /api/v1/findata/stock/quote/weekly-adj` — 复权周线
 基于 `stk_week_month_adj` + `freq=week`，含 `adj_factor` 字段。
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
@@ -68,7 +68,7 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限 |
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 
-### `GET /api/v1/tushare/stock/quote/monthly-adj` — 复权月线
+### `GET /api/v1/findata/stock/quote/monthly-adj` — 复权月线
 基于 `stk_week_month_adj` + `freq=month`。
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
@@ -77,7 +77,7 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限 |
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 
-### `GET /api/v1/tushare/stock/quote/adj-factor` — 复权因子（adj_factor）
+### `GET /api/v1/findata/stock/quote/adj-factor` — 复权因子（adj_factor）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 股票代码 |
@@ -118,16 +118,16 @@ qfq_close[t] = close[t] × adj_factor[t] / adj_factor[最新]   # 前复权
 
 ```bash
 # 茅台 4 月日线
-curl "http://localhost:8000/api/v1/tushare/stock/quote/daily?ts_code=600519.SH&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/stock/quote/daily?ts_code=600519.SH&start_date=20260401&end_date=20260430"
 
 # 单日全市场日线
-curl "http://localhost:8000/api/v1/tushare/stock/quote/daily?trade_date=20260430&limit=6000"
+curl "http://localhost:8000/api/v1/findata/stock/quote/daily?trade_date=20260430&limit=6000"
 
 # 茅台过去一年的复权周线
-curl "http://localhost:8000/api/v1/tushare/stock/quote/weekly-adj?ts_code=600519.SH&start_date=20250501&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/stock/quote/weekly-adj?ts_code=600519.SH&start_date=20250501&end_date=20260430"
 
 # 茅台 2010 以来的复权因子
-curl "http://localhost:8000/api/v1/tushare/stock/quote/adj-factor?ts_code=600519.SH&start_date=20100101"
+curl "http://localhost:8000/api/v1/findata/stock/quote/adj-factor?ts_code=600519.SH&start_date=20100101"
 ```
 
 ---

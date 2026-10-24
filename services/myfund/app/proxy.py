@@ -614,7 +614,7 @@ def _map_etf_items(data) -> list[dict]:
 async def _search_etf_by_code(body: str) -> list[dict]:
     for suffix in (".SH", ".SZ"):
         data = await _proxy_get(
-            "/api/v1/tushare/etf/basic",
+            "/api/v1/findata/etf/basic",
             {"ts_code": f"{body}{suffix}", "list_status": "L", "limit": 1},
         )
         items = _map_etf_items(data)
@@ -630,7 +630,7 @@ async def _search_etf_by_name(raw: str, limit: int) -> list[dict]:
     for exchange in ("SH", "SZ"):
         try:
             data = await _proxy_get(
-                "/api/v1/tushare/etf/basic",
+                "/api/v1/findata/etf/basic",
                 {"exchange": exchange, "list_status": "L", "limit": 5000},
             )
         except HTTPException:
@@ -854,7 +854,7 @@ async def _search_symbols_upstream(raw: str, limit: int):
             suffixes.append(".BJ")
         for suffix in suffixes:
             data = await _proxy_get(
-                "/api/v1/tushare/stock/basic",
+                "/api/v1/findata/stock/basic",
                 {"ts_code": f"{body}{suffix}", "limit": 1},
             )
             items.extend(_map_basic_items(data))
@@ -867,7 +867,7 @@ async def _search_symbols_upstream(raw: str, limit: int):
     elif re.fullmatch(r"\d{5}", body) or raw.lower().startswith("hk"):
         hk = body.zfill(5) if body.isdigit() else body
         data = await _proxy_get(
-            "/api/v1/tushare/hk/basic",
+            "/api/v1/findata/hk/basic",
             {"ts_code": f"{hk}.HK", "limit": 1},
         )
         items.extend(_map_basic_items(data))
@@ -878,7 +878,7 @@ async def _search_symbols_upstream(raw: str, limit: int):
         stock_limit = max(1, (limit + 1) // 2)
         etf_limit = max(1, limit - stock_limit)
         data = await _proxy_get(
-            "/api/v1/tushare/stock/basic",
+            "/api/v1/findata/stock/basic",
             {"name": raw, "limit": stock_limit},
         )
         items.extend(_map_basic_items(data))
@@ -1027,8 +1027,8 @@ async def _fallback_dossier(code: str) -> dict:
     """主路径失败时，用原子端点拼装最小可用诊断包（全部走 fin-data）。
 
     - 行情：GET /api/v1/realtime/quotes?symbols=sh<code>（A股）
-    - 估值：GET /api/v1/tushare/stock/daily-basic?ts_code=<code>.SH，失败试 .SZ
-    - 财务：GET /api/v1/tushare/fina/indicator?ts_code=...&period=latest，失败再试省略 period
+    - 估值：GET /api/v1/findata/stock/daily-basic?ts_code=<code>.SH，失败试 .SZ
+    - 财务：GET /api/v1/findata/fina/indicator?ts_code=...&period=latest，失败再试省略 period
     - 资金：GET /api/v1/aspd/moneyflow/daily120?code=<code>（失败不致命）
     每个原子请求独立 8s 超时、独立容错；并发执行，总组装时间受 30s 预算约束。
     """
@@ -1049,7 +1049,7 @@ async def _fallback_dossier(code: str) -> dict:
         for ts_code in ts_codes:
             data = await _fetch_atomic(
                 client,
-                "/api/v1/tushare/stock/daily-basic",
+                "/api/v1/findata/stock/daily-basic",
                 {"ts_code": ts_code},
                 f"估值({ts_code})",
                 warnings,
@@ -1064,7 +1064,7 @@ async def _fallback_dossier(code: str) -> dict:
         for ts_code in ts_codes:
             data = await _fetch_atomic(
                 client,
-                "/api/v1/tushare/fina/indicator",
+                "/api/v1/findata/fina/indicator",
                 {"ts_code": ts_code, "period": "latest"},
                 f"财务({ts_code})",
                 warnings,
@@ -1075,7 +1075,7 @@ async def _fallback_dossier(code: str) -> dict:
         for ts_code in ts_codes:
             data = await _fetch_atomic(
                 client,
-                "/api/v1/tushare/fina/indicator",
+                "/api/v1/findata/fina/indicator",
                 {"ts_code": ts_code},
                 f"财务({ts_code})",
                 warnings,
@@ -1118,22 +1118,22 @@ async def _fallback_dossier(code: str) -> dict:
 
 @router.get("/api/dossier/fund/{code}")
 async def dossier_fund(code: str = Path(..., min_length=1, max_length=32)):
-    """组合 /api/v1/tushare/fund/nav 与 /api/v1/tushare/fund/basic。
+    """组合 /api/v1/findata/fund/nav 与 /api/v1/findata/fund/basic。
 
     注意：fin-data 的 fund-dossier 端点已知 500，禁止使用，这里改为组合两个可用端点。
     """
     nav, basic = await asyncio.gather(
         _proxy_get(
-            "/api/v1/tushare/fund/nav", {"ts_code": code}, timeout=_DOSSIER_TIMEOUT
+            "/api/v1/findata/fund/nav", {"ts_code": code}, timeout=_DOSSIER_TIMEOUT
         ),
         _proxy_get(
-            "/api/v1/tushare/fund/basic", {"ts_code": code}, timeout=_DOSSIER_TIMEOUT
+            "/api/v1/findata/fund/basic", {"ts_code": code}, timeout=_DOSSIER_TIMEOUT
         ),
     )
     if isinstance(basic, dict) and basic.get("count", 0) == 0:
         # 场内 E 查不到时回退场外 O
         basic = await _proxy_get(
-            "/api/v1/tushare/fund/basic",
+            "/api/v1/findata/fund/basic",
             {"ts_code": code, "market": "O"},
             timeout=_DOSSIER_TIMEOUT,
         )
@@ -1229,11 +1229,11 @@ async def fund_nav(
 ):
     """透传公募/场内基金净值。"""
     data = await _proxy_get(
-        "/api/v1/tushare/fund/nav", {"ts_code": ts_code, "limit": limit}
+        "/api/v1/findata/fund/nav", {"ts_code": ts_code, "limit": limit}
     )
     return {
         "ts_code": ts_code,
-        "source": "fin-data/api/v1/tushare/fund/nav",
+        "source": "fin-data/api/v1/findata/fund/nav",
         "data": data,
     }
 
@@ -1245,10 +1245,10 @@ async def etf_daily(
 ):
     """透传 ETF 日线。"""
     data = await _proxy_get(
-        "/api/v1/tushare/etf/daily", {"ts_code": ts_code, "limit": limit}
+        "/api/v1/findata/etf/daily", {"ts_code": ts_code, "limit": limit}
     )
     return {
         "ts_code": ts_code,
-        "source": "fin-data/api/v1/tushare/etf/daily",
+        "source": "fin-data/api/v1/findata/etf/daily",
         "data": data,
     }

@@ -24,7 +24,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/flow/margin` — 融资融券交易汇总（margin）
+### `GET /api/v1/findata/flow/margin` — 融资融券交易汇总（margin）
 按**交易所**汇总。
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
@@ -34,7 +34,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{trade_date, exchange_id, rzye(融资余额), rqye(融券余额), rzrqye(两融总余额), rzmre(融资买入), rqyl(融券余量)}]`
 
-### `GET /api/v1/tushare/flow/margin-detail` — 融资融券交易明细（margin_detail）
+### `GET /api/v1/findata/flow/margin-detail` — 融资融券交易明细（margin_detail）
 按**个股**明细。
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
@@ -44,7 +44,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{trade_date, ts_code, name, rzye, rqye, rzmre, rzche, rqchl, rqmcl, rzrqye}]`
 
-### `GET /api/v1/tushare/flow/margin-secs` — 融资融券标的（margin_secs，盘前）
+### `GET /api/v1/findata/flow/margin-secs` — 融资融券标的（margin_secs，盘前）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -54,7 +54,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{trade_date, ts_code, name, exchange}]`
 
-### `GET /api/v1/tushare/flow/slb` — 转融资交易汇总（slb_len）
+### `GET /api/v1/findata/flow/slb` — 转融资交易汇总（slb_len）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `trade_date` / `start_date` / `end_date` | string | ❌ | 交易日或日期区间，格式 YYYYMMDD |
@@ -90,14 +90,14 @@ description: >-
 
 ```bash
 # 沪市两融最近 30 天
-curl "http://localhost:8000/api/v1/tushare/flow/margin?start_date=20260401&end_date=20260430&exchange_id=SSE"
+curl "http://localhost:8000/api/v1/findata/flow/margin?start_date=20260401&end_date=20260430&exchange_id=SSE"
 
 # 茅台两融余额
-curl "http://localhost:8000/api/v1/tushare/flow/margin-detail?ts_code=600519.SH&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/flow/margin-detail?ts_code=600519.SH&start_date=20260401&end_date=20260430"
 
 # 沪市两融标的
-curl "http://localhost:8000/api/v1/tushare/flow/margin-secs?trade_date=20260430&exchange=SSE"
+curl "http://localhost:8000/api/v1/findata/flow/margin-secs?trade_date=20260430&exchange=SSE"
 
 # 转融资利率走势
-curl "http://localhost:8000/api/v1/tushare/flow/slb?start_date=20260101"
+curl "http://localhost:8000/api/v1/findata/flow/slb?start_date=20260101"
 ```

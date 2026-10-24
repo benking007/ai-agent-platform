@@ -24,7 +24,7 @@ Tushare 是独立第三方品牌，不能当数据中心对外出口名。公共
 
 ## L5
 
-文档白名单已写：新产品 / Skill 主链路只绑 product 级，URL 写 `/api/v1/findata`。**myfund catalog、`FIN_DATA_INDEX`、运行时默认前缀本轮仍不改**（优先级第 5 项另开代码 PR）。旧前缀双挂窗口内可用，兼容期后再弃用。
+文档白名单已写：新产品 / Skill 主链路只绑 product 级，URL 写 `/api/v1/findata`。**myfund catalog、`FIN_DATA_INDEX`、运行时默认前缀已切到 findata**（优先级第 5 项已落地）。旧前缀双挂窗口内可用，兼容期后再弃用。
 
 ## 明确不做
 

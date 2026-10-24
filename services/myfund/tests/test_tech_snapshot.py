@@ -288,11 +288,11 @@ class TechSnapshotTests(unittest.TestCase):
         with patch.object(tech, "fetch_json", side_effect=get):
             data = tech.snapshot("510300.SH")
         self.assertIn(
-            ("/api/v1/tushare/etf/daily", {"ts_code": "510300.SH", "limit": 120}),
+            ("/api/v1/findata/etf/daily", {"ts_code": "510300.SH", "limit": 120}),
             calls,
         )
         self.assertIn(
-            ("/api/v1/tushare/etf/adj", {"ts_code": "510300.SH", "limit": 120}),
+            ("/api/v1/findata/etf/adj", {"ts_code": "510300.SH", "limit": 120}),
             calls,
         )
         self.assertFalse(any("/stock/quote/" in path for path, _ in calls))
@@ -303,7 +303,7 @@ class TechSnapshotTests(unittest.TestCase):
         with patch.object(tech, "fetch_json", side_effect=get):
             tech.snapshot("159915.SZ")
         self.assertIn(
-            ("/api/v1/tushare/etf/daily", {"ts_code": "159915.SZ", "limit": 120}),
+            ("/api/v1/findata/etf/daily", {"ts_code": "159915.SZ", "limit": 120}),
             calls,
         )
 
@@ -341,14 +341,14 @@ class TechSnapshotTests(unittest.TestCase):
                     data = tech.snapshot(symbol, market)
                 self.assertIn(
                     (
-                        f"/api/v1/tushare/{market.lower()}/quote/daily",
+                        f"/api/v1/findata/{market.lower()}/quote/daily",
                         {"ts_code": code, "limit": 120},
                     ),
                     calls,
                 )
                 self.assertIn(
                     (
-                        f"/api/v1/tushare/{market.lower()}/quote/adj-factor",
+                        f"/api/v1/findata/{market.lower()}/quote/adj-factor",
                         {"ts_code": code, "limit": 120},
                     ),
                     calls,

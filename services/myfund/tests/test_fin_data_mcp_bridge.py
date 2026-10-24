@@ -98,7 +98,7 @@ class FinDataMcpBridgeTest(unittest.TestCase):
         self.assertNotEqual(payload.get("ok"), False, payload)
         self.assertGreaterEqual(int(payload.get("count") or 0), 1, payload)
         blob = "\n".join(payload.get("endpoints") or [])
-        self.assertIn("/api/v1/tushare/fund/", blob)
+        self.assertIn("/api/v1/findata/fund/", blob)
 
     def test_query_macro_pmi_real(self):
         args = [
@@ -107,7 +107,7 @@ class FinDataMcpBridgeTest(unittest.TestCase):
             "fin_data_query",
             json.dumps(
                 {
-                    "path": "/api/v1/tushare/macro/pmi",
+                    "path": "/api/v1/findata/macro/pmi",
                     "params": {
                         "start_m": "202501",
                         "end_m": "202608",

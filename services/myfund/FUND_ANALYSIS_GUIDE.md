@@ -96,13 +96,13 @@
 | 净值时序/最新详情 | `ifund_nav`；`ifund_detail` 补最新详情 | 优先使用 `unit_nav/adj_nav/adj_src`；如支持则传 `start_date/end_date`，否则拉取后自行过滤。当日涨跌用最后两期同口径、可比的复权净值计算。 |
 | 基金详情/规模 | `ifund_detail` | 规模是披露快照，标注对应时点；不要假设详情必含份额历史、费率或经理任期。 |
 | 分红/拆分/复权 | `ifund_nav` 的 `adj_nav/adj_src`；当前已注册工具不提供独立分红/拆分事件序列 | 将事件序列标为数据缺口并查官方公告；缺复权数据时声明缺口，不用单位净值直接替代长期总回报。 |
-| 份额/规模/申赎代理 | `fin_data_query` → `/api/v1/tushare/fund/share`；规模用 `ifund_detail.scale` | 份额端点无数据时查官方报告。份额变化只是申赎代理，不等同净申赎现金流；规模还受净值涨跌、分红、合并等影响。 |
-| 基金经理/公司 | `fin_data_query` → `/api/v1/tushare/fund/manager`、`/api/v1/tushare/fund/company` | 用正式公告校验任职起止、共同管理与离任日期。 |
+| 份额/规模/申赎代理 | `fin_data_query` → `/api/v1/findata/fund/share`；规模用 `ifund_detail.scale` | 份额端点无数据时查官方报告。份额变化只是申赎代理，不等同净申赎现金流；规模还受净值涨跌、分红、合并等影响。 |
+| 基金经理/公司 | `fin_data_query` → `/api/v1/findata/fund/manager`、`/api/v1/findata/fund/company` | 用正式公告校验任职起止、共同管理与离任日期。 |
 | 费用 | 当前已注册工具无独立费率入口；`ifund_detail` 仅在本次响应确有对应字段时使用 | 将缺失费率标为数据缺口；管理费、托管费、申赎费、销售服务费和特殊安排以对应份额的产品资料概要、招募说明书或费率公告为准。 |
 | 股票/债券前十大持仓 | `ifund_holdings` | 股票为默认时需核实；债券传 `holding_type=bond`，按需传 `quarter/limit`。如无久期、评级、杠杆或完整券种，补查官方报告。 |
 | 底层重仓个股 | `stock_dossier`、`fin_data_query` | 持仓报告期与个股基本面日期分别标注；不得把当前个股信息回填为历史持仓时点信息。 |
-| ETF/指数 | `fin_data_query` → `/api/v1/tushare/etf/basic`、`/etf/index`、`/etf/share-size`、`/etf/adj`、`/etf/daily`、`/etf/realtime`、`/api/v1/tushare/index/weight`、`/api/v1/tushare/index/quote/daily` | 跟踪指标使用同期间、同频率、同币种、同收益版本数据；指数官网和基金定期报告交叉验证。 |
-| 行业/板块 | `fin_data_query` → `/api/v1/tushare/index/sector/sw`、`/api/v1/tushare/index/member/sw`、`/api/v1/composite/industry-dossier`、`/api/v1/composite/industry-valuation` | 明确供应商、分类体系、层级和成分日期；其他市场或分类优先使用发布方数据。概念标签不能直接视为基金真实行业暴露。 |
+| ETF/指数 | `fin_data_query` → `/api/v1/findata/etf/basic`、`/etf/index`、`/etf/share-size`、`/etf/adj`、`/etf/daily`、`/etf/realtime`、`/api/v1/findata/index/weight`、`/api/v1/findata/index/quote/daily` | 跟踪指标使用同期间、同频率、同币种、同收益版本数据；指数官网和基金定期报告交叉验证。 |
+| 行业/板块 | `fin_data_query` → `/api/v1/findata/index/sector/sw`、`/api/v1/findata/index/member/sw`、`/api/v1/composite/industry-dossier`、`/api/v1/composite/industry-valuation` | 明确供应商、分类体系、层级和成分日期；其他市场或分类优先使用发布方数据。概念标签不能直接视为基金真实行业暴露。 |
 | 报告/公告/基准调整 | `web_search` + `web_fetch` | 限基金公司、监管机构、交易所、法定披露平台或指数公司等一手原文。 |
 | 持有人结构 | 半年报、年报原文 | 记录报告期、披露日和单一持有人数据口径；季报通常不足以支持该分析。 |
 | 最新事件 | 按需使用 `web_search` / `web_fetch` | 优先一手来源。纯历史量化核查不强制引入无关新闻。 |

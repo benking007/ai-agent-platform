@@ -173,16 +173,16 @@ def kline(
 ) -> list[dict[str, Any]]:
     """日 K。返回 ``[{date,open,high,low,close,volume}]``，按日期升序。
 
-    A：``GET /api/v1/tushare/stock/quote/daily``（不复权；优先 mirror_a_daily）。
-    港：``GET /api/v1/tushare/hk/quote/daily``（hk_daily 1 次/分钟，走镜像）。
-    美：``GET /api/v1/tushare/us/quote/daily``。
+    A：``GET /api/v1/findata/stock/quote/daily``（不复权；优先 mirror_a_daily）。
+    港：``GET /api/v1/findata/hk/quote/daily``（hk_daily 1 次/分钟，走镜像）。
+    美：``GET /api/v1/findata/us/quote/daily``。
     """
     http = _client(client)
     mkt = (market or "A").upper()
     start, end = _date_window(int(days))
     limit = max(int(days), 1)
     if mkt == "HK":
-        path = "/api/v1/tushare/hk/quote/daily"
+        path = "/api/v1/findata/hk/quote/daily"
         params = {
             "ts_code": ts_code(symbol, "HK"),
             "start_date": start,
@@ -190,7 +190,7 @@ def kline(
             "limit": limit,
         }
     elif mkt == "US":
-        path = "/api/v1/tushare/us/quote/daily"
+        path = "/api/v1/findata/us/quote/daily"
         params = {
             "ts_code": ts_code(symbol, "US"),
             "start_date": start,
@@ -198,7 +198,7 @@ def kline(
             "limit": limit,
         }
     else:
-        path = "/api/v1/tushare/stock/quote/daily"
+        path = "/api/v1/findata/stock/quote/daily"
         params = {
             "ts_code": ts_code(symbol, "A"),
             "start_date": start,
@@ -293,20 +293,20 @@ def fundamentals(
 ) -> dict[str, Any]:
     """财务指标最新一期。
 
-    A：``GET /api/v1/tushare/fina/indicator``（Tushare 积分；优先 mirror）。
-    港：``GET /api/v1/tushare/hk/fina/indicator``。
-    美：``GET /api/v1/tushare/us/fina/indicator``。
+    A：``GET /api/v1/findata/fina/indicator``（Tushare 积分；优先 mirror）。
+    港：``GET /api/v1/findata/hk/fina/indicator``。
+    美：``GET /api/v1/findata/us/fina/indicator``。
     """
     http = _client(client)
     mkt = (market or "A").upper()
     if mkt == "HK":
-        path = "/api/v1/tushare/hk/fina/indicator"
+        path = "/api/v1/findata/hk/fina/indicator"
         params = {"ts_code": ts_code(symbol, "HK"), "limit": 4}
     elif mkt == "US":
-        path = "/api/v1/tushare/us/fina/indicator"
+        path = "/api/v1/findata/us/fina/indicator"
         params = {"ts_code": ts_code(symbol, "US"), "limit": 4}
     else:
-        path = "/api/v1/tushare/fina/indicator"
+        path = "/api/v1/findata/fina/indicator"
         params = {"ts_code": ts_code(symbol, "A"), "limit": 4}
     payload = http.get(path, params, source=path)
     item = _first_item(payload, "items") or {}
@@ -433,7 +433,7 @@ def _latest_tushare_value(rows: list[dict[str, Any]], *keys: str) -> float | Non
 
 def bond(*, client: FinDataClient | None = None) -> dict[str, Any]:
     """中美 10Y 国债收益率等。优先 ``GET /api/v1/composite/bond-overview``；
-    失败再拆 ``GET /api/v1/tushare/rate/yc-cb`` + ``/us-tycr``。缺字段为 None。
+    失败再拆 ``GET /api/v1/findata/rate/yc-cb`` + ``/us-tycr``。缺字段为 None。
     """
     http = _client(client)
     out = {
@@ -464,7 +464,7 @@ def bond(*, client: FinDataClient | None = None) -> dict[str, Any]:
         start, end = _date_window(21)
         try:
             cn = http.get(
-                "/api/v1/tushare/rate/yc-cb",
+                "/api/v1/findata/rate/yc-cb",
                 {
                     "ts_code": "1001.CB",
                     "curve_term": 10.0,
@@ -472,7 +472,7 @@ def bond(*, client: FinDataClient | None = None) -> dict[str, Any]:
                     "end_date": end,
                     "limit": 20,
                 },
-                source="/api/v1/tushare/rate/yc-cb",
+                source="/api/v1/findata/rate/yc-cb",
             )
             out["yield_cn_10y"] = _latest_tushare_value(
                 _rows(cn, "items"), "yield", "rate", "curve_yield"
@@ -480,7 +480,7 @@ def bond(*, client: FinDataClient | None = None) -> dict[str, Any]:
             out["source"] = (
                 (out["source"] or "") + "+yc-cb"
                 if out["source"]
-                else "/api/v1/tushare/rate/yc-cb"
+                else "/api/v1/findata/rate/yc-cb"
             )
         except DataError as exc:
             errors.append(str(exc))
@@ -488,9 +488,9 @@ def bond(*, client: FinDataClient | None = None) -> dict[str, Any]:
         start, end = _date_window(21)
         try:
             us = http.get(
-                "/api/v1/tushare/rate/us-tycr",
+                "/api/v1/findata/rate/us-tycr",
                 {"start_date": start, "end_date": end, "fields": "y2,y10", "limit": 20},
-                source="/api/v1/tushare/rate/us-tycr",
+                source="/api/v1/findata/rate/us-tycr",
             )
             rows = _rows(us, "items")
             out["yield_us_10y"] = _latest_tushare_value(rows, "y10")
@@ -499,7 +499,7 @@ def bond(*, client: FinDataClient | None = None) -> dict[str, Any]:
             out["source"] = (
                 (out["source"] or "") + "+us-tycr"
                 if out["source"]
-                else "/api/v1/tushare/rate/us-tycr"
+                else "/api/v1/findata/rate/us-tycr"
             )
         except DataError as exc:
             errors.append(str(exc))
@@ -557,7 +557,7 @@ def _fund_from_ifund(code: str, ifund: IfundClient) -> dict[str, Any] | None:
 
 def _fund_from_tushare(code: str, http: FinDataClient) -> dict[str, Any]:
     ts = ts_code(code, "FUND")
-    path = "/api/v1/tushare/fund/nav"
+    path = "/api/v1/findata/fund/nav"
     payload = http.get(path, {"ts_code": ts, "limit": 8}, source=path)
     rows = _rows(payload, "items")
     newest = None
@@ -571,9 +571,9 @@ def _fund_from_tushare(code: str, http: FinDataClient) -> dict[str, Any]:
     name = None
     try:
         basic = http.get(
-            "/api/v1/tushare/fund/basic",
+            "/api/v1/findata/fund/basic",
             {"ts_code": ts, "market": "O", "limit": 1},
-            source="/api/v1/tushare/fund/basic",
+            source="/api/v1/findata/fund/basic",
         )
         bitem = _first_item(basic, "items")
         if bitem:
@@ -605,7 +605,7 @@ def fund(
     """基金净值。``fund(nav="000001")`` → ``{code,name,nav,acc_nav,date}``。
 
     优先 iFund ``GET /api/fund/{code}`` + ``/nav``（需 ``MYFUND_IFUND_TOKEN``）；
-    无 token / 失败则 ``GET /api/v1/tushare/fund/nav`` + ``/basic``。
+    无 token / 失败则 ``GET /api/v1/findata/fund/nav`` + ``/basic``。
     """
     raw = (nav or code or "").strip()
     if not raw:
@@ -664,10 +664,10 @@ def fund_portfolio(
     *,
     client: FinDataClient | None = None,
 ) -> dict[str, Any]:
-    """全持仓。``GET /api/v1/tushare/fund/portfolio``。"""
+    """全持仓。``GET /api/v1/findata/fund/portfolio``。"""
     http = _client(client)
     ts = ts_code(code, "FUND")
-    path = "/api/v1/tushare/fund/portfolio"
+    path = "/api/v1/findata/fund/portfolio"
     payload = http.get(path, {"ts_code": ts, "limit": 80}, source=path)
     return {
         "code": bare_code(code),
@@ -686,12 +686,12 @@ def index_sector(
     end_date: str | None = None,
     client: FinDataClient | None = None,
 ) -> dict[str, Any]:
-    """行业指数日行情。``GET /api/v1/tushare/index/sector/{sw|ci|dc|ths}``。"""
+    """行业指数日行情。``GET /api/v1/findata/index/sector/{sw|ci|dc|ths}``。"""
     kind = (src or "sw").strip().lower()
     if kind not in {"sw", "ci", "dc", "ths"}:
         kind = "sw"
     http = _client(client)
-    path = f"/api/v1/tushare/index/sector/{kind}"
+    path = f"/api/v1/findata/index/sector/{kind}"
     params = {
         "ts_code": ts_code_value,
         "trade_date": trade_date,

@@ -20,36 +20,37 @@ from typing import Any
 
 from .fin_data_catalog import endpoint_key_parameters
 from .fin_data_openapi import endpoint_query_parameters, load_openapi_spec
+from .findata_http import branded_path_aliases, lookup_branded
 
 PARAM_CONTRACT_ERROR = "fin_data_param_contract"
 logger = logging.getLogger(__name__)
 
 # 数据驱动「至少其一」规则：openapi 无法表达 required 的端点。后续加条目只改此表。
 PARAM_CONTRACT_ANY_OF_RULES: dict[str, tuple[str, ...]] = {
-    "/api/v1/tushare/macro/m": ("m", "start_m", "end_m"),
-    "/api/v1/tushare/macro/pmi": ("m", "start_m", "end_m"),
-    "/api/v1/tushare/macro/sf": ("m", "start_m", "end_m"),
-    "/api/v1/tushare/rate/guangzhou": ("date", "start_date", "end_date"),
-    "/api/v1/tushare/rate/hibor": ("date", "start_date", "end_date"),
-    "/api/v1/tushare/rate/libor": ("date", "start_date", "end_date"),
-    "/api/v1/tushare/rate/lpr": ("date", "start_date", "end_date"),
-    "/api/v1/tushare/rate/shibor": ("date", "start_date", "end_date"),
-    "/api/v1/tushare/rate/shibor-quote": ("date", "start_date", "end_date"),
-    "/api/v1/tushare/rate/us-tbr": ("date", "start_date", "end_date"),
-    "/api/v1/tushare/rate/us-tltr": ("date", "start_date", "end_date"),
-    "/api/v1/tushare/rate/us-trltr": ("date", "start_date", "end_date"),
-    "/api/v1/tushare/rate/us-trycr": ("date", "start_date", "end_date"),
-    "/api/v1/tushare/rate/us-tycr": ("date", "start_date", "end_date"),
-    "/api/v1/tushare/rate/wenzhou": ("date", "start_date", "end_date"),
-    "/api/v1/tushare/rate/yc-cb": (
+    "/api/v1/findata/macro/m": ("m", "start_m", "end_m"),
+    "/api/v1/findata/macro/pmi": ("m", "start_m", "end_m"),
+    "/api/v1/findata/macro/sf": ("m", "start_m", "end_m"),
+    "/api/v1/findata/rate/guangzhou": ("date", "start_date", "end_date"),
+    "/api/v1/findata/rate/hibor": ("date", "start_date", "end_date"),
+    "/api/v1/findata/rate/libor": ("date", "start_date", "end_date"),
+    "/api/v1/findata/rate/lpr": ("date", "start_date", "end_date"),
+    "/api/v1/findata/rate/shibor": ("date", "start_date", "end_date"),
+    "/api/v1/findata/rate/shibor-quote": ("date", "start_date", "end_date"),
+    "/api/v1/findata/rate/us-tbr": ("date", "start_date", "end_date"),
+    "/api/v1/findata/rate/us-tltr": ("date", "start_date", "end_date"),
+    "/api/v1/findata/rate/us-trltr": ("date", "start_date", "end_date"),
+    "/api/v1/findata/rate/us-trycr": ("date", "start_date", "end_date"),
+    "/api/v1/findata/rate/us-tycr": ("date", "start_date", "end_date"),
+    "/api/v1/findata/rate/wenzhou": ("date", "start_date", "end_date"),
+    "/api/v1/findata/rate/yc-cb": (
         "ts_code",
         "trade_date",
         "start_date",
         "end_date",
     ),
-    "/api/v1/tushare/hk/ggt/top10": ("ts_code", "trade_date"),
+    "/api/v1/findata/hk/ggt/top10": ("ts_code", "trade_date"),
     "/api/v1/realtime/quotes": ("symbols", "codes"),
-    "/api/v1/tushare/factor/value": ("ts_code", "factor_name"),
+    "/api/v1/findata/factor/value": ("ts_code", "factor_name"),
 }
 
 # 既有业务规则（保持 fin_data_query 原行为）。any_of 与上表合并，one_of 单独保留。
@@ -57,7 +58,7 @@ _PARAM_CONTRACT_ONE_OF_RULES: dict[str, tuple[str, ...]] = {
     "/api/v1/composite/industry-valuation": ("ind", "keyword"),
 }
 _PARAM_CONTRACT_LEGACY_ANY_OF: dict[str, tuple[str, ...]] = {
-    "/api/v1/tushare/stock/daily-basic": (
+    "/api/v1/findata/stock/daily-basic": (
         "ts_code",
         "trade_date",
         "start_date",
@@ -68,8 +69,8 @@ _PARAM_CONTRACT_LEGACY_ANY_OF: dict[str, tuple[str, ...]] = {
 # 与 fin-data `app/param_compat.py` 同源：这三条端点的 code 族不得互并。
 EXEMPT_PATHS = frozenset(
     {
-        "/api/v1/tushare/flow/hsgt/hold",
-        "/api/v1/tushare/fund/portfolio",
+        "/api/v1/findata/flow/hsgt/hold",
+        "/api/v1/findata/fund/portfolio",
         "/api/v1/composite/stock-signals",
     }
 )
@@ -90,8 +91,8 @@ _DATETIME_RE = re.compile(
 HK_STOCK_DOSSIER_PATH = "/api/v1/composite/hk-stock-dossier"
 KLINE_TOP_PATH = "/api/v1/kline/top"
 GOLD_FACTORS_PATH = "/api/v1/composite/gold-factors"
-P_GET_PATH = "/api/v1/tushare/raw/p_get"
-TOP_LIST_PATH = "/api/v1/tushare/flow/top-list"
+P_GET_PATH = "/api/v1/findata/raw/p_get"
+TOP_LIST_PATH = "/api/v1/findata/flow/top-list"
 WATCHLIST_CALENDAR_PATH = "/api/v1/composite/watchlist-calendar"
 
 HK_DOSSIER_PRESETS = ("basic", "minimal")
@@ -457,7 +458,7 @@ def _route_param_spec(path: str) -> RouteParamSpec | None:
     return RouteParamSpec(
         names=set(supported),
         descriptions=descriptions,
-        exempt=_norm_path(path) in EXEMPT_PATHS,
+        exempt=_branded_member(_norm_path(path), EXEMPT_PATHS),
     )
 
 
@@ -601,14 +602,20 @@ def _present_params(params: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def _branded_member(path: str, table: Mapping[str, Any] | set[str] | frozenset[str]) -> bool:
+    if path in table:
+        return True
+    return any(alias in table for alias in branded_path_aliases(path))
+
+
 def _business_rules_for(path: str) -> dict[str, Any]:
     rule: dict[str, Any] = {}
-    any_of = PARAM_CONTRACT_ANY_OF_RULES.get(path) or _PARAM_CONTRACT_LEGACY_ANY_OF.get(
-        path
+    any_of = lookup_branded(PARAM_CONTRACT_ANY_OF_RULES, path) or lookup_branded(
+        _PARAM_CONTRACT_LEGACY_ANY_OF, path
     )
     if any_of:
         rule["any_of"] = list(any_of)
-    one_of = _PARAM_CONTRACT_ONE_OF_RULES.get(path)
+    one_of = lookup_branded(_PARAM_CONTRACT_ONE_OF_RULES, path)
     if one_of:
         rule["one_of"] = list(one_of)
     return rule
@@ -954,17 +961,17 @@ def _required_and_rule_errors(
         aliases.append("本端点用 code（纯裸码，如 600519）")
     if "trade_date" in missing_set:
         aliases.append("trade_date 为交易日，格式 YYYYMMDD（如 20260911）")
-    if path == P_GET_PATH and "name" in missing_set:
+    if _branded_member(path, {P_GET_PATH}) and "name" in missing_set:
         aliases.append(
             "name 是自选组合名称（必填）。本端点不是通用取数入口；"
-            "不知道组合名就不要调用 /api/v1/tushare/raw/p_get"
+            f"不知道组合名就不要调用 {P_GET_PATH}"
         )
     if path == WATCHLIST_CALENDAR_PATH and "codes" in missing_set:
         aliases.append(
             "codes 必填，逗号分隔且带 .SH/.SZ/.BJ/.HK 后缀，"
             "如 000426.SZ,00700.HK。user_id 不是本端点参数"
         )
-    if path == TOP_LIST_PATH and "trade_date" in missing_set:
+    if _branded_member(path, {TOP_LIST_PATH}) and "trade_date" in missing_set:
         aliases.append(
             "trade_date 必填，格式 YYYYMMDD（如 20261009）；"
             "不要传 null，查最新龙虎榜须先给出最近交易日"

@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 
 from . import config
+from .findata_http import branded_path_aliases
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,11 @@ def endpoint_query_parameters(
     if not isinstance(paths, Mapping):
         return None
     record = paths.get(path)
+    if not isinstance(record, Mapping):
+        for alias in branded_path_aliases(path):
+            record = paths.get(alias)
+            if isinstance(record, Mapping):
+                break
     if not isinstance(record, Mapping):
         return None
     operation = record.get("get")

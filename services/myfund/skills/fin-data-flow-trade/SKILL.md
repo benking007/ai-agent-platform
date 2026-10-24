@@ -28,7 +28,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/tushare/flow/block-trade` — A 股大宗交易（block_trade）
+### `GET /api/v1/findata/flow/block-trade` — A 股大宗交易（block_trade）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -38,7 +38,7 @@ description: >-
 返回：`items[{ts_code, trade_date, price, vol, amount, buyer, seller}]`
 注意：reference 文档里的"大宗交易"实为债券大宗（`bond_blk`）；本端点是 A 股专用。
 
-### `GET /api/v1/tushare/flow/top-list` — 龙虎榜每日（top_list）
+### `GET /api/v1/findata/flow/top-list` — 龙虎榜每日（top_list）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `trade_date` | string | ✅ | 交易日，格式 YYYYMMDD |
@@ -48,7 +48,7 @@ description: >-
 - `reason`：上榜原因（如"日涨幅偏离值达 7%"）
 - `l_buy / l_sell`：龙虎榜买 / 卖金额
 
-### `GET /api/v1/tushare/flow/top-inst` — 龙虎榜机构席位（top_inst）
+### `GET /api/v1/findata/flow/top-inst` — 龙虎榜机构席位（top_inst）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `trade_date` | string | ✅ | 交易日，格式 YYYYMMDD |
@@ -58,7 +58,7 @@ description: >-
 - `side`：0 买方 / 1 卖方
 - `exalter`：席位名（"机构专用" / 营业部名）
 
-### `GET /api/v1/tushare/flow/hm-detail` — 游资交易明细（hm_detail）
+### `GET /api/v1/findata/flow/hm-detail` — 游资交易明细（hm_detail）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -84,14 +84,14 @@ description: >-
 
 ```bash
 # 茅台 20260430 大宗交易
-curl "http://localhost:8000/api/v1/tushare/flow/block-trade?ts_code=600519.SH&trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/flow/block-trade?ts_code=600519.SH&trade_date=20260430"
 
 # 20260430 龙虎榜全表
-curl "http://localhost:8000/api/v1/tushare/flow/top-list?trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/flow/top-list?trade_date=20260430"
 
 # 20260430 机构席位
-curl "http://localhost:8000/api/v1/tushare/flow/top-inst?trade_date=20260430"
+curl "http://localhost:8000/api/v1/findata/flow/top-inst?trade_date=20260430"
 
 # 章盟主最近一周交易
-curl "http://localhost:8000/api/v1/tushare/flow/hm-detail?hm_name=章盟主&start_date=20260424&end_date=20260430"
+curl "http://localhost:8000/api/v1/findata/flow/hm-detail?hm_name=章盟主&start_date=20260424&end_date=20260430"
 ```
