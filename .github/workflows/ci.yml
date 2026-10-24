@@ -36,6 +36,7 @@ jobs:
           # hk_daily 逐只补抓用例 mock Tushare，只用内存 SQLite。
           python -m pytest -q \
             tests/test_main_app_split.py \
+            tests/test_findata_brand_prefix.py \
             tests/test_symbol_utils.py \
             tests/test_db_sql_adaptation.py \
             tests/test_instruments_api.py \

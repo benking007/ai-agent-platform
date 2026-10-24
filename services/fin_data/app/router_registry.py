@@ -9,6 +9,8 @@ from typing import Iterable
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
+from app.tushare_brand import include_tushare_router
+
 _logger = logging.getLogger("fin-data.api")
 
 
@@ -132,77 +134,78 @@ def register_routers(app: FastAPI) -> bool:
     )
     _include_optional_router(app, "qieman_router", "routes.qieman_routes")
 
+    # tushare 路由双挂：/api/v1/findata 公共前缀 + /api/v1/tushare 兼容别名。
     from routes.tushare_etf_routes import router as tushare_etf_router
 
-    app.include_router(tushare_etf_router)
+    include_tushare_router(app, tushare_etf_router)
 
     from routes.tushare_fund_routes import router as tushare_fund_router
 
-    app.include_router(tushare_fund_router)
+    include_tushare_router(app, tushare_fund_router)
 
     from routes.tushare_spot_fx_routes import router as tushare_spot_fx_router
 
-    app.include_router(tushare_spot_fx_router)
+    include_tushare_router(app, tushare_spot_fx_router)
 
     from routes.tushare_stock_routes import router as tushare_stock_router
 
-    app.include_router(tushare_stock_router)
+    include_tushare_router(app, tushare_stock_router)
 
     from routes.tushare_stock_aux_routes import router as tushare_stock_aux_router
 
-    app.include_router(tushare_stock_aux_router)
+    include_tushare_router(app, tushare_stock_aux_router)
 
     from routes.tushare_fina_routes import router as tushare_fina_router
 
-    app.include_router(tushare_fina_router)
+    include_tushare_router(app, tushare_fina_router)
 
     from routes.tushare_flow_routes import router as tushare_flow_router
 
-    app.include_router(tushare_flow_router)
+    include_tushare_router(app, tushare_flow_router)
 
     from routes.tushare_hk_routes import router as tushare_hk_router
 
-    app.include_router(tushare_hk_router)
+    include_tushare_router(app, tushare_hk_router)
 
     from routes.tushare_us_routes import router as tushare_us_router
 
-    app.include_router(tushare_us_router)
+    include_tushare_router(app, tushare_us_router)
 
     from routes.tushare_index_routes import router as tushare_index_router
 
-    app.include_router(tushare_index_router)
+    include_tushare_router(app, tushare_index_router)
 
     from routes.tushare_futopt_routes import (
         fut_router as tushare_fut_router,
         opt_router as tushare_opt_router,
     )
 
-    app.include_router(tushare_fut_router)
-    app.include_router(tushare_opt_router)
+    include_tushare_router(app, tushare_fut_router)
+    include_tushare_router(app, tushare_opt_router)
 
     from routes.tushare_rate_routes import router as tushare_rate_router
 
-    app.include_router(tushare_rate_router)
+    include_tushare_router(app, tushare_rate_router)
 
     from routes.tushare_cbbond_routes import (
         cb_router as tushare_cb_router,
         bond_router as tushare_bond_router,
     )
 
-    app.include_router(tushare_cb_router)
-    app.include_router(tushare_bond_router)
+    include_tushare_router(app, tushare_cb_router)
+    include_tushare_router(app, tushare_bond_router)
 
     from routes.tushare_macro_routes import router as tushare_macro_router
 
-    app.include_router(tushare_macro_router)
+    include_tushare_router(app, tushare_macro_router)
 
     from routes.tushare_factor_routes import router as tushare_factor_router
 
-    app.include_router(tushare_factor_router)
+    include_tushare_router(app, tushare_factor_router)
 
     from routes.tushare_extended_routes import router as tushare_extended_router
 
-    app.include_router(tushare_extended_router)
+    include_tushare_router(app, tushare_extended_router)
 
     _include_optional_router(
         app,
