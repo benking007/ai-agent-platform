@@ -1,8 +1,20 @@
 # -*- coding: utf-8 -*-
-"""mybot L1 分流：日常留在 Bot，深度工作才升级 ExpertCall。
+"""mybot L1 分流：日常默认留在 Bot，只有明确专家活才升级 ExpertCall。
 
 分类是纯函数，不调工具、不碰计费。执行在 ``mybot_local`` / ``create_expert_call``。
 ``MYFUND_MYBOT_LOCAL_ROUTING=0`` 关闭分流，回退到每条消息都走专家。
+
+规则（先匹配先胜）：
+
+| 条件 | 去向 | reason |
+|---|---|---|
+| 长文 > 240 字 | expert | long_text |
+| 点名专家 / 研报 / 尽调 / 深度分析 | expert | explicit_expert |
+| 复盘、选股、因子、自动化/策略创建、盯盘提醒 | expert | deep_work |
+| 美股日线 / 港美 daily_basic（本地没接） | expert | *_unsupported |
+| 招呼 / 你是谁 | local | identity |
+| 持仓 / 自选 / 行情 / 日线 / 估值 / 裸代码 | local | 对应 intent |
+| 其余未分类日常 | local | unclassified |
 """
 from __future__ import annotations
 
@@ -57,38 +69,37 @@ _EXPERT_EXPLICIT = (
     "深入研究",
     "全面分析",
     "详细分析",
+    "深度研报",
     "写一份",
     "出一份",
     "研报",
     "投资报告",
     "尽调",
 )
+# 只保留明确专家活：复盘 / 选股 / 因子 / 自动化与盯盘创建。
+# 「怎么看 / 公告 / 风险 / 基本面 / 分析」等日常口令不再升级。
 _EXPERT_DEEP = (
     "复盘",
-    "筛选",
     "扫描全市场",
     "多因子",
-    "基本面",
-    "策略",
-    "值不值得",
-    "值得买",
-    "怎么看",
-    "怎么走",
-    "后市",
-    "机会",
-    "风险",
-    "对比",
-    "为什么跌",
-    "为什么涨",
+    "因子",
+    "factor",
+    "自动化策略",
+    "自动化",
+    "automation",
     "技术分析",
-    "公告",
-    "新闻",
-    "盯盘",
     "stock_pick",
     "review",
+    "盯盘",
+    "盯着",
+    "提醒",
+    "定时",
+)
+_EXPERT_STRATEGY = re.compile(
+    r"(做|建|创|写|定|配).{0,8}策略|策略.{0,6}(做|建|创|写|自动化)"
 )
 # 「自选股」含「选股」，不能当选股技能。
-_EXPERT_ANALYZE = re.compile(r"(?<![日kK])分析|(?<!自)选股")
+_EXPERT_STOCK_PICK = re.compile(r"(?<!自)选股")
 
 _HOLDINGS = (
     "持仓",
@@ -170,7 +181,7 @@ def extract_symbols(text: str) -> tuple[tuple[str, ...], Market | None]:
 
 
 def classify_mybot_intent(text: str) -> RouteDecision:
-    """日常工具面 → local；深度/多步/长文/未识别 → expert。"""
+    """明确专家活 → expert；其余日常（含未分类）→ local。"""
     message = (text or "").strip()
     lowered = message.lower()
     symbols, market = extract_symbols(message)
@@ -181,7 +192,11 @@ def classify_mybot_intent(text: str) -> RouteDecision:
     if _contains_any(lowered, _EXPERT_EXPLICIT):
         return RouteDecision("expert", "expert", "explicit_expert", symbols, market)
 
-    if _contains_any(lowered, _EXPERT_DEEP) or _EXPERT_ANALYZE.search(message):
+    if (
+        _contains_any(lowered, _EXPERT_DEEP)
+        or _EXPERT_STRATEGY.search(message)
+        or _EXPERT_STOCK_PICK.search(message)
+    ):
         return RouteDecision("expert", "expert", "deep_work", symbols, market)
 
     if _is_identity(message, lowered):
@@ -214,7 +229,7 @@ def classify_mybot_intent(text: str) -> RouteDecision:
     if symbols:
         return RouteDecision("local", "quote", "bare_symbol", symbols, market)
 
-    return RouteDecision("expert", "expert", "unclassified", symbols, market)
+    return RouteDecision("local", "chat", "unclassified", symbols, market)
 
 
 def _is_identity(message: str, lowered: str) -> bool:

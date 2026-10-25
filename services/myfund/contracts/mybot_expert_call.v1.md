@@ -336,7 +336,7 @@ L1 若需要跨轮记忆，自己存；需要专家「知道」的事实，逐�
 | 挂载开关 | `mybot.expert_mounted`，存量默认 1；未挂载 → `expert_not_mounted`，不落到全量 invest |
 | mybot 接线 | `POST /api/mybots/{id}/messages` 仍 202 + `mybot_run` 轮询；幂等键 `mybot:{bot_id}:{run_id}`；`GET .../runs` 现带 `cards`，长文 `answer` 为导语 |
 | 长文 reader 卡 | 超长专家 Markdown 抽成 `reader`（title / excerpt / toc / markdown）；mybot-web 流里是 Page card，点开进 Reader |
-| L1 本地分流 | `execute_mybot_run` 先 `classify_mybot_intent`：行情/日线/daily_basic/持仓/自选/身份走 `invoke_tool`，**不**打专家闸门。深度分析/复盘/选股/公告/长文/未识别仍走 `create_expert_call`。开关 `MYFUND_MYBOT_LOCAL_ROUTING`（默认 1；0 = 回退每条都专家） |
+| L1 本地分流 | `execute_mybot_run` 先 `classify_mybot_intent`：行情/日线/daily_basic/持仓/自选/身份/未分类日常走 L1（工具或轻量 `run_agent`），**不**打专家闸门。点名专家、研报/尽调、复盘、选股、因子、自动化/策略创建、盯盘提醒、长文才 `create_expert_call`。开关 `MYFUND_MYBOT_LOCAL_ROUTING`（默认 1；0 = 回退每条都专家） |
 
 | 延期 | 说明 |
 |---|---|
